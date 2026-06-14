@@ -9,7 +9,7 @@ import asyncio
 import pytest
 
 from lens.domains.profiles.manager import ProfileManager
-from lens.schemas import ApplyProfileArgs
+from lens.schemas import ApplyProfileArgs, DeleteProfileArgs
 
 
 def _run(coro):
@@ -99,3 +99,48 @@ def test_apply_profile_live_agent_updates_in_place(monkeypatch):
     assert agent.settings.updated["max_tool_hops"] == 5
     assert res.agent_id == "agent-xyz"
     assert svc.store["active_profile_id"] == "p1"
+
+
+# --- delete_profile --------------------------------------------------------
+
+class _DelStore:
+    def __init__(self, profiles):
+        self._p = dict(profiles)
+        self.deleted = []
+
+    def read_profile_metadata(self, pid):
+        return dict(self._p[pid]) if pid in self._p else None
+
+    def delete_profile_dir(self, pid):
+        if pid in self._p:
+            del self._p[pid]
+            self.deleted.append(pid)
+            return True
+        return False
+
+
+def test_delete_profile_missing_returns_false():
+    svc = ProfileManager(store=_DelStore({}))
+    assert _run(svc.delete_profile(DeleteProfileArgs(profile_id="ghost"), object())) is False
+
+
+def test_delete_profile_default_id_raises():
+    svc = ProfileManager(store=_DelStore({"default": {"builtin": True}}))
+    with pytest.raises(RuntimeError):
+        _run(svc.delete_profile(DeleteProfileArgs(profile_id="default"), object()))
+
+
+def test_delete_profile_builtin_flag_raises():
+    svc = ProfileManager(store=_DelStore({"locked": {"builtin": True}}))
+    with pytest.raises(RuntimeError):
+        _run(svc.delete_profile(DeleteProfileArgs(profile_id="locked"), object()))
+
+
+def test_delete_profile_removes_and_resets_active():
+    store = _DelStore({"mine": {"builtin": False}})
+    svc = ProfileManager(store=store)
+    svc.store["active_profile_id"] = "mine"
+    ok = _run(svc.delete_profile(DeleteProfileArgs(profile_id="mine"), object()))
+    assert ok is True
+    assert store.deleted == ["mine"]
+    assert svc.store["active_profile_id"] == "default"

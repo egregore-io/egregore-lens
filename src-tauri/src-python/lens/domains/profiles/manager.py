@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING
 
 from lens.bridge_events import emit_change
 from lens.domains.profiles.bootstrap import ProfileBootstrap
+from lens.domains.profiles.constants import DEFAULT_PROFILE_ID
 from lens.domains.profiles.normalize import (
     normalise_profile_bundle,
     profile_metadata_to_meta,
@@ -29,6 +30,7 @@ from lens.log_bridge import install_frontend_log_handler
 from lens.runtime.command import CommandService, register_command
 from lens.schemas import (
     ApplyProfileArgs,
+    DeleteProfileArgs,
     GetProfileArgs,
     InitResult,
     ProfileBundle,
@@ -164,3 +166,27 @@ class ProfileManager(CommandService):
             profile_id=profile_id,
             profile_bundle=bundle,
         )
+
+    @register_command
+    async def delete_profile(self, body: DeleteProfileArgs, app_handle: "AppHandle") -> bool:
+        """Delete a saved profile preset.
+
+        Builtins (the default) cannot be deleted. Deleting the profile that was the
+        active new-chat default falls back to default; a live agent that already
+        applied it keeps running unaffected.  wire: profile.delete_profile
+        """
+        install_frontend_log_handler(app_handle)
+        profile_id = str(body.profile_id or "").strip()
+        if not profile_id:
+            raise RuntimeError("delete_profile requires a profile_id")
+        data = self._store.read_profile_metadata(profile_id)
+        if data is None:
+            return False
+        if profile_id == DEFAULT_PROFILE_ID or data.get("builtin"):
+            raise RuntimeError(f"cannot delete builtin profile: {profile_id}")
+        deleted = self._store.delete_profile_dir(profile_id)
+        if deleted:
+            if str(self.store.get("active_profile_id") or "") == profile_id:
+                self.store["active_profile_id"] = DEFAULT_PROFILE_ID
+            emit_change(app_handle, "profiles_changed", {"id": profile_id, "deleted": True})
+        return deleted

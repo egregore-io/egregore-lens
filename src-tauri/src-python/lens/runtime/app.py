@@ -60,6 +60,7 @@ def construct_services() -> None:
     Domains plug in here, phase by phase. Phase 0: just the boot probe.
     """
     from lens.domains.context_explorer import ContextExplorerService
+    from lens.domains.profiles import ProfileManager
     from lens.domains.scaffolds import ScaffoldsService
     from lens.domains.display_shape import DisplayShapeService
     from lens.domains.themes import ThemesService
@@ -70,10 +71,10 @@ def construct_services() -> None:
     DisplayShapeService()
     ContextExplorerService()
     ScaffoldsService()
+    ProfileManager()  # Phase 4: registers profile.list / profile.get / profile.rename
     # Phase 1+: AgentsService(); UsageService()
-    # Phase 4:  ProfileManager()          (registers profile.* ; sub-managers register overseer.*)
     # Phase 5:  WorkspaceService(); ProjectsService()
-    # Phase 6:  SessionsService()
+    # Phase 6:  SessionsService(); profiles' runtime-coupled commands; ProfileManager().bootstrap.run() at boot
 
 
 def build_commands() -> Any:

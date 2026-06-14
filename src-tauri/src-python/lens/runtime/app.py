@@ -59,11 +59,13 @@ def construct_services() -> None:
 
     Domains plug in here, phase by phase. Phase 0: just the boot probe.
     """
+    from lens.domains.display_shape import DisplayShapeService
     from lens.domains.themes import ThemesService
     from lens.health import Health
 
     Health()
     ThemesService()
+    DisplayShapeService()
     # Phase 1+: AgentsService(); UsageService()
     # Phase 3:  ScaffoldsService()
     # Phase 4:  ProfileManager()          (registers profile.* ; sub-managers register overseer.*)

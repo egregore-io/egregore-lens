@@ -18,9 +18,6 @@ DEFAULT_INSTRUCTIONS = "You are a helpful assistant running inside a desktop app
 LENS_DEFAULT_MAX_TOOL_HOPS: int | None = None
 SCAFFOLD_RUNTIME_INSTRUCTIONS_MARKER = "## How scaffolds work in this runtime"
 
-# Simple per-process agent handle table.  Full hydration LRU cache is TODO(6a).
-_AGENT_HANDLES: dict[str, "LensAgent"] = {}
-
 
 # ---------------------------------------------------------------------------
 # Lens provenance hook (register once per process)
@@ -328,8 +325,6 @@ def build_agent(
 
     lens_agent = LensAgent(egregore_agent, runtime)
 
-    # Stash in module-level handle table (keyed by agent_id).
-    _AGENT_HANDLES[lens_agent.agent_id] = lens_agent
     logger.info(
         "[agent-factory] built agent_id=%s provider=%s scaffolds=%s",
         lens_agent.agent_id,
@@ -339,11 +334,6 @@ def build_agent(
         ),
     )
     return lens_agent
-
-
-def get_agent(agent_id: str) -> "LensAgent | None":
-    """Look up a previously built agent by its egregore agent_id."""
-    return _AGENT_HANDLES.get(agent_id)
 
 
 # ---------------------------------------------------------------------------
@@ -411,30 +401,6 @@ def enqueue_injection(
         return False
     session.enqueue_injection(text, priority)
     return True
-
-
-def get_or_build_agent(
-    provider: str,
-    scaffolds: list[Any] | None = None,
-    instructions: str | None = None,
-    *,
-    agent_id: str | None = None,
-    session_id: str | None = None,
-    session_storage_root: str | Path | None = None,
-    auxiliaries: dict[str, Any] | None = None,
-) -> "LensAgent":
-    """Return a cached agent for ``agent_id`` if it exists, else build one."""
-    if agent_id and agent_id in _AGENT_HANDLES:
-        return _AGENT_HANDLES[agent_id]
-    return build_agent(
-        provider,
-        scaffolds=scaffolds,
-        instructions=instructions,
-        agent_id=agent_id,
-        session_id=session_id,
-        session_storage_root=session_storage_root,
-        auxiliaries=auxiliaries,
-    )
 
 
 # TODO(6a): restore_session (direct_agent.py:1571), save_session (:1500), rewind_to (:1612),

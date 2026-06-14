@@ -22,6 +22,7 @@ from lens.runtime.command import CommandService, register_command
 from lens.schemas import (
     AppendSessionEventArgs,
     ArchiveSessionArgs,
+    ContinueSessionArgs,
     DeleteSessionArgs,
     GetSessionUiHydrationArgs,
     InitArgs,
@@ -198,6 +199,40 @@ class SessionsService(CommandService):
             stopped = True
         runtime_registry.clear_active_task(session_id)
         return StopSendResult(stopped=stopped, task_id=task_name)
+
+    @register_command
+    async def continue_session(
+        self,
+        body: ContinueSessionArgs,
+        app_handle: "AppHandle",
+    ) -> SendStartResult:
+        """Resume the latest user turn that never produced an assistant reply (Play).
+
+        Finds the stalled turn from the durable event stream (D5: the session
+        lane, not the projection) and replays it through ``send_message`` so the
+        turn rides the normal AG-UI path — counters, tool events, autosave, and
+        the active-task guard all apply.  wire: sessions.continue_session
+        """
+        install_frontend_log_handler(app_handle)
+        session_id = body.session_id or self._current_session_id()
+        if not session_id:
+            raise RuntimeError("continue_session requires a session_id")
+        replayable = ui_hydration.latest_replayable_user_turn(self._event_store, str(session_id))
+        if replayable is None:
+            raise RuntimeError("no interrupted user turn to continue for this session")
+        turn_id, content = replayable
+        return await self.send_message(
+            SendArgs(
+                content=content,
+                session_id=str(session_id),
+                render_user_message=False,
+                replay_of_turn_id=turn_id,
+                queue_kind="continue",
+                navigation_epoch=body.navigation_epoch,
+                navigation_client_id=body.navigation_client_id,
+            ),
+            app_handle,
+        )
 
     @register_command
     async def save_session(
@@ -576,83 +611,6 @@ class SessionsService(CommandService):
                 "deleted": True,
             })
         return deleted
-
-    # ------------------------------------------------------------------
-    # Agent-lifecycle commands (phase 6a)
-    # ------------------------------------------------------------------
-
-    @register_command
-    async def send_message(
-        self,
-        body: SendArgs,
-        app_handle: "AppHandle",
-    ) -> SendStartResult:
-        """Kick off one chat turn and stream AG-UI events on the 'agui' channel.
-
-        Returns ``SendStartResult(task_id=...)`` immediately; the actual reply
-        arrives via the 'agui' event channel.  The turn is spawned as an asyncio
-        Task so the IPC dispatcher can return without blocking the UI for the
-        duration of the LLM call.
-
-        wire: sessions.send_message
-        """
-        import asyncio
-        import uuid
-
-        install_frontend_log_handler(app_handle)
-
-        from lens.runtime.egregore_adapter.agent_factory import (
-            get_or_build_agent,
-            _normalise_lens_send_mode,
-        )
-        from lens.runtime.events.emitter import EventEmitter
-
-        # Resolve provider from store; fall back to a sentinel that forces
-        # build_agent to raise early if never initialised.
-        provider: str = self.store.get("provider") or self.store.get("current_provider") or ""
-        session_id: str | None = body.session_id or self._current_session_id()
-
-        task_id = str(uuid.uuid4())
-        mode = _normalise_lens_send_mode(body.mode)
-        thread_id = session_id or task_id
-        run_id = task_id
-
-        # TODO(6a): pull real scaffolds/instructions/auxiliaries from the
-        # session profile store once profile hydration is wired here.
-        lens_agent = get_or_build_agent(provider, session_id=session_id)
-
-        emitter = EventEmitter(app_handle)
-
-        async def _turn() -> None:
-            try:
-                await lens_agent.turns.run(
-                    body.content,
-                    emitter.emit,
-                    thread_id=thread_id,
-                    run_id=run_id,
-                    mode=mode,
-                    session_id=session_id,
-                    queue_priority=body.queue_priority or "normal",
-                    queue_source=body.queue_source or "user",
-                    queue_kind=body.queue_kind or "message",
-                    replay_of_turn_id=body.replay_of_turn_id,
-                )
-            except asyncio.CancelledError:
-                logger.info("[sessions] turn %s cancelled", task_id)
-            except Exception:
-                logger.exception("[sessions] turn %s failed", task_id)
-
-        task = asyncio.create_task(_turn(), name=f"turn:{task_id}")
-        # TODO(6a): stash task in a per-session handle for stop_send / cancel support.
-        self.store[f"active_task:{session_id}"] = task
-
-        logger.info(
-            "[sessions] send_message session=%s task_id=%s mode=%s",
-            session_id,
-            task_id,
-            mode,
-        )
-        return SendStartResult(task_id=task_id)
 
     @register_command
     async def reserve_branch_session(

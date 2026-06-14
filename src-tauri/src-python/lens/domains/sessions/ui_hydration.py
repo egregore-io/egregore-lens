@@ -224,3 +224,43 @@ def get_messages(
     projection = lens_ui_projection_from_artifacts(str(session_id), sessions_root=SESSIONS_ROOT)
     rows = projection.get("chat_rows")
     return [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
+
+
+def latest_replayable_user_turn(
+    store: SessionEventStore,
+    session_id: str,
+) -> tuple[str, str] | None:
+    """Return ``(turn_id, content)`` of the newest user turn that never produced
+    an assistant message — the turn the Play button should continue.
+
+    Derived from the durable UI event stream (not chat rows): the Play button
+    continues the actual session lane, not whatever the current projection shows.
+    Returns ``None`` when every user turn already has an assistant reply.
+    """
+    events = store.list_after(str(session_id), after_seq=0, limit=20000)
+    if not events:
+        return None
+
+    turn_order: list[str] = []
+    turns: dict[str, dict[str, Any]] = {}
+    for event in events:
+        turn_id = event.turn_id or event.event_id
+        if turn_id not in turns:
+            turns[turn_id] = {"user_content": None, "has_assistant": False}
+            turn_order.append(turn_id)
+        record = turns[turn_id]
+        if event.kind == "user_message":
+            message = event.payload.get("message") if isinstance(event.payload, dict) else None
+            if isinstance(message, dict):
+                content = message.get("content")
+                if isinstance(content, str) and content.strip():
+                    record["user_content"] = content
+        elif event.kind == "assistant_message":
+            record["has_assistant"] = True
+
+    for turn_id in reversed(turn_order):
+        record = turns[turn_id]
+        content = record.get("user_content")
+        if isinstance(content, str) and content.strip() and not record.get("has_assistant"):
+            return turn_id, content
+    return None

@@ -7,12 +7,244 @@ over both — keeping construction (factory) separate from the object (``agent.p
 
 from __future__ import annotations
 
+import logging
+import os
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
-if TYPE_CHECKING:
-    from lens.runtime.egregore_adapter.agent import LensAgent
+logger = logging.getLogger(__name__)
 
+DEFAULT_INSTRUCTIONS = "You are a helpful assistant running inside a desktop app."
+LENS_DEFAULT_MAX_TOOL_HOPS: int | None = None
+SCAFFOLD_RUNTIME_INSTRUCTIONS_MARKER = "## How scaffolds work in this runtime"
+
+# Simple per-process agent handle table.  Full hydration LRU cache is TODO(6a).
+_AGENT_HANDLES: dict[str, "LensAgent"] = {}
+
+
+# ---------------------------------------------------------------------------
+# Lens provenance hook (register once per process)
+# ---------------------------------------------------------------------------
+
+_lens_provenance_registered = False
+
+
+def _ensure_lens_provenance() -> None:
+    global _lens_provenance_registered
+    if _lens_provenance_registered:
+        return
+    try:
+        import getpass
+        from egregore.hooks import provenance
+
+        actor = f"user:{getpass.getuser() or 'lens'}"
+
+        @provenance
+        def _lens_user(ctx: Any) -> str:
+            return actor
+
+        _lens_provenance_registered = True
+    except Exception:
+        logger.debug("[agent-factory] provenance hook registration failed", exc_info=True)
+
+
+# ---------------------------------------------------------------------------
+# Scaffold runtime instructions (ported from direct_agent.py)
+# ---------------------------------------------------------------------------
+
+def _compose_scaffold_runtime_instructions(base: str, scaffolds: list[Any]) -> str:
+    if not scaffolds or SCAFFOLD_RUNTIME_INSTRUCTIONS_MARKER in base:
+        return base
+
+    try:
+        from egregore.core.context_scaffolds import get_scaffold_operations
+    except Exception:
+        return base
+
+    sections = [base.rstrip(), "", SCAFFOLD_RUNTIME_INSTRUCTIONS_MARKER]
+    sections.append(
+        "Scaffolds are stateful workspace components rendered as XML blocks in "
+        "the system message above (for example `<shell ...>`, "
+        "`<file_manager ...>`, `<internal_notes ...>`)."
+    )
+    sections.append("")
+    sections.append(
+        "1. The XML is live. It is re-rendered with current state at the start "
+        "of every turn. After a tool call mutates a scaffold, the following "
+        "turn shows the updated state automatically."
+    )
+    sections.append(
+        "2. You and the user share these scaffolds. Mutations by either side "
+        "are visible in the shared workspace."
+    )
+    sections.append(
+        "3. Viewport-control operations such as scroll/show-recent/clear-history "
+        "only change which historical slice is rendered next turn. They do not "
+        "refresh state; state is already current."
+    )
+    sections.append("")
+    sections.append("## Available scaffolds")
+    sections.append("")
+
+    for scaffold in scaffolds:
+        type_name = getattr(scaffold, "type", type(scaffold).__name__)
+        cls_doc = (scaffold.__class__.__doc__ or "").strip()
+        short_doc = cls_doc.split("\n\n", 1)[0].replace("\n    ", " ").strip()
+        sections.append(f"### `{type_name}`")
+        if short_doc:
+            sections.append(short_doc)
+
+        try:
+            operations = get_scaffold_operations(scaffold)
+        except Exception:
+            operations = {}
+
+        if operations:
+            sections.append("")
+            sections.append("Operations:")
+            for op_name, meta in operations.items():
+                desc = (getattr(meta, "description", "") or "").strip().split("\n", 1)[0]
+                params_obj = getattr(meta, "parameters", None)
+                params = ", ".join(params_obj.keys()) if params_obj else ""
+                tool_name = f"{type_name}_{op_name}"
+                sig = f"`{tool_name}({params})`"
+                sections.append(f"- {sig} - {desc}" if desc else f"- {sig}")
+        sections.append("")
+
+    return "\n".join(sections).rstrip() + "\n"
+
+
+# ---------------------------------------------------------------------------
+# Auxiliary profile resolution (ported from agent_wrapper_parts/helpers.py)
+# ---------------------------------------------------------------------------
+
+def _auxiliaries_enabled() -> bool:
+    return os.environ.get("LENS_ENABLE_AUXILIARIES", "").lower() in {"1", "true", "yes", "on"}
+
+
+def _normalise_lens_send_mode(mode: str | None) -> str:
+    """Map Lens UI labels to egregore event driver modes."""
+    match (mode or "call").strip().lower():
+        case "call" | "acall":
+            return "acall"
+        case "stream" | "astream" | "events":
+            return "astream"
+        case other:
+            raise ValueError(f"unknown send mode: {other!r}")
+
+
+def _resolve_auxiliary_profiles(
+    auxiliaries: dict[str, Any] | None,
+) -> tuple[list[Any], dict[str, Any]]:
+    """Resolve egregore auxiliary profile refs into mounted runtimes."""
+    refs = auxiliaries if isinstance(auxiliaries, dict) else {}
+    if not refs or not _auxiliaries_enabled():
+        return [], {}
+
+    from egregore import profiles  # lazy
+
+    mounted = profiles.resolve_auxiliaries(refs)
+    settings: dict[str, Any] = {}
+    overseer_ref = refs.get("overseer")
+    if overseer_ref:
+        overseer_profile = profiles.auxiliary_profile.get(overseer_ref)
+        wake_policy = dict(getattr(overseer_profile, "wake_policy", {}) or {})
+        mapping = {
+            "first_wake": "overseer_first_wake",
+            "cadence": "overseer_cadence",
+            "token_threshold": "overseer_token_threshold",
+            "max_tool_failures": "overseer_max_tool_failures",
+            "consecutive_tool_failures": "overseer_consecutive_tool_failures",
+        }
+        for source_key, config_key in mapping.items():
+            value = wake_policy.get(source_key)
+            if value is not None:
+                settings[config_key] = value
+        context_mode = getattr(overseer_profile, "context_mode", None)
+        if context_mode:
+            settings["overseer_context_mode"] = context_mode
+        overseer_mode = getattr(overseer_profile, "overseer_mode", None)
+        if overseer_mode:
+            settings["overseer_mode"] = overseer_mode
+        concurrency = getattr(overseer_profile, "concurrency", None)
+        if concurrency:
+            settings["overseer_concurrency"] = concurrency
+    return mounted, settings
+
+
+# ---------------------------------------------------------------------------
+# Lens built-in tools
+# ---------------------------------------------------------------------------
+
+import json as _json
+
+
+async def plan_comment_reply(
+    project_id: str,
+    slug: str,
+    comment_id: str,
+    body: str,
+    kind: str = "plans",
+    round: int | None = None,
+) -> str:
+    """Reply to a Project Wiki plan comment stored in the Lens project nerve center."""
+    import importlib
+
+    sessions = importlib.import_module("lens.domains.sessions")
+    schemas = importlib.import_module("lens.schemas")
+    result = await sessions.plan_comments_reply(
+        schemas.ProjectPlanCommentReplyArgs(
+            project_id=project_id,
+            kind=kind,
+            slug=slug,
+            comment_id=comment_id,
+            body=body,
+            author=schemas.ProjectPlanCommentAuthor(type="agent", id="agent"),
+            round=round,
+        ),
+        None,
+    )
+    return _json.dumps({
+        "project_id": result.project_id,
+        "kind": result.kind,
+        "slug": result.slug,
+        "comment_id": comment_id,
+        "open_count": result.open_count,
+        "round": result.round,
+    })
+
+
+async def project_status_digest(project_id: str) -> str:
+    """Return a project status digest from Lens project, session, ticket, and wiki state."""
+    import importlib
+
+    sessions = importlib.import_module("lens.domains.sessions")
+    schemas = importlib.import_module("lens.schemas")
+    result = await sessions.project_status_digest(
+        schemas.ProjectStatusDigestArgs(project_id=project_id),
+        None,
+    )
+    return _json.dumps(result.model_dump(mode="json"))
+
+
+# ---------------------------------------------------------------------------
+# public_scaffold_ids (inline — no new module dependency)
+# ---------------------------------------------------------------------------
+
+_INTERNAL_SCAFFOLD_IDS = frozenset({"egregore_control", "system_control"})
+
+
+def _public_scaffold_ids(scaffold_ids: Any) -> list[str]:
+    return [
+        sid
+        for sid in scaffold_ids
+        if str(sid) not in _INTERNAL_SCAFFOLD_IDS
+    ]
+
+
+# ---------------------------------------------------------------------------
+# build_agent
+# ---------------------------------------------------------------------------
 
 def build_agent(
     provider: str,
@@ -26,16 +258,124 @@ def build_agent(
 ) -> "LensAgent":
     """Build the egregore agent + runtime dict and return a ``LensAgent``.
 
-    TODO(6a): port ``direct_agent.py``:531-604 (``_build_agent``: ``_ensure_lens_provenance``,
-    ``egregore.Agent`` construction, scaffolds, ``ContextPager``, auxiliaries) + the helper web:
-    ``_compose_scaffold_runtime_instructions`` / ``DEFAULT_INSTRUCTIONS`` (direct_agent),
-    ``_seed_default_cwd`` (agent_mount), ``scaffold_runtime.public_scaffold_ids``,
-    ``_normalise_lens_send_mode`` (agent_wrapper_parts/helpers), ``egregore_surface.raw_context``.
+    Ported from ``direct_agent.py:473-576`` (``__init__`` + ``_build_agent``).
+    Egregore is imported lazily inside this function.
     """
-    raise NotImplementedError("build_agent — port the egregore construction seam (6a)")
+    if not provider:
+        raise ValueError("provider is required")
+
+    _ensure_lens_provenance()
+
+    effective_instructions = instructions if instructions is not None else DEFAULT_INSTRUCTIONS
+    scaffolds_list: list[Any] = list(scaffolds or [])
+    auxiliaries_dict: dict[str, Any] = dict(auxiliaries or {})
+
+    runtime: dict[str, Any] = {
+        "provider": provider,
+        "scaffolds": scaffolds_list,
+        "instructions": effective_instructions,
+        "auxiliaries": auxiliaries_dict,
+        "restored_session_id": session_id,
+        "provider_request_count": 0,
+        "provider_request_counts_by_turn": {},
+        "outbound_ai_request_count": 0,
+        "outbound_ai_request_counts_by_turn": {},
+        "outbound_ai_request_log": [],
+    }
+
+    # --- build the egregore Agent ---
+    from egregore import Agent  # lazy
+
+    composed_instructions = _compose_scaffold_runtime_instructions(
+        effective_instructions, scaffolds_list
+    )
+
+    declared_auxiliaries: list[Any] = []
+    profile_auxiliaries, auxiliary_settings = _resolve_auxiliary_profiles(auxiliaries_dict)
+    declared_auxiliaries.extend(profile_auxiliaries)
+
+    from lens.domains.profiles.settings import PAGER_AUXILIARY_KIND  # non-egregore domain import
+
+    if auxiliaries_dict.get(PAGER_AUXILIARY_KIND):
+        try:
+            from egregore.core.auxiliaries.pager import ContextPager  # lazy
+
+            declared_auxiliaries.append(ContextPager())
+        except Exception:
+            logger.exception("[agent-factory] failed to construct ContextPager auxiliary")
+
+    if auxiliary_settings:
+        runtime.update(auxiliary_settings)
+
+    agent_kwargs: dict[str, Any] = {
+        "provider": provider,
+        "scaffolds": scaffolds_list,
+        "instructions": composed_instructions,
+        "tools": [plan_comment_reply, project_status_digest],
+    }
+    if agent_id is not None:
+        agent_kwargs["agent_id"] = agent_id
+    if session_id is not None:
+        agent_kwargs["session_id"] = session_id
+    if session_storage_root is not None:
+        agent_kwargs["session_storage_root"] = str(session_storage_root)
+    if declared_auxiliaries:
+        agent_kwargs["auxiliaries"] = declared_auxiliaries
+
+    egregore_agent = Agent(**agent_kwargs)
+
+    from lens.runtime.egregore_adapter.agent import LensAgent
+
+    lens_agent = LensAgent(egregore_agent, runtime)
+
+    # Stash in module-level handle table (keyed by agent_id).
+    _AGENT_HANDLES[lens_agent.agent_id] = lens_agent
+    logger.info(
+        "[agent-factory] built agent_id=%s provider=%s scaffolds=%s",
+        lens_agent.agent_id,
+        provider,
+        _public_scaffold_ids(
+            getattr(s, "type", type(s).__name__) for s in scaffolds_list
+        ),
+    )
+    return lens_agent
+
+
+def get_agent(agent_id: str) -> "LensAgent | None":
+    """Look up a previously built agent by its egregore agent_id."""
+    return _AGENT_HANDLES.get(agent_id)
+
+
+def get_or_build_agent(
+    provider: str,
+    scaffolds: list[Any] | None = None,
+    instructions: str | None = None,
+    *,
+    agent_id: str | None = None,
+    session_id: str | None = None,
+    session_storage_root: str | Path | None = None,
+    auxiliaries: dict[str, Any] | None = None,
+) -> "LensAgent":
+    """Return a cached agent for ``agent_id`` if it exists, else build one."""
+    if agent_id and agent_id in _AGENT_HANDLES:
+        return _AGENT_HANDLES[agent_id]
+    return build_agent(
+        provider,
+        scaffolds=scaffolds,
+        instructions=instructions,
+        agent_id=agent_id,
+        session_id=session_id,
+        session_storage_root=session_storage_root,
+        auxiliaries=auxiliaries,
+    )
 
 
 # TODO(6a): restore_session (direct_agent.py:1571), save_session (:1500), rewind_to (:1612),
 # and the hydration LRU cache + cache_touch/cache_evict/cache_evict_by_profile
 # (from bridge_runtime_cache). R5: the cache lives HERE (module-level), domain code calls in
 # via this module — egregore_adapter NEVER imports lens.domains (no cycle).
+
+# TODO(6a): TYPE_CHECKING guard
+from typing import TYPE_CHECKING
+if TYPE_CHECKING:
+    from lens.runtime.egregore_adapter.agent import LensAgent

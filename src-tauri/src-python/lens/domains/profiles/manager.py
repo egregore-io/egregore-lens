@@ -28,7 +28,9 @@ from lens.domains.profiles.store import ProfileStore
 from lens.log_bridge import install_frontend_log_handler
 from lens.runtime.command import CommandService, register_command
 from lens.schemas import (
+    ApplyProfileArgs,
     GetProfileArgs,
+    InitResult,
     ProfileBundle,
     ProfileListResult,
     ProfileMeta,
@@ -102,3 +104,63 @@ class ProfileManager(CommandService):
         self._store.write_profile(body.profile_id, profile)
         emit_change(app_handle, "profiles_changed", {"id": body.profile_id})
         return profile_to_meta(profile)
+
+    @register_command
+    async def apply_profile(self, body: ApplyProfileArgs, app_handle: "AppHandle") -> InitResult:
+        """Make a saved profile active — dynamically.
+
+        Sets the new-chat default and, when the target session already has a live
+        agent, pushes the profile's provider / instructions / settings into that
+        agent's config so it consumes them on its next request — no rebuild, no
+        eviction. Scaffolds are registered at build time and are NOT live-mutated
+        here; a profile's scaffold set takes effect when a fresh agent is built
+        (new chat / new session).  wire: profile.apply_profile
+        """
+        install_frontend_log_handler(app_handle)
+        from lens.runtime.egregore_adapter import runtime_registry
+
+        profile_id = str(body.profile_id or "").strip()
+        if not profile_id:
+            raise RuntimeError("apply_profile requires a profile_id")
+        if profile_id.startswith("current:"):
+            raise NotImplementedError(
+                "current: profile refs resolve through the Phase 6 execution seam"
+            )
+        bundle = self._store.read_profile(profile_id)
+        if bundle is None:
+            raise RuntimeError(f"profile not found: {profile_id}")
+        bundle = normalise_profile_bundle(profile_id, bundle, self._store.read_scaffold_profile)
+
+        # New-chat default: a not-yet-live session builds from this on its next send
+        # (provider + scaffolds + instructions all come from the bundle then).
+        self.store["active_profile_id"] = profile_id
+
+        # Live session: push the dynamic fields into the running agent. Scaffolds are
+        # left as registered (Earl: scaffolds are registered, not live-mutated).
+        session_id = body.session_id
+        agent = runtime_registry.agent_for(session_id) if session_id else None
+        if agent is not None:
+            live = {"provider": bundle.get("provider")}
+            if bundle.get("instructions") is not None:
+                live["instructions"] = bundle.get("instructions")
+            agent_settings = bundle.get("agent_settings")
+            if isinstance(agent_settings, dict):
+                live.update(agent_settings)
+            agent.settings.update(live)
+
+        emit_change(app_handle, "profiles_changed", {"id": profile_id, "session_id": session_id})
+        scaffolds = [
+            s if isinstance(s, str) else str(s.get("type") or s.get("id") or s)
+            for s in (bundle.get("scaffolds") or [])
+        ]
+        return InitResult(
+            agent_id=str(getattr(agent, "agent_id", "") or ""),
+            provider=str(bundle.get("provider") or ""),
+            scaffolds=scaffolds,
+            snapshot={},  # live state arrives via bus_relay, not a re-derived snapshot
+            session_id=session_id,
+            active_task_id=None,
+            running=bool(session_id and runtime_registry.active_task(session_id) is not None),
+            profile_id=profile_id,
+            profile_bundle=bundle,
+        )

@@ -25,7 +25,9 @@ class Settings:
         lens = self._lens
         cfg = lens._agent.config
         return {
-            "provider": cfg.provider,
+            # runtime["provider"] is lens's authoritative live value (kept in sync on
+            # provider switch); egregore's model surface is the agent-side authority.
+            "provider": lens.runtime["provider"],
             "scaffolds": lens.scaffold_types,
             "instructions": lens.runtime["instructions"],
             "max_tool_executions": cfg.max_tool_executions,
@@ -58,7 +60,14 @@ class Settings:
         for key, value in updates.items():
             if key not in lens.SETTINGS_FIELDS:
                 continue
-            if key == "instructions":
+            if key == "provider":
+                # Live model/provider switch — the running agent consumes it on its
+                # next request (no rebuild). Mirrors Agent.__init__'s configure call:
+                # the combined "provider:model" string as the first positional.
+                if value:
+                    lens._agent.configure_model_surface(str(value))
+                    lens.runtime["provider"] = str(value)
+            elif key == "instructions":
                 lens.runtime["instructions"] = value or DEFAULT_INSTRUCTIONS
                 lens._agent.config.set(
                     "instructions",

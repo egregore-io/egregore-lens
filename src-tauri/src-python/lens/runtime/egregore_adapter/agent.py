@@ -33,6 +33,7 @@ class LensAgent:
 
     #: The settings keys ``Settings.update`` will apply (the rest are read-only/derived).
     SETTINGS_FIELDS: tuple[str, ...] = (
+        "provider",
         "instructions",
         "max_tool_executions",
         "max_tool_hops",

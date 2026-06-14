@@ -10,7 +10,7 @@ from __future__ import annotations
 import logging
 import os
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 logger = logging.getLogger(__name__)
 
@@ -269,7 +269,7 @@ def build_agent(
     declared_auxiliaries: list[Any] = []
     declared_auxiliaries.extend(_resolve_auxiliary_profiles(auxiliaries_dict))
 
-    from lens.domains.profiles.settings import PAGER_AUXILIARY_KIND  # non-egregore domain import
+    from lens.auxiliary_kinds import PAGER_AUXILIARY_KIND
 
     if auxiliaries_dict.get(PAGER_AUXILIARY_KIND):
         try:
@@ -437,12 +437,5 @@ def rewind_session(
     return record
 
 
-# TODO(6a): restore_session (direct_agent.py:1571), save_session (:1500),
-# and the hydration LRU cache + cache_touch/cache_evict/cache_evict_by_profile
-# (from bridge_runtime_cache). R5: the cache lives HERE (module-level), domain code calls in
-# via this module — egregore_adapter NEVER imports lens.domains (no cycle).
-
-# TODO(6a): TYPE_CHECKING guard
-from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from lens.runtime.egregore_adapter.agent import LensAgent

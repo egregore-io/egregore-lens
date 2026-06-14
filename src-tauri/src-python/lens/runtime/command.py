@@ -164,7 +164,7 @@ async def dispatch(name: str, args: dict[str, Any], app_handle: Any) -> Any:
     return result
 
 
-# --- ipc wrapping (ported from the old commands/__init__.py::register_command_wrappers) ---
+# --- ipc wrapping (ported from the old command-wrapper registration) ---
 
 
 def _ipc_wrap(wire: str, impl: Callable) -> Callable:

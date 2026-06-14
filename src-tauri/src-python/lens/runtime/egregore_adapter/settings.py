@@ -42,10 +42,34 @@ class Settings:
         }
 
     def update(self, updates: dict[str, Any]) -> dict[str, Any]:
-        """Apply mutable settings (port of ``direct_agent.update_settings``:1327).
+        """Apply mutable settings to the live agent (port of ``direct_agent.update_settings``:1327).
 
-        TODO(6a): needs ``_compose_scaffold_runtime_instructions`` +
-        ``DEFAULT_INSTRUCTIONS`` / ``LENS_DEFAULT_MAX_TOOL_HOPS`` — lands with the
-        ``agent_factory`` helper-web port. Returns ``self.get()`` once implemented.
+        Only ``LensAgent.SETTINGS_FIELDS`` keys are applied; the rest are ignored.
+        ``instructions`` recomposes the scaffold-runtime block; ``auxiliaries`` is a
+        runtime-dict field; everything else goes to ``agent.config.set``.
         """
-        raise NotImplementedError("Settings.update — port with the agent_factory helper web (6a)")
+        from lens.runtime.egregore_adapter.agent_factory import (
+            DEFAULT_INSTRUCTIONS,
+            LENS_DEFAULT_MAX_TOOL_HOPS,
+            _compose_scaffold_runtime_instructions,
+        )
+
+        lens = self._lens
+        for key, value in updates.items():
+            if key not in lens.SETTINGS_FIELDS:
+                continue
+            if key == "instructions":
+                lens.runtime["instructions"] = value or DEFAULT_INSTRUCTIONS
+                lens._agent.config.set(
+                    "instructions",
+                    _compose_scaffold_runtime_instructions(
+                        lens.runtime["instructions"], lens.runtime["scaffolds"]
+                    ),
+                )
+            elif key == "max_tool_hops" and value in (None, "", "default"):
+                lens._agent.config.set(key, LENS_DEFAULT_MAX_TOOL_HOPS)
+            elif key == "auxiliaries":
+                lens.runtime["auxiliaries"] = dict(value or {}) if isinstance(value, dict) else {}
+            else:
+                lens._agent.config.set(key, value)
+        return self.get()

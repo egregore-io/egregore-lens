@@ -66,3 +66,19 @@ def test_model_catalog_importable():
     from lens.runtime.egregore_adapter import model_catalog
 
     assert callable(model_catalog.build_catalog)
+
+
+def test_settings_update_applies_to_config():
+    from types import SimpleNamespace
+
+    sets: dict = {}
+    cfg = SimpleNamespace(
+        provider="openai", max_tool_executions=10, max_tool_hops=4, tool_retention="all",
+        token_budget=None, reasoning=False, reasoning_effort="auto", api_call_delay=0.0,
+        tool_wait_escalation=False, set=lambda k, v: sets.__setitem__(k, v),
+    )
+    lens = LensAgent(SimpleNamespace(agent_id="a1", config=cfg), _runtime())
+    lens.settings.update({"max_tool_executions": 99, "auxiliaries": {"pager": "pager"}, "ignored": 1})
+    assert sets["max_tool_executions"] == 99       # config field → agent.config.set
+    assert lens.runtime["auxiliaries"] == {"pager": "pager"}  # runtime-dict field
+    assert "ignored" not in sets                   # non-SETTINGS_FIELDS key skipped

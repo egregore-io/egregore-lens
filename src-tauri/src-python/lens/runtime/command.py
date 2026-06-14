@@ -74,6 +74,86 @@ def to_pytauri(commands: Any) -> Any:
     return commands
 
 
+# --- frontend-name resolution + python-side dispatch ------------------------
+# Shared by every PYTHON-side transport (electron bridge, mcp, tests). The Tauri
+# build dispatches through pytauri's Rust handler instead, but the NAME problem is
+# shared: the frontend still sends bare/old command names (``new_session``,
+# ``list_scaffolds``) while wires are namespaced (``sessions.new_session``,
+# ``scaffolds.list``). Settle that contract here, once, not per-transport.
+
+#: Transitional rename map (migration renames only); other commands map by their
+#: unique method name. Goal end-state: the frontend sends wire names and this empties.
+_RENAME_ALIASES: dict[str, str] = {
+    "list_scaffolds": "scaffolds.list",
+    "list_providers": "scaffolds.providers",
+    "list_profiles": "profile.list",
+    "get_profile": "profile.get",
+    "rename_profile": "profile.rename",
+    "index_display_shape": "display_shape.index",
+    "get_display_window": "display_shape.window",
+    "record_layout_measurements": "display_shape.measure",
+    "hydrate_pact_viewport": "display_shape.hydrate",
+}
+
+_NAME_INDEX: dict[str, str] = {}
+_NAME_INDEX_SIZE = -1
+
+
+def _name_index() -> dict[str, str]:
+    """frontend command name -> wire. Rebuilt only when the registry grows."""
+    global _NAME_INDEX, _NAME_INDEX_SIZE
+    if _NAME_INDEX_SIZE == len(_REGISTRY):
+        return _NAME_INDEX
+    index: dict[str, str] = {}
+    by_method: dict[str, list[str]] = {}
+    for wire in _REGISTRY:
+        index[wire] = wire  # namespaced names dispatch directly
+        by_method.setdefault(wire.split(".", 1)[1], []).append(wire)
+    for method, wires in by_method.items():
+        if len(wires) == 1:
+            index.setdefault(method, wires[0])  # unique bare method name
+    for old, new in _RENAME_ALIASES.items():
+        if new in _REGISTRY:
+            index[old] = new
+    _NAME_INDEX, _NAME_INDEX_SIZE = index, len(_REGISTRY)
+    return index
+
+
+def resolve_wire(name: str) -> str:
+    """Resolve a frontend command name (bare/old/namespaced) to a registry wire."""
+    wire = _name_index().get(name)
+    if wire is None or wire not in _REGISTRY:
+        raise KeyError(f"unknown command {name!r}")
+    return wire
+
+
+def _kwargs_for(fn: Callable, args: dict[str, Any], app_handle: Any) -> dict[str, Any]:
+    """Build the IPC-wrapped callable's kwargs from raw invoke args: the normalized
+    ``body`` param becomes its request schema, ``app_handle`` is passed through."""
+    kwargs: dict[str, Any] = {}
+    signature = getattr(fn, "__signature__", None) or inspect.signature(fn)
+    for pname, param in signature.parameters.items():
+        if pname == "app_handle":
+            kwargs["app_handle"] = app_handle
+        elif pname == "body":
+            annotation = param.annotation
+            kwargs["body"] = (
+                annotation(**args)
+                if isinstance(annotation, type) and issubclass(annotation, BaseModel)
+                else args
+            )
+    return kwargs
+
+
+async def dispatch(name: str, args: dict[str, Any], app_handle: Any) -> Any:
+    """Run a command by frontend name with raw args. The canonical python-side entry."""
+    fn = _REGISTRY[resolve_wire(name)]
+    result = fn(**_kwargs_for(fn, args, app_handle))
+    if inspect.isawaitable(result):
+        result = await result
+    return result
+
+
 # --- ipc wrapping (ported from the old commands/__init__.py::register_command_wrappers) ---
 
 

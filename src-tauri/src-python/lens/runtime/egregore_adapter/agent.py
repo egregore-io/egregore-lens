@@ -18,6 +18,7 @@ to ``LensAgent``. Egregore is imported lazily and only inside ``egregore_adapter
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -115,3 +116,45 @@ class LensAgent:
     @property
     def outbound_ai_request_count(self) -> int:
         return int(self.runtime["outbound_ai_request_count"] or 0)
+
+    # -- workspace + counters (ported from direct_agent) ----------------------
+    def set_workspace_cwd(self, cwd: str) -> None:
+        try:
+            abs_cwd = str(Path(cwd).expanduser().resolve())
+        except Exception:
+            abs_cwd = str(cwd)
+        self._agent.state.store["cwd"] = abs_cwd
+        for scaffold in self.runtime["scaffolds"]:
+            if getattr(scaffold, "type", None) != "shell":
+                continue
+            state = getattr(scaffold, "state", None)
+            if state is not None:
+                for attr in ("current_directory", "cwd"):
+                    if hasattr(state, attr):
+                        setattr(state, attr, abs_cwd)
+
+    def provider_request_count_for_turn(self, turn_id: str | None) -> int:
+        if not turn_id:
+            return 0
+        return int(self.runtime["provider_request_counts_by_turn"].get(turn_id, 0))
+
+    def outbound_ai_request_count_for_turn(self, turn_id: str | None) -> int:
+        if not turn_id:
+            return 0
+        return int(self.runtime["outbound_ai_request_counts_by_turn"].get(turn_id, 0))
+
+    def provider_request_counters(self) -> dict[str, Any]:
+        return {
+            "provider_request_count": self.provider_request_count,
+            "provider_request_counts_by_turn": dict(self.runtime["provider_request_counts_by_turn"]),
+            "outbound_ai_request_count": self.outbound_ai_request_count,
+            "outbound_ai_request_counts_by_turn": dict(self.runtime["outbound_ai_request_counts_by_turn"]),
+            "outbound_ai_request_log": list(self.runtime["outbound_ai_request_log"]),
+        }
+
+    def restore_provider_request_counters(self, meta: dict[str, Any]) -> None:
+        self.runtime["provider_request_count"] = int(meta.get("provider_request_count") or 0)
+        self.runtime["provider_request_counts_by_turn"] = dict(meta.get("provider_request_counts_by_turn") or {})
+        self.runtime["outbound_ai_request_count"] = int(meta.get("outbound_ai_request_count") or 0)
+        self.runtime["outbound_ai_request_counts_by_turn"] = dict(meta.get("outbound_ai_request_counts_by_turn") or {})
+        self.runtime["outbound_ai_request_log"] = list(meta.get("outbound_ai_request_log") or [])

@@ -346,6 +346,49 @@ def get_agent(agent_id: str) -> "LensAgent | None":
     return _AGENT_HANDLES.get(agent_id)
 
 
+# ---------------------------------------------------------------------------
+# Session store — CONSUME egregore's RuntimeSessions (do not re-implement)
+# egregore owns pact persistence (write-through) + state stores; lens just
+# flushes / resumes via resolve_sessions. See cleanup-tracker REFRAME.
+# ---------------------------------------------------------------------------
+
+def flush_session(session_id: str, *, appspace_name: str | None = None) -> None:
+    """Flush egregore's RuntimeSession (scaffold + per-agent state snapshots).
+
+    The conversation pact is already write-through during ``send``; this flushes the
+    runtime-state snapshots. No-op if the session isn't live.
+    """
+    import lens.appspace as appspace
+    from egregore.core.appspace.sessions import resolve_sessions
+
+    name = appspace_name or getattr(appspace, "APPSPACE_NAME", "lens")
+    session = resolve_sessions(name).get(str(session_id))
+    if session is not None:
+        session.save()
+
+
+def resume_session(
+    session_id: str,
+    lens_agent: "LensAgent",
+    *,
+    storage_root: Any = None,
+    appspace_name: str | None = None,
+) -> None:
+    """Resume + bind egregore's RuntimeSession (reopens the pact ``from_file``).
+
+    egregore owns the pact resume + state restore; lens hands it the freshly-built agent.
+    """
+    import lens.appspace as appspace
+    from egregore.core.appspace.sessions import resolve_sessions
+
+    name = appspace_name or getattr(appspace, "APPSPACE_NAME", "lens")
+    resolve_sessions(name).get_or_create(
+        session_id=str(session_id),
+        agent=lens_agent._agent,
+        storage_root=storage_root,
+    )
+
+
 def get_or_build_agent(
     provider: str,
     scaffolds: list[Any] | None = None,

@@ -38,6 +38,9 @@ from lens.schemas import (
     SendStartResult,
     StopSendArgs,
     StopSendResult,
+    LoadSessionArgs,
+    SaveSessionArgs,
+    SaveSessionResult,
     SessionDetailsArgs,
     SessionDetailsResult,
     SessionEventsResult,
@@ -192,6 +195,108 @@ class SessionsService(CommandService):
             stopped = True
         runtime_registry.clear_active_task(session_id)
         return StopSendResult(stopped=stopped, task_id=task_name)
+
+    @register_command
+    async def save_session(
+        self,
+        body: SaveSessionArgs,
+        app_handle: "AppHandle",
+    ) -> SaveSessionResult:
+        """Flush egregore's RuntimeSession + persist lens session metadata.
+
+        egregore owns the pact (write-through) + runtime-state stores, so saving is a
+        flush + writing lens's own session→profile mapping (provider/scaffolds) + title —
+        NOT re-persisting egregore state.  wire: sessions.save_session
+        """
+        import json
+        import time
+
+        from lens.appspace import SESSIONS_ROOT
+        from lens.runtime.egregore_adapter import agent_factory, runtime_registry
+
+        install_frontend_log_handler(app_handle)
+        session_id = body.session_id or self._current_session_id()
+        if not session_id:
+            raise RuntimeError("save_session requires a session_id")
+        agent_factory.flush_session(str(session_id))  # consume: egregore flushes scaffold/state
+
+        session_dir = SESSIONS_ROOT / str(session_id)
+        session_dir.mkdir(parents=True, exist_ok=True)
+        meta_path = session_dir / "meta.json"
+        meta: dict[str, Any] = {}
+        if meta_path.exists():
+            try:
+                meta = json.loads(meta_path.read_text())
+            except Exception:
+                meta = {}
+        agent = runtime_registry.agent_for(session_id)
+        if agent is not None:
+            meta["provider"] = agent.provider
+            meta["scaffolds"] = agent.scaffold_types
+            meta["instructions"] = agent.runtime["instructions"]
+        now = int(time.time() * 1000)
+        meta.setdefault("created_at", now)
+        meta["updated_at"] = now
+        if body.title is not None:
+            meta["title"] = body.title
+        meta.setdefault("title", "New session")
+        meta_path.write_text(json.dumps(meta, indent=2))
+        emit_change(app_handle, "sessions_changed", {"id": str(session_id)})
+        return SaveSessionResult(
+            session_id=str(session_id),
+            meta=session_admin._meta_to_model(str(session_id), meta),
+        )
+
+    @register_command
+    async def load_session(
+        self,
+        body: LoadSessionArgs,
+        app_handle: "AppHandle",
+    ) -> InitResult:
+        """Resume a saved session: build the agent from its lens meta, let egregore reopen the pact.
+
+        egregore's ``RuntimeSessions.get_or_create`` reopens the pact ``from_file`` + restores
+        state; lens just rebuilds the agent (provider/scaffolds from its session meta) and binds it.
+        wire: sessions.load_session
+        """
+        import json
+
+        from lens.appspace import SESSIONS_ROOT
+        from lens.domains.scaffolds.registry import _instantiate_scaffolds
+        from lens.runtime.egregore_adapter import agent_factory, runtime_registry
+
+        install_frontend_log_handler(app_handle)
+        session_id = str(body.session_id)
+        self.store["current_session_id"] = session_id
+
+        agent = runtime_registry.agent_for(session_id)
+        if agent is None:
+            meta_path = SESSIONS_ROOT / session_id / "meta.json"
+            if not meta_path.exists():
+                raise RuntimeError(f"session not found: {session_id}")
+            meta = json.loads(meta_path.read_text())
+            provider = meta.get("provider")
+            if not provider or provider == "?":
+                raise RuntimeError(f"session {session_id!r} has no provider to rebuild from")
+            scaffolds = _instantiate_scaffolds(list(meta.get("scaffolds") or []), session_id=session_id)
+            agent = agent_factory.build_agent(
+                str(provider),
+                scaffolds=scaffolds,
+                instructions=meta.get("instructions"),
+                session_id=session_id,
+                session_storage_root=SESSIONS_ROOT,
+            )
+            agent_factory.resume_session(session_id, agent, storage_root=SESSIONS_ROOT)
+            runtime_registry.bind_agent(session_id, agent)
+
+        return InitResult(
+            agent_id=agent.agent_id,
+            provider=agent.provider,
+            scaffolds=agent.scaffold_types,
+            snapshot={},
+            session_id=session_id,
+            running=False,
+        )
 
     # ------------------------------------------------------------------
     # Event store commands

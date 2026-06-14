@@ -1,12 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import {
   ArrowUp,
+  Brain,
   ChevronDown,
   Glasses,
   Mic,
+  Paperclip,
   Plus,
   Search,
   Square,
+  Wrench,
 } from "lucide-react";
 import {
   Button,
@@ -39,6 +42,38 @@ import type { ReasoningEffort } from "@/ports";
   //   - slim:    single-row pill — + | input | model · mic · send. Used by
   //     the floating chat overlay where vertical space is precious.
 
+// §8 (catalog plan): resolve the active model's attachment capability from the
+// catalog so the composer can react to it. null = unknown (no model / not loaded).
+function useActiveModelAttachment(): boolean | null {
+  const chat = useChatPort();
+  const providerPort = useProviderPort();
+  const ref = chat.activeProfile?.bundle.provider ?? null;
+  const [accepts, setAccepts] = useState<boolean | null>(null);
+  useEffect(() => {
+    if (!ref) {
+      setAccepts(null);
+      return;
+    }
+    let cancelled = false;
+    providerPort
+      .listProviders()
+      .then((catalog) => {
+        if (cancelled) return;
+        const model = catalog.groups
+          .flatMap((group) => group.models)
+          .find((m) => m.id === ref);
+        setAccepts(model ? Boolean(model.attachment) : null);
+      })
+      .catch(() => {
+        if (!cancelled) setAccepts(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [ref, providerPort]);
+  return accepts;
+}
+
 export function ComposerInput({
   autoFocus = false,
   disabled = false,
@@ -60,6 +95,13 @@ export function ComposerInput({
 }) {
   const chat = useChatPort();
   const { inFlight, ready } = chat;
+  const modelAcceptsAttachments = useActiveModelAttachment();
+  // §8: the attach affordance reflects the model's input modalities. It's still
+  // gated behind "coming soon", but models without image/file input say why.
+  const attachTitle =
+    modelAcceptsAttachments === false
+      ? "This model doesn't accept attachments"
+      : "Attach (coming soon)";
   const controlled = value !== undefined;
   const [internalDraft, setInternalDraft] = useState("");
   const draft = controlled ? value : internalDraft;
@@ -171,7 +213,7 @@ export function ComposerInput({
   if (slim) {
     return (
       <div className="lens-composer-slim-row u-row">
-        <ChromeChip title="Attach (coming soon)" disabled iconOnly>
+        <ChromeChip title={attachTitle} disabled iconOnly>
           <Plus className="lens-composer-icon" />
         </ChromeChip>
         <Textarea
@@ -210,7 +252,7 @@ export function ComposerInput({
         className="lens-composer-input"
       />
       <div className="lens-composer-chrome u-row">
-        <ChromeChip title="Attach (coming soon)" disabled iconOnly>
+        <ChromeChip title={attachTitle} disabled iconOnly>
           +
         </ChromeChip>
         <ModelChip />
@@ -413,6 +455,15 @@ function ModelChip() {
                         <span className="lens-composer-model-id u-truncate">
                           {model.id}
                         </span>
+                        {(model.attachment || model.reasoning || model.tool_call) && (
+                          <span className="lens-composer-model-id u-row">
+                            {model.attachment && (
+                              <Paperclip size={11} aria-label="Accepts image / file attachments" />
+                            )}
+                            {model.reasoning && <Brain size={11} aria-label="Reasoning model" />}
+                            {model.tool_call && <Wrench size={11} aria-label="Supports tool calling" />}
+                          </span>
+                        )}
                       </span>
                     </DropdownMenuCheckboxItem>
                   ))}

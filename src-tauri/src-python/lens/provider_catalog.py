@@ -22,6 +22,23 @@ def _has_credentials(env_vars: list[str]) -> bool:
     return any(os.environ.get(v) for v in env_vars)
 
 
+def _capability_flags(model_id: str) -> dict[str, bool]:
+    """Capability flags for a model from the catalog (consume, don't guess).
+
+    Used for the OAuth-bridge models, whose underlying model lives in the catalog under
+    the vendor provider. Premium OAuth models are multimodal/reasoning/tool-capable, so
+    default to True when the catalog has no row for the id.
+    """
+    model = catalog.get_model(model_id)
+    if model is None:
+        return {"attachment": True, "reasoning": True, "tool_call": True}
+    return {
+        "attachment": model.attachment,
+        "reasoning": model.reasoning,
+        "tool_call": model.tool_call,
+    }
+
+
 try:
     import egregore_claude_code as _cc
     logger.info("[lens] egregore-claude-code extension loaded")
@@ -59,6 +76,9 @@ def build_catalog() -> list[dict[str, Any]]:
                 "id": offering.ref,
                 "label": offering.name or offering.model_id,
                 "model": offering.model_id,
+                "attachment": offering.attachment,
+                "reasoning": offering.reasoning,
+                "tool_call": offering.tool_call,
             }
             for offering in offerings
         ]
@@ -89,6 +109,7 @@ def build_catalog() -> list[dict[str, Any]]:
                     "id": f"claude-code:{model['name']}",
                     "label": model["label"] + " (Claude Code login)",
                     "model": model["name"],
+                    **_capability_flags(model["name"]),
                 }
                 for model in cc_models
             ],
@@ -103,6 +124,7 @@ def build_catalog() -> list[dict[str, Any]]:
                     "id": f"codex:{model['name']}",
                     "label": model["label"] + " (Codex login)",
                     "model": model["name"],
+                    **_capability_flags(model["name"]),
                 }
                 for model in _codex.CODEX_OAUTH_ELIGIBLE_MODELS
             ],
@@ -117,6 +139,7 @@ def build_catalog() -> list[dict[str, Any]]:
                     "id": f"gemini-cli:{model['name']}",
                     "label": model["label"] + " (Gemini CLI login)",
                     "model": model["name"],
+                    **_capability_flags(model["name"]),
                 }
                 for model in _gemini.GEMINI_OAUTH_ELIGIBLE_MODELS
             ],

@@ -56,6 +56,9 @@ class ProviderModel(BaseModel):
     id: str       # "openai:gpt-4o"
     label: str    # "GPT 4O"
     model: str    # "gpt-4o"
+    attachment: bool = False  # accepts non-text input (image / file) — gates the attach affordance
+    reasoning: bool = False
+    tool_call: bool = False
 
 
 class ProviderGroup(BaseModel):

@@ -21,6 +21,8 @@ from lens.schemas import (
     DeleteProfileArgs,
     GetScaffoldProfileArgs,
     InstructionsResult,
+    InvokeScaffoldArgs,
+    InvokeScaffoldResult,
     ProviderListResult,
     SaveScaffoldProfileBundleArgs,
     ScaffoldConfigsResult,
@@ -105,6 +107,44 @@ class ScaffoldsService(CommandService):
             session_id=str(session_id or ""),
             appspace=getattr(appspace, "APPSPACE_NAME", "lens"),
             scaffolds=records,
+        )
+
+    @register_command
+    async def invoke_scaffold(  # wire: scaffolds.invoke_scaffold
+        self, body: InvokeScaffoldArgs, app_handle: "AppHandle"
+    ) -> InvokeScaffoldResult:
+        """Run a scaffold operation from the UI against the live agent.
+
+        Calls the scaffold's own operation, which mutates live state; egregore
+        emits ``scaffold.state.changed`` and ``bus_relay`` forwards it as an
+        AG-UI STATE event. We do NOT re-derive or return a snapshot here (the old
+        ``snapshot``/internals-poking path was the antipattern) — consume, not
+        re-derive.  wire: scaffolds.invoke_scaffold
+        """
+        from lens.runtime.egregore_adapter import runtime_registry
+
+        session_id = body.session_id or self.store.get("current_session_id")
+        if not session_id:
+            raise RuntimeError("invoke_scaffold requires a session_id")
+        scaffold_key = body.scaffold_type or body.scaffold_key
+        if not scaffold_key:
+            raise RuntimeError("invoke_scaffold requires a scaffold_type or scaffold_key")
+        agent = runtime_registry.agent_for(str(session_id))
+        if agent is None:
+            raise RuntimeError(f"no live agent for session {session_id!r}; send a message first")
+
+        result = await agent.scaffolds.invoke(
+            str(scaffold_key), body.operation, dict(body.params or {})
+        )
+        return InvokeScaffoldResult(
+            ok=True,
+            session_id=str(session_id),
+            scaffold_key=str(scaffold_key),
+            operation=body.operation,
+            agent_id=body.agent_id,
+            result=result,
+            state_invalidated=True,
+            snapshot=None,
         )
 
     # ------------------------------------------------------------------

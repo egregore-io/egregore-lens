@@ -392,12 +392,6 @@ class ProfileManager(CommandService):
             active=active,
             profiles=profile_list.profiles,
             scaffold_profiles=scaffold_profile_list.profiles,
-            # Overseers do not exist (do-not-port). The schema still requires this
-            # field because the frontend snapshot cache reads it; ship an empty
-            # list (no overseer machinery) rather than invent any.
-            # TODO(tail): drop overseer_profiles from ProfileManagerSnapshotResult
-            #   once the frontend stops consuming it.
-            overseer_profiles=[],
             provider_groups=self._provider_groups_snapshot(),
             agents=agent_list.agents,
             scaffolds=scaffold_list.scaffolds,

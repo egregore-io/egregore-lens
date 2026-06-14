@@ -103,8 +103,6 @@ def test_snapshot_aggregates_and_drops_overseers(monkeypatch):
 
     snap = _run(svc.get_profile_manager_snapshot(object()))
 
-    # Overseers dropped entirely — empty, no machinery invoked.
-    assert snap.overseer_profiles == []
     # Each list threaded from its owning source.
     assert [p.id for p in snap.profiles] == ["p1"]
     assert [sp.id for sp in snap.scaffold_profiles] == ["sp1"]

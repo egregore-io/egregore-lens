@@ -2,7 +2,7 @@
 
 Verifies the LensAgent composition root + lazy sub-objects WITHOUT a live egregore
 agent (a SimpleNamespace stub stands in for `_agent`). The egregore-coupled bodies
-(turns/snapshots/scaffolds/agent_factory) are TODO(6a) and not exercised here.
+(turns/scaffolds/agent_factory) are TODO(6a) and not exercised here.
 """
 from types import SimpleNamespace
 
@@ -37,7 +37,6 @@ def test_composition_wiring():
     # sub-objects are lazy and compose on the root (composition, not mixins)
     assert lens.settings._lens is lens
     assert lens.turns._lens is lens
-    assert lens.snapshots._lens is lens
     assert lens.scaffolds._lens is lens
     # repeated access returns the same instance (cached)
     assert lens.settings is lens.settings

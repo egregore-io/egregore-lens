@@ -8,7 +8,6 @@ shared state via ``self._lens``:
 
     lens.settings   → settings.Settings    (get/update agent settings)
     lens.turns      → turns.Turns          (the send/turn loop over RunTranslator)
-    lens.snapshots  → snapshots.Snapshots  (context/usage/rewind projections)
     lens.scaffolds  → scaffolds.Scaffolds  (scaffold state read + invoke)
 
 Construction (build / restore / save_session + the hydration cache) lives in
@@ -24,7 +23,6 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from lens.runtime.egregore_adapter.scaffolds import Scaffolds
     from lens.runtime.egregore_adapter.settings import Settings
-    from lens.runtime.egregore_adapter.snapshots import Snapshots
     from lens.runtime.egregore_adapter.turns import Turns
 
 
@@ -54,7 +52,6 @@ class LensAgent:
         self.runtime = runtime
         self._settings: "Settings | None" = None
         self._turns: "Turns | None" = None
-        self._snapshots: "Snapshots | None" = None
         self._scaffolds: "Scaffolds | None" = None
 
     # -- sub-objects (lazy; composition, not mixins) --------------------------
@@ -75,14 +72,6 @@ class LensAgent:
         return self._turns
 
     @property
-    def snapshots(self) -> "Snapshots":
-        if self._snapshots is None:
-            from lens.runtime.egregore_adapter.snapshots import Snapshots
-
-            self._snapshots = Snapshots(self)
-        return self._snapshots
-
-    @property
     def scaffolds(self) -> "Scaffolds":
         if self._scaffolds is None:
             from lens.runtime.egregore_adapter.scaffolds import Scaffolds
@@ -101,8 +90,8 @@ class LensAgent:
 
     @property
     def scaffold_types(self) -> list[str]:
-        # TODO(6a): use scaffold_runtime.public_scaffold_ids once ported; this inline
-        # "public = type not underscore-prefixed" matches its current behaviour.
+        # Public scaffold ids = a scaffold type not underscore-prefixed. egregore
+        # exposes no public_scaffold_ids helper to consume; this is the rule itself.
         out: list[str] = []
         for scaffold in self.runtime["scaffolds"]:
             kind = getattr(scaffold, "type", type(scaffold).__name__)

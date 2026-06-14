@@ -25,7 +25,34 @@ class Scaffolds:
                 return scaffold
         return None
 
-    # TODO(6a): port direct_agent.py:1354-1446 (invoke_scaffold) + :1064-1107
-    # (_expose_runtime_scaffold_state) + session_ops.get_scaffold_state/list_scaffold_states.
-    async def invoke(self, scaffold_type: str, **kwargs: Any) -> dict[str, Any]:
-        raise NotImplementedError("Scaffolds.invoke — port invoke + state (6a)")
+    async def invoke(
+        self,
+        scaffold_type: str,
+        operation: str,
+        params: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Call a mounted scaffold operation from the UI (user → scaffold).
+
+        Mutates the same live scaffold objects the agent renders into its next
+        provider request. Port of ``direct_agent.invoke_scaffold``:1354.
+        """
+        scaffold = self.get(scaffold_type)
+        if scaffold is None:
+            raise ValueError(f"Scaffold {scaffold_type!r} is not mounted")
+
+        # Call the scaffold's OWN operation — egregore mutates the live state and
+        # emits `scaffold.state.changed` to the bus, which bus_relay turns into an
+        # AG-UI STATE event. Lens does NOT poke `scaffold.state` internals or
+        # re-serialize (that was the old internal_notes workaround = antipattern).
+        method = getattr(scaffold, operation, None)
+        if method is None or not callable(method):
+            raise ValueError(f"{scaffold_type!r} has no operation {operation!r}")
+
+        import inspect
+
+        result = method(**params)
+        if inspect.iscoroutine(result):
+            result = await result
+        if hasattr(result, "model_dump"):
+            return {"ok": True, "result": result.model_dump(mode="json")}
+        return {"ok": True, "result": str(result) if result is not None else None}

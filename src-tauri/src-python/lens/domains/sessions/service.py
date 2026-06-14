@@ -104,11 +104,14 @@ class SessionsService(CommandService):
         from lens.appspace import SESSIONS_ROOT
         from lens.domains.profiles.store import ProfileStore
         from lens.domains.scaffolds.registry import _instantiate_scaffolds
-        from lens.runtime.egregore_adapter import agent_factory, runtime_registry
+        from lens.runtime.egregore_adapter import agent_factory, bus_relay, runtime_registry
         from lens.runtime.egregore_adapter.agent_factory import _normalise_lens_send_mode
         from lens.runtime.events.emitter import EventEmitter
 
         install_frontend_log_handler(app_handle)
+        # Consume egregore's bus (scaffold.state.changed / tool.task.* / control.*) and
+        # forward it to the frontend as AG-UI STATE/CUSTOM events. Idempotent.
+        bus_relay.attach(app_handle)
         session_id = body.session_id or self._current_session_id()
         task_id = uuid.uuid4().hex
 

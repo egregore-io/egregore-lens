@@ -594,9 +594,9 @@ interface UsageCachePayload {
 
 const USAGE_CACHE_PREFIX = "lens.subscription_usage.";
 const SUBSCRIPTION_USAGE_PROVIDERS = [
-  "anthropic-oauth",
-  "codex-oauth",
-  "gemini-oauth",
+  "claude-code",
+  "codex",
+  "gemini-cli",
 ] as const;
 
 function usageProviderRoot(providerId: string | null | undefined): string {

@@ -84,6 +84,7 @@ def to_pytauri(commands: Any) -> Any:
 #: Transitional rename map (migration renames only); other commands map by their
 #: unique method name. Goal end-state: the frontend sends wire names and this empties.
 _RENAME_ALIASES: dict[str, str] = {
+    # scaffolds / profiles / display-shape
     "list_scaffolds": "scaffolds.list",
     "list_providers": "scaffolds.providers",
     "list_profiles": "profile.list",
@@ -93,6 +94,15 @@ _RENAME_ALIASES: dict[str, str] = {
     "get_display_window": "display_shape.window",
     "record_layout_measurements": "display_shape.measure",
     "hydrate_pact_viewport": "display_shape.hydrate",
+    # themes (appearance load)
+    "list_themes": "themes.discover",
+    "read_theme_css": "themes.read_css",
+    "read_snippet_css": "themes.read_snippet",
+    # context explorer / rewind snapshots — list_rewind_snapshots runs on the
+    # startup navigation path; unresolved it threw and emptied the left rail.
+    "get_context": "context.live",
+    "get_context_explorer_snapshot": "context.snapshot",
+    "list_rewind_snapshots": "context.rewinds",
 }
 
 _NAME_INDEX: dict[str, str] = {}

@@ -22,6 +22,7 @@ from lens.bridge_events import emit_change
 from lens.domains.profiles.bootstrap import ProfileBootstrap
 from lens.domains.profiles.constants import DEFAULT_PROFILE_ID
 from lens.domains.profiles.normalize import (
+    current_profile_identity,
     normalise_profile_bundle,
     profile_metadata_to_meta,
     profile_to_meta,
@@ -30,6 +31,7 @@ from lens.domains.profiles.store import ProfileStore
 from lens.log_bridge import install_frontend_log_handler
 from lens.runtime.command import CommandService, register_command
 from lens.schemas import (
+    ActiveProfileResult,
     ApplyProfileArgs,
     DeleteProfileArgs,
     GetProfileArgs,
@@ -230,3 +232,62 @@ class ProfileManager(CommandService):
         self._store.write_profile(profile_id, bundle)
         emit_change(app_handle, "profiles_changed", {"id": profile_id})
         return profile_to_meta(bundle)
+
+    @register_command
+    async def get_active_profile(self, app_handle: "AppHandle") -> ActiveProfileResult:
+        """Return the session's effective profile.
+
+        The active saved profile, with any live divergence overlaid from the running
+        agent (provider/model/instructions/tool-settings are live config egregore
+        persists; scaffolds reflect the agent's registered set). ``current_profile_identity``
+        then resolves whether that effective bundle still matches a saved preset.
+        wire: profile.get_active_profile
+        """
+        install_frontend_log_handler(app_handle)
+        active_id = str(self.store.get("active_profile_id") or DEFAULT_PROFILE_ID)
+        saved = self._store.read_profile(active_id) or {}
+        bundle = normalise_profile_bundle(active_id, dict(saved), self._store.read_scaffold_profile)
+        bundle = self._overlay_live_config(bundle)
+        profile_id, matched, is_saved = current_profile_identity(
+            bundle,
+            active_id,
+            self._store.profile_ids(),
+            self._store.read_profile,
+            self._store.read_scaffold_profile,
+        )
+        return ActiveProfileResult(
+            profile_id=profile_id,
+            bundle=ProfileBundle.model_validate(bundle),
+            source_profile_id=active_id,
+            matched_profile_id=matched,
+            is_saved_match=is_saved,
+        )
+
+    def _overlay_live_config(self, bundle: dict) -> dict:
+        """Overlay the running agent's live config onto a saved bundle (consume).
+
+        Provider/instructions/tool-settings come from the live agent (egregore session
+        state); scaffolds reflect its registered set. No live agent → bundle unchanged.
+        """
+        from lens.runtime.egregore_adapter import runtime_registry
+
+        session_id = self.store.get("current_session_id")
+        agent = runtime_registry.agent_for(session_id) if session_id else None
+        if agent is None:
+            return bundle
+        s = agent.settings.get()
+        out = dict(bundle)
+        if s.get("provider"):
+            out["provider"] = s["provider"]
+        if s.get("instructions") is not None:
+            out["instructions"] = s["instructions"]
+        out["scaffolds"] = list(agent.scaffold_types)
+        agent_settings = dict(out.get("agent_settings") or {})
+        for key in (
+            "max_tool_executions", "max_tool_hops", "tool_retention", "token_budget",
+            "reasoning", "reasoning_effort", "api_call_delay", "tool_wait_escalation",
+        ):
+            if s.get(key) is not None:
+                agent_settings[key] = s[key]
+        out["agent_settings"] = agent_settings
+        return out

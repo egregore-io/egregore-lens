@@ -275,6 +275,65 @@ class ProfileManager(CommandService):
         return profile_to_meta(bundle)
 
     @register_command
+    async def save_current_profile_bundle(
+        self, body: SaveProfileBundleArgs, app_handle: "AppHandle"
+    ) -> ActiveProfileResult:
+        """Persist the current working settings — NOT a saved preset.
+
+        Applies the bundle's provider/model/instructions/settings to the live
+        session agent (egregore persists those as session state) and stores the
+        lens-side virtual current draft for cold / new-chat reads. Saved presets
+        under ``profiles/<id>/`` are untouched (use ``save_profile_bundle`` for
+        those).  wire: profile.save_current_profile_bundle
+        """
+        install_frontend_log_handler(app_handle)
+        from lens.runtime.egregore_adapter import runtime_registry
+
+        # Apply to the running agent — consume; egregore persists its config.
+        session_id = self.store.get("current_session_id")
+        agent = runtime_registry.agent_for(session_id) if session_id else None
+        if agent is not None:
+            live = {"provider": body.provider}
+            if body.instructions is not None:
+                live["instructions"] = body.instructions
+            if isinstance(body.agent_settings, dict):
+                live.update(body.agent_settings)
+            agent.settings.update(live)
+
+        # Store the lens-side virtual current draft (cold / new-chat read side).
+        now = int(time.time() * 1000)
+        payload = {
+            "name": body.name,
+            "provider": body.provider,
+            "scaffold_profile_id": body.scaffold_profile_id,
+            "instructions": body.instructions or "",
+            "scaffolds": list(body.scaffolds or []),
+            "scaffold_configs": dict(body.scaffold_configs or {}),
+            "call_mode": body.call_mode,
+            "agent_settings": dict(body.agent_settings or {}),
+            "created_at": now,
+            "updated_at": now,
+        }
+        bundle = normalise_profile_bundle("current", payload, self._store.read_scaffold_profile)
+        self._store.write_current_profile(bundle)
+        emit_change(app_handle, "profiles_changed", {"id": "current"})
+
+        profile_id, matched, is_saved = current_profile_identity(
+            bundle,
+            None,
+            self._store.profile_ids(),
+            self._store.read_profile,
+            self._store.read_scaffold_profile,
+        )
+        return ActiveProfileResult(
+            profile_id=profile_id,
+            bundle=ProfileBundle.model_validate(bundle),
+            source_profile_id=None,
+            matched_profile_id=matched,
+            is_saved_match=is_saved,
+        )
+
+    @register_command
     async def get_active_profile(self, app_handle: "AppHandle") -> ActiveProfileResult:
         """Return the session's effective profile.
 

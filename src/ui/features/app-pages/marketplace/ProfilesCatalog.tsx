@@ -1,15 +1,10 @@
-import {
-  Eye,
-  Network,
-  Wrench,
-} from "lucide-react";
+import { Wrench } from "lucide-react";
 import { ProviderLogo } from "@/ui/components/ProviderLogo";
 import type {
   ActiveProfileResult,
   ProfileMeta,
   ScaffoldProfileMeta,
 } from "@/ports";
-import { CatalogRow } from "../MarketplaceScaffoldViews";
 import {
   CatalogSection,
   CurrentProfileSection,
@@ -35,10 +30,8 @@ export function ProfilesCatalog({
   onDeleteScaffoldProfile,
   onOpenCurrentAgent,
   onOpenAgent,
-  onOpenAuxiliaries,
   onOpenScaffoldProfile,
   onSwitchAgent,
-  overseerEnabled,
   profileByScaffoldProfileId,
   profiles,
   scaffoldProfiles,
@@ -56,10 +49,8 @@ export function ProfilesCatalog({
   onDeleteScaffoldProfile: (profile: ScaffoldProfileMeta) => void;
   onOpenCurrentAgent: () => void;
   onOpenAgent: (profileId: string) => void;
-  onOpenAuxiliaries: () => void;
   onOpenScaffoldProfile: (profileId: string) => void;
   onSwitchAgent: (profileId: string) => void;
-  overseerEnabled: boolean;
   profileByScaffoldProfileId: Map<string, string[]>;
   profiles: ProfileMeta[];
   scaffoldProfiles: ScaffoldProfileMeta[];
@@ -139,37 +130,6 @@ export function ProfilesCatalog({
                 selecting={switchingProfileId === profile.id}
               />
             ))}
-          </div>
-        )}
-      </CatalogSection>
-
-      <CatalogSection
-        title="Auxiliary profiles"
-        icon={<Network className="lens-market-catalog-btn-glyph-sm" />}
-        size="base"
-      >
-        {loading && profiles.length === 0 ? (
-          <div className="lens-market-loading-row">
-            Loading auxiliaries...
-          </div>
-        ) : activeProfile ? (
-          <div className="lens-market-row-grid">
-            <CatalogRow
-              title="Overseer"
-              description={
-                overseerEnabled
-                  ? "Enabled on the current profile"
-                  : "Configure an Egregore auxiliary"
-              }
-              enabled={overseerEnabled}
-              enabledLabel="Enabled"
-              icon={<Eye className="lens-market-header-icon-glyph" />}
-              onOpen={onOpenAuxiliaries}
-            />
-          </div>
-        ) : (
-          <div className="lens-market-loading-row">
-            No agent profile available.
           </div>
         )}
       </CatalogSection>

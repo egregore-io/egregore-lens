@@ -1,14 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   AgentMeta,
-  OverseerProfileMeta,
   ProfileBundle,
   ProfileMeta,
   ScaffoldProfileMeta,
 } from "@/ports";
 import { useSubscribe } from "@/lib/useSubscribe";
-import { useSettings } from "@/stores/workbench/appChrome";
-import { useAppPageNavigation } from "../../appPageNavigation";
 import { useSessionChromePort } from "@/stores/session/sessionChrome";
 import { useProfileManagerPort } from "@/stores/ai/profileManager";
 import {
@@ -16,12 +13,10 @@ import {
   writeAgentProfileSnapshotCache,
   writeCachedProfilePresets,
 } from "../profile/cache";
-import { DEFAULT_OVERSEER_PROFILE_ID } from "../profile/constants";
 import {
   effortRequiresReasoningModel,
   exportProfileConfiguration,
   getDraftAuxiliaries,
-  getDraftOverseerProfileId,
   normalizeImportedProfile,
   normalizeScaffoldProfileId,
   normalizeStoredCallMode,
@@ -62,9 +57,6 @@ export function useAgentProfilePageModel({
   const [scaffoldProfiles, setScaffoldProfiles] = useState<
     ScaffoldProfileMeta[]
   >(cachedProfileState.scaffoldProfiles);
-  const [overseerProfiles, setOverseerProfiles] = useState<
-    OverseerProfileMeta[]
-  >(cachedProfileState.overseerProfiles);
   const [agents, setAgents] = useState<AgentMeta[]>([]);
   const [loading, setLoading] = useState(
     initialDraftProfile
@@ -91,11 +83,6 @@ export function useAgentProfilePageModel({
   const draftAuxiliaries = getDraftAuxiliaries(draft);
   const peerAuxiliariesEnabled = Object.keys(draftAuxiliaries).length > 0;
   const contextPagerEnabled = Boolean(draftAuxiliaries.pager);
-  const overseerEnabled = Boolean(draftAuxiliaries.overseer);
-  const activeOverseerProfileId = getDraftOverseerProfileId(draft);
-  const selectedOverseerProfile = overseerProfiles.find(
-    (profile) => profile.id === activeOverseerProfileId,
-  );
   const formDisabled = saving;
   const referencedProfileId =
     editingPresetId || draft.source_profile_id || draft.id || activeProfileId;
@@ -126,7 +113,6 @@ export function useAgentProfilePageModel({
       setProfiles(snapshot.profiles);
       setProviderGroups(snapshot.provider_groups);
       setScaffoldProfiles(snapshot.scaffold_profiles);
-      setOverseerProfiles(snapshot.overseer_profiles);
       setAgents(snapshot.agents);
       if (!viewingPreset && !initialDraftProfile && !draftDirty && !saving) {
         setDraft(snapshot.active.bundle);
@@ -164,7 +150,6 @@ export function useAgentProfilePageModel({
   useSubscribe("scaffold_configs_changed", scheduleRefresh);
   useSubscribe("instructions_changed", scheduleRefresh);
   useSubscribe("agent_settings_changed", scheduleRefresh);
-  useSubscribe("overseer_profiles_changed", scheduleRefresh);
   useSubscribe("agents_changed", scheduleRefresh);
 
   useEffect(() => {
@@ -198,7 +183,6 @@ export function useAgentProfilePageModel({
         setProfiles(snapshot.profiles);
         setProviderGroups(snapshot.provider_groups);
         setScaffoldProfiles(snapshot.scaffold_profiles);
-        setOverseerProfiles(snapshot.overseer_profiles);
         setAgents(snapshot.agents);
         setDraft(requestedProfile);
         setDraftDirty(false);
@@ -322,103 +306,6 @@ export function useAgentProfilePageModel({
     },
     [creatingPreset, editingPresetId],
   );
-
-  const setOverseerEnabled = useCallback(
-    (enabled: boolean) => {
-      profileUiTrace("ui.agent_profile.overseer.toggle", {
-        enabled,
-        editingPresetId,
-        creatingPreset,
-      });
-      setDraft((prev) => ({
-        ...prev,
-        agent_settings: {
-          ...prev.agent_settings,
-          auxiliaries: updateDraftAuxiliary(
-            getDraftAuxiliaries(prev),
-            "overseer",
-            enabled
-              ? (getDraftOverseerProfileId(prev) ?? DEFAULT_OVERSEER_PROFILE_ID)
-              : null,
-          ),
-        },
-      }));
-      setDraftDirty(true);
-      setStatus(null);
-    },
-    [creatingPreset, editingPresetId],
-  );
-
-  const loadOverseerProfileIntoDraft = useCallback(
-    async (profileId: string) => {
-      profileUiTrace("ui.agent_profile.overseer.load.begin", {
-        profileId,
-        editingPresetId,
-        creatingPreset,
-      });
-      if (!profileId) {
-        setDraft((prev) => ({
-          ...prev,
-          agent_settings: {
-            ...prev.agent_settings,
-            auxiliaries: updateDraftAuxiliary(
-              getDraftAuxiliaries(prev),
-              "overseer",
-              DEFAULT_OVERSEER_PROFILE_ID,
-            ),
-          },
-        }));
-        setDraftDirty(true);
-        setStatus(null);
-        profileUiTrace("ui.agent_profile.overseer.load.default", {
-          editingPresetId,
-          creatingPreset,
-        });
-        return;
-      }
-
-      setLoadingConfig(true);
-      setError(null);
-      setStatus(null);
-      try {
-        await profileManager.getOverseerProfile(profileId);
-        setDraft((prev) => ({
-          ...prev,
-          agent_settings: {
-            ...prev.agent_settings,
-            auxiliaries: updateDraftAuxiliary(
-              getDraftAuxiliaries(prev),
-              "overseer",
-              profileId,
-            ),
-          },
-        }));
-        setDraftDirty(true);
-        setStatus("Auxiliary profile loaded into draft");
-        profileUiTrace("ui.agent_profile.overseer.load.done", {
-          profileId,
-          editingPresetId,
-          creatingPreset,
-        });
-      } catch (e) {
-        profileUiTrace("ui.agent_profile.overseer.load.error", {
-          profileId,
-          error: String(e),
-        });
-        setError(String(e));
-      } finally {
-        setLoadingConfig(false);
-      }
-    },
-    [creatingPreset, editingPresetId],
-  );
-
-  const { closeSettings } = useSettings();
-  const { openPage } = useAppPageNavigation();
-  const openAuxiliaryProfiles = useCallback(() => {
-    openPage("profiles", { kind: "auxiliaries" });
-    closeSettings();
-  }, [closeSettings, openPage]);
 
   const changeScaffoldProfile = useCallback(
     async (profileId: string) => {
@@ -562,7 +449,6 @@ export function useAgentProfilePageModel({
         profiles,
         provider_groups: providerGroups,
         scaffold_profiles: scaffoldProfiles,
-        overseer_profiles: overseerProfiles,
       });
       setDraft(active.bundle);
       setDraftDirty(false);
@@ -637,7 +523,6 @@ export function useAgentProfilePageModel({
           setProfiles(snapshot.profiles);
           setProviderGroups(snapshot.provider_groups);
           setScaffoldProfiles(snapshot.scaffold_profiles);
-          setOverseerProfiles(snapshot.overseer_profiles);
           setAgents(snapshot.agents);
           profileUiTrace("ui.agent_profile.load_config.current.done", {
             activeProfileId: snapshot.active.profile_id,
@@ -662,7 +547,6 @@ export function useAgentProfilePageModel({
         setProfiles(snapshot.profiles);
         setProviderGroups(snapshot.provider_groups);
         setScaffoldProfiles(snapshot.scaffold_profiles);
-        setOverseerProfiles(snapshot.overseer_profiles);
         setAgents(snapshot.agents);
         setEditingPresetId(profileId);
         setCreatingPreset(false);
@@ -707,7 +591,6 @@ export function useAgentProfilePageModel({
       setProfiles(snapshot.profiles);
       setProviderGroups(snapshot.provider_groups);
       setScaffoldProfiles(snapshot.scaffold_profiles);
-      setOverseerProfiles(snapshot.overseer_profiles);
       setAgents(snapshot.agents);
       profileUiTrace("ui.agent_profile.return_current.done", {
         activeProfileId: snapshot.active.profile_id,
@@ -747,7 +630,6 @@ export function useAgentProfilePageModel({
       setProfiles(snapshot.profiles);
       setProviderGroups(snapshot.provider_groups);
       setScaffoldProfiles(snapshot.scaffold_profiles);
-      setOverseerProfiles(snapshot.overseer_profiles);
       setAgents(snapshot.agents);
       setStatus("Profile deleted");
       profileUiTrace("ui.agent_profile.delete.done", {
@@ -827,7 +709,6 @@ export function useAgentProfilePageModel({
   );
 
   return {
-    activeOverseerProfileId,
     agentsUsingProfile,
     contextPagerEnabled,
     canDeletePreset,
@@ -845,13 +726,9 @@ export function useAgentProfilePageModel({
     importError,
     submitImportProfile,
     cancelImportProfile,
-    loadOverseerProfileIntoDraft,
     loadProfileConfiguration,
     loading,
     loadingConfig,
-    openAuxiliaryProfiles,
-    overseerEnabled,
-    overseerProfiles,
     patchDraft,
     peerAuxiliariesEnabled,
     profiles,
@@ -861,11 +738,9 @@ export function useAgentProfilePageModel({
     saving,
     scaffoldProfiles,
     selectedConfigId,
-    selectedOverseerProfile,
     setAgentSetting,
     setContextPagerEnabled,
     setDeleteConfirmOpen,
-    setOverseerEnabled,
     setPeerAuxiliariesEnabled,
     status,
     usingProfile,

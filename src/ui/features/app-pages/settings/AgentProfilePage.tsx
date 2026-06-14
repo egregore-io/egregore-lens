@@ -135,19 +135,10 @@ export function AgentProfilePage(props: AgentProfilePageProps = {}) {
           />
 
           <AuxiliariesSection
-            activeOverseerProfileId={model.activeOverseerProfileId}
             disabled={model.formDisabled}
             contextPagerEnabled={model.contextPagerEnabled}
-            overseerEnabled={model.overseerEnabled}
-            overseerProfiles={model.overseerProfiles}
             peerAuxiliariesEnabled={model.peerAuxiliariesEnabled}
-            selectedOverseerProfile={model.selectedOverseerProfile}
             onContextPagerChange={model.setContextPagerEnabled}
-            onLoadOverseerProfile={(value) =>
-              void model.loadOverseerProfileIntoDraft(value)
-            }
-            onOpenAuxiliaryProfiles={model.openAuxiliaryProfiles}
-            onOverseerChange={model.setOverseerEnabled}
             onPeerAuxiliariesChange={model.setPeerAuxiliariesEnabled}
           />
 

@@ -7,8 +7,6 @@ import {
 } from "react";
 import type {
   ActiveProfileResult,
-  OverseerProfileBundle,
-  OverseerProfileMeta,
   ProfileMeta,
   ScaffoldProfileBundle,
   ScaffoldProfileMeta,
@@ -60,11 +58,6 @@ export function useMarketplacePageModel({
     ScaffoldProfileMeta[]
   >([]);
   const [agentProfiles, setAgentProfiles] = useState<ProfileMeta[]>([]);
-  const [overseerProfiles, setOverseerProfiles] = useState<
-    OverseerProfileMeta[]
-  >([]);
-  const [selectedOverseerProfile, setSelectedOverseerProfile] =
-    useState<OverseerProfileBundle | null>(null);
   const [scaffolds, setScaffolds] = useState<ScaffoldInfo[]>([]);
   const [schemas, setSchemas] = useState<ScaffoldSchema[]>([]);
   const [loading, setLoading] = useState(false);
@@ -72,8 +65,6 @@ export function useMarketplacePageModel({
   const [switchingProfileId, setSwitchingProfileId] = useState<string | null>(
     null,
   );
-  const [currentOverseerDraftProfileId, setCurrentOverseerDraftProfileId] =
-    useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [deleteRequest, setDeleteRequest] =
     useState<ProfileDeleteRequest | null>(null);
@@ -123,7 +114,6 @@ export function useMarketplacePageModel({
       if (seq !== refreshSeqRef.current) return;
       setActiveProfile(active);
       setAgentProfiles(snapshot.profiles);
-      setOverseerProfiles(snapshot.overseer_profiles);
       setScaffoldProfiles(snapshot.scaffold_profiles);
       setSelectedScaffoldProfile(bundle);
       setScaffolds(snapshot.scaffolds);
@@ -162,7 +152,6 @@ export function useMarketplacePageModel({
   );
 
   useSubscribe("profiles_changed", scheduleRefresh);
-  useSubscribe("overseer_profiles_changed", scheduleRefresh);
   useSubscribe("scaffold_profiles_changed", scheduleRefresh);
   useSubscribe("scaffold_configs_changed", scheduleRefresh);
 
@@ -243,9 +232,7 @@ export function useMarketplacePageModel({
     activeProfile,
     activeScaffoldProfileId,
     agentProfiles,
-    currentOverseerDraftProfileId,
     deleteRequest,
-    overseerProfiles,
     profileManager,
     refresh,
     refreshProfiles,
@@ -253,14 +240,11 @@ export function useMarketplacePageModel({
     scaffoldProfiles,
     selectedScaffoldProfile,
     selectedScaffoldProfileIdRef,
-    selectedOverseerProfile,
     setActiveProfile,
-    setCurrentOverseerDraftProfileId,
     setDeleteRequest,
     setError,
     setLoading,
     setSavingId,
-    setSelectedOverseerProfile,
     setSelectedScaffoldProfile,
     setSwitchingProfileId,
     setView,
@@ -274,13 +258,11 @@ export function useMarketplacePageModel({
     activeProfile,
     activeScaffoldProfileId,
     agentProfiles,
-    currentOverseerDraftProfileId,
     deleteRequest,
     error,
     filteredScaffolds,
     loading,
     openPage,
-    overseerProfiles,
     profileByScaffoldProfileId,
     profileManager,
     query,
@@ -292,7 +274,6 @@ export function useMarketplacePageModel({
     schemaById,
     selectedScaffold,
     selectedScaffoldProfile,
-    selectedOverseerProfile,
     selectedSchema,
     setDeleteRequest,
     setQuery,

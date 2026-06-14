@@ -26,4 +26,3 @@ export const REASONING_EFFORT_OPTIONS = [
 ] as const;
 
 export const DEFAULT_SCAFFOLD_PROFILE_ID = "default";
-export const DEFAULT_OVERSEER_PROFILE_ID = "overseer-default";

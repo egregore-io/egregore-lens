@@ -150,13 +150,6 @@ export interface LensProfilesRuntime {
   saveCurrentScaffoldProfileBundle: typeof Domain.saveCurrentScaffoldProfileBundle;
   applyScaffoldProfile: typeof Domain.applyScaffoldProfile;
   deleteScaffoldProfile: typeof Domain.deleteScaffoldProfile;
-  listOverseerProfiles: typeof Domain.listOverseerProfiles;
-  getOverseerProfile: typeof Domain.getOverseerProfile;
-  saveOverseerProfileBundle: typeof Domain.saveOverseerProfileBundle;
-  saveCurrentOverseerProfileBundle: typeof Domain.saveCurrentOverseerProfileBundle;
-  applyOverseerProfile: typeof Domain.applyOverseerProfile;
-  deleteOverseerProfile: typeof Domain.deleteOverseerProfile;
-  getOverseerTemplateVariables: typeof Domain.getOverseerTemplateVariables;
 }
 
 export interface LensProvidersRuntime {

@@ -6,15 +6,12 @@ import {
 } from "react";
 import type {
   ActiveProfileResult,
-  OverseerProfileBundle,
-  OverseerProfileMeta,
   ProfileManagerPort,
   ProfileMeta,
   ScaffoldProfileBundle,
   ScaffoldProfileMeta,
 } from "@/ports";
 import { useMarketplaceAgentActions } from "./agentActions";
-import { useMarketplaceOverseerActions } from "./overseerActions";
 import { useMarketplaceScaffoldActions } from "./scaffoldActions";
 import type {
   CatalogTab,
@@ -26,9 +23,7 @@ type MarketplaceActionParams = {
   activeProfile: ActiveProfileResult | null;
   activeScaffoldProfileId: string;
   agentProfiles: ProfileMeta[];
-  currentOverseerDraftProfileId: string | null;
   deleteRequest: ProfileDeleteRequest | null;
-  overseerProfiles: OverseerProfileMeta[];
   profileManager: ProfileManagerPort;
   refresh: (preferredScaffoldProfileId?: unknown) => Promise<void>;
   refreshProfiles: () => Promise<void>;
@@ -36,16 +31,11 @@ type MarketplaceActionParams = {
   scaffoldProfiles: ScaffoldProfileMeta[];
   selectedScaffoldProfile: ScaffoldProfileBundle | null;
   selectedScaffoldProfileIdRef: MutableRefObject<string | null>;
-  selectedOverseerProfile: OverseerProfileBundle | null;
   setActiveProfile: Dispatch<SetStateAction<ActiveProfileResult | null>>;
-  setCurrentOverseerDraftProfileId: Dispatch<SetStateAction<string | null>>;
   setDeleteRequest: Dispatch<SetStateAction<ProfileDeleteRequest | null>>;
   setError: Dispatch<SetStateAction<string | null>>;
   setLoading: Dispatch<SetStateAction<boolean>>;
   setSavingId: Dispatch<SetStateAction<string | null>>;
-  setSelectedOverseerProfile: Dispatch<
-    SetStateAction<OverseerProfileBundle | null>
-  >;
   setSelectedScaffoldProfile: Dispatch<
     SetStateAction<ScaffoldProfileBundle | null>
   >;
@@ -60,9 +50,7 @@ export function useMarketplaceActions({
   activeProfile,
   activeScaffoldProfileId,
   agentProfiles,
-  currentOverseerDraftProfileId,
   deleteRequest,
-  overseerProfiles,
   profileManager,
   refresh,
   refreshProfiles,
@@ -70,14 +58,11 @@ export function useMarketplaceActions({
   scaffoldProfiles,
   selectedScaffoldProfile,
   selectedScaffoldProfileIdRef,
-  selectedOverseerProfile,
   setActiveProfile,
-  setCurrentOverseerDraftProfileId,
   setDeleteRequest,
   setError,
   setLoading,
   setSavingId,
-  setSelectedOverseerProfile,
   setSelectedScaffoldProfile,
   setSwitchingProfileId,
   setView,
@@ -103,29 +88,6 @@ export function useMarketplaceActions({
     setView,
     switchProfile,
     switchingProfileId,
-  });
-
-  const {
-    createOverseerProfile,
-    loadOverseerProfileIntoCurrent,
-    openOverseerProfile,
-    removeOverseerProfile,
-    saveCurrentOverseerProfile,
-    saveOverseerProfile,
-  } = useMarketplaceOverseerActions({
-    currentOverseerDraftProfileId,
-    overseerProfiles,
-    profileManager,
-    refresh,
-    refreshProfiles,
-    selectedOverseerProfile,
-    setActiveProfile,
-    setCurrentOverseerDraftProfileId,
-    setError,
-    setLoading,
-    setSavingId,
-    setSelectedOverseerProfile,
-    setView,
   });
 
   const {
@@ -161,15 +123,10 @@ export function useMarketplaceActions({
       void removeAgentProfile(request.profile);
       return;
     }
-    if (request.kind === "overseer") {
-      void removeOverseerProfile(request.profile);
-      return;
-    }
     void removeScaffoldProfile(request.profile);
   }, [
     deleteRequest,
     removeAgentProfile,
-    removeOverseerProfile,
     removeScaffoldProfile,
     savingId,
     setDeleteRequest,
@@ -179,15 +136,10 @@ export function useMarketplaceActions({
     addScaffold,
     confirmProfileDelete,
     createAgentProfile,
-    createOverseerProfile,
     createScaffoldProfile,
-    loadOverseerProfileIntoCurrent,
-    openOverseerProfile,
     openScaffoldProfile,
     persistScaffoldProfile,
     removeScaffold,
-    saveCurrentOverseerProfile,
-    saveOverseerProfile,
     switchAgentProfile,
     updateScaffoldConfig,
   };

@@ -22,7 +22,6 @@ export type LensChannel =
   | "profiles_changed"
   | "sessions_changed"
   | "projects_changed"
-  | "overseer_profiles_changed"
   | "scaffold_profiles_changed"
   | "scaffold_configs_changed"
   | "instructions_changed"
@@ -1078,7 +1077,6 @@ export interface ProfileManagerSnapshotResult {
   active: ActiveProfileResult;
   profiles: ProfileMeta[];
   scaffold_profiles: ScaffoldProfileMeta[];
-  overseer_profiles: OverseerProfileMeta[];
   provider_groups: ProviderGroup[];
   agents: AgentMeta[];
   scaffolds: ScaffoldInfo[];
@@ -1219,7 +1217,6 @@ export async function getProfileManagerSnapshot(): Promise<ProfileManagerSnapsho
       active,
       profiles: profiles.profiles,
       scaffold_profiles: [],
-      overseer_profiles: [],
       provider_groups: [],
       agents: [],
       scaffolds: [],
@@ -1317,174 +1314,6 @@ export async function renameProfile(profile_id: string, name: string): Promise<P
 
 export async function deleteProfile(profile_id: string): Promise<boolean> {
   return invokeBackend<boolean>("delete_profile", { profile_id });
-}
-
-// ----- Peer auxiliary profiles --------------------------------------------
-
-export interface OverseerProfileMeta {
-  id: string;
-  name: string;
-  provider: string | null;
-  reasoning_effort: string;
-  context_mode: string;
-  overseer_mode: string;
-  concurrency: string;
-  first_wake: number;
-  cadence: number;
-  max_tool_failures: number | null;
-  consecutive_tool_failures: number | null;
-  overseer_awake: number;
-  overseer_cadence: number;
-  overseer_token_threshold: number | null;
-  prompt_path: string | null;
-  private_scaffold_profile_id: string | null;
-  builtin: boolean;
-  created_at: number;
-  updated_at: number;
-}
-
-export interface OverseerProfileBundle extends OverseerProfileMeta {
-  system_message: string | null;
-  wake_ingress_template: string | null;
-  first_wake_ingress_template: string | null;
-  recurring_wake_ingress_template: string | null;
-  introspection_request_template: string | null;
-}
-
-export interface OverseerProfileListResult {
-  profiles: OverseerProfileMeta[];
-}
-
-export interface OverseerTemplateVariable {
-  key: string;
-  description: string;
-  value: unknown;
-  source: string;
-  readonly: boolean;
-}
-
-export interface OverseerTemplateVariablesResult {
-  variables: OverseerTemplateVariable[];
-}
-
-export interface OverseerProfileBundleInput {
-  name: string;
-  provider?: string | null;
-  reasoning_effort?: string;
-  context_mode?: string;
-  overseer_mode?: string;
-  concurrency?: string;
-  first_wake?: number;
-  cadence?: number;
-  max_tool_failures?: number | null;
-  consecutive_tool_failures?: number | null;
-  overseer_awake?: number;
-  overseer_cadence?: number;
-  overseer_token_threshold?: number | null;
-  system_message?: string | null;
-  wake_ingress_template?: string | null;
-  first_wake_ingress_template?: string | null;
-  recurring_wake_ingress_template?: string | null;
-  introspection_request_template?: string | null;
-  prompt_path?: string | null;
-  private_scaffold_profile_id?: string | null;
-  profile_id?: string | null;
-  target_profile_id?: string | null;
-}
-
-export async function listOverseerProfiles(): Promise<OverseerProfileListResult> {
-  return invokeBackend<OverseerProfileListResult>("list_overseer_profiles", {});
-}
-
-export async function getOverseerProfile(
-  profile_id: string,
-): Promise<OverseerProfileBundle> {
-  return invokeBackend<OverseerProfileBundle>("get_overseer_profile", {
-    profile_id,
-  });
-}
-
-export async function saveOverseerProfileBundle(
-  bundle: OverseerProfileBundleInput,
-): Promise<OverseerProfileMeta> {
-  return invokeBackend<OverseerProfileMeta>("save_overseer_profile_bundle", {
-    name: bundle.name,
-    provider: bundle.provider ?? null,
-    reasoning_effort: bundle.reasoning_effort ?? "auto",
-    context_mode: bundle.context_mode ?? "summary",
-    overseer_mode: bundle.overseer_mode ?? "wake",
-    concurrency: bundle.concurrency ?? "concurrent",
-    first_wake: bundle.first_wake ?? bundle.overseer_awake ?? 2,
-    cadence: bundle.cadence ?? bundle.overseer_cadence ?? 5,
-    max_tool_failures: bundle.max_tool_failures ?? null,
-    consecutive_tool_failures: bundle.consecutive_tool_failures ?? null,
-    overseer_awake: bundle.first_wake ?? bundle.overseer_awake ?? 2,
-    overseer_cadence: bundle.cadence ?? bundle.overseer_cadence ?? 5,
-    overseer_token_threshold: bundle.overseer_token_threshold ?? null,
-    system_message: bundle.system_message ?? null,
-    wake_ingress_template: bundle.wake_ingress_template ?? null,
-    first_wake_ingress_template: bundle.first_wake_ingress_template ?? null,
-    recurring_wake_ingress_template:
-      bundle.recurring_wake_ingress_template ?? null,
-    introspection_request_template: bundle.introspection_request_template ?? null,
-    prompt_path: bundle.prompt_path ?? null,
-    private_scaffold_profile_id: bundle.private_scaffold_profile_id ?? null,
-    profile_id: bundle.profile_id ?? null,
-  });
-}
-
-export async function deleteOverseerProfile(profile_id: string): Promise<boolean> {
-  return invokeBackend<boolean>("delete_overseer_profile", { profile_id });
-}
-
-export async function applyOverseerProfile(
-  profile_id: string,
-  target_profile_id?: string | null,
-): Promise<ActiveProfileResult> {
-  return invokeBackend<ActiveProfileResult>("apply_overseer_profile", {
-    profile_id,
-    target_profile_id: target_profile_id ?? null,
-  });
-}
-
-export async function getOverseerTemplateVariables(): Promise<OverseerTemplateVariablesResult> {
-  return invokeBackend<OverseerTemplateVariablesResult>(
-    "get_overseer_template_variables",
-    {},
-  );
-}
-
-export async function saveCurrentOverseerProfileBundle(
-  bundle: OverseerProfileBundleInput,
-): Promise<ActiveProfileResult> {
-  return invokeBackend<ActiveProfileResult>(
-    "save_current_overseer_profile_bundle",
-    {
-      name: bundle.name,
-      provider: bundle.provider ?? null,
-      reasoning_effort: bundle.reasoning_effort ?? "auto",
-      context_mode: bundle.context_mode ?? "summary",
-      overseer_mode: bundle.overseer_mode ?? "wake",
-      concurrency: bundle.concurrency ?? "concurrent",
-      first_wake: bundle.first_wake ?? bundle.overseer_awake ?? 2,
-      cadence: bundle.cadence ?? bundle.overseer_cadence ?? 5,
-      max_tool_failures: bundle.max_tool_failures ?? null,
-      consecutive_tool_failures: bundle.consecutive_tool_failures ?? null,
-      overseer_awake: bundle.first_wake ?? bundle.overseer_awake ?? 2,
-      overseer_cadence: bundle.cadence ?? bundle.overseer_cadence ?? 5,
-      overseer_token_threshold: bundle.overseer_token_threshold ?? null,
-      system_message: bundle.system_message ?? null,
-      wake_ingress_template: bundle.wake_ingress_template ?? null,
-      first_wake_ingress_template: bundle.first_wake_ingress_template ?? null,
-      recurring_wake_ingress_template:
-        bundle.recurring_wake_ingress_template ?? null,
-      introspection_request_template: bundle.introspection_request_template ?? null,
-      prompt_path: bundle.prompt_path ?? null,
-      private_scaffold_profile_id: bundle.private_scaffold_profile_id ?? null,
-      profile_id: bundle.profile_id ?? null,
-      target_profile_id: bundle.target_profile_id ?? null,
-    },
-  );
 }
 
 export interface UsageBucket {

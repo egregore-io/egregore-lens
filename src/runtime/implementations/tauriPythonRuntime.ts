@@ -139,14 +139,6 @@ export function createTauriPythonRuntime(): LensRuntimeContract {
         domain.saveCurrentScaffoldProfileBundle,
       applyScaffoldProfile: domain.applyScaffoldProfile,
       deleteScaffoldProfile: domain.deleteScaffoldProfile,
-      listOverseerProfiles: domain.listOverseerProfiles,
-      getOverseerProfile: domain.getOverseerProfile,
-      saveOverseerProfileBundle: domain.saveOverseerProfileBundle,
-      saveCurrentOverseerProfileBundle:
-        domain.saveCurrentOverseerProfileBundle,
-      applyOverseerProfile: domain.applyOverseerProfile,
-      deleteOverseerProfile: domain.deleteOverseerProfile,
-      getOverseerTemplateVariables: domain.getOverseerTemplateVariables,
     },
     providers: {
       list: ipc.listProviders,

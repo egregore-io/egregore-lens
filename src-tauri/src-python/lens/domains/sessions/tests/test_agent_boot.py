@@ -51,6 +51,35 @@ class _FakeAgent:
     scaffold_types = ["notes"]
 
 
+# --- _apply_agent_settings (build path applies a profile's agent_settings) --
+
+class _CapSettings:
+    def __init__(self):
+        self.applied = {}
+
+    def update(self, u):
+        self.applied.update(u)
+
+
+class _CapAgent:
+    def __init__(self):
+        self.settings = _CapSettings()
+
+
+def test_apply_agent_settings_pushes_tunables():
+    agent = _CapAgent()
+    agent_boot._apply_agent_settings(agent, {"agent_settings": {"max_tool_hops": 0, "max_tool_executions": 4}})
+    assert agent.settings.applied == {"max_tool_hops": 0, "max_tool_executions": 4}
+
+
+def test_apply_agent_settings_noop_when_absent_or_empty():
+    agent = _CapAgent()
+    agent_boot._apply_agent_settings(agent, {})
+    agent_boot._apply_agent_settings(agent, {"agent_settings": {}})
+    agent_boot._apply_agent_settings(agent, {"agent_settings": None})
+    assert agent.settings.applied == {}
+
+
 def test_init_agent_returns_init_result(monkeypatch):
     monkeypatch.setattr("lens.domains.sessions.service.install_frontend_log_handler", lambda *a, **k: None)
     monkeypatch.setattr("lens.domains.sessions.agent_boot.ensure_session_agent", lambda sid, store: _FakeAgent())

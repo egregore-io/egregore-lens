@@ -14,6 +14,19 @@ if TYPE_CHECKING:
     from lens.runtime.egregore_adapter.agent import LensAgent
 
 
+def _apply_agent_settings(agent: "LensAgent", source: dict[str, Any]) -> None:
+    """Push a profile/meta's ``agent_settings`` into a freshly built agent.
+
+    ``build_agent`` constructs from provider/scaffolds/instructions only — the
+    tunable settings (``max_tool_hops``, ``max_tool_executions``, reasoning, …)
+    live in ``agent_settings`` and are otherwise silently dropped at build.
+    SETTINGS_FIELDS-gated by ``Settings.update``.
+    """
+    settings = source.get("agent_settings") if isinstance(source, dict) else None
+    if isinstance(settings, dict) and settings:
+        agent.settings.update(settings)
+
+
 def build_session_agent(session_id: str | None, store: dict[str, Any]) -> "LensAgent":
     """Build + bind the session's agent from the active profile (consume it)."""
     from lens.appspace import SESSIONS_ROOT
@@ -39,6 +52,7 @@ def build_session_agent(session_id: str | None, store: dict[str, Any]) -> "LensA
         session_storage_root=SESSIONS_ROOT,
     )
     runtime_registry.bind_agent(session_id, agent)
+    _apply_agent_settings(agent, profile)
     return agent
 
 
@@ -67,6 +81,7 @@ def resume_session_agent(session_id: str) -> "LensAgent":
     )
     agent_factory.resume_session(session_id, agent, storage_root=SESSIONS_ROOT)
     runtime_registry.bind_agent(session_id, agent)
+    _apply_agent_settings(agent, meta)
     return agent
 
 

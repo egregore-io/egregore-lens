@@ -35,10 +35,14 @@ from lens.schemas import (
     ScaffoldStateResult,
     ScaffoldStatesResult,
     SessionScopedArgs,
+    UpdateAgentSettingsArgs,
+    UpdateInstructionsArgs,
 )
 
 if TYPE_CHECKING:
     from pytauri import AppHandle
+
+    from lens.runtime.egregore_adapter.agent import LensAgent
 
 
 class ScaffoldsService(CommandService):
@@ -218,6 +222,39 @@ class ScaffoldsService(CommandService):
         )
 
     # ------------------------------------------------------------------
+    # Live-settings writes — CONSUME egregore session config (it persists them)
+    # ------------------------------------------------------------------
+
+    @register_command
+    async def update_instructions(  # wire: scaffolds.update_instructions
+        self, body: UpdateInstructionsArgs, app_handle: "AppHandle"
+    ) -> InstructionsResult:
+        """Apply system instructions to the live session agent.
+
+        The change rides egregore's session config (persisted state), so it
+        survives reload — no lens overlay. Requires a running agent for the
+        session (the frontend boots it on open / first send).
+        """
+        agent = self._live_agent()
+        agent.settings.update({"instructions": body.content})
+        return InstructionsResult(content=body.content, path="<session-live>/instructions")
+
+    @register_command
+    async def update_agent_settings(  # wire: scaffolds.update_agent_settings
+        self, body: UpdateAgentSettingsArgs, app_handle: "AppHandle"
+    ) -> AgentSettingsResult:
+        """Apply mutable agent settings to the live session agent.
+
+        Routed through ``Settings.update`` (gated to the live SETTINGS_FIELDS) and
+        persisted by egregore as session config — survives reload, no overlay.
+        """
+        agent = self._live_agent()
+        settings_view = agent.settings.update(dict(body.updates or {}))
+        mutable_fields = ["max_tool_hops", "max_tool_executions", "max_output_tokens", "temperature"]
+        applied = {k: settings_view[k] for k in mutable_fields if k in settings_view}
+        return AgentSettingsResult(settings=applied, mutable_fields=mutable_fields)
+
+    # ------------------------------------------------------------------
     # Static schema introspection (portable — Phase 4)
     # ------------------------------------------------------------------
 
@@ -234,3 +271,13 @@ class ScaffoldsService(CommandService):
     def _profile_store(self) -> ProfileStore:
         """Return the live ProfileStore bound to the running appspace."""
         return ProfileStore()
+
+    def _live_agent(self) -> "LensAgent":
+        """Return the running agent for the current session, or raise if none is booted."""
+        from lens.runtime.egregore_adapter import runtime_registry
+
+        session_id = self.store.get("current_session_id")
+        agent = runtime_registry.agent_for(session_id) if session_id else None
+        if agent is None:
+            raise RuntimeError("no running agent for the current session — open or start it first")
+        return agent

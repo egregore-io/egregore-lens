@@ -109,10 +109,8 @@ class SessionsService(CommandService):
         import asyncio
         import uuid
 
-        from lens.appspace import SESSIONS_ROOT
-        from lens.domains.profiles.store import ProfileStore
-        from lens.domains.scaffolds.registry import _instantiate_scaffolds
-        from lens.runtime.egregore_adapter import agent_factory, bus_relay, runtime_registry
+        from lens.domains.sessions.agent_boot import ensure_session_agent
+        from lens.runtime.egregore_adapter import bus_relay, runtime_registry
         from lens.runtime.egregore_adapter.agent_factory import _normalise_lens_send_mode
         from lens.runtime.events.emitter import EventEmitter
 
@@ -126,28 +124,9 @@ class SessionsService(CommandService):
         if runtime_registry.active_task(session_id) is not None:
             raise RuntimeError("a turn is already in flight for this session — stop it or wait")
 
-        # Reuse the cached agent (pact-backed across turns); build on first send.
-        # TODO(6a): mid-turn model/profile change → rebuild for the *next* turn.
-        agent = runtime_registry.agent_for(session_id)
-        if agent is None:
-            active_id = str(self.store.get("active_profile_id") or "default")
-            profile = ProfileStore().read_profile(active_id) or {}
-            provider = profile.get("provider")
-            if not provider:
-                raise RuntimeError(f"active profile {active_id!r} has no provider; cannot send")
-            scaffolds = _instantiate_scaffolds(
-                list(profile.get("scaffolds") or []),
-                configs=profile.get("scaffold_configs") or {},
-                session_id=session_id,
-            )
-            agent = agent_factory.build_agent(
-                str(provider),
-                scaffolds=scaffolds,
-                instructions=profile.get("instructions"),
-                session_id=session_id,
-                session_storage_root=SESSIONS_ROOT,
-            )
-            runtime_registry.bind_agent(session_id, agent)
+        # Reuse the cached agent (pact-backed across turns); build it from the active
+        # profile on first send. egregore persists the agent's config as session state.
+        agent = ensure_session_agent(session_id, self.store)
 
         emitter = EventEmitter(app_handle)
         mode = _normalise_lens_send_mode(body.mode or "stream")

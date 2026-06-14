@@ -1,0 +1,52 @@
+"""Build / ensure the live LensAgent for a session from its active profile.
+
+ONE home for the build-from-active-profile logic, shared by ``send_message``,
+``init_agent``, and the live-settings commands. egregore owns the agent's config
+as session state, so a built agent's provider/model/instructions persist and
+restore on reopen — there is no lens-side overlay.
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from lens.runtime.egregore_adapter.agent import LensAgent
+
+
+def build_session_agent(session_id: str | None, store: dict[str, Any]) -> "LensAgent":
+    """Build + bind the session's agent from the active profile (consume it)."""
+    from lens.appspace import SESSIONS_ROOT
+    from lens.domains.profiles.store import ProfileStore
+    from lens.domains.scaffolds.registry import _instantiate_scaffolds
+    from lens.runtime.egregore_adapter import agent_factory, runtime_registry
+
+    active_id = str(store.get("active_profile_id") or "default")
+    profile = ProfileStore().read_profile(active_id) or {}
+    provider = profile.get("provider")
+    if not provider:
+        raise RuntimeError(f"active profile {active_id!r} has no provider; cannot build an agent")
+    scaffolds = _instantiate_scaffolds(
+        list(profile.get("scaffolds") or []),
+        configs=profile.get("scaffold_configs") or {},
+        session_id=session_id,
+    )
+    agent = agent_factory.build_agent(
+        str(provider),
+        scaffolds=scaffolds,
+        instructions=profile.get("instructions"),
+        session_id=session_id,
+        session_storage_root=SESSIONS_ROOT,
+    )
+    runtime_registry.bind_agent(session_id, agent)
+    return agent
+
+
+def ensure_session_agent(session_id: str | None, store: dict[str, Any]) -> "LensAgent":
+    """Return the live agent for a session, building it from the active profile if none."""
+    from lens.runtime.egregore_adapter import runtime_registry
+
+    agent = runtime_registry.agent_for(session_id)
+    if agent is None:
+        agent = build_session_agent(session_id, store)
+    return agent

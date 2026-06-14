@@ -5,7 +5,7 @@ import pytest
 
 from lens.domains.scaffolds.service import ScaffoldsService
 from lens.runtime.command import _REGISTRY
-from lens.schemas import InvokeScaffoldArgs
+from lens.schemas import InvokeScaffoldArgs, UpdateAgentSettingsArgs, UpdateInstructionsArgs
 
 
 def _run(coro):
@@ -68,3 +68,50 @@ def test_invoke_scaffold_delegates_to_live_agent(monkeypatch):
     assert res.scaffold_key == "notes"
     assert res.snapshot is None  # consume — no re-derivation
     assert captured == {"scaffold_type": "notes", "operation": "append", "params": {"text": "hi"}}
+
+
+# --- live-settings writes (update_instructions / update_agent_settings) -----
+
+class _FakeSettings:
+    def __init__(self, view=None):
+        self._view = view or {}
+        self.updated = None
+
+    def update(self, u):
+        self.updated = dict(u)
+        return dict(self._view, **u)  # mimic settings.get() merged view
+
+
+class _FakeAgent:
+    def __init__(self, view=None):
+        self.settings = _FakeSettings(view)
+
+
+def test_update_instructions_no_agent_raises(monkeypatch):
+    monkeypatch.setattr("lens.runtime.egregore_adapter.runtime_registry.agent_for", lambda sid: None)
+    svc = ScaffoldsService()
+    svc.store["current_session_id"] = "s1"
+    with pytest.raises(RuntimeError):
+        _run(svc.update_instructions(UpdateInstructionsArgs(content="hi"), object()))
+
+
+def test_update_instructions_applies_to_live_agent(monkeypatch):
+    agent = _FakeAgent()
+    monkeypatch.setattr("lens.runtime.egregore_adapter.runtime_registry.agent_for", lambda sid: agent)
+    svc = ScaffoldsService()
+    svc.store["current_session_id"] = "s1"
+    res = _run(svc.update_instructions(UpdateInstructionsArgs(content="be terse"), object()))
+    assert agent.settings.updated == {"instructions": "be terse"}
+    assert res.content == "be terse"
+
+
+def test_update_agent_settings_applies_and_filters(monkeypatch):
+    agent = _FakeAgent(view={"max_tool_hops": 7, "provider": "x"})
+    monkeypatch.setattr("lens.runtime.egregore_adapter.runtime_registry.agent_for", lambda sid: agent)
+    svc = ScaffoldsService()
+    svc.store["current_session_id"] = "s1"
+    res = _run(svc.update_agent_settings(UpdateAgentSettingsArgs(updates={"max_tool_hops": 7}), object()))
+    assert agent.settings.updated == {"max_tool_hops": 7}
+    assert res.settings["max_tool_hops"] == 7          # panel field reflected
+    assert "provider" not in res.settings              # filtered to mutable_fields
+    assert "max_tool_hops" in res.mutable_fields

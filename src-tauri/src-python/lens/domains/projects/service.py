@@ -36,6 +36,8 @@ from lens.schemas import (
     ProjectPlanCommentResolveArgs,
     ProjectPlanCommentsGetArgs,
     ProjectPlanCommentsResult,
+    ProjectStatusDigestArgs,
+    ProjectStatusDigestResult,
     ProjectWorkspaceArgs,
     ProjectWorkspaceResult,
     RemoveProjectResourceArgs,
@@ -130,6 +132,12 @@ class ProjectsService(CommandService):
         """wire: projects.open_project_workspace"""
         from lens.domains.projects.workspace import open_project_workspace_impl
         return await open_project_workspace_impl(body, app_handle)
+
+    @register_command
+    async def project_status_digest(self, body: ProjectStatusDigestArgs, app_handle: "AppHandle") -> ProjectStatusDigestResult:
+        """wire: projects.project_status_digest"""
+        from lens.domains.projects.concierge import project_status_digest_impl
+        return await project_status_digest_impl(body, app_handle)
 
     # ------------------------------------------------------------------
     # Project CRUD

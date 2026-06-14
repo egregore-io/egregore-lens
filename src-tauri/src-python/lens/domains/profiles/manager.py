@@ -38,7 +38,10 @@ from lens.schemas import (
     InitResult,
     ProfileBundle,
     ProfileListResult,
+    ProfileManagerSnapshotResult,
     ProfileMeta,
+    ProviderGroup,
+    ProviderModel,
     RenameProfileArgs,
     SaveProfileBundleArgs,
 )
@@ -262,6 +265,70 @@ class ProfileManager(CommandService):
             matched_profile_id=matched,
             is_saved_match=is_saved,
         )
+
+    @register_command
+    async def get_profile_manager_snapshot(
+        self, app_handle: "AppHandle"
+    ) -> ProfileManagerSnapshotResult:
+        """Return the profile manager page's index data in one round trip.
+
+        Aggregates the active profile (with live overlay), saved profiles, scaffold
+        profiles, agents, scaffolds, scaffold schemas, and provider groups. The
+        cross-domain pieces are consumed from their owning services
+        (``ScaffoldsService`` / ``AgentsService``), not re-derived here.
+        wire: profile.get_profile_manager_snapshot
+        """
+        from lens.domains.agents.service import AgentsService
+        from lens.domains.scaffolds.service import ScaffoldsService
+
+        install_frontend_log_handler(app_handle)
+        scaffolds_service = ScaffoldsService()
+        agents_service = AgentsService()
+
+        active = await self.get_active_profile(app_handle)
+        profile_list = await self.list(app_handle)
+        scaffold_profile_list = await scaffolds_service.list_scaffold_profiles(app_handle)
+        agent_list = await agents_service.list_agents(app_handle)
+        scaffold_list = await scaffolds_service.list(app_handle)
+        schema_list = await scaffolds_service.get_scaffold_schemas(app_handle)
+        return ProfileManagerSnapshotResult(
+            active=active,
+            profiles=profile_list.profiles,
+            scaffold_profiles=scaffold_profile_list.profiles,
+            # Overseers do not exist (do-not-port). The schema still requires this
+            # field because the frontend snapshot cache reads it; ship an empty
+            # list (no overseer machinery) rather than invent any.
+            # TODO(tail): drop overseer_profiles from ProfileManagerSnapshotResult
+            #   once the frontend stops consuming it.
+            overseer_profiles=[],
+            provider_groups=self._provider_groups_snapshot(),
+            agents=agent_list.agents,
+            scaffolds=scaffold_list.scaffolds,
+            scaffold_schemas=schema_list.scaffolds,
+        )
+
+    @staticmethod
+    def _provider_groups_snapshot() -> list[ProviderGroup]:
+        """Build the provider/model catalog for the snapshot (offline, guarded).
+
+        Reads the cached LiteLLM catalog directly — no network refresh (the live
+        providers command owns refresh); an empty list on failure keeps the page
+        usable.
+        """
+        from lens.provider_catalog import build_catalog
+
+        try:
+            return [
+                ProviderGroup(
+                    provider=g["provider"],
+                    available=g["available"],
+                    models=[ProviderModel(**m) for m in g["models"]],
+                )
+                for g in build_catalog()
+            ]
+        except Exception:
+            logger.exception("Failed to build provider groups for profile snapshot")
+            return []
 
     def _overlay_live_config(self, bundle: dict) -> dict:
         """Overlay the running agent's live config onto a saved bundle (consume).

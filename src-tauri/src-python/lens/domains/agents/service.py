@@ -2,10 +2,12 @@
 
 Filesystem CRUD for agent definitions (JSON files under AGENTS_ROOT).
 
+resolve_agent IS built (saved-profile composition, consumed from disk). Only
+the ``current:*`` virtual-profile-ref path is refused — it rides the Phase 6
+execution seam (the same seam ProfileManager.get/apply refuse), not
+session_manager.
+
 DEFERRED (runtime coupling — not built here):
-  - resolve_agent: calls _resolve_agent_profile_reference which hits
-    session_manager().current_session_id for "current:*" profile ids.
-    File: _src-tauri/src-python/lens/bridge_parts/agents.py, line 153.
   - start_agent_test_run: mints sessions, touches runtime_registry
     (_runtime_for), SESSION_UI_CACHE, session_runner.send_message.
     File: _src-tauri/src-python/lens/bridge_parts/agents.py, line 387.
@@ -29,14 +31,19 @@ from typing import TYPE_CHECKING, Any
 
 from lens.appspace import AGENTS_ROOT
 from lens.bridge_events import emit_change
+from lens.domains.profiles.normalize import normalise_profile_bundle
+from lens.domains.profiles.settings import profile_agent_settings
+from lens.domains.profiles.store import ProfileStore
 from lens.log_bridge import install_frontend_log_handler
 from lens.runtime.command import CommandService, register_command
 from lens.schemas import (
     AgentDefinition,
     AgentListResult,
     AgentMeta,
+    AgentResolvedRuntime,
     DeleteAgentArgs,
     GetAgentArgs,
+    ResolveAgentArgs,
     SaveAgentArgs,
 )
 
@@ -141,6 +148,80 @@ def _normalise_agent_definition(
     ).model_dump()
 
 
+def _compose_agent_runtime(
+    agent: dict[str, Any],
+    store: ProfileStore,
+) -> AgentResolvedRuntime:
+    """Resolve an agent definition's profile + compose its instructions (pure).
+
+    Reads the referenced saved profile from disk (``store.read_profile`` +
+    ``normalise_profile_bundle``) and folds profile instructions, the agent's own
+    instructions, and its enabled directives into one composed instruction block.
+    Tools come from the resolved profile's scaffold set; auxiliaries from the
+    profile's agent_settings. No live agent, no session_manager — agent
+    *definitions* compose statically; the live agent is built from this later.
+    """
+    profile_id = str(agent.get("profile_id") or "").strip()
+    if profile_id.startswith("current:"):
+        raise NotImplementedError(
+            "current: profile refs resolve through the Phase 6 execution seam"
+        )
+    raw_profile = store.read_profile(profile_id)
+    if raw_profile is None:
+        raise RuntimeError(f"profile not found: {profile_id}")
+    profile_data = normalise_profile_bundle(profile_id, raw_profile, store.read_scaffold_profile)
+
+    settings = profile_agent_settings(profile_data)
+    directives = [
+        item
+        for item in agent.get("directives") or []
+        if isinstance(item, dict) and item.get("enabled", True)
+    ]
+    instruction_parts = [str(profile_data.get("instructions") or "").strip()]
+    agent_instructions = str(agent.get("instructions") or "").strip()
+    if agent_instructions:
+        instruction_parts.append(agent_instructions)
+    directive_lines = [
+        str(item.get("text") or "").strip()
+        for item in directives
+        if str(item.get("text") or "").strip()
+    ]
+    if directive_lines:
+        instruction_parts.append(
+            "Agent directives:\n" + "\n".join(f"- {line}" for line in directive_lines)
+        )
+    composed_instructions = "\n\n".join(part for part in instruction_parts if part)
+    composed_profile = dict(profile_data)
+    composed_profile["instructions"] = composed_instructions
+    composed_profile["source_profile_id"] = profile_id
+    composed_profile["agent_definition_id"] = agent.get("id")
+    composed_profile["agent_definition_name"] = agent.get("name")
+
+    return AgentResolvedRuntime(
+        agent=agent,
+        profile=profile_data,
+        tools=[
+            {
+                "id": scaffold_id,
+                "label": scaffold_id.replace("_", " ").title(),
+                "source": "profile",
+            }
+            for scaffold_id in profile_data.get("scaffolds") or []
+        ],
+        auxiliaries=[
+            {
+                "kind": kind,
+                "profile_id": auxiliary_profile_id,
+                "source": "profile",
+            }
+            for kind, auxiliary_profile_id in dict(settings.get("auxiliaries") or {}).items()
+        ],
+        directives=directives,
+        composed_instructions=composed_instructions,
+        composed_profile=composed_profile,
+    )
+
+
 # ---------------------------------------------------------------------------
 # Service
 # ---------------------------------------------------------------------------
@@ -150,8 +231,13 @@ class AgentsService(CommandService):
 
     name = "agents"
 
-    def __init__(self, agents_root: Path | None = None) -> None:
+    def __init__(
+        self,
+        agents_root: Path | None = None,
+        profile_store: ProfileStore | None = None,
+    ) -> None:
         self._agents_root = agents_root or AGENTS_ROOT
+        self._profile_store = profile_store or ProfileStore()
 
     # -- commands --
 
@@ -183,6 +269,31 @@ class AgentsService(CommandService):
         if data is None:
             raise RuntimeError(f"agent not found: {body.agent_id}")
         return AgentDefinition.model_validate(data)
+
+    @register_command
+    async def resolve_agent(
+        self, body: ResolveAgentArgs, app_handle: "AppHandle"
+    ) -> AgentResolvedRuntime:
+        """Compose an agent definition's full runtime (profile + instructions + tools).
+
+        Resolves either a saved agent (``agent_id``) or a normalised ``draft`` to
+        its referenced saved profile (read from disk), and composes the instruction
+        block from profile + agent + enabled directives. Static composition: agent
+        *definitions* resolve from disk; the live agent is built from this bundle
+        later (the ``current:`` profile-ref path rides the Phase 6 execution seam
+        and is refused here until it exists).  wire: agents.resolve_agent
+        """
+        install_frontend_log_handler(app_handle)
+        if body.draft is not None:
+            draft_id = str(body.draft.get("id") or body.agent_id or "draft")
+            agent = _normalise_agent_definition(self._agents_root, draft_id, body.draft)
+        elif body.agent_id:
+            agent = _read_agent(self._agents_root, body.agent_id)
+            if agent is None:
+                raise RuntimeError(f"agent not found: {body.agent_id}")
+        else:
+            raise RuntimeError("resolve_agent requires agent_id or draft")
+        return _compose_agent_runtime(agent, self._profile_store)
 
     @register_command
     async def save_agent(self, body: SaveAgentArgs, app_handle: "AppHandle") -> AgentMeta:

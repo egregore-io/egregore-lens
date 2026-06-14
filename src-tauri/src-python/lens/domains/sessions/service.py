@@ -36,6 +36,7 @@ from lens.schemas import (
     RenameSessionArgs,
     ReplaceUiRowsArgs,
     ReserveBranchSessionArgs,
+    RespondControlArgs,
     SendArgs,
     SendStartResult,
     StopSendArgs,
@@ -322,6 +323,26 @@ class SessionsService(CommandService):
         if not agent_factory.enqueue_injection(str(session_id), body.text, priority):
             raise RuntimeError("no live session to inject into — start a turn first")
         return InjectMessageResult(queued=True, in_flight=in_flight, priority=priority)
+
+    @register_command
+    async def respond_control(
+        self,
+        body: RespondControlArgs,
+        app_handle: "AppHandle",
+    ) -> dict[str, Any]:
+        """Answer a system_control request on behalf of the user (consume egregore control; R2).
+
+        wire: sessions.respond_control
+        """
+        from lens.runtime.egregore_adapter import control, runtime_registry
+
+        install_frontend_log_handler(app_handle)
+        agent = runtime_registry.agent_for(body.session_id or self._current_session_id())
+        if agent is None:
+            return {"ok": False, "success": False, "error": "no active agent for session"}
+        return control.respond_control(
+            agent, body.request_id, body.action, args=body.args, reason=body.reason
+        )
 
     # ------------------------------------------------------------------
     # Event store commands

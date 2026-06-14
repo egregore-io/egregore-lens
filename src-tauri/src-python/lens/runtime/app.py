@@ -1,0 +1,95 @@
+"""Lens runtime host — the pytauri entry point.
+
+Replaces ``bridge.py``. Constructing each domain service registers its commands
+(see ``lens.runtime.command``); this module just wires the host and hands pytauri
+the generated handler. No god-module, no exec, no namespace soup.
+"""
+
+from __future__ import annotations
+
+# Install the log bridge BEFORE anything else so we capture egregore's import-time
+# logger output (buffers until the first command call attaches an AppHandle).
+from lens import log_bridge  # noqa: F401 — side-effect import
+
+from typing import Any
+
+from lens.appspace import configure_egregore_appspace
+
+configure_egregore_appspace()
+
+# pytauri's Rust extension (`lens.ext_mod`) only loads inside the Tauri host.
+# Headless callers (tests, scripts, mcp) import `lens.runtime.*` without it, so we
+# degrade to inert stubs — anything that actually dispatches hits a clear error.
+try:
+    from pytauri import Commands, builder_factory, context_factory
+
+    _PYTAURI_AVAILABLE = True
+except (ImportError, RuntimeError) as _pytauri_err:  # pragma: no cover - host dependent
+    _PYTAURI_AVAILABLE = False
+    _PYTAURI_LOAD_ERROR = repr(_pytauri_err)
+
+    class _PytauriStub:
+        def __init__(self, *a: Any, **kw: Any) -> None:
+            self._registered: dict[str, Any] = {}
+
+        def command(self, *a: Any, **kw: Any):
+            def decorator(fn: Any) -> Any:
+                self._registered[fn.__name__] = fn
+                return fn
+
+            return decorator
+
+        def __call__(self, *a: Any, **kw: Any) -> "Any":
+            return self
+
+        def __getattr__(self, name: str) -> Any:
+            raise RuntimeError(
+                f"pytauri unavailable in headless mode ({_PYTAURI_LOAD_ERROR}); tried {name!r}"
+            )
+
+    Commands = _PytauriStub  # type: ignore[assignment,misc]
+    builder_factory = lambda *a, **kw: _PytauriStub()  # type: ignore[assignment] # noqa: E731
+    context_factory = lambda *a, **kw: _PytauriStub()  # type: ignore[assignment] # noqa: E731
+
+from lens.runtime.command import to_pytauri
+
+
+def construct_services() -> None:
+    """Construct every domain service — construction registers its commands.
+
+    Domains plug in here, phase by phase. Phase 0: just the boot probe.
+    """
+    from lens.domains.themes import ThemesService
+    from lens.health import Health
+
+    Health()
+    ThemesService()
+    # Phase 1+: AgentsService(); UsageService()
+    # Phase 3:  ScaffoldsService()
+    # Phase 4:  ProfileManager()          (registers profile.* ; sub-managers register overseer.*)
+    # Phase 5:  WorkspaceService(); ProjectsService()
+    # Phase 6:  SessionsService()
+
+
+def build_commands() -> Any:
+    """Build the pytauri Commands registry from the constructed services."""
+    construct_services()
+    return to_pytauri(Commands())
+
+
+def main() -> int:
+    from anyio.from_thread import start_blocking_portal
+    from dotenv import load_dotenv
+
+    load_dotenv()
+    with start_blocking_portal("asyncio") as portal:
+        commands = build_commands()
+        app = builder_factory().build(
+            context=context_factory(),
+            invoke_handler=commands.generate_handler(portal),
+        )
+        return app.run_return()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

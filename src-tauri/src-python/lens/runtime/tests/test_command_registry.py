@@ -1,0 +1,84 @@
+"""Phase 0 gate: CommandService registration is construction; no egregore needed."""
+
+import pytest
+
+from lens.runtime import command as cmd
+
+
+def test_construction_registers_namespaced(monkeypatch):
+    monkeypatch.setattr(cmd, "_REGISTRY", {})
+
+    class FooService(cmd.CommandService):
+        name = "foo"
+
+        @cmd.register_command
+        async def bar(self, app_handle):
+            return {"ok": 1}
+
+        @cmd.register_command
+        async def baz(self, body, app_handle):
+            return body
+
+        async def _internal(self):  # not decorated -> not a command
+            return "nope"
+
+    FooService()
+    assert set(cmd._REGISTRY) == {"foo.bar", "foo.baz"}
+
+
+def test_missing_name_is_rejected_at_class_creation():
+    with pytest.raises(TypeError):
+
+        class Bad(cmd.CommandService):  # no `name`
+            @cmd.register_command
+            async def x(self, app_handle):
+                return None
+
+
+def test_setdefault_does_not_clobber(monkeypatch):
+    monkeypatch.setattr(cmd, "_REGISTRY", {})
+
+    class S(cmd.CommandService):
+        name = "s"
+
+        @cmd.register_command
+        async def m(self, app_handle):
+            return 1
+
+    S()
+    first = cmd._REGISTRY["s.m"]
+    S()  # a second (e.g. for_root/test) instance must not overwrite the singleton's binding
+    assert cmd._REGISTRY["s.m"] is first
+
+
+def test_ipc_signature_normalizes_body_param(monkeypatch):
+    monkeypatch.setattr(cmd, "_REGISTRY", {})
+
+    class Q(cmd.CommandService):
+        name = "q"
+
+        @cmd.register_command
+        async def run(self, payload, app_handle):  # `payload` -> normalized to `body`
+            return payload
+
+    Q()
+    wrapped = cmd._REGISTRY["q.run"]
+    params = list(wrapped.__signature__.parameters)
+    assert "body" in params and "payload" not in params and "app_handle" in params
+
+
+def test_wrapper_jsonables_plain_results(monkeypatch):
+    monkeypatch.setattr(cmd, "_REGISTRY", {})
+
+    class P(cmd.CommandService):
+        name = "p"
+
+        @cmd.register_command
+        async def ping(self, app_handle):
+            return {"ok": True}
+
+    P()
+    import asyncio
+
+    out = asyncio.get_event_loop().run_until_complete(cmd._REGISTRY["p.ping"](app_handle=object()))
+    assert out == {"ok": True}

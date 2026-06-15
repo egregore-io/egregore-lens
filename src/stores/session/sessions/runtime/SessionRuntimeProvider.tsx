@@ -184,8 +184,31 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
   const setSessionId = useCallback((next: string | null) => {
     useSessionStore.getState().setCurrent(next);
   }, []);
-  const [activeSessionMeta, setActiveSessionMeta] =
-    useState<SessionMeta | null>(null);
+  // Phase 3 (session-store plan): activeSessionMeta sourced from the current session slice;
+  // setActiveSessionMeta (value or functional updater) writes that slice.
+  const activeSessionMeta = useSessionStore((state) => {
+    const id = state.currentSessionId;
+    return (id ? state.sessions[id]?.meta : undefined) ?? null;
+  });
+  const setActiveSessionMeta = useCallback(
+    (
+      arg:
+        | SessionMeta
+        | null
+        | ((prev: SessionMeta | null) => SessionMeta | null),
+    ) => {
+      const store = useSessionStore.getState();
+      const id = store.currentSessionId;
+      if (!id) return;
+      const prev = store.sessions[id]?.meta ?? null;
+      const next =
+        typeof arg === "function"
+          ? (arg as (p: SessionMeta | null) => SessionMeta | null)(prev)
+          : arg;
+      store.patchSlice(id, { meta: next });
+    },
+    [],
+  );
   const sessionIdRef = useRef<string | null>(null);
   const activeSessionMetaRef = useRef<SessionMeta | null>(null);
   // Phase 2c (session-store plan): activeProfileRef no longer holds its own copy — it's a

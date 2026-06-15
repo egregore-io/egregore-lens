@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type CSSProperties } from "react";
 import {
   CopilotKitProvider,
   CopilotChatConfigurationProvider,
@@ -22,36 +22,64 @@ interface AguiHistoryResult {
   messages: Message[];
 }
 
-// CopilotKit v2 chat over our in-process AG-UI agent. The agent's id is pinned to
-// sessionId (transport ctor) and is the selfManagedAgents map key — they must match
-// (agent-registry.validateAndAssignAgentId). key={sessionId} remounts the subtree
-// per session so no prior-session agent lingers in the registry.
-export function LensCopilotChat({ sessionId }: { sessionId: string }) {
-  const agent = useMemo(() => {
-    aguiLog("constructing LensInProcessAgent", { sessionId });
-    return new LensInProcessAgent(sessionId);
-  }, [sessionId]);
-  const agents = useMemo(() => ({ [sessionId]: agent }), [sessionId, agent]);
+const FILL: CSSProperties = {
+  position: "absolute",
+  inset: 0,
+  display: "flex",
+  flexDirection: "column",
+  overflow: "hidden",
+};
 
-  // On session open, hydrate past turns from egregore's pact history.
+// Load the session's pact history FIRST, then build the agent with it baked in
+// (initialMessages). Loading history after mount raced CopilotChat's connect snapshot
+// and dropped on reconnect/re-render — that's why historical chats died. A new
+// sessionId re-fetches and remounts cleanly.
+export function LensCopilotChat({ sessionId }: { sessionId: string }) {
+  const [history, setHistory] = useState<Message[] | null>(null);
+
   useEffect(() => {
-    aguiLog("LensCopilotChat mounted", { sessionId, agentId: agent.agentId });
+    aguiLog("LensCopilotChat: loading history", { sessionId });
+    setHistory(null);
     let cancelled = false;
     void invokeBackend<AguiHistoryResult>("get_agui_history", { session_id: sessionId })
       .then((result) => {
-        aguiLog("history fetched", { count: result?.messages?.length ?? 0 });
-        if (!cancelled && result?.messages?.length) {
-          agent.setMessages(result.messages);
-        }
+        if (cancelled) return;
+        aguiLog("history loaded", { count: result?.messages?.length ?? 0 });
+        setHistory(result?.messages ?? []);
       })
-      .catch((error) => aguiError("get_agui_history failed", error));
+      .catch((error) => {
+        aguiError("get_agui_history failed", error);
+        if (!cancelled) setHistory([]);
+      });
     return () => {
       cancelled = true;
     };
-  }, [agent, sessionId]);
+  }, [sessionId]);
+
+  if (history === null) {
+    return <div className="lens-agui-chat" style={FILL} />;
+  }
+  // key: a fresh subtree per session; history is captured once at this mount.
+  return <LensChatSession key={sessionId} sessionId={sessionId} history={history} />;
+}
+
+function LensChatSession({
+  sessionId,
+  history,
+}: {
+  sessionId: string;
+  history: Message[];
+}) {
+  const agent = useMemo(
+    // history is stable for this mount (parent keys by sessionId).
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    () => new LensInProcessAgent(sessionId, history),
+    [sessionId],
+  );
+  const agents = useMemo(() => ({ [sessionId]: agent }), [sessionId, agent]);
 
   return (
-    <ChatErrorBoundary key={sessionId}>
+    <ChatErrorBoundary>
       <CopilotKitProvider selfManagedAgents={agents}>
         <CopilotChatConfigurationProvider agentId={sessionId} threadId={sessionId}>
           <LensChatBody agent={agent} sessionId={sessionId} />
@@ -65,28 +93,17 @@ function LensChatBody({ agent, sessionId }: { agent: LensInProcessAgent; session
   const components = useLensComponents(agent);
   const dtos = Array.from(components.values());
 
-  // The provider registers the agent in an EFFECT (after render); CopilotChat's
-  // useAgent reads it DURING render and, with no runtimeUrl, has no provisional
-  // fallback — it throws if the agent isn't registered yet. Defer CopilotChat one
-  // macrotask so the mount effects (incl. setAgents) flush first.
+  // Defer CopilotChat one macrotask: the provider registers the agent in an effect,
+  // but CopilotChat's useAgent reads the registry during render (no runtimeUrl → no
+  // provisional fallback). Render it after the first effect flush.
   const [ready, setReady] = useState(false);
   useEffect(() => {
     const id = setTimeout(() => setReady(true), 0);
     return () => clearTimeout(id);
   }, []);
 
-  aguiLog("LensChatBody render", { dtos: dtos.length, ready });
   return (
-    <div
-      className="lens-agui-chat"
-      style={{
-        position: "absolute",
-        inset: 0,
-        display: "flex",
-        flexDirection: "column",
-        overflow: "hidden",
-      }}
-    >
+    <div className="lens-agui-chat" style={FILL}>
       <div style={{ flex: 1, minHeight: 0, position: "relative" }}>
         {ready ? (
           <CopilotChat

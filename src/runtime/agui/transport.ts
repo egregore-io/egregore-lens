@@ -1,4 +1,9 @@
-import { AbstractAgent, type BaseEvent, type RunAgentInput } from "@ag-ui/client";
+import {
+  AbstractAgent,
+  type BaseEvent,
+  type Message,
+  type RunAgentInput,
+} from "@ag-ui/client";
 import { Observable } from "rxjs";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { nativeListen } from "@/runtime/transports/nativeEvents";
@@ -21,14 +26,21 @@ import {
 export class LensInProcessAgent extends AbstractAgent {
   private readonly sessionId: string;
 
-  constructor(sessionId: string) {
-    super({ agentId: sessionId, threadId: sessionId });
+  constructor(sessionId: string, initialMessages: Message[] = []) {
+    // Bake the pact history in at construction (initialMessages) so it's present
+    // before CopilotChat mounts and survives reconnects — setMessages-after-mount
+    // raced the connect snapshot and dropped on re-render ("can't do historical chat").
+    super({ agentId: sessionId, threadId: sessionId, initialMessages });
     this.sessionId = sessionId;
     // Override CopilotKit/AbstractAgent: it does `agentId ?? randomUUID()`, so it
     // regenerates an id and the registry keys the agent under THAT, not our session.
     // Pin it so `agentId === sessionId` everywhere (CopilotChat binding + useAgent).
     this.agentId = sessionId;
-    aguiLog("LensInProcessAgent constructed", { sessionId, agentId: this.agentId });
+    aguiLog("LensInProcessAgent constructed", {
+      sessionId,
+      agentId: this.agentId,
+      history: initialMessages.length,
+    });
   }
 
   // Resume. CopilotChat calls connectAgent() for an explicit thread, which invokes

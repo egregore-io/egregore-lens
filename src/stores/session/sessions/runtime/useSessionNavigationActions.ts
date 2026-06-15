@@ -1,5 +1,6 @@
 // @ts-nocheck
 import { useCallback } from "react";
+import { aguiChatEnabled } from "@/runtime/agui/flag";
 import type {
   RewindSessionOptions,
   RewindSnapshotMeta,
@@ -551,6 +552,28 @@ const rewindToAction = useCallback(
 );
 
 const newChat = useCallback(async (options?: { projectId?: string | null }) => {
+  // AG-UI chat: mint a REAL session up front (like newProjectSession) so the chat
+  // mounts on a session id immediately — no local draft, so no old-UI → new-UI
+  // flash from the A/B gate. loadSessionAction is defined below; it's only called
+  // here at runtime, so the forward reference in this closure is fine.
+  if (aguiChatEnabled()) {
+    let profile = activeProfileRef.current;
+    if (!profile) {
+      profile = await runtime.profiles.getActive();
+      activeProfileRef.current = profile;
+    }
+    const epoch = navigationEpochRef.current + 1;
+    navigationEpochRef.current = epoch;
+    const created = await runtime.sessions.create(
+      profile.bundle.provider,
+      profile.bundle.scaffolds ?? [],
+      epoch,
+      navigationClientIdRef.current,
+      options?.projectId ?? null,
+    );
+    if (created.session_id) await loadSessionAction(created.session_id);
+    return;
+  }
   clearBackgroundHydrationTimer();
   const epoch = navigationEpochRef.current + 1;
   navigationEpochRef.current = epoch;

@@ -3,7 +3,6 @@ import {
   CopilotKitProvider,
   CopilotChatConfigurationProvider,
   CopilotChat,
-  CopilotChatInput,
   CopilotChatUserMessage,
 } from "@copilotkit/react-core/v2";
 import "@copilotkit/react-core/v2/styles.css";
@@ -15,7 +14,7 @@ import { RegistryComponent } from "../rendering/componentRegistry";
 import { useLensComponents } from "./useLensComponents";
 import { ScaffoldPanels } from "./ScaffoldPanels";
 import { ChatErrorBoundary } from "./ChatErrorBoundary";
-import { LensInput, LensMarkdownRenderer, LensUserMessage } from "./lensSlots";
+import { LensMarkdownRenderer, LensUserMessage } from "./lensSlots";
 import "./lens-agui.css";
 
 interface AguiHistoryResult {
@@ -92,7 +91,6 @@ function LensChatBody({ agent, sessionId }: { agent: LensInProcessAgent; session
           <CopilotChat
             agentId={sessionId}
             threadId={sessionId}
-            input={LensInput as unknown as typeof CopilotChatInput}
             messageView={{
               assistantMessage: { markdownRenderer: LensMarkdownRenderer },
               userMessage: LensUserMessage as unknown as typeof CopilotChatUserMessage,

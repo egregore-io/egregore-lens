@@ -29,8 +29,11 @@ export function LensUserMessage({ message }: { message?: { content?: unknown } }
   );
 }
 
-// The lens composer as the chat input. Slot: input — receives { onSubmitMessage,
-// value, onChange }. ComposerInput's onSubmit routes the text to CopilotChat's send.
+// The lens composer (with the model picker) as the chat input. Slot: input —
+// receives { onSubmitMessage, value, onChange }. ComposerInput MUST live inside the
+// lens composer shell wrapper (its chrome row is laid out relative to it — without
+// it the bar breaks); we replicate Composer.tsx's wrapper here. onSubmit routes the
+// text to CopilotChat's send (the AG-UI turn), NOT the old chat port.
 export function LensInput({
   onSubmitMessage,
   value,
@@ -41,11 +44,17 @@ export function LensInput({
   onChange?: (value: string) => void;
 }) {
   return (
-    <ComposerInput
-      value={value}
-      onChange={onChange}
-      onSubmit={(text) => onSubmitMessage?.(text)}
-      placeholder="Message Lens…"
-    />
+    <div className="lens-composer-root u-min-w-0">
+      <div className="lens-chat-bar-column lens-composer-column u-stack">
+        <div className="lens-docked-composer lens-composer-shell u-stack u-relative">
+          <ComposerInput
+            value={value}
+            onChange={onChange}
+            onSubmit={(text) => onSubmitMessage?.(text)}
+            placeholder="Message Lens…"
+          />
+        </div>
+      </div>
+    </div>
   );
 }

@@ -1,4 +1,5 @@
 import { AssistantMarkdown } from "../rendering/xmlRenderers";
+import { getSpecialChatRowRenderer } from "../rendering/chatRenderRegistry";
 import { ComposerInput } from "../composer/ComposerInput";
 import "../rendering/rendering.css";
 import "../rows/rows.css";
@@ -7,12 +8,25 @@ import "../composer/composer.css";
 // Lens components grafted onto CopilotChat's slots (bring-your-own-components):
 // CopilotKit drives the engine; these restore the lens look.
 
-// Assistant content via lens markdown (.markdown-body + .lens-render-md). Slot:
-// messageView.assistantMessage.markdownRenderer — receives { content }.
+// Assistant content. Slot: messageView.assistantMessage.markdownRenderer ({ content }).
+// Routes the content through the lens render registry first — notifications,
+// internal-thoughts, reasoning, peer/overseer XML get their RICH renderers (same as
+// ChatTurn); plain text falls back to lens markdown. Without this it was "just words".
 export function LensMarkdownRenderer({ content }: { content?: string }) {
+  const text = content ?? "";
+  const Special = getSpecialChatRowRenderer({
+    role: "assistant",
+    content: text,
+    auxiliarySurface: null,
+    renderKind: null,
+    xmlKind: null,
+  });
+  if (Special) {
+    return <Special role="assistant" content={text} />;
+  }
   return (
     <div className="markdown-body lens-render-md">
-      <AssistantMarkdown content={content ?? ""} />
+      <AssistantMarkdown content={text} />
     </div>
   );
 }

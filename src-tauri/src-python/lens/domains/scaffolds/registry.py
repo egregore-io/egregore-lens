@@ -171,10 +171,12 @@ def _instantiate_scaffolds(
     hooks, but Lens no longer passes a LocalStorage backend into scaffold
     constructors. PACT is the only source allowed to hydrate model context.
     """
-    from lens.scaffold_runtime import expand_runtime_scaffold_ids
-
     configs = configs or {}
-    runtime_ids = expand_runtime_scaffold_ids(ids)
+    # egregore owns the system_control scaffold: Agent construction adds it (or
+    # merges into an lens-provided one) itself — egregore/core/agent/base/__init__.py.
+    # So lens no longer re-derives the "shell needs egregore_control" dependency;
+    # just dedup the requested ids and let egregore guarantee system_control.
+    runtime_ids = list(dict.fromkeys(str(sid) for sid in ids))
     started_at = time.perf_counter()
     backend = _make_scaffold_backend(session_id)
     logger.info(

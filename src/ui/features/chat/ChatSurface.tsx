@@ -87,6 +87,13 @@ export function ChatSurface({
     return () => observer.disconnect();
   }, []);
 
+  // Session-store plan Phase 4: bind the AG-UI chat to THIS pane's session, not the
+  // global current session. Panes already carry their own sessionId (the workbench opens
+  // a session into a pane); the global is just the active-pane mirror. Per-pane binding
+  // means focusing another pane can't swap a running turn out from under this one
+  // (the "stops on click-out" bug). Falls back to the global for single-pane / no-pane.
+  const paneSessionId = pane?.sessionId ?? chat.sessionId;
+
   // Header occlusion follows the workbench chrome contract; surrounding pane
   // chrome remains owned by the generic workbench layout.
   return (
@@ -97,8 +104,8 @@ export function ChatSurface({
           className="lens-chat-shell-overseer-ring u-absolute u-inset-0"
         />
       ) : null}
-      {aguiChatEnabled() && chat.sessionId ? (
-        <LensCopilotChat sessionId={chat.sessionId} />
+      {aguiChatEnabled() && paneSessionId ? (
+        <LensCopilotChat sessionId={paneSessionId} />
       ) : (
         <CodexChatHistory
           assistantMarkdownComponents={

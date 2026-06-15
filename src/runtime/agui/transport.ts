@@ -1,4 +1,9 @@
-import { AbstractAgent, type BaseEvent, type RunAgentInput } from "@ag-ui/client";
+import {
+  AbstractAgent,
+  type BaseEvent,
+  type Message,
+  type RunAgentInput,
+} from "@ag-ui/client";
 import { Observable } from "rxjs";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { nativeListen } from "@/runtime/transports/nativeEvents";
@@ -29,6 +34,36 @@ export class LensInProcessAgent extends AbstractAgent {
     // Pin it so `agentId === sessionId` everywhere (CopilotChat binding + useAgent).
     this.agentId = sessionId;
     aguiLog("LensInProcessAgent constructed", { sessionId, agentId: this.agentId });
+  }
+
+  // Resume. CopilotChat calls connectAgent() for an explicit thread, which invokes
+  // this. AbstractAgent.connect throws AGUIConnectNotImplementedError by default, so
+  // resume failed and history never loaded. We emit the pact history as a
+  // MESSAGES_SNAPSHOT, wrapped in RUN_STARTED/RUN_FINISHED so verifyEvents passes.
+  protected connect(input: RunAgentInput): Observable<BaseEvent> {
+    aguiLog("agent.connect() — resume via history snapshot", { session: this.sessionId });
+    return new Observable<BaseEvent>((subscriber) => {
+      const { runId, threadId } = input;
+      subscriber.next({ type: "RUN_STARTED", threadId, runId } as unknown as BaseEvent);
+      void invokeBackend<{ messages: Message[] }>("get_agui_history", {
+        session_id: this.sessionId,
+      })
+        .then((result) => {
+          const messages = result?.messages ?? [];
+          aguiLog("connect() history loaded", { count: messages.length });
+          subscriber.next({
+            type: "MESSAGES_SNAPSHOT",
+            messages,
+          } as unknown as BaseEvent);
+          subscriber.next({ type: "RUN_FINISHED", threadId, runId } as unknown as BaseEvent);
+          subscriber.complete();
+        })
+        .catch((error) => {
+          aguiError("connect() history fetch failed", error);
+          subscriber.next({ type: "RUN_FINISHED", threadId, runId } as unknown as BaseEvent);
+          subscriber.complete();
+        });
+    });
   }
 
   run(input: RunAgentInput): Observable<BaseEvent> {

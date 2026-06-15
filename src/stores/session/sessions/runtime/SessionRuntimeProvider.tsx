@@ -19,6 +19,7 @@ import {
 import type { SendMode } from "@/runtime/types/chat";
 import { useLensRuntime } from "@/runtime";
 import { useSessionStore } from "@/stores/session/store/sessionStore";
+import { sessionManager } from "@/stores/session/store/sessionManager";
 import type { SessionUiState } from "@/lib/sessionEvents";
 import {
   chatRowsToState,
@@ -160,7 +161,29 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
     useState<SessionMeta | null>(null);
   const sessionIdRef = useRef<string | null>(null);
   const activeSessionMetaRef = useRef<SessionMeta | null>(null);
-  const activeProfileRef = useRef<ActiveProfileResult | null>(null);
+  // Phase 2c (session-store plan): activeProfileRef no longer holds its own copy — it's a
+  // store-backed VIEW. Reads return the current session slice's profile (or the draft);
+  // writes go to the store SYNCHRONOUSLY (zustand set), eliminating the sync-ref-vs-async-
+  // mirror staleness hazard. The 24 `.current` call sites keep working unchanged.
+  const draftProfileRef = useRef<ActiveProfileResult | null>(null);
+  const activeProfileRef = useMemo(
+    () => ({
+      get current(): ActiveProfileResult | null {
+        const id = sessionIdRef.current;
+        if (id) {
+          const slice = useSessionStore.getState().sessions[id];
+          if (slice?.profile) return slice.profile;
+        }
+        return draftProfileRef.current;
+      },
+      set current(value: ActiveProfileResult | null) {
+        const id = sessionIdRef.current;
+        if (id) sessionManager.patch(id, { profile: value });
+        else draftProfileRef.current = value;
+      },
+    }),
+    [],
+  );
   const draftProfileSyncRef = useRef<Promise<ActiveProfileResult | null> | null>(
     null,
   );

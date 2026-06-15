@@ -111,12 +111,34 @@ function normalizeSendMode(value: unknown): SendMode {
   return value === "stream" || value === "astream" ? "stream" : "call";
 }
 
+const EMPTY_MESSAGES: ChatMessage[] = [];
+
 const SessionRuntimeContext = createContext<WorkspaceContextValue | null>(null);
 
 export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
   const runtime = useLensRuntime();
   const [snapshot, setSnapshot] = useState<ContextSnapshot | null>(null);
-  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  // Phase 3 (session-store plan): messages are SOURCED from the current session's slice;
+  // setMessages (value OR functional updater) writes that slice. The provider no longer
+  // owns this useState. A stable empty array avoids re-render loops on the empty selector.
+  const messages = useSessionStore((state) => {
+    const id = state.currentSessionId;
+    return (id ? state.sessions[id]?.messages : undefined) ?? EMPTY_MESSAGES;
+  });
+  const setMessages = useCallback(
+    (arg: ChatMessage[] | ((prev: ChatMessage[]) => ChatMessage[])) => {
+      const store = useSessionStore.getState();
+      const id = store.currentSessionId;
+      if (!id) return;
+      const prev = store.sessions[id]?.messages ?? EMPTY_MESSAGES;
+      const next =
+        typeof arg === "function"
+          ? (arg as (p: ChatMessage[]) => ChatMessage[])(prev)
+          : arg;
+      store.patchSlice(id, { messages: next });
+    },
+    [],
+  );
   const [inFlight, setInFlight] = useState(false);
   const [bootError, setBootError] = useState<string | null>(null);
   const [ready, setReady] = useState(false);
@@ -378,13 +400,13 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
     // sessionId is now the store's currentSessionId (set via setSessionId), so no
     // setCurrent here. Mirror the remaining provider-owned fields into the slice.
     if (sessionId) {
+      // messages + status are now owned by the store path (setMessages writes the slice;
+      // applyTurnEvent sets status). Only the setActiveProfile path still needs mirroring.
       useSessionStore.getState().patchSlice(sessionId, {
         profile: activeProfile,
-        messages,
-        status: inFlight ? "running" : "idle",
       });
     }
-  }, [sessionId, activeProfile, messages, inFlight]);
+  }, [sessionId, activeProfile]);
 
   useEffect(() => {
     activeSessionMetaRef.current = activeSessionMeta;

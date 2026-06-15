@@ -36,22 +36,20 @@ export function LensUserMessage({ message }: { message?: { content?: unknown } }
 // text to CopilotChat's send (the AG-UI turn), NOT the old chat port.
 export function LensInput({
   onSubmitMessage,
-  value,
-  onChange,
 }: {
   onSubmitMessage?: (value: string) => void;
-  value?: string;
-  onChange?: (value: string) => void;
 }) {
+  // UNCONTROLLED: let ComposerInput own its draft (its internal textarea state).
+  // CopilotChat's value/onChange round-trip wasn't propagating, which froze typing.
+  // We only need the text on submit, which onSubmit hands to CopilotChat's send.
   return (
     <div className="lens-composer-root u-min-w-0">
       <div className="lens-chat-bar-column lens-composer-column u-stack">
         <div className="lens-docked-composer lens-composer-shell u-stack u-relative">
           <ComposerInput
-            value={value}
-            onChange={onChange}
             onSubmit={(text) => onSubmitMessage?.(text)}
             placeholder="Message Lens…"
+            autoFocus
           />
         </div>
       </div>

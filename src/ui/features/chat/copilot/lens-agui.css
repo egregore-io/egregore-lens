@@ -29,6 +29,31 @@
   --secondary-foreground: var(--lens-text-primary);
 }
 
+/* @primer's .markdown-body defaults to a light theme (near-black text) that is
+   invisible on the lens dark background — and it wins over .lens-render-md inside the
+   CopilotChat subtree. Force lens text colors with the .lens-agui-chat ancestor so the
+   transcript is readable (and themeable via the tokens). */
+.lens-agui-chat .markdown-body,
+.lens-agui-chat .lens-render-md {
+  color: var(--lens-text-secondary);
+  background: transparent;
+}
+.lens-agui-chat .markdown-body a {
+  color: var(--lens-accent-hover);
+}
+.lens-agui-chat .markdown-body h1,
+.lens-agui-chat .markdown-body h2,
+.lens-agui-chat .markdown-body h3,
+.lens-agui-chat .markdown-body h4,
+.lens-agui-chat .markdown-body strong {
+  color: var(--lens-text-primary);
+}
+.lens-agui-chat .markdown-body code,
+.lens-agui-chat .markdown-body pre {
+  background: var(--lens-surface-inset);
+  color: var(--lens-text-primary);
+}
+
 /* Rich ComponentDTOs + scaffold panels rendered alongside the chat. */
 .lens-agui-components {
   padding: 0 16px 12px;

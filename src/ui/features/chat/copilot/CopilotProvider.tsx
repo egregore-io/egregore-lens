@@ -84,7 +84,7 @@ function LensChatBody({ agent, sessionId }: { agent: LensInProcessAgent; session
           ))}
         </div>
       ) : null}
-      <ScaffoldPanels sessionId={sessionId} />
+      <ScaffoldPanels />
     </div>
   );
 }

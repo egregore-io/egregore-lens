@@ -24,6 +24,11 @@ export class LensInProcessAgent extends AbstractAgent {
   constructor(sessionId: string) {
     super({ agentId: sessionId, threadId: sessionId });
     this.sessionId = sessionId;
+    // Override CopilotKit/AbstractAgent: it does `agentId ?? randomUUID()`, so it
+    // regenerates an id and the registry keys the agent under THAT, not our session.
+    // Pin it so `agentId === sessionId` everywhere (CopilotChat binding + useAgent).
+    this.agentId = sessionId;
+    aguiLog("LensInProcessAgent constructed", { sessionId, agentId: this.agentId });
   }
 
   run(input: RunAgentInput): Observable<BaseEvent> {

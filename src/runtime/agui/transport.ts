@@ -111,9 +111,25 @@ export class LensInProcessAgent extends AbstractAgent {
 function lastUserText(input: RunAgentInput): string {
   for (let i = input.messages.length - 1; i >= 0; i -= 1) {
     const message = input.messages[i];
-    if (message.role === "user") {
-      return typeof message.content === "string" ? message.content : "";
-    }
+    if (message.role === "user") return contentToText(message.content);
   }
   return "";
+}
+
+// CopilotChat may carry content as a string OR an array of parts — flatten either
+// to the prompt text (string-only previously sent "" → empty turns → no reply).
+function contentToText(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) {
+    return content
+      .map((block) => {
+        if (typeof block === "string") return block;
+        if (block && typeof block === "object" && "text" in block) {
+          return String((block as { text?: unknown }).text ?? "");
+        }
+        return "";
+      })
+      .join("");
+  }
+  return content == null ? "" : String(content);
 }

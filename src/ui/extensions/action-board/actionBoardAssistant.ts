@@ -1,11 +1,10 @@
 import {
   getActiveProfile,
   getMessages,
+  newSession,
   onTurnComplete,
-  saveAgent,
   saveProfileBundle,
   sendMessage,
-  startAgentTestRun,
   supportsAgentExecution,
   type ProjectMeta,
   type RestoredMessage,
@@ -24,7 +23,6 @@ import {
 } from "./actionBoardModel";
 
 const ACTION_BOARD_ASSISTANT_PROFILE_ID = "lens-action-board-assistant";
-const ACTION_BOARD_ASSISTANT_AGENT_ID = "lens-action-board-assistant";
 const ACTION_BOARD_ASSISTANT_TIMEOUT_MS = 90_000;
 
 export async function createActionPatchesWithAssistant({
@@ -53,13 +51,13 @@ export async function createActionPatchesWithAssistant({
       text,
     });
   }
-  const agentId = await ensureActionBoardAssistantAgent();
+  const profileId = await ensureActionBoardAssistantProfile();
   const prompt = buildActionBoardAssistantPrompt({ filter, projects, text });
   let started: { task_id: string; session_id: string };
   try {
     started = assistantSessionId
       ? await sendActionBoardAssistantMessage(assistantSessionId, prompt)
-      : await startAgentTestRun(agentId, prompt);
+      : await startActionBoardAssistantSession(profileId, prompt);
   } catch (error) {
     if (!isBackendBridgeError(error)) throw error;
     return createLocalActionBoardAssistantResult({
@@ -166,12 +164,12 @@ async function sendActionBoardAssistantMessage(
       "Could not continue Action Board assistant session; starting a new one.",
       error,
     );
-    const agentId = await ensureActionBoardAssistantAgent();
-    return startAgentTestRun(agentId, prompt);
+    const profileId = await ensureActionBoardAssistantProfile();
+    return startActionBoardAssistantSession(profileId, prompt);
   }
 }
 
-async function ensureActionBoardAssistantAgent() {
+async function ensureActionBoardAssistantProfile() {
   const active = await getActiveProfile();
   const provider = active.bundle.provider;
   if (!provider) {
@@ -194,20 +192,20 @@ async function ensureActionBoardAssistantAgent() {
     },
     profile_id: ACTION_BOARD_ASSISTANT_PROFILE_ID,
   });
-  const saved = await saveAgent({
-    id: ACTION_BOARD_ASSISTANT_AGENT_ID,
-    name: "Action Board Assistant",
-    short_code: "ABA",
-    description: "Turns short user notes into structured Action Board items.",
-    profile_id: ACTION_BOARD_ASSISTANT_PROFILE_ID,
-    status: "enabled",
-    instructions: "",
-    directives: [],
-    tool_overrides: {},
-    auxiliary_overrides: {},
-    io: { output: "action_items_json" },
-  });
-  return saved.id;
+  return ACTION_BOARD_ASSISTANT_PROFILE_ID;
+}
+
+async function startActionBoardAssistantSession(
+  profileId: string,
+  prompt: string,
+): Promise<{ task_id: string; session_id: string }> {
+  const init = await newSession("", [], undefined, undefined, undefined, profileId);
+  const sessionId = init.session_id;
+  if (!sessionId) {
+    throw new Error("Action Board assistant session was not created.");
+  }
+  const started = await sendMessage(prompt, "call", sessionId);
+  return { task_id: started.task_id, session_id: sessionId };
 }
 
 async function waitForActionBoardAssistantResult(

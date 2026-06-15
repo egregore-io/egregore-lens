@@ -63,7 +63,6 @@ def map_row_kind(projected_row: dict[str, Any]) -> str:
         message = payload.get("message") if isinstance(payload.get("message"), dict) else {}
         render = str(message.get("renderKind") or "").strip()
         xml = str(message.get("xmlKind") or "").strip()
-        auxiliary = message.get("auxiliarySurface")
 
         if render == "provider_reasoning":
             return "provider_reasoning"
@@ -72,8 +71,6 @@ def map_row_kind(projected_row: dict[str, Any]) -> str:
         if render in {"internal_thought", "peer_thought"}:
             return "internal_thought"
         if render == "notification" or xml == "notification":
-            return "auxiliary_event"
-        if isinstance(auxiliary, str) and auxiliary:
             return "auxiliary_event"
         return "message"
 
@@ -441,7 +438,6 @@ def contents_for_node_ids(
             "renderKind": message.get("renderKind"),
             "xmlKind": message.get("xmlKind"),
             "chatKind": message.get("chatKind"),
-            "auxiliarySurface": message.get("auxiliarySurface"),
             "timestamp": message.get("timestamp"),
         }
 

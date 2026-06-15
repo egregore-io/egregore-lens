@@ -17,7 +17,7 @@ export type ProjectFleetMember = {
   taskId: string | null;
   updatedAt: number;
   concierge: boolean;
-  /** Source session meta, so widgets can open a fleet chat for the member. */
+  /** Source session meta, so widgets can resolve the member's project/profile. */
   session: SessionMeta;
 };
 

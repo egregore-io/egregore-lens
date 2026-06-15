@@ -22,4 +22,8 @@ exclude = [
     "**/.*",
     "**/pyembed",
     "**/target",
+    # The frozen pre-migration reference tree (read-only; deleted in the terminal
+    # Phase-8 step once 6b lands). Not part of the live type surface — point the
+    # checker at the new src-tauri/src-python tree only.
+    "_src-tauri",
 ]

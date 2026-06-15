@@ -67,6 +67,7 @@ def construct_services() -> None:
     from lens.domains.sessions import SessionsService
     from lens.domains.display_shape import DisplayShapeService
     from lens.domains.themes import ThemesService
+    from lens.domains.usage import UsageService
     from lens.domains.workspace import WorkspaceService
     from lens.health import Health
 
@@ -80,7 +81,7 @@ def construct_services() -> None:
     ProjectsService()  # Phase 5 + P6a backfill: docs/git/+ CRUD/resources/action_items
     AgentsService()  # P6a backfill: agents CRUD (resolve/test_run → egregore seam)
     SessionsService()  # P6a backfill: session store/metadata/projection (turn lifecycle → egregore seam)
-    # usage: shell only — get_subscription_usage needs live providers → egregore seam; intentionally NOT wired.
+    UsageService()  # get_subscription_usage: consumes provider_catalog OAuth extensions
     # Phase 6 seam: the runtime-coupled commands (send/stop/continue/init/inject/invoke/apply/...) on egregore_adapter.
 
 

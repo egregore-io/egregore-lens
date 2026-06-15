@@ -1,5 +1,4 @@
 import type {
-  OverseerProfileMeta,
   ProfileBundle,
   ProfileMeta,
   ScaffoldProfileMeta,
@@ -27,13 +26,6 @@ export function formatScaffoldProfileName(profile: ScaffoldProfileMeta): string 
     return "Default scaffolds";
   }
   return name || profile.id;
-}
-
-export function getDraftOverseerProfileId(
-  profile: ProfileBundle,
-): string | null {
-  const value = getDraftAuxiliaries(profile).overseer;
-  return typeof value === "string" && value ? value : null;
 }
 
 export function getDraftAuxiliaries(
@@ -70,21 +62,6 @@ export function updateDraftAuxiliary(
     delete next[kind];
   }
   return next;
-}
-
-export function formatOverseerProfileName(profile: OverseerProfileMeta): string {
-  return profile.name.trim() || profile.id;
-}
-
-export function formatOverseerProfileSummary(
-  profile: OverseerProfileMeta,
-): string {
-  const model = profile.provider || "inherits chat model";
-  const awake = profile.first_wake || profile.overseer_awake || 2;
-  const cadence = profile.cadence || profile.overseer_cadence || 5;
-  const contextMode = profile.context_mode || "summary";
-  const overseerMode = profile.overseer_mode || "wake";
-  return `${model} · ${profile.reasoning_effort || "auto"} · ${contextMode}/${overseerMode} · first ${awake}, cadence ${cadence}`;
 }
 
 export function normalizeScaffoldProfileId(profileId?: string | null): string {

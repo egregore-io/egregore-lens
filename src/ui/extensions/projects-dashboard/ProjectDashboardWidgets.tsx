@@ -5,7 +5,7 @@ import {
   MessageSquarePlus,
   Users,
 } from "lucide-react";
-import { requestFleetChatWindow } from "@/ui/extensions/host";
+import { useProjectProfileNavigation } from "@/ui/features/projects/projectProfileNavigation";
 import type {
   ExtensionHost,
   ProjectDashboardWidgetRenderProps,
@@ -128,29 +128,21 @@ function SessionsWidget({
 
 function FleetWidget({
   detail,
-  onOpenSession,
   projects,
   scope,
   session,
 }: ProjectDashboardWidgetRenderProps) {
+  const { openProjectProfile } = useProjectProfileNavigation();
   const fleet = useProjectFleet({ detail, projects, scope, session });
   const visible = fleet.members.slice(0, 5);
-  const projectName =
-    scope.kind === "project"
-      ? (detail?.project.name ??
-        projects.find((project) => project.id === scope.projectId)?.name)
-      : undefined;
-  // Floating fleet chats are project-scoped (the shell dismisses them outside
-  // their project), so home falls back to opening the session in main chat.
   const openMember = (member: (typeof visible)[number]) => {
-    if (scope.kind === "project") {
-      requestFleetChatWindow(member.session, {
-        kind: member.concierge ? "concierge" : "fleet",
-        projectName,
-      });
-      return;
-    }
-    onOpenSession(member.id, member.title);
+    const projectId =
+      scope.kind === "project" ? scope.projectId : member.session.project_id;
+    void openProjectProfile({
+      fallbackProfileId: projectId ? null : member.session.profile_id,
+      projectDetail: detail,
+      projectId,
+    });
   };
   return (
     <div className="lens-projects-list">
@@ -165,7 +157,7 @@ function FleetWidget({
           key={member.id}
           type="button"
           className="lens-projects-list-row lens-projects-session-row"
-          title={scope.kind === "project" ? "Open fleet chat" : "Open session"}
+          title="Open profile"
           onClick={() => openMember(member)}
         >
           <span

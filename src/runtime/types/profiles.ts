@@ -1,10 +1,5 @@
 export type {
   ActiveProfileResult,
-  OverseerProfileBundle,
-  OverseerProfileBundleInput,
-  OverseerProfileMeta,
-  OverseerTemplateVariable,
-  OverseerTemplateVariablesResult,
   ProfileBundle,
   ProfileBundleInput,
   ProfileListResult,

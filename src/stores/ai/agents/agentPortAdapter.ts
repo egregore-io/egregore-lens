@@ -14,7 +14,6 @@ export function useAgentPort(): AgentPort {
       listProfiles: runtime.profiles.list,
       resolveAgent: runtime.agents.resolve,
       saveAgent: runtime.agents.save,
-      startAgentTestRun: runtime.agents.startTestRun,
     }),
     [runtime],
   );

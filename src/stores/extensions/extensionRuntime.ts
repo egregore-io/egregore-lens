@@ -7,6 +7,7 @@ type ProfilesRuntime = LensRuntimeContract["profiles"];
 type ProjectsRuntime = LensRuntimeContract["projects"];
 type ActionItemsRuntime = LensRuntimeContract["actionItems"];
 type WorkspaceRuntime = LensRuntimeContract["workspace"];
+type SessionsRuntime = LensRuntimeContract["sessions"];
 
 export const getActiveProfile: ProfilesRuntime["getActive"] = (...args) =>
   getLensRuntime().profiles.getActive(...args);
@@ -68,8 +69,8 @@ export const saveProfileBundle: ProfilesRuntime["saveBundle"] = (...args) =>
   getLensRuntime().profiles.saveBundle(...args);
 export const sendMessage: ChatRuntime["sendMessage"] = (...args) =>
   getLensRuntime().chat.sendMessage(...args);
-export const startAgentTestRun: AgentsRuntime["startTestRun"] = (...args) =>
-  getLensRuntime().agents.startTestRun(...args);
+export const newSession: SessionsRuntime["create"] = (...args) =>
+  getLensRuntime().sessions.create(...args);
 export function supportsAgentExecution(): boolean {
   return getLensRuntime().capabilities.supportsAgentExecution;
 }

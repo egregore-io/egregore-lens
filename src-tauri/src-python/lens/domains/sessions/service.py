@@ -6,8 +6,11 @@ Owns the `sessions.*` command namespace. Thin command methods delegate to
 
 Agent-lifecycle commands (init_agent, send_message, continue_session,
 stop_send, inject_message, respond_control, rewind_session, save_session,
-load_session, generate_session_title) are DEFERRED — they need the
-egregore seam that is not yet wired in the new runtime tree.
+load_session, generate_session_title) consume the egregore seam via the
+``egregore_adapter`` runtime registry. ``rewind_session`` orchestrates the
+lens-side fork identity and drives egregore's ``RuntimeSession.rewind`` for the
+hard fork-at-revision; it refuses (rather than no-op'ing) when no live runtime
+is up for the session.
 """
 
 from __future__ import annotations
@@ -39,8 +42,13 @@ from lens.schemas import (
     ReplaceUiRowsArgs,
     ReserveBranchSessionArgs,
     RespondControlArgs,
+    RewindSessionArgs,
+    RewindSessionResult,
+    AguiHistoryResult,
+    GetAguiHistoryArgs,
     SendArgs,
     SendStartResult,
+    SessionToolsResult,
     StopSendArgs,
     StopSendResult,
     LoadSessionArgs,
@@ -53,6 +61,8 @@ from lens.schemas import (
     SessionMeta,
     SessionScopedArgs,
     SessionUiHydrationResult,
+    ToolUiDebugDumpArgs,
+    ToolUiDebugDumpResult,
     UpsertSessionUiStateArgs,
     UpsertSurfaceStateArgs,
     UpsertUiRowArgs,
@@ -112,7 +122,7 @@ class SessionsService(CommandService):
         from lens.domains.sessions.agent_boot import ensure_session_agent
         from lens.runtime.egregore_adapter import bus_relay, runtime_registry
         from lens.runtime.egregore_adapter.agent_factory import _normalise_lens_send_mode
-        from lens.runtime.events.emitter import EventEmitter
+        from lens.runtime.events.emitter import EventEmitter, agui_channel
 
         install_frontend_log_handler(app_handle)
         # Consume egregore's bus (scaffold.state.changed / tool.task.* / control.*) and
@@ -128,7 +138,7 @@ class SessionsService(CommandService):
         # profile on first send. egregore persists the agent's config as session state.
         agent = ensure_session_agent(session_id, self.store)
 
-        emitter = EventEmitter(app_handle)
+        emitter = EventEmitter(app_handle, channel=agui_channel(session_id))
         mode = _normalise_lens_send_mode(body.mode or "stream")
 
         async def _drive() -> None:
@@ -154,6 +164,34 @@ class SessionsService(CommandService):
         task = asyncio.create_task(_drive(), name=f"send:{task_id[:8]}")
         runtime_registry.set_active_task(session_id, task)
         return SendStartResult(task_id=task_id)
+
+    @register_command
+    async def get_agui_history(
+        self,
+        body: GetAguiHistoryArgs,
+        app_handle: "AppHandle",
+    ) -> AguiHistoryResult:
+        """Resumed session's pact history as AG-UI messages (MESSAGES_SNAPSHOT shape).
+
+        The CopilotKit chat calls this on session open and setMessages() the result so
+        past turns render before any new send. Reuses egregore's ``_history_snapshot``
+        over the live/resumed agent — consume, don't re-derive.  wire: sessions.get_agui_history
+        """
+        from egregore.interfaces.agui.translate import _history_snapshot
+        from lens.domains.sessions.agent_boot import ensure_session_agent
+
+        install_frontend_log_handler(app_handle)
+        session_id = body.session_id or self._current_session_id()
+        if not session_id:
+            return AguiHistoryResult(session_id=session_id, messages=[])
+        agent = ensure_session_agent(session_id, self.store)
+        snapshot = _history_snapshot(agent._agent)
+        messages = (
+            [message.model_dump(by_alias=True) for message in snapshot.messages]
+            if snapshot is not None
+            else []
+        )
+        return AguiHistoryResult(session_id=session_id, messages=messages)
 
     @register_command
     async def stop_send(
@@ -277,11 +315,9 @@ class SessionsService(CommandService):
         state; lens just rebuilds the agent (provider/scaffolds from its session meta) and binds it.
         wire: sessions.load_session
         """
-        import json
-
         from lens.appspace import SESSIONS_ROOT
-        from lens.domains.scaffolds.registry import _instantiate_scaffolds
-        from lens.runtime.egregore_adapter import agent_factory, runtime_registry
+        from lens.domains.sessions.agent_boot import resume_session_agent
+        from lens.runtime.egregore_adapter import runtime_registry
 
         install_frontend_log_handler(app_handle)
         session_id = str(body.session_id)
@@ -289,23 +325,9 @@ class SessionsService(CommandService):
 
         agent = runtime_registry.agent_for(session_id)
         if agent is None:
-            meta_path = SESSIONS_ROOT / session_id / "meta.json"
-            if not meta_path.exists():
+            if not (SESSIONS_ROOT / session_id / "meta.json").exists():
                 raise RuntimeError(f"session not found: {session_id}")
-            meta = json.loads(meta_path.read_text())
-            provider = meta.get("provider")
-            if not provider or provider == "?":
-                raise RuntimeError(f"session {session_id!r} has no provider to rebuild from")
-            scaffolds = _instantiate_scaffolds(list(meta.get("scaffolds") or []), session_id=session_id)
-            agent = agent_factory.build_agent(
-                str(provider),
-                scaffolds=scaffolds,
-                instructions=meta.get("instructions"),
-                session_id=session_id,
-                session_storage_root=SESSIONS_ROOT,
-            )
-            agent_factory.resume_session(session_id, agent, storage_root=SESSIONS_ROOT)
-            runtime_registry.bind_agent(session_id, agent)
+            agent = resume_session_agent(session_id)
 
         return InitResult(
             agent_id=agent.agent_id,
@@ -314,6 +336,38 @@ class SessionsService(CommandService):
             snapshot={},
             session_id=session_id,
             running=False,
+        )
+
+    @register_command
+    async def init_agent(
+        self,
+        body: InitArgs,
+        app_handle: "AppHandle",
+    ) -> InitResult:
+        """Ensure the session's agent is live, returning its init state.
+
+        Reuses a running agent; reopens an existing session from its **own** saved
+        config; builds a brand-new/draft session from the active profile. egregore
+        owns the config as session state — a settings change never rebuilds. The
+        explicit ``provider``/``scaffolds`` args are accepted for compatibility, but
+        the active profile / session meta is authoritative (the new-chat provider
+        flow is reconciled in the 6b frontend).  wire: sessions.init_agent
+        """
+        from lens.domains.sessions.agent_boot import ensure_session_agent
+        from lens.runtime.egregore_adapter import runtime_registry
+
+        install_frontend_log_handler(app_handle)
+        session_id = body.session_id or self._current_session_id()
+        if session_id:
+            self.store["current_session_id"] = session_id
+        agent = ensure_session_agent(session_id, self.store)
+        return InitResult(
+            agent_id=agent.agent_id,
+            provider=agent.provider,
+            scaffolds=agent.scaffold_types,
+            snapshot={},
+            session_id=session_id,
+            running=bool(session_id and runtime_registry.active_task(session_id) is not None),
         )
 
     @register_command
@@ -359,6 +413,41 @@ class SessionsService(CommandService):
             agent, body.request_id, body.action, args=body.args, reason=body.reason
         )
 
+    @register_command
+    async def rewind_session(
+        self,
+        body: RewindSessionArgs,
+        app_handle: "AppHandle",
+    ) -> RewindSessionResult:
+        """Rewind a session to a target message-turn, forking into a new branch.
+
+        Lens orchestrates the fork-branch identity + meta (resolve target → reserve
+        fork id → stamp parent_id/fork_ref); egregore's RuntimeSession owns the hard
+        fork-at-revision. Refuses (rather than silently no-op'ing) when no live
+        runtime is up for the session.  wire: sessions.rewind_session
+        """
+        from lens.runtime.egregore_adapter import runtime_registry
+
+        install_frontend_log_handler(app_handle)
+        parent_session_id = body.session_id or self._current_session_id()
+        if parent_session_id and runtime_registry.active_task(parent_session_id) is not None:
+            raise RuntimeError("cannot rewind a session while a turn is running")
+        result = session_admin.rewind_session(
+            body, self._ui_cache, self._current_session_id()
+        )
+        self.store["current_session_id"] = result.fork_session_id
+        emit_change(app_handle, "sessions_changed", {
+            "id": result.fork_session_id,
+            "forked": True,
+            "parent_session_id": result.parent_session_id,
+        })
+        if result.parent_session_id and result.parent_session_id != result.fork_session_id:
+            emit_change(app_handle, "sessions_changed", {
+                "id": result.parent_session_id,
+                "fork_parent": True,
+            })
+        return result
+
     # ------------------------------------------------------------------
     # Event store commands
     # ------------------------------------------------------------------
@@ -392,6 +481,57 @@ class SessionsService(CommandService):
         """List tool-timeline events.  wire: sessions.list_session_tool_timeline_events"""
         install_frontend_log_handler(app_handle)
         return ui_hydration.list_session_tool_timeline_events(self._event_store, body)
+
+    @register_command
+    async def list_session_tools(
+        self,
+        body: SessionScopedArgs,
+        app_handle: "AppHandle",
+    ) -> SessionToolsResult:
+        """Project the model's callable tool surface for a session.
+
+        Consumes the live agent's egregore tool registry when a runtime is up
+        (attributing each tool to its scaffold); empty otherwise — the cold event
+        store records invocations, not the declarable surface.  wire: sessions.list_session_tools
+        """
+        install_frontend_log_handler(app_handle)
+        return ui_hydration.list_session_tools(
+            body.session_id or self._current_session_id()
+        )
+
+    @register_command
+    async def get_tool_ui_debug_dump(
+        self,
+        body: ToolUiDebugDumpArgs,
+        app_handle: "AppHandle",
+    ) -> ToolUiDebugDumpResult:
+        """Developer debug dump of a session's tool-UI state.
+
+        Joins the durable tool-timeline events with the live agent's declarable
+        tool projection and surfaces name-collision groups.  wire: sessions.get_tool_ui_debug_dump
+        """
+        install_frontend_log_handler(app_handle)
+        return ui_hydration.tool_ui_debug_dump(
+            self._event_store,
+            body.session_id or self._current_session_id(),
+        )
+
+    @register_command
+    async def get_auxiliary_branch_transcript(
+        self,
+        body: SessionScopedArgs,
+        app_handle: "AppHandle",
+    ) -> dict[str, Any]:
+        """Return the egregore peer-branch transcript for a Lens auxiliary row.
+
+        Resolves the auxiliary's egregore peer session and projects its messages +
+        tool calls straight from the peer pact (artifact reader, no live agent).
+        wire: sessions.get_auxiliary_branch_transcript
+        """
+        install_frontend_log_handler(app_handle)
+        return ui_hydration.auxiliary_branch_transcript(
+            body.session_id or self._current_session_id()
+        )
 
     # ------------------------------------------------------------------
     # UI-cache commands

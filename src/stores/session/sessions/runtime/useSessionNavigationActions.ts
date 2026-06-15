@@ -1,5 +1,6 @@
 // @ts-nocheck
 import { useCallback } from "react";
+import { aguiChatEnabled } from "@/runtime/agui/flag";
 import type {
   RewindSessionOptions,
   RewindSnapshotMeta,
@@ -7,6 +8,7 @@ import type {
 } from "@/runtime/types/sessions";
 import type { SendMode } from "@/runtime/types/chat";
 import { normalizeToolCallChips } from "./chat";
+import { sessionManager } from "@/stores/session/store/sessionManager";
 import {
   activeProfileFromInit,
   effortRequiresReasoningModel,
@@ -551,6 +553,28 @@ const rewindToAction = useCallback(
 );
 
 const newChat = useCallback(async (options?: { projectId?: string | null }) => {
+  // AG-UI chat: mint a REAL session up front (like newProjectSession) so the chat
+  // mounts on a session id immediately — no local draft, so no old-UI → new-UI
+  // flash from the A/B gate. loadSessionAction is defined below; it's only called
+  // here at runtime, so the forward reference in this closure is fine.
+  if (aguiChatEnabled()) {
+    let profile = activeProfileRef.current;
+    if (!profile) {
+      profile = await runtime.profiles.getActive();
+      activeProfileRef.current = profile;
+    }
+    const epoch = navigationEpochRef.current + 1;
+    navigationEpochRef.current = epoch;
+    const created = await runtime.sessions.create(
+      profile.bundle.provider,
+      profile.bundle.scaffolds ?? [],
+      epoch,
+      navigationClientIdRef.current,
+      options?.projectId ?? null,
+    );
+    if (created.session_id) await loadSessionAction(created.session_id);
+    return;
+  }
   clearBackgroundHydrationTimer();
   const epoch = navigationEpochRef.current + 1;
   navigationEpochRef.current = epoch;
@@ -852,6 +876,22 @@ const setModelProvider = useCallback(
     apiModeRef.current = nextMode;
     setProfiles((prev) => ensureActiveProfileMeta(prev, updated));
     mountedRef.current = false;
+    // Phase 0 (session-store plan): push the new provider into the LIVE session agent.
+    // saveCurrentBundle only persists the profile; the AG-UI send path reuses the cached
+    // agent and ignores mountedRef, so without this the chip and the agent diverge.
+    // apply_profile reconfigures the running agent in place (no rebuild).
+    if (updated.profile_id) {
+      await runtime.profiles.apply(updated.profile_id, sessionIdRef.current);
+    }
+    // Phase 2 (session-store plan): write the new profile into the session slice (the
+    // source of truth the chip reads). Redundant with the Phase-1 mirror today; explicit
+    // for when the provider mirror is removed in Phase 5.
+    if (sessionIdRef.current) {
+      sessionManager.patch(sessionIdRef.current, {
+        profile: updated,
+        model: { provider, reasoningEffort: "auto" },
+      });
+    }
   },
   [runtime],
 );

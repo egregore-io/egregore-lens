@@ -8,6 +8,7 @@ import { AuxLaneSmokeHarness } from "@/ui/workbench/AuxLaneSmokeHarness";
 import { TilingSmokeHarness } from "@/ui/workbench/TilingSmokeHarness";
 import { SessionStoreProvider } from "@/stores/session/sessions";
 import { WindowStoreProvider } from "@/stores/workbench/windows";
+import { WorkbenchEngineProvider } from "@/stores/workbench/engine";
 import { ControlRequestsHost } from "@/ui/features/chat/ControlRequests";
 import { ToastHost } from "@/ui/features/notifications/ToastHost";
 import { TooltipProvider } from "@/ui/design/primitives";
@@ -42,15 +43,17 @@ export default function App() {
 
   return (
     <LensRuntimeProvider runtime={lensRuntime}>
-      <WindowStoreProvider>
-        <SessionStoreProvider>
-          <TooltipProvider>
-            {nativePaneWindow ? <NativePaneWindow /> : <WorkbenchShell />}
-            <ControlRequestsHost />
-            <ToastHost />
-          </TooltipProvider>
-        </SessionStoreProvider>
-      </WindowStoreProvider>
+      <WorkbenchEngineProvider>
+        <WindowStoreProvider>
+          <SessionStoreProvider>
+            <TooltipProvider>
+              {nativePaneWindow ? <NativePaneWindow /> : <WorkbenchShell />}
+              <ControlRequestsHost />
+              <ToastHost />
+            </TooltipProvider>
+          </SessionStoreProvider>
+        </WindowStoreProvider>
+      </WorkbenchEngineProvider>
     </LensRuntimeProvider>
   );
 }

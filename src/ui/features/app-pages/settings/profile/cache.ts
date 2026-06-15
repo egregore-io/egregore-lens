@@ -1,5 +1,4 @@
 import type {
-  OverseerProfileMeta,
   ProfileBundle,
   ProfileMeta,
   ScaffoldProfileMeta,
@@ -15,7 +14,6 @@ type AgentProfileSnapshot = {
   profiles: ProfileMeta[];
   provider_groups: ProviderGroup[];
   scaffold_profiles: ScaffoldProfileMeta[];
-  overseer_profiles: OverseerProfileMeta[];
 };
 
 let cachedAgentProfileBundle: ProfileBundle | null = null;
@@ -23,14 +21,12 @@ let cachedAgentProfileId = "";
 let cachedProfilePresets: ProfileMeta[] = [];
 let cachedProviderGroups: ProviderGroup[] = [];
 let cachedScaffoldProfiles: ScaffoldProfileMeta[] = [];
-let cachedOverseerProfiles: OverseerProfileMeta[] = [];
 
 export function readAgentProfileCache() {
   return {
     activeBundle: cachedAgentProfileBundle,
     activeProfileId: cachedAgentProfileId,
     initialBundle: cachedAgentProfileBundle ?? EMPTY_PROFILE_BUNDLE,
-    overseerProfiles: cachedOverseerProfiles,
     profilePresets: cachedProfilePresets,
     providerGroups: cachedProviderGroups,
     scaffoldProfiles: cachedScaffoldProfiles,
@@ -43,7 +39,6 @@ export function writeAgentProfileSnapshotCache(snapshot: AgentProfileSnapshot) {
   cachedProfilePresets = snapshot.profiles;
   cachedProviderGroups = snapshot.provider_groups;
   cachedScaffoldProfiles = snapshot.scaffold_profiles;
-  cachedOverseerProfiles = snapshot.overseer_profiles;
 }
 
 export function writeCachedProfilePresets(profiles: ProfileMeta[]) {

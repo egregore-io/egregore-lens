@@ -8,19 +8,9 @@ import {
 } from "./marketplace/CatalogWidgets";
 import {
   CREATE_AGENT_PROFILE_ID,
-  CREATE_OVERSEER_PROFILE_ID,
   CREATE_SCAFFOLD_PROFILE_ID,
 } from "./marketplace/model/constants";
-import {
-  OverseerProfilePage,
-} from "./marketplace/editors/OverseerProfilePage";
-import {
-  OverseerRuntimePage,
-} from "./marketplace/editors/OverseerRuntimePage";
 import { ScaffoldProfilePage } from "./marketplace/editors/ScaffoldProfilePage";
-import {
-  isOverseerEnabled,
-} from "./marketplace/model/profileHelpers";
 import { ProfilesCatalog } from "./marketplace/ProfilesCatalog";
 import { ScaffoldsMarketplace } from "./marketplace/ScaffoldsMarketplace";
 import type { CatalogTab } from "./marketplace/model/types";
@@ -33,20 +23,14 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
     agentProfiles,
     confirmProfileDelete,
     createAgentProfile,
-    createOverseerProfile,
     createScaffoldProfile,
-    currentOverseerDraftProfileId,
     deleteRequest,
     error,
     filteredScaffolds,
     loading,
-    loadOverseerProfileIntoCurrent,
-    openOverseerProfile,
     openScaffoldProfile,
-    overseerProfiles,
     persistScaffoldProfile,
     profileByScaffoldProfileId,
-    profileManager,
     query,
     refresh,
     savingId,
@@ -55,13 +39,10 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
     schemaById,
     selectedScaffold,
     selectedScaffoldProfile,
-    selectedOverseerProfile,
     selectedSchema,
     setDeleteRequest,
     setQuery,
     setView,
-    saveCurrentOverseerProfile,
-    saveOverseerProfile,
     surfaceById,
     switchAgentProfile,
     switchingProfileId,
@@ -75,56 +56,14 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
     <div className="lens-market-page">
       <section className="lens-market-page-body">
         <div className="lens-market-page-scroll">
-          <div
-            className="lens-market-page-inner"
-            style={{
-              /* lens-style-allow: dynamic max-width driven by view kind */
-              maxWidth: view.kind === "overseer-profile" ? 1180 : 860,
-            }}
-          >
+          <div className="lens-market-page-inner">
             {error && (
               <div className="lens-market-error">
                 {error}
               </div>
             )}
 
-            {view.kind === "auxiliaries" ? (
-              <OverseerRuntimePage
-                activeProfile={activeProfile}
-                creatingOverseerProfile={savingId === CREATE_OVERSEER_PROFILE_ID}
-                deletingProfileId={savingId}
-                loading={loading}
-                overseerProfiles={overseerProfiles}
-                onBack={() => setView({ kind: "catalog" })}
-                onCreateOverseerProfile={() => void createOverseerProfile()}
-                onDeleteOverseerProfile={(profile) =>
-                  setDeleteRequest({ kind: "overseer", profile })
-                }
-                onOpenOverseerProfile={(profileId) =>
-                  void openOverseerProfile(profileId)
-                }
-              />
-            ) : view.kind === "overseer-profile" && selectedOverseerProfile ? (
-              <OverseerProfilePage
-                activeProfile={activeProfile}
-                bundle={selectedOverseerProfile}
-                forceEditable={currentOverseerDraftProfileId === selectedOverseerProfile.id}
-                isSaving={savingId === selectedOverseerProfile.id}
-                profileManager={profileManager}
-                onBack={() => setView({ kind: "auxiliaries" })}
-                onLoad={() =>
-                  void loadOverseerProfileIntoCurrent(selectedOverseerProfile.id)
-                }
-                onDelete={() =>
-                  setDeleteRequest({
-                    kind: "overseer",
-                    profile: selectedOverseerProfile,
-                  })
-                }
-                onSaveCurrent={(bundle) => void saveCurrentOverseerProfile(bundle)}
-                onSaveProfile={(bundle) => void saveOverseerProfile(bundle)}
-              />
-            ) : view.kind === "agent-current" ? (
+            {view.kind === "agent-current" ? (
               <AgentProfilePage key="agent:current" onSaved={refresh} />
             ) : view.kind === "agent" ? (
               <AgentProfilePage
@@ -241,7 +180,6 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
               <ProfilesCatalog
                 activeProfile={activeProfile}
                 activeScaffoldProfileId={activeScaffoldProfileId}
-                overseerEnabled={isOverseerEnabled(activeProfile)}
                 loading={loading}
                 profiles={agentProfiles}
                 scaffoldProfiles={scaffoldProfiles}
@@ -254,7 +192,6 @@ export function MarketplacePage({ initialTab }: { initialTab: CatalogTab }) {
                 onDeleteAgent={(profile) =>
                   setDeleteRequest({ kind: "agent", profile })
                 }
-                onOpenAuxiliaries={() => setView({ kind: "auxiliaries" })}
                 onSwitchAgent={(profileId) => void switchAgentProfile(profileId)}
                 onCreateScaffoldProfile={() => void createScaffoldProfile()}
                 onDeleteScaffoldProfile={(profile) =>

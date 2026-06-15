@@ -7,7 +7,6 @@ import {
   Check,
   CircleAlert,
   Loader2,
-  Play,
   Plus,
   Save,
   Trash2,
@@ -309,18 +308,14 @@ function AgentBuilder({
   profiles: ProfileMeta[];
   onBack: () => void;
 }) {
-  const { loadSession } = useSessionChromePort();
   const agentsPort = useAgentPort();
   const { openPage } = useAppPageNavigation();
   const [draft, setDraft] = useState<DraftAgent | null>(null);
   const [resolved, setResolved] = useState<AgentResolvedRuntime | null>(null);
   const [loading, setLoading] = useState(Boolean(agentId));
   const [saving, setSaving] = useState(false);
-  const [running, setRunning] = useState(false);
-  const [dirty, setDirty] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
-  const [testInput, setTestInput] = useState("Handle this like a quick agent test run.");
 
   useEffect(() => {
     let cancelled = false;
@@ -332,7 +327,6 @@ function AgentBuilder({
           const agent = await agentsPort.getAgent(agentId);
           if (!cancelled) {
             setDraft(agent);
-            setDirty(false);
           }
         }
       } catch (e) {
@@ -350,7 +344,6 @@ function AgentBuilder({
   useEffect(() => {
     if (agentId || draft) return;
     setDraft(newDraftAgent(""));
-    setDirty(false);
     setLoading(false);
   }, [agentId, draft]);
 
@@ -378,7 +371,6 @@ function AgentBuilder({
 
   const patchDraft = useCallback((patch: Partial<DraftAgent>) => {
     setDraft((prev) => (prev ? { ...prev, ...patch } : prev));
-    setDirty(true);
     setStatus(null);
   }, []);
 
@@ -410,7 +402,6 @@ function AgentBuilder({
       });
       const full = await agentsPort.getAgent(saved.id);
       setDraft(full);
-      setDirty(false);
       setStatus("Saved");
       return saved;
     } catch (e) {
@@ -437,24 +428,6 @@ function AgentBuilder({
       setSaving(false);
     }
   }, [agentsPort, draft, onBack]);
-
-  const runTest = useCallback(async () => {
-    const saved = dirty ? await saveCurrent() : draft;
-    const id = saved?.id ?? draft?.id;
-    if (!id) return;
-    setRunning(true);
-    setError(null);
-    try {
-      const started = await agentsPort.startAgentTestRun(id, testInput);
-      setStatus("Test run started.");
-      window.dispatchEvent(new CustomEvent("lens:sessions-refresh"));
-      void loadSession(started.session_id);
-    } catch (e) {
-      setError(String(e));
-    } finally {
-      setRunning(false);
-    }
-  }, [agentsPort, dirty, draft, loadSession, saveCurrent, testInput]);
 
   if (loading || !draft) {
     return (
@@ -629,25 +602,6 @@ function AgentBuilder({
                 directives={draft.directives}
                 onChange={(directives) => patchDraft({ directives })}
               />
-            </Section>
-
-            <Section title="Test run">
-              <Textarea
-                value={testInput}
-                onChange={(event) => setTestInput(event.target.value)}
-                className="lens-agents-textarea lens-agents-textarea--test"
-              />
-              <div className="lens-agents-test-footer">
-                <Button
-                  size="sm"
-                  style={{ gap: "var(--lens-space-2)" }}
-                  disabled={running || saving || !testInput.trim() || !draft.profile_id}
-                  onClick={() => void runTest()}
-                >
-                  {running ? <Loader2 className="lens-agents-spin" style={{ width: 16, height: 16 }} /> : <Play style={{ width: 16, height: 16 }} />}
-                  Run test
-                </Button>
-              </div>
             </Section>
           </div>
         </div>

@@ -146,12 +146,22 @@ function resolvePython() {
   return "python3";
 }
 
+// CLI flag: `--legacy-chat` (or env LENS_LEGACY_CHAT=1) opts out of the default
+// AG-UI chat to the legacy chat. Surfaced to the renderer as `?legacyChat=1`.
+const legacyChat =
+  process.argv.includes("--legacy-chat") || process.env.LENS_LEGACY_CHAT === "1";
+
 function loadAppWindow(win, routeSearch = "") {
+  const params = new URLSearchParams(
+    routeSearch.startsWith("?") ? routeSearch.slice(1) : routeSearch,
+  );
+  if (legacyChat) params.set("legacyChat", "1");
+  const search = params.toString() ? `?${params.toString()}` : "";
   if (isDev) {
-    win.loadURL(`${devUrl}${routeSearch}`);
+    win.loadURL(`${devUrl}${search}`);
   } else {
-    const query = routeSearch.startsWith("?")
-      ? Object.fromEntries(new URLSearchParams(routeSearch.slice(1)))
+    const query = search
+      ? Object.fromEntries(new URLSearchParams(search.slice(1)))
       : undefined;
     win.loadFile(path.join(rootDir, "dist", "index.html"), { query });
   }
@@ -172,6 +182,22 @@ function createWindow(routeSearch = "") {
       nodeIntegration: false,
       sandbox: false,
     },
+  });
+
+  // Forward renderer console + load/crash diagnostics to the terminal so frontend
+  // logs (incl. the [lens:agui] chat path) stream alongside the python bridge.
+  win.webContents.on("console-message", (_event, levelOrDetails, maybeMessage) => {
+    const message =
+      maybeMessage !== undefined
+        ? maybeMessage
+        : (levelOrDetails && levelOrDetails.message) || "";
+    process.stdout.write(`[renderer] ${message}\n`);
+  });
+  win.webContents.on("did-fail-load", (_e, code, desc, url) => {
+    process.stdout.write(`[renderer:did-fail-load] ${code} ${desc} ${url}\n`);
+  });
+  win.webContents.on("render-process-gone", (_e, details) => {
+    process.stdout.write(`[renderer:gone] ${JSON.stringify(details)}\n`);
   });
 
   loadAppWindow(win, routeSearch);

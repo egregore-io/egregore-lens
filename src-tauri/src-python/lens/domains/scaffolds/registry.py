@@ -6,12 +6,13 @@ from the original monolith to domain service modules.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import time
 from typing import Any, Callable, TYPE_CHECKING
 
-from egregore.providers.data import data_manager
+from egregore.providers import catalog
 
 from lens.appspace import SESSIONS_ROOT
 from lens.bridge_defaults import DEFAULT_STARTING_CWD
@@ -170,10 +171,12 @@ def _instantiate_scaffolds(
     hooks, but Lens no longer passes a LocalStorage backend into scaffold
     constructors. PACT is the only source allowed to hydrate model context.
     """
-    from lens.scaffold_runtime import expand_runtime_scaffold_ids
-
     configs = configs or {}
-    runtime_ids = expand_runtime_scaffold_ids(ids)
+    # egregore owns the system_control scaffold: Agent construction adds it (or
+    # merges into an lens-provided one) itself — egregore/core/agent/base/__init__.py.
+    # So lens no longer re-derives the "shell needs egregore_control" dependency;
+    # just dedup the requested ids and let egregore guarantee system_control.
+    runtime_ids = list(dict.fromkeys(str(sid) for sid in ids))
     started_at = time.perf_counter()
     backend = _make_scaffold_backend(session_id)
     logger.info(
@@ -543,20 +546,20 @@ async def list_scaffolds(app_handle: AppHandle) -> ScaffoldListResult:
 
 
 async def list_providers(app_handle: AppHandle) -> ProviderListResult:
-    """List models grouped by provider, sourced from egregore.data_manager.
+    """List models grouped by provider, sourced from the egregore models.dev catalog.
 
-    On first call, force-refreshes the LiteLLM catalog so newer models that
-    weren't around when egregore-v2 was committed (gpt-5.x family, etc.)
-    show up in the dropdown.
+    On first call, force-refreshes the catalog from models.dev so newly released
+    models show up in the dropdown rather than the bundled snapshot.
     """
     install_frontend_log_handler(app_handle)
     global _catalog_refreshed
     if not _catalog_refreshed:
         try:
-            ok = await data_manager.refresh_catalog()
-            logger.info("LiteLLM catalog refresh: %s", "ok" if ok else "failed")
+            # catalog.refresh hits the network; keep it off the event loop.
+            await asyncio.to_thread(catalog.refresh, force=True)
+            logger.info("models.dev catalog refreshed")
         except Exception:
-            logger.exception("LiteLLM catalog refresh raised")
+            logger.exception("models.dev catalog refresh raised")
         _catalog_refreshed = True
 
     groups = [

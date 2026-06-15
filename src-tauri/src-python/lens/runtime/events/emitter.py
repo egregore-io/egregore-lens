@@ -9,17 +9,25 @@ from __future__ import annotations
 
 from typing import Any
 
-#: Tauri event channel carrying encoded AG-UI events.
+#: Tauri event channel carrying encoded AG-UI events (the global lifecycle/state lane).
 AGUI_CHANNEL = "agui"
 
 
+def agui_channel(session_id: str | None) -> str:
+    """Per-session turn channel — concurrent sessions never interleave on one pipe
+    (chat-frontend decision #7/#8). A turn stream rides ``agui:<session_id>``; the
+    global ``agui`` lane carries bus facts (tagged by ``agent_id``/``lane_id``)."""
+    return f"{AGUI_CHANNEL}:{session_id}" if session_id else AGUI_CHANNEL
+
+
 class EventEmitter:
-    def __init__(self, app_handle: Any) -> None:
+    def __init__(self, app_handle: Any, channel: str = AGUI_CHANNEL) -> None:
         self._app_handle = app_handle
+        self._channel = channel
         from ag_ui.encoder import EventEncoder  # lazy: imports cold
 
         self._encoder = EventEncoder()
 
     def emit(self, event: Any) -> None:
         """Encode one typed AG-UI event and emit it to the frontend."""
-        self._app_handle.emit(AGUI_CHANNEL, self._encoder.encode(event))
+        self._app_handle.emit(self._channel, self._encoder.encode(event))

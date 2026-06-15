@@ -18,6 +18,7 @@ import {
 } from "@/runtime/types/sessions";
 import type { SendMode } from "@/runtime/types/chat";
 import { useLensRuntime } from "@/runtime";
+import { useSessionStore } from "@/stores/session/store/sessionStore";
 import type { SessionUiState } from "@/lib/sessionEvents";
 import {
   chatRowsToState,
@@ -109,17 +110,67 @@ function normalizeSendMode(value: unknown): SendMode {
   return value === "stream" || value === "astream" ? "stream" : "call";
 }
 
+const EMPTY_MESSAGES: ChatMessage[] = [];
+
+// The store is keyed by sessionId; the new-chat draft (no sessionId yet) lives under this
+// reserved key so its profile stays reactive in the chip before a session is minted.
+const DRAFT_KEY = "__draft__";
+
 const SessionRuntimeContext = createContext<WorkspaceContextValue | null>(null);
 
 export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
   const runtime = useLensRuntime();
   const [snapshot, setSnapshot] = useState<ContextSnapshot | null>(null);
-  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  // Phase 3 (session-store plan): messages are SOURCED from the current session's slice;
+  // setMessages (value OR functional updater) writes that slice. The provider no longer
+  // owns this useState. A stable empty array avoids re-render loops on the empty selector.
+  const messages = useSessionStore((state) => {
+    const id = state.currentSessionId;
+    return (id ? state.sessions[id]?.messages : undefined) ?? EMPTY_MESSAGES;
+  });
+  const setMessages = useCallback(
+    (arg: ChatMessage[] | ((prev: ChatMessage[]) => ChatMessage[])) => {
+      const store = useSessionStore.getState();
+      const id = store.currentSessionId;
+      if (!id) return;
+      const prev = store.sessions[id]?.messages ?? EMPTY_MESSAGES;
+      const next =
+        typeof arg === "function"
+          ? (arg as (p: ChatMessage[]) => ChatMessage[])(prev)
+          : arg;
+      store.patchSlice(id, { messages: next });
+    },
+    [],
+  );
   const [inFlight, setInFlight] = useState(false);
   const [bootError, setBootError] = useState<string | null>(null);
   const [ready, setReady] = useState(false);
-  const [activeProfile, setActiveProfile] =
-    useState<ActiveProfileResult | null>(null);
+  // Phase 3 (session-store plan): activeProfile sourced from the store slice (current
+  // session, or the draft slot). setActiveProfile (value or updater) writes it.
+  const activeProfile = useSessionStore((state) => {
+    const id = state.currentSessionId ?? DRAFT_KEY;
+    return state.sessions[id]?.profile ?? null;
+  });
+  const setActiveProfile = useCallback(
+    (
+      arg:
+        | ActiveProfileResult
+        | null
+        | ((prev: ActiveProfileResult | null) => ActiveProfileResult | null),
+    ) => {
+      const store = useSessionStore.getState();
+      const id = store.currentSessionId ?? DRAFT_KEY;
+      const prev = store.sessions[id]?.profile ?? null;
+      const next =
+        typeof arg === "function"
+          ? (arg as (p: ActiveProfileResult | null) => ActiveProfileResult | null)(
+              prev,
+            )
+          : arg;
+      store.patchSlice(id, { profile: next });
+    },
+    [],
+  );
   const [profiles, setProfiles] = useState<ProfileMeta[]>([]);
   const [apiMode, setApiMode] = useState<SendMode>("call");
   const [chatProjectionMode, setChatProjectionMode] =
@@ -154,12 +205,58 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
   const [sessionUiState, setSessionUiState] = useState<SessionUiState | null>(
     null,
   );
-  const [sessionId, setSessionId] = useState<string | null>(null);
-  const [activeSessionMeta, setActiveSessionMeta] =
-    useState<SessionMeta | null>(null);
+  // Phase 3 (session-store plan): sessionId is SOURCED from the store (currentSessionId);
+  // setSessionId writes the store. The provider no longer owns this as a useState.
+  const sessionId = useSessionStore((state) => state.currentSessionId);
+  const setSessionId = useCallback((next: string | null) => {
+    useSessionStore.getState().setCurrent(next);
+  }, []);
+  // Phase 3 (session-store plan): activeSessionMeta sourced from the current session slice;
+  // setActiveSessionMeta (value or functional updater) writes that slice.
+  const activeSessionMeta = useSessionStore((state) => {
+    const id = state.currentSessionId;
+    return (id ? state.sessions[id]?.meta : undefined) ?? null;
+  });
+  const setActiveSessionMeta = useCallback(
+    (
+      arg:
+        | SessionMeta
+        | null
+        | ((prev: SessionMeta | null) => SessionMeta | null),
+    ) => {
+      const store = useSessionStore.getState();
+      const id = store.currentSessionId;
+      if (!id) return;
+      const prev = store.sessions[id]?.meta ?? null;
+      const next =
+        typeof arg === "function"
+          ? (arg as (p: SessionMeta | null) => SessionMeta | null)(prev)
+          : arg;
+      store.patchSlice(id, { meta: next });
+    },
+    [],
+  );
   const sessionIdRef = useRef<string | null>(null);
   const activeSessionMetaRef = useRef<SessionMeta | null>(null);
-  const activeProfileRef = useRef<ActiveProfileResult | null>(null);
+  // Phase 2c (session-store plan): activeProfileRef no longer holds its own copy — it's a
+  // store-backed VIEW. Reads return the current session slice's profile (or the draft);
+  // writes go to the store SYNCHRONOUSLY (zustand set), eliminating the sync-ref-vs-async-
+  // mirror staleness hazard. The 24 `.current` call sites keep working unchanged.
+  const activeProfileRef = useMemo(
+    () => ({
+      get current(): ActiveProfileResult | null {
+        const store = useSessionStore.getState();
+        const id = store.currentSessionId ?? DRAFT_KEY;
+        return store.sessions[id]?.profile ?? null;
+      },
+      set current(value: ActiveProfileResult | null) {
+        const store = useSessionStore.getState();
+        const id = store.currentSessionId ?? DRAFT_KEY;
+        store.patchSlice(id, { profile: value });
+      },
+    }),
+    [],
+  );
   const draftProfileSyncRef = useRef<Promise<ActiveProfileResult | null> | null>(
     null,
   );
@@ -341,6 +438,10 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     activeProfileRef.current = activeProfile;
   }, [activeProfile]);
+
+  // Phase 5 (session-store plan): the mirror is GONE — every field (sessionId, messages,
+  // activeProfile, meta) is now sourced directly from the store, and its setter writes the
+  // store. There is no provider-owned state left to mirror.
 
   useEffect(() => {
     activeSessionMetaRef.current = activeSessionMeta;
@@ -857,17 +958,47 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
     }
   }, [runtime]);
 
-  const adoptSessionProfile = useCallback((init: InitResult) => {
-    const sessionProfile = activeProfileFromInit(init);
-    if (!sessionProfile) return false;
-    setActiveProfile(sessionProfile);
-    activeProfileRef.current = sessionProfile;
-    const nextMode = normalizeSendMode(sessionProfile.bundle.call_mode);
-    setApiMode(nextMode);
-    apiModeRef.current = nextMode;
-    setProfiles((prev) => ensureActiveProfileMeta(prev, sessionProfile));
-    return true;
-  }, []);
+  const adoptProfileResult = useCallback(
+    (active: ActiveProfileResult) => {
+      setActiveProfile(active);
+      activeProfileRef.current = active;
+      const nextMode = normalizeSendMode(active.bundle.call_mode);
+      setApiMode(nextMode);
+      apiModeRef.current = nextMode;
+      setProfiles((prev) => ensureActiveProfileMeta(prev, active));
+    },
+    [],
+  );
+
+  const adoptSessionProfile = useCallback(
+    (init: InitResult) => {
+      const sessionProfile = activeProfileFromInit(init);
+      if (sessionProfile) {
+        adoptProfileResult(sessionProfile);
+        return true;
+      }
+      // load_session / init_agent return a bundle-less InitResult (provider + scaffolds
+      // only), so activeProfileFromInit yields null. But they DO set the backend current
+      // session and bind its agent, so get_active_profile() now overlays THIS session's
+      // live provider/scaffolds — i.e. it reflects the loaded session. Hydrate the slice
+      // from it; otherwise the chip reads slice.profile = null and shows "-".
+      const targetId = init.session_id ?? null;
+      void runtime.profiles
+        .getActive()
+        .then((active) => {
+          // getActive() is async: a session switch can land between the fetch and the
+          // write. setActiveProfile writes the CURRENT slice, so only adopt if the
+          // session we hydrated for is still current.
+          if (targetId && useSessionStore.getState().currentSessionId !== targetId) {
+            return;
+          }
+          adoptProfileResult(active);
+        })
+        .catch(() => {});
+      return false;
+    },
+    [adoptProfileResult, runtime],
+  );
 
   const applyMountedInit = useCallback(
     (

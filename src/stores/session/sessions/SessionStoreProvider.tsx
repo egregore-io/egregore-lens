@@ -12,6 +12,7 @@ import {
 } from "./runtime/SessionRuntimeProvider";
 import type { WorkspaceContextValue } from "./runtime/types";
 import { ScaffoldStateProvider } from "@/stores/ai/scaffolds/scaffoldStateStore";
+import { useSessionStore as useSessionSliceStore } from "@/stores/session/store/sessionStore";
 
 export type SessionStoreValue = WorkspaceContextValue;
 
@@ -29,9 +30,19 @@ export function useSessionStore(): SessionStoreValue {
 
 export function useChatPort(): ChatPort {
   const session = useSessionStore();
-  const activeModel = session.activeProfile
+  // Phase 2 (session-store plan): the active profile is read from the per-session store
+  // slice (the source of truth), falling back to the provider until consumers fully
+  // migrate. The Phase-1 mirror keeps the slice in sync, so this is value-equivalent
+  // today and flips the read source without behavior change.
+  const sliceProfile = useSessionSliceStore((state) =>
+    state.currentSessionId
+      ? state.sessions[state.currentSessionId]?.profile ?? null
+      : null,
+  );
+  const activeProfile = sliceProfile ?? session.activeProfile;
+  const activeModel = activeProfile
     ? {
-        provider: session.activeProfile.bundle.provider,
+        provider: activeProfile.bundle.provider,
         reasoningEffort: session.reasoningEffort,
       }
     : null;
@@ -45,7 +56,7 @@ export function useChatPort(): ChatPort {
   return useMemo<ChatPort>(
     () => ({
       activeModel,
-      activeProfile: session.activeProfile,
+      activeProfile,
       activeSessionMeta: session.activeSessionMeta,
       auxLaneState: session.auxLaneState,
       apiMode: session.apiMode,
@@ -100,7 +111,7 @@ export function useChatPort(): ChatPort {
     [
       activeModel,
       status,
-      session.activeProfile,
+      activeProfile,
       session.activeSessionMeta,
       session.auxLaneState,
       session.actions.branchFromMessage,

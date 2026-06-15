@@ -11,12 +11,11 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from lens.auxiliary_kinds import PAGER_AUXILIARY_KIND
 
 logger = logging.getLogger(__name__)
 
 AUXILIARIES_KEY = "auxiliaries"
-OVERSEER_AUXILIARY_KIND = "overseer"
-PAGER_AUXILIARY_KIND = "pager"
 BUILTIN_AUXILIARY_KINDS = frozenset({PAGER_AUXILIARY_KIND})
 
 

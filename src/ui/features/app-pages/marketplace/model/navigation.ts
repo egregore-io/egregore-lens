@@ -169,9 +169,7 @@ export function isMarketplaceView(value: unknown): value is MarketplaceView {
     return true;
   }
   if (
-    (view.kind === "agent" ||
-      view.kind === "overseer-profile" ||
-      view.kind === "scaffold-profile") &&
+    (view.kind === "agent" || view.kind === "scaffold-profile") &&
     typeof (view as { profileId?: unknown }).profileId === "string"
   ) {
     return true;

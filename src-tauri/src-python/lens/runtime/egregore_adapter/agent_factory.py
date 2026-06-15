@@ -10,7 +10,7 @@ from __future__ import annotations
 import logging
 import os
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 logger = logging.getLogger(__name__)
 
@@ -132,41 +132,20 @@ def _normalise_lens_send_mode(mode: str | None) -> str:
 
 def _resolve_auxiliary_profiles(
     auxiliaries: dict[str, Any] | None,
-) -> tuple[list[Any], dict[str, Any]]:
-    """Resolve egregore auxiliary profile refs into mounted runtimes."""
+) -> list[Any]:
+    """Resolve egregore auxiliary profile refs into mounted runtimes.
+
+    Overseers are do-not-port (they don't exist in egregore yet); the only real
+    auxiliary is the pager, constructed directly by the caller. No profile
+    auxiliary contributes runtime settings today (phase-6c §3.1).
+    """
     refs = auxiliaries if isinstance(auxiliaries, dict) else {}
     if not refs or not _auxiliaries_enabled():
-        return [], {}
+        return []
 
     from egregore import profiles  # lazy
 
-    mounted = profiles.resolve_auxiliaries(refs)
-    settings: dict[str, Any] = {}
-    overseer_ref = refs.get("overseer")
-    if overseer_ref:
-        overseer_profile = profiles.auxiliary_profile.get(overseer_ref)
-        wake_policy = dict(getattr(overseer_profile, "wake_policy", {}) or {})
-        mapping = {
-            "first_wake": "overseer_first_wake",
-            "cadence": "overseer_cadence",
-            "token_threshold": "overseer_token_threshold",
-            "max_tool_failures": "overseer_max_tool_failures",
-            "consecutive_tool_failures": "overseer_consecutive_tool_failures",
-        }
-        for source_key, config_key in mapping.items():
-            value = wake_policy.get(source_key)
-            if value is not None:
-                settings[config_key] = value
-        context_mode = getattr(overseer_profile, "context_mode", None)
-        if context_mode:
-            settings["overseer_context_mode"] = context_mode
-        overseer_mode = getattr(overseer_profile, "overseer_mode", None)
-        if overseer_mode:
-            settings["overseer_mode"] = overseer_mode
-        concurrency = getattr(overseer_profile, "concurrency", None)
-        if concurrency:
-            settings["overseer_concurrency"] = concurrency
-    return mounted, settings
+    return profiles.resolve_auxiliaries(refs)
 
 
 # ---------------------------------------------------------------------------
@@ -288,10 +267,9 @@ def build_agent(
     )
 
     declared_auxiliaries: list[Any] = []
-    profile_auxiliaries, auxiliary_settings = _resolve_auxiliary_profiles(auxiliaries_dict)
-    declared_auxiliaries.extend(profile_auxiliaries)
+    declared_auxiliaries.extend(_resolve_auxiliary_profiles(auxiliaries_dict))
 
-    from lens.domains.profiles.settings import PAGER_AUXILIARY_KIND  # non-egregore domain import
+    from lens.auxiliary_kinds import PAGER_AUXILIARY_KIND
 
     if auxiliaries_dict.get(PAGER_AUXILIARY_KIND):
         try:
@@ -300,9 +278,6 @@ def build_agent(
             declared_auxiliaries.append(ContextPager())
         except Exception:
             logger.exception("[agent-factory] failed to construct ContextPager auxiliary")
-
-    if auxiliary_settings:
-        runtime.update(auxiliary_settings)
 
     agent_kwargs: dict[str, Any] = {
         "provider": provider,
@@ -403,12 +378,64 @@ def enqueue_injection(
     return True
 
 
-# TODO(6a): restore_session (direct_agent.py:1571), save_session (:1500), rewind_to (:1612),
-# and the hydration LRU cache + cache_touch/cache_evict/cache_evict_by_profile
-# (from bridge_runtime_cache). R5: the cache lives HERE (module-level), domain code calls in
-# via this module — egregore_adapter NEVER imports lens.domains (no cycle).
+def rewind_session(
+    session_id: str,
+    target: Any,
+    *,
+    mode: str = "context_only",
+    fork_session_id: str | None = None,
+    storage_root: Any = None,
+    appspace_name: str | None = None,
+) -> dict[str, Any]:
+    """Drive egregore's ``RuntimeSession.rewind`` — the hard fork-at-revision.
 
-# TODO(6a): TYPE_CHECKING guard
-from typing import TYPE_CHECKING
+    Consumes the live ``RuntimeSession`` (``egregore.core.appspace.sessions``):
+    its ``rewind(target, mode=…)`` does pact's native fork-at, returns the rewound
+    line as a standalone ``ContextTree`` (the current line is untouched), and inserts
+    a rewind-mark. ``target`` is a message handle («u7»/u7/a3) or an int revision —
+    egregore's ``_resolve_moment`` resolves it, so lens does not pre-resolve.
+
+    Binds the rewound line to the fork session's own ``.pact`` (egregore's
+    ``SessionFileManager`` path layout) so the fork persists as its own session.
+    Returns a JSON-safe record of the fork; raises if no live runtime is up for
+    ``session_id`` (the rewind surface is unreachable headless — it needs a running
+    session to fork-at-revision).
+    """
+    import lens.appspace as appspace
+    from egregore.core.appspace.session.paths import SessionFileManager
+    from egregore.core.appspace.sessions import resolve_sessions
+
+    name = appspace_name or getattr(appspace, "APPSPACE_NAME", "lens")
+    session = resolve_sessions(name).get(str(session_id))
+    if session is None:
+        raise RuntimeError(
+            "rewind_session needs a live egregore RuntimeSession for "
+            f"{session_id} (none is open); start/load the session first"
+        )
+
+    fork_pact_path: Path | None = None
+    if fork_session_id:
+        root = storage_root if storage_root is not None else getattr(
+            appspace, "EGREGORE_SESSIONS_ROOT", None
+        )
+        paths = SessionFileManager.for_session(str(fork_session_id), storage_root=root)
+        paths.pact_dir.mkdir(parents=True, exist_ok=True)
+        fork_pact_path = paths.pact_file
+
+    rewound = session.rewind(target, mode=mode, path=fork_pact_path)
+
+    report = getattr(rewound, "fork_report", None)
+    metadata = getattr(rewound, "metadata", None)
+    record: dict[str, Any] = {
+        "fork_session_id": str(fork_session_id) if fork_session_id else None,
+        "fork_root_id": str(getattr(metadata, "id", "")) or None,
+        "mode": mode,
+        "target": target,
+        "fork_pact_path": str(fork_pact_path) if fork_pact_path else None,
+        "fork_report": dict(report) if isinstance(report, dict) else {},
+    }
+    return record
+
+
 if TYPE_CHECKING:
     from lens.runtime.egregore_adapter.agent import LensAgent

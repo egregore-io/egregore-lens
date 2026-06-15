@@ -241,6 +241,9 @@ export interface ProviderModel {
   id: string;        // "openai:gpt-4o"
   label: string;     // "GPT 4O"
   model: string;     // "gpt-4o"
+  attachment?: boolean;  // accepts non-text input (image / file) — gates the attach affordance
+  reasoning?: boolean;
+  tool_call?: boolean;
 }
 
 export interface ProviderGroup {

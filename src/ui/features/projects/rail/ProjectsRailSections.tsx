@@ -15,7 +15,7 @@ import type { ActiveProjectRailScope } from "./projectRailScope";
 import { ProjectGroup, SessionGroup } from "./projectGroups";
 import { RunningCount, SectionHeader, SessionViewToggle } from "./sectionChrome";
 import { SessionRow, SessionTreeList } from "./sessionTree";
-import { requestFleetChatWindow } from "@/ui/features/chat/fleetChatEvents";
+import { useProjectProfileNavigation } from "../projectProfileNavigation";
 
 type ProjectSessionGroup = {
   project: ProjectMeta;
@@ -432,12 +432,15 @@ function ProjectScopedRail({
     section: "running" | "pinned" | "project" | "sessions",
   ) => boolean;
 }) {
+  const { openProjectProfile } = useProjectProfileNavigation();
   const ProjectIcon = projectIconForValue(scope.project.icon);
   const accentStyle = projectAccentStyle(scope.project);
   const switchProjects = projects.filter((project) => project.id !== scope.project.id);
   const projectSessionTree = buildSessionTree(scope.sessions);
-  const openFleetSession = (session: SessionMeta) => {
-    requestFleetChatWindow(session, { projectName: scope.project.name });
+  const openFleetProfile = () => {
+    void openProjectProfile({
+      projectId: scope.project.id,
+    });
   };
 
   return (
@@ -509,7 +512,7 @@ function ProjectScopedRail({
               onArchive={() => onArchiveSession(session, true)}
               onDelete={() => onDeleteSession(session)}
               deleting={deletingSessionIds.has(session.id)}
-              onOpen={() => openFleetSession(session)}
+              onOpen={openFleetProfile}
             />
           ))
         )}

@@ -156,7 +156,12 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
   const [sessionUiState, setSessionUiState] = useState<SessionUiState | null>(
     null,
   );
-  const [sessionId, setSessionId] = useState<string | null>(null);
+  // Phase 3 (session-store plan): sessionId is SOURCED from the store (currentSessionId);
+  // setSessionId writes the store. The provider no longer owns this as a useState.
+  const sessionId = useSessionStore((state) => state.currentSessionId);
+  const setSessionId = useCallback((next: string | null) => {
+    useSessionStore.getState().setCurrent(next);
+  }, []);
   const [activeSessionMeta, setActiveSessionMeta] =
     useState<SessionMeta | null>(null);
   const sessionIdRef = useRef<string | null>(null);
@@ -370,10 +375,10 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
   // per-session store (sessions[sessionId]). Consumers still read the provider; this
   // only proves the store tracks reality before later phases flip the source of truth.
   useEffect(() => {
-    const store = useSessionStore.getState();
-    store.setCurrent(sessionId);
+    // sessionId is now the store's currentSessionId (set via setSessionId), so no
+    // setCurrent here. Mirror the remaining provider-owned fields into the slice.
     if (sessionId) {
-      store.patchSlice(sessionId, {
+      useSessionStore.getState().patchSlice(sessionId, {
         profile: activeProfile,
         messages,
         status: inFlight ? "running" : "idle",

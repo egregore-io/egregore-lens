@@ -3,7 +3,13 @@ import { Observable } from "rxjs";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { nativeListen } from "@/runtime/transports/nativeEvents";
 import { invokeBackend } from "@/runtime/transports/nativeBackend";
-import { aguiChannel, decodeAguiFrame, isRunTerminal } from "./types";
+import {
+  GLOBAL_AGUI_CHANNEL,
+  aguiChannel,
+  decodeAguiFrame,
+  isRunTerminal,
+  isStateEvent,
+} from "./types";
 
 // In-process AG-UI agent. CopilotKit v2 (`@copilotkit/core`) consumes an
 // `@ag-ui/client` AbstractAgent registered in its AgentRegistry (no `runtimeUrl`,
@@ -21,9 +27,11 @@ export class LensInProcessAgent extends AbstractAgent {
   run(input: RunAgentInput): Observable<BaseEvent> {
     return new Observable<BaseEvent>((subscriber) => {
       let unlisten: UnlistenFn | undefined;
+      let unlistenState: UnlistenFn | undefined;
       let cancelled = false;
 
-      // Attach the listener FIRST, then kick the turn, so no early events are lost.
+      // Per-session turn channel: text/tool/RUN_* + lens.component DTOs. Attach
+      // the listener FIRST, then kick the turn, so no early events are lost.
       void nativeListen<string>(aguiChannel(this.sessionId), ({ payload }) => {
         for (const event of decodeAguiFrame(payload)) {
           subscriber.next(event);
@@ -44,9 +52,21 @@ export class LensInProcessAgent extends AbstractAgent {
         });
       });
 
+      // Global bus lane: forward scaffold STATE so useAgent panels stay live during
+      // the run (bus_relay emits STATE there; lifecycle CUSTOM facts are skipped).
+      void nativeListen<string>(GLOBAL_AGUI_CHANNEL, ({ payload }) => {
+        for (const event of decodeAguiFrame(payload)) {
+          if (isStateEvent(event)) subscriber.next(event);
+        }
+      }).then((u) => {
+        unlistenState = u;
+        if (cancelled) unlistenState();
+      });
+
       return () => {
         cancelled = true;
         unlisten?.();
+        unlistenState?.();
       };
     });
   }

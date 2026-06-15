@@ -41,3 +41,13 @@ export function isRunTerminal(event: BaseEvent): boolean {
   const type = (event as { type?: string }).type;
   return type === "RUN_FINISHED" || type === "RUN_ERROR";
 }
+
+// The global bus lane: bus_relay emits scaffold STATE_SNAPSHOT/DELTA (+ CUSTOM
+// facts) here, tagged by agent_id/lane_id — separate from the per-session turn
+// channel. The transport forwards STATE off it so useAgent panels stay live.
+export const GLOBAL_AGUI_CHANNEL = "agui";
+
+export function isStateEvent(event: BaseEvent): boolean {
+  const type = (event as { type?: string }).type;
+  return type === "STATE_SNAPSHOT" || type === "STATE_DELTA";
+}

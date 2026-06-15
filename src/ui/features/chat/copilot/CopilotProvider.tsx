@@ -7,6 +7,7 @@ import { invokeBackend } from "@/runtime/transports/nativeBackend";
 import { LensInProcessAgent } from "@/runtime/agui/transport";
 import { RegistryComponent } from "../rendering/componentRegistry";
 import { useLensComponents } from "./useLensComponents";
+import { ScaffoldPanels } from "./ScaffoldPanels";
 
 interface AguiHistoryResult {
   messages: Message[];
@@ -62,6 +63,7 @@ function LensChatBody({ agent, sessionId }: { agent: LensInProcessAgent; session
           ))}
         </div>
       ) : null}
+      <ScaffoldPanels sessionId={sessionId} />
     </div>
   );
 }

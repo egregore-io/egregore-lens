@@ -8,6 +8,7 @@ import type {
 } from "@/runtime/types/sessions";
 import type { SendMode } from "@/runtime/types/chat";
 import { normalizeToolCallChips } from "./chat";
+import { sessionManager } from "@/stores/session/store/sessionManager";
 import {
   activeProfileFromInit,
   effortRequiresReasoningModel,
@@ -881,6 +882,15 @@ const setModelProvider = useCallback(
     // apply_profile reconfigures the running agent in place (no rebuild).
     if (updated.profile_id) {
       await runtime.profiles.apply(updated.profile_id, sessionIdRef.current);
+    }
+    // Phase 2 (session-store plan): write the new profile into the session slice (the
+    // source of truth the chip reads). Redundant with the Phase-1 mirror today; explicit
+    // for when the provider mirror is removed in Phase 5.
+    if (sessionIdRef.current) {
+      sessionManager.patch(sessionIdRef.current, {
+        profile: updated,
+        model: { provider, reasoningEffort: "auto" },
+      });
     }
   },
   [runtime],

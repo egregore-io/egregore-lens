@@ -177,7 +177,7 @@ class SessionsService(CommandService):
         past turns render before any new send. Reuses egregore's ``_history_snapshot``
         over the live/resumed agent — consume, don't re-derive.  wire: sessions.get_agui_history
         """
-        from egregore.interfaces.agui.app import _history_snapshot
+        from egregore.interfaces.agui.translate import _history_snapshot
         from lens.domains.sessions.agent_boot import ensure_session_agent
 
         install_frontend_log_handler(app_handle)

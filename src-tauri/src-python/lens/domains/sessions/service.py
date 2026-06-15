@@ -120,7 +120,7 @@ class SessionsService(CommandService):
         from lens.domains.sessions.agent_boot import ensure_session_agent
         from lens.runtime.egregore_adapter import bus_relay, runtime_registry
         from lens.runtime.egregore_adapter.agent_factory import _normalise_lens_send_mode
-        from lens.runtime.events.emitter import EventEmitter
+        from lens.runtime.events.emitter import EventEmitter, agui_channel
 
         install_frontend_log_handler(app_handle)
         # Consume egregore's bus (scaffold.state.changed / tool.task.* / control.*) and
@@ -136,7 +136,7 @@ class SessionsService(CommandService):
         # profile on first send. egregore persists the agent's config as session state.
         agent = ensure_session_agent(session_id, self.store)
 
-        emitter = EventEmitter(app_handle)
+        emitter = EventEmitter(app_handle, channel=agui_channel(session_id))
         mode = _normalise_lens_send_mode(body.mode or "stream")
 
         async def _drive() -> None:

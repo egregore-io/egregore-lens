@@ -10,6 +10,7 @@ import type {
 } from "@/lib/types";
 import { SessionStoreProvider } from "@/stores/session/sessions";
 import { WindowStoreProvider } from "@/stores/workbench/windows";
+import { WorkbenchEngineProvider } from "@/stores/workbench/engine";
 import { WorkbenchShell } from "@/ui/workbench/chrome";
 import { ControlRequestsHost } from "@/ui/features/chat/ControlRequests";
 import { ToastHost } from "@/ui/features/notifications/ToastHost";
@@ -373,17 +374,19 @@ export function AuxLaneSmokeHarness() {
   );
   return (
     <LensRuntimeProvider runtime={runtime}>
-      <WindowStoreProvider>
-        <SessionStoreProvider>
-          <TooltipProvider>
-            <AuxLaneSmokeBoot hasAuxiliary={hasAuxiliary}>
-              <WorkbenchShell />
-            </AuxLaneSmokeBoot>
-            <ControlRequestsHost />
-            <ToastHost />
-          </TooltipProvider>
-        </SessionStoreProvider>
-      </WindowStoreProvider>
+      <WorkbenchEngineProvider>
+        <WindowStoreProvider>
+          <SessionStoreProvider>
+            <TooltipProvider>
+              <AuxLaneSmokeBoot hasAuxiliary={hasAuxiliary}>
+                <WorkbenchShell />
+              </AuxLaneSmokeBoot>
+              <ControlRequestsHost />
+              <ToastHost />
+            </TooltipProvider>
+          </SessionStoreProvider>
+        </WindowStoreProvider>
+      </WorkbenchEngineProvider>
     </LensRuntimeProvider>
   );
 }

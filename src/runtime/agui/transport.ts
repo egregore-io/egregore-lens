@@ -25,13 +25,15 @@ import {
 // channel. Lens drives the send (decision #8); CopilotKit only renders.
 export class LensInProcessAgent extends AbstractAgent {
   private readonly sessionId: string;
+  private readonly history: Message[];
 
   constructor(sessionId: string, initialMessages: Message[] = []) {
-    // Bake the pact history in at construction (initialMessages) so it's present
-    // before CopilotChat mounts and survives reconnects — setMessages-after-mount
-    // raced the connect snapshot and dropped on re-render ("can't do historical chat").
+    // Bake the pact history in at construction (initialMessages) AND keep it so
+    // connect() can re-emit it synchronously — CopilotChat renders from the core's
+    // per-thread store, populated via connect's MESSAGES_SNAPSHOT, not the ctor.
     super({ agentId: sessionId, threadId: sessionId, initialMessages });
     this.sessionId = sessionId;
+    this.history = initialMessages;
     // Override CopilotKit/AbstractAgent: it does `agentId ?? randomUUID()`, so it
     // regenerates an id and the registry keys the agent under THAT, not our session.
     // Pin it so `agentId === sessionId` everywhere (CopilotChat binding + useAgent).
@@ -48,9 +50,21 @@ export class LensInProcessAgent extends AbstractAgent {
   // IMMEDIATELY: the agent is isRunning until connect resolves, and any async work
   // here locks the composer for the whole load. History is loaded via setMessages on
   // mount (preserved across connect, since connectAgent never clears messages).
-  protected connect(_input: RunAgentInput): Observable<BaseEvent> {
-    aguiLog("agent.connect() — no-op (history via setMessages)", { session: this.sessionId });
+  protected connect(input: RunAgentInput): Observable<BaseEvent> {
+    aguiLog("agent.connect() — emit history snapshot", {
+      session: this.sessionId,
+      count: this.history.length,
+    });
     return new Observable<BaseEvent>((subscriber) => {
+      const { runId, threadId } = input;
+      // SYNCHRONOUS — no async fetch (that kept the agent isRunning and locked the
+      // composer on loaded chats). History was pre-fetched and passed to the ctor.
+      subscriber.next({ type: "RUN_STARTED", threadId, runId } as unknown as BaseEvent);
+      subscriber.next({
+        type: "MESSAGES_SNAPSHOT",
+        messages: this.history,
+      } as unknown as BaseEvent);
+      subscriber.next({ type: "RUN_FINISHED", threadId, runId } as unknown as BaseEvent);
       subscriber.complete();
     });
   }

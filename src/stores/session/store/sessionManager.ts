@@ -31,4 +31,18 @@ export const sessionManager = {
   patch(id: string, patch: Partial<SessionSlice>): void {
     useSessionStore.getState().patchSlice(id, patch);
   },
+
+  // Fold an AG-UI run-lifecycle event into the session's slice status. The transport
+  // calls this per event, so a turn's running/idle state lives ON the session (Phase 3)
+  // regardless of which pane is focused.
+  applyTurnEvent(id: string, event: { type?: string }): void {
+    const type = String(event?.type ?? "");
+    if (type === "RUN_STARTED") {
+      sessionManager.patch(id, { status: "running" });
+    } else if (type === "RUN_FINISHED") {
+      sessionManager.patch(id, { status: "idle" });
+    } else if (type === "RUN_ERROR") {
+      sessionManager.patch(id, { status: "error" });
+    }
+  },
 };

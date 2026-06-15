@@ -8,6 +8,7 @@ import { Observable } from "rxjs";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { nativeListen } from "@/runtime/transports/nativeEvents";
 import { invokeBackend } from "@/runtime/transports/nativeBackend";
+import { sessionManager } from "@/stores/session/store/sessionManager";
 import {
   GLOBAL_AGUI_CHANNEL,
   aguiChannel,
@@ -91,6 +92,9 @@ export class LensInProcessAgent extends AbstractAgent {
       void nativeListen<string>(channel, ({ payload }) => {
         for (const event of decodeAguiFrame(payload)) {
           received += 1;
+          // Phase 3 (session-store plan): fold the run lifecycle into THIS session's slice
+          // status, so a turn's running state lives on the session regardless of focus.
+          sessionManager.applyTurnEvent(this.sessionId, event as { type?: string });
           const type = (event as { type?: string }).type;
           if (received <= 3 || isRunTerminal(event)) {
             aguiLog(`turn event #${received}`, type);

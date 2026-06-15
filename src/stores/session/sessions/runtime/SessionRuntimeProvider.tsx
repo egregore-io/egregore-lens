@@ -18,6 +18,7 @@ import {
 } from "@/runtime/types/sessions";
 import type { SendMode } from "@/runtime/types/chat";
 import { useLensRuntime } from "@/runtime";
+import { useSessionStore } from "@/stores/session/store/sessionStore";
 import type { SessionUiState } from "@/lib/sessionEvents";
 import {
   chatRowsToState,
@@ -341,6 +342,21 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     activeProfileRef.current = activeProfile;
   }, [activeProfile]);
+
+  // Session-store plan Phase 1: one-way mirror of the current global state into the
+  // per-session store (sessions[sessionId]). Consumers still read the provider; this
+  // only proves the store tracks reality before later phases flip the source of truth.
+  useEffect(() => {
+    const store = useSessionStore.getState();
+    store.setCurrent(sessionId);
+    if (sessionId) {
+      store.patchSlice(sessionId, {
+        profile: activeProfile,
+        messages,
+        status: inFlight ? "running" : "idle",
+      });
+    }
+  }, [sessionId, activeProfile, messages, inFlight]);
 
   useEffect(() => {
     activeSessionMetaRef.current = activeSessionMeta;

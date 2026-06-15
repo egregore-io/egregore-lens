@@ -216,12 +216,18 @@ class Turns:
         """
         from egregore.interfaces.agui.translate import RunTranslator  # lazy
 
+        from lens.runtime.egregore_adapter.component_dto import component_resolver
+
         egregore_agent = self._lens._agent
         tr = RunTranslator(
             thread_id,
             run_id,
             mode=mode,
             resolve_result=_result_resolver(egregore_agent),
+            # Lens-side rich rendering: at each component message-close the translator
+            # asks this resolver for the component's typed DTO and emits it as a
+            # lens.component CUSTOM event keyed by the same component_id (Phase 6b).
+            resolve_component=component_resolver(egregore_agent),
         )
 
         # Emit RUN_STARTED immediately.

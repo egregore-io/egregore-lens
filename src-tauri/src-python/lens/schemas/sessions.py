@@ -39,6 +39,18 @@ class MediaAttachment(BaseModel):
     label: str | None = None
 
 
+class GetAguiHistoryArgs(BaseModel):
+    session_id: str | None = None
+
+
+class AguiHistoryResult(BaseModel):
+    schema: str = "lens.agui_history.v1"
+    session_id: str | None = None
+    # AG-UI Message dicts (camelCase, MESSAGES_SNAPSHOT shape) for the CopilotKit
+    # chat to setMessages() on session open, so past turns render before any send.
+    messages: list[dict[str, Any]] = Field(default_factory=list)
+
+
 class SendArgs(BaseModel):
     content: str
     attachments: list[MediaAttachment] = []

@@ -44,6 +44,8 @@ from lens.schemas import (
     RespondControlArgs,
     RewindSessionArgs,
     RewindSessionResult,
+    AguiHistoryResult,
+    GetAguiHistoryArgs,
     SendArgs,
     SendStartResult,
     SessionToolsResult,
@@ -162,6 +164,34 @@ class SessionsService(CommandService):
         task = asyncio.create_task(_drive(), name=f"send:{task_id[:8]}")
         runtime_registry.set_active_task(session_id, task)
         return SendStartResult(task_id=task_id)
+
+    @register_command
+    async def get_agui_history(
+        self,
+        body: GetAguiHistoryArgs,
+        app_handle: "AppHandle",
+    ) -> AguiHistoryResult:
+        """Resumed session's pact history as AG-UI messages (MESSAGES_SNAPSHOT shape).
+
+        The CopilotKit chat calls this on session open and setMessages() the result so
+        past turns render before any new send. Reuses egregore's ``_history_snapshot``
+        over the live/resumed agent — consume, don't re-derive.  wire: sessions.get_agui_history
+        """
+        from egregore.interfaces.agui.app import _history_snapshot
+        from lens.domains.sessions.agent_boot import ensure_session_agent
+
+        install_frontend_log_handler(app_handle)
+        session_id = body.session_id or self._current_session_id()
+        if not session_id:
+            return AguiHistoryResult(session_id=session_id, messages=[])
+        agent = ensure_session_agent(session_id, self.store)
+        snapshot = _history_snapshot(agent._agent)
+        messages = (
+            [message.model_dump(by_alias=True) for message in snapshot.messages]
+            if snapshot is not None
+            else []
+        )
+        return AguiHistoryResult(session_id=session_id, messages=messages)
 
     @register_command
     async def stop_send(

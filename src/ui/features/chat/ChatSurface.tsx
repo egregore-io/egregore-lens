@@ -4,6 +4,8 @@ import { Button } from "@/ui/design/primitives";
 import { useChatPort } from "@/stores/session/sessions";
 import type { PaneContributionRenderProps } from "@/ui/workbench/protocol";
 import { CodexChatHistory } from "./CodexChatHistory";
+import { LensCopilotChat } from "./copilot/CopilotProvider";
+import { aguiChatEnabled } from "@/runtime/agui/flag";
 import { useConciergeWikiMarkdown } from "./conciergeWikiLinks";
 import { Composer } from "./composer/Composer";
 import { ControlRequestDock } from "./ControlRequests";
@@ -95,16 +97,20 @@ export function ChatSurface({
           className="lens-chat-shell-overseer-ring u-absolute u-inset-0"
         />
       ) : null}
-      <CodexChatHistory
-        assistantMarkdownComponents={
-          conciergeWikiMarkdown.assistantMarkdownComponents
-        }
-        assistantMarkdownTransform={
-          conciergeWikiMarkdown.assistantMarkdownTransform
-        }
-        bottomOcclusionPx={bottomOcclusionPx}
-        topOcclusionPx={topOcclusionPx}
-      />
+      {aguiChatEnabled() && chat.sessionId ? (
+        <LensCopilotChat sessionId={chat.sessionId} />
+      ) : (
+        <CodexChatHistory
+          assistantMarkdownComponents={
+            conciergeWikiMarkdown.assistantMarkdownComponents
+          }
+          assistantMarkdownTransform={
+            conciergeWikiMarkdown.assistantMarkdownTransform
+          }
+          bottomOcclusionPx={bottomOcclusionPx}
+          topOcclusionPx={topOcclusionPx}
+        />
+      )}
       {chatHydrationStatus === "pact" ? (
         <div className="lens-chat-shell-hydration-layer">
           <div className="lens-chat-shell-hydration-pill u-row u-gap-2">

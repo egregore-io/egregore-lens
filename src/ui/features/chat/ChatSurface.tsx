@@ -153,7 +153,7 @@ export function ChatSurface({
                 Back to main session
               </Button>
             </div>
-          ) : (
+          ) : aguiChatEnabled() && chat.sessionId ? null : (
             <Composer />
           )}
           <BottomStatusBar />

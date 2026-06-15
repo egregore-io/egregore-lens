@@ -36,7 +36,9 @@ export class LensInProcessAgent extends AbstractAgent {
           return;
         }
         void invokeBackend("send_message", {
-          session_id: input.threadId,
+          // this.sessionId is the lens session (== the channel we listen on);
+          // input.threadId is CopilotKit's and may differ.
+          session_id: this.sessionId,
           content: lastUserText(input),
           run_id: input.runId,
         });

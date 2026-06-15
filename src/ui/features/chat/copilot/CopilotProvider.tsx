@@ -1,15 +1,14 @@
 import { useMemo } from "react";
 import { CopilotKit } from "@copilotkit/react-core";
-import { CopilotChat } from "@copilotkit/react-ui";
+import { CopilotChat } from "@copilotkit/react-core/v2";
+import "@copilotkit/react-core/v2/styles.css";
 import { LensInProcessAgent } from "@/runtime/agui/transport";
 
-// Stage-0 spike mount: CopilotKit v2 driven by our in-process AG-UI agent,
-// registered as a SELF-MANAGED agent (we own its lifecycle; no runtimeUrl, no
-// hosted CopilotKit runtime — correct for an in-process desktop backend). The
-// agent streams this session's `agui:<id>` channel; threadId == session_id.
-//
-// VERIFY BY RUNNING (the Stage-0 gate): that v2's self-managed client agent
-// connects without a runtime `/info` handshake, and a live turn renders.
+// CopilotKit v2 chat driven by our in-process AG-UI agent, registered as a
+// SELF-MANAGED agent (we own its lifecycle; no runtimeUrl / no hosted runtime).
+// The v2 <CopilotChat> (from react-core/v2, NOT the deprecated v1 in react-ui) is
+// bound to the agent by agentId/threadId == session_id; it owns the input + render,
+// streaming this session's `agui:<id>` channel via the transport.
 export function LensCopilotChat({ sessionId }: { sessionId: string }) {
   const agents = useMemo(
     () => ({ [sessionId]: new LensInProcessAgent(sessionId) }),
@@ -17,7 +16,7 @@ export function LensCopilotChat({ sessionId }: { sessionId: string }) {
   );
   return (
     <CopilotKit selfManagedAgents={agents}>
-      <CopilotChat />
+      <CopilotChat agentId={sessionId} threadId={sessionId} />
     </CopilotKit>
   );
 }

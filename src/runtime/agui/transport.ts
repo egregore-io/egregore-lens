@@ -6,6 +6,8 @@ import { invokeBackend } from "@/runtime/transports/nativeBackend";
 import {
   GLOBAL_AGUI_CHANNEL,
   aguiChannel,
+  aguiError,
+  aguiLog,
   decodeAguiFrame,
   isRunTerminal,
   isStateEvent,
@@ -25,32 +27,59 @@ export class LensInProcessAgent extends AbstractAgent {
   }
 
   run(input: RunAgentInput): Observable<BaseEvent> {
+    const channel = aguiChannel(this.sessionId);
+    const content = lastUserText(input);
+    aguiLog("agent.run() called", {
+      session: this.sessionId,
+      channel,
+      runId: input.runId,
+      threadId: input.threadId,
+      messages: input.messages.length,
+      contentLen: content.length,
+    });
     return new Observable<BaseEvent>((subscriber) => {
       let unlisten: UnlistenFn | undefined;
       let unlistenState: UnlistenFn | undefined;
       let cancelled = false;
+      let received = 0;
 
       // Per-session turn channel: text/tool/RUN_* + lens.component DTOs. Attach
       // the listener FIRST, then kick the turn, so no early events are lost.
-      void nativeListen<string>(aguiChannel(this.sessionId), ({ payload }) => {
+      void nativeListen<string>(channel, ({ payload }) => {
         for (const event of decodeAguiFrame(payload)) {
+          received += 1;
+          const type = (event as { type?: string }).type;
+          if (received <= 3 || isRunTerminal(event)) {
+            aguiLog(`turn event #${received}`, type);
+          }
           subscriber.next(event);
-          if (isRunTerminal(event)) subscriber.complete();
+          if (isRunTerminal(event)) {
+            aguiLog("run terminal — completing", { type, received });
+            subscriber.complete();
+          }
         }
-      }).then((u) => {
-        unlisten = u;
-        if (cancelled) {
-          unlisten();
-          return;
-        }
-        void invokeBackend("send_message", {
-          // this.sessionId is the lens session (== the channel we listen on);
-          // input.threadId is CopilotKit's and may differ.
-          session_id: this.sessionId,
-          content: lastUserText(input),
-          run_id: input.runId,
-        });
-      });
+      })
+        .then((u) => {
+          unlisten = u;
+          if (cancelled) {
+            unlisten();
+            return;
+          }
+          aguiLog("turn listener attached → kicking send_message", { channel });
+          void invokeBackend("send_message", {
+            // this.sessionId is the lens session (== the channel we listen on);
+            // input.threadId is CopilotKit's and may differ.
+            session_id: this.sessionId,
+            content,
+            run_id: input.runId,
+          })
+            .then((r) => aguiLog("send_message accepted", r))
+            .catch((e) => {
+              aguiError("send_message FAILED", e);
+              subscriber.error(e instanceof Error ? e : new Error(String(e)));
+            });
+        })
+        .catch((e) => aguiError("turn listen() failed", e));
 
       // Global bus lane: forward scaffold STATE so useAgent panels stay live during
       // the run (bus_relay emits STATE there; lifecycle CUSTOM facts are skipped).
@@ -58,10 +87,12 @@ export class LensInProcessAgent extends AbstractAgent {
         for (const event of decodeAguiFrame(payload)) {
           if (isStateEvent(event)) subscriber.next(event);
         }
-      }).then((u) => {
-        unlistenState = u;
-        if (cancelled) unlistenState();
-      });
+      })
+        .then((u) => {
+          unlistenState = u;
+          if (cancelled) unlistenState();
+        })
+        .catch((e) => aguiError("state listen() failed", e));
 
       return () => {
         cancelled = true;

@@ -82,7 +82,7 @@ class ScaffoldsService(CommandService):
             session_id=body.session_id,
             appspace=getattr(appspace, "APPSPACE_NAME", "lens"),
             scaffold_key=body.scaffold_key,
-            state=read_scaffold_state(body.session_id, body.scaffold_key),
+            state=read_scaffold_state(body.session_id, body.scaffold_key) or {},
             metadata={},
         )
 

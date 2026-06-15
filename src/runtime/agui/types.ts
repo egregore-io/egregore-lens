@@ -51,3 +51,15 @@ export function isStateEvent(event: BaseEvent): boolean {
   const type = (event as { type?: string }).type;
   return type === "STATE_SNAPSHOT" || type === "STATE_DELTA";
 }
+
+// Diagnostic logger for the whole AG-UI chat path. console.* in the renderer is
+// forwarded to the terminal by electron/main.cjs, so these surface in the same
+// log stream as the python bridge. Greppable prefix.
+export function aguiLog(msg: string, data?: unknown): void {
+  if (data !== undefined) console.info(`[lens:agui] ${msg}`, data);
+  else console.info(`[lens:agui] ${msg}`);
+}
+
+export function aguiError(msg: string, error?: unknown): void {
+  console.error(`[lens:agui] ${msg}`, error);
+}

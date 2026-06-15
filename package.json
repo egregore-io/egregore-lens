@@ -31,6 +31,8 @@
     "electron:start": "electron electron/main.cjs"
   },
   "dependencies": {
+    "@ag-ui/client": "^0.0.57",
+    "@ag-ui/core": "^0.0.57",
     "@chenglou/pretext": "file:../Research/pretext",
     "@codemirror/lang-javascript": "^6.2.5",
     "@codemirror/lang-markdown": "^6.5.0",
@@ -38,6 +40,8 @@
     "@codemirror/language": "^6.12.3",
     "@codemirror/state": "^6.6.0",
     "@codemirror/view": "^6.43.0",
+    "@copilotkit/react-core": "^1.60.1",
+    "@copilotkit/react-ui": "^1.60.1",
     "@lezer/highlight": "^1.2.3",
     "@tauri-apps/api": "^2",
     "clsx": "^2.1.1",

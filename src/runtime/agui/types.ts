@@ -1,0 +1,43 @@
+import type { BaseEvent } from "@ag-ui/client";
+
+// The lens-side typed component DTO — the TS mirror of pactree's
+// `component_to_dict`. Carried out-of-band on a `lens.component` CUSTOM event
+// keyed by `pact_id` (== the AG-UI component/message id). Kept in sync with the
+// python side by hand, like the shared event-kind constants.
+export const LENS_COMPONENT_EVENT = "lens.component";
+
+export interface ComponentDTO {
+  type: string; // discriminator → registry key
+  pact_id: string; // pact node id == AG-UI component/message id
+  content?: string;
+  attrs?: Record<string, unknown>;
+  children?: ComponentDTO[];
+}
+
+// Per-session AG-UI channel. Concurrent streams must not interleave on one pipe
+// (locked decision #7/#8), so each session's run is emitted on its own channel.
+export const aguiChannel = (sessionId: string): string => `agui:${sessionId}`;
+
+// Decode the AG-UI events out of one channel frame. The python
+// `ag_ui.encoder.EventEncoder` emits SSEframing — `data: <json>\n\n` per event —
+// so a frame is one (occasionally several) `data:` line(s) of event JSON.
+export function decodeAguiFrame(frame: string): BaseEvent[] {
+  const out: BaseEvent[] = [];
+  for (const line of frame.split("\n")) {
+    if (!line.startsWith("data:")) continue;
+    const json = line.slice(5).trim();
+    if (!json) continue;
+    try {
+      out.push(JSON.parse(json) as BaseEvent);
+    } catch {
+      // partial / non-JSON frame — skip (the next frame completes it)
+    }
+  }
+  return out;
+}
+
+// A run terminates on either of these AG-UI run-boundary event types.
+export function isRunTerminal(event: BaseEvent): boolean {
+  const type = (event as { type?: string }).type;
+  return type === "RUN_FINISHED" || type === "RUN_ERROR";
+}

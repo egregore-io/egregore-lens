@@ -53,6 +53,18 @@
   background: var(--lens-surface-inset);
   color: var(--lens-text-primary);
 }
+.lens-agui-chat .markdown-body blockquote,
+.lens-agui-chat .markdown-body blockquote * {
+  color: var(--lens-text-secondary);
+}
+.lens-agui-chat .markdown-body blockquote {
+  border-left-color: var(--lens-border-strong);
+}
+.lens-agui-chat .markdown-body em,
+.lens-agui-chat .markdown-body li,
+.lens-agui-chat .markdown-body p {
+  color: var(--lens-text-secondary);
+}
 
 /* Rich ComponentDTOs + scaffold panels rendered alongside the chat. */
 .lens-agui-components {

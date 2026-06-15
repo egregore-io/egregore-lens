@@ -20,6 +20,12 @@ import { listPaneContributions } from "@/ui/workbench/protocol";
 import { useAppPageNavigation } from "../../appPageNavigation";
 import { normalizeScaffoldProfileId } from "../../MarketplaceScaffoldViews";
 import { DEFAULT_SCAFFOLD_PROFILE_ID } from "./constants";
+import {
+  readCachedScaffoldProfile,
+  readMarketplaceCache,
+  writeCachedScaffoldProfile,
+  writeMarketplaceCache,
+} from "./cache";
 import { useMarketplaceActions } from "./actions";
 import { useMarketplaceNavigation } from "./navigation";
 import {
@@ -46,20 +52,39 @@ export function useMarketplacePageModel({
   } = useProfilePort();
   const profileManager = useProfileManagerPort();
   const { activeIntent, openPage } = useAppPageNavigation();
+
+  // Seed from the cross-mount snapshot cache so switching the Profiles ↔ Scaffolds surfaces (which
+  // remounts this page) paints instantly instead of blanking to a spinner while the heavy snapshot
+  // re-fetches; refresh() below repopulates silently in the background.
+  const cached = readMarketplaceCache();
+  const initialActiveProfile = workspaceProfile ?? cached?.activeProfile ?? null;
+  const initialSelectedScaffoldProfile = readCachedScaffoldProfile(
+    normalizeScaffoldProfileId(
+      initialActiveProfile?.bundle.scaffold_profile_id ||
+        DEFAULT_SCAFFOLD_PROFILE_ID,
+    ),
+  );
+
   const [tab, setTab] = useState<CatalogTab>(initialTab);
   const [view, setView] = useState<MarketplaceView>({ kind: "catalog" });
   const [query, setQuery] = useState("");
   const [activeProfile, setActiveProfile] = useState<ActiveProfileResult | null>(
-    workspaceProfile,
+    initialActiveProfile,
   );
   const [selectedScaffoldProfile, setSelectedScaffoldProfile] =
-    useState<ScaffoldProfileBundle | null>(null);
+    useState<ScaffoldProfileBundle | null>(initialSelectedScaffoldProfile);
   const [scaffoldProfiles, setScaffoldProfiles] = useState<
     ScaffoldProfileMeta[]
-  >([]);
-  const [agentProfiles, setAgentProfiles] = useState<ProfileMeta[]>([]);
-  const [scaffolds, setScaffolds] = useState<ScaffoldInfo[]>([]);
-  const [schemas, setSchemas] = useState<ScaffoldSchema[]>([]);
+  >(cached?.scaffoldProfiles ?? []);
+  const [agentProfiles, setAgentProfiles] = useState<ProfileMeta[]>(
+    cached?.agentProfiles ?? [],
+  );
+  const [scaffolds, setScaffolds] = useState<ScaffoldInfo[]>(
+    cached?.scaffolds ?? [],
+  );
+  const [schemas, setSchemas] = useState<ScaffoldSchema[]>(
+    cached?.schemas ?? [],
+  );
   const [loading, setLoading] = useState(false);
   const [savingId, setSavingId] = useState<string | null>(null);
   const [switchingProfileId, setSwitchingProfileId] = useState<string | null>(
@@ -97,7 +122,9 @@ export function useMarketplacePageModel({
       typeof preferredScaffoldProfileId === "string"
         ? preferredScaffoldProfileId
         : undefined;
-    setLoading(true);
+    // Only show the spinner on the first-ever (cold) load; once the snapshot is cached, remounts and
+    // event-driven refreshes repopulate silently behind the already-rendered data.
+    if (!readMarketplaceCache()) setLoading(true);
     setError(null);
     try {
       const snapshot = await profileManager.getProfileManagerSnapshot();
@@ -118,6 +145,14 @@ export function useMarketplacePageModel({
       setSelectedScaffoldProfile(bundle);
       setScaffolds(snapshot.scaffolds);
       setSchemas(snapshot.scaffold_schemas);
+      writeMarketplaceCache({
+        activeProfile: active,
+        agentProfiles: snapshot.profiles,
+        scaffoldProfiles: snapshot.scaffold_profiles,
+        scaffolds: snapshot.scaffolds,
+        schemas: snapshot.scaffold_schemas,
+      });
+      writeCachedScaffoldProfile(selectedId, bundle);
     } catch (e) {
       if (seq !== refreshSeqRef.current) return;
       setError(String(e));

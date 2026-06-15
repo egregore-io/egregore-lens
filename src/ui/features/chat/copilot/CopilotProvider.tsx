@@ -5,6 +5,8 @@ import "@copilotkit/react-core/v2/styles.css";
 import type { Message } from "@ag-ui/client";
 import { invokeBackend } from "@/runtime/transports/nativeBackend";
 import { LensInProcessAgent } from "@/runtime/agui/transport";
+import { RegistryComponent } from "../rendering/componentRegistry";
+import { useLensComponents } from "./useLensComponents";
 
 interface AguiHistoryResult {
   messages: Message[];
@@ -39,7 +41,27 @@ export function LensCopilotChat({ sessionId }: { sessionId: string }) {
 
   return (
     <CopilotKit selfManagedAgents={agents}>
-      <CopilotChat agentId={sessionId} threadId={sessionId} />
+      <LensChatBody agent={agent} sessionId={sessionId} />
     </CopilotKit>
+  );
+}
+
+// Inside the provider so context hooks (useLensComponents now; useAgent /
+// useFrontendTool as panels + tools land) resolve. Renders the v2 chat plus the
+// rich ComponentDTOs captured off `lens.component` events, through the registry.
+function LensChatBody({ agent, sessionId }: { agent: LensInProcessAgent; sessionId: string }) {
+  const components = useLensComponents(agent);
+  const dtos = Array.from(components.values());
+  return (
+    <div className="lens-agui-chat u-relative u-h-full">
+      <CopilotChat agentId={sessionId} threadId={sessionId} />
+      {dtos.length > 0 ? (
+        <div className="lens-agui-components">
+          {dtos.map((dto) => (
+            <RegistryComponent key={dto.pact_id} dto={dto} />
+          ))}
+        </div>
+      ) : null}
+    </div>
   );
 }

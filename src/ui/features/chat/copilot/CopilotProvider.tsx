@@ -30,6 +30,10 @@ const FILL: CSSProperties = {
   overflow: "hidden",
 };
 
+// Stable empty-history reference for the pre-load render (so LensChatSession's
+// captured-once agent useMemo isn't handed a fresh [] each render).
+const EMPTY_HISTORY: Message[] = [];
+
 // Load the session's pact history FIRST, then build the agent with it baked in
 // (initialMessages). Loading history after mount raced CopilotChat's connect snapshot
 // and dropped on reconnect/re-render — that's why historical chats died. A new
@@ -56,11 +60,20 @@ export function LensCopilotChat({ sessionId }: { sessionId: string }) {
     };
   }, [sessionId]);
 
-  if (history === null) {
-    return <div className="lens-agui-chat" style={FILL} />;
-  }
-  // key: a fresh subtree per session; history is captured once at this mount.
-  return <LensChatSession key={sessionId} sessionId={sessionId} history={history} />;
+  // Render the session (and therefore the composer) IMMEDIATELY — seeded with [] until
+  // history loads. The old `history === null` blank div left NO composer on screen, and
+  // ChatSurface suppresses the legacy <Composer/> whenever sessionId is set, so a slow or
+  // failed get_agui_history (e.g. a fresh agent on new chat) = "can't click after new
+  // chat". The key folds in the load state so a resumed transcript re-seeds its messages
+  // into the agent (initialMessages) once they arrive; the loaded mount is identical to
+  // the previous single mount, so historical chats still hydrate.
+  return (
+    <LensChatSession
+      key={`${sessionId}:${history === null ? "loading" : "loaded"}`}
+      sessionId={sessionId}
+      history={history ?? EMPTY_HISTORY}
+    />
+  );
 }
 
 function LensChatSession({

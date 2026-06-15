@@ -42,3 +42,10 @@ src/root_*
 # Playwright smoke artifacts
 test-results/
 playwright-report/
+prototypes/
+.vscode/
+.impeccable/
+.github/workflows/
+tmp/
+PRODUCT.md
+wishlist.md

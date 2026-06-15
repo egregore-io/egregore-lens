@@ -875,6 +875,13 @@ const setModelProvider = useCallback(
     apiModeRef.current = nextMode;
     setProfiles((prev) => ensureActiveProfileMeta(prev, updated));
     mountedRef.current = false;
+    // Phase 0 (session-store plan): push the new provider into the LIVE session agent.
+    // saveCurrentBundle only persists the profile; the AG-UI send path reuses the cached
+    // agent and ignores mountedRef, so without this the chip and the agent diverge.
+    // apply_profile reconfigures the running agent in place (no rebuild).
+    if (updated.profile_id) {
+      await runtime.profiles.apply(updated.profile_id, sessionIdRef.current);
+    }
   },
   [runtime],
 );

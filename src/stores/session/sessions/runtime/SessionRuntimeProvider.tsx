@@ -958,17 +958,47 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
     }
   }, [runtime]);
 
-  const adoptSessionProfile = useCallback((init: InitResult) => {
-    const sessionProfile = activeProfileFromInit(init);
-    if (!sessionProfile) return false;
-    setActiveProfile(sessionProfile);
-    activeProfileRef.current = sessionProfile;
-    const nextMode = normalizeSendMode(sessionProfile.bundle.call_mode);
-    setApiMode(nextMode);
-    apiModeRef.current = nextMode;
-    setProfiles((prev) => ensureActiveProfileMeta(prev, sessionProfile));
-    return true;
-  }, []);
+  const adoptProfileResult = useCallback(
+    (active: ActiveProfileResult) => {
+      setActiveProfile(active);
+      activeProfileRef.current = active;
+      const nextMode = normalizeSendMode(active.bundle.call_mode);
+      setApiMode(nextMode);
+      apiModeRef.current = nextMode;
+      setProfiles((prev) => ensureActiveProfileMeta(prev, active));
+    },
+    [],
+  );
+
+  const adoptSessionProfile = useCallback(
+    (init: InitResult) => {
+      const sessionProfile = activeProfileFromInit(init);
+      if (sessionProfile) {
+        adoptProfileResult(sessionProfile);
+        return true;
+      }
+      // load_session / init_agent return a bundle-less InitResult (provider + scaffolds
+      // only), so activeProfileFromInit yields null. But they DO set the backend current
+      // session and bind its agent, so get_active_profile() now overlays THIS session's
+      // live provider/scaffolds — i.e. it reflects the loaded session. Hydrate the slice
+      // from it; otherwise the chip reads slice.profile = null and shows "-".
+      const targetId = init.session_id ?? null;
+      void runtime.profiles
+        .getActive()
+        .then((active) => {
+          // getActive() is async: a session switch can land between the fetch and the
+          // write. setActiveProfile writes the CURRENT slice, so only adopt if the
+          // session we hydrated for is still current.
+          if (targetId && useSessionStore.getState().currentSessionId !== targetId) {
+            return;
+          }
+          adoptProfileResult(active);
+        })
+        .catch(() => {});
+      return false;
+    },
+    [adoptProfileResult, runtime],
+  );
 
   const applyMountedInit = useCallback(
     (

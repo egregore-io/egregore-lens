@@ -1,4 +1,4 @@
-import { useEffect, useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   CopilotKitProvider,
   CopilotChatConfigurationProvider,
@@ -13,14 +13,16 @@ import { RegistryComponent } from "../rendering/componentRegistry";
 import { useLensComponents } from "./useLensComponents";
 import { ScaffoldPanels } from "./ScaffoldPanels";
 import { ChatErrorBoundary } from "./ChatErrorBoundary";
+import "./lens-agui.css";
 
 interface AguiHistoryResult {
   messages: Message[];
 }
 
-// CopilotKit v2 chat driven by our in-process AG-UI agent (self-managed; no
-// runtimeUrl / no hosted runtime). Canonical v2 stack: CopilotKitProvider →
-// CopilotChatConfigurationProvider → CopilotChat, all from react-core/v2.
+// CopilotKit v2 chat over our in-process AG-UI agent. The agent's id is pinned to
+// sessionId (transport ctor) and is the selfManagedAgents map key — they must match
+// (agent-registry.validateAndAssignAgentId). key={sessionId} remounts the subtree
+// per session so no prior-session agent lingers in the registry.
 export function LensCopilotChat({ sessionId }: { sessionId: string }) {
   const agent = useMemo(() => {
     aguiLog("constructing LensInProcessAgent", { sessionId });
@@ -30,7 +32,7 @@ export function LensCopilotChat({ sessionId }: { sessionId: string }) {
 
   // On session open, hydrate past turns from egregore's pact history.
   useEffect(() => {
-    aguiLog("LensCopilotChat mounted", { sessionId });
+    aguiLog("LensCopilotChat mounted", { sessionId, agentId: agent.agentId });
     let cancelled = false;
     void invokeBackend<AguiHistoryResult>("get_agui_history", { session_id: sessionId })
       .then((result) => {
@@ -46,7 +48,7 @@ export function LensCopilotChat({ sessionId }: { sessionId: string }) {
   }, [agent, sessionId]);
 
   return (
-    <ChatErrorBoundary>
+    <ChatErrorBoundary key={sessionId}>
       <CopilotKitProvider selfManagedAgents={agents}>
         <CopilotChatConfigurationProvider agentId={sessionId} threadId={sessionId}>
           <LensChatBody agent={agent} sessionId={sessionId} />
@@ -56,13 +58,21 @@ export function LensCopilotChat({ sessionId }: { sessionId: string }) {
   );
 }
 
-// Inside the providers so context hooks resolve. Absolute-fill container so the v2
-// chat always has height (a 0-height parent renders as a black void). Renders the
-// chat + the rich ComponentDTOs (off lens.component events) + scaffold panels.
 function LensChatBody({ agent, sessionId }: { agent: LensInProcessAgent; sessionId: string }) {
   const components = useLensComponents(agent);
   const dtos = Array.from(components.values());
-  aguiLog("LensChatBody render", { dtos: dtos.length });
+
+  // The provider registers the agent in an EFFECT (after render); CopilotChat's
+  // useAgent reads it DURING render and, with no runtimeUrl, has no provisional
+  // fallback — it throws if the agent isn't registered yet. Defer CopilotChat one
+  // macrotask so the mount effects (incl. setAgents) flush first.
+  const [ready, setReady] = useState(false);
+  useEffect(() => {
+    const id = setTimeout(() => setReady(true), 0);
+    return () => clearTimeout(id);
+  }, []);
+
+  aguiLog("LensChatBody render", { dtos: dtos.length, ready });
   return (
     <div
       className="lens-agui-chat"
@@ -75,7 +85,7 @@ function LensChatBody({ agent, sessionId }: { agent: LensInProcessAgent; session
       }}
     >
       <div style={{ flex: 1, minHeight: 0, position: "relative" }}>
-        <CopilotChat agentId={sessionId} threadId={sessionId} />
+        {ready ? <CopilotChat agentId={sessionId} threadId={sessionId} /> : null}
       </div>
       {dtos.length > 0 ? (
         <div className="lens-agui-components">

@@ -1,0 +1,141 @@
+import type { RowSink } from "@/runtime/agui/aguiReader";
+import {
+  normalizeLiveChannel,
+  type LiveResponseSegmentInput,
+} from "./stream/liveResponseSegments";
+import { mergeToolEvent } from "./tools";
+import type { ToolEvent } from "@/runtime/implementations/tauriCommands";
+import type { ToolCallChip } from "@/lib/types";
+import type { ComponentDTO } from "@/runtime/agui/types";
+
+export interface AguiRowSinkDeps {
+  sessionId: string;
+  upsertLiveResponseSegment: (input: LiveResponseSegmentInput) => void;
+  liveResponseSegmentRef: (baseDisplayRef: string) => string;
+  updateToolCalls: (updater: (prev: ToolCallChip[]) => ToolCallChip[]) => void;
+  addComponent: (dto: ComponentDTO) => void;
+  // Commit the real turn from PACT. Resolves false when the read was raced/abandoned.
+  refreshFromPact: (source: string) => Promise<boolean> | boolean;
+  clearStreaming: () => void;
+  // Retire the flushed live-segment rows from the transcript (committed rows replace them).
+  stripLiveRows: () => void;
+  // Unstick the chat port (inFlight false, taskId cleared) WITHOUT clearing the live rows yet.
+  finalizeTurn: (terminal: "finished" | "error") => void;
+  now?: () => number;
+}
+
+function parseToolArgs(raw: string | undefined): Record<string, unknown> {
+  if (!raw) return {};
+  try {
+    const value = JSON.parse(raw);
+    return value && typeof value === "object" && !Array.isArray(value)
+      ? (value as Record<string, unknown>)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+// Build the RowSink that drives the NATIVE chat transcript from AG-UI events.
+//
+// During a turn: text + reasoning deltas stream in as live-response segments and tool calls
+// stream in as tool chips (the same row models the dead StreamChunk wire used, so they render
+// identically). On a terminal run we (1) unstick the composer immediately, then (2) commit the
+// real turn by re-reading PACT — the source of truth, the same read that makes a restart show
+// the turn — and only after that load lands do we clear the live rows, so the transcript never
+// flashes empty.
+//
+// Pure factory (no React) so it is unit-testable by feeding recorded frames through
+// `applyAguiEvent` with spy setters.
+export function buildAguiRowSink(deps: AguiRowSinkDeps): RowSink {
+  const now = deps.now ?? (() => Date.now());
+  const noop = () => {};
+  const toolNames = new Map<string, string>();
+  const toolArgs = new Map<string, string>();
+  let runId = "";
+
+  const emitToolEvent = (event: ToolEvent) => {
+    deps.updateToolCalls((prev) => mergeToolEvent(prev, event));
+  };
+  const toolBase = (toolCallId: string) => ({
+    session_id: deps.sessionId,
+    task_id: runId || null,
+    tool_call_id: toolCallId,
+    timestamp_ms: now(),
+  });
+
+  return {
+    onRunStart: (r) => {
+      runId = r;
+    },
+    onRunFinish: (terminal) => {
+      deps.finalizeTurn(terminal);
+      void Promise.resolve(deps.refreshFromPact(`agui-run-${terminal}`)).then(
+        (committed) => {
+          // Retire the live rows ONLY once the committed turn has actually landed from PACT.
+          // A raced/abandoned refresh resolves false (a thrown one hits the reject arm) — keep
+          // the live rows so the reply is never lost or briefly blanked.
+          if (committed === false) return;
+          deps.clearStreaming();
+          deps.stripLiveRows();
+        },
+        () => {},
+      );
+    },
+    onTextStart: noop,
+    onTextDelta: (messageId, channel, delta) => {
+      if (!delta) return;
+      const ref = deps.liveResponseSegmentRef(messageId);
+      deps.upsertLiveResponseSegment({
+        sessionId: deps.sessionId,
+        text: delta,
+        channel: normalizeLiveChannel(channel),
+        visibility: undefined,
+        timestamp: now(),
+        responseId: runId || messageId || "response",
+        segmentId: ref,
+        displayRef: ref,
+        pendingRef: ref,
+        source: "assistant_delta",
+      });
+    },
+    onTextEnd: noop,
+    onToolStart: (toolCallId, name) => {
+      toolNames.set(toolCallId, name);
+      toolArgs.set(toolCallId, "");
+      emitToolEvent({ ...toolBase(toolCallId), phase: "start", name, params: {} });
+    },
+    onToolArgs: (toolCallId, delta) => {
+      // Accumulate the streamed JSON; there is no partial-args ToolEvent phase, so the chip's
+      // params commit on END (mirrors how the StreamChunk path coalesced tool args).
+      toolArgs.set(toolCallId, (toolArgs.get(toolCallId) ?? "") + delta);
+    },
+    onToolEnd: (toolCallId) => {
+      emitToolEvent({
+        ...toolBase(toolCallId),
+        phase: "end",
+        name: toolNames.get(toolCallId) ?? "tool",
+        params: parseToolArgs(toolArgs.get(toolCallId)),
+        result: null,
+        duration_ms: null,
+        ok: true,
+      });
+    },
+    onToolResult: (toolCallId, content) => {
+      // A separate end carrying the result; mergeToolEvent matches the existing chip by
+      // tool_call_id and back-fills `result` (the running-status fallback handles double-end).
+      emitToolEvent({
+        ...toolBase(toolCallId),
+        phase: "end",
+        name: toolNames.get(toolCallId) ?? "tool",
+        params: parseToolArgs(toolArgs.get(toolCallId)),
+        result: content,
+        duration_ms: null,
+        ok: true,
+      });
+    },
+    // Typed ComponentDTOs (the `lens.component` CUSTOM) — stash by pact_id so the turn renderer
+    // can render them under the message of the same id (PACT commits don't carry them).
+    onComponent: (dto) => deps.addComponent(dto),
+  };
+}

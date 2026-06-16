@@ -1,13 +1,10 @@
-import { useCallback, useEffect } from "react";
+import { useEffect } from "react";
 import type { LensRuntimeContract } from "@/runtime";
-import type { InitResult, SessionMeta } from "@/runtime/types/sessions";
+import type { InitResult } from "@/runtime/types/sessions";
 import type { ProfileMeta } from "@/runtime/types/profiles";
 import type { SessionEvent } from "@/lib/sessionEvents";
 import type { AuxLaneState } from "./types";
 import { useSubscribe } from "@/lib/useSubscribe";
-import {
-  appendTurnCompleteMessage,
-} from "./chat";
 import {
   auxiliaryBubbleFromOverseerEvent,
   overseerStatusFromEvent,
@@ -27,8 +24,6 @@ import {
 } from "./scaffolds";
 import {
   enrichShellToolCallsFromSnapshot,
-  finalizeRunningToolCalls,
-  forgetToolCallAnchor,
   mergeToolEvent,
   normalizeProjectedToolCall,
   resolveToolEventAnchor,
@@ -40,11 +35,17 @@ import {
   auxLaneWakeBubble,
   handleSessionRuntimeEvent,
   mergeAuxLaneEntry,
-  sessionEventsFromAguiEvent,
-  withoutLiveResponseSegments,
   type AuxLaneEntry,
 } from "./stream";
+import { clearActiveTurnState, type ActiveTurnStateDeps } from "./lifecycle/turnState";
+import { buildAguiRowSink } from "./aguiRowSink";
+import { addAguiComponent } from "./aguiComponentStore";
+import { applyTurnStatusEvent } from "./turnStatusEvents";
+import { setTurnStalled } from "./turnStallStore";
+import { applyAguiEvent } from "@/runtime/agui/aguiReader";
+import { nativeListen } from "@/runtime/transports/nativeEvents";
 import { aguiChannel, decodeAguiFrame } from "@/runtime/agui/types";
+import { logInteraction } from "@/lib/interactionLog";
 
 type Deps = Record<string, any>;
 
@@ -88,6 +89,7 @@ export function useSessionRuntimeEventSubscriptions(deps: Deps) {
     setReconciledMessages,
     setSessionId,
     setSnapshot,
+    stripLiveResponseRows,
     staleTurnNotRunningCountRef,
     taskIdRef,
     toolCallAnchorsRef,
@@ -96,6 +98,78 @@ export function useSessionRuntimeEventSubscriptions(deps: Deps) {
     upsertLiveResponseSegment,
   } = deps;
   const runtime = depsRuntime as LensRuntimeContract;
+
+  // --- Native AG-UI reader (live transcript + completion) --------------------
+  // Egregore streams the turn as AG-UI events on the per-session `agui:<id>` channel:
+  // text/reasoning deltas, tool calls, and RUN_STARTED/FINISHED/ERROR. The old StreamChunk
+  // `assistant_delta` wire that fed CodexChatHistory is dead, so without this the assistant
+  // reply never renders live (it only reappears after a restart reloads PACT) AND `inFlight`
+  // sticks true (the legacy `turn_complete` Tauri event is never emitted), wedging the
+  // composer + the pending queue. The reader streams live segments during the turn and, on a
+  // terminal run, unsticks the composer and commits the real turn from PACT. Channel ==
+  // session, so no task-id guard is needed (the backend refuses a second turn while one runs).
+  useEffect(() => {
+    if (!sessionId) return;
+    let cancelled = false;
+    let unlisten: (() => void) | undefined;
+    const lifecycleDeps: ActiveTurnStateDeps = {
+      acceptActiveTurnEventsRef,
+      lastTurnActivityAtRef,
+      staleTurnNotRunningCountRef,
+      taskIdRef,
+      clearStreaming,
+      setInFlight,
+      updateToolCalls,
+      toolCallAnchorsRef,
+    };
+    const sink = buildAguiRowSink({
+      sessionId,
+      upsertLiveResponseSegment,
+      liveResponseSegmentRef,
+      updateToolCalls: (updater) => updateToolCallsForSession(sessionId, updater),
+      addComponent: addAguiComponent,
+      refreshFromPact: (source) => refreshChatFromPactStream(sessionId, source),
+      clearStreaming,
+      stripLiveRows: stripLiveResponseRows,
+      finalizeTurn: (terminal) => {
+        logInteraction("chat", "agui:run-terminal", { sessionId, terminal });
+        setTurnStalled(sessionId, false); // a finished turn is no longer stalled
+        // Unstick the composer now; keep live rows until the PACT commit lands.
+        clearActiveTurnState(lifecycleDeps, {
+          sessionId,
+          finalStatus: null,
+          clearStreaming: false,
+        });
+      },
+    });
+    void nativeListen<string>(aguiChannel(sessionId), ({ payload }) => {
+      if (cancelled) return;
+      for (const event of decodeAguiFrame(payload)) {
+        applyTurnStatusEvent(event, sessionId); // stall pill + toast (turn telemetry)
+        applyAguiEvent(event, sink);
+      }
+    }).then((dispose) => {
+      if (cancelled) dispose();
+      else unlisten = dispose;
+    });
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
+  }, [
+    sessionId,
+    upsertLiveResponseSegment,
+    liveResponseSegmentRef,
+    refreshChatFromPactStream,
+    acceptActiveTurnEventsRef,
+    lastTurnActivityAtRef,
+    staleTurnNotRunningCountRef,
+    taskIdRef,
+    clearStreaming,
+    setInFlight,
+    updateToolCalls,
+    toolCallAnchorsRef,
+  ]);
 
   useEffect(() => {
     let cancelled = false;
@@ -197,140 +271,9 @@ export function useSessionRuntimeEventSubscriptions(deps: Deps) {
     updateToolCalls,
   ]);
 
-  useEffect(() => {
-    let disposed = false;
-    let unlisten: (() => void) | undefined;
-    runtime.events.onTurnComplete((payload) => {
-      const eventSessionId = payload.session_id ?? sessionIdRef.current;
-      if (eventSessionId) {
-        forgetToolCallAnchor(
-          toolCallAnchorsRef.current,
-          eventSessionId,
-          payload.task_id,
-        );
-        if (payload.snapshot) {
-          persistSnapshotCache(eventSessionId, payload.snapshot);
-        }
-      }
-      if (!runtimeEventMatchesActiveSession(payload, sessionIdRef.current)) return;
-      const activeTaskId = taskIdRef.current;
-      if (activeTaskId && payload.task_id !== activeTaskId) return;
-      if (!activeTaskId && !acceptActiveTurnEventsRef.current) return;
-      const assistantCompleted =
-        payload.status === "ok" &&
-        payload.message != null &&
-        payload.message.role === "assistant";
-      const explicitlyStopped = payload.status === "stopped";
-      if (assistantCompleted) {
-        activeTurnOutputStartedRef.current = true;
-      }
-      if (assistantCompleted || explicitlyStopped) {
-        taskIdRef.current = null;
-        acceptActiveTurnEventsRef.current = false;
-      }
-      lastTurnActivityAtRef.current = Date.now();
-      if (assistantCompleted || explicitlyStopped) {
-        setInFlight(false);
-      }
-      if (
-        eventSessionId &&
-        (payload.provider_request_count_total != null ||
-          payload.outbound_ai_request_count_total != null)
-      ) {
-        setActiveSessionMeta((prev: SessionMeta | null) => {
-          if (!prev || prev.id !== eventSessionId) return prev;
-          const next: SessionMeta = { ...prev };
-          if (payload.provider_request_count_total != null) {
-            next.provider_request_count = payload.provider_request_count_total;
-          }
-          if (payload.provider_request_count != null && payload.task_id) {
-            next.provider_request_counts_by_turn = {
-              ...(next.provider_request_counts_by_turn ?? {}),
-              [payload.task_id]: payload.provider_request_count,
-            };
-          }
-          if (payload.outbound_ai_request_count_total != null) {
-            next.outbound_ai_request_count = payload.outbound_ai_request_count_total;
-          }
-          if (payload.outbound_ai_request_count != null && payload.task_id) {
-            next.outbound_ai_request_counts_by_turn = {
-              ...(next.outbound_ai_request_counts_by_turn ?? {}),
-              [payload.task_id]: payload.outbound_ai_request_count,
-            };
-          }
-          return next;
-        });
-      }
-      if (assistantCompleted || explicitlyStopped) {
-        clearStreaming();
-      }
-      if (payload.status === "error") {
-        setBootError(payload.error ?? "Turn failed.");
-      }
-      if (explicitlyStopped || payload.status === "error") {
-        updateToolCalls((prev: any[]) => {
-          return finalizeRunningToolCalls(
-            prev,
-            payload.task_id,
-            explicitlyStopped ? "stopped" : payload.status,
-            payload.error,
-          );
-        });
-      } else if (assistantCompleted) {
-        // Finalize then back-fill: chips whose tool_end shipped without a
-        // result payload (result_id dereference race) get their output from
-        // the final snapshot's shell command_history.
-        updateToolCalls((prev: any[]) => {
-          return enrichShellToolCallsFromSnapshot(
-            finalizeRunningToolCalls(prev, payload.task_id, "ok"),
-            payload.snapshot,
-            { runningChips: false },
-          );
-        });
-      }
-      if (payload.snapshot) {
-        setSnapshot(payload.snapshot);
-      }
-      if (assistantCompleted && payload.message) {
-        setReconciledMessages(
-          appendTurnCompleteMessage(
-            withoutLiveResponseSegments(messagesRef.current),
-            optimisticUserMessagesRef.current,
-            payload.message,
-          ),
-          { preserveExistingOnEmpty: true },
-        );
-      }
-    }).then((dispose) => {
-      // Race-safe: if the effect was cleaned up before the async subscribe
-      // resolved (StrictMode remount, dep change), dispose IMMEDIATELY —
-      // otherwise the orphaned subscription doubles every event handler.
-      if (disposed) dispose();
-      else unlisten = dispose;
-    });
-    return () => {
-      disposed = true;
-      unlisten?.();
-    };
-  }, [
-    acceptActiveTurnEventsRef,
-    activeTurnOutputStartedRef,
-    clearStreaming,
-    lastTurnActivityAtRef,
-    messagesRef,
-    optimisticUserMessagesRef,
-    runtime,
-    sessionIdRef,
-    setActiveSessionMeta,
-    setBootError,
-    setInFlight,
-    setReconciledMessages,
-    setAuxLaneState,
-    setSnapshot,
-    taskIdRef,
-    toolCallAnchorsRef,
-    updateToolCalls,
-  ]);
+  // NOTE: the legacy `onTurnComplete` listener (Tauri `turn_complete` event keyed by task_id)
+  // was removed — egregore no longer emits it. Turn completion + the final commit now ride the
+  // AG-UI reader above (RUN_FINISHED/ERROR → clearActiveTurnState + refreshChatFromPactStream).
 
   useEffect(() => {
     let disposed = false;
@@ -479,57 +422,6 @@ export function useSessionRuntimeEventSubscriptions(deps: Deps) {
     updateToolCallsForSession,
   ]);
 
-  // The shared dep bundle every runtime event — whether it arrives on the
-  // `session_event` channel or is adapted from an AG-UI turn frame — folds into
-  // `handleSessionRuntimeEvent` with. Memoized so both subscriptions below stay
-  // stable across renders.
-  const makeHandlerDeps = useCallback(
-    () => ({
-      acceptActiveTurnEventsRef,
-      activeTurnOutputStartedRef,
-      clearStreaming,
-      lastTurnActivityAtRef,
-      liveResponseSegmentEpochRef,
-      liveResponseSegmentHasTextRef,
-      liveResponseSegmentRef,
-      markStreamingOpaqueReasoning,
-      messagesRef,
-      optimisticUserMessagesRef,
-      hiddenToolStartsRef,
-      onBackgroundSessionEvent: recordBackgroundSessionEvent,
-      sessionIdRef,
-      setInFlight,
-      setReconciledMessages,
-      staleTurnNotRunningCountRef,
-      taskIdRef,
-      toolCallAnchorsRef,
-      updateToolCalls,
-      upsertLiveResponseSegment,
-    }),
-    [
-      acceptActiveTurnEventsRef,
-      activeTurnOutputStartedRef,
-      clearStreaming,
-      hiddenToolStartsRef,
-      lastTurnActivityAtRef,
-      liveResponseSegmentEpochRef,
-      liveResponseSegmentHasTextRef,
-      liveResponseSegmentRef,
-      markStreamingOpaqueReasoning,
-      messagesRef,
-      optimisticUserMessagesRef,
-      recordBackgroundSessionEvent,
-      sessionIdRef,
-      setInFlight,
-      setReconciledMessages,
-      staleTurnNotRunningCountRef,
-      taskIdRef,
-      toolCallAnchorsRef,
-      updateToolCalls,
-      upsertLiveResponseSegment,
-    ],
-  );
-
   useEffect(() => {
     let disposed = false;
     let unlisten: (() => void) | undefined;
@@ -546,7 +438,28 @@ export function useSessionRuntimeEventSubscriptions(deps: Deps) {
         );
         return;
       }
-      handleSessionRuntimeEvent(event, makeHandlerDeps());
+      handleSessionRuntimeEvent(event, {
+        acceptActiveTurnEventsRef,
+        activeTurnOutputStartedRef,
+        clearStreaming,
+        lastTurnActivityAtRef,
+        liveResponseSegmentEpochRef,
+        liveResponseSegmentHasTextRef,
+        liveResponseSegmentRef,
+        markStreamingOpaqueReasoning,
+        messagesRef,
+        optimisticUserMessagesRef,
+        hiddenToolStartsRef,
+        onBackgroundSessionEvent: recordBackgroundSessionEvent,
+                sessionIdRef,
+        setInFlight,
+        setReconciledMessages,
+        staleTurnNotRunningCountRef,
+        taskIdRef,
+        toolCallAnchorsRef,
+        updateToolCalls,
+        upsertLiveResponseSegment,
+      });
     }).then((dispose) => {
       // Race-safe: if the effect was cleaned up before the async subscribe
       // resolved (StrictMode remount, dep change), dispose IMMEDIATELY —
@@ -559,45 +472,29 @@ export function useSessionRuntimeEventSubscriptions(deps: Deps) {
       unlisten?.();
     };
   }, [
-    makeHandlerDeps,
+    acceptActiveTurnEventsRef,
+    activeTurnOutputStartedRef,
+    clearStreaming,
+    hiddenToolStartsRef,
     runtime,
+    lastTurnActivityAtRef,
+    liveResponseSegmentEpochRef,
+    liveResponseSegmentHasTextRef,
+    liveResponseSegmentRef,
+    markStreamingOpaqueReasoning,
+    messagesRef,
+    optimisticUserMessagesRef,
+    recordBackgroundSessionEvent,
     sessionIdRef,
+    setInFlight,
+    setReconciledMessages,
     setAuxLaneState,
-    setAuxiliaryBubbles,
+    staleTurnNotRunningCountRef,
+    taskIdRef,
+    toolCallAnchorsRef,
+    updateToolCalls,
+    upsertLiveResponseSegment,
   ]);
-
-  // LIVE TURN TRANSPORT — the backend streams every turn as AG-UI events on the
-  // per-session channel `agui:<sessionId>` (python `runtime/events/emitter.py`),
-  // NOT on `session_event`. Subscribe to that channel, decode the SSE frames, and
-  // adapt each AG-UI event into the canonical SessionEvent pipeline the rest of
-  // the chat already consumes (see `sessionEventsFromAguiEvent`). The channel is
-  // per-session, so this re-binds whenever the active session changes.
-  useEffect(() => {
-    if (!sessionId) return;
-    let disposed = false;
-    let unlisten: (() => void) | undefined;
-    let seq = 0;
-    runtime.events
-      .subscribe<string>(aguiChannel(sessionId), (frame) => {
-        for (const aguiEvent of decodeAguiFrame(frame)) {
-          for (const sessionEvent of sessionEventsFromAguiEvent(
-            aguiEvent,
-            sessionId,
-            (seq += 1),
-          )) {
-            handleSessionRuntimeEvent(sessionEvent, makeHandlerDeps());
-          }
-        }
-      })
-      .then((dispose) => {
-        if (disposed) dispose();
-        else unlisten = dispose;
-      });
-    return () => {
-      disposed = true;
-      unlisten?.();
-    };
-  }, [sessionId, runtime, makeHandlerDeps]);
 
   useSubscribe("profiles_changed", refreshActiveProfile);
   useSubscribe("agent_settings_changed", refreshActiveProfile);

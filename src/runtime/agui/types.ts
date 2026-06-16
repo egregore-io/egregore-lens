@@ -56,10 +56,21 @@ export function isStateEvent(event: BaseEvent): boolean {
 // forwarded to the terminal by electron/main.cjs, so these surface in the same
 // log stream as the python bridge. Greppable prefix.
 export function aguiLog(msg: string, data?: unknown): void {
-  if (data !== undefined) console.info(`[lens:agui] ${msg}`, data);
+  if (data !== undefined) console.info(`[lens:agui] ${msg} ${safeJson(data)}`);
   else console.info(`[lens:agui] ${msg}`);
 }
 
 export function aguiError(msg: string, error?: unknown): void {
-  console.error(`[lens:agui] ${msg}`, error);
+  console.error(`[lens:agui] ${msg}${error !== undefined ? ` ${safeJson(error)}` : ""}`);
+}
+
+function safeJson(value: unknown): string {
+  if (value instanceof Error) {
+    return JSON.stringify({ name: value.name, message: value.message, stack: value.stack });
+  }
+  try {
+    return JSON.stringify(value);
+  } catch {
+    return String(value);
+  }
 }

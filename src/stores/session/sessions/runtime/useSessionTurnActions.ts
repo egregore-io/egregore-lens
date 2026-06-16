@@ -6,6 +6,7 @@ import { armActiveTurn, loadOrInitSessionForTurn } from "./lifecycle";
 import { rememberActiveSessionId } from "./session";
 import { forgetToolCallAnchor, rememberToolCallAnchor } from "./tools";
 import { traceWorkspace } from "./trace";
+import { logInteraction } from "@/lib/interactionLog";
 import type {
   OptimisticUserMessage,
   PendingMessage,
@@ -135,6 +136,14 @@ export function useSessionTurnActions(deps: Deps) {
         mode: turnMode,
         activeProfile: activeProfile?.profile_id ?? null,
       });
+      logInteraction("chat", "send:dispatch:start", {
+        targetSessionId,
+        mounted: mountedRef.current,
+        messageCount: turnBaseMessageCount,
+        mode: turnMode,
+        activeProfile: activeProfile?.profile_id ?? null,
+        textLen: text.length,
+      });
       clearBackgroundHydrationTimer();
       clearStreaming();
       partialChatHydrationSessionRef.current = null;
@@ -214,6 +223,12 @@ export function useSessionTurnActions(deps: Deps) {
             traceWorkspace("send:create-session-before-mount", {
               profileId: dispatchProfile.profile_id,
             });
+            logInteraction("chat", "send:create-session:start", {
+              profileId: dispatchProfile.profile_id,
+              provider: dispatchProfile.bundle.provider || null,
+              scaffoldCount: dispatchProfile.bundle.scaffolds?.length ?? 0,
+              projectId: pendingDraftProjectIdRef.current ?? null,
+            });
             if (!dispatchProfile.bundle.provider) {
               throw new Error(
                 "No provider configured for the active profile. Open Settings and pick a model.",
@@ -227,8 +242,22 @@ export function useSessionTurnActions(deps: Deps) {
               navigationClientIdRef.current,
               pendingDraftProjectIdRef.current,
             );
+            logInteraction("chat", "send:create-session:done", {
+              sessionId: created.session_id ?? null,
+              provider: created.provider || null,
+              scaffoldCount: created.scaffolds?.length ?? 0,
+              profileId: created.profile_id ?? null,
+            });
             adoptSessionProfile(created);
             if (created.session_id) {
+              window.dispatchEvent(
+                new CustomEvent("lens:new-chat-created", {
+                  detail: {
+                    sessionId: created.session_id,
+                    outgoingSessionId: targetSessionId,
+                  },
+                }),
+              );
               targetSessionId = created.session_id;
               sessionIdRef.current = created.session_id;
               setSessionId(created.session_id);
@@ -247,6 +276,10 @@ export function useSessionTurnActions(deps: Deps) {
                 }
               }
             }
+            logInteraction("chat", "send:init-agent:start", {
+              sessionId: targetSessionId ?? null,
+              provider: dispatchProfile.bundle.provider || null,
+            });
             const init = await runtime.chat.initAgent(
               dispatchProfile.bundle.provider,
               dispatchProfile.bundle.scaffolds,
@@ -254,6 +287,11 @@ export function useSessionTurnActions(deps: Deps) {
               epoch,
               navigationClientIdRef.current,
             );
+            logInteraction("chat", "send:init-agent:done", {
+              sessionId: init.session_id ?? targetSessionId ?? null,
+              provider: init.provider || null,
+              running: init.running ?? null,
+            });
             applyMountedInit(init, {
               mountState: "mounted",
               toolCalls: {
@@ -295,6 +333,10 @@ export function useSessionTurnActions(deps: Deps) {
           sessionId: sessionIdRef.current,
           mode: turnMode,
         });
+        logInteraction("chat", "send:backend:start", {
+          sessionId: sessionIdRef.current,
+          mode: turnMode,
+        });
         const result = await runtime.chat.sendMessage(
           text,
           turnMode,
@@ -303,6 +345,10 @@ export function useSessionTurnActions(deps: Deps) {
           navigationClientIdRef.current,
         );
         traceWorkspace("send:backend-ack", {
+          sessionId: sessionIdRef.current,
+          taskId: result.task_id,
+        });
+        logInteraction("chat", "send:backend:ack", {
           sessionId: sessionIdRef.current,
           taskId: result.task_id,
         });
@@ -318,6 +364,10 @@ export function useSessionTurnActions(deps: Deps) {
         }
       } catch (e) {
         traceWorkspace("send:dispatch-error", {
+          sessionId: sessionIdRef.current,
+          error: String(e),
+        });
+        logInteraction("chat", "send:dispatch:FAILED", {
           sessionId: sessionIdRef.current,
           error: String(e),
         });

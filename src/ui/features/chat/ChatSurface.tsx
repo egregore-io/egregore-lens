@@ -4,6 +4,8 @@ import { Button } from "@/ui/design/primitives";
 import { useChatPort } from "@/stores/session/sessions";
 import type { PaneContributionRenderProps } from "@/ui/workbench/protocol";
 import { LensChatHistory, chatPortToContract } from "./lens-copilot";
+import { useTurnStalled } from "@/stores/session/sessions/runtime/turnStallStore";
+import { ChatStatusPill, computeChatStatus } from "./ChatStatusPill";
 import { useConciergeWikiMarkdown } from "./conciergeWikiLinks";
 import { Composer } from "./composer/Composer";
 import { ControlRequestDock } from "./ControlRequests";
@@ -37,10 +39,18 @@ export function ChatSurface({
   const [topOcclusionPx, setTopOcclusionPx] = useState(48);
   const [bottomOcclusionPx, setBottomOcclusionPx] = useState(148);
 
+  // Read the chat port through a ref so this effect fires ONLY when the activation or the
+  // pane's pinned session actually changes — never on a bare `chat` identity change.
+  // `useChatPort` rebuilds the port object on every session-state commit, so listing `chat`
+  // in the deps re-ran selectSession throughout hydration, each one rebuilding the backend
+  // agent (the ~1.5s churn).
+  const chatRef = useRef(chat);
+  chatRef.current = chat;
   useLayoutEffect(() => {
-    if (!active || !pane?.sessionId || chat.sessionId === pane.sessionId) return;
-    void chat.selectSession(pane.sessionId);
-  }, [active, chat, pane?.sessionId]);
+    const current = chatRef.current;
+    if (!active || !pane?.sessionId || current.sessionId === pane.sessionId) return;
+    void current.selectSession(pane.sessionId);
+  }, [active, pane?.sessionId]);
 
   useLayoutEffect(() => {
     const update = () => {
@@ -217,8 +227,10 @@ function BottomStatusBar() {
     inFlight,
     overseerStatus,
     ready,
+    sessionId,
     snapshot,
   } = useChatPort();
+  const stalled = useTurnStalled(sessionId);
   const [tokenMode, setTokenMode] = useState<"current" | "total">("current");
   const currentTokens = snapshot?.usage?.loaded ?? null;
   const scaffoldTokens = sumScaffoldTokens(snapshot?.scaffolds);
@@ -243,8 +255,7 @@ function BottomStatusBar() {
     scaffoldNames.length > 0
       ? `${profileName} · ${provider} · ${scaffoldNames.join(" / ")}`
       : `${profileName} · ${provider}`;
-  const status = bootError ? "Error" : inFlight ? "Processing" : ready ? "Ready" : "Booting…";
-  const tone = bootError ? "danger" : inFlight ? "busy" : ready ? "ready" : "idle";
+  const { status, tone } = computeChatStatus({ bootError, stalled, inFlight, ready });
   const overseerEnabled = isOverseerEnabled(activeProfile?.bundle.agent_settings);
   const contextPagerEnabled = isContextPagerEnabled(activeProfile?.bundle.agent_settings);
   const auxLaneCount = Object.keys(auxLaneState).length;
@@ -262,14 +273,7 @@ function BottomStatusBar() {
   return (
     <div className="lens-bottom-status-bar lens-chat-shell-status-bar">
       <span className="u-row u-gap-2" title={bootError ?? status}>
-        <span className="lens-chat-shell-status-cluster u-row">
-          {inFlight ? (
-            <Loader2 className="lens-running-indicator lens-chat-shell-status-spinner" />
-          ) : (
-            <span className="lens-chat-shell-status-dot" data-tone={tone} />
-          )}
-          <span>{status}</span>
-        </span>
+        <ChatStatusPill status={status} tone={tone} inFlight={inFlight} stalled={stalled} />
         {visibleOverseerStatus ? (
           <span
             className="lens-chat-shell-overseer-badge u-center"

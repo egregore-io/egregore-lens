@@ -6,10 +6,8 @@ import type {
   ChatSessionStatus,
   ModelSelection,
 } from "@/ports";
-import {
-  SessionRuntimeProvider,
-  useSessionRuntime,
-} from "./runtime/SessionRuntimeProvider";
+import { SessionRuntimeProvider } from "./runtime/SessionRuntimeProvider";
+import { useSessionRuntime } from "./runtime/sessionRuntimeContext";
 import type { WorkspaceContextValue } from "./runtime/types";
 import { ScaffoldStateProvider } from "@/stores/ai/scaffolds/scaffoldStateStore";
 import { useSessionStore as useSessionSliceStore } from "@/stores/session/store/sessionStore";

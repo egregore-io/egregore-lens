@@ -9,6 +9,7 @@ import type { SendMode } from "@/runtime/types/chat";
 import { normalizeToolCallChips } from "./chat";
 import { sessionManager } from "@/stores/session/store/sessionManager";
 import {
+  activeProfileFromInit,
   effortRequiresReasoningModel,
   ensureActiveProfileMeta,
   forgetRememberedActiveSessionId,
@@ -20,6 +21,7 @@ import { persistSnapshotCache, snapshotWithScaffolds } from "./scaffolds";
 import { resetLocalSessionState } from "./lifecycle";
 import { forgetToolCallAnchor } from "./tools";
 import { traceWorkspace } from "./trace";
+import { logInteraction } from "@/lib/interactionLog";
 import type { ReasoningEffort } from "./types";
 
 type Deps = Record<string, any>;
@@ -52,6 +54,7 @@ export function useSessionNavigationActions(deps: Deps) {
     optimisticUserMessagesRef,
     partialChatHydrationSessionRef,
     pendingBranchesRef,
+    pendingDraftProjectIdRef,
     readonlyBranchViewRef,
     refreshActiveProfile,
     refreshChatFromPactStream,
@@ -550,29 +553,86 @@ const rewindToAction = useCallback(
 );
 
 const newChat = useCallback(async (options?: { projectId?: string | null }) => {
-  // Mint a REAL session up front (like newProjectSession) so the chat mounts on a
-  // session id immediately — no local draft, no old-UI → new-UI flash. The renderer
-  // (LensChatHistory) is now unconditional, so new-chat no longer branches on a
-  // feature flag. loadSessionAction is defined below; it's only called here at
-  // runtime, so the forward reference in this closure is fine.
-  let profile = activeProfileRef.current;
-  if (!profile) {
-    profile = await runtime.profiles.getActive();
-    activeProfileRef.current = profile;
-  }
-  const epoch = navigationEpochRef.current + 1;
-  navigationEpochRef.current = epoch;
-  const created = await runtime.sessions.create(
-    profile.bundle.provider,
-    profile.bundle.scaffolds ?? [],
-    epoch,
-    navigationClientIdRef.current,
-    options?.projectId ?? null,
+  const outgoingSessionId = sessionIdRef.current;
+  logInteraction("chat", "new-chat:requested", {
+    from: outgoingSessionId,
+    projectId: options?.projectId ?? null,
+  });
+  window.dispatchEvent(
+    new CustomEvent("lens:new-chat-requested", {
+      detail: {
+        projectId: options?.projectId ?? null,
+        outgoingSessionId,
+      },
+    }),
   );
-  if (created.session_id) await loadSessionAction(created.session_id);
+  // AG-UI chat: mint a REAL session up front (like newProjectSession) so the chat
+  // mounts on a session id immediately — no local draft, so no old-UI → new-UI
+  // flash from the A/B gate. loadSessionAction is defined below; it's only called
+  // here at runtime, so the forward reference in this closure is fine.
+  // Mint a REAL session up front (like newProjectSession) so the native chat mounts on a
+  // session id immediately and the AG-UI reader can subscribe to its `agui:<id>` channel from
+  // the first turn. A local draft (sessionId=null) would race the reader's per-session
+  // subscription and could drop the first turn's live stream + completion.
+  try {
+    let profile = activeProfileRef.current;
+    if (!profile) {
+      logInteraction("chat", "new-chat:active-profile:fetch", {});
+      profile = await runtime.profiles.getActive();
+      activeProfileRef.current = profile;
+    }
+    const epoch = navigationEpochRef.current + 1;
+    navigationEpochRef.current = epoch;
+    logInteraction("chat", "new-chat:create:start", {
+      epoch,
+      provider: profile.bundle.provider || null,
+      scaffoldCount: profile.bundle.scaffolds?.length ?? 0,
+      projectId: options?.projectId ?? null,
+    });
+    const created = await runtime.sessions.create(
+      profile.bundle.provider,
+      profile.bundle.scaffolds ?? [],
+      epoch,
+      navigationClientIdRef.current,
+      options?.projectId ?? null,
+    );
+    logInteraction("chat", "new-chat:create:done", {
+      sessionId: created.session_id ?? null,
+      provider: created.provider || null,
+      scaffoldCount: created.scaffolds?.length ?? 0,
+      profileId: created.profile_id ?? null,
+    });
+    if (created.session_id) {
+      window.dispatchEvent(
+        new CustomEvent("lens:new-chat-created", {
+          detail: {
+            sessionId: created.session_id,
+            outgoingSessionId,
+          },
+        }),
+      );
+      logInteraction("chat", "new-chat:load:start", {
+        sessionId: created.session_id,
+      });
+      await loadSessionAction(created.session_id);
+      logInteraction("chat", "new-chat:load:done", {
+        sessionId: created.session_id,
+      });
+    }
+  } catch (error) {
+    logInteraction("chat", "new-chat:FAILED", {
+      error: String(error),
+      from: outgoingSessionId,
+    });
+    throw error;
+  }
 }, [runtime]);
 
 const loadSessionAction = useCallback(async (id: string) => {
+  logInteraction("session", "switch:request", {
+    to: id,
+    from: sessionIdRef.current,
+  });
   if (
     sessionIdRef.current === id &&
     (mountedRef.current ||
@@ -580,6 +640,7 @@ const loadSessionAction = useCallback(async (id: string) => {
       messagesRef.current.length > 0 ||
       toolCallsRef.current.length > 0)
   ) {
+    logInteraction("session", "switch:reuse-active", { id });
     traceWorkspace("load-session:reuse-active", {
       sessionId: id,
       mounted: mountedRef.current,
@@ -603,12 +664,15 @@ const loadSessionAction = useCallback(async (id: string) => {
         .then((init) => {
           if (navigationEpochRef.current !== epoch) return;
           if (sessionIdRef.current !== id) return;
+          // `refreshChatFromPactStream` already loaded the authoritative messages + tool calls
+          // from PACT for this session (it is awaited before this runs). This background mount is
+          // only for the agent + running state — do NOT re-apply the agent snapshot's messages or
+          // tools: that snapshot trails PACT by a turn (drops the final assistant message, bug 1)
+          // and carries no tool history (clears the PACT-hydrated tool rows on switch-and-return,
+          // bug 2). Matches the boot path (`reconcile: false, toolCalls: false`).
           applyMountedInit(init, {
-            reconcile: { preserveExistingOnEmpty: true },
-            toolCalls: {
-              source: "load-session-background",
-              preserveLiveRows: Boolean(init.running),
-            },
+            reconcile: false,
+            toolCalls: false,
             runningState: true,
           });
           setChatHydrationStatus("idle");
@@ -646,6 +710,13 @@ const loadSessionAction = useCallback(async (id: string) => {
     }
     selectedSession = res.sessions.find((session) => session.id === id) ?? null;
     setActiveSessionMeta(selectedSession);
+    logInteraction("session", "switch:meta-loaded", {
+      id,
+      provider: selectedSession?.provider ?? null,
+      title: selectedSession?.title ?? null,
+      branchKind: selectedSession?.branch_kind ?? null,
+      isRunning: selectedSession?.is_running ?? null,
+    });
     const view = readonlyBranchViewFromSession(selectedSession);
     readonlyBranchViewRef.current = view;
     setReadonlyBranchView(view);
@@ -697,6 +768,7 @@ const loadSessionAction = useCallback(async (id: string) => {
     await refreshChatFromPactStream(id, "load-session").catch(() => false);
     if (navigationEpochRef.current !== epoch) return;
     if (sessionIdRef.current !== id) return;
+    logInteraction("session", "switch:hydrated", { id });
     scheduleBackgroundHydration();
   })();
 }, [

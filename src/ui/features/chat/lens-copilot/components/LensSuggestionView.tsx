@@ -5,7 +5,12 @@ export function LensSuggestionView({
 }: {
   viewModel: LensChatViewModel;
 }) {
-  if (viewModel.inFlight || viewModel.readonly || viewModel.suggestions.length === 0) {
+  if (
+    viewModel.inFlight ||
+    viewModel.readonly ||
+    viewModel.bootError ||
+    viewModel.suggestions.length === 0
+  ) {
     return null;
   }
   return (

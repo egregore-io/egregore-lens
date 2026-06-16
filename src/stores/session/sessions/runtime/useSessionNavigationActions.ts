@@ -856,12 +856,26 @@ const setReasoningEffort = useCallback(
 
 const setModelProvider = useCallback(
   async (provider: string) => {
+    // Trace the whole model-change sync: chip → profile → live agent → session slice.
+    // ceteris paribus the chip shows the profile's model; a user change must update the
+    // profile AND the running agent AND the slice the chip reads, or they diverge.
+    logInteraction("chat", "model-change:requested", {
+      from: activeProfileRef.current?.bundle.provider ?? null,
+      to: provider,
+      sessionId: sessionIdRef.current,
+    });
     let profile = activeProfileRef.current;
     if (!sessionIdRef.current && draftProfileSyncRef.current) {
       const syncedProfile = await draftProfileSyncRef.current;
       if (syncedProfile) profile = syncedProfile;
     }
-    if (!profile) return;
+    if (!profile) {
+      logInteraction("chat", "model-change:skipped", {
+        reason: "no-active-profile",
+        to: provider,
+      });
+      return;
+    }
     const bundle = profile.bundle;
     const updated = await runtime.profiles.saveCurrentBundle({
       name: bundle.name,
@@ -879,6 +893,11 @@ const setModelProvider = useCallback(
       profile_id: null,
       session_id: sessionIdRef.current,
     });
+    logInteraction("chat", "model-change:profile-saved", {
+      provider: updated.bundle.provider,
+      profileId: updated.profile_id,
+      sessionId: sessionIdRef.current,
+    });
     setActiveProfile(updated);
     activeProfileRef.current = updated;
     const nextMode = normalizeSendMode(updated.bundle.call_mode);
@@ -889,9 +908,28 @@ const setModelProvider = useCallback(
     // Phase 0 (session-store plan): push the new provider into the LIVE session agent.
     // saveCurrentBundle only persists the profile; the AG-UI send path reuses the cached
     // agent and ignores mountedRef, so without this the chip and the agent diverge.
-    // apply_profile reconfigures the running agent in place (no rebuild).
+    // apply_profile reconfigures the running agent in place (no rebuild). Wrapped so a
+    // failed apply (e.g. the Phase-6 seam path, task #42) is logged and never aborts the
+    // slice sync below — otherwise the chip and the session source-of-truth would diverge.
     if (updated.profile_id) {
-      await runtime.profiles.apply(updated.profile_id, sessionIdRef.current);
+      logInteraction("chat", "model-change:apply:start", {
+        profileId: updated.profile_id,
+        provider: updated.bundle.provider,
+        sessionId: sessionIdRef.current,
+      });
+      try {
+        await runtime.profiles.apply(updated.profile_id, sessionIdRef.current);
+        logInteraction("chat", "model-change:apply:ok", {
+          profileId: updated.profile_id,
+          sessionId: sessionIdRef.current,
+        });
+      } catch (error) {
+        logInteraction("chat", "model-change:apply:error", {
+          profileId: updated.profile_id,
+          sessionId: sessionIdRef.current,
+          error: String(error),
+        });
+      }
     }
     // Phase 2 (session-store plan): write the new profile into the session slice (the
     // source of truth the chip reads). Redundant with the Phase-1 mirror today; explicit
@@ -900,6 +938,10 @@ const setModelProvider = useCallback(
       sessionManager.patch(sessionIdRef.current, {
         profile: updated,
         model: { provider, reasoningEffort: "auto" },
+      });
+      logInteraction("chat", "model-change:done", {
+        provider,
+        sessionId: sessionIdRef.current,
       });
     }
   },

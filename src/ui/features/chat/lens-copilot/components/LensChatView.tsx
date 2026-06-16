@@ -1,5 +1,6 @@
 import type { CSSProperties } from "react";
 import type { LensChatViewModel } from "../adapters/chatContractAdapter";
+import type { AssistantMarkdownComponents } from "@/ui/features/chat/rendering/xmlRenderers";
 import { LensMessageView } from "./LensMessageView";
 import { LensChatInput } from "./LensChatInput";
 import { LensSuggestionView } from "./LensSuggestionView";
@@ -11,9 +12,13 @@ export type LensChatViewProps = {
   className?: string;
   showComposer?: boolean;
   topOcclusionPx?: number;
+  assistantMarkdownComponents?: AssistantMarkdownComponents;
+  assistantMarkdownTransform?: (content: string) => string;
 };
 
 export function LensChatView({
+  assistantMarkdownComponents,
+  assistantMarkdownTransform,
   bottomOcclusionPx = 0,
   className,
   showComposer = true,
@@ -31,7 +36,11 @@ export function LensChatView({
       data-chat-id={viewModel.chatId}
       style={style}
     >
-      <LensMessageView viewModel={viewModel} />
+      <LensMessageView
+        assistantMarkdownComponents={assistantMarkdownComponents}
+        assistantMarkdownTransform={assistantMarkdownTransform}
+        viewModel={viewModel}
+      />
       <LensSuggestionView viewModel={viewModel} />
       {showComposer ? <LensChatInput viewModel={viewModel} /> : null}
     </section>

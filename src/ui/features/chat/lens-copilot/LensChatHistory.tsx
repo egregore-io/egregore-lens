@@ -1,4 +1,5 @@
 import type { ChatContract } from "@/ui/workbench/contracts";
+import type { AssistantMarkdownComponents } from "@/ui/features/chat/rendering/xmlRenderers";
 import { chatContractToViewModel } from "./adapters/chatContractAdapter";
 import { LensChatView } from "./components/LensChatView";
 
@@ -9,9 +10,13 @@ export type LensChatHistoryProps = {
   className?: string;
   showComposer?: boolean;
   topOcclusionPx?: number;
+  assistantMarkdownComponents?: AssistantMarkdownComponents;
+  assistantMarkdownTransform?: (content: string) => string;
 };
 
 export function LensChatHistory({
+  assistantMarkdownComponents,
+  assistantMarkdownTransform,
   bottomOcclusionPx,
   className,
   contract,
@@ -22,6 +27,8 @@ export function LensChatHistory({
   const viewModel = chatContractToViewModel(contract, { surfaceId });
   return (
     <LensChatView
+      assistantMarkdownComponents={assistantMarkdownComponents}
+      assistantMarkdownTransform={assistantMarkdownTransform}
       bottomOcclusionPx={bottomOcclusionPx}
       className={className}
       showComposer={showComposer}

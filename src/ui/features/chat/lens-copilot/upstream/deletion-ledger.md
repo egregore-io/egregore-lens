@@ -10,3 +10,8 @@ Classifications:
 
 | Local file | Classification | Provider/runtime coupling removed | Lens replacement |
 |---|---|---|---|
+| `upstream/reference-only/CopilotChat.tsx.txt` | `REFERENCE_ONLY` | `useAgent`, `useCopilotKit`, run/connect/stop, suggestions, attachments runtime | `ChatContract` + existing `ChatPort` |
+| `upstream/reference-only/CopilotPopup.tsx.txt` | `REFERENCE_ONLY` | Copilot shell ownership | Lens floating surfaces |
+| `upstream/reference-only/CopilotSidebar.tsx.txt` | `REFERENCE_ONLY` | Copilot shell ownership | Lens workbench regions |
+| `components/LensMessageView.tsx` | `HEAVY_ADAPT` | provider custom/activity hooks | Lens row renderer and registry |
+| `components/LensToolCallsView.tsx` | `HEAVY_ADAPT` | `useRenderToolCall` | Lens render registry |

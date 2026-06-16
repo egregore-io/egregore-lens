@@ -5,7 +5,6 @@ import { AuxiliaryBubbleRow } from "./AuxiliaryBubbleRow";
 import { EmptyState } from "./EmptyState";
 import { ThinkingDots } from "./ThinkingDots";
 import { isNonForkableOverseerContext } from "./layoutEstimates";
-import type { ChatMessage } from "@/lib/types";
 import type {
   CodexTurn,
   ToolLayoutState,
@@ -79,7 +78,7 @@ export function renderCodexTurn({
                 renderKind={item.item.renderKind}
                 xmlKind={item.item.xmlKind}
                 layoutWidth={contentWidth}
-                streaming={isLiveSegment(item.item)}
+                streaming={item.streaming}
                 reasoningDurationMs={numberMetadata(
                   item.item.metadata?.reasoning_duration_ms,
                 )}
@@ -135,14 +134,6 @@ export function renderCodexTurn({
         }
       })}
     </div>
-  );
-}
-
-function isLiveSegment(message: ChatMessage): boolean {
-  const metadata = message.metadata;
-  return (
-    metadata?.lens_ephemeral === "live_response_segment" &&
-    metadata.pact_validation !== "committed"
   );
 }
 

@@ -25,3 +25,4 @@ export {
   type AuxLaneEntry,
 } from "./sessionEventHandlers";
 export { useSessionStreamingBuffers } from "./streamingBuffers";
+export { sessionEventsFromAguiEvent } from "./aguiToSessionEvent";

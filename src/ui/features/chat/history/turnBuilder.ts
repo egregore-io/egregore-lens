@@ -1,9 +1,69 @@
-import type { ChatStreamRow } from "@/lib/types";
+import type { ChatMessage, ChatStreamRow } from "@/lib/types";
 import type { ChatPort, ChatRewindSnapshotMeta } from "@/ports";
 import type {
   CodexTurn,
   CodexTurnItem,
 } from "./types";
+
+const REASONING_RENDER_KINDS: ReadonlySet<string> = new Set([
+  "provider_reasoning",
+  "provider_reasoning_opaque",
+]);
+
+function isReasoningMessageRow(
+  row: ChatStreamRow,
+): row is ChatMessage & { kind: "message" } {
+  return (
+    row.kind === "message" &&
+    row.renderKind != null &&
+    REASONING_RENDER_KINDS.has(row.renderKind)
+  );
+}
+
+function isLiveSegmentRow(row: ChatStreamRow): boolean {
+  return (
+    row.kind === "message" &&
+    row.metadata?.lens_ephemeral === "live_response_segment" &&
+    row.metadata?.pact_validation !== "committed"
+  );
+}
+
+// Collapse a run of consecutive provider-reasoning message rows into a single
+// "Thinking" chip. A turn legitimately emits several reasoning messages (the
+// model thinks, calls a tool, thinks again); when they land back-to-back we
+// render ONE chip whose body is the concatenated reasoning instead of a stack of
+// identical "Thinking" headers. Opaque and non-opaque reasoning never merge
+// (different render kinds). The merged row keeps the FIRST row's id/timestamp
+// (stable anchor + key) but inherits the LATEST row's metadata so the streaming
+// indicator and reasoning duration track the most recent segment.
+export function collapseConsecutiveReasoning(
+  rows: ChatStreamRow[],
+): ChatStreamRow[] {
+  const out: ChatStreamRow[] = [];
+  for (const row of rows) {
+    const prev = out[out.length - 1];
+    if (
+      isReasoningMessageRow(row) &&
+      prev &&
+      isReasoningMessageRow(prev) &&
+      prev.renderKind === row.renderKind
+    ) {
+      const mergedContent = [prev.content, row.content]
+        .map((value) => value.trim())
+        .filter(Boolean)
+        .join("\n\n");
+      out[out.length - 1] = {
+        ...row,
+        id: prev.id,
+        timestamp: prev.timestamp,
+        content: mergedContent,
+      };
+      continue;
+    }
+    out.push(row);
+  }
+  return out;
+}
 
 export function buildCodexTurns({
   bootError,
@@ -43,7 +103,16 @@ export function buildCodexTurns({
     turns.push({ key: "empty", kind: "empty", booting: !ready });
   }
 
-  for (const item of groupedStream) {
+  const collapsedStream = collapseConsecutiveReasoning(groupedStream);
+  // Only the tail row (last in the stream) is actively streaming while a turn is
+  // in flight — everything above it has settled. This is what flips a reasoning
+  // chip from "Thinking" to "Thought" the instant the next row appears, and keeps
+  // the streaming cursor on just the row that is actually growing.
+  const tailRow = collapsedStream[collapsedStream.length - 1];
+  const streamingTailId =
+    inFlight && tailRow && isLiveSegmentRow(tailRow) ? tailRow.id : null;
+
+  for (const item of collapsedStream) {
     if (item.kind === "message") {
       flush();
       messageOrdinal += 1;
@@ -52,6 +121,7 @@ export function buildCodexTurns({
         kind: "message",
         item,
         messageOrdinal,
+        streaming: streamingTailId != null && item.id === streamingTailId,
       });
       continue;
     }
@@ -73,12 +143,12 @@ export function buildCodexTurns({
   // Live output rows are real message items now (live response segments,
   // component-id keyed) — the thinking indicator only fills the gap before
   // the first live row or running tool appears.
-  const hasLiveResponseRow = groupedStream.some(
+  const hasLiveResponseRow = collapsedStream.some(
     (item) =>
       item.kind === "message" &&
       item.metadata?.lens_ephemeral === "live_response_segment",
   );
-  const lastGroupedItem = groupedStream[groupedStream.length - 1];
+  const lastGroupedItem = collapsedStream[collapsedStream.length - 1];
   const visibleRunningTool =
     lastGroupedItem?.kind === "tool_call_group" &&
     lastGroupedItem.calls.some((call) => call.status === "running");

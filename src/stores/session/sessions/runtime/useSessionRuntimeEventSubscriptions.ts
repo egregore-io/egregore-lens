@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useCallback, useEffect } from "react";
 import type { LensRuntimeContract } from "@/runtime";
 import type { InitResult, SessionMeta } from "@/runtime/types/sessions";
 import type { ProfileMeta } from "@/runtime/types/profiles";
@@ -40,9 +40,11 @@ import {
   auxLaneWakeBubble,
   handleSessionRuntimeEvent,
   mergeAuxLaneEntry,
+  sessionEventsFromAguiEvent,
   withoutLiveResponseSegments,
   type AuxLaneEntry,
 } from "./stream";
+import { aguiChannel, decodeAguiFrame } from "@/runtime/agui/types";
 
 type Deps = Record<string, any>;
 
@@ -477,6 +479,57 @@ export function useSessionRuntimeEventSubscriptions(deps: Deps) {
     updateToolCallsForSession,
   ]);
 
+  // The shared dep bundle every runtime event — whether it arrives on the
+  // `session_event` channel or is adapted from an AG-UI turn frame — folds into
+  // `handleSessionRuntimeEvent` with. Memoized so both subscriptions below stay
+  // stable across renders.
+  const makeHandlerDeps = useCallback(
+    () => ({
+      acceptActiveTurnEventsRef,
+      activeTurnOutputStartedRef,
+      clearStreaming,
+      lastTurnActivityAtRef,
+      liveResponseSegmentEpochRef,
+      liveResponseSegmentHasTextRef,
+      liveResponseSegmentRef,
+      markStreamingOpaqueReasoning,
+      messagesRef,
+      optimisticUserMessagesRef,
+      hiddenToolStartsRef,
+      onBackgroundSessionEvent: recordBackgroundSessionEvent,
+      sessionIdRef,
+      setInFlight,
+      setReconciledMessages,
+      staleTurnNotRunningCountRef,
+      taskIdRef,
+      toolCallAnchorsRef,
+      updateToolCalls,
+      upsertLiveResponseSegment,
+    }),
+    [
+      acceptActiveTurnEventsRef,
+      activeTurnOutputStartedRef,
+      clearStreaming,
+      hiddenToolStartsRef,
+      lastTurnActivityAtRef,
+      liveResponseSegmentEpochRef,
+      liveResponseSegmentHasTextRef,
+      liveResponseSegmentRef,
+      markStreamingOpaqueReasoning,
+      messagesRef,
+      optimisticUserMessagesRef,
+      recordBackgroundSessionEvent,
+      sessionIdRef,
+      setInFlight,
+      setReconciledMessages,
+      staleTurnNotRunningCountRef,
+      taskIdRef,
+      toolCallAnchorsRef,
+      updateToolCalls,
+      upsertLiveResponseSegment,
+    ],
+  );
+
   useEffect(() => {
     let disposed = false;
     let unlisten: (() => void) | undefined;
@@ -493,28 +546,7 @@ export function useSessionRuntimeEventSubscriptions(deps: Deps) {
         );
         return;
       }
-      handleSessionRuntimeEvent(event, {
-        acceptActiveTurnEventsRef,
-        activeTurnOutputStartedRef,
-        clearStreaming,
-        lastTurnActivityAtRef,
-        liveResponseSegmentEpochRef,
-        liveResponseSegmentHasTextRef,
-        liveResponseSegmentRef,
-        markStreamingOpaqueReasoning,
-        messagesRef,
-        optimisticUserMessagesRef,
-        hiddenToolStartsRef,
-        onBackgroundSessionEvent: recordBackgroundSessionEvent,
-                sessionIdRef,
-        setInFlight,
-        setReconciledMessages,
-        staleTurnNotRunningCountRef,
-        taskIdRef,
-        toolCallAnchorsRef,
-        updateToolCalls,
-        upsertLiveResponseSegment,
-      });
+      handleSessionRuntimeEvent(event, makeHandlerDeps());
     }).then((dispose) => {
       // Race-safe: if the effect was cleaned up before the async subscribe
       // resolved (StrictMode remount, dep change), dispose IMMEDIATELY —
@@ -527,29 +559,45 @@ export function useSessionRuntimeEventSubscriptions(deps: Deps) {
       unlisten?.();
     };
   }, [
-    acceptActiveTurnEventsRef,
-    activeTurnOutputStartedRef,
-    clearStreaming,
-    hiddenToolStartsRef,
+    makeHandlerDeps,
     runtime,
-    lastTurnActivityAtRef,
-    liveResponseSegmentEpochRef,
-    liveResponseSegmentHasTextRef,
-    liveResponseSegmentRef,
-    markStreamingOpaqueReasoning,
-    messagesRef,
-    optimisticUserMessagesRef,
-    recordBackgroundSessionEvent,
     sessionIdRef,
-    setInFlight,
-    setReconciledMessages,
     setAuxLaneState,
-    staleTurnNotRunningCountRef,
-    taskIdRef,
-    toolCallAnchorsRef,
-    updateToolCalls,
-    upsertLiveResponseSegment,
+    setAuxiliaryBubbles,
   ]);
+
+  // LIVE TURN TRANSPORT — the backend streams every turn as AG-UI events on the
+  // per-session channel `agui:<sessionId>` (python `runtime/events/emitter.py`),
+  // NOT on `session_event`. Subscribe to that channel, decode the SSE frames, and
+  // adapt each AG-UI event into the canonical SessionEvent pipeline the rest of
+  // the chat already consumes (see `sessionEventsFromAguiEvent`). The channel is
+  // per-session, so this re-binds whenever the active session changes.
+  useEffect(() => {
+    if (!sessionId) return;
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    let seq = 0;
+    runtime.events
+      .subscribe<string>(aguiChannel(sessionId), (frame) => {
+        for (const aguiEvent of decodeAguiFrame(frame)) {
+          for (const sessionEvent of sessionEventsFromAguiEvent(
+            aguiEvent,
+            sessionId,
+            (seq += 1),
+          )) {
+            handleSessionRuntimeEvent(sessionEvent, makeHandlerDeps());
+          }
+        }
+      })
+      .then((dispose) => {
+        if (disposed) dispose();
+        else unlisten = dispose;
+      });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, [sessionId, runtime, makeHandlerDeps]);
 
   useSubscribe("profiles_changed", refreshActiveProfile);
   useSubscribe("agent_settings_changed", refreshActiveProfile);

@@ -1,6 +1,5 @@
 // @ts-nocheck
 import { useCallback } from "react";
-import { aguiChatEnabled } from "@/runtime/agui/flag";
 import type {
   RewindSessionOptions,
   RewindSnapshotMeta,
@@ -10,7 +9,6 @@ import type { SendMode } from "@/runtime/types/chat";
 import { normalizeToolCallChips } from "./chat";
 import { sessionManager } from "@/stores/session/store/sessionManager";
 import {
-  activeProfileFromInit,
   effortRequiresReasoningModel,
   ensureActiveProfileMeta,
   forgetRememberedActiveSessionId,
@@ -54,7 +52,6 @@ export function useSessionNavigationActions(deps: Deps) {
     optimisticUserMessagesRef,
     partialChatHydrationSessionRef,
     pendingBranchesRef,
-    pendingDraftProjectIdRef,
     readonlyBranchViewRef,
     refreshActiveProfile,
     refreshChatFromPactStream,
@@ -553,86 +550,27 @@ const rewindToAction = useCallback(
 );
 
 const newChat = useCallback(async (options?: { projectId?: string | null }) => {
-  // AG-UI chat: mint a REAL session up front (like newProjectSession) so the chat
-  // mounts on a session id immediately — no local draft, so no old-UI → new-UI
-  // flash from the A/B gate. loadSessionAction is defined below; it's only called
-  // here at runtime, so the forward reference in this closure is fine.
-  if (aguiChatEnabled()) {
-    let profile = activeProfileRef.current;
-    if (!profile) {
-      profile = await runtime.profiles.getActive();
-      activeProfileRef.current = profile;
-    }
-    const epoch = navigationEpochRef.current + 1;
-    navigationEpochRef.current = epoch;
-    const created = await runtime.sessions.create(
-      profile.bundle.provider,
-      profile.bundle.scaffolds ?? [],
-      epoch,
-      navigationClientIdRef.current,
-      options?.projectId ?? null,
-    );
-    if (created.session_id) await loadSessionAction(created.session_id);
-    return;
+  // Mint a REAL session up front (like newProjectSession) so the chat mounts on a
+  // session id immediately — no local draft, no old-UI → new-UI flash. The renderer
+  // (LensChatHistory) is now unconditional, so new-chat no longer branches on a
+  // feature flag. loadSessionAction is defined below; it's only called here at
+  // runtime, so the forward reference in this closure is fine.
+  let profile = activeProfileRef.current;
+  if (!profile) {
+    profile = await runtime.profiles.getActive();
+    activeProfileRef.current = profile;
   }
-  clearBackgroundHydrationTimer();
   const epoch = navigationEpochRef.current + 1;
   navigationEpochRef.current = epoch;
-  hydrationPromiseRef.current = null;
-  partialChatHydrationSessionRef.current = null;
-  pendingDraftProjectIdRef.current = options?.projectId ?? null;
-  const draftProfileSync = runtime.sessions.clearCurrent(
+  const created = await runtime.sessions.create(
+    profile.bundle.provider,
+    profile.bundle.scaffolds ?? [],
     epoch,
     navigationClientIdRef.current,
-  )
-    .then(async (init) => {
-      const fromInit = activeProfileFromInit(init);
-      if (fromInit) return fromInit;
-      return await runtime.profiles.getActive();
-    })
-    .then((profile) => {
-      if (navigationEpochRef.current !== epoch || sessionIdRef.current !== null) {
-        return profile;
-      }
-      setActiveProfile(profile);
-      activeProfileRef.current = profile;
-      setProfiles((prev) => ensureActiveProfileMeta(prev, profile));
-      return profile;
-    })
-    .catch((error) => {
-      console.error("clear_current_session failed", error);
-      return null;
-    })
-    .finally(() => {
-      if (draftProfileSyncRef.current === draftProfileSync) {
-        draftProfileSyncRef.current = null;
-      }
-    });
-  draftProfileSyncRef.current = draftProfileSync;
-  acceptActiveTurnEventsRef.current = false;
-  // Clear sessionId first so the cache-persist effect doesn't write
-  // the empty reset over the outgoing session's cache. No backend session
-  // is minted until the first send from this blank draft.
-  forgetRememberedActiveSessionId(sessionIdRef.current);
-  resetLocalSessionState(localSessionResetDeps, {
-    sessionId: null,
-    activeSessionMeta: null,
-    clearMessages: true,
-    clearOptimisticUserMessages: true,
-    clearToolCalls: true,
-    chatHydrationStatus: "idle",
-    clearViewport: true,
-    clearSessionUiState: true,
-    clearStreaming: true,
-    clearPending: true,
-    clearQueuedAgentContext: true,
-    clearSnapshot: true,
-    clearActiveTurn: true,
-    inFlight: false,
-    mounted: false,
-    clearBootError: true,
-  });
-}, [clearBackgroundHydrationTimer, localSessionResetDeps, runtime]);
+    options?.projectId ?? null,
+  );
+  if (created.session_id) await loadSessionAction(created.session_id);
+}, [runtime]);
 
 const loadSessionAction = useCallback(async (id: string) => {
   if (

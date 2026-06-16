@@ -1,0 +1,107 @@
+import type { ChatPort } from "@/ports";
+import type { ChatContract } from "@/ui/workbench/contracts";
+import { buildChatContract, unavailableCapability } from "@/ui/workbench/contracts";
+
+export function chatPortToContract(
+  chat: ChatPort,
+  options: {
+    chatId: string;
+    scope: ChatContract["core"]["identity"]["scope"];
+    surfaceId?: string;
+  },
+): ChatContract {
+  return buildChatContract({
+    core: {
+      identity: {
+        chatId: options.chatId,
+        scope: options.scope,
+        sessionId: chat.sessionId,
+        surfaceId: options.surfaceId,
+        projectId: chat.activeSessionMeta?.project_id ?? null,
+      },
+      transcript: {
+        hydrationStatus: chat.chatHydrationStatus,
+        projectionMode: chat.chatProjectionMode,
+        viewport: chat.chatViewport,
+        messages: chat.messages,
+        rows: chat.rows,
+        toolCalls: chat.toolCalls,
+        snapshot: chat.snapshot,
+        rememberViewport: chat.rememberViewport,
+      },
+      composer: {
+        mode: chat.apiMode,
+        readonly: Boolean(chat.readonlyBranchView),
+        disabledReason: chat.readonlyBranchView ? "readonly branch" : null,
+        submit: chat.sendMessage,
+        sendQueued: chat.sendQueuedMessages,
+        stop: chat.stop,
+      },
+      lifecycle: {
+        status: chat.status,
+        ready: chat.ready,
+        inFlight: chat.inFlight,
+        bootError: chat.bootError,
+        activeSessionMeta: chat.activeSessionMeta,
+        continue: chat.continueSession,
+        newChat: chat.newChat,
+        refresh: chat.refreshContext,
+        selectSession: chat.selectSession,
+      },
+    },
+    addOns: {
+      attachments: unavailableCapability("attachments are not wired to Lens artifacts yet"),
+      auxiliaries: {
+        available: true,
+        auxLaneState: chat.auxLaneState,
+        overseerStatus: chat.overseerStatus,
+        readonlyBranchView: chat.readonlyBranchView,
+      },
+      context: {
+        available: true,
+        snapshot: chat.snapshot,
+        queuedAgentContextAddCount: chat.queuedAgentContextAddCount,
+        queuedAgentContextRemovalCount: chat.queuedAgentContextRemovalCount,
+        refreshContext: chat.refreshContext,
+      },
+      controlRequests: unavailableCapability("control requests are rendered by ChatSurface dock"),
+      custom: [],
+      history: {
+        available: true,
+        branchFromMessage: chat.branchFromMessage,
+        editMessage: chat.editMessage,
+        listRewindSnapshots: chat.listRewindSnapshots,
+        rewindTo: chat.rewindTo,
+      },
+      profile: {
+        available: true,
+        activeModel: chat.activeModel,
+        activeProfile: chat.activeProfile,
+        apiMode: chat.apiMode,
+        refreshProfiles: chat.refreshProfiles,
+        setApiMode: chat.setApiMode,
+        setModel: chat.setModel,
+        switchProfile: chat.switchProfile,
+      },
+      queue: {
+        available: true,
+        pendingMessages: chat.pendingMessages,
+        removeQueuedMessage: chat.removeQueuedMessage,
+        sendQueuedMessages: chat.sendQueuedMessages,
+      },
+      reasoning: {
+        available: true,
+        reasoningEffort: chat.activeModel?.reasoningEffort ?? "auto",
+      },
+      scaffolds: {
+        available: true,
+        invokeScaffold: chat.invokeScaffold,
+      },
+      tools: {
+        available: true,
+        toolCalls: chat.toolCalls,
+      },
+      voice: unavailableCapability("voice input is not wired"),
+    },
+  });
+}

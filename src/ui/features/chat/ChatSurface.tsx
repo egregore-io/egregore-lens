@@ -3,9 +3,9 @@ import { PanelSurface } from "@/ui/design/patterns";
 import { Button } from "@/ui/design/primitives";
 import { useChatPort } from "@/stores/session/sessions";
 import type { PaneContributionRenderProps } from "@/ui/workbench/protocol";
-import { CodexChatHistory } from "./CodexChatHistory";
-import { LensCopilotChat } from "./copilot/CopilotProvider";
-import { aguiChatEnabled } from "@/runtime/agui/flag";
+import { LensChatHistory, chatPortToContract } from "./lens-copilot";
+import { useTurnStalled } from "@/stores/session/sessions/runtime/turnStallStore";
+import { ChatStatusPill, computeChatStatus } from "./ChatStatusPill";
 import { useConciergeWikiMarkdown } from "./conciergeWikiLinks";
 import { Composer } from "./composer/Composer";
 import { ControlRequestDock } from "./ControlRequests";
@@ -23,6 +23,7 @@ import "./chat-shell.css";
 export function ChatSurface({
   active = true,
   pane,
+  paneId,
 }: Partial<PaneContributionRenderProps> = {}) {
   const chat = useChatPort();
   const {
@@ -38,10 +39,18 @@ export function ChatSurface({
   const [topOcclusionPx, setTopOcclusionPx] = useState(48);
   const [bottomOcclusionPx, setBottomOcclusionPx] = useState(148);
 
+  // Read the chat port through a ref so this effect fires ONLY when the activation or the
+  // pane's pinned session actually changes — never on a bare `chat` identity change.
+  // `useChatPort` rebuilds the port object on every session-state commit, so listing `chat`
+  // in the deps re-ran selectSession throughout hydration, each one rebuilding the backend
+  // agent (the ~1.5s churn).
+  const chatRef = useRef(chat);
+  chatRef.current = chat;
   useLayoutEffect(() => {
-    if (!active || !pane?.sessionId || chat.sessionId === pane.sessionId) return;
-    void chat.selectSession(pane.sessionId);
-  }, [active, chat, pane?.sessionId]);
+    const current = chatRef.current;
+    if (!active || !pane?.sessionId || current.sessionId === pane.sessionId) return;
+    void current.selectSession(pane.sessionId);
+  }, [active, pane?.sessionId]);
 
   useLayoutEffect(() => {
     const update = () => {
@@ -93,6 +102,17 @@ export function ChatSurface({
   // means focusing another pane can't swap a running turn out from under this one
   // (the "stops on click-out" bug). Falls back to the global for single-pane / no-pane.
   const paneSessionId = pane?.sessionId ?? chat.sessionId;
+  const lensChatContract = chatPortToContract(chat, {
+    chatId: paneId ?? paneSessionId ?? "chat",
+    scope: "primary",
+    surfaceId: paneId,
+  });
+  // The global ChatPort may still point at another session until this pane's
+  // selectSession catches up. Gate BOTH the transcript and the composer on the
+  // port being bound to this pane, so a pane can never render — or send into —
+  // another pane's session during a switch race.
+  const sessionBound =
+    paneSessionId == null || chat.sessionId === paneSessionId;
 
   // Header occlusion follows the workbench chrome contract; surrounding pane
   // chrome remains owned by the generic workbench layout.
@@ -104,10 +124,8 @@ export function ChatSurface({
           className="lens-chat-shell-overseer-ring u-absolute u-inset-0"
         />
       ) : null}
-      {aguiChatEnabled() && paneSessionId ? (
-        <LensCopilotChat sessionId={paneSessionId} />
-      ) : (
-        <CodexChatHistory
+      {sessionBound ? (
+        <LensChatHistory
           assistantMarkdownComponents={
             conciergeWikiMarkdown.assistantMarkdownComponents
           }
@@ -115,7 +133,17 @@ export function ChatSurface({
             conciergeWikiMarkdown.assistantMarkdownTransform
           }
           bottomOcclusionPx={bottomOcclusionPx}
+          className="lens-chat-shell-history"
+          contract={lensChatContract}
+          showComposer={false}
+          surfaceId={paneId}
           topOcclusionPx={topOcclusionPx}
+        />
+      ) : (
+        <div
+          className="lens-chat-shell-history"
+          data-lens-chat-binding
+          aria-busy="true"
         />
       )}
       {chatHydrationStatus === "pact" ? (
@@ -160,9 +188,9 @@ export function ChatSurface({
                 Back to main session
               </Button>
             </div>
-          ) : aguiChatEnabled() && chat.sessionId ? null : (
+          ) : sessionBound ? (
             <Composer />
-          )}
+          ) : null}
           <BottomStatusBar />
         </div>
       </div>
@@ -199,8 +227,10 @@ function BottomStatusBar() {
     inFlight,
     overseerStatus,
     ready,
+    sessionId,
     snapshot,
   } = useChatPort();
+  const stalled = useTurnStalled(sessionId);
   const [tokenMode, setTokenMode] = useState<"current" | "total">("current");
   const currentTokens = snapshot?.usage?.loaded ?? null;
   const scaffoldTokens = sumScaffoldTokens(snapshot?.scaffolds);
@@ -225,8 +255,7 @@ function BottomStatusBar() {
     scaffoldNames.length > 0
       ? `${profileName} · ${provider} · ${scaffoldNames.join(" / ")}`
       : `${profileName} · ${provider}`;
-  const status = bootError ? "Error" : inFlight ? "Processing" : ready ? "Ready" : "Booting…";
-  const tone = bootError ? "danger" : inFlight ? "busy" : ready ? "ready" : "idle";
+  const { status, tone } = computeChatStatus({ bootError, stalled, inFlight, ready });
   const overseerEnabled = isOverseerEnabled(activeProfile?.bundle.agent_settings);
   const contextPagerEnabled = isContextPagerEnabled(activeProfile?.bundle.agent_settings);
   const auxLaneCount = Object.keys(auxLaneState).length;
@@ -244,14 +273,7 @@ function BottomStatusBar() {
   return (
     <div className="lens-bottom-status-bar lens-chat-shell-status-bar">
       <span className="u-row u-gap-2" title={bootError ?? status}>
-        <span className="lens-chat-shell-status-cluster u-row">
-          {inFlight ? (
-            <Loader2 className="lens-running-indicator lens-chat-shell-status-spinner" />
-          ) : (
-            <span className="lens-chat-shell-status-dot" data-tone={tone} />
-          )}
-          <span>{status}</span>
-        </span>
+        <ChatStatusPill status={status} tone={tone} inFlight={inFlight} stalled={stalled} />
         {visibleOverseerStatus ? (
           <span
             className="lens-chat-shell-overseer-badge u-center"

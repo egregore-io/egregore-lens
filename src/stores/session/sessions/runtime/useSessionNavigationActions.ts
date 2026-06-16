@@ -1,6 +1,5 @@
 // @ts-nocheck
 import { useCallback } from "react";
-import { aguiChatEnabled } from "@/runtime/agui/flag";
 import type {
   RewindSessionOptions,
   RewindSnapshotMeta,
@@ -22,6 +21,7 @@ import { persistSnapshotCache, snapshotWithScaffolds } from "./scaffolds";
 import { resetLocalSessionState } from "./lifecycle";
 import { forgetToolCallAnchor } from "./tools";
 import { traceWorkspace } from "./trace";
+import { logInteraction } from "@/lib/interactionLog";
 import type { ReasoningEffort } from "./types";
 
 type Deps = Record<string, any>;
@@ -553,18 +553,42 @@ const rewindToAction = useCallback(
 );
 
 const newChat = useCallback(async (options?: { projectId?: string | null }) => {
+  const outgoingSessionId = sessionIdRef.current;
+  logInteraction("chat", "new-chat:requested", {
+    from: outgoingSessionId,
+    projectId: options?.projectId ?? null,
+  });
+  window.dispatchEvent(
+    new CustomEvent("lens:new-chat-requested", {
+      detail: {
+        projectId: options?.projectId ?? null,
+        outgoingSessionId,
+      },
+    }),
+  );
   // AG-UI chat: mint a REAL session up front (like newProjectSession) so the chat
   // mounts on a session id immediately — no local draft, so no old-UI → new-UI
   // flash from the A/B gate. loadSessionAction is defined below; it's only called
   // here at runtime, so the forward reference in this closure is fine.
-  if (aguiChatEnabled()) {
+  // Mint a REAL session up front (like newProjectSession) so the native chat mounts on a
+  // session id immediately and the AG-UI reader can subscribe to its `agui:<id>` channel from
+  // the first turn. A local draft (sessionId=null) would race the reader's per-session
+  // subscription and could drop the first turn's live stream + completion.
+  try {
     let profile = activeProfileRef.current;
     if (!profile) {
+      logInteraction("chat", "new-chat:active-profile:fetch", {});
       profile = await runtime.profiles.getActive();
       activeProfileRef.current = profile;
     }
     const epoch = navigationEpochRef.current + 1;
     navigationEpochRef.current = epoch;
+    logInteraction("chat", "new-chat:create:start", {
+      epoch,
+      provider: profile.bundle.provider || null,
+      scaffoldCount: profile.bundle.scaffolds?.length ?? 0,
+      projectId: options?.projectId ?? null,
+    });
     const created = await runtime.sessions.create(
       profile.bundle.provider,
       profile.bundle.scaffolds ?? [],
@@ -572,69 +596,43 @@ const newChat = useCallback(async (options?: { projectId?: string | null }) => {
       navigationClientIdRef.current,
       options?.projectId ?? null,
     );
-    if (created.session_id) await loadSessionAction(created.session_id);
-    return;
-  }
-  clearBackgroundHydrationTimer();
-  const epoch = navigationEpochRef.current + 1;
-  navigationEpochRef.current = epoch;
-  hydrationPromiseRef.current = null;
-  partialChatHydrationSessionRef.current = null;
-  pendingDraftProjectIdRef.current = options?.projectId ?? null;
-  const draftProfileSync = runtime.sessions.clearCurrent(
-    epoch,
-    navigationClientIdRef.current,
-  )
-    .then(async (init) => {
-      const fromInit = activeProfileFromInit(init);
-      if (fromInit) return fromInit;
-      return await runtime.profiles.getActive();
-    })
-    .then((profile) => {
-      if (navigationEpochRef.current !== epoch || sessionIdRef.current !== null) {
-        return profile;
-      }
-      setActiveProfile(profile);
-      activeProfileRef.current = profile;
-      setProfiles((prev) => ensureActiveProfileMeta(prev, profile));
-      return profile;
-    })
-    .catch((error) => {
-      console.error("clear_current_session failed", error);
-      return null;
-    })
-    .finally(() => {
-      if (draftProfileSyncRef.current === draftProfileSync) {
-        draftProfileSyncRef.current = null;
-      }
+    logInteraction("chat", "new-chat:create:done", {
+      sessionId: created.session_id ?? null,
+      provider: created.provider || null,
+      scaffoldCount: created.scaffolds?.length ?? 0,
+      profileId: created.profile_id ?? null,
     });
-  draftProfileSyncRef.current = draftProfileSync;
-  acceptActiveTurnEventsRef.current = false;
-  // Clear sessionId first so the cache-persist effect doesn't write
-  // the empty reset over the outgoing session's cache. No backend session
-  // is minted until the first send from this blank draft.
-  forgetRememberedActiveSessionId(sessionIdRef.current);
-  resetLocalSessionState(localSessionResetDeps, {
-    sessionId: null,
-    activeSessionMeta: null,
-    clearMessages: true,
-    clearOptimisticUserMessages: true,
-    clearToolCalls: true,
-    chatHydrationStatus: "idle",
-    clearViewport: true,
-    clearSessionUiState: true,
-    clearStreaming: true,
-    clearPending: true,
-    clearQueuedAgentContext: true,
-    clearSnapshot: true,
-    clearActiveTurn: true,
-    inFlight: false,
-    mounted: false,
-    clearBootError: true,
-  });
-}, [clearBackgroundHydrationTimer, localSessionResetDeps, runtime]);
+    if (created.session_id) {
+      window.dispatchEvent(
+        new CustomEvent("lens:new-chat-created", {
+          detail: {
+            sessionId: created.session_id,
+            outgoingSessionId,
+          },
+        }),
+      );
+      logInteraction("chat", "new-chat:load:start", {
+        sessionId: created.session_id,
+      });
+      await loadSessionAction(created.session_id);
+      logInteraction("chat", "new-chat:load:done", {
+        sessionId: created.session_id,
+      });
+    }
+  } catch (error) {
+    logInteraction("chat", "new-chat:FAILED", {
+      error: String(error),
+      from: outgoingSessionId,
+    });
+    throw error;
+  }
+}, [runtime]);
 
 const loadSessionAction = useCallback(async (id: string) => {
+  logInteraction("session", "switch:request", {
+    to: id,
+    from: sessionIdRef.current,
+  });
   if (
     sessionIdRef.current === id &&
     (mountedRef.current ||
@@ -642,6 +640,7 @@ const loadSessionAction = useCallback(async (id: string) => {
       messagesRef.current.length > 0 ||
       toolCallsRef.current.length > 0)
   ) {
+    logInteraction("session", "switch:reuse-active", { id });
     traceWorkspace("load-session:reuse-active", {
       sessionId: id,
       mounted: mountedRef.current,
@@ -665,12 +664,15 @@ const loadSessionAction = useCallback(async (id: string) => {
         .then((init) => {
           if (navigationEpochRef.current !== epoch) return;
           if (sessionIdRef.current !== id) return;
+          // `refreshChatFromPactStream` already loaded the authoritative messages + tool calls
+          // from PACT for this session (it is awaited before this runs). This background mount is
+          // only for the agent + running state — do NOT re-apply the agent snapshot's messages or
+          // tools: that snapshot trails PACT by a turn (drops the final assistant message, bug 1)
+          // and carries no tool history (clears the PACT-hydrated tool rows on switch-and-return,
+          // bug 2). Matches the boot path (`reconcile: false, toolCalls: false`).
           applyMountedInit(init, {
-            reconcile: { preserveExistingOnEmpty: true },
-            toolCalls: {
-              source: "load-session-background",
-              preserveLiveRows: Boolean(init.running),
-            },
+            reconcile: false,
+            toolCalls: false,
             runningState: true,
           });
           setChatHydrationStatus("idle");
@@ -708,6 +710,13 @@ const loadSessionAction = useCallback(async (id: string) => {
     }
     selectedSession = res.sessions.find((session) => session.id === id) ?? null;
     setActiveSessionMeta(selectedSession);
+    logInteraction("session", "switch:meta-loaded", {
+      id,
+      provider: selectedSession?.provider ?? null,
+      title: selectedSession?.title ?? null,
+      branchKind: selectedSession?.branch_kind ?? null,
+      isRunning: selectedSession?.is_running ?? null,
+    });
     const view = readonlyBranchViewFromSession(selectedSession);
     readonlyBranchViewRef.current = view;
     setReadonlyBranchView(view);
@@ -759,6 +768,7 @@ const loadSessionAction = useCallback(async (id: string) => {
     await refreshChatFromPactStream(id, "load-session").catch(() => false);
     if (navigationEpochRef.current !== epoch) return;
     if (sessionIdRef.current !== id) return;
+    logInteraction("session", "switch:hydrated", { id });
     scheduleBackgroundHydration();
   })();
 }, [
@@ -846,12 +856,26 @@ const setReasoningEffort = useCallback(
 
 const setModelProvider = useCallback(
   async (provider: string) => {
+    // Trace the whole model-change sync: chip → profile → live agent → session slice.
+    // ceteris paribus the chip shows the profile's model; a user change must update the
+    // profile AND the running agent AND the slice the chip reads, or they diverge.
+    logInteraction("chat", "model-change:requested", {
+      from: activeProfileRef.current?.bundle.provider ?? null,
+      to: provider,
+      sessionId: sessionIdRef.current,
+    });
     let profile = activeProfileRef.current;
     if (!sessionIdRef.current && draftProfileSyncRef.current) {
       const syncedProfile = await draftProfileSyncRef.current;
       if (syncedProfile) profile = syncedProfile;
     }
-    if (!profile) return;
+    if (!profile) {
+      logInteraction("chat", "model-change:skipped", {
+        reason: "no-active-profile",
+        to: provider,
+      });
+      return;
+    }
     const bundle = profile.bundle;
     const updated = await runtime.profiles.saveCurrentBundle({
       name: bundle.name,
@@ -869,6 +893,11 @@ const setModelProvider = useCallback(
       profile_id: null,
       session_id: sessionIdRef.current,
     });
+    logInteraction("chat", "model-change:profile-saved", {
+      provider: updated.bundle.provider,
+      profileId: updated.profile_id,
+      sessionId: sessionIdRef.current,
+    });
     setActiveProfile(updated);
     activeProfileRef.current = updated;
     const nextMode = normalizeSendMode(updated.bundle.call_mode);
@@ -879,9 +908,28 @@ const setModelProvider = useCallback(
     // Phase 0 (session-store plan): push the new provider into the LIVE session agent.
     // saveCurrentBundle only persists the profile; the AG-UI send path reuses the cached
     // agent and ignores mountedRef, so without this the chip and the agent diverge.
-    // apply_profile reconfigures the running agent in place (no rebuild).
+    // apply_profile reconfigures the running agent in place (no rebuild). Wrapped so a
+    // failed apply (e.g. the Phase-6 seam path, task #42) is logged and never aborts the
+    // slice sync below — otherwise the chip and the session source-of-truth would diverge.
     if (updated.profile_id) {
-      await runtime.profiles.apply(updated.profile_id, sessionIdRef.current);
+      logInteraction("chat", "model-change:apply:start", {
+        profileId: updated.profile_id,
+        provider: updated.bundle.provider,
+        sessionId: sessionIdRef.current,
+      });
+      try {
+        await runtime.profiles.apply(updated.profile_id, sessionIdRef.current);
+        logInteraction("chat", "model-change:apply:ok", {
+          profileId: updated.profile_id,
+          sessionId: sessionIdRef.current,
+        });
+      } catch (error) {
+        logInteraction("chat", "model-change:apply:error", {
+          profileId: updated.profile_id,
+          sessionId: sessionIdRef.current,
+          error: String(error),
+        });
+      }
     }
     // Phase 2 (session-store plan): write the new profile into the session slice (the
     // source of truth the chip reads). Redundant with the Phase-1 mirror today; explicit
@@ -890,6 +938,10 @@ const setModelProvider = useCallback(
       sessionManager.patch(sessionIdRef.current, {
         profile: updated,
         model: { provider, reasoningEffort: "auto" },
+      });
+      logInteraction("chat", "model-change:done", {
+        provider,
+        sessionId: sessionIdRef.current,
       });
     }
   },

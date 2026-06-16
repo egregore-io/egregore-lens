@@ -1,11 +1,13 @@
+import { Fragment } from "react";
 import { ChatTurn } from "../rows/ChatTurn";
+import { RegistryComponent } from "../rendering/componentRegistry";
+import { useAguiComponent } from "@/stores/session/sessions/runtime/aguiComponentStore";
 import type { AssistantMarkdownComponents } from "../rendering/xmlRenderers";
 import { ToolCallGroupRow } from "../rows/ToolCallGroupRow";
 import { AuxiliaryBubbleRow } from "./AuxiliaryBubbleRow";
 import { EmptyState } from "./EmptyState";
 import { ThinkingDots } from "./ThinkingDots";
 import { isNonForkableOverseerContext } from "./layoutEstimates";
-import type { ChatMessage } from "@/lib/types";
 import type {
   CodexTurn,
   ToolLayoutState,
@@ -69,41 +71,43 @@ export function renderCodexTurn({
         switch (item.kind) {
           case "message":
             return (
-              <ChatTurn
-                key={item.key}
-                role={item.item.role}
-                content={item.item.content}
-                timestamp={item.item.timestamp}
-                auxiliarySurface={item.item.auxiliarySurface}
-                chatKind={item.item.chatKind}
-                renderKind={item.item.renderKind}
-                xmlKind={item.item.xmlKind}
-                layoutWidth={contentWidth}
-                streaming={isLiveSegment(item.item)}
-                reasoningDurationMs={numberMetadata(
-                  item.item.metadata?.reasoning_duration_ms,
-                )}
-                panelDragging={panelDragging}
-                assistantMarkdownComponents={assistantMarkdownComponents}
-                assistantMarkdownTransform={assistantMarkdownTransform}
-                rewindDisabled={rewindDisabled}
-                onBranch={
-                  isNonForkableOverseerContext(item.item)
-                    ? undefined
-                    : () => onBranchFromMessage(item.messageOrdinal, item.item.id)
-                }
-                onEdit={
-                  item.item.role === "user"
-                    ? () =>
-                        onEditFromMessage(
-                          item.messageOrdinal,
-                          item.item.id,
-                          item.item.content,
-                        )
-                    : undefined
-                }
-                onUndo={() => onUndoFromMessage(item.messageOrdinal)}
-              />
+              <Fragment key={item.key}>
+                <ChatTurn
+                  role={item.item.role}
+                  content={item.item.content}
+                  timestamp={item.item.timestamp}
+                  auxiliarySurface={item.item.auxiliarySurface}
+                  chatKind={item.item.chatKind}
+                  renderKind={item.item.renderKind}
+                  xmlKind={item.item.xmlKind}
+                  layoutWidth={contentWidth}
+                  streaming={item.streaming}
+                  reasoningDurationMs={numberMetadata(
+                    item.item.metadata?.reasoning_duration_ms,
+                  )}
+                  panelDragging={panelDragging}
+                  assistantMarkdownComponents={assistantMarkdownComponents}
+                  assistantMarkdownTransform={assistantMarkdownTransform}
+                  rewindDisabled={rewindDisabled}
+                  onBranch={
+                    isNonForkableOverseerContext(item.item)
+                      ? undefined
+                      : () => onBranchFromMessage(item.messageOrdinal, item.item.id)
+                  }
+                  onEdit={
+                    item.item.role === "user"
+                      ? () =>
+                          onEditFromMessage(
+                            item.messageOrdinal,
+                            item.item.id,
+                            item.item.content,
+                          )
+                      : undefined
+                  }
+                  onUndo={() => onUndoFromMessage(item.messageOrdinal)}
+                />
+                <MessageComponents messageId={item.item.id} />
+              </Fragment>
             );
           case "tool-call-group":
             return (
@@ -138,14 +142,19 @@ export function renderCodexTurn({
   );
 }
 
-function isLiveSegment(message: ChatMessage): boolean {
-  const metadata = message.metadata;
-  return (
-    metadata?.lens_ephemeral === "live_response_segment" &&
-    metadata.pact_validation !== "committed"
-  );
-}
-
 function numberMetadata(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+// Renders the typed ComponentDTO a turn emitted (correlated by message id == pact_id), if any.
+// One subscriber per message row; most resolve to null (only assistant turns that emitted a
+// `lens.component` event carry one).
+function MessageComponents({ messageId }: { messageId: string }) {
+  const dto = useAguiComponent(messageId);
+  if (!dto) return null;
+  return (
+    <div className="lens-chat-message-components">
+      <RegistryComponent dto={dto} />
+    </div>
+  );
 }

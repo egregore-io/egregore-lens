@@ -1,13 +1,12 @@
 import {
-  createContext,
   useCallback,
-  useContext,
   useEffect,
   useMemo,
   useRef,
   useState,
   type ReactNode,
 } from "react";
+import { SessionRuntimeContext } from "./sessionRuntimeContext";
 import {
   type ActiveProfileResult,
   type ProfileMeta,
@@ -93,6 +92,7 @@ import type {
   ToolCallChip,
 } from "@/lib/types";
 import { useBackgroundSessionEvents } from "./useBackgroundSessionEvents";
+import { useGlobalAguiBridge } from "./useGlobalAguiBridge";
 import { useSessionNavigationRuntime } from "./useSessionNavigationRuntime";
 import { useSessionRuntimeEventSubscriptions } from "./useSessionRuntimeEventSubscriptions";
 import { useActiveSessionSync } from "./useActiveSessionSync";
@@ -116,7 +116,8 @@ const EMPTY_MESSAGES: ChatMessage[] = [];
 // reserved key so its profile stays reactive in the chip before a session is minted.
 const DRAFT_KEY = "__draft__";
 
-const SessionRuntimeContext = createContext<WorkspaceContextValue | null>(null);
+// SessionRuntimeContext + useSessionRuntime live in ./sessionRuntimeContext (keeps this
+// file's exports component-only, so React Fast Refresh can hot-update it).
 
 export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
   const runtime = useLensRuntime();
@@ -378,6 +379,17 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
     }
   }, [clearStreamingDisplay]);
 
+  // Retire any already-flushed live-segment rows from the displayed transcript. `clearStreaming`
+  // only clears the refs; without this the streamed "Thinking"/content rows linger next to the
+  // committed message + "Thought" reasoning (the duplication bug). The AG-UI reader calls this
+  // ONLY after a confirmed PACT commit, so the reply is never lost or blanked.
+  const stripLiveResponseRows = useCallback(() => {
+    setMessages((prev) => {
+      const stripped = withoutLiveResponseSegments(prev);
+      return stripped.length === prev.length ? prev : stripped;
+    });
+  }, []);
+
   const activeTurnStateDeps = useMemo(
     () => ({
       acceptActiveTurnEventsRef,
@@ -596,6 +608,10 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
     const epoch = liveResponseSegmentEpochRef.current;
     return epoch > 0 ? `${baseDisplayRef}:ui-segment:${epoch}` : baseDisplayRef;
   }, []);
+
+  // Bridge backend change-notifications (sessions_changed, …) that ride the GLOBAL agui channel
+  // into the frontend's refresh signals — the per-session reader doesn't see them.
+  useGlobalAguiBridge();
 
   const { recordBackgroundSessionEvent } = useBackgroundSessionEvents({
     clearStreamingDisplay,
@@ -1066,6 +1082,7 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
     setReconciledMessages,
     setSessionId,
     setSnapshot,
+    stripLiveResponseRows,
     staleTurnNotRunningCountRef,
     taskIdRef,
     toolCallAnchorsRef,
@@ -1349,12 +1366,4 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
       {children}
     </SessionRuntimeContext.Provider>
   );
-}
-
-export function useSessionRuntime(): WorkspaceContextValue {
-  const ctx = useContext(SessionRuntimeContext);
-  if (!ctx) {
-    throw new Error("useSessionRuntime must be used inside SessionRuntimeProvider");
-  }
-  return ctx;
 }

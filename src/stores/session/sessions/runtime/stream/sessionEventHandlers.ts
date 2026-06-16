@@ -1,7 +1,6 @@
 import type { MutableRefObject } from "react";
 import type { SessionEvent } from "@/lib/sessionEvents";
 import {
-  ASSISTANT_DELTA,
   ASSISTANT_MESSAGE,
   AUX_LANE_TURN,
   PACT_PROJECTION_UPDATED,
@@ -10,10 +9,7 @@ import {
 } from "@/lib/protocol";
 import type { AuxiliaryChatBubble, ChatMessage, ToolCallChip } from "@/lib/types";
 import type { LensRuntimeContract } from "@/runtime";
-import {
-  normalizeLiveChannel,
-  type LiveResponseSegmentInput,
-} from "./liveResponseSegments";
+import type { LiveResponseSegmentInput } from "./liveResponseSegments";
 import { chatMessageFromEventPayload, upsertChatMessage } from "../chat";
 import { traceToolEvent, traceWorkspace } from "../trace";
 import {
@@ -84,10 +80,6 @@ export function handleSessionRuntimeEvent(
   }
   if (event.kind === RUNTIME_STATE) {
     handleRuntimeState(event, deps);
-    return;
-  }
-  if (event.kind === ASSISTANT_DELTA) {
-    handleAssistantDelta(event, deps);
     return;
   }
   if (event.kind === ASSISTANT_MESSAGE || event.kind === USER_MESSAGE) {
@@ -413,59 +405,6 @@ function handleRuntimeState(
       reason === "turn_complete" ? "ok" : "stopped",
     );
   });
-}
-
-// THE single chunk ingestion point (streamchunk-cutover directive): the
-// payload carries typed StreamChunk views in their wire shape; egregore's
-// channel names ("text"/"reasoning") are normalized to the UI vocabulary
-// HERE and nowhere else. component_id keys the live row — the same id the
-// committed message's component carries, so commit replacement is exact.
-type WireChunk = {
-  component_id?: unknown;
-  delta?: unknown;
-  channel?: unknown;
-  done?: unknown;
-};
-
-function handleAssistantDelta(
-  event: SessionEvent,
-  deps: SessionEventHandlerDeps,
-) {
-  const payload = event.payload as { chunks?: unknown };
-  if (!Array.isArray(payload.chunks)) return;
-
-  const turnRef =
-    event.turn_id ??
-    event.cycle_id ??
-    deps.taskIdRef.current ??
-    event.session_id;
-
-  for (const raw of payload.chunks as WireChunk[]) {
-    const delta = typeof raw.delta === "string" ? raw.delta : "";
-    if (!delta) continue; // done markers and empty chunks don't paint
-    const wireChannel = typeof raw.channel === "string" ? raw.channel : "";
-    if (wireChannel !== "text" && wireChannel !== "reasoning") continue;
-    const channel = normalizeLiveChannel(wireChannel);
-    deps.activeTurnOutputStartedRef.current = true;
-    const componentId = stringValue(raw.component_id);
-    const rowKey =
-      componentId ??
-      `assistant-delta:${event.session_id}:${turnRef}:${channel}`;
-    const rowDisplayRef = deps.liveResponseSegmentRef(rowKey);
-    deps.upsertLiveResponseSegment({
-      sessionId: event.session_id,
-      text: delta,
-      channel,
-      visibility: undefined,
-      timestamp: event.timestamp_ms || Date.now(),
-      responseId: String(turnRef || "response"),
-      segmentId: rowDisplayRef,
-      sequence: event.seq ?? null,
-      displayRef: rowDisplayRef,
-      pendingRef: rowDisplayRef,
-      source: "assistant_delta",
-    });
-  }
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

@@ -10,7 +10,17 @@ export type CodexTurn =
   | { key: string; kind: "turn"; items: CodexTurnItem[] };
 
 export type CodexTurnItem =
-  | { key: string; kind: "message"; item: MessageItem; messageOrdinal: number }
+  | {
+      key: string;
+      kind: "message";
+      item: MessageItem;
+      messageOrdinal: number;
+      // True only for the single actively-growing tail row while a turn is in
+      // flight. Drives the reasoning chip's "Thinking" → "Thought" flip and the
+      // assistant text streaming cursor: once the next row renders (or the turn
+      // ends), this row is no longer the tail and reads as done.
+      streaming: boolean;
+    }
   | { key: string; kind: "auxiliary"; item: AuxiliaryItem }
   | { key: string; kind: "tool-call-group"; item: ToolGroupItem }
   | { key: string; kind: "thinking" };

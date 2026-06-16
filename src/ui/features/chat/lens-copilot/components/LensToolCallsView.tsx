@@ -1,40 +1,21 @@
-import { useRenderToolCall } from "../../hooks";
-import type { AssistantMessage, Message, ToolMessage } from "@ag-ui/core";
-import React from "react";
+import type { ToolCallChip } from "@/lib/types";
+import { ToolCallGroupRow } from "@/ui/features/chat/rows/ToolCallGroupRow";
 
-export type CopilotChatToolCallsViewProps = {
-  message: AssistantMessage;
-  messages?: Message[];
+export type LensToolCallsViewProps = {
+  calls: ToolCallChip[];
 };
 
-export function CopilotChatToolCallsView({
-  message,
-  messages = [],
-}: CopilotChatToolCallsViewProps) {
-  const renderToolCall = useRenderToolCall();
-
-  if (!message.toolCalls || message.toolCalls.length === 0) {
-    return null;
-  }
-
+export function LensToolCallsView({ calls }: LensToolCallsViewProps) {
+  if (calls.length === 0) return null;
   return (
-    <>
-      {message.toolCalls.map((toolCall) => {
-        const toolMessage = messages.find(
-          (m) => m.role === "tool" && m.toolCallId === toolCall.id,
-        ) as ToolMessage | undefined;
-
-        return (
-          <React.Fragment key={toolCall.id}>
-            {renderToolCall({
-              toolCall,
-              toolMessage,
-            })}
-          </React.Fragment>
-        );
-      })}
-    </>
+    <ToolCallGroupRow
+      calls={calls}
+      open
+      openCalls={new Set(calls.map((call) => call.id))}
+      rawCalls={new Set()}
+      onOpenChange={() => {}}
+      onCallOpenChange={() => {}}
+      onCallRawChange={() => {}}
+    />
   );
 }
-
-export default CopilotChatToolCallsView;

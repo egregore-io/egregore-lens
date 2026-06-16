@@ -1,0 +1,45 @@
+.lens-copilot {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto auto;
+  min-height: 0;
+  height: 100%;
+}
+
+.lens-copilot__messages {
+  min-height: 0;
+  overflow: auto;
+  padding-block-start: calc(24px + var(--lens-copilot-top-occlusion, 0px));
+  padding-inline: 24px;
+  padding-block-end: calc(24px + var(--lens-copilot-bottom-occlusion, 0px));
+}
+
+.lens-copilot__turn + .lens-copilot__turn {
+  margin-block-start: 12px;
+}
+
+.lens-copilot__suggestions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 16px;
+}
+
+.lens-copilot__suggestion {
+  border: 1px solid var(--lens-border-subtle);
+  border-radius: 6px;
+  background: var(--lens-surface-raised);
+  color: var(--lens-text-primary);
+  padding: 4px 8px;
+}
+
+.lens-copilot__input {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+  padding: 12px 16px;
+}
+
+.lens-copilot__input textarea {
+  min-height: 44px;
+  resize: vertical;
+}

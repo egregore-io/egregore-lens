@@ -13,6 +13,15 @@
   padding-block-end: calc(24px + var(--lens-copilot-bottom-occlusion, 0px));
 }
 
+/* Center the transcript in a reading column instead of letting it span the
+   whole pane — parity with CodexChatHistory's .lens-chat-column. The
+   contentWidth passed to renderCodexTurn is measured from this element. */
+.lens-copilot__column {
+  inline-size: 100%;
+  max-inline-size: var(--lens-chat-max-width);
+  margin-inline: auto;
+}
+
 .lens-copilot__turn + .lens-copilot__turn {
   margin-block-start: 12px;
 }

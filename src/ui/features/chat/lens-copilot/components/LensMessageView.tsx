@@ -24,7 +24,6 @@ export type LensMessageViewProps = {
 };
 
 const STICK_TO_BOTTOM_PX = 120;
-const CONTENT_WIDTH_INSET_PX = 48;
 const MIN_CONTENT_WIDTH_PX = 320;
 
 export function LensMessageView({
@@ -77,19 +76,17 @@ export function LensMessageView({
   }, [scrollEl, virtualize, turns.length]);
 
   // Responsive content width for renderCodexTurn (parity with CodexChatHistory,
-  // which measures rather than hard-coding a width).
+  // which measures its reading column, not the full scroll pane). Measuring the
+  // centered column makes renderCodexTurn lay out at the width the user sees
+  // instead of stretching turns to span the whole pane.
   useEffect(() => {
-    if (!scrollEl) return;
+    const column = contentRef.current;
+    if (!scrollEl || !column) return;
     const measure = () =>
-      setContentWidth(
-        Math.max(
-          MIN_CONTENT_WIDTH_PX,
-          scrollEl.clientWidth - CONTENT_WIDTH_INSET_PX,
-        ),
-      );
+      setContentWidth(Math.max(MIN_CONTENT_WIDTH_PX, column.clientWidth));
     measure();
     const observer = new ResizeObserver(measure);
-    observer.observe(scrollEl);
+    observer.observe(column);
     return () => observer.disconnect();
   }, [scrollEl]);
 
@@ -198,6 +195,7 @@ export function LensMessageView({
     >
       <div
         ref={contentRef}
+        className="lens-copilot__column"
         style={
           virtualize
             ? {

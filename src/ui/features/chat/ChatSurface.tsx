@@ -3,9 +3,7 @@ import { PanelSurface } from "@/ui/design/patterns";
 import { Button } from "@/ui/design/primitives";
 import { useChatPort } from "@/stores/session/sessions";
 import type { PaneContributionRenderProps } from "@/ui/workbench/protocol";
-import { CodexChatHistory } from "./CodexChatHistory";
-import { LensCopilotChat } from "./copilot/CopilotProvider";
-import { aguiChatEnabled } from "@/runtime/agui/flag";
+import { LensChatHistory, chatPortToContract } from "./lens-copilot";
 import { useConciergeWikiMarkdown } from "./conciergeWikiLinks";
 import { Composer } from "./composer/Composer";
 import { ControlRequestDock } from "./ControlRequests";
@@ -23,6 +21,7 @@ import "./chat-shell.css";
 export function ChatSurface({
   active = true,
   pane,
+  paneId,
 }: Partial<PaneContributionRenderProps> = {}) {
   const chat = useChatPort();
   const {
@@ -93,6 +92,11 @@ export function ChatSurface({
   // means focusing another pane can't swap a running turn out from under this one
   // (the "stops on click-out" bug). Falls back to the global for single-pane / no-pane.
   const paneSessionId = pane?.sessionId ?? chat.sessionId;
+  const lensChatContract = chatPortToContract(chat, {
+    chatId: paneId ?? paneSessionId ?? "chat",
+    scope: "primary",
+    surfaceId: paneId,
+  });
 
   // Header occlusion follows the workbench chrome contract; surrounding pane
   // chrome remains owned by the generic workbench layout.
@@ -104,10 +108,8 @@ export function ChatSurface({
           className="lens-chat-shell-overseer-ring u-absolute u-inset-0"
         />
       ) : null}
-      {aguiChatEnabled() && paneSessionId ? (
-        <LensCopilotChat sessionId={paneSessionId} />
-      ) : (
-        <CodexChatHistory
+      {paneSessionId == null || chat.sessionId === paneSessionId ? (
+        <LensChatHistory
           assistantMarkdownComponents={
             conciergeWikiMarkdown.assistantMarkdownComponents
           }
@@ -115,7 +117,17 @@ export function ChatSurface({
             conciergeWikiMarkdown.assistantMarkdownTransform
           }
           bottomOcclusionPx={bottomOcclusionPx}
+          className="lens-chat-shell-history"
+          contract={lensChatContract}
+          showComposer={false}
+          surfaceId={paneId}
           topOcclusionPx={topOcclusionPx}
+        />
+      ) : (
+        <div
+          className="lens-chat-shell-history"
+          data-lens-chat-binding
+          aria-busy="true"
         />
       )}
       {chatHydrationStatus === "pact" ? (
@@ -160,7 +172,7 @@ export function ChatSurface({
                 Back to main session
               </Button>
             </div>
-          ) : aguiChatEnabled() && chat.sessionId ? null : (
+          ) : (
             <Composer />
           )}
           <BottomStatusBar />

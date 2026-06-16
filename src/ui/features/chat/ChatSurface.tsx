@@ -97,6 +97,12 @@ export function ChatSurface({
     scope: "primary",
     surfaceId: paneId,
   });
+  // The global ChatPort may still point at another session until this pane's
+  // selectSession catches up. Gate BOTH the transcript and the composer on the
+  // port being bound to this pane, so a pane can never render — or send into —
+  // another pane's session during a switch race.
+  const sessionBound =
+    paneSessionId == null || chat.sessionId === paneSessionId;
 
   // Header occlusion follows the workbench chrome contract; surrounding pane
   // chrome remains owned by the generic workbench layout.
@@ -108,7 +114,7 @@ export function ChatSurface({
           className="lens-chat-shell-overseer-ring u-absolute u-inset-0"
         />
       ) : null}
-      {paneSessionId == null || chat.sessionId === paneSessionId ? (
+      {sessionBound ? (
         <LensChatHistory
           assistantMarkdownComponents={
             conciergeWikiMarkdown.assistantMarkdownComponents
@@ -172,9 +178,9 @@ export function ChatSurface({
                 Back to main session
               </Button>
             </div>
-          ) : (
+          ) : sessionBound ? (
             <Composer />
-          )}
+          ) : null}
           <BottomStatusBar />
         </div>
       </div>

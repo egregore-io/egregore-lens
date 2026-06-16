@@ -2,6 +2,7 @@ import type { ChatStreamRow, ToolCallChip } from "@/lib/types";
 import type { ChatContract } from "@/ui/workbench/contracts";
 import type { ChatInput, ReadonlyBranchView } from "@/ports";
 import { nearestSnapshotForMessage } from "@/ui/features/chat/history/turnBuilder";
+import { requestPaneActivation } from "@/ui/workbench/routing";
 
 export type LensSuggestion = {
   id: string;
@@ -69,7 +70,11 @@ export function chatContractToViewModel(
         await history.editMessage(messageOrdinal, messageId, content);
       }
     },
-    inspectAuxiliary: async () => {},
+    inspectAuxiliary: async () => {
+      // Open the auxiliary lane on the right — parity with the legacy
+      // CodexChatHistory onInspectAuxiliary handler.
+      requestPaneActivation("aux_lane", { slot: "right" });
+    },
     submit: contract.core.composer.submit,
     submitText: (text) => contract.core.composer.submit({ text, mode: contract.core.composer.mode }),
     undoFromMessage: async (messageOrdinal) => {

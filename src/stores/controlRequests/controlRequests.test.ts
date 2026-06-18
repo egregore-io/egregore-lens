@@ -9,13 +9,13 @@ import {
 
 const BASE_REQUEST = {
   kind: "control.request",
-  purpose: "tool_task_wait",
+  purpose: "task_wait",
   request_id: "req-1",
   target_id: "task-1",
   audience: "both",
   status: "active",
   metadata: { tool_name: "shell", task_id: "task-1" },
-  allowed_actions: ["wait", "background", "kill"],
+  allowed_actions: ["wait", "read", "background", "cancel"],
   instructions: "shell has been running for 30s",
   session_id: "session-1",
 };
@@ -26,14 +26,14 @@ describe("upsertControlRequest", () => {
     expect(entries).toHaveLength(1);
     const entry = entries[0]!;
     expect(entry.requestId).toBe("req-1");
-    expect(entry.key).toBe("tool_task_wait:task-1");
-    expect(entry.allowedActions).toEqual(["wait", "background", "kill"]);
+    expect(entry.key).toBe("task_wait:task-1");
+    expect(entry.allowedActions).toEqual(["wait", "read", "background", "cancel"]);
     expect(entry.sessionId).toBe("session-1");
     expect(entry.resolution).toBeNull();
   });
 
   it("replaces a re-raised request for the same (purpose, target)", () => {
-    // tool_task_wait re-raises on a cadence with a NEW request_id.
+    // task_wait re-raises on a cadence with a NEW request_id.
     const first = upsertControlRequest([], BASE_REQUEST, 1_000);
     const second = upsertControlRequest(
       first,
@@ -52,6 +52,24 @@ describe("upsertControlRequest", () => {
       1_500,
     );
     expect(second).toHaveLength(2);
+  });
+
+  it("keeps audience=both task_wait requests with their live output_tail", () => {
+    // The running-task card: task_wait is minted audience="both" so the user
+    // sees it while the model answers it; the peek rides in output_tail.
+    const entries = upsertControlRequest(
+      [],
+      {
+        ...BASE_REQUEST,
+        purpose: "task_wait",
+        audience: "both",
+        metadata: { command: "sleep 50", output_tail: "line 1\nline 2" },
+      },
+      1_000,
+    );
+    expect(entries).toHaveLength(1);
+    expect(entries[0]!.purpose).toBe("task_wait");
+    expect(entries[0]!.metadata.output_tail).toBe("line 1\nline 2");
   });
 
   it("ignores model-audience requests and payloads without request ids", () => {
@@ -96,7 +114,7 @@ describe("applyControlResolution", () => {
     );
     entries = applyControlResolution(
       entries,
-      { request_id: "req-1", action: "kill", source: "agent:main", success: true },
+      { request_id: "req-1", action: "cancel", source: "agent:main", success: true },
       3_000,
     );
     expect(entries[0]!.resolution!.action).toBe("wait");
@@ -128,7 +146,7 @@ describe("pruneResolvedEntries", () => {
     );
     entries = applyControlResolution(
       entries,
-      { request_id: "req-1", action: "kill", success: true },
+      { request_id: "req-1", action: "cancel", success: true },
       2_000,
     );
     const pruned = pruneResolvedEntries(entries, 2_000 + 10_000, 6_000);

@@ -10,7 +10,6 @@ import { useLensRuntime } from "@/runtime";
 import {
   respondToControlRequest,
   useControlRequests,
-  useControlRequestChannels,
   type ControlRequestEntry,
 } from "@/stores/controlRequests/controlRequests";
 import { useChatPort } from "@/stores/session/sessions";
@@ -25,6 +24,10 @@ import {
 function metadataPreview(entry: ControlRequestEntry): string | null {
   const output = entry.metadata["output"];
   if (typeof output === "string" && output.trim()) return output;
+  // Live peek for a still-running task (task_wait), refreshed each
+  // time the request re-raises — the running-task equivalent of "output".
+  const tail = entry.metadata["output_tail"];
+  if (typeof tail === "string" && tail.trim()) return tail;
   const note = entry.metadata["custom_note"];
   if (typeof note === "string" && note.trim()) return note;
   return null;
@@ -36,11 +39,11 @@ export function ControlRequestCard({ entry }: { entry: ControlRequestEntry }) {
   const resolution = entry.resolution;
   return (
     <div className="lens-chat-shell-control-card u-p-3">
-      <div className="lens-chat-shell-control-header u-row u-gap-2">
+      <div className="lens-chat-shell-control-header">
         <span className="lens-chat-shell-control-kicker">
           {controlRequestKicker(entry)}
         </span>
-        <span className="lens-chat-shell-control-title u-truncate">
+        <span className="lens-chat-shell-control-title">
           {controlRequestTitle(entry)}
         </span>
       </div>
@@ -115,7 +118,8 @@ export function ControlRequestDock() {
 /** App-level host: installs the channel subscriptions and renders requests
  * belonging to non-focused sessions as a fixed overlay stack. */
 export function ControlRequestsHost() {
-  useControlRequestChannels();
+  // Ingestion is installed app-wide by `useGlobalAguiBridge` (control.* facts ride
+  // the global agui channel); this host only renders cards for other sessions.
   const { sessionId } = useChatPort();
   const background = useControlRequests().filter(
     (entry) => entry.sessionId !== null && entry.sessionId !== sessionId,

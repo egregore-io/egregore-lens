@@ -162,6 +162,7 @@ export function CommandPalette() {
 
   return (
     <div
+      data-testid="palette-overlay"
       className="lens-shell-palette-overlay"
       onPointerDown={(event) => {
         if (event.target === event.currentTarget) close();
@@ -185,6 +186,7 @@ export function CommandPalette() {
             ref={inputRef}
             value={query}
             placeholder="Type a command, profile, or session name…"
+            data-testid="palette-input"
             className="lens-shell-palette-input"
             onChange={(event) => {
               setQuery(event.target.value);
@@ -211,7 +213,7 @@ export function CommandPalette() {
         </div>
         <div ref={listRef} className="lens-shell-palette-list">
           {commands.length === 0 ? (
-            <p className="lens-shell-palette-empty">
+            <p data-testid="palette-empty" className="lens-shell-palette-empty">
               No matching commands.
             </p>
           ) : (
@@ -220,6 +222,7 @@ export function CommandPalette() {
                 key={command.id}
                 type="button"
                 data-active={index === activeIndex ? "true" : "false"}
+                data-testid="palette-item"
                 className="lens-shell-palette-item"
                 onPointerMove={() => setActiveIndex(index)}
                 onClick={() => runCommand(command)}

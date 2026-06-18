@@ -10,6 +10,9 @@ import "./styles.css";
 // emitted by rehype-highlight inside chat and file viewer markdown.
 import "highlight.js/styles/github-dark.css";
 import "katex/dist/katex.min.css";
+import { installInteractionLogging } from "@/lib/interactionLog";
+
+installInteractionLogging();
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>

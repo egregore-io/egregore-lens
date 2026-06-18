@@ -17,9 +17,11 @@ import {
   createTauriPythonRuntime,
   createTestRuntime,
 } from "@/runtime";
+import { createAppTestRuntime } from "@/runtime/implementations/appTestRuntime";
 
 const lensRuntime = createTauriPythonRuntime();
 const testRuntime = createTestRuntime();
+const appTestRuntime = createAppTestRuntime();
 
 export default function App() {
   const search =
@@ -39,6 +41,24 @@ export default function App() {
 
   if (search?.get("aux-lane-smoke") === "1") {
     return <AuxLaneSmokeHarness />;
+  }
+
+  if (search?.get("app-test") === "1") {
+    return (
+      <LensRuntimeProvider runtime={appTestRuntime}>
+        <WorkbenchEngineProvider>
+          <WindowStoreProvider>
+            <SessionStoreProvider>
+              <TooltipProvider>
+                <WorkbenchShell />
+                <ControlRequestsHost />
+                <ToastHost />
+              </TooltipProvider>
+            </SessionStoreProvider>
+          </WindowStoreProvider>
+        </WorkbenchEngineProvider>
+      </LensRuntimeProvider>
+    );
   }
 
   return (

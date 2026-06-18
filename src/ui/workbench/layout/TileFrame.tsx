@@ -64,6 +64,7 @@ export function TileFrame({
       className={cn("lens-tile-frame", active && "lens-tile-frame-active")}
       data-region-controls={chrome?.controls}
       data-surface-kind={surface.kind}
+      data-surface-id={surface.id}
       style={chrome?.styleVars as CSSProperties | undefined}
       onMouseDownCapture={handleMouseDownCapture}
     >
@@ -83,6 +84,7 @@ export function TileFrame({
                 className="lens-tile-frame-action"
                 title="Split right"
                 aria-label="Split right"
+                data-testid="tile-split-right"
                 onClick={() => onSplit("row")}
               >
                 <Columns2 className="lens-layout-action-icon" />
@@ -92,6 +94,7 @@ export function TileFrame({
                 className="lens-tile-frame-action"
                 title="Split down"
                 aria-label="Split down"
+                data-testid="tile-split-down"
                 onClick={() => onSplit("column")}
               >
                 <Rows2 className="lens-layout-action-icon" />
@@ -104,6 +107,7 @@ export function TileFrame({
               className="lens-tile-frame-action"
               title="Restore surface"
               aria-label={`Restore ${surface.title}`}
+              data-testid="tile-restore"
               onClick={onRestore}
             >
               <Minimize2 className="lens-layout-action-icon" />
@@ -114,6 +118,7 @@ export function TileFrame({
               className="lens-tile-frame-action"
               title="Maximize surface"
               aria-label={`Maximize ${surface.title}`}
+              data-testid="tile-maximize"
               onClick={onMaximize}
             >
               <Maximize2 className="lens-layout-action-icon" />
@@ -147,6 +152,7 @@ export function TileFrame({
               className="lens-tile-frame-action lens-tile-frame-action-close"
               title="Close surface"
               aria-label={`Close ${surface.title}`}
+              data-testid="tile-close"
               onClick={onClose}
             >
               <X className="lens-layout-action-icon" />

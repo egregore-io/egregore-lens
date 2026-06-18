@@ -1,0 +1,41 @@
+# Frontend test gate: typecheck + unit (vitest) + backend-free Playwright app suite.
+# Enforces the standing rule that interactive elements ship with a behavior test.
+#
+# KNOWN BLOCKER (resolve before this can run in CI): package.json has local
+# file: deps that do NOT exist in a clean checkout —
+#   "@chenglou/pretext": "file:../Research/pretext"
+#   "react-pretext":     "file:../../tests/react-pretext"
+# so `npm ci` fails in CI until those are vendored into the repo or published.
+# Until then the gate runs locally via `npm run test:ci`. Once the file: deps are
+# resolved, this workflow runs as-is (no further changes needed).
+name: test
+
+on:
+  pull_request:
+  push:
+    branches: [main, release]
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  frontend:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Install Playwright chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: Typecheck + unit + app behavior suite
+        run: npm run test:ci

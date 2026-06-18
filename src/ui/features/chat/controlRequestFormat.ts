@@ -28,17 +28,28 @@ function meta(entry: ControlRequestEntry, key: string): string | null {
 }
 
 const PURPOSE_FORMATS: Record<string, ControlPurposeFormat> = {
-  shell_task_wait: {
-    kicker: "shell task",
+  // ONE generic still-running envelope for every deferred task — shell command
+  // or plain tool alike (egregore's runtime `task_wait`, the mirror of
+  // `task_complete`). The category rides in metadata: `command` (shell) or
+  // `tool_name` (tool); `elapsed_seconds` / `cwd` / `output_tail` when present.
+  task_wait: {
+    kicker: "running task",
     title: (entry) => {
-      const command = meta(entry, "command");
-      return command ? `Still running: ${command}` : "Shell task still running";
+      const what = meta(entry, "command") ?? meta(entry, "tool_name");
+      return what ? `Still running: ${what}` : "Task still running";
     },
     detail: (entry) => {
-      const elapsed = meta(entry, "elapsed_seconds");
+      const raw = entry.metadata["elapsed_seconds"];
+      const seconds =
+        typeof raw === "number"
+          ? raw
+          : typeof raw === "string"
+            ? Number(raw)
+            : NaN;
+      const elapsed = Number.isFinite(seconds) ? Math.round(seconds) : null;
       const cwd = meta(entry, "cwd");
       const parts = [
-        elapsed ? `${elapsed}s elapsed` : null,
+        elapsed !== null ? `${elapsed}s elapsed` : null,
         cwd ? `in ${cwd}` : null,
       ].filter(Boolean);
       return parts.length ? parts.join(" · ") : null;
@@ -48,22 +59,6 @@ const PURPOSE_FORMATS: Record<string, ControlPurposeFormat> = {
       read: { label: "Peek at output" },
       background: { label: "Move to background" },
       cancel: { label: "Cancel task", tone: "danger" },
-    },
-  },
-  tool_task_wait: {
-    kicker: "tool call",
-    title: (entry) => {
-      const tool = meta(entry, "tool_name");
-      return tool ? `${tool} is running long` : "Tool call running long";
-    },
-    detail: (entry) => {
-      const timeout = meta(entry, "timeout_seconds");
-      return timeout ? `waited ${timeout}s` : null;
-    },
-    actions: {
-      wait: { label: "Keep waiting" },
-      background: { label: "Move to background" },
-      kill: { label: "Kill task", tone: "danger" },
     },
   },
   task_complete: {

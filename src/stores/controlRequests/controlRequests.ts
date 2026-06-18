@@ -1,18 +1,17 @@
 // Control-request store: decision cards raised by egregore's system_control
-// scaffold, forwarded by the bridge on the `control-request` /
-// `control-resolved` channels (see lens/protocol.py + src/lib/protocol.ts).
+// scaffold. The python bus relay forwards `control.request` / `control.resolved`
+// facts as CUSTOM events on the global `agui` channel; `useGlobalAguiBridge`
+// decodes them via `decodeRuntimeEvent` and calls `ingestControlRequest` /
+// `ingestControlResolved` here. This module owns the store + the pure reducers,
+// not the transport.
 //
 // The reducers are pure so dedupe/resolution semantics are unit-testable;
 // the module-level store is thin glue. Dedupe is by (purpose, target_id):
-// tool_task_wait re-raises on a cadence with a NEW request_id for the same
+// task_wait re-raises on a cadence with a NEW request_id for the same
 // task, and the newest request must replace the stale card.
 
-import { useEffect, useSyncExternalStore } from "react";
-import { useLensRuntime, type LensRuntimeContract } from "@/runtime";
-import {
-  CONTROL_REQUEST_CHANNEL,
-  CONTROL_RESOLVED_CHANNEL,
-} from "@/lib/protocol";
+import { useSyncExternalStore } from "react";
+import { type LensRuntimeContract } from "@/runtime";
 
 export const RESOLVED_CARD_TTL_MS = 6_000;
 
@@ -206,34 +205,4 @@ export function useControlRequests(): ControlRequestEntry[] {
     getControlRequestsSnapshot,
     getControlRequestsSnapshot,
   );
-}
-
-/** Install the channel subscriptions once, at app level. */
-export function useControlRequestChannels() {
-  const runtime = useLensRuntime();
-  useEffect(() => {
-    let disposed = false;
-    const disposers: Array<() => void> = [];
-    const listen = async () => {
-      const onRequest = await runtime.events.listen<Record<string, unknown>>(
-        CONTROL_REQUEST_CHANNEL,
-        ingestControlRequest,
-      );
-      const onResolved = await runtime.events.listen<Record<string, unknown>>(
-        CONTROL_RESOLVED_CHANNEL,
-        ingestControlResolved,
-      );
-      if (disposed) {
-        onRequest();
-        onResolved();
-        return;
-      }
-      disposers.push(onRequest, onResolved);
-    };
-    void listen();
-    return () => {
-      disposed = true;
-      disposers.forEach((dispose) => dispose());
-    };
-  }, [runtime]);
 }

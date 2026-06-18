@@ -1,12 +1,11 @@
 # Frontend test gate: typecheck + unit (vitest) + backend-free Playwright app suite.
 # Enforces the standing rule that interactive elements ship with a behavior test.
 #
-# KNOWN BLOCKER (resolve before this can run in CI): package.json has local
-# file: deps that do NOT exist in a clean checkout —
+# KNOWN BLOCKER (resolve before this can run in CI): package.json has a local
+# file: dep that does NOT exist in a clean checkout —
 #   "@chenglou/pretext": "file:../Research/pretext"
-#   "react-pretext":     "file:../../tests/react-pretext"
-# so `npm ci` fails in CI until those are vendored into the repo or published.
-# Until then the gate runs locally via `npm run test:ci`. Once the file: deps are
+# so `npm ci` fails in CI until it is vendored into the repo or published.
+# Until then the gate runs locally via `npm run test:ci`. Once that file: dep is
 # resolved, this workflow runs as-is (no further changes needed).
 name: test
 

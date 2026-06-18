@@ -28,7 +28,6 @@ export default defineConfig(async () => ({
       allow: [
         path.resolve(__dirname),
         path.resolve(__dirname, "../Research/pretext"),
-        path.resolve(__dirname, "../../tests/react-pretext"),
       ],
     },
     watch: {

@@ -64,6 +64,15 @@ function defaultActionItems(): LensRuntimeContract["actionItems"] {
   } as unknown) as LensRuntimeContract["actionItems"];
 }
 
+function defaultThemes(): LensRuntimeContract["themes"] {
+  return ({
+    list: async () => ({ themes: [], snippets: [], root: "" }),
+    readThemeCss: async () => "",
+    readSnippetCss: async () => "",
+    openFolder: async () => "",
+  } as unknown) as LensRuntimeContract["themes"];
+}
+
 export interface AppTestRuntimeOverrides {
   sessions?: Partial<LensRuntimeContract["sessions"]>;
   profiles?: Partial<LensRuntimeContract["profiles"]>;
@@ -71,6 +80,7 @@ export interface AppTestRuntimeOverrides {
   scaffolds?: Partial<LensRuntimeContract["scaffolds"]>;
   projects?: Partial<LensRuntimeContract["projects"]>;
   actionItems?: Partial<LensRuntimeContract["actionItems"]>;
+  themes?: Partial<LensRuntimeContract["themes"]>;
 }
 
 export function createAppTestRuntime(
@@ -84,5 +94,6 @@ export function createAppTestRuntime(
     scaffolds: { ...defaultScaffolds(), ...(overrides.scaffolds ?? {}) },
     projects: { ...defaultProjects(), ...(overrides.projects ?? {}) },
     actionItems: { ...defaultActionItems(), ...(overrides.actionItems ?? {}) },
+    themes: { ...defaultThemes(), ...(overrides.themes ?? {}) },
   });
 }

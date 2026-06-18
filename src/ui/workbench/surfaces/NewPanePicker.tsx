@@ -15,6 +15,11 @@ import "./new-pane-picker.css";
 // Blank-canvas surface opened by the side tab bar's "+": pick what this
 // pane becomes. Every card maps to a REAL surface kind — no dead options
 // (PRODUCT.md bans affordances that don't connect to capability).
+const PICKER_TESTIDS: Partial<Record<SurfaceKind, string>> = {
+  explorer: "newpane-files",
+  events: "newpane-notes",
+};
+
 const PICKER_OPTIONS: Array<{
   kind: SurfaceKind;
   title: string;
@@ -63,6 +68,7 @@ export function NewPanePicker(props: PaneContributionRenderProps) {
             key={option.kind}
             type="button"
             className="lens-new-pane-card u-stack"
+            data-testid={PICKER_TESTIDS[option.kind]}
             onClick={() =>
               // props.paneId is the CONTRIBUTION id ("new_pane"); the layout
               // needs the surface instance id carried on the pane.

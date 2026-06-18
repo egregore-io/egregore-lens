@@ -53,12 +53,14 @@ export function HeaderIcon({
   disabled,
   onClick,
   active,
+  "data-testid": dataTestId,
 }: {
   children: ReactNode;
   title: string;
   disabled?: boolean;
   onClick?: () => void;
   active?: boolean;
+  "data-testid"?: string;
 }) {
   return (
     <IconButton
@@ -71,6 +73,7 @@ export function HeaderIcon({
       onClick={onClick}
       className="lens-header-button"
       data-active={active ? "true" : "false"}
+      data-testid={dataTestId}
     >
       {children}
     </IconButton>

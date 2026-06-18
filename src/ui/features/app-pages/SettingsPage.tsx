@@ -88,6 +88,7 @@ function SettingsNavigation({
           active={section === "appearance"}
           icon={<Palette style={{ width: 16, height: 16 }} />}
           label="Appearance"
+          testid="settings-nav-appearance"
           onClick={() => setSection("appearance")}
         />
         <SettingsNavItem
@@ -133,11 +134,13 @@ function SettingsNavItem({
   active,
   icon,
   label,
+  testid,
   onClick,
 }: {
   active: boolean;
   icon: ReactNode;
   label: string;
+  testid?: string;
   onClick: () => void;
 }) {
   return (
@@ -147,6 +150,7 @@ function SettingsNavItem({
       size="sm"
       onClick={onClick}
       data-active={active ? "true" : "false"}
+      data-testid={testid}
       className="lens-settings-nav-item"
     >
       {icon}

@@ -178,6 +178,7 @@ export function AppearancePage() {
             <ColorRow
               label="Accent"
               value={appearance.accent}
+              testid="appearance-accent-hex"
               onChange={(accent) => updateAppearance({ accent })}
             />
             <ColorRow
@@ -205,6 +206,7 @@ export function AppearancePage() {
             <ToggleRow
               label="Translucent sidebar"
               checked={appearance.translucentSidebar}
+              testid="appearance-translucent-toggle"
               onChange={(translucentSidebar) =>
                 updateAppearance({ translucentSidebar })
               }
@@ -264,6 +266,7 @@ export function AppearancePage() {
             type="button"
             variant="ghost"
             size="sm"
+            data-testid="appearance-reset"
             onClick={() => replaceAppearance(DEFAULT_APPEARANCE)}
           >
             <RotateCcw className="lens-settings-glyph-md" />
@@ -294,6 +297,7 @@ function ThemeChooser({
             onClick={() => onChange(option)}
             aria-pressed={value === option}
             className="lens-settings-theme-button"
+            data-testid={`appearance-theme-${option}`}
           >
             <Icon className="lens-settings-theme-button-icon" />
             <span>{label}</span>
@@ -424,10 +428,12 @@ function PresetSelect({
 function ColorRow({
   label,
   value,
+  testid,
   onChange,
 }: {
   label: string;
   value: string;
+  testid?: string;
   onChange: (value: string) => void;
 }) {
   const [draft, setDraft] = useState(value.toUpperCase());
@@ -452,6 +458,7 @@ function ColorRow({
         />
         <Input
           value={draft}
+          data-testid={testid}
           onChange={(event) => {
             const next = event.target.value.toUpperCase();
             setDraft(next);

@@ -108,12 +108,14 @@ export function ToggleRow({
   hint,
   checked,
   disabled,
+  testid,
   onChange,
 }: {
   label: string;
   hint?: string;
   checked: boolean;
   disabled?: boolean;
+  testid?: string;
   onChange: (value: boolean) => void;
 }) {
   return (
@@ -126,6 +128,7 @@ export function ToggleRow({
         disabled={disabled}
         onClick={() => onChange(!checked)}
         className="lens-settings-toggle"
+        data-testid={testid}
       >
         <span className="lens-settings-toggle-thumb" />
       </Button>

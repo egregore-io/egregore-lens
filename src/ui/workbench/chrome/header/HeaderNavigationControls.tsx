@@ -24,6 +24,7 @@ export function HeaderNavigationControls({
         title={railOpen ? "Hide sidebar" : "Show sidebar"}
         onClick={onToggleRail}
         active={railOpen}
+        data-testid="rail-toggle"
       >
         <RailToggleIcon open={railOpen} />
       </HeaderIcon>

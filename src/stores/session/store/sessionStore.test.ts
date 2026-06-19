@@ -1,7 +1,16 @@
 import { test, beforeEach } from "vitest";
 import assert from "node:assert/strict";
-import { useSessionStore } from "./sessionStore";
+import {
+  useSessionStore,
+  resolveActiveModelProvider,
+  type SessionModel,
+} from "./sessionStore";
 import { sessionManager } from "./sessionManager";
+
+const model = (provider: string | null): SessionModel => ({
+  provider,
+  reasoningEffort: "auto",
+});
 
 beforeEach(() => {
   useSessionStore.setState({ sessions: {}, currentSessionId: null });
@@ -48,4 +57,38 @@ test("close removes the slice", () => {
 test("patch on an unknown id creates the slice from empty", () => {
   sessionManager.patch("s5", { status: "error" });
   assert.equal(useSessionStore.getState().sessions.s5.status, "error");
+});
+
+// resolveActiveModelProvider — the effective model the chip shows + the agent uses.
+// A session-local override (Zustand cache) wins; without one, a new chat reverts
+// to the profile.
+
+test("resolveActiveModelProvider: a session-local override wins over the profile", () => {
+  assert.equal(
+    resolveActiveModelProvider(model("anthropic:claude"), "openai:gpt-4o"),
+    "anthropic:claude",
+  );
+});
+
+test("resolveActiveModelProvider: no override falls back to the profile (new chats revert)", () => {
+  assert.equal(resolveActiveModelProvider(null, "openai:gpt-4o"), "openai:gpt-4o");
+  assert.equal(resolveActiveModelProvider(model(null), "openai:gpt-4o"), "openai:gpt-4o");
+});
+
+test("resolveActiveModelProvider: null when neither session nor profile has a provider", () => {
+  assert.equal(resolveActiveModelProvider(null, null), null);
+  assert.equal(resolveActiveModelProvider(undefined, undefined), null);
+});
+
+test("a fresh session resolves to the profile; an overridden one resolves to its own model", () => {
+  sessionManager.open("new-chat");
+  const fresh = useSessionStore.getState().sessions["new-chat"];
+  assert.equal(resolveActiveModelProvider(fresh.model, "openai:gpt-4o"), "openai:gpt-4o");
+
+  sessionManager.setModel("new-chat", model("anthropic:claude"));
+  const overridden = useSessionStore.getState().sessions["new-chat"];
+  assert.equal(
+    resolveActiveModelProvider(overridden.model, "openai:gpt-4o"),
+    "anthropic:claude",
+  );
 });

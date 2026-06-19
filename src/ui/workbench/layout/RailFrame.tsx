@@ -1,6 +1,7 @@
 import type { CSSProperties, ReactNode } from "react";
 import type { RailContract } from "@/ui/workbench/contracts";
 import { cn } from "@/lib/utils";
+import { RegionErrorBoundary } from "./RegionErrorBoundary";
 
 export function RailFrame({
   children,
@@ -18,7 +19,11 @@ export function RailFrame({
       data-rail-id={contract.id}
       style={contract.chrome.region.styleVars as CSSProperties}
     >
-      {children}
+      {/* Contain a rail crash (e.g. the radix ScrollArea "Maximum update depth" loop) to the rail
+          so it can't white-screen the whole app. resetKey re-tries when the rail identity changes. */}
+      <RegionErrorBoundary label="Rail" resetKey={contract.id}>
+        {children}
+      </RegionErrorBoundary>
     </div>
   );
 }

@@ -49,3 +49,6 @@ prototypes/
 tmp/
 PRODUCT.md
 wishlist.md
+
+# Local Claude/agent session transcript dumps (keep on disk, never track)
+/documents/Fable/

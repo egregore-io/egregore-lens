@@ -1,20 +1,26 @@
 import { useState } from "react";
 import { useLayoutMax } from "@/stores/workbench/layout";
 import { useChatPort } from "@/stores/session/sessions";
-import { CodexChatHistory } from "./CodexChatHistory";
+import { LensChatHistory, chatPortToContract } from "./lens-copilot";
 import { AuxiliaryChatBar } from "./composer/AuxiliaryChatBar";
 import { ComposerInput } from "./composer/ComposerInput";
 
 // Floating chat overlay used when a non-center slot is maximized. The docked
-// chat panel is hidden, so this keeps the same Codex-shaped chat affordance
-// available at the bottom of the viewport.
+// chat panel is hidden, so this keeps the same chat affordance available at the
+// bottom of the viewport.
 
 export function FloatingChatOverlay() {
   const { maximized } = useLayoutMax();
-  const { readonlyBranchView } = useChatPort();
+  const chat = useChatPort();
   const [open, setOpen] = useState(false);
-  if (readonlyBranchView) return null;
+  if (chat.readonlyBranchView) return null;
   if (!maximized || maximized === "center") return null;
+
+  const contract = chatPortToContract(chat, {
+    chatId: "floating-overlay",
+    scope: "primary",
+    surfaceId: "floating-overlay",
+  });
 
   return (
     <div className="lens-chat-shell-floating-layer">
@@ -23,7 +29,7 @@ export function FloatingChatOverlay() {
           className="lens-floating-transcript lens-chat-shell-floating-transcript"
           data-open={open ? "true" : "false"}
         >
-          <CodexChatHistory compact />
+          <LensChatHistory contract={contract} showComposer={false} />
         </div>
 
         <AuxiliaryChatBar

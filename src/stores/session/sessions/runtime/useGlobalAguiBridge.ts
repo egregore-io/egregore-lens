@@ -1,21 +1,26 @@
 import { useEffect } from "react";
 import { nativeListen } from "@/runtime/transports/nativeEvents";
 import { GLOBAL_AGUI_CHANNEL, decodeAguiFrame } from "@/runtime/agui/types";
+import { decodeRuntimeEvent } from "@/runtime/agui/runtimeEvents";
+import {
+  ingestControlRequest,
+  ingestControlResolved,
+} from "@/stores/controlRequests/controlRequests";
 
 // App-level consumer for the GLOBAL `agui` channel.
 //
-// The backend routes change-notifications (`bridge_events.emit_change` → `sessions_changed`,
-// `projects_changed`, …) through the AG-UI seam as CUSTOM events on the GLOBAL `agui` channel —
-// NOT the per-session `agui:<id>` channel the native reader subscribes to. The CopilotKit
-// transport used to own the global-channel listen; deleting it left these app-level signals with
-// no consumer, so a freshly minted/renamed/archived session never told the rail to refresh.
+// The python bus relay forwards non-chat bus facts (control.*, sessions_changed,
+// …) as out-of-band CUSTOM events on the GLOBAL `agui` channel — NOT the
+// per-session `agui:<id>` channel the chat reader subscribes to. The CopilotKit
+// transport used to own the global-channel listen; deleting it left these signals
+// with no consumer (the rail stopped refreshing; control-request cards stopped
+// showing). This is the one global consumer, decoding via `decodeRuntimeEvent`
+// and fanning each typed `RuntimeEvent` to its domain. Mounted once.
 //
-// This translates each change-notification into the frontend's existing refresh signal (the rail
-// listens for `lens:sessions-refresh`). Mounted once. Extend the map as other domains grow a
-// window-event refresh listener (today only sessions does; profiles/projects/scaffolds refresh via
-// their own ports and are intentionally not bridged here yet).
+// `session.turn.*` telemetry rides the per-session channel and is handled there
+// (`applyTurnStatusEvent`), so it never reaches this switch.
 const CHANGE_REFRESH_EVENTS: Record<string, string> = {
-  sessions_changed: "lens:sessions-refresh",
+  "sessions.changed": "lens:sessions-refresh",
 };
 
 export function useGlobalAguiBridge(): void {
@@ -25,10 +30,23 @@ export function useGlobalAguiBridge(): void {
     void nativeListen<string>(GLOBAL_AGUI_CHANNEL, ({ payload }) => {
       if (cancelled) return;
       for (const event of decodeAguiFrame(payload)) {
-        const { type, name } = event as { type?: string; name?: string };
-        if (type !== "CUSTOM" || typeof name !== "string") continue;
-        const refreshEvent = CHANGE_REFRESH_EVENTS[name];
-        if (refreshEvent) window.dispatchEvent(new CustomEvent(refreshEvent));
+        const runtime = decodeRuntimeEvent(event);
+        if (runtime === null) continue;
+        switch (runtime.kind) {
+          case "control.request":
+            ingestControlRequest(runtime.payload);
+            break;
+          case "control.resolved":
+            ingestControlResolved(runtime.payload);
+            break;
+          case "sessions.changed": {
+            const refreshEvent = CHANGE_REFRESH_EVENTS[runtime.kind];
+            if (refreshEvent) window.dispatchEvent(new CustomEvent(refreshEvent));
+            break;
+          }
+          default:
+            break;
+        }
       }
     }).then((dispose) => {
       if (cancelled) dispose();

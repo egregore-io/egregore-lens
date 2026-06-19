@@ -19,6 +19,20 @@ import type { FileBlock, FileManagerState, ToolCallChip } from "@/lib/types";
 import { useChatPort } from "@/stores/session/sessions";
 import { useScaffoldPort } from "@/stores/ai/scaffolds";
 import type { PendingMessage } from "@/ports";
+import {
+  respondToControlRequest,
+  useControlRequests,
+  type ControlRequestEntry,
+} from "@/stores/controlRequests/controlRequests";
+import { useLensRuntime } from "@/runtime";
+import {
+  controlActionFormat,
+  controlRequestDetail,
+  controlRequestKicker,
+  controlRequestTitle,
+  selectVisibleControlRequestForSession,
+  userMayAnswerControlRequest,
+} from "../controlRequestFormat";
 
 interface AuxiliaryChatBarProps {
   className?: string;
@@ -36,11 +50,13 @@ export function AuxiliaryChatBar({
   onToggleTranscript,
 }: AuxiliaryChatBarProps) {
   const chat = useChatPort();
+  const { sessionId } = chat;
   const {
     inFlight,
     pendingMessages: pending,
     toolCalls,
   } = chat;
+  const runtime = useLensRuntime();
   const scaffolds = useScaffoldPort();
   const fm = scaffolds.getScaffold("file_manager");
   const fmState = fm?.state as FileManagerState | undefined;
@@ -66,7 +82,14 @@ export function AuxiliaryChatBar({
   const elapsed = useElapsed(inFlight);
   const [detailsOpen, setDetailsOpen] = useState(false);
 
+  const allControlRequests = useControlRequests();
+  const activeControlRequest: ControlRequestEntry | null = useMemo(
+    () => selectVisibleControlRequestForSession(allControlRequests, sessionId),
+    [allControlRequests, sessionId],
+  );
+
   const hasContent =
+    activeControlRequest !== null ||
     pending.length > 0 ||
     runningTerminals.length > 0 ||
     (showWorkingState && inFlight);
@@ -103,7 +126,14 @@ export function AuxiliaryChatBar({
 
   return (
     <div className={cn("lens-composer-auxbar", className)}>
-      {pending.length > 0 ? (
+      {activeControlRequest !== null ? (
+        <ControlRequestRow
+          entry={activeControlRequest}
+          onToggleTranscript={onToggleTranscript}
+          transcriptOpen={transcriptOpen}
+          runtime={runtime}
+        />
+      ) : pending.length > 0 ? (
         <div className="lens-composer-auxbar-queue u-stack">
           {pending.map((message) => (
             <QueuedMessageRow
@@ -208,6 +238,85 @@ export function AuxiliaryChatBar({
             runningTerminals={runningTerminals}
           />
         </div>
+      </div>
+    </div>
+  );
+}
+
+function ControlRequestRow({
+  entry,
+  onToggleTranscript,
+  transcriptOpen,
+  runtime,
+}: {
+  entry: ControlRequestEntry;
+  onToggleTranscript?: () => void;
+  transcriptOpen: boolean;
+  runtime: ReturnType<typeof useLensRuntime>;
+}) {
+  const kicker = controlRequestKicker(entry);
+  const title = controlRequestTitle(entry);
+  const detail = controlRequestDetail(entry);
+  const userMayAnswer = userMayAnswerControlRequest(entry);
+  return (
+    <div className="lens-composer-auxbar-primary u-row u-gap-2">
+      <div className="lens-composer-auxbar-control u-min-w-0 u-flex-1 u-row u-gap-2">
+        <span className="lens-composer-auxbar-control-kicker u-shrink-0">
+          {kicker}
+        </span>
+        <span className="lens-composer-auxbar-label u-min-w-0 u-truncate">
+          {title}
+        </span>
+        {detail && (
+          <span className="lens-composer-auxbar-meta">
+            {detail}
+          </span>
+        )}
+      </div>
+      <div className="lens-composer-auxbar-control-actions u-row u-shrink-0">
+        {userMayAnswer ? (
+          entry.allowedActions.map((action) => {
+            const fmt = controlActionFormat(entry, action);
+            return (
+              <Button
+                key={action}
+                type="button"
+                size="xs"
+                variant="ghost"
+                disabled={entry.answering}
+                className={cn(
+                  "lens-composer-auxbar-control-btn",
+                  fmt.tone === "danger" && "lens-composer-auxbar-control-btn-danger",
+                )}
+                onClick={() => {
+                  void respondToControlRequest(runtime, entry, action).catch(() => {});
+                }}
+              >
+                {fmt.label}
+              </Button>
+            );
+          })
+        ) : (
+          <span className="lens-composer-auxbar-meta u-shrink-0">
+            Agent will answer
+          </span>
+        )}
+        {onToggleTranscript && (
+          <IconButton
+            type="button"
+            onClick={onToggleTranscript}
+            variant="ghost"
+            size="icon-xs"
+            className="lens-composer-auxbar-icon-btn"
+            title={transcriptOpen ? "Hide transcript" : "Show transcript"}
+            aria-label="Toggle transcript"
+          >
+            <ChevronRight
+              className="lens-composer-icon lens-composer-auxbar-chevron"
+              data-open={transcriptOpen ? "true" : "false"}
+            />
+          </IconButton>
+        )}
       </div>
     </div>
   );

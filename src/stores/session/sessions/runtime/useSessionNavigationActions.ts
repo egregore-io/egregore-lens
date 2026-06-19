@@ -856,94 +856,34 @@ const setReasoningEffort = useCallback(
 
 const setModelProvider = useCallback(
   async (provider: string) => {
-    // Trace the whole model-change sync: chip → profile → live agent → session slice.
-    // ceteris paribus the chip shows the profile's model; a user change must update the
-    // profile AND the running agent AND the slice the chip reads, or they diverge.
+    const sid = sessionIdRef.current;
     logInteraction("chat", "model-change:requested", {
       from: activeProfileRef.current?.bundle.provider ?? null,
       to: provider,
-      sessionId: sessionIdRef.current,
+      sessionId: sid,
     });
-    let profile = activeProfileRef.current;
-    if (!sessionIdRef.current && draftProfileSyncRef.current) {
-      const syncedProfile = await draftProfileSyncRef.current;
-      if (syncedProfile) profile = syncedProfile;
-    }
-    if (!profile) {
-      logInteraction("chat", "model-change:skipped", {
-        reason: "no-active-profile",
-        to: provider,
-      });
-      return;
-    }
-    const bundle = profile.bundle;
-    const updated = await runtime.profiles.saveCurrentBundle({
-      name: bundle.name,
-      provider,
-      scaffold_profile_id: bundle.scaffold_profile_id,
-      instructions: bundle.instructions,
-      scaffolds: bundle.scaffolds,
-      scaffold_configs: bundle.scaffold_configs,
-      call_mode: bundle.call_mode,
-      agent_settings: {
-        ...bundle.agent_settings,
-        reasoning: false,
-        reasoning_effort: "auto",
-      },
-      profile_id: null,
-      session_id: sessionIdRef.current,
+    // Session-local model override, cached on the session slice (Zustand). The
+    // chip reads this (useChatPort); a NEW chat has no override and falls back to
+    // the profile, so the model reverts. The saved profile is NEVER mutated, and
+    // we no longer mint/apply a "current:" profile (that round-trip only errored).
+    // "__draft__" mirrors DRAFT_KEY so a pre-session change is cached + shown too.
+    sessionManager.patch(sid ?? "__draft__", {
+      model: { provider, reasoningEffort: "auto" },
     });
-    logInteraction("chat", "model-change:profile-saved", {
-      provider: updated.bundle.provider,
-      profileId: updated.profile_id,
-      sessionId: sessionIdRef.current,
-    });
-    setActiveProfile(updated);
-    activeProfileRef.current = updated;
-    const nextMode = normalizeSendMode(updated.bundle.call_mode);
-    setApiMode(nextMode);
-    apiModeRef.current = nextMode;
-    setProfiles((prev) => ensureActiveProfileMeta(prev, updated));
-    mountedRef.current = false;
-    // Phase 0 (session-store plan): push the new provider into the LIVE session agent.
-    // saveCurrentBundle only persists the profile; the AG-UI send path reuses the cached
-    // agent and ignores mountedRef, so without this the chip and the agent diverge.
-    // apply_profile reconfigures the running agent in place (no rebuild). Wrapped so a
-    // failed apply (e.g. the Phase-6 seam path, task #42) is logged and never aborts the
-    // slice sync below — otherwise the chip and the session source-of-truth would diverge.
-    if (updated.profile_id) {
-      logInteraction("chat", "model-change:apply:start", {
-        profileId: updated.profile_id,
-        provider: updated.bundle.provider,
-        sessionId: sessionIdRef.current,
-      });
-      try {
-        await runtime.profiles.apply(updated.profile_id, sessionIdRef.current);
-        logInteraction("chat", "model-change:apply:ok", {
-          profileId: updated.profile_id,
-          sessionId: sessionIdRef.current,
-        });
-      } catch (error) {
-        logInteraction("chat", "model-change:apply:error", {
-          profileId: updated.profile_id,
-          sessionId: sessionIdRef.current,
-          error: String(error),
-        });
-      }
-    }
-    // Phase 2 (session-store plan): write the new profile into the session slice (the
-    // source of truth the chip reads). Redundant with the Phase-1 mirror today; explicit
-    // for when the provider mirror is removed in Phase 5.
-    if (sessionIdRef.current) {
-      sessionManager.patch(sessionIdRef.current, {
-        profile: updated,
-        model: { provider, reasoningEffort: "auto" },
-      });
-      logInteraction("chat", "model-change:done", {
+    // Push the model into the RUNNING session agent so it takes effect now (no
+    // rebuild). No-op when no agent is mounted yet — a fresh chat mints from the
+    // create() provider. Wrapped so "no live agent" never aborts the cache write.
+    try {
+      await runtime.agents.updateSettings({ provider });
+      logInteraction("chat", "model-change:applied", { provider, sessionId: sid });
+    } catch (error) {
+      logInteraction("chat", "model-change:apply:skipped", {
         provider,
-        sessionId: sessionIdRef.current,
+        sessionId: sid,
+        error: String(error),
       });
     }
+    logInteraction("chat", "model-change:done", { provider, sessionId: sid });
   },
   [runtime],
 );

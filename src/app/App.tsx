@@ -6,6 +6,7 @@ import { WorkbenchShell } from "@/ui/workbench/chrome";
 import { NativePaneWindow } from "@/ui/workbench/chrome/NativePaneWindow";
 import { AuxLaneSmokeHarness } from "@/ui/workbench/AuxLaneSmokeHarness";
 import { TilingSmokeHarness } from "@/ui/workbench/TilingSmokeHarness";
+import { ChatSimHarness } from "@/app/ChatSimHarness";
 import { SessionStoreProvider } from "@/stores/session/sessions";
 import { WindowStoreProvider } from "@/stores/workbench/windows";
 import { WorkbenchEngineProvider } from "@/stores/workbench/engine";
@@ -17,9 +18,11 @@ import {
   createTauriPythonRuntime,
   createTestRuntime,
 } from "@/runtime";
+import { createAppTestRuntime } from "@/runtime/implementations/appTestRuntime";
 
 const lensRuntime = createTauriPythonRuntime();
 const testRuntime = createTestRuntime();
+const appTestRuntime = createAppTestRuntime();
 
 export default function App() {
   const search =
@@ -39,6 +42,29 @@ export default function App() {
 
   if (search?.get("aux-lane-smoke") === "1") {
     return <AuxLaneSmokeHarness />;
+  }
+
+  // Backend-free chat simulator: replays a PACT fixture into LensChatHistory.
+  if (search?.get("chat-sim") === "1") {
+    return <ChatSimHarness />;
+  }
+
+  if (search?.get("app-test") === "1") {
+    return (
+      <LensRuntimeProvider runtime={appTestRuntime}>
+        <WorkbenchEngineProvider>
+          <WindowStoreProvider>
+            <SessionStoreProvider>
+              <TooltipProvider>
+                <WorkbenchShell />
+                <ControlRequestsHost />
+                <ToastHost />
+              </TooltipProvider>
+            </SessionStoreProvider>
+          </WindowStoreProvider>
+        </WorkbenchEngineProvider>
+      </LensRuntimeProvider>
+    );
   }
 
   return (

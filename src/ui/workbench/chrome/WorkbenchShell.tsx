@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { AppHeader } from "./AppHeader";
 import { CommandPalette } from "./CommandPalette";
 import {
@@ -27,6 +27,7 @@ import { useChatPort } from "@/stores/session/sessions";
 import {
   defaultPaneIdForContribution,
   hasWorkbenchPane,
+  listWorkbenchPanes,
   type SurfaceInstance,
 } from "@/ui/workbench/protocol";
 
@@ -54,13 +55,35 @@ function WorkbenchShellContent({
   sessionTitle: string | null;
 }) {
   const windows = useWindowPort();
+  // Read the port through a ref so this guard only re-runs when the active pane id ACTUALLY
+  // changes — not on every window commit. useWindowPort() returns a fresh object each commit, and
+  // this effect calls focusPane (itself a commit); depending on `[windows]` re-ran the effect after
+  // its own focusPane, and when CHAT_PANE_ID couldn't satisfy the check (a bad layout — e.g. after a
+  // session fails to restore) it looped forever → "Maximum update depth" → black screen. Depending
+  // on the primitive activePaneId settles: once it's CHAT_PANE_ID the dep stops changing.
+  const windowsRef = useRef(windows);
+  windowsRef.current = windows;
+
+  // A stable signature of the current pane set (sorted ids). It changes only
+  // when panes are actually added/removed — e.g. a layout restore that drops the
+  // active pane while keeping a stale activePaneId — NOT on every window commit
+  // (useWindowPort returns a fresh object each commit) and NOT from focusPane
+  // (which only moves the active id, never the pane set). Including it in the
+  // deps lets the repair below fire on pane-set mutations the activePaneId dep
+  // alone would miss, without reintroducing the focusPane self-loop that
+  // depending on `[windows]` caused.
+  const paneSetKey = listWorkbenchPanes(windows)
+    .map((pane) => pane.id)
+    .sort()
+    .join("|");
 
   useEffect(() => {
+    const w = windowsRef.current;
     const activePaneIsMissing =
-      windows.activePaneId != null &&
-      !hasWorkbenchPane(windows, (pane) => pane.id === windows.activePaneId);
-    if (activePaneIsMissing) windows.focusPane(CHAT_PANE_ID);
-  }, [windows]);
+      w.activePaneId != null &&
+      !hasWorkbenchPane(w, (pane) => pane.id === w.activePaneId);
+    if (activePaneIsMissing) w.focusPane(CHAT_PANE_ID);
+  }, [windows.activePaneId, paneSetKey]);
 
   useEffect(() => registerTransientScrollbarState(), []);
 

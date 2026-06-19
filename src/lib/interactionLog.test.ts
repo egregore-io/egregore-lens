@@ -1,0 +1,24 @@
+// src/lib/interactionLog.test.ts
+import { test } from "vitest";
+import assert from "node:assert/strict";
+import { logInteraction, recentInteractions } from "./interactionLog";
+
+// This repo runs tests in the `node` environment (no jsdom — DOM-ish suites use
+// react-dom/server `renderToStaticMarkup`). So the DOM-dependent surface of the
+// recorder (installInteractionLogging's window listeners + window.__lensInteractions)
+// is proven by the Playwright app smoke in Task 2. Here we guard the PURE
+// rolling-history contract that needs no DOM.
+test("logInteraction records to the rolling history; recentInteractions reads it back newest-last", () => {
+  logInteraction("test", "alpha", { a: 1 });
+  logInteraction("test", "beta");
+  const recent = recentInteractions(5);
+
+  const alpha = recent.find((e) => e.category === "test" && e.message === "alpha");
+  assert.ok(alpha);
+  assert.deepEqual(alpha?.details, { a: 1 });
+
+  // newest entries land at the end of the rolling window.
+  const iAlpha = recent.findIndex((e) => e.message === "alpha");
+  const iBeta = recent.findIndex((e) => e.message === "beta");
+  assert.ok(iBeta > iAlpha);
+});

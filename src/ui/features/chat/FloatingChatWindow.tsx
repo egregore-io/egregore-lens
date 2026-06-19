@@ -23,7 +23,7 @@ import { useLensRuntime } from "@/runtime";
 import type { SessionMeta } from "@/ports";
 import { useChatPort } from "@/stores/session/sessions";
 import { useConciergeWikiMarkdown } from "./conciergeWikiLinks";
-import { CodexChatHistory } from "./CodexChatHistory";
+import { LensChatHistory, chatPortToContract } from "./lens-copilot";
 import { ComposerInput } from "./composer/ComposerInput";
 import type { FleetChatSessionTarget } from "./fleetChatEvents";
 
@@ -274,8 +274,13 @@ export function FloatingChatWindow({
           ) : null}
           <div className="lens-floating-chat-main">
             <div className="lens-floating-chat-body">
-              <CodexChatHistory
-                compact
+              <LensChatHistory
+                contract={chatPortToContract(chat, {
+                  chatId: `floating-window:${active.id}`,
+                  scope: "primary",
+                  surfaceId: `floating-window:${active.id}`,
+                })}
+                showComposer={false}
                 assistantMarkdownComponents={
                   conciergeWikiMarkdown.assistantMarkdownComponents
                 }

@@ -10,7 +10,7 @@ import { renderCodexTurn } from "@/ui/features/chat/history/CodexTurnRenderer";
 import {
   emptyToolLayoutState,
   updateToolLayoutSet,
-} from "@/ui/features/chat/history/layoutEstimates";
+} from "@/ui/features/chat/history/toolLayoutHelpers";
 import type { ToolLayoutState } from "@/ui/features/chat/history/types";
 import type { AssistantMarkdownComponents } from "@/ui/features/chat/rendering/xmlRenderers";
 import { chatRowsToRenderableTurns } from "../adapters/chatRowsToRenderableTurns";
@@ -40,8 +40,7 @@ export function LensMessageView({
   >(() => new Set());
   const [contentWidth, setContentWidth] = useState(720);
   // Pinned-to-bottom intent captured from scroll events BEFORE rows grow, so a
-  // large streaming chunk doesn't read a stale "far from bottom" height. Mirrors
-  // CodexChatHistory tracking stick state from scroll events, not post-layout.
+  // large streaming chunk doesn't read a stale "far from bottom" height.
   const pinnedRef = useRef(true);
   // The single inner content wrapper for both the flat and virtual paths; its
   // height growth is the stick-to-bottom signal (see the ResizeObserver below).
@@ -75,10 +74,9 @@ export function LensMessageView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [scrollEl, virtualize, turns.length]);
 
-  // Responsive content width for renderCodexTurn (parity with CodexChatHistory,
-  // which measures its reading column, not the full scroll pane). Measuring the
-  // centered column makes renderCodexTurn lay out at the width the user sees
-  // instead of stretching turns to span the whole pane.
+  // Responsive content width for renderCodexTurn — measure the centered reading
+  // column, not the full scroll pane, so turns lay out at the width the user sees
+  // instead of stretching to span the whole pane.
   useEffect(() => {
     const column = contentRef.current;
     if (!scrollEl || !column) return;

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import {
   ArrowUp,
   Brain,
@@ -32,6 +32,7 @@ import {
 import { ProviderLogo } from "@/ui/components/ProviderLogo";
 import type { ProviderUsageResult } from "@/ports";
 import type { ProviderGroup } from "@/lib/types";
+import { buildModelSearchIndex, selectModels } from "./modelPickerFilter";
 import { useProviderPort } from "@/stores/ai/providers";
 import { useChatPort } from "@/stores/session/sessions";
 import type { ReasoningEffort } from "@/ports";
@@ -302,13 +303,19 @@ function ChromeChip({
   );
 }
 
+// At most this many model rows render at once. The models.dev catalog is ~5k
+// offerings across ~150 providers; mounting them all in a Radix menu (no
+// virtualization) is what made picker search janky. Users narrow by typing.
+const MODEL_RESULT_CAP = 50;
+
 // Composer model pill. Profiles stay in the header/settings; this only
 // swaps the provider/model used by the current chat profile.
 function ModelChip() {
   const chat = useChatPort();
   const providerPort = useProviderPort();
   const { activeModel, activeProfile, inFlight } = chat;
-  const provider = activeProfile?.bundle.provider ?? null;
+  // Session-local model (Zustand cache) wins; falls back to the profile's model.
+  const provider = activeModel?.provider ?? activeProfile?.bundle.provider ?? null;
   const reasoningEffort = activeModel?.reasoningEffort ?? "auto";
   const label = provider ? formatModelLabel(provider) : "—";
   const [groups, setGroups] = useState<ProviderGroup[]>([]);
@@ -328,30 +335,22 @@ function ModelChip() {
     }
   };
 
-  const normalizedQuery = query.trim().toLowerCase();
-  const filteredGroups = useMemo(() => {
-    if (!normalizedQuery) return groups;
-    return groups
-      .map((group) => ({
-        ...group,
-        models: group.models.filter((model) =>
-          [
-            group.provider,
-            model.label,
-            model.id,
-          ]
-            .join(" ")
-            .toLowerCase()
-            .includes(normalizedQuery),
-        ),
-      }))
-      .filter((group) => group.models.length > 0);
-  }, [groups, normalizedQuery]);
+  // Filter against the DEFERRED query so the text input stays responsive while
+  // React re-renders the result list off the typing path.
+  const deferredQuery = useDeferredValue(query);
+  const normalizedQuery = deferredQuery.trim().toLowerCase();
+
+  // Precompute search keys once per catalog load; filter + cap on each keystroke.
+  // See modelPickerFilter — the cap is what keeps the picker fast (the full
+  // ~5k-offering catalog never mounts at once).
+  const searchIndex = useMemo(() => buildModelSearchIndex(groups), [groups]);
+  const { filteredGroups, totalMatches, shownMatches } = useMemo(
+    () => selectModels(searchIndex, normalizedQuery, MODEL_RESULT_CAP),
+    [searchIndex, normalizedQuery],
+  );
 
   const hasModels = groups.some((group) => group.models.length > 0);
-  const hasMatchingModels = filteredGroups.some(
-    (group) => group.models.length > 0,
-  );
+  const hasMatchingModels = totalMatches > 0;
 
   return (
     <DropdownMenu
@@ -423,6 +422,7 @@ function ModelChip() {
           <DropdownMenuItem disabled>No matching models</DropdownMenuItem>
         )}
         {!loading && hasMatchingModels && (
+          <>
           <div className="lens-composer-model-list u-scroll-y">
             {filteredGroups.map((group, groupIndex) => {
               if (group.models.length === 0) return null;
@@ -471,6 +471,12 @@ function ModelChip() {
               );
             })}
           </div>
+          {totalMatches > shownMatches && (
+            <DropdownMenuItem disabled>
+              Showing first {shownMatches} of {totalMatches} models. Type to narrow.
+            </DropdownMenuItem>
+          )}
+          </>
         )}
       </DropdownMenuContent>
     </DropdownMenu>

@@ -19,6 +19,7 @@ import {
   controlRequestDetail,
   controlRequestKicker,
   controlRequestTitle,
+  userMayAnswerControlRequest,
 } from "./controlRequestFormat";
 
 function metadataPreview(entry: ControlRequestEntry): string | null {
@@ -37,6 +38,10 @@ export function ControlRequestCard({ entry }: { entry: ControlRequestEntry }) {
   const runtime = useLensRuntime();
   const preview = metadataPreview(entry);
   const resolution = entry.resolution;
+  // `audience` is who may ANSWER, not who may see. Every request renders; the
+  // action buttons appear only when the user is an allowed answerer. audience
+  // "model" is observational here — the agent answers it.
+  const userMayAnswer = userMayAnswerControlRequest(entry);
   return (
     <div className="lens-chat-shell-control-card u-p-3">
       <div className="lens-chat-shell-control-header">
@@ -70,7 +75,7 @@ export function ControlRequestCard({ entry }: { entry: ControlRequestEntry }) {
               }`
             : resolution.note ?? "request is no longer active"}
         </div>
-      ) : (
+      ) : userMayAnswer ? (
         <div className="u-row u-wrap u-gap-2">
           {entry.allowedActions.map((action) => {
             const format = controlActionFormat(entry, action);
@@ -93,6 +98,12 @@ export function ControlRequestCard({ entry }: { entry: ControlRequestEntry }) {
               </Button>
             );
           })}
+        </div>
+      ) : (
+        <div className="lens-chat-shell-control-resolution">
+          {entry.allowedActions.length > 0
+            ? `The agent will answer this (${entry.allowedActions.join(" / ")})`
+            : "The agent will answer this"}
         </div>
       )}
     </div>

@@ -10,7 +10,10 @@ import { SessionRuntimeProvider } from "./runtime/SessionRuntimeProvider";
 import { useSessionRuntime } from "./runtime/sessionRuntimeContext";
 import type { WorkspaceContextValue } from "./runtime/types";
 import { ScaffoldStateProvider } from "@/stores/ai/scaffolds/scaffoldStateStore";
-import { useSessionStore as useSessionSliceStore } from "@/stores/session/store/sessionStore";
+import {
+  useSessionStore as useSessionSliceStore,
+  resolveActiveModelProvider,
+} from "@/stores/session/store/sessionStore";
 
 export type SessionStoreValue = WorkspaceContextValue;
 
@@ -37,10 +40,22 @@ export function useChatPort(): ChatPort {
       ? state.sessions[state.currentSessionId]?.profile ?? null
       : null,
   );
+  // Session-local model override (Zustand cache). A mid-chat model swap is stored
+  // on the session slice and WINS over the profile's provider. A fresh session has
+  // no override, so new chats fall back to the profile (the model reverts). The
+  // "__draft__" slot mirrors DRAFT_KEY so a pre-session change shows immediately.
+  const sliceModel = useSessionSliceStore((state) => {
+    const id = state.currentSessionId ?? "__draft__";
+    return state.sessions[id]?.model ?? null;
+  });
   const activeProfile = sliceProfile ?? session.activeProfile;
   const activeModel = activeProfile
     ? {
-        provider: activeProfile.bundle.provider,
+        // resolver returns string | null; the profile provider is guaranteed here
+        // (activeProfile is set), so coalesce to keep ModelSelection.provider a string.
+        provider:
+          resolveActiveModelProvider(sliceModel, activeProfile.bundle.provider) ??
+          activeProfile.bundle.provider,
         reasoningEffort: session.reasoningEffort,
       }
     : null;

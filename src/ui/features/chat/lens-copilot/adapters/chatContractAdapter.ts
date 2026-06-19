@@ -71,8 +71,7 @@ export function chatContractToViewModel(
       }
     },
     inspectAuxiliary: async () => {
-      // Open the auxiliary lane on the right — parity with the legacy
-      // CodexChatHistory onInspectAuxiliary handler.
+      // Open the auxiliary lane on the right.
       requestPaneActivation("aux_lane", { slot: "right" });
     },
     submit: contract.core.composer.submit,

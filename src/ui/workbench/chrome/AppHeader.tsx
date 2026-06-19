@@ -578,6 +578,7 @@ function HeaderEditorTabs({
           variant="ghost"
           size="icon-xs"
           className="lens-header-add-pane"
+          data-testid="header-add-pane"
           onClick={onAddPane}
         >
           <Plus className="lens-shell-glyph-sm" />

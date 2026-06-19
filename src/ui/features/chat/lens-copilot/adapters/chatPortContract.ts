@@ -64,7 +64,7 @@ export function chatPortToContract(
         queuedAgentContextRemovalCount: chat.queuedAgentContextRemovalCount,
         refreshContext: chat.refreshContext,
       },
-      controlRequests: unavailableCapability("control requests are rendered by ChatSurface dock"),
+      controlRequests: unavailableCapability("control requests are rendered by ControlRequestsHost and composer aux bar"),
       custom: [],
       history: {
         available: true,

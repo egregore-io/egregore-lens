@@ -3,7 +3,6 @@
   "src/stores/workbench/appChrome/settingsStore.tsx": 3,
   "src/stores/workbench/layout/layoutMaxStore.tsx": 1,
   "src/stores/workbench/windows/windowStore.tsx": 10,
-  "src/ui/components/PretextMarkdown.tsx": 12,
   "src/ui/design/patterns/frames/Toast.tsx": 1,
   "src/ui/design/patterns/layout/PanelSurface.tsx": 1,
   "src/ui/dev/DevInspector.tsx": 5,

@@ -1,0 +1,63 @@
+import type { ProviderGroup } from "@/lib/types";
+
+// Pure filter/cap logic for the composer model picker, extracted so it can be
+// unit-tested. The models.dev catalog is ~5k offerings across ~150 providers;
+// rendering them all in a Radix menu (no virtualization) made search janky, so
+// the picker filters against a precomputed key and renders at most a cap.
+
+export interface ModelSearchRow {
+  model: ProviderGroup["models"][number];
+  /** Lowercased "provider label id" — precomputed once so each keystroke is a
+   *  plain substring test, not a per-row array/join/lowercase. */
+  key: string;
+}
+
+export interface ModelSearchIndex {
+  group: ProviderGroup;
+  rows: ModelSearchRow[];
+}
+
+export function buildModelSearchIndex(groups: ProviderGroup[]): ModelSearchIndex[] {
+  return groups.map((group) => ({
+    group,
+    rows: group.models.map((model) => ({
+      model,
+      key: `${group.provider} ${model.label} ${model.id}`.toLowerCase(),
+    })),
+  }));
+}
+
+export interface ModelSelection {
+  /** Groups with their (capped) matching models, ready to render. */
+  filteredGroups: ProviderGroup[];
+  /** Total offerings that matched, BEFORE the cap (for "showing N of M"). */
+  totalMatches: number;
+  /** How many are actually included in filteredGroups (always <= cap). */
+  shownMatches: number;
+}
+
+// Filter `index` by a pre-normalized (trimmed + lowercased) query, then keep at
+// most `cap` matches FLAT across groups. An empty query matches everything and
+// is still capped — so opening the picker never mounts the whole catalog.
+export function selectModels(
+  index: ModelSearchIndex[],
+  normalizedQuery: string,
+  cap: number,
+): ModelSelection {
+  const filteredGroups: ProviderGroup[] = [];
+  let totalMatches = 0;
+  let shownMatches = 0;
+  for (const { group, rows } of index) {
+    const models: ProviderGroup["models"] = [];
+    for (const { model, key } of rows) {
+      if (normalizedQuery && !key.includes(normalizedQuery)) continue;
+      totalMatches += 1;
+      if (shownMatches < cap) {
+        models.push(model);
+        shownMatches += 1;
+      }
+    }
+    if (models.length > 0) filteredGroups.push({ ...group, models });
+  }
+  return { filteredGroups, totalMatches, shownMatches };
+}

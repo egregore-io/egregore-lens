@@ -1,0 +1,27 @@
+{
+  "name": "@chenglou/pretext",
+  "version": "0.0.6",
+  "description": "Fast, accurate & comprehensive text measurement & layout",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/chenglou/pretext.git"
+  },
+  "type": "module",
+  "main": "./dist/layout.js",
+  "types": "./dist/layout.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/layout.d.ts",
+      "import": "./dist/layout.js",
+      "default": "./dist/layout.js"
+    },
+    "./rich-inline": {
+      "types": "./dist/rich-inline.d.ts",
+      "import": "./dist/rich-inline.js",
+      "default": "./dist/rich-inline.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "_vendored": "Vendored into egregore-lens from @chenglou/pretext@0.0.6 (prebuilt dist/ only; upstream scripts + devDependencies stripped so npm ci needs no external path). See vendor/pretext/README.md."
+}

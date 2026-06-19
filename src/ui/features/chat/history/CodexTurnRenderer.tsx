@@ -7,15 +7,15 @@ import { ToolCallGroupRow } from "../rows/ToolCallGroupRow";
 import { AuxiliaryBubbleRow } from "./AuxiliaryBubbleRow";
 import { EmptyState } from "./EmptyState";
 import { ThinkingDots } from "./ThinkingDots";
-import { isNonForkableOverseerContext } from "./layoutEstimates";
 import type {
   CodexTurn,
   ToolLayoutState,
 } from "./types";
 import {
+  isNonForkableOverseerContext,
   isToolGroupOpen,
   toolOpenCallsForGroup,
-} from "./layoutEstimates";
+} from "./toolLayoutHelpers";
 import "./history.css";
 
 export function renderCodexTurn({

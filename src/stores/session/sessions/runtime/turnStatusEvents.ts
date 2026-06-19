@@ -1,21 +1,22 @@
+import type { BaseEvent } from "@ag-ui/client";
+import { decodeRuntimeEvent } from "@/runtime/agui/runtimeEvents";
 import { toast } from "@/stores/toasts/toasts";
 import { setTurnStalled } from "./turnStallStore";
 
 // Consume the turn-lifecycle telemetry the Python turn-stall monitor emits on the
-// per-session `agui:<id>` channel as CUSTOM events. These are NOT chat rows, so
-// they're handled here (status-bar pill + toast) rather than in the pure AG-UI row
-// reader. Cheap + side-effect-only; returns early for every non-matching event.
-
-type AguiEventLike = { type?: string; name?: string; value?: unknown };
+// per-session `agui:<id>` channel. These are NOT chat rows, so they're handled
+// here (status-bar pill + toast) rather than in the AG-UI row reader. The raw
+// CUSTOM shape is decoded once by `decodeRuntimeEvent`; we match on `kind`.
+// Cheap + side-effect-only; returns early for every non-turn event.
 
 export function applyTurnStatusEvent(
-  event: AguiEventLike,
+  event: BaseEvent,
   sessionId: string | null,
 ): void {
-  if (event.type !== "CUSTOM" || typeof event.name !== "string") return;
-  if (!event.name.startsWith("session.turn.") || !sessionId) return;
+  const runtime = decodeRuntimeEvent(event);
+  if (runtime === null || !sessionId) return;
 
-  switch (event.name) {
+  switch (runtime.kind) {
     case "session.turn.stalled":
       setTurnStalled(sessionId, true);
       toast({
@@ -36,6 +37,7 @@ export function applyTurnStatusEvent(
       setTurnStalled(sessionId, false);
       break;
     default:
+      // control.*, sessions.changed arrive on the global channel, not here.
       break;
   }
 }

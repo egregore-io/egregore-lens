@@ -8,11 +8,7 @@ import {
   Save,
   X,
 } from "lucide-react";
-import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
-import remarkMath from "remark-math";
-import rehypeHighlight from "rehype-highlight";
-import rehypeKatex from "rehype-katex";
+import StreamdownMarkdown from "@/ui/features/chat/rendering/StreamdownMarkdown";
 import { PanelSurface } from "@/ui/design/patterns";
 import {
   Button,
@@ -370,12 +366,7 @@ function NoteCard({
       {open && (
         <div className="lens-scaffold-note-body">
           <div className="lens-scaffold-note-markdown markdown-body">
-            <ReactMarkdown
-              remarkPlugins={[remarkGfm, remarkMath]}
-              rehypePlugins={[rehypeKatex, rehypeHighlight]}
-            >
-              {content}
-            </ReactMarkdown>
+            <StreamdownMarkdown content={content} />
           </div>
         </div>
       )}

@@ -100,6 +100,7 @@ export function TitleBar({
             className="lens-shell-titlebar-menu-button"
             title="File menu"
             aria-label="File menu"
+            data-testid="titlebar-file-menu"
           >
             <Menu className="lens-shell-glyph-sm" />
           </IconButton>

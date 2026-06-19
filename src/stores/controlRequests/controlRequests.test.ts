@@ -72,10 +72,19 @@ describe("upsertControlRequest", () => {
     expect(entries[0]!.metadata.output_tail).toBe("line 1\nline 2");
   });
 
-  it("ignores model-audience requests and payloads without request ids", () => {
-    expect(
-      upsertControlRequest([], { ...BASE_REQUEST, audience: "model" }, 1_000),
-    ).toHaveLength(0);
+  it("keeps model-audience requests visible (audience gates answering, not seeing)", () => {
+    // Hard rule: every control request surfaces in the UI. audience only decides
+    // who may ANSWER — the card renders read-only when audience is "model".
+    const entries = upsertControlRequest(
+      [],
+      { ...BASE_REQUEST, audience: "model" },
+      1_000,
+    );
+    expect(entries).toHaveLength(1);
+    expect(entries[0]!.audience).toBe("model");
+  });
+
+  it("ignores payloads without request ids", () => {
     expect(
       upsertControlRequest([], { ...BASE_REQUEST, request_id: null }, 1_000),
     ).toHaveLength(0);

@@ -4,8 +4,22 @@ import { Button } from "@/ui/design/primitives";
 import type { ChatMessage, ChatStreamRow } from "@/lib/types";
 import { useSubscribe } from "@/lib/useSubscribe";
 import { useSessionArchivePort } from "@/stores/session/sessionArchive";
-import { createMockChatPort, type ProjectMeta, type SessionMeta } from "@/ports";
-import { CodexChatHistoryView } from "@/ui/features/chat/CodexChatHistory";
+import { createMockChatPort, type ChatPort, type ProjectMeta, type SessionMeta } from "@/ports";
+import { LensChatHistory, chatPortToContract } from "@/ui/features/chat/lens-copilot";
+
+export function ArchivedTranscriptView({ chat }: { chat: ChatPort }) {
+  const sessionId = chat.sessionId ?? "archived";
+  return (
+    <LensChatHistory
+      contract={chatPortToContract(chat, {
+        chatId: sessionId,
+        scope: "primary",
+        surfaceId: `archived:${sessionId}`,
+      })}
+      showComposer={false}
+    />
+  );
+}
 
 export function ArchivedChatsPage() {
   const archivePort = useSessionArchivePort();
@@ -396,7 +410,7 @@ function ArchivedChatTranscript({
         ) : null}
         {error || messages.length > 0 ? (
           <div className="lens-settings-transcript-chat">
-            <CodexChatHistoryView chat={chat} compact />
+            <ArchivedTranscriptView chat={chat} />
           </div>
         ) : null}
       </div>

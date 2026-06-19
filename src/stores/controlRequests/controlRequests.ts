@@ -49,9 +49,10 @@ export function upsertControlRequest(
 ): ControlRequestEntry[] {
   const requestId = stringOrNull(payload.request_id);
   if (!requestId) return [...entries];
-  // audience "model" renders into the LLM context only; Lens shows nothing.
+  // `audience` is who may ANSWER (model / user / both), NOT who may see. EVERY
+  // request is visible (hard rule); the card renders read-only when the user is
+  // not the answerer (audience "model"). See ControlRequestCard.
   const audience = stringOrNull(payload.audience) ?? "user";
-  if (audience === "model") return [...entries];
 
   const purpose = stringOrNull(payload.purpose) ?? "control";
   const targetId = stringOrNull(payload.target_id);

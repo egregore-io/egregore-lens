@@ -214,6 +214,23 @@ export function normalizeSlots(slots: unknown): WorkbenchSlots {
   };
 }
 
+// Heal persisted slots before they seed the store. Fresh state (every slot
+// empty) seeds full defaults, as before. This ALSO repairs a partial-empty
+// regression: a persisted `left: []` while other slots are populated. The
+// windowed-engine migration could leave the rail's slot empty, and an empty
+// left slot builds a null rail contract — so TiledLayout gates the left region
+// out (showLeft = false) and the rail silently never renders, with no error.
+// Backfill ONLY the left slot from defaults: main/right/bottom each carry
+// several default-open panes and are driven independently, so they must NOT be
+// reseeded from a partial-empty persisted state (that would inject stale panes).
+function healPersistedSlots(slots: WorkbenchSlots): WorkbenchSlots {
+  if (isWorkbenchSlotsEmpty(slots)) return createDefaultWorkbenchSlots();
+  if (slots.left.length === 0) {
+    return { ...slots, left: createDefaultWorkbenchSlots().left };
+  }
+  return slots;
+}
+
 export function readPersistedWindowState(): PersistedWindowState {
   const fallback = {
     activePaneId: null,
@@ -234,7 +251,7 @@ export function readPersistedWindowState(): PersistedWindowState {
       floatingWindows: Array.isArray(parsed.floatingWindows)
         ? parsed.floatingWindows
         : [],
-      slots: isWorkbenchSlotsEmpty(slots) ? createDefaultWorkbenchSlots() : slots,
+      slots: healPersistedSlots(slots),
     };
   } catch {
     return fallback;

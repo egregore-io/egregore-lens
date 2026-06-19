@@ -59,9 +59,22 @@
     padding-left: 1.35rem;
   }
 
+  /* Streamdown ships list-none (Tailwind reset); restore real markers. */
+  .markdown-body ul {
+    list-style: disc outside;
+  }
+
+  .markdown-body ol {
+    list-style: decimal outside;
+  }
+
   .markdown-body li {
     margin: 0.25rem 0;
     padding-left: 0.1rem;
+  }
+
+  .markdown-body li::marker {
+    color: var(--lens-text-muted);
   }
 
   .markdown-body li > p {
@@ -103,6 +116,45 @@
     white-space: pre;
   }
 
+  /* Chat fenced code renders as a distinct card (ChatCodeBlock): an elevated
+     surface with a slim language header. The card owns the chrome, so the
+     inner <pre> resets the generic .markdown-body pre styling above. */
+  .markdown-body .lens-chat-code {
+    margin: 0.9rem 0;
+    border: 1px solid color-mix(in srgb, var(--lens-text-primary) 9%, transparent);
+    border-radius: var(--lens-radius-control);
+    background: var(--lens-bg-tertiary);
+    overflow: hidden;
+    box-shadow: 0 1px 2px color-mix(in srgb, var(--lens-chrome-bg) 40%, transparent);
+  }
+
+  .markdown-body .lens-chat-code__head {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    padding: 0.32rem 0.85rem;
+    background: var(--lens-surface-raised);
+    border-bottom: 1px solid color-mix(in srgb, var(--lens-text-primary) 6%, transparent);
+  }
+
+  .markdown-body .lens-chat-code__lang {
+    font-family: var(--lens-font-code);
+    font-size: var(--lens-text-micro);
+    font-weight: 600;
+    letter-spacing: 0.07em;
+    text-transform: uppercase;
+    color: var(--lens-text-faint);
+  }
+
+  .markdown-body pre.lens-chat-code-block {
+    margin: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+    padding: 0.8rem 1rem;
+  }
+
   .markdown-body blockquote {
     border: var(--lens-border-width) solid var(--lens-border-subtle);
     border-radius: var(--lens-radius-md);
@@ -111,10 +163,30 @@
     padding: var(--lens-space-2) var(--lens-space-3);
   }
 
-  .markdown-body a {
+  .markdown-body a,
+  .markdown-body [data-streamdown="link"] {
     color: color-mix(in srgb, var(--lens-accent) 78%, var(--lens-text-primary));
     text-decoration: underline;
     text-underline-offset: 2px;
+  }
+
+  /* Streamdown hardens links into <button data-streamdown="link"> (Tailwind
+     classes that don't resolve here); reset the button chrome so it reads as
+     an inline link. */
+  .markdown-body [data-streamdown="link"] {
+    appearance: none;
+    background: none;
+    border: 0;
+    padding: 0;
+    margin: 0;
+    font: inherit;
+    cursor: pointer;
+    transition: color var(--lens-duration-fast, 120ms) ease;
+  }
+
+  .markdown-body a:hover,
+  .markdown-body [data-streamdown="link"]:hover {
+    color: var(--lens-accent);
   }
 
   .lens-chat-assistant-bounds.markdown-body {
@@ -266,129 +338,6 @@
     background: color-mix(in srgb, var(--lens-bg-primary) 88%, var(--lens-chrome-bg)) !important;
     color: color-mix(in srgb, var(--lens-text-primary) 86%, transparent) !important;
     border-radius: var(--lens-radius-md);
-  }
-
-  .pretext-markdown-frame {
-    position: relative;
-    width: 100%;
-    min-width: 0;
-    overflow: visible;
-    contain: layout style;
-  }
-
-  .pretext-md-block {
-    position: absolute;
-    left: 0;
-    width: 100%;
-    min-width: 0;
-  }
-
-  .pretext-md-line {
-    position: absolute;
-    display: flex;
-    align-items: center;
-    width: max-content;
-    max-width: 100%;
-    min-width: 0;
-  }
-
-  .pretext-md-frag {
-    display: inline-block;
-    white-space: pre;
-    line-height: 1;
-    color: var(--lens-text-primary);
-    vertical-align: baseline;
-  }
-
-  .pretext-md-body {
-    font: 400 var(--lens-font-chat-size) / 1 var(--lens-font-chat);
-  }
-
-  .pretext-md-heading-1 {
-    font:
-      700 calc(var(--lens-font-chat-size) * 1.4) / 1 var(--lens-font-chat);
-  }
-
-  .pretext-md-heading-2 {
-    font:
-      700 calc(var(--lens-font-chat-size) * 1.2) / 1 var(--lens-font-chat);
-  }
-
-  .pretext-md-strong {
-    font-weight: 700;
-  }
-
-  .pretext-md-em {
-    font-style: italic;
-  }
-
-  .pretext-md-del {
-    text-decoration: line-through;
-    text-decoration-thickness: 1px;
-  }
-
-  .pretext-md-link {
-    color: var(--lens-text-primary);
-    text-decoration: underline;
-    text-decoration-thickness: 1px;
-    text-underline-offset: 0.14em;
-  }
-
-  .pretext-md-frag-code {
-    padding: 2px 6px 3px;
-    border-radius: var(--lens-radius-md);
-    background: var(--lens-bg-tertiary);
-    font: 600 var(--lens-font-code-size) / 1 var(--lens-font-code);
-  }
-
-  .pretext-md-frag-chip {
-    display: inline-flex;
-    align-items: center;
-    min-height: 18px;
-    padding: 0 7px;
-    border-radius: var(--lens-radius-full);
-    background: var(--lens-bg-hover);
-    color: var(--lens-text-muted);
-    font: 700 calc(var(--lens-font-chat-size) * 0.8) / 1 var(--lens-font-ui);
-  }
-
-  .pretext-md-code-box {
-    position: absolute;
-    top: 0;
-    max-width: 100%;
-    overflow: hidden;
-    border: 1px solid color-mix(in srgb, var(--lens-text-primary) 6%, transparent);
-    border-radius: var(--lens-radius-control);
-    background: var(--lens-bg-secondary);
-  }
-
-  .pretext-md-code-line {
-    position: absolute;
-    white-space: pre;
-    color: var(--lens-text-primary);
-    font: 500 var(--lens-font-code-size) / 1 var(--lens-font-code);
-  }
-
-  .pretext-md-rule {
-    position: absolute;
-    height: 1px;
-    background: var(--lens-border-subtle);
-  }
-
-  .pretext-md-quote-rail {
-    position: absolute;
-    top: 0;
-    bottom: 0;
-    width: 3px;
-    border-radius: var(--lens-radius-full);
-    background: color-mix(in oklch, var(--lens-text-muted) 26%, transparent);
-  }
-
-  .pretext-md-marker {
-    position: absolute;
-    white-space: pre;
-    color: var(--lens-text-muted);
-    font: 600 calc(var(--lens-font-chat-size) * 0.8) / 1 var(--lens-font-code);
   }
 }
 

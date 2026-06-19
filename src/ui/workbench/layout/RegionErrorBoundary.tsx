@@ -1,0 +1,73 @@
+import { Component, type ErrorInfo, type ReactNode } from "react";
+
+interface Props {
+  children: ReactNode;
+  /** Short label for the region — shown in the fallback and the crash log. */
+  label?: string;
+  /** When this value changes, a crashed boundary auto-resets and re-renders its children. */
+  resetKey?: unknown;
+}
+
+interface State {
+  error: Error | null;
+}
+
+// Contains a render crash to ONE workbench region instead of letting it unmount the whole app.
+// A radix ScrollArea measurement loop in the rail ("Maximum update depth exceeded") was reaching
+// App uncaught and white-screening EVERYTHING — including the chat. With this in place a region
+// crash shows a small inline error (+ Retry) and the rest of the workbench keeps working. The
+// crash is logged with its full component stack so it lands in internal/logs/renderer.log.
+export class RegionErrorBoundary extends Component<Props, State> {
+  state: State = { error: null };
+
+  static getDerivedStateFromError(error: Error): State {
+    return { error };
+  }
+
+  componentDidUpdate(prev: Props): void {
+    if (this.state.error && prev.resetKey !== this.props.resetKey) {
+      this.setState({ error: null });
+    }
+  }
+
+  componentDidCatch(error: Error, info: ErrorInfo): void {
+    // eslint-disable-next-line no-console
+    console.error(
+      `[lens:region-crash] ${this.props.label ?? "region"}: ${error.message}`,
+      { stack: error.stack, componentStack: info.componentStack },
+    );
+  }
+
+  render(): ReactNode {
+    const { error } = this.state;
+    if (error) {
+      return (
+        <div
+          role="alert"
+          className="lens-region-error"
+          style={{
+            display: "flex",
+            flexDirection: "column",
+            gap: 8,
+            padding: 12,
+            height: "100%",
+            overflow: "auto",
+            fontSize: 12,
+            color: "var(--lens-fg-muted, #b0b0b0)",
+          }}
+        >
+          <strong>{this.props.label ?? "This panel"} hit an error.</strong>
+          <span style={{ opacity: 0.75, wordBreak: "break-word" }}>{error.message}</span>
+          <button
+            type="button"
+            onClick={() => this.setState({ error: null })}
+            style={{ alignSelf: "flex-start", padding: "4px 10px", cursor: "pointer" }}
+          >
+            Retry
+          </button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}

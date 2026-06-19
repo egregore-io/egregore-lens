@@ -560,6 +560,59 @@
     opacity: 1;
   }
 
+  /* ── AuxiliaryChatBar control request row ─────────────────────────── */
+
+  .lens-composer-auxbar-control {
+    align-items: center;
+    overflow: hidden;
+  }
+
+  .lens-composer-auxbar-control-kicker {
+    flex-shrink: 0;
+    border: var(--lens-border-width) solid var(--lens-border-strong);
+    border-radius: var(--lens-radius-sm);
+    padding: 0 var(--lens-space-2);
+    font-size: var(--lens-text-micro);
+    line-height: 1.7;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--lens-text-muted);
+    background: transparent;
+  }
+
+  .lens-composer-auxbar-control-actions {
+    gap: calc(var(--lens-space-1) / 2);
+    flex-wrap: nowrap;
+    color: var(--lens-text-muted);
+  }
+
+  /* Flat, monochrome, borderless — the same language as the auxbar Stop button.
+     Obsidian Void: hairline only, no heavy outlines, desaturated CTAs. */
+  .lens-composer-auxbar-control-btn {
+    display: inline-flex;
+    height: var(--lens-space-6);
+    align-items: center;
+    border-radius: calc(var(--lens-radius-md) - 2px);
+    padding-inline: calc(var(--lens-space-1) * 1.5);
+    font-size: var(--lens-text-tiny);
+    font-weight: 500;
+    color: var(--lens-text-muted);
+    white-space: nowrap;
+  }
+
+  .lens-composer-auxbar-control-btn:hover:not(:disabled) {
+    background: var(--lens-bg-hover);
+    color: var(--lens-text-primary);
+  }
+
+  /* Destructive action: desaturated danger on hover, never an intense filled
+     red (DESIGN.md §7 — prefer desaturated variations over primary reds). */
+  .lens-composer-auxbar-control-btn-danger:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--lens-danger) 12%, transparent);
+    color: color-mix(in srgb, var(--lens-danger) 65%, var(--lens-text-muted));
+  }
+
   .lens-composer-file-pills {
     display: flex;
     flex-wrap: wrap;

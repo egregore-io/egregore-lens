@@ -39,7 +39,8 @@ export const SIMPLE_PACT_CONVERSATION: LensProjectionWindow = {
         message: {
           id: "sim-assistant-1",
           role: "assistant",
-          content: "Hi — this is a replayed PACT turn.",
+          content:
+            "Hi — this is a replayed PACT turn.\n\n**Markdown check** with `inline code` and a [link](https://example.com).\n\n- first point\n- second point\n\n```ts\nconst lensValue = 42;\nconsole.log(lensValue);\n```",
           timestamp: NOW + 500,
         },
       },

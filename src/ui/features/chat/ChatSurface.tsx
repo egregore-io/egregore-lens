@@ -8,7 +8,6 @@ import { useTurnStalled } from "@/stores/session/sessions/runtime/turnStallStore
 import { ChatStatusPill, computeChatStatus } from "./ChatStatusPill";
 import { useConciergeWikiMarkdown } from "./conciergeWikiLinks";
 import { Composer } from "./composer/Composer";
-import { ControlRequestDock } from "./ControlRequests";
 import { ArrowDown, ArrowUp, Bot, Eye, Loader2 } from "lucide-react";
 import { recordPerfTrace } from "@/ui/dev/perfTrace";
 import { LENS_HEADER_HEIGHT_VAR } from "@/ui/workbench/contracts";
@@ -169,7 +168,6 @@ export function ChatSurface({
         className="lens-chat-shell-bottom-chrome u-absolute"
       >
         <div className="lens-chat-shell-bottom-chrome-inner">
-          <ControlRequestDock />
           {readonlyBranchView ? (
             <div className="lens-chat-shell-readonly-banner u-row u-gap-3">
               <Eye className="lens-chat-shell-readonly-icon u-shrink-0" />

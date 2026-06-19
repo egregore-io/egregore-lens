@@ -27,6 +27,32 @@ function meta(entry: ControlRequestEntry, key: string): string | null {
   return null;
 }
 
+export function userMayAnswerControlRequest({
+  audience,
+}: Pick<ControlRequestEntry, "audience">): boolean {
+  return audience === "user" || audience === "both";
+}
+
+export function controlRequestVisibleForSession(
+  {
+    resolution,
+    sessionId,
+  }: Pick<ControlRequestEntry, "resolution" | "sessionId">,
+  activeSessionId: string | null,
+): boolean {
+  return !resolution && (sessionId === null || sessionId === activeSessionId);
+}
+
+export function selectVisibleControlRequestForSession<T extends ControlRequestEntry>(
+  entries: readonly T[],
+  activeSessionId: string | null,
+): T | null {
+  const visible = entries.filter((entry) =>
+    controlRequestVisibleForSession(entry, activeSessionId),
+  );
+  return visible.find(userMayAnswerControlRequest) ?? visible[0] ?? null;
+}
+
 const PURPOSE_FORMATS: Record<string, ControlPurposeFormat> = {
   // ONE generic still-running envelope for every deferred task — shell command
   // or plain tool alike (egregore's runtime `task_wait`, the mirror of

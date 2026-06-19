@@ -1,4 +1,4 @@
-import { useState, type ComponentProps } from "react";
+import { lazy, Suspense, useState } from "react";
 import {
   ChevronRight,
   Eye,
@@ -7,16 +7,15 @@ import {
   OctagonAlert,
   TriangleAlert,
 } from "lucide-react";
-import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
-import rehypeHighlight from "rehype-highlight";
 import {
   Button,
   IconButton,
 } from "@/ui/design/primitives";
+import type { AssistantMarkdownComponents } from "./StreamdownMarkdown";
 
-export type AssistantMarkdownComponents =
-  ComponentProps<typeof ReactMarkdown>["components"];
+export type { AssistantMarkdownComponents } from "./StreamdownMarkdown";
+
+const StreamdownMarkdown = lazy(() => import("./StreamdownMarkdown"));
 
 const NATIVE_XML_VIRTUALIZE_STYLE = {
   contentVisibility: "auto" as const,
@@ -515,12 +514,8 @@ export function AssistantMarkdown({
   layoutWidth?: number;
 }) {
   return (
-    <ReactMarkdown
-      components={components}
-      remarkPlugins={[remarkGfm]}
-      rehypePlugins={[rehypeHighlight]}
-    >
-      {content}
-    </ReactMarkdown>
+    <Suspense fallback={content}>
+      <StreamdownMarkdown components={components} content={content} />
+    </Suspense>
   );
 }

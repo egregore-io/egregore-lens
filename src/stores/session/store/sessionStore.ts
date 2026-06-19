@@ -40,6 +40,17 @@ export function emptySlice(id: string): SessionSlice {
   return { id, profile: null, model: null, messages: [], status: "idle", meta: null };
 }
 
+// The provider the composer shows and the agent uses for a session. A session-local
+// model override (the slice's `model`, a Zustand cache set when the user swaps models
+// mid-chat) WINS; absent one — a brand-new chat, whose slice has `model: null` — it
+// falls back to the profile, so new chats REVERT to the profile's model. See useChatPort.
+export function resolveActiveModelProvider(
+  sessionModel: SessionModel | null | undefined,
+  profileProvider: string | null | undefined,
+): string | null {
+  return sessionModel?.provider ?? profileProvider ?? null;
+}
+
 export const useSessionStore = create<SessionStoreState>((set) => ({
   sessions: {},
   currentSessionId: null,

@@ -7,6 +7,10 @@ import {
   type WorkbenchPane,
 } from "@/ui/workbench/protocol";
 import {
+  registerPaneContribution,
+  type PaneContribution,
+} from "@/ui/workbench/protocol/paneContributions";
+import {
   addOrReplacePane,
   closeFloatingWindowDockTx,
   closePaneTx,
@@ -253,6 +257,51 @@ test("read/write persisted state round-trips through localStorage", () => {
     assert.equal(read.slots.main.length, 1);
     assert.equal(read.slots.main[0]!.id, "p1");
     assert.equal(read.activePaneId, "p1");
+  } finally {
+    globalRef.window = prev;
+  }
+});
+
+test("readPersistedWindowState backfills an empty left slot (rail) without touching populated slots", () => {
+  // The rail's left slot is fed from a default-open contribution; register one so
+  // createDefaultWorkbenchSlots() yields a left pane in this isolated test env.
+  const railContribution: PaneContribution = {
+    id: "test-rail",
+    kind: "native",
+    title: "Test Rail",
+    defaultPane: { kind: "projects", slot: "left", open: true },
+    Render: () => null,
+  };
+  registerPaneContribution(railContribution);
+
+  const stored = new Map<string, string>();
+  const globalRef = globalThis as { window?: unknown };
+  const prev = globalRef.window;
+  globalRef.window = {
+    localStorage: {
+      getItem: (k: string) => stored.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        stored.set(k, v);
+      },
+      removeItem: (k: string) => {
+        stored.delete(k);
+      },
+    },
+  };
+  try {
+    // Partial-empty persisted state — populated right, EMPTY left — the windowed-
+    // engine migration regression. Not all-empty, so the old all-or-nothing reseed
+    // (isWorkbenchSlotsEmpty) would NOT have healed it, and the rail (which gates
+    // on a non-null contract) would silently never render.
+    const state: PersistedWindowState = {
+      ...emptyState(),
+      slots: insertPane(createEmptySlots(), pane("r1", { slot: "right" })),
+    };
+    writePersistedWindowState(state);
+    const read = readPersistedWindowState();
+    assert.ok(read.slots.left.length > 0, "empty left slot is backfilled from defaults");
+    assert.equal(read.slots.right.length, 1, "populated right slot is preserved");
+    assert.equal(read.slots.right[0]!.id, "r1");
   } finally {
     globalRef.window = prev;
   }

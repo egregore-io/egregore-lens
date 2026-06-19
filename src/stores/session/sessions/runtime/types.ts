@@ -65,7 +65,6 @@ export interface WorkspaceState {
   // `stream`. Persists across turns; reset on profile switch.
   toolCalls: ToolCallChip[];
   // Interleaved chat stream (messages + tool calls) in transcript order.
-  // The single source of truth for CodexChatHistory rendering.
   stream: ChatStreamRow[];
   chatHydrationStatus: ChatHydrationStatus;
   chatProjectionMode: ChatProjectionMode;

@@ -1,6 +1,6 @@
 /* Chat shell shard — semantic styles for the top-level chat surface:
    ChatSurface (status bar, occlusion, readonly banner), ControlRequests,
-   FloatingChatOverlay, and the CodexChatHistory scroll scaffolding.
+   FloatingChatOverlay.
    Translation of the former Tailwind utilities; visual identity preserved. */
 
 @layer lens-features {
@@ -245,43 +245,57 @@
   }
 
   /* Control request decision cards (dock above composer + fixed overlay). */
+  /* Obsidian Void surface: a near-black panel defined by a ghostly border, not
+     color or shadow. Reads as part of the workspace, not an alert. */
   .lens-chat-shell-control-card {
     width: 100%;
     border-radius: var(--lens-radius-md);
-    border: 1px solid rgba(251, 191, 36, 0.4); /* lens-style-allow: amber = decision/attention color, no token yet */
-    background: color-mix(in srgb, var(--lens-bg-primary) 95%, transparent);
-    /* lens-style-allow: tailwind shadow-lg computed value, no equivalent token */
-    box-shadow:
-      0 10px 15px -3px rgba(0, 0, 0, 0.1),
-      0 4px 6px -4px rgba(0, 0, 0, 0.1); /* lens-style-allow: tailwind shadow-lg computed value */
-    backdrop-filter: blur(8px);
+    border: var(--lens-border-width) solid var(--lens-border-strong);
+    background: var(--lens-bg-secondary);
   }
 
   .lens-chat-shell-control-header {
-    margin-bottom: var(--lens-space-1);
-    justify-content: space-between;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--lens-space-1);
+    margin-bottom: var(--lens-space-2);
   }
 
+  /* Category label as a sleek monochrome chip (matches .lens-chip), not a
+     colored eyebrow. */
   .lens-chat-shell-control-kicker {
+    display: inline-flex;
+    align-items: center;
+    min-height: 20px;
+    padding: 0 var(--lens-space-2);
+    border: var(--lens-border-width) solid var(--lens-border-subtle);
+    border-radius: var(--lens-radius-sm);
+    background: var(--lens-surface-raised);
+    color: var(--lens-text-muted);
     font-size: var(--lens-text-micro);
-    font-weight: 500;
+    font-weight: 600;
     text-transform: uppercase;
-    letter-spacing: 0.05em;
-    color: rgba(245, 158, 11, 0.9); /* lens-style-allow: amber-500 decision/attention hue, no token yet */
+    letter-spacing: 0.06em;
   }
 
+  /* The command is the lead: crisp white, semibold, one step up the scale from
+     the secondary detail below it. */
   .lens-chat-shell-control-title {
-    font-size: var(--lens-text-xs);
+    max-width: 100%;
+    font-size: var(--lens-text-sm);
+    font-weight: 600;
     line-height: 1.35;
-    color: var(--lens-text-muted);
+    color: var(--lens-text-primary);
+    overflow-wrap: anywhere;
   }
 
   .lens-chat-shell-control-instructions {
     margin-bottom: var(--lens-space-2);
     white-space: pre-wrap;
-    font-size: var(--lens-text-sm);
+    font-size: var(--lens-text-xs);
     line-height: 1.45;
-    color: color-mix(in srgb, var(--lens-text-primary) 90%, transparent);
+    color: var(--lens-text-muted);
   }
 
   .lens-chat-shell-control-preview {

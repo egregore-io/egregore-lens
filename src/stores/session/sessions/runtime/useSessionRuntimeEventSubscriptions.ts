@@ -101,13 +101,10 @@ export function useSessionRuntimeEventSubscriptions(deps: Deps) {
 
   // --- Native AG-UI reader (live transcript + completion) --------------------
   // Egregore streams the turn as AG-UI events on the per-session `agui:<id>` channel:
-  // text/reasoning deltas, tool calls, and RUN_STARTED/FINISHED/ERROR. The old StreamChunk
-  // `assistant_delta` wire that fed CodexChatHistory is dead, so without this the assistant
-  // reply never renders live (it only reappears after a restart reloads PACT) AND `inFlight`
-  // sticks true (the legacy `turn_complete` Tauri event is never emitted), wedging the
-  // composer + the pending queue. The reader streams live segments during the turn and, on a
-  // terminal run, unsticks the composer and commits the real turn from PACT. Channel ==
-  // session, so no task-id guard is needed (the backend refuses a second turn while one runs).
+  // text/reasoning deltas, tool calls, and RUN_STARTED/FINISHED/ERROR. The reader streams
+  // live segments during the turn and, on a terminal run, unsticks the composer and commits
+  // the real turn from PACT. Channel == session, so no task-id guard is needed (the backend
+  // refuses a second turn while one runs).
   useEffect(() => {
     if (!sessionId) return;
     let cancelled = false;
@@ -145,6 +142,15 @@ export function useSessionRuntimeEventSubscriptions(deps: Deps) {
     void nativeListen<string>(aguiChannel(sessionId), ({ payload }) => {
       if (cancelled) return;
       for (const event of decodeAguiFrame(payload)) {
+        // Capture the backend's RUN_ERROR reason. Egregore puts it in the event
+        // (AG-UI `RUN_ERROR {message}`) but logs nothing server-side, and the reader
+        // otherwise drops it — so a turn that "just stops" leaves no trace of why.
+        if ((event as { type?: string }).type === "RUN_ERROR") {
+          logInteraction("chat", "agui:run-error", {
+            sessionId,
+            message: (event as { message?: unknown }).message ?? null,
+          });
+        }
         applyTurnStatusEvent(event, sessionId); // stall pill + toast (turn telemetry)
         applyAguiEvent(event, sink);
       }

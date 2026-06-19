@@ -1,8 +1,7 @@
 import { lazy, Suspense, useEffect, useMemo, useState, type ReactNode } from "react";
 import { Code2, FileText, Search, X } from "lucide-react";
-import ReactMarkdown from "react-markdown";
-import rehypeHighlight from "rehype-highlight";
-import remarkGfm from "remark-gfm";
+import StreamdownMarkdown from "@/ui/features/chat/rendering/StreamdownMarkdown";
+import { katexMathPlugin } from "@/ui/features/chat/rendering/katexMathPlugin";
 import { EmptyState } from "@/ui/design/patterns";
 import { Button, IconButton } from "@/ui/design/primitives";
 import type { WorkspaceFileReadResult } from "@/lib/types";
@@ -236,10 +235,8 @@ function OpenFileTabs({
 
 function MarkdownFilePreview({ contents }: { contents: string }) {
   return (
-    <div className="markdown-file-preview">
-      <ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={[rehypeHighlight]}>
-        {contents}
-      </ReactMarkdown>
+    <div className="markdown-file-preview markdown-body">
+      <StreamdownMarkdown content={contents} plugins={{ math: katexMathPlugin }} />
     </div>
   );
 }

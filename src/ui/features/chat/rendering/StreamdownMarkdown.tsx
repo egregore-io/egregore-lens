@@ -8,6 +8,7 @@ export type AssistantMarkdownComponents =
 export type StreamdownMarkdownProps = {
   components?: AssistantMarkdownComponents;
   content: string;
+  plugins?: ComponentProps<typeof Streamdown>["plugins"];
 };
 
 const DEFAULT_MD_COMPONENTS: AssistantMarkdownComponents = {
@@ -33,11 +34,13 @@ const DEFAULT_MD_COMPONENTS: AssistantMarkdownComponents = {
 export default function StreamdownMarkdown({
   components,
   content,
+  plugins,
 }: StreamdownMarkdownProps) {
   return (
     <Streamdown
       components={{ ...DEFAULT_MD_COMPONENTS, ...components }}
       controls={false}
+      plugins={plugins}
     >
       {content}
     </Streamdown>

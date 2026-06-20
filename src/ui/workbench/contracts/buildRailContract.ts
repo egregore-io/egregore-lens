@@ -37,6 +37,10 @@ export type BuildRailContractFromPanesInput = {
   actions?: RailActions;
   capabilities?: Partial<RailCapabilities>;
   composition?: RailCompositionMode;
+  /** Optional exit descriptor — forwarded verbatim to the resulting RailContract.
+   * Pass the active view's composition.exit so the left rail renders its exit
+   * control when a takeover view owns the rail. */
+  exit?: RegionExit;
 };
 
 export function buildRailContract(input: BuildRailContractInput): RailContract {
@@ -78,6 +82,7 @@ export function buildRailContractFromPanes(
     regionChrome: input.regionChrome,
     actions,
     capabilities: railCapabilities(input.id, actions, input.capabilities),
+    ...(input.exit !== undefined ? { exit: input.exit } : {}),
   });
 }
 

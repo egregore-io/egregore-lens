@@ -166,6 +166,40 @@ describe("rail contract builder", () => {
     expect(focused).toEqual(["pane-projects"]);
   });
 
+  // Task 4a-rail: buildRailContractFromPanes threads exit through to the contract.
+  it("threads exit from BuildRailContractFromPanesInput onto the resulting RailContract", () => {
+    const exit = { kind: "deactivate-view" as const, viewId: "coding" };
+    const contract = buildRailContractFromPanes({
+      id: "left",
+      panes: [
+        pane({
+          id: "extension:lens.projects:project-coding-files:left",
+          kind: "extension",
+          title: "Files",
+          extensionId: "lens.projects",
+          extensionSurfaceId: "project-coding-files",
+          surfaceId: "project-coding-files",
+        }),
+      ],
+      activePaneId: null,
+      header,
+      exit,
+    });
+
+    expect(contract?.exit).toEqual(exit);
+  });
+
+  it("leaves RailContract.exit undefined when no exit is passed to buildRailContractFromPanes", () => {
+    const contract = buildRailContractFromPanes({
+      id: "left",
+      panes: [pane({ id: "pane-projects", title: "Projects" })],
+      activePaneId: "pane-projects",
+      header,
+    });
+
+    expect(contract?.exit).toBeUndefined();
+  });
+
   it("builds explicit tiled rail contracts with tile-frame controls", () => {
     const initialTree: TileNodeSeed = {
       id: "rail-split",

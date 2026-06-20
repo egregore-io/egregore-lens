@@ -68,9 +68,8 @@ export function TiledWorkbench() {
     [activeViewId],
   );
   const activeView = activeViewId ? getWorkbenchView(activeViewId) : null;
-  const activeViewRail = activeView
-    ? viewCompositionForView(activeView).rails.left
-    : null;
+  const activeViewComposition = activeView ? viewCompositionForView(activeView) : null;
+  const activeViewRail = activeViewComposition?.rails.left ?? null;
   const railContract = buildRailContractFromPanes({
     id: "left",
     label: activeViewRail?.label,
@@ -79,6 +78,9 @@ export function TiledWorkbench() {
     header: chrome.header,
     regionChrome: regionChromeForWorkbenchChrome(chrome, "left"),
     ...(activeViewRail ? { composition: activeViewRail.composition } : {}),
+    ...(activeViewComposition?.exit !== undefined
+      ? { exit: activeViewComposition.exit }
+      : {}),
     actions: {
       closePane: windows.closePane,
       focusPane: windows.focusPane,

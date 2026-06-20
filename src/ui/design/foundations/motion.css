@@ -8,6 +8,111 @@
   }
 }
 
+/* View/page/surface transition: a directional slide + fade when a view mounts
+   or swaps. Applied via the <ViewTransition> wrapper, re-triggered on swap by a
+   changing React key. The wrapper is layout-neutral (fills its parent, passes
+   sizing through) so it can sit between a tile/page container and its content
+   without breaking flex/height/scroll chains. Direction defaults to "up". */
+@layer components {
+  .lens-view-enter {
+    animation: lens-view-enter-up var(--lens-duration-slow) var(--lens-easing-emphasized) both;
+    /* no `transform` in will-change — a persistent transform containing block
+       would re-anchor position:fixed descendants (e.g. overlays) to the
+       surface wrapper instead of the viewport. */
+    will-change: opacity;
+  }
+
+  /* Surfaces must fill their tile (their inner scroll/virtualization needs a
+     defined height); content blocks (settings/marketplace sections, modal
+     panels) flow naturally. Opt into fill via the ViewTransition `fill` prop. */
+  .lens-view-enter[data-fill="true"] {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 auto;
+    min-block-size: 0;
+    min-inline-size: 0;
+    block-size: 100%;
+    inline-size: 100%;
+  }
+
+  .lens-view-enter[data-dir="down"] {
+    animation-name: lens-view-enter-down;
+  }
+
+  .lens-view-enter[data-dir="left"] {
+    animation-name: lens-view-enter-left;
+  }
+
+  .lens-view-enter[data-dir="right"] {
+    animation-name: lens-view-enter-right;
+  }
+
+  /* Surfaces (ViewTransition `fill`, mounted by SurfaceResolver) animate OPACITY
+     ONLY — never transform. A surface can host position:fixed overlays, and ANY
+     transform on the wrapper — even transiently during the entrance keyframes —
+     establishes a containing block that re-anchors those fixed descendants to the
+     surface instead of the viewport. Content blocks (settings / marketplace, the
+     default non-fill case) keep the directional slide; they host no app-level
+     fixed overlays. Placed AFTER the [data-dir] rules so it wins on a fill+dir
+     specificity tie via source order. */
+  .lens-view-enter[data-fill="true"] {
+    animation-name: lens-view-fade;
+  }
+
+  @keyframes lens-view-fade {
+    from {
+      opacity: 0;
+    }
+    to {
+      opacity: 1;
+    }
+  }
+
+  @keyframes lens-view-enter-up {
+    from {
+      opacity: 0;
+      transform: translateY(16px);
+    }
+    to {
+      opacity: 1;
+      transform: none;
+    }
+  }
+
+  @keyframes lens-view-enter-down {
+    from {
+      opacity: 0;
+      transform: translateY(-16px);
+    }
+    to {
+      opacity: 1;
+      transform: none;
+    }
+  }
+
+  @keyframes lens-view-enter-left {
+    from {
+      opacity: 0;
+      transform: translateX(16px);
+    }
+    to {
+      opacity: 1;
+      transform: none;
+    }
+  }
+
+  @keyframes lens-view-enter-right {
+    from {
+      opacity: 0;
+      transform: translateX(-16px);
+    }
+    to {
+      opacity: 1;
+      transform: none;
+    }
+  }
+}
+
 /* Motion communicates state; with reduced motion preferred, state changes
    land instantly instead of animating. Near-zero (not 0) keeps transitionend
    and animation-driven logic firing. */
@@ -22,5 +127,10 @@
   .lens-input,
   .lens-select {
     transition-duration: 1ms;
+  }
+
+  .lens-view-enter {
+    animation: none;
+    will-change: auto;
   }
 }

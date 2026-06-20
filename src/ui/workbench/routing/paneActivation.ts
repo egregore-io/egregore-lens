@@ -15,7 +15,6 @@ import type {
   WorkbenchPane,
   WorkbenchPaneState,
   WorkbenchSlotId,
-  WindowBounds,
 } from "@/ui/workbench/protocol";
 
 const ACTIVATE_PANE_EVENT = "lens:activate-pane";
@@ -57,8 +56,6 @@ export function surfaceKindForActivatedPane(paneId: string): SurfaceKind | null 
 
 export type PaneActivationOptions = {
   fallback?: string;
-  floating?: boolean;
-  floatingBounds?: Partial<WindowBounds>;
   chrome?: SlotChrome;
   /** Take over the target region instead of joining its tab stack. */
   exclusive?: boolean;
@@ -105,7 +102,6 @@ export function usePaneActivationEvents(): void {
       const surfaceKind = surfaceKindForActivatedPane(targetId);
       if (
         surfaceKind &&
-        !paneInput.floating &&
         (paneInput.slot === "right" || paneInput.slot === "bottom")
       ) {
         const exclusive = Boolean(event.detail?.exclusive);
@@ -128,15 +124,11 @@ export function usePaneActivationEvents(): void {
       }
       uiDebug(
         "pane-activation",
-        `activate "${targetId}" slot=${paneInput.slot}${paneInput.floating ? " floating" : ""}`,
+        `activate "${targetId}" slot=${paneInput.slot}`,
       );
       const existingPaneId = "id" in paneInput ? paneInput.id : null;
-      if (existingPaneId && paneInput.floating) {
-        windows.floatPane(existingPaneId, paneInput.floatingBounds);
-        return;
-      }
       const activePaneId = existingPaneId ?? windows.openPane(paneInput);
-      if (!paneInput.floating) revealSlot(paneInput.slot, layout);
+      revealSlot(paneInput.slot, layout);
       windows.focusPane(activePaneId);
     };
 
@@ -170,9 +162,7 @@ function applyActivationOptions(
 ): OpenPaneInput {
   return {
     ...pane,
-    chrome: options.chrome ?? (options.floating ? "floating" : pane.chrome),
-    floating: options.floating,
-    floatingBounds: options.floatingBounds,
+    chrome: options.chrome ?? pane.chrome,
     slot: options.slot ?? pane.slot,
   };
 }

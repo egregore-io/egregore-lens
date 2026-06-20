@@ -1,9 +1,4 @@
 export {
-  FloatingWindowLayer,
-  type FloatingWindowLayerProps,
-} from "./FloatingWindowLayer";
-export { WorkbenchSlot, type WorkbenchSlotProps } from "./WorkbenchSlot";
-export {
   TiledRegion,
   type RenderSurface,
   type SurfaceRenderContext,

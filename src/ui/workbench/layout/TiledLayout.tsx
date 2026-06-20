@@ -1,4 +1,4 @@
-import { useEffect, useRef, type CSSProperties } from "react";
+import { useEffect, useMemo, useRef, type CSSProperties } from "react";
 import type { LayoutPort } from "@/ports";
 import {
   appHeaderStyleVars,
@@ -78,7 +78,14 @@ export function TiledLayout({
   const railRef = useRef<HTMLDivElement>(null);
   const sideRef = useRef<HTMLDivElement>(null);
   usePublishRegionWidths(railRef, sideRef, showLeft, showRight);
-  const chrome = buildChromeContract({ layout: port.state });
+  // Memoized so chrome.header keeps a stable identity across non-layout
+  // re-renders — it flows by reference through regionChromeForWorkbenchChrome
+  // into every tiled surface's render context, where surfaceContractFor keys on
+  // it. A fresh chrome here makes the memoized contract miss on every render.
+  const chrome = useMemo(
+    () => buildChromeContract({ layout: port.state }),
+    [port.state],
+  );
   const mainChrome = regionChromeForWorkbenchChrome(chrome, "main", "tile-frame");
   const rightChrome = regionChromeForWorkbenchChrome(chrome, "right", "tile-frame");
   const bottomChrome = regionChromeForWorkbenchChrome(chrome, "bottom", "tile-frame");

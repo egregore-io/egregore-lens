@@ -13,3 +13,5 @@ export * from "./buildRegionContract";
 export * from "./buildSurfaceContract";
 export * from "./buildWindowCompositionContract";
 export * from "./scaffoldAssociations";
+export * from "./layoutCommands";
+export * from "./memoizedSurfaceContract";

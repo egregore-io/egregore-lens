@@ -53,6 +53,12 @@ export type WorkbenchViewDefinition = {
   composition: WorkbenchViewCompositionSeed;
   id: string;
   slots?: Partial<Record<WorkbenchSlotId, WorkbenchViewSlotPolicy>>;
+  /**
+   * Param keys that are durable identity for this view's takeover nav history
+   * entry. Only declared keys survive into `ViewRef.params` when this view is
+   * the active takeover; everything else is stripped (fail-closed).
+   */
+  restorableParams?: readonly string[];
   title: string;
 };
 

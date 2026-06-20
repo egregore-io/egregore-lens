@@ -84,7 +84,7 @@ export function useProjectRailSlots(
   );
   const activePane = useMemo(
     () => findActivePane(windows),
-    [windows.activePaneId, windows.floatingPanes, windows.slots],
+    [windows.activePaneId, windows.slots],
   );
   const activeRailSlot = useMemo(
     () => resolveActiveRailSlot(activePane, railContributions),

@@ -518,7 +518,7 @@ export function removeUnreferencedSurfaces(
     }
   }
   for (const overlay of state.floating) {
-    if (overlay.ref.type === "surface") referenced.add(overlay.ref.surfaceId);
+    referenced.add(overlay.ref.surfaceId);
   }
   if (state.maximized) {
     referenced.add(state.maximized.surfaceId);
@@ -1017,9 +1017,7 @@ export function enforceCompanionSurfaces(
     if (!surface.companionOf) continue;
     if (regionShowsExtensionSurface(next, "main", surface.companionOf)) continue;
     const overlay = next.floating.find(
-      (candidate) =>
-        candidate.ref.type === "surface" &&
-        candidate.ref.surfaceId === surface.id,
+      (candidate) => candidate.ref.surfaceId === surface.id,
     );
     next = overlay
       ? closeFloatingSurface(next, overlay.id, ids)
@@ -1251,9 +1249,7 @@ export function focusFloatingSurface(
   const floating = state.floating.map((o) =>
     o.id === overlayId ? { ...o, state: "normal" as const, zIndex } : o,
   );
-  const active =
-    overlay.ref.type === "surface" ? overlay.ref.surfaceId : state.activeSurfaceId;
-  return { ...state, floating, activeSurfaceId: active };
+  return { ...state, floating, activeSurfaceId: overlay.ref.surfaceId };
 }
 
 export function moveFloatingOverlay(
@@ -1289,7 +1285,7 @@ export function dockFloatingSurface(
   ids: IdFactory,
 ): WorkbenchLayoutState {
   const overlay = state.floating.find((o) => o.id === overlayId);
-  if (!overlay || overlay.ref.type !== "surface") return state;
+  if (!overlay) return state;
   const surfaceId = overlay.ref.surfaceId;
   let next: WorkbenchLayoutState = {
     ...state,

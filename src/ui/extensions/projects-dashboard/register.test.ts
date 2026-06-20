@@ -19,6 +19,8 @@ describe("Projects extension registration", () => {
     expect(dashboard).toBeTruthy();
     expect(dashboard?.preferredSlot).toBe("main");
     expect(dashboard?.preferredChrome).toBe("main");
+    // Durable nav params: Back/Forward must restore which project page.
+    expect(dashboard?.restorableParams).toEqual(["projectId"]);
 
     const wiki = extension?.surfaces.find((item) => item.id === "project-wiki");
     expect(wiki).toBeTruthy();
@@ -80,6 +82,9 @@ describe("Projects extension registration", () => {
     const view = getWorkbenchView("coding");
     const composition = view ? viewCompositionForView(view) : null;
     expect(view).toBeTruthy();
+    // Durable takeover activation params: Back/Forward must replay the same
+    // project + session, not a bare Coding Mode.
+    expect(view?.restorableParams).toEqual(["projectId", "sessionId"]);
     // The left rail is part of the takeover: project rail -> file filter tree.
     expect(view?.slots?.left?.mode).toBe("locked-open");
     expect(view?.slots?.right?.mode).toBe("locked-open");

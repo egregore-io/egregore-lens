@@ -1,0 +1,57 @@
+// AppPageId MUST stay identical to AppPaneContributionId
+// (src/ui/workbench/protocol/appPanes.ts). If that union changes, change this.
+export type AppPageId = "extensions" | "agents" | "profiles" | "scaffolds";
+
+export type MarketplaceSubViewRef =
+  | { kind: "catalog" }
+  | { kind: "auxiliaries" }
+  | { kind: "agent-current" }
+  | { kind: "agent"; profileId: string }
+  | { kind: "scaffold-profile"; profileId: string }
+  | { kind: "scaffold-config"; profileId: string; scaffoldId: string };
+
+// Canonical, typed, primitive-only params per kind — equality is structural.
+export type ViewRef =
+  | { kind: "session"; sessionId: string }
+  | { kind: "app-page"; page: AppPageId }
+  | { kind: "marketplace"; page: "profiles" | "scaffolds"; subView: MarketplaceSubViewRef }
+  | {
+      kind: "extension-surface";
+      extensionId: string;
+      extensionSurfaceId: string;
+      params: Record<string, string | number | boolean>;
+    }
+  | {
+      kind: "takeover";
+      viewDefId: string;
+      // The original activation params (e.g. projectId/sessionId for coding) so
+      // the takeover can be RE-ACTIVATED from history, not just torn down.
+      params: Record<string, string | number | boolean>;
+    };
+
+function canonicalParams(params: Record<string, string | number | boolean>): string {
+  return JSON.stringify(
+    Object.keys(params)
+      .sort()
+      .map((k) => [k, typeof params[k], params[k]]),
+  );
+}
+
+export function viewRefKey(ref: ViewRef): string {
+  switch (ref.kind) {
+    case "session":
+      return `session:${ref.sessionId}`;
+    case "app-page":
+      return `app:${ref.page}`;
+    case "marketplace":
+      return `market:${ref.page}:${JSON.stringify(ref.subView)}`;
+    case "extension-surface":
+      return `ext:${ref.extensionId}:${ref.extensionSurfaceId}:${canonicalParams(ref.params)}`;
+    case "takeover":
+      return `take:${ref.viewDefId}:${canonicalParams(ref.params)}`;
+  }
+}
+
+export function viewRefEquals(a: ViewRef, b: ViewRef): boolean {
+  return a.kind === b.kind && viewRefKey(a) === viewRefKey(b);
+}

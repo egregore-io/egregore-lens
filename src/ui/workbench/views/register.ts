@@ -96,6 +96,12 @@ export function registerDefaultWorkbenchViews(): void {
   // Coding Mode morphs the left rail into files, then composes editor main,
   // changes/tasks right, and the session's real shell opened into the bottom.
   registerWorkbenchView({
+    // projectId and sessionId are the activation params that identify WHICH
+    // project/session Coding Mode was opened for. Back/Forward replays
+    // activateView("coding", { projectId, sessionId }) to re-enter the same
+    // coding workspace. projectName and sessionTitle are display-only labels
+    // regenerated from the live data and must NOT be restorable.
+    restorableParams: ["projectId", "sessionId"],
     composition: {
       focusSurfaceId: "extension:lens.projects:project-coding:main",
       header: { title: "Coding Mode" },

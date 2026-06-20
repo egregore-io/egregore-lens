@@ -37,6 +37,12 @@ export function registerActionBoardExtension(host: ExtensionHost): void {
     HeaderControls: ActionBoardHeaderControls,
     preferredChrome: "main",
     preferredSlot: "main",
+    // Route params read by getActionBoardRouteState: filter, project,
+    // projectId, q, view. These identify the user's current board view so
+    // Back/Forward restores the same filter/search/project state.
+    // "detail" is a transient command param (consumed to open the detail
+    // panel) and must NOT be restorable.
+    restorableParams: ["filter", "project", "projectId", "q", "view"],
     Render: ActionBoardSurface,
   });
   host.surfaces.register({

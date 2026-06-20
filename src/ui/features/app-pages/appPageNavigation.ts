@@ -1,9 +1,11 @@
 import { useCallback } from "react";
 import { usePaneNavigation } from "@/stores/workbench/windows";
+import { useLayoutPort } from "@/stores/workbench/layout";
 import {
   APP_PANE_CONTRIBUTION_IDS,
   isAppPaneContributionId,
   type AppPaneContributionId,
+  type WorkbenchLayoutState,
 } from "@/ui/workbench/protocol";
 
 export type AppPage = AppPaneContributionId;
@@ -28,10 +30,17 @@ export function useAppPageNavigation(): AppPageNavigation {
     closeActivePaneIfContributionId,
     openContributionPane,
   } = usePaneNavigation();
+  const layout = useLayoutPort();
   const activePage = isAppPaneContributionId(activePaneContributionId)
     ? activePaneContributionId
     : null;
-  const activeIntent = activePane ? appPageIntentFromPane(activePane) : null;
+  // Main app-pages route through `layout.replaceRegionSurface("main", …)` (no
+  // WindowPort pane), so their intent lives in the MAIN PAGE surface params, not
+  // `activePane`. Read that first; fall back to a window pane for any side page.
+  const mainPageSurface = activeMainPageSurface(layout.state);
+  const activeIntent =
+    appPageIntentFromPane({ params: mainPageSurface?.params }) ??
+    (activePane ? appPageIntentFromPane(activePane) : null);
 
   const openPage = useCallback(
     (page: AppPage, intent: AppPageIntent | null = null) => {
@@ -67,4 +76,14 @@ function appPageIntentFromPane(pane: {
 }): AppPageIntent | null {
   const intent = pane.params?.[APP_PAGE_INTENT_PARAM];
   return isAppPageIntent(intent) ? intent : null;
+}
+
+/** The active main-region surface, if it is a generic app "page" surface (the
+ *  carrier for main app-pages opened via `replaceRegionSurface`). */
+function activeMainPageSurface(
+  layout: WorkbenchLayoutState,
+): { params?: Record<string, unknown> } | null {
+  const id = layout.regions.main?.activeSurfaceId;
+  const surface = id ? layout.surfaces[id] : null;
+  return surface && surface.kind === "page" ? surface : null;
 }

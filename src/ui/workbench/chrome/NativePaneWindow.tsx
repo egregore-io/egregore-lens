@@ -23,7 +23,7 @@ export function NativePaneWindow() {
   const pane = createNativePane(paneId, title);
   const contract = buildSurfaceContractFromInstance({
     surface: createNativeSurface(pane, paneId),
-    ["active"]: true,
+    active: true,
     frame: "native",
     header: DEFAULT_HEADER_CHROME,
   });

@@ -7,10 +7,12 @@ import type {
 } from "@/ui/workbench/contracts";
 import {
   isTileLeaf,
+  surfaceOpenInputFromInstance,
   type RegionId,
   type SurfaceInstance,
   type TileNode,
 } from "@/ui/workbench/protocol";
+import { surfaceSupportsNativeWindow } from "@/ui/workbench/surfaces/surfacePaneIds";
 import { SplitHandle } from "./SplitHandle";
 import { TileFrame } from "./TileFrame";
 import "./tiling.css";
@@ -70,8 +72,12 @@ export function TiledRegion({
         onFocus={() => port.focusSurface(surface.id)}
         onClose={() => port.closeSurface(surface.id)}
         onDetach={() => port.floatSurface(surface.id)}
-        onOpenNativeWindow={() =>
-          void port.openNativeSurfaceWindow({ surfaceId: surface.id })
+        // Only offer the native-window affordance for surfaces that can be
+        // faithfully reconstructed from `?pane=` (not page / extension).
+        onOpenNativeWindow={
+          surfaceSupportsNativeWindow(surface.kind)
+            ? () => void port.openNativeSurfaceWindow({ surfaceId: surface.id })
+            : undefined
         }
         // Splitting inside an exclusively-claimed region would break the
         // claim; the affordance disappears with it.
@@ -79,7 +85,11 @@ export function TiledRegion({
           surface.regionClaim === "exclusive"
             ? undefined
             : (direction) =>
-                port.splitSurface(surface.id, direction, { kind: surface.kind })
+                port.splitSurface(
+                  surface.id,
+                  direction,
+                  surfaceOpenInputFromInstance(surface),
+                )
         }
         onMaximize={() => port.maximizeSurface(surface.id)}
       >

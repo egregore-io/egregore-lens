@@ -125,9 +125,10 @@ export type RegionLayout = {
   size: number;
 };
 
-export type FloatingOverlayRef =
-  | { type: "surface"; surfaceId: string }
-  | { type: "pane"; paneId: string };
+/** A floating overlay always references a tiled SURFACE. (Pane-floating was a
+ *  separate windowing path that has been removed — the WindowPort store is now
+ *  slot-only — so there is no longer a `pane` overlay variant.) */
+export type FloatingOverlayRef = { type: "surface"; surfaceId: string };
 
 export type FloatingOverlay = {
   id: string;
@@ -183,6 +184,46 @@ export type SurfaceOpenInput = {
   /** Optional explicit surface id; otherwise the reducer mints one. */
   surfaceId?: string;
 };
+
+/**
+ * Clone a mounted surface's identity into a `SurfaceOpenInput`, so a DERIVED
+ * surface (split, duplicate) materializes the same content AND the same
+ * lock/close/companion/association semantics as its source instead of falling
+ * back to kind-only defaults. Carries content identity (session / extension /
+ * params), title, close policy, region claim, companion ownership, and
+ * associations; omits the per-instance `id`, `regionAffinity`, and `placement`
+ * (the reducer mints/decides those).
+ *
+ * `locked` is the singleton root-chat semantic and must never be duplicated, so
+ * a derived surface downgrades it to `close-leaf` (a clone is always closable).
+ */
+export function surfaceOpenInputFromInstance(
+  surface: SurfaceInstance,
+): SurfaceOpenInput {
+  return {
+    kind: surface.kind,
+    title: surface.title,
+    closePolicy:
+      surface.closePolicy === "locked" ? "close-leaf" : surface.closePolicy,
+    ...(surface.regionClaim !== undefined
+      ? { regionClaim: surface.regionClaim }
+      : {}),
+    ...(surface.companionOf !== undefined
+      ? { companionOf: surface.companionOf }
+      : {}),
+    ...(surface.sessionId !== undefined ? { sessionId: surface.sessionId } : {}),
+    ...(surface.associations !== undefined
+      ? { associations: surface.associations }
+      : {}),
+    ...(surface.extensionId !== undefined
+      ? { extensionId: surface.extensionId }
+      : {}),
+    ...(surface.extensionSurfaceId !== undefined
+      ? { extensionSurfaceId: surface.extensionSurfaceId }
+      : {}),
+    ...(surface.params !== undefined ? { params: surface.params } : {}),
+  };
+}
 
 export function isTileLeaf(node: TileNode): node is TileLeaf {
   return node.type === "leaf";

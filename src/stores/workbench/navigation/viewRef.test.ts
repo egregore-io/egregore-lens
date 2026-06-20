@@ -1,0 +1,52 @@
+import { describe, expect, it } from "vitest";
+import { viewRefEquals, viewRefKey, type ViewRef } from "./viewRef";
+
+describe("viewRefKey / viewRefEquals", () => {
+  it("equal refs of the same kind share a key", () => {
+    const a: ViewRef = { kind: "session", sessionId: "s1" };
+    const b: ViewRef = { kind: "session", sessionId: "s1" };
+    expect(viewRefKey(a)).toBe(viewRefKey(b));
+    expect(viewRefEquals(a, b)).toBe(true);
+  });
+
+  it("different kinds are never equal", () => {
+    const a: ViewRef = { kind: "session", sessionId: "s1" };
+    const b: ViewRef = { kind: "app-page", page: "agents" };
+    expect(viewRefEquals(a, b)).toBe(false);
+  });
+
+  it("extension-surface params are order-independent", () => {
+    const a: ViewRef = { kind: "extension-surface", extensionId: "e", extensionSurfaceId: "s", params: { a: 1, b: "x" } };
+    const b: ViewRef = { kind: "extension-surface", extensionId: "e", extensionSurfaceId: "s", params: { b: "x", a: 1 } };
+    expect(viewRefEquals(a, b)).toBe(true);
+  });
+
+  it("takeover refs compare by viewDefId + params", () => {
+    const a: ViewRef = { kind: "takeover", viewDefId: "coding", params: { projectId: "p1" } };
+    const b: ViewRef = { kind: "takeover", viewDefId: "coding", params: { projectId: "p1" } };
+    expect(viewRefEquals(a, b)).toBe(true);
+    expect(viewRefEquals(a, { kind: "takeover", viewDefId: "settings", params: {} })).toBe(false);
+    // a different project is a different takeover view
+    expect(
+      viewRefEquals(a, { kind: "takeover", viewDefId: "coding", params: { projectId: "p2" } }),
+    ).toBe(false);
+  });
+
+  it("distinguishes number 1 from string '1' in extension-surface params", () => {
+    const a: ViewRef = { kind: "extension-surface", extensionId: "e", extensionSurfaceId: "s", params: { a: 1 } };
+    const b: ViewRef = { kind: "extension-surface", extensionId: "e", extensionSurfaceId: "s", params: { a: "1" } };
+    expect(viewRefEquals(a, b)).toBe(false);
+  });
+
+  it("distinguishes boolean true from string 'true' in takeover params", () => {
+    const a: ViewRef = { kind: "takeover", viewDefId: "v", params: { flag: true } };
+    const b: ViewRef = { kind: "takeover", viewDefId: "v", params: { flag: "true" } };
+    expect(viewRefEquals(a, b)).toBe(false);
+  });
+
+  it("value with special chars does not alias a different key set", () => {
+    const a: ViewRef = { kind: "extension-surface", extensionId: "e", extensionSurfaceId: "s", params: { a: "x&b=y" } };
+    const b: ViewRef = { kind: "extension-surface", extensionId: "e", extensionSurfaceId: "s", params: { a: "x", b: "y" } };
+    expect(viewRefEquals(a, b)).toBe(false);
+  });
+});

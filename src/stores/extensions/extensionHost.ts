@@ -100,10 +100,9 @@ export async function unregisterExtension(
 ): Promise<void> {
   const extension = extensionRegistry.get(extensionId);
   if (windows) {
-    const panes = [
-      ...Object.values(windows.slots).flat(),
-      ...windows.floatingPanes,
-    ].filter((pane) => pane.extensionId === extensionId);
+    const panes = Object.values(windows.slots)
+      .flat()
+      .filter((pane) => pane.extensionId === extensionId);
     for (const pane of panes) windows.closePane(pane.id);
   }
   await extension?.dispose();

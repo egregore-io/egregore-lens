@@ -37,6 +37,24 @@ export function paneContributionIdForSurfaceKind(kind: SurfaceKind): string {
   return SURFACE_TO_PANE_CONTRIBUTION[kind];
 }
 
+/**
+ * Whether a surface can be faithfully reopened as a native OS window. The native
+ * window reconstructs SOLELY from `?pane=<contributionId>` (see NativePaneWindow),
+ * resolving the kind back via `surfaceKindForContribution`, so a surface only
+ * round-trips when `kind → contributionId → kind` is the identity:
+ *   - `extension` surfaces map their kind 1:1 but lose
+ *     `extensionId`/`extensionSurfaceId`/`params`, so reject them explicitly.
+ *   - `page` surfaces carry a DYNAMIC id in `params.contributionId`; the kind-only
+ *     map falls back to `chat`, which resolves back to `chat` ≠ `page` → rejected.
+ *   - non-injective aliases like `token-timeline` share a contribution
+ *     (`internal_notes`) with `events`; the inverse lookup returns `events`, so a
+ *     token-timeline window would render an events surface → rejected.
+ */
+export function surfaceSupportsNativeWindow(kind: SurfaceKind): boolean {
+  if (kind === "extension") return false;
+  return surfaceKindForContribution(paneContributionIdForSurfaceKind(kind)) === kind;
+}
+
 /** Inverse lookup: the surface kind natively owned by a contribution, if any. */
 export function surfaceKindForContribution(
   contributionId: string,

@@ -1,7 +1,7 @@
 import {
   useRef,
   type CSSProperties,
-  type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent,
 } from "react";
 import { PanelRight, PanelTop, X } from "lucide-react";
 import type { LayoutPort } from "@/ports";
@@ -9,7 +9,12 @@ import {
   LENS_CONTRACT_HEADER_INSET_VAR,
   type WorkbenchChromeContract,
 } from "@/ui/workbench/contracts";
-import type { FloatingOverlay, SurfaceInstance } from "@/ui/workbench/protocol";
+import type {
+  FloatingOverlay,
+  SurfaceInstance,
+  WindowBounds,
+} from "@/ui/workbench/protocol";
+import { clampFloatingOrigin } from "./floatingDrag";
 import type { RenderSurface } from "./TiledRegion";
 
 // Renders floating overlays that REFERENCE surfaces. Overlays are not tile
@@ -27,9 +32,8 @@ export function FloatingSurfaceLayer({
   const overlays = port.state.floating;
   if (overlays.length === 0) return null;
   return (
-    <>
+    <div className="lens-floating-surface-layer">
       {overlays.map((overlay) => {
-        if (overlay.ref.type !== "surface") return null;
         const surface = port.state.surfaces[overlay.ref.surfaceId];
         if (!surface) return null;
         return (
@@ -43,7 +47,7 @@ export function FloatingSurfaceLayer({
           />
         );
       })}
-    </>
+    </div>
   );
 }
 
@@ -60,35 +64,52 @@ function FloatingWindow({
   port: LayoutPort;
   renderSurface: RenderSurface;
 }) {
-  const dragging = useRef(false);
+  // One pointer-capture drag implementation: pointer events unify mouse/touch/
+  // pen, and capturing the pointer on pointerdown means move/up keep firing on
+  // THIS element even when the cursor leaves it — no document-level listeners.
+  const drag = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    base: WindowBounds;
+  } | null>(null);
 
-  const startDrag = (event: ReactMouseEvent<HTMLElement>) => {
+  const onPointerDown = (event: ReactPointerEvent<HTMLElement>) => {
     if (event.button !== 0) return;
+    // A drag must never start from the titlebar action buttons.
+    if ((event.target as HTMLElement).closest("button")) return;
     event.preventDefault();
     port.focusFloatingSurface(overlay.id);
-    dragging.current = true;
-    const startX = event.clientX;
-    const startY = event.clientY;
-    const base = overlay.bounds;
+    event.currentTarget.setPointerCapture(event.pointerId);
+    drag.current = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      base: overlay.bounds,
+    };
+  };
 
-    const onMove = (moveEvent: MouseEvent) => {
-      if (moveEvent.buttons === 0) {
-        onUp();
-        return;
-      }
-      port.moveFloatingOverlay(overlay.id, {
-        ...base,
-        x: base.x + (moveEvent.clientX - startX),
-        y: base.y + (moveEvent.clientY - startY),
-      });
-    };
-    const onUp = () => {
-      dragging.current = false;
-      window.removeEventListener("mousemove", onMove);
-      window.removeEventListener("mouseup", onUp);
-    };
-    window.addEventListener("mousemove", onMove);
-    window.addEventListener("mouseup", onUp);
+  const onPointerMove = (event: ReactPointerEvent<HTMLElement>) => {
+    const state = drag.current;
+    if (!state || event.pointerId !== state.pointerId) return;
+    const next = clampFloatingOrigin(
+      {
+        x: state.base.x + (event.clientX - state.startX),
+        y: state.base.y + (event.clientY - state.startY),
+      },
+      state.base.width,
+      { width: window.innerWidth, height: window.innerHeight },
+    );
+    port.moveFloatingOverlay(overlay.id, { ...state.base, ...next });
+  };
+
+  const endDrag = (event: ReactPointerEvent<HTMLElement>) => {
+    const state = drag.current;
+    if (!state || event.pointerId !== state.pointerId) return;
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+    drag.current = null;
   };
 
   return (
@@ -101,11 +122,21 @@ function FloatingWindow({
         top: overlay.bounds.y,
         width: overlay.bounds.width,
         height: overlay.bounds.height,
+        // Per-overlay focus order WITHIN the capping layer
+        // (.lens-floating-surface-layer), which fixes the whole layer at the
+        // shared floating plane. A focused floating surface rises above its
+        // siblings without the layer escaping above other floating windows.
         zIndex: overlay.zIndex,
       }}
       onMouseDownCapture={() => port.focusFloatingSurface(overlay.id)}
     >
-      <header className="lens-floating-surface-bar" onMouseDown={startDrag}>
+      <header
+        className="lens-floating-surface-bar"
+        onPointerDown={onPointerDown}
+        onPointerMove={onPointerMove}
+        onPointerUp={endDrag}
+        onPointerCancel={endDrag}
+      >
         <span className="lens-floating-surface-title">{surface.title}</span>
         <div className="lens-floating-surface-actions">
           <button

@@ -17,6 +17,7 @@ import {
   createMemoryCompositionBus,
   buildRailContractFromPanes,
   regionChromeForWorkbenchChrome,
+  useLayoutCommands,
   workbenchPaneForRailSeed,
   type RailPaneSeed,
   type SurfaceCapabilities,
@@ -57,7 +58,10 @@ export function TiledWorkbench() {
     registerDefaultSurfaces();
   }, []);
 
-  const chrome = buildChromeContract({ layout: port.state });
+  const chrome = useMemo(
+    () => buildChromeContract({ layout: port.state }),
+    [port.state],
+  );
   const activeViewId = activeWorkbenchViewIdFromSnapshot();
   const compositionBus = useMemo(
     () => createMemoryCompositionBus(activeViewId ?? "workbench"),
@@ -191,6 +195,16 @@ export function TiledWorkbench() {
     ],
   );
 
+  const layoutCommands = useLayoutCommands(port);
+
+  const capabilitiesBySurface = useMemo(() => {
+    const map = new Map<string, Partial<SurfaceCapabilities>>();
+    for (const surface of Object.values(port.state.surfaces)) {
+      map.set(surface.id, surfaceCapabilities(surface));
+    }
+    return map;
+  }, [port.state.surfaces, surfaceCapabilities]);
+
   const renderSurface = (
     surface: SurfaceInstance,
     context: SurfaceRenderContext,
@@ -201,8 +215,9 @@ export function TiledWorkbench() {
         bus: compositionBus,
         frame: context.frame,
         header: context.header,
-        layoutActions: port,
-        capabilities: surfaceCapabilities(surface),
+        layoutActions: layoutCommands,
+        capabilities:
+          capabilitiesBySurface.get(surface.id) ?? surfaceCapabilities(surface),
         regionId: context.regionId,
         safeAreaClassName: context.safeAreaClassName,
       },
@@ -221,6 +236,9 @@ export function TiledWorkbench() {
       );
     }
     const railSurface = surfaceInstanceForRailPane(paneSeed, pane);
+    // Rail surfaces are synthesized fresh per render (surfaceInstanceForRailPane),
+    // so the surface-record-keyed memoizer could never hit here — use the raw
+    // builder directly and skip the pointless cache/tag churn.
     const contract = buildSurfaceContractFromInstance({
       surface: railSurface,
       ["active"]: context.isActive,
@@ -229,6 +247,7 @@ export function TiledWorkbench() {
       regionId: context.contract.id,
       safeAreaClassName: context.contract.chrome.safeAreaClassName,
       bus: compositionBus,
+      layoutActions: layoutCommands,
       capabilities: surfaceCapabilities(railSurface),
     });
     return resolvePane(

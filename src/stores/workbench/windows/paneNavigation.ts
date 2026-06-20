@@ -38,7 +38,7 @@ export function usePaneNavigation(): PaneNavigation {
   const layout = useLayoutPort();
   const activePane = useMemo(
     () => findActiveWorkbenchPane(windows),
-    [windows.activePaneId, windows.floatingPanes, windows.slots],
+    [windows.activePaneId, windows.slots],
   );
   const activePaneContributionId = activePane
     ? paneContributionIdForPane(activePane)

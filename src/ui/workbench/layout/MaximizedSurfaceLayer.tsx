@@ -4,6 +4,7 @@ import {
   regionChromeForWorkbenchChrome,
   type WorkbenchChromeContract,
 } from "@/ui/workbench/contracts";
+import { surfaceSupportsNativeWindow } from "@/ui/workbench/surfaces/surfacePaneIds";
 import { TileFrame } from "./TileFrame";
 import type { RenderSurface } from "./TiledRegion";
 
@@ -38,8 +39,12 @@ export function MaximizedSurfaceLayer({
         compactChrome={maximized.regionId === "right"}
         onFocus={() => port.focusSurface(surface.id)}
         onClose={() => port.restoreMaximizedSurface()}
-        onOpenNativeWindow={() =>
-          void port.openNativeSurfaceWindow({ surfaceId: surface.id })
+        // Same round-trip guard as the tiled chrome: don't offer native-window
+        // opening for surfaces that cannot be faithfully reconstructed.
+        onOpenNativeWindow={
+          surfaceSupportsNativeWindow(surface.kind)
+            ? () => void port.openNativeSurfaceWindow({ surfaceId: surface.id })
+            : undefined
         }
         onRestore={() => port.restoreMaximizedSurface()}
       >

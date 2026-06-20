@@ -15,6 +15,12 @@ export type NavigationEffects = {
 
 export type NavigationActions = {
   record(ref: ViewRef): void;
+  /**
+   * Record `predecessor` then `ref` in one atomic update so that a takeover
+   * always lands at index ≥ 1 and Back can exit it.  The predecessor is
+   * de-duped against the current stack head, so a duplicate is never appended.
+   */
+  recordWithPredecessor(predecessor: ViewRef, ref: ViewRef): void;
   navigate(delta: -1 | 1, effects: NavigationEffects): void;
   openView(ref: ViewRef, effects: NavigationEffects): void;
   reset(): void;
@@ -29,6 +35,27 @@ export function recordTx(s: NavState, ref: ViewRef): NavState {
   const kept = s.stack.slice(0, s.index + 1); // truncate forward
   const stack = [...kept, ref];
   return { stack, index: stack.length - 1 };
+}
+
+/**
+ * Record `predecessor` then `ref`, guaranteeing that a takeover ref always
+ * lands at index ≥ 1 so that Back can exit it.
+ *
+ * For non-takeover refs this is equivalent to two successive `recordTx` calls
+ * (the predecessor is still recorded first). The de-dupe inside `recordTx`
+ * prevents a duplicate entry when the predecessor is already at the current
+ * position.
+ *
+ * Called by `useNavigationRecording` when deriving a takeover ViewRef and the
+ * recording hook's previous ref is available as the natural predecessor.
+ */
+export function recordWithPredecessorTx(
+  s: NavState,
+  predecessor: ViewRef,
+  ref: ViewRef,
+): NavState {
+  const afterPredecessor = recordTx(s, predecessor);
+  return recordTx(afterPredecessor, ref);
 }
 
 export function canGoBack(s: NavState): boolean {
@@ -46,6 +73,9 @@ export function createNavigationStore(): NavigationStore {
     actions: {
       record(ref) {
         set(recordTx({ stack: get().stack, index: get().index }, ref));
+      },
+      recordWithPredecessor(predecessor, ref) {
+        set(recordWithPredecessorTx({ stack: get().stack, index: get().index }, predecessor, ref));
       },
       navigate(delta, effects) {
         const s = get();

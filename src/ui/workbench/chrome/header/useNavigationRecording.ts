@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type MutableRefObject } from "react";
 import { useLayoutPort } from "@/stores/workbench/layout";
+import { canGoBack } from "@/stores/workbench/navigation/navigationStore";
 import { deriveViewState } from "@/stores/workbench/navigation/viewState";
 import { viewRefEquals, viewRefKey } from "@/stores/workbench/navigation/viewRef";
 import type { AppPageId, MarketplaceSubViewRef, ViewRef } from "@/stores/workbench/navigation/viewRef";
@@ -172,6 +173,10 @@ export function useNavigationRecording(
   const recordingArgsRef = useRef({ navStore, restoringViewRef });
   recordingArgsRef.current = { navStore, restoringViewRef };
 
+  // Track the previous non-null, non-takeover ViewRef so it can serve as the
+  // navigation predecessor when a takeover activates with no prior history.
+  const prevNonTakeoverRef = useRef<ViewRef | null>(null);
+
   const currentKey = current ? viewRefKey(current) : null;
 
   useEffect(() => {
@@ -190,7 +195,25 @@ export function useNavigationRecording(
       return;
     }
 
-    store.getState().actions.record(current);
+    // Predecessor guarantee: a takeover must never land at nav-stack index 0
+    // (which would make canGoBack false and trap the user inside the takeover).
+    // When entering a takeover and the stack has no usable predecessor, record
+    // the last known non-takeover ref first so Back can always exit.
+    if (
+      current.kind === "takeover" &&
+      !canGoBack(store.getState()) &&
+      prevNonTakeoverRef.current !== null
+    ) {
+      store.getState().actions.recordWithPredecessor(prevNonTakeoverRef.current, current);
+    } else {
+      store.getState().actions.record(current);
+    }
+
+    // Only non-takeover views serve as navigation predecessors — a takeover
+    // exiting to another takeover should land back at the real base view.
+    if (current.kind !== "takeover") {
+      prevNonTakeoverRef.current = current;
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentKey]);
 

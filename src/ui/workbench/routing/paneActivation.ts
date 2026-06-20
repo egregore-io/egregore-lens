@@ -111,11 +111,18 @@ export function usePaneActivationEvents(): void {
         );
         // `exclusive` rides the surface region-claim contract: the surface
         // owns the whole panel instead of joining the tab stack.
+        // Pin the surfaceId so the close-surface exit has a stable target.
         tiledLayout.openSurface({
           kind: surfaceKind,
           placement: "tab",
           regionAffinity: paneInput.slot,
           ...(exclusive ? { regionClaim: "exclusive" as const } : {}),
+          ...(exclusive
+            ? {
+                surfaceId: targetId,
+                exit: { kind: "close-surface" as const, surfaceId: targetId },
+              }
+            : {}),
           params:
             surfaceKind === "page" ? { contributionId: targetId } : undefined,
           title: paneInput.title,

@@ -30,7 +30,20 @@ describe("project rail extension slots", () => {
     const chats: string[] = [];
     const folders: string[] = [];
     const { extension, rail } = extensionWithRail();
+    const baseContract = buildRailContract({
+      id: "left",
+      label: rail.label,
+      composition: {
+        kind: "single",
+        pane: { surfaceId: rail.surfaceId },
+        paneChrome: "none",
+        backdrop: "full-rail",
+      },
+      header: DEFAULT_HEADER_CHROME,
+      capabilities: createUnavailableCapabilities("test-base"),
+    });
     const contract = extensionRailContractForSlot(activePane(), { extension, rail }, {
+      contract: baseContract,
       addProjectFolder(project) {
         folders.push(project.id);
       },
@@ -100,10 +113,22 @@ describe("project rail extension slots", () => {
 
   it("leaves project capability unavailable when a rail has no project input", () => {
     const { extension, rail } = extensionWithRail();
+    const baseContract = buildRailContract({
+      id: "left",
+      label: rail.label,
+      composition: {
+        kind: "single",
+        pane: { surfaceId: rail.surfaceId },
+        paneChrome: "none",
+        backdrop: "full-rail",
+      },
+      header: DEFAULT_HEADER_CHROME,
+      capabilities: createUnavailableCapabilities("test-base"),
+    });
     const contract = extensionRailContractForSlot(
       activePane(),
       { extension, rail },
-      {},
+      { contract: baseContract },
     );
 
     expect(contract.capabilities.project.available).toBe(false);

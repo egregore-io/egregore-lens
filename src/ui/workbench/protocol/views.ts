@@ -22,6 +22,7 @@ import {
   findActiveWorkbenchPane,
   type WorkbenchPaneState,
 } from "./activePane";
+import { assertWorkbenchViewHasExit } from "../contracts/conformanceGate";
 
 export type WorkbenchPanelMode =
   | "available"
@@ -47,9 +48,9 @@ export type WorkbenchViewCompositionSeed = {
   surfaces?: readonly SurfaceSeed[];
   focusSurfaceId?: string | null;
   header?: HeaderPolicySeed;
-  /** How the user exits this takeover view composition. Required in the final
-   * gate (Task 5); additive/optional here. */
-  exit?: RegionExit;
+  /** How the user exits this takeover view composition. Required: all registered
+   * views are takeovers so every composition seed must declare an exit. */
+  exit: RegionExit;
 };
 
 export type WorkbenchViewDefinition = {
@@ -69,6 +70,7 @@ export type WorkbenchViewDefinition = {
 const registry = new Map<string, WorkbenchViewDefinition>();
 
 export function registerWorkbenchView(view: WorkbenchViewDefinition): void {
+  assertWorkbenchViewHasExit(view);
   registry.set(view.id, view);
 }
 
@@ -116,7 +118,7 @@ export function viewCompositionForView(
     surfaces,
     focusSurfaceId: seed.focusSurfaceId ?? null,
     header: seed.header ?? { title: view.title },
-    ...(seed.exit !== undefined ? { exit: seed.exit } : {}),
+    exit: seed.exit,
   };
 }
 

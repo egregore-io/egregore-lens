@@ -533,6 +533,7 @@ test("openSurface with an exclusive claim takes over the whole region", () => {
       regionAffinity: "right",
       regionClaim: "exclusive",
       title: "Action",
+      exit: { kind: "close-surface", surfaceId: "detail_takeover" },
     },
     ids,
   );
@@ -553,6 +554,7 @@ test("opening a shared surface into a claimed region takes the region back", () 
       regionAffinity: "right",
       regionClaim: "exclusive",
       title: "Action",
+      exit: { kind: "close-surface", surfaceId: "detail_takeover" },
     },
     ids,
   );
@@ -584,6 +586,7 @@ test("re-opening the same exclusive surface refreshes instead of replacing", () 
       regionAffinity: "right",
       regionClaim: "exclusive",
       title: "Detail",
+      exit: { kind: "close-surface", surfaceId: "lens.example:detail-takeover" },
     },
     ids,
   );
@@ -597,6 +600,7 @@ test("re-opening the same exclusive surface refreshes instead of replacing", () 
       regionAffinity: "right",
       regionClaim: "exclusive",
       title: "Detail",
+      exit: { kind: "close-surface", surfaceId: "lens.example:detail-takeover" },
     },
     ids,
   );
@@ -640,6 +644,7 @@ function openCompanionDetail(state: WorkbenchLayoutState, ids: IdFactory) {
       regionAffinity: "right",
       regionClaim: "exclusive",
       title: "Detail",
+      exit: { kind: "close-surface", surfaceId: "lens.example:board-detail" },
     },
     ids,
   );

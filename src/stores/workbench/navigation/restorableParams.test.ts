@@ -30,7 +30,7 @@ function stubView(
   return {
     id,
     title: id,
-    composition: {},
+    composition: { exit: { kind: "deactivate-view", viewId: id } },
     ...(restorableParams !== undefined ? { restorableParams } : {}),
   };
 }

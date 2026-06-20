@@ -6,9 +6,6 @@ import type {
   WindowPortSnapshot,
 } from "@/ports";
 import {
-  buildRailContract,
-  createUnavailableCapabilities,
-  DEFAULT_HEADER_CHROME,
   type ProjectCapability,
   type RailCapabilities,
   type RailContract,
@@ -254,34 +251,12 @@ function openExtensionRailSurface(
 function fallbackExtensionRailContract(
   activePane: WorkbenchPane,
   rail: ExtensionRailContribution,
-): RailContract {
-  return buildRailContract({
-    id: activePane.slot,
-    label: rail.label,
-    composition: {
-      kind: "single",
-      pane: {
-        surfaceId: activePane.surfaceId ?? activePane.id,
-        paneId: activePane.id,
-        contributionId: activePane.componentId,
-        kind: activePane.kind,
-        title: activePane.title,
-        ...(activePane.params !== undefined ? { params: activePane.params } : {}),
-        ...(activePane.extensionId !== undefined
-          ? { extensionId: activePane.extensionId }
-          : {}),
-        ...(activePane.extensionSurfaceId !== undefined
-          ? { extensionSurfaceId: activePane.extensionSurfaceId }
-          : {}),
-      },
-      paneChrome: "none",
-      backdrop: "full-rail",
-    },
-    header: DEFAULT_HEADER_CHROME,
-    capabilities: createUnavailableCapabilities(
-      "extension rail contract not provided",
-    ),
-  });
+): never {
+  throw new Error(
+    `conformanceGate: extension rail "${rail.id}" (surfaceId="${rail.surfaceId}") for pane "${activePane.id}" ` +
+      `must provide a RailContract via props.contract. ` +
+      `A non-conforming rail contribution will not load.`,
+  );
 }
 
 function extensionSurfaceIdFromSurfaceId(surfaceId?: string): string | null {

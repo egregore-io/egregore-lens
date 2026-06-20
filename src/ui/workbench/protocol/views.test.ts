@@ -55,6 +55,7 @@ describe("workbench view pane contracts", () => {
     };
     const view: WorkbenchViewDefinition = {
       composition: {
+        exit: { kind: "deactivate-view", viewId: "example-detail" },
         focusSurfaceId: "example-main",
         regions: {
           right: {
@@ -68,6 +69,7 @@ describe("workbench view pane contracts", () => {
                 extensionSurfaceId: "example-detail",
                 regionClaim: "exclusive",
                 surfaceId: "example-detail:right",
+                exit: { kind: "deactivate-view", viewId: "example-detail" },
               },
             },
           },

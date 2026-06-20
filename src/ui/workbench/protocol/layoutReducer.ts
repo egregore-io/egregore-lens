@@ -17,6 +17,7 @@ import {
   type WorkbenchLayoutState,
 } from "./tiling";
 import type { SurfaceAssociation, WindowBounds } from "./panes";
+import { assertExclusiveInputHasExit } from "../contracts/conformanceGate";
 
 // ---------------------------------------------------------------------------
 // Pure, React-free reducer for the surface tiling multiplexer.
@@ -389,6 +390,9 @@ function materializeSurface(
   ids: IdFactory,
   isRootMain: boolean,
 ): SurfaceInstance {
+  // Gate: exclusive claims must carry an exit. Throws with a precise message
+  // so dynamic paths (e.g. layout.openSurface called at runtime) are caught.
+  assertExclusiveInputHasExit(input);
   const id = input.surfaceId ?? ids("surface");
   const associations =
     input.associations ?? defaultScaffoldAssociationsForKind(input.kind);

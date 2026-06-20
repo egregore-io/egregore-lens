@@ -882,9 +882,9 @@ export type WorkbenchViewComposition = {
   surfaces: SurfaceSeed[];
   focusSurfaceId?: string | null;
   header?: HeaderPolicySeed;
-  /** How the user exits this takeover view composition. Required in the final
-   * gate (Task 5); additive/optional in Task 1. */
-  exit?: RegionExit;
+  /** How the user exits this takeover view composition. Required: all registered
+   * views are takeovers so every composition must declare an exit. */
+  exit: RegionExit;
 };
 
 export type RegionCompositionSeed = {
@@ -912,9 +912,9 @@ export type RegionClaimSeed = {
   extensionId?: string;
   extensionSurfaceId?: string;
   sessionId?: string;
-  /** How the user leaves this exclusive region claim. Required in the final
-   * gate (Task 5); additive/optional in Task 1. */
-  exit?: RegionExit;
+  /** How the user leaves this exclusive region claim. Required: every exclusive
+   * region claim must declare an exit so the region is never a trap. */
+  exit: RegionExit;
 };
 
 export type RailCompositionSeed = {

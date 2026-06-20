@@ -407,6 +407,7 @@ function materializeSurface(
       ? { extensionSurfaceId: input.extensionSurfaceId }
       : {}),
     ...(input.params !== undefined ? { params: input.params } : {}),
+    ...(input.exit !== undefined ? { exit: input.exit } : {}),
   };
 }
 

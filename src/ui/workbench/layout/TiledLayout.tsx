@@ -6,6 +6,7 @@ import {
   regionChromeForWorkbenchChrome,
   type RailContract,
 } from "@/ui/workbench/contracts";
+import { activeRegionExit } from "@/ui/workbench/protocol/layoutSelectors";
 import { RegionFrame } from "./RegionFrame";
 import { RailRegion, type RenderRailPane } from "./RailRegion";
 import { SplitHandle } from "./SplitHandle";
@@ -125,6 +126,7 @@ export function TiledLayout({
               region={main}
               port={port}
               renderSurface={renderSurface}
+              exit={activeRegionExit(port.state, "main")}
             />
           </div>
           {showRight ? (
@@ -145,6 +147,7 @@ export function TiledLayout({
                   region={right}
                   port={port}
                   renderSurface={renderSurface}
+                  exit={activeRegionExit(port.state, "right")}
                 />
               </div>
             </>
@@ -168,6 +171,7 @@ export function TiledLayout({
                 region={bottom}
                 port={port}
                 renderSurface={renderSurface}
+                exit={activeRegionExit(port.state, "bottom")}
               />
             </div>
           </>

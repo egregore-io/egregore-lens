@@ -85,6 +85,10 @@ export type SurfaceInstance = {
   extensionId?: string;
   extensionSurfaceId?: string;
   params?: Record<string, unknown>;
+  /** How the user leaves this region when this surface holds an exclusive claim
+   * or is part of a takeover view. Threaded from SurfaceOpenInput through
+   * materializeSurface so frames can render the exit control. */
+  exit?: RegionExit;
 };
 
 export type TileDirection = "row" | "column";

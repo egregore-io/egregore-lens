@@ -228,6 +228,7 @@ export function surfaceOpenInputForViewSeed(
       : {}),
     ...(seed.sessionId !== undefined ? { sessionId: seed.sessionId } : {}),
     ...(seed.associations !== undefined ? { associations: seed.associations } : {}),
+    ...(seed.exit !== undefined ? { exit: seed.exit } : {}),
   };
 }
 

@@ -10,7 +10,7 @@ import type {
 import { createUnavailableCapabilities } from "./types";
 import { defaultChromeForSlot, type WorkbenchPane } from "../protocol/panes";
 import { paneContributionIdForPane } from "../protocol/paneContributions";
-import type { RegionId } from "../protocol/tiling";
+import type { RegionId, RegionExit } from "../protocol/tiling";
 
 export type BuildRailContractInput = {
   id: RegionId;
@@ -21,6 +21,10 @@ export type BuildRailContractInput = {
   controls?: RailContract["chrome"]["controls"];
   actions?: RailActions;
   capabilities: RailCapabilities;
+  /** Optional exit descriptor — rendered by RailFrame as a frame-level exit
+   * control outside RegionErrorBoundary. Present when the rail is owned by a
+   * takeover view or exclusive composition. */
+  exit?: RegionExit;
 };
 
 export type BuildRailContractFromPanesInput = {
@@ -52,6 +56,7 @@ export function buildRailContract(input: BuildRailContractInput): RailContract {
     },
     actions: input.actions ?? {},
     capabilities: input.capabilities,
+    ...(input.exit !== undefined ? { exit: input.exit } : {}),
   };
 }
 

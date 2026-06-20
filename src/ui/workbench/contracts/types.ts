@@ -429,6 +429,10 @@ export type RailContract = {
   };
   actions: RailActions;
   capabilities: RailCapabilities;
+  /** How the user leaves this rail region. Present when the rail is owned by
+   * an exclusive/takeover view. Rendered by RailFrame as an exit control
+   * outside the RegionErrorBoundary. */
+  exit?: RegionExit;
 };
 
 export type { SurfaceAssociation } from "../protocol/panes";

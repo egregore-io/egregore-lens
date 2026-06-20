@@ -1007,7 +1007,14 @@ export function closeSurface(
 /** Companion invariant: every surface declaring `companionOf` must have its
  * owner open in the main region. Runs after every state change (like the
  * view slot locks), so a companion closes the moment its owner leaves main —
- * no matter which operation moved the owner out. */
+ * no matter which operation moved the owner out.
+ *
+ * Companion eviction is a system-level operation: it bypasses the `locked`
+ * close policy (which only guards against user-initiated closes) by temporarily
+ * downgrading the surface's closePolicy to `close-region-if-last` before
+ * calling closeSurface. This ensures a companion declared with `locked` (e.g.
+ * to hide the TileFrame X inside a locked-open slot) is still evicted correctly
+ * when its owner leaves the main region. */
 export function enforceCompanionSurfaces(
   state: WorkbenchLayoutState,
   ids: IdFactory,
@@ -1019,6 +1026,17 @@ export function enforceCompanionSurfaces(
     const overlay = next.floating.find(
       (candidate) => candidate.ref.surfaceId === surface.id,
     );
+    if (!overlay && surface.closePolicy === "locked") {
+      // Bypass the locked guard for system-level companion eviction: temporarily
+      // downgrade closePolicy so closeSurface can proceed.
+      next = {
+        ...next,
+        surfaces: {
+          ...next.surfaces,
+          [surface.id]: { ...surface, closePolicy: "close-region-if-last" },
+        },
+      };
+    }
     next = overlay
       ? closeFloatingSurface(next, overlay.id, ids)
       : closeSurface(next, surface.id, ids);

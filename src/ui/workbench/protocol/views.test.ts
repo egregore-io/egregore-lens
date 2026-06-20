@@ -194,7 +194,8 @@ describe("workbench view pane contracts", () => {
     expect(composition.focusSurfaceId).toBe(
       "extension:lens.projects:project-coding:main",
     );
-    expect(composition.regions.bottom?.mode).toBeUndefined();
+    // Bug fix (Task 4a): bottom region now has mode:"open" so the terminal renders.
+    expect(composition.regions.bottom?.mode).toBe("open");
   });
 
   it("closes Coding right and bottom companions when the main owner leaves", () => {

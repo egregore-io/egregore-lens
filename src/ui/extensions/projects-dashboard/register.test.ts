@@ -142,7 +142,8 @@ describe("Projects extension registration", () => {
       },
       contributionId: "shell",
     });
-    expect(view?.composition.regions?.bottom?.mode).toBeUndefined();
+    // Bug fix (Task 4a): bottom region now has mode:"open" so the terminal renders.
+    expect(view?.composition.regions?.bottom?.mode).toBe("open");
 
     expect(composition?.focusSurfaceId).toBe(
       "extension:lens.projects:project-coding:main",

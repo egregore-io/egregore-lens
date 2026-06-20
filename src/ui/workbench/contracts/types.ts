@@ -940,6 +940,9 @@ export type SurfaceSeed = {
   closePolicy?: SurfaceClosePolicy;
   regionClaim?: SurfaceRegionClaim;
   companionOf?: SurfaceCompanionOwner;
+  /** How the user exits this surface when it exclusively claims a region.
+   * Required in the final gate (Task 5); additive/optional here. */
+  exit?: RegionExit;
 };
 
 export type HeaderPolicySeed = {

@@ -12,6 +12,7 @@ import type {
   WorkbenchViewComposition,
 } from "../contracts/types";
 import type {
+  RegionExit,
   RegionId,
   SurfaceOpenInput,
 } from "./tiling";
@@ -46,6 +47,9 @@ export type WorkbenchViewCompositionSeed = {
   surfaces?: readonly SurfaceSeed[];
   focusSurfaceId?: string | null;
   header?: HeaderPolicySeed;
+  /** How the user exits this takeover view composition. Required in the final
+   * gate (Task 5); additive/optional here. */
+  exit?: RegionExit;
 };
 
 export type WorkbenchViewDefinition = {
@@ -112,6 +116,7 @@ export function viewCompositionForView(
     surfaces,
     focusSurfaceId: seed.focusSurfaceId ?? null,
     header: seed.header ?? { title: view.title },
+    ...(seed.exit !== undefined ? { exit: seed.exit } : {}),
   };
 }
 

@@ -3,6 +3,7 @@ import {
   extensionPaneContributionId,
   registerWorkbenchView,
 } from "@/ui/workbench/protocol";
+import { defaultExit } from "@/ui/workbench/contracts";
 
 let registered = false;
 
@@ -17,6 +18,7 @@ export function registerDefaultWorkbenchViews(): void {
   registerWorkbenchView({
     closeContributionIds: APP_PANE_CONTRIBUTION_IDS,
     composition: {
+      exit: defaultExit({ claimKind: "takeover-view", viewId: "settings" }),
       focusSurfaceId: "settings",
       header: { title: "Settings" },
       rails: {
@@ -45,6 +47,7 @@ export function registerDefaultWorkbenchViews(): void {
             claimedBy: {
               regionClaim: "exclusive",
               surfaceId: "settings_nav",
+              exit: defaultExit({ claimKind: "takeover-owned-rail", viewId: "settings" }),
             },
           },
         },
@@ -56,6 +59,7 @@ export function registerDefaultWorkbenchViews(): void {
             claimedBy: {
               regionClaim: "exclusive",
               surfaceId: "settings",
+              exit: defaultExit({ claimKind: "takeover-owned-rail", viewId: "settings" }),
             },
           },
         },
@@ -73,6 +77,7 @@ export function registerDefaultWorkbenchViews(): void {
           regionAffinity: "left",
           closePolicy: "close-leaf",
           regionClaim: "exclusive",
+          exit: defaultExit({ claimKind: "takeover-owned-rail", viewId: "settings" }),
         },
         {
           surfaceId: "settings",
@@ -82,6 +87,7 @@ export function registerDefaultWorkbenchViews(): void {
           regionAffinity: "main",
           closePolicy: "close-leaf",
           regionClaim: "exclusive",
+          exit: defaultExit({ claimKind: "takeover-owned-rail", viewId: "settings" }),
         },
       ],
     },
@@ -103,6 +109,7 @@ export function registerDefaultWorkbenchViews(): void {
     // regenerated from the live data and must NOT be restorable.
     restorableParams: ["projectId", "sessionId"],
     composition: {
+      exit: defaultExit({ claimKind: "takeover-view", viewId: "coding" }),
       focusSurfaceId: "extension:lens.projects:project-coding:main",
       header: { title: "Coding Mode" },
       rails: {
@@ -142,6 +149,7 @@ export function registerDefaultWorkbenchViews(): void {
               companionOf: codingOwner,
               extensionId: "lens.projects",
               extensionSurfaceId: "project-coding-files",
+              exit: defaultExit({ claimKind: "takeover-owned-rail", viewId: "coding" }),
             },
           },
         },
@@ -155,6 +163,7 @@ export function registerDefaultWorkbenchViews(): void {
               surfaceId: "extension:lens.projects:project-coding:main",
               extensionId: "lens.projects",
               extensionSurfaceId: "project-coding",
+              exit: defaultExit({ claimKind: "takeover-owned-rail", viewId: "coding" }),
             },
           },
         },
@@ -169,17 +178,22 @@ export function registerDefaultWorkbenchViews(): void {
               companionOf: codingOwner,
               extensionId: "lens.projects",
               extensionSurfaceId: "project-coding-panels",
+              exit: defaultExit({ claimKind: "takeover-owned-rail", viewId: "coding" }),
             },
           },
         },
         bottom: {
           id: "bottom",
+          // Bug fix 1: mode was missing — without it the terminal region never
+          // opens and the shell surface never renders.
+          mode: "open",
           tenancy: {
             activeSurfaceId: "shell",
             claimedBy: {
               regionClaim: "exclusive",
               surfaceId: "shell",
               companionOf: codingOwner,
+              exit: defaultExit({ claimKind: "takeover-owned-rail", viewId: "coding" }),
             },
           },
         },
@@ -199,6 +213,7 @@ export function registerDefaultWorkbenchViews(): void {
           companionOf: codingOwner,
           extensionId: "lens.projects",
           extensionSurfaceId: "project-coding-files",
+          exit: defaultExit({ claimKind: "takeover-owned-rail", viewId: "coding" }),
         },
         {
           surfaceId: "extension:lens.projects:project-coding:main",
@@ -210,6 +225,7 @@ export function registerDefaultWorkbenchViews(): void {
           regionClaim: "exclusive",
           extensionId: "lens.projects",
           extensionSurfaceId: "project-coding",
+          exit: defaultExit({ claimKind: "takeover-owned-rail", viewId: "coding" }),
         },
         {
           surfaceId: "extension:lens.projects:project-coding-panels:right",
@@ -217,11 +233,14 @@ export function registerDefaultWorkbenchViews(): void {
           kind: "extension",
           title: "Changes & Tasks",
           regionAffinity: "right",
-          closePolicy: "close-region-if-last",
+          // Bug fix 2: was "close-region-if-last" inside a locked-open slot,
+          // which allowed the X button to bypass the lock. Use "locked" instead.
+          closePolicy: "locked",
           regionClaim: "exclusive",
           companionOf: codingOwner,
           extensionId: "lens.projects",
           extensionSurfaceId: "project-coding-panels",
+          exit: defaultExit({ claimKind: "takeover-owned-rail", viewId: "coding" }),
         },
         {
           surfaceId: "shell",
@@ -232,6 +251,7 @@ export function registerDefaultWorkbenchViews(): void {
           closePolicy: "close-region-if-last",
           regionClaim: "exclusive",
           companionOf: codingOwner,
+          exit: defaultExit({ claimKind: "takeover-owned-rail", viewId: "coding" }),
         },
       ],
     },

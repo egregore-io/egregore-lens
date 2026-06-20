@@ -70,12 +70,14 @@ export function FloatingChatWindow({
   }, [target]);
 
   // Escape closes the floating window. This is a floating overlay (not routed
-  // through OverlayHost), so it owns its own listener. The OverlayHost
-  // escapeCoordinator only closes *modal-band* overlays, not floating ones.
+  // through OverlayHost), so it owns its own listener. Use stopImmediatePropagation
+  // (not just stopPropagation) so the escapeCoordinator's window listener — which
+  // is a separate window-level listener and therefore not blocked by
+  // stopPropagation — does NOT also fire and trigger a takeover/exclusive exit.
   useEffect(() => {
     function handleKeyDown(event: KeyboardEvent): void {
       if (event.key === "Escape") {
-        event.stopPropagation();
+        event.stopImmediatePropagation();
         event.preventDefault();
         onClose();
       }

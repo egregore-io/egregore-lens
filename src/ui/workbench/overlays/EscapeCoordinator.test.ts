@@ -225,4 +225,74 @@ describe("EscapeCoordinator", () => {
       cleanup();
     });
   });
+
+  // ---------------------------------------------------------------------------
+  // Item 1 (P1): non-takeover exclusive region exit (step 3)
+  // ---------------------------------------------------------------------------
+  describe("non-takeover exclusive region exit (step 3)", () => {
+    it("invokes getExclusiveRegionExit when no overlay and no takeover are active", () => {
+      vi.mocked(closeTopModalOverlay).mockReturnValue(false);
+      vi.mocked(activeWorkbenchViewIdFromSnapshot).mockReturnValue(null);
+
+      const exclusiveExit = vi.fn();
+      const getExclusiveRegionExit = vi.fn(() => exclusiveExit);
+
+      const target = makeStubTarget();
+      const cleanup = buildEscapeCoordinator({ getExclusiveRegionExit, target });
+      target.fire("Escape");
+
+      expect(getExclusiveRegionExit).toHaveBeenCalledTimes(1);
+      expect(exclusiveExit).toHaveBeenCalledTimes(1);
+      expect(requestWorkbenchViewDeactivation).not.toHaveBeenCalled();
+      cleanup();
+    });
+
+    it("does NOT invoke getExclusiveRegionExit when an overlay consumed Escape", () => {
+      vi.mocked(closeTopModalOverlay).mockReturnValue(true);
+      vi.mocked(activeWorkbenchViewIdFromSnapshot).mockReturnValue(null);
+
+      const exclusiveExit = vi.fn();
+      const getExclusiveRegionExit = vi.fn(() => exclusiveExit);
+
+      const target = makeStubTarget();
+      const cleanup = buildEscapeCoordinator({ getExclusiveRegionExit, target });
+      target.fire("Escape");
+
+      expect(getExclusiveRegionExit).not.toHaveBeenCalled();
+      expect(exclusiveExit).not.toHaveBeenCalled();
+      cleanup();
+    });
+
+    it("does NOT invoke getExclusiveRegionExit when a takeover exit fires (step 2 wins)", () => {
+      vi.mocked(closeTopModalOverlay).mockReturnValue(false);
+      vi.mocked(activeWorkbenchViewIdFromSnapshot).mockReturnValue("settings");
+
+      const exclusiveExit = vi.fn();
+      const getExclusiveRegionExit = vi.fn(() => exclusiveExit);
+
+      const target = makeStubTarget();
+      const cleanup = buildEscapeCoordinator({ getExclusiveRegionExit, target });
+      target.fire("Escape");
+
+      expect(requestWorkbenchViewDeactivation).toHaveBeenCalledWith("settings");
+      expect(getExclusiveRegionExit).not.toHaveBeenCalled();
+      expect(exclusiveExit).not.toHaveBeenCalled();
+      cleanup();
+    });
+
+    it("is a no-op when getExclusiveRegionExit returns null (no exclusive surface active)", () => {
+      vi.mocked(closeTopModalOverlay).mockReturnValue(false);
+      vi.mocked(activeWorkbenchViewIdFromSnapshot).mockReturnValue(null);
+
+      const getExclusiveRegionExit = vi.fn(() => null);
+
+      const target = makeStubTarget();
+      const cleanup = buildEscapeCoordinator({ getExclusiveRegionExit, target });
+      target.fire("Escape");
+
+      expect(getExclusiveRegionExit).toHaveBeenCalledTimes(1);
+      expect(requestWorkbenchViewDeactivation).not.toHaveBeenCalled();
+      cleanup();
+    });
+  });
 });

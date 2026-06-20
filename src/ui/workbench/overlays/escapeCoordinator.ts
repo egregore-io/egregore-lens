@@ -4,6 +4,10 @@
  *   1. Overlays first: call closeTopModalOverlay(). If it returns true, stop.
  *   2. Active takeover exit: if no overlay consumed Escape AND a takeover view
  *      is active, deactivate it via requestWorkbenchViewDeactivation.
+ *   3. Non-takeover exclusive exit: if no takeover is active but a region holds
+ *      a non-takeover exclusive surface with a RegionExit, invoke that exit.
+ *      The caller supplies a `getExclusiveRegionExit` getter that reads live
+ *      layout state (React context) and returns the thunk, or null when none.
  *
  * The listener is ALWAYS armed (one persistent registration), not gated on
  * whether overlays are currently open. This lets Escape fall through to the
@@ -34,10 +38,39 @@ export interface EscapeCoordinatorTarget {
   ): void;
 }
 
+export interface EscapeCoordinatorOptions {
+  /**
+   * Optional getter for a non-takeover exclusive region's exit thunk. Read at
+   * event time (not at build time) so stale closures are not an issue. Returns
+   * a ready-to-call thunk when a non-takeover region currently holds an
+   * exclusive surface with a RegionExit, null otherwise. Production passes this
+   * from OverlayHost via a React ref so the coordinator stays outside React.
+   */
+  getExclusiveRegionExit?: () => (() => void) | null;
+  /** Event target — for testing only; production always uses `window`. */
+  target?: EscapeCoordinatorTarget;
+}
+
 /** Mount the single Escape coordinator. Returns a cleanup function. */
 export function buildEscapeCoordinator(
-  target: EscapeCoordinatorTarget = window,
+  targetOrOptions: EscapeCoordinatorTarget | EscapeCoordinatorOptions = window,
 ): () => void {
+  // Accept the legacy single-argument form (just a target) for backwards compat
+  // with existing tests, as well as the new options bag.
+  let target: EscapeCoordinatorTarget;
+  let getExclusiveRegionExit: (() => (() => void) | null) | undefined;
+
+  if (
+    typeof (targetOrOptions as EscapeCoordinatorTarget).addEventListener ===
+    "function"
+  ) {
+    target = targetOrOptions as EscapeCoordinatorTarget;
+  } else {
+    const opts = targetOrOptions as EscapeCoordinatorOptions;
+    target = opts.target ?? window;
+    getExclusiveRegionExit = opts.getExclusiveRegionExit;
+  }
+
   function handleKeyDown(event: KeyboardEvent): void {
     if (event.key !== "Escape") return;
 
@@ -54,6 +87,17 @@ export function buildEscapeCoordinator(
       event.stopPropagation();
       event.preventDefault();
       requestWorkbenchViewDeactivation(activeTakeoverId);
+      return;
+    }
+
+    // Step 3: no takeover — try a non-takeover exclusive region exit.
+    if (getExclusiveRegionExit) {
+      const exit = getExclusiveRegionExit();
+      if (exit) {
+        event.stopPropagation();
+        event.preventDefault();
+        exit();
+      }
     }
   }
 

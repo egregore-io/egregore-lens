@@ -1,9 +1,11 @@
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import {
   closeOverlay,
   useOverlays,
 } from "@/stores/workbench/overlays/overlayStore";
+import { useLayoutPort } from "@/stores/workbench/layout";
+import { resolveRegionExit } from "@/ui/workbench/contracts";
 import { getOverlay, getDismissal } from "./overlayRegistry";
 import { buildEscapeCoordinator } from "./escapeCoordinator";
 import "./overlays.css";
@@ -11,9 +13,9 @@ import "./overlays.css";
 /**
  * OverlayHost renders all open overlays into portals on document.body.
  * It owns the single Escape-key coordinator (overlays first → active takeover
- * exit second). The coordinator is always armed — it does not gate on whether
- * overlays are currently open, so Escape can fall through to the takeover exit
- * even with an empty overlay stack.
+ * exit second → non-takeover exclusive region exit third). The coordinator is
+ * always armed — it does not gate on whether overlays are currently open, so
+ * Escape can fall through to a region exit even with an empty overlay stack.
  *
  * Backdrop-click dismissal is also centralized here: when an overlay's
  * `dismissal.backdrop` is true, clicking the `.lens-overlay-band` wrapper
@@ -25,11 +27,55 @@ import "./overlays.css";
  */
 export function OverlayHost() {
   const stack = useOverlays();
+  const layout = useLayoutPort();
+
+  // Keep a ref to the freshest layout port so the coordinator closure never
+  // captures a stale value (the ref updates on every render; the coordinator
+  // listener is registered exactly once).
+  const layoutRef = useRef(layout);
+  layoutRef.current = layout;
 
   // Single, always-armed Escape coordinator. No dependency on stack.length —
   // the coordinator itself reads overlay + takeover state at event time.
+  // Pass a getter for non-takeover exclusive exits so step 3 of the precedence
+  // can invoke the active exclusive region's exit when no takeover is present.
   useEffect(() => {
-    return buildEscapeCoordinator();
+    function getExclusiveRegionExit(): (() => void) | null {
+      const { state, closeSurface, replaceRegionSurface, openSurface } =
+        layoutRef.current;
+
+      // Walk all regions; find one whose active surface has an exclusive claim
+      // and a RegionExit, and that is NOT part of a takeover (takeovers are
+      // handled by step 2; their surfaceIds carry deactivate-view exits which
+      // the coordinator does not need to re-handle here).
+      for (const region of Object.values(state.regions)) {
+        if (!region.activeSurfaceId) continue;
+        const surface = state.surfaces[region.activeSurfaceId];
+        if (!surface) continue;
+        if (surface.regionClaim !== "exclusive") continue;
+        if (!surface.exit) continue;
+        // If exit is deactivate-view the takeover step (step 2) already covers
+        // it; skip to avoid double-firing.
+        if (surface.exit.kind === "deactivate-view") continue;
+
+        const ports = {
+          deactivateView: () => {
+            /* covered by step 2 */
+          },
+          closeSurface,
+          replaceRegionSurface: (regionId: string, base: Parameters<typeof replaceRegionSurface>[1]) =>
+            replaceRegionSurface(
+              regionId as Parameters<typeof replaceRegionSurface>[0],
+              base,
+            ),
+          openSurface,
+        };
+        return resolveRegionExit(surface.exit, ports);
+      }
+      return null;
+    }
+
+    return buildEscapeCoordinator({ getExclusiveRegionExit });
   }, []);
 
   if (stack.length === 0) return null;

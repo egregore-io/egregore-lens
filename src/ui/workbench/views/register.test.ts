@@ -10,6 +10,7 @@
 import { describe, expect, it } from "vitest";
 import {
   getWorkbenchView,
+  listWorkbenchViews,
   viewCompositionForView,
 } from "@/ui/workbench/protocol";
 import "@/ui/workbench/views/register";
@@ -154,6 +155,40 @@ describe("coding view — exits", () => {
     );
     expect(seed).toBeTruthy();
     expect(seed!.exit).toEqual(deactivateViewExit("coding"));
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Item 3 (coverage): registry-wide escapability invariant.
+//
+// Enumerates EVERY registered workbench view and asserts each carries a valid
+// composition.exit. This is the permanent guard: a future exit-less view will
+// fail here at test time, not silently at mount.
+// ---------------------------------------------------------------------------
+describe("registry-wide escapability invariant", () => {
+  it("every registered view has a valid composition.exit (kind must be a known RegionExit kind)", () => {
+    const VALID_EXIT_KINDS = new Set([
+      "deactivate-view",
+      "close-surface",
+      "restore-base",
+      "home",
+    ]);
+
+    const views = listWorkbenchViews();
+    // Sanity: the registry must not be empty (register.ts side-effects must have run).
+    expect(views.length).toBeGreaterThan(0);
+
+    for (const view of views) {
+      const composition = viewCompositionForView(view);
+      expect(
+        composition.exit,
+        `View "${view.id}" is missing composition.exit`,
+      ).toBeTruthy();
+      expect(
+        VALID_EXIT_KINDS.has(composition.exit.kind),
+        `View "${view.id}" has unknown exit kind "${composition.exit.kind}"`,
+      ).toBe(true);
+    }
   });
 });
 

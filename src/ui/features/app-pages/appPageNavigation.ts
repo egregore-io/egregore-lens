@@ -2,7 +2,6 @@ import { useCallback } from "react";
 import { usePaneNavigation } from "@/stores/workbench/windows";
 import { useLayoutPort } from "@/stores/workbench/layout";
 import {
-  APP_PANE_CONTRIBUTION_IDS,
   isAppPaneContributionId,
   type AppPaneContributionId,
   type WorkbenchLayoutState,
@@ -27,7 +26,6 @@ export function useAppPageNavigation(): AppPageNavigation {
   const {
     activePane,
     activePaneContributionId,
-    closeActivePaneIfContributionId,
     openContributionPane,
   } = usePaneNavigation();
   const layout = useLayoutPort();
@@ -55,8 +53,15 @@ export function useAppPageNavigation(): AppPageNavigation {
   );
 
   const closePage = useCallback(() => {
-    closeActivePaneIfContributionId(APP_PANE_CONTRIBUTION_IDS, "chat");
-  }, [closeActivePaneIfContributionId]);
+    // App pages live in the `main` layout region as `kind:"page"` surfaces —
+    // NOT as window panes.  `closeActivePaneIfContributionId` operates on
+    // window panes and is a no-op here.  Instead, close the layout surface
+    // directly; `ensureMainInvariant` will restore main to a chat surface.
+    const pageSurface = activeMainPageSurface(layout.state);
+    if (pageSurface) {
+      layout.closeSurface(pageSurface.id);
+    }
+  }, [layout]);
 
   return { activePage, activeIntent, openPage, closePage };
 }
@@ -82,7 +87,7 @@ function appPageIntentFromPane(pane: {
  *  carrier for main app-pages opened via `replaceRegionSurface`). */
 function activeMainPageSurface(
   layout: WorkbenchLayoutState,
-): { params?: Record<string, unknown> } | null {
+): { id: string; params?: Record<string, unknown> } | null {
   const id = layout.regions.main?.activeSurfaceId;
   const surface = id ? layout.surfaces[id] : null;
   return surface && surface.kind === "page" ? surface : null;

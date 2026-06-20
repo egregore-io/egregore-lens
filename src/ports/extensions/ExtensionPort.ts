@@ -14,7 +14,6 @@ import type {
   CommandContract,
   CompositionCapabilities,
   DockContract,
-  OverlayContract,
   RailContract,
   SurfaceContract,
   WindowCompositionContract,
@@ -171,7 +170,6 @@ export type ExtensionCommandContribution = {
 };
 
 export type ExtensionModalRenderProps = {
-  contract?: OverlayContract;
   extension: RegisteredExtension;
   modal: ExtensionModalContribution;
   onClose: () => void;
@@ -188,7 +186,6 @@ export type ExtensionToastContribution = {
   id: string;
   label: string;
   description?: string;
-  contract?: OverlayContract;
   tone?: "default" | "info" | "success" | "warning" | "danger";
 };
 

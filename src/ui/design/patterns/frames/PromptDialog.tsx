@@ -56,6 +56,7 @@ export function PromptDialog({
   return (
     <div
       className="lens-modal-overlay lens-prompt-dialog-overlay"
+      onMouseDown={onCancel}
       onKeyDown={(event) => {
         if (event.key === "Escape") {
           event.stopPropagation();
@@ -68,6 +69,7 @@ export function PromptDialog({
         aria-modal="true"
         aria-label={title}
         className="lens-modal-panel lens-prompt-dialog-panel"
+        onMouseDown={(event) => event.stopPropagation()}
       >
         <h2 className="lens-prompt-dialog-title">{title}</h2>
         {description ? (
@@ -158,6 +160,7 @@ export function ConfirmDialog({
   return (
     <div
       className="lens-modal-overlay lens-prompt-dialog-overlay"
+      onMouseDown={onCancel}
       onKeyDown={(event) => {
         if (event.key === "Escape") {
           event.stopPropagation();
@@ -170,6 +173,7 @@ export function ConfirmDialog({
         aria-modal="true"
         aria-label={title}
         className="lens-modal-panel lens-prompt-dialog-panel"
+        onMouseDown={(event) => event.stopPropagation()}
       >
         <h2 className="lens-prompt-dialog-title">{title}</h2>
         {description ? (

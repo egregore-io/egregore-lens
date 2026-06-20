@@ -716,7 +716,6 @@ export type WorkbenchHostKind = "main" | "native-pane" | "smoke";
 export type WorkbenchHostContract = {
   kind: WorkbenchHostKind;
   runtime: LensRuntimeContract;
-  overlays: OverlayHostContract;
   diagnostics: DiagnosticContract;
   createComposition(input: WindowCompositionSeed): WindowCompositionContract;
 };
@@ -746,42 +745,6 @@ export type ContainerActions = {
   minimize?(): void;
   maximize?(): void;
   move?(bounds: WindowBounds): void;
-};
-
-export type OverlayKind =
-  | "modal"
-  | "palette"
-  | "toast"
-  | "popover"
-  | "control-request";
-
-export type OverlayScope =
-  | "app"
-  | "window"
-  | "composition"
-  | "surface"
-  | "session";
-
-export type OverlayContract = {
-  id: string;
-  kind: OverlayKind;
-  scope: OverlayScope;
-  chrome: {
-    modal: boolean;
-    zLayer: "base" | "popover" | "modal" | "toast" | "critical";
-    safeAreaClassName?: string;
-  };
-  dismissal: {
-    escape: boolean;
-    outsidePointer: boolean;
-    autoDismissMs?: number;
-  };
-};
-
-export type OverlayHostContract = {
-  list(): OverlayContract[];
-  open(overlay: OverlayContract): void;
-  close(overlayId: string): void;
 };
 
 export type CommandScope =

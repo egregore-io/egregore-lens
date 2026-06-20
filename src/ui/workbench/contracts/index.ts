@@ -9,7 +9,6 @@ export * from "./buildControlRequestContract";
 export * from "./buildDockContract";
 export * from "./buildHostContract";
 export * from "./buildNavigationContract";
-export * from "./buildOverlayContract";
 export * from "./buildRailContract";
 export * from "./buildRegionContract";
 export * from "./buildSurfaceContract";

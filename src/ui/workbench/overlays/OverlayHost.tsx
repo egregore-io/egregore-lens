@@ -4,7 +4,7 @@ import {
   closeOverlay,
   useOverlays,
 } from "@/stores/workbench/overlays/overlayStore";
-import { getOverlay } from "./overlayRegistry";
+import { getOverlay, getDismissal } from "./overlayRegistry";
 import { buildEscapeCoordinator } from "./escapeCoordinator";
 import "./overlays.css";
 
@@ -14,6 +14,11 @@ import "./overlays.css";
  * exit second). The coordinator is always armed — it does not gate on whether
  * overlays are currently open, so Escape can fall through to the takeover exit
  * even with an empty overlay stack.
+ *
+ * Backdrop-click dismissal is also centralized here: when an overlay's
+ * `dismissal.backdrop` is true, clicking the `.lens-overlay-band` wrapper
+ * (outside the modal panel) closes it. Individual overlays must NOT add their
+ * own backdrop `onMouseDown` handler — the host owns this invariant.
  *
  * Mount this once at the App root, as a sibling of ToastHost / ControlRequestsHost.
  * It renders null when the stack is empty.
@@ -44,13 +49,17 @@ export function OverlayHost() {
           return null;
         }
 
+        const dismissal = getDismissal(instance.ref.kind);
+        const close = () => closeOverlay(instance.id);
+
         // createPortal's third argument is the React key for reconciliation.
         return createPortal(
-          <div className="lens-overlay-band" data-band={instance.band}>
-            <Component
-              overlayRef={instance.ref}
-              close={() => closeOverlay(instance.id)}
-            />
+          <div
+            className="lens-overlay-band"
+            data-band={instance.band}
+            onMouseDown={dismissal?.backdrop ? close : undefined}
+          >
+            <Component overlayRef={instance.ref} close={close} />
           </div>,
           document.body,
           instance.id,

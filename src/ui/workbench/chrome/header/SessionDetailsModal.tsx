@@ -4,37 +4,83 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { createPortal } from "react-dom";
 import { Check, Copy, X } from "lucide-react";
 import {
   Button,
   IconButton,
 } from "@/ui/design/primitives";
+import type { SessionDetailsResult } from "@/ports";
+import { useSessionChromePort } from "@/stores/session/sessionChrome";
+import type { OverlayRenderProps } from "@/ui/workbench/overlays/overlayRegistry";
 
-export type SessionDetailsModalProps = {
-  open: boolean;
-  onClose: () => void;
-  sessionId: string | null;
-  sessionDirectory: string;
-  sessionMeta: Record<string, unknown> | null;
-  rawRequestCount: number | null;
-  rawRequestsPath: string | null;
-};
+export function SessionDetailsModal({ overlayRef, close }: OverlayRenderProps<"session-details">) {
+  const { activeSessionMeta, getSessionDetails } = useSessionChromePort();
+  const sessionId = overlayRef.sessionId;
+  const sessionDirectory = sessionId
+    ? `~/.local/share/egregore-lens/sessions/${sessionId}`
+    : "No active session";
 
-export function SessionDetailsModal({
-  open,
-  onClose,
-  sessionId,
-  sessionDirectory,
-  sessionMeta,
-  rawRequestCount,
-  rawRequestsPath,
-}: SessionDetailsModalProps) {
+  const fallbackSessionMeta = activeSessionMeta
+    ? ({ ...activeSessionMeta } as Record<string, unknown>)
+    : null;
+
+  const [sessionDetails, setSessionDetails] =
+    useState<SessionDetailsResult | null>(
+      fallbackSessionMeta
+        ? {
+            session_id: sessionId,
+            directory: sessionId ? sessionDirectory : null,
+            exists: false,
+            meta: fallbackSessionMeta,
+          }
+        : null,
+    );
   const [copiedSessionId, setCopiedSessionId] = useState(false);
 
   useEffect(() => {
-    if (!open) setCopiedSessionId(false);
-  }, [open]);
+    let cancelled = false;
+    setSessionDetails(
+      fallbackSessionMeta
+        ? {
+            session_id: sessionId,
+            directory: sessionId ? sessionDirectory : null,
+            exists: false,
+            meta: fallbackSessionMeta,
+          }
+        : null,
+    );
+    getSessionDetails(sessionId)
+      .then((details) => {
+        if (!cancelled) {
+          setSessionDetails({
+            ...details,
+            meta:
+              details.meta && Object.keys(details.meta).length > 0
+                ? details.meta
+                : fallbackSessionMeta,
+          });
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setSessionDetails({
+            session_id: sessionId,
+            directory: sessionId ? sessionDirectory : null,
+            exists: false,
+            meta: fallbackSessionMeta,
+          });
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sessionId]);
+
+  const displayedSessionMeta =
+    sessionDetails?.meta && Object.keys(sessionDetails.meta).length > 0
+      ? sessionDetails.meta
+      : fallbackSessionMeta;
 
   const copySessionId = useCallback(() => {
     if (!sessionId) return;
@@ -44,36 +90,26 @@ export function SessionDetailsModal({
     });
   }, [sessionId]);
 
-  useEffect(() => {
-    if (!open) return;
+  const displayedSessionId = sessionDetails?.session_id ?? sessionId;
+  const displayedDirectory = sessionDetails?.directory ?? sessionDirectory;
+  const rawRequestsMetaPath =
+    sessionDetails?.raw_requests_path ??
+    stringFromSessionMeta(displayedSessionMeta, "raw_requests_path") ??
+    stringFromSessionMeta(displayedSessionMeta, "provider_requests_path");
 
-    function handleKeyDown(event: KeyboardEvent) {
-      if (event.key === "Escape") onClose();
-    }
-
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [onClose, open]);
-
-  if (!open || typeof document === "undefined") return null;
-
-  const visibleSessionMetaEntries = sessionMeta
-    ? Object.entries(sessionMeta)
+  const visibleSessionMetaEntries = displayedSessionMeta
+    ? Object.entries(displayedSessionMeta)
         .filter(([key]) => !isHiddenSessionDetailMetaKey(key))
         .sort(([left], [right]) => left.localeCompare(right))
     : [];
-  const rawRequestsMetaPath =
-    rawRequestsPath ??
-    stringFromSessionMeta(sessionMeta, "raw_requests_path") ??
-    stringFromSessionMeta(sessionMeta, "provider_requests_path");
 
-  return createPortal(
+  return (
     <div
       aria-labelledby="session-details-title"
       aria-modal="true"
       className="lens-modal-overlay lens-header-session-overlay"
       role="dialog"
-      onMouseDown={onClose}
+      onMouseDown={close}
     >
       <div
         className="lens-modal-panel lens-header-session-panel"
@@ -89,7 +125,7 @@ export function SessionDetailsModal({
             variant="ghost"
             size="icon-sm"
             className="lens-header-session-icon-button"
-            onClick={onClose}
+            onClick={close}
           >
             <X className="lens-shell-glyph-md" />
           </IconButton>
@@ -98,9 +134,9 @@ export function SessionDetailsModal({
         <div className="lens-header-session-summary u-shrink-0">
           <SessionDetailRow
             label="Session ID"
-            value={sessionId ?? "No active session"}
+            value={displayedSessionId ?? "No active session"}
             action={
-              sessionId ? (
+              displayedSessionId ? (
                 <IconButton
                   type="button"
                   aria-label="Copy session ID"
@@ -119,22 +155,22 @@ export function SessionDetailsModal({
               ) : null
             }
           />
-          <SessionDetailRow label="Directory" value={sessionDirectory} />
+          <SessionDetailRow label="Directory" value={displayedDirectory} />
           <SessionDetailRow
             label="AI outbound requests"
             value={formatSessionMetaValue(
-              sessionMeta?.outbound_ai_request_count ?? 0,
+              displayedSessionMeta?.outbound_ai_request_count ?? 0,
             )}
           />
           <SessionDetailRow
             label="Provider method calls"
             value={formatSessionMetaValue(
-              sessionMeta?.provider_request_count ?? 0,
+              displayedSessionMeta?.provider_request_count ?? 0,
             )}
           />
           <SessionDetailRow
             label="Raw request rows"
-            value={rawRequestCount == null ? "-" : String(rawRequestCount)}
+            value={sessionDetails?.raw_request_count == null ? "-" : String(sessionDetails.raw_request_count)}
           />
           {rawRequestsMetaPath ? (
             <SessionDetailRow
@@ -164,14 +200,13 @@ export function SessionDetailsModal({
             variant="outline"
             size="sm"
             className="lens-header-session-close"
-            onClick={onClose}
+            onClick={close}
           >
             Close
           </Button>
         </div>
       </div>
-    </div>,
-    document.body,
+    </div>
   );
 }
 

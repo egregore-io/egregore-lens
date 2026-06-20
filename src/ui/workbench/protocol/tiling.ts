@@ -161,6 +161,24 @@ export type WorkbenchLayoutState = {
 /** Placement of a new leaf relative to the source leaf inside a new split. */
 export type TilePlacement = "before" | "after";
 
+// ---------------------------------------------------------------------------
+// WorkbenchViewId — opaque string alias for a takeover view identifier.
+// ---------------------------------------------------------------------------
+export type WorkbenchViewId = string;
+
+// ---------------------------------------------------------------------------
+// RegionExit — canonical primitive describing how the user leaves an exclusive,
+// locked, or takeover region/view state.  Defined here (not in contracts/) so
+// SurfaceOpenInput can carry it without a circular import.  Every variant is
+// self-contained: the resolver needs no ambient frame or region context.
+// ---------------------------------------------------------------------------
+// SurfaceOpenInput is defined immediately below and referenced in the union.
+export type RegionExit =
+  | { kind: "deactivate-view"; viewId: WorkbenchViewId }
+  | { kind: "close-surface"; surfaceId: string }
+  | { kind: "restore-base"; regionId: RegionId; base: SurfaceOpenInput }
+  | { kind: "home"; target: SurfaceOpenInput };
+
 /**
  * Input used to materialize a new `SurfaceInstance`. Title and close policy are
  * optional here; the reducer/registry fill sensible defaults.
@@ -183,6 +201,10 @@ export type SurfaceOpenInput = {
   params?: Record<string, unknown>;
   /** Optional explicit surface id; otherwise the reducer mints one. */
   surfaceId?: string;
+  /** How the user exits this surface when it exclusively claims a region or
+   * carries a locked close policy. Required in the final gate (Task 5);
+   * additive/optional in Task 1. */
+  exit?: RegionExit;
 };
 
 /**

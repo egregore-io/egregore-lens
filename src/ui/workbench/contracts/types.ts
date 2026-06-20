@@ -46,6 +46,9 @@ import type {
   WorkbenchLayoutState,
 } from "../protocol/tiling";
 
+export type { RegionExit, WorkbenchViewId, RegionExitPorts, RegionClaimContext } from "./regionExit";
+import type { RegionExit } from "./regionExit";
+
 export type CapabilityUnavailable = {
   available: false;
   reason?: string;
@@ -875,6 +878,9 @@ export type WorkbenchViewComposition = {
   surfaces: SurfaceSeed[];
   focusSurfaceId?: string | null;
   header?: HeaderPolicySeed;
+  /** How the user exits this takeover view composition. Required in the final
+   * gate (Task 5); additive/optional in Task 1. */
+  exit?: RegionExit;
 };
 
 export type RegionCompositionSeed = {
@@ -889,6 +895,10 @@ export type RegionTenancySeed = {
   activeSurfaceId?: string | null;
   claimedBy?: RegionClaimSeed | null;
   defaultTenant?: RegionDefaultTenantContract;
+  /** The base tenant this region returns to when the exclusive claim is lifted.
+   * Companion to the `restore-base` exit kind; required in the final gate
+   * (Task 5); additive/optional in Task 1. */
+  base?: SurfaceOpenInput;
 };
 
 export type RegionClaimSeed = {
@@ -898,6 +908,9 @@ export type RegionClaimSeed = {
   extensionId?: string;
   extensionSurfaceId?: string;
   sessionId?: string;
+  /** How the user leaves this exclusive region claim. Required in the final
+   * gate (Task 5); additive/optional in Task 1. */
+  exit?: RegionExit;
 };
 
 export type RailCompositionSeed = {

@@ -1,4 +1,5 @@
 export * from "./types";
+export * from "./regionExit";
 export * from "./buildChatContract";
 export * from "./buildChromeContract";
 export * from "./buildCommandContract";

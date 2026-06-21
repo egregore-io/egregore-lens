@@ -1,25 +1,20 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { createPortal } from "react-dom";
+import { useMemo, useRef, useState } from "react";
 import { Folder, FolderPlus, Loader2, Plus, Trash2, X } from "lucide-react";
 import { Button, IconButton, Input, Textarea } from "@/ui/design/primitives";
+import { useSessionArchivePort } from "@/stores/session/sessionArchive";
+import { useWindowPort } from "@/stores/workbench/windows";
+import type { OverlayRenderProps } from "@/ui/workbench/overlays/overlayRegistry";
 import { PROJECT_ICONS, PROJECT_THEME_COLORS } from "./projectRailData";
 import { pickFolderPath } from "./projectRailFolders";
+import {
+  findProjectByName,
+  normalizeProjectName,
+  projectFolderResourceInput,
+} from "./projectRailUtils";
 
-export function CreateProjectModal({
-  open,
-  onCreate,
-  onOpenChange,
-  pickNativeFolderPath,
-}: {
-  open: boolean;
-  onCreate: (
-    name: string,
-    folderPaths: string[],
-    options?: { color?: string | null; icon?: string | null },
-  ) => Promise<void>;
-  onOpenChange: (open: boolean) => void;
-  pickNativeFolderPath: () => Promise<string | null | undefined>;
-}) {
+export function CreateProjectModal({ close }: OverlayRenderProps<"create-project">) {
+  const archivePort = useSessionArchivePort();
+  const windows = useWindowPort();
   const [name, setName] = useState("");
   const [foldersText, setFoldersText] = useState("");
   const [folderEntries, setFolderEntries] = useState<string[]>([]);
@@ -37,27 +32,47 @@ export function CreateProjectModal({
       .filter(Boolean);
     return Array.from(new Set(paths));
   }, [folderEntries, foldersText]);
-  useEffect(() => {
-    if (!open) return;
-    setName("");
-    setFoldersText("");
-    setFolderEntries([]);
-    setSelectedColor(PROJECT_THEME_COLORS[4].value);
-    setSelectedIcon(PROJECT_ICONS[0].value);
-    setError(null);
-    setSubmitting(false);
-    setPickingFolder(false);
-  }, [open]);
 
-  if (!open) return null;
+  const handleCreate = async (
+    projectName: string,
+    paths: string[],
+    options?: { color?: string | null; icon?: string | null },
+  ): Promise<void> => {
+    const normalized = normalizeProjectName(projectName);
+    if (!normalized) throw new Error("Project name is required.");
+    // Fetch the current project list to check for duplicates.
+    const existingProjects = await archivePort.listProjects().catch(() => []);
+    const existing = findProjectByName(existingProjects, normalized);
+    if (existing) throw new Error(`Project "${existing.name}" already exists.`);
+    let project = await archivePort.createProject(normalized);
+    if (options?.color || options?.icon) {
+      const updated = await archivePort.updateProject(project.id, {
+        color: options.color ?? null,
+        icon: options.icon ?? null,
+      });
+      project = {
+        ...project,
+        color: updated.color,
+        icon: updated.icon,
+        updated_at: updated.updated_at,
+      };
+    }
+    for (const folderPath of paths) {
+      const input = projectFolderResourceInput(project.name, folderPath);
+      if (!input) continue;
+      await archivePort.addProjectResource(project.id, input);
+    }
+    // Notify the projects rail to refresh its list.
+    window.dispatchEvent(new CustomEvent("lens:sessions-refresh"));
+  };
 
-  return createPortal(
+  return (
     <div
       className="lens-modal-overlay lens-create-project-overlay"
       role="presentation"
       onMouseDown={(event) => {
         if (event.target === event.currentTarget && !submitting) {
-          onOpenChange(false);
+          close();
         }
       }}
     >
@@ -71,11 +86,11 @@ export function CreateProjectModal({
           setError(null);
           try {
             setSubmitting(true);
-            await onCreate(name, folderPaths, {
+            await handleCreate(name, folderPaths, {
               color: selectedColor,
               icon: selectedIcon,
             });
-            onOpenChange(false);
+            close();
           } catch (e) {
             setError(String(e instanceof Error ? e.message : e));
           } finally {
@@ -97,7 +112,7 @@ export function CreateProjectModal({
             size="icon-sm"
             className="lens-create-project-close"
             disabled={submitting}
-            onClick={() => onOpenChange(false)}
+            onClick={() => close()}
             aria-label="Close"
           >
             <X className="lens-create-project-icon" />
@@ -133,7 +148,7 @@ export function CreateProjectModal({
                     setPickingFolder(true);
                     try {
                       const folderPath = await pickFolderPath(
-                        pickNativeFolderPath,
+                        windows.pickFolderPath,
                         folderPickerInputRef.current,
                       );
                       if (!folderPath) return;
@@ -315,7 +330,7 @@ export function CreateProjectModal({
               size="sm"
               className="lens-create-project-cancel"
               disabled={submitting}
-              onClick={() => onOpenChange(false)}
+              onClick={() => close()}
             >
               Cancel
             </Button>
@@ -336,7 +351,6 @@ export function CreateProjectModal({
           </div>
         </div>
       </form>
-    </div>,
-    document.body,
+    </div>
   );
 }

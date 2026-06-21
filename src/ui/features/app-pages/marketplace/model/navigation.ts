@@ -5,6 +5,7 @@ import {
   type Dispatch,
   type SetStateAction,
 } from "react";
+import { consumePendingMarketplaceRestore } from "@/stores/workbench/navigation/marketplaceRestore";
 import type { AppPageIntent } from "../../appPageNavigation";
 import type {
   CatalogTab,
@@ -68,17 +69,8 @@ export function useMarketplaceNavigation({
     publishNavState();
   }, [publishNavState, tab, view]);
 
-  useEffect(() => {
-    const restore = (event: Event) => {
-      if (!(event instanceof CustomEvent)) return;
-      const nextTab = event.detail?.tab;
-      const nextView = event.detail?.view;
-      if (
-        (nextTab !== "profiles" && nextTab !== "scaffolds") ||
-        !isMarketplaceView(nextView)
-      ) {
-        return;
-      }
+  const applyRestore = useCallback(
+    (nextTab: CatalogTab, nextView: MarketplaceView) => {
       const history = navHistoryRef.current;
       const entry = { tab: nextTab, view: nextView };
       const existingIndex = history.entries.findIndex((item) =>
@@ -95,6 +87,44 @@ export function useMarketplaceNavigation({
       setView(nextView);
       setQuery("");
       publishNavState();
+    },
+    [publishNavState, setQuery, setTab, setView],
+  );
+
+  // Fresh ref so the mount-only drain effect runs the latest applyRestore
+  // without re-firing on every tab/view change.
+  const applyRestoreRef = useRef(applyRestore);
+  applyRestoreRef.current = applyRestore;
+
+  // Set when the drain below applies a parked restore on mount, so the
+  // initialization effect can skip its catalog reset for that first run (which
+  // would otherwise clobber the restored sub-view back to initialTab/catalog).
+  const restoredOnMountRef = useRef(false);
+
+  // Drain a restore parked before this page's listener attached (a cold restore
+  // whose rAF-dispatched event fired before mount). Runs exactly once on mount.
+  useEffect(() => {
+    const parked = consumePendingMarketplaceRestore();
+    if (parked) {
+      restoredOnMountRef.current = true;
+      applyRestoreRef.current(parked.tab, parked.view);
+    }
+  }, []);
+
+  useEffect(() => {
+    const restore = (event: Event) => {
+      if (!(event instanceof CustomEvent)) return;
+      const nextTab = event.detail?.tab;
+      const nextView = event.detail?.view;
+      if (
+        (nextTab !== "profiles" && nextTab !== "scaffolds") ||
+        !isMarketplaceView(nextView)
+      ) {
+        return;
+      }
+      applyRestore(nextTab, nextView);
+      // Discard any duplicate parked request so a later page mount cannot replay it.
+      consumePendingMarketplaceRestore();
     };
     const navigate = (event: Event) => {
       if (!(event instanceof CustomEvent)) return;
@@ -120,9 +150,16 @@ export function useMarketplaceNavigation({
       window.removeEventListener("lens:marketplace-restore", restore);
       window.removeEventListener("lens:marketplace-navigate", navigate);
     };
-  }, [publishNavState, setQuery, setTab, setView]);
+  }, [applyRestore, publishNavState, setQuery, setTab, setView]);
 
   useEffect(() => {
+    // A parked restore (cold Back/Forward) already set the authoritative tab/view
+    // on mount via the drain effect above; don't reset it to initialTab/catalog
+    // on this first run. Subsequent runs (real intent/tab changes) proceed.
+    if (restoredOnMountRef.current) {
+      restoredOnMountRef.current = false;
+      return;
+    }
     setTab(initialTab);
     if (!activeIntent) setView({ kind: "catalog" });
     setQuery("");

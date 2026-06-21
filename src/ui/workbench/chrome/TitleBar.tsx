@@ -73,10 +73,6 @@ export function TitleBar({
     if (activePaneIsAppPane) return;
     requestPaneActivation("context_explorer");
   };
-  const floatContextExplorer = () => {
-    if (activePaneIsAppPane) return;
-    requestPaneActivation("context_explorer", { floating: true });
-  };
   const openContextExplorerWindow = () => {
     if (activePaneIsAppPane) return;
     void windows.openNativePaneWindow({
@@ -113,13 +109,6 @@ export function TitleBar({
           >
             <FileJson2 className="lens-shell-glyph-md" />
             Context Explorer
-          </DropdownMenuItem>
-          <DropdownMenuItem
-            disabled={activePaneIsAppPane}
-            onSelect={floatContextExplorer}
-          >
-            <FileJson2 className="lens-shell-glyph-md" />
-            Float Context Explorer
           </DropdownMenuItem>
           <DropdownMenuItem
             disabled={activePaneIsAppPane}

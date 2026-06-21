@@ -12,16 +12,10 @@ import {
 } from "@/ui/workbench/protocol/paneContributions";
 import {
   addOrReplacePane,
-  closeFloatingWindowDockTx,
   closePaneTx,
   createWindowStore,
-  dockFloatingWindowTx,
-  floatPaneTx,
-  focusFloatingWindowTx,
   insertPane,
   markActive,
-  maximizeFloatingWindowTx,
-  minimizeFloatingWindowTx,
   movePaneTx,
   openPaneTx,
   openPanesTx,
@@ -31,15 +25,12 @@ import {
   removePaneFromSlots,
   updatePaneParamsTx,
   writePersistedWindowState,
-  type MintedPaneIds,
   type PersistedWindowState,
 } from "./windowSlice";
 
 function emptyState(): PersistedWindowState {
   return {
     activePaneId: null,
-    floatingPanes: [],
-    floatingWindows: [],
     slots: createEmptySlots(),
   };
 }
@@ -76,38 +67,36 @@ test("markActive flags exactly the active pane", () => {
 
 // ---- pure transitions (parity with the old commit() action bodies) ----
 
-test("openPaneTx (slotted) inserts + focuses", () => {
-  const next = openPaneTx(emptyState(), paneInput({ id: "p1" }), "p1", "f1");
+test("openPaneTx inserts + focuses", () => {
+  const next = openPaneTx(emptyState(), paneInput({ id: "p1" }), "p1");
   assert.equal(next.activePaneId, "p1");
   assert.equal(next.slots.main.length, 1);
   assert.equal(next.slots.main[0]!.id, "p1");
   assert.equal(next.slots.main[0]!.active, true);
-  assert.equal(next.floatingPanes.length, 0);
-});
-
-test("openPaneTx (floating) creates a floating window + removes from slots", () => {
-  const next = openPaneTx(emptyState(), paneInput({ id: "p1", floating: true }), "p1", "f1");
-  assert.equal(next.floatingPanes.length, 1);
-  assert.equal(next.floatingWindows.length, 1);
-  assert.equal(next.floatingWindows[0]!.id, "f1");
-  assert.equal(next.floatingWindows[0]!.paneId, "p1");
-  assert.equal(next.slots.main.length, 0);
 });
 
 test("openPaneTx (focus: false) does not steal active", () => {
-  const next = openPaneTx(emptyState(), paneInput({ id: "p1", focus: false }), "p1", "f1");
+  const next = openPaneTx(emptyState(), paneInput({ id: "p1", focus: false }), "p1");
   assert.equal(next.activePaneId, null);
 });
 
+test("openPaneTx lands every pane in its slot (the pane-float subsystem is gone)", () => {
+  // chrome:"floating" is no longer a windowing mode in the window store; a pane
+  // with it simply opens into its slot like any other.
+  const next = openPaneTx(emptyState(), paneInput({ id: "p1", chrome: "floating" }), "p1");
+  assert.equal(next.slots.main.length, 1);
+  assert.equal(next.slots.main[0]!.id, "p1");
+});
+
 test("closePaneTx removes the pane + reassigns active", () => {
-  const s = openPaneTx(emptyState(), paneInput({ id: "p1" }), "p1", "f1");
+  const s = openPaneTx(emptyState(), paneInput({ id: "p1" }), "p1");
   const next = closePaneTx(s, "p1");
   assert.equal(next.slots.main.length, 0);
   assert.equal(next.activePaneId, null);
 });
 
 test("movePaneTx moves to another slot; returns input unchanged when missing", () => {
-  const s = openPaneTx(emptyState(), paneInput({ id: "p1" }), "p1", "f1");
+  const s = openPaneTx(emptyState(), paneInput({ id: "p1" }), "p1");
   const moved = movePaneTx(s, "p1", "left");
   assert.equal(moved.slots.main.length, 0);
   assert.equal(moved.slots.left.length, 1);
@@ -115,66 +104,32 @@ test("movePaneTx moves to another slot; returns input unchanged when missing", (
 });
 
 test("pinPaneTx pins the pane in slots", () => {
-  const s = openPaneTx(emptyState(), paneInput({ id: "p1" }), "p1", "f1");
+  const s = openPaneTx(emptyState(), paneInput({ id: "p1" }), "p1");
   assert.equal(pinPaneTx(s, "p1", true).slots.main[0]!.pinned, true);
 });
 
 test("updatePaneParamsTx merges params", () => {
-  const s = openPaneTx(emptyState(), paneInput({ id: "p1" }), "p1", "f1");
+  const s = openPaneTx(emptyState(), paneInput({ id: "p1" }), "p1");
   const next = updatePaneParamsTx(s, "p1", { foo: "bar" } as PaneParams);
   assert.deepEqual(next.slots.main[0]!.params, { foo: "bar" });
 });
 
-test("floatPaneTx floats a slotted pane; null when the pane is missing", () => {
-  assert.equal(floatPaneTx(emptyState(), "nope", undefined, "f1"), null);
-  const s = openPaneTx(emptyState(), paneInput({ id: "p1" }), "p1", "f0");
-  const next = floatPaneTx(s, "p1", undefined, "f1");
-  assert.ok(next);
-  assert.equal(next.floatingWindows.length, 1);
-  assert.equal(next.slots.main.length, 0);
-});
-
-test("dockFloatingWindowTx docks a floating window into a slot", () => {
-  const s = openPaneTx(emptyState(), paneInput({ id: "p1", floating: true }), "p1", "f1");
-  const next = dockFloatingWindowTx(s, "f1", "right");
-  assert.ok(next);
-  assert.equal(next.floatingWindows.length, 0);
-  assert.equal(next.slots.right.length, 1);
-});
-
-test("closeFloatingWindowDockTx: delegate for closable, dock-back for pinned", () => {
-  const closable = openPaneTx(emptyState(), paneInput({ id: "p1", floating: true }), "p1", "f1");
-  const delegated = closeFloatingWindowDockTx(closable, "f1");
-  assert.ok(delegated && "delegateClosePaneId" in delegated);
-
-  const pinned = pinPaneTx(closable, "p1", true);
-  const docked = closeFloatingWindowDockTx(pinned, "f1");
-  assert.ok(docked && "next" in docked);
-  assert.equal(docked.next.floatingWindows.length, 0);
-});
-
-test("minimize / maximize / focus floating-window transitions", () => {
-  const s = openPaneTx(emptyState(), paneInput({ id: "p1", floating: true }), "p1", "f1");
-  assert.equal(minimizeFloatingWindowTx(s, "f1").floatingWindows[0]!.state, "minimized");
-  assert.equal(maximizeFloatingWindowTx(s, "f1").floatingWindows[0]!.state, "maximized");
-  const focused = focusFloatingWindowTx(s, "f1");
-  assert.ok(focused);
-  assert.equal(focused.activePaneId, "p1");
-});
-
-test("openPanesTx opens many + closes ids in one commit", () => {
-  const minted: MintedPaneIds[] = [
-    { paneId: "p1", floatWindowId: "f1" },
-    { paneId: "p2", floatWindowId: "f2" },
-  ];
+test("openPanesTx opens many in one commit; last focusable wins active", () => {
   const next = openPanesTx(
     emptyState(),
     [paneInput(), paneInput({ slot: "right" })],
-    minted,
+    ["p1", "p2"],
   );
   assert.equal(next.slots.main.length, 1);
   assert.equal(next.slots.right.length, 1);
   assert.equal(next.activePaneId, "p2");
+});
+
+test("openPanesTx closes ids in the same commit", () => {
+  const seeded = openPaneTx(emptyState(), paneInput({ id: "old" }), "old");
+  const next = openPanesTx(seeded, [paneInput({ slot: "right" })], ["p2"], ["old"]);
+  assert.equal(next.slots.main.length, 0);
+  assert.equal(next.slots.right.length, 1);
 });
 
 // ---- store wiring ----
@@ -194,33 +149,11 @@ test("store.openPanes returns ids for each input", () => {
   assert.equal(ids.length, 2);
 });
 
-test("store.floatPane returns a window id and creates a floating window", () => {
-  const store = createWindowStore();
-  store.setState(emptyState());
-  store.getState().actions.openPane(paneInput({ id: "p1" }));
-  const windowId = store.getState().actions.floatPane("p1");
-  assert.ok(windowId);
-  assert.equal(store.getState().floatingWindows.length, 1);
-});
-
-test("store.closeFloatingWindow delegates to closePane for closable panes", () => {
-  const store = createWindowStore();
-  store.setState(emptyState());
-  store.getState().actions.openPane(paneInput({ id: "p1", floating: true }));
-  const windowId = store.getState().floatingWindows[0]!.id;
-  store.getState().actions.closeFloatingWindow(windowId);
-  assert.equal(store.getState().floatingPanes.length, 0);
-  assert.equal(store.getState().floatingWindows.length, 0);
-});
-
-test("persisted() strips the actions closure", () => {
+test("persisted() strips the actions closure to the durable fields", () => {
   const store = createWindowStore();
   const p = persisted(store.getState());
   assert.equal("actions" in p, false);
-  assert.deepEqual(
-    Object.keys(p).sort(),
-    ["activePaneId", "floatingPanes", "floatingWindows", "slots"],
-  );
+  assert.deepEqual(Object.keys(p).sort(), ["activePaneId", "slots"]);
 });
 
 test("two engines hold independent window state", () => {
@@ -251,7 +184,7 @@ test("read/write persisted state round-trips through localStorage", () => {
     },
   };
   try {
-    const state = openPaneTx(emptyState(), paneInput({ id: "p1" }), "p1", "f1");
+    const state = openPaneTx(emptyState(), paneInput({ id: "p1" }), "p1");
     writePersistedWindowState(state);
     const read = readPersistedWindowState();
     assert.equal(read.slots.main.length, 1);

@@ -1,0 +1,21 @@
+/* Styles for the backend-free tiling smoke harness (?tiling-smoke=1). Rehomed
+   from the deleted slot-renderer layout.css; imported by TilingSmokeHarness.tsx
+   so it no longer rides on a dead module's CSS side-effect. */
+
+.lens-tiling-smoke {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  width: 100vw;
+  background: var(--lens-bg-primary);
+  color: var(--lens-text-primary);
+}
+
+.lens-smoke-surface,
+.lens-smoke-rail {
+  height: 100%;
+  width: 100%;
+  font-size: var(--lens-text-xs);
+  line-height: 1.35;
+  color: var(--lens-text-muted);
+}

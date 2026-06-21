@@ -56,10 +56,18 @@
     --lens-scrollbar-thumb-hover-border: rgb(138 138 138 / 0.54);
     --lens-scrollbar-thumb-active: rgb(116 116 116 / 0.9);
     --lens-scrollbar-thumb-active-border: rgb(168 168 168 / 0.62);
-    /* Stacking ladder: tooltip < toast < modal < popover (popovers must
-       stay clickable above a modal that spawned them). */
+    /* Stacking ladder: tooltip < toast < floating < (all modals/overlays).
+       Workspace FLOATING WINDOWS (detached surfaces/panes) sit above the
+       header (z:50) and notifications (tooltip 60, toast 70) but BELOW EVERY
+       modal/overlay — every modal, dialog, status toast, header control, and
+       portaled overlay in the app is z >= 100 (.lens-header-session-overlay,
+       CreateProject dialog, settings/prompt overlays z:100-120, command palette
+       z:130, control-request overlay z:modal=190, modal/popover tokens 190/200).
+       90 keeps floating strictly under all of them, so an overlay always covers
+       a floating window, never the reverse. */
     --lens-z-tooltip: 60;
     --lens-z-toast: 70;
+    --lens-z-floating: 90;
     --lens-z-modal: 190;
     --lens-z-popover: 200;
   }

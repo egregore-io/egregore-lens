@@ -5,3 +5,5 @@ export { ScrollArea, ScrollBar } from "./ScrollArea";
 export { Separator } from "./Separator";
 export { Stack } from "./Stack";
 export { Surface } from "./Surface";
+export { ViewTransition } from "./ViewTransition";
+export type { ViewTransitionDirection, ViewTransitionProps } from "./ViewTransition";

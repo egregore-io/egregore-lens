@@ -19,7 +19,6 @@ export function ContributedSurfacesNavGroup({
   surfaces,
   onToggle,
   onOpenSurface,
-  onOpenCatalog,
 }: {
   activeSurfaceKey: string | null;
   groupLabel: string;
@@ -36,10 +35,7 @@ export function ContributedSurfacesNavGroup({
         variant="ghost"
         size="sm"
         aria-expanded={open}
-        onClick={() => {
-          onToggle();
-          onOpenCatalog();
-        }}
+        onClick={onToggle}
         className="lens-rail-label lens-rail-group-toggle"
         data-rail-active={active ? "true" : "false"}
       >
@@ -88,7 +84,6 @@ export function AgentsNavGroup({
   open,
   profilesActive,
   scaffoldsActive,
-  onOpenAgents,
   onOpenProfiles,
   onOpenScaffolds,
   onToggle,
@@ -108,10 +103,7 @@ export function AgentsNavGroup({
         variant="ghost"
         size="sm"
         aria-expanded={open}
-        onClick={() => {
-          onToggle();
-          onOpenAgents();
-        }}
+        onClick={onToggle}
         className="lens-rail-label lens-rail-group-toggle"
         data-rail-active={active ? "true" : "false"}
       >

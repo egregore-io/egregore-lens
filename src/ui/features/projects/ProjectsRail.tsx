@@ -1,6 +1,5 @@
 import { Button, Separator } from "@/ui/design/primitives";
 import { Settings } from "lucide-react";
-import { CreateProjectModal } from "./CreateProjectModal";
 import { PromptDialog } from "@/ui/design/patterns";
 import { ProjectsRailSections } from "./rail/ProjectsRailSections";
 import { useProjectsRailModel } from "./rail/useProjectsRailModel";
@@ -11,6 +10,15 @@ import {
 } from "./ProjectRailNav";
 import type { PaneContributionRenderProps } from "@/ui/workbench/protocol";
 import "./projects-rail.css";
+
+/** Returns true when the base rail nav (New chat, Extensions, Agents) should
+ *  be visible — i.e. when neither a rail slot nor a project scope is active. */
+export function shouldShowBaseRailNav(
+  activeRailSlot: unknown,
+  activeProjectRailScope: unknown,
+): boolean {
+  return !activeRailSlot && !activeProjectRailScope;
+}
 
 // Lens-shell concern (not an egregore scaffold). Codex-shape rail:
 //   - head: sidebar toggle + back/forward (within-panel navigation)
@@ -33,7 +41,7 @@ export function ProjectsRail({
     <div className="lens-projects-rail lens-rail-root">
       {/* Inside a project the rail morphs: the scoped sections own the column
           (prototype keeps just the home affordance + project sections). */}
-      {!rail.activeRailSlot && !rail.activeProjectRailScope && (
+      {shouldShowBaseRailNav(rail.activeRailSlot, rail.activeProjectRailScope) && (
         <>
           <div className="lens-rail-nav u-shrink-0">
             <PrimaryRailNav
@@ -164,12 +172,6 @@ export function ProjectsRail({
           {rail.activeProjectRailScope ? "Project settings" : "Settings"}
         </Button>
       </div>
-      <CreateProjectModal
-        open={rail.createProjectModalOpen}
-        onOpenChange={rail.setCreateProjectModalOpen}
-        onCreate={rail.handleCreateProject}
-        pickNativeFolderPath={rail.windows.pickFolderPath}
-      />
       <PromptDialog
         open={rail.sessionPrompt !== null}
         title={

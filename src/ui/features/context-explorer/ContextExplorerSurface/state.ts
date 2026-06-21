@@ -6,7 +6,6 @@ import type {
 } from "@/ports";
 import { useContextExplorerPort } from "@/ports";
 import type { ContextSnapshot } from "@/lib/types";
-import { useWindowPort } from "@/stores/workbench/windows";
 import type { PaneContributionRenderProps } from "@/ui/workbench/protocol";
 import { appendOverseerEvent } from "../overseerViews";
 import {
@@ -26,7 +25,6 @@ export function useContextExplorerState({
   windowMode: boolean;
 }) {
   const contextExplorer = useContextExplorerPort();
-  const windows = useWindowPort();
   const [refreshing, setRefreshing] = useState(false);
   const [copied, setCopied] = useState<string | null>(null);
   const [refreshError, setRefreshError] = useState<string | null>(null);
@@ -258,16 +256,7 @@ export function useContextExplorerState({
     setRefreshError(null);
   };
 
-  const attachToPanel = async () => {
-    const floatingWindow = windows.floatingWindows.find(
-      (item) => item.paneId === pane.id,
-    );
-    if (!floatingWindow) return;
-    windows.dockFloatingWindow(floatingWindow.id, pane.slot);
-  };
-
   return {
-    attachToPanel,
     copied,
     copyText,
     displayedSnapshot,

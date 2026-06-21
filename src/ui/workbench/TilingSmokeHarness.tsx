@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import "./TilingSmokeHarness.css";
 import { LayoutStoreProvider, useLayoutPort } from "@/stores/workbench/layout";
 import { TiledLayout } from "@/ui/workbench/layout";
 import {

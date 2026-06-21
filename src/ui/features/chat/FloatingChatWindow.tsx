@@ -69,6 +69,24 @@ export function FloatingChatWindow({
     setMinimized(false);
   }, [target]);
 
+  // Escape closes the floating window. This is a floating overlay (not routed
+  // through OverlayHost), so it owns its own listener. Register in the CAPTURE
+  // phase so this listener always runs before the coordinator's bubble-phase
+  // listener, regardless of registration order. stopImmediatePropagation then
+  // prevents any remaining capture AND the subsequent bubble listeners from
+  // firing, making the ordering unconditionally safe.
+  useEffect(() => {
+    function handleKeyDown(event: KeyboardEvent): void {
+      if (event.key === "Escape") {
+        event.stopImmediatePropagation();
+        event.preventDefault();
+        onClose();
+      }
+    }
+    window.addEventListener("keydown", handleKeyDown, true);
+    return () => window.removeEventListener("keydown", handleKeyDown, true);
+  }, [onClose]);
+
   useEffect(() => {
     if (chat.sessionId === active.id) return;
     void chat.selectSession(active.id);

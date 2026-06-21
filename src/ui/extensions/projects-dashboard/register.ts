@@ -25,6 +25,10 @@ export function registerProjectsExtension(host: ExtensionHost): void {
       "Home and project-detail dashboards over Lens project metadata and runtime links.",
     preferredChrome: "main",
     preferredSlot: "main",
+    // projectId is the only param that identifies which project page is open.
+    // "edit" is a transient command param (consumed immediately to open the
+    // editor) and must NOT be restorable.
+    restorableParams: ["projectId"],
     Render: ProjectsDashboardSurface,
   });
   host.surfaces.register({

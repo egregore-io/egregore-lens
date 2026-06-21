@@ -3,7 +3,6 @@ import {
   ChevronRight,
   Copy,
   FileJson2,
-  PanelRight,
   RefreshCw,
 } from "lucide-react";
 import {
@@ -23,7 +22,6 @@ export function ContextExplorerHeader({
   inspectedIndex,
   latestHistoryIndex,
   navigationIndex,
-  onAttachToPanel,
   onCopyText,
   onInspectLiveSnapshot,
   onInspectSnapshotIndex,
@@ -43,7 +41,6 @@ export function ContextExplorerHeader({
   inspectedIndex: number | null;
   latestHistoryIndex: number | null;
   navigationIndex: number | null;
-  onAttachToPanel: () => Promise<void>;
   onCopyText: (label: string, text: string) => void;
   onInspectLiveSnapshot: () => void;
   onInspectSnapshotIndex: (index: number) => Promise<void>;
@@ -175,19 +172,6 @@ export function ContextExplorerHeader({
           <ChevronRight className="lens-explorer-glyph-sm" />
         </IconButton>
       </div>
-      {windowMode && (
-        <IconButton
-          type="button"
-          title="Attach Context Explorer back to the side panel"
-          aria-label="Attach Context Explorer back to the side panel"
-          variant="ghost"
-          size="icon-sm"
-          onClick={() => void onAttachToPanel()}
-          className="lens-explorer-header-btn"
-        >
-          <PanelRight className="lens-explorer-glyph-sm" />
-        </IconButton>
-      )}
       <IconButton
         type="button"
         title="Copy debug report"

@@ -12,6 +12,11 @@ import {
   viewCompositionForView,
   type WorkbenchViewDefinition,
 } from "@/ui/workbench/protocol";
+import {
+  registerWorkbenchView,
+  unregisterWorkbenchView,
+} from "./views";
+import { defaultExit } from "../contracts/regionExit";
 import "@/ui/workbench/views/register";
 
 describe("workbench view pane contracts", () => {
@@ -55,6 +60,7 @@ describe("workbench view pane contracts", () => {
     };
     const view: WorkbenchViewDefinition = {
       composition: {
+        exit: { kind: "deactivate-view", viewId: "example-detail" },
         focusSurfaceId: "example-main",
         regions: {
           right: {
@@ -68,6 +74,7 @@ describe("workbench view pane contracts", () => {
                 extensionSurfaceId: "example-detail",
                 regionClaim: "exclusive",
                 surfaceId: "example-detail:right",
+                exit: { kind: "deactivate-view", viewId: "example-detail" },
               },
             },
           },
@@ -194,7 +201,8 @@ describe("workbench view pane contracts", () => {
     expect(composition.focusSurfaceId).toBe(
       "extension:lens.projects:project-coding:main",
     );
-    expect(composition.regions.bottom?.mode).toBeUndefined();
+    // Bug fix (Task 4a): bottom region now has mode:"open" so the terminal renders.
+    expect(composition.regions.bottom?.mode).toBe("open");
   });
 
   it("closes Coding right and bottom companions when the main owner leaves", () => {
@@ -287,3 +295,31 @@ function openCodingComposition(
   }
   return { state, openedBySeed };
 }
+
+describe("viewCompositionForView — mode field", () => {
+  const base: WorkbenchViewDefinition = {
+    id: "test-view",
+    title: "Test",
+    composition: {
+      exit: defaultExit({ claimKind: "takeover-view", viewId: "test-view" }),
+    },
+  };
+
+  it("defaults mode to takeover when omitted", () => {
+    registerWorkbenchView(base);
+    const comp = viewCompositionForView(base);
+    expect(comp.mode).toBe("takeover");
+    unregisterWorkbenchView("test-view");
+  });
+
+  it("preserves augment when specified", () => {
+    const view: WorkbenchViewDefinition = {
+      ...base,
+      composition: { ...base.composition, mode: "augment" as const },
+    };
+    registerWorkbenchView(view);
+    const comp = viewCompositionForView(view);
+    expect(comp.mode).toBe("augment");
+    unregisterWorkbenchView("test-view");
+  });
+});

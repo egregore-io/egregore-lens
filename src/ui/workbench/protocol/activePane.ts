@@ -3,12 +3,11 @@ import { paneContributionIdForPane } from "./paneContributions";
 
 export type WorkbenchPaneState = {
   activePaneId: string | null;
-  floatingPanes: WorkbenchPane[];
   slots: WorkbenchSlots;
 };
 
 export function listWorkbenchPanes(state: WorkbenchPaneState): WorkbenchPane[] {
-  return [...Object.values(state.slots).flat(), ...state.floatingPanes];
+  return Object.values(state.slots).flat();
 }
 
 export function findWorkbenchPane(

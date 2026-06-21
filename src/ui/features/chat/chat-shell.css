@@ -329,7 +329,11 @@
     position: fixed;
     bottom: var(--lens-space-4);
     right: var(--lens-space-4);
-    z-index: 50;
+    /* Must be above the floating-surface plane (--lens-z-floating: 90) so
+       control-request cards are never occluded by a dragged floating window.
+       Using --lens-z-modal (190) gives it the same priority as blocking modals,
+       which is correct: control requests demand user input. */
+    z-index: var(--lens-z-modal);
     width: 384px; /* lens-style-allow: legacy w-96 overlay width */
     max-width: 90vw;
   }
@@ -404,7 +408,7 @@
     position: absolute;
     inset-block-start: 0;
     inset-inline-start: 0;
-    z-index: 45;
+    z-index: var(--lens-z-floating);
     display: grid;
     grid-template-rows: auto minmax(0, 1fr);
     inline-size: min(31rem, calc(100vw - var(--lens-space-6)));

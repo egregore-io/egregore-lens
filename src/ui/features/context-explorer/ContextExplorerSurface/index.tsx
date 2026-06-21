@@ -107,7 +107,6 @@ function ContextExplorerView({
 }) {
   const { experimental } = useSettings();
   const {
-    attachToPanel,
     copied,
     copyText,
     displayedSnapshot,
@@ -311,7 +310,6 @@ function ContextExplorerView({
         inspectedIndex={inspectedIndex}
         latestHistoryIndex={latestHistoryIndex}
         navigationIndex={navigationIndex}
-        onAttachToPanel={attachToPanel}
         onCopyText={copyText}
         onInspectLiveSnapshot={inspectLiveSnapshot}
         onInspectSnapshotIndex={inspectSnapshotIndex}

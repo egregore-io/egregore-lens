@@ -183,9 +183,7 @@ export function buildSurfaceContractRegistryForLayout(
       frame:
         input.frameForSurface?.(surface) ??
         (input.layout.floating.some(
-          (overlay) =>
-            overlay.ref.type === "surface" &&
-            overlay.ref.surfaceId === surface.id,
+          (overlay) => overlay.ref.surfaceId === surface.id,
         )
           ? "floating"
           : "tile"),

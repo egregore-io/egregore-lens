@@ -423,8 +423,25 @@
 
 /* --- Floating surface overlays --- */
 
+/* Capping container for floating SURFACE windows. A full-viewport fixed layer
+   with a transform: the transform makes it the containing block for the
+   position:fixed surface windows (so they stay viewport-positioned) AND its
+   z-index caps them at the shared floating plane — so surface floats compose
+   against --lens-z-floating exactly like pane floats in .lens-layout-floating-layer,
+   instead of escaping to root z:101+. Per-window focus order stays within. */
+.lens-floating-surface-layer {
+  position: fixed;
+  inset: 0;
+  z-index: var(--lens-z-floating);
+  transform: translateZ(0);
+  pointer-events: none;
+}
+
 .lens-floating-surface {
   position: fixed;
+  /* Clickable inside the pointer-events:none capping layer. z-index is the
+     per-overlay focus order WITHIN the layer (inline), not an absolute value. */
+  pointer-events: auto;
   display: flex;
   flex-direction: column;
   min-width: 0;
@@ -476,4 +493,17 @@
   min-width: 0;
   min-height: 0;
   overflow: auto;
+}
+
+/* Tile chrome glyph sizes (rehomed from the deleted slot-renderer layout.css):
+   action = 14px (size-3.5), control = 12px (size-3). Used live by TileFrame +
+   FloatingSurfaceLayer, which render under this tiling renderer. */
+.lens-layout-action-icon {
+  width: 0.875rem;
+  height: 0.875rem;
+}
+
+.lens-layout-control-icon {
+  width: 0.75rem;
+  height: 0.75rem;
 }

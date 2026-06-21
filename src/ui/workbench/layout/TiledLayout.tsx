@@ -1,4 +1,4 @@
-import { useEffect, useRef, type CSSProperties } from "react";
+import { useEffect, useMemo, useRef, type CSSProperties } from "react";
 import type { LayoutPort } from "@/ports";
 import {
   appHeaderStyleVars,
@@ -6,6 +6,7 @@ import {
   regionChromeForWorkbenchChrome,
   type RailContract,
 } from "@/ui/workbench/contracts";
+import { activeRegionExit } from "@/ui/workbench/protocol/layoutSelectors";
 import { RegionFrame } from "./RegionFrame";
 import { RailRegion, type RenderRailPane } from "./RailRegion";
 import { SplitHandle } from "./SplitHandle";
@@ -78,7 +79,14 @@ export function TiledLayout({
   const railRef = useRef<HTMLDivElement>(null);
   const sideRef = useRef<HTMLDivElement>(null);
   usePublishRegionWidths(railRef, sideRef, showLeft, showRight);
-  const chrome = buildChromeContract({ layout: port.state });
+  // Memoized so chrome.header keeps a stable identity across non-layout
+  // re-renders — it flows by reference through regionChromeForWorkbenchChrome
+  // into every tiled surface's render context, where surfaceContractFor keys on
+  // it. A fresh chrome here makes the memoized contract miss on every render.
+  const chrome = useMemo(
+    () => buildChromeContract({ layout: port.state }),
+    [port.state],
+  );
   const mainChrome = regionChromeForWorkbenchChrome(chrome, "main", "tile-frame");
   const rightChrome = regionChromeForWorkbenchChrome(chrome, "right", "tile-frame");
   const bottomChrome = regionChromeForWorkbenchChrome(chrome, "bottom", "tile-frame");
@@ -118,6 +126,7 @@ export function TiledLayout({
               region={main}
               port={port}
               renderSurface={renderSurface}
+              exit={activeRegionExit(port.state, "main")}
             />
           </div>
           {showRight ? (
@@ -138,6 +147,7 @@ export function TiledLayout({
                   region={right}
                   port={port}
                   renderSurface={renderSurface}
+                  exit={activeRegionExit(port.state, "right")}
                 />
               </div>
             </>
@@ -161,6 +171,7 @@ export function TiledLayout({
                 region={bottom}
                 port={port}
                 renderSurface={renderSurface}
+                exit={activeRegionExit(port.state, "bottom")}
               />
             </div>
           </>

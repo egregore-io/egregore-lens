@@ -1,7 +1,8 @@
 import type { ReactNode } from "react";
+import { ViewTransition } from "@/ui/design/primitives";
 import type { SurfaceInstance } from "@/ui/workbench/protocol";
 import {
-  buildSurfaceContractFromInstance,
+  surfaceContractFor,
   type BuildSurfaceContractFromInstanceInput,
   type SurfaceContract,
 } from "@/ui/workbench/contracts";
@@ -34,7 +35,14 @@ export function resolveSurface(
       </div>
     );
   }
-  return contribution.render({ surface, active, contract });
+  // Slide + fade each surface in when it mounts/swaps. Keyed by surface id so a
+  // swap re-triggers the animation; a same-surface re-render does not. This is
+  // the single seam for tiled, maximized and floating surfaces.
+  return (
+    <ViewTransition key={surface.id} fill>
+      {contribution.render({ surface, active, contract })}
+    </ViewTransition>
+  );
 }
 
 export function resolveSurfaceContract(
@@ -49,7 +57,7 @@ export function resolveSurfaceContract(
     typeof options === "boolean" ? undefined : options.contractContext;
   return {
     active,
-    contract: buildSurfaceContractFromInstance({
+    contract: surfaceContractFor({
       surface,
       active,
       ...(contractContext ?? {}),

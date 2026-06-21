@@ -14,7 +14,6 @@ import type {
   CommandContract,
   CompositionCapabilities,
   DockContract,
-  OverlayContract,
   RailContract,
   SurfaceContract,
   WindowCompositionContract,
@@ -98,6 +97,13 @@ export type ExtensionSurfaceContribution = {
    * the main region — opening it elsewhere is a no-op, and it closes the
    * moment the owner leaves main. */
   companionOf?: string;
+  /**
+   * Param keys that are durable identity for this surface's nav history entry.
+   * Only declared keys survive into `ViewRef.params`; everything else is
+   * stripped (fail-closed). Omit entirely for surfaces with no restorable
+   * params (the default is the safe choice).
+   */
+  restorableParams?: readonly string[];
   Render: ComponentType<ExtensionSurfaceRenderProps>;
 };
 
@@ -139,6 +145,12 @@ export type ExtensionViewContribution = {
   composition: WorkbenchViewCompositionSeed;
   id: string;
   slots?: Partial<Record<WorkbenchSlotId, WorkbenchViewSlotPolicy>>;
+  /**
+   * Param keys that are durable identity for this view's takeover nav history
+   * entry. Only declared keys survive into `ViewRef.params` when this view is
+   * the active takeover; everything else is stripped (fail-closed).
+   */
+  restorableParams?: readonly string[];
   title: string;
 };
 
@@ -158,7 +170,6 @@ export type ExtensionCommandContribution = {
 };
 
 export type ExtensionModalRenderProps = {
-  contract?: OverlayContract;
   extension: RegisteredExtension;
   modal: ExtensionModalContribution;
   onClose: () => void;
@@ -175,7 +186,6 @@ export type ExtensionToastContribution = {
   id: string;
   label: string;
   description?: string;
-  contract?: OverlayContract;
   tone?: "default" | "info" | "success" | "warning" | "danger";
 };
 

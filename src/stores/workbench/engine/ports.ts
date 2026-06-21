@@ -12,8 +12,6 @@ export function windowPortFor(
 ): WindowPort {
   return {
     activePaneId: state.activePaneId,
-    floatingPanes: state.floatingPanes,
-    floatingWindows: state.floatingWindows,
     slots: state.slots,
     ...actions,
     openNativePaneWindow: async (input) => {

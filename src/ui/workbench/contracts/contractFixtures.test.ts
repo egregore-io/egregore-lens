@@ -325,6 +325,7 @@ describe("workbench contract fixtures", () => {
         claimedBy: {
           regionClaim: "exclusive",
           surfaceId: actionDetailSeed.surfaceId,
+          exit: { kind: "close-surface", surfaceId: actionDetailSeed.surfaceId },
         },
       },
     };

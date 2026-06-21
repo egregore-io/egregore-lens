@@ -14,6 +14,7 @@ import { reapplyPersistedTheme, useSettings } from "@/stores/workbench/appChrome
 import { useLensRuntime } from "@/runtime";
 import { usePaneNavigation } from "@/stores/workbench/windows";
 import { Input } from "@/ui/design/primitives";
+import type { OverlayRenderProps } from "@/ui/workbench/overlays/overlayRegistry";
 
 type PaletteCommand = {
   id: string;
@@ -32,8 +33,11 @@ const PAGE_COMMANDS: Array<{ id: string; label: string }> = [
 // Cmd/Ctrl+K palette over actions the ports already expose. Every
 // capability here is reachable elsewhere by mouse; the palette makes them
 // nameable and keyboard-reachable.
-export function CommandPalette() {
-  const [open, setOpen] = useState(false);
+//
+// This component is mounted by OverlayHost only when the overlay is open.
+// It receives `close` from the host; the hotkey that opens/closes it lives
+// in useCommandPaletteHotkey (WorkbenchShell).
+export function CommandPalette({ close }: OverlayRenderProps<"command-palette">) {
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
   const [sessions, setSessions] = useState<SessionMeta[]>([]);
@@ -48,18 +52,6 @@ export function CommandPalette() {
   const runtime = useLensRuntime();
 
   useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
-        event.preventDefault();
-        setOpen((current) => !current);
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
-
-  useEffect(() => {
-    if (!open) return;
     setQuery("");
     setActiveIndex(0);
     const frame = window.requestAnimationFrame(() => inputRef.current?.focus());
@@ -75,12 +67,9 @@ export function CommandPalette() {
       )
       .catch(() => setSessions([]));
     return () => window.cancelAnimationFrame(frame);
-  }, [open, archivePort]);
-
-  const close = useCallback(() => setOpen(false), []);
+  }, [archivePort]);
 
   const commands = useMemo<PaletteCommand[]>(() => {
-    if (!open) return [];
     const items: PaletteCommand[] = [
       {
         id: "new-chat",
@@ -132,7 +121,6 @@ export function CommandPalette() {
     );
   }, [
     chat,
-    open,
     openContributionPane,
     openSettings,
     profilePort,
@@ -152,13 +140,14 @@ export function CommandPalette() {
     node?.scrollIntoView({ block: "nearest" });
   }, [activeIndex]);
 
-  if (!open) return null;
-
-  const runCommand = (command: PaletteCommand | undefined) => {
-    if (!command) return;
-    close();
-    command.run();
-  };
+  const runCommand = useCallback(
+    (command: PaletteCommand | undefined) => {
+      if (!command) return;
+      close();
+      command.run();
+    },
+    [close],
+  );
 
   return (
     <div

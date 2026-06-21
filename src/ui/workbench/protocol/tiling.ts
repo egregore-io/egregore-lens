@@ -85,6 +85,10 @@ export type SurfaceInstance = {
   extensionId?: string;
   extensionSurfaceId?: string;
   params?: Record<string, unknown>;
+  /** How the user leaves this region when this surface holds an exclusive claim
+   * or is part of a takeover view. Threaded from SurfaceOpenInput through
+   * materializeSurface so frames can render the exit control. */
+  exit?: RegionExit;
 };
 
 export type TileDirection = "row" | "column";
@@ -125,9 +129,10 @@ export type RegionLayout = {
   size: number;
 };
 
-export type FloatingOverlayRef =
-  | { type: "surface"; surfaceId: string }
-  | { type: "pane"; paneId: string };
+/** A floating overlay always references a tiled SURFACE. (Pane-floating was a
+ *  separate windowing path that has been removed — the WindowPort store is now
+ *  slot-only — so there is no longer a `pane` overlay variant.) */
+export type FloatingOverlayRef = { type: "surface"; surfaceId: string };
 
 export type FloatingOverlay = {
   id: string;
@@ -160,6 +165,24 @@ export type WorkbenchLayoutState = {
 /** Placement of a new leaf relative to the source leaf inside a new split. */
 export type TilePlacement = "before" | "after";
 
+// ---------------------------------------------------------------------------
+// WorkbenchViewId — opaque string alias for a takeover view identifier.
+// ---------------------------------------------------------------------------
+export type WorkbenchViewId = string;
+
+// ---------------------------------------------------------------------------
+// RegionExit — canonical primitive describing how the user leaves an exclusive,
+// locked, or takeover region/view state.  Defined here (not in contracts/) so
+// SurfaceOpenInput can carry it without a circular import.  Every variant is
+// self-contained: the resolver needs no ambient frame or region context.
+// ---------------------------------------------------------------------------
+// SurfaceOpenInput is defined immediately below and referenced in the union.
+export type RegionExit =
+  | { kind: "deactivate-view"; viewId: WorkbenchViewId }
+  | { kind: "close-surface"; surfaceId: string }
+  | { kind: "restore-base"; regionId: RegionId; base: SurfaceOpenInput }
+  | { kind: "home"; target: SurfaceOpenInput };
+
 /**
  * Input used to materialize a new `SurfaceInstance`. Title and close policy are
  * optional here; the reducer/registry fill sensible defaults.
@@ -182,7 +205,51 @@ export type SurfaceOpenInput = {
   params?: Record<string, unknown>;
   /** Optional explicit surface id; otherwise the reducer mints one. */
   surfaceId?: string;
+  /** How the user exits this surface when it exclusively claims a region or
+   * carries a locked close policy. Required in the final gate (Task 5);
+   * additive/optional in Task 1. */
+  exit?: RegionExit;
 };
+
+/**
+ * Clone a mounted surface's identity into a `SurfaceOpenInput`, so a DERIVED
+ * surface (split, duplicate) materializes the same content AND the same
+ * lock/close/companion/association semantics as its source instead of falling
+ * back to kind-only defaults. Carries content identity (session / extension /
+ * params), title, close policy, region claim, companion ownership, and
+ * associations; omits the per-instance `id`, `regionAffinity`, and `placement`
+ * (the reducer mints/decides those).
+ *
+ * `locked` is the singleton root-chat semantic and must never be duplicated, so
+ * a derived surface downgrades it to `close-leaf` (a clone is always closable).
+ */
+export function surfaceOpenInputFromInstance(
+  surface: SurfaceInstance,
+): SurfaceOpenInput {
+  return {
+    kind: surface.kind,
+    title: surface.title,
+    closePolicy:
+      surface.closePolicy === "locked" ? "close-leaf" : surface.closePolicy,
+    ...(surface.regionClaim !== undefined
+      ? { regionClaim: surface.regionClaim }
+      : {}),
+    ...(surface.companionOf !== undefined
+      ? { companionOf: surface.companionOf }
+      : {}),
+    ...(surface.sessionId !== undefined ? { sessionId: surface.sessionId } : {}),
+    ...(surface.associations !== undefined
+      ? { associations: surface.associations }
+      : {}),
+    ...(surface.extensionId !== undefined
+      ? { extensionId: surface.extensionId }
+      : {}),
+    ...(surface.extensionSurfaceId !== undefined
+      ? { extensionSurfaceId: surface.extensionSurfaceId }
+      : {}),
+    ...(surface.params !== undefined ? { params: surface.params } : {}),
+  };
+}
 
 export function isTileLeaf(node: TileNode): node is TileLeaf {
   return node.type === "leaf";

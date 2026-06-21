@@ -9,9 +9,13 @@ import type {
   RailPaneSeed,
   RegionCompositionSeed,
   SurfaceSeed,
+  WorkbenchCompositionMode,
   WorkbenchViewComposition,
 } from "../contracts/types";
+
+export type { WorkbenchCompositionMode };
 import type {
+  RegionExit,
   RegionId,
   SurfaceOpenInput,
 } from "./tiling";
@@ -21,6 +25,7 @@ import {
   findActiveWorkbenchPane,
   type WorkbenchPaneState,
 } from "./activePane";
+import { assertWorkbenchViewHasExit } from "../contracts/conformanceGate";
 
 export type WorkbenchPanelMode =
   | "available"
@@ -41,11 +46,18 @@ export type WorkbenchViewSlotPolicy = {
 export type WorkbenchViewCompositionSeed = {
   id?: string;
   title?: string;
+  /** Whether this view composition takes over the entire workbench ("takeover",
+   * the default) or augments it by overlaying only the regions it declares
+   * ("augment"). Omitted → "takeover". */
+  mode?: WorkbenchCompositionMode;
   regions?: Partial<Record<RegionId, RegionCompositionSeed>>;
   rails?: Partial<Record<RegionId, RailCompositionSeed>>;
   surfaces?: readonly SurfaceSeed[];
   focusSurfaceId?: string | null;
   header?: HeaderPolicySeed;
+  /** How the user exits this takeover view composition. Required: all registered
+   * views are takeovers so every composition seed must declare an exit. */
+  exit: RegionExit;
 };
 
 export type WorkbenchViewDefinition = {
@@ -53,12 +65,19 @@ export type WorkbenchViewDefinition = {
   composition: WorkbenchViewCompositionSeed;
   id: string;
   slots?: Partial<Record<WorkbenchSlotId, WorkbenchViewSlotPolicy>>;
+  /**
+   * Param keys that are durable identity for this view's takeover nav history
+   * entry. Only declared keys survive into `ViewRef.params` when this view is
+   * the active takeover; everything else is stripped (fail-closed).
+   */
+  restorableParams?: readonly string[];
   title: string;
 };
 
 const registry = new Map<string, WorkbenchViewDefinition>();
 
 export function registerWorkbenchView(view: WorkbenchViewDefinition): void {
+  assertWorkbenchViewHasExit(view);
   registry.set(view.id, view);
 }
 
@@ -101,11 +120,13 @@ export function viewCompositionForView(
   return {
     id: seed.id ?? view.id,
     title: seed.title ?? view.title,
+    mode: seed.mode ?? "takeover",
     regions: normalizeRegionSeeds(seed.regions),
     rails: railSeedsWithActivationParams(seed.rails, activationParams),
     surfaces,
     focusSurfaceId: seed.focusSurfaceId ?? null,
     header: seed.header ?? { title: view.title },
+    exit: seed.exit,
   };
 }
 
@@ -217,6 +238,7 @@ export function surfaceOpenInputForViewSeed(
       : {}),
     ...(seed.sessionId !== undefined ? { sessionId: seed.sessionId } : {}),
     ...(seed.associations !== undefined ? { associations: seed.associations } : {}),
+    ...(seed.exit !== undefined ? { exit: seed.exit } : {}),
   };
 }
 

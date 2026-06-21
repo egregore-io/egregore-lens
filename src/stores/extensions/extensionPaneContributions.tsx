@@ -116,7 +116,7 @@ export function extensionSurfaceContractForPane(
 ): SurfaceContract {
   if (contract) return contract;
   return buildSurfaceContractFromInstance({
-    ["active"]: pane.active,
+    active: pane.active,
     frame: pane.chrome === "floating" ? "floating" : "tile",
     regionId: pane.slot,
     surface: extensionSurfaceInstanceForPane(pane, match),

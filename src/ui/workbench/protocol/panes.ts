@@ -98,23 +98,14 @@ export type WindowBounds = {
 };
 
 export type OpenPaneInput = Omit<WorkbenchPane, "active" | "id"> & {
-  floatingBounds?: Partial<WindowBounds>;
-  floating?: boolean;
   id?: string;
   focus?: boolean;
 };
 
+// State of a LIVE floating surface overlay (LayoutPort's FloatingOverlay), kept
+// here next to WindowBounds. The dead pane-float windowing subsystem that once
+// also used it has been removed; this remains the surface-floating layer's type.
 export type FloatingWindowState = "normal" | "minimized" | "maximized" | "snapped";
-
-export type FloatingWindow = {
-  id: string;
-  paneId: string;
-  title: string;
-  bounds: WindowBounds;
-  state: FloatingWindowState;
-  zIndex: number;
-  alwaysOnTop?: boolean;
-};
 
 export type WorkbenchSlots = Record<WorkbenchSlotId, WorkbenchPane[]>;
 

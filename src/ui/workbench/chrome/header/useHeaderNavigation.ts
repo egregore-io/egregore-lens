@@ -1,37 +1,32 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef } from "react";
+import { useStore } from "zustand";
 import type { OpenPaneContributionOptions } from "@/stores/workbench/windows";
 import type { AppPaneContributionId } from "@/ui/workbench/protocol";
+import {
+  canGoBack as navCanGoBack,
+  canGoForward as navCanGoForward,
+  createNavigationStore,
+  type NavigationEffects,
+} from "@/stores/workbench/navigation/navigationStore";
+import { createNavigationEffects } from "@/stores/workbench/navigation/navigationEffects";
+import { setPendingMarketplaceRestore } from "@/stores/workbench/navigation/marketplaceRestore";
+import type { ViewRef } from "@/stores/workbench/navigation/viewRef";
+import {
+  requestWorkbenchViewActivation,
+  requestWorkbenchViewDeactivation,
+} from "@/ui/workbench/routing/viewActivation";
+import {
+  useNavigationRecording,
+  type MarketplaceNavigationState,
+} from "./useNavigationRecording";
 
 type AppPage = AppPaneContributionId;
-
-type HeaderNavEntry =
-  | { kind: "session"; sessionId: string }
-  | { kind: "app"; page: AppPage }
-  | { kind: "marketplace"; page: AppPage; view: unknown }
-  | {
-      kind: "extension-surface";
-      extensionId: string;
-      extensionSurfaceId: string;
-      params: Record<string, unknown>;
-      title: string;
-    };
 
 export type HeaderNavExtensionSurface = {
   extensionId: string;
   extensionSurfaceId: string;
   params: Record<string, unknown>;
-  title: string;
-};
-
-type HeaderNavigationState = {
-  canGoBack: boolean;
-  canGoForward: boolean;
-};
-
-type MarketplaceNavigationState = {
-  activePage: AppPage | null;
-  canGoBack: boolean;
-  canGoForward: boolean;
+  title?: string;
 };
 
 type HeaderNavigationOptions = {
@@ -39,10 +34,6 @@ type HeaderNavigationOptions = {
   closePane: () => boolean;
   closeSideAndDockInstantly: () => void;
   loadSession: (sessionId: string) => Promise<void>;
-  // The active MAIN surface, so history can track extension surfaces (the
-  // Projects dashboard scopes, expanded wiki, coding) and so session entries
-  // only record while a chat actually owns main.
-  mainExtensionSurface: HeaderNavExtensionSurface | null;
   mainSurfaceKind: string | null;
   // Bring the main-region chat surface forward (history may land on a session
   // entry while an extension surface owns main).
@@ -55,62 +46,66 @@ type HeaderNavigationOptions = {
   sessionId: string | null;
 };
 
+// Re-export so callers that reference the type by name keep compiling.
+export type { MarketplaceNavigationState };
+
 export function useHeaderNavigation({
   activePage,
   closePane,
   closeSideAndDockInstantly,
   focusMainChat,
   loadSession,
-  mainExtensionSurface,
   mainSurfaceKind,
   openExtensionSurface,
   openPane,
   sessionId,
 }: HeaderNavigationOptions) {
-  const [marketplaceNav, setMarketplaceNav] =
-    useState<MarketplaceNavigationState>({
-      activePage: null,
-      canGoBack: false,
-      canGoForward: false,
-    });
-  const [globalNav, setGlobalNav] = useState<HeaderNavigationState>({
-    canGoBack: false,
-    canGoForward: false,
-  });
-  const globalNavRef = useRef<{
-    applying: boolean;
-    entries: HeaderNavEntry[];
-    index: number;
-  }>({ applying: false, entries: [], index: -1 });
-  const restoringSessionIdRef = useRef<string | null>(null);
+  const restoringViewRef = useRef<ViewRef | null>(null);
 
-  const publishGlobalNavState = useCallback(() => {
-    const history = globalNavRef.current;
-    setGlobalNav({
-      canGoBack: history.index > 0,
-      canGoForward:
-        history.index >= 0 && history.index < history.entries.length - 1,
-    });
-  }, []);
+  const navStoreRef = useRef<ReturnType<typeof createNavigationStore> | null>(null);
+  if (navStoreRef.current === null) navStoreRef.current = createNavigationStore();
+  const navStore = navStoreRef.current;
+  // Use two separate subscriptions so each returns a primitive — useStore's
+  // underlying useSyncExternalStore requires a referentially-stable snapshot.
+  // Returning an object literal would create a new reference every call and
+  // trigger React's "infinite loop" guard.
+  const canGoBack = useStore(navStore, navCanGoBack);
+  const canGoForward = useStore(navStore, navCanGoForward);
+  const globalNav = { canGoBack, canGoForward };
 
-  const recordGlobalNavEntry = useCallback(
-    (entry: HeaderNavEntry) => {
-      const history = globalNavRef.current;
-      if (history.applying) {
-        history.applying = false;
-        publishGlobalNavState();
-        return;
-      }
-      const current = history.entries[history.index];
-      if (current && headerNavEntriesEqual(current, entry)) {
-        publishGlobalNavState();
-        return;
-      }
-      history.entries = [...history.entries.slice(0, history.index + 1), entry];
-      history.index = history.entries.length - 1;
-      publishGlobalNavState();
-    },
-    [publishGlobalNavState],
+  const navEffects = useMemo<NavigationEffects>(
+    () =>
+      createNavigationEffects({
+        activateView: (viewDefId, params) =>
+          requestWorkbenchViewActivation(viewDefId, { params }),
+        deactivateView: (viewDefId) => requestWorkbenchViewDeactivation(viewDefId),
+        focusMainChat,
+        loadSession,
+        openExtensionSurface: (entry) => openExtensionSurface(entry),
+        openAppPage: (page) => {
+          openPane(page, { closable: true });
+        },
+        closePane: () => {
+          closePane();
+        },
+        setRestoringView: (ref) => {
+          restoringViewRef.current = ref;
+        },
+        restoreMarketplace: (page, subView) => {
+          // Park the request synchronously so a not-yet-mounted marketplace page
+          // drains it on mount; ALSO dispatch the event for the already-mounted
+          // case (Back/Forward within an open marketplace). The page de-dupes.
+          setPendingMarketplaceRestore({ tab: page, view: subView });
+          window.requestAnimationFrame(() => {
+            window.dispatchEvent(
+              new CustomEvent("lens:marketplace-restore", {
+                detail: { tab: page, view: subView },
+              }),
+            );
+          });
+        },
+      }),
+    [closePane, focusMainChat, loadSession, openExtensionSurface, openPane],
   );
 
   useEffect(() => {
@@ -118,147 +113,28 @@ export function useHeaderNavigation({
     closeSideAndDockInstantly();
   }, [activePage, closeSideAndDockInstantly]);
 
-  useEffect(() => {
-    if (activePage || !sessionId) return;
-    // Session switches made while a non-chat surface owns main (concierge
-    // overlay over the dashboard, fleet windows) are not navigation.
-    if (mainSurfaceKind && mainSurfaceKind !== "chat") return;
-    const restoringSessionId = restoringSessionIdRef.current;
-    if (restoringSessionId && restoringSessionId !== sessionId) return;
-    restoringSessionIdRef.current = null;
-    recordGlobalNavEntry({ kind: "session", sessionId });
-  }, [activePage, mainSurfaceKind, recordGlobalNavEntry, sessionId]);
-
-  const mainExtensionSurfaceKey = mainExtensionSurface
-    ? `${mainExtensionSurface.extensionId}:${mainExtensionSurface.extensionSurfaceId}:${JSON.stringify(mainExtensionSurface.params)}`
-    : null;
-  useEffect(() => {
-    if (!mainExtensionSurface || !mainExtensionSurfaceKey) return;
-    recordGlobalNavEntry({
-      kind: "extension-surface",
-      extensionId: mainExtensionSurface.extensionId,
-      extensionSurfaceId: mainExtensionSurface.extensionSurfaceId,
-      params: mainExtensionSurface.params,
-      title: mainExtensionSurface.title,
-    });
-    // mainExtensionSurfaceKey captures everything navigation-relevant.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mainExtensionSurfaceKey, recordGlobalNavEntry]);
-
-  useEffect(() => {
-    if (!activePage) {
-      setMarketplaceNav({
-        activePage: null,
-        canGoBack: false,
-        canGoForward: false,
-      });
-      return;
-    }
-    if (activePage !== "profiles" && activePage !== "scaffolds") {
-      recordGlobalNavEntry({ kind: "app", page: activePage });
-    }
-    const updateNavState = (event: Event) => {
-      if (!(event instanceof CustomEvent)) return;
-      const page = event.detail?.activePage;
-      const activeMarketplacePage =
-        page === "profiles" || page === "scaffolds" ? page : null;
-      setMarketplaceNav({
-        activePage: activeMarketplacePage,
-        canGoBack: Boolean(event.detail?.canGoBack),
-        canGoForward: Boolean(event.detail?.canGoForward),
-      });
-      if (activeMarketplacePage) {
-        recordGlobalNavEntry({
-          kind: "marketplace",
-          page: activeMarketplacePage,
-          view: event.detail?.view ?? { kind: "catalog" },
-        });
-      }
-    };
-    window.addEventListener("lens:marketplace-nav-state", updateNavState);
-    return () => {
-      window.removeEventListener("lens:marketplace-nav-state", updateNavState);
-    };
-  }, [activePage, recordGlobalNavEntry]);
+  const { marketplaceNav } = useNavigationRecording({
+    navStore,
+    activePage,
+    activeSessionId: sessionId,
+    mainSurfaceKind,
+    restoringViewRef,
+  });
 
   const navigateGlobalHistory = useCallback(
-    (delta: -1 | 1) => {
-      const history = globalNavRef.current;
-      const nextIndex = history.index + delta;
-      const target = history.entries[nextIndex];
-      if (!target) {
-        publishGlobalNavState();
-        return;
-      }
-      history.index = nextIndex;
-      history.applying = true;
-      publishGlobalNavState();
-      if (target.kind === "session") {
-        restoringSessionIdRef.current = target.sessionId;
-        closePane();
-        focusMainChat();
-        void loadSession(target.sessionId).catch(() => {
-          restoringSessionIdRef.current = null;
-          history.index -= delta;
-          history.applying = false;
-          publishGlobalNavState();
-        });
-        return;
-      }
-      if (target.kind === "extension-surface") {
-        closePane();
-        openExtensionSurface(target);
-        return;
-      }
-      openPane(target.page, { closable: true });
-      if (target.kind === "app") return;
-      window.requestAnimationFrame(() => {
-        window.dispatchEvent(
-          new CustomEvent("lens:marketplace-restore", {
-            detail: { tab: target.page, view: target.view },
-          }),
-        );
-      });
-    },
-    [
-      closePane,
-      focusMainChat,
-      loadSession,
-      openExtensionSurface,
-      openPane,
-      publishGlobalNavState,
-    ],
+    (delta: -1 | 1) => navStore.getState().actions.navigate(delta, navEffects),
+    [navStore, navEffects],
+  );
+
+  const openView = useCallback(
+    (ref: ViewRef) => navStore.getState().actions.openView(ref, navEffects),
+    [navStore, navEffects],
   );
 
   return {
     globalNav,
     marketplaceNav,
     navigateGlobalHistory,
+    openView,
   };
-}
-
-function headerNavEntriesEqual(
-  left: HeaderNavEntry,
-  right: HeaderNavEntry,
-): boolean {
-  if (left.kind !== right.kind) return false;
-  if (left.kind === "session") {
-    return right.kind === "session" && left.sessionId === right.sessionId;
-  }
-  if (left.kind === "app") {
-    return right.kind === "app" && left.page === right.page;
-  }
-  if (left.kind === "extension-surface") {
-    return (
-      right.kind === "extension-surface" &&
-      left.extensionId === right.extensionId &&
-      left.extensionSurfaceId === right.extensionSurfaceId &&
-      JSON.stringify(left.params) === JSON.stringify(right.params)
-    );
-  }
-  return (
-    right.kind === "marketplace" &&
-    left.page === right.page &&
-    JSON.stringify(left.view) === JSON.stringify(right.view)
-  );
 }

@@ -1,6 +1,7 @@
 import { createTestRuntime } from "./testRuntime";
 import type { LensRuntimeContract } from "../LensRuntimeContract";
 import type { LensProjectionWindow } from "@/lib/types";
+import type { SessionDetailsResult } from "@/runtime/implementations/tauriDomains";
 import {
   TEST_ACTIVE_PROFILE,
   TEST_APPLY_RESULT,
@@ -23,6 +24,10 @@ function defaultSessions(): LensRuntimeContract["sessions"] {
     getPactStream: async () => EMPTY_PACT_STREAM,
     getUiHydration: async () => null,
     listEvents: async () => ({ events: [] }),
+    getDetails: async (_sessionId?: string | null): Promise<SessionDetailsResult> => ({
+      exists: false,
+      meta: null,
+    }),
   } as unknown) as LensRuntimeContract["sessions"];
 }
 

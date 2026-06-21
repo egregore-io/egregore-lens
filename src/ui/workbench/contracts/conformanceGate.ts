@@ -1,0 +1,62 @@
+/**
+ * Conformance gate — Task 5 (Phase D).
+ *
+ * Enforces the rule: every exclusive region claim (regionClaim:"exclusive") OR
+ * takeover view composition MUST carry a valid RegionExit.
+ *
+ * Criterion: exclusive ∨ takeover — NOT closePolicy:"locked" alone.
+ * The root main chat is legitimately locked + non-exclusive and must compile
+ * with no exit.
+ *
+ * Throws with a precise message so contributors know exactly what to fix.
+ */
+import type { SurfaceOpenInput } from "../protocol/tiling";
+import type { WorkbenchViewDefinition } from "../protocol/views";
+
+/**
+ * Assert that a SurfaceOpenInput carrying regionClaim:"exclusive" also carries
+ * a valid RegionExit. Also rejects a "home" exit on a takeover-owned region
+ * (companion surfaces are takeover-unsafe — they must use deactivate-view).
+ *
+ * Call this in materializeSurface / layout.openSurface before constructing the
+ * SurfaceInstance so dynamic paths are covered even when types are widened.
+ */
+export function assertExclusiveInputHasExit(input: SurfaceOpenInput): void {
+  if (input.regionClaim !== "exclusive") return;
+
+  if (!input.exit) {
+    throw new Error(
+      `conformanceGate: exclusive regionClaim requires an exit on surface kind="${input.kind}"` +
+        (input.extensionSurfaceId
+          ? ` extensionSurfaceId="${input.extensionSurfaceId}"`
+          : "") +
+        `. Provide a RegionExit (e.g. { kind: "close-surface", surfaceId }) on the input.`,
+    );
+  }
+
+  // A "home" exit inside a takeover-owned region is unsafe: it would open
+  // the home surface while the takeover snapshot, slot locks, and active-view
+  // marker stay live — leaving the workbench half-deactivated.
+  if (input.exit.kind === "home" && input.companionOf) {
+    throw new Error(
+      `conformanceGate: home exit is takeover-unsafe on a companionOf surface kind="${input.kind}"` +
+        ` extensionSurfaceId="${input.companionOf.extensionSurfaceId}".` +
+        ` Use { kind: "deactivate-view", viewId } instead.`,
+    );
+  }
+}
+
+/**
+ * Assert that a WorkbenchViewDefinition (takeover view) carries a view-level
+ * exit on its composition. Extension views and first-party views both route
+ * through registerWorkbenchView, so this single gate covers all registration
+ * paths including host.views.register.
+ */
+export function assertWorkbenchViewHasExit(view: WorkbenchViewDefinition): void {
+  if (!view.composition.exit) {
+    throw new Error(
+      `conformanceGate: exit is required on takeover view id="${view.id}" title="${view.title}".` +
+        ` Add exit: { kind: "deactivate-view", viewId: "${view.id}" } to the composition.`,
+    );
+  }
+}

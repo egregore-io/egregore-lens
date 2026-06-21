@@ -1,9 +1,7 @@
 import type { ReactNode } from "react";
 import type {
-  FloatingWindow,
   OpenPaneInput,
   PaneParams,
-  WindowBounds,
   WorkbenchPane,
   WorkbenchSlotId,
   WorkbenchSlots,
@@ -18,24 +16,11 @@ export type NativePaneWindowInput = {
 
 export type WindowPort = {
   readonly activePaneId: string | null;
-  readonly floatingPanes: WorkbenchPane[];
-  readonly floatingWindows: FloatingWindow[];
   readonly slots: WorkbenchSlots;
 
   closePane(paneId: string): void;
   closePanes(paneIds: string[]): void;
-  closeFloatingWindow(windowId: string): void;
-  dockFloatingWindow(
-    windowId: string,
-    slot: WorkbenchSlotId,
-    index?: number,
-  ): void;
-  floatPane(paneId: string, bounds?: Partial<WindowBounds>): string;
-  focusFloatingWindow(windowId: string): void;
   focusPane(paneId: string): void;
-  maximizeFloatingWindow(windowId: string): void;
-  minimizeFloatingWindow(windowId: string): void;
-  moveFloatingWindow(windowId: string, bounds: WindowBounds): void;
   movePane(paneId: string, slot: WorkbenchSlotId, index?: number): void;
   openPane(input: OpenPaneInput): string;
   openNativePaneWindow(input: NativePaneWindowInput): Promise<void>;
@@ -49,7 +34,7 @@ export type WindowPort = {
 
 export type WindowPortSnapshot = Pick<
   WindowPort,
-  "activePaneId" | "floatingPanes" | "floatingWindows" | "slots"
+  "activePaneId" | "slots"
 >;
 
 export type PaneResolver = (pane: WorkbenchPane) => ReactNode;

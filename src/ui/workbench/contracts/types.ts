@@ -46,6 +46,9 @@ import type {
   WorkbenchLayoutState,
 } from "../protocol/tiling";
 
+export type { RegionExit, WorkbenchViewId, RegionExitPorts, RegionClaimContext } from "./regionExit";
+import type { RegionExit } from "./regionExit";
+
 export type CapabilityUnavailable = {
   available: false;
   reason?: string;
@@ -426,6 +429,10 @@ export type RailContract = {
   };
   actions: RailActions;
   capabilities: RailCapabilities;
+  /** How the user leaves this rail region. Present when the rail is owned by
+   * an exclusive/takeover view. Rendered by RailFrame as an exit control
+   * outside the RegionErrorBoundary. */
+  exit?: RegionExit;
 };
 
 export type { SurfaceAssociation } from "../protocol/panes";
@@ -709,7 +716,6 @@ export type WorkbenchHostKind = "main" | "native-pane" | "smoke";
 export type WorkbenchHostContract = {
   kind: WorkbenchHostKind;
   runtime: LensRuntimeContract;
-  overlays: OverlayHostContract;
   diagnostics: DiagnosticContract;
   createComposition(input: WindowCompositionSeed): WindowCompositionContract;
 };
@@ -739,42 +745,6 @@ export type ContainerActions = {
   minimize?(): void;
   maximize?(): void;
   move?(bounds: WindowBounds): void;
-};
-
-export type OverlayKind =
-  | "modal"
-  | "palette"
-  | "toast"
-  | "popover"
-  | "control-request";
-
-export type OverlayScope =
-  | "app"
-  | "window"
-  | "composition"
-  | "surface"
-  | "session";
-
-export type OverlayContract = {
-  id: string;
-  kind: OverlayKind;
-  scope: OverlayScope;
-  chrome: {
-    modal: boolean;
-    zLayer: "base" | "popover" | "modal" | "toast" | "critical";
-    safeAreaClassName?: string;
-  };
-  dismissal: {
-    escape: boolean;
-    outsidePointer: boolean;
-    autoDismissMs?: number;
-  };
-};
-
-export type OverlayHostContract = {
-  list(): OverlayContract[];
-  open(overlay: OverlayContract): void;
-  close(overlayId: string): void;
 };
 
 export type CommandScope =
@@ -867,14 +837,24 @@ export type HeaderContract = {
   rightControls: SurfaceContractRegistry;
 };
 
+export type WorkbenchCompositionMode = "takeover" | "augment";
+
 export type WorkbenchViewComposition = {
   id: string;
   title: string;
+  /** Whether this view composition takes over the entire workbench ("takeover",
+   * the default) or augments it by overlaying only the regions it declares
+   * ("augment"). */
+  mode: WorkbenchCompositionMode;
   regions: Partial<Record<RegionId, RegionCompositionSeed>>;
   rails: Partial<Record<RegionId, RailCompositionSeed>>;
   surfaces: SurfaceSeed[];
   focusSurfaceId?: string | null;
   header?: HeaderPolicySeed;
+  /** How the user exits this view composition. Required on every composition:
+   * takeover views read it on exit; augment views return early and never read it,
+   * but it stays required so no composition can be declared without an exit. */
+  exit: RegionExit;
 };
 
 export type RegionCompositionSeed = {
@@ -889,6 +869,10 @@ export type RegionTenancySeed = {
   activeSurfaceId?: string | null;
   claimedBy?: RegionClaimSeed | null;
   defaultTenant?: RegionDefaultTenantContract;
+  /** The base tenant this region returns to when the exclusive claim is lifted.
+   * Companion to the `restore-base` exit kind; required in the final gate
+   * (Task 5); additive/optional in Task 1. */
+  base?: SurfaceOpenInput;
 };
 
 export type RegionClaimSeed = {
@@ -898,6 +882,9 @@ export type RegionClaimSeed = {
   extensionId?: string;
   extensionSurfaceId?: string;
   sessionId?: string;
+  /** How the user leaves this exclusive region claim. Required: every exclusive
+   * region claim must declare an exit so the region is never a trap. */
+  exit: RegionExit;
 };
 
 export type RailCompositionSeed = {
@@ -923,6 +910,9 @@ export type SurfaceSeed = {
   closePolicy?: SurfaceClosePolicy;
   regionClaim?: SurfaceRegionClaim;
   companionOf?: SurfaceCompanionOwner;
+  /** How the user exits this surface when it exclusively claims a region.
+   * Required in the final gate (Task 5); additive/optional here. */
+  exit?: RegionExit;
 };
 
 export type HeaderPolicySeed = {

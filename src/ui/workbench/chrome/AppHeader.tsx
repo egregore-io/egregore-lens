@@ -30,7 +30,8 @@ import { useLayoutMax, useLayoutPort } from "@/stores/workbench/layout";
 import {
   appHeaderStyleVars,
   buildChromeContract,
-  buildSurfaceContractFromInstance,
+  surfaceContractFor,
+  useLayoutCommands,
 } from "@/ui/workbench/contracts";
 import {
   type AppPaneContributionId,
@@ -67,7 +68,6 @@ export function AppHeader() {
   const sessionChrome = useSessionChromePort();
   const {
     activeSessionMeta,
-    getSessionDetails: loadSessionDetails,
     loadSession,
     sessionEpisode,
     sessionId,
@@ -80,11 +80,15 @@ export function AppHeader() {
     openContributionPane,
   } = usePaneNavigation();
   const layout = useLayoutPort();
+  const layoutCommands = useLayoutCommands(layout);
   const { setSlotOpen, closeSideAndDockInstantly } = useLayoutMax();
 
   const leftRegion = layout.state.regions.left;
   const rightRegion = layout.state.regions.right;
-  const chrome = buildChromeContract({ layout: layout.state });
+  const chrome = useMemo(
+    () => buildChromeContract({ layout: layout.state }),
+    [layout.state],
+  );
   const railOpen = leftRegion.mode === "open";
   const sideOpen = rightRegion.mode === "open" && rightRegion.tree != null;
   const sideIsMaximized = layout.state.maximized?.regionId === "right";
@@ -101,12 +105,12 @@ export function AppHeader() {
 
   const activeSurface = layout.state.surfaces[layout.state.activeSurfaceId];
   const activeSurfaceContract = activeSurface
-    ? buildSurfaceContractFromInstance({
+    ? surfaceContractFor({
         surface: activeSurface,
         ["active"]: true,
         frame: "tile",
         header: chrome.header,
-        layoutActions: layout,
+        layoutActions: layoutCommands,
         regionId: activeSurface.regionAffinity,
       })
     : null;
@@ -120,9 +124,6 @@ export function AppHeader() {
   const activePaneContribution = activeWorkbenchPane
     ? resolvePaneContribution(activeWorkbenchPane)
     : null;
-  const activePage = appPageFromContributionId(
-    activeSurfaceContribution?.id ?? activePaneContribution?.id,
-  );
   const ActivePaneHeaderControls = activeSurfaceContribution?.HeaderControls;
   const activePaneForHeader = activeSurfacePane;
   const activePaneIdForHeader = activeSurfaceContribution?.id ?? "";
@@ -131,16 +132,26 @@ export function AppHeader() {
   // surface's contribution. Settings/picker/etc. declare nothing, so the
   // session controls only appear when chat owns the main region.
   const mainRegion = layout.state.regions.main;
+  // activePage: derived from the MAIN REGION's surface, not the globally-focused
+  // surface (which may be in right/bottom and would give the wrong page).
+  const mainPageSurface = mainRegion.activeSurfaceId
+    ? layout.state.surfaces[mainRegion.activeSurfaceId]
+    : null;
+  const mainPagePane = mainPageSurface ? surfaceToPane(mainPageSurface, true) : null;
+  const mainPageContribution = mainPagePane ? resolvePaneContribution(mainPagePane) : null;
+  const activePage = appPageFromContributionId(
+    mainPageContribution?.id ?? activePaneContribution?.id,
+  );
   const mainSurface = mainRegion.activeSurfaceId
     ? layout.state.surfaces[mainRegion.activeSurfaceId]
     : null;
   const mainSurfaceContract = mainSurface
-    ? buildSurfaceContractFromInstance({
+    ? surfaceContractFor({
         surface: mainSurface,
         ["active"]: true,
         frame: "tile",
         header: chrome.header,
-        layoutActions: layout,
+        layoutActions: layoutCommands,
         regionId: "main",
       })
     : null;
@@ -156,31 +167,7 @@ export function AppHeader() {
   );
   const sessionTitle =
     activeSessionMeta?.title?.trim() || "New conversation";
-  const { openSessionDetails, sessionDetailsModal } = useSessionDetailsModal({
-    activeSessionMeta,
-    loadSessionDetails,
-    sessionId,
-  });
-  const mainExtensionSurfaceForNav = useMemo<HeaderNavExtensionSurface | null>(() => {
-    if (
-      mainSurface?.kind !== "extension" ||
-      !mainSurface.extensionId ||
-      !mainSurface.extensionSurfaceId
-    ) {
-      return null;
-    }
-    const params: Record<string, unknown> = {};
-    for (const [key, value] of Object.entries(mainSurface.params ?? {})) {
-      if (key === "edit") continue; // transient hero-editor flag, not navigation
-      params[key] = value;
-    }
-    return {
-      extensionId: mainSurface.extensionId,
-      extensionSurfaceId: mainSurface.extensionSurfaceId,
-      params,
-      title: mainSurface.title,
-    };
-  }, [mainSurface]);
+  const { openSessionDetails } = useSessionDetailsModal();
   const openExtensionSurfaceForNav = useCallback(
     (entry: HeaderNavExtensionSurface) => {
       layout.openSurface({
@@ -225,7 +212,6 @@ export function AppHeader() {
     closeSideAndDockInstantly,
     focusMainChat: focusMainChatForNav,
     loadSession,
-    mainExtensionSurface: mainExtensionSurfaceForNav,
     mainSurfaceKind: mainSurface?.kind ?? null,
     openExtensionSurface: openExtensionSurfaceForNav,
     openPane: openContributionPane,
@@ -343,7 +329,6 @@ export function AppHeader() {
             </div>
           </div>
         </div>
-        {sessionDetailsModal}
       </>
     );
   }
@@ -372,7 +357,6 @@ export function AppHeader() {
             </div>
           </div>
         ) : null}
-        {sessionDetailsModal}
       </>
     );
   }
@@ -523,7 +507,6 @@ export function AppHeader() {
           </HeaderSideControls>
         )}
       </div>
-      {sessionDetailsModal}
     </>
   );
 }

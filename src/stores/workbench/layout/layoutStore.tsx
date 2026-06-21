@@ -50,7 +50,10 @@ import {
   TILING_LAYOUT_STORAGE_KEY,
 } from "./persistence";
 import { enforceViewSlotLocks } from "./viewSlotLocks";
-import { paneContributionIdForSurfaceKind } from "@/ui/workbench/surfaces/surfacePaneIds";
+import {
+  paneContributionIdForSurfaceKind,
+  surfaceSupportsNativeWindow,
+} from "@/ui/workbench/surfaces/surfacePaneIds";
 import { uiDebug } from "@/lib/uiLog";
 
 const PERSIST_DEBOUNCE_MS = 250;
@@ -352,6 +355,10 @@ export function LayoutStoreProvider({ children }: { children: ReactNode }) {
       if (!runtime.capabilities.supportsNativePaneWindows) return;
       const surface = stateRef.current.surfaces[input.surfaceId];
       if (!surface) return;
+      // The native window reconstructs only from `?pane=<contributionId>`; a
+      // surface whose identity that id cannot capture (page / extension) would
+      // open the wrong pane, so we refuse instead of round-tripping a lie.
+      if (!surfaceSupportsNativeWindow(surface.kind)) return;
       await runtime.windows.openNativePaneWindow({
         paneId: paneContributionIdForSurfaceKind(surface.kind),
         title: input.title ?? surface.title,

@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ProjectMeta, SessionMeta } from "@/ports";
-import { useOpenExtensionSurface } from "@/stores/extensions";
+import { getExtensionSurface, useOpenExtensionSurface } from "@/stores/extensions";
+import {
+  surfaceContributionIsExclusive,
+  runRailSurfaceOpen,
+} from "./extensionSurfaceClaim";
 import { toast } from "@/stores/toasts";
 import { useChatPort } from "@/stores/session/sessions";
 import { useSettings } from "@/stores/workbench/appChrome";
@@ -482,11 +486,15 @@ export function useProjectsRailModel() {
       surfaceId: string,
       params?: Parameters<typeof openExtensionSurface>[2],
       placement?: Parameters<typeof openExtensionSurface>[3],
-    ) => {
-      const paneId = openExtensionSurface(ownerId, surfaceId, params, placement);
-      closePage();
-      return paneId;
-    },
+    ) =>
+      runRailSurfaceOpen({
+        isExclusive: surfaceContributionIsExclusive(
+          getExtensionSurface(ownerId, surfaceId)?.surface,
+        ),
+        openExtensionSurface: () =>
+          openExtensionSurface(ownerId, surfaceId, params, placement),
+        closePage,
+      }),
     [closePage, openExtensionSurface],
   );
   const openAppPane = useCallback(

@@ -68,7 +68,6 @@ export function AppHeader() {
   const sessionChrome = useSessionChromePort();
   const {
     activeSessionMeta,
-    getSessionDetails: loadSessionDetails,
     loadSession,
     sessionEpisode,
     sessionId,
@@ -168,11 +167,7 @@ export function AppHeader() {
   );
   const sessionTitle =
     activeSessionMeta?.title?.trim() || "New conversation";
-  const { openSessionDetails, sessionDetailsModal } = useSessionDetailsModal({
-    activeSessionMeta,
-    loadSessionDetails,
-    sessionId,
-  });
+  const { openSessionDetails } = useSessionDetailsModal();
   const openExtensionSurfaceForNav = useCallback(
     (entry: HeaderNavExtensionSurface) => {
       layout.openSurface({
@@ -334,7 +329,6 @@ export function AppHeader() {
             </div>
           </div>
         </div>
-        {sessionDetailsModal}
       </>
     );
   }
@@ -363,7 +357,6 @@ export function AppHeader() {
             </div>
           </div>
         ) : null}
-        {sessionDetailsModal}
       </>
     );
   }
@@ -514,7 +507,6 @@ export function AppHeader() {
           </HeaderSideControls>
         )}
       </div>
-      {sessionDetailsModal}
     </>
   );
 }

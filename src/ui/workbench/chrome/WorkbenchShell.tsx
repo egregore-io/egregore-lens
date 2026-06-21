@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AppHeader } from "./AppHeader";
-import { CommandPalette } from "./CommandPalette";
+import { useCommandPaletteHotkey } from "./useCommandPaletteHotkey";
 import {
   LayoutMaxProvider,
   LayoutStoreProvider,
@@ -17,6 +17,7 @@ import {
 } from "@/ui/workbench/routing";
 import { FloatingChatOverlay } from "@/ui/features/chat/FloatingChatOverlay";
 import { FloatingChatWindow } from "@/ui/features/chat/FloatingChatWindow";
+import { OverlayHost } from "@/ui/workbench/overlays/OverlayHost";
 import { useAuxLaneWakeAutoOpen } from "@/ui/features/chat/useAuxLaneWakeAutoOpen";
 import {
   useFleetChatWindowRequests,
@@ -121,6 +122,7 @@ function WorkbenchShellFrame({
   // Bring the workbench-view contract to life: activation/deactivation
   // events (settings and future full-workspace views) are handled here,
   // inside both the layout and window providers.
+  useCommandPaletteHotkey();
   useWorkbenchViewActivationEvents();
   usePaneActivationEvents();
   useFleetChatWindowRequests(setFloatingChatTarget);
@@ -186,8 +188,8 @@ function WorkbenchShellFrame({
             onPromote={promoteFloatingChat}
           />
         ) : null}
-        <CommandPalette />
       </div>
+      <OverlayHost />
       {import.meta.env.DEV && isDevInspectorEnabled() && <DevInspector />}
     </div>
   );

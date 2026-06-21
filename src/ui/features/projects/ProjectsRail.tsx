@@ -1,6 +1,5 @@
 import { Button, Separator } from "@/ui/design/primitives";
 import { Settings } from "lucide-react";
-import { CreateProjectModal } from "./CreateProjectModal";
 import { PromptDialog } from "@/ui/design/patterns";
 import { ProjectsRailSections } from "./rail/ProjectsRailSections";
 import { useProjectsRailModel } from "./rail/useProjectsRailModel";
@@ -164,12 +163,6 @@ export function ProjectsRail({
           {rail.activeProjectRailScope ? "Project settings" : "Settings"}
         </Button>
       </div>
-      <CreateProjectModal
-        open={rail.createProjectModalOpen}
-        onOpenChange={rail.setCreateProjectModalOpen}
-        onCreate={rail.handleCreateProject}
-        pickNativeFolderPath={rail.windows.pickFolderPath}
-      />
       <PromptDialog
         open={rail.sessionPrompt !== null}
         title={

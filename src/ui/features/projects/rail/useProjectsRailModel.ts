@@ -6,6 +6,7 @@ import { useChatPort } from "@/stores/session/sessions";
 import { useSettings } from "@/stores/workbench/appChrome";
 import { useLayoutPort } from "@/stores/workbench/layout";
 import { usePaneNavigation, useWindowPort } from "@/stores/workbench/windows";
+import { openOverlay } from "@/stores/workbench/overlays/overlayStore";
 import {
   APP_PANE_CONTRIBUTION_IDS,
   activePaneContributionIdForState,
@@ -21,7 +22,6 @@ import {
   groupByProvider,
   normalizeProjectName,
   projectFolderResourceInput,
-  upsertProject,
 } from "../projectRailUtils";
 import { usePinnedSessions } from "../usePinnedSessions";
 import { useProjectRailData } from "./useProjectRailData";
@@ -38,7 +38,6 @@ export function useProjectsRailModel() {
   const [agentsOpen, setAgentsOpen] = useState(true);
   const [sessionsOpen, setSessionsOpen] = useState(true);
   const [projectsOpen, setProjectsOpen] = useState(true);
-  const [createProjectModalOpen, setCreateProjectModalOpen] = useState(false);
   const [pinnedOpen, setPinnedOpen] = useState(true);
   const [runningOpen, setRunningOpen] = useState(false);
   const [generatingNameIds, setGeneratingNameIds] = useState<Set<string>>(
@@ -59,7 +58,6 @@ export function useProjectsRailModel() {
     sessions,
     sessionsError,
     sessionsLoading,
-    setProjects,
     setProjectsError,
     setSessionArchivedVirtual,
     setSessions,
@@ -117,16 +115,6 @@ export function useProjectsRailModel() {
   );
   const projectNameById = useMemo(
     () => new Map(projects.map((project) => [project.id, project.name])),
-    [projects],
-  );
-  const projectByNormalizedName = useMemo(
-    () =>
-      new Map(
-        projects.map((project) => [
-          normalizeProjectName(project.name).toLocaleLowerCase(),
-          project,
-        ]),
-      ),
     [projects],
   );
   const projectGroups = useMemo(() => {
@@ -359,55 +347,8 @@ export function useProjectsRailModel() {
 
   const handleOpenCreateProject = useCallback(() => {
     setProjectsError(null);
-    setCreateProjectModalOpen(true);
-  }, []);
-
-  const handleCreateProject = useCallback(
-    async (
-      name: string,
-      folderPaths: string[],
-      options?: { color?: string | null; icon?: string | null },
-    ) => {
-      const projectName = normalizeProjectName(name);
-      if (!projectName) throw new Error("Project name is required.");
-      const existing = projectByNormalizedName.get(
-        projectName.toLocaleLowerCase(),
-      );
-      if (existing) {
-        setProjectsOpen(true);
-        throw new Error(`Project "${existing.name}" already exists.`);
-      }
-      setProjectsError(null);
-      try {
-        let project = await archivePort.createProject(projectName);
-        if (options?.color || options?.icon) {
-          const updated = await archivePort.updateProject(project.id, {
-            color: options.color ?? null,
-            icon: options.icon ?? null,
-          });
-          project = {
-            ...project,
-            color: updated.color,
-            icon: updated.icon,
-            updated_at: updated.updated_at,
-          };
-        }
-        setProjects((prev) => upsertProject(prev, project));
-        setProjectsOpen(true);
-        for (const folderPath of folderPaths) {
-          const input = projectFolderResourceInput(project.name, folderPath);
-          if (!input) continue;
-          await archivePort.addProjectResource(project.id, input);
-        }
-        await refresh();
-      } catch (e) {
-        setProjectsError(`Create project failed: ${String(e)}`);
-        await refresh();
-        throw e;
-      }
-    },
-    [archivePort, projectByNormalizedName, refresh],
-  );
+    openOverlay({ kind: "create-project" });
+  }, [setProjectsError]);
 
   const handleAddProjectFolder = useCallback(
     async (project: ProjectMeta) => {
@@ -565,13 +506,11 @@ export function useProjectsRailModel() {
     addRailProjectFolder,
     agentsOpen,
     closePage,
-    createProjectModalOpen,
     contributedSurfacesOpen,
     deletingSessionIds,
     generatingNameIds,
     handleAddProjectFolder,
     handleAddSessionToProject,
-    handleCreateProject,
     handleGenerateSessionName,
     handleMoveSessionToProject,
     handleOpenCreateProject,
@@ -605,7 +544,6 @@ export function useProjectsRailModel() {
     sessionsOpen,
     surfaces,
     setAgentsOpen,
-    setCreateProjectModalOpen,
     setContributedSurfacesOpen,
     setPinnedOpen,
     setProjectsOpen,

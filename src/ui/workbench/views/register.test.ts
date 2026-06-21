@@ -219,6 +219,35 @@ describe("coding view — bug fixes", () => {
 });
 
 // ---------------------------------------------------------------------------
+// Task 3: coding view composition invariants — regression guard.
+//
+// Asserts the left rail pane and left region tenancy refer to the SAME surface,
+// and that the tenancy claim is exclusive. Both declarations already agree;
+// this test prevents future drift.
+// ---------------------------------------------------------------------------
+describe("coding view composition invariants", () => {
+  it("rails.left pane surfaceId matches regions.left tenancy claimedBy surfaceId", () => {
+    const view = getWorkbenchView("coding");
+    expect(view).not.toBeNull();
+    const comp = viewCompositionForView(view!);
+    const railPaneSurfaceId =
+      comp.rails.left?.composition.kind === "single"
+        ? comp.rails.left.composition.pane.surfaceId
+        : null;
+    const regionClaimSurfaceId = comp.regions.left?.tenancy?.claimedBy?.surfaceId ?? null;
+    expect(railPaneSurfaceId).not.toBeNull();
+    expect(regionClaimSurfaceId).not.toBeNull();
+    expect(railPaneSurfaceId).toBe(regionClaimSurfaceId);
+  });
+
+  it("regions.left tenancy has exclusive claim on the files surface", () => {
+    const view = getWorkbenchView("coding");
+    const comp = viewCompositionForView(view!);
+    expect(comp.regions.left?.tenancy?.claimedBy?.regionClaim).toBe("exclusive");
+  });
+});
+
+// ---------------------------------------------------------------------------
 // Live-escape test: component-level — assert the coding view exit resolves to
 // requestWorkbenchViewDeactivation("coding").
 //

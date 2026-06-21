@@ -435,7 +435,7 @@ function defaultScaffoldAssociationsForKind(
 }
 
 /** Does this region's tree currently hold a surface with an exclusive claim? */
-function regionHoldsExclusiveSurface(
+export function regionHoldsExclusiveSurface(
   surfaces: Record<string, SurfaceInstance>,
   tree: TileNode | null,
 ): boolean {

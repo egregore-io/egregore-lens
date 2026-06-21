@@ -24,7 +24,10 @@ import {
   type RegionId,
   type SurfaceSeed,
   viewSlotPoliciesForComposition,
+  type WorkbenchViewDefinition,
 } from "@/ui/workbench/protocol";
+import type { LayoutPort } from "@/ports";
+import { regionHoldsExclusiveSurface } from "@/ui/workbench/protocol/layoutReducer";
 
 // ---------------------------------------------------------------------------
 // Workbench view activation — THE contract for full-workspace takeovers
@@ -45,6 +48,143 @@ const DEACTIVATE_VIEW_EVENT = "lens:deactivate-workbench-view";
 export const WORKBENCH_VIEW_DEACTIVATED_EVENT =
   "lens:workbench-view-deactivated";
 const VIEW_RESTORE_KEY = "lens.view-restore.v1";
+
+// ---------------------------------------------------------------------------
+// Augment-mode activation — opens surfaces additively, records ONLY newly-
+// created ids (so deactivation closes exactly those, never pre-existing ones).
+// ---------------------------------------------------------------------------
+
+// Surfaces NEWLY CREATED by each active augment view, keyed by viewId, so
+// deactivation closes exactly those and nothing the user already had open.
+const augmentActivationRecord = new Map<string, string[]>();
+
+/** A narrow view of LayoutPort so augment tests can supply a fake. */
+export type AugmentLayout = Pick<
+  LayoutPort,
+  "state" | "openSurface" | "closeSurface" | "focusSurface"
+>;
+
+/** Of the ids returned by openSurface, return only those newly created
+ * (not present in the pre-activation surface set). De-duplicated. */
+export function newlyCreatedSurfaceIds(
+  before: ReadonlySet<string>,
+  returned: readonly string[],
+): string[] {
+  const out = new Set<string>();
+  for (const id of returned) if (id && !before.has(id)) out.add(id);
+  return [...out];
+}
+
+/** Throws if an augment surface seed is locked (would leak on teardown) OR
+ * region-exclusive (would replace the region instead of adding to it). */
+export function assertAugmentSurfaceAdditive(seed: SurfaceSeed): void {
+  if (seed.closePolicy === "locked") {
+    throw new Error(
+      `Augment surface "${seed.surfaceId}" must be closeable, but declares closePolicy:"locked". ` +
+        `Augment surfaces are torn down on deactivation; use takeover mode for locked surfaces.`,
+    );
+  }
+  if (seed.regionClaim === "exclusive") {
+    throw new Error(
+      `Augment surface "${seed.surfaceId}" must be additive, but declares regionClaim:"exclusive". ` +
+        `openSurface routes an exclusive input to replaceRegionSurface and replaces the whole region; ` +
+        `that is a takeover, not an augment. Use takeover mode for exclusive surfaces.`,
+    );
+  }
+}
+
+/** Open augment surfaces additively; record only newly-created ids by viewId. */
+export function applyAugmentActivation(
+  layout: AugmentLayout,
+  viewId: string,
+  composition: WorkbenchViewComposition,
+): void {
+  // Idempotent re-entry: an already-active augment view's surfaces are already
+  // open, so re-activation is a no-op. Do NOT close-then-reopen — closeSurface
+  // uses the async commit path (does not advance stateRef), while the
+  // synchronous re-open reads stateRef.current and would dedupe onto the
+  // not-yet-closed surfaces. No-op keeps the record intact.
+  if (augmentActivationRecord.has(viewId)) return;
+
+  const seeds = activationSurfaceSeeds(composition);
+  // Pre-scan EVERY seed before opening any — a later invalid seed must not
+  // leave earlier surfaces half-opened.
+  for (const seed of seeds) assertAugmentSurfaceAdditive(seed);
+
+  const before = new Set(Object.keys(layout.state.surfaces));
+  const openedBySeed = new Map<string, string>(); // seed.surfaceId → actual returned id
+  for (const seed of seeds) {
+    // Additivity also requires the target region not currently hold an exclusive
+    // surface — openSurface replaces the whole region in that case
+    // (layoutReducer.ts:724-734), clobbering the holder. Skip such a seed;
+    // never destroy a pre-existing exclusive surface.
+    const region = layout.state.regions[seed.regionAffinity];
+    // A CLOSED optional region restores previousTree on reopen, so an exclusive
+    // holder hiding there would reappear and be replaced. Check the effective
+    // tree: the current one, or the one that will be restored.
+    const effectiveTree = region.tree ?? region.previousTree ?? null;
+    if (regionHoldsExclusiveSurface(layout.state.surfaces, effectiveTree)) {
+      console.warn(
+        `[augment] skipping "${seed.surfaceId}": region "${seed.regionAffinity}" holds (or will ` +
+          `restore) an exclusive surface; opening would replace it.`,
+      );
+      continue;
+    }
+    const opened = layout.openSurface(surfaceOpenInputForViewSeed(seed));
+    if (opened) openedBySeed.set(seed.surfaceId, opened);
+  }
+  augmentActivationRecord.set(
+    viewId,
+    newlyCreatedSurfaceIds(before, [...openedBySeed.values()]),
+  );
+
+  // Focus the ACTUAL returned id for the focus seed, not the seed id —
+  // openSurface may dedupe/refocus and return a different id.
+  if (composition.focusSurfaceId) {
+    const focusId =
+      openedBySeed.get(composition.focusSurfaceId) ?? composition.focusSurfaceId;
+    layout.focusSurface(focusId);
+  }
+}
+
+/** Close exactly the recorded surfaces for viewId; no-op if no record exists. */
+export function applyAugmentDeactivation(layout: AugmentLayout, viewId: string): void {
+  const recorded = augmentActivationRecord.get(viewId);
+  if (recorded === undefined) return; // no record → safe no-op
+  augmentActivationRecord.delete(viewId);
+  for (const id of recorded) layout.closeSurface(id);
+}
+
+/** Dependencies injected into the augment handler branch so effects are testable. */
+export type AugmentActivationDeps = {
+  layout: AugmentLayout;
+  setSlotLocks: (locks: ReturnType<typeof viewSlotPoliciesForComposition>) => void;
+  applyRegionPolicies: (composition: WorkbenchViewComposition) => void;
+};
+
+/** Handler-branch wrapper for augment activation — sets slot locks, applies
+ * region policies, opens+records surfaces, writes NO restore snapshot. */
+export function activateAugmentView(
+  deps: AugmentActivationDeps,
+  viewId: string,
+  view: WorkbenchViewDefinition,
+  composition: WorkbenchViewComposition,
+): void {
+  deps.setSlotLocks(viewSlotPoliciesForComposition(view, composition));
+  deps.applyRegionPolicies(composition);
+  applyAugmentActivation(deps.layout, viewId, composition);
+  // No writeRestoreSnapshot call — augment never persists a restore snapshot.
+}
+
+/** Handler-branch wrapper for augment deactivation — clears slot locks and
+ * closes exactly the recorded (newly-created) surfaces. */
+export function deactivateAugmentView(
+  deps: { layout: AugmentLayout; clearSlotLocks: () => void },
+  viewId: string,
+): void {
+  deps.clearSlotLocks();
+  applyAugmentDeactivation(deps.layout, viewId);
+}
 
 /** The view id a reload would restore — i.e. the takeover active right now.
  * Null when no view takeover is up. */
@@ -189,6 +329,22 @@ export function useWorkbenchViewActivationEvents(): void {
       const composition = viewCompositionForView(view, activationParams);
       uiDebug("view-activation", `activating view "${viewId}"`);
 
+      // Augment mode: additive open — no snapshot, no rail teardown.
+      if (composition.mode === "augment") {
+        activateAugmentView(
+          {
+            layout,
+            setSlotLocks: setActiveViewSlotLocks,
+            applyRegionPolicies: (c) => applyRegionPolicies(c, layoutMax),
+          },
+          viewId,
+          view,
+          composition,
+        );
+        return; // skip snapshot write and rail teardown entirely
+      }
+      // Takeover path continues below.
+
       // Snapshot the workspace being displaced — once. Re-activating a view
       // that's already up must not overwrite the real workspace snapshot.
       if (readRestoreSnapshot() === null) {
@@ -247,6 +403,17 @@ export function useWorkbenchViewActivationEvents(): void {
       const view = getWorkbenchView(viewId);
       if (!view) return;
       const composition = viewCompositionForView(view);
+
+      // Augment mode: close only the recorded (newly-created) surfaces; never
+      // touch the restore snapshot — augment never wrote one.
+      if (composition.mode === "augment") {
+        deactivateAugmentView({ layout, clearSlotLocks: () => setActiveViewSlotLocks({}) }, viewId);
+        window.dispatchEvent(
+          new CustomEvent(WORKBENCH_VIEW_DEACTIVATED_EVENT, { detail: { viewId } }),
+        );
+        return;
+      }
+      // Takeover deactivation continues below.
 
       const snapshot = readRestoreSnapshot();
       uiDebug(

@@ -9,8 +9,11 @@ import type {
   RailPaneSeed,
   RegionCompositionSeed,
   SurfaceSeed,
+  WorkbenchCompositionMode,
   WorkbenchViewComposition,
 } from "../contracts/types";
+
+export type { WorkbenchCompositionMode };
 import type {
   RegionExit,
   RegionId,
@@ -43,6 +46,10 @@ export type WorkbenchViewSlotPolicy = {
 export type WorkbenchViewCompositionSeed = {
   id?: string;
   title?: string;
+  /** Whether this view composition takes over the entire workbench ("takeover",
+   * the default) or augments it by overlaying only the regions it declares
+   * ("augment"). Omitted → "takeover". */
+  mode?: WorkbenchCompositionMode;
   regions?: Partial<Record<RegionId, RegionCompositionSeed>>;
   rails?: Partial<Record<RegionId, RailCompositionSeed>>;
   surfaces?: readonly SurfaceSeed[];
@@ -113,6 +120,7 @@ export function viewCompositionForView(
   return {
     id: seed.id ?? view.id,
     title: seed.title ?? view.title,
+    mode: seed.mode ?? "takeover",
     regions: normalizeRegionSeeds(seed.regions),
     rails: railSeedsWithActivationParams(seed.rails, activationParams),
     surfaces,

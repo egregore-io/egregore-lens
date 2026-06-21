@@ -837,9 +837,15 @@ export type HeaderContract = {
   rightControls: SurfaceContractRegistry;
 };
 
+export type WorkbenchCompositionMode = "takeover" | "augment";
+
 export type WorkbenchViewComposition = {
   id: string;
   title: string;
+  /** Whether this view composition takes over the entire workbench ("takeover",
+   * the default) or augments it by overlaying only the regions it declares
+   * ("augment"). */
+  mode: WorkbenchCompositionMode;
   regions: Partial<Record<RegionId, RegionCompositionSeed>>;
   rails: Partial<Record<RegionId, RailCompositionSeed>>;
   surfaces: SurfaceSeed[];

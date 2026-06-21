@@ -12,6 +12,11 @@ import {
   viewCompositionForView,
   type WorkbenchViewDefinition,
 } from "@/ui/workbench/protocol";
+import {
+  registerWorkbenchView,
+  unregisterWorkbenchView,
+} from "./views";
+import { defaultExit } from "../contracts/regionExit";
 import "@/ui/workbench/views/register";
 
 describe("workbench view pane contracts", () => {
@@ -290,3 +295,31 @@ function openCodingComposition(
   }
   return { state, openedBySeed };
 }
+
+describe("viewCompositionForView — mode field", () => {
+  const base: WorkbenchViewDefinition = {
+    id: "test-view",
+    title: "Test",
+    composition: {
+      exit: defaultExit({ claimKind: "takeover-view", viewId: "test-view" }),
+    },
+  };
+
+  it("defaults mode to takeover when omitted", () => {
+    registerWorkbenchView(base);
+    const comp = viewCompositionForView(base);
+    expect(comp.mode).toBe("takeover");
+    unregisterWorkbenchView("test-view");
+  });
+
+  it("preserves augment when specified", () => {
+    const view: WorkbenchViewDefinition = {
+      ...base,
+      composition: { ...base.composition, mode: "augment" as const },
+    };
+    registerWorkbenchView(view);
+    const comp = viewCompositionForView(view);
+    expect(comp.mode).toBe("augment");
+    unregisterWorkbenchView("test-view");
+  });
+});

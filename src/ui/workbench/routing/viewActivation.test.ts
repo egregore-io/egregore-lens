@@ -91,21 +91,21 @@ describe("assertAugmentSurfaceAdditive", () => {
     expect(() =>
       assertAugmentSurfaceAdditive({
         surfaceId: "x", kind: "extension", regionAffinity: "right", closePolicy: "locked", title: "X",
-      } as never),
+      }),
     ).toThrow(/locked/i);
   });
   it("throws on a region-exclusive augment surface seed", () => {
     expect(() =>
       assertAugmentSurfaceAdditive({
         surfaceId: "x", kind: "extension", regionAffinity: "right", regionClaim: "exclusive", title: "X",
-      } as never),
+      }),
     ).toThrow(/exclusive|additive/i);
   });
   it("accepts an additive, closeable seed", () => {
     expect(() =>
       assertAugmentSurfaceAdditive({
         surfaceId: "x", kind: "extension", regionAffinity: "right", title: "X",
-      } as never),
+      }),
     ).not.toThrow();
   });
 });

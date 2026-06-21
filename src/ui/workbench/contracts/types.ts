@@ -851,8 +851,9 @@ export type WorkbenchViewComposition = {
   surfaces: SurfaceSeed[];
   focusSurfaceId?: string | null;
   header?: HeaderPolicySeed;
-  /** How the user exits this takeover view composition. Required: all registered
-   * views are takeovers so every composition must declare an exit. */
+  /** How the user exits this view composition. Required on every composition:
+   * takeover views read it on exit; augment views return early and never read it,
+   * but it stays required so no composition can be declared without an exit. */
   exit: RegionExit;
 };
 

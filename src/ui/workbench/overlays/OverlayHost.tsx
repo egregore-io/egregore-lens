@@ -44,35 +44,32 @@ export function OverlayHost() {
       const { state, closeSurface, replaceRegionSurface, openSurface } =
         layoutRef.current;
 
-      // Walk all regions; find one whose active surface has an exclusive claim
-      // and a RegionExit, and that is NOT part of a takeover (takeovers are
-      // handled by step 2; their surfaceIds carry deactivate-view exits which
-      // the coordinator does not need to re-handle here).
-      for (const region of Object.values(state.regions)) {
-        if (!region.activeSurfaceId) continue;
-        const surface = state.surfaces[region.activeSurfaceId];
-        if (!surface) continue;
-        if (surface.regionClaim !== "exclusive") continue;
-        if (!surface.exit) continue;
-        // If exit is deactivate-view the takeover step (step 2) already covers
-        // it; skip to avoid double-firing.
-        if (surface.exit.kind === "deactivate-view") continue;
+      // Resolve the exit only for the ACTIVE/focused region. Scanning all
+      // regions in insertion order would fire the exit of an inactive exclusive
+      // region instead of the one the user is actually working in.
+      const region = state.regions[state.activeRegionId];
+      if (!region?.activeSurfaceId) return null;
+      const surface = state.surfaces[region.activeSurfaceId];
+      if (!surface) return null;
+      if (surface.regionClaim !== "exclusive") return null;
+      if (!surface.exit) return null;
+      // If exit is deactivate-view the takeover step (step 2) already covers
+      // it; skip to avoid double-firing.
+      if (surface.exit.kind === "deactivate-view") return null;
 
-        const ports = {
-          deactivateView: () => {
-            /* covered by step 2 */
-          },
-          closeSurface,
-          replaceRegionSurface: (regionId: string, base: Parameters<typeof replaceRegionSurface>[1]) =>
-            replaceRegionSurface(
-              regionId as Parameters<typeof replaceRegionSurface>[0],
-              base,
-            ),
-          openSurface,
-        };
-        return resolveRegionExit(surface.exit, ports);
-      }
-      return null;
+      const ports = {
+        deactivateView: () => {
+          /* covered by step 2 */
+        },
+        closeSurface,
+        replaceRegionSurface: (regionId: string, base: Parameters<typeof replaceRegionSurface>[1]) =>
+          replaceRegionSurface(
+            regionId as Parameters<typeof replaceRegionSurface>[0],
+            base,
+          ),
+        openSurface,
+      };
+      return resolveRegionExit(surface.exit, ports);
     }
 
     return buildEscapeCoordinator({ getExclusiveRegionExit });
@@ -103,7 +100,13 @@ export function OverlayHost() {
           <div
             className="lens-overlay-band"
             data-band={instance.band}
-            onMouseDown={dismissal?.backdrop ? close : undefined}
+            onMouseDown={
+              dismissal?.backdrop
+                ? (event) => {
+                    if (event.target === event.currentTarget) close();
+                  }
+                : undefined
+            }
           >
             <Component overlayRef={instance.ref} close={close} />
           </div>,

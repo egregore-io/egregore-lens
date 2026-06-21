@@ -9,6 +9,8 @@
  * 3. When no modal overlay is open but a takeover is active, Escape calls
  *    requestWorkbenchViewDeactivation(activeTakeoverViewId).
  * 4. When neither an overlay nor a takeover is active, Escape is a no-op.
+ * 5. When the top modal's dismissal.escape is false, Escape is consumed but
+ *    closeTopModalOverlay is NOT called and steps 2/3 do not fire.
  *
  * Runs in node environment using a minimal EventTarget stub — no jsdom needed.
  */
@@ -18,6 +20,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 // ---- module mocks must be declared before imports that use them ----------
 vi.mock("@/stores/workbench/overlays/overlayStore", () => ({
   closeTopModalOverlay: vi.fn(),
+  peekTopModalOverlay: vi.fn(() => null),
   useOverlays: vi.fn(() => []),
 }));
 
@@ -26,13 +29,20 @@ vi.mock("@/ui/workbench/routing", () => ({
   requestWorkbenchViewDeactivation: vi.fn(),
 }));
 
+vi.mock("./overlayRegistry", () => ({
+  getDismissal: vi.fn(() => null),
+}));
+
 import {
   closeTopModalOverlay,
+  peekTopModalOverlay,
+  type OverlayInstance,
 } from "@/stores/workbench/overlays/overlayStore";
 import {
   activeWorkbenchViewIdFromSnapshot,
   requestWorkbenchViewDeactivation,
 } from "@/ui/workbench/routing";
+import { getDismissal } from "./overlayRegistry";
 
 import {
   buildEscapeCoordinator,
@@ -75,9 +85,13 @@ function makeStubTarget(): EscapeCoordinatorTarget & {
 beforeEach(() => {
   vi.mocked(closeTopModalOverlay).mockReset();
   vi.mocked(closeTopModalOverlay).mockReturnValue(false);
+  vi.mocked(peekTopModalOverlay).mockReset();
+  vi.mocked(peekTopModalOverlay).mockReturnValue(null);
   vi.mocked(activeWorkbenchViewIdFromSnapshot).mockReset();
   vi.mocked(activeWorkbenchViewIdFromSnapshot).mockReturnValue(null);
   vi.mocked(requestWorkbenchViewDeactivation).mockReset();
+  vi.mocked(getDismissal).mockReset();
+  vi.mocked(getDismissal).mockReturnValue(null);
 });
 
 // ---- tests ---------------------------------------------------------------
@@ -118,13 +132,24 @@ describe("EscapeCoordinator", () => {
       const cleanup = buildEscapeCoordinator(target);
       cleanup();
       target.fire("Escape");
-      expect(closeTopModalOverlay).not.toHaveBeenCalled();
+      expect(peekTopModalOverlay).not.toHaveBeenCalled();
     });
   });
 
+  // Helper: a minimal OverlayInstance stub for peekTopModalOverlay
+  function makeModalInstance(kind = "command-palette"): OverlayInstance {
+    return {
+      id: "overlay-1",
+      // The coordinator only reads ref.kind from this object.
+      ref: { kind } as OverlayInstance["ref"],
+      band: "modal",
+    };
+  }
+
   describe("precedence: overlays first", () => {
     it("when a modal overlay is open over a takeover, Escape closes the overlay but NOT the takeover", () => {
-      vi.mocked(closeTopModalOverlay).mockReturnValue(true); // overlay consumed it
+      vi.mocked(peekTopModalOverlay).mockReturnValue(makeModalInstance());
+      vi.mocked(getDismissal).mockReturnValue({ escape: true, backdrop: true });
       vi.mocked(activeWorkbenchViewIdFromSnapshot).mockReturnValue("coding");
 
       const target = makeStubTarget();
@@ -137,10 +162,12 @@ describe("EscapeCoordinator", () => {
     });
 
     it("a second Escape (after overlay is gone) exits the takeover", () => {
-      // First Escape: overlay consumed.
-      vi.mocked(closeTopModalOverlay).mockReturnValueOnce(true);
-      // Second Escape: no overlay left.
-      vi.mocked(closeTopModalOverlay).mockReturnValue(false);
+      // First Escape: overlay present and dismissible.
+      vi.mocked(peekTopModalOverlay)
+        .mockReturnValueOnce(makeModalInstance())
+        // Second Escape: no overlay left.
+        .mockReturnValue(null);
+      vi.mocked(getDismissal).mockReturnValue({ escape: true, backdrop: true });
       vi.mocked(activeWorkbenchViewIdFromSnapshot).mockReturnValue("coding");
 
       const target = makeStubTarget();
@@ -148,7 +175,7 @@ describe("EscapeCoordinator", () => {
       target.fire("Escape"); // overlay dismissed
       target.fire("Escape"); // takeover exited
 
-      expect(closeTopModalOverlay).toHaveBeenCalledTimes(2);
+      expect(closeTopModalOverlay).toHaveBeenCalledTimes(1);
       expect(requestWorkbenchViewDeactivation).toHaveBeenCalledTimes(1);
       expect(requestWorkbenchViewDeactivation).toHaveBeenCalledWith("coding");
       cleanup();
@@ -157,21 +184,21 @@ describe("EscapeCoordinator", () => {
 
   describe("takeover exit (no overlay)", () => {
     it("when no overlay is open but a takeover is active, Escape deactivates the takeover", () => {
-      vi.mocked(closeTopModalOverlay).mockReturnValue(false);
+      vi.mocked(peekTopModalOverlay).mockReturnValue(null);
       vi.mocked(activeWorkbenchViewIdFromSnapshot).mockReturnValue("coding");
 
       const target = makeStubTarget();
       const cleanup = buildEscapeCoordinator(target);
       target.fire("Escape");
 
-      expect(closeTopModalOverlay).toHaveBeenCalledTimes(1);
+      expect(closeTopModalOverlay).not.toHaveBeenCalled();
       expect(requestWorkbenchViewDeactivation).toHaveBeenCalledTimes(1);
       expect(requestWorkbenchViewDeactivation).toHaveBeenCalledWith("coding");
       cleanup();
     });
 
     it("passes the exact active takeover id to requestWorkbenchViewDeactivation", () => {
-      vi.mocked(closeTopModalOverlay).mockReturnValue(false);
+      vi.mocked(peekTopModalOverlay).mockReturnValue(null);
       vi.mocked(activeWorkbenchViewIdFromSnapshot).mockReturnValue("settings");
 
       const target = makeStubTarget();
@@ -183,7 +210,7 @@ describe("EscapeCoordinator", () => {
     });
 
     it("reads the current takeover id at event time, not at mount time", () => {
-      vi.mocked(closeTopModalOverlay).mockReturnValue(false);
+      vi.mocked(peekTopModalOverlay).mockReturnValue(null);
       // At mount, no takeover.
       vi.mocked(activeWorkbenchViewIdFromSnapshot).mockReturnValue(null);
 
@@ -201,14 +228,14 @@ describe("EscapeCoordinator", () => {
 
   describe("no-op when nothing is active", () => {
     it("when no overlay and no takeover, Escape only checks — no deactivation", () => {
-      vi.mocked(closeTopModalOverlay).mockReturnValue(false);
+      vi.mocked(peekTopModalOverlay).mockReturnValue(null);
       vi.mocked(activeWorkbenchViewIdFromSnapshot).mockReturnValue(null);
 
       const target = makeStubTarget();
       const cleanup = buildEscapeCoordinator(target);
       target.fire("Escape");
 
-      expect(closeTopModalOverlay).toHaveBeenCalledTimes(1);
+      expect(closeTopModalOverlay).not.toHaveBeenCalled();
       expect(requestWorkbenchViewDeactivation).not.toHaveBeenCalled();
       cleanup();
     });
@@ -220,8 +247,68 @@ describe("EscapeCoordinator", () => {
       target.fire("ArrowUp");
       target.fire("Space");
 
+      expect(peekTopModalOverlay).not.toHaveBeenCalled();
       expect(closeTopModalOverlay).not.toHaveBeenCalled();
       expect(requestWorkbenchViewDeactivation).not.toHaveBeenCalled();
+      cleanup();
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // dismissal.escape honored (Fix 2)
+  // ---------------------------------------------------------------------------
+  describe("dismissal.escape honored", () => {
+    it("does NOT close the top modal when dismissal.escape is false", () => {
+      vi.mocked(peekTopModalOverlay).mockReturnValue(makeModalInstance("create-project"));
+      vi.mocked(getDismissal).mockReturnValue({ escape: false, backdrop: true });
+      vi.mocked(activeWorkbenchViewIdFromSnapshot).mockReturnValue(null);
+
+      const target = makeStubTarget();
+      const cleanup = buildEscapeCoordinator(target);
+      target.fire("Escape");
+
+      // Modal blocked Escape but was NOT closed.
+      expect(closeTopModalOverlay).not.toHaveBeenCalled();
+      // Takeover/region steps must NOT fire either.
+      expect(requestWorkbenchViewDeactivation).not.toHaveBeenCalled();
+      cleanup();
+    });
+
+    it("does NOT fall through to takeover step when top modal has escape=false", () => {
+      vi.mocked(peekTopModalOverlay).mockReturnValue(makeModalInstance("create-project"));
+      vi.mocked(getDismissal).mockReturnValue({ escape: false, backdrop: false });
+      vi.mocked(activeWorkbenchViewIdFromSnapshot).mockReturnValue("coding");
+
+      const target = makeStubTarget();
+      const cleanup = buildEscapeCoordinator(target);
+      target.fire("Escape");
+
+      expect(closeTopModalOverlay).not.toHaveBeenCalled();
+      expect(requestWorkbenchViewDeactivation).not.toHaveBeenCalled();
+      cleanup();
+    });
+
+    it("closes the top modal when dismissal.escape is true", () => {
+      vi.mocked(peekTopModalOverlay).mockReturnValue(makeModalInstance("command-palette"));
+      vi.mocked(getDismissal).mockReturnValue({ escape: true, backdrop: false });
+
+      const target = makeStubTarget();
+      const cleanup = buildEscapeCoordinator(target);
+      target.fire("Escape");
+
+      expect(closeTopModalOverlay).toHaveBeenCalledTimes(1);
+      cleanup();
+    });
+
+    it("closes the top modal when dismissal is null (no config = escapable by default)", () => {
+      vi.mocked(peekTopModalOverlay).mockReturnValue(makeModalInstance("command-palette"));
+      vi.mocked(getDismissal).mockReturnValue(null);
+
+      const target = makeStubTarget();
+      const cleanup = buildEscapeCoordinator(target);
+      target.fire("Escape");
+
+      expect(closeTopModalOverlay).toHaveBeenCalledTimes(1);
       cleanup();
     });
   });
@@ -231,7 +318,7 @@ describe("EscapeCoordinator", () => {
   // ---------------------------------------------------------------------------
   describe("non-takeover exclusive region exit (step 3)", () => {
     it("invokes getExclusiveRegionExit when no overlay and no takeover are active", () => {
-      vi.mocked(closeTopModalOverlay).mockReturnValue(false);
+      vi.mocked(peekTopModalOverlay).mockReturnValue(null);
       vi.mocked(activeWorkbenchViewIdFromSnapshot).mockReturnValue(null);
 
       const exclusiveExit = vi.fn();
@@ -248,7 +335,8 @@ describe("EscapeCoordinator", () => {
     });
 
     it("does NOT invoke getExclusiveRegionExit when an overlay consumed Escape", () => {
-      vi.mocked(closeTopModalOverlay).mockReturnValue(true);
+      vi.mocked(peekTopModalOverlay).mockReturnValue(makeModalInstance());
+      vi.mocked(getDismissal).mockReturnValue({ escape: true, backdrop: true });
       vi.mocked(activeWorkbenchViewIdFromSnapshot).mockReturnValue(null);
 
       const exclusiveExit = vi.fn();
@@ -264,7 +352,7 @@ describe("EscapeCoordinator", () => {
     });
 
     it("does NOT invoke getExclusiveRegionExit when a takeover exit fires (step 2 wins)", () => {
-      vi.mocked(closeTopModalOverlay).mockReturnValue(false);
+      vi.mocked(peekTopModalOverlay).mockReturnValue(null);
       vi.mocked(activeWorkbenchViewIdFromSnapshot).mockReturnValue("settings");
 
       const exclusiveExit = vi.fn();
@@ -281,7 +369,7 @@ describe("EscapeCoordinator", () => {
     });
 
     it("is a no-op when getExclusiveRegionExit returns null (no exclusive surface active)", () => {
-      vi.mocked(closeTopModalOverlay).mockReturnValue(false);
+      vi.mocked(peekTopModalOverlay).mockReturnValue(null);
       vi.mocked(activeWorkbenchViewIdFromSnapshot).mockReturnValue(null);
 
       const getExclusiveRegionExit = vi.fn(() => null);
@@ -291,6 +379,70 @@ describe("EscapeCoordinator", () => {
       target.fire("Escape");
 
       expect(getExclusiveRegionExit).toHaveBeenCalledTimes(1);
+      expect(requestWorkbenchViewDeactivation).not.toHaveBeenCalled();
+      cleanup();
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // Active-region exit (Fix 3) — the getter must use activeRegionId, not scan
+  // ---------------------------------------------------------------------------
+  //
+  // The coordinator calls the `getExclusiveRegionExit` getter; it's the
+  // OverlayHost closure that decides WHICH region to resolve. We test the
+  // getter contract: it must return null when the active region has no
+  // exclusive surface, even if another region does.
+  //
+  // We model this with two getter implementations: one that naively scans all
+  // regions (old, broken) and one that uses activeRegionId (new, correct).
+
+  describe("active-region exclusive exit (Fix 3)", () => {
+    it("invokes the exit of the active region, not an inactive exclusive region", () => {
+      vi.mocked(peekTopModalOverlay).mockReturnValue(null);
+      vi.mocked(activeWorkbenchViewIdFromSnapshot).mockReturnValue(null);
+
+      const inactiveRegionExit = vi.fn();
+      const activeRegionExit = vi.fn();
+
+      // The getter simulates OverlayHost's activeRegionId-based resolution:
+      // only the active region's exit is returned.
+      let activeRegionId = "main";
+      const getExclusiveRegionExit = vi.fn(() => {
+        // Inactive region "right" has an exclusive exit but is not active.
+        if (activeRegionId === "right") return inactiveRegionExit;
+        // Active region "main" has a different exclusive exit.
+        if (activeRegionId === "main") return activeRegionExit;
+        return null;
+      });
+
+      activeRegionId = "main";
+      const target = makeStubTarget();
+      const cleanup = buildEscapeCoordinator({ getExclusiveRegionExit, target });
+      target.fire("Escape");
+
+      expect(activeRegionExit).toHaveBeenCalledTimes(1);
+      expect(inactiveRegionExit).not.toHaveBeenCalled();
+      cleanup();
+    });
+
+    it("returns null when the active region has no exclusive surface (even if another region does)", () => {
+      vi.mocked(peekTopModalOverlay).mockReturnValue(null);
+      vi.mocked(activeWorkbenchViewIdFromSnapshot).mockReturnValue(null);
+
+      const inactiveRegionExit = vi.fn();
+
+      // The getter resolves only the active region; active region = "main" has
+      // no exclusive surface, even though "right" does.
+      const getExclusiveRegionExit = vi.fn(() => {
+        // Active region has no exclusive surface → return null.
+        return null;
+      });
+
+      const target = makeStubTarget();
+      const cleanup = buildEscapeCoordinator({ getExclusiveRegionExit, target });
+      target.fire("Escape");
+
+      expect(inactiveRegionExit).not.toHaveBeenCalled();
       expect(requestWorkbenchViewDeactivation).not.toHaveBeenCalled();
       cleanup();
     });

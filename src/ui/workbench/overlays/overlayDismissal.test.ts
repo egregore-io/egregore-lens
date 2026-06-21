@@ -8,6 +8,9 @@
  *    via the overlay registry's dismissal config lookups.
  * 4. Zero live (non-test) references to OverlayContract / buildOverlayContract
  *    / createOverlayHost remain after deletion.
+ * 5. Backdrop handler fires only when event.target === event.currentTarget
+ *    (scrim-only guard — Fix 1). Clicks INSIDE the modal panel must NOT close
+ *    the overlay.
  */
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -90,5 +93,62 @@ describe("default overlays have dismissal config set", () => {
     expect(d).not.toBeNull();
     expect(d?.escape).toBe(true);
     expect(d?.backdrop).toBe(true);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Backdrop scrim-only guard (Fix 1)
+// ---------------------------------------------------------------------------
+//
+// OverlayHost attaches onMouseDown to the `.lens-overlay-band` wrapper and
+// fires `close()` only when `event.target === event.currentTarget` — i.e., the
+// mousedown landed on the scrim itself, not on any child element. We test the
+// guard logic directly (no React mount needed).
+
+type BackdropEvent = { target: unknown; currentTarget: unknown };
+
+function makeBackdropHandler(
+  close: () => void,
+): (event: BackdropEvent) => void {
+  return (event) => {
+    if (event.target === event.currentTarget) close();
+  };
+}
+
+describe("backdrop scrim-only guard", () => {
+  it("calls close() when target equals currentTarget (scrim click)", () => {
+    const close = vi.fn();
+    const handler = makeBackdropHandler(close);
+    const scrim = {};
+    handler({ target: scrim, currentTarget: scrim });
+    expect(close).toHaveBeenCalledTimes(1);
+  });
+
+  it("does NOT call close() when target is a child element (inside-modal click)", () => {
+    const close = vi.fn();
+    const handler = makeBackdropHandler(close);
+    const scrim = {};
+    const child = {};
+    handler({ target: child, currentTarget: scrim });
+    expect(close).not.toHaveBeenCalled();
+  });
+
+  it("does NOT close when clicking a nested form input (regression: create-project form)", () => {
+    const close = vi.fn();
+    const handler = makeBackdropHandler(close);
+    const scrim = { className: "lens-overlay-band" };
+    const input = { tagName: "INPUT" };
+    // Simulates a bubbled mousedown from a form input inside CreateProjectModal.
+    handler({ target: input, currentTarget: scrim });
+    expect(close).not.toHaveBeenCalled();
+  });
+
+  it("does NOT close when clicking the submit button inside the modal", () => {
+    const close = vi.fn();
+    const handler = makeBackdropHandler(close);
+    const scrim = {};
+    const button = { tagName: "BUTTON" };
+    handler({ target: button, currentTarget: scrim });
+    expect(close).not.toHaveBeenCalled();
   });
 });

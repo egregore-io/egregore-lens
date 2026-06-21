@@ -21,7 +21,11 @@
  * `window`.
  */
 
-import { closeTopModalOverlay } from "@/stores/workbench/overlays/overlayStore";
+import {
+  closeTopModalOverlay,
+  peekTopModalOverlay,
+} from "@/stores/workbench/overlays/overlayStore";
+import { getDismissal } from "./overlayRegistry";
 import {
   activeWorkbenchViewIdFromSnapshot,
   requestWorkbenchViewDeactivation,
@@ -74,10 +78,17 @@ export function buildEscapeCoordinator(
   function handleKeyDown(event: KeyboardEvent): void {
     if (event.key !== "Escape") return;
 
-    // Step 1: overlays have priority.
-    if (closeTopModalOverlay()) {
+    // Step 1: overlays have priority — but only if the top modal allows Escape.
+    // If dismissal.escape is false the overlay blocks Escape without being
+    // closed (the Escape event is still consumed so steps 2/3 do not fire).
+    const topModal = peekTopModalOverlay();
+    if (topModal) {
+      const dismissal = getDismissal(topModal.ref.kind);
       event.stopPropagation();
       event.preventDefault();
+      if (dismissal?.escape !== false) {
+        closeTopModalOverlay();
+      }
       return;
     }
 

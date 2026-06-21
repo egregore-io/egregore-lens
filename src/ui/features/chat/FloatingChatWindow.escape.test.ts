@@ -1,40 +1,68 @@
 /**
- * Item 2 (P2): FloatingChatWindow Escape handler calls stopImmediatePropagation.
+ * FloatingChatWindow Escape handler: capture-phase + stopImmediatePropagation.
  *
- * The handler must use stopImmediatePropagation (not just stopPropagation) so
- * the escapeCoordinator's separate window-level listener does NOT also fire when
- * the floating chat is open. stopPropagation only blocks bubble/capture; a
- * second window-level listener on the same target is not in the bubble chain —
- * only stopImmediatePropagation prevents it from running.
+ * The handler registers in the CAPTURE phase so it always runs before the
+ * coordinator's bubble-phase listener, regardless of registration order.
+ * It also calls stopImmediatePropagation to prevent any remaining listeners
+ * (capture or bubble) from also firing.
  *
  * This test runs in node environment using a minimal EventTarget stub — no jsdom.
  */
 
 import { describe, expect, it, vi } from "vitest";
 
-// ---- minimal window stub ---------------------------------------------------
+// ---- minimal window stub that models capture vs. bubble phase ---------------
+//
+// In a real browser, capture listeners run before bubble listeners on window.
+// We model this by partitioning into captureListeners (run first) and
+// bubbleListeners (run second). stopImmediatePropagation halts traversal
+// across both lists.
 
 type KeydownListener = (event: KeyboardEvent) => void;
 
-function makeWindowStub() {
-  const listeners: KeydownListener[] = [];
+function makePhasedWindowStub() {
+  const captureListeners: KeydownListener[] = [];
+  const bubbleListeners: KeydownListener[] = [];
+
   return {
-    listeners,
-    addEventListener(_type: string, listener: KeydownListener) {
-      listeners.push(listener);
+    captureListeners,
+    bubbleListeners,
+    addEventListener(
+      _type: string,
+      listener: KeydownListener,
+      capture?: boolean,
+    ) {
+      if (capture) captureListeners.push(listener);
+      else bubbleListeners.push(listener);
     },
-    removeEventListener(_type: string, listener: KeydownListener) {
-      const idx = listeners.indexOf(listener);
-      if (idx !== -1) listeners.splice(idx, 1);
+    removeEventListener(
+      _type: string,
+      listener: KeydownListener,
+      capture?: boolean,
+    ) {
+      const list = capture ? captureListeners : bubbleListeners;
+      const idx = list.indexOf(listener);
+      if (idx !== -1) list.splice(idx, 1);
     },
     fire(key: string) {
+      let stopped = false;
       const event = {
         key,
-        stopImmediatePropagation: vi.fn(),
+        stopImmediatePropagation: vi.fn(() => {
+          stopped = true;
+        }),
         stopPropagation: vi.fn(),
         preventDefault: vi.fn(),
       } as unknown as KeyboardEvent;
-      for (const l of [...listeners]) l(event);
+
+      for (const l of [...captureListeners]) {
+        if (stopped) break;
+        l(event);
+      }
+      for (const l of [...bubbleListeners]) {
+        if (stopped) break;
+        l(event);
+      }
       return event;
     },
   };
@@ -63,9 +91,10 @@ function buildFloatingChatHandler(
 describe("FloatingChatWindow Escape handler", () => {
   it("calls stopImmediatePropagation on Escape (not just stopPropagation)", () => {
     const onClose = vi.fn();
-    const stub = makeWindowStub();
+    const stub = makePhasedWindowStub();
     const handler = buildFloatingChatHandler(onClose);
-    stub.addEventListener("keydown", handler);
+    // Production: registered in capture phase
+    stub.addEventListener("keydown", handler, true);
 
     const event = stub.fire("Escape");
 
@@ -75,14 +104,14 @@ describe("FloatingChatWindow Escape handler", () => {
     ).toHaveBeenCalledTimes(1);
     expect(onClose).toHaveBeenCalledTimes(1);
 
-    stub.removeEventListener("keydown", handler);
+    stub.removeEventListener("keydown", handler, true);
   });
 
   it("does NOT call stopImmediatePropagation for non-Escape keys", () => {
     const onClose = vi.fn();
-    const stub = makeWindowStub();
+    const stub = makePhasedWindowStub();
     const handler = buildFloatingChatHandler(onClose);
-    stub.addEventListener("keydown", handler);
+    stub.addEventListener("keydown", handler, true);
 
     const event = stub.fire("Enter");
 
@@ -92,56 +121,71 @@ describe("FloatingChatWindow Escape handler", () => {
     ).not.toHaveBeenCalled();
     expect(onClose).not.toHaveBeenCalled();
 
-    stub.removeEventListener("keydown", handler);
+    stub.removeEventListener("keydown", handler, true);
   });
 
-  it("with both handlers on the same target, FloatingChat Escape blocks the second listener", () => {
-    // Simulates: FloatingChatWindow listener + escapeCoordinator on the same
-    // window. stopImmediatePropagation must prevent the coordinator from firing.
+  it("capture-phase registration: float fires FIRST even when coordinator registered earlier", () => {
+    // This is the key ordering guarantee: the coordinator (bubble) registers at
+    // shell mount. The floating chat registers later (capture). Capture runs
+    // first, so stopImmediatePropagation stops the coordinator from firing.
     const onClose = vi.fn();
     const coordinatorAction = vi.fn();
+    const stub = makePhasedWindowStub();
 
-    const listeners: KeydownListener[] = [];
-    const target = {
-      addEventListener(_: string, l: KeydownListener) {
-        listeners.push(l);
-      },
-      removeEventListener(_: string, l: KeydownListener) {
-        const idx = listeners.indexOf(l);
-        if (idx !== -1) listeners.splice(idx, 1);
-      },
-      fire(key: string) {
-        let stopped = false;
-        const event = {
-          key,
-          stopImmediatePropagation: vi.fn(() => {
-            stopped = true;
-          }),
-          stopPropagation: vi.fn(),
-          preventDefault: vi.fn(),
-        } as unknown as KeyboardEvent;
-        for (const l of [...listeners]) {
-          if (stopped) break;
-          l(event);
-        }
-        return event;
-      },
-    };
-
-    // FloatingChatWindow handler registered first (matches production order
-    // where the float mounts before or alongside the coordinator)
-    const floatHandler = buildFloatingChatHandler(onClose);
-    target.addEventListener("keydown", floatHandler);
-
-    // Coordinator registered second
-    target.addEventListener("keydown", (_event: KeyboardEvent) => {
+    // Coordinator registered FIRST (bubble phase — matches production OverlayHost)
+    stub.addEventListener("keydown", (_event: KeyboardEvent) => {
       coordinatorAction();
     });
 
-    target.fire("Escape");
+    // FloatingChat handler registered SECOND (capture phase — matches production FloatingChatWindow)
+    const floatHandler = buildFloatingChatHandler(onClose);
+    stub.addEventListener("keydown", floatHandler, true);
 
+    stub.fire("Escape");
+
+    // Float must fire (capture before bubble) and must block the coordinator.
     expect(onClose).toHaveBeenCalledTimes(1);
-    // Coordinator must NOT fire because stopImmediatePropagation consumed the event.
     expect(coordinatorAction).not.toHaveBeenCalled();
+
+    stub.removeEventListener("keydown", floatHandler, true);
+  });
+
+  it("without capture phase: coordinator fires first when registered before float (regression guard)", () => {
+    // Demonstrates the problem that existed before Fix 4: both bubble-phase,
+    // coordinator first → coordinator fires, stopImmediatePropagation prevents
+    // float (wrong order). This verifies the stub models ordering correctly.
+    const onClose = vi.fn();
+    const coordinatorAction = vi.fn();
+    const stub = makePhasedWindowStub();
+
+    // Coordinator first, bubble phase
+    stub.addEventListener("keydown", (_event: KeyboardEvent) => {
+      coordinatorAction();
+    });
+
+    // Float second, also bubble phase (old, unfixed behavior)
+    const floatHandler = buildFloatingChatHandler(onClose);
+    stub.addEventListener("keydown", floatHandler);
+
+    stub.fire("Escape");
+
+    // Coordinator fires first — demonstrates the regression that Fix 4 eliminates.
+    expect(coordinatorAction).toHaveBeenCalledTimes(1);
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("capture-phase handler is removed cleanly on cleanup", () => {
+    const onClose = vi.fn();
+    const stub = makePhasedWindowStub();
+    const handler = buildFloatingChatHandler(onClose);
+
+    stub.addEventListener("keydown", handler, true);
+    expect(stub.captureListeners).toHaveLength(1);
+
+    stub.removeEventListener("keydown", handler, true);
+    expect(stub.captureListeners).toHaveLength(0);
+
+    stub.fire("Escape");
+    expect(onClose).not.toHaveBeenCalled();
   });
 });

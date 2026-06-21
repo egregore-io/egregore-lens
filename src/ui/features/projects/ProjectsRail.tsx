@@ -11,6 +11,15 @@ import {
 import type { PaneContributionRenderProps } from "@/ui/workbench/protocol";
 import "./projects-rail.css";
 
+/** Returns true when the base rail nav (New chat, Extensions, Agents) should
+ *  be visible — i.e. when neither a rail slot nor a project scope is active. */
+export function shouldShowBaseRailNav(
+  activeRailSlot: unknown,
+  activeProjectRailScope: unknown,
+): boolean {
+  return !activeRailSlot && !activeProjectRailScope;
+}
+
 // Lens-shell concern (not an egregore scaffold). Codex-shape rail:
 //   - head: sidebar toggle + back/forward (within-panel navigation)
 //   - top nav: New chat, Search, scaffolds/profiles controls
@@ -32,7 +41,7 @@ export function ProjectsRail({
     <div className="lens-projects-rail lens-rail-root">
       {/* Inside a project the rail morphs: the scoped sections own the column
           (prototype keeps just the home affordance + project sections). */}
-      {!rail.activeRailSlot && !rail.activeProjectRailScope && (
+      {shouldShowBaseRailNav(rail.activeRailSlot, rail.activeProjectRailScope) && (
         <>
           <div className="lens-rail-nav u-shrink-0">
             <PrimaryRailNav

@@ -128,8 +128,8 @@ export const DEFAULT_APPEARANCE: AppearanceSettings = {
   codeFont: PARALLAX_CODE_FONT,
   translucentSidebar: false,
   contrast: DEFAULT_DARK_THEME.contrast,
-  uiFontSize: 15,
-  chatFontSize: 15,
+  uiFontSize: 17,
+  chatFontSize: 17,
   codeFontSize: 13,
   chatWidth: 56,
 };

@@ -12,7 +12,7 @@ import { ArrowDown, ArrowUp, Bot, Eye, Loader2 } from "lucide-react";
 import { recordPerfTrace } from "@/ui/dev/perfTrace";
 import { LENS_HEADER_HEIGHT_VAR } from "@/ui/workbench/contracts";
 import { requestPaneActivation } from "@/ui/workbench/routing";
-import { scaffoldDisplayName } from "./scaffoldNames";
+import { scaffoldDisplayName, visibleScaffoldNames } from "./scaffoldNames";
 import { useNavigation } from "@/stores/workbench/navigation/NavigationProvider";
 import "./chat-shell.css";
 
@@ -118,10 +118,30 @@ export function ChatSurface({
   const sessionBound =
     paneSessionId == null || chat.sessionId === paneSessionId;
 
+  // True only when the session has no stream rows yet, is not actively running,
+  // and is not mid-PACT hydration (a real session being replayed from disk starts
+  // with rows.length === 0 while chatHydrationStatus === "pact"; gating on that
+  // prevents the centered layout from flashing before history populates).
+  // Empty ONLY when there are no persisted messages AND no live stream rows.
+  // The transcript renders from BOTH chat.messages (loaded history) and
+  // chat.rows (current turn's stream), so checking rows alone wrongly reads a
+  // loaded session as empty. The pact guard suppresses the centered flash while
+  // a real session's history is still hydrating (messages briefly 0).
+  const isEmptyDraft =
+    chat.messages.length === 0 &&
+    chat.rows.length === 0 &&
+    !chat.inFlight &&
+    !chat.bootError &&
+    !chat.readonlyBranchView &&
+    chat.chatHydrationStatus !== "pact";
+
   // Header occlusion follows the workbench chrome contract; surrounding pane
   // chrome remains owned by the generic workbench layout.
   return (
-    <PanelSurface className="lens-chat-shell-root u-relative">
+    <PanelSurface
+      className="lens-chat-shell-root u-relative"
+      data-chat-empty={isEmptyDraft ? "true" : undefined}
+    >
       {overseerStatus?.active || readonlyBranchView ? (
         <div
           aria-hidden="true"
@@ -157,6 +177,9 @@ export function ChatSurface({
             <span>Hydrating from PACT</span>
           </div>
         </div>
+      ) : null}
+      {isEmptyDraft ? (
+        <EmptyDraftHeading chat={chat} />
       ) : null}
       <div
         aria-hidden="true"
@@ -201,6 +224,35 @@ export function ChatSurface({
         </div>
       </div>
     </PanelSurface>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Empty-draft centered hero block
+// ---------------------------------------------------------------------------
+
+function EmptyDraftHeading({ chat }: { chat: ReturnType<typeof useChatPort> }) {
+  const { activeProfile, snapshot } = chat;
+  const scaffoldTypes =
+    snapshot?.scaffolds?.map((scaffold) => scaffold.type) ??
+    activeProfile?.bundle.scaffolds ??
+    [];
+  const mounted = visibleScaffoldNames(scaffoldTypes);
+  const subtitle =
+    mounted.length > 0
+      ? `Mounted on this session: ${mounted.join(", ")}.`
+      : null;
+  return (
+    <div className="lens-chat-shell-empty-hero u-absolute">
+      <div className="lens-chat-shell-empty-hero-inner">
+        <h2 className="lens-chat-shell-empty-heading">
+          Start a new conversation
+        </h2>
+        {subtitle ? (
+          <p className="lens-chat-shell-empty-sub">{subtitle}</p>
+        ) : null}
+      </div>
+    </div>
   );
 }
 

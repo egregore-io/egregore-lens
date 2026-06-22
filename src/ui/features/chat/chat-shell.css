@@ -82,6 +82,118 @@
     pointer-events: auto;
   }
 
+  /* -----------------------------------------------------------------------
+     Empty-draft centered layout
+     Applied via [data-chat-empty="true"] on .lens-chat-shell-root.
+     Active only when: rows.length === 0, not in-flight, not hydrating,
+     no boot error, not readonly-branch. Reverts automatically once any
+     message row exists.
+     ----------------------------------------------------------------------- */
+
+  /* Hero block: takes the upper portion of the pane, bottom-aligned so
+     the heading text sits directly above the centered composer. */
+  .lens-chat-shell-empty-hero {
+    inset: 0;
+    /* Collapsed / invisible by default; only shown via data-chat-empty. */
+    display: none;
+    pointer-events: none;
+    z-index: 5;
+  }
+
+  .lens-chat-shell-root[data-chat-empty="true"] .lens-chat-shell-empty-hero {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    /* Occupy from top to the vertical midpoint so the heading ends
+       directly above the composer, which is centered at ~50%. */
+    bottom: 50%;
+    justify-content: flex-end;
+    padding-bottom: var(--lens-space-6);
+  }
+
+  .lens-chat-shell-empty-hero-inner {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    gap: var(--lens-space-2);
+    padding-inline: var(--lens-space-6);
+    max-width: calc(var(--lens-chat-max-width) + calc(var(--lens-space-8) * 1.5));
+    width: 100%;
+  }
+
+  .lens-chat-shell-empty-heading {
+    margin: 0;
+    font-size: clamp(var(--lens-text-xl), 3vw, 2rem);
+    font-weight: 650;
+    line-height: 1.2;
+    color: var(--lens-text-primary);
+    text-wrap: balance;
+    user-select: none;
+  }
+
+  .lens-chat-shell-empty-sub {
+    margin: 0;
+    font-size: var(--lens-text-xs);
+    line-height: 1.45;
+    color: color-mix(in srgb, var(--lens-text-muted) 70%, transparent);
+    text-wrap: balance;
+    user-select: none;
+  }
+
+  /* In empty mode: move the bottom-chrome (which holds the composer) to
+     the vertical midpoint of the pane. The layer order means
+     lens-features beats lens-utilities, so this overrides u-absolute's
+     bare position:absolute without !important. */
+  .lens-chat-shell-root[data-chat-empty="true"] .lens-chat-shell-bottom-chrome {
+    top: 50%;
+    bottom: auto;
+    /* Nudge slightly above dead-center so heading + composer read as a
+       cohesive centered unit rather than the composer feeling low. */
+    transform: translateY(-1rem);
+  }
+
+  /* Composer card: give it the chat column width + a subtle surface so
+     it reads as a card against the empty pane. */
+  .lens-chat-shell-root[data-chat-empty="true"] .lens-chat-shell-bottom-chrome-inner {
+    margin-inline: auto;
+    max-width: var(--lens-chat-max-width);
+    width: 100%;
+    padding-inline: var(--lens-space-6);
+    border-radius: var(--lens-radius-lg, var(--lens-radius-md));
+  }
+
+  /* Status bar: pull it back to the bottom of the pane (it would
+     otherwise follow the chrome to the midpoint). */
+  .lens-chat-shell-root[data-chat-empty="true"] .lens-bottom-status-bar {
+    position: absolute;
+    bottom: 0;
+    left: 0;
+    right: 0;
+  }
+
+  /* Hide the in-transcript EmptyState ("Start with an instruction.") in
+     empty-draft mode — the heading above replaces it entirely. */
+  .lens-chat-shell-root[data-chat-empty="true"] .lens-history-empty {
+    display: none;
+  }
+
+  /* Transition between layouts — only when the user doesn't prefer
+     reduced motion. Keeps the layout shift subtle on first message. */
+  @media (prefers-reduced-motion: no-preference) {
+    .lens-chat-shell-empty-hero {
+      transition:
+        opacity var(--lens-duration-standard, 200ms) var(--lens-easing-standard, ease),
+        bottom var(--lens-duration-standard, 200ms) var(--lens-easing-standard, ease);
+    }
+
+    .lens-chat-shell-root[data-chat-empty="true"] .lens-chat-shell-bottom-chrome {
+      transition:
+        top var(--lens-duration-standard, 200ms) var(--lens-easing-standard, ease),
+        transform var(--lens-duration-standard, 200ms) var(--lens-easing-standard, ease);
+    }
+  }
+
   /* Readonly auxiliary-branch banner shown in place of the composer. */
   .lens-chat-shell-readonly-banner {
     margin-inline: auto;

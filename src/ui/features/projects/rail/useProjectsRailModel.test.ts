@@ -144,6 +144,7 @@ vi.mock("./projectRailScope", () => ({
 
 const mockTo = vi.fn();
 const mockReconcile = vi.fn();
+const mockFocusMainChat = vi.fn();
 
 vi.mock("@/stores/workbench/navigation/NavigationProvider", () => ({
   useNavigation: () => ({
@@ -152,6 +153,7 @@ vi.mock("@/stores/workbench/navigation/NavigationProvider", () => ({
     back: vi.fn(),
     forward: vi.fn(),
     reconcile: mockReconcile,
+    focusMainChat: mockFocusMainChat,
     canGoBack: false,
     canGoForward: false,
     marketplaceNav: { activePage: null, canGoBack: false, canGoForward: false },
@@ -167,8 +169,8 @@ import { useProjectsRailModel } from "./useProjectsRailModel";
 describe("useProjectsRailModel session navigation", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    // newChat mints a real session and resolves void; simulate that here.
-    mockNewChat.mockResolvedValue(undefined);
+    // newChat resets to a draft (no backend session) and returns void.
+    mockNewChat.mockReturnValue(undefined);
   });
 
   it("records a session navigation when a session rail item is chosen", () => {
@@ -195,8 +197,9 @@ describe("useProjectsRailModel session navigation", () => {
 describe("useProjectsRailModel new-chat navigation", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    // newChat mints a real session immediately (no local draft) and resolves void.
-    mockNewChat.mockResolvedValue(undefined);
+    // newChat resets to a draft (no backend session) and returns void; the
+    // session is minted on the first send.
+    mockNewChat.mockReturnValue(undefined);
   });
 
   it("calls chat.newChat when startNewChat is invoked", async () => {
@@ -209,14 +212,16 @@ describe("useProjectsRailModel new-chat navigation", () => {
     expect(mockNewChat).toHaveBeenCalledWith({ projectId: null });
   });
 
-  it("calls navigation.reconcile after newChat resolves", async () => {
+  it("focuses the main chat (draft) after newChat", async () => {
     const { result } = renderHook(() => useProjectsRailModel());
 
     await act(async () => {
       result.current.startNewChat();
     });
 
-    expect(mockReconcile).toHaveBeenCalledTimes(1);
+    // newChat resets to a draft (no session); focusMainChat displaces the
+    // current main surface so the empty composer is shown.
+    expect(mockFocusMainChat).toHaveBeenCalledTimes(1);
   });
 
   it("does not call navigation.to with a fabricated session id", async () => {
@@ -226,7 +231,8 @@ describe("useProjectsRailModel new-chat navigation", () => {
       result.current.startNewChat();
     });
 
-    // to() must not be called with a session ref during new-chat; reconcile handles recording.
+    // to() must not be called with a session ref during new-chat; the session
+    // is minted on the first send, and focusMainChat shows the draft.
     const sessionCalls = mockTo.mock.calls.filter(
       (c) => c[0]?.kind === "session",
     );

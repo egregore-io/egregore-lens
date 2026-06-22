@@ -464,9 +464,8 @@ export function useProjectsRailModel() {
   const startNewChat = useCallback(
     (project?: ProjectMeta | null) => {
       closePage();
-      void chat.newChat({ projectId: project?.id ?? null }).then(() => {
-        navigation.reconcile();
-      });
+      chat.newChat({ projectId: project?.id ?? null });
+      navigation.focusMainChat();
     },
     [chat, closePage, navigation],
   );

@@ -54,6 +54,9 @@ export type Navigation = {
   canGoBack: boolean;
   canGoForward: boolean;
   reconcile(): void;
+  /** Evict any non-exclusive page surface from main and focus the chat surface.
+   * Use this after a synchronous newChat() to make the empty draft composer visible. */
+  focusMainChat(): void;
   marketplaceNav: MarketplaceNavigationState;
 };
 
@@ -369,6 +372,7 @@ export function NavigationProvider({ children }: { children: ReactNode }) {
         const derived = deriveViewState(deriveInput()).ref;
         if (derived) store.getState().actions.record(derived);
       },
+      focusMainChat: () => focusMainChat(layout),
       canGoBack,
       canGoForward,
       marketplaceNav,

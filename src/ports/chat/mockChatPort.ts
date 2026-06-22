@@ -18,7 +18,7 @@ export function createMockChatPort(overrides: Partial<ChatPort> = {}): ChatPort 
     invokeScaffold: async () => null,
     listRewindSnapshots: async () => [],
     messages: [],
-    newChat: async () => undefined,
+    newChat: () => undefined,
     overseerStatus: null,
     pendingMessages: [],
     queuedAgentContextAddCount: 0,

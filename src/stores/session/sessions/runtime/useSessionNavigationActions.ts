@@ -552,7 +552,7 @@ const rewindToAction = useCallback(
   ],
 );
 
-const newChat = useCallback(async (options?: { projectId?: string | null }) => {
+const newChat = useCallback((options?: { projectId?: string | null }) => {
   const outgoingSessionId = sessionIdRef.current;
   logInteraction("chat", "new-chat:requested", {
     from: outgoingSessionId,
@@ -566,67 +566,31 @@ const newChat = useCallback(async (options?: { projectId?: string | null }) => {
       },
     }),
   );
-  // AG-UI chat: mint a REAL session up front (like newProjectSession) so the chat
-  // mounts on a session id immediately — no local draft, so no old-UI → new-UI
-  // flash from the A/B gate. loadSessionAction is defined below; it's only called
-  // here at runtime, so the forward reference in this closure is fine.
-  // Mint a REAL session up front (like newProjectSession) so the native chat mounts on a
-  // session id immediately and the AG-UI reader can subscribe to its `agui:<id>` channel from
-  // the first turn. A local draft (sessionId=null) would race the reader's per-session
-  // subscription and could drop the first turn's live stream + completion.
-  try {
-    let profile = activeProfileRef.current;
-    if (!profile) {
-      logInteraction("chat", "new-chat:active-profile:fetch", {});
-      profile = await runtime.profiles.getActive();
-      activeProfileRef.current = profile;
-    }
-    const epoch = navigationEpochRef.current + 1;
-    navigationEpochRef.current = epoch;
-    logInteraction("chat", "new-chat:create:start", {
-      epoch,
-      provider: profile.bundle.provider || null,
-      scaffoldCount: profile.bundle.scaffolds?.length ?? 0,
-      projectId: options?.projectId ?? null,
-    });
-    const created = await runtime.sessions.create(
-      profile.bundle.provider,
-      profile.bundle.scaffolds ?? [],
-      epoch,
-      navigationClientIdRef.current,
-      options?.projectId ?? null,
-    );
-    logInteraction("chat", "new-chat:create:done", {
-      sessionId: created.session_id ?? null,
-      provider: created.provider || null,
-      scaffoldCount: created.scaffolds?.length ?? 0,
-      profileId: created.profile_id ?? null,
-    });
-    if (created.session_id) {
-      window.dispatchEvent(
-        new CustomEvent("lens:new-chat-created", {
-          detail: {
-            sessionId: created.session_id,
-            outgoingSessionId,
-          },
-        }),
-      );
-      logInteraction("chat", "new-chat:load:start", {
-        sessionId: created.session_id,
-      });
-      await loadSessionAction(created.session_id);
-      logInteraction("chat", "new-chat:load:done", {
-        sessionId: created.session_id,
-      });
-    }
-  } catch (error) {
-    logInteraction("chat", "new-chat:FAILED", {
-      error: String(error),
-      from: outgoingSessionId,
-    });
-    throw error;
-  }
-}, [runtime]);
+  // Store the project association so the first send can attach it.
+  pendingDraftProjectIdRef.current = options?.projectId ?? null;
+  // Reset all local chat state to the draft slot (currentSessionId = null).
+  // The AG-UI subscription effect will unsubscribe from the old session
+  // automatically (sessionId dep changes → cleanup runs).
+  // Session is minted lazily on the first send (see dispatch in useSessionTurnActions).
+  resetLocalSessionState(localSessionResetDeps, {
+    clearStreaming: true,
+    clearPending: true,
+    clearOptimisticUserMessages: true,
+    clearToolCalls: true,
+    clearViewport: true,
+    clearSessionUiState: true,
+    clearQueuedAgentContext: true,
+    clearActiveTurn: true,
+    inFlight: false,
+    mounted: false,
+    clearBootError: true,
+    sessionId: null,
+  });
+  logInteraction("chat", "new-chat:draft-ready", {
+    from: outgoingSessionId,
+    projectId: options?.projectId ?? null,
+  });
+}, [localSessionResetDeps, pendingDraftProjectIdRef, sessionIdRef]);
 
 const loadSessionAction = useCallback(async (id: string) => {
   logInteraction("session", "switch:request", {

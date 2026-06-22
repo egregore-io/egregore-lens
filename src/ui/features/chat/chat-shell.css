@@ -122,6 +122,24 @@
     width: 100%;
   }
 
+  .lens-chat-shell-empty-heading-row {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--lens-space-3);
+  }
+
+  /* Egregore sigil, tinted to the theme's text color via mask (the SVG fill is
+     irrelevant — only its alpha shape), so it reads on both dark and light. */
+  .lens-chat-shell-empty-logo {
+    flex-shrink: 0;
+    width: 2rem;
+    height: 2rem;
+    background-color: var(--lens-text-primary);
+    -webkit-mask: url("/black-sigil.svg") center / contain no-repeat;
+    mask: url("/black-sigil.svg") center / contain no-repeat;
+  }
+
   .lens-chat-shell-empty-heading {
     margin: 0;
     font-size: clamp(var(--lens-text-xl), 3vw, 2rem);

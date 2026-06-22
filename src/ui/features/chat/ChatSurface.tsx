@@ -245,9 +245,16 @@ function EmptyDraftHeading({ chat }: { chat: ReturnType<typeof useChatPort> }) {
   return (
     <div className="lens-chat-shell-empty-hero u-absolute">
       <div className="lens-chat-shell-empty-hero-inner">
-        <h2 className="lens-chat-shell-empty-heading">
-          Start a new conversation
-        </h2>
+        <div className="lens-chat-shell-empty-heading-row">
+          <span
+            className="lens-chat-shell-empty-logo"
+            role="img"
+            aria-label="Egregore"
+          />
+          <h2 className="lens-chat-shell-empty-heading">
+            Start a new conversation
+          </h2>
+        </div>
         {subtitle ? (
           <p className="lens-chat-shell-empty-sub">{subtitle}</p>
         ) : null}

@@ -345,21 +345,22 @@
 
   /* ── AuxiliaryChatBar.tsx ──────────────────────────────────────────── */
 
+  /* AuxiliaryChatBar is now a full wrapper: TOP (conditional aux content) +
+     children (composer input) + BOTTOM (scope chip). It replaces the former
+     pattern of a floating pre-cap above the shell. No margin-bottom pull-up;
+     the frame simply stacks top→input→scope naturally. */
   .lens-composer-auxbar {
     position: relative;
     z-index: 0;
     margin-inline: auto;
-    margin-bottom: calc(var(--lens-space-3) * -1);
     width: calc(100% - 2.75rem);
     max-width: 42rem;
     overflow: hidden;
-    /* lens-style-allow: rounded-t-[20px] legacy auxiliary-bar radius */
-    border-radius: 20px 20px 0 0;
+    /* lens-style-allow: rounded-[20px] legacy auxiliary-bar radius */
+    border-radius: 20px;
     border: var(--lens-border-width) solid
       color-mix(in srgb, var(--lens-border-subtle) 70%, transparent);
-    border-bottom: 0;
     background: color-mix(in srgb, var(--lens-bg-secondary) 80%, transparent);
-    padding-bottom: var(--lens-space-3);
     /* lens-style-allow: bespoke auxiliary-bar shadow + ring-black/25, no equivalent elevation token */
     box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.25), 0 -18px 38px -24px rgba(0, 0, 0, 0.9);
     backdrop-filter: blur(24px);
@@ -640,14 +641,16 @@
 
   /* ── ProjectScopeBar.tsx ───────────────────────────────────────────── */
 
-  /* Quiet bottom row inside the composer shell, below ComposerInput. */
+  /* Bottom row of AuxiliaryChatBar, below the composer input.
+     The border-top is a hairline separator between the input card and the
+     scope chip; the bottom padding gives it breathing room inside the frame. */
   .lens-composer-scope-bar {
     align-items: center;
     padding: 0 var(--lens-space-1);
-    /* Hairline separator between input chrome and scope row */
     border-top: var(--lens-border-width) solid
       color-mix(in srgb, var(--lens-border-subtle) 35%, transparent);
     padding-top: calc(var(--lens-space-1) / 2);
+    padding-bottom: calc(var(--lens-space-1) / 2);
   }
 
   /* The chip itself reuses .lens-composer-chip for consistent height/padding.

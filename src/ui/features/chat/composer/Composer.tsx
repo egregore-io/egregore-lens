@@ -1,27 +1,25 @@
 import { AuxiliaryChatBar } from "./AuxiliaryChatBar";
 import { ComposerInput } from "./ComposerInput";
-import { ProjectScopeBar } from "./ProjectScopeBar";
 import "./composer.css";
 
-// Docked composer shape: Codex-style auxiliary bar above the composer card.
-// The auxiliary bar is only for queue/tool sidecars; ordinary chat stays in
-// the composer itself, with Stop replacing Send while the turn runs.
+// Docked composer shape: AuxiliaryChatBar wraps the composer card so it owns
+// the full frame — top aux content (control-requests, queued messages, working
+// / terminal / files state), the composer input, and the bottom scope chip.
 //
-// Layout:
-//   TOP    — AuxiliaryChatBar: running-task / steering items (control-requests,
-//             queued messages, working / terminal / files state)
+// Layout (inside AuxiliaryChatBar):
+//   TOP    — conditional: control-requests / queued / primary-state / details
 //   MIDDLE — lens-docked-composer: the textarea + model/send chrome row
-//   BOTTOM — ProjectScopeBar: quiet project-scope chip row below the input
+//   BOTTOM — ProjectScopeBar: quiet project-scope chip row (always rendered)
 
 export function Composer() {
   return (
     <div className="lens-composer-root u-min-w-0">
       <div className="lens-chat-bar-column lens-composer-column u-stack">
-        <AuxiliaryChatBar />
-        <div className="lens-docked-composer lens-composer-shell u-stack u-relative">
-          <ComposerInput />
-          <ProjectScopeBar />
-        </div>
+        <AuxiliaryChatBar>
+          <div className="lens-docked-composer lens-composer-shell u-stack u-relative">
+            <ComposerInput />
+          </div>
+        </AuxiliaryChatBar>
       </div>
     </div>
   );

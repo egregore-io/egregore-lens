@@ -2,7 +2,7 @@ import {
   Search,
   Wrench,
 } from "lucide-react";
-import { Input } from "@/ui/design/primitives";
+import { Input, SkeletonList } from "@/ui/design/primitives";
 import type { ScaffoldInfo } from "@/lib/types";
 import type { ScaffoldSchema } from "@/ports";
 import type { listPaneContributions } from "@/ui/workbench/protocol";
@@ -51,10 +51,8 @@ export function ScaffoldsMarketplace({
       </div>
 
       <CatalogSection title="Builtins">
-        {loading ? (
-          <div className="lens-market-loading-row">
-            Loading scaffolds...
-          </div>
+        {loading && filteredScaffolds.length === 0 ? (
+          <SkeletonList rows={6} leading rowHeight={56} />
         ) : (
           <div className="lens-market-row-grid">
             {filteredScaffolds.map((scaffold) => {

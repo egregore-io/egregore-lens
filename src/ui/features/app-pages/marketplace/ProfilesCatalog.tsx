@@ -1,4 +1,5 @@
 import { Wrench } from "lucide-react";
+import { SkeletonList } from "@/ui/design/primitives";
 import { ProviderLogo } from "@/ui/components/ProviderLogo";
 import type {
   ActiveProfileResult,
@@ -99,9 +100,7 @@ export function ProfilesCatalog({
         }
       >
         {loading && profiles.length === 0 ? (
-          <div className="lens-market-loading-row">
-            Loading profiles...
-          </div>
+          <SkeletonList rows={6} leading rowHeight={56} />
         ) : (
           <div className="lens-market-row-grid">
             {visibleProfiles.map((profile) => (
@@ -147,9 +146,7 @@ export function ProfilesCatalog({
         }
       >
         {loading && scaffoldProfiles.length === 0 ? (
-          <div className="lens-market-loading-row">
-            Loading scaffold profiles...
-          </div>
+          <SkeletonList rows={6} leading rowHeight={56} />
         ) : (
           <div className="lens-market-row-grid">
             {scaffoldProfiles.map((profile) => {

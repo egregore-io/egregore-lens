@@ -547,6 +547,13 @@
   height: 14px;
 }
 
+.lens-skeleton-doc {
+  display: flex;
+  flex-direction: column;
+  gap: var(--lens-space-3);
+  padding: var(--lens-space-4);
+}
+
 .markdown-file-preview table {
   width: 100%;
   border-collapse: collapse;

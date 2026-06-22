@@ -6,7 +6,7 @@ import {
   type CSSProperties,
 } from "react";
 import { ChevronDown, ChevronRight, FileText, Folder } from "lucide-react";
-import { Button, Input } from "@/ui/design/primitives";
+import { Button, Input, SkeletonList } from "@/ui/design/primitives";
 import type { FileTreeNode } from "@/lib/types";
 
 const FILE_TREE_ROW_HEIGHT_PX = 26;
@@ -88,7 +88,11 @@ export function FileTreePane({
         onChange={(event) => setFilter(event.target.value)}
       />
       <div ref={treeRef} className="file-tree" onScroll={onTreeScroll}>
-        {loading ? <div className="file-tree-status">{loadingLabel}</div> : null}
+        {loading && !tree ? (
+          <SkeletonList rows={8} rowHeight={26} />
+        ) : loading ? (
+          <div className="file-tree-status">{loadingLabel}</div>
+        ) : null}
         {error ? <div className="file-tree-error">{error}</div> : null}
         {!loading && !error && rows.length > 0 ? (
           <div className="file-tree-virtual-space" style={{ height: totalHeight }}>

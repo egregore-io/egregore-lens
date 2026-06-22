@@ -37,7 +37,6 @@ import {
 import { appPageFromContributionId } from "@/ui/workbench/chrome/header/appPage";
 import { surfaceToPane } from "@/ui/workbench/surfaces/surfacePaneBridge";
 import { resolvePaneContribution } from "@/ui/workbench/protocol";
-import { seedRefFromLayout } from "./seedNavigation";
 import { assertNavHeadMatchesView } from "./navHeadInvariant";
 
 export type { MarketplaceNavigationState };
@@ -252,24 +251,29 @@ export function NavigationProvider({ children }: { children: ReactNode }) {
   }
 
   // One-shot boot seed: record the hydrated main view as history[0] so the
-  // stack starts at index 0, not -1.
-  //
-  // Two null cases are handled separately:
-  //   • transient not-ready: deriveViewState returns null (e.g. session not yet
-  //     hydrated). We wait — the effect re-runs when seedRefKey changes.
-  //   • genuinely broken main: seedRefFromLayout throws (fail-loud). The throw
-  //     propagates to RegionErrorBoundary; seededRef stays false so we don't
-  //     mark the seed done after a failure.
+  // stack starts at index 0, not -1. A null ref — no navigable main yet (a
+  // blank New conversation, or a session not yet hydrated) — is TOLERATED: the
+  // effect waits and re-runs when seedRefKey flips to a real ref. Boot must
+  // never fail-loud here, since it cannot distinguish "not ready" from
+  // "broken"; runtime "a change bypassed navigation" violations stay fail-loud
+  // in navHeadInvariant.
   const seedRef = deriveViewState(deriveInput()).ref;        // nullable
   const seedRefKey = seedRef ? viewRefKey(seedRef) : null;
   const seededRef = useRef(false);
   useEffect(() => {
     if (seededRef.current) return;
     if (store.getState().stack.length > 0) { seededRef.current = true; return; }
-    if (seedRef === null) return;          // not navigable YET — wait; re-runs when seedRefKey changes
-    // seedRef is non-null here; seedRefFromLayout remains the fail-loud guard
-    // for a genuinely-broken main (throws → caught by RegionErrorBoundary).
-    store.getState().actions.record(seedRefFromLayout(deriveInput()));
+    // Re-derive at effect time and TOLERATE a null ref. A main that yields no
+    // navigable ref is "not ready yet" — a blank New conversation before its
+    // session is active, or a session not yet hydrated — NOT a broken
+    // invariant. Boot must WAIT (this effect re-runs when seedRefKey flips to a
+    // real ref), never crash. Using the strict seed here white-screened the app
+    // whenever render saw a session but the effect re-derived a blank chat.
+    // (Runtime "a change bypassed navigation" violations stay fail-loud in
+    // navHeadInvariant, where null genuinely is a violation.)
+    const freshRef = deriveViewState(deriveInput()).ref;
+    if (freshRef === null) return;
+    store.getState().actions.record(freshRef);
     seededRef.current = true;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [seedRefKey]);

@@ -33,6 +33,8 @@ import {
   activeProjectIdForRail,
   buildActiveProjectRailScope,
 } from "./projectRailScope";
+import { useNavigation } from "@/stores/workbench/navigation/NavigationProvider";
+import { appPageViewRef } from "@/stores/workbench/navigation/appPageViewRef";
 
 const DELETE_UNDO_WINDOW_MS = 5000;
 
@@ -54,6 +56,7 @@ export function useProjectsRailModel() {
   const deleteFlushTimerRef = useRef<number | null>(null);
   const chat = useChatPort();
   const { ready, sessionId: activeSessionId } = chat;
+  const navigation = useNavigation();
   const {
     archivePort,
     projects,
@@ -67,10 +70,9 @@ export function useProjectsRailModel() {
     setSessions,
     setSessionsError,
   } = useProjectRailData(ready);
-  const { openSettings } = useSettings();
+  const { setSection } = useSettings();
   const {
     closeActivePaneIfContributionId,
-    openContributionPane,
   } = usePaneNavigation();
   const openExtensionSurface = useOpenExtensionSurface();
   const windows = useWindowPort();
@@ -446,21 +448,27 @@ export function useProjectsRailModel() {
 
   const openSession = useCallback(
     (sessionId: string) => {
-      closePage();
-      void chat.selectSession(sessionId);
+      // navigation.to realizer runs closePane() + focusMainChat() + loadSession(),
+      // which subsumes the previous closePage() + chat.selectSession() pair.
+      navigation.to({ kind: "session", sessionId });
     },
-    [chat, closePage],
+    [navigation],
   );
   const openSettingsPage = useCallback(() => {
     closePage();
-    openSettings();
-  }, [closePage, openSettings]);
+    // navigation.to records AND activates exactly once; setSection resets
+    // the panel to the appearance tab. Settings has no restorableParams.
+    setSection("appearance");
+    navigation.to({ kind: "takeover", viewDefId: "settings", params: {} });
+  }, [closePage, navigation, setSection]);
   const startNewChat = useCallback(
     (project?: ProjectMeta | null) => {
       closePage();
-      void chat.newChat({ projectId: project?.id ?? null });
+      void chat.newChat({ projectId: project?.id ?? null }).then(() => {
+        navigation.reconcile();
+      });
     },
-    [chat, closePage],
+    [chat, closePage, navigation],
   );
   const resolveRailProject = useCallback(
     (project: { id: string }) =>
@@ -499,9 +507,9 @@ export function useProjectsRailModel() {
   );
   const openAppPane = useCallback(
     (paneId: AppPaneContributionId) => {
-      openContributionPane(paneId, { closable: true });
+      navigation.to(appPageViewRef(paneId));
     },
-    [openContributionPane],
+    [navigation],
   );
 
   return {

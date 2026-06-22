@@ -109,11 +109,9 @@ export function SessionDetailsModal({ overlayRef, close }: OverlayRenderProps<"s
       aria-modal="true"
       className="lens-modal-overlay lens-header-session-overlay"
       role="dialog"
-      onMouseDown={close}
     >
       <div
         className="lens-modal-panel lens-header-session-panel"
-        onMouseDown={(event) => event.stopPropagation()}
       >
         <div className="u-row u-shrink-0 u-gap-3 lens-header-session-head">
           <h2 id="session-details-title" className="lens-header-session-title">

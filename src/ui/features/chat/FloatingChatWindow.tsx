@@ -89,6 +89,7 @@ export function FloatingChatWindow({
 
   useEffect(() => {
     if (chat.sessionId === active.id) return;
+    // secondary surface open — not main history
     void chat.selectSession(active.id);
   }, [chat, active.id]);
 

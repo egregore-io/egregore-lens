@@ -3,6 +3,7 @@ import type {
   RailContract,
   SurfaceContract,
 } from "@/ui/workbench/contracts";
+import { assertSurfaceDeclaresHeaderInset } from "@/ui/workbench/contracts/conformanceGate";
 import { mergeSurfaceAssociations } from "@/ui/workbench/contracts/scaffoldAssociations";
 import type {
   OpenPaneInput,
@@ -15,7 +16,7 @@ import type {
 
 export type PaneContributionIcon = ComponentType<SVGProps<SVGSVGElement>>;
 
-export type PaneContributionKind = "extension" | "native" | "scaffold";
+export type PaneContributionKind = "extension" | "native";
 
 export type PaneContributionDefault = {
   slot: WorkbenchSlotId;
@@ -46,10 +47,16 @@ export interface PaneContribution {
   kind: PaneContributionKind;
   title: string;
   Icon?: PaneContributionIcon;
-  // Dual-use scaffolds (file_manager, shell) get the oversee/detached toggle.
-  dualUse?: boolean;
   associations?: SurfaceAssociation[];
   defaultPane?: PaneContributionDefault;
+  /**
+   * Header inset declaration for panes that land in the main slot.
+   * "offset" — the frame reserves header height.
+   * "under"  — full-bleed; the pane intentionally paints under the header (chat).
+   * Required when defaultPane.slot is "main"; the conformance gate throws at
+   * registration if omitted for a main-slot pane.
+   */
+  headerInset?: "offset" | "under";
   // Center title-area override in the app header.
   HeaderControls?: ComponentType<PaneContributionHeaderProps>;
   // Right-zone items in the app header. THE header contract: the header
@@ -64,6 +71,7 @@ const registry = new Map<string, PaneContribution>();
 const resolvers: Array<(pane: WorkbenchPane) => PaneContribution | null> = [];
 
 export function registerPaneContribution(contribution: PaneContribution): void {
+  assertSurfaceDeclaresHeaderInset(contribution);
   registry.set(contribution.id, contribution);
 }
 
@@ -178,7 +186,6 @@ function kindForContribution(
   configuredKind?: PaneKind,
 ): PaneKind {
   if (configuredKind) return configuredKind;
-  if (contribution.kind === "scaffold") return "scaffolds";
   if (contribution.kind === "extension") return "extension";
   return "tool-detail";
 }

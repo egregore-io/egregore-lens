@@ -4,7 +4,6 @@ import {
   canGoForward,
   createNavigationStore,
   recordTx,
-  recordWithPredecessorTx,
 } from "./navigationStore";
 import type { ViewRef } from "./viewRef";
 
@@ -98,59 +97,58 @@ describe("navigate — takeover exit (coding-back regression)", () => {
   });
 });
 
-describe("recordWithPredecessorTx — takeover navigation predecessor fix", () => {
+
+describe("deactivation-reconcile — affordance exit realigns head", () => {
+  /**
+   * Models the WORKBENCH_VIEW_DEACTIVATED_EVENT → reconcile() path added in Fix 1.
+   *
+   * When a takeover exits via its affordance (Done / ESC), the nav head is still
+   * the takeover entry. `reconcile()` is called (modelled here as
+   * `store.getState().actions.record(restored)`) with the layout-derived restored
+   * view. It must advance the head to the restored view WITHOUT creating a
+   * duplicate if the head already matches (Back-exit idempotency).
+   */
   const takeover = (viewDefId: string): ViewRef => ({ kind: "takeover", viewDefId, params: {} });
 
-  it("inserts the predecessor before the takeover when the stack is empty", () => {
-    const s = { stack: [] as ViewRef[], index: -1 };
-    const result = recordWithPredecessorTx(s, session("base"), takeover("coding"));
-    expect(result.stack).toHaveLength(2);
-    expect(result.stack[0]).toEqual(session("base"));
-    expect(result.stack[1]).toEqual(takeover("coding"));
-    expect(result.index).toBe(1);
-    expect(canGoBack(result)).toBe(true);
-  });
-
-  it("inserts the predecessor when takeover would otherwise land at index 0", () => {
-    // Stack has one entry at index 0; recording the takeover would make stack [a, takeover]
-    // at index 1 — that's already fine. But if we start fresh with only the takeover:
-    const s = { stack: [] as ViewRef[], index: -1 };
-    const after = recordWithPredecessorTx(s, session("dash"), takeover("settings"));
-    expect(canGoBack(after)).toBe(true);
-    const effects = { deactivateView: vi.fn(), enterView: vi.fn() };
+  it("reconcile after affordance exit records the restored view and realigns the head", () => {
+    // Setup: base session → coding takeover (head at index 1 = takeover).
     const store = createNavigationStore();
-    store.setState(after);
-    store.getState().actions.navigate(-1, effects);
-    expect(effects.deactivateView).toHaveBeenCalledWith("settings");
-    expect(store.getState().index).toBe(0);
-  });
-
-  it("does NOT insert a duplicate predecessor when one already exists", () => {
-    // Stack already has the predecessor at index 0; takeover would be at index 1.
-    let s = { stack: [] as ViewRef[], index: -1 };
-    s = recordTx(s, session("base")); // index 0
-    const result = recordWithPredecessorTx(s, session("base"), takeover("coding"));
-    // Should be [base, coding] — NOT [base, base, coding]
-    expect(result.stack).toHaveLength(2);
-    expect(result.stack[0]).toEqual(session("base"));
-    expect(result.stack[1]).toEqual(takeover("coding"));
-    expect(result.index).toBe(1);
-  });
-
-  it("does not insert a predecessor for non-takeover refs (normal record)", () => {
-    const s = { stack: [] as ViewRef[], index: -1 };
-    const result = recordWithPredecessorTx(s, session("prev"), session("next"));
-    // No predecessor insertion needed; behaves like two successive records
-    expect(result.stack).toHaveLength(2);
-    expect(result.index).toBe(1);
-  });
-
-  it("store.actions.record on a takeover with empty stack yields canGoBack=true", () => {
-    const store = createNavigationStore();
-    // simulate the recording hook calling record(predecessor) then record(takeover)
-    store.getState().actions.record(session("base"));
+    store.getState().actions.record(session("dash"));
     store.getState().actions.record(takeover("coding"));
-    expect(canGoBack(store.getState())).toBe(true);
+    expect(store.getState().index).toBe(1);
+    expect(store.getState().stack[1]).toEqual(takeover("coding"));
+
+    // Simulate the deactivation → layout restored → reconcile() records the
+    // restored main view (the base session).
+    store.getState().actions.record(session("dash"));
+
+    // Head must now be the restored session, not the exited takeover.
+    const s = store.getState();
+    expect(s.stack[s.index]).toEqual(session("dash"));
+    // Stack is [dash, coding, dash] — index points at the last entry.
+    expect(s.index).toBe(2);
+    // Back is possible (can return to the coding takeover entry if desired).
+    expect(canGoBack(s)).toBe(true);
+  });
+
+  it("reconcile after Back-exit is idempotent (head already on restored view, no-op)", () => {
+    // When the user pressed Back to exit the takeover, navigate(-1) moved the
+    // index to index 0 (the base session) BEFORE the deactivation event fires.
+    // Calling record(session("dash")) at that point dedupes (head already = dash).
+    const store = createNavigationStore();
+    store.getState().actions.record(session("dash"));
+    store.getState().actions.record(takeover("coding"));
+    // Simulate Back: index moves to 0 (the store side of navigate(-1))
+    store.setState({ ...store.getState(), index: 0 });
+    expect(store.getState().stack[0]).toEqual(session("dash"));
+
+    // reconcile() fires post-deactivation — head already matches restored view.
+    store.getState().actions.record(session("dash")); // de-dupes
+    const s = store.getState();
+    // Stack length unchanged (no duplicate appended).
+    expect(s.stack).toHaveLength(2);
+    expect(s.index).toBe(0);
+    expect(s.stack[0]).toEqual(session("dash"));
   });
 });
 

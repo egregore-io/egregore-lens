@@ -17,7 +17,10 @@
   .lens-projects-widget {
     border: 1px solid var(--lens-border-subtle);
     border-radius: var(--lens-radius-lg);
-    background: var(--lens-surface);
+    /* Flat black: the cards read as bordered outlines over the #000 app
+       background, not raised grey panels. (Was an undefined --lens-surface
+       that resolved to transparent; keep that look explicitly.) */
+    background: transparent;
   }
 
   .lens-projects-hero {
@@ -53,7 +56,7 @@
 
   .lens-projects-title {
     margin: var(--lens-space-1) 0 0;
-    font-size: var(--lens-text-2xl);
+    font-size: var(--lens-text-xl);
     line-height: 1.15;
     font-weight: 650;
     letter-spacing: 0;
@@ -163,11 +166,11 @@
   }
 
   .lens-projects-trust {
-    border: 1px solid color-mix(in srgb, var(--lens-success) 35%, transparent);
+    border: 1px solid color-mix(in srgb, var(--lens-good) 35%, transparent);
     border-radius: 999px;
     padding: 0 var(--lens-space-2);
     font-size: 0.85em;
-    color: var(--lens-success);
+    color: var(--lens-good);
   }
 
   .lens-projects-trust[data-trust="read-only"] {
@@ -176,9 +179,9 @@
   }
 
   .lens-projects-pill[data-status="running"] {
-    border-color: color-mix(in srgb, var(--lens-success) 40%, var(--lens-border-subtle));
-    background: color-mix(in srgb, var(--lens-success) 10%, var(--lens-surface-raised));
-    color: var(--lens-success);
+    border-color: color-mix(in srgb, var(--lens-good) 40%, var(--lens-border-subtle));
+    background: color-mix(in srgb, var(--lens-good) 10%, var(--lens-surface-raised));
+    color: var(--lens-good);
   }
 
   .lens-projects-pill[data-status="waiting"] {
@@ -214,7 +217,7 @@
 
   .lens-projects-widget[data-drag-over="true"] {
     border-color: color-mix(in srgb, var(--lens-accent) 55%, var(--lens-border-subtle));
-    background: color-mix(in srgb, var(--lens-accent) 8%, var(--lens-surface));
+    background: color-mix(in srgb, var(--lens-accent) 8%, transparent);
   }
 
   .lens-projects-widget[data-dragging="true"] {
@@ -361,8 +364,8 @@
 
   .lens-projects-status-dot[data-status="running"],
   .lens-projects-status-dot[data-status="concierge"] {
-    background: var(--lens-success);
-    box-shadow: 0 0 6px color-mix(in srgb, var(--lens-success) 60%, transparent);
+    background: var(--lens-good);
+    box-shadow: 0 0 6px color-mix(in srgb, var(--lens-good) 60%, transparent);
     animation: lens-projects-pulse 1.6s infinite;
   }
 
@@ -395,7 +398,7 @@
 
   .lens-projects-tail[data-status="running"],
   .lens-projects-tail[data-status="concierge"] {
-    color: var(--lens-success);
+    color: var(--lens-good);
   }
 
   .lens-projects-tail[data-status="waiting"] {
@@ -459,7 +462,7 @@
   }
 
   .lens-projects-act-glyph[data-tone="good"] {
-    color: var(--lens-success);
+    color: var(--lens-good);
   }
 
   .lens-projects-act-glyph[data-tone="warn"] {
@@ -556,7 +559,7 @@
     height: 13px;
     flex: 0 0 auto;
     margin: 0;
-    accent-color: var(--lens-success);
+    accent-color: var(--lens-good);
     cursor: pointer;
   }
 
@@ -592,8 +595,8 @@
   }
 
   .lens-projects-stage-chip[data-stage="active"] {
-    border-color: color-mix(in srgb, var(--lens-success) 35%, transparent);
-    color: var(--lens-success);
+    border-color: color-mix(in srgb, var(--lens-good) 35%, transparent);
+    color: var(--lens-good);
   }
 
   .lens-projects-stage-chip[data-stage="waiting"] {
@@ -718,6 +721,8 @@
   .lens-project-coding-pane[data-pane="tree"] {
     display: grid;
     grid-template-rows: auto auto minmax(0, 1fr);
+    flex: 1 1 auto;
+    width: 100%;
     height: 100%;
     min-height: 0;
     background: var(--lens-bg-primary);
@@ -812,10 +817,10 @@
   .lens-project-coding-live-badge {
     flex: 0 1 auto;
     max-width: 5.5rem;
-    border: 1px solid color-mix(in srgb, var(--lens-success) 34%, transparent);
+    border: 1px solid color-mix(in srgb, var(--lens-good) 34%, transparent);
     border-radius: var(--lens-radius-xs);
-    background: color-mix(in srgb, var(--lens-success) 10%, transparent);
-    color: var(--lens-success);
+    background: color-mix(in srgb, var(--lens-good) 10%, transparent);
+    color: var(--lens-good);
     font-size: 0.625rem;
     font-weight: 700;
     line-height: 1.2;
@@ -918,8 +923,8 @@
   }
 
   .lens-project-coding-change-status[data-tone="add"] {
-    border-color: color-mix(in srgb, var(--lens-success) 36%, transparent);
-    color: var(--lens-success);
+    border-color: color-mix(in srgb, var(--lens-good) 36%, transparent);
+    color: var(--lens-good);
   }
 
   .lens-project-coding-change-status[data-tone="delete"] {
@@ -987,7 +992,7 @@
   }
 
   .lens-project-coding-diff-line[data-kind="add"] {
-    background: color-mix(in srgb, var(--lens-success) 8%, transparent);
+    background: color-mix(in srgb, var(--lens-good) 8%, transparent);
   }
 
   .lens-project-coding-diff-line[data-kind="delete"] {
@@ -1279,7 +1284,7 @@
   .lens-project-coding-editor h2 {
     margin: 0;
     color: var(--lens-text-primary);
-    font-size: var(--lens-text-lg);
+    font-size: var(--lens-text-xl);
   }
 
   .lens-project-coding-editor p {

@@ -3,7 +3,6 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Columns3, CalendarDays, List, Search } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Input } from "@/ui/design/primitives";
-import { headerOffsetClassName } from "@/ui/workbench/contracts";
 import type {
   ExtensionHeaderControlsProps,
   ExtensionSurfaceRenderProps,
@@ -263,7 +262,6 @@ export function ActionBoardSurface({
     <div
       className={cn(
         "lens-board-surface",
-        headerOffsetClassName(),
         "u-row u-min-h-0",
       )}
       style={{ height: "100%" }}

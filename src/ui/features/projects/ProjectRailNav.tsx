@@ -18,6 +18,7 @@ export function ContributedSurfacesNavGroup({
   active,
   surfaces,
   onToggle,
+  onOpenCatalog,
   onOpenSurface,
 }: {
   activeSurfaceKey: string | null;
@@ -26,8 +27,8 @@ export function ContributedSurfacesNavGroup({
   active: boolean;
   surfaces: ProjectRailSurfaceEntry[];
   onToggle: () => void;
-  onOpenSurface: (ownerId: string, surfaceId: string) => void;
   onOpenCatalog: () => void;
+  onOpenSurface: (ownerId: string, surfaceId: string) => void;
 }) {
   return (
     <div className="lens-rail-nav-group">
@@ -73,6 +74,12 @@ export function ContributedSurfacesNavGroup({
             label="MCPs"
             nested
           />
+          <NavItem
+            icon={<Blocks className="lens-rail-icon" />}
+            label="Open Extensions"
+            onClick={onOpenCatalog}
+            nested
+          />
         </div>
       </div>
     </div>
@@ -84,6 +91,7 @@ export function AgentsNavGroup({
   open,
   profilesActive,
   scaffoldsActive,
+  onOpenAgents,
   onOpenProfiles,
   onOpenScaffolds,
   onToggle,
@@ -130,6 +138,12 @@ export function AgentsNavGroup({
             label="Scaffolds"
             active={scaffoldsActive}
             onClick={onOpenScaffolds}
+            nested
+          />
+          <NavItem
+            icon={<Bot className="lens-rail-icon" />}
+            label="Open Agents"
+            onClick={onOpenAgents}
             nested
           />
         </div>

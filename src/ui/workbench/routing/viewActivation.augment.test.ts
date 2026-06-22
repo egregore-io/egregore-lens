@@ -36,6 +36,7 @@ function fakeLayout(): AugmentLayout & { opened: string[] } {
     openSurface: () => { const id = `s${opened.length + 1}`; opened.push(id); return id; },
     closeSurface: vi.fn(),
     focusSurface: vi.fn(),
+    restoreSurfaceSnapshot: vi.fn(),
     opened,
   };
 }
@@ -60,13 +61,19 @@ describe("activateAugmentView — handler effects", () => {
     globalRef.window = undefined;
   });
 
-  it("sets slot locks, opens surfaces, and writes NO restore snapshot", () => {
+  it("sets slot locks (when policy is non-empty), opens surfaces, and writes NO restore snapshot", () => {
     const setSlotLocks = vi.fn();
     const applyRegionPoliciesLocal = vi.fn();
     const layout = fakeLayout();
-    const view = { id: "aug", title: "Augment", composition: comp() } as never;
+    // Give the view a slot policy so activateAugmentView actually calls setSlotLocks.
+    const view = { id: "aug", title: "Augment", slots: { right: { mode: "locked-closed" } } } as never;
+    // Use a composition with an explicit region mode so viewSlotPoliciesForComposition returns a non-empty set.
+    const composition: WorkbenchViewComposition = {
+      ...comp(),
+      regions: { right: { mode: "closed" } as never },
+    };
 
-    activateAugmentView({ layout, setSlotLocks, applyRegionPolicies: applyRegionPoliciesLocal }, "aug", view, comp());
+    activateAugmentView({ layout, setSlotLocks, applyRegionPolicies: applyRegionPoliciesLocal, getSlotLocks: () => ({}) }, "aug", view, composition);
 
     expect(setSlotLocks).toHaveBeenCalledOnce();
     expect(applyRegionPoliciesLocal).toHaveBeenCalledOnce();

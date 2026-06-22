@@ -20,10 +20,7 @@ import {
 } from "./experimentalSettings";
 import { uiDebug } from "@/lib/uiLog";
 import { useApplyPersistedTheme } from "./themeLoader";
-import {
-  requestWorkbenchViewActivation,
-  requestWorkbenchViewDeactivation,
-} from "@/ui/workbench/routing";
+import { requestWorkbenchViewDeactivation } from "@/ui/workbench/routing";
 
 type SettingsSection = "appearance" | "archived" | "context" | "experimental";
 
@@ -35,7 +32,6 @@ interface SettingsStoreValue {
   updateExperimental: (patch: Partial<ExperimentalSettings>) => void;
   replaceAppearance: (settings: AppearanceSettings) => void;
   setSection: (section: SettingsSection) => void;
-  openSettings: () => void;
   closeSettings: () => void;
 }
 
@@ -92,14 +88,6 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
     setAppearance(settings);
   }, []);
 
-  // Settings routes through the workbench VIEW contract: activation
-  // snapshots the displaced workspace; deactivation restores it (persisted,
-  // so it survives reloads while settings is open).
-  const openSettings = useCallback(() => {
-    setSection("appearance");
-    requestWorkbenchViewActivation("settings");
-  }, []);
-
   const closeSettings = useCallback(() => {
     requestWorkbenchViewDeactivation("settings");
     applyAppearanceSettings(appearance);
@@ -117,14 +105,12 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
       updateAppearance,
       updateExperimental,
       replaceAppearance,
-      openSettings,
       closeSettings,
     }),
     [
       appearance,
       closeSettings,
       experimental,
-      openSettings,
       replaceAppearance,
       section,
       updateAppearance,

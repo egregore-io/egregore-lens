@@ -13,6 +13,9 @@ import { useChatPort } from "@/stores/session/sessions";
 import { reapplyPersistedTheme, useSettings } from "@/stores/workbench/appChrome";
 import { useLensRuntime } from "@/runtime";
 import { usePaneNavigation } from "@/stores/workbench/windows";
+import { useNavigation } from "@/stores/workbench/navigation/NavigationProvider";
+import { appPageViewRef } from "@/stores/workbench/navigation/appPageViewRef";
+import { appPageFromContributionId } from "@/ui/workbench/chrome/header/appPage";
 import { Input } from "@/ui/design/primitives";
 import type { OverlayRenderProps } from "@/ui/workbench/overlays/overlayRegistry";
 
@@ -47,9 +50,10 @@ export function CommandPalette({ close }: OverlayRenderProps<"command-palette">)
   const chat = useChatPort();
   const profilePort = useProfilePort();
   const archivePort = useSessionArchivePort();
-  const { openSettings } = useSettings();
+  const { setSection } = useSettings();
   const { openContributionPane } = usePaneNavigation();
   const runtime = useLensRuntime();
+  const navigation = useNavigation();
 
   useEffect(() => {
     setQuery("");
@@ -81,7 +85,12 @@ export function CommandPalette({ close }: OverlayRenderProps<"command-palette">)
         id: "open-settings",
         label: "Open Settings",
         hint: "app",
-        run: openSettings,
+        // navigation.to records AND activates exactly once; setSection resets
+        // the panel to the appearance tab. Settings has no restorableParams.
+        run: () => {
+          setSection("appearance");
+          navigation.to({ kind: "takeover", viewDefId: "settings", params: {} });
+        },
       },
       {
         id: "reload-themes",
@@ -94,7 +103,12 @@ export function CommandPalette({ close }: OverlayRenderProps<"command-palette">)
         label: page.label,
         hint: "app",
         run: () => {
-          openContributionPane(page.id);
+          const appPage = appPageFromContributionId(page.id);
+          if (appPage !== null) {
+            navigation.to(appPageViewRef(appPage));
+          } else {
+            openContributionPane(page.id);
+          }
         },
       })),
       ...profilePort.profiles
@@ -111,7 +125,7 @@ export function CommandPalette({ close }: OverlayRenderProps<"command-palette">)
           id: `session-${session.id}`,
           label: `Open session: ${session.title || session.id.slice(0, 8)}`,
           hint: "session",
-          run: () => void chat.selectSession(session.id),
+          run: () => navigation.to({ kind: "session", sessionId: session.id }),
         })),
     ];
     const needle = query.trim().toLowerCase();
@@ -121,12 +135,13 @@ export function CommandPalette({ close }: OverlayRenderProps<"command-palette">)
     );
   }, [
     chat,
+    navigation,
     openContributionPane,
-    openSettings,
     profilePort,
     query,
     runtime,
     sessions,
+    setSection,
   ]);
 
   useEffect(() => {
@@ -150,25 +165,13 @@ export function CommandPalette({ close }: OverlayRenderProps<"command-palette">)
   );
 
   return (
-    <div
+    <section
       data-testid="palette-overlay"
-      className="lens-shell-palette-overlay"
-      onPointerDown={(event) => {
-        if (event.target === event.currentTarget) close();
-      }}
-      onKeyDown={(event) => {
-        if (event.key === "Escape") {
-          event.stopPropagation();
-          close();
-        }
-      }}
+      role="dialog"
+      aria-modal="true"
+      aria-label="Command palette"
+      className="lens-modal-panel lens-shell-palette"
     >
-      <section
-        role="dialog"
-        aria-modal="true"
-        aria-label="Command palette"
-        className="lens-modal-panel lens-shell-palette"
-      >
         <div className="u-row u-gap-2 lens-shell-palette-head">
           <Search className="lens-shell-palette-search-icon u-shrink-0" />
           <Input
@@ -226,7 +229,6 @@ export function CommandPalette({ close }: OverlayRenderProps<"command-palette">)
             ))
           )}
         </div>
-      </section>
-    </div>
+    </section>
   );
 }

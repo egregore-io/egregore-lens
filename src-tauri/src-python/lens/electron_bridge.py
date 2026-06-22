@@ -18,6 +18,7 @@ import json
 import logging
 import os
 import sys
+import traceback
 from typing import Any
 
 from pydantic import BaseModel
@@ -180,7 +181,21 @@ def serialize(value: Any) -> Any:
 
 
 if __name__ == "__main__":
+    # Force-exit via os._exit because read_stdin's blocking
+    # run_in_executor(sys.stdin.readline) thread would otherwise hang a clean
+    # interpreter shutdown. But the exit code must reflect reality: a startup
+    # failure (e.g. egregore not importable) has to be LOUD, not masked as a
+    # clean "exited (0)" that leaves the Electron shell guessing.
+    exit_code = 0
     try:
         asyncio.run(main())
+    except KeyboardInterrupt:
+        pass
+    except BaseException:
+        traceback.print_exc()
+        sys.stderr.flush()
+        exit_code = 1
     finally:
-        os._exit(0)
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(exit_code)

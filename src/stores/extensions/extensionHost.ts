@@ -20,6 +20,7 @@ import {
   registerWorkbenchView,
   unregisterWorkbenchView,
 } from "@/ui/workbench/protocol";
+import { assertSurfaceDeclaresHeaderInset } from "@/ui/workbench/contracts/conformanceGate";
 
 const extensionRegistry = new Map<string, RegisteredExtension>();
 
@@ -37,6 +38,17 @@ export function registerBundledExtension(
   const surfaces = createCapabilityRegistry<ExtensionSurfaceContribution>();
   const toasts = createCapabilityRegistry<ExtensionToastContribution>();
   const views = createCapabilityRegistry<ExtensionViewContribution>();
+  // Wrap the raw surface registry with the headerInset conformance gate so the
+  // gate fires at registration time (same as assertWorkbenchViewHasExit).
+  const surfacesRegistry: ExtensionCapabilityRegistry<ExtensionSurfaceContribution> =
+    {
+      get: (id) => surfaces.registry.get(id),
+      list: () => surfaces.registry.list(),
+      register: (contribution) => {
+        assertSurfaceDeclaresHeaderInset(contribution);
+        surfaces.registry.register(contribution);
+      },
+    };
   const host: ExtensionHost = {
     chips: chips.registry,
     commands: commands.registry,
@@ -46,7 +58,7 @@ export function registerBundledExtension(
     modals: modals.registry,
     ports: {},
     rail: rail.registry,
-    surfaces: surfaces.registry,
+    surfaces: surfacesRegistry,
     toasts: toasts.registry,
     views: views.registry,
     async dispose() {

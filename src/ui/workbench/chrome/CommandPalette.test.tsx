@@ -1,0 +1,182 @@
+// @vitest-environment jsdom
+/**
+ * Tests for CommandPalette navigation rerouting.
+ *
+ * Verifies that:
+ *  - Selecting an app-page command calls navigation.to() with the correct ViewRef
+ *    and does NOT call openContributionPane directly.
+ *  - Selecting a session calls navigation.to({ kind:"session", sessionId }).
+ */
+import { vi, describe, it, expect, beforeEach } from "vitest";
+import { render, screen, fireEvent } from "@testing-library/react";
+import React from "react";
+
+// ── mock port hooks ────────────────────────────────────────────────────────────
+
+const mockSelectSession = vi.fn();
+const mockNewChat = vi.fn();
+
+vi.mock("@/stores/session/sessions", () => ({
+  useChatPort: () => ({
+    sessionId: "current-session",
+    selectSession: mockSelectSession,
+    newChat: mockNewChat,
+  }),
+}));
+
+vi.mock("@/stores/ai/profiles", () => ({
+  useProfilePort: () => ({
+    profiles: [],
+    activeProfile: null,
+    switchProfile: vi.fn(),
+  }),
+}));
+
+// Stable archive port — must not be recreated on every render to avoid
+// the [archivePort] dep re-triggering the listSessions useEffect in a loop.
+const stableSession = {
+  id: "s9",
+  title: "Test Session",
+  provider: "test",
+  scaffolds: [],
+  created_at: 0,
+  updated_at: 1,
+  is_current: false,
+};
+const stableArchivePort = {
+  listSessions: async () => [stableSession],
+};
+
+vi.mock("@/stores/session/sessionArchive", () => ({
+  useSessionArchivePort: () => stableArchivePort,
+}));
+
+vi.mock("@/stores/workbench/appChrome", () => ({
+  useSettings: () => ({}),
+  reapplyPersistedTheme: vi.fn(),
+}));
+
+vi.mock("@/runtime", () => ({
+  useLensRuntime: () => ({
+    themes: {
+      list: async () => [],
+    },
+  }),
+}));
+
+// Named mock so the app-page tests can assert it was NOT called.
+const mockOpenContributionPane = vi.fn();
+
+vi.mock("@/stores/workbench/windows", () => ({
+  usePaneNavigation: () => ({
+    openContributionPane: mockOpenContributionPane,
+  }),
+}));
+
+vi.mock("@/ui/design/primitives", () => ({
+  Input: (props: React.InputHTMLAttributes<HTMLInputElement>) =>
+    React.createElement("input", { ...props, "data-testid": "palette-input" }),
+}));
+
+// ── mock useNavigation ─────────────────────────────────────────────────────────
+
+const mockTo = vi.fn();
+
+vi.mock("@/stores/workbench/navigation/NavigationProvider", () => ({
+  useNavigation: () => ({
+    to: mockTo,
+    record: vi.fn(),
+    back: vi.fn(),
+    forward: vi.fn(),
+    reconcile: vi.fn(),
+    canGoBack: false,
+    canGoForward: false,
+    marketplaceNav: { activePage: null, canGoBack: false, canGoForward: false },
+  }),
+}));
+
+// ── import AFTER mocks ─────────────────────────────────────────────────────────
+
+import { CommandPalette } from "./CommandPalette";
+
+// jsdom stubs for missing browser APIs
+beforeEach(() => {
+  window.HTMLElement.prototype.scrollIntoView = vi.fn();
+  // Stub rAF so act() can drain without hanging
+  vi.stubGlobal("requestAnimationFrame", (fn: FrameRequestCallback) => { fn(0); return 0; });
+  vi.stubGlobal("cancelAnimationFrame", vi.fn());
+  vi.clearAllMocks();
+});
+
+// ── tests ──────────────────────────────────────────────────────────────────────
+
+const overlayRef = { kind: "command-palette" as const };
+const closeMock = vi.fn();
+
+describe("CommandPalette app-page navigation", () => {
+  it("calls navigation.to with app-page ref when Extensions is opened", () => {
+    render(React.createElement(CommandPalette, { close: closeMock, overlayRef }));
+
+    const item = screen
+      .getAllByTestId("palette-item")
+      .find((el) => el.textContent?.includes("Open Extensions"));
+
+    expect(item).toBeDefined();
+    fireEvent.click(item!);
+
+    expect(mockTo).toHaveBeenCalledWith({ kind: "app-page", page: "extensions" });
+    expect(mockOpenContributionPane).not.toHaveBeenCalled();
+  });
+
+  it("calls navigation.to with marketplace ref when Profiles is opened", () => {
+    render(React.createElement(CommandPalette, { close: closeMock, overlayRef }));
+
+    const item = screen
+      .getAllByTestId("palette-item")
+      .find((el) => el.textContent?.includes("Open Profiles"));
+
+    expect(item).toBeDefined();
+    fireEvent.click(item!);
+
+    expect(mockTo).toHaveBeenCalledWith({
+      kind: "marketplace",
+      page: "profiles",
+      subView: { kind: "catalog" },
+    });
+    expect(mockOpenContributionPane).not.toHaveBeenCalled();
+  });
+});
+
+describe("CommandPalette session navigation", () => {
+  it("records a session navigation when a session palette item is chosen", async () => {
+    render(React.createElement(CommandPalette, { close: closeMock, overlayRef }));
+
+    // Flush the async listSessions Promise — tick the microtask queue.
+    // The archivePort mock resolves in one microtask; React batches the
+    // resulting setSessions call into a single synchronous flush.
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+    const sessionItem = screen
+      .getAllByTestId("palette-item")
+      .find((el) => el.textContent?.includes("Open session"));
+
+    expect(sessionItem).toBeDefined();
+    fireEvent.click(sessionItem!);
+
+    expect(mockTo).toHaveBeenCalledWith({ kind: "session", sessionId: "s9" });
+  });
+
+  it("does not call the legacy chat.selectSession directly from palette session jump", async () => {
+    render(React.createElement(CommandPalette, { close: closeMock, overlayRef }));
+
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+    const sessionItem = screen
+      .getAllByTestId("palette-item")
+      .find((el) => el.textContent?.includes("Open session"));
+
+    fireEvent.click(sessionItem!);
+
+    expect(mockSelectSession).not.toHaveBeenCalled();
+  });
+});

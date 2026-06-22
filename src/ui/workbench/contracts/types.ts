@@ -913,6 +913,9 @@ export type SurfaceSeed = {
   /** How the user exits this surface when it exclusively claims a region.
    * Required in the final gate (Task 5); additive/optional here. */
   exit?: RegionExit;
+  /** Threaded from the contribution at seed time. The frame uses this to apply
+   * the header-offset inset. Absent for non-main surfaces. */
+  headerInset?: "offset" | "under";
 };
 
 export type HeaderPolicySeed = {

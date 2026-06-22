@@ -19,6 +19,7 @@ describe("Projects extension registration", () => {
     expect(dashboard).toBeTruthy();
     expect(dashboard?.preferredSlot).toBe("main");
     expect(dashboard?.preferredChrome).toBe("main");
+    expect(dashboard?.headerInset).toBe("offset");
     // Durable nav params: Back/Forward must restore which project page.
     expect(dashboard?.restorableParams).toEqual(["projectId"]);
 
@@ -32,6 +33,7 @@ describe("Projects extension registration", () => {
     expect(coding).toBeTruthy();
     expect(coding?.preferredSlot).toBe("main");
     expect(coding?.preferredChrome).toBe("main");
+    expect(coding?.headerInset).toBe("offset");
 
     const files = extension?.surfaces.find(
       (item) => item.id === "project-coding-files",

@@ -14,7 +14,7 @@ import {
   X,
 } from "lucide-react";
 import type { RegionChromeContract } from "@/ui/workbench/contracts";
-import type { SurfaceInstance, TileDirection } from "@/ui/workbench/protocol";
+import type { RegionId, SurfaceInstance, TileDirection } from "@/ui/workbench/protocol";
 import { cn } from "@/lib/utils";
 
 // Generic chrome around a single mounted surface. It knows nothing about the
@@ -24,6 +24,7 @@ export function TileFrame({
   chrome,
   surface,
   active,
+  regionId,
   onFocus,
   onClose,
   onDetach,
@@ -37,6 +38,7 @@ export function TileFrame({
   chrome?: RegionChromeContract;
   surface: SurfaceInstance;
   active: boolean;
+  regionId: RegionId;
   onFocus: () => void;
   onClose: () => void;
   onDetach?: () => void;
@@ -168,7 +170,14 @@ export function TileFrame({
           )}
         </div>
       </header>
-      <div className="lens-tile-frame-body">{children}</div>
+      <div
+        className={cn(
+          "lens-tile-frame-body",
+          regionId === "main" && surface.headerInset === "offset" && "lens-header-offset",
+        )}
+      >
+        {children}
+      </div>
     </section>
   );
 }

@@ -13,6 +13,7 @@ import { recordPerfTrace } from "@/ui/dev/perfTrace";
 import { LENS_HEADER_HEIGHT_VAR } from "@/ui/workbench/contracts";
 import { requestPaneActivation } from "@/ui/workbench/routing";
 import { scaffoldDisplayName } from "./scaffoldNames";
+import { useNavigation } from "@/stores/workbench/navigation/NavigationProvider";
 import "./chat-shell.css";
 
 // Title-bar / utility chrome lives at the Shell level (AppHeader). The
@@ -31,6 +32,7 @@ export function ChatSurface({
     overseerStatus,
     readonlyBranchView,
   } = chat;
+  const navigation = useNavigation();
   const conciergeWikiMarkdown = useConciergeWikiMarkdown(
     isConciergeSession(activeSessionMeta) ? activeSessionMeta?.project_id : null,
   );
@@ -38,17 +40,20 @@ export function ChatSurface({
   const [topOcclusionPx, setTopOcclusionPx] = useState(48);
   const [bottomOcclusionPx, setBottomOcclusionPx] = useState(148);
 
-  // Read the chat port through a ref so this effect fires ONLY when the activation or the
-  // pane's pinned session actually changes — never on a bare `chat` identity change.
-  // `useChatPort` rebuilds the port object on every session-state commit, so listing `chat`
-  // in the deps re-ran selectSession throughout hydration, each one rebuilding the backend
-  // agent (the ~1.5s churn).
+  // Hydration sync: when a split-pane surface is bound to a specific session,
+  // sync the chat store to that session. This is NOT a user navigation — do NOT
+  // call navigation.to here (that would record a spurious history entry on every
+  // pane mount). navigation.reconcile() aligns the history head with the derived
+  // view state after the sync; recordTx dedupes equal refs so it is safe to call.
   const chatRef = useRef(chat);
   chatRef.current = chat;
+  const navigationRef = useRef(navigation);
+  navigationRef.current = navigation;
   useLayoutEffect(() => {
     const current = chatRef.current;
     if (!active || !pane?.sessionId || current.sessionId === pane.sessionId) return;
     void current.selectSession(pane.sessionId);
+    navigationRef.current.reconcile();
   }, [active, pane?.sessionId]);
 
   useLayoutEffect(() => {
@@ -180,7 +185,10 @@ export function ChatSurface({
                 size="xs"
                 variant="secondary"
                 onClick={() =>
-                  void chat.selectSession(readonlyBranchView.parentSessionId)
+                  navigation.to({
+                    kind: "session",
+                    sessionId: readonlyBranchView.parentSessionId,
+                  })
                 }
               >
                 Back to main session

@@ -8,6 +8,7 @@ import {
   ContributedSurfacesNavGroup,
   PrimaryRailNav,
 } from "./ProjectRailNav";
+import { useNavigation } from "@/stores/workbench/navigation/NavigationProvider";
 import type { PaneContributionRenderProps } from "@/ui/workbench/protocol";
 import "./projects-rail.css";
 
@@ -35,10 +36,22 @@ export function ProjectsRail({
   railContract,
 }: Pick<PaneContributionRenderProps, "railContract"> = {}) {
   const rail = useProjectsRailModel();
+  const navigation = useNavigation();
   const ActiveRailRender = rail.activeRailRender;
 
   return (
     <div className="lens-projects-rail lens-rail-root">
+      {/* New chat is always one click away regardless of rail state. */}
+      {!shouldShowBaseRailNav(rail.activeRailSlot, rail.activeProjectRailScope) && (
+        <div className="lens-rail-nav u-shrink-0 lens-rail-persistent-new-chat">
+          <PrimaryRailNav
+            ready={rail.ready}
+            onNewChat={() => rail.startNewChat(null)}
+            onSearch={rail.closePage}
+          />
+        </div>
+      )}
+
       {/* Inside a project the rail morphs: the scoped sections own the column
           (prototype keeps just the home affordance + project sections). */}
       {shouldShowBaseRailNav(rail.activeRailSlot, rail.activeProjectRailScope) && (
@@ -109,14 +122,22 @@ export function ProjectsRail({
           onGenerateSessionName={rail.handleGenerateSessionName}
           onMoveSessionToProject={rail.handleMoveSessionToProject}
           onOpenSession={rail.openSession}
-          onOpenProjectDashboard={(projectId) =>
+          onOpenProjectDashboard={(projectId) => {
             rail.openRailSurface(
               "lens.projects",
               "projects-dashboard",
               projectId ? { projectId } : {},
               { chrome: "main", slot: "main", title: "Projects" },
-            )
-          }
+            );
+            // record-only: self-realizes above; record so Back can reach it
+            // after Task 11 removes the observer. Only projectId is restorable.
+            navigation.record({
+              kind: "extension-surface",
+              extensionId: "lens.projects",
+              extensionSurfaceId: "projects-dashboard",
+              params: projectId ? { projectId } : {},
+            });
+          }}
           onRemoveSessionFromProject={rail.handleRemoveSessionFromProject}
           onRenameSession={rail.handleRenameSession}
           onStartNewChat={rail.startNewChat}
@@ -155,16 +176,22 @@ export function ProjectsRail({
           className="lens-rail-settings"
           onClick={
             rail.activeProjectRailScope
-              ? () =>
+              ? () => {
+                  const projectId = rail.activeProjectRailScope!.project.id;
                   rail.openRailSurface(
                     "lens.projects",
                     "projects-dashboard",
-                    {
-                      projectId: rail.activeProjectRailScope!.project.id,
-                      edit: "1",
-                    },
+                    { projectId, edit: "1" },
                     { chrome: "main", slot: "main", title: "Projects" },
-                  )
+                  );
+                  // record-only: edit param is not restorable; only projectId survives
+                  navigation.record({
+                    kind: "extension-surface",
+                    extensionId: "lens.projects",
+                    extensionSurfaceId: "projects-dashboard",
+                    params: { projectId },
+                  });
+                }
               : rail.openSettingsPage
           }
         >

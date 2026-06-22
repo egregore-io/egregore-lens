@@ -34,9 +34,7 @@ import {
   useLayoutCommands,
 } from "@/ui/workbench/contracts";
 import {
-  type AppPaneContributionId,
   type WorkbenchPane,
-  isAppPaneContributionId,
   resolvePaneContribution,
   surfaceIdsInTree,
 } from "@/ui/workbench/protocol";
@@ -48,10 +46,9 @@ import {
 import { HeaderNavigationControls } from "./header/HeaderNavigationControls";
 import { HeaderSideControls } from "./header/HeaderSideControls";
 import { MarketplaceHeaderControls } from "./header/MarketplaceHeaderControls";
-import {
-  useHeaderNavigation,
-  type HeaderNavExtensionSurface,
-} from "./header/useHeaderNavigation";
+import { useNavigation } from "@/stores/workbench/navigation/NavigationProvider";
+import { appPageFromContributionId, type AppPage } from "./header/appPage";
+import { appPageViewRef } from "@/stores/workbench/navigation/appPageViewRef";
 import { useSessionDetailsModal } from "./header/useSessionDetailsModal";
 import "./chrome.css";
 
@@ -62,26 +59,21 @@ import "./chrome.css";
 //
 //   [rail toggles]  Title  ⋯              ▶  [◆ model ▾]   ⌧  [side toggle?]
 const DEV_LANE_LABEL = import.meta.env.VITE_LENS_DEV_LABEL?.trim() ?? "";
-type AppPage = AppPaneContributionId;
 
 export function AppHeader() {
   const sessionChrome = useSessionChromePort();
   const {
     activeSessionMeta,
-    loadSession,
     sessionEpisode,
-    sessionId,
   } = sessionChrome;
   const profilePort = useProfilePort();
   const { activeProfile, profiles } = profilePort;
   const {
     activePane: activeWorkbenchPane,
-    closeActivePane,
-    openContributionPane,
   } = usePaneNavigation();
   const layout = useLayoutPort();
   const layoutCommands = useLayoutCommands(layout);
-  const { setSlotOpen, closeSideAndDockInstantly } = useLayoutMax();
+  const { setSlotOpen } = useLayoutMax();
 
   const leftRegion = layout.state.regions.left;
   const rightRegion = layout.state.regions.right;
@@ -168,55 +160,14 @@ export function AppHeader() {
   const sessionTitle =
     activeSessionMeta?.title?.trim() || "New conversation";
   const { openSessionDetails } = useSessionDetailsModal();
-  const openExtensionSurfaceForNav = useCallback(
-    (entry: HeaderNavExtensionSurface) => {
-      layout.openSurface({
-        kind: "extension",
-        placement: "tab",
-        regionAffinity: "main",
-        extensionId: entry.extensionId,
-        extensionSurfaceId: entry.extensionSurfaceId,
-        params: entry.params,
-        title: entry.title,
-      });
-    },
-    [layout],
-  );
-  const focusMainChatForNav = useCallback(() => {
-    // The follow-active main chat (no pinned session binding) is the surface
-    // session history entries refer to. Focus it rather than minting another.
-    const followActiveChat = Object.values(layout.state.surfaces).find(
-      (surface) =>
-        surface.kind === "chat" &&
-        surface.regionAffinity === "main" &&
-        !surface.sessionId,
-    );
-    if (followActiveChat) {
-      layout.focusSurface(followActiveChat.id);
-      return;
-    }
-    layout.openSurface({
-      kind: "chat",
-      placement: "tab",
-      regionAffinity: "main",
-      title: "Chat",
-    });
-  }, [layout]);
   const {
-    globalNav,
+    to: navigationTo,
+    canGoBack,
+    canGoForward,
+    back,
+    forward,
     marketplaceNav,
-    navigateGlobalHistory,
-  } = useHeaderNavigation({
-    activePage,
-    closePane: closeActivePane,
-    closeSideAndDockInstantly,
-    focusMainChat: focusMainChatForNav,
-    loadSession,
-    mainSurfaceKind: mainSurface?.kind ?? null,
-    openExtensionSurface: openExtensionSurfaceForNav,
-    openPane: openContributionPane,
-    sessionId,
-  });
+  } = useNavigation();
   const emitMarketplaceEvent = useCallback(
     (name: string, detail?: Record<string, unknown>) => {
       if (typeof window === "undefined") return;
@@ -230,9 +181,9 @@ export function AppHeader() {
 
   const navigateMarketplace = useCallback(
     (page: AppPage) => {
-      openContributionPane(page, { closable: true });
+      navigationTo(appPageViewRef(page));
     },
-    [openContributionPane],
+    [navigationTo],
   );
 
   const resetMarketplaceView = useCallback(() => {
@@ -300,10 +251,10 @@ export function AppHeader() {
           <div aria-hidden="true" className="lens-header-divider" />
           <div className="lens-header-edge-slot lens-header-edge-slot-start">
             <HeaderNavigationControls
-              canGoBack={globalNav.canGoBack}
-              canGoForward={globalNav.canGoForward}
-              onBack={() => navigateGlobalHistory(-1)}
-              onForward={() => navigateGlobalHistory(1)}
+              canGoBack={canGoBack}
+              canGoForward={canGoForward}
+              onBack={back}
+              onForward={forward}
               onToggleRail={onToggleRail}
               railOpen={railOpen}
             />
@@ -347,10 +298,10 @@ export function AppHeader() {
           >
             <div className="lens-header-edge-slot lens-header-edge-slot-start">
               <HeaderNavigationControls
-                canGoBack={globalNav.canGoBack}
-                canGoForward={globalNav.canGoForward}
-                onBack={() => navigateGlobalHistory(-1)}
-                onForward={() => navigateGlobalHistory(1)}
+                canGoBack={canGoBack}
+                canGoForward={canGoForward}
+                onBack={back}
+                onForward={forward}
                 onToggleRail={onToggleRail}
                 railOpen={railOpen}
               />
@@ -384,10 +335,10 @@ export function AppHeader() {
             (matching the panel boundary below). When closed, the section
             collapses to fit-content and the title hugs the nav buttons. */}
           <HeaderNavigationControls
-            canGoBack={globalNav.canGoBack}
-            canGoForward={globalNav.canGoForward}
-            onBack={() => navigateGlobalHistory(-1)}
-            onForward={() => navigateGlobalHistory(1)}
+            canGoBack={canGoBack}
+            canGoForward={canGoForward}
+            onBack={back}
+            onForward={forward}
             onToggleRail={onToggleRail}
             railOpen={railOpen}
           />
@@ -629,8 +580,3 @@ function preferredNumber(
   return null;
 }
 
-function appPageFromContributionId(
-  contributionId: string | null | undefined,
-): AppPage | null {
-  return isAppPaneContributionId(contributionId) ? contributionId : null;
-}

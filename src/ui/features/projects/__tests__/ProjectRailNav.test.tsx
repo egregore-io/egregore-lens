@@ -1,11 +1,13 @@
 // @vitest-environment jsdom
-import { describe, it, expect, vi } from "vitest";
-import { render, fireEvent } from "@testing-library/react";
+import { afterEach, describe, it, expect, vi } from "vitest";
+import { render, fireEvent, cleanup } from "@testing-library/react";
 import {
   ContributedSurfacesNavGroup,
   AgentsNavGroup,
   PrimaryRailNav,
 } from "../ProjectRailNav";
+
+afterEach(cleanup);
 
 describe("ContributedSurfacesNavGroup", () => {
   it("calls onToggle but NOT onOpenCatalog when the group header is clicked", () => {
@@ -23,9 +25,28 @@ describe("ContributedSurfacesNavGroup", () => {
         onOpenSurface={vi.fn()}
       />,
     );
-    fireEvent.click(getByRole("button", { name: /Extensions/i }));
+    // Exact match on "Extensions" so we don't hit the "Open Extensions" child.
+    fireEvent.click(getByRole("button", { name: "Extensions" }));
     expect(onToggle).toHaveBeenCalledOnce();
     expect(onOpenCatalog).not.toHaveBeenCalled();
+  });
+
+  it("calls onOpenCatalog when the Open Extensions child item is clicked", () => {
+    const onOpenCatalog = vi.fn();
+    const { getByRole } = render(
+      <ContributedSurfacesNavGroup
+        groupLabel="Extensions"
+        open={true}
+        active={false}
+        activeSurfaceKey={null}
+        surfaces={[]}
+        onToggle={vi.fn()}
+        onOpenCatalog={onOpenCatalog}
+        onOpenSurface={vi.fn()}
+      />,
+    );
+    fireEvent.click(getByRole("button", { name: "Open Extensions" }));
+    expect(onOpenCatalog).toHaveBeenCalledOnce();
   });
 });
 
@@ -45,9 +66,28 @@ describe("AgentsNavGroup", () => {
         onOpenScaffolds={vi.fn()}
       />,
     );
-    fireEvent.click(getByRole("button", { name: /Agents/i }));
+    // Exact match on "Agents" so we don't hit the "Open Agents" child.
+    fireEvent.click(getByRole("button", { name: "Agents" }));
     expect(onToggle).toHaveBeenCalledOnce();
     expect(onOpenAgents).not.toHaveBeenCalled();
+  });
+
+  it("calls onOpenAgents when the Open Agents child item is clicked", () => {
+    const onOpenAgents = vi.fn();
+    const { getByRole } = render(
+      <AgentsNavGroup
+        open={true}
+        active={false}
+        profilesActive={false}
+        scaffoldsActive={false}
+        onToggle={vi.fn()}
+        onOpenAgents={onOpenAgents}
+        onOpenProfiles={vi.fn()}
+        onOpenScaffolds={vi.fn()}
+      />,
+    );
+    fireEvent.click(getByRole("button", { name: "Open Agents" }));
+    expect(onOpenAgents).toHaveBeenCalledOnce();
   });
 });
 
@@ -57,7 +97,21 @@ describe("PrimaryRailNav — New chat wiring", () => {
     const { getByRole } = render(
       <PrimaryRailNav ready onNewChat={onNewChat} onSearch={vi.fn()} />,
     );
-    fireEvent.click(getByRole("button", { name: /New chat/i }));
+    const btn = getByRole("button", { name: "New chat" });
+    // Button is enabled (ready=true) and fires the callback.
+    expect((btn as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(btn);
     expect(onNewChat).toHaveBeenCalledOnce();
+  });
+
+  it("New chat button is disabled when ready=false", () => {
+    // PrimaryRailNav is rendered both in the base state and as a persistent
+    // header when a slot/scope is active. The disabled prop reflects readiness,
+    // not visibility — so we verify the disabled attribute is set when ready=false.
+    const { getByRole } = render(
+      <PrimaryRailNav ready={false} onNewChat={vi.fn()} onSearch={vi.fn()} />,
+    );
+    const btn = getByRole("button", { name: "New chat" });
+    expect((btn as HTMLButtonElement).disabled).toBe(true);
   });
 });

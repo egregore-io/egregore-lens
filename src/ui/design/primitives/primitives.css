@@ -149,6 +149,21 @@
     box-shadow: 0 0 0 1px var(--lens-border-focus);
   }
 
+  /* Electron draws the native date/time picker glyph dark even under
+     color-scheme: dark (verified by screenshot), leaving it near-invisible on
+     the inset surface. Invert to a light glyph; dim it below the value text so
+     the entered date stays primary, brighten on hover. */
+  .lens-input::-webkit-calendar-picker-indicator {
+    filter: invert(1);
+    opacity: 0.6;
+    cursor: pointer;
+    transition: opacity var(--lens-duration-fast) var(--lens-easing-standard);
+  }
+
+  .lens-input::-webkit-calendar-picker-indicator:hover {
+    opacity: 1;
+  }
+
   .lens-select {
     min-height: 32px;
     min-width: 0;
@@ -427,5 +442,56 @@
 
   .lens-text[data-tone="faint"] {
     color: var(--lens-text-faint);
+  }
+
+  .lens-skeleton {
+    display: block;
+    background: var(--lens-surface-muted, color-mix(in oklab, currentColor 8%, transparent));
+    border-radius: var(--lens-radius-sm);
+    position: relative;
+    overflow: hidden;
+  }
+
+  .lens-skeleton[data-radius="md"] { border-radius: var(--lens-radius-md); }
+  .lens-skeleton[data-radius="full"] { border-radius: var(--lens-radius-full); }
+
+  .lens-skeleton::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    transform: translateX(-100%);
+    background: linear-gradient(
+      90deg,
+      transparent,
+      var(--lens-surface-raised, color-mix(in oklab, currentColor 14%, transparent)),
+      transparent
+    );
+    animation: lens-skeleton-shimmer 1.4s var(--lens-easing-standard, ease-in-out) infinite;
+  }
+
+  @keyframes lens-skeleton-shimmer {
+    to {
+      transform: translateX(100%);
+    }
+  }
+
+  .lens-skeleton-list {
+    display: flex;
+    flex-direction: column;
+    gap: var(--lens-space-2);
+    padding: var(--lens-space-2);
+  }
+
+  .lens-skeleton-row {
+    display: flex;
+    align-items: center;
+    gap: var(--lens-space-2);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .lens-skeleton::after {
+      animation: none;
+      display: none;
+    }
   }
 }

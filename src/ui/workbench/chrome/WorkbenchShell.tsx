@@ -10,6 +10,7 @@ import { TitleBar } from "./TitleBar";
 import { useAppChromePort } from "@/stores/workbench/appChrome";
 import { DevInspector } from "@/ui/dev/DevInspector";
 import { SettingsProvider } from "@/stores/workbench/appChrome";
+import { NavigationProvider } from "@/stores/workbench/navigation/NavigationProvider";
 import { TiledWorkbench } from "@/ui/workbench";
 import {
   usePaneActivationEvents,
@@ -92,11 +93,13 @@ function WorkbenchShellContent({
     <LayoutStoreProvider>
       <LayoutMaxProvider>
         <SettingsProvider>
-          <WorkbenchShellFrame
-            activeProfileName={activeProfileName}
-            episode={episode}
-            sessionTitle={sessionTitle}
-          />
+          <NavigationProvider>
+            <WorkbenchShellFrame
+              activeProfileName={activeProfileName}
+              episode={episode}
+              sessionTitle={sessionTitle}
+            />
+          </NavigationProvider>
         </SettingsProvider>
       </LayoutMaxProvider>
     </LayoutStoreProvider>
@@ -144,6 +147,7 @@ function WorkbenchShellFrame({
         sessionId: target.id,
         title: target.title || "Chat",
       });
+      // secondary surface open — not main history
       void chat.selectSession(target.id);
       setFloatingChatTarget(null);
     },
@@ -159,6 +163,7 @@ function WorkbenchShellFrame({
         sessionId: target.id,
         title: target.title || "Chat",
       });
+      // secondary surface open — not main history
       void chat.selectSession(target.id);
       setFloatingChatTarget(null);
     },

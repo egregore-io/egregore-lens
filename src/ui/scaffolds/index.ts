@@ -18,10 +18,7 @@ import {
   Wrench,
   Plus,
 } from "lucide-react";
-import {
-  registerPaneContribution,
-  type SurfaceAssociation,
-} from "@/ui/workbench/protocol";
+import { registerPaneContribution } from "@/ui/workbench/protocol";
 import { ChatSurface } from "@/ui/features/chat/ChatSurface";
 import { AuxLaneSurface } from "@/ui/features/chat/AuxLaneSurface";
 import { ChatHeaderRightControls } from "@/ui/workbench/chrome/header/HeaderModelControls";
@@ -42,23 +39,6 @@ import { InternalNotesSurface } from "./internal_notes/InternalNotesSurface";
 import { ShellSurface } from "./shell/ShellSurface";
 import { TaskListSurface } from "./task_list/TaskListSurface";
 
-function scaffoldAssociation(
-  scaffoldKey: string,
-  direction: Extract<SurfaceAssociation, { type: "scaffold" }>["direction"] =
-    "bidirectional",
-): SurfaceAssociation {
-  return {
-    type: "scaffold",
-    scaffoldKey,
-    role: direction === "state"
-      ? "projector"
-      : direction === "control"
-        ? "controller"
-        : "context",
-    direction,
-  };
-}
-
 // Native panes.
 registerPaneContribution({
   id: "chat",
@@ -72,6 +52,7 @@ registerPaneContribution({
     pinned: true,
     slot: "main",
   },
+  headerInset: "under",
   HeaderRightControls: ChatHeaderRightControls,
   Render: ChatSurface,
 });
@@ -111,7 +92,6 @@ registerPaneContribution({
   kind: "native",
   title: "Explorer",
   Icon: FileDiff,
-  associations: [scaffoldAssociation("file_manager")],
   defaultPane: {
     active: true,
     kind: "explorer",
@@ -160,6 +140,7 @@ registerPaneContribution({
     kind: "extensions",
     slot: "main",
   },
+  headerInset: "offset",
   Render: ExtensionsPane,
 });
 
@@ -172,6 +153,7 @@ registerPaneContribution({
     kind: "agents",
     slot: "main",
   },
+  headerInset: "offset",
   Render: AgentsPane,
 });
 
@@ -184,6 +166,7 @@ registerPaneContribution({
     kind: "profiles",
     slot: "main",
   },
+  headerInset: "offset",
   Render: ProfilesPane,
 });
 
@@ -196,6 +179,7 @@ registerPaneContribution({
     kind: "scaffolds",
     slot: "main",
   },
+  headerInset: "offset",
   Render: ScaffoldsPane,
 });
 
@@ -208,6 +192,7 @@ registerPaneContribution({
     kind: "settings",
     slot: "main",
   },
+  headerInset: "offset",
   Render: SettingsPane,
 });
 
@@ -223,25 +208,26 @@ registerPaneContribution({
   Render: SettingsNavPane,
 });
 
-// Scaffold UI counterparts. Pane contribution id matches egregore scaffold name.
+// Native panes that READ egregore scaffold data (pane contribution id matches
+// the scaffold name). A scaffold is pure data these surfaces subscribe to via
+// useScaffoldState / useScaffoldPort — never a prerequisite for the pane to
+// mount. With no session bound yet, each renders its own empty state.
 registerPaneContribution({
   id: "file_manager",
-  kind: "scaffold",
+  kind: "native",
   title: "Files",
   Icon: Folder,
-  dualUse: true,
-  associations: [scaffoldAssociation("file_manager")],
   Render: FileManagerSurface,
 });
 
 registerPaneContribution({
   id: "internal_notes",
-  kind: "scaffold",
+  kind: "native",
   title: "Notes",
   Icon: NotebookText,
-  associations: [scaffoldAssociation("internal_notes")],
   defaultPane: {
     id: "pane-internal-notes",
+    kind: "scaffolds",
     open: true,
     order: 2,
     slot: "right",
@@ -251,11 +237,9 @@ registerPaneContribution({
 
 registerPaneContribution({
   id: "shell",
-  kind: "scaffold",
+  kind: "native",
   title: "Shell",
   Icon: SquareTerminal,
-  dualUse: true,
-  associations: [scaffoldAssociation("shell")],
   defaultPane: {
     active: true,
     kind: "shell",
@@ -268,9 +252,8 @@ registerPaneContribution({
 
 registerPaneContribution({
   id: "task_list",
-  kind: "scaffold",
+  kind: "native",
   title: "Tasks",
   Icon: ListTodo,
-  associations: [scaffoldAssociation("task_list")],
   Render: TaskListSurface,
 });

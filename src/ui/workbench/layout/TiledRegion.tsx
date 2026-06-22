@@ -68,6 +68,7 @@ export function TiledRegion({
         chrome={chrome}
         surface={surface}
         active={surface.id === activeSurfaceId}
+        regionId={renderContext.regionId}
         compactChrome={compactChrome}
         onFocus={() => port.focusSurface(surface.id)}
         onClose={() => port.closeSurface(surface.id)}

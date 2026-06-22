@@ -109,8 +109,9 @@
   }
 
   .lens-board-view-btn[data-active="true"] {
-    background: var(--lens-surface-selected);
+    background: color-mix(in srgb, var(--lens-accent) 20%, transparent);
     color: var(--lens-text-primary);
+    font-weight: 600;
   }
 
   .lens-board-view-btn[data-active="false"] {
@@ -206,6 +207,7 @@
 
   .lens-board-detail-aside {
     background: var(--lens-surface-subtle);
+    border-inline-start: 1px solid var(--lens-border-default);
   }
 
   .lens-board-detail-header {

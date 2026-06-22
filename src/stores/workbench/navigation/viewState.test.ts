@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { deriveViewState, type DeriveViewStateInput } from "./viewState";
+import { deriveViewState, deriveViewStateStrict, type DeriveViewStateInput } from "./viewState";
 import type { WorkbenchLayoutState, SurfaceInstance } from "@/ui/workbench/protocol/tiling";
 import type { ViewRef } from "./viewRef";
+import { makeLayoutWithMainSurface } from "./testFixtures";
 
 const surface = (over: Partial<SurfaceInstance>): SurfaceInstance => ({
   id: "s",
@@ -486,5 +487,35 @@ describe("deriveViewState", () => {
       kind: "extension-surface",
       params: { projectId: "p1" },
     });
+  });
+});
+
+describe("deriveViewStateStrict", () => {
+  it("throws when a main occupant cannot map to a ViewRef", () => {
+    // a main surface of an unmodeled kind → case 5 (null) today
+    const testLayout = makeLayoutWithMainSurface({ kind: "mystery" as never });
+    expect(() =>
+      deriveViewStateStrict({
+        layout: testLayout,
+        activeSessionId: null,
+        activeTakeoverViewId: null,
+        activePage: null,
+        marketplaceSubView: null,
+        paramPolicy: () => [],
+      }),
+    ).toThrow(/no navigable ViewRef/i);
+  });
+
+  it("returns the ref when the main occupant maps successfully", () => {
+    const testLayout = makeLayoutWithMainSurface({ kind: "chat" });
+    const ref = deriveViewStateStrict({
+      layout: testLayout,
+      activeSessionId: "sess-abc",
+      activeTakeoverViewId: null,
+      activePage: null,
+      marketplaceSubView: null,
+      paramPolicy: () => [],
+    });
+    expect(ref).toEqual({ kind: "session", sessionId: "sess-abc" });
   });
 });

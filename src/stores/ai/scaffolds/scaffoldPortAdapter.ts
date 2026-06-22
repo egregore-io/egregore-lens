@@ -1,4 +1,4 @@
-import { useEffect, useMemo } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import type {
   ScaffoldAssociation,
   ScaffoldInvocation,
@@ -17,6 +17,7 @@ import {
   useScaffoldStateStore,
   type ScaffoldStateRecord,
 } from "./scaffoldStateStore";
+import { SESSION_WILDCARD } from "./scaffoldReaderRefs";
 import type { ScaffoldPanelData } from "@/lib/types";
 
 export type ScaffoldPortInput = ScaffoldPortBinding | null | undefined;
@@ -24,24 +25,49 @@ export type ScaffoldPortInput = ScaffoldPortBinding | null | undefined;
 export function useScaffoldPort(input?: ScaffoldPortInput): ScaffoldPort {
   const session = useSessionStore();
   const scaffoldState = useScaffoldStateStore();
-  const { invoke, loadAll, records } = scaffoldState;
+  const { acquire, invoke, records } = scaffoldState;
   const activeSessionId = session.sessionId;
   const binding = useMemo(() => normalizeScaffoldPortInput(input), [input]);
-  const associations = useMemo<ScaffoldAssociation[]>(
-    () => [...binding.associations],
-    [binding.associations],
-  );
+  // Stabilize associations by content: if the serialized scaffold-key list is
+  // the same as last render, reuse the previous array reference. This prevents
+  // a cascade where a new capabilities object (same content) causes a new
+  // associations array → new sessionIds → acquire effect re-runs → load fires
+  // → scaffoldRecords changes → new capabilities → infinite loop.
+  const associationsKeyRef = useRef<string>("");
+  const stableAssociationsRef = useRef<ScaffoldAssociation[]>([]);
+  const rawAssociations = binding.associations;
+  const associationsKey = rawAssociations
+    .map((a) => `${a.sessionId ?? ""}:${a.scaffoldKey ?? ""}`)
+    .join("|");
+  if (associationsKey !== associationsKeyRef.current) {
+    associationsKeyRef.current = associationsKey;
+    stableAssociationsRef.current = [...rawAssociations];
+  }
+  const associations = stableAssociationsRef.current;
   const resolvedAssociations = useMemo(
     () => resolveScaffoldAssociations(associations, activeSessionId),
     [activeSessionId, associations],
   );
+  // Stabilize sessionIds by content: same IDs → same array reference so the
+  // acquire effect below does not re-run (releasing + re-acquiring readers)
+  // when nothing about the session set actually changed.
+  const sessionIdsKeyRef = useRef<string>("");
+  const stableSessionIdsRef = useRef<string[]>([]);
   const sessionIds = useMemo(
-    () =>
-      resolvedAssociations.length > 0
-        ? [...new Set(resolvedAssociations.map((association) => association.sessionId))]
-        : activeSessionId
-          ? [activeSessionId]
-          : [],
+    () => {
+      const next =
+        resolvedAssociations.length > 0
+          ? [...new Set(resolvedAssociations.map((association) => association.sessionId))]
+          : activeSessionId
+            ? [activeSessionId]
+            : [];
+      const key = next.join("|");
+      if (key !== sessionIdsKeyRef.current) {
+        sessionIdsKeyRef.current = key;
+        stableSessionIdsRef.current = next;
+      }
+      return stableSessionIdsRef.current;
+    },
     [activeSessionId, resolvedAssociations],
   );
   const scaffolds = useMemo<ScaffoldPanelData[]>(
@@ -53,11 +79,16 @@ export function useScaffoldPort(input?: ScaffoldPortInput): ScaffoldPort {
     [records, resolvedAssociations, sessionIds],
   );
 
+  // Acquire a live reader per bound session: a keyed surface follows just its
+  // scaffold, the all-scaffolds consumer follows the whole session (wildcard).
+  // Released on unmount so the scaffolds stop streaming once nothing reads them.
   useEffect(() => {
-    for (const sessionId of sessionIds) {
-      void loadAll(sessionId);
-    }
-  }, [loadAll, sessionIds]);
+    const watchedKey = binding.preferredScaffoldKey ?? SESSION_WILDCARD;
+    const releases = sessionIds.map((sessionId) => acquire(sessionId, watchedKey));
+    return () => {
+      for (const release of releases) release();
+    };
+  }, [acquire, binding.preferredScaffoldKey, sessionIds]);
 
   return useMemo<ScaffoldPort>(
     () => ({

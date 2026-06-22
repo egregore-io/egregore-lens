@@ -194,7 +194,7 @@
   }
 
   .lens-header-offset {
-    padding-top: var(--lens-header-height) !important;
+    padding-top: var(--lens-header-height);
   }
 
   .lens-app-header {

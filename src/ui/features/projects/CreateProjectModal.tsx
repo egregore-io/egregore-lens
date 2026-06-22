@@ -70,11 +70,6 @@ export function CreateProjectModal({ close }: OverlayRenderProps<"create-project
     <div
       className="lens-modal-overlay lens-create-project-overlay"
       role="presentation"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget && !submitting) {
-          close();
-        }
-      }}
     >
       <form
         role="dialog"

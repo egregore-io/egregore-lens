@@ -3,6 +3,7 @@ import {
   createPaneInputForContribution,
   defaultPaneIdForContribution,
   findActiveWorkbenchPane,
+  getPaneContribution,
   paneContributionIdForPane,
   type OpenPaneInput,
   type PaneParams,
@@ -82,10 +83,16 @@ export function usePaneNavigation(): PaneNavigation {
         // Native-surface contributions open as their own kind; everything
         // else rides the generic "page" surface with its contribution id.
         const kind = surfaceKindForContribution(contributionId) ?? "page";
+        // The contribution's declared header inset must ride the open so the
+        // frame offsets the page below the header; without it every native app
+        // page (settings, agents, profiles, scaffolds, extensions) renders
+        // UNDER the header — the overlap the conformance gate exists to stop.
+        const headerInset = getPaneContribution(contributionId)?.headerInset;
         layout.replaceRegionSurface("main", {
           closePolicy: "close-leaf",
           kind,
           title: input.title,
+          ...(headerInset !== undefined ? { headerInset } : {}),
           ...(kind === "page"
             ? { params: { contributionId, ...options.params } }
             : {}),

@@ -65,6 +65,7 @@ describe("buildExtensionSurfaceOpenInput — exclusive surfaces", () => {
           description: "A shared surface",
           preferredChrome: "main",
           preferredSlot: "main",
+          headerInset: "offset",
           regionClaim: "shared",
           Render: () => null,
         });
@@ -96,6 +97,7 @@ describe("buildExtensionSurfaceOpenInput — exclusive surfaces", () => {
           description: "No region claim",
           preferredChrome: "main",
           preferredSlot: "main",
+          headerInset: "offset",
           Render: () => null,
         });
       },

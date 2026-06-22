@@ -6,6 +6,12 @@ import type { AppPageId, MarketplaceSubViewRef, ViewRef } from "./viewRef";
  * view. Extracted from `useHeaderNavigation` so the per-kind routing — especially
  * that a takeover is RE-ACTIVATED (not deactivated) on entry — is unit-testable
  * without React.
+ *
+ * NOTE: `setRestoringView` has been removed.  With the observe-and-derive
+ * recorder deleted (Task 11), there is no recording that needs to be suppressed
+ * during a history materialization.  The explicit record-at-navigation hooks
+ * (Tasks 6–10) record EXACTLY when the user navigates — no mid-restore
+ * suppression is needed.
  */
 export type NavigationEffectDeps = {
   activateView(viewDefId: string, params: Record<string, string | number | boolean>): void;
@@ -20,10 +26,6 @@ export type NavigationEffectDeps = {
   }): void;
   openAppPage(page: AppPageId): void;
   closePane(): void;
-  /** Mark a history materialization in flight so the recording observer skips
-   * the views this restore opens (and their intermediate states) until the
-   * target ref is observed. Pass null to clear (e.g. a failed session load). */
-  setRestoringView(ref: ViewRef | null): void;
   restoreMarketplace(page: "profiles" | "scaffolds", subView: MarketplaceSubViewRef): void;
 };
 
@@ -31,19 +33,13 @@ export function createNavigationEffects(deps: NavigationEffectDeps): NavigationE
   return {
     deactivateView: (viewDefId) => deps.deactivateView(viewDefId),
     enterView: (ref: ViewRef, onError?: () => void) => {
-      // Suppress recording for EVERY kind while this restore materializes — the
-      // observer would otherwise append spurious entries (e.g. a marketplace
-      // restore briefly shows the default `catalog` sub-view before its event
-      // lands). The observer clears this marker once it observes the target ref.
-      deps.setRestoringView(ref);
       switch (ref.kind) {
         case "session":
           deps.closePane();
           deps.focusMainChat();
           void deps.loadSession(ref.sessionId).catch(() => {
-            // Session deleted/corrupt: clear the restore marker AND roll the
-            // history index back so Back/Forward don't operate from a failed entry.
-            deps.setRestoringView(null);
+            // Session deleted/corrupt: roll the history index back so
+            // Back/Forward don't operate from a failed entry.
             onError?.();
           });
           return;
@@ -67,6 +63,12 @@ export function createNavigationEffects(deps: NavigationEffectDeps): NavigationE
           // it with its original params — it does NOT deactivate it.
           deps.activateView(ref.viewDefId, ref.params);
           return;
+        default: {
+          const _exhaustive: never = ref;
+          throw new Error(
+            `navigationEffects: unhandled ViewRef kind ${JSON.stringify(_exhaustive)}`,
+          );
+        }
       }
     },
   };

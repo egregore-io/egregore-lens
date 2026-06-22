@@ -50,7 +50,7 @@ export function ContributedSurfacesNavGroup({
         className="lens-rail-collapse"
         data-open={open ? "true" : "false"}
       >
-        <div className="lens-rail-collapse-inner lens-rail-branch">
+        <div className="lens-rail-collapse-inner">
           {surfaces.map((surface) => {
             const Icon = surface.Icon;
             return (
@@ -125,7 +125,7 @@ export function AgentsNavGroup({
         className="lens-rail-collapse"
         data-open={open ? "true" : "false"}
       >
-        <div className="lens-rail-collapse-inner lens-rail-branch">
+        <div className="lens-rail-collapse-inner">
           <NavItem
             icon={<Sparkles className="lens-rail-icon" />}
             label="Profiles"

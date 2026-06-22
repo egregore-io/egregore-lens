@@ -637,4 +637,63 @@
     font-size: var(--lens-text-micro);
     color: var(--lens-text-muted);
   }
+
+  /* ── ProjectScopeBar.tsx ───────────────────────────────────────────── */
+
+  /* Quiet bottom row inside the composer shell, below ComposerInput. */
+  .lens-composer-scope-bar {
+    align-items: center;
+    padding: 0 var(--lens-space-1);
+    /* Hairline separator between input chrome and scope row */
+    border-top: var(--lens-border-width) solid
+      color-mix(in srgb, var(--lens-border-subtle) 35%, transparent);
+    padding-top: calc(var(--lens-space-1) / 2);
+  }
+
+  /* The chip itself reuses .lens-composer-chip for consistent height/padding.
+     Override to make it even quieter than the model chip — smaller text. */
+  .lens-composer-scope-chip {
+    gap: calc(var(--lens-space-1) * 1.5);
+    /* Don't let the project name push this chip too wide */
+    max-width: 240px;
+  }
+
+  .lens-composer-scope-icon {
+    width: calc(var(--lens-space-1) * 3);
+    height: calc(var(--lens-space-1) * 3);
+    flex-shrink: 0;
+    color: var(--lens-text-muted);
+    opacity: 0.7;
+  }
+
+  .lens-composer-scope-label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--lens-text-muted);
+    font-size: var(--lens-text-xs);
+    opacity: 0.85;
+  }
+
+  .lens-composer-scope-no-project {
+    color: var(--lens-text-muted);
+  }
+
+  .lens-composer-scope-menu {
+    min-width: 200px;
+  }
+
+  /* Active item callout — reuse data-active attr so it works without
+     a Radix "checked" variant (DropdownMenuItem has no checkbox). */
+  .lens-composer-scope-menu [data-active="true"] {
+    font-weight: 500;
+    color: var(--lens-text-primary);
+  }
+
+  /* Reduced-motion: suppress all composer transitions */
+  @media (prefers-reduced-motion: reduce) {
+    .lens-composer-scope-icon {
+      transition: none;
+    }
+  }
 }

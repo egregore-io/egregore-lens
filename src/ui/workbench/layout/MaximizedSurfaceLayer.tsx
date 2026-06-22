@@ -36,6 +36,7 @@ export function MaximizedSurfaceLayer({
         chrome={regionChrome}
         surface={surface}
         active
+        regionId={maximized.regionId}
         compactChrome={maximized.regionId === "right"}
         onFocus={() => port.focusSurface(surface.id)}
         onClose={() => port.restoreMaximizedSurface()}

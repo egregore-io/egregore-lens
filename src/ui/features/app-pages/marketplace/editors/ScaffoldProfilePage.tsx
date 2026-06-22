@@ -3,7 +3,6 @@ import {
   useState,
 } from "react";
 import {
-  ChevronDown,
   ChevronRight,
   Loader2,
   Search,
@@ -242,14 +241,6 @@ export function ScaffoldProfilePage({
             className="lens-market-search-input"
           />
         </div>
-        <Button variant="secondary" className="lens-market-filter-btn">
-          Built in
-          <ChevronDown className="lens-market-filter-icon" />
-        </Button>
-        <Button variant="secondary" className="lens-market-filter-btn">
-          All
-          <ChevronDown className="lens-market-filter-icon" />
-        </Button>
       </div>
 
       <CatalogSection title="Available builtins">

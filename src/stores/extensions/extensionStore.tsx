@@ -88,6 +88,14 @@ export function buildExtensionSurfaceOpenInput(
     params,
     placement: "tab",
     regionAffinity: regionAffinity ?? match.surface.preferredSlot,
+    // The surface's declared header inset travels with every open so the frame
+    // can apply the offset structurally. Without this the SurfaceInstance never
+    // learns it occupies "offset" and a main extension surface (e.g. the
+    // projects dashboard) renders UNDER the header — the bug this gate exists
+    // to prevent. The conformance gate guarantees match.surface declares it.
+    ...(match.surface.headerInset !== undefined
+      ? { headerInset: match.surface.headerInset }
+      : {}),
     // The surface's declared claim travels with every open, so callers
     // never need to know whether it owns its panel.
     ...(isExclusive ? { regionClaim: "exclusive" as const } : {}),

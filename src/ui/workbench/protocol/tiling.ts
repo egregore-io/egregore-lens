@@ -89,6 +89,12 @@ export type SurfaceInstance = {
    * or is part of a takeover view. Threaded from SurfaceOpenInput through
    * materializeSurface so frames can render the exit control. */
   exit?: RegionExit;
+  /**
+   * Threaded from the surface contribution at materialization time. The frame
+   * reads this to decide whether to apply the header-offset inset to the body
+   * wrapper. Absent for non-main surfaces (no-op).
+   */
+  headerInset?: "offset" | "under";
 };
 
 export type TileDirection = "row" | "column";
@@ -209,6 +215,9 @@ export type SurfaceOpenInput = {
    * carries a locked close policy. Required in the final gate (Task 5);
    * additive/optional in Task 1. */
   exit?: RegionExit;
+  /** Threaded from the contribution at open time. The frame uses this to apply
+   * the header-offset inset. Absent for non-main surfaces. */
+  headerInset?: "offset" | "under";
 };
 
 /**

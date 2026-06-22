@@ -1,12 +1,8 @@
 import {
-  ChevronDown,
   Search,
   Wrench,
 } from "lucide-react";
-import {
-  Button,
-  Input,
-} from "@/ui/design/primitives";
+import { Input } from "@/ui/design/primitives";
 import type { ScaffoldInfo } from "@/lib/types";
 import type { ScaffoldSchema } from "@/ports";
 import type { listPaneContributions } from "@/ui/workbench/protocol";
@@ -52,14 +48,6 @@ export function ScaffoldsMarketplace({
             className="lens-market-search-input"
           />
         </div>
-        <Button variant="secondary" className="lens-market-filter-btn">
-          Built in
-          <ChevronDown className="lens-market-filter-icon" />
-        </Button>
-        <Button variant="secondary" className="lens-market-filter-btn">
-          All
-          <ChevronDown className="lens-market-filter-icon" />
-        </Button>
       </div>
 
       <CatalogSection title="Builtins">

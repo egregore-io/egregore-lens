@@ -430,17 +430,6 @@
     padding-left: 36px;
   }
 
-  .lens-market-filter-btn {
-    height: 36px;
-    /* gap-1.5 = 6px */
-    gap: calc(var(--lens-space-1) * 1.5);
-  }
-
-  .lens-market-filter-icon {
-    width: 14px;
-    height: 14px;
-  }
-
   /* ------------------------------------------------------------------ */
   /* MarketplaceScaffoldViews — CatalogRow toggle icon                  */
   /* ------------------------------------------------------------------ */

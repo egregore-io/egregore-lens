@@ -2,6 +2,10 @@ import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import process from "node:process";
+import {
+  lensPythonPathEnv,
+  resolvePactreeRustPath,
+} from "./tauri-dev-support.mjs";
 
 const root = process.cwd();
 const requestedPort = Number(process.env.LENS_DEV_PORT || 1421);
@@ -9,6 +13,7 @@ const tauriBin =
   process.platform === "win32"
     ? path.join(root, "node_modules", ".bin", "tauri.cmd")
     : path.join(root, "node_modules", ".bin", "tauri");
+const cargoRunner = path.join(root, "scripts", "cargo-with-pactree-config.mjs");
 const pythonLibPath =
   process.env.LENS_PYTHON_LIB ||
   path.join(
@@ -79,6 +84,7 @@ const port = await findDevPort(requestedPort);
 const url = devUrlFor(port);
 const lensPython = resolveLensPython();
 const venv = venvForPython(lensPython);
+const pactreePath = resolvePactreeRustPath(root);
 const existingLdPath = process.env.LD_LIBRARY_PATH || "";
 const ldPath =
   pythonLibPath && fs.existsSync(pythonLibPath)
@@ -99,16 +105,26 @@ const env = {
   LENS_VITE_USE_POLLING: process.env.LENS_VITE_USE_POLLING || "1",
   LENS_DEV_PORT: String(port),
   VIRTUAL_ENV: venv,
+  LENS_RESOLVED_PACTREE_RUST_PATH: pactreePath,
+  ...lensPythonPathEnv(root),
   ...(ldPath ? { LD_LIBRARY_PATH: ldPath } : {}),
   ...(lensPython ? { LENS_PYTHON: lensPython } : {}),
 };
 
 console.log(`[tauri-dev] using ${url}`);
 console.log(`[tauri-dev] VIRTUAL_ENV=${venv}`);
+console.log(`[tauri-dev] pactree=${pactreePath}`);
 
 const child = spawn(
   tauriBin,
-  ["dev", "--config", config, ...process.argv.slice(2)],
+  [
+    "dev",
+    "--runner",
+    cargoRunner,
+    "--config",
+    config,
+    ...process.argv.slice(2),
+  ],
   {
     cwd: root,
     stdio: "inherit",

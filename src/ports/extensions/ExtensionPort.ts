@@ -104,6 +104,14 @@ export type ExtensionSurfaceContribution = {
    * params (the default is the safe choice).
    */
   restorableParams?: readonly string[];
+  /**
+   * Header inset declaration for surfaces that land in the main region.
+   * "offset" — the frame reserves header height (padding-top = --lens-header-height).
+   * "under"  — full-bleed; the surface intentionally paints under the header (chat).
+   * Required when preferredSlot is "main"; the conformance gate throws at registration
+   * if omitted for a main-slot surface.
+   */
+  headerInset?: "offset" | "under";
   Render: ComponentType<ExtensionSurfaceRenderProps>;
 };
 

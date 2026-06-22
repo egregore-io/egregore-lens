@@ -4,7 +4,6 @@ import { ArrowLeft, Archive, FileSearch, FlaskConical, Palette } from "lucide-re
 import { cn } from "@/lib/utils";
 import { Button } from "@/ui/design/primitives";
 import { useSettings } from "@/stores/workbench/appChrome";
-import { headerOffsetClassName } from "@/ui/workbench/contracts";
 import { AppearancePage } from "./settings/AppearancePage";
 import { ArchivedChatsPage } from "./settings/ArchivedChatsPage";
 import { ContextExplorerSettingsPage, ExperimentalPage } from "./settings/SettingsPanels";
@@ -32,7 +31,6 @@ export function SettingsRailPane() {
     <div
       className={cn(
         "lens-settings-page",
-        headerOffsetClassName(),
         "lens-page-root",
       )}
       style={{ height: "100%" }}
@@ -48,7 +46,6 @@ export function SettingsContentPane() {
     <div
       className={cn(
         "lens-settings-page",
-        headerOffsetClassName(),
         "lens-page-root",
       )}
       style={{ height: "100%" }}

@@ -1,5 +1,7 @@
 """Phase 0 gate: CommandService registration is construction; no egregore needed."""
 
+import types
+
 import pytest
 
 from lens.runtime import command as cmd
@@ -65,6 +67,32 @@ def test_ipc_signature_normalizes_body_param(monkeypatch):
     wrapped = cmd._REGISTRY["q.run"]
     params = list(wrapped.__signature__.parameters)
     assert "body" in params and "payload" not in params and "app_handle" in params
+
+
+def test_ipc_signature_resolves_app_handle_from_pytauri(monkeypatch):
+    monkeypatch.setattr(cmd, "_REGISTRY", {})
+    fake_pytauri = types.ModuleType("pytauri")
+    fake_pytauri.AppHandle = object
+    monkeypatch.setitem(__import__("sys").modules, "pytauri", fake_pytauri)
+
+    class T(cmd.CommandService):
+        name = "t"
+
+        @cmd.register_command
+        async def ping(self, app_handle: "AppHandle"):
+            return None
+
+    T()
+    wrapped = cmd._REGISTRY["t.ping"]
+    assert wrapped.__signature__.parameters["app_handle"].annotation is object
+
+
+def test_resolve_annotation_handles_future_quoted_app_handle(monkeypatch):
+    fake_pytauri = types.ModuleType("pytauri")
+    fake_pytauri.AppHandle = object
+    monkeypatch.setitem(__import__("sys").modules, "pytauri", fake_pytauri)
+
+    assert cmd._resolve_annotation("'AppHandle'", {}) is object
 
 
 def test_wrapper_jsonables_plain_results(monkeypatch):

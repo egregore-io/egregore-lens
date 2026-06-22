@@ -229,4 +229,20 @@ def _ipc_signature_for_impl(impl: Callable, wire: str) -> tuple[inspect.Signatur
 def _resolve_annotation(annotation: Any, globals_ns: dict[str, Any]) -> Any:
     if not isinstance(annotation, str):
         return annotation
-    return globals_ns.get(annotation, annotation)
+    normalized = annotation.strip()
+    if (
+        len(normalized) >= 2
+        and normalized[0] == normalized[-1]
+        and normalized[0] in {"'", '"'}
+    ):
+        normalized = normalized[1:-1]
+    if normalized == "AppHandle":
+        if "AppHandle" in globals_ns:
+            return globals_ns["AppHandle"]
+        try:
+            from pytauri import AppHandle
+
+            return AppHandle
+        except (ImportError, RuntimeError):
+            return annotation
+    return globals_ns.get(normalized, annotation)

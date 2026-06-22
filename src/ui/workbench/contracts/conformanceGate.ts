@@ -10,8 +10,43 @@
  *
  * Throws with a precise message so contributors know exactly what to fix.
  */
+import type { ExtensionSurfaceContribution } from "@/ports/extensions/ExtensionPort";
 import type { SurfaceOpenInput } from "../protocol/tiling";
+import type { PaneContribution } from "../protocol/paneContributions";
 import type { WorkbenchViewDefinition } from "../protocol/views";
+
+type MainSurfaceContribution = ExtensionSurfaceContribution | PaneContribution;
+
+function isExtensionSurface(
+  c: MainSurfaceContribution,
+): c is ExtensionSurfaceContribution {
+  return "preferredSlot" in c;
+}
+
+/**
+ * Assert that a surface contribution that occupies the main region declares
+ * headerInset: "offset" | "under". Non-main contributions are always allowed.
+ *
+ * Call this inside registerPaneContribution (for native panes) and inside the
+ * extension surface registry's register() implementation (for extension surfaces).
+ */
+export function assertSurfaceDeclaresHeaderInset(
+  contribution: MainSurfaceContribution,
+): void {
+  const id = contribution.id;
+  const occupiesMain = isExtensionSurface(contribution)
+    ? contribution.preferredSlot === "main"
+    : contribution.defaultPane?.slot === "main";
+
+  if (!occupiesMain) return;
+  if (contribution.headerInset !== undefined) return;
+
+  throw new Error(
+    `conformanceGate: surface "${id}" occupies main but does not declare` +
+      ` headerInset: "offset" | "under".` +
+      ` Add headerInset to the surface contribution registration.`,
+  );
+}
 
 /**
  * Assert that a SurfaceOpenInput carrying regionClaim:"exclusive" also carries

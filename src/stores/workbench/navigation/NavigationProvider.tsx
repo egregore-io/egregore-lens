@@ -151,7 +151,16 @@ export function NavigationProvider({ children }: { children: ReactNode }) {
         deactivateView: (viewDefId) => requestWorkbenchViewDeactivation(viewDefId),
         focusMainChat: () => focusMainChat(layout),
         loadSession: sessionChrome.loadSession,
-        openExtensionSurface: (entry) =>
+        openExtensionSurface: (entry) => {
+          // Resolve the surface's declared header inset from the registry so the
+          // frame offsets it below the header. This inline open bypasses
+          // buildExtensionSurfaceOpenInput, so without carrying headerInset a
+          // main extension surface (e.g. the projects dashboard) renders UNDER
+          // the header — the exact overlap the conformance gate exists to stop.
+          const headerInset = getExtensionSurface(
+            entry.extensionId,
+            entry.extensionSurfaceId,
+          )?.surface.headerInset;
           layout.openSurface({
             kind: "extension",
             placement: "tab",
@@ -160,7 +169,9 @@ export function NavigationProvider({ children }: { children: ReactNode }) {
             extensionSurfaceId: entry.extensionSurfaceId,
             params: entry.params,
             title: entry.title,
-          }),
+            ...(headerInset !== undefined ? { headerInset } : {}),
+          });
+        },
         openAppPage: (page) => {
           panes.openContributionPane(page, { closable: true });
         },

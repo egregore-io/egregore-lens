@@ -21,7 +21,6 @@ import { Button } from "@/ui/design/primitives";
 import {
   CodeMirrorViewer,
   createExtensionStorage,
-  exitProjectCodingMode,
   getProject,
   listProjectDocs,
   readWorkspaceFile,
@@ -31,10 +30,8 @@ import {
   type ProjectDoc,
   type ProjectDocSummary,
   type ProjectResource,
-  PROJECT_CODING_WORKBENCH_VIEW_ID,
   writeProjectDoc,
 } from "@/ui/extensions/host";
-import { requestWorkbenchViewDeactivation } from "@/ui/workbench/routing";
 import {
   codingAgentTabLabel,
   codingFileIsPreviewOnly,
@@ -595,11 +592,6 @@ export function ProjectCodingSurface({
     ],
   );
 
-  const exit = () => {
-    if (sessionId) exitProjectCodingMode(sessionId);
-    requestWorkbenchViewDeactivation(PROJECT_CODING_WORKBENCH_VIEW_ID);
-  };
-
   const selectFileTab = useCallback(
     (path: string) => {
       setConflict("");
@@ -753,10 +745,6 @@ export function ProjectCodingSurface({
         <div className="lens-project-coding-session lens-project-coding-truncate">
           {sessionTitle}
         </div>
-        <Button size="sm" variant="outline" onClick={exit}>
-          <X className="lens-projects-button-icon" />
-          Exit
-        </Button>
       </header>
       <main className="lens-project-coding-grid">
         <section className="lens-project-coding-pane" data-pane="editor">

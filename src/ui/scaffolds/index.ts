@@ -52,6 +52,7 @@ registerPaneContribution({
     pinned: true,
     slot: "main",
   },
+  headerInset: "under",
   HeaderRightControls: ChatHeaderRightControls,
   Render: ChatSurface,
 });
@@ -139,6 +140,7 @@ registerPaneContribution({
     kind: "extensions",
     slot: "main",
   },
+  headerInset: "offset",
   Render: ExtensionsPane,
 });
 
@@ -151,6 +153,7 @@ registerPaneContribution({
     kind: "agents",
     slot: "main",
   },
+  headerInset: "offset",
   Render: AgentsPane,
 });
 
@@ -163,6 +166,7 @@ registerPaneContribution({
     kind: "profiles",
     slot: "main",
   },
+  headerInset: "offset",
   Render: ProfilesPane,
 });
 
@@ -175,6 +179,7 @@ registerPaneContribution({
     kind: "scaffolds",
     slot: "main",
   },
+  headerInset: "offset",
   Render: ScaffoldsPane,
 });
 
@@ -187,6 +192,7 @@ registerPaneContribution({
     kind: "settings",
     slot: "main",
   },
+  headerInset: "offset",
   Render: SettingsPane,
 });
 

@@ -38,6 +38,7 @@ describe("extension pane contributions", () => {
           description: "Assistant surface",
           preferredChrome: "main",
           preferredSlot: "main",
+          headerInset: "offset",
           Render: ({ chat, contract }) => (
             <div
               data-chat-addons={
@@ -139,6 +140,7 @@ describe("extension pane contributions", () => {
           description: "Compatibility surface",
           preferredChrome: "main",
           preferredSlot: "main",
+          headerInset: "offset",
           Render: ({ contract, pane, updateParams }) => (
             <div
               data-can-update={

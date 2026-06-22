@@ -203,7 +203,7 @@ export function applyAppearanceSettings(settings: AppearanceSettings): void {
     "appearance",
     `apply mode=${settings.themeMode} resolved=${resolved.themeMode} ` +
       `bg=${resolved.background} fg=${resolved.foreground} ` +
-      `palette=${isDefaultDarkTheme(resolved) ? "default-dark" : "derived"}`,
+      `palette=${usesCuratedDarkPalette(resolved) ? "curated-dark" : "derived"}`,
   );
 
   root.dataset.theme = resolved.themeMode;
@@ -344,46 +344,69 @@ function pickPreset(settings: AppearanceSettings): AppearancePreset["settings"] 
   };
 }
 
-function resolveAppearancePalette(settings: AppearanceSettings): AppearancePalette {
-  if (isDefaultDarkTheme(settings)) return DEFAULT_DARK_THEME.palette;
+/**
+ * The hand-tuned dark palette is used verbatim when the COLOR inputs the
+ * derivation consumes are unchanged (see usesCuratedDarkPalette). Otherwise the
+ * palette is derived from background/foreground/contrast — calibrated so that
+ * the default dark inputs reproduce the curated hexes, making the boundary
+ * continuous instead of a visible grey cliff: nudging one setting shifts the
+ * surfaces slightly, it does not jump to a different-looking grey set.
+ */
+export function resolveAppearancePalette(
+  settings: AppearanceSettings,
+): AppearancePalette {
+  if (usesCuratedDarkPalette(settings)) return DEFAULT_DARK_THEME.palette;
 
   const contrast = clamp(settings.contrast, 0, 100);
-  const surfaceMix = Math.round(3 + contrast * 0.055);
-  const softMix = Math.round(6 + contrast * 0.085);
-  const liftMix = Math.round(9 + contrast * 0.12);
-  const borderMix = Math.round(12 + contrast * 0.12);
+  const bg = settings.background;
+  const fg = settings.foreground;
+  // Mix knobs anchored so that at the default dark contrast (60) each channel
+  // equals its curated hex: base #0a0a0a, soft #121212, raised #161616,
+  // lift #1c1c1c, and border #2c2c2c / 0.04 / 0.08 / 0.16.
+  const baseMix = Math.round(1 + contrast * 0.05); // 60 -> 4
+  const softMix = Math.round(2 + contrast * 0.085); // 60 -> 7
+  const raisedMix = Math.round(3 + contrast * 0.095); // 60 -> 9
+  const liftMix = Math.round(3 + contrast * 0.13); // 60 -> 11
+  const borderMix = Math.round(3 + contrast * 0.1); // 60 -> 9
 
   return {
-    bgPrimary: settings.background,
-    bgSecondary: mix(settings.background, settings.foreground, surfaceMix),
-    bgTertiary: mix(settings.background, settings.foreground, softMix),
-    bgHover: mix(settings.background, settings.foreground, liftMix),
-    bgActive: fade(settings.foreground, Math.max(6, liftMix - 6)),
-    surfaceRaised: mix(settings.background, settings.foreground, softMix),
-    surfaceInset: mix(settings.background, settings.foreground, 1),
-    surfacePanel: mix(settings.background, settings.foreground, surfaceMix + 2),
-    surfacePanelAlt: mix(settings.background, settings.foreground, surfaceMix + 4),
-    surfaceControl: mix(settings.background, settings.foreground, surfaceMix),
-    surfaceControlHover: mix(settings.background, settings.foreground, liftMix),
-    surfaceSubtle: mix(settings.background, settings.foreground, surfaceMix + 1),
-    surfaceMuted: mix(settings.background, settings.foreground, liftMix + 4),
-    surfaceSelected: mix(settings.background, settings.foreground, liftMix + 8),
-    surfaceHoverStrong: mix(settings.background, settings.foreground, liftMix + 6),
-    textPrimary: settings.foreground,
-    textSecondary: mix(settings.background, settings.foreground, 92),
-    textMuted: mix(settings.background, settings.foreground, 55),
-    textFaint: fade(settings.foreground, 45),
-    borderSubtle: fade(settings.foreground, Math.max(4, borderMix - 10)),
-    borderDefault: fade(settings.foreground, Math.max(8, borderMix - 6)),
-    borderStrong: mix(settings.background, settings.foreground, borderMix + 8),
-    borderFocus: fade(settings.foreground, Math.max(16, borderMix)),
+    bgPrimary: bg,
+    bgSecondary: mix(bg, fg, baseMix),
+    bgTertiary: mix(bg, fg, softMix),
+    bgHover: mix(bg, fg, liftMix),
+    bgActive: fade(fg, Math.max(6, liftMix - 5)),
+    surfaceRaised: mix(bg, fg, raisedMix),
+    surfaceInset: mix(bg, fg, Math.max(1, baseMix - 2)),
+    surfacePanel: mix(bg, fg, baseMix),
+    surfacePanelAlt: mix(bg, fg, softMix),
+    surfaceControl: mix(bg, fg, baseMix),
+    surfaceControlHover: mix(bg, fg, liftMix),
+    surfaceSubtle: mix(bg, fg, softMix),
+    surfaceMuted: mix(bg, fg, liftMix),
+    surfaceSelected: fade(fg, Math.max(6, liftMix - 5)),
+    surfaceHoverStrong: mix(bg, fg, liftMix),
+    textPrimary: fg,
+    textSecondary: mix(bg, fg, 92),
+    textMuted: mix(bg, fg, 56),
+    textFaint: fade(fg, 45),
+    borderSubtle: fade(fg, Math.max(4, borderMix - 5)),
+    borderDefault: fade(fg, Math.max(8, borderMix - 1)),
+    borderStrong: mix(bg, fg, borderMix + 8),
+    borderFocus: fade(fg, Math.max(16, borderMix + 7)),
   };
 }
 
-function isDefaultDarkTheme(settings: AppearanceSettings): boolean {
+/**
+ * True when the palette derivation's COLOR inputs match the default dark theme.
+ * Gates on dark mode + background/foreground/contrast ONLY — the exact set the
+ * derivation reads. Accent, fonts, sidebar translucency, and chat width are
+ * excluded on purpose: none feed a surface/border/text channel, so customizing
+ * them (a custom accent is the most common case) keeps the curated palette
+ * instead of flipping the whole UI into the derived greys.
+ */
+export function usesCuratedDarkPalette(settings: AppearanceSettings): boolean {
   return (
     settings.themeMode === "dark" &&
-    settings.accent === DEFAULT_DARK_THEME.accent &&
     settings.background === DEFAULT_DARK_THEME.background &&
     settings.foreground === DEFAULT_DARK_THEME.foreground &&
     settings.contrast === DEFAULT_DARK_THEME.contrast

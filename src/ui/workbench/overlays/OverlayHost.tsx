@@ -100,6 +100,7 @@ export function OverlayHost() {
           <div
             className="lens-overlay-band"
             data-band={instance.band}
+            data-overlay-kind={instance.ref.kind}
             onMouseDown={
               dismissal?.backdrop
                 ? (event) => {

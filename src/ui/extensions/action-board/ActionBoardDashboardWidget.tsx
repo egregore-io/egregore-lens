@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { ListTodo } from "lucide-react";
 import { updateActionItem, useOpenExtensionSurface } from "@/ui/extensions/host";
+import { useNavigation } from "@/stores/workbench/navigation/NavigationProvider";
 import type {
   ExtensionHost,
   PersistedActionItem,
@@ -44,12 +45,21 @@ function ActionsWidget({
     });
   };
   const openExtensionSurface = useOpenExtensionSurface();
+  const navigation = useNavigation();
   // "Open in Action Board" means exactly that: the board takes main and
   // reveals its detail companion itself (detail=1). The detail panel never
   // appears over the dashboard.
   const openDetail = (item: PersistedActionItem) => {
     writeSelectedActionId(item.id);
     openExtensionSurface("lens.action-board", "action-board", { detail: "1" });
+    // record-only: self-realizes above. "detail" is a transient command param
+    // (not in restorableParams), so params is {} after filtering.
+    navigation.record({
+      kind: "extension-surface",
+      extensionId: "lens.action-board",
+      extensionSurfaceId: "action-board",
+      params: {},
+    });
   };
   const open = actions
     .filter((item) => item.status !== "done" && item.status !== "cancelled")

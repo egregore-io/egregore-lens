@@ -10,7 +10,7 @@ describe("pane contribution scaffold associations", () => {
   it("copies declared scaffold associations into pane defaults", () => {
     const contribution: PaneContribution = {
       id: "phase6-scaffold-pane",
-      kind: "scaffold",
+      kind: "native",
       title: "Phase 6 Scaffold",
       associations: [
         {

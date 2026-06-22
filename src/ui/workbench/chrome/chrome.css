@@ -263,9 +263,10 @@
   /* Command palette (CommandPalette.tsx)                                */
   /* ------------------------------------------------------------------ */
 
-  .lens-shell-palette-overlay {
-    position: fixed;
-    inset: 0;
+  /* Scrim + centering layout for the command-palette band.
+     OverlayHost stamps data-overlay-kind on the .lens-overlay-band wrapper so
+     we can style it without a dedicated wrapper element inside the component. */
+  .lens-overlay-band[data-overlay-kind="command-palette"] {
     display: flex;
     align-items: flex-start;
     justify-content: center;

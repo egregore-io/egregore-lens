@@ -37,11 +37,11 @@ describe("overlayRegistry dismissal config", () => {
 
   it("registerOverlay stores dismissal.escape=true and retrieves it", () => {
     const FakeComp = vi.fn((_: OverlayRenderProps<"command-palette">) => null);
-    registerOverlay("command-palette", FakeComp, { escape: true, backdrop: false });
+    registerOverlay("command-palette", FakeComp, { escape: true, backdrop: true });
     const d = getDismissal("command-palette");
     expect(d).not.toBeNull();
     expect(d?.escape).toBe(true);
-    expect(d?.backdrop).toBe(false);
+    expect(d?.backdrop).toBe(true);
   });
 
   it("registerOverlay stores dismissal.backdrop=true and retrieves it", () => {
@@ -72,11 +72,12 @@ describe("overlayRegistry dismissal config", () => {
 });
 
 describe("default overlays have dismissal config set", () => {
-  it("command-palette is registered with escape=true", () => {
+  it("command-palette is registered with escape=true and backdrop=true", () => {
     registerDefaultOverlays();
     const d = getDismissal("command-palette");
     expect(d).not.toBeNull();
     expect(d?.escape).toBe(true);
+    expect(d?.backdrop).toBe(true);
   });
 
   it("session-details is registered with escape=true and backdrop=true", () => {
@@ -150,5 +151,63 @@ describe("backdrop scrim-only guard", () => {
     const button = { tagName: "BUTTON" };
     handler({ target: button, currentTarget: scrim });
     expect(close).not.toHaveBeenCalled();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Dismissal authority — OverlayHost is the single source of truth (Codex c_7550ee)
+// ---------------------------------------------------------------------------
+//
+// These tests assert the registry-level invariant: all three default overlays
+// delegate backdrop and escape dismissal to OverlayHost exclusively.
+// They also verify that the `data-overlay-kind` attribute approach used by
+// OverlayHost to style the command-palette band is coherent with the registry.
+
+describe("dismissal authority: host is the single source of truth", () => {
+  it("all default overlays have both escape and backdrop wired through the registry", () => {
+    registerDefaultOverlays();
+    const kinds = ["command-palette", "create-project", "session-details"] as const;
+    for (const kind of kinds) {
+      const d = getDismissal(kind);
+      expect(d, `${kind} must have a dismissal config`).not.toBeNull();
+      // Every default overlay declares its escape behavior explicitly.
+      expect(typeof d?.escape, `${kind}.escape must be boolean`).toBe("boolean");
+      expect(typeof d?.backdrop, `${kind}.backdrop must be boolean`).toBe("boolean");
+    }
+  });
+
+  it("command-palette has backdrop=true so OverlayHost's band handles outside-click", () => {
+    registerDefaultOverlays();
+    // command-palette previously had backdrop:false and a duplicate onPointerDown
+    // handler. Now backdrop:true and the component carries no self-dismiss path.
+    expect(getDismissal("command-palette")?.backdrop).toBe(true);
+  });
+
+  it("the host backdrop handler fires when the band is the direct event target", () => {
+    // Simulates a click that lands precisely on .lens-overlay-band (no children
+    // intercepted it). This is the only case where close() must fire.
+    const close = vi.fn();
+    const band = { className: "lens-overlay-band", dataset: { overlayKind: "command-palette" } };
+    const handler = makeBackdropHandler(close);
+    handler({ target: band, currentTarget: band });
+    expect(close).toHaveBeenCalledTimes(1);
+  });
+
+  it("the host backdrop handler does NOT fire when a child panel is the event target", () => {
+    // Simulates a click inside a modal panel that bubbles to the band.
+    const close = vi.fn();
+    const band = { className: "lens-overlay-band" };
+    const panel = { className: "lens-modal-panel" };
+    const handler = makeBackdropHandler(close);
+    handler({ target: panel, currentTarget: band });
+    expect(close).not.toHaveBeenCalled();
+  });
+
+  it("backdrop is disabled for no overlay when backdrop=false is registered", () => {
+    // Verifies that registerOverlay + getDismissal correctly stores backdrop:false
+    // so OverlayHost can skip wiring the handler for such overlays.
+    const FakeComp = vi.fn((_: OverlayRenderProps<"command-palette">) => null);
+    registerOverlay("command-palette", FakeComp, { escape: true, backdrop: false });
+    expect(getDismissal("command-palette")?.backdrop).toBe(false);
   });
 });

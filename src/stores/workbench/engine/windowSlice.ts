@@ -10,6 +10,16 @@ import {
   type WorkbenchSlotId,
   type WorkbenchSlots,
 } from "@/ui/workbench/protocol";
+import { regionShowsExtensionSurface } from "@/ui/workbench/protocol/layoutReducer";
+import { getExtensionSurface } from "@/stores/extensions";
+import {
+  deserializeLayout,
+  TILING_LAYOUT_STORAGE_KEY,
+} from "@/stores/workbench/layout";
+import {
+  dropStrandedRailCompanions,
+  type RailCompanionHealDeps,
+} from "./railCompanionHeal";
 
 // Workbench-engine window slice (see internal/plans/workbench-engine/PLAN.md, Phase 1/2).
 // The window state that used to live in WindowStoreProvider's `useState` now lives in this vanilla
@@ -141,21 +151,67 @@ export function normalizeSlots(slots: unknown): WorkbenchSlots {
   };
 }
 
+// The live companion invariant: a persisted window pane is a view-companion
+// when its extension surface declares `companionOf`, and it is legitimate only
+// while that owner surface holds the main region of the persisted layout. Reads
+// the sibling registries/persistence at runtime (never at module load), so the
+// extension surfaces (registered via App.tsx's side-effect import) and the
+// last-session layout are both available by the time a store hydrates.
+function liveCompanionHealDeps(): RailCompanionHealDeps {
+  // Read the sibling layout persistence ONCE: the companion was written
+  // alongside this same last-session layout, so comparing against it answers
+  // "did that session leave the owner in main?" without racing this boot's
+  // not-yet-hydrated layout store.
+  const layoutState =
+    typeof window === "undefined"
+      ? null
+      : deserializeLayout(window.localStorage.getItem(TILING_LAYOUT_STORAGE_KEY));
+  return {
+    companionOwnerOf(pane) {
+      if (pane.kind !== "extension" || !pane.extensionId) return null;
+      const surfaceId = pane.extensionSurfaceId ?? pane.surfaceId;
+      if (!surfaceId) return null;
+      const companionOf = getExtensionSurface(pane.extensionId, surfaceId)?.surface
+        .companionOf;
+      return companionOf
+        ? { extensionId: pane.extensionId, ownerSurfaceId: companionOf }
+        : null;
+    },
+    ownerPresentInMain(owner) {
+      if (!layoutState) return false;
+      return regionShowsExtensionSurface(layoutState, "main", {
+        extensionId: owner.extensionId,
+        extensionSurfaceId: owner.ownerSurfaceId,
+      });
+    },
+  };
+}
+
 // Heal persisted slots before they seed the store. Fresh state (every slot
-// empty) seeds full defaults, as before. This ALSO repairs a partial-empty
-// regression: a persisted `left: []` while other slots are populated. The
-// windowed-engine migration could leave the rail's slot empty, and an empty
-// left slot builds a null rail contract — so TiledLayout gates the left region
-// out (showLeft = false) and the rail silently never renders, with no error.
-// Backfill ONLY the left slot from defaults: main/right/bottom each carry
-// several default-open panes and are driven independently, so they must NOT be
-// reseeded from a partial-empty persisted state (that would inject stale panes).
-function healPersistedSlots(slots: WorkbenchSlots): WorkbenchSlots {
+// empty) seeds full defaults, as before. Two repairs run here:
+//
+// 1. Companion invariant (mirrors the layout store's enforceCompanionSurfaces):
+//    a view-companion pane whose owner no longer holds main is STRANDED — e.g.
+//    a coding-mode Files rail left behind when its session switched away. A
+//    stranded companion in the left slot evicts the Projects nav and traps the
+//    user with no way back, so it is dropped from every slot.
+//
+// 2. Partial-empty backfill: a persisted `left: []` (or a left slot emptied by
+//    repair #1) while other slots are populated. An empty left slot builds a
+//    null rail contract, so TiledLayout gates the left region out and the rail
+//    silently never renders. Backfill ONLY the left slot from defaults:
+//    main/right/bottom carry independently-driven default panes that must NOT be
+//    reseeded from a partial-empty state.
+function healPersistedSlots(
+  slots: WorkbenchSlots,
+  deps: RailCompanionHealDeps,
+): WorkbenchSlots {
   if (isWorkbenchSlotsEmpty(slots)) return createDefaultWorkbenchSlots();
-  if (slots.left.length === 0) {
-    return { ...slots, left: createDefaultWorkbenchSlots().left };
+  const deStranded = dropStrandedRailCompanions(slots, deps);
+  if (deStranded.left.length === 0) {
+    return { ...deStranded, left: createDefaultWorkbenchSlots().left };
   }
-  return slots;
+  return deStranded;
 }
 
 export function readPersistedWindowState(): PersistedWindowState {
@@ -172,7 +228,7 @@ export function readPersistedWindowState(): PersistedWindowState {
     return {
       activePaneId:
         typeof parsed.activePaneId === "string" ? parsed.activePaneId : null,
-      slots: healPersistedSlots(slots),
+      slots: healPersistedSlots(slots, liveCompanionHealDeps()),
     };
   } catch {
     return fallback;
@@ -394,9 +450,15 @@ export function createWindowStore(): WindowStore {
     },
   }));
 
-  // Synchronous persistence — no debounce (matches the original commit() behavior). The initial
-  // state is NOT written (subscribe fires only on subsequent commits), same as before.
+  // Synchronous persistence — no debounce (matches the original commit() behavior).
   store.subscribe((state) => writePersistedWindowState(persisted(state)));
+
+  // Persist the healed initial state once at creation. readPersistedWindowState
+  // may have just dropped a stranded companion and restored the nav rail; write
+  // that back so the repair is durable immediately, and so the persisted state
+  // never diverges from the live store from t=0 (subscribe alone fires only on
+  // later commits, which would leave a just-healed rail unsaved until then).
+  writePersistedWindowState(persisted(store.getState()));
 
   return store;
 }

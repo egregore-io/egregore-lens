@@ -49,7 +49,7 @@ import type {
   PaneParams,
   SurfaceOpenInput,
 } from "@/ui/workbench/protocol";
-import { requestWorkbenchViewActivation } from "@/ui/workbench/routing";
+import { useNavigation } from "@/stores/workbench/navigation/NavigationProvider";
 import { useLensRuntime } from "@/runtime";
 import {
   PROJECT_WIKI_CLOSED_EVENT,
@@ -97,6 +97,7 @@ export function ProjectsDashboardSurface({
   const projectId =
     projectCapability?.projectId ??
     (typeof surfaceParams.projectId === "string" ? surfaceParams.projectId : "");
+  const navigation = useNavigation();
   const updateSurfaceParams = useCallback(
     (params: Record<string, unknown>) => {
       if (contract.capabilities.layout.available) {
@@ -319,7 +320,6 @@ export function ProjectsDashboardSurface({
       projectDetail.sessions.find((session) => session.id === sessionId) ??
       [...projectDetail.sessions].sort((a, b) => b.updated_at - a.updated_at)[0];
     let targetId: string | null = existing?.id ?? null;
-    const targetTitle = existing?.title ?? "New session";
     if (!targetId) {
       // No session linked yet — coding mode binds to one, so mint it under
       // the project on the way in.
@@ -339,16 +339,19 @@ export function ProjectsDashboardSurface({
       projectId: scope.projectId,
       sessionId: targetId,
     });
-    requestWorkbenchViewActivation(PROJECT_CODING_WORKBENCH_VIEW_ID, {
+    // navigation.to records AND activates exactly once via the realizer's
+    // takeover case. projectName/sessionTitle are stripped: they are not in
+    // the coding view's restorableParams (["projectId","sessionId"]).
+    navigation.to({
+      kind: "takeover",
+      viewDefId: PROJECT_CODING_WORKBENCH_VIEW_ID,
       params: {
         projectId: scope.projectId,
-        projectName: projectDetail.project.name,
         sessionId: targetId,
-        sessionTitle: targetTitle,
       },
     });
     void sessionCapability?.focusSession?.(targetId);
-  }, [projectDetail, scope, sessionCapability, sessionId]);
+  }, [navigation, projectDetail, scope, sessionCapability, sessionId]);
   // Coding mode needs something to code on: a workspace resource or, failing
   // that, an existing session whose repo it can adopt.
   const codingModeAvailable =

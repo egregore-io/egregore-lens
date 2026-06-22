@@ -18,10 +18,13 @@ import {
   assertAugmentSurfaceAdditive,
   applyAugmentActivation,
   applyAugmentDeactivation,
+  activateAugmentView,
   deactivateAugmentView,
   type AugmentLayout,
 } from "./viewActivation";
 import type { WorkbenchViewComposition } from "@/ui/workbench/contracts/types";
+import type { SurfaceInstance } from "@/ui/workbench/protocol/tiling";
+import type { ViewSlotLocks } from "@/stores/workbench/layout";
 import { defaultExit } from "@/ui/workbench/contracts/regionExit";
 
 function comp(overrides: Partial<WorkbenchViewComposition> = {}): WorkbenchViewComposition {
@@ -72,6 +75,7 @@ function fakeLayout(opts: {
     openSurface: (input) => { const id = opts.open(input); opened.push(id); return id; },
     closeSurface: (id) => { closed.push(id); },
     focusSurface: (id) => { focused.push(id); },
+    restoreSurfaceSnapshot: () => undefined,
     closed, focused, opened,
   };
 }
@@ -119,6 +123,7 @@ describe("augment activation/deactivation lifecycle", () => {
       openSurface: () => "",
       closeSurface: () => undefined,
       focusSurface: () => undefined,
+      restoreSurfaceSnapshot: () => undefined,
     };
     applyAugmentDeactivation(noop, "aug");
   });
@@ -183,15 +188,174 @@ describe("augment activation/deactivation lifecycle", () => {
     expect(layout.closed).toEqual([]); // no close-then-reopen
   });
 
-  it("deactivateAugmentView clears slot locks AND closes recorded surfaces", () => {
+  it("deactivateAugmentView restores prior slot locks AND closes recorded surfaces", () => {
     const layout = fakeLayout({ existing: [], open: () => "s1" });
-    const clearSlotLocks = vi.fn();
+    const setSlotLocks = vi.fn();
+    // Activate with empty prior locks (no takeover up).
     applyAugmentActivation(layout, "aug", comp({
       surfaces: [{ surfaceId: "a", kind: "extension", regionAffinity: "right", title: "A" } as never],
-    }));
-    deactivateAugmentView({ layout, clearSlotLocks }, "aug");
-    expect(clearSlotLocks).toHaveBeenCalledOnce();
+    }), /* priorLocks= */ {});
+    deactivateAugmentView({ layout, setSlotLocks, getSlotLocks: () => ({}) }, "aug");
+    // Restores prior locks (empty set in this case).
+    expect(setSlotLocks).toHaveBeenCalledWith({});
     expect(layout.closed).toContain("s1");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Bug 1: augment over an already-open extension surface must restore the
+// pre-augment surface fields on deactivation (not leave them permanently mutated).
+// ---------------------------------------------------------------------------
+describe("Bug 1 — augment dedup restores mutated surface fields on deactivation", () => {
+  afterEach(() => {
+    // Reset module-level augmentActivationRecord between tests.
+    const noop: AugmentLayout = {
+      state: { surfaces: {}, regions: {} } as unknown as AugmentLayout["state"],
+      openSurface: () => "",
+      closeSurface: () => undefined,
+      focusSurface: () => undefined,
+      restoreSurfaceSnapshot: () => undefined,
+    };
+    applyAugmentDeactivation(noop, "aug");
+  });
+
+  it("restores the original title when augment dedupes onto a pre-existing surface", () => {
+    // Pre-existing surface "ext-1" has title "Original Title".
+    const originalSurface: SurfaceInstance = {
+      id: "ext-1",
+      kind: "extension",
+      title: "Original Title",
+      closePolicy: "close-leaf",
+      regionAffinity: "right",
+      extensionId: "my-ext",
+      extensionSurfaceId: "panel",
+    };
+    const restoredSnapshots = new Map<string, SurfaceInstance>();
+    const layout: AugmentLayout & { closed: string[] } = {
+      state: {
+        surfaces: { "ext-1": originalSurface },
+        regions: { main: { tree: null }, right: { tree: null }, bottom: { tree: null }, left: { tree: null } },
+      } as unknown as AugmentLayout["state"],
+      // openSurface dedupes: returns the existing id "ext-1" (but refreshes its title to "New Title").
+      openSurface: () => "ext-1",
+      closeSurface: vi.fn(),
+      focusSurface: vi.fn(),
+      restoreSurfaceSnapshot: (id, snapshot) => { restoredSnapshots.set(id, snapshot); },
+      closed: [],
+    };
+
+    applyAugmentActivation(layout, "aug", comp({
+      surfaces: [{
+        surfaceId: "panel",
+        kind: "extension",
+        regionAffinity: "right",
+        title: "New Title",
+        extensionId: "my-ext",
+        extensionSurfaceId: "panel",
+      } as never],
+    }));
+
+    // "ext-1" pre-existed → was NOT newly created → not in newlyCreatedIds → not closed.
+    applyAugmentDeactivation(layout, "aug");
+
+    // The original surface snapshot must have been restored.
+    expect(restoredSnapshots.has("ext-1")).toBe(true);
+    expect(restoredSnapshots.get("ext-1")).toEqual(originalSurface);
+  });
+
+  it("does NOT call restoreSurfaceSnapshot for newly-created surfaces (they are just closed)", () => {
+    const restoredSnapshots = new Map<string, SurfaceInstance>();
+    const layout: AugmentLayout & { closed: string[] } = {
+      state: {
+        surfaces: {},
+        regions: { main: { tree: null }, right: { tree: null }, bottom: { tree: null }, left: { tree: null } },
+      } as unknown as AugmentLayout["state"],
+      openSurface: () => "brand-new",
+      closeSurface: (id) => { (layout as { closed: string[] }).closed.push(id); },
+      focusSurface: vi.fn(),
+      restoreSurfaceSnapshot: (id, snapshot) => { restoredSnapshots.set(id, snapshot); },
+      closed: [],
+    };
+
+    applyAugmentActivation(layout, "aug", comp({
+      surfaces: [{ surfaceId: "brand-new", kind: "extension", regionAffinity: "right", title: "X" } as never],
+    }));
+    applyAugmentDeactivation(layout, "aug");
+
+    // Newly created → closed, NOT restored.
+    expect(layout.closed).toContain("brand-new");
+    expect(restoredSnapshots.size).toBe(0);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Bug 2: augment slot-lock handling must be restorative, not destructive.
+// An augment that activates while a takeover holds locks L must restore L
+// (not clear to {}) when the augment deactivates.
+// ---------------------------------------------------------------------------
+describe("Bug 2 — augment lock handling is restorative (captures + restores pre-augment locks)", () => {
+  it("restores the takeover's slot locks after augment activates then deactivates", () => {
+    const takeoverLocks: ViewSlotLocks = { right: { mode: "locked-closed" }, bottom: { mode: "locked-closed" } };
+    let currentLocks: ViewSlotLocks = takeoverLocks;
+
+    const setSlotLocks = vi.fn((locks: ViewSlotLocks) => { currentLocks = locks; });
+    const getSlotLocks = vi.fn((): ViewSlotLocks => currentLocks);
+    const layout = fakeLayout({ existing: [], open: () => "aug-surface" });
+
+    const view = { id: "aug-view", title: "Augment" } as never;
+    const composition = comp({
+      surfaces: [{ surfaceId: "aug-surface", kind: "extension", regionAffinity: "right", title: "A" } as never],
+    });
+
+    // Activate augment while takeover holds takeoverLocks.
+    activateAugmentView({ layout, setSlotLocks, applyRegionPolicies: vi.fn(), getSlotLocks }, "aug-view", view, composition);
+
+    // Deactivate augment — must restore takeoverLocks, not call clearSlotLocks to {}.
+    deactivateAugmentView({ layout, getSlotLocks: vi.fn(), setSlotLocks }, "aug-view");
+
+    // The LAST call to setSlotLocks must be with the captured takeover locks.
+    const allCalls = setSlotLocks.mock.calls;
+    const lastCall = allCalls[allCalls.length - 1];
+    expect(lastCall[0]).toEqual(takeoverLocks);
+  });
+
+  it("sets locks to {} on augment deactivation when no prior locks existed", () => {
+    let currentLocks: ViewSlotLocks = {};
+    const setSlotLocks = vi.fn((locks: ViewSlotLocks) => { currentLocks = locks; });
+    const getSlotLocks = vi.fn((): ViewSlotLocks => currentLocks);
+    const layout = fakeLayout({ existing: [], open: () => "aug-s" });
+
+    const view = { id: "aug-v", title: "Augment" } as never;
+    const composition = comp({
+      surfaces: [{ surfaceId: "aug-s", kind: "extension", regionAffinity: "right", title: "A" } as never],
+    });
+
+    activateAugmentView({ layout, setSlotLocks, applyRegionPolicies: vi.fn(), getSlotLocks }, "aug-v", view, composition);
+    deactivateAugmentView({ layout, getSlotLocks: vi.fn(), setSlotLocks }, "aug-v");
+
+    const allCalls = setSlotLocks.mock.calls;
+    const lastCall = allCalls[allCalls.length - 1];
+    expect(lastCall[0]).toEqual({});
+  });
+
+  it("augment with no slot policy of its own does not replace pre-existing takeover locks during activation", () => {
+    const takeoverLocks: ViewSlotLocks = { left: { mode: "locked-closed" } };
+    let currentLocks: ViewSlotLocks = takeoverLocks;
+    const setSlotLocks = vi.fn((locks: ViewSlotLocks) => { currentLocks = locks; });
+    const getSlotLocks = vi.fn((): ViewSlotLocks => currentLocks);
+    const layout = fakeLayout({ existing: [], open: () => "s" });
+
+    // A view with no slot policies (viewSlotPoliciesForComposition returns {}).
+    const view = { id: "v", title: "V", slotPolicies: undefined } as never;
+    const composition = comp({
+      surfaces: [{ surfaceId: "s", kind: "extension", regionAffinity: "right", title: "A" } as never],
+    });
+
+    activateAugmentView({ layout, setSlotLocks, applyRegionPolicies: vi.fn(), getSlotLocks }, "v", view, composition);
+
+    // During activation, the augment's (empty) slot policy should NOT clobber takeoverLocks.
+    // The takeover's locks should still be in effect.
+    expect(currentLocks).toEqual(takeoverLocks);
   });
 });
 

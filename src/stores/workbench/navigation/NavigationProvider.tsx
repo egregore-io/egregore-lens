@@ -1,0 +1,381 @@
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  type ReactNode,
+} from "react";
+import { useStore } from "zustand";
+import { useLayoutMax, useLayoutPort } from "@/stores/workbench/layout";
+import { useSessionChromePort } from "@/stores/session/sessionChrome";
+import { usePaneNavigation } from "@/stores/workbench/windows";
+import {
+  requestWorkbenchViewActivation,
+  requestWorkbenchViewDeactivation,
+  WORKBENCH_VIEW_DEACTIVATED_EVENT,
+} from "@/ui/workbench/routing/viewActivation";
+import { setPendingMarketplaceRestore } from "./marketplaceRestore";
+import {
+  canGoBack as navCanGoBack,
+  canGoForward as navCanGoForward,
+  createNavigationStore,
+} from "./navigationStore";
+import { createNavigationEffects } from "./navigationEffects";
+import type { ViewRef } from "./viewRef";
+import { viewRefKey } from "./viewRef";
+import { deriveViewState, type DeriveViewStateInput } from "./viewState";
+import { restorableParamsFor } from "./restorableParams";
+import { getExtensionSurface } from "@/stores/extensions/extensionStore";
+import { getWorkbenchView } from "@/ui/workbench/protocol/views";
+import { activeWorkbenchViewIdFromSnapshot } from "@/ui/workbench/routing/viewActivation";
+import {
+  useMarketplaceNavState,
+  subViewForPage,
+  type MarketplaceNavigationState,
+} from "./marketplaceNavState";
+import { appPageFromContributionId } from "@/ui/workbench/chrome/header/appPage";
+import { surfaceToPane } from "@/ui/workbench/surfaces/surfacePaneBridge";
+import { resolvePaneContribution } from "@/ui/workbench/protocol";
+import { seedRefFromLayout } from "./seedNavigation";
+import { assertNavHeadMatchesView } from "./navHeadInvariant";
+
+export type { MarketplaceNavigationState };
+
+export type Navigation = {
+  to(ref: ViewRef): void;
+  /**
+   * Record `ref` in the global nav stack WITHOUT realizing it (no side-effects).
+   * Use this at sites that already materialize their own view (e.g. the
+   * marketplace, which manages its own tab/view state). `to` is record + realize.
+   */
+  record(ref: ViewRef): void;
+  back(): void;
+  forward(): void;
+  canGoBack: boolean;
+  canGoForward: boolean;
+  reconcile(): void;
+  marketplaceNav: MarketplaceNavigationState;
+};
+
+const NavigationContext = createContext<Navigation | null>(null);
+
+/**
+ * Focus the follow-active main chat surface, opening it if absent.
+ * Relocated verbatim from `focusMainChatForNav` in AppHeader.tsx, then
+ * extended with a page-eviction guard (Task 6 regression fix):
+ *
+ * - Non-exclusive `kind:"page"` surfaces (Extensions, Agents, etc.) are
+ *   opened via `replaceRegionSurface("main", {kind:"page"})` and are NOT
+ *   auto-dismissed when the user navigates to a session.  Without eviction,
+ *   `openSurface({kind:"chat", placement:"tab"})` adds the chat as a TAB
+ *   BESIDE the page instead of replacing it.  We replicate the old
+ *   `closePage()` step here so EVERY session-realize path fixes main,
+ *   regardless of whether navigation originated from the rail, the command
+ *   palette, or browser Back/Forward.
+ *
+ * - Exclusive surfaces (full-region takeovers such as the coding-mode view)
+ *   own their own exit lifecycle — bail without touching main.
+ *
+ * Exported as `focusMainChatForLayout` for unit tests (pure layout port, no
+ * React required).
+ */
+export function focusMainChatForLayout(layout: ReturnType<typeof useLayoutPort>): void {
+  // Guard: inspect the active main surface.
+  const mainRegion = layout.state.regions.main;
+  const activeSurfaceId = mainRegion?.activeSurfaceId;
+  if (activeSurfaceId) {
+    const activeSurface = layout.state.surfaces[activeSurfaceId];
+    if (activeSurface?.kind === "page") {
+      if (activeSurface.regionClaim === "exclusive") {
+        // Exclusive takeover owns its own exit — do not touch main.
+        return;
+      }
+      // Non-exclusive page: evict it by replacing with a fresh empty chat.
+      layout.replaceRegionSurface("main", {
+        kind: "chat",
+        title: "New conversation",
+      });
+      // After replacement, main now holds the new chat — done.
+      return;
+    }
+  }
+
+  // Original logic: focus the existing follow-active chat or open a new one.
+  const followActiveChat = Object.values(layout.state.surfaces).find(
+    (surface) =>
+      surface.kind === "chat" &&
+      surface.regionAffinity === "main" &&
+      !surface.sessionId,
+  );
+  if (followActiveChat) {
+    layout.focusSurface(followActiveChat.id);
+    return;
+  }
+  layout.openSurface({
+    kind: "chat",
+    placement: "tab",
+    regionAffinity: "main",
+    title: "Chat",
+  });
+}
+
+function focusMainChat(layout: ReturnType<typeof useLayoutPort>): void {
+  focusMainChatForLayout(layout);
+}
+
+export function NavigationProvider({ children }: { children: ReactNode }) {
+  const layout = useLayoutPort();
+  const sessionChrome = useSessionChromePort();
+  const panes = usePaneNavigation();
+  const { closeSideAndDockInstantly } = useLayoutMax();
+
+  const storeRef = useRef<ReturnType<typeof createNavigationStore> | null>(null);
+  if (storeRef.current === null) storeRef.current = createNavigationStore();
+  const store = storeRef.current;
+
+  // Effect deps — relocated verbatim from useHeaderNavigation / AppHeader. Reads
+  // live port refs via the closure (layout/sessionChrome/panes are re-read each
+  // render). useMemo keeps identities stable across renders so the store callbacks
+  // don't recreate on every layout state change.
+  //
+  // NOTE: setRestoringView / restoringViewRef have been removed. With the observer
+  // deleted there is no recording that needs to be suppressed during a history
+  // materialization. The explicit record-at-navigation hooks (Tasks 6–10) record
+  // EXACTLY when the user navigates — no mid-restore suppression needed.
+  const effects = useMemo(
+    () =>
+      createNavigationEffects({
+        activateView: (viewDefId, params) =>
+          requestWorkbenchViewActivation(viewDefId, { params }),
+        deactivateView: (viewDefId) => requestWorkbenchViewDeactivation(viewDefId),
+        focusMainChat: () => focusMainChat(layout),
+        loadSession: sessionChrome.loadSession,
+        openExtensionSurface: (entry) =>
+          layout.openSurface({
+            kind: "extension",
+            placement: "tab",
+            regionAffinity: "main",
+            extensionId: entry.extensionId,
+            extensionSurfaceId: entry.extensionSurfaceId,
+            params: entry.params,
+            title: entry.title,
+          }),
+        openAppPage: (page) => {
+          panes.openContributionPane(page, { closable: true });
+        },
+        closePane: () => {
+          panes.closeActivePane();
+        },
+        restoreMarketplace: (page, subView) => {
+          // Park the request synchronously so a not-yet-mounted marketplace page
+          // drains it on mount; ALSO dispatch the event for the already-mounted
+          // case (Back/Forward within an open marketplace). The page de-dupes.
+          setPendingMarketplaceRestore({ tab: page, view: subView });
+          window.requestAnimationFrame(() => {
+            window.dispatchEvent(
+              new CustomEvent("lens:marketplace-restore", {
+                detail: { tab: page, view: subView },
+              }),
+            );
+          });
+        },
+      }),
+    // Rebuild effects only when stable port identities change (not on every layout
+    // state update — the callbacks close over the live `layout`/`panes` refs).
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [layout, sessionChrome.loadSession, panes],
+  );
+
+  // Derive the active page — byte-for-byte equivalent to AppHeader's derivation:
+  //   appPageFromContributionId(mainPageContribution?.id ?? activePaneContribution?.id)
+  // Primary: MAIN REGION's active surface contribution.
+  // Fallback: panes.activePane contribution (mirrors AppHeader's activePaneContribution).
+  const mainRegion = layout.state.regions.main;
+  const mainSurface = mainRegion?.activeSurfaceId
+    ? layout.state.surfaces[mainRegion.activeSurfaceId]
+    : null;
+  const mainPane = mainSurface ? surfaceToPane(mainSurface, true) : null;
+  const mainContribution = mainPane ? resolvePaneContribution(mainPane) : null;
+  const activePaneContribution = panes.activePane
+    ? resolvePaneContribution(panes.activePane)
+    : null;
+  const activePage = appPageFromContributionId(
+    mainContribution?.id ?? activePaneContribution?.id,
+  );
+
+  // Close the side panel and dock instantly whenever navigating to an app-page.
+  // Relocated verbatim from useHeaderNavigation's useEffect.
+  useEffect(() => {
+    if (!activePage) return;
+    closeSideAndDockInstantly();
+  }, [activePage, closeSideAndDockInstantly]);
+
+  // Stable param policy: injects live registries into deriveViewState so the
+  // pure reducer never imports them directly.
+  function buildParamPolicy(ref: ViewRef): readonly string[] {
+    return restorableParamsFor(ref, {
+      getSurfaceContribution: (extensionId, surfaceId) =>
+        getExtensionSurface(extensionId, surfaceId)?.surface ?? null,
+      getViewDefinition: (viewId) => getWorkbenchView(viewId),
+    });
+  }
+
+  // Marketplace nav state: event-fed, not derived from the global nav store.
+  // marketplaceSubView feeds deriveInput so derivation includes the current
+  // marketplace sub-view (needed for seeding and for reconcile).
+  const { marketplaceNav, marketplaceSubView } = useMarketplaceNavState(activePage);
+
+  // Assembles a DeriveViewStateInput from the current reactive values.
+  // Used by both the boot-seed effect and `reconcile` so they stay in sync.
+  function deriveInput(overrides?: Partial<DeriveViewStateInput>): DeriveViewStateInput {
+    return {
+      layout: layout.state,
+      activeSessionId: sessionChrome.sessionId,
+      activeTakeoverViewId: activeWorkbenchViewIdFromSnapshot(),
+      activePage,
+      marketplaceSubView: subViewForPage(marketplaceSubView, activePage),
+      paramPolicy: buildParamPolicy,
+      ...overrides,
+    };
+  }
+
+  // One-shot boot seed: record the hydrated main view as history[0] so the
+  // stack starts at index 0, not -1.
+  //
+  // Two null cases are handled separately:
+  //   • transient not-ready: deriveViewState returns null (e.g. session not yet
+  //     hydrated). We wait — the effect re-runs when seedRefKey changes.
+  //   • genuinely broken main: seedRefFromLayout throws (fail-loud). The throw
+  //     propagates to RegionErrorBoundary; seededRef stays false so we don't
+  //     mark the seed done after a failure.
+  const seedRef = deriveViewState(deriveInput()).ref;        // nullable
+  const seedRefKey = seedRef ? viewRefKey(seedRef) : null;
+  const seededRef = useRef(false);
+  useEffect(() => {
+    if (seededRef.current) return;
+    if (store.getState().stack.length > 0) { seededRef.current = true; return; }
+    if (seedRef === null) return;          // not navigable YET — wait; re-runs when seedRefKey changes
+    // seedRef is non-null here; seedRefFromLayout remains the fail-loud guard
+    // for a genuinely-broken main (throws → caught by RegionErrorBoundary).
+    store.getState().actions.record(seedRefFromLayout(deriveInput()));
+    seededRef.current = true;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [seedRefKey]);
+
+  // ── Deactivation reconcile ─────────────────────────────────────────────────
+  //
+  // When a takeover exits via its affordance (Done button / ESC / RailFrame exit),
+  // `requestWorkbenchViewDeactivation` fires and `viewActivation.ts` dispatches
+  // `WORKBENCH_VIEW_DEACTIVATED_EVENT` AFTER restoring the layout. At that point
+  // the nav head is still the exited-takeover entry; `reconcile()` records the
+  // now-restored main view, realigning the head.
+  //
+  // Why idempotent: if the exit was via Back (`navigate(-1)`), the index was
+  // already moved to the pre-takeover entry BEFORE the event fires, so
+  // `reconcile()` → `record(derived)` dedupes via `recordTx` (no-op). If it was
+  // an affordance exit, the head is the stale takeover entry and `reconcile()`
+  // records the restored view — advancing head to the correct position.
+  //
+  // Stable ref pattern: `reconcileRef` holds the latest `reconcile` closure so
+  // the window listener is registered ONCE (not re-subscribed on every render).
+  // The closure reads `deriveInput()` which captures live reactive values via the
+  // enclosing component scope.
+  //
+  // Timing: we defer via `requestAnimationFrame` so we read the layout AFTER
+  // `restoreLayout` has committed to the tiled store state. The
+  // `WORKBENCH_VIEW_DEACTIVATED_EVENT` fires synchronously at the end of
+  // `handleDeactivateView`, which runs inside a `window.addEventListener`
+  // callback — the layout store's `restoreLayout` call (line ~554 in
+  // viewActivation.ts) dispatches a store update that the tiled store commits
+  // synchronously, but React state updates batch until the next paint. rAF fires
+  // after paint, so by the time `reconcile()` calls `deriveViewState(deriveInput())`
+  // the React re-render for the restored layout has completed and `layout.state`
+  // reflects the restored surfaces.
+  const reconcileRef = useRef<() => void>(() => {});
+  reconcileRef.current = () => {
+    const derived = deriveViewState(deriveInput()).ref;
+    if (derived) store.getState().actions.record(derived);
+  };
+
+  useEffect(() => {
+    const handleDeactivated = () => {
+      window.requestAnimationFrame(() => reconcileRef.current());
+    };
+    window.addEventListener(WORKBENCH_VIEW_DEACTIVATED_EVENT, handleDeactivated);
+    return () => {
+      window.removeEventListener(WORKBENCH_VIEW_DEACTIVATED_EVENT, handleDeactivated);
+    };
+  }, []);
+
+  // ── Head-matches-view invariant (dev/test only) ────────────────────────────
+  //
+  // After each render, compare the history head to the derived main view.
+  // This catches main-view changes that bypassed navigation.to/reconcile.
+  //
+  // Settle-aware (avoids transient false-positives): `navigation.to` records the
+  // head FIRST, then realizes the view over several renders/commits (evict page →
+  // open chat → async `loadSession`), during which head≠derived transiently. We
+  // DEBOUNCE the check — every render resets the timer, so the assertion only
+  // runs once renders have been quiet (the transition + async load have settled).
+  // A PERSISTENT mismatch (main changed with NO record — a real bypass) survives
+  // the quiet window and fires; an in-flight transition never does.
+  //   - `derived === null` → silent (no navigable main, e.g. pre-seed).
+  //   - DEV: console.error (non-crashing). TEST (`import.meta.env.MODE==="test"`):
+  //     hard throw. Production (`import.meta.env.DEV` false): never scheduled.
+  useEffect(() => {
+    if (!import.meta.env.DEV) return;
+    const handle = window.setTimeout(() => {
+      const s = store.getState();
+      const derived = deriveViewState(deriveInput()).ref;
+      try {
+        assertNavHeadMatchesView(s.stack[s.index], derived);
+      } catch (err) {
+        if (import.meta.env.MODE === "test") throw err;
+        console.error("[nav-invariant]", err);
+      }
+    }, 750);
+    return () => window.clearTimeout(handle);
+  });
+
+  const canGoBack = useStore(store, navCanGoBack);
+  const canGoForward = useStore(store, navCanGoForward);
+
+  const value = useMemo<Navigation>(
+    () => ({
+      to: (ref) => store.getState().actions.openView(ref, effects),
+      record: (ref) => store.getState().actions.record(ref),
+      back: () => store.getState().actions.navigate(-1, effects),
+      forward: () => store.getState().actions.navigate(1, effects),
+      reconcile: () => {
+        // Derive the current ViewRef using the existing nullable deriveViewState
+        // (the strict-throwing variant is Task 4). No-ops when there is no
+        // navigable main view (ref is null).
+        const derived = deriveViewState(deriveInput()).ref;
+        if (derived) store.getState().actions.record(derived);
+      },
+      canGoBack,
+      canGoForward,
+      marketplaceNav,
+    }),
+    // `activePage` and `sessionChrome.sessionId` are captured inside `reconcile` via
+    // `activePage` / `sessionChrome` — listing them ensures `reconcile` always closes
+    // over fresh values. The exhaustive-deps rule flags `activePage` as derived (not a
+    // hook return), but it IS a reactive value that must invalidate the memo.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [store, effects, layout, sessionChrome, panes, canGoBack, canGoForward, marketplaceNav, activePage],
+  );
+
+  return (
+    <NavigationContext.Provider value={value}>
+      {children}
+    </NavigationContext.Provider>
+  );
+}
+
+export function useNavigation(): Navigation {
+  const ctx = useContext(NavigationContext);
+  if (ctx === null)
+    throw new Error("useNavigation must be used within a NavigationProvider");
+  return ctx;
+}

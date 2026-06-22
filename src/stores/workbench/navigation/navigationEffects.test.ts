@@ -11,7 +11,6 @@ function stubDeps(over: Partial<NavigationEffectDeps> = {}): NavigationEffectDep
     openExtensionSurface: vi.fn(),
     openAppPage: vi.fn(),
     closePane: vi.fn(),
-    setRestoringView: vi.fn(),
     restoreMarketplace: vi.fn(),
     ...over,
   };
@@ -31,23 +30,11 @@ describe("createNavigationEffects.enterView", () => {
     expect(deps.deactivateView).not.toHaveBeenCalled();
   });
 
-  it("focuses main chat for a session", () => {
+  it("focuses main chat and loads a session", () => {
     const deps = stubDeps();
     createNavigationEffects(deps).enterView({ kind: "session", sessionId: "s1" });
-    expect(deps.setRestoringView).toHaveBeenCalledWith({ kind: "session", sessionId: "s1" });
     expect(deps.focusMainChat).toHaveBeenCalled();
     expect(deps.loadSession).toHaveBeenCalledWith("s1");
-  });
-
-  it("marks the restoring view for EVERY kind (general suppression), not just sessions", () => {
-    const takeover: ViewRef = { kind: "takeover", viewDefId: "settings", params: {} };
-    const deps = stubDeps();
-    createNavigationEffects(deps).enterView(takeover);
-    expect(deps.setRestoringView).toHaveBeenCalledWith(takeover);
-    const page: ViewRef = { kind: "app-page", page: "agents" };
-    const deps2 = stubDeps();
-    createNavigationEffects(deps2).enterView(page);
-    expect(deps2.setRestoringView).toHaveBeenCalledWith(page);
   });
 
   it("opens an extension surface", () => {
@@ -69,5 +56,19 @@ describe("createNavigationEffects.enterView", () => {
     const deps = stubDeps();
     createNavigationEffects(deps).deactivateView("coding");
     expect(deps.deactivateView).toHaveBeenCalledWith("coding");
+  });
+
+  it("throws on an unknown ViewRef kind (assertNever)", () => {
+    const deps = stubDeps();
+    const { enterView } = createNavigationEffects(deps);
+    // @ts-expect-error — deliberately bogus kind to prove the runtime guard
+    expect(() => enterView({ kind: "bogus" })).toThrow(/unhandled ViewRef/i);
+  });
+
+  it("realizes an app-page ref via openAppPage", () => {
+    const deps = stubDeps();
+    const { enterView } = createNavigationEffects(deps);
+    enterView({ kind: "app-page", page: "extensions" });
+    expect(deps.openAppPage).toHaveBeenCalledWith("extensions");
   });
 });

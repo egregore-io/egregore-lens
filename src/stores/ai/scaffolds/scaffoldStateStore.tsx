@@ -10,6 +10,13 @@ import {
 } from "react";
 import { useLensRuntime } from "@/runtime";
 import type { ScaffoldStateChangedPayload } from "@/runtime/types/events";
+import {
+  acquireReader,
+  hasReader,
+  readerRefKey,
+  releaseReader,
+  type ReaderRefs,
+} from "./scaffoldReaderRefs";
 
 export type ScaffoldStateStatus =
   | "idle"
@@ -31,6 +38,12 @@ export type ScaffoldStateRecord<T = unknown> = {
 
 type ScaffoldStateContextValue = {
   records: Record<string, ScaffoldStateRecord>;
+  /** Register a live reader of a scaffold. The first reader triggers the initial
+   * load; backend-change refreshes are delivered only while ≥1 reader is held.
+   * Returns a release function to call on unmount. `scaffoldKey` may be the
+   * session wildcard ("*") to follow every scaffold of a session. Acquiring a
+   * reader never blocks rendering — it is a side effect of reading. */
+  acquire(sessionId: string, scaffoldKey: string): () => void;
   apply(record: ScaffoldStateRecord): void;
   getRecord<T = unknown>(
     sessionId: string | null | undefined,
@@ -99,6 +112,10 @@ export function ScaffoldStateProvider({ children }: { children: ReactNode }) {
   const subscribersRef = useRef<
     Map<string, Set<(record: ScaffoldStateRecord) => void>>
   >(new Map());
+  // Live reader ref-counts per `sessionId:scaffoldKey` — the source of truth for
+  // "is this scaffold being watched". Gates backend-change refreshes so an
+  // unwatched scaffold stops streaming.
+  const readerRefsRef = useRef<ReaderRefs>(new Map());
 
   useEffect(() => {
     recordsRef.current = records;
@@ -258,6 +275,24 @@ export function ScaffoldStateProvider({ children }: { children: ReactNode }) {
     }
   }, [runtime]);
 
+  const acquire = useCallback(
+    (sessionId: string, scaffoldKey: string) => {
+      const key = readerRefKey(sessionId, scaffoldKey);
+      const isFirst = acquireReader(readerRefsRef.current, key);
+      // First reader pulls the initial state: a wildcard reader (whole session)
+      // via loadAll, a keyed reader just its scaffold. Acquiring never blocks
+      // render — the surface shows its empty state until the load resolves.
+      if (isFirst && sessionId) {
+        if (scaffoldKey === "*") void loadAll(sessionId);
+        else void load(sessionId, scaffoldKey);
+      }
+      return () => {
+        releaseReader(readerRefsRef.current, key);
+      };
+    },
+    [load, loadAll],
+  );
+
   useEffect(() => {
     let cancelled = false;
     let unlisten: (() => void) | undefined;
@@ -266,6 +301,9 @@ export function ScaffoldStateProvider({ children }: { children: ReactNode }) {
       const sessionId = payload.session_id;
       const scaffoldKey = payload.scaffold_key;
       if (!sessionId || !scaffoldKey) return;
+      // Subscription gate: only follow changes for scaffolds with a live reader.
+      // An unwatched scaffold stops streaming until a surface reads it again.
+      if (!hasReader(readerRefsRef.current, sessionId, scaffoldKey)) return;
       const existingKey = findRecordKey(
         recordsRef.current,
         sessionId,
@@ -320,6 +358,7 @@ export function ScaffoldStateProvider({ children }: { children: ReactNode }) {
   const value = useMemo<ScaffoldStateContextValue>(
     () => ({
       records,
+      acquire,
       apply,
       getRecord,
       invoke,
@@ -328,7 +367,7 @@ export function ScaffoldStateProvider({ children }: { children: ReactNode }) {
       markStale,
       subscribe,
     }),
-    [apply, getRecord, invoke, load, loadAll, markStale, records, subscribe],
+    [acquire, apply, getRecord, invoke, load, loadAll, markStale, records, subscribe],
   );
 
   return (
@@ -343,12 +382,12 @@ export function useScaffoldState<T = unknown>(
   scaffoldKey: string,
 ): ScaffoldStateRecord<T> {
   const store = useScaffoldStateStore();
-  const { getRecord, load } = store;
+  const { getRecord, acquire } = store;
   const record = getRecord<T>(sessionId, scaffoldKey);
   useEffect(() => {
     if (!sessionId || !scaffoldKey) return;
-    void load(sessionId, scaffoldKey);
-  }, [scaffoldKey, sessionId, load]);
+    return acquire(sessionId, scaffoldKey);
+  }, [scaffoldKey, sessionId, acquire]);
   return record;
 }
 

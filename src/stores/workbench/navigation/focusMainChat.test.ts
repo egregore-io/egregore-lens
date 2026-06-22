@@ -1,0 +1,196 @@
+/**
+ * Reducer-level tests for the page-eviction guard in focusMainChat.
+ *
+ * These tests use the REAL layoutReducer (not mocked ports) so that the
+ * "page surface stays as a tab beside chat" regression is detectable without
+ * React.  The pattern: build real WorkbenchLayoutState → run focusMainChat
+ * against a thin LayoutPort shim that mutates `state` via the real reducer
+ * functions → assert the resulting surfaces in main.
+ *
+ * The production function under test is exported from NavigationProvider.tsx
+ * as `focusMainChatForLayout`.
+ */
+import { describe, expect, it } from "vitest";
+import {
+  createDefaultLayout,
+  createIdFactory,
+  openSurface,
+  replaceRegionSurface,
+  focusSurface,
+  leaves,
+  surfaceIdsInTree,
+} from "@/ui/workbench/protocol/layoutReducer";
+import type { WorkbenchLayoutState } from "@/ui/workbench/protocol/tiling";
+import type { LayoutPort } from "@/ports";
+import { focusMainChatForLayout } from "./NavigationProvider";
+
+// ---------------------------------------------------------------------------
+// Thin LayoutPort shim backed by the real reducer.
+// Only implements the methods focusMainChat calls.
+// ---------------------------------------------------------------------------
+
+function makeRealLayoutPort(initialState: WorkbenchLayoutState): LayoutPort & {
+  getState(): WorkbenchLayoutState;
+} {
+  const ids = createIdFactory(100); // offset to avoid collisions with fixture ids
+  let state = initialState;
+  return {
+    get state() {
+      return state;
+    },
+    getState() {
+      return state;
+    },
+    focusSurface(surfaceId) {
+      state = focusSurface(state, surfaceId);
+    },
+    openSurface(input) {
+      const result = openSurface(state, input, ids);
+      state = result.state;
+      return result.surfaceId;
+    },
+    replaceRegionSurface(regionId, input) {
+      const result = replaceRegionSurface(state, regionId, input, ids);
+      state = result.state;
+      return result.surfaceId;
+    },
+    // Unused by focusMainChat — stubs to satisfy the LayoutPort type.
+    restoreLayout(s) { state = s; },
+    updateSurfaceParams() {},
+    convertSurface() { return ""; },
+    splitSurface() { return ""; },
+    closeSurface() {},
+    moveSurface() {},
+    resizeSplit() {},
+    maximizeSurface() {},
+    restoreMaximizedSurface() {},
+    openRegion() {},
+    closeRegion() {},
+    collapseRegion() {},
+    restoreRegion() {},
+    resizeRegion() {},
+    floatSurface() {},
+    focusFloatingSurface() {},
+    moveFloatingOverlay() {},
+    closeFloatingSurface() {},
+    dockFloatingSurface() {},
+    openNativeSurfaceWindow: async () => {},
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Helper: build a layout where an app-page occupies main (Extensions scenario)
+// ---------------------------------------------------------------------------
+
+function makeLayoutWithPageInMain(): WorkbenchLayoutState {
+  const ids = createIdFactory();
+  const base = createDefaultLayout(ids);
+  // Open a non-exclusive page surface into main (mirrors openAppPage doing
+  // panes.openContributionPane which calls replaceRegionSurface under the hood).
+  const result = replaceRegionSurface(
+    base,
+    "main",
+    {
+      kind: "page",
+      title: "Extensions",
+      params: { contributionId: "extensions" },
+      // No regionClaim: "exclusive" — this is the non-exclusive page case
+    },
+    ids,
+  );
+  return result.state;
+}
+
+function surfaceKindsInMain(state: WorkbenchLayoutState): string[] {
+  return surfaceIdsInTree(state.regions.main.tree).map(
+    (id) => state.surfaces[id]?.kind ?? "?",
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+describe("focusMainChatForLayout page-eviction guard", () => {
+  it("navigating to a session when main holds a non-exclusive page evicts the page, leaving only chat", () => {
+    const state = makeLayoutWithPageInMain();
+    const layout = makeRealLayoutPort(state);
+
+    // Confirm precondition: main holds a page surface.
+    expect(surfaceKindsInMain(layout.state)).toContain("page");
+
+    // Simulate the session realize path: focusMainChat is called.
+    focusMainChatForLayout(layout);
+
+    const kindsAfter = surfaceKindsInMain(layout.getState());
+
+    // The page must be gone.
+    expect(kindsAfter).not.toContain("page");
+    // Main must hold exactly one chat surface.
+    expect(kindsAfter).toEqual(["chat"]);
+    // Main is a single leaf (no split/tab remnant of the page).
+    expect(leaves(layout.getState().regions.main.tree).length).toBe(1);
+  });
+
+  it("navigating to a session when main already holds a chat is unchanged (no eviction)", () => {
+    const ids = createIdFactory();
+    const state = createDefaultLayout(ids); // default: main has a single locked chat
+    const layout = makeRealLayoutPort(state);
+
+    const kindsBefore = surfaceKindsInMain(layout.state);
+    expect(kindsBefore).toEqual(["chat"]);
+
+    focusMainChatForLayout(layout);
+
+    const kindsAfter = surfaceKindsInMain(layout.getState());
+    // Still only one chat — no duplication.
+    expect(kindsAfter).toEqual(["chat"]);
+    expect(leaves(layout.getState().regions.main.tree).length).toBe(1);
+  });
+
+  it("navigating to a session when main holds an exclusive page does NOT evict it (takeover lifecycle owns its own exit)", () => {
+    const ids = createIdFactory();
+    const base = createDefaultLayout(ids);
+    // Open an exclusive page (e.g. settings takeover).
+    const { state: withExclusivePage } = replaceRegionSurface(
+      base,
+      "main",
+      {
+        kind: "page",
+        title: "Settings",
+        params: { contributionId: "settings" },
+        regionClaim: "exclusive",
+        exit: { kind: "close-surface", surfaceId: "settings-page" },
+      },
+      ids,
+    );
+    const layout = makeRealLayoutPort(withExclusivePage);
+
+    // Confirm precondition: main has an exclusive page.
+    const activeSurfaceId = layout.state.regions.main.activeSurfaceId!;
+    expect(layout.state.surfaces[activeSurfaceId]?.regionClaim).toBe("exclusive");
+
+    focusMainChatForLayout(layout);
+
+    // Must NOT be evicted — exclusive surfaces own their own lifecycle.
+    expect(surfaceKindsInMain(layout.getState())).toContain("page");
+    expect(layout.getState().regions.main.activeSurfaceId).toBe(activeSurfaceId);
+  });
+
+  /**
+   * Back/Forward into a session from a page: same eviction should apply.
+   * The session realize path (enterView "session") calls focusMainChat regardless
+   * of whether it's a forward nav or a Back into a session entry.
+   */
+  it("Back/Forward into a session from a page evicts the page (same code path)", () => {
+    const state = makeLayoutWithPageInMain();
+    const layout = makeRealLayoutPort(state);
+
+    // The enterView "session" case calls focusMainChat then loadSession.
+    // We test only the focusMainChat side here.
+    focusMainChatForLayout(layout);
+
+    expect(surfaceKindsInMain(layout.getState())).not.toContain("page");
+    expect(surfaceKindsInMain(layout.getState())).toEqual(["chat"]);
+  });
+});

@@ -6,6 +6,8 @@ import {
   type SetStateAction,
 } from "react";
 import { consumePendingMarketplaceRestore } from "@/stores/workbench/navigation/marketplaceRestore";
+import { useNavigation } from "@/stores/workbench/navigation/NavigationProvider";
+import { toSubView } from "@/stores/workbench/navigation/marketplaceSubView";
 import type { AppPageIntent } from "../../appPageNavigation";
 import type {
   CatalogTab,
@@ -30,6 +32,14 @@ export function useMarketplaceNavigation({
   tab: CatalogTab;
   view: MarketplaceView;
 }) {
+  // Stable ref so the tab/view effect below can call record() without adding
+  // the navigation context object itself to the effect's dependency array
+  // (which would churn on every context identity change). Mirror the chatRef /
+  // navigationRef pattern in ChatSurface.tsx.
+  const navigation = useNavigation();
+  const navigationRef = useRef(navigation);
+  navigationRef.current = navigation;
+
   const navHistoryRef = useRef<{
     applying: boolean;
     entries: MarketplaceHistoryEntry[];
@@ -64,8 +74,24 @@ export function useMarketplaceNavigation({
       publishNavState();
       return;
     }
+    // Genuine new forward entry: push into the internal history and record
+    // explicitly in the global nav stack (record-only — the marketplace already
+    // realized its own view; calling navigation.to would loop via the realizer's
+    // marketplace case → restoreMarketplace → applyRestore → re-trigger this
+    // effect). The global observer also records the same ref via
+    // lens:marketplace-nav-state; recordTx dedupes equal refs, so only one entry
+    // is appended.
     history.entries = [...history.entries.slice(0, history.index + 1), entry];
     history.index = history.entries.length - 1;
+    // Only "profiles" and "scaffolds" are valid MarketplaceRef["page"] values
+    // (the ViewRef type constrains page to that union, mirrored at viewState.ts:84);
+    // other CatalogTab values produce no recordable marketplace ViewRef.
+    if (tab === "profiles" || tab === "scaffolds") {
+      const subView = toSubView(view);
+      if (subView !== null) {
+        navigationRef.current.record({ kind: "marketplace", page: tab, subView });
+      }
+    }
     publishNavState();
   }, [publishNavState, tab, view]);
 

@@ -15,7 +15,7 @@ import type {
 
 export type PaneContributionIcon = ComponentType<SVGProps<SVGSVGElement>>;
 
-export type PaneContributionKind = "extension" | "native" | "scaffold";
+export type PaneContributionKind = "extension" | "native";
 
 export type PaneContributionDefault = {
   slot: WorkbenchSlotId;
@@ -46,8 +46,6 @@ export interface PaneContribution {
   kind: PaneContributionKind;
   title: string;
   Icon?: PaneContributionIcon;
-  // Dual-use scaffolds (file_manager, shell) get the oversee/detached toggle.
-  dualUse?: boolean;
   associations?: SurfaceAssociation[];
   defaultPane?: PaneContributionDefault;
   // Center title-area override in the app header.
@@ -178,7 +176,6 @@ function kindForContribution(
   configuredKind?: PaneKind,
 ): PaneKind {
   if (configuredKind) return configuredKind;
-  if (contribution.kind === "scaffold") return "scaffolds";
   if (contribution.kind === "extension") return "extension";
   return "tool-detail";
 }

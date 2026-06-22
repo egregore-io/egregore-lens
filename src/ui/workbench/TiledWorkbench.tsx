@@ -50,7 +50,6 @@ export function TiledWorkbench() {
   const scaffoldState = useScaffoldStateStore();
   const {
     invoke: invokeScaffoldRecord,
-    loadAll: loadAllScaffolds,
     records: scaffoldRecords,
   } = scaffoldState;
 
@@ -88,31 +87,10 @@ export function TiledWorkbench() {
     },
   });
 
-  const scaffoldSessionIds = useMemo(() => {
-    const ids = new Set<string>();
-    if (session.sessionId) ids.add(session.sessionId);
-    for (const surface of Object.values(port.state.surfaces)) {
-      addSurfaceSessionIds(ids, surface);
-    }
-    for (const pane of windows.slots.left) {
-      if (pane.sessionId) ids.add(pane.sessionId);
-      for (const association of pane.associations ?? []) {
-        if (association.type === "scaffold" && association.sessionId) {
-          ids.add(association.sessionId);
-        }
-      }
-      const paramSessionId = stringParam(pane.params?.sessionId);
-      if (paramSessionId) ids.add(paramSessionId);
-    }
-    return [...ids].sort();
-  }, [port.state.surfaces, session.sessionId, windows.slots.left]);
-
-  useEffect(() => {
-    for (const sessionId of scaffoldSessionIds) {
-      void loadAllScaffolds(sessionId);
-    }
-  }, [loadAllScaffolds, scaffoldSessionIds]);
-
+  // Scaffold data is now subscription-driven: each surface that reads a scaffold
+  // (via useScaffoldState / useScaffoldPort) registers a reader that loads it and
+  // keeps it live, and drops it on unmount. Nothing here pre-warms scaffolds, and
+  // no surface's mount depends on one — a scaffold is pure data a surface reads.
   const surfaceCapabilities = useCallback(
     (surface: SurfaceInstance): Partial<SurfaceCapabilities> => {
       const surfaceSessionId =
@@ -298,17 +276,6 @@ function surfaceInstanceForRailPane(
       : {}),
     ...(pane.params !== undefined ? { params: pane.params } : {}),
   };
-}
-
-function addSurfaceSessionIds(ids: Set<string>, surface: SurfaceInstance) {
-  if (surface.sessionId) ids.add(surface.sessionId);
-  const paramSessionId = stringParam(surface.params?.sessionId);
-  if (paramSessionId) ids.add(paramSessionId);
-  for (const association of surface.associations ?? []) {
-    if (association.type === "scaffold" && association.sessionId) {
-      ids.add(association.sessionId);
-    }
-  }
 }
 
 function scaffoldAssociationsForSurface(

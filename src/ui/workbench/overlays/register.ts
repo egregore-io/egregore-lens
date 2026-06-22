@@ -7,7 +7,7 @@ let registered = false;
 export function registerDefaultOverlays(): void {
   if (registered) return;
   registered = true;
-  registerOverlay("command-palette", CommandPalette, { escape: true, backdrop: false });
+  registerOverlay("command-palette", CommandPalette, { escape: true, backdrop: true });
   registerOverlay("create-project", CreateProjectModal, { escape: true, backdrop: true });
   registerOverlay("session-details", SessionDetailsModal, { escape: true, backdrop: true });
 }

@@ -1,0 +1,285 @@
+// @vitest-environment jsdom
+/**
+ * NavigationProvider unit tests.
+ *
+ * The "throws outside provider" test renders with NO wrapper so `useNavigation`
+ * throws its own guard before any port is touched.
+ *
+ * The "empty stack" test mounts the full provider chain:
+ *   WorkbenchEngineProvider > WindowStoreProvider >
+ *   LayoutStoreProvider > LayoutMaxProvider > SettingsProvider >
+ *   SessionStoreProvider > NavigationProvider
+ *
+ * A minimal stub runtime is installed via vi.mock so the deep
+ * infrastructure (session/profile calls) mounts without a live backend.
+ * No port interfaces are mocked — only the runtime infrastructure.
+ */
+import { vi, describe, expect, it, beforeEach, afterEach } from "vitest";
+
+// ── minimal stub runtime ──────────────────────────────────────────────────────
+const noopAsync = async () => {};
+const neverResolve = () => new Promise<never>(() => {});
+const unlistenFn = () => {};
+const onEventAsync = async (_handler: unknown) => unlistenFn;
+
+const stubRuntime = {
+  info: { kind: "test" as const },
+  capabilities: {
+    supportsBackendBridge: false,
+    supportsAgentExecution: false,
+    supportsSessionPersistence: false,
+    supportsScaffoldInvocation: false,
+    supportsShellScaffold: false,
+    supportsWorkspaceFiles: false,
+    supportsExternalEditor: false,
+    supportsFloatingWindows: false,
+    supportsNativePaneWindows: false,
+    supportsNativeWindowControls: false,
+    supportsFolderPicker: false,
+    supportsDisplayShapeIndex: false,
+    supportsMcpServer: false,
+    supportsRuntimeLogs: false,
+  },
+  agents: {
+    list: neverResolve,
+    get: neverResolve,
+    save: neverResolve,
+    delete: neverResolve,
+    resolve: neverResolve,
+    getSettings: neverResolve,
+    updateSettings: neverResolve,
+  },
+  chat: {
+    initAgent: neverResolve,
+    sendMessage: neverResolve,
+    continueSession: neverResolve,
+    stopSend: neverResolve,
+    respondControl: neverResolve,
+    injectMessage: neverResolve,
+    getMessages: neverResolve,
+    getContext: neverResolve,
+    getAuxiliaryBranchTranscript: neverResolve,
+    getContextExplorerSnapshot: neverResolve,
+  },
+  sessions: {
+    list: async () => [],
+    getDetails: neverResolve,
+    save: neverResolve,
+    load: neverResolve,
+    clearCurrent: neverResolve,
+    create: neverResolve,
+    reserveBranch: neverResolve,
+    rename: neverResolve,
+    generateTitle: neverResolve,
+    archive: neverResolve,
+    delete: neverResolve,
+    listRewindSnapshots: neverResolve,
+    resolveRewindTargetForMessage: neverResolve,
+    rewind: neverResolve,
+    appendEvent: neverResolve,
+    listEvents: neverResolve,
+    listToolTimelineEvents: neverResolve,
+    getPactStream: neverResolve,
+    getUiHydration: async () => ({ state: null }),
+    upsertUiState: neverResolve,
+    upsertSurfaceState: neverResolve,
+    upsertUiRow: neverResolve,
+    replaceUiRows: neverResolve,
+  },
+  projects: {
+    list: neverResolve,
+    create: neverResolve,
+    get: neverResolve,
+    update: neverResolve,
+    listDocs: neverResolve,
+    readDoc: neverResolve,
+    writeDoc: neverResolve,
+    promoteDoc: neverResolve,
+    indexDocs: neverResolve,
+    readDashboardLayout: neverResolve,
+    writeDashboardLayout: neverResolve,
+    openWorkspaceFolder: neverResolve,
+    gitChanges: neverResolve,
+    statusDigest: neverResolve,
+    ensureConciergeSession: neverResolve,
+    getComments: neverResolve,
+    addComment: neverResolve,
+    replyComment: neverResolve,
+    resolveComment: neverResolve,
+    addResource: neverResolve,
+    updateResource: neverResolve,
+    removeResource: neverResolve,
+    setSessionProject: neverResolve,
+  },
+  actionItems: {
+    list: neverResolve,
+    create: neverResolve,
+    update: neverResolve,
+    delete: neverResolve,
+  },
+  themes: {
+    list: neverResolve,
+    readThemeCss: neverResolve,
+    readSnippetCss: neverResolve,
+    openFolder: neverResolve,
+  },
+  profiles: {
+    list: async () => [],
+    getManagerSnapshot: neverResolve,
+    save: neverResolve,
+    saveBundle: neverResolve,
+    saveCurrentBundle: neverResolve,
+    get: neverResolve,
+    getActive: async () => ({
+      profile_id: "stub",
+      matched_profile_id: "stub",
+      bundle: {
+        name: "Stub",
+        call_mode: "plan",
+        scaffolds: [],
+        mcp_servers: [],
+      },
+    }),
+    apply: neverResolve,
+    rename: neverResolve,
+    delete: neverResolve,
+    getInstructions: neverResolve,
+    updateInstructions: neverResolve,
+    listScaffoldProfiles: async () => [],
+    getActiveScaffoldProfile: neverResolve,
+    getScaffoldProfile: neverResolve,
+    saveScaffoldProfileBundle: neverResolve,
+    saveCurrentScaffoldProfileBundle: neverResolve,
+    applyScaffoldProfile: neverResolve,
+    deleteScaffoldProfile: neverResolve,
+  },
+  providers: {
+    list: neverResolve,
+    getSubscriptionUsage: neverResolve,
+  },
+  scaffolds: {
+    list: neverResolve,
+    invoke: neverResolve,
+    getState: neverResolve,
+    listStates: neverResolve,
+    listSessionTools: neverResolve,
+    onStateChanged: onEventAsync,
+    getSchemas: neverResolve,
+    getConfigs: neverResolve,
+    updateConfigs: neverResolve,
+  },
+  workspace: {
+    readFile: neverResolve,
+    readTree: neverResolve,
+    openExternalEditor: neverResolve,
+    exportConversation: neverResolve,
+  },
+  display: {
+    getToolUiDebugDump: neverResolve,
+    getLensUiProjection: neverResolve,
+    getLensUiProjectionWindow: neverResolve,
+    getPactStream: neverResolve,
+    indexDisplayShape: neverResolve,
+    getWindow: neverResolve,
+    hydratePactViewport: neverResolve,
+    recordLayoutMeasurements: neverResolve,
+  },
+  windows: {
+    pickFolderPath: neverResolve,
+    runNativeWindowCommand: noopAsync,
+    openNativePaneWindow: noopAsync,
+  },
+  events: {
+    subscribe: onEventAsync,
+    onScaffoldStateChanged: onEventAsync,
+    onToken: onEventAsync,
+    onToolEvent: onEventAsync,
+    onOverseerEvent: onEventAsync,
+    onSessionUiRowUpsert: onEventAsync,
+    onSessionEvent: onEventAsync,
+    onDisplayShapeUpdated: onEventAsync,
+    onSnapshot: onEventAsync,
+    onTurnComplete: onEventAsync,
+    listen: onEventAsync,
+  },
+};
+
+// Mock the runtime module so every useLensRuntime() call in the provider chain
+// returns our stub. This is NOT mocking a port — it is mocking the infrastructure
+// layer that backs all ports.
+vi.mock("@/runtime", async (importActual) => {
+  const actual = await importActual<typeof import("@/runtime")>();
+  return {
+    ...actual,
+    useLensRuntime: () => stubRuntime,
+    installLensRuntime: actual.installLensRuntime,
+    getLensRuntime: () => stubRuntime,
+  };
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+
+import { renderHook } from "@testing-library/react";
+import React from "react";
+import {
+  LayoutStoreProvider,
+  LayoutMaxProvider,
+} from "@/stores/workbench/layout";
+import { SettingsProvider } from "@/stores/workbench/appChrome";
+import {
+  WorkbenchEngineProvider,
+} from "@/stores/workbench/engine";
+import { WindowStoreProvider } from "@/stores/workbench/windows";
+import { SessionStoreProvider } from "@/stores/session/sessions";
+import { NavigationProvider, useNavigation } from "./NavigationProvider";
+
+function FullProviderWrapper({ children }: { children: React.ReactNode }) {
+  return (
+    <WorkbenchEngineProvider>
+      <WindowStoreProvider>
+        <SessionStoreProvider>
+          <LayoutStoreProvider>
+            <LayoutMaxProvider>
+              <SettingsProvider>
+                <NavigationProvider>
+                  {children}
+                </NavigationProvider>
+              </SettingsProvider>
+            </LayoutMaxProvider>
+          </LayoutStoreProvider>
+        </SessionStoreProvider>
+      </WindowStoreProvider>
+    </WorkbenchEngineProvider>
+  );
+}
+
+describe("useNavigation", () => {
+  describe("throws when used outside the provider", () => {
+    // React (in development mode) re-throws errors through jsdom's synthetic
+    // event system, which prints them to the test output via console.error AND
+    // via window's unhandled-error pathway. Silence both for this test only so
+    // the suite output is pristine; the assertion itself is not weakened.
+    let originalOnError: typeof window.onerror;
+    beforeEach(() => {
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      originalOnError = window.onerror;
+      window.onerror = () => true; // return true = suppress jsdom's default stderr print
+    });
+    afterEach(() => {
+      vi.restoreAllMocks();
+      window.onerror = originalOnError;
+    });
+
+    it("throws", () => {
+      expect(() => renderHook(() => useNavigation())).toThrow(/NavigationProvider/);
+    });
+  });
+
+  it("exposes back/forward disabled on an empty stack", () => {
+    const { result } = renderHook(() => useNavigation(), {
+      wrapper: FullProviderWrapper,
+    });
+    expect(result.current.canGoBack).toBe(false);
+    expect(result.current.canGoForward).toBe(false);
+  });
+});

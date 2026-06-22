@@ -15,7 +15,7 @@ export type DeriveViewStateInput = {
    * Only declared keys survive into history; undeclared keys are stripped
    * (fail-closed). Returns `[]` for unknown or param-free owners.
    *
-   * Built by the CALLER (`useNavigationRecording`) from the live registries
+   * Built by the CALLER (NavigationProvider) from the live registries
    * so that this pure reducer never imports them directly.
    */
   paramPolicy: (ref: ViewRef) => readonly string[];
@@ -136,4 +136,28 @@ export function deriveViewState(input: DeriveViewStateInput): ViewState {
 
   // 5. null-equivalent
   return { ref: null, surfaceIds: [] };
+}
+
+/**
+ * Like `deriveViewState` but throws (fail-loud) instead of returning a null ref.
+ *
+ * Delegates the null-check here so callers that always require a navigable ref
+ * (e.g. `seedRefFromLayout`) share one authoritative error message.
+ *
+ * Throws when a main occupant exists but its kind does not map to any `ViewRef`
+ * (e.g. an unmodeled surface kind), AND when there is genuinely no main occupant
+ * (boot/invariant always expect a navigable main).
+ *
+ * See spec §5.6.
+ */
+export function deriveViewStateStrict(input: DeriveViewStateInput): ViewRef {
+  const { ref } = deriveViewState(input);
+  if (ref === null) {
+    const mainId = input.layout.regions.main?.activeSurfaceId;
+    const kind = mainId ? input.layout.surfaces[mainId]?.kind : "(none)";
+    throw new Error(
+      `deriveViewStateStrict: main occupant kind="${kind}" has no navigable ViewRef — fail loud (spec §5.6).`,
+    );
+  }
+  return ref;
 }

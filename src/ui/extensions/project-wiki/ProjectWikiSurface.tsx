@@ -38,6 +38,7 @@ import {
   type PersistedActionItem,
   useOpenExtensionSurface,
 } from "@/ui/extensions/host";
+import { useNavigation } from "@/stores/workbench/navigation/NavigationProvider";
 import {
   PROJECT_WIKI_CLOSED_EVENT,
   projectWikiCompositionId,
@@ -195,6 +196,9 @@ export function ProjectWikiSurface({
   const initialSlug =
     typeof pane.params?.slug === "string" ? pane.params.slug : "";
   const openExtensionSurface = useOpenExtensionSurface();
+  const navigation = useNavigation();
+  const navigationRef = useRef(navigation);
+  navigationRef.current = navigation;
   const [activeKind, setActiveKind] = useState<ProjectWikiKind>(initialKind);
   const [views, setViews] = useState<Record<ProjectWikiKind, ProjectWikiView>>({
     plans: initialKind === "plans" && initialSlug ? { mode: "doc", slug: initialSlug } : { mode: "index" },
@@ -514,6 +518,15 @@ export function ProjectWikiSurface({
       { projectId, kind: activeKind, slug: activeView.slug },
       { slot: "main", chrome: "main", title: doc?.title ?? "Project wiki" },
     );
+    // record-only: self-realizes above. project-wiki has no restorableParams
+    // declared, so all params filter to {}. The record dedupes against the
+    // observer's read during migration.
+    navigationRef.current.record({
+      kind: "extension-surface",
+      extensionId: "lens.projects",
+      extensionSurfaceId: "project-wiki",
+      params: {},
+    });
   }, [activeKind, activeView, doc?.title, openExtensionSurface, projectId]);
 
   const promoteInboxDoc = useCallback(

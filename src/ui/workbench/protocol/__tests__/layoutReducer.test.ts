@@ -155,6 +155,7 @@ test("default layout never persists stream text (only structural fields)", () =>
             "sessionId",
             "extensionId",
             "params",
+            "detachable",
           ].includes(k),
       ),
       [],

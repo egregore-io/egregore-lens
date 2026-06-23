@@ -49,3 +49,30 @@ export function surfaceKindForContribution(
   }
   return null;
 }
+
+/**
+ * Returns true for surface kinds whose instances should be detachable by
+ * default when no explicit `detachable` is carried on the SurfaceOpenInput.
+ *
+ * Matches the set of pane contributions that declare `detachable: true` in
+ * src/ui/scaffolds/index.ts: chat, auxiliary, explorer, picker, context,
+ * settings, tool-detail (file_manager), events / token-timeline (internal_notes),
+ * and shell.
+ */
+export function defaultDetachableForKind(kind: SurfaceKind): boolean {
+  switch (kind) {
+    case "chat":
+    case "explorer":
+    case "context":
+    case "shell":
+    case "events":
+    case "token-timeline":
+    case "tool-detail":
+    case "auxiliary":
+    case "settings":
+    case "picker":
+      return true;
+    default:
+      return false;
+  }
+}

@@ -18,6 +18,7 @@ import {
 } from "./tiling";
 import type { SurfaceAssociation, WindowBounds } from "./panes";
 import { assertExclusiveInputHasExit } from "../contracts/conformanceGate";
+import { defaultDetachableForKind } from "../surfaces/surfacePaneIds";
 
 // ---------------------------------------------------------------------------
 // Pure, React-free reducer for the surface tiling multiplexer.
@@ -413,7 +414,7 @@ function materializeSurface(
     ...(input.params !== undefined ? { params: input.params } : {}),
     ...(input.exit !== undefined ? { exit: input.exit } : {}),
     ...(input.headerInset !== undefined ? { headerInset: input.headerInset } : {}),
-    ...(input.detachable !== undefined ? { detachable: input.detachable } : {}),
+    detachable: input.detachable ?? defaultDetachableForKind(input.kind),
   };
 }
 

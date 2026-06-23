@@ -9,6 +9,12 @@ import {
   getPaneContribution,
   type PaneContribution,
 } from "./paneContributions";
+import {
+  createDefaultLayout,
+  createIdFactory,
+  openSurface,
+  restoreRegion,
+} from "./layoutReducer";
 
 // ---------------------------------------------------------------------------
 // Tests for the `detachable` declaration on surface shapes.
@@ -110,5 +116,83 @@ describe("surfaceDetachable: SurfaceOpenInput carries detachable", () => {
       detachable: false,
     };
     expect(input.detachable).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Instance-level tests: materializeSurface must set detachable from kind when
+// the input does not carry it explicitly.
+//
+// These guard against the regression where detachable was only propagated when
+// SurfaceOpenInput carried it explicitly — meaning boot-path and default-region
+// surfaces (chat, explorer, shell) materialised with detachable === undefined,
+// hiding the Detach button on every surface except those opened via
+// paneNavigation's "main" slot path.
+// ---------------------------------------------------------------------------
+describe("surfaceDetachable: instance-level detachable via kind default", () => {
+  it("createDefaultLayout root main chat instance is detachable", () => {
+    const ids = createIdFactory();
+    const state = createDefaultLayout(ids);
+    const chatSurface = Object.values(state.surfaces).find(
+      (s) => s.kind === "chat",
+    );
+    expect(chatSurface).toBeDefined();
+    expect(chatSurface!.detachable).toBe(true);
+  });
+
+  it("default-region explorer (restoreRegion right) instance is detachable", () => {
+    const ids = createIdFactory();
+    const state = createDefaultLayout(ids);
+    const withRight = restoreRegion(state, "right", ids);
+    const explorerSurface = Object.values(withRight.surfaces).find(
+      (s) => s.kind === "explorer",
+    );
+    expect(explorerSurface).toBeDefined();
+    expect(explorerSurface!.detachable).toBe(true);
+  });
+
+  it("openSurface({ kind: 'explorer', regionAffinity: 'right' }) produces a detachable instance", () => {
+    const ids = createIdFactory();
+    const base = createDefaultLayout(ids);
+    const { state } = openSurface(
+      base,
+      { kind: "explorer", regionAffinity: "right", placement: "tab" },
+      ids,
+    );
+    const explorerSurface = Object.values(state.surfaces).find(
+      (s) => s.kind === "explorer",
+    );
+    expect(explorerSurface).toBeDefined();
+    expect(explorerSurface!.detachable).toBe(true);
+  });
+
+  it("openSurface({ kind: 'shell', regionAffinity: 'bottom' }) produces a detachable instance", () => {
+    const ids = createIdFactory();
+    const base = createDefaultLayout(ids);
+    const { state } = openSurface(
+      base,
+      { kind: "shell", regionAffinity: "bottom", placement: "tab" },
+      ids,
+    );
+    const shellSurface = Object.values(state.surfaces).find(
+      (s) => s.kind === "shell",
+    );
+    expect(shellSurface).toBeDefined();
+    expect(shellSurface!.detachable).toBe(true);
+  });
+
+  it("ineligible kind 'page' does NOT get detachable: true from kind default", () => {
+    const ids = createIdFactory();
+    const base = createDefaultLayout(ids);
+    const { state } = openSurface(
+      base,
+      { kind: "page", regionAffinity: "main", params: { contributionId: "agents" } },
+      ids,
+    );
+    const pageSurface = Object.values(state.surfaces).find(
+      (s) => s.kind === "page",
+    );
+    expect(pageSurface).toBeDefined();
+    expect(pageSurface!.detachable).toBeFalsy();
   });
 });

@@ -422,7 +422,7 @@
   .lens-rail-children {
     display: flex;
     flex-direction: column;
-    margin-left: var(--lens-space-4);
+    margin-left: var(--lens-rail-indent-step);
     gap: calc(var(--lens-space-1) / 2);
     padding: calc(var(--lens-space-1) / 2) 0 calc(var(--lens-space-1) / 2)
       var(--lens-space-2);
@@ -519,7 +519,7 @@
   }
 
   .lens-rail-subtree {
-    margin-left: var(--lens-space-5);
+    margin-left: var(--lens-rail-indent-step);
     margin-top: calc(var(--lens-space-1) / 2);
     padding: calc(var(--lens-space-1) / 2) var(--lens-space-1)
       calc(var(--lens-space-1) / 2) var(--lens-space-4);

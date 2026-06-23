@@ -116,6 +116,42 @@ test("deserialize normalizes the old default right split into tabs", () => {
   assert.equal(restored.regions.right.activeSurfaceId, explorerId);
 });
 
+test("deserialize backfills detachable on pre-contract snapshots, preserving explicit values", () => {
+  // Snapshots serialized before the window-placement contract carry no
+  // `detachable` field. Rehydration must backfill it from the surface kind
+  // (mirroring materializeSurface), or restored surfaces never show Detach —
+  // the exact gap a live cold-launch surfaced: a restored boot chat had
+  // detachable === undefined, so onDetach was never wired and the affordance
+  // vanished. Explicit values must be preserved (backfill only fills undefined).
+  const state = defaultStateWithRight();
+  const [explorerId] = surfaceIdsInTree(state.regions.right.tree).filter(
+    (id) => state.surfaces[id]?.kind === "explorer",
+  );
+  const aged: WorkbenchLayoutState = {
+    ...state,
+    surfaces: Object.fromEntries(
+      Object.entries(state.surfaces).map(([id, s]) => {
+        const rest = { ...s };
+        delete rest.detachable; // simulate a pre-contract snapshot
+        return [id, id === explorerId ? { ...rest, detachable: false } : rest];
+      }),
+    ),
+  };
+  // The aged snapshot really lacks detachable except the pinned explorer:false.
+  assert.equal((serializeLayout(aged).match(/"detachable"/g) ?? []).length, 1);
+
+  const restored = deserializeLayout(serializeLayout(aged));
+  assert.ok(restored);
+  // chat (eligible, was undefined) -> backfilled true
+  const mainChat = Object.values(restored.surfaces).find((s) => s.kind === "chat");
+  assert.equal(mainChat?.detachable, true);
+  // context (eligible, was undefined) -> backfilled true
+  const context = Object.values(restored.surfaces).find((s) => s.kind === "context");
+  assert.equal(context?.detachable, true);
+  // explorer (explicit false) -> preserved, not overwritten by the backfill
+  assert.equal(restored.surfaces[explorerId]?.detachable, false);
+});
+
 test("deserialize preserves explicit right panes", () => {
   const state = defaultStateWithRight();
   const [explorerId, contextId] = surfaceIdsInTree(state.regions.right.tree);

@@ -4,7 +4,7 @@ import {
   regionChromeForWorkbenchChrome,
   type WorkbenchChromeContract,
 } from "@/ui/workbench/contracts";
-import { surfaceSupportsNativeWindow } from "@/ui/workbench/surfaces/surfacePaneIds";
+
 import { TileFrame } from "./TileFrame";
 import type { RenderSurface } from "./TiledRegion";
 
@@ -43,7 +43,7 @@ export function MaximizedSurfaceLayer({
         // Same round-trip guard as the tiled chrome: don't offer native-window
         // opening for surfaces that cannot be faithfully reconstructed.
         onOpenNativeWindow={
-          surfaceSupportsNativeWindow(surface.kind)
+          surface.detachable
             ? () => void port.openNativeSurfaceWindow({ surfaceId: surface.id })
             : undefined
         }

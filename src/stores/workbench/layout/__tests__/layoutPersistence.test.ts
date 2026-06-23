@@ -133,25 +133,25 @@ test("deserialize backfills detachable on pre-contract snapshots, preserving exp
       Object.entries(state.surfaces).map(([id, s]) => {
         const rest = { ...s };
         delete rest.detachable; // simulate a pre-contract snapshot
-        // Pin context (a gated kind whose default is false) to an explicit
-        // TRUE so we prove backfill preserves explicit values rather than
-        // overwriting them with the kind default.
-        return [id, id === contextId ? { ...rest, detachable: true } : rest];
+        // Pin context to an explicit FALSE so we prove backfill preserves
+        // explicit values rather than overwriting them with the kind default
+        // (which for an eligible kind like context is true).
+        return [id, id === contextId ? { ...rest, detachable: false } : rest];
       }),
     ),
   };
-  // The aged snapshot really lacks detachable except the pinned context:true.
+  // The aged snapshot really lacks detachable except the pinned context:false.
   assert.equal((serializeLayout(aged).match(/"detachable"/g) ?? []).length, 1);
 
   const restored = deserializeLayout(serializeLayout(aged));
   assert.ok(restored);
-  // explorer (renderable kind, was undefined) -> backfilled true
-  assert.equal(restored.surfaces[explorerId]?.detachable, true);
-  // chat (gated kind, was undefined) -> backfilled false
+  // chat (eligible kind, was undefined) -> backfilled true
   const mainChat = Object.values(restored.surfaces).find((s) => s.kind === "chat");
-  assert.equal(mainChat?.detachable, false);
-  // context (explicit true) -> preserved, not overwritten by the kind default
-  assert.equal(restored.surfaces[contextId]?.detachable, true);
+  assert.equal(mainChat?.detachable, true);
+  // explorer (eligible kind, was undefined) -> backfilled true
+  assert.equal(restored.surfaces[explorerId]?.detachable, true);
+  // context (explicit false) -> preserved, not overwritten by the kind default
+  assert.equal(restored.surfaces[contextId]?.detachable, false);
 });
 
 test("deserialize preserves explicit right panes", () => {

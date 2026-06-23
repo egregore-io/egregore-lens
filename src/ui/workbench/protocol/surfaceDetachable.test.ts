@@ -132,14 +132,14 @@ describe("surfaceDetachable: SurfaceOpenInput carries detachable", () => {
 // paneNavigation's "main" slot path.
 // ---------------------------------------------------------------------------
 describe("surfaceDetachable: instance-level detachable via kind default", () => {
-  it("createDefaultLayout root main chat instance is NOT detachable (gated: chat renders blank in a native window pending the isolated provider stack)", () => {
+  it("createDefaultLayout root main chat instance is detachable", () => {
     const ids = createIdFactory();
     const state = createDefaultLayout(ids);
     const chatSurface = Object.values(state.surfaces).find(
       (s) => s.kind === "chat",
     );
     expect(chatSurface).toBeDefined();
-    expect(chatSurface!.detachable).toBeFalsy();
+    expect(chatSurface!.detachable).toBe(true);
   });
 
   it("default-region explorer (restoreRegion right) instance is detachable", () => {
@@ -200,36 +200,29 @@ describe("surfaceDetachable: instance-level detachable via kind default", () => 
 });
 
 // ---------------------------------------------------------------------------
-// defaultDetachableForKind: the native-window render gate. A kind is detachable
-// only if its pane component renders correctly inside a detached native window
-// TODAY — i.e. it does not reach for a provider the native window lacks
-// (NavigationProvider / SettingsProvider / LayoutStoreProvider). The eligible
-// set was verified LIVE (2026-06-23) by loading each `?window=pane&pane=<id>`.
+// defaultDetachableForKind: round-trip eligibility. A kind is detachable iff it
+// round-trips through its pane contribution id, so the native window can
+// reconstruct it from `?pane=<id>`. The detached window mounts the full
+// (isolated, non-persisting) WorkbenchShell provider stack — see NativePaneWindow
+// — so every structurally-eligible kind (chat included) renders; there is no
+// "renders today" gate.
 //
-// Gated OUT (render blank, pending the isolated detached-window provider stack):
-//   chat (useNavigation), context + settings (useSettings), picker (useLayoutPort).
-// Also out: token-timeline / page / extension (never structurally eligible).
+// token-timeline + page fail the round-trip (resolve back to events / chat);
+// extension's identity rides in params, not the kind.
 // ---------------------------------------------------------------------------
-describe("defaultDetachableForKind: native-window render gate", () => {
-  // Verified live: these mount in a detached native window today.
+describe("defaultDetachableForKind: round-trip eligibility", () => {
   const ELIGIBLE: SurfaceKind[] = [
+    "chat",
     "explorer",
+    "context",
     "shell",
     "events",
     "tool-detail",
     "auxiliary",
-  ];
-  // Gated out: render blank without the WorkbenchShell providers, plus the
-  // structurally-ineligible kinds.
-  const INELIGIBLE: SurfaceKind[] = [
-    "chat",
-    "context",
     "settings",
     "picker",
-    "token-timeline",
-    "page",
-    "extension",
   ];
+  const INELIGIBLE: SurfaceKind[] = ["token-timeline", "page", "extension"];
 
   it.each(ELIGIBLE)("kind '%s' is detachable by default", (kind) => {
     expect(defaultDetachableForKind(kind)).toBe(true);
@@ -239,7 +232,7 @@ describe("defaultDetachableForKind: native-window render gate", () => {
     expect(defaultDetachableForKind(kind)).toBe(false);
   });
 
-  it("chat is gated out (renders blank in a native window without NavigationProvider)", () => {
-    expect(defaultDetachableForKind("chat")).toBe(false);
+  it("token-timeline specifically is not detachable (shares events' internal_notes contribution)", () => {
+    expect(defaultDetachableForKind("token-timeline")).toBe(false);
   });
 });

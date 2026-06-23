@@ -2,6 +2,7 @@ export * from "./types";
 export * from "./regionExit";
 export * from "./conformanceGate";
 export * from "./railNestingConstants";
+export * from "./buildRailNestingContract";
 export * from "./buildChatContract";
 export * from "./buildChromeContract";
 export * from "./buildCommandContract";

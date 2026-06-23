@@ -6,6 +6,7 @@ import {
   ContributedSurfacesNavGroup,
   AgentsNavGroup,
   PrimaryRailNav,
+  PinnedSurfacesNav,
 } from "../ProjectRailNav";
 
 afterEach(cleanup);
@@ -24,6 +25,8 @@ describe("ContributedSurfacesNavGroup", () => {
         onToggle={onToggle}
         onOpenCatalog={onOpenCatalog}
         onOpenSurface={vi.fn()}
+        onTogglePin={vi.fn()}
+        isPinned={() => false}
       />,
     );
     // Exact match on "Extensions" so we don't hit the "Open Extensions" child.
@@ -44,6 +47,8 @@ describe("ContributedSurfacesNavGroup", () => {
         onToggle={vi.fn()}
         onOpenCatalog={onOpenCatalog}
         onOpenSurface={vi.fn()}
+        onTogglePin={vi.fn()}
+        isPinned={() => false}
       />,
     );
     fireEvent.click(getByRole("button", { name: "Open Extensions" }));
@@ -138,6 +143,8 @@ describe("ContributedSurfacesNavGroup nesting", () => {
         onToggle={vi.fn()}
         onOpenCatalog={vi.fn()}
         onOpenSurface={vi.fn()}
+        onTogglePin={vi.fn()}
+        isPinned={() => false}
       />,
     );
     const row = getByText("Demo Surface").closest("button");
@@ -164,5 +171,33 @@ describe("AgentsNavGroup nesting", () => {
       const row = getByText(label).closest("button");
       expect(row?.getAttribute("style")).toContain("--lens-rail-depth: 1");
     }
+  });
+});
+
+describe("PinnedSurfacesNav", () => {
+  it("renders pinned surfaces as first-class (depth 0) rows with an unpin control", () => {
+    const onTogglePin = vi.fn();
+    const { getByText, getByLabelText } = render(
+      <PinnedSurfacesNav
+        surfaces={[
+          {
+            Icon: Blocks,
+            id: "extension:demo:s1",
+            label: "Pinned Demo",
+            ownerId: "demo",
+            ownerKind: "extension",
+            surfaceId: "s1",
+          },
+        ]}
+        activeSurfaceKey={null}
+        onOpenSurface={vi.fn()}
+        onTogglePin={onTogglePin}
+      />,
+    );
+    const row = getByText("Pinned Demo").closest("button");
+    // First-class: no indent var applied.
+    expect(row?.getAttribute("style") ?? "").not.toContain("--lens-rail-depth");
+    getByLabelText("Unpin extension").click();
+    expect(onTogglePin).toHaveBeenCalledWith("extension:demo:s1");
   });
 });

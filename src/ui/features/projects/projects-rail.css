@@ -590,6 +590,7 @@
   }
 
   .lens-rail-session-row:hover .lens-rail-row-reveal,
+  .lens-rail-nav-item:hover .lens-rail-row-reveal,
   .lens-rail-row-reveal[data-visible="true"] {
     opacity: 1;
   }

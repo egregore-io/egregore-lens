@@ -3,14 +3,81 @@ import {
   Bot,
   MessageSquarePlus,
   Network,
+  Pin,
+  PinOff,
   Plug,
   Search,
   Sparkles,
   Wrench,
 } from "lucide-react";
-import { Button } from "@/ui/design/primitives";
+import { Button, IconButton } from "@/ui/design/primitives";
 import { buildRailNestingContract } from "@/ui/workbench/contracts";
 import type { ProjectRailSurfaceEntry } from "./projectRailSlots";
+
+function SurfacePinButton({
+  pinned,
+  onToggle,
+}: {
+  pinned: boolean;
+  onToggle: () => void;
+}) {
+  return (
+    <IconButton
+      variant="ghost"
+      size="icon-xs"
+      onClick={(e) => {
+        e.stopPropagation();
+        onToggle();
+      }}
+      title={pinned ? "Unpin" : "Pin"}
+      aria-label={pinned ? "Unpin extension" : "Pin extension"}
+      className="lens-rail-row-action lens-rail-row-reveal lens-rail-muted"
+      data-visible={pinned ? "true" : "false"}
+    >
+      {pinned ? (
+        <PinOff className="lens-rail-icon-xs" />
+      ) : (
+        <Pin className="lens-rail-icon-xs" />
+      )}
+    </IconButton>
+  );
+}
+
+export function PinnedSurfacesNav({
+  surfaces,
+  activeSurfaceKey,
+  onOpenSurface,
+  onTogglePin,
+}: {
+  surfaces: ProjectRailSurfaceEntry[];
+  activeSurfaceKey: string | null;
+  onOpenSurface: (ownerId: string, surfaceId: string) => void;
+  onTogglePin: (surfaceId: string) => void;
+}) {
+  if (surfaces.length === 0) return null;
+  return (
+    <>
+      {surfaces.map((surface) => {
+        const Icon = surface.Icon;
+        return (
+          <NavItem
+            key={surface.id}
+            icon={<Icon className="lens-rail-icon" />}
+            label={surface.label}
+            active={activeSurfaceKey === surface.id}
+            onClick={() => onOpenSurface(surface.ownerId, surface.surfaceId)}
+            right={
+              <SurfacePinButton
+                pinned
+                onToggle={() => onTogglePin(surface.id)}
+              />
+            }
+          />
+        );
+      })}
+    </>
+  );
+}
 
 export function ContributedSurfacesNavGroup({
   activeSurfaceKey,
@@ -21,6 +88,8 @@ export function ContributedSurfacesNavGroup({
   onToggle,
   onOpenCatalog,
   onOpenSurface,
+  onTogglePin,
+  isPinned,
 }: {
   activeSurfaceKey: string | null;
   groupLabel: string;
@@ -30,6 +99,8 @@ export function ContributedSurfacesNavGroup({
   onToggle: () => void;
   onOpenCatalog: () => void;
   onOpenSurface: (ownerId: string, surfaceId: string) => void;
+  onTogglePin: (surfaceId: string) => void;
+  isPinned: (surfaceId: string) => boolean;
 }) {
   return (
     <div className="lens-rail-nav-group">
@@ -63,6 +134,12 @@ export function ContributedSurfacesNavGroup({
                 onClick={() => onOpenSurface(surface.ownerId, surface.surfaceId)}
                 nested
                 depth={1}
+                right={
+                  <SurfacePinButton
+                    pinned={isPinned(surface.id)}
+                    onToggle={() => onTogglePin(surface.id)}
+                  />
+                }
               />
             );
           })}

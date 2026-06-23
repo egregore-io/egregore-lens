@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, it, expect, vi } from "vitest";
 import { render, fireEvent, cleanup } from "@testing-library/react";
+import { Blocks } from "lucide-react";
 import {
   ContributedSurfacesNavGroup,
   AgentsNavGroup,
@@ -113,5 +114,34 @@ describe("PrimaryRailNav — New chat wiring", () => {
     );
     const btn = getByRole("button", { name: "New chat" });
     expect((btn as HTMLButtonElement).disabled).toBe(true);
+  });
+});
+
+describe("ContributedSurfacesNavGroup nesting", () => {
+  it("indents surface rows at depth 1 via the nesting contract", () => {
+    const { getByText } = render(
+      <ContributedSurfacesNavGroup
+        groupLabel="Extensions"
+        open
+        active={false}
+        activeSurfaceKey={null}
+        surfaces={[
+          {
+            Icon: Blocks,
+            id: "extension:demo:s1",
+            label: "Demo Surface",
+            ownerId: "demo",
+            ownerKind: "extension",
+            surfaceId: "s1",
+          },
+        ]}
+        onToggle={vi.fn()}
+        onOpenCatalog={vi.fn()}
+        onOpenSurface={vi.fn()}
+      />,
+    );
+    const row = getByText("Demo Surface").closest("button");
+    expect(row?.className).toContain("lens-rail-indent");
+    expect(row?.getAttribute("style")).toContain("--lens-rail-depth: 1");
   });
 });

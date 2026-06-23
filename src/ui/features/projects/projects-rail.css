@@ -19,6 +19,20 @@
     color: var(--lens-text-primary);
   }
 
+  /* Rail nesting contract: single source of truth for one indent level.
+     Applied per-row via the --lens-rail-depth custom property the contract
+     sets. margin-inline-start (not padding) so it matches the session-tree
+     row-shift mechanism. */
+  .lens-rail-root {
+    --lens-rail-indent-step: var(--lens-space-5);
+  }
+
+  .lens-rail-indent {
+    margin-inline-start: calc(
+      var(--lens-rail-indent-step) * var(--lens-rail-depth, 0)
+    );
+  }
+
   /* Tree/branch guide line. Base mirrors the old border-border/50|60
      utilities; projects.css overrides the color (72% mix) inside the rail. */
   .lens-rail-branch {

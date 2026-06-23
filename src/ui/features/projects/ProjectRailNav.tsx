@@ -9,6 +9,7 @@ import {
   Wrench,
 } from "lucide-react";
 import { Button } from "@/ui/design/primitives";
+import { buildRailNestingContract } from "@/ui/workbench/contracts";
 import type { ProjectRailSurfaceEntry } from "./projectRailSlots";
 
 export function ContributedSurfacesNavGroup({
@@ -61,6 +62,7 @@ export function ContributedSurfacesNavGroup({
                 active={activeSurfaceKey === surface.id}
                 onClick={() => onOpenSurface(surface.ownerId, surface.surfaceId)}
                 nested
+                depth={1}
               />
             );
           })}
@@ -186,6 +188,7 @@ function NavItem({
   disabled,
   right,
   nested = false,
+  depth = 0,
 }: {
   active?: boolean;
   icon: React.ReactNode;
@@ -194,8 +197,10 @@ function NavItem({
   disabled?: boolean;
   right?: React.ReactNode;
   nested?: boolean;
+  depth?: number;
 }) {
   const tone = nested ? "lens-rail-muted" : "lens-rail-strong";
+  const nesting = depth > 0 ? buildRailNestingContract({ depth }) : null;
 
   return (
     <Button
@@ -203,7 +208,8 @@ function NavItem({
       size="sm"
       onClick={onClick}
       disabled={disabled}
-      className={`lens-rail-label lens-rail-nav-item ${tone}`}
+      style={nesting?.style}
+      className={`lens-rail-label lens-rail-nav-item ${tone} ${nesting?.className ?? ""}`.trim()}
       data-rail-active={active ? "true" : "false"}
     >
       {icon}
@@ -217,25 +223,27 @@ function ComingSoonNavItem({
   icon,
   label,
   nested = false,
+  depth = 0,
 }: {
   icon: React.ReactNode;
   label: string;
   nested?: boolean;
+  depth?: number;
 }) {
+  const nesting = depth > 0 ? buildRailNestingContract({ depth }) : null;
   return (
     <Button
       variant="ghost"
       size="sm"
       disabled
       title={`${label} coming soon`}
-      className="lens-rail-label lens-rail-coming-soon"
+      style={nesting?.style}
+      className={`lens-rail-label lens-rail-coming-soon ${nesting?.className ?? ""}`.trim()}
       data-nested={nested ? "true" : "false"}
     >
       {icon}
       <span className="u-min-w-0 u-truncate">{label}</span>
-      <span className="lens-rail-coming-soon-tag u-shrink-0">
-        coming soon
-      </span>
+      <span className="lens-rail-coming-soon-tag u-shrink-0">coming soon</span>
     </Button>
   );
 }

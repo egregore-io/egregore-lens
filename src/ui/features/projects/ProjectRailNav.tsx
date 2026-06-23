@@ -70,17 +70,20 @@ export function ContributedSurfacesNavGroup({
             icon={<Wrench className="lens-rail-icon" />}
             label="Tools"
             nested
+            depth={1}
           />
           <ComingSoonNavItem
             icon={<Network className="lens-rail-icon" />}
             label="MCPs"
             nested
+            depth={1}
           />
           <NavItem
             icon={<Blocks className="lens-rail-icon" />}
             label="Open Extensions"
             onClick={onOpenCatalog}
             nested
+            depth={1}
           />
         </div>
       </div>
@@ -134,6 +137,7 @@ export function AgentsNavGroup({
             active={profilesActive}
             onClick={onOpenProfiles}
             nested
+            depth={1}
           />
           <NavItem
             icon={<Blocks className="lens-rail-icon" />}
@@ -141,12 +145,14 @@ export function AgentsNavGroup({
             active={scaffoldsActive}
             onClick={onOpenScaffolds}
             nested
+            depth={1}
           />
           <NavItem
             icon={<Bot className="lens-rail-icon" />}
             label="Open Agents"
             onClick={onOpenAgents}
             nested
+            depth={1}
           />
         </div>
       </div>

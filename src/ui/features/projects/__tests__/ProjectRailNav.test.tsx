@@ -145,3 +145,24 @@ describe("ContributedSurfacesNavGroup nesting", () => {
     expect(row?.getAttribute("style")).toContain("--lens-rail-depth: 1");
   });
 });
+
+describe("AgentsNavGroup nesting", () => {
+  it("indents every child row at depth 1", () => {
+    const { getByText } = render(
+      <AgentsNavGroup
+        active={false}
+        open
+        profilesActive={false}
+        scaffoldsActive={false}
+        onOpenAgents={vi.fn()}
+        onOpenProfiles={vi.fn()}
+        onOpenScaffolds={vi.fn()}
+        onToggle={vi.fn()}
+      />,
+    );
+    for (const label of ["Profiles", "Scaffolds", "Open Agents"]) {
+      const row = getByText(label).closest("button");
+      expect(row?.getAttribute("style")).toContain("--lens-rail-depth: 1");
+    }
+  });
+});

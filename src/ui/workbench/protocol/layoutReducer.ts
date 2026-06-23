@@ -413,6 +413,7 @@ function materializeSurface(
     ...(input.params !== undefined ? { params: input.params } : {}),
     ...(input.exit !== undefined ? { exit: input.exit } : {}),
     ...(input.headerInset !== undefined ? { headerInset: input.headerInset } : {}),
+    ...(input.detachable !== undefined ? { detachable: input.detachable } : {}),
   };
 }
 

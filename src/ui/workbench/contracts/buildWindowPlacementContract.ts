@@ -1,4 +1,5 @@
-import type { RegionId, WindowBounds } from "../protocol/tiling";
+import type { RegionId } from "../protocol/tiling";
+import type { WindowBounds } from "../protocol/panes";
 import { assertSurfacePlacementAllowed } from "./conformanceGate";
 import type { WindowPlacementMode } from "./windowPlacementConstants";
 

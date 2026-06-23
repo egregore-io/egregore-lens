@@ -57,6 +57,8 @@ export interface PaneContribution {
    * registration if omitted for a main-slot pane.
    */
   headerInset?: "offset" | "under";
+  /** Whether this surface may open in a detached OS window (gate-checked). */
+  detachable?: boolean;
   // Center title-area override in the app header.
   HeaderControls?: ComponentType<PaneContributionHeaderProps>;
   // Right-zone items in the app header. THE header contract: the header

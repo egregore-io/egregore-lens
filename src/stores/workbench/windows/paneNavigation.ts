@@ -87,12 +87,15 @@ export function usePaneNavigation(): PaneNavigation {
         // frame offsets the page below the header; without it every native app
         // page (settings, agents, profiles, scaffolds, extensions) renders
         // UNDER the header — the overlap the conformance gate exists to stop.
-        const headerInset = getPaneContribution(contributionId)?.headerInset;
+        const contrib = getPaneContribution(contributionId);
+        const headerInset = contrib?.headerInset;
+        const detachable = contrib?.detachable;
         layout.replaceRegionSurface("main", {
           closePolicy: "close-leaf",
           kind,
           title: input.title,
           ...(headerInset !== undefined ? { headerInset } : {}),
+          ...(detachable !== undefined ? { detachable } : {}),
           ...(kind === "page"
             ? { params: { contributionId, ...options.params } }
             : {}),

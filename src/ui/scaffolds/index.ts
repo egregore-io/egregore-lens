@@ -53,6 +53,7 @@ registerPaneContribution({
     slot: "main",
   },
   headerInset: "under",
+  detachable: true,
   HeaderRightControls: ChatHeaderRightControls,
   Render: ChatSurface,
 });
@@ -69,6 +70,7 @@ registerPaneContribution({
     pinned: false,
     slot: "right",
   },
+  detachable: true,
   Render: AuxLaneSurface,
 });
 
@@ -100,6 +102,7 @@ registerPaneContribution({
     pinned: true,
     slot: "right",
   },
+  detachable: true,
   Render: ExplorerSurface,
 });
 
@@ -113,6 +116,7 @@ registerPaneContribution({
     open: true,
     slot: "right",
   },
+  detachable: true,
   Render: NewPanePicker,
 });
 
@@ -128,6 +132,7 @@ registerPaneContribution({
     order: 1,
     slot: "right",
   },
+  detachable: true,
   Render: ContextExplorerSurface,
 });
 
@@ -193,6 +198,7 @@ registerPaneContribution({
     slot: "main",
   },
   headerInset: "offset",
+  detachable: true,
   Render: SettingsPane,
 });
 
@@ -217,6 +223,7 @@ registerPaneContribution({
   kind: "native",
   title: "Files",
   Icon: Folder,
+  detachable: true,
   Render: FileManagerSurface,
 });
 
@@ -232,6 +239,7 @@ registerPaneContribution({
     order: 2,
     slot: "right",
   },
+  detachable: true,
   Render: InternalNotesSurface,
 });
 
@@ -247,6 +255,7 @@ registerPaneContribution({
     pinned: true,
     slot: "bottom",
   },
+  detachable: true,
   Render: ShellSurface,
 });
 

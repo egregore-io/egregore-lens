@@ -220,9 +220,16 @@ export function ChatSurface({
           ) : sessionBound ? (
             <Composer />
           ) : null}
-          <BottomStatusBar />
+          {!isEmptyDraft ? <BottomStatusBar /> : null}
         </div>
       </div>
+      {/* In the empty draft the composer is centered, so the status strip is
+          docked to the pane bottom on its own instead of riding along. */}
+      {isEmptyDraft ? (
+        <div className="lens-chat-shell-status-dock">
+          <BottomStatusBar />
+        </div>
+      ) : null}
     </PanelSurface>
   );
 }

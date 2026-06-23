@@ -181,13 +181,14 @@
     border-radius: var(--lens-radius-lg, var(--lens-radius-md));
   }
 
-  /* Status bar: pull it back to the bottom of the pane (it would
-     otherwise follow the chrome to the midpoint). */
-  .lens-chat-shell-root[data-chat-empty="true"] .lens-bottom-status-bar {
+  /* In the empty draft the composer is centered, so the status strip is
+     rendered as its OWN dock (a direct child of the root) pinned to the pane
+     bottom — it does not ride the centered chrome. */
+  .lens-chat-shell-status-dock {
     position: absolute;
+    inset-inline: 0;
     bottom: 0;
-    left: 0;
-    right: 0;
+    z-index: 6;
   }
 
   /* Hide the in-transcript EmptyState ("Start with an instruction.") in

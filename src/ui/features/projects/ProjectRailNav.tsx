@@ -3,13 +3,81 @@ import {
   Bot,
   MessageSquarePlus,
   Network,
+  Pin,
+  PinOff,
   Plug,
   Search,
   Sparkles,
   Wrench,
 } from "lucide-react";
-import { Button } from "@/ui/design/primitives";
+import { Button, IconButton } from "@/ui/design/primitives";
+import { buildRailNestingContract } from "@/ui/workbench/contracts";
 import type { ProjectRailSurfaceEntry } from "./projectRailSlots";
+
+function SurfacePinButton({
+  pinned,
+  onToggle,
+}: {
+  pinned: boolean;
+  onToggle: () => void;
+}) {
+  return (
+    <IconButton
+      variant="ghost"
+      size="icon-xs"
+      onClick={(e) => {
+        e.stopPropagation();
+        onToggle();
+      }}
+      title={pinned ? "Unpin" : "Pin"}
+      aria-label={pinned ? "Unpin extension" : "Pin extension"}
+      className="lens-rail-row-action lens-rail-row-reveal lens-rail-muted"
+      data-visible={pinned ? "true" : "false"}
+    >
+      {pinned ? (
+        <PinOff className="lens-rail-icon-xs" />
+      ) : (
+        <Pin className="lens-rail-icon-xs" />
+      )}
+    </IconButton>
+  );
+}
+
+export function PinnedSurfacesNav({
+  surfaces,
+  activeSurfaceKey,
+  onOpenSurface,
+  onTogglePin,
+}: {
+  surfaces: ProjectRailSurfaceEntry[];
+  activeSurfaceKey: string | null;
+  onOpenSurface: (ownerId: string, surfaceId: string) => void;
+  onTogglePin: (surfaceId: string) => void;
+}) {
+  if (surfaces.length === 0) return null;
+  return (
+    <>
+      {surfaces.map((surface) => {
+        const Icon = surface.Icon;
+        return (
+          <NavItem
+            key={surface.id}
+            icon={<Icon className="lens-rail-icon" />}
+            label={surface.label}
+            active={activeSurfaceKey === surface.id}
+            onClick={() => onOpenSurface(surface.ownerId, surface.surfaceId)}
+            right={
+              <SurfacePinButton
+                pinned
+                onToggle={() => onTogglePin(surface.id)}
+              />
+            }
+          />
+        );
+      })}
+    </>
+  );
+}
 
 export function ContributedSurfacesNavGroup({
   activeSurfaceKey,
@@ -20,6 +88,8 @@ export function ContributedSurfacesNavGroup({
   onToggle,
   onOpenCatalog,
   onOpenSurface,
+  onTogglePin,
+  isPinned,
 }: {
   activeSurfaceKey: string | null;
   groupLabel: string;
@@ -29,6 +99,8 @@ export function ContributedSurfacesNavGroup({
   onToggle: () => void;
   onOpenCatalog: () => void;
   onOpenSurface: (ownerId: string, surfaceId: string) => void;
+  onTogglePin: (surfaceId: string) => void;
+  isPinned: (surfaceId: string) => boolean;
 }) {
   return (
     <div className="lens-rail-nav-group">
@@ -50,7 +122,7 @@ export function ContributedSurfacesNavGroup({
         className="lens-rail-collapse"
         data-open={open ? "true" : "false"}
       >
-        <div className="lens-rail-collapse-inner lens-rail-branch">
+        <div className="lens-rail-collapse-inner">
           {surfaces.map((surface) => {
             const Icon = surface.Icon;
             return (
@@ -61,6 +133,13 @@ export function ContributedSurfacesNavGroup({
                 active={activeSurfaceKey === surface.id}
                 onClick={() => onOpenSurface(surface.ownerId, surface.surfaceId)}
                 nested
+                depth={1}
+                right={
+                  <SurfacePinButton
+                    pinned={isPinned(surface.id)}
+                    onToggle={() => onTogglePin(surface.id)}
+                  />
+                }
               />
             );
           })}
@@ -68,17 +147,20 @@ export function ContributedSurfacesNavGroup({
             icon={<Wrench className="lens-rail-icon" />}
             label="Tools"
             nested
+            depth={1}
           />
           <ComingSoonNavItem
             icon={<Network className="lens-rail-icon" />}
             label="MCPs"
             nested
+            depth={1}
           />
           <NavItem
             icon={<Blocks className="lens-rail-icon" />}
             label="Open Extensions"
             onClick={onOpenCatalog}
             nested
+            depth={1}
           />
         </div>
       </div>
@@ -125,13 +207,14 @@ export function AgentsNavGroup({
         className="lens-rail-collapse"
         data-open={open ? "true" : "false"}
       >
-        <div className="lens-rail-collapse-inner lens-rail-branch">
+        <div className="lens-rail-collapse-inner">
           <NavItem
             icon={<Sparkles className="lens-rail-icon" />}
             label="Profiles"
             active={profilesActive}
             onClick={onOpenProfiles}
             nested
+            depth={1}
           />
           <NavItem
             icon={<Blocks className="lens-rail-icon" />}
@@ -139,12 +222,14 @@ export function AgentsNavGroup({
             active={scaffoldsActive}
             onClick={onOpenScaffolds}
             nested
+            depth={1}
           />
           <NavItem
             icon={<Bot className="lens-rail-icon" />}
             label="Open Agents"
             onClick={onOpenAgents}
             nested
+            depth={1}
           />
         </div>
       </div>
@@ -186,6 +271,7 @@ function NavItem({
   disabled,
   right,
   nested = false,
+  depth = 0,
 }: {
   active?: boolean;
   icon: React.ReactNode;
@@ -194,8 +280,10 @@ function NavItem({
   disabled?: boolean;
   right?: React.ReactNode;
   nested?: boolean;
+  depth?: number;
 }) {
   const tone = nested ? "lens-rail-muted" : "lens-rail-strong";
+  const nesting = depth > 0 ? buildRailNestingContract({ depth }) : null;
 
   return (
     <Button
@@ -203,7 +291,8 @@ function NavItem({
       size="sm"
       onClick={onClick}
       disabled={disabled}
-      className={`lens-rail-label lens-rail-nav-item ${tone}`}
+      style={nesting?.style}
+      className={`lens-rail-label lens-rail-nav-item ${tone} ${nesting?.className ?? ""}`.trim()}
       data-rail-active={active ? "true" : "false"}
     >
       {icon}
@@ -217,25 +306,27 @@ function ComingSoonNavItem({
   icon,
   label,
   nested = false,
+  depth = 0,
 }: {
   icon: React.ReactNode;
   label: string;
   nested?: boolean;
+  depth?: number;
 }) {
+  const nesting = depth > 0 ? buildRailNestingContract({ depth }) : null;
   return (
     <Button
       variant="ghost"
       size="sm"
       disabled
       title={`${label} coming soon`}
-      className="lens-rail-label lens-rail-coming-soon"
+      style={nesting?.style}
+      className={`lens-rail-label lens-rail-coming-soon ${nesting?.className ?? ""}`.trim()}
       data-nested={nested ? "true" : "false"}
     >
       {icon}
       <span className="u-min-w-0 u-truncate">{label}</span>
-      <span className="lens-rail-coming-soon-tag u-shrink-0">
-        coming soon
-      </span>
+      <span className="lens-rail-coming-soon-tag u-shrink-0">coming soon</span>
     </Button>
   );
 }

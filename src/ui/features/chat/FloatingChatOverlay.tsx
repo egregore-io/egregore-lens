@@ -38,11 +38,11 @@ export function FloatingChatOverlay() {
           transcriptOpen={open}
           onToggleTranscript={() => setOpen((value) => !value)}
           className="lens-chat-shell-floating-bar"
-        />
-
-        <div className="lens-floating-composer lens-chat-shell-floating-composer u-relative">
-          <ComposerInput placeholder="Ask for follow-up changes" slim />
-        </div>
+        >
+          <div className="lens-floating-composer lens-chat-shell-floating-composer u-relative">
+            <ComposerInput placeholder="Ask for follow-up changes" slim />
+          </div>
+        </AuxiliaryChatBar>
       </div>
     </div>
   );

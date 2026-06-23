@@ -115,7 +115,7 @@ export interface WorkspaceActions {
   // Start a blank local draft. This intentionally does not call
   // `new_session`; the session is only minted when the user sends a
   // message from the draft.
-  newChat: (options?: { projectId?: string | null }) => Promise<void>;
+  newChat: (options?: { projectId?: string | null }) => void;
   // Mint a real backend session linked to a project and load it as
   // current (the dashboard's "New session"; the session appears under
   // the project immediately instead of waiting for the first send).

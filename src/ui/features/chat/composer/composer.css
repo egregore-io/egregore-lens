@@ -345,21 +345,22 @@
 
   /* ── AuxiliaryChatBar.tsx ──────────────────────────────────────────── */
 
+  /* AuxiliaryChatBar is now a full wrapper: TOP (conditional aux content) +
+     children (composer input) + BOTTOM (scope chip). It replaces the former
+     pattern of a floating pre-cap above the shell. No margin-bottom pull-up;
+     the frame simply stacks top→input→scope naturally. */
   .lens-composer-auxbar {
     position: relative;
     z-index: 0;
     margin-inline: auto;
-    margin-bottom: calc(var(--lens-space-3) * -1);
     width: calc(100% - 2.75rem);
     max-width: 42rem;
     overflow: hidden;
-    /* lens-style-allow: rounded-t-[20px] legacy auxiliary-bar radius */
-    border-radius: 20px 20px 0 0;
+    /* lens-style-allow: rounded-[20px] legacy auxiliary-bar radius */
+    border-radius: 20px;
     border: var(--lens-border-width) solid
       color-mix(in srgb, var(--lens-border-subtle) 70%, transparent);
-    border-bottom: 0;
     background: color-mix(in srgb, var(--lens-bg-secondary) 80%, transparent);
-    padding-bottom: var(--lens-space-3);
     /* lens-style-allow: bespoke auxiliary-bar shadow + ring-black/25, no equivalent elevation token */
     box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.25), 0 -18px 38px -24px rgba(0, 0, 0, 0.9);
     backdrop-filter: blur(24px);
@@ -636,5 +637,66 @@
     font-family: var(--lens-font-code);
     font-size: var(--lens-text-micro);
     color: var(--lens-text-muted);
+  }
+
+  /* ── ProjectScopeBar.tsx ───────────────────────────────────────────── */
+
+  /* Bottom row of AuxiliaryChatBar, below the composer input.
+     The border-top is a hairline separator between the input card and the
+     scope chip; the bottom padding gives it breathing room inside the frame. */
+  .lens-composer-scope-bar {
+    align-items: center;
+    padding: 0 var(--lens-space-1);
+    border-top: var(--lens-border-width) solid
+      color-mix(in srgb, var(--lens-border-subtle) 35%, transparent);
+    padding-top: calc(var(--lens-space-1) / 2);
+    padding-bottom: calc(var(--lens-space-1) / 2);
+  }
+
+  /* The chip itself reuses .lens-composer-chip for consistent height/padding.
+     Override to make it even quieter than the model chip — smaller text. */
+  .lens-composer-scope-chip {
+    gap: calc(var(--lens-space-1) * 1.5);
+    /* Don't let the project name push this chip too wide */
+    max-width: 240px;
+  }
+
+  .lens-composer-scope-icon {
+    width: calc(var(--lens-space-1) * 3);
+    height: calc(var(--lens-space-1) * 3);
+    flex-shrink: 0;
+    color: var(--lens-text-muted);
+    opacity: 0.7;
+  }
+
+  .lens-composer-scope-label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--lens-text-muted);
+    font-size: var(--lens-text-xs);
+    opacity: 0.85;
+  }
+
+  .lens-composer-scope-no-project {
+    color: var(--lens-text-muted);
+  }
+
+  .lens-composer-scope-menu {
+    min-width: 200px;
+  }
+
+  /* Active item callout — reuse data-active attr so it works without
+     a Radix "checked" variant (DropdownMenuItem has no checkbox). */
+  .lens-composer-scope-menu [data-active="true"] {
+    font-weight: 500;
+    color: var(--lens-text-primary);
+  }
+
+  /* Reduced-motion: suppress all composer transitions */
+  @media (prefers-reduced-motion: reduce) {
+    .lens-composer-scope-icon {
+      transition: none;
+    }
   }
 }

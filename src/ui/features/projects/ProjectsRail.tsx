@@ -6,6 +6,7 @@ import { useProjectsRailModel } from "./rail/useProjectsRailModel";
 import {
   AgentsNavGroup,
   ContributedSurfacesNavGroup,
+  PinnedSurfacesNav,
   PrimaryRailNav,
 } from "./ProjectRailNav";
 import { useNavigation } from "@/stores/workbench/navigation/NavigationProvider";
@@ -62,6 +63,14 @@ export function ProjectsRail({
               onNewChat={() => rail.startNewChat(null)}
               onSearch={rail.closePage}
             />
+            <PinnedSurfacesNav
+              surfaces={rail.pinnedSurfaces}
+              activeSurfaceKey={rail.activeSurfaceKey}
+              onOpenSurface={(ownerId, surfaceId) =>
+                rail.openRailSurface(ownerId, surfaceId)
+              }
+              onTogglePin={rail.toggleExtensionPin}
+            />
             <div className="lens-rail-divider" />
             <ContributedSurfacesNavGroup
               groupLabel="Extensions"
@@ -71,7 +80,9 @@ export function ProjectsRail({
                 Boolean(rail.activeRailSlot)
               }
               activeSurfaceKey={rail.activeSurfaceKey}
-              surfaces={rail.surfaces}
+              surfaces={rail.groupedSurfaces}
+              isPinned={rail.isExtensionPinned}
+              onTogglePin={rail.toggleExtensionPin}
               onToggle={() => rail.setContributedSurfacesOpen((value) => !value)}
               onOpenCatalog={() => rail.openAppPane("extensions")}
               onOpenSurface={(ownerId, surfaceId) => {

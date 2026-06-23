@@ -15,12 +15,22 @@ import {
 } from "@/ui/workbench/protocol";
 import { resolvePane } from "@/ui/workbench/routing/paneResolver";
 import { surfaceKindForContribution } from "@/ui/workbench/surfaces/surfacePaneIds";
+import { LayoutMaxProvider, LayoutStoreProvider } from "@/stores/workbench/layout";
+import { SettingsProvider } from "@/stores/workbench/appChrome";
+import { NavigationProvider } from "@/stores/workbench/navigation/NavigationProvider";
 
 export function NativePaneWindow() {
-  const params = new URLSearchParams(window.location.search);
-  const paneId = params.get("pane") || "context_explorer";
-  const title = params.get("title") || getPaneContribution(paneId)?.title || "Lens";
-  const pane = createNativePane(paneId, title);
+  const search = new URLSearchParams(window.location.search);
+  const paneId = search.get("pane") || "context_explorer";
+  const title =
+    search.get("title") || getPaneContribution(paneId)?.title || "Lens";
+  const sessionId = search.get("session") || undefined;
+  const pane = createNativePane(
+    paneId,
+    title,
+    sessionId,
+    parseNativePaneParams(search.get("params")),
+  );
   const contract = buildSurfaceContractFromInstance({
     surface: createNativeSurface(pane, paneId),
     active: true,
@@ -28,7 +38,7 @@ export function NativePaneWindow() {
     header: DEFAULT_HEADER_CHROME,
   });
 
-  return (
+  const shell = (
     <div className="lens-app-shell">
       <div className="lens-shell-pane-titlebar" data-tauri-drag-region>
         <div
@@ -53,6 +63,21 @@ export function NativePaneWindow() {
         {resolvePane(pane, undefined, contract)}
       </main>
     </div>
+  );
+
+  // The detached surface is a real workbench surface: ChatSurface and several
+  // others need the WorkbenchShell provider stack (Navigation/Layout/Settings).
+  // Mount ISOLATED copies here — LayoutStore/LayoutMax run `ephemeral`, so this
+  // window never reads or writes the main window's persisted layout or the
+  // backend session-layout. Settings is read-only-safe (idempotent write-back).
+  return (
+    <LayoutStoreProvider ephemeral>
+      <LayoutMaxProvider ephemeral>
+        <SettingsProvider>
+          <NavigationProvider>{shell}</NavigationProvider>
+        </SettingsProvider>
+      </LayoutMaxProvider>
+    </LayoutStoreProvider>
   );
 }
 
@@ -81,22 +106,45 @@ function WindowButton({
   );
 }
 
-function createNativePane(paneId: string, title: string): WorkbenchPane {
+function createNativePane(
+  paneId: string,
+  title: string,
+  sessionId: string | undefined,
+  urlParams: Record<string, unknown> | undefined,
+): WorkbenchPane {
   const input = createPaneInputForContribution(paneId);
+  const params =
+    input?.params || urlParams ? { ...input?.params, ...urlParams } : undefined;
   return {
     active: true,
     chrome: "floating",
     componentId: paneId,
     id: input?.id ?? defaultPaneIdForContribution(paneId),
     kind: input?.kind ?? "tool-detail",
-    params: input?.params,
+    ...(params !== undefined ? { params } : {}),
     pinned: input?.pinned,
     slot: input?.slot ?? "right",
     title,
+    ...(sessionId !== undefined ? { sessionId } : {}),
     ...(input?.associations !== undefined
       ? { associations: input.associations }
       : {}),
   };
+}
+
+/** Decode the surface params threaded through the window URL (`&params=<json>`). */
+function parseNativePaneParams(
+  raw: string | null,
+): Record<string, unknown> | undefined {
+  if (!raw) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return parsed && typeof parsed === "object"
+      ? (parsed as Record<string, unknown>)
+      : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function createNativeSurface(

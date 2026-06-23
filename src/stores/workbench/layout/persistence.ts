@@ -6,6 +6,7 @@ import {
   type TileNode,
   type WorkbenchLayoutState,
 } from "@/ui/workbench/protocol";
+import { defaultDetachableForKind } from "@/ui/workbench/surfaces/surfacePaneIds";
 
 // ---------------------------------------------------------------------------
 // Persistence for the surface tiling layout. We persist ONLY structural shape:
@@ -107,22 +108,61 @@ export function deserializeLayout(raw: string | null): WorkbenchLayoutState | nu
 function normalizePersistedLayout(
   state: WorkbenchLayoutState,
 ): WorkbenchLayoutState {
+  // Backfill `detachable` first: snapshots serialized before the
+  // window-placement contract carry no such field, so a restored surface would
+  // never wire onDetach and the Detach affordance would silently vanish.
+  const surfaces = backfillDetachable(state.surfaces);
+
   const right = state.regions.right;
   const tree = normalizeLegacyRightDefaultSplit(
     right.tree,
-    state.surfaces,
+    surfaces,
     right.activeSurfaceId,
   );
-  if (tree === right.tree) return state;
-  const activeSurfaceId =
-    tree?.type === "leaf" ? tree.surfaceId : right.activeSurfaceId;
+  const surfacesChanged = surfaces !== state.surfaces;
+  const treeChanged = tree !== right.tree;
+  if (!surfacesChanged && !treeChanged) return state;
+
+  const nextRight =
+    treeChanged
+      ? {
+          ...right,
+          tree,
+          activeSurfaceId:
+            tree?.type === "leaf" ? tree.surfaceId : right.activeSurfaceId,
+        }
+      : right;
   return {
     ...state,
+    surfaces,
     regions: {
       ...state.regions,
-      right: { ...right, tree, activeSurfaceId },
+      right: nextRight,
     },
   };
+}
+
+/**
+ * Backfill `detachable` on rehydrated surfaces from their kind, mirroring
+ * materializeSurface's default for the live-creation path. Only fills surfaces
+ * where the field is absent (pre-contract snapshots) — any explicit value the
+ * user/runtime already set is preserved. Returns the same reference when
+ * nothing needed filling, so callers can cheaply detect "no change".
+ */
+function backfillDetachable(
+  surfaces: Record<string, SurfaceInstance>,
+): Record<string, SurfaceInstance> {
+  let changed = false;
+  const next: Record<string, SurfaceInstance> = {};
+  for (const [id, surface] of Object.entries(surfaces)) {
+    if (surface.detachable === undefined) {
+      next[id] = { ...surface, detachable: defaultDetachableForKind(surface.kind) };
+      changed = true;
+    } else {
+      next[id] = surface;
+    }
+  }
+  return changed ? next : surfaces;
 }
 
 function normalizeLegacyRightDefaultSplit(

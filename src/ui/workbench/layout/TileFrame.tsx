@@ -28,7 +28,7 @@ export function TileFrame({
   onFocus,
   onClose,
   onDetach,
-  onOpenNativeWindow,
+  onFloat,
   onSplit,
   onMaximize,
   onRestore,
@@ -41,8 +41,10 @@ export function TileFrame({
   regionId: RegionId;
   onFocus: () => void;
   onClose: () => void;
+  /** Detach to a real OS window. Rendered only when provided (i.e. surface.detachable). */
   onDetach?: () => void;
-  onOpenNativeWindow?: () => void;
+  /** Float as an in-window overlay. Always available for non-locked surfaces. */
+  onFloat?: () => void;
   /** Omitted when splitting would violate the surface's region claim. */
   onSplit?: (direction: TileDirection) => void;
   onMaximize?: () => void;
@@ -126,24 +128,24 @@ export function TileFrame({
               <Maximize2 className="lens-layout-action-icon" />
             </button>
           ) : null}
-          {onDetach && canClose ? (
+          {onFloat && canClose ? (
             <button
               type="button"
               className="lens-tile-frame-action"
-              title="Detach to floating window"
-              aria-label={`Detach ${surface.title} to a floating window`}
-              onClick={onDetach}
+              title="Float surface"
+              aria-label={`Float ${surface.title}`}
+              onClick={onFloat}
             >
               <PictureInPicture2 className="lens-layout-action-icon" />
             </button>
           ) : null}
-          {onOpenNativeWindow ? (
+          {onDetach ? (
             <button
               type="button"
               className="lens-tile-frame-action"
-              title="Open in new window"
-              aria-label={`Open ${surface.title} in new window`}
-              onClick={onOpenNativeWindow}
+              title="Detach to a window"
+              aria-label={`Detach ${surface.title} to a window`}
+              onClick={onDetach}
             >
               <ExternalLink className="lens-layout-action-icon" />
             </button>

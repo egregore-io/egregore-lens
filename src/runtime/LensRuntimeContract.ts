@@ -39,6 +39,12 @@ export type LensNativeWindowCommand = "minimize" | "maximize" | "close";
 export type LensNativePaneWindowInput = {
   paneId: string;
   title?: string;
+  /** Session the detached surface should bind to (so a detached chat shows the
+   *  same conversation, not the active/default one). Threaded into the window
+   *  URL as `&session=<id>`. */
+  sessionId?: string;
+  /** Surface params (e.g. tool-detail's target) threaded as `&params=<json>`. */
+  params?: Record<string, unknown>;
 };
 
 export interface LensAgentsRuntime {

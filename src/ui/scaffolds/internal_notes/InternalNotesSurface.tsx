@@ -13,6 +13,7 @@ import { PanelSurface } from "@/ui/design/patterns";
 import {
   Button,
   IconButton,
+  SkeletonList,
   Textarea,
 } from "@/ui/design/primitives";
 import { useScaffoldPortForSurface } from "@/stores/ai/scaffolds";
@@ -38,6 +39,7 @@ export function InternalNotesSurface({
   const data = scaffolds.getScaffold("internal_notes");
   const state = data?.state as InternalNotesState | undefined;
   const notes = state?.notes ?? [];
+  const firstLoad = data?.status === "loading" && notes.length === 0;
   const utilization = state?.utilization ?? 0;
   const [draft, setDraft] = useState("");
   const [selectedNoteId, setSelectedNoteId] = useState<string | null>(null);
@@ -222,7 +224,9 @@ export function InternalNotesSurface({
       ) : (
         <>
           <div className="lens-scaffold-notes-body">
-            {notes.length === 0 ? (
+            {firstLoad ? (
+              <SkeletonList rows={4} leading rowHeight={56} />
+            ) : notes.length === 0 ? (
               <div className="lens-scaffold-notes-empty">
                 <span>No notes yet.</span>
                 <span>The agent appends scratch text here as it thinks.</span>

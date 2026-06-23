@@ -116,6 +116,44 @@ test("deserialize normalizes the old default right split into tabs", () => {
   assert.equal(restored.regions.right.activeSurfaceId, explorerId);
 });
 
+test("deserialize backfills detachable on pre-contract snapshots, preserving explicit values", () => {
+  // Snapshots serialized before the window-placement contract carry no
+  // `detachable` field. Rehydration must backfill it from the surface kind
+  // (mirroring materializeSurface), or restored surfaces never show Detach —
+  // the exact gap a live cold-launch surfaced: a restored explorer had
+  // detachable === undefined, so onDetach was never wired and the affordance
+  // vanished. Explicit values must be preserved (backfill only fills undefined).
+  const state = defaultStateWithRight();
+  const rightIds = surfaceIdsInTree(state.regions.right.tree);
+  const explorerId = rightIds.find((id) => state.surfaces[id]?.kind === "explorer")!;
+  const contextId = rightIds.find((id) => state.surfaces[id]?.kind === "context")!;
+  const aged: WorkbenchLayoutState = {
+    ...state,
+    surfaces: Object.fromEntries(
+      Object.entries(state.surfaces).map(([id, s]) => {
+        const rest = { ...s };
+        delete rest.detachable; // simulate a pre-contract snapshot
+        // Pin context to an explicit FALSE so we prove backfill preserves
+        // explicit values rather than overwriting them with the kind default
+        // (which for an eligible kind like context is true).
+        return [id, id === contextId ? { ...rest, detachable: false } : rest];
+      }),
+    ),
+  };
+  // The aged snapshot really lacks detachable except the pinned context:false.
+  assert.equal((serializeLayout(aged).match(/"detachable"/g) ?? []).length, 1);
+
+  const restored = deserializeLayout(serializeLayout(aged));
+  assert.ok(restored);
+  // chat (eligible kind, was undefined) -> backfilled true
+  const mainChat = Object.values(restored.surfaces).find((s) => s.kind === "chat");
+  assert.equal(mainChat?.detachable, true);
+  // explorer (eligible kind, was undefined) -> backfilled true
+  assert.equal(restored.surfaces[explorerId]?.detachable, true);
+  // context (explicit false) -> preserved, not overwritten by the kind default
+  assert.equal(restored.surfaces[contextId]?.detachable, false);
+});
+
 test("deserialize preserves explicit right panes", () => {
   const state = defaultStateWithRight();
   const [explorerId, contextId] = surfaceIdsInTree(state.regions.right.tree);

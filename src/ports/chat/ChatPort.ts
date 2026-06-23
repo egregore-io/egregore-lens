@@ -208,7 +208,7 @@ export type ChatPort = {
   ): Promise<void>;
   invokeScaffold(input: ScaffoldInvocation): Promise<unknown>;
   listRewindSnapshots(): Promise<ChatRewindSnapshotMeta[]>;
-  newChat(options?: { projectId?: string | null }): Promise<void>;
+  newChat(options?: { projectId?: string | null }): void;
   rememberViewport(
     surface: string,
     viewport: Record<string, unknown>,

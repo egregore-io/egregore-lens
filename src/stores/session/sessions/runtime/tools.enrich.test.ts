@@ -28,6 +28,7 @@ function snapshotWithHistory(
         type: "shell",
         coord: "d0",
         summary: "",
+        status: "ready",
         state: { command_history: entries },
       },
     ],

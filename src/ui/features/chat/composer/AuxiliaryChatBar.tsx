@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import type { ReactNode } from "react";
 import {
   ChevronRight,
   FileText,
@@ -33,8 +34,10 @@ import {
   selectVisibleControlRequestForSession,
   userMayAnswerControlRequest,
 } from "../controlRequestFormat";
+import { ProjectScopeBar } from "./ProjectScopeBar";
 
 interface AuxiliaryChatBarProps {
+  children?: ReactNode;
   className?: string;
   forceVisible?: boolean;
   showWorkingState?: boolean;
@@ -43,6 +46,7 @@ interface AuxiliaryChatBarProps {
 }
 
 export function AuxiliaryChatBar({
+  children,
   className,
   forceVisible = false,
   showWorkingState = false,
@@ -98,17 +102,19 @@ export function AuxiliaryChatBar({
     if (!hasContent) setDetailsOpen(false);
   }, [hasContent]);
 
-  if (!hasContent && !forceVisible) return null;
+  const showTop = hasContent || forceVisible;
 
-  const primary = getPrimaryState({
-    elapsed,
-    files,
-    inFlight,
-    modifiedFiles,
-    pending,
-    runningTerminals,
-    showWorkingState,
-  });
+  const primary = showTop
+    ? getPrimaryState({
+        elapsed,
+        files,
+        inFlight,
+        modifiedFiles,
+        pending,
+        runningTerminals,
+        showWorkingState,
+      })
+    : null;
   const canShowDetails =
     runningTerminals.length > 0 ||
     modifiedFiles.length > 0 ||
@@ -126,119 +132,127 @@ export function AuxiliaryChatBar({
 
   return (
     <div className={cn("lens-composer-auxbar", className)}>
-      {activeControlRequest !== null ? (
-        <ControlRequestRow
-          entry={activeControlRequest}
-          onToggleTranscript={onToggleTranscript}
-          transcriptOpen={transcriptOpen}
-          runtime={runtime}
-        />
-      ) : pending.length > 0 ? (
-        <div className="lens-composer-auxbar-queue u-stack">
-          {pending.map((message) => (
-            <QueuedMessageRow
-              key={message.id}
-              canSend={inFlight}
-              message={message}
-              onRemove={() => chat.removeQueuedMessage(message.id)}
-              onSend={() => sendQueued(message)}
+      {showTop && (
+        <>
+          {activeControlRequest !== null ? (
+            <ControlRequestRow
+              entry={activeControlRequest}
+              onToggleTranscript={onToggleTranscript}
+              transcriptOpen={transcriptOpen}
+              runtime={runtime}
             />
-          ))}
-          {pending.length > 1 && inFlight && (
-            <Button
-              type="button"
-              onClick={sendAllQueued}
-              variant="ghost"
-              size="xs"
-              className="lens-composer-auxbar-send-all"
-              title="Send all queued messages"
-            >
-              <Forward className="lens-composer-icon-sm" />
-              <span>Send all</span>
-            </Button>
-          )}
-        </div>
-      ) : (
-        <div className="lens-composer-auxbar-primary u-row u-gap-2">
-          <AuxIcon state={primary.kind} />
-          <Button
-            type="button"
-            onClick={onToggleTranscript}
-            disabled={!onToggleTranscript}
-            variant="ghost"
-            size="sm"
-            className="lens-composer-auxbar-toggle"
-            title={primary.title}
-          >
-            <span className="lens-composer-auxbar-label u-min-w-0 u-truncate">
-              {primary.label}
-            </span>
-            {primary.meta && (
-              <span className="lens-composer-auxbar-meta">
-                {primary.meta}
-              </span>
-            )}
-          </Button>
-
-          <div className="lens-composer-auxbar-actions u-row u-shrink-0">
-            {showWorkingState && inFlight && (
+          ) : pending.length > 0 ? (
+            <div className="lens-composer-auxbar-queue u-stack">
+              {pending.map((message) => (
+                <QueuedMessageRow
+                  key={message.id}
+                  canSend={inFlight}
+                  message={message}
+                  onRemove={() => chat.removeQueuedMessage(message.id)}
+                  onSend={() => sendQueued(message)}
+                />
+              ))}
+              {pending.length > 1 && inFlight && (
+                <Button
+                  type="button"
+                  onClick={sendAllQueued}
+                  variant="ghost"
+                  size="xs"
+                  className="lens-composer-auxbar-send-all"
+                  title="Send all queued messages"
+                >
+                  <Forward className="lens-composer-icon-sm" />
+                  <span>Send all</span>
+                </Button>
+              )}
+            </div>
+          ) : (
+            <div className="lens-composer-auxbar-primary u-row u-gap-2">
+              <AuxIcon state={primary!.kind} />
               <Button
                 type="button"
-                onClick={() => chat.stop()}
-                variant="ghost"
-                size="xs"
-                className="lens-composer-auxbar-stop"
-                title="Stop the running turn"
-              >
-                <Square className="lens-composer-icon-sm" />
-                <span>Stop</span>
-              </Button>
-            )}
-            {canShowDetails && (
-              <IconButton
-                type="button"
-                onClick={() => setDetailsOpen((open) => !open)}
-                variant="ghost"
-                size="icon-xs"
-                className="lens-composer-auxbar-icon-btn"
-                title={detailsOpen ? "Hide auxiliary details" : "Show auxiliary details"}
-                aria-label="Toggle auxiliary details"
-              >
-                <MoreHorizontal className="lens-composer-icon" />
-              </IconButton>
-            )}
-            {onToggleTranscript && (
-              <IconButton
-                type="button"
                 onClick={onToggleTranscript}
+                disabled={!onToggleTranscript}
                 variant="ghost"
-                size="icon-xs"
-                className="lens-composer-auxbar-icon-btn"
-                title={transcriptOpen ? "Hide transcript" : "Show transcript"}
-                aria-label="Toggle transcript"
+                size="sm"
+                className="lens-composer-auxbar-toggle"
+                title={primary!.title}
               >
-                <ChevronRight
-                  className="lens-composer-icon lens-composer-auxbar-chevron"
-                  data-open={transcriptOpen ? "true" : "false"}
-                />
-              </IconButton>
-            )}
+                <span className="lens-composer-auxbar-label u-min-w-0 u-truncate">
+                  {primary!.label}
+                </span>
+                {primary!.meta && (
+                  <span className="lens-composer-auxbar-meta">
+                    {primary!.meta}
+                  </span>
+                )}
+              </Button>
+
+              <div className="lens-composer-auxbar-actions u-row u-shrink-0">
+                {showWorkingState && inFlight && (
+                  <Button
+                    type="button"
+                    onClick={() => chat.stop()}
+                    variant="ghost"
+                    size="xs"
+                    className="lens-composer-auxbar-stop"
+                    title="Stop the running turn"
+                  >
+                    <Square className="lens-composer-icon-sm" />
+                    <span>Stop</span>
+                  </Button>
+                )}
+                {canShowDetails && (
+                  <IconButton
+                    type="button"
+                    onClick={() => setDetailsOpen((open) => !open)}
+                    variant="ghost"
+                    size="icon-xs"
+                    className="lens-composer-auxbar-icon-btn"
+                    title={detailsOpen ? "Hide auxiliary details" : "Show auxiliary details"}
+                    aria-label="Toggle auxiliary details"
+                  >
+                    <MoreHorizontal className="lens-composer-icon" />
+                  </IconButton>
+                )}
+                {onToggleTranscript && (
+                  <IconButton
+                    type="button"
+                    onClick={onToggleTranscript}
+                    variant="ghost"
+                    size="icon-xs"
+                    className="lens-composer-auxbar-icon-btn"
+                    title={transcriptOpen ? "Hide transcript" : "Show transcript"}
+                    aria-label="Toggle transcript"
+                  >
+                    <ChevronRight
+                      className="lens-composer-icon lens-composer-auxbar-chevron"
+                      data-open={transcriptOpen ? "true" : "false"}
+                    />
+                  </IconButton>
+                )}
+              </div>
+            </div>
+          )}
+
+          <div
+            className="lens-composer-auxbar-details"
+            data-open={detailsOpen ? "true" : "false"}
+          >
+            <div className="lens-composer-auxbar-details-inner u-min-h-0">
+              <AuxDetails
+                files={files}
+                modifiedFiles={modifiedFiles}
+                runningTerminals={runningTerminals}
+              />
+            </div>
           </div>
-        </div>
+        </>
       )}
 
-      <div
-        className="lens-composer-auxbar-details"
-        data-open={detailsOpen ? "true" : "false"}
-      >
-        <div className="lens-composer-auxbar-details-inner u-min-h-0">
-          <AuxDetails
-            files={files}
-            modifiedFiles={modifiedFiles}
-            runningTerminals={runningTerminals}
-          />
-        </div>
-      </div>
+      {children}
+
+      <ProjectScopeBar />
     </div>
   );
 }

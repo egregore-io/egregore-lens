@@ -1,10 +1,13 @@
 import type { LayoutPort } from "@/ports";
 import {
   buildChromeContract,
+  buildWindowPlacementContract,
   regionChromeForWorkbenchChrome,
   type WorkbenchChromeContract,
 } from "@/ui/workbench/contracts";
-import { surfaceSupportsNativeWindow } from "@/ui/workbench/surfaces/surfacePaneIds";
+import type { RegionId } from "@/ui/workbench/protocol";
+import { applyWindowPlacement } from "../protocol/applyWindowPlacement";
+
 import { TileFrame } from "./TileFrame";
 import type { RenderSurface } from "./TiledRegion";
 
@@ -40,13 +43,28 @@ export function MaximizedSurfaceLayer({
         compactChrome={maximized.regionId === "right"}
         onFocus={() => port.focusSurface(surface.id)}
         onClose={() => port.restoreMaximizedSurface()}
-        // Same round-trip guard as the tiled chrome: don't offer native-window
-        // opening for surfaces that cannot be faithfully reconstructed.
-        onOpenNativeWindow={
-          surfaceSupportsNativeWindow(surface.kind)
-            ? () => void port.openNativeSurfaceWindow({ surfaceId: surface.id })
+        onDetach={
+          surface.detachable
+            ? () => {
+                const placement = buildWindowPlacementContract({
+                  requested: "detached-window",
+                  detachable: surface.detachable ?? false,
+                  regionId: maximized.regionId as Exclude<RegionId, "left">,
+                  title: surface.title,
+                });
+                applyWindowPlacement(placement, surface.id, port);
+              }
             : undefined
         }
+        onFloat={() => {
+          const placement = buildWindowPlacementContract({
+            requested: "overlay",
+            detachable: surface.detachable ?? false,
+            regionId: maximized.regionId as Exclude<RegionId, "left">,
+            title: surface.title,
+          });
+          applyWindowPlacement(placement, surface.id, port);
+        }}
         onRestore={() => port.restoreMaximizedSurface()}
       >
         {renderSurface(surface, {

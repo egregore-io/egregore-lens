@@ -15,6 +15,7 @@ import {
   Button,
   Input,
   Select,
+  SkeletonList,
   Textarea,
 } from "@/ui/design/primitives";
 import { ConfirmDialog } from "@/ui/design/patterns";
@@ -170,11 +171,8 @@ function AgentsGallery({
           </div>
         ) : null}
 
-        {loading ? (
-          <div className="lens-page-loading">
-            <Loader2 className="lens-agents-spin" style={{ width: 16, height: 16 }} />
-            Loading agents
-          </div>
+        {loading && agents.length === 0 ? (
+          <SkeletonList rows={6} leading rowHeight={64} className="lens-agents-skeleton" />
         ) : (
           <div className="lens-agents-sections">
             {runningAgents.length > 0 ? (

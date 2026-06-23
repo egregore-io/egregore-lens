@@ -12,7 +12,7 @@ import { ArrowDown, ArrowUp, Bot, Eye, Loader2 } from "lucide-react";
 import { recordPerfTrace } from "@/ui/dev/perfTrace";
 import { LENS_HEADER_HEIGHT_VAR } from "@/ui/workbench/contracts";
 import { requestPaneActivation } from "@/ui/workbench/routing";
-import { scaffoldDisplayName } from "./scaffoldNames";
+import { scaffoldDisplayName, visibleScaffoldNames } from "./scaffoldNames";
 import { useNavigation } from "@/stores/workbench/navigation/NavigationProvider";
 import "./chat-shell.css";
 
@@ -118,10 +118,25 @@ export function ChatSurface({
   const sessionBound =
     paneSessionId == null || chat.sessionId === paneSessionId;
 
+  // True only when the session has no stream rows yet, is not actively running,
+  // and is not mid-PACT hydration (a real session being replayed from disk starts
+  // with rows.length === 0 while chatHydrationStatus === "pact"; gating on that
+  // prevents the centered layout from flashing before history populates).
+  // A draft is defined by having NO backend session yet — sessionId is null
+  // until the first send mints one. This is the STABLE signal: keying the
+  // centered layout on messages/rows/hydration/inFlight made it flip
+  // transiently during the new-chat reset (the layout flickered between
+  // centered and bottom). A real OR loading session always carries an id, so it
+  // never shows the centered draft (and there is no hydration flash to guard).
+  const isEmptyDraft = paneSessionId == null && !readonlyBranchView;
+
   // Header occlusion follows the workbench chrome contract; surrounding pane
   // chrome remains owned by the generic workbench layout.
   return (
-    <PanelSurface className="lens-chat-shell-root u-relative">
+    <PanelSurface
+      className="lens-chat-shell-root u-relative"
+      data-chat-empty={isEmptyDraft ? "true" : undefined}
+    >
       {overseerStatus?.active || readonlyBranchView ? (
         <div
           aria-hidden="true"
@@ -157,6 +172,9 @@ export function ChatSurface({
             <span>Hydrating from PACT</span>
           </div>
         </div>
+      ) : null}
+      {isEmptyDraft ? (
+        <EmptyDraftHeading chat={chat} />
       ) : null}
       <div
         aria-hidden="true"
@@ -197,10 +215,53 @@ export function ChatSurface({
           ) : sessionBound ? (
             <Composer />
           ) : null}
-          <BottomStatusBar />
+          {!isEmptyDraft ? <BottomStatusBar /> : null}
         </div>
       </div>
+      {/* In the empty draft the composer is centered, so the status strip is
+          docked to the pane bottom on its own instead of riding along. */}
+      {isEmptyDraft ? (
+        <div className="lens-chat-shell-status-dock">
+          <BottomStatusBar />
+        </div>
+      ) : null}
     </PanelSurface>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Empty-draft centered hero block
+// ---------------------------------------------------------------------------
+
+function EmptyDraftHeading({ chat }: { chat: ReturnType<typeof useChatPort> }) {
+  const { activeProfile, snapshot } = chat;
+  const scaffoldTypes =
+    snapshot?.scaffolds?.map((scaffold) => scaffold.type) ??
+    activeProfile?.bundle.scaffolds ??
+    [];
+  const mounted = visibleScaffoldNames(scaffoldTypes);
+  const subtitle =
+    mounted.length > 0
+      ? `Mounted on this session: ${mounted.join(", ")}.`
+      : null;
+  return (
+    <div className="lens-chat-shell-empty-hero u-absolute">
+      <div className="lens-chat-shell-empty-hero-inner">
+        <div className="lens-chat-shell-empty-heading-row">
+          <span
+            className="lens-chat-shell-empty-logo"
+            role="img"
+            aria-label="Egregore"
+          />
+          <h2 className="lens-chat-shell-empty-heading">
+            Start a new conversation
+          </h2>
+        </div>
+        {subtitle ? (
+          <p className="lens-chat-shell-empty-sub">{subtitle}</p>
+        ) : null}
+      </div>
+    </div>
   );
 }
 

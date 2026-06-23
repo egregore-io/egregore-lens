@@ -159,6 +159,8 @@ export type ChatStreamRow =
 
 // One scaffold instance, ready for panel rendering.
 // `state` shape depends on `type` — frontend dispatches per-type.
+export type ScaffoldStatus = "idle" | "loading" | "ready" | "stale" | "error";
+
 export interface ScaffoldPanelData {
   id: string;
   type: string;        // "shell" | "internal_notes" | "file_manager" | …
@@ -166,6 +168,7 @@ export interface ScaffoldPanelData {
   summary: string;     // header chip
   state: Record<string, unknown>;
   notifications?: string[];  // live @notification messages for this scaffold (toasts)
+  status: ScaffoldStatus;
 }
 
 export interface HistoryTurn {

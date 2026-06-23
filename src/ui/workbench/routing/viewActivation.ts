@@ -754,5 +754,7 @@ function mainFallbackSurface(
     title: "New conversation",
     closePolicy: "locked",
     regionAffinity: "main",
+    // Locked main chat is still detachable (mirrors into its own window).
+    detachable: true,
   };
 }

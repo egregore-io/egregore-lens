@@ -28,6 +28,8 @@ import {
   projectFolderResourceInput,
 } from "../projectRailUtils";
 import { usePinnedSessions } from "../usePinnedSessions";
+import { usePinnedExtensions } from "../usePinnedExtensions";
+import { partitionRailSurfaces } from "../railSurfacePartition";
 import { useProjectRailData } from "./useProjectRailData";
 import {
   activeProjectIdForRail,
@@ -79,6 +81,14 @@ export function useProjectsRailModel() {
   const layout = useLayoutPort();
   const { activeRailSlot, activeSurfaceKey, surfaces } =
     useProjectRailSlots(windows);
+  const {
+    isPinned: isExtensionPinned,
+    togglePin: toggleExtensionPin,
+  } = usePinnedExtensions();
+  const { pinnedSurfaces, groupedSurfaces } = useMemo(
+    () => partitionRailSurfaces(surfaces, isExtensionPinned),
+    [surfaces, isExtensionPinned],
+  );
   const { isPinned, togglePin, removePin } = usePinnedSessions();
   // App pages live in the main region as "page" surfaces; the rail's active
   // highlight follows the surface, falling back to window-pane state.
@@ -464,9 +474,8 @@ export function useProjectsRailModel() {
   const startNewChat = useCallback(
     (project?: ProjectMeta | null) => {
       closePage();
-      void chat.newChat({ projectId: project?.id ?? null }).then(() => {
-        navigation.reconcile();
-      });
+      chat.newChat({ projectId: project?.id ?? null });
+      navigation.focusMainChat();
     },
     [chat, closePage, navigation],
   );
@@ -559,6 +568,10 @@ export function useProjectsRailModel() {
     sessionsLoading,
     sessionsOpen,
     surfaces,
+    pinnedSurfaces,
+    groupedSurfaces,
+    isExtensionPinned,
+    toggleExtensionPin,
     setAgentsOpen,
     setContributedSurfacesOpen,
     setPinnedOpen,

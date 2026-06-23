@@ -261,6 +261,12 @@ export function useSessionTurnActions(deps: Deps) {
               targetSessionId = created.session_id;
               sessionIdRef.current = created.session_id;
               setSessionId(created.session_id);
+              // Subscription race note: setting sessionId here triggers the AG-UI
+              // useEffect in useSessionRuntimeEventSubscriptions to re-run on the NEXT
+              // React commit. initAgent is an async IPC call (≥1 Tauri round-trip).
+              // The effect subscribes before initAgent resolves, so no events are lost.
+              // Do NOT reintroduce runtime.sessions.create in newChat to "fix" this —
+              // the race is theoretical, not observed.
               rememberActiveSessionId(created.session_id);
               if (pendingDraftProjectIdRef.current) {
                 try {

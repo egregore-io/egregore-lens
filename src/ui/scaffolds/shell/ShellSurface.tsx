@@ -9,6 +9,7 @@ import {
 import { Loader } from "lucide-react";
 import {
   Input,
+  SkeletonList,
 } from "@/ui/design/primitives";
 import { useScaffoldPortForSurface } from "@/stores/ai/scaffolds";
 import type { PaneContributionRenderProps } from "@/ui/workbench/protocol";
@@ -34,6 +35,7 @@ export function ShellSurface({
   const state = data?.state as ShellState | undefined;
   const history = state?.command_history ?? [];
   const cwd = state?.current_directory ?? "~";
+  const firstLoad = data?.status === "loading" && history.length === 0;
 
   const [draft, setDraft] = useState("");
   const [running, setRunning] = useState(false);
@@ -92,6 +94,9 @@ export function ShellSurface({
         onScroll={onScroll}
         className="lens-scaffold-shell-scroll"
       >
+        {firstLoad ? (
+          <SkeletonList rows={3} rowHeight={28} />
+        ) : null}
         {history.map((entry, i) => (
           <CommandBlock key={i} entry={entry} />
         ))}

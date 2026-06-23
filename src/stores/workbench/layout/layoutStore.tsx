@@ -50,10 +50,7 @@ import {
   TILING_LAYOUT_STORAGE_KEY,
 } from "./persistence";
 import { enforceViewSlotLocks } from "./viewSlotLocks";
-import {
-  paneContributionIdForSurfaceKind,
-  surfaceSupportsNativeWindow,
-} from "@/ui/workbench/surfaces/surfacePaneIds";
+import { paneContributionIdForSurfaceKind } from "@/ui/workbench/surfaces/surfacePaneIds";
 import { uiDebug } from "@/lib/uiLog";
 
 const PERSIST_DEBOUNCE_MS = 250;
@@ -92,9 +89,23 @@ function hydrateInitialLayout(): WorkbenchLayoutState {
   return createDefaultLayout(layoutIds);
 }
 
-export function LayoutStoreProvider({ children }: { children: ReactNode }) {
+export function LayoutStoreProvider({
+  children,
+  ephemeral = false,
+}: {
+  children: ReactNode;
+  /**
+   * Detached native windows pass `ephemeral`: seed a throwaway default layout
+   * and never read or write the shared persisted layout. Without this a second
+   * window would hydrate + persist the same `surface-tiling-layout.v1` key as
+   * the main window and could clobber the user's saved dock.
+   */
+  ephemeral?: boolean;
+}) {
   const runtime = useLensRuntime();
-  const [state, setState] = useState<WorkbenchLayoutState>(hydrateInitialLayout);
+  const [state, setState] = useState<WorkbenchLayoutState>(
+    ephemeral ? () => createDefaultLayout(layoutIds) : hydrateInitialLayout,
+  );
   const persistTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   // Freshest state for command callbacks that must return a value synchronously
   // (open/split) without re-creating the callback on every state change.
@@ -104,7 +115,8 @@ export function LayoutStoreProvider({ children }: { children: ReactNode }) {
   // Debounced, one-way persistence into the v2 key. Drag-resize floods state;
   // the debounce coalesces those into a single low-frequency write.
   useEffect(() => {
-    if (typeof window === "undefined") return;
+    // Ephemeral providers (detached windows) must never write the shared key.
+    if (typeof window === "undefined" || ephemeral) return;
     if (persistTimer.current) clearTimeout(persistTimer.current);
     persistTimer.current = setTimeout(() => {
       try {
@@ -119,7 +131,7 @@ export function LayoutStoreProvider({ children }: { children: ReactNode }) {
     return () => {
       if (persistTimer.current) clearTimeout(persistTimer.current);
     };
-  }, [state]);
+  }, [state, ephemeral]);
 
   // Every state change passes through the active view's slot-lock invariant —
   // a takeover (settings) locking a region closed holds regardless of which
@@ -358,10 +370,14 @@ export function LayoutStoreProvider({ children }: { children: ReactNode }) {
       // The native window reconstructs only from `?pane=<contributionId>`; a
       // surface whose identity that id cannot capture (page / extension) would
       // open the wrong pane, so we refuse instead of round-tripping a lie.
-      if (!surfaceSupportsNativeWindow(surface.kind)) return;
+      if (!surface.detachable) return;
       await runtime.windows.openNativePaneWindow({
         paneId: paneContributionIdForSurfaceKind(surface.kind),
         title: input.title ?? surface.title,
+        ...(surface.sessionId !== undefined
+          ? { sessionId: surface.sessionId }
+          : {}),
+        ...(surface.params !== undefined ? { params: surface.params } : {}),
       });
     },
     [runtime],

@@ -3,7 +3,7 @@ import { Code2, FileText, Search, X } from "lucide-react";
 import StreamdownMarkdown from "@/ui/features/chat/rendering/StreamdownMarkdown";
 import { katexMathPlugin } from "@/ui/features/chat/rendering/katexMathPlugin";
 import { EmptyState } from "@/ui/design/patterns";
-import { Button, IconButton } from "@/ui/design/primitives";
+import { Button, IconButton, Skeleton } from "@/ui/design/primitives";
 import type { WorkspaceFileReadResult } from "@/lib/types";
 
 const CodeMirrorViewer = lazy(() => import("@/ui/features/editor/CodeMirrorViewer"));
@@ -46,7 +46,14 @@ export function FileViewer({
   let header: ReactNode = <FilePreviewHeader />;
 
   if (loading) {
-    mainContent = <EmptyState title="Loading file" body="Reading preview from Egregore." />;
+    mainContent = (
+      <div role="status" aria-busy="true" aria-label="Loading file" className="lens-skeleton-doc">
+        <Skeleton width="40%" height={14} />
+        <Skeleton width="80%" height={10} />
+        <Skeleton width="65%" height={10} />
+        <Skeleton width="72%" height={10} />
+      </div>
+    );
   } else if (error) {
     mainContent = <EmptyState title="Could not open file" body={error} />;
   } else if (file) {

@@ -220,6 +220,7 @@ export function scaffoldPanelDataForRecords(
       type: record.scaffoldKey,
       coord: `${record.appspace ?? "egregore"}:${record.sessionId}:${record.scaffoldKey}`,
       summary: record.status,
+      status: record.status,
       state:
         record.state && typeof record.state === "object"
           ? (record.state as Record<string, unknown>)

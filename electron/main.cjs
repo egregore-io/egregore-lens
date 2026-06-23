@@ -225,9 +225,18 @@ ipcMain.handle("lens:open-pane-window", (_event, args) => {
     typeof args?.title === "string" && args.title.trim()
       ? args.title.trim()
       : "Lens";
-  createWindow(
-    `?window=pane&pane=${encodeURIComponent(paneId)}&title=${encodeURIComponent(title)}`,
-  );
+  const search = new URLSearchParams({ window: "pane", pane: paneId, title });
+  if (typeof args?.sessionId === "string" && args.sessionId) {
+    search.set("session", args.sessionId);
+  }
+  if (args?.params && typeof args.params === "object") {
+    try {
+      search.set("params", JSON.stringify(args.params));
+    } catch {
+      // skip un-serializable params
+    }
+  }
+  createWindow(`?${search.toString()}`);
 });
 
 ipcMain.handle("lens:pick-folder-path", async (event) => {

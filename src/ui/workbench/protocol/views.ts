@@ -327,6 +327,11 @@ function mainDefaultTenant(): NonNullable<
       title: "New conversation",
       closePolicy: "locked",
       regionAffinity: "main",
+      // The locked main chat is still detachable (Detach mirrors it into its own
+      // window; the dock keeps its copy). This seed is materialized directly, so
+      // it must carry `detachable` itself — it does not flow through
+      // materializeSurface's kind default.
+      detachable: true,
     },
     closePolicy: "locked",
     reason: "main region must always have a chat fallback",

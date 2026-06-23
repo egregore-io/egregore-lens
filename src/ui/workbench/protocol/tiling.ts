@@ -95,6 +95,8 @@ export type SurfaceInstance = {
    * wrapper. Absent for non-main surfaces (no-op).
    */
   headerInset?: "offset" | "under";
+  /** Whether this surface may open in a detached OS window (gate-checked). */
+  detachable?: boolean;
 };
 
 export type TileDirection = "row" | "column";
@@ -218,6 +220,8 @@ export type SurfaceOpenInput = {
   /** Threaded from the contribution at open time. The frame uses this to apply
    * the header-offset inset. Absent for non-main surfaces. */
   headerInset?: "offset" | "under";
+  /** Whether this surface may open in a detached OS window (gate-checked). */
+  detachable?: boolean;
 };
 
 /**
@@ -257,6 +261,7 @@ export function surfaceOpenInputFromInstance(
       ? { extensionSurfaceId: surface.extensionSurfaceId }
       : {}),
     ...(surface.params !== undefined ? { params: surface.params } : {}),
+    ...(surface.detachable !== undefined ? { detachable: surface.detachable } : {}),
   };
 }
 

@@ -11,9 +11,10 @@
  * Throws with a precise message so contributors know exactly what to fix.
  */
 import type { ExtensionSurfaceContribution } from "@/ports/extensions/ExtensionPort";
-import type { SurfaceOpenInput } from "../protocol/tiling";
+import { isOptionalRegion, type RegionId, type SurfaceOpenInput } from "../protocol/tiling";
 import type { PaneContribution } from "../protocol/paneContributions";
 import type { WorkbenchViewDefinition } from "../protocol/views";
+import { MAX_RAIL_DEPTH } from "./railNestingConstants";
 
 type MainSurfaceContribution = ExtensionSurfaceContribution | PaneContribution;
 
@@ -92,6 +93,46 @@ export function assertWorkbenchViewHasExit(view: WorkbenchViewDefinition): void 
     throw new Error(
       `conformanceGate: exit is required on takeover view id="${view.id}" title="${view.title}".` +
         ` Add exit: { kind: "deactivate-view", viewId: "${view.id}" } to the composition.`,
+    );
+  }
+}
+
+/**
+ * Rail nesting contract gate: a rail node's depth must be an integer within
+ * [0, MAX_RAIL_DEPTH]. Fires at contract construction, like
+ * assertSurfaceDeclaresHeaderInset fires at surface registration.
+ */
+export function assertRailDepthWithinBounds(depth: number): void {
+  if (!Number.isInteger(depth) || depth < 0 || depth > MAX_RAIL_DEPTH) {
+    throw new Error(
+      `Rail depth must be an integer in [0, ${MAX_RAIL_DEPTH}]; got ${depth}.`,
+    );
+  }
+}
+
+/**
+ * Window-placement gate: a surface may only be sent to a detached OS window if
+ * it declared `detachable: true`. Fires at placement construction, mirroring
+ * assertSurfaceDeclaresHeaderInset.
+ */
+export function assertSurfacePlacementAllowed(detachable: boolean): void {
+  if (!detachable) {
+    throw new Error(
+      "Surface cannot open in a detached window: it did not declare `detachable: true`.",
+    );
+  }
+}
+
+/**
+ * Assert that a region the RegionVacancy contract wants to COLLAPSE is actually
+ * an optional region. The nav / side / dock rails (left / right / bottom) close
+ * when vacated; only `main` (which always holds a chat) is essential and must
+ * never collapse. Guards buildRegionVacancyContract's collapse arm.
+ */
+export function assertRegionVacancyCollapsible(regionId: RegionId): void {
+  if (!isOptionalRegion(regionId)) {
+    throw new Error(
+      `RegionVacancy: region "${regionId}" is essential (non-optional) and must not collapse when vacated; only the optional right/bottom rails close.`,
     );
   }
 }

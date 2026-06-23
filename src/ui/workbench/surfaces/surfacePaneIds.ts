@@ -37,24 +37,6 @@ export function paneContributionIdForSurfaceKind(kind: SurfaceKind): string {
   return SURFACE_TO_PANE_CONTRIBUTION[kind];
 }
 
-/**
- * Whether a surface can be faithfully reopened as a native OS window. The native
- * window reconstructs SOLELY from `?pane=<contributionId>` (see NativePaneWindow),
- * resolving the kind back via `surfaceKindForContribution`, so a surface only
- * round-trips when `kind → contributionId → kind` is the identity:
- *   - `extension` surfaces map their kind 1:1 but lose
- *     `extensionId`/`extensionSurfaceId`/`params`, so reject them explicitly.
- *   - `page` surfaces carry a DYNAMIC id in `params.contributionId`; the kind-only
- *     map falls back to `chat`, which resolves back to `chat` ≠ `page` → rejected.
- *   - non-injective aliases like `token-timeline` share a contribution
- *     (`internal_notes`) with `events`; the inverse lookup returns `events`, so a
- *     token-timeline window would render an events surface → rejected.
- */
-export function surfaceSupportsNativeWindow(kind: SurfaceKind): boolean {
-  if (kind === "extension") return false;
-  return surfaceKindForContribution(paneContributionIdForSurfaceKind(kind)) === kind;
-}
-
 /** Inverse lookup: the surface kind natively owned by a contribution, if any. */
 export function surfaceKindForContribution(
   contributionId: string,
@@ -66,4 +48,26 @@ export function surfaceKindForContribution(
     if (contribution === contributionId) return kind as SurfaceKind;
   }
   return null;
+}
+
+/**
+ * Returns true for surface kinds whose instances should be detachable by
+ * default when no explicit `detachable` is carried on the SurfaceOpenInput.
+ *
+ * A kind is detachable iff it round-trips through its pane contribution id, so
+ * the native window (`?window=pane&pane=<id>`) reconstructs the surface from its
+ * contribution alone. `extension` is excluded (identity rides in params, not the
+ * kind); `token-timeline` and `page` fail the round-trip (both resolve back to a
+ * different kind — `events` / `chat`).
+ *
+ * The detached window now mounts the full (isolated, non-persisting) WorkbenchShell
+ * provider stack — Layout / LayoutMax / Settings / Navigation — see
+ * NativePaneWindow, so EVERY structurally-eligible kind (chat included) renders.
+ * The earlier temporary "renders today" gate (5 side-pane kinds) is gone.
+ */
+export function defaultDetachableForKind(kind: SurfaceKind): boolean {
+  return (
+    kind !== "extension" &&
+    surfaceKindForContribution(paneContributionIdForSurfaceKind(kind)) === kind
+  );
 }

@@ -1,10 +1,12 @@
 // @vitest-environment jsdom
 import { afterEach, describe, it, expect, vi } from "vitest";
 import { render, fireEvent, cleanup } from "@testing-library/react";
+import { Blocks } from "lucide-react";
 import {
   ContributedSurfacesNavGroup,
   AgentsNavGroup,
   PrimaryRailNav,
+  PinnedSurfacesNav,
 } from "../ProjectRailNav";
 
 afterEach(cleanup);
@@ -23,6 +25,8 @@ describe("ContributedSurfacesNavGroup", () => {
         onToggle={onToggle}
         onOpenCatalog={onOpenCatalog}
         onOpenSurface={vi.fn()}
+        onTogglePin={vi.fn()}
+        isPinned={() => false}
       />,
     );
     // Exact match on "Extensions" so we don't hit the "Open Extensions" child.
@@ -43,6 +47,8 @@ describe("ContributedSurfacesNavGroup", () => {
         onToggle={vi.fn()}
         onOpenCatalog={onOpenCatalog}
         onOpenSurface={vi.fn()}
+        onTogglePin={vi.fn()}
+        isPinned={() => false}
       />,
     );
     fireEvent.click(getByRole("button", { name: "Open Extensions" }));
@@ -113,5 +119,85 @@ describe("PrimaryRailNav — New chat wiring", () => {
     );
     const btn = getByRole("button", { name: "New chat" });
     expect((btn as HTMLButtonElement).disabled).toBe(true);
+  });
+});
+
+describe("ContributedSurfacesNavGroup nesting", () => {
+  it("indents surface rows at depth 1 via the nesting contract", () => {
+    const { getByText } = render(
+      <ContributedSurfacesNavGroup
+        groupLabel="Extensions"
+        open
+        active={false}
+        activeSurfaceKey={null}
+        surfaces={[
+          {
+            Icon: Blocks,
+            id: "extension:demo:s1",
+            label: "Demo Surface",
+            ownerId: "demo",
+            ownerKind: "extension",
+            surfaceId: "s1",
+          },
+        ]}
+        onToggle={vi.fn()}
+        onOpenCatalog={vi.fn()}
+        onOpenSurface={vi.fn()}
+        onTogglePin={vi.fn()}
+        isPinned={() => false}
+      />,
+    );
+    const row = getByText("Demo Surface").closest("button");
+    expect(row?.className).toContain("lens-rail-indent");
+    expect(row?.getAttribute("style")).toContain("--lens-rail-depth: 1");
+  });
+});
+
+describe("AgentsNavGroup nesting", () => {
+  it("indents every child row at depth 1", () => {
+    const { getByText } = render(
+      <AgentsNavGroup
+        active={false}
+        open
+        profilesActive={false}
+        scaffoldsActive={false}
+        onOpenAgents={vi.fn()}
+        onOpenProfiles={vi.fn()}
+        onOpenScaffolds={vi.fn()}
+        onToggle={vi.fn()}
+      />,
+    );
+    for (const label of ["Profiles", "Scaffolds", "Open Agents"]) {
+      const row = getByText(label).closest("button");
+      expect(row?.getAttribute("style")).toContain("--lens-rail-depth: 1");
+    }
+  });
+});
+
+describe("PinnedSurfacesNav", () => {
+  it("renders pinned surfaces as first-class (depth 0) rows with an unpin control", () => {
+    const onTogglePin = vi.fn();
+    const { getByText, getByLabelText } = render(
+      <PinnedSurfacesNav
+        surfaces={[
+          {
+            Icon: Blocks,
+            id: "extension:demo:s1",
+            label: "Pinned Demo",
+            ownerId: "demo",
+            ownerKind: "extension",
+            surfaceId: "s1",
+          },
+        ]}
+        activeSurfaceKey={null}
+        onOpenSurface={vi.fn()}
+        onTogglePin={onTogglePin}
+      />,
+    );
+    const row = getByText("Pinned Demo").closest("button");
+    // First-class: no indent var applied.
+    expect(row?.getAttribute("style") ?? "").not.toContain("--lens-rail-depth");
+    getByLabelText("Unpin extension").click();
+    expect(onTogglePin).toHaveBeenCalledWith("extension:demo:s1");
   });
 });

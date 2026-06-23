@@ -108,8 +108,27 @@ describe("scaffold port association routing", () => {
         type: "file_manager",
         coord: "egregore:session-1:file_manager",
         summary: "ready",
+        status: "ready",
         state: { tree: { name: "root" } },
       },
     ]);
+  });
+
+  it("includes status in scaffold panel data", () => {
+    const result = scaffoldPanelDataForRecords(
+      {
+        notes: {
+          sessionId: "session-1",
+          scaffoldKey: "internal_notes",
+          state: { notes: [] },
+          status: "loading",
+        },
+      },
+      {
+        resolvedAssociations: [],
+        sessionIds: ["session-1"],
+      },
+    );
+    expect(result[0]?.status).toBe("loading");
   });
 });

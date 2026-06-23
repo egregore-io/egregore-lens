@@ -20,6 +20,7 @@ import { PanelSurface } from "@/ui/design/patterns";
 import {
   Button,
   IconButton,
+  SkeletonList,
   Textarea,
 } from "@/ui/design/primitives";
 import {
@@ -74,6 +75,7 @@ export function TaskListCard({
   const data = scaffolds.getScaffold("task_list");
   const state = data?.state as TaskListState | undefined;
   const tasks = state?.tasks ?? [];
+  const firstLoad = data?.status === "loading" && tasks.length === 0;
   const [draft, setDraft] = useState("");
   const [addDialogOpen, setAddDialogOpen] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
@@ -192,7 +194,9 @@ export function TaskListCard({
           {!collapsed && (
             <>
               <div className="lens-scaffold-task-rows">
-                {tasks.length === 0 ? (
+                {firstLoad ? (
+                  <SkeletonList rows={5} leading rowHeight={40} />
+                ) : tasks.length === 0 ? (
                   <div className="lens-scaffold-task-empty">
                     No progress items yet.
                   </div>

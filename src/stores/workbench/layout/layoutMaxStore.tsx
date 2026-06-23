@@ -57,7 +57,18 @@ function defaultPanelSizes(): LayoutPanelSizes {
   };
 }
 
-export function LayoutMaxProvider({ children }: { children: ReactNode }) {
+export function LayoutMaxProvider({
+  children,
+  ephemeral = false,
+}: {
+  children: ReactNode;
+  /**
+   * Detached native windows pass `ephemeral`: never restore or persist
+   * per-session layout to the backend (the window is a throwaway single-pane
+   * view and must not rewrite the session's real saved layout).
+   */
+  ephemeral?: boolean;
+}) {
   const { persistSessionLayout, sessionId, sessionLayout } = useLayoutStatePort();
   // The tiled store is the single source of truth for what's on screen. The
   // booleans below MIRROR the region modes (for chrome that still consults
@@ -116,6 +127,7 @@ export function LayoutMaxProvider({ children }: { children: ReactNode }) {
   );
 
   useEffect(() => {
+    if (ephemeral) return;
     if (!sessionId || restoredSessionRef.current === sessionId) return;
     const saved = sessionLayout ?? undefined;
     restoredSessionRef.current = sessionId;
@@ -149,9 +161,10 @@ export function LayoutMaxProvider({ children }: { children: ReactNode }) {
       applyRegionOpen("right", saved.sideOpen);
     }
     setPanelSizes(readPanelSizes(saved.panelSizes));
-  }, [applyRegionOpen, sessionId, sessionLayout]);
+  }, [applyRegionOpen, ephemeral, sessionId, sessionLayout]);
 
   useEffect(() => {
+    if (ephemeral) return;
     if (!sessionId) return;
     if (restoredSessionRef.current !== sessionId) return;
     if (skipNextLayoutPersistRef.current) {
@@ -173,6 +186,7 @@ export function LayoutMaxProvider({ children }: { children: ReactNode }) {
     }, 140);
   }, [
     dockOpen,
+    ephemeral,
     maximized,
     panelSizes,
     persistSessionLayout,

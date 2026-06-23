@@ -51,21 +51,33 @@ export function surfaceKindForContribution(
 }
 
 /**
+ * Surface kinds whose pane component renders correctly inside a detached native
+ * window TODAY, and may therefore be `detachable` by default.
+ *
+ * The native window (NativePaneWindow) mounts only the runtime/engine/window/
+ * session providers — NOT the WorkbenchShell stack (NavigationProvider,
+ * LayoutStoreProvider, LayoutMaxProvider, SettingsProvider). A surface whose
+ * component reaches for those renders BLANK in a detached window:
+ *   - chat → useNavigation (needs NavigationProvider)
+ *   - context, settings → useSettings (needs SettingsProvider)
+ *   - picker → useLayoutPort (needs LayoutStoreProvider)
+ * so those are gated OUT of detach until the isolated detached-window provider
+ * stack lands (fast-follow). The set below was verified LIVE (2026-06-23) by
+ * loading each `?window=pane&pane=<id>` and confirming the surface mounts;
+ * widen it (back toward the structurally-eligible 9) only after re-verifying.
+ */
+const NATIVE_WINDOW_RENDERABLE_KINDS: ReadonlySet<SurfaceKind> = new Set([
+  "explorer",
+  "shell",
+  "events",
+  "tool-detail",
+  "auxiliary",
+]);
+
+/**
  * Returns true for surface kinds whose instances should be detachable by
  * default when no explicit `detachable` is carried on the SurfaceOpenInput.
- *
- * Parity with the former `surfaceSupportsNativeWindow` heuristic: a kind is
- * detachable only if it round-trips through its pane contribution id, so the
- * native window (`?window=pane&pane=<id>`) can faithfully reconstruct the
- * surface from its contribution alone. `extension` is excluded (its identity
- * rides in params, not the kind); `token-timeline` and `page` fail the
- * round-trip (both resolve back to a different kind — `events` / `chat` — not
- * themselves) and so are NOT detachable. Eligible kinds: chat, explorer,
- * context, shell, events, tool-detail, auxiliary, settings, picker.
  */
 export function defaultDetachableForKind(kind: SurfaceKind): boolean {
-  return (
-    kind !== "extension" &&
-    surfaceKindForContribution(paneContributionIdForSurfaceKind(kind)) === kind
-  );
+  return NATIVE_WINDOW_RENDERABLE_KINDS.has(kind);
 }

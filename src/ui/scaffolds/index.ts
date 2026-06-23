@@ -53,7 +53,6 @@ registerPaneContribution({
     slot: "main",
   },
   headerInset: "under",
-  detachable: true,
   HeaderRightControls: ChatHeaderRightControls,
   Render: ChatSurface,
 });
@@ -116,7 +115,6 @@ registerPaneContribution({
     open: true,
     slot: "right",
   },
-  detachable: true,
   Render: NewPanePicker,
 });
 
@@ -132,7 +130,6 @@ registerPaneContribution({
     order: 1,
     slot: "right",
   },
-  detachable: true,
   Render: ContextExplorerSurface,
 });
 
@@ -198,7 +195,6 @@ registerPaneContribution({
     slot: "main",
   },
   headerInset: "offset",
-  detachable: true,
   Render: SettingsPane,
 });
 

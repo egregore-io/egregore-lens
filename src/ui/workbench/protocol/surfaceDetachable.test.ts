@@ -132,14 +132,14 @@ describe("surfaceDetachable: SurfaceOpenInput carries detachable", () => {
 // paneNavigation's "main" slot path.
 // ---------------------------------------------------------------------------
 describe("surfaceDetachable: instance-level detachable via kind default", () => {
-  it("createDefaultLayout root main chat instance is detachable", () => {
+  it("createDefaultLayout root main chat instance is NOT detachable (gated: chat renders blank in a native window pending the isolated provider stack)", () => {
     const ids = createIdFactory();
     const state = createDefaultLayout(ids);
     const chatSurface = Object.values(state.surfaces).find(
       (s) => s.kind === "chat",
     );
     expect(chatSurface).toBeDefined();
-    expect(chatSurface!.detachable).toBe(true);
+    expect(chatSurface!.detachable).toBeFalsy();
   });
 
   it("default-region explorer (restoreRegion right) instance is detachable", () => {
@@ -200,34 +200,36 @@ describe("surfaceDetachable: instance-level detachable via kind default", () => 
 });
 
 // ---------------------------------------------------------------------------
-// defaultDetachableForKind: exact round-trip parity with the former
-// `surfaceSupportsNativeWindow` heuristic. A kind is detachable only if it
-// round-trips through its pane contribution id, so the native window can
-// reconstruct the surface from `?pane=<id>` alone.
+// defaultDetachableForKind: the native-window render gate. A kind is detachable
+// only if its pane component renders correctly inside a detached native window
+// TODAY — i.e. it does not reach for a provider the native window lacks
+// (NavigationProvider / SettingsProvider / LayoutStoreProvider). The eligible
+// set was verified LIVE (2026-06-23) by loading each `?window=pane&pane=<id>`.
 //
-// Regression guard: an earlier hand-written switch returned `true` for
-// `token-timeline`, but that kind borrows `events`' `internal_notes`
-// contribution (token-timeline → internal_notes → events ≠ token-timeline),
-// so detaching it would open the wrong pane. The instance-level tests above
-// only exercised chat/explorer/shell/page, so they missed it — these pin the
-// full eligible/ineligible split directly at the function.
+// Gated OUT (render blank, pending the isolated detached-window provider stack):
+//   chat (useNavigation), context + settings (useSettings), picker (useLayoutPort).
+// Also out: token-timeline / page / extension (never structurally eligible).
 // ---------------------------------------------------------------------------
-describe("defaultDetachableForKind: round-trip parity", () => {
-  // Each owns a pane contribution no other kind borrows → round-trips.
+describe("defaultDetachableForKind: native-window render gate", () => {
+  // Verified live: these mount in a detached native window today.
   const ELIGIBLE: SurfaceKind[] = [
-    "chat",
     "explorer",
-    "context",
     "shell",
     "events",
     "tool-detail",
     "auxiliary",
+  ];
+  // Gated out: render blank without the WorkbenchShell providers, plus the
+  // structurally-ineligible kinds.
+  const INELIGIBLE: SurfaceKind[] = [
+    "chat",
+    "context",
     "settings",
     "picker",
+    "token-timeline",
+    "page",
+    "extension",
   ];
-  // token-timeline + page resolve back to a different kind (events / chat);
-  // extension's identity rides in params, not the kind.
-  const INELIGIBLE: SurfaceKind[] = ["token-timeline", "page", "extension"];
 
   it.each(ELIGIBLE)("kind '%s' is detachable by default", (kind) => {
     expect(defaultDetachableForKind(kind)).toBe(true);
@@ -237,7 +239,7 @@ describe("defaultDetachableForKind: round-trip parity", () => {
     expect(defaultDetachableForKind(kind)).toBe(false);
   });
 
-  it("token-timeline specifically is not detachable (it shares events' internal_notes contribution)", () => {
-    expect(defaultDetachableForKind("token-timeline")).toBe(false);
+  it("chat is gated out (renders blank in a native window without NavigationProvider)", () => {
+    expect(defaultDetachableForKind("chat")).toBe(false);
   });
 });

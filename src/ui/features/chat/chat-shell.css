@@ -188,7 +188,9 @@
     position: absolute;
     inset-inline: 0;
     bottom: 0;
-    z-index: 6;
+    /* Above the bottom-occlusion fade (z-index 10), which would otherwise
+       paint its near-opaque bottom over the docked strip and hide it. */
+    z-index: 11;
   }
 
   /* Hide the in-transcript EmptyState ("Start with an instruction.") in

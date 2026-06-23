@@ -166,7 +166,6 @@ export function AppHeader() {
     canGoForward,
     back,
     forward,
-    marketplaceNav,
   } = useNavigation();
   const emitMarketplaceEvent = useCallback(
     (name: string, detail?: Record<string, unknown>) => {
@@ -238,7 +237,12 @@ export function AppHeader() {
     ) : null;
 
   if (activePage) {
-    const marketplaceHeaderPage = marketplaceNav.activePage ?? activePage;
+    // The header page chip reflects the ACTUAL current app-page (derived from
+    // the main surface). We used to fall back to marketplaceNav.activePage, but
+    // that mirror only resets on a null page — so it goes stale when you leave
+    // the marketplace for another app-page (e.g. Open Agents), leaking the
+    // Profiles/Scaffolds nav chips there and showing the wrong active chip.
+    const marketplaceHeaderPage = activePage;
     return (
       <>
         <div

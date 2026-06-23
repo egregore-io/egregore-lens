@@ -11,7 +11,7 @@
  * Throws with a precise message so contributors know exactly what to fix.
  */
 import type { ExtensionSurfaceContribution } from "@/ports/extensions/ExtensionPort";
-import type { SurfaceOpenInput } from "../protocol/tiling";
+import { isOptionalRegion, type RegionId, type SurfaceOpenInput } from "../protocol/tiling";
 import type { PaneContribution } from "../protocol/paneContributions";
 import type { WorkbenchViewDefinition } from "../protocol/views";
 import { MAX_RAIL_DEPTH } from "./railNestingConstants";
@@ -119,6 +119,20 @@ export function assertSurfacePlacementAllowed(detachable: boolean): void {
   if (!detachable) {
     throw new Error(
       "Surface cannot open in a detached window: it did not declare `detachable: true`.",
+    );
+  }
+}
+
+/**
+ * Assert that a region the RegionVacancy contract wants to COLLAPSE is actually
+ * an optional region. The nav / side / dock rails (left / right / bottom) close
+ * when vacated; only `main` (which always holds a chat) is essential and must
+ * never collapse. Guards buildRegionVacancyContract's collapse arm.
+ */
+export function assertRegionVacancyCollapsible(regionId: RegionId): void {
+  if (!isOptionalRegion(regionId)) {
+    throw new Error(
+      `RegionVacancy: region "${regionId}" is essential (non-optional) and must not collapse when vacated; only the optional right/bottom rails close.`,
     );
   }
 }

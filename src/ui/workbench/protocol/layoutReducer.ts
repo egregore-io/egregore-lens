@@ -18,6 +18,7 @@ import {
 } from "./tiling";
 import type { SurfaceAssociation, WindowBounds } from "./panes";
 import { assertExclusiveInputHasExit } from "../contracts/conformanceGate";
+import { buildRegionVacancyContract } from "../contracts/buildRegionVacancyContract";
 import { defaultDetachableForKind } from "../surfaces/surfacePaneIds";
 
 // ---------------------------------------------------------------------------
@@ -988,9 +989,15 @@ export function closeSurface(
   const prevTree = region.tree;
   const nextTree = closeLeaf(region.tree, surfaceId);
 
+  // "The rail closes if nothing else is in there": route the now-possibly-empty
+  // region through the RegionVacancy contract (one source of truth for collapse).
+  const remainingSurfaceCount =
+    nextTree === null ? 0 : surfaceIdsInTree(nextTree).length;
+  const vacancy = buildRegionVacancyContract({ regionId, remainingSurfaceCount });
+
   let next: WorkbenchLayoutState;
-  if (nextTree === null && isOptionalRegion(regionId)) {
-    // Final leaf in an optional region: close the region, preserve for restore.
+  if (vacancy.action === "collapse") {
+    // Optional region with nothing left: close the rail, preserve for restore.
     next = withRegion(state, regionId, {
       ...region,
       mode: "closed",

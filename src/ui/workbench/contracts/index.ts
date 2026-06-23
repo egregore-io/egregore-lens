@@ -15,6 +15,7 @@ export * from "./buildRailContract";
 export * from "./buildRailPlacementContract";
 export * from "./windowPlacementConstants";
 export * from "./buildWindowPlacementContract";
+export * from "./buildRegionVacancyContract";
 export * from "./buildRegionContract";
 export * from "./buildSurfaceContract";
 export * from "./buildWindowCompositionContract";

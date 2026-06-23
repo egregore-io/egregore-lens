@@ -14,6 +14,7 @@ import type { ExtensionSurfaceContribution } from "@/ports/extensions/ExtensionP
 import type { SurfaceOpenInput } from "../protocol/tiling";
 import type { PaneContribution } from "../protocol/paneContributions";
 import type { WorkbenchViewDefinition } from "../protocol/views";
+import { MAX_RAIL_DEPTH } from "./railNestingConstants";
 
 type MainSurfaceContribution = ExtensionSurfaceContribution | PaneContribution;
 
@@ -92,6 +93,19 @@ export function assertWorkbenchViewHasExit(view: WorkbenchViewDefinition): void 
     throw new Error(
       `conformanceGate: exit is required on takeover view id="${view.id}" title="${view.title}".` +
         ` Add exit: { kind: "deactivate-view", viewId: "${view.id}" } to the composition.`,
+    );
+  }
+}
+
+/**
+ * Rail nesting contract gate: a rail node's depth must be an integer within
+ * [0, MAX_RAIL_DEPTH]. Fires at contract construction, like
+ * assertSurfaceDeclaresHeaderInset fires at surface registration.
+ */
+export function assertRailDepthWithinBounds(depth: number): void {
+  if (!Number.isInteger(depth) || depth < 0 || depth > MAX_RAIL_DEPTH) {
+    throw new Error(
+      `Rail depth must be an integer in [0, ${MAX_RAIL_DEPTH}]; got ${depth}.`,
     );
   }
 }

@@ -12,6 +12,7 @@ export * from "./buildDockContract";
 export * from "./buildHostContract";
 export * from "./buildNavigationContract";
 export * from "./buildRailContract";
+export * from "./buildRailPlacementContract";
 export * from "./buildRegionContract";
 export * from "./buildSurfaceContract";
 export * from "./buildWindowCompositionContract";

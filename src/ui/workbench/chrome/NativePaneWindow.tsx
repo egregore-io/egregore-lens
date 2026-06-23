@@ -1,6 +1,7 @@
 import { Minus, Square, X } from "lucide-react";
-import type { ReactNode } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 import { useLensRuntime } from "@/runtime";
+import { useChatPort } from "@/stores/session/sessions";
 import { IconButton } from "@/ui/design/primitives";
 import {
   buildSurfaceContractFromInstance,
@@ -10,6 +11,7 @@ import {
   createPaneInputForContribution,
   defaultPaneIdForContribution,
   getPaneContribution,
+  type SurfaceAssociation,
   type SurfaceInstance,
   type WorkbenchPane,
 } from "@/ui/workbench/protocol";
@@ -25,11 +27,25 @@ export function NativePaneWindow() {
   const title =
     search.get("title") || getPaneContribution(paneId)?.title || "Lens";
   const sessionId = search.get("session") || undefined;
+
+  // Adopt the threaded session as THIS window's active session. Scaffold-backed
+  // surfaces (explorer / shell / notes) resolve their data by the window's
+  // current session (useCurrentSessionId) + a default scaffoldKey, so without
+  // this a detached explorer keys an empty session and shows no files. ChatSurface
+  // already self-selects, so this is the fix for the non-chat surfaces.
+  const chat = useChatPort();
+  const selectSessionRef = useRef(chat.selectSession);
+  selectSessionRef.current = chat.selectSession;
+  useEffect(() => {
+    if (sessionId) void selectSessionRef.current(sessionId);
+  }, [sessionId]);
+
   const pane = createNativePane(
     paneId,
     title,
     sessionId,
     parseNativePaneParams(search.get("params")),
+    parseNativePaneAssociations(search.get("assoc")),
   );
   const contract = buildSurfaceContractFromInstance({
     surface: createNativeSurface(pane, paneId),
@@ -111,10 +127,16 @@ function createNativePane(
   title: string,
   sessionId: string | undefined,
   urlParams: Record<string, unknown> | undefined,
+  urlAssociations: readonly SurfaceAssociation[] | undefined,
 ): WorkbenchPane {
   const input = createPaneInputForContribution(paneId);
   const params =
     input?.params || urlParams ? { ...input?.params, ...urlParams } : undefined;
+  // The detached surface's own associations (its `{type:"scaffold",...}` link)
+  // win over the contribution default — they carry the stable (scaffoldKey,
+  // sessionId) the window's scaffold store must re-subscribe to, so the detached
+  // file_manager / shell / notes surface shows the same data.
+  const associations = urlAssociations ?? input?.associations;
   return {
     active: true,
     chrome: "floating",
@@ -126,9 +148,7 @@ function createNativePane(
     slot: input?.slot ?? "right",
     title,
     ...(sessionId !== undefined ? { sessionId } : {}),
-    ...(input?.associations !== undefined
-      ? { associations: input.associations }
-      : {}),
+    ...(associations !== undefined ? { associations: [...associations] } : {}),
   };
 }
 
@@ -141,6 +161,22 @@ function parseNativePaneParams(
     const parsed: unknown = JSON.parse(raw);
     return parsed && typeof parsed === "object"
       ? (parsed as Record<string, unknown>)
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Decode the surface associations threaded through the URL (`&assoc=<json>`) —
+ *  the scaffold link that lets the detached surface re-bind to its data. */
+function parseNativePaneAssociations(
+  raw: string | null,
+): readonly SurfaceAssociation[] | undefined {
+  if (!raw) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return Array.isArray(parsed)
+      ? (parsed as SurfaceAssociation[])
       : undefined;
   } catch {
     return undefined;

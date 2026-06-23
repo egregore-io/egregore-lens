@@ -378,6 +378,9 @@ export function LayoutStoreProvider({
           ? { sessionId: surface.sessionId }
           : {}),
         ...(surface.params !== undefined ? { params: surface.params } : {}),
+        ...(surface.associations !== undefined
+          ? { associations: surface.associations }
+          : {}),
       });
     },
     [runtime],

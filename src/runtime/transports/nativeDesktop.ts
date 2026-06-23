@@ -45,6 +45,7 @@ export async function openNativePaneWindow({
   title,
   sessionId,
   params,
+  associations,
 }: LensNativePaneWindowInput): Promise<void> {
   const windowTitle = title?.trim() || "Lens";
   if (window.lensElectron?.openPaneWindow) {
@@ -53,6 +54,7 @@ export async function openNativePaneWindow({
       title: windowTitle,
       ...(sessionId !== undefined ? { sessionId } : {}),
       ...(params !== undefined ? { params } : {}),
+      ...(associations !== undefined ? { associations } : {}),
     });
     return;
   }
@@ -69,7 +71,7 @@ export async function openNativePaneWindow({
   await new Promise<void>((resolve, reject) => {
     const webview = new WebviewWindow(label, {
       title: windowTitle,
-      url: `/?${nativePaneWindowSearch(paneId, windowTitle, sessionId, params)}`,
+      url: `/?${nativePaneWindowSearch(paneId, windowTitle, sessionId, params, associations)}`,
       width: 980,
       height: 720,
       minWidth: 560,
@@ -88,6 +90,7 @@ function nativePaneWindowSearch(
   title: string,
   sessionId?: string,
   params?: Record<string, unknown>,
+  associations?: LensNativePaneWindowInput["associations"],
 ): string {
   const search = new URLSearchParams({ window: "pane", pane: paneId, title });
   if (sessionId) search.set("session", sessionId);
@@ -96,6 +99,13 @@ function nativePaneWindowSearch(
       search.set("params", JSON.stringify(params));
     } catch {
       // skip un-serializable params
+    }
+  }
+  if (associations && associations.length > 0) {
+    try {
+      search.set("assoc", JSON.stringify(associations));
+    } catch {
+      // skip un-serializable associations
     }
   }
   return search.toString();

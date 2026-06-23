@@ -15,6 +15,8 @@ import {
   openSurface,
   restoreRegion,
 } from "./layoutReducer";
+import { defaultDetachableForKind } from "@/ui/workbench/surfaces/surfacePaneIds";
+import type { SurfaceKind } from "@/ui/workbench/protocol";
 
 // ---------------------------------------------------------------------------
 // Tests for the `detachable` declaration on surface shapes.
@@ -194,5 +196,48 @@ describe("surfaceDetachable: instance-level detachable via kind default", () => 
     );
     expect(pageSurface).toBeDefined();
     expect(pageSurface!.detachable).toBeFalsy();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// defaultDetachableForKind: exact round-trip parity with the former
+// `surfaceSupportsNativeWindow` heuristic. A kind is detachable only if it
+// round-trips through its pane contribution id, so the native window can
+// reconstruct the surface from `?pane=<id>` alone.
+//
+// Regression guard: an earlier hand-written switch returned `true` for
+// `token-timeline`, but that kind borrows `events`' `internal_notes`
+// contribution (token-timeline → internal_notes → events ≠ token-timeline),
+// so detaching it would open the wrong pane. The instance-level tests above
+// only exercised chat/explorer/shell/page, so they missed it — these pin the
+// full eligible/ineligible split directly at the function.
+// ---------------------------------------------------------------------------
+describe("defaultDetachableForKind: round-trip parity", () => {
+  // Each owns a pane contribution no other kind borrows → round-trips.
+  const ELIGIBLE: SurfaceKind[] = [
+    "chat",
+    "explorer",
+    "context",
+    "shell",
+    "events",
+    "tool-detail",
+    "auxiliary",
+    "settings",
+    "picker",
+  ];
+  // token-timeline + page resolve back to a different kind (events / chat);
+  // extension's identity rides in params, not the kind.
+  const INELIGIBLE: SurfaceKind[] = ["token-timeline", "page", "extension"];
+
+  it.each(ELIGIBLE)("kind '%s' is detachable by default", (kind) => {
+    expect(defaultDetachableForKind(kind)).toBe(true);
+  });
+
+  it.each(INELIGIBLE)("kind '%s' is NOT detachable by default", (kind) => {
+    expect(defaultDetachableForKind(kind)).toBe(false);
+  });
+
+  it("token-timeline specifically is not detachable (it shares events' internal_notes contribution)", () => {
+    expect(defaultDetachableForKind("token-timeline")).toBe(false);
   });
 });

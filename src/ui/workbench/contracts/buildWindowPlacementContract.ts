@@ -1,0 +1,29 @@
+import type { RegionId, WindowBounds } from "../protocol/tiling";
+import { assertSurfacePlacementAllowed } from "./conformanceGate";
+import type { WindowPlacementMode } from "./windowPlacementConstants";
+
+export type WindowPlacement =
+  | { mode: "tiled"; regionId: RegionId }
+  | { mode: "overlay"; bounds?: Partial<WindowBounds> }
+  | { mode: "detached-window"; title: string };
+
+export type BuildWindowPlacementContractInput = {
+  requested: WindowPlacementMode;
+  detachable: boolean;
+  regionId: RegionId;
+  title: string;
+  bounds?: Partial<WindowBounds>;
+};
+
+export function buildWindowPlacementContract(
+  input: BuildWindowPlacementContractInput,
+): WindowPlacement {
+  if (input.requested === "detached-window") {
+    assertSurfacePlacementAllowed(input.detachable);
+    return { mode: "detached-window", title: input.title };
+  }
+  if (input.requested === "overlay") {
+    return { mode: "overlay", bounds: input.bounds };
+  }
+  return { mode: "tiled", regionId: input.regionId };
+}

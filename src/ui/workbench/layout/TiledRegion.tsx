@@ -1,9 +1,10 @@
 import type { CSSProperties, ReactNode } from "react";
 import type { LayoutPort } from "@/ports";
-import type {
-  RegionChromeContract,
-  SurfaceContract,
-  WorkbenchHeaderChrome,
+import {
+  buildWindowPlacementContract,
+  type RegionChromeContract,
+  type SurfaceContract,
+  type WorkbenchHeaderChrome,
 } from "@/ui/workbench/contracts";
 import {
   isTileLeaf,
@@ -12,6 +13,7 @@ import {
   type SurfaceInstance,
   type TileNode,
 } from "@/ui/workbench/protocol";
+import { applyWindowPlacement } from "../protocol/applyWindowPlacement";
 
 import { SplitHandle } from "./SplitHandle";
 import { TileFrame } from "./TileFrame";
@@ -72,14 +74,28 @@ export function TiledRegion({
         compactChrome={compactChrome}
         onFocus={() => port.focusSurface(surface.id)}
         onClose={() => port.closeSurface(surface.id)}
-        onDetach={() => port.floatSurface(surface.id)}
-        // Only offer the native-window affordance for surfaces that can be
-        // faithfully reconstructed from `?pane=` (not page / extension).
-        onOpenNativeWindow={
+        onDetach={
           surface.detachable
-            ? () => void port.openNativeSurfaceWindow({ surfaceId: surface.id })
+            ? () => {
+                const placement = buildWindowPlacementContract({
+                  requested: "detached-window",
+                  detachable: surface.detachable ?? false,
+                  regionId: renderContext.regionId as Exclude<RegionId, "left">,
+                  title: surface.title,
+                });
+                applyWindowPlacement(placement, surface.id, port);
+              }
             : undefined
         }
+        onFloat={() => {
+          const placement = buildWindowPlacementContract({
+            requested: "overlay",
+            detachable: surface.detachable ?? false,
+            regionId: renderContext.regionId as Exclude<RegionId, "left">,
+            title: surface.title,
+          });
+          applyWindowPlacement(placement, surface.id, port);
+        }}
         // Splitting inside an exclusively-claimed region would break the
         // claim; the affordance disappears with it.
         onSplit={

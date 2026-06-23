@@ -4,14 +4,14 @@ import { assertSurfacePlacementAllowed } from "./conformanceGate";
 import type { WindowPlacementMode } from "./windowPlacementConstants";
 
 export type WindowPlacement =
-  | { mode: "tiled"; regionId: RegionId }
+  | { mode: "tiled"; regionId: Exclude<RegionId, "left"> }
   | { mode: "overlay"; bounds?: Partial<WindowBounds> }
   | { mode: "detached-window"; title: string };
 
 export type BuildWindowPlacementContractInput = {
   requested: WindowPlacementMode;
   detachable: boolean;
-  regionId: RegionId;
+  regionId: Exclude<RegionId, "left">;
   title: string;
   bounds?: Partial<WindowBounds>;
 };

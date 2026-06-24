@@ -75,9 +75,11 @@ test("resolveActiveModelProvider: no override falls back to the profile (new cha
   assert.equal(resolveActiveModelProvider(model(null), "openai:gpt-4o"), "openai:gpt-4o");
 });
 
-test("resolveActiveModelProvider: null when neither session nor profile has a provider", () => {
-  assert.equal(resolveActiveModelProvider(null, null), null);
-  assert.equal(resolveActiveModelProvider(undefined, undefined), null);
+test("resolveActiveModelProvider: the profile is the source of truth — never null", () => {
+  // A profile is always active, so profileProvider is always a string; with no
+  // override the model is ALWAYS the profile's (never null).
+  assert.equal(resolveActiveModelProvider(null, "openai:gpt-4o"), "openai:gpt-4o");
+  assert.equal(resolveActiveModelProvider(undefined, "deepseek-v4"), "deepseek-v4");
 });
 
 test("a fresh session resolves to the profile; an overridden one resolves to its own model", () => {

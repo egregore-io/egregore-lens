@@ -586,6 +586,10 @@ const newChat = useCallback((options?: { projectId?: string | null }) => {
     clearBootError: true,
     sessionId: null,
   });
+  // A fresh chat ALWAYS shows the current profile's model: drop any draft-slot
+  // model override so a prior draft deviation never leaks into the new chat. A
+  // deviation on a real (sent) chat lives on that session's own slice and stays.
+  sessionManager.patch("__draft__", { model: null });
   logInteraction("chat", "new-chat:draft-ready", {
     from: outgoingSessionId,
     projectId: options?.projectId ?? null,

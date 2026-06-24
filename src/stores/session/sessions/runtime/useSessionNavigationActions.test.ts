@@ -6,6 +6,8 @@ import { describe, it, expect, vi } from "vitest";
 // so we can pass a minimal mock without satisfying all 50+ dep fields.
 
 import { useSessionNavigationActions } from "./useSessionNavigationActions";
+import { sessionManager } from "@/stores/session/store/sessionManager";
+import { useSessionStore } from "@/stores/session/store/sessionStore";
 
 // Since useSessionNavigationActions uses useCallback internally, we call it
 // inside a React render via renderHook.
@@ -146,6 +148,20 @@ describe("useSessionNavigationActions.newChat", () => {
       result.current.newChat();
     });
     expect(deps.pendingDraftProjectIdRef.current).toBeNull();
+  });
+
+  it("clears the draft model override so a fresh chat shows the profile's model", () => {
+    // Seed a draft-slot model override, as if a prior draft had deviated.
+    sessionManager.patch("__draft__", {
+      model: { provider: "anthropic:claude", reasoningEffort: "auto" },
+    });
+    const deps = makeDeps();
+    const { result } = renderHook(() => useSessionNavigationActions(deps));
+    act(() => {
+      result.current.newChat();
+    });
+    // The override is gone → the resolver falls through to the profile.
+    expect(useSessionStore.getState().sessions["__draft__"]?.model).toBeNull();
   });
 
   it("dispatches lens:new-chat-requested with outgoingSessionId", () => {

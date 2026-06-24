@@ -94,6 +94,7 @@ import type {
 } from "@/lib/types";
 import { useBackgroundSessionEvents } from "./useBackgroundSessionEvents";
 import { useGlobalAguiBridge } from "./useGlobalAguiBridge";
+import { useBusChannel } from "@/stores/bus/useBusChannel";
 import { useSessionNavigationRuntime } from "./useSessionNavigationRuntime";
 import { useSessionRuntimeEventSubscriptions } from "./useSessionRuntimeEventSubscriptions";
 import { useActiveSessionSync } from "./useActiveSessionSync";
@@ -613,6 +614,9 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
   // Bridge backend change-notifications (sessions_changed, …) that ride the GLOBAL agui channel
   // into the frontend's refresh signals — the per-session reader doesn't see them.
   useGlobalAguiBridge();
+  // The app's single bus-listen subscription: opens a per-webview `bus:<id>` channel
+  // and routes every allowlisted fact through busRouter (Task 4).
+  useBusChannel();
 
   const { recordBackgroundSessionEvent } = useBackgroundSessionEvents({
     clearStreamingDisplay,

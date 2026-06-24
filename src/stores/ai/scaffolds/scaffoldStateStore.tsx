@@ -9,7 +9,7 @@ import {
   type ReactNode,
 } from "react";
 import { useLensRuntime } from "@/runtime";
-import type { ScaffoldStateChangedPayload } from "@/runtime/types/events";
+import { subscribeBusKind } from "@/stores/bus/busRouter";
 import {
   acquireReader,
   hasReader,
@@ -17,6 +17,26 @@ import {
   releaseReader,
   type ReaderRefs,
 } from "./scaffoldReaderRefs";
+
+export interface ScaffoldStateFactDeps {
+  hasReader: (sessionId: string, scaffoldKey: string) => boolean;
+  hasRecord: (sessionId: string, scaffoldKey: string) => boolean;
+  markStale: (sessionId: string, scaffoldKey: string) => boolean;
+  load: (sessionId: string, scaffoldKey: string) => void;
+}
+
+// Pure: a scaffold.state.changed bus fact → mark the watched record stale + re-pull.
+// The fact is by-reference (no state, no revision), so we always re-pull on a real change.
+export function applyScaffoldStateFact(payload: unknown, deps: ScaffoldStateFactDeps): void {
+  const p = (payload ?? {}) as { session_id?: string; scaffold_key?: string };
+  const sessionId = p.session_id;
+  const scaffoldKey = p.scaffold_key;
+  if (!sessionId || !scaffoldKey) return;
+  if (!deps.hasReader(sessionId, scaffoldKey)) return; // gate: only watched scaffolds
+  if (!deps.hasRecord(sessionId, scaffoldKey)) return;
+  if (!deps.markStale(sessionId, scaffoldKey)) return;
+  deps.load(sessionId, scaffoldKey);
+}
 
 export type ScaffoldStateStatus =
   | "idle"
@@ -294,36 +314,17 @@ export function ScaffoldStateProvider({ children }: { children: ReactNode }) {
   );
 
   useEffect(() => {
-    let cancelled = false;
-    let unlisten: (() => void) | undefined;
-    void runtime.scaffolds.onStateChanged((payload: ScaffoldStateChangedPayload) => {
-      if (cancelled) return;
-      const sessionId = payload.session_id;
-      const scaffoldKey = payload.scaffold_key;
-      if (!sessionId || !scaffoldKey) return;
-      // Subscription gate: only follow changes for scaffolds with a live reader.
-      // An unwatched scaffold stops streaming until a surface reads it again.
-      if (!hasReader(readerRefsRef.current, sessionId, scaffoldKey)) return;
-      const existingKey = findRecordKey(
-        recordsRef.current,
-        sessionId,
-        scaffoldKey,
-      );
-      if (!existingKey) return;
-      if (!markStale(sessionId, scaffoldKey, payload.revision)) return;
-      void load(sessionId, scaffoldKey);
-    }).then((dispose) => {
-      if (cancelled) {
-        dispose();
-        return;
-      }
-      unlisten = dispose;
-    });
-    return () => {
-      cancelled = true;
-      unlisten?.();
-    };
-  }, [load, markStale, runtime]);
+    // Subscription gate lives in the pure handler: only watched scaffolds with an
+    // existing record go stale + re-pull. The fact is by-reference (no state).
+    return subscribeBusKind("scaffold.state.changed", (payload) =>
+      applyScaffoldStateFact(payload, {
+        hasReader: (s, k) => hasReader(readerRefsRef.current, s, k),
+        hasRecord: (s, k) => !!findRecordKey(recordsRef.current, s, k),
+        markStale: (s, k) => markStale(s, k),
+        load: (s, k) => void load(s, k),
+      }),
+    );
+  }, [load, markStale]);
 
   const getRecord = useCallback(
     <T,>(sessionId: string | null | undefined, scaffoldKey: string) => {

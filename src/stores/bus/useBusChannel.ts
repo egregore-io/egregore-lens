@@ -30,13 +30,15 @@ export function useBusChannel(): void {
         return;
       }
       unlisten = dispose;
-      void invokeBackend("bus.subscribe", { channel_id: channelId });
+      // Fire-and-forget: in a backend-less renderer (tests/preview) this rejects;
+      // swallow it so the absent bus endpoint never surfaces an unhandled rejection.
+      void invokeBackend("bus.subscribe", { channel_id: channelId }).catch(() => {});
     });
 
     return () => {
       cancelled = true;
       unlisten?.();
-      void invokeBackend("bus.unsubscribe", { channel_id: channelId });
+      void invokeBackend("bus.unsubscribe", { channel_id: channelId }).catch(() => {});
     };
   }, []);
 }

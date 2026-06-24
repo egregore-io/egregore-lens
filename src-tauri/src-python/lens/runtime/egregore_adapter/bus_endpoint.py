@@ -69,9 +69,10 @@ class BusService(CommandService):
         channel = f"{BUS_CHANNEL_PREFIX}{channel_id}"
         if channel_id in _subs:
             return {"ok": True, "channel": channel}
-        # Subscribe the SAME named appspace bus bus_relay uses (resolve_bus("lens")),
-        # NOT egregore.core.bus.subscribe (which binds appspace.current.bus — a
-        # contextvar that does not resolve to the agent-turn bus at command time).
+        # Subscribe the SAME named appspace bus bus_relay uses — resolve_bus(APPSPACE_NAME)
+        # (APPSPACE_NAME == "egregore-lens") — NOT egregore.core.bus.subscribe, which binds
+        # appspace.current.bus (a contextvar that does NOT resolve to the agent-turn bus at
+        # command-dispatch time; live verification caught the resulting zero-facts bug).
         import lens.appspace as appspace_mod
         from egregore.core.appspace.bus import resolve_bus
 

@@ -35,12 +35,6 @@ _CUSTOM_KIND_PREFIXES = (
 )
 
 
-def _payload_get(payload: Any, key: str) -> Any:
-    if isinstance(payload, dict):
-        return payload.get(key)
-    return getattr(payload, key, None)
-
-
 def project_fact(
     event: Any,
     get_scaffold_state: Callable[[str, str], Any],

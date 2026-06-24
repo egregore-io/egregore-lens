@@ -271,10 +271,19 @@ export function useProjectsRailModel() {
   const handleSetSessionArchived = useCallback(
     (session: SessionMeta, archived: boolean) => {
       setSessionsError(null);
-      setSessionArchivedVirtual(session.id, archived);
+      setSessionArchivedVirtual(session.id, archived); // optimistic
       if (archived) removePin(session.id);
+      // Persist to the backend; revert the optimistic flip on failure.
+      void archivePort
+        .archiveSession(session.id, archived)
+        .catch((err: unknown) => {
+          setSessionArchivedVirtual(session.id, !archived);
+          setSessionsError(
+            `${archived ? "Archive" : "Restore"} failed: ${String(err)}`,
+          );
+        });
     },
-    [removePin, setSessionArchivedVirtual, setSessionsError],
+    [archivePort, removePin, setSessionArchivedVirtual, setSessionsError],
   );
 
   const flushDeleteQueue = useCallback(() => {
@@ -283,7 +292,15 @@ export function useProjectsRailModel() {
     deleteFlushTimerRef.current = null;
     if (ids.length === 0) return;
 
-    void Promise.allSettled(ids.map((id) => archivePort.deleteSession(id)))
+    // Backend delete_session refuses a live session ("archive before deleting"),
+    // so a rail Delete archives-then-deletes: one click = permanent removal.
+    void Promise.allSettled(
+      ids.map((id) =>
+        archivePort
+          .archiveSession(id, true)
+          .then(() => archivePort.deleteSession(id)),
+      ),
+    )
       .then((results) => {
         const failedIds = ids.filter(
           (_id, index) => results[index]?.status === "rejected",
@@ -355,7 +372,13 @@ export function useProjectsRailModel() {
       const ids = [...deleteQueueRef.current];
       deleteQueueRef.current.clear();
       if (ids.length > 0) {
-        void Promise.allSettled(ids.map((id) => archivePort.deleteSession(id)));
+        void Promise.allSettled(
+          ids.map((id) =>
+            archivePort
+              .archiveSession(id, true)
+              .then(() => archivePort.deleteSession(id)),
+          ),
+        );
       }
     },
     [archivePort],

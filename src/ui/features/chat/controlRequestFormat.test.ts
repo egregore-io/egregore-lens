@@ -22,6 +22,24 @@ describe("userMayAnswerControlRequest", () => {
     ).toBe(true);
   });
 
+  it("is current-session only — no global/null card that leaks everywhere", () => {
+    // A session-less request (lost its anchor) must NOT show in any session…
+    expect(
+      controlRequestVisibleForSession({ sessionId: null, resolution: null }, "s1"),
+    ).toBe(false);
+    // …nor in the draft (no active session)…
+    expect(
+      controlRequestVisibleForSession({ sessionId: null, resolution: null }, null),
+    ).toBe(false);
+    // …and a real request only shows in ITS session, not another.
+    expect(
+      controlRequestVisibleForSession({ sessionId: "s1", resolution: null }, "s2"),
+    ).toBe(false);
+    expect(
+      controlRequestVisibleForSession({ sessionId: "s1", resolution: null }, null),
+    ).toBe(false);
+  });
+
   it("prioritizes user-answerable requests over model-only visible requests", () => {
     const modelOnly = request({
       audience: "model",

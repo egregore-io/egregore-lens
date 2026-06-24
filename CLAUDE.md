@@ -66,3 +66,17 @@ re-hydrated), so it faithfully re-exercises boot-time code. After a reload, read
 prints the traceback and `os._exit(1)` on a startup exception — so a broken bridge is
 visible in the Electron logs (`[lens-python] ...`) instead of silently pretending to be
 fine. Keep it that way.
+
+### Planning and Internal
+All Plans are supposed to go into the Internal folder
+
+### Interactive testing tracker
+`internal/testing/` is the official tracker for everything interactive that unit
+tests can't fully cover (live UI flows, reactivity, backend↔frontend behavior).
+Split into `frontend/`, `backend/`, and `plugins/` (each bundled plugin tracked
+separately, with its own Backend + Frontend sub-sections). Every row is one
+behavior in the form `what we're testing : expected behavior` and points to a
+test; status is 🔴/🟡/🟢/⚪. **When you catch deviant behavior — while driving the
+app, running a test, or just using it — log it in the "Deviant behavior log"
+table in `internal/testing/README.md` and flag the matching row 🔴.** Start at
+`internal/testing/README.md`.

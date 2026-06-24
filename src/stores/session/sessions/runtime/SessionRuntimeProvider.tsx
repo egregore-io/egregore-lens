@@ -19,6 +19,7 @@ import type { SendMode } from "@/runtime/types/chat";
 import { useLensRuntime } from "@/runtime";
 import { useSessionStore } from "@/stores/session/store/sessionStore";
 import type { SessionUiState } from "@/lib/sessionEvents";
+import { logData } from "@/lib/dataLog";
 import {
   chatRowsToState,
   type ChatUiRow,
@@ -660,6 +661,11 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
     ) => {
       const refreshSeq = projectionRefreshSeqRef.current + 1;
       projectionRefreshSeqRef.current = refreshSeq;
+      // HYDRATE boundary: rebuilding the chat from committed history (PACT /
+      // broker shape). Time it + count what came back — this is the trace for
+      // "rehydrate from pact took a long time" and "a chunk disappeared".
+      const hydrateStart = Date.now();
+      logData("pact", "hydrate", { sessionId: id, source, phase: "start" }, { corr: id, seq: refreshSeq });
       try {
         let rows: ChatUiRow[];
         let streamWindow: LensProjectionWindow | null = null;
@@ -884,11 +890,28 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
             : previous,
         );
         setChatHydrationStatus("idle");
+        logData("pact", "hydrate", {
+          sessionId: id,
+          source,
+          phase: "done",
+          durationMs: Date.now() - hydrateStart,
+          rows: rows.length,
+          messages: reconciledMessages.length,
+          toolCalls: hydratedToolCalls.length,
+          via: streamWindow ? "pact-stream" : "broker-shape",
+        }, { corr: id, seq: refreshSeq });
         return true;
       } catch (error) {
         if (projectionRefreshSeqRef.current === refreshSeq && sessionIdRef.current === id) {
           setChatHydrationStatus("idle");
         }
+        logData("pact", "drop", {
+          sessionId: id,
+          source,
+          phase: "error",
+          durationMs: Date.now() - hydrateStart,
+          error: String(error),
+        }, { corr: id, seq: refreshSeq });
         throw error;
       }
     },

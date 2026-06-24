@@ -7,9 +7,18 @@
  *   navigation.to({ kind: "session", sessionId: "id" })
  * rather than the legacy chat.selectSession.
  */
-import { vi, describe, it, expect, beforeEach } from "vitest";
+import { vi, describe, it, expect, beforeEach, afterEach } from "vitest";
 import { renderHook, act } from "@testing-library/react";
-import type { ProjectMeta } from "@/ports";
+import type { ProjectMeta, SessionMeta } from "@/ports";
+
+// Hoisted spies so tests can assert the backend persistence calls the rail
+// model makes through archivePort (archive + archive-then-delete).
+const railDataSpies = vi.hoisted(() => ({
+  archiveSession: vi.fn(async () => ({}) as SessionMeta),
+  deleteSession: vi.fn(async () => true),
+  setSessionArchivedVirtual: vi.fn(),
+  setSessions: vi.fn(),
+}));
 
 // ── mock all port/store hooks ──────────────────────────────────────────────────
 
@@ -103,8 +112,8 @@ vi.mock("./useProjectRailData", () => ({
     archivePort: {
       listSessions: async () => [],
       generateSessionTitle: async () => ({ id: "s1", title: "t" }),
-      archiveSession: async () => {},
-      deleteSession: async () => {},
+      archiveSession: railDataSpies.archiveSession,
+      deleteSession: railDataSpies.deleteSession,
     },
     projects: [],
     projectsError: null,
@@ -113,8 +122,8 @@ vi.mock("./useProjectRailData", () => ({
     sessionsError: null,
     sessionsLoading: false,
     setProjectsError: vi.fn(),
-    setSessionArchivedVirtual: vi.fn(),
-    setSessions: vi.fn(),
+    setSessionArchivedVirtual: railDataSpies.setSessionArchivedVirtual,
+    setSessions: railDataSpies.setSessions,
     setSessionsError: vi.fn(),
   }),
 }));
@@ -286,5 +295,38 @@ describe("useProjectsRailModel app-page navigation", () => {
       subView: { kind: "catalog" },
     });
     expect(mockOpenContributionPane).not.toHaveBeenCalled();
+  });
+});
+
+describe("useProjectsRailModel archive + delete persistence", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const session = (id: string): SessionMeta =>
+    ({ id, title: id, created_at: 0, updated_at: 0 }) as unknown as SessionMeta;
+
+  it("persists archive to the backend, not just an optimistic local update", () => {
+    const { result } = renderHook(() => useProjectsRailModel());
+    act(() => {
+      result.current.handleSetSessionArchived(session("arch-1"), true);
+    });
+    expect(railDataSpies.archiveSession).toHaveBeenCalledWith("arch-1", true);
+  });
+
+  it("delete archives-then-deletes (backend rejects deleting a live session)", async () => {
+    const { result } = renderHook(() => useProjectsRailModel());
+    act(() => {
+      result.current.handleDeleteSession(session("del-1"));
+    });
+    await act(async () => {
+      await vi.runAllTimersAsync();
+    });
+    expect(railDataSpies.archiveSession).toHaveBeenCalledWith("del-1", true);
+    expect(railDataSpies.deleteSession).toHaveBeenCalledWith("del-1");
   });
 });

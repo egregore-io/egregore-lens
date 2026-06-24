@@ -40,7 +40,12 @@ export function controlRequestVisibleForSession(
   }: Pick<ControlRequestEntry, "resolution" | "sessionId">,
   activeSessionId: string | null,
 ): boolean {
-  return !resolution && (sessionId === null || sessionId === activeSessionId);
+  // A request belongs to exactly ONE session — the one whose agent is asking —
+  // and shows only there (read off the current session). It is never a
+  // global/null card that leaks into every other session and the draft. A
+  // request that lost its session anchor (sessionId null) is not "current" and
+  // shows nowhere here, rather than everywhere.
+  return !resolution && activeSessionId !== null && sessionId === activeSessionId;
 }
 
 export function selectVisibleControlRequestForSession<T extends ControlRequestEntry>(

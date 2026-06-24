@@ -236,6 +236,13 @@ ipcMain.handle("lens:open-pane-window", (_event, args) => {
       // skip un-serializable params
     }
   }
+  if (Array.isArray(args?.associations) && args.associations.length > 0) {
+    try {
+      search.set("assoc", JSON.stringify(args.associations));
+    } catch {
+      // skip un-serializable associations
+    }
+  }
   createWindow(`?${search.toString()}`);
 });
 

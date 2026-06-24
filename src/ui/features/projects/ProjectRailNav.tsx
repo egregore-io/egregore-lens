@@ -32,7 +32,6 @@ function SurfacePinButton({
       title={pinned ? "Unpin" : "Pin"}
       aria-label={pinned ? "Unpin extension" : "Pin extension"}
       className="lens-rail-row-action lens-rail-row-reveal lens-rail-muted"
-      data-visible={pinned ? "true" : "false"}
     >
       {pinned ? (
         <PinOff className="lens-rail-icon-xs" />
@@ -285,20 +284,28 @@ function NavItem({
   const tone = nested ? "lens-rail-muted" : "lens-rail-strong";
   const nesting = depth > 0 ? buildRailNestingContract({ depth }) : null;
 
+  // The row action (`right`, e.g. the pin) is a real <button>, so it must be a
+  // SIBLING of the nav <button>, never a descendant — nested buttons are invalid
+  // DOM (validateDOMNesting) and break click/focus semantics. The wrapper owns
+  // the nesting indent and positions the action over the row's trailing edge.
   return (
-    <Button
-      variant="ghost"
-      size="sm"
-      onClick={onClick}
-      disabled={disabled}
+    <div
+      className={`lens-rail-nav-item-row ${nesting?.className ?? ""}`.trim()}
       style={nesting?.style}
-      className={`lens-rail-label lens-rail-nav-item ${tone} ${nesting?.className ?? ""}`.trim()}
-      data-rail-active={active ? "true" : "false"}
     >
-      {icon}
-      <span className="u-min-w-0 u-truncate">{label}</span>
-      {right}
-    </Button>
+      <Button
+        variant="ghost"
+        size="sm"
+        onClick={onClick}
+        disabled={disabled}
+        className={`lens-rail-label lens-rail-nav-item ${tone}`.trim()}
+        data-rail-active={active ? "true" : "false"}
+      >
+        <span className="lens-rail-item-lead">{icon}</span>
+        <span className="lens-rail-item-mid">{label}</span>
+      </Button>
+      {right ? <span className="lens-rail-item-trail">{right}</span> : null}
+    </div>
   );
 }
 
@@ -324,9 +331,11 @@ function ComingSoonNavItem({
       className={`lens-rail-label lens-rail-coming-soon ${nesting?.className ?? ""}`.trim()}
       data-nested={nested ? "true" : "false"}
     >
-      {icon}
-      <span className="u-min-w-0 u-truncate">{label}</span>
-      <span className="lens-rail-coming-soon-tag u-shrink-0">coming soon</span>
+      <span className="lens-rail-item-lead">{icon}</span>
+      <span className="lens-rail-item-mid">{label}</span>
+      <span className="lens-rail-item-trail lens-rail-coming-soon-tag">
+        coming soon
+      </span>
     </Button>
   );
 }

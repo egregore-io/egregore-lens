@@ -1,6 +1,7 @@
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import type * as Ipc from "./implementations/tauriCommands";
 import type * as Domain from "./implementations/tauriDomains";
+import type { SurfaceAssociation } from "@/ui/workbench/protocol/panes";
 
 export type LensRuntimeKind =
   | "tauri-python"
@@ -45,6 +46,12 @@ export type LensNativePaneWindowInput = {
   sessionId?: string;
   /** Surface params (e.g. tool-detail's target) threaded as `&params=<json>`. */
   params?: Record<string, unknown>;
+  /** The detached surface's associations — notably its `{type:"scaffold",
+   *  scaffoldKey, sessionId}` link — threaded as `&assoc=<json>` so the window's
+   *  scaffold state store re-subscribes to the SAME data. Without this a
+   *  detached file_manager / shell / notes surface carries no scaffold key and
+   *  renders empty. */
+  associations?: readonly SurfaceAssociation[];
 };
 
 export interface LensAgentsRuntime {

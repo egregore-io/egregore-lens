@@ -1,3 +1,5 @@
+import type { SurfaceAssociation } from "@/ui/workbench/protocol/panes";
+
 export {};
 
 declare global {
@@ -10,6 +12,7 @@ declare global {
         title?: string;
         sessionId?: string;
         params?: Record<string, unknown>;
+        associations?: readonly SurfaceAssociation[];
       }): Promise<void>;
       windowCommand(command: "minimize" | "maximize" | "close"): Promise<void>;
       pickFolderPath(): Promise<string | null>;

@@ -51,11 +51,11 @@ export function useChatPort(): ChatPort {
   const activeProfile = sliceProfile ?? session.activeProfile;
   const activeModel = activeProfile
     ? {
-        // resolver returns string | null; the profile provider is guaranteed here
-        // (activeProfile is set), so coalesce to keep ModelSelection.provider a string.
-        provider:
-          resolveActiveModelProvider(sliceModel, activeProfile.bundle.provider) ??
-          activeProfile.bundle.provider,
+        // Default is ALWAYS the current profile's model (read from the store).
+        // sliceModel is a session-local override that exists only after a
+        // deliberate mid-session change and stays on that chat; a fresh chat has
+        // none. resolveActiveModelProvider never returns null now.
+        provider: resolveActiveModelProvider(sliceModel, activeProfile.bundle.provider),
         reasoningEffort: session.reasoningEffort,
       }
     : null;

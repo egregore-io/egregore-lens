@@ -81,6 +81,8 @@ def construct_services() -> None:
     ProjectsService()  # Phase 5 + P6a backfill: docs/git/+ CRUD/resources/action_items
     AgentsService()  # P6a backfill: agents CRUD (resolve/test_run → egregore seam)
     SessionsService()  # P6a backfill: session store/metadata/projection (turn lifecycle → egregore seam)
+    from lens.runtime.egregore_adapter.bus_endpoint import BusService
+    BusService()  # app bus-listen endpoint: bus.subscribe / bus.unsubscribe
     UsageService()  # get_subscription_usage: consumes provider_catalog OAuth extensions
     # Phase 6 seam: the runtime-coupled commands (send/stop/continue/init/inject/invoke/apply/...) on egregore_adapter.
 

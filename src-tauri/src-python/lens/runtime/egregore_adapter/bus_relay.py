@@ -1,13 +1,12 @@
 """bus_relay — consume egregore's bus, reshape facts to AG-UI events.
 
-egregore is the authority and PUBLISHES: scaffold mutations emit
-``scaffold.state.changed`` (a diff-only ``StateChanged`` — state by *reference* via
-``scaffold_key``); tasks / control / session emit their own facts. lens CONSUMES
-here and reshapes to AG-UI — it does NOT re-derive state:
+egregore is the authority and PUBLISHES: tasks / control / session emit their own
+facts. lens CONSUMES here and reshapes them to AG-UI:
 
-  scaffold.state.changed → read the live state via ``resolve_state_manager`` and emit
-                           an AG-UI ``StateSnapshotEvent`` (the useAgent path)
   tool.task.* / control.* / session.* → AG-UI ``CustomEvent`` (name=kind, value=payload)
+
+``scaffold.state.changed`` is NOT relayed here — it rides the separate bus endpoint
+(``bus_endpoint.py``) as a raw fact. This module is the AG-UI adapter only.
 
 Egregore is imported lazily; this module lives in ``egregore_adapter`` (R5: never
 imports ``lens.domains``). ``project_fact`` is pure (testable without a live bus).
@@ -48,37 +47,12 @@ def project_fact(
     emit: Callable[[Any], None],
 ) -> None:
     """Project one egregore bus ``EphemeralEvent`` → AG-UI event(s) via ``emit``."""
-    from ag_ui.core import CustomEvent, StateSnapshotEvent  # lazy
+    from ag_ui.core import CustomEvent  # lazy
 
     from lens.json_safety import to_jsonable
 
     kind = str(getattr(event, "kind", "") or "")
     payload = getattr(event, "payload", None)
-
-    if kind == "scaffold.state.changed":
-        session_id = _payload_get(payload, "session_id")
-        scaffold_key = _payload_get(payload, "scaffold_key")
-        if not session_id or not scaffold_key:
-            return
-        # CONSUME the authoritative live state (state-by-reference); do not re-derive.
-        state = get_scaffold_state(str(session_id), str(scaffold_key))
-        if state is None:
-            return
-        serialized = (
-            state.model_dump(mode="json") if hasattr(state, "model_dump") else to_jsonable(state)
-        )
-        emit(
-            StateSnapshotEvent(
-                snapshot={
-                    "scaffold_key": str(scaffold_key),
-                    "scaffold_type": _payload_get(payload, "scaffold_type"),
-                    "session_id": str(session_id),
-                    "changed_fields": _payload_get(payload, "changed_fields") or [],
-                    "state": serialized,
-                }
-            )
-        )
-        return
 
     if any(kind.startswith(prefix) for prefix in _CUSTOM_KIND_PREFIXES):
         value = to_jsonable(payload)

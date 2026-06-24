@@ -14,35 +14,19 @@ def _collector():
     return out, out.append
 
 
-def test_scaffold_state_changed_emits_state_snapshot():
-    out, emit = _collector()
-    event = SimpleNamespace(
-        kind="scaffold.state.changed",
-        payload=SimpleNamespace(
-            session_id="s1", scaffold_key="shell", scaffold_type="shell", changed_fields=["history"]
-        ),
-    )
-    live_state = SimpleNamespace(model_dump=lambda mode="json": {"history": ["ls"]})
-    seen: list = []
+def test_scaffold_state_changed_is_not_relayed_to_agui():
+    """scaffold.state.changed rides the bus endpoint now, NOT the AG-UI adapter."""
+    emitted = []
 
-    def _reader(sid, key):
-        seen.append((sid, key))
-        return live_state
+    class Fact:
+        kind = "scaffold.state.changed"
+        payload = {"session_id": "s1", "scaffold_key": "shell"}
 
-    project_fact(event, _reader, emit)
+    def get_state(_sid, _key):  # must never be consulted
+        raise AssertionError("bus_relay must not fetch scaffold state anymore")
 
-    assert seen == [("s1", "shell")]          # CONSUMED the authoritative state
-    assert len(out) == 1
-    assert type(out[0]).__name__ == "StateSnapshotEvent"
-    assert out[0].snapshot["scaffold_key"] == "shell"
-    assert out[0].snapshot["state"] == {"history": ["ls"]}
-
-
-def test_scaffold_state_changed_missing_state_is_noop():
-    out, emit = _collector()
-    event = SimpleNamespace(kind="scaffold.state.changed", payload={"session_id": "s1", "scaffold_key": "shell"})
-    project_fact(event, lambda sid, key: None, emit)
-    assert out == []
+    project_fact(Fact(), get_state, emitted.append)
+    assert emitted == []
 
 
 def test_task_fact_emits_custom_event():

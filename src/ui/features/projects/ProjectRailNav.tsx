@@ -284,20 +284,28 @@ function NavItem({
   const tone = nested ? "lens-rail-muted" : "lens-rail-strong";
   const nesting = depth > 0 ? buildRailNestingContract({ depth }) : null;
 
+  // The row action (`right`, e.g. the pin) is a real <button>, so it must be a
+  // SIBLING of the nav <button>, never a descendant — nested buttons are invalid
+  // DOM (validateDOMNesting) and break click/focus semantics. The wrapper owns
+  // the nesting indent and positions the action over the row's trailing edge.
   return (
-    <Button
-      variant="ghost"
-      size="sm"
-      onClick={onClick}
-      disabled={disabled}
+    <div
+      className={`lens-rail-nav-item-row ${nesting?.className ?? ""}`.trim()}
       style={nesting?.style}
-      className={`lens-rail-label lens-rail-nav-item ${tone} ${nesting?.className ?? ""}`.trim()}
-      data-rail-active={active ? "true" : "false"}
     >
-      <span className="lens-rail-item-lead">{icon}</span>
-      <span className="lens-rail-item-mid">{label}</span>
-      <span className="lens-rail-item-trail">{right}</span>
-    </Button>
+      <Button
+        variant="ghost"
+        size="sm"
+        onClick={onClick}
+        disabled={disabled}
+        className={`lens-rail-label lens-rail-nav-item ${tone}`.trim()}
+        data-rail-active={active ? "true" : "false"}
+      >
+        <span className="lens-rail-item-lead">{icon}</span>
+        <span className="lens-rail-item-mid">{label}</span>
+      </Button>
+      {right ? <span className="lens-rail-item-trail">{right}</span> : null}
+    </div>
   );
 }
 

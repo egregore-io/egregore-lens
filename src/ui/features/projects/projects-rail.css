@@ -160,6 +160,24 @@
     overflow: hidden;
   }
 
+  /* Row wrapper: the nav <button> and the row action (pin) are SIBLINGS here,
+     never nested. The button fills the row (full-width hover/active), and the
+     action is positioned over the trailing edge. */
+  .lens-rail-nav-item-row {
+    position: relative;
+    display: flex;
+    align-items: center;
+  }
+  .lens-rail-nav-item-row > .lens-rail-nav-item {
+    flex: 1 1 auto;
+    width: 100%;
+  }
+  .lens-rail-nav-item-row > .lens-rail-item-trail {
+    position: absolute;
+    inset-block: 0;
+    inset-inline-end: var(--lens-space-2);
+  }
+
   .lens-rail-nav-item {
     min-height: 0;
     justify-content: flex-start;
@@ -616,6 +634,7 @@
 
   .lens-rail-session-row:hover .lens-rail-row-reveal,
   .lens-rail-nav-item:hover .lens-rail-row-reveal,
+  .lens-rail-nav-item-row:hover .lens-rail-row-reveal,
   .lens-rail-row-reveal[data-visible="true"] {
     opacity: 1;
   }

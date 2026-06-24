@@ -523,12 +523,15 @@ function QueuedMessageRow({
 function FilePillList({ files }: { files: FileBlock[] }) {
   return (
     <div className="lens-composer-file-pills">
-      {files.map((file) => {
+      {files.map((file, index) => {
         const path = file.path ?? "";
         const name = path.split("/").pop() || path || "untitled";
+        // A pathless block falls back to the name ("untitled"); two of them would
+        // collide on the key, so disambiguate with the index. Real paths stay
+        // stable keys.
         return (
           <span
-            key={path || name}
+            key={path || `untitled-${index}`}
             title={path}
             className="lens-composer-file-pill"
           >

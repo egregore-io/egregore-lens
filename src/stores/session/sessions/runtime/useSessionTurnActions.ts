@@ -7,6 +7,7 @@ import { rememberActiveSessionId } from "./session";
 import { forgetToolCallAnchor, rememberToolCallAnchor } from "./tools";
 import { traceWorkspace } from "./trace";
 import { logInteraction } from "@/lib/interactionLog";
+import { logData } from "@/lib/dataLog";
 import type {
   OptimisticUserMessage,
   PendingMessage,
@@ -343,6 +344,17 @@ export function useSessionTurnActions(deps: Deps) {
           sessionId: sessionIdRef.current,
           mode: turnMode,
         });
+        // SEND boundary: the full outgoing message (text + mode + nav identity)
+        // with a timestamp, correlated by session — the start of the end-to-end
+        // trace that the agui:* recv events complete.
+        const sentAt = Date.now();
+        logData("send", "send", {
+          sessionId: sessionIdRef.current,
+          mode: turnMode,
+          text,
+          navigationEpoch: navigationEpochRef.current,
+          navigationClientId: navigationClientIdRef.current,
+        }, { corr: sessionIdRef.current ?? undefined });
         const result = await runtime.chat.sendMessage(
           text,
           turnMode,
@@ -350,6 +362,11 @@ export function useSessionTurnActions(deps: Deps) {
           navigationEpochRef.current,
           navigationClientIdRef.current,
         );
+        logData("send", "recv", {
+          sessionId: sessionIdRef.current,
+          taskId: result.task_id,
+          roundtripMs: Date.now() - sentAt,
+        }, { corr: sessionIdRef.current ?? undefined });
         traceWorkspace("send:backend-ack", {
           sessionId: sessionIdRef.current,
           taskId: result.task_id,
@@ -419,6 +436,16 @@ export function useSessionTurnActions(deps: Deps) {
           sessionId: sessionIdRef.current,
           pendingCount: pendingRef.current.length,
         });
+        // GATE boundary: a send arriving mid-turn (e.g. during a tool-call) is
+        // queued, not dropped — log it with the full text so the "I sent during
+        // tool-calling and it vanished" report has ground truth (sent → queued
+        // → later drained), and the queue depth at the moment of blocking.
+        logData("send", "gate", {
+          sessionId: sessionIdRef.current,
+          text,
+          reason: "in-flight (turn/tool-call running)",
+          queueDepth: pendingRef.current.length + 1,
+        }, { corr: sessionIdRef.current ?? undefined });
         // Frontend queue — drains one-at-a-time when turn_complete clears
         // inFlight. We do NOT call inject_message here; injection only
         // makes sense mid tool-loop and is exposed as `actions.sendNow`.
@@ -610,6 +637,14 @@ export function useSessionTurnActions(deps: Deps) {
     if (pending.length === 0) return;
     const head = pendingRef.current[0];
     if (!head) return;
+    // Drain: the gated message reaches the backend now (next available slot).
+    // Closes the send→gate→drain trace and surfaces how long it waited.
+    logData("send", "hydrate", {
+      sessionId: sessionIdRef.current,
+      text: head.content,
+      waitedMs: Date.now() - head.timestamp,
+      remainingInQueue: pendingRef.current.length - 1,
+    }, { corr: sessionIdRef.current ?? undefined });
     setPending((prev) => {
       const next =
         prev[0]?.id === head.id

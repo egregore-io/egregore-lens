@@ -1,7 +1,14 @@
-// Always-on interaction logging for debugging "where am I / what did I click / what happened just
+// Dev interaction logging for debugging "where am I / what did I click / what happened just
 // before X". Everything goes to the console (the electron dev harness forwards it to the terminal)
 // under the [lens:ix] prefix, and a rolling in-memory history is kept at window.__lensInteractions
 // so you can dump "the last N things that happened" right before a crash/loop.
+//
+// Gated on the shared dev-logging switch: `installInteractionLogging` attaches its global
+// listeners + MutationObserver ONLY in a dev build (prod folds `import.meta.env.DEV` to false and
+// the bundler removes them → zero listeners, zero cost), and every `logInteraction` call also
+// short-circuits on the runtime pause toggle (`window.__lensLogging.off()`).
+
+import { loggingEnabled } from "./devLogging";
 
 export interface InteractionEntry {
   t: number;
@@ -28,6 +35,7 @@ export function logInteraction(
   message: string,
   details?: Record<string, unknown>,
 ): void {
+  if (!loggingEnabled()) return;
   const t = Date.now();
   const entry: InteractionEntry = {
     t,
@@ -174,6 +182,11 @@ function diffSets(prev: Set<string>, next: Set<string>): {
 let installed = false;
 
 export function installInteractionLogging(): void {
+  // Compile-time gate: a production build folds this to `false`, so the bundler
+  // removes the entire body — no global listeners, no MutationObserver, nothing
+  // running in prod. The runtime pause toggle (in logInteraction) silences the
+  // stream in dev without detaching the listeners.
+  if (!import.meta.env.DEV) return;
   if (installed || typeof window === "undefined") return;
   installed = true;
 
@@ -242,6 +255,112 @@ export function installInteractionLogging(): void {
       logInteraction("key", combo, { on: describeElement(target).tag });
     },
     { capture: true },
+  );
+
+  // -- drag gestures: track pointerdown → move-past-threshold → up as ONE gesture so we get a
+  //    "drag start / drag end" pair with travel distance, not a flood of moves. This is the
+  //    pointer-driven drag (panes, splitters, resize handles, sliders).
+  let drag: { x: number; y: number; el: Record<string, unknown>; moved: boolean } | null = null;
+  window.addEventListener(
+    "pointerdown",
+    (event) => {
+      const target = event.target instanceof Element ? event.target : null;
+      drag = { x: event.clientX, y: event.clientY, el: describeElement(target), moved: false };
+    },
+    { capture: true },
+  );
+  window.addEventListener(
+    "pointermove",
+    (event) => {
+      if (!drag) return;
+      const dist = Math.hypot(event.clientX - drag.x, event.clientY - drag.y);
+      if (!drag.moved && dist >= 4) {
+        drag.moved = true;
+        logInteraction("drag", "drag start", { from: { x: drag.x, y: drag.y }, on: drag.el });
+      }
+    },
+    { capture: true, passive: true },
+  );
+  window.addEventListener(
+    "pointerup",
+    (event) => {
+      const target = event.target instanceof Element ? event.target : null;
+      if (drag?.moved) {
+        const dist = Math.round(Math.hypot(event.clientX - drag.x, event.clientY - drag.y));
+        logInteraction("drag", "drag end", {
+          to: { x: event.clientX, y: event.clientY },
+          dist,
+          on: describeElement(target),
+        });
+      } else {
+        logInteraction("click", "pointerup", describeElement(target));
+      }
+      drag = null;
+    },
+    { capture: true },
+  );
+
+  // -- native HTML5 drag-and-drop (file drops, draggable items).
+  for (const type of ["dragstart", "drop", "dragend"] as const) {
+    window.addEventListener(
+      type,
+      (event) => {
+        const target = event.target instanceof Element ? event.target : null;
+        const dt = (event as DragEvent).dataTransfer;
+        logInteraction("dnd", type, {
+          on: describeElement(target),
+          types: dt ? [...dt.types] : undefined,
+          files: dt?.files?.length || undefined,
+        });
+      },
+      { capture: true },
+    );
+  }
+
+  // -- scroll: which scroll container moved + its position, throttled (not every frame).
+  let lastScrollAt = 0;
+  window.addEventListener(
+    "scroll",
+    (event) => {
+      const now = Date.now();
+      if (now - lastScrollAt < 150) return;
+      lastScrollAt = now;
+      const target = event.target;
+      const el = target instanceof Element ? target : null;
+      logInteraction("scroll", "scroll", {
+        on: el ? describeElement(el).path : "window",
+        top: el ? el.scrollTop : window.scrollY,
+        left: el ? el.scrollLeft : window.scrollX,
+      });
+    },
+    { capture: true, passive: true },
+  );
+
+  // -- window resize (debounced) — viewport changes that reflow the layout.
+  let resizeTimer: ReturnType<typeof setTimeout> | null = null;
+  window.addEventListener("resize", () => {
+    if (resizeTimer) clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(() => {
+      logInteraction("resize", "window", { w: window.innerWidth, h: window.innerHeight });
+    }, 200);
+  });
+
+  // -- form input: log THAT a control changed + its length (not the plain text — privacy).
+  //    Full payloads live in the dev-only dataLog; this stays safe for the always-on stream.
+  window.addEventListener(
+    "input",
+    (event) => {
+      const target = event.target instanceof Element ? event.target : null;
+      const value =
+        target && "value" in target ? String((target as HTMLInputElement).value ?? "") : "";
+      logInteraction("input", "input", { ...describeElement(target), len: value.length });
+    },
+    { capture: true },
+  );
+
+  // -- visibility: tab/window focus + show/hide (streams pause when hidden — correlates gaps).
+  document.addEventListener("visibilitychange", () =>
+    logInteraction("visibility", document.visibilityState),
   );
 
   // -- present components: log the mounted-surface set on first paint, then diffs as the DOM

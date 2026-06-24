@@ -46,6 +46,7 @@ import { applyAguiEvent } from "@/runtime/agui/aguiReader";
 import { nativeListen } from "@/runtime/transports/nativeEvents";
 import { aguiChannel, decodeAguiFrame } from "@/runtime/agui/types";
 import { logInteraction } from "@/lib/interactionLog";
+import { logData } from "@/lib/dataLog";
 
 type Deps = Record<string, any>;
 
@@ -141,7 +142,19 @@ export function useSessionRuntimeEventSubscriptions(deps: Deps) {
     });
     void nativeListen<string>(aguiChannel(sessionId), ({ payload }) => {
       if (cancelled) return;
+      // RECV boundary: log the raw frame as it lands (timestamp + full payload),
+      // correlated by session, before it's decoded/applied — the ground truth of
+      // "what arrived and when" for diagnosing data loss / out-of-order hydration.
+      logData("agui", "recv", payload, { corr: sessionId });
       for (const event of decodeAguiFrame(payload)) {
+        // …and each decoded event on a type-tagged channel, so the console
+        // stream reads as the turn unfolds (TEXT_MESSAGE_CONTENT deltas,
+        // TOOL_CALL_*, RUN_*) and a single type is greppable end-to-end.
+        const eventType =
+          typeof (event as { type?: unknown }).type === "string"
+            ? (event as { type: string }).type
+            : "UNKNOWN";
+        logData(`agui:${eventType}`, "recv", event, { corr: sessionId });
         // Capture the backend's RUN_ERROR reason. Egregore puts it in the event
         // (AG-UI `RUN_ERROR {message}`) but logs nothing server-side, and the reader
         // otherwise drops it — so a turn that "just stops" leaves no trace of why.

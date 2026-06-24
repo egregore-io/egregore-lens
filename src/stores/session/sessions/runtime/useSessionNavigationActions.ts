@@ -776,6 +776,12 @@ const switchProfile = useCallback(async (profileId: string) => {
   const active = await runtime.profiles.getActive();
   setActiveProfile(active);
   activeProfileRef.current = active;
+  // Switching the profile resets the model to the NEW profile's model: drop any
+  // session-local model override so the composer + header chip follow the
+  // profile instead of a stale deviation that would otherwise win in
+  // resolveActiveModelProvider. (A deliberate model change AFTER the switch
+  // still lands on this session and wins, as before.)
+  sessionManager.patch(targetSessionId ?? "__draft__", { model: null });
   const nextMode = normalizeSendMode(active.bundle.call_mode);
   setApiMode(nextMode);
   apiModeRef.current = nextMode;

@@ -23,7 +23,13 @@ logger = logging.getLogger(__name__)
 BUS_CHANNEL_PREFIX = "bus:"
 
 #: Kinds the endpoint forwards. Data, not code — grow the feed by adding a kind.
-BUS_FACT_ALLOWLIST: frozenset[str] = frozenset({"scaffold.state.changed"})
+#: `scaffold.op.complete` is the reliable per-op terminal fact (fires after every
+#: scaffold operation; carries scaffold_type + session_id). `scaffold.state.changed`
+#: is the finer diff-only fact (carries scaffold_key) emitted for tracked-field
+#: changes. Either signals "this scaffold changed — re-pull it" to the UI.
+BUS_FACT_ALLOWLIST: frozenset[str] = frozenset(
+    {"scaffold.op.complete", "scaffold.state.changed"}
+)
 
 #: channel_id -> unsubscribe callable from egregore's bus.subscribe.
 _subs: dict[str, Callable[[], None]] = {}
@@ -63,9 +69,15 @@ class BusService(CommandService):
         channel = f"{BUS_CHANNEL_PREFIX}{channel_id}"
         if channel_id in _subs:
             return {"ok": True, "channel": channel}
-        from egregore.core.bus import subscribe as bus_subscribe
+        # Subscribe the SAME named appspace bus bus_relay uses (resolve_bus("lens")),
+        # NOT egregore.core.bus.subscribe (which binds appspace.current.bus — a
+        # contextvar that does not resolve to the agent-turn bus at command time).
+        import lens.appspace as appspace_mod
+        from egregore.core.appspace.bus import resolve_bus
 
-        _subs[channel_id] = bus_subscribe(
+        name = getattr(appspace_mod, "APPSPACE_NAME", "lens")
+        bus = resolve_bus(name)
+        _subs[channel_id] = bus.subscribe(
             _make_handler(channel_id, app_handle, BUS_FACT_ALLOWLIST)
         )
         return {"ok": True, "channel": channel}

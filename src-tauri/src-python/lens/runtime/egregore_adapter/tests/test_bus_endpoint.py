@@ -33,22 +33,42 @@ def test_handler_emits_allowlisted_fact_as_envelope():
     ]
 
 
+def test_handler_emits_scaffold_op_complete():
+    # The reliable per-op fact a real scaffold operation emits (carries scaffold_type,
+    # NOT scaffold_key) — confirmed live; must be forwarded.
+    handle = FakeHandle()
+    handler = be._make_handler("c1", handle, be.BUS_FACT_ALLOWLIST)
+    handler(FakeFact("scaffold.op.complete", {"session_id": "s1", "scaffold_type": "shell"}))
+    assert handle.emitted == [
+        ("bus:c1", {"kind": "scaffold.op.complete", "payload": {"session_id": "s1", "scaffold_type": "shell"}})
+    ]
+
+
 def test_handler_ignores_non_allowlisted_kind():
     handle = FakeHandle()
-    handler = be._make_handler("c1", handle, frozenset({"scaffold.state.changed"}))
+    handler = be._make_handler("c1", handle, be.BUS_FACT_ALLOWLIST)
     handler(FakeFact("tool.task.started", {}))
     assert handle.emitted == []
 
 
+def test_allowlist_carries_both_scaffold_change_signals():
+    assert "scaffold.op.complete" in be.BUS_FACT_ALLOWLIST
+    assert "scaffold.state.changed" in be.BUS_FACT_ALLOWLIST
+
+
 def test_subscribe_registers_and_unsubscribe_tears_down(monkeypatch):
+    # The endpoint subscribes the SAME named appspace bus bus_relay uses
+    # (resolve_bus), not egregore.core.bus.subscribe — verified live: the
+    # contextvar bus is the wrong instance at command time.
     torn = {"n": 0}
 
-    def fake_subscribe(handler):
-        def _unsub():
-            torn["n"] += 1
-        return _unsub
+    class FakeBus:
+        def subscribe(self, handler):
+            def _unsub():
+                torn["n"] += 1
+            return _unsub
 
-    monkeypatch.setattr("egregore.core.bus.subscribe", fake_subscribe)
+    monkeypatch.setattr("egregore.core.appspace.bus.resolve_bus", lambda name: FakeBus())
     svc = be.BusService()
     svc.subscribe(be.SubscribeBusArgs(channel_id="c1"), FakeHandle())
     assert "c1" in be._subs

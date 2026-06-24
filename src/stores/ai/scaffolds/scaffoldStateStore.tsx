@@ -25,12 +25,15 @@ export interface ScaffoldStateFactDeps {
   load: (sessionId: string, scaffoldKey: string) => void;
 }
 
-// Pure: a scaffold.state.changed bus fact → mark the watched record stale + re-pull.
-// The fact is by-reference (no state, no revision), so we always re-pull on a real change.
+// Pure: a scaffold bus fact (`scaffold.op.complete` or `scaffold.state.changed`)
+// → mark the watched record stale + re-pull. Facts are by-reference (no state, no
+// revision), so we always re-pull on a real change. `scaffold.op.complete` carries
+// `scaffold_type` (no `scaffold_key`); for the standard scaffolds the key == type,
+// so fall back to it.
 export function applyScaffoldStateFact(payload: unknown, deps: ScaffoldStateFactDeps): void {
-  const p = (payload ?? {}) as { session_id?: string; scaffold_key?: string };
+  const p = (payload ?? {}) as { session_id?: string; scaffold_key?: string; scaffold_type?: string };
   const sessionId = p.session_id;
-  const scaffoldKey = p.scaffold_key;
+  const scaffoldKey = p.scaffold_key ?? p.scaffold_type;
   if (!sessionId || !scaffoldKey) return;
   if (!deps.hasReader(sessionId, scaffoldKey)) return; // gate: only watched scaffolds
   if (!deps.hasRecord(sessionId, scaffoldKey)) return;
@@ -315,15 +318,22 @@ export function ScaffoldStateProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     // Subscription gate lives in the pure handler: only watched scaffolds with an
-    // existing record go stale + re-pull. The fact is by-reference (no state).
-    return subscribeBusKind("scaffold.state.changed", (payload) =>
+    // existing record go stale + re-pull. Facts are by-reference (no state).
+    // `scaffold.op.complete` fires after every scaffold operation (the reliable
+    // signal); `scaffold.state.changed` is the finer diff-only fact. Either → re-pull.
+    const onFact = (payload: unknown) =>
       applyScaffoldStateFact(payload, {
         hasReader: (s, k) => hasReader(readerRefsRef.current, s, k),
         hasRecord: (s, k) => !!findRecordKey(recordsRef.current, s, k),
         markStale: (s, k) => markStale(s, k),
         load: (s, k) => void load(s, k),
-      }),
-    );
+      });
+    const unsubOp = subscribeBusKind("scaffold.op.complete", onFact);
+    const unsubState = subscribeBusKind("scaffold.state.changed", onFact);
+    return () => {
+      unsubOp();
+      unsubState();
+    };
   }, [load, markStale]);
 
   const getRecord = useCallback(

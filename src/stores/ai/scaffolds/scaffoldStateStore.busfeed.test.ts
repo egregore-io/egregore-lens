@@ -12,11 +12,19 @@ describe("applyScaffoldStateFact", () => {
     load: vi.fn(),
   });
 
-  it("marks stale + re-pulls a watched, present scaffold", () => {
+  it("marks stale + re-pulls a watched, present scaffold (scaffold.state.changed shape)", () => {
     const d = okDeps();
     applyScaffoldStateFact({ session_id: "s1", scaffold_key: "shell" }, d);
     expect(d.markStale).toHaveBeenCalledWith("s1", "shell");
     expect(d.load).toHaveBeenCalledWith("s1", "shell");
+  });
+
+  it("keys re-pull off scaffold_type when scaffold_key is absent (scaffold.op.complete shape)", () => {
+    // scaffold.op.complete carries scaffold_type, not scaffold_key — confirmed live.
+    const d = okDeps();
+    applyScaffoldStateFact({ session_id: "s1", scaffold_type: "file_manager" }, d);
+    expect(d.markStale).toHaveBeenCalledWith("s1", "file_manager");
+    expect(d.load).toHaveBeenCalledWith("s1", "file_manager");
   });
 
   it("ignores facts for scaffolds with no live reader", () => {

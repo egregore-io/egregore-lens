@@ -32,7 +32,6 @@ function SurfacePinButton({
       title={pinned ? "Unpin" : "Pin"}
       aria-label={pinned ? "Unpin extension" : "Pin extension"}
       className="lens-rail-row-action lens-rail-row-reveal lens-rail-muted"
-      data-visible={pinned ? "true" : "false"}
     >
       {pinned ? (
         <PinOff className="lens-rail-icon-xs" />
@@ -295,9 +294,9 @@ function NavItem({
       className={`lens-rail-label lens-rail-nav-item ${tone} ${nesting?.className ?? ""}`.trim()}
       data-rail-active={active ? "true" : "false"}
     >
-      {icon}
-      <span className="u-min-w-0 u-truncate">{label}</span>
-      {right}
+      <span className="lens-rail-item-lead">{icon}</span>
+      <span className="lens-rail-item-mid">{label}</span>
+      <span className="lens-rail-item-trail">{right}</span>
     </Button>
   );
 }
@@ -324,9 +323,11 @@ function ComingSoonNavItem({
       className={`lens-rail-label lens-rail-coming-soon ${nesting?.className ?? ""}`.trim()}
       data-nested={nested ? "true" : "false"}
     >
-      {icon}
-      <span className="u-min-w-0 u-truncate">{label}</span>
-      <span className="lens-rail-coming-soon-tag u-shrink-0">coming soon</span>
+      <span className="lens-rail-item-lead">{icon}</span>
+      <span className="lens-rail-item-mid">{label}</span>
+      <span className="lens-rail-item-trail lens-rail-coming-soon-tag">
+        coming soon
+      </span>
     </Button>
   );
 }

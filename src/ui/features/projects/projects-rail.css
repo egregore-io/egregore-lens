@@ -168,6 +168,31 @@
     padding: var(--lens-space-2);
   }
 
+  /* Rail item = 3 sections for consistent row management:
+     lead (icon, fixed) · mid (label, NATURAL width, left-aligned, truncates) ·
+     trail (action, fixed, floated to the rail's right edge). The mid does NOT
+     grow (flex-grow: 0) — it stays tight-left exactly as before; only the
+     trail floats right via the auto inline-start margin. */
+  .lens-rail-item-lead {
+    display: inline-flex;
+    align-items: center;
+    flex: 0 0 auto;
+  }
+  .lens-rail-item-mid {
+    flex: 0 1 auto;
+    min-width: 0;
+    text-align: left;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .lens-rail-item-trail {
+    display: inline-flex;
+    align-items: center;
+    flex: 0 0 auto;
+    margin-inline-start: auto;
+  }
+
   .lens-rail-nav-item:hover {
     background: var(--lens-bg-hover);
   }

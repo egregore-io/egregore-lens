@@ -113,8 +113,10 @@ export function ControlRequestCard({ entry }: { entry: ControlRequestEntry }) {
 /** Requests for the chat surface's session, rendered above the composer. */
 export function ControlRequestDock() {
   const { sessionId } = useChatPort();
+  // Current session only — an entry shows in exactly the session it belongs to,
+  // never as a null/global card that leaks into every session and the draft.
   const entries = useControlRequests().filter(
-    (entry) => entry.sessionId === null || entry.sessionId === sessionId,
+    (entry) => sessionId !== null && entry.sessionId === sessionId,
   );
   if (entries.length === 0) return null;
   return (

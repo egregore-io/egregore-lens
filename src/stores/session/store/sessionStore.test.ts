@@ -3,17 +3,24 @@ import assert from "node:assert/strict";
 import {
   useSessionStore,
   resolveActiveModelProvider,
+  activeProfileForSession,
+  emptySlice,
+  DRAFT_KEY,
   type SessionModel,
 } from "./sessionStore";
 import { sessionManager } from "./sessionManager";
+import type { ActiveProfileResult } from "@/runtime/types/profiles";
 
 const model = (provider: string | null): SessionModel => ({
   provider,
   reasoningEffort: "auto",
 });
 
+// Minimal profile fixture — the resolver only passes the reference through.
+const profile = (id: string) => ({ profile_id: id }) as unknown as ActiveProfileResult;
+
 beforeEach(() => {
-  useSessionStore.setState({ sessions: {}, currentSessionId: null });
+  useSessionStore.setState({ sessions: {}, currentSessionId: null, activeProfile: null });
 });
 
 test("open creates an empty idle slice", () => {
@@ -93,4 +100,50 @@ test("a fresh session resolves to the profile; an overridden one resolves to its
     resolveActiveModelProvider(overridden.model, "openai:gpt-4o"),
     "anthropic:claude",
   );
+});
+
+// activeProfileForSession — the chip/composer/status profile. Regression coverage for
+// FE-PROF-STATUS-1: the boot getActive→setActiveProfile resolution writes whatever slice
+// is current at resolve-time; New chat then points at the empty draft slice. Without the
+// global fallback the chip reads null ("◆ —"). The slice profile is the future per-pane
+// override and still wins when present.
+
+test("activeProfileForSession: empty draft slice falls back to the global active profile (FE-PROF-STATUS-1)", () => {
+  // Simulate: boot resolved the app-wide profile; New chat reset to the draft slice.
+  const ds = profile("current:ds-flash");
+  useSessionStore.setState({
+    sessions: { [DRAFT_KEY]: emptySlice(DRAFT_KEY) }, // profile: null
+    currentSessionId: null, // → draft slot
+    activeProfile: ds,
+  });
+  const state = useSessionStore.getState();
+  assert.equal(activeProfileForSession(state, state.currentSessionId), ds);
+});
+
+test("activeProfileForSession: a slice with its OWN profile keeps it (override wins, no fallback)", () => {
+  const global = profile("global");
+  const own = profile("own");
+  useSessionStore.setState({
+    sessions: { s1: { ...emptySlice("s1"), profile: own } },
+    currentSessionId: "s1",
+    activeProfile: global,
+  });
+  const state = useSessionStore.getState();
+  assert.equal(activeProfileForSession(state, "s1"), own);
+});
+
+test("activeProfileForSession: null when neither the slice nor the global has a profile", () => {
+  useSessionStore.setState({
+    sessions: { [DRAFT_KEY]: emptySlice(DRAFT_KEY) },
+    currentSessionId: null,
+    activeProfile: null,
+  });
+  const state = useSessionStore.getState();
+  assert.equal(activeProfileForSession(state, state.currentSessionId), null);
+});
+
+test("setActiveProfile writes the app-wide fallback field", () => {
+  const ds = profile("current:ds-flash");
+  useSessionStore.getState().setActiveProfile(ds);
+  assert.equal(useSessionStore.getState().activeProfile, ds);
 });

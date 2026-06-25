@@ -17,7 +17,11 @@ import {
 } from "@/runtime/types/sessions";
 import type { SendMode } from "@/runtime/types/chat";
 import { useLensRuntime } from "@/runtime";
-import { useSessionStore } from "@/stores/session/store/sessionStore";
+import {
+  DRAFT_KEY,
+  activeProfileForSession,
+  useSessionStore,
+} from "@/stores/session/store/sessionStore";
 import type { SessionUiState } from "@/lib/sessionEvents";
 import { logData } from "@/lib/dataLog";
 import {
@@ -114,9 +118,8 @@ function normalizeSendMode(value: unknown): SendMode {
 
 const EMPTY_MESSAGES: ChatMessage[] = [];
 
-// The store is keyed by sessionId; the new-chat draft (no sessionId yet) lives under this
-// reserved key so its profile stays reactive in the chip before a session is minted.
-const DRAFT_KEY = "__draft__";
+// DRAFT_KEY (the reserved slot for the not-yet-minted new-chat draft) + the
+// activeProfileForSession resolver are imported from the slice store.
 
 // SessionRuntimeContext + useSessionRuntime live in ./sessionRuntimeContext (keeps this
 // file's exports component-only, so React Fast Refresh can hot-update it).
@@ -149,11 +152,13 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
   const [bootError, setBootError] = useState<string | null>(null);
   const [ready, setReady] = useState(false);
   // Phase 3 (session-store plan): activeProfile sourced from the store slice (current
-  // session, or the draft slot). setActiveProfile (value or updater) writes it.
-  const activeProfile = useSessionStore((state) => {
-    const id = state.currentSessionId ?? DRAFT_KEY;
-    return state.sessions[id]?.profile ?? null;
-  });
+  // session, or the draft slot), falling back to the app-wide active profile so a slice
+  // that never received the write — the freshly-reset draft after New chat, or any
+  // session navigated to before boot's getActive resolved — still shows the active
+  // profile instead of "◆ —" (FE-PROF-STATUS-1). setActiveProfile writes both.
+  const activeProfile = useSessionStore((state) =>
+    activeProfileForSession(state, state.currentSessionId),
+  );
   const setActiveProfile = useCallback(
     (
       arg:
@@ -163,14 +168,17 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
     ) => {
       const store = useSessionStore.getState();
       const id = store.currentSessionId ?? DRAFT_KEY;
-      const prev = store.sessions[id]?.profile ?? null;
+      const prev = store.sessions[id]?.profile ?? store.activeProfile ?? null;
       const next =
         typeof arg === "function"
           ? (arg as (p: ActiveProfileResult | null) => ActiveProfileResult | null)(
               prev,
             )
           : arg;
+      // Write the current slice AND the app-wide fallback in one shot, so the chip
+      // resolves the profile regardless of which slice was current when boot resolved.
       store.patchSlice(id, { profile: next });
+      store.setActiveProfile(next);
     },
     [],
   );
@@ -248,14 +256,16 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
   const activeProfileRef = useMemo(
     () => ({
       get current(): ActiveProfileResult | null {
+        // Same slice→global fallback as the `activeProfile` selector, so turn dispatch
+        // (the 24 `.current` reads) resolves the profile even on the empty draft slice.
         const store = useSessionStore.getState();
-        const id = store.currentSessionId ?? DRAFT_KEY;
-        return store.sessions[id]?.profile ?? null;
+        return activeProfileForSession(store, store.currentSessionId);
       },
       set current(value: ActiveProfileResult | null) {
         const store = useSessionStore.getState();
         const id = store.currentSessionId ?? DRAFT_KEY;
         store.patchSlice(id, { profile: value });
+        store.setActiveProfile(value);
       },
     }),
     [],

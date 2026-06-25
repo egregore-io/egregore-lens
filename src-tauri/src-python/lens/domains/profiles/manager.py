@@ -67,6 +67,37 @@ class ProfileManager(CommandService):
             self._bootstrap = ProfileBootstrap(self._store)
         return self._bootstrap
 
+    def _read_active_profile_id(self) -> str | None:
+        return self._store.read_state().get("active_profile_id")
+
+    def _write_active_profile_id(self, profile_id: str) -> None:
+        state = self._store.read_state()
+        state["active_profile_id"] = profile_id
+        self._store.write_state(state)
+
+    def _most_recent_profile_id(self) -> str | None:
+        best_id: str | None = None
+        best_ts = -1
+        for pid in self._store.profile_ids():
+            data = self._store.read_profile(pid) or {}
+            ts = int(data.get("updated_at") or data.get("created_at") or 0)
+            if ts > best_ts:
+                best_id, best_ts = pid, ts
+        return best_id
+
+    def resolve_active_profile_id(self) -> str:
+        """The durable pointer — a REAL saved profile. Never a magic 'default'.
+        Falls back to the most-recently-updated real profile and persists the choice."""
+        ids = set(self._store.profile_ids())
+        current = self._read_active_profile_id()
+        if current and current in ids:
+            return current
+        picked = self._most_recent_profile_id()
+        if picked is None:
+            raise RuntimeError("no saved profiles to resolve an active profile from")
+        self._write_active_profile_id(picked)
+        return picked
+
     @register_command
     async def list(self, app_handle: "AppHandle") -> ProfileListResult:  # noqa: A003 — wire: profile.list
         """Browse saved profiles for the sidebar without loading markdown bodies."""
@@ -143,7 +174,7 @@ class ProfileManager(CommandService):
 
         # New-chat default: a not-yet-live session builds from this on its next send
         # (provider + scaffolds + instructions all come from the bundle then).
-        self.store["active_profile_id"] = profile_id
+        self._write_active_profile_id(profile_id)
 
         # Live session: push the dynamic fields into the running agent. Scaffolds are
         # left as registered (Earl: scaffolds are registered, not live-mutated).
@@ -194,8 +225,8 @@ class ProfileManager(CommandService):
             raise RuntimeError(f"cannot delete builtin profile: {profile_id}")
         deleted = self._store.delete_profile_dir(profile_id)
         if deleted:
-            if str(self.store.get("active_profile_id") or "") == profile_id:
-                self.store["active_profile_id"] = DEFAULT_PROFILE_ID
+            if (self._read_active_profile_id() or "") == profile_id:
+                self._write_active_profile_id(self._most_recent_profile_id() or "")
             emit_change(app_handle, "profiles_changed", {"id": profile_id, "deleted": True})
         return deleted
 
@@ -257,7 +288,7 @@ class ProfileManager(CommandService):
                 "current: profile refs resolve through the Phase 6 execution seam"
             )
 
-        active_id = str(self.store.get("active_profile_id") or DEFAULT_PROFILE_ID)
+        active_id = self.resolve_active_profile_id()
         saved = self._store.read_profile(active_id) or {}
         bundle = normalise_profile_bundle(active_id, dict(saved), self._store.read_scaffold_profile)
         bundle = self._overlay_live_config(bundle)
@@ -344,7 +375,7 @@ class ProfileManager(CommandService):
         wire: profile.get_active_profile
         """
         install_frontend_log_handler(app_handle)
-        active_id = str(self.store.get("active_profile_id") or DEFAULT_PROFILE_ID)
+        active_id = self.resolve_active_profile_id()
         saved = self._store.read_profile(active_id) or {}
         bundle = normalise_profile_bundle(active_id, dict(saved), self._store.read_scaffold_profile)
         bundle = self._overlay_live_config(bundle)

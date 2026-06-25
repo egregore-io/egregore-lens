@@ -19,6 +19,7 @@ P1 = {"name": "P1", "provider": "anthropic:opus", "scaffolds": [], "created_at":
 class _ActiveStore:
     def __init__(self, profiles):
         self._p = profiles
+        self._state: dict = {}
 
     def read_profile(self, pid):
         return dict(self._p[pid]) if pid in self._p else None
@@ -29,6 +30,12 @@ class _ActiveStore:
     def profile_ids(self):
         return list(self._p)
 
+    def read_state(self) -> dict:
+        return dict(self._state)
+
+    def write_state(self, state: dict) -> None:
+        self._state = dict(state)
+
 
 @pytest.fixture(autouse=True)
 def _quiet(monkeypatch):
@@ -37,8 +44,9 @@ def _quiet(monkeypatch):
 
 def test_get_active_profile_cold_matches_saved(monkeypatch):
     monkeypatch.setattr("lens.runtime.egregore_adapter.runtime_registry.agent_for", lambda sid: None)
-    svc = ProfileManager(store=_ActiveStore({"p1": dict(P1)}))
-    svc.store["active_profile_id"] = "p1"
+    store = _ActiveStore({"p1": dict(P1)})
+    store._state["active_profile_id"] = "p1"
+    svc = ProfileManager(store=store)
     svc.store.pop("current_session_id", None)
     res = _run(svc.get_active_profile(object()))
     assert res.source_profile_id == "p1"
@@ -57,8 +65,9 @@ def test_get_active_profile_live_overlay_diverges(monkeypatch):
         scaffold_types = ["notes"]
 
     monkeypatch.setattr("lens.runtime.egregore_adapter.runtime_registry.agent_for", lambda sid: _Agent())
-    svc = ProfileManager(store=_ActiveStore({"p1": dict(P1)}))
-    svc.store["active_profile_id"] = "p1"
+    store = _ActiveStore({"p1": dict(P1)})
+    store._state["active_profile_id"] = "p1"
+    svc = ProfileManager(store=store)
     svc.store["current_session_id"] = "s1"
     res = _run(svc.get_active_profile(object()))
     assert res.bundle.provider == "anthropic:haiku"   # live overlay won

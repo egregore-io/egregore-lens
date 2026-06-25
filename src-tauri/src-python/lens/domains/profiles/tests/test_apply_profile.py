@@ -25,11 +25,23 @@ BUNDLE = {
 
 
 class _FakeStore:
+    def __init__(self) -> None:
+        self._state: dict = {}
+
     def read_profile(self, pid):
         return dict(BUNDLE) if pid == "p1" else None
 
     def read_scaffold_profile(self, *a, **k):
         return None
+
+    def profile_ids(self) -> list[str]:
+        return ["p1"]
+
+    def read_state(self) -> dict:
+        return dict(self._state)
+
+    def write_state(self, state: dict) -> None:
+        self._state = dict(state)
 
 
 class _FakeSettings:
@@ -77,7 +89,7 @@ def test_apply_profile_no_live_session_sets_default(monkeypatch):
     monkeypatch.setattr("lens.runtime.egregore_adapter.runtime_registry.agent_for", lambda sid: None)
     svc = ProfileManager(store=_FakeStore())
     res = _run(svc.apply_profile(ApplyProfileArgs(profile_id="p1"), object()))
-    assert svc.store["active_profile_id"] == "p1"
+    assert svc._store._state.get("active_profile_id") == "p1"
     assert res.profile_id == "p1"
     assert res.provider == "anthropic:claude-opus-4-8"
     assert res.agent_id == ""        # no live agent
@@ -98,7 +110,7 @@ def test_apply_profile_live_agent_updates_in_place(monkeypatch):
     assert agent.settings.updated["instructions"] == "be terse"
     assert agent.settings.updated["max_tool_hops"] == 5
     assert res.agent_id == "agent-xyz"
-    assert svc.store["active_profile_id"] == "p1"
+    assert svc._store._state.get("active_profile_id") == "p1"
 
 
 # --- delete_profile --------------------------------------------------------
@@ -107,9 +119,16 @@ class _DelStore:
     def __init__(self, profiles):
         self._p = dict(profiles)
         self.deleted = []
+        self._state: dict = {}
 
     def read_profile_metadata(self, pid):
         return dict(self._p[pid]) if pid in self._p else None
+
+    def read_profile(self, pid):
+        return dict(self._p[pid]) if pid in self._p else None
+
+    def profile_ids(self) -> list[str]:
+        return list(self._p)
 
     def delete_profile_dir(self, pid):
         if pid in self._p:
@@ -117,6 +136,12 @@ class _DelStore:
             self.deleted.append(pid)
             return True
         return False
+
+    def read_state(self) -> dict:
+        return dict(self._state)
+
+    def write_state(self, state: dict) -> None:
+        self._state = dict(state)
 
 
 def test_delete_profile_missing_returns_false():
@@ -139,8 +164,10 @@ def test_delete_profile_builtin_flag_raises():
 def test_delete_profile_removes_and_resets_active():
     store = _DelStore({"mine": {"builtin": False}})
     svc = ProfileManager(store=store)
-    svc.store["active_profile_id"] = "mine"
+    # Set the durable active pointer so delete_profile sees it.
+    store._state["active_profile_id"] = "mine"
     ok = _run(svc.delete_profile(DeleteProfileArgs(profile_id="mine"), object()))
     assert ok is True
     assert store.deleted == ["mine"]
-    assert svc.store["active_profile_id"] == "default"
+    # After deletion the store is empty so most-recent is None → active set to "".
+    assert store._state.get("active_profile_id") == ""

@@ -25,6 +25,7 @@ class _SaveStore:
     def __init__(self, profiles=None):
         self.written = {}
         self._existing = dict(profiles or {})
+        self._state = {}
 
     def read_profile(self, pid):
         return dict(self._existing[pid]) if pid in self._existing else None
@@ -34,6 +35,16 @@ class _SaveStore:
 
     def write_profile(self, pid, data, **k):
         self.written[pid] = dict(data)
+        self._existing[pid] = dict(data)
+
+    def profile_ids(self):
+        return list(self._existing.keys())
+
+    def read_state(self):
+        return dict(self._state)
+
+    def write_state(self, state):
+        self._state = dict(state)
 
 
 @pytest.fixture(autouse=True)
@@ -55,7 +66,7 @@ def test_save_profile_new_mints_id_from_active():
     # Active profile carries the effective config that save_profile captures.
     store = _SaveStore({"default": {"provider": "anthropic:claude-opus-4-8", "name": "old"}})
     svc = ProfileManager(store=store)
-    svc.store["active_profile_id"] = "default"
+    svc._write_active_profile_id("default")
 
     meta = _run(svc.save_profile(SaveProfileArgs(name="Snapshot"), object()))
 
@@ -75,7 +86,7 @@ def test_save_profile_overwrite_preserves_created_at_and_builtin():
         "p1": {"created_at": 111, "builtin": True, "name": "old"},
     })
     svc = ProfileManager(store=store)
-    svc.store["active_profile_id"] = "default"
+    svc._write_active_profile_id("default")
 
     meta = _run(svc.save_profile(SaveProfileArgs(name="new name", profile_id="p1"), object()))
 

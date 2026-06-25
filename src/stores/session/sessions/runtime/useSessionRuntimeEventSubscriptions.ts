@@ -1,6 +1,5 @@
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import type { LensRuntimeContract } from "@/runtime";
-import type { InitResult } from "@/runtime/types/sessions";
 import type { ProfileMeta } from "@/runtime/types/profiles";
 import type { SessionEvent } from "@/lib/sessionEvents";
 import type { AuxLaneState } from "./types";
@@ -13,11 +12,8 @@ import {
 import {
   ensureActiveProfileMeta,
   ensureProvider,
-  readRememberedActiveSessionId,
-  rememberActiveSessionId,
   runtimeEventMatchesActiveSession,
 } from "./session";
-import { initialWritableSession } from "./lifecycle";
 import {
   persistSnapshotCache,
   snapshotWithInternalNotesToolProjection,
@@ -64,11 +60,9 @@ export function useSessionRuntimeEventSubscriptions(deps: Deps) {
     liveResponseSegmentEpochRef,
     liveResponseSegmentHasTextRef,
     liveResponseSegmentRef,
-    loadMountedSession,
     markStreamingOpaqueReasoning,
     messagesRef,
     mountedRef,
-    navigationEpochRef,
     optimisticUserMessagesRef,
     recordBackgroundSessionEvent,
     refreshActiveProfile,
@@ -77,18 +71,15 @@ export function useSessionRuntimeEventSubscriptions(deps: Deps) {
     sessionId,
     sessionIdRef,
     setActiveProfile,
-    setActiveSessionMeta,
     setApiMode,
     setAuxiliaryBubbles,
     setAuxLaneState,
     setBootError,
-    setChatHydrationStatus,
     setInFlight,
     setOverseerStatus,
     setProfiles,
     setReady,
     setReconciledMessages,
-    setSessionId,
     setSnapshot,
     stripLiveResponseRows,
     staleTurnNotRunningCountRef,
@@ -190,6 +181,16 @@ export function useSessionRuntimeEventSubscriptions(deps: Deps) {
     toolCallAnchorsRef,
   ]);
 
+  // The boot profile resolution is a one-shot. `applyMountedInit`'s identity churns
+  // during boot (its dep `applySnapshotToolCalls` is recreated as tool-call state
+  // settles); if it were in this effect's deps, each churn re-runs the effect and the
+  // cleanup `cancelled` guard kills the in-flight getActive()/ensureProvider() BEFORE
+  // setActiveProfile — so on a slow/churny boot `activeProfile` is never set and the
+  // chip shows "◆ —" (FE-PROF-STATUS-1). Read it through a latest-ref instead, keeping
+  // this effect's deps stable so it runs once and completes.
+  const applyMountedInitRef = useRef(applyMountedInit);
+  applyMountedInitRef.current = applyMountedInit;
+
   useEffect(() => {
     let cancelled = false;
     (async () => {
@@ -205,7 +206,7 @@ export function useSessionRuntimeEventSubscriptions(deps: Deps) {
         if (active.is_saved_match && active.matched_profile_id) {
           const init = await runtime.profiles.apply(active.matched_profile_id);
           if (cancelled) return;
-          applyMountedInit(init, {
+          applyMountedInitRef.current(init, {
             reconcile: { preserveExistingOnEmpty: true },
             toolCalls: { source: "apply-profile" },
             adoptProfile: false,
@@ -229,9 +230,11 @@ export function useSessionRuntimeEventSubscriptions(deps: Deps) {
       cancelled = true;
     };
   }, [
+    // NOTE: `applyMountedInit` is deliberately NOT a dep — it's read via
+    // applyMountedInitRef so boot-time identity churn can't re-run + cancel this
+    // one-shot resolution (FE-PROF-STATUS-1). All deps below are stable.
     activeProfileRef,
     apiModeRef,
-    applyMountedInit,
     mountedRef,
     runtime,
     setActiveProfile,
@@ -518,70 +521,13 @@ export function useSessionRuntimeEventSubscriptions(deps: Deps) {
   useSubscribe("profiles_changed", refreshActiveProfile);
   useSubscribe("agent_settings_changed", refreshActiveProfile);
 
-  useEffect(() => {
-    let cancelled = false;
-    runtime.sessions.list()
-      .then((res) => {
-        if (cancelled) return;
-        const cur = initialWritableSession(
-          res.sessions,
-          readRememberedActiveSessionId(),
-        );
-        if (!cur) return;
-
-        sessionIdRef.current = cur.id;
-        setSessionId(cur.id);
-        setActiveSessionMeta(cur);
-        rememberActiveSessionId(cur.id);
-        setInFlight(Boolean(cur.is_running));
-        acceptActiveTurnEventsRef.current = Boolean(cur.is_running);
-        taskIdRef.current = cur.active_task_id ?? null;
-        updateToolCalls([]);
-        setChatHydrationStatus("pact");
-        void (async () => {
-          await refreshChatFromPactStream(cur.id, "boot").catch(() => false);
-          if (cancelled || sessionIdRef.current !== cur.id) return;
-        })();
-
-        void loadMountedSession(cur.id, navigationEpochRef.current)
-          .then((init: InitResult) => {
-            if (cancelled || sessionIdRef.current !== cur.id) return;
-            if (deps.inFlightRef.current && acceptActiveTurnEventsRef.current) {
-              return;
-            }
-            applyMountedInit(init, {
-              reconcile: false,
-              toolCalls: false,
-              runningState: true,
-            });
-          })
-          .catch((error: unknown) => {
-            if (!cancelled && sessionIdRef.current === cur.id) {
-              console.error("background boot load_session failed", error);
-              setChatHydrationStatus("idle");
-            }
-          });
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, [
-    acceptActiveTurnEventsRef,
-    applyMountedInit,
-    deps.inFlightRef,
-    loadMountedSession,
-    navigationEpochRef,
-    runtime,
-    refreshChatFromPactStream,
-    sessionIdRef,
-    setActiveSessionMeta,
-    setChatHydrationStatus,
-    setInFlight,
-    setSessionId,
-    taskIdRef,
-    updateToolCalls,
-  ]);
+  // Boot opens a NEW CHAT — a draft with NO session id (the draft pattern). We do
+  // NOT restore a previous / `is_current` / `sessions[0]` session on boot: that
+  // auto-selected an old (usually empty) session, made boot indistinguishable from a
+  // fresh chat, and accreted empty sessions. The full session list lives in the rail;
+  // a session is minted on the FIRST send. The boot profile effect above seeds the
+  // draft's profile, so the chip still shows the active model. A session that was
+  // running at quit is not auto-opened — it stays reachable via the rail.
 }
 
 

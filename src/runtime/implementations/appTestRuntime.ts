@@ -53,7 +53,6 @@ function defaultScaffolds(): LensRuntimeContract["scaffolds"] {
   return ({
     listSessionTools: async () => ({ tools: [] }),
     listStates: async () => ({ states: [] }),
-    onStateChanged: async () => () => {},
   } as unknown) as LensRuntimeContract["scaffolds"];
 }
 

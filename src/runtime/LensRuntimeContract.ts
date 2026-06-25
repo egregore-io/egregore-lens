@@ -176,7 +176,6 @@ export interface LensScaffoldsRuntime {
   getState: typeof Ipc.getScaffoldState;
   listStates: typeof Ipc.listScaffoldStates;
   listSessionTools: typeof Ipc.listSessionTools;
-  onStateChanged: typeof Ipc.onScaffoldStateChanged;
   getSchemas: typeof Domain.getScaffoldSchemas;
   getConfigs: typeof Domain.getScaffoldConfigs;
   updateConfigs: typeof Domain.updateScaffoldConfigs;
@@ -208,7 +207,6 @@ export interface LensWindowsRuntime {
 
 export interface LensEventsRuntime {
   subscribe: typeof Domain.subscribe;
-  onScaffoldStateChanged: typeof Ipc.onScaffoldStateChanged;
   onToken: typeof Ipc.onToken;
   onToolEvent: typeof Ipc.onToolEvent;
   onOverseerEvent: typeof Ipc.onOverseerEvent;

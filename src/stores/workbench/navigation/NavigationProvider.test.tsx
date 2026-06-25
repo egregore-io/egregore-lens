@@ -163,7 +163,6 @@ const stubRuntime = {
     getState: neverResolve,
     listStates: neverResolve,
     listSessionTools: neverResolve,
-    onStateChanged: onEventAsync,
     getSchemas: neverResolve,
     getConfigs: neverResolve,
     updateConfigs: neverResolve,
@@ -191,7 +190,6 @@ const stubRuntime = {
   },
   events: {
     subscribe: onEventAsync,
-    onScaffoldStateChanged: onEventAsync,
     onToken: onEventAsync,
     onToolEvent: onEventAsync,
     onOverseerEvent: onEventAsync,

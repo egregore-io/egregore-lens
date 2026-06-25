@@ -382,15 +382,6 @@ export interface ScaffoldStatesResult {
   scaffolds: ScaffoldStateRecord[];
 }
 
-export interface ScaffoldStateChangedPayload {
-  session_id: string;
-  appspace?: string | null;
-  scaffold_key: string;
-  agent_id?: string | null;
-  changed_fields?: string[];
-  revision?: number | null;
-}
-
 export async function getScaffoldState<T = Record<string, unknown>>(
   session_id: string,
   scaffold_key: string,
@@ -675,17 +666,6 @@ export async function invokeScaffold(
     session_id: session_id ?? null,
     agent_id: agent_id ?? null,
   });
-}
-
-export async function onScaffoldStateChanged(
-  handler: (payload: ScaffoldStateChangedPayload) => void,
-): Promise<UnlistenFn> {
-  return tauriListen<ScaffoldStateChangedPayload>(
-    "lens:scaffold_state.changed",
-    (event) => {
-      handler(event.payload);
-    },
-  );
 }
 
 export async function onToken(

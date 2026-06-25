@@ -52,7 +52,6 @@ export function createTestRuntime(
     },
     events: {
       subscribe: async () => noopUnsubscribe,
-      onScaffoldStateChanged: async () => noopUnsubscribe,
       onToken: async () => noopUnsubscribe,
       onToolEvent: async () => noopUnsubscribe,
       onOverseerEvent: async () => noopUnsubscribe,

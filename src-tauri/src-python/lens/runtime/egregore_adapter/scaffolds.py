@@ -41,9 +41,10 @@ class Scaffolds:
             raise ValueError(f"Scaffold {scaffold_type!r} is not mounted")
 
         # Call the scaffold's OWN operation — egregore mutates the live state and
-        # emits `scaffold.state.changed` to the bus, which bus_relay turns into an
-        # AG-UI STATE event. Lens does NOT poke `scaffold.state` internals or
-        # re-serialize (that was the old internal_notes workaround = antipattern).
+        # emits `scaffold.state.changed` to the bus, which the bus endpoint
+        # (`bus_endpoint.py`) carries to the frontend as a raw fact. Lens does NOT
+        # poke `scaffold.state` internals or re-serialize (that was the old
+        # internal_notes workaround = antipattern).
         method = getattr(scaffold, operation, None)
         if method is None or not callable(method):
             raise ValueError(f"{scaffold_type!r} has no operation {operation!r}")

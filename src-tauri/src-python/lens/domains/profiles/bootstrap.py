@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import logging
 import time
+import uuid
 
 import lens.appspace as appspace
 from lens.domains.profiles.constants import (
@@ -33,41 +34,162 @@ class ProfileBootstrap:
         self.store = store
 
     # ------------------------------------------------------------------
-    # Individual bootstrap steps
+    # Starter-profile seeding (replaces the old ensure_default_profile)
     # ------------------------------------------------------------------
 
-    def ensure_default_profile(self) -> None:
-        """Create ``profiles/default/`` if it doesn't exist.
-
-        Seeds with every public scaffold mounted. ``builtin=True`` and
-        undeletable by design — Lens's core feature is a full workspace.
-        """
-        if (
-            self.store.profile_dir(DEFAULT_PROFILE_ID).exists()
-            and self.store.profile_json_path(DEFAULT_PROFILE_ID).exists()
-        ):
-            return
+    def _make_starter_bundle(self, profile_id: str) -> dict:
+        """Return a fully-formed starter profile bundle for *profile_id*."""
         now = int(time.time() * 1000)
-        bundle: dict = {
-            "id": DEFAULT_PROFILE_ID,
+        return {
+            "id": profile_id,
             "name": "Default",
-            "provider": "",
+            "provider": "opencode-go:deepseek-v4-flash",
             "instructions": DEFAULT_INSTRUCTIONS_FALLBACK,
-            # Every registered public scaffold mounted by default.
             "scaffolds": _public_registry_scaffold_ids(),
             "scaffold_configs": {},
             "scaffold_profile_id": DEFAULT_SCAFFOLD_PROFILE_ID,
-            "scaffold_profile_name": "default",
-            "scaffold_profile_created_at": now,
-            "scaffold_profile_updated_at": now,
             "call_mode": "call",
             "agent_settings": {},
             "builtin": True,
             "created_at": now,
             "updated_at": now,
         }
-        self.store.write_profile(DEFAULT_PROFILE_ID, bundle)
-        logger.info("[profile] bootstrapped default profile with all scaffolds")
+
+    def ensure_starter_profile(self) -> None:
+        """Seed ONE real starter profile when the profile store is empty.
+
+        Creates a profile under a fresh UUID (never ``"default"``), sets
+        ``active_profile_id`` in durable state to point at it.  If at least
+        one profile already exists this is a no-op.
+        """
+        if self.store.profile_ids():
+            return
+        new_id = uuid.uuid4().hex
+        bundle = self._make_starter_bundle(new_id)
+        self.store.write_profile(new_id, bundle)
+        state = self.store.read_state()
+        state["active_profile_id"] = new_id
+        self.store.write_state(state)
+        logger.info("[profile] bootstrapped starter profile id=%s", new_id)
+
+    # ------------------------------------------------------------------
+    # One-time migration: eliminate the legacy ``profiles/default/`` dir
+    # ------------------------------------------------------------------
+
+    def migrate_legacy_default(self) -> None:
+        """Remove ``profiles/default/`` and repoint the active-profile pointer.
+
+        If the legacy directory does not exist this is a no-op (idempotent).
+
+        Replacement preference:
+        1. A profile whose ``name == "DS Flash"`` AND whose ``provider`` ends
+           with ``"deepseek-v4-flash"``.
+        2. The most-recently-updated profile whose ``id != "default"``.
+        3. If no real profile exists at all: create a fresh starter (uuid,
+           flash provider) and point at it.
+
+        After picking the replacement the legacy dir is deleted.
+        """
+        default_dir = self.store.profile_dir(DEFAULT_PROFILE_ID)
+        if not default_dir.exists():
+            return
+
+        real_ids = [pid for pid in self.store.profile_ids() if pid != DEFAULT_PROFILE_ID]
+
+        replacement_id: str | None = None
+
+        # Preference 1 — named "DS Flash" with flash provider.
+        for pid in real_ids:
+            data = self.store.read_profile(pid)
+            if data is None:
+                continue
+            provider = data.get("provider") or ""
+            if data.get("name") == "DS Flash" and provider.endswith("deepseek-v4-flash"):
+                replacement_id = pid
+                break
+
+        # Preference 2 — most-recently-updated real profile.
+        if replacement_id is None and real_ids:
+            best_ts = -1
+            for pid in real_ids:
+                data = self.store.read_profile(pid)
+                if data is None:
+                    continue
+                ts = int(data.get("updated_at") or 0)
+                if ts > best_ts:
+                    best_ts = ts
+                    replacement_id = pid
+
+        # Preference 3 — no real profile at all; create a starter.
+        if replacement_id is None:
+            replacement_id = uuid.uuid4().hex
+            bundle = self._make_starter_bundle(replacement_id)
+            self.store.write_profile(replacement_id, bundle)
+            logger.info("[profile] migrate_legacy_default created starter id=%s", replacement_id)
+
+        # Point the durable pointer at the replacement.
+        state = self.store.read_state()
+        state["active_profile_id"] = replacement_id
+        self.store.write_state(state)
+
+        # Remove the legacy dir.
+        self.store.delete_profile_dir(DEFAULT_PROFILE_ID)
+        logger.info(
+            "[profile] migrate_legacy_default: deleted profiles/default/, active -> %s",
+            replacement_id,
+        )
+
+    # ------------------------------------------------------------------
+    # Deduplicate profiles with identical (name, provider)
+    # ------------------------------------------------------------------
+
+    def dedupe_profiles(self) -> None:
+        """Collapse profiles with identical ``(name, provider)`` pairs.
+
+        Keeps the profile with the smallest ``created_at`` (the original);
+        deletes the rest via ``delete_profile_dir``.  If ``active_profile_id``
+        pointed at a removed duplicate, repoints it to the kept one. Runs ONCE
+        ever — guarded by a ``profiles_deduped_v1`` state marker — so a normal
+        boot never deletes profiles (a user may legitimately keep two profiles
+        with the same name+provider but different instructions/scaffolds).
+        """
+        if self.store.read_state().get("profiles_deduped_v1"):
+            return
+        all_ids = self.store.profile_ids()
+        # Group by (name, provider).
+        groups: dict[tuple[str, str], list[tuple[int, str]]] = {}
+        for pid in all_ids:
+            data = self.store.read_profile(pid)
+            if data is None:
+                continue
+            name: str = data.get("name") or ""
+            provider: str = data.get("provider") or ""
+            key = (name, provider)
+            created_at = int(data.get("created_at") or 0)
+            groups.setdefault(key, []).append((created_at, pid))
+
+        state = self.store.read_state()
+        active_id: str = state.get("active_profile_id") or ""
+        state_changed = False
+
+        for entries in groups.values():
+            if len(entries) <= 1:
+                continue
+            # Sort by created_at ascending; keep the first (oldest).
+            entries.sort(key=lambda t: t[0])
+            _keep_ts, keep_id = entries[0]
+            for _ts, dup_id in entries[1:]:
+                if active_id == dup_id:
+                    active_id = keep_id
+                    state_changed = True
+                self.store.delete_profile_dir(dup_id)
+                logger.info("[profile] dedupe_profiles: deleted duplicate id=%s kept=%s", dup_id, keep_id)
+
+        if state_changed:
+            state["active_profile_id"] = active_id
+            logger.info("[profile] dedupe_profiles: repointed active_profile_id -> %s", active_id)
+        state["profiles_deduped_v1"] = True  # mark done so this never runs again
+        self.store.write_state(state)
 
     def ensure_default_scaffold_profile(self) -> None:
         """Create ``scaffold_profiles/default.json`` if it doesn't exist."""
@@ -189,7 +311,12 @@ class ProfileBootstrap:
 
     def run(self) -> None:
         """Run all bootstrap steps in order."""
-        self.ensure_default_profile()
+        # Migration must run before the empty-check seeding so that a store
+        # containing only ``profiles/default/`` is never treated as "empty".
+        self.migrate_legacy_default()
+        self.dedupe_profiles()
+        self.ensure_starter_profile()
+        # Scaffold/heal steps are kept as-is; they no-op when default is gone.
         self.ensure_default_scaffold_profile()
         self.heal_default_profile_scaffolds()
         self.recover_session_data_into_default()

@@ -14,7 +14,6 @@ export type {
 export type {
   InvokeScaffoldResult,
   ScaffoldListResult,
-  ScaffoldStateChangedPayload,
   ScaffoldStateMetadata,
   ScaffoldStateRecord,
   ScaffoldStateResult,

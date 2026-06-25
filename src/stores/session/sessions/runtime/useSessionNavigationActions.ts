@@ -554,6 +554,11 @@ const rewindToAction = useCallback(
 
 const newChat = useCallback((options?: { projectId?: string | null }) => {
   const outgoingSessionId = sessionIdRef.current;
+  // Capture the active profile BEFORE the reset flips currentSessionId to the draft.
+  // On a cold boot the boot resolution can land on the restored session's slice
+  // (never the draft), so the draft profile is null → the chip shows ◆ — after New
+  // chat (FE-PROF-STATUS-1). Seeding the draft from this fixes it. Data-only.
+  const activeProfileForDraft = activeProfileRef.current;
   logInteraction("chat", "new-chat:requested", {
     from: outgoingSessionId,
     projectId: options?.projectId ?? null,
@@ -587,14 +592,16 @@ const newChat = useCallback((options?: { projectId?: string | null }) => {
     sessionId: null,
   });
   // A fresh chat ALWAYS shows the current profile's model: drop any draft-slot
-  // model override so a prior draft deviation never leaks into the new chat. A
-  // deviation on a real (sent) chat lives on that session's own slice and stays.
-  sessionManager.patch("__draft__", { model: null });
+  // model override so a prior draft deviation never leaks into the new chat (a
+  // deviation on a real (sent) chat lives on its own slice), and SEED the draft's
+  // profile from the active profile so the chip/composer/status show it instead of
+  // ◆ — on a cold boot. Data-only: no activeProfile selector/global change → no mint.
+  sessionManager.patch("__draft__", { model: null, profile: activeProfileForDraft });
   logInteraction("chat", "new-chat:draft-ready", {
     from: outgoingSessionId,
     projectId: options?.projectId ?? null,
   });
-}, [localSessionResetDeps, pendingDraftProjectIdRef, sessionIdRef]);
+}, [activeProfileRef, localSessionResetDeps, pendingDraftProjectIdRef, sessionIdRef]);
 
 const loadSessionAction = useCallback(async (id: string) => {
   logInteraction("session", "switch:request", {

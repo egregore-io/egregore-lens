@@ -76,11 +76,23 @@ def construct_services() -> None:
     DisplayShapeService()
     ContextExplorerService()
     ScaffoldsService()  # P3 + P6a backfill: list/providers + scaffold-profile CRUD/reads
-    ProfileManager()  # Phase 4: profile.list / profile.get / profile.rename
+    _profiles = ProfileManager()  # Phase 4: profile.list / profile.get / profile.rename
+    try:
+        # Seed a starter profile when none exist + run the one-time migration of the
+        # legacy editable `default` profile into the durable-pointer model. The profile
+        # bootstrap was never wired into the runtime host before — without this it never
+        # runs (seeding + migration are dead code).
+        _profiles.bootstrap.run()
+    except Exception:  # profile seeding must never crash boot
+        import logging
+
+        logging.getLogger(__name__).exception("profile bootstrap failed")
     WorkspaceService()  # Phase 5: file read/tree/edit/export
     ProjectsService()  # Phase 5 + P6a backfill: docs/git/+ CRUD/resources/action_items
     AgentsService()  # P6a backfill: agents CRUD (resolve/test_run → egregore seam)
     SessionsService()  # P6a backfill: session store/metadata/projection (turn lifecycle → egregore seam)
+    from lens.runtime.egregore_adapter.bus_endpoint import BusService
+    BusService()  # app bus-listen endpoint: bus.subscribe / bus.unsubscribe
     UsageService()  # get_subscription_usage: consumes provider_catalog OAuth extensions
     # Phase 6 seam: the runtime-coupled commands (send/stop/continue/init/inject/invoke/apply/...) on egregore_adapter.
 

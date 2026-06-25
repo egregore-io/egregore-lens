@@ -60,3 +60,9 @@ export const CONTROL_REQUEST_CHANNEL = "control-request";
 export const CONTROL_RESOLVED_CHANNEL = "control-resolved";
 export const TASK_OUTPUT_CHANNEL = "task-output";
 export const TASK_LIFECYCLE_CHANNEL = "task-lifecycle";
+
+// --- App bus endpoint -------------------------------------------------------
+
+// Per-subscriber app bus channel: the backend emits on `${BUS_CHANNEL_PREFIX}${channelId}`.
+// MUST match BUS_CHANNEL_PREFIX in lens/runtime/egregore_adapter/bus_endpoint.py.
+export const BUS_CHANNEL_PREFIX = "bus:";

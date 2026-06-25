@@ -12,11 +12,7 @@
  */
 import { describe, it, expect } from "vitest";
 import { render, screen } from "@testing-library/react";
-import {
-  LensRuntimeProvider,
-  createTestRuntime,
-  type LensRuntimeContract,
-} from "@/runtime";
+import { LensRuntimeProvider, createTestRuntime } from "@/runtime";
 import { WorkbenchEngineProvider } from "@/stores/workbench/engine";
 import { WindowStoreProvider } from "@/stores/workbench/windows";
 import { SessionStoreProvider } from "@/stores/session/sessions";
@@ -42,13 +38,9 @@ registerPaneContribution({
   Render: ProviderProbe,
 });
 
-const runtime = createTestRuntime({
-  // The scaffold state store subscribes on mount; the bare test runtime throws
-  // for unimplemented methods, so stub the one subscription this tree triggers.
-  scaffolds: {
-    onStateChanged: async () => () => {},
-  } as unknown as LensRuntimeContract["scaffolds"],
-});
+// The scaffold state store subscribes via the frontend bus (subscribeBusKind),
+// not the runtime, so the bare test runtime needs no scaffold stub here.
+const runtime = createTestRuntime();
 
 function PaneAppProviders({ children }: { children: React.ReactNode }) {
   // Mirrors App.tsx's `?window=pane` branch: runtime + engine + window + session.

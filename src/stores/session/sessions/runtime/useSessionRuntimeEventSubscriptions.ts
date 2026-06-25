@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import type { LensRuntimeContract } from "@/runtime";
 import type { InitResult } from "@/runtime/types/sessions";
 import type { ProfileMeta } from "@/runtime/types/profiles";
@@ -190,6 +190,16 @@ export function useSessionRuntimeEventSubscriptions(deps: Deps) {
     toolCallAnchorsRef,
   ]);
 
+  // The boot profile resolution is a one-shot. `applyMountedInit`'s identity churns
+  // during boot (its dep `applySnapshotToolCalls` is recreated as tool-call state
+  // settles); if it were in this effect's deps, each churn re-runs the effect and the
+  // cleanup `cancelled` guard kills the in-flight getActive()/ensureProvider() BEFORE
+  // setActiveProfile — so on a slow/churny boot `activeProfile` is never set and the
+  // chip shows "◆ —" (FE-PROF-STATUS-1). Read it through a latest-ref instead, keeping
+  // this effect's deps stable so it runs once and completes.
+  const applyMountedInitRef = useRef(applyMountedInit);
+  applyMountedInitRef.current = applyMountedInit;
+
   useEffect(() => {
     let cancelled = false;
     (async () => {
@@ -205,7 +215,7 @@ export function useSessionRuntimeEventSubscriptions(deps: Deps) {
         if (active.is_saved_match && active.matched_profile_id) {
           const init = await runtime.profiles.apply(active.matched_profile_id);
           if (cancelled) return;
-          applyMountedInit(init, {
+          applyMountedInitRef.current(init, {
             reconcile: { preserveExistingOnEmpty: true },
             toolCalls: { source: "apply-profile" },
             adoptProfile: false,
@@ -229,9 +239,11 @@ export function useSessionRuntimeEventSubscriptions(deps: Deps) {
       cancelled = true;
     };
   }, [
+    // NOTE: `applyMountedInit` is deliberately NOT a dep — it's read via
+    // applyMountedInitRef so boot-time identity churn can't re-run + cancel this
+    // one-shot resolution (FE-PROF-STATUS-1). All deps below are stable.
     activeProfileRef,
     apiModeRef,
-    applyMountedInit,
     mountedRef,
     runtime,
     setActiveProfile,

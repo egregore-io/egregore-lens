@@ -30,41 +30,14 @@ export interface SessionSlice {
 export interface SessionStoreState {
   sessions: Record<string, SessionSlice>;
   currentSessionId: string | null;
-  // The app-wide active profile. The agent has exactly ONE active profile today;
-  // the per-slice `profile` is the future per-pane override. A read keys the slice
-  // first, then falls back HERE — so a slice that never received the profile write
-  // (the freshly-reset `__draft__` slot after New chat; any session whose slice was
-  // created before boot's getActive→setActiveProfile resolved) still shows it. Without
-  // this fallback the boot resolution races navigation: it writes the profile to
-  // whatever slice is current at resolve-time (often a restored session), New chat then
-  // points `currentSessionId` at the empty draft slice, and the chip reads null
-  // (FE-PROF-STATUS-1 / FE-SESS-BOOT-1).
-  activeProfile: ActiveProfileResult | null;
   setCurrent: (id: string | null) => void;
   setSlice: (id: string, slice: SessionSlice) => void;
   patchSlice: (id: string, patch: Partial<SessionSlice>) => void;
   removeSlice: (id: string) => void;
-  setActiveProfile: (profile: ActiveProfileResult | null) => void;
 }
-
-// The slot a draftless (not-yet-sent) chat lives in: currentSessionId === null.
-export const DRAFT_KEY = "__draft__";
 
 export function emptySlice(id: string): SessionSlice {
   return { id, profile: null, model: null, messages: [], status: "idle", meta: null };
-}
-
-// Resolve the active profile a session should show: the session's OWN slice profile
-// if it has one, else the app-wide active profile. The fallback is what makes a fresh
-// New chat (the empty draft slice) show the boot-resolved profile instead of "◆ —"
-// regardless of which slice boot's getActive→setActiveProfile happened to write
-// (FE-PROF-STATUS-1 / FE-SESS-BOOT-1). Pure — unit-tested without a render.
-export function activeProfileForSession(
-  state: Pick<SessionStoreState, "sessions" | "activeProfile">,
-  sessionId: string | null,
-): ActiveProfileResult | null {
-  const id = sessionId ?? DRAFT_KEY;
-  return state.sessions[id]?.profile ?? state.activeProfile ?? null;
 }
 
 // The provider the composer shows and the agent uses. The current PROFILE's provider
@@ -82,9 +55,7 @@ export function resolveActiveModelProvider(
 export const useSessionStore = create<SessionStoreState>((set) => ({
   sessions: {},
   currentSessionId: null,
-  activeProfile: null,
   setCurrent: (id) => set({ currentSessionId: id }),
-  setActiveProfile: (profile) => set({ activeProfile: profile }),
   setSlice: (id, slice) =>
     set((state) => ({ sessions: { ...state.sessions, [id]: slice } })),
   patchSlice: (id, patch) =>

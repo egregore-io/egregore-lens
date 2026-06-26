@@ -193,7 +193,6 @@ const branchFromMessageAction = useCallback(
       clearStreaming: true,
       clearPending: true,
       clearOptimisticUserMessages: true,
-      clearQueuedAgentContext: true,
     });
     rememberActiveSessionId(branchSessionId);
     setMessages(branchMessages);
@@ -528,7 +527,6 @@ const rewindToAction = useCallback(
       clearPending: true,
       clearOptimisticUserMessages: true,
       clearToolCalls: true,
-      clearQueuedAgentContext: true,
     });
     rememberActiveSessionId(branchSessionId);
     toolCallAnchorsRef.current.clear();
@@ -584,7 +582,6 @@ const newChat = useCallback((options?: { projectId?: string | null }) => {
     clearToolCalls: true,
     clearViewport: true,
     clearSessionUiState: true,
-    clearQueuedAgentContext: true,
     clearActiveTurn: true,
     inFlight: false,
     mounted: false,
@@ -667,7 +664,6 @@ const loadSessionAction = useCallback(async (id: string) => {
     clearToolCalls: true,
     clearViewport: true,
     clearSessionUiState: true,
-    clearQueuedAgentContext: true,
     clearActiveTurn: true,
     inFlight: false,
     mounted: false,
@@ -800,7 +796,6 @@ const switchProfile = useCallback(async (profileId: string) => {
     clearViewport: true,
     clearSessionUiState: true,
     clearOptimisticUserMessages: true,
-    clearQueuedAgentContext: true,
   });
   // apply_profile rebuilds the agent only if one was already mounted;
   // otherwise it leaves _agent=None. Force a fresh lazy mount on the

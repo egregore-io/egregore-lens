@@ -1,4 +1,5 @@
 import {
+  useCallback,
   useEffect,
   useMemo,
   useRef,
@@ -7,10 +8,19 @@ import {
 } from "react";
 import { ChevronDown, ChevronRight, FileText, Folder } from "lucide-react";
 import { Button, Input, SkeletonList } from "@/ui/design/primitives";
+import {
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuItem,
+  ContextMenuTrigger,
+} from "@/ui/design/primitives/overlays";
 import type { FileTreeNode } from "@/lib/types";
 
 const FILE_TREE_ROW_HEIGHT_PX = 26;
 const FILE_TREE_OVERSCAN_ROWS = 16;
+// Stable empty set so an active filter (which forces everything expanded)
+// doesn't churn the rows memo.
+const EMPTY_COLLAPSED = new Set<string>();
 
 export function FileTreePane({
   tree,
@@ -20,6 +30,9 @@ export function FileTreePane({
   loadingLabel = "Loading Egregore file tree...",
   emptyLabel = "No file manager tree available.",
   onOpenFile,
+  syncedPaths,
+  onSyncFile,
+  onRemoveFromContext,
 }: {
   tree: FileTreeNode | null;
   loading: boolean;
@@ -28,8 +41,12 @@ export function FileTreePane({
   loadingLabel?: string;
   emptyLabel?: string;
   onOpenFile: (node: FileTreeNode) => void;
+  syncedPaths?: Set<string>;
+  onSyncFile?: (path: string) => Promise<void>;
+  onRemoveFromContext?: (path: string) => Promise<void>;
 }) {
   const [filter, setFilter] = useState("");
+  const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
   const treeRef = useRef<HTMLDivElement>(null);
   const scrollFrameRef = useRef<number | null>(null);
   const [scrollTop, setScrollTop] = useState(0);
@@ -38,7 +55,20 @@ export function FileTreePane({
     () => filterFileTree(tree, filter),
     [filter, tree],
   );
-  const rows = useMemo(() => flattenFileTree(filteredTree), [filteredTree]);
+  // While filtering, show every match expanded; otherwise honor collapse state.
+  const activeCollapsed = filter.trim() ? EMPTY_COLLAPSED : collapsed;
+  const rows = useMemo(
+    () => flattenFileTree(filteredTree, activeCollapsed),
+    [filteredTree, activeCollapsed],
+  );
+  const toggleCollapsed = useCallback((id: string) => {
+    setCollapsed((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }, []);
   const totalHeight = rows.length * FILE_TREE_ROW_HEIGHT_PX;
   const visibleStart = Math.max(
     0,
@@ -109,7 +139,12 @@ export function FileTreePane({
                   key={row.id}
                   row={row}
                   activePath={activePath}
+                  collapsed={activeCollapsed.has(row.id)}
+                  onToggle={() => toggleCollapsed(row.id)}
                   onOpenFile={onOpenFile}
+                  syncedPaths={syncedPaths}
+                  onSyncFile={onSyncFile}
+                  onRemoveFromContext={onRemoveFromContext}
                 />
               ))}
             </div>
@@ -129,31 +164,43 @@ export function FileTreePane({
 function FileTreeRow({
   row,
   activePath,
+  collapsed,
+  onToggle,
   onOpenFile,
+  syncedPaths,
+  onSyncFile,
+  onRemoveFromContext,
 }: {
   row: FlatFileTreeRow;
   activePath: string | null;
+  collapsed: boolean;
+  onToggle: () => void;
   onOpenFile: (node: FileTreeNode) => void;
+  syncedPaths?: Set<string>;
+  onSyncFile?: (path: string) => Promise<void>;
+  onRemoveFromContext?: (path: string) => Promise<void>;
 }) {
   const { depth, hasChildren, node } = row;
   const active = Boolean(node.path && activePath === node.path);
 
-  return (
+  const button = (
     <Button
       type="button"
       className="file-tree-row"
       data-active={active ? "true" : "false"}
-      onClick={() => onOpenFile(node)}
+      // Directories collapse/expand on click (real file-tree behavior);
+      // files open as a view.
+      onClick={() => (node.is_dir ? onToggle() : onOpenFile(node))}
       title={node.path || node.name}
       variant="ghost"
       style={{ "--file-tree-depth": depth } as CSSProperties}
     >
       <span className="file-tree-row-indent" aria-hidden="true" />
-      {node.is_dir ? (
-        hasChildren ? (
-          <ChevronDown size={13} />
-        ) : (
+      {node.is_dir && hasChildren ? (
+        collapsed ? (
           <ChevronRight size={13} />
+        ) : (
+          <ChevronDown size={13} />
         )
       ) : (
         <span />
@@ -162,6 +209,33 @@ function FileTreeRow({
       <span>{node.name}</span>
       {node.vcs_status ? <em>{node.vcs_status}</em> : null}
     </Button>
+  );
+
+  if (node.is_dir || !node.path || !syncedPaths || !onSyncFile || !onRemoveFromContext) {
+    return button;
+  }
+
+  const path = node.path;
+  const synced = syncedPaths.has(path);
+
+  return (
+    <ContextMenu>
+      <ContextMenuTrigger asChild>{button}</ContextMenuTrigger>
+      <ContextMenuContent>
+        {synced ? (
+          <ContextMenuItem
+            variant="destructive"
+            onSelect={() => void onRemoveFromContext(path)}
+          >
+            Remove from context
+          </ContextMenuItem>
+        ) : (
+          <ContextMenuItem onSelect={() => void onSyncFile(path)}>
+            Sync to context
+          </ContextMenuItem>
+        )}
+      </ContextMenuContent>
+    </ContextMenu>
   );
 }
 
@@ -172,17 +246,23 @@ type FlatFileTreeRow = {
   node: FileTreeNode;
 };
 
-function flattenFileTree(node: FileTreeNode | null): FlatFileTreeRow[] {
+function flattenFileTree(
+  node: FileTreeNode | null,
+  collapsed: Set<string>,
+): FlatFileTreeRow[] {
   if (!node) return [];
   const rows: FlatFileTreeRow[] = [];
   const visit = (current: FileTreeNode, depth: number, indexPath: string) => {
     const children = current.children ?? [];
+    const id = current.path ?? `${indexPath}:${current.name}`;
     rows.push({
       depth,
       hasChildren: children.length > 0,
-      id: current.path ?? `${indexPath}:${current.name}`,
+      id,
       node: current,
     });
+    // A collapsed directory hides its descendants from the flat row list.
+    if (current.is_dir && collapsed.has(id)) return;
     children.forEach((child, index) => {
       visit(child, depth + 1, `${indexPath}.${index}`);
     });

@@ -10,6 +10,7 @@ import {
   useScaffoldControl,
   useScaffoldState,
 } from "@/stores/ai/scaffolds";
+import { hasFileManagerOpenPath } from "@/lib/fileManagerContextPaths";
 import {
   resolveScaffoldAssociations,
 } from "@/ui/workbench/contracts/scaffoldAssociations";
@@ -60,22 +61,47 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
   );
   const fileManagerControl = useScaffoldControl(sessionId, scaffoldKey);
   const state = fileManager.state;
-  const treeResult = useMemo<FileManagerTreeState | null>(
-    () =>
-      state
-        ? {
-            active_directory: state.active_directory ?? null,
-            tree: state.tree ?? null,
-            working_dir: state.working_dir ?? null,
-          }
-        : null,
-    [state],
+  const workingDir = state?.working_dir ?? null;
+  const activeDirectory = state?.active_directory ?? null;
+  // The browsable tree is a VIEW of the filesystem (decoupled from the model's
+  // open set, which is `state.files`/the tabs). file_manager carries NO `tree`
+  // field, so source it from the workspace command rooted at the agent's
+  // working dir. Empty root → the workspace command falls back to the default
+  // cwd, so there is always something to browse.
+  const treeRoot = workingDir ?? activeDirectory ?? "";
+  const [tree, setTree] = useState<FileTreeNode | null>(null);
+  const [treeLoading, setTreeLoading] = useState(true);
+  const [treeError, setTreeError] = useState<string | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    setTreeLoading(true);
+    setTreeError(null);
+    explorer
+      .readWorkspaceTree(treeRoot)
+      .then((result) => {
+        if (cancelled) return;
+        setTree(result.root ?? null);
+      })
+      .catch((error) => {
+        if (cancelled) return;
+        setTree(null);
+        setTreeError(formatExplorerError(error));
+      })
+      .finally(() => {
+        if (!cancelled) setTreeLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [explorer, treeRoot]);
+  const treeResult = useMemo<FileManagerTreeState>(
+    () => ({
+      active_directory: activeDirectory,
+      tree,
+      working_dir: workingDir,
+    }),
+    [activeDirectory, tree, workingDir],
   );
-  const treeLoading =
-    fileManager.status === "idle" ||
-    fileManager.status === "loading" ||
-    fileManager.status === "stale";
-  const treeError = fileManager.status === "error" ? fileManager.error ?? null : null;
   const [activeFile, setActiveFile] = useState<WorkspaceFileReadResult | null>(
     null,
   );
@@ -116,9 +142,9 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
       setFileLoading(true);
       setFileError(null);
       try {
-        await fileManagerControl.invoke("read", {
-          path: node.path,
-        });
+        // View only — browsing a file in the tree must NOT sync it into the
+        // model's context. Syncing is the deliberate right-click lever
+        // (syncFileToContext). Viewing ≠ syncing.
         const file = await explorer.readFile(node.path, {
           cwd: treeResult?.working_dir ?? treeResult?.active_directory ?? null,
         });
@@ -133,7 +159,6 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
     },
     [
       explorer,
-      fileManagerControl,
       treeResult?.active_directory,
       treeResult?.working_dir,
     ],
@@ -222,6 +247,25 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
     [fileManagerControl],
   );
 
+  const syncFileToContext = useCallback(
+    async (path: string) => {
+      // Deliberate sync: add this file to the model's context (the file_manager
+      // open set). No-op if already synced. The ONLY place an invoke belongs in
+      // this surface — viewing/browsing never syncs.
+      const openPaths = new Set(openFilesRef.current.map((file) => file.path));
+      if (hasFileManagerOpenPath(openPaths, path)) return;
+      await fileManagerControl.invoke("read", { path });
+    },
+    [fileManagerControl],
+  );
+
+  const removeFileFromContext = useCallback(
+    async (path: string) => {
+      await fileManagerControl.invoke("close", { path });
+    },
+    [fileManagerControl],
+  );
+
   return {
     activeFile,
     activePath,
@@ -230,7 +274,9 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
     fileLoading,
     openFile,
     openFiles,
+    removeFileFromContext,
     selectOpenFile,
+    syncFileToContext,
     tree: treeResult?.tree ?? null,
     treeError,
     treeLoading,

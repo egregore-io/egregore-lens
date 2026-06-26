@@ -5,7 +5,6 @@ export {
 } from "./sessionSelection";
 export { applyInitResult } from "./applyInitResult";
 export {
-  clearQueuedAgentContextState,
   resetLocalSessionState,
   type LocalSessionResetDeps,
   type LocalSessionResetOptions,

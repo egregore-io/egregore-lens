@@ -124,8 +124,6 @@ export interface ContextExplorerRuntime {
   messageCount: number;
   toolCallCount: number;
   pendingCount: number;
-  queuedAddCount: number;
-  queuedRemovalCount: number;
   activeProfileId: string | null;
   overseerStatus?: {
     phase: string;

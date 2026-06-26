@@ -2,6 +2,7 @@ import type {
   WorkspaceFileReadResult,
 } from "@/lib/types";
 import type { ContextSnapshot } from "@/lib/types";
+import type { WorkspaceTreeResult } from "@/runtime/types/workspace";
 import type { ActiveProfileResult } from "@/runtime/types/profiles";
 import type {
   LensChannel,
@@ -22,6 +23,16 @@ export interface ExplorerPort {
     path: string,
     options?: { cwd?: string | null; maxBytes?: number | null },
   ): Promise<WorkspaceFileReadResult>;
+  // The browsable tree is a filesystem VIEW (decoupled from the model's open
+  // set), not scaffold state — file_manager has no `tree` field.
+  readWorkspaceTree(
+    path: string,
+    options?: {
+      cwd?: string | null;
+      maxDepth?: number | null;
+      maxItems?: number | null;
+    },
+  ): Promise<WorkspaceTreeResult>;
 }
 
 export type ContextExplorerSessionList = {

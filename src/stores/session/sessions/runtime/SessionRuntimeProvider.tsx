@@ -45,7 +45,6 @@ import {
   rememberActiveSessionId,
   sessionTerminalIsAssistant,
 } from "./session";
-import { useAgentContextQueue } from "./useAgentContextQueue";
 import { useSessionToolCalls } from "./useSessionToolCalls";
 import { useSessionChatStream } from "./useSessionChatStream";
 import {
@@ -315,22 +314,6 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
     sessionId,
     sessionIdRef,
   });
-  const {
-    queuedAgentContextPaths,
-    queuedAgentContextRemovalPaths,
-    queuedAgentContextPathsRef,
-    queuedAgentContextRemovalPathsRef,
-    setQueuedAgentContextPaths,
-    setQueuedAgentContextRemovalPaths,
-    queueFileForAgentContext,
-    removeFileFromAgentContext,
-    drainQueuedAgentContext,
-    refreshAgentContextFilesFromDisk,
-  } = useAgentContextQueue({
-    invokeScaffold: runtime.scaffolds.invoke,
-    sessionId,
-    sessionIdRef,
-  });
   const liveSegmentSessionKey = useCallback((id?: string | null) => {
     return id || sessionIdRef.current || FALLBACK_LIVE_SEGMENT_SESSION;
   }, []);
@@ -413,8 +396,6 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
       mountedRef,
       optimisticUserMessagesRef,
       pendingRef,
-      queuedAgentContextPathsRef,
-      queuedAgentContextRemovalPathsRef,
       sessionIdRef,
       snapshotRef,
       staleTurnNotRunningCountRef,
@@ -429,8 +410,6 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
       setOptimisticUserMessages,
       setOverseerStatus,
       setPending,
-      setQueuedAgentContextPaths,
-      setQueuedAgentContextRemovalPaths,
       setSessionId,
       setSessionUiState,
       setSnapshot,
@@ -1172,7 +1151,6 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
     clearBackgroundHydrationTimer,
     clearStreaming,
     coldSessionIdsRef,
-    drainQueuedAgentContext,
     draftProfileSyncRef,
     inFlight,
     inFlightRef,
@@ -1188,9 +1166,6 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
     pending,
     pendingDraftProjectIdRef,
     pendingRef,
-    queuedAgentContextPathsRef,
-    queuedAgentContextRemovalPathsRef,
-    refreshAgentContextFilesFromDisk,
     readonlyBranchViewRef,
     sessionIdRef,
     setActiveSessionMeta,
@@ -1299,8 +1274,6 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
       readonlyBranchView,
       inFlight,
       pending,
-      queuedAgentContextPaths,
-      queuedAgentContextRemovalPaths,
       activeProfile,
       profiles,
       apiMode,
@@ -1312,8 +1285,6 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
         clearQueued,
         sendQueuedNow,
         inject,
-        queueFileForAgentContext,
-        removeFileFromAgentContext,
         stop,
         continueSession,
         newChat,
@@ -1353,8 +1324,6 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
       readonlyBranchView,
       inFlight,
       pending,
-      queuedAgentContextPaths,
-      queuedAgentContextRemovalPaths,
       activeProfile,
       profiles,
       apiMode,
@@ -1365,8 +1334,6 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
       clearQueued,
       sendQueuedNow,
       inject,
-      queueFileForAgentContext,
-      removeFileFromAgentContext,
       stop,
       continueSession,
       newChat,

@@ -120,7 +120,6 @@ export function useActiveSessionSync(deps: Deps) {
       clearOverseerStatus: true,
       clearStreaming: true,
       clearPending: true,
-      clearQueuedAgentContext: true,
       clearActiveTurn: true,
       inFlight: false,
       mounted: false,

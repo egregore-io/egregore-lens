@@ -21,8 +21,6 @@ export function createMockChatPort(overrides: Partial<ChatPort> = {}): ChatPort 
     newChat: () => undefined,
     overseerStatus: null,
     pendingMessages: [],
-    queuedAgentContextAddCount: 0,
-    queuedAgentContextRemovalCount: 0,
     readonlyBranchView: null,
     ready: true,
     refreshContext: async () => null,

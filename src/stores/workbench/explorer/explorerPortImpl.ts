@@ -13,6 +13,8 @@ export function useExplorerPortImpl(): ExplorerPort {
       useCurrentSessionId: () => currentSessionId,
       readFile: (path, options = {}) =>
         runtime.workspace.readFile(path, options.cwd ?? null),
+      readWorkspaceTree: (path, options = {}) =>
+        runtime.workspace.readTree(path, options),
     }),
     [currentSessionId, runtime],
   );

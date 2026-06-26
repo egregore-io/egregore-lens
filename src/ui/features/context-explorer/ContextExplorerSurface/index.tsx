@@ -85,8 +85,6 @@ export function ContextExplorerSurface({ pane }: PaneContributionRenderProps) {
         messageCount: chat.messages.length,
         toolCallCount: chat.toolCalls.length,
         pendingCount: chat.pendingMessages.length,
-        queuedAddCount: chat.queuedAgentContextAddCount,
-        queuedRemovalCount: chat.queuedAgentContextRemovalCount,
         activeProfileId: chat.activeProfile?.profile_id ?? null,
         overseerStatus: chat.overseerStatus,
         refreshContext: chat.refreshContext,
@@ -295,8 +293,6 @@ function ContextExplorerView({
     messages: displayedSnapshot?.messages?.length ?? runtime.messageCount,
     toolCalls: runtime.toolCallCount,
     pending: runtime.pendingCount,
-    queuedAdds: runtime.queuedAddCount,
-    queuedRemovals: runtime.queuedRemovalCount,
     activeProfile: runtime.activeProfileId,
     windowMode: floatingMode,
   });
@@ -339,8 +335,6 @@ function ContextExplorerView({
             }
             toolCallCount={runtime.toolCallCount}
             pendingCount={runtime.pendingCount}
-            queuedAddCount={runtime.queuedAddCount}
-            queuedRemovalCount={runtime.queuedRemovalCount}
             activeProfileId={runtime.activeProfileId}
             currentTextTokenSummary={currentTextTokenSummary}
             artifactSource={debug?.source ?? null}

@@ -35,6 +35,11 @@ export function ExplorerSurface({
           : null,
     preferredScaffoldKey: "file_manager",
   });
+  const { syncFileToContext, removeFileFromContext, openFiles } = explorer;
+  const syncedPaths = useMemo(
+    () => new Set(openFiles.map((f) => f.path)),
+    [openFiles],
+  );
   const [treeWidthPx, setTreeWidthPx] = useState(TREE_DEFAULT_WIDTH_PX);
   const [treeOpen, setTreeOpen] = useState(false);
   const bodyRef = useRef<HTMLDivElement>(null);
@@ -51,11 +56,14 @@ export function ExplorerSurface({
       >
         <FileViewer
           file={explorer.activeFile}
-          openFiles={explorer.openFiles}
+          openFiles={openFiles}
           activePath={explorer.activePath}
           loading={explorer.fileLoading}
           error={explorer.fileError}
           treeOpen={treeOpen}
+          syncedPaths={syncedPaths}
+          onSyncFile={syncFileToContext}
+          onRemoveFromContext={removeFileFromContext}
           treeResizeHandle={
             treeOpen ? (
               <ResizeHandle
@@ -85,6 +93,9 @@ export function ExplorerSurface({
                 error={explorer.treeError}
                 activePath={explorer.activePath}
                 onOpenFile={explorer.openFile}
+                syncedPaths={syncedPaths}
+                onSyncFile={syncFileToContext}
+                onRemoveFromContext={removeFileFromContext}
               />
             ) : null
           }

@@ -4,6 +4,12 @@ import StreamdownMarkdown from "@/ui/features/chat/rendering/StreamdownMarkdown"
 import { katexMathPlugin } from "@/ui/features/chat/rendering/katexMathPlugin";
 import { EmptyState } from "@/ui/design/patterns";
 import { Button, IconButton, Skeleton } from "@/ui/design/primitives";
+import {
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuItem,
+  ContextMenuTrigger,
+} from "@/ui/design/primitives/overlays";
 import type { WorkspaceFileReadResult } from "@/lib/types";
 
 const CodeMirrorViewer = lazy(() => import("@/ui/features/editor/CodeMirrorViewer"));
@@ -21,6 +27,9 @@ export function FileViewer({
   onToggleTree,
   onSelectFile,
   onCloseFile,
+  syncedPaths,
+  onSyncFile,
+  onRemoveFromContext,
 }: {
   file: WorkspaceFileReadResult | null;
   openFiles: WorkspaceFileReadResult[];
@@ -33,6 +42,9 @@ export function FileViewer({
   onToggleTree: () => void;
   onSelectFile: (path: string) => void;
   onCloseFile: (path: string) => void;
+  syncedPaths?: Set<string>;
+  onSyncFile?: (path: string) => Promise<void>;
+  onRemoveFromContext?: (path: string) => Promise<void>;
 }) {
   const [viewMode, setViewMode] = useState<FileViewMode>("preview");
   const isMarkdown = useMemo(() => isMarkdownPath(file?.path ?? ""), [file?.path]);
@@ -91,6 +103,9 @@ export function FileViewer({
         onToggleTree={onToggleTree}
         onSelectFile={onSelectFile}
         onCloseFile={onCloseFile}
+        syncedPaths={syncedPaths}
+        onSyncFile={onSyncFile}
+        onRemoveFromContext={onRemoveFromContext}
       />
       {header}
       <div
@@ -179,6 +194,9 @@ function OpenFileTabs({
   onToggleTree,
   onSelectFile,
   onCloseFile,
+  syncedPaths,
+  onSyncFile,
+  onRemoveFromContext,
 }: {
   files: WorkspaceFileReadResult[];
   activePath: string | null;
@@ -186,42 +204,73 @@ function OpenFileTabs({
   onToggleTree: () => void;
   onSelectFile: (path: string) => void;
   onCloseFile: (path: string) => void;
+  syncedPaths?: Set<string>;
+  onSyncFile?: (path: string) => Promise<void>;
+  onRemoveFromContext?: (path: string) => Promise<void>;
 }) {
+  const hasContextMenu = Boolean(syncedPaths && onSyncFile && onRemoveFromContext);
+
   return (
     <div className="file-preview-tabs" aria-label="Open files">
       <div className="file-preview-tab-list">
-        {files.map((openFile) => (
-          <div
-            key={openFile.path}
-            className="file-preview-tab"
-            data-active={openFile.path === activePath}
-            title={openFile.path}
-          >
-            <Button
-              type="button"
-              className="file-preview-tab-button"
-              onClick={() => onSelectFile(openFile.path)}
-              variant="ghost"
+        {files.map((openFile) => {
+          const tabContent = (
+            <div
+              className="file-preview-tab"
+              data-active={openFile.path === activePath}
+              title={openFile.path}
             >
-              <FileText size={13} />
-              <span>{fileName(openFile.path)}</span>
-              <span className="file-preview-tab-meta">{fileExtension(openFile.path)}</span>
-            </Button>
-            <IconButton
-              aria-label={`Close ${fileName(openFile.path)}`}
-              className="file-preview-tab-close"
-              onClick={(event) => {
-                event.stopPropagation();
-                onCloseFile(openFile.path);
-              }}
-              title={`Close ${fileName(openFile.path)}`}
-              type="button"
-              variant="ghost"
-            >
-              <X size={12} />
-            </IconButton>
-          </div>
-        ))}
+              <Button
+                type="button"
+                className="file-preview-tab-button"
+                onClick={() => onSelectFile(openFile.path)}
+                variant="ghost"
+              >
+                <FileText size={13} />
+                <span>{fileName(openFile.path)}</span>
+                <span className="file-preview-tab-meta">{fileExtension(openFile.path)}</span>
+              </Button>
+              <IconButton
+                aria-label={`Close ${fileName(openFile.path)}`}
+                className="file-preview-tab-close"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onCloseFile(openFile.path);
+                }}
+                title={`Close ${fileName(openFile.path)}`}
+                type="button"
+                variant="ghost"
+              >
+                <X size={12} />
+              </IconButton>
+            </div>
+          );
+
+          if (!hasContextMenu || !syncedPaths || !onSyncFile || !onRemoveFromContext) {
+            return <div key={openFile.path}>{tabContent}</div>;
+          }
+
+          const synced = syncedPaths.has(openFile.path);
+          return (
+            <ContextMenu key={openFile.path}>
+              <ContextMenuTrigger asChild>{tabContent}</ContextMenuTrigger>
+              <ContextMenuContent>
+                {synced ? (
+                  <ContextMenuItem
+                    variant="destructive"
+                    onSelect={() => void onRemoveFromContext(openFile.path)}
+                  >
+                    Remove from context
+                  </ContextMenuItem>
+                ) : (
+                  <ContextMenuItem onSelect={() => void onSyncFile(openFile.path)}>
+                    Sync to context
+                  </ContextMenuItem>
+                )}
+              </ContextMenuContent>
+            </ContextMenu>
+          );
+        })}
       </div>
       <div className="file-preview-tab-actions">
         <IconButton

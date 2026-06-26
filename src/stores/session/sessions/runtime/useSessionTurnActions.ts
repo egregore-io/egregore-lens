@@ -31,7 +31,6 @@ export function useSessionTurnActions(deps: Deps) {
     clearBackgroundHydrationTimer,
     clearStreaming,
     coldSessionIdsRef,
-    drainQueuedAgentContext,
     draftProfileSyncRef,
     inFlight,
     inFlightRef,
@@ -47,9 +46,6 @@ export function useSessionTurnActions(deps: Deps) {
     pendingBranchesRef,
     pendingRef,
     pending,
-    queuedAgentContextPathsRef,
-    queuedAgentContextRemovalPathsRef,
-    refreshAgentContextFilesFromDisk,
     readonlyBranchViewRef,
     runtime,
     sessionIdRef,
@@ -324,13 +320,6 @@ export function useSessionTurnActions(deps: Deps) {
             turnAnchor,
           );
         }
-        traceWorkspace("send:before-drain-context", {
-          sessionId: sessionIdRef.current,
-          queuedAdds: queuedAgentContextPathsRef.current.size,
-          queuedRemovals: queuedAgentContextRemovalPathsRef.current.size,
-        });
-        await drainQueuedAgentContext();
-        await refreshAgentContextFilesFromDisk();
         // Re-arm after lazy mount/context refresh work. New-session creation
         // can emit session updates in this window; the actual turn events
         // should still be accepted for the conversation we just mounted.
@@ -417,8 +406,6 @@ export function useSessionTurnActions(deps: Deps) {
       adoptSessionProfile,
       activeTurnStateDeps,
       clearBackgroundHydrationTimer,
-      drainQueuedAgentContext,
-      refreshAgentContextFilesFromDisk,
       loadMountedSession,
       removeOptimisticUserMessage,
       rejectReadonlyBranchMutation,
@@ -523,8 +510,6 @@ export function useSessionTurnActions(deps: Deps) {
         );
       }
 
-      await drainQueuedAgentContext();
-      await refreshAgentContextFilesFromDisk();
       armActiveTurn(activeTurnStateDeps);
       const result = await runtime.chat.continueSession(
         targetSessionId,
@@ -565,10 +550,8 @@ export function useSessionTurnActions(deps: Deps) {
   }, [
     activeTurnStateDeps,
     clearBackgroundHydrationTimer,
-    drainQueuedAgentContext,
     loadMountedSession,
     rejectReadonlyBranchMutation,
-    refreshAgentContextFilesFromDisk,
     runtime,
     applySnapshotToolCalls,
     setReconciledMessages,

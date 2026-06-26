@@ -75,10 +75,21 @@ class ProfileManager(CommandService):
         state["active_profile_id"] = profile_id
         self._store.write_state(state)
 
+    @staticmethod
+    def _is_background_profile(profile_id: str) -> bool:
+        """Extension/background-owned profiles must NEVER become the user's durable
+        active pointer — only user-selectable profiles do. These are namespaced
+        (`x:y`, e.g. `project-concierge:<id>`) or `lens-`-prefixed built-ins (e.g.
+        the Action Board assistant `lens-action-board-assistant`). User profiles are
+        bare uuids/names."""
+        return profile_id.startswith("lens-") or ":" in profile_id
+
     def _most_recent_profile_id(self) -> str | None:
         best_id: str | None = None
         best_ts = -1
         for pid in self._store.profile_ids():
+            if self._is_background_profile(pid):
+                continue  # extension profiles never win active-profile resolution
             data = self._store.read_profile(pid) or {}
             ts = int(data.get("updated_at") or data.get("created_at") or 0)
             if ts > best_ts:
@@ -173,8 +184,11 @@ class ProfileManager(CommandService):
         bundle = normalise_profile_bundle(profile_id, bundle, self._store.read_scaffold_profile)
 
         # New-chat default: a not-yet-live session builds from this on its next send
-        # (provider + scaffolds + instructions all come from the bundle then).
-        self._write_active_profile_id(profile_id)
+        # (provider + scaffolds + instructions all come from the bundle then). But an
+        # extension/background profile (e.g. the Action Board assistant) must NOT clobber
+        # the user's durable pointer — only the user's own profile selections set it.
+        if not self._is_background_profile(profile_id):
+            self._write_active_profile_id(profile_id)
 
         # Live session: push the dynamic fields into the running agent. Scaffolds are
         # left as registered (Earl: scaffolds are registered, not live-mutated).

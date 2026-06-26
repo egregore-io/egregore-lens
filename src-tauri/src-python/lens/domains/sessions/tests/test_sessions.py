@@ -498,3 +498,56 @@ def test_rewind_session_drives_egregore_rewind_when_live(
     assert captured["target"] == "u3"
     # current session moved to the fork
     assert svc._test_store["current_session_id"] == "fork-2"
+
+
+# ---------------------------------------------------------------------------
+# new_session bind_as_current guard
+# ---------------------------------------------------------------------------
+
+def test_new_session_default_binds_current(
+    svc: SessionsService, tmp_path: Path, monkeypatch
+) -> None:
+    """new_session() with default bind_as_current=True sets current_session_id."""
+    handle = _AppHandle()
+    from lens.schemas import InitArgs
+
+    sessions_root = tmp_path / "sessions"
+    sessions_root.mkdir()
+    monkeypatch.setattr("lens.domains.sessions.session_admin.SESSIONS_ROOT", sessions_root)
+    monkeypatch.setattr("lens.domains.sessions.session_admin._write_session_ui_title", lambda *a, **k: None)
+
+    result = _run(svc.new_session(InitArgs(provider="openai:gpt4o"), handle))
+    minted_id = result.session_id
+    assert minted_id is not None
+    assert svc._test_store.get("current_session_id") == minted_id
+
+
+def test_new_session_bind_as_current_false_does_not_update_current(
+    svc: SessionsService, tmp_path: Path, monkeypatch
+) -> None:
+    """new_session(bind_as_current=False) mints the session but does NOT replace current_session_id.
+
+    This is the guard that prevents background/extension agents (e.g. the Action
+    Board assistant) from hijacking the user's active session and overriding their
+    model selection via get_active_profile → _overlay_live_config.
+    """
+    handle = _AppHandle()
+    from lens.schemas import InitArgs
+
+    sessions_root = tmp_path / "sessions"
+    sessions_root.mkdir()
+    monkeypatch.setattr("lens.domains.sessions.session_admin.SESSIONS_ROOT", sessions_root)
+    monkeypatch.setattr("lens.domains.sessions.session_admin._write_session_ui_title", lambda *a, **k: None)
+
+    # Establish a user session first so current_session_id is already set.
+    user_result = _run(svc.new_session(InitArgs(provider="anthropic:claude", bind_as_current=True), handle))
+    user_session_id = user_result.session_id
+    assert svc._test_store.get("current_session_id") == user_session_id
+
+    # Background agent session: bind_as_current=False must NOT overwrite current.
+    bg_result = _run(svc.new_session(InitArgs(provider="opencode-go:deepseek", bind_as_current=False), handle))
+    bg_session_id = bg_result.session_id
+    assert bg_session_id is not None
+    assert bg_session_id != user_session_id
+    # The user's session must still be current.
+    assert svc._test_store.get("current_session_id") == user_session_id

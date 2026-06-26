@@ -144,6 +144,12 @@ def normalise_profile_bundle(
         top_level_auxiliaries=out.get("auxiliaries"),
     )
     out.setdefault("builtin", False)
+    # Defensive: malformed/extension-written bundles (e.g. project-concierge)
+    # can omit timestamps. Default to 0 (= unknown) so ProfileBundle validation
+    # never crashes get_active_profile, AND so a malformed bundle never falsely
+    # wins most-recent active-profile resolution.
+    out.setdefault("created_at", 0)
+    out.setdefault("updated_at", 0)
     return out
 
 

@@ -663,7 +663,8 @@ class SessionsService(CommandService):
         new_id, result = session_admin.new_session(
             body, self._ui_cache, self._event_store, self._current_session_id()
         )
-        self.store["current_session_id"] = new_id
+        if body.bind_as_current:
+            self.store["current_session_id"] = new_id
         emit_change(app_handle, "sessions_changed", {"id": new_id, "minted": True})
         logger.info("[session] minted blank %s", new_id)
         return result

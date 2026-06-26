@@ -17,8 +17,6 @@ function port(overrides: Partial<ChatPort> = {}): ChatPort {
     messages: [],
     overseerStatus: null,
     pendingMessages: [],
-    queuedAgentContextAddCount: 0,
-    queuedAgentContextRemovalCount: 0,
     readonlyBranchView: null,
     ready: true,
     rows: [],

@@ -79,13 +79,6 @@ export interface WorkspaceState {
   // send_message turn. inject_message (mid-tool-loop) is a separate
   // explicit affordance via `actions.sendNow`.
   pending: PendingMessage[];
-  // User-staged file paths that should be read into file_manager before
-  // the next assistant turn. This is UI-visible scaffold intent; once the
-  // live scaffold state contains the path, surfaces render it as loaded.
-  queuedAgentContextPaths: Set<string>;
-  // User-staged file paths that should be closed out of file_manager before
-  // the next assistant turn. Pending adds are cancelled immediately instead.
-  queuedAgentContextRemovalPaths: Set<string>;
   activeProfile: ActiveProfileResult | null;
   profiles: ProfileMeta[];
   // Selected dispatch mode for the Composer's send button. Hoisted here
@@ -108,8 +101,6 @@ export interface WorkspaceActions {
   clearQueued: () => void;
   sendQueuedNow: (ids?: string[]) => Promise<void>;
   inject: (text: string, priority?: "now" | "later") => Promise<void>;
-  queueFileForAgentContext: (path: string) => void;
-  removeFileFromAgentContext: (path: string) => void;
   stop: () => Promise<void>;
   continueSession: () => Promise<void>;
   // Start a blank local draft. This intentionally does not call

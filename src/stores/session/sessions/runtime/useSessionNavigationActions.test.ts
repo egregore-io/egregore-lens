@@ -32,8 +32,6 @@ function makeDeps(overrides: Record<string, unknown> = {}) {
     setSessionUiState: vi.fn(),
     setOverseerStatus: vi.fn(),
     setActiveSessionMeta: vi.fn(),
-    setQueuedAgentContextPaths: vi.fn(),
-    setQueuedAgentContextRemovalPaths: vi.fn(),
     updateToolCalls: vi.fn(),
     clearStreaming: vi.fn(),
     // Refs accessed by resetLocalSessionState
@@ -42,8 +40,6 @@ function makeDeps(overrides: Record<string, unknown> = {}) {
     mountedRef: { current: false },
     optimisticUserMessagesRef: { current: [] as unknown[] },
     pendingRef: { current: [] as unknown[] },
-    queuedAgentContextPathsRef: { current: new Set<string>() },
-    queuedAgentContextRemovalPathsRef: { current: new Set<string>() },
     snapshotRef: { current: null },
     staleTurnNotRunningCountRef: { current: 0 },
     taskIdRef: { current: null },

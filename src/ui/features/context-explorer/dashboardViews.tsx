@@ -598,8 +598,6 @@ export function RuntimeSummary({
   messageCount,
   toolCallCount,
   pendingCount,
-  queuedAddCount,
-  queuedRemovalCount,
   activeProfileId,
   currentTextTokenSummary,
   artifactSource,
@@ -612,8 +610,6 @@ export function RuntimeSummary({
   messageCount: number;
   toolCallCount: number;
   pendingCount: number;
-  queuedAddCount: number;
-  queuedRemovalCount: number;
   activeProfileId: string | null;
   currentTextTokenSummary: CurrentTextTokenSummary | null;
   artifactSource: string | null;
@@ -653,11 +649,6 @@ export function RuntimeSummary({
         }
       />
       <SummaryCell label="Queued" value={String(pendingCount)} />
-      <SummaryCell label="Context adds" value={`${queuedAddCount} pending`} />
-      <SummaryCell
-        label="Context removes"
-        value={`${queuedRemovalCount} pending`}
-      />
       <SummaryCell
         label="Current source"
         value={currentTextTokenSummary ? currentTextTokenSummary.source : "-"}

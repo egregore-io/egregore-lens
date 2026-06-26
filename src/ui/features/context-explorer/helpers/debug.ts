@@ -35,8 +35,6 @@ export function buildDebugReport(input: {
   messages: number;
   toolCalls: number;
   pending: number;
-  queuedAdds: number;
-  queuedRemovals: number;
   activeProfile: string | null;
   windowMode: boolean;
 }): string {
@@ -51,8 +49,6 @@ export function buildDebugReport(input: {
         messages: input.messages,
         tool_calls: input.toolCalls,
         queued_messages: input.pending,
-        queued_context_adds: input.queuedAdds,
-        queued_context_removals: input.queuedRemovals,
       },
       snapshot: input.snapshot,
     },

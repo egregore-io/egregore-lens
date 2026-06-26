@@ -182,8 +182,6 @@ export type ChatPort = {
   readonly messages: ChatMessage[];
   readonly overseerStatus: OverseerRuntimeStatus | null;
   readonly pendingMessages: PendingMessage[];
-  readonly queuedAgentContextAddCount: number;
-  readonly queuedAgentContextRemovalCount: number;
   readonly readonlyBranchView: ReadonlyBranchView | null;
   readonly ready: boolean;
   readonly rows: ChatStreamRow[];

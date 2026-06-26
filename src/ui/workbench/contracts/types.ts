@@ -555,8 +555,6 @@ export type ChatProfileAddOnCapability = {
 
 export type ChatContextAddOnCapability = {
   snapshot: ContextSnapshot | null;
-  queuedAgentContextAddCount: number;
-  queuedAgentContextRemovalCount: number;
   refreshContext(): Promise<ContextSnapshot | null>;
 };
 

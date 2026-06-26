@@ -113,7 +113,8 @@
 
 .file-tree-row {
   display: grid;
-  grid-template-columns: max-content 14px 14px minmax(0, 1fr) auto;
+  /* indent | chevron | file-icon | eye | name | vcs */
+  grid-template-columns: max-content 14px 14px 12px minmax(0, 1fr) auto;
   align-items: center;
   gap: var(--lens-space-2);
   height: 26px;
@@ -161,6 +162,34 @@
 
 .file-tree-error {
   color: var(--lens-danger);
+}
+
+/* ── Agent context eye indicator ───────────────────────────────────────── */
+
+.file-context-eye {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  color: var(--lens-warning);
+  line-height: 1;
+  pointer-events: none;
+}
+
+.file-context-eye--reading {
+  animation: file-context-eye-pulse 1s ease-in-out infinite;
+}
+
+@keyframes file-context-eye-pulse {
+  0%, 100% { opacity: 1; }
+  50%       { opacity: 0.35; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .file-context-eye--reading {
+    animation: none;
+    opacity: 0.7;
+  }
 }
 
 .file-viewer {

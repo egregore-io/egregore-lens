@@ -199,7 +199,7 @@ async function startActionBoardAssistantSession(
   profileId: string,
   prompt: string,
 ): Promise<{ task_id: string; session_id: string }> {
-  const init = await newSession("", [], undefined, undefined, undefined, profileId);
+  const init = await newSession("", [], undefined, undefined, undefined, profileId, false);
   const sessionId = init.session_id;
   if (!sessionId) {
     throw new Error("Action Board assistant session was not created.");

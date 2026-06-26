@@ -37,6 +37,11 @@ export function InternalNotesSurface({
 }: Partial<PaneContributionRenderProps>) {
   const scaffolds = useScaffoldPortForSurface(contract, pane, "internal_notes");
   const data = scaffolds.getScaffold("internal_notes");
+  // Internal notes ARE the agent's memory — there is no off-model version. The
+  // surface only authors/shows memory when a live session-scoped scaffold backs
+  // it; with no backing (fresh chat, no session) it is inert, never an authoring
+  // box. See internal/specs/2026-06-25-scaffold-surface-contract.md.
+  const backed = data != null;
   const state = data?.state as InternalNotesState | undefined;
   const notes = state?.notes ?? [];
   const firstLoad = data?.status === "loading" && notes.length === 0;
@@ -176,10 +181,20 @@ export function InternalNotesSurface({
           </span>
         )}
         <div className="u-flex-1" />
-        <UtilizationPill pct={utilization} />
+        {backed && <UtilizationPill pct={utilization} />}
       </div>
 
-      {selectedNote ? (
+      {!backed ? (
+        <div className="lens-scaffold-notes-body">
+          <div className="lens-scaffold-notes-empty">
+            <span>No agent memory yet.</span>
+            <span>
+              Internal notes are the agent's working memory. They appear here
+              once a chat session is running.
+            </span>
+          </div>
+        </div>
+      ) : selectedNote ? (
         <>
           <div className="lens-scaffold-editor-body">
             <Textarea

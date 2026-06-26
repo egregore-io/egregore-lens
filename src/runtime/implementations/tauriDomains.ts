@@ -456,6 +456,7 @@ export async function newSession(
   navigation_client_id?: string,
   project_id?: string | null,
   profile_id?: string | null,
+  bindAsCurrent: boolean = true,
 ): Promise<InitResult> {
   return invokeBackend<InitResult>("new_session", {
     provider,
@@ -464,6 +465,7 @@ export async function newSession(
     navigation_client_id: navigation_client_id ?? null,
     project_id: project_id ?? null,
     profile_id: profile_id ?? null,
+    bind_as_current: bindAsCurrent,
   });
 }
 

@@ -22,8 +22,6 @@ export type LocalSessionResetDeps = {
   messagesRef: MutableRefObject<ChatMessage[]>;
   optimisticUserMessagesRef: MutableRefObject<OptimisticUserMessage[]>;
   pendingRef: MutableRefObject<PendingMessage[]>;
-  queuedAgentContextPathsRef: MutableRefObject<Set<string>>;
-  queuedAgentContextRemovalPathsRef: MutableRefObject<Set<string>>;
   sessionIdRef: MutableRefObject<string | null>;
   snapshotRef: MutableRefObject<ContextSnapshot | null>;
   staleTurnNotRunningCountRef: MutableRefObject<number>;
@@ -38,8 +36,6 @@ export type LocalSessionResetDeps = {
   setOptimisticUserMessages: (value: OptimisticUserMessage[]) => void;
   setOverseerStatus: (value: OverseerRuntimeStatus | null) => void;
   setPending: (value: PendingMessage[]) => void;
-  setQueuedAgentContextPaths: (value: Set<string>) => void;
-  setQueuedAgentContextRemovalPaths: (value: Set<string>) => void;
   setSessionId: (value: string | null) => void;
   setSessionUiState: (value: SessionUiState | null) => void;
   setSnapshot: (value: ContextSnapshot | null) => void;
@@ -56,7 +52,6 @@ export type LocalSessionResetOptions = {
   clearOptimisticUserMessages?: boolean;
   clearOverseerStatus?: boolean;
   clearPending?: boolean;
-  clearQueuedAgentContext?: boolean;
   clearSessionUiState?: boolean;
   clearSnapshot?: boolean;
   clearStreaming?: boolean;
@@ -66,15 +61,6 @@ export type LocalSessionResetOptions = {
   mounted?: boolean;
   sessionId?: string | null;
 };
-
-export function clearQueuedAgentContextState(deps: LocalSessionResetDeps) {
-  deps.queuedAgentContextPathsRef.current = new Set<string>();
-  deps.setQueuedAgentContextPaths(deps.queuedAgentContextPathsRef.current);
-  deps.queuedAgentContextRemovalPathsRef.current = new Set<string>();
-  deps.setQueuedAgentContextRemovalPaths(
-    deps.queuedAgentContextRemovalPathsRef.current,
-  );
-}
 
 export function resetLocalSessionState(
   deps: LocalSessionResetDeps,
@@ -120,9 +106,6 @@ export function resetLocalSessionState(
   if (options.clearPending) {
     deps.pendingRef.current = [];
     deps.setPending([]);
-  }
-  if (options.clearQueuedAgentContext) {
-    clearQueuedAgentContextState(deps);
   }
   if (options.clearActiveTurn) {
     deps.taskIdRef.current = null;

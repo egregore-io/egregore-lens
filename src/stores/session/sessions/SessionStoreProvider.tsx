@@ -92,9 +92,6 @@ export function useChatPort(): ChatPort {
       newChat: session.actions.newChat,
       overseerStatus: session.overseerStatus,
       pendingMessages: session.pending,
-      queuedAgentContextAddCount: session.queuedAgentContextPaths.size,
-      queuedAgentContextRemovalCount:
-        session.queuedAgentContextRemovalPaths.size,
       readonlyBranchView: session.readonlyBranchView,
       ready: session.ready,
       rememberViewport: session.actions.rememberSurfaceViewport,
@@ -156,8 +153,6 @@ export function useChatPort(): ChatPort {
       session.messages,
       session.overseerStatus,
       session.pending,
-      session.queuedAgentContextPaths,
-      session.queuedAgentContextRemovalPaths,
       session.readonlyBranchView,
       session.ready,
       session.sessionId,

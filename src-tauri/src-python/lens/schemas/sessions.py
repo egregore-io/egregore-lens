@@ -18,6 +18,7 @@ class InitArgs(BaseModel):
     session_id: str | None = None
     project_id: str | None = None
     profile_id: str | None = None   # mint the session bound to this profile, not the active default
+    bind_as_current: bool = True    # False for background/extension agents that must not hijack current_session_id
 
 
 class SessionToolInfo(BaseModel):

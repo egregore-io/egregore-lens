@@ -60,8 +60,6 @@ export function chatPortToContract(
       context: {
         available: true,
         snapshot: chat.snapshot,
-        queuedAgentContextAddCount: chat.queuedAgentContextAddCount,
-        queuedAgentContextRemovalCount: chat.queuedAgentContextRemovalCount,
         refreshContext: chat.refreshContext,
       },
       controlRequests: unavailableCapability("control requests are rendered by ControlRequestsHost and composer aux bar"),

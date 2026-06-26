@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useMemo, useState, type ReactNode } from "react";
-import { Code2, FileText, Search, X } from "lucide-react";
+import { Code2, Eye, FileText, Search, X } from "lucide-react";
 import StreamdownMarkdown from "@/ui/features/chat/rendering/StreamdownMarkdown";
 import { katexMathPlugin } from "@/ui/features/chat/rendering/katexMathPlugin";
 import { EmptyState } from "@/ui/design/patterns";
@@ -28,6 +28,7 @@ export function FileViewer({
   onSelectFile,
   onCloseFile,
   syncedPaths,
+  readingPaths,
   onSyncFile,
   onRemoveFromContext,
 }: {
@@ -43,6 +44,7 @@ export function FileViewer({
   onSelectFile: (path: string) => void;
   onCloseFile: (path: string) => void;
   syncedPaths?: Set<string>;
+  readingPaths?: Set<string>;
   onSyncFile?: (path: string) => Promise<void>;
   onRemoveFromContext?: (path: string) => Promise<void>;
 }) {
@@ -104,6 +106,7 @@ export function FileViewer({
         onSelectFile={onSelectFile}
         onCloseFile={onCloseFile}
         syncedPaths={syncedPaths}
+        readingPaths={readingPaths}
         onSyncFile={onSyncFile}
         onRemoveFromContext={onRemoveFromContext}
       />
@@ -195,6 +198,7 @@ function OpenFileTabs({
   onSelectFile,
   onCloseFile,
   syncedPaths,
+  readingPaths,
   onSyncFile,
   onRemoveFromContext,
 }: {
@@ -205,6 +209,7 @@ function OpenFileTabs({
   onSelectFile: (path: string) => void;
   onCloseFile: (path: string) => void;
   syncedPaths?: Set<string>;
+  readingPaths?: Set<string>;
   onSyncFile?: (path: string) => Promise<void>;
   onRemoveFromContext?: (path: string) => Promise<void>;
 }) {
@@ -214,6 +219,8 @@ function OpenFileTabs({
     <div className="file-preview-tabs" aria-label="Open files">
       <div className="file-preview-tab-list">
         {files.map((openFile) => {
+          const inContext = Boolean(syncedPaths?.has(openFile.path));
+          const isReading = Boolean(readingPaths?.has(openFile.path));
           const tabContent = (
             <div
               className="file-preview-tab"
@@ -227,6 +234,15 @@ function OpenFileTabs({
                 variant="ghost"
               >
                 <FileText size={13} />
+                {(inContext || isReading) ? (
+                  <span
+                    aria-label={isReading ? "Agent is reading" : "In agent context"}
+                    className={isReading ? "file-context-eye file-context-eye--reading" : "file-context-eye"}
+                    title={isReading ? "Agent is reading" : "In agent context"}
+                  >
+                    <Eye size={10} aria-hidden="true" />
+                  </span>
+                ) : null}
                 <span>{fileName(openFile.path)}</span>
                 <span className="file-preview-tab-meta">{fileExtension(openFile.path)}</span>
               </Button>

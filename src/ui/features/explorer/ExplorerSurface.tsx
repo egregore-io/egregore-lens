@@ -35,7 +35,7 @@ export function ExplorerSurface({
           : null,
     preferredScaffoldKey: "file_manager",
   });
-  const { syncFileToContext, removeFileFromContext, openFiles } = explorer;
+  const { syncFileToContext, removeFileFromContext, openFiles, readingPaths } = explorer;
   const syncedPaths = useMemo(
     () => new Set(openFiles.map((f) => f.path)),
     [openFiles],
@@ -62,6 +62,7 @@ export function ExplorerSurface({
           error={explorer.fileError}
           treeOpen={treeOpen}
           syncedPaths={syncedPaths}
+          readingPaths={readingPaths}
           onSyncFile={syncFileToContext}
           onRemoveFromContext={removeFileFromContext}
           treeResizeHandle={
@@ -94,6 +95,7 @@ export function ExplorerSurface({
                 activePath={explorer.activePath}
                 onOpenFile={explorer.openFile}
                 syncedPaths={syncedPaths}
+                readingPaths={readingPaths}
                 onSyncFile={syncFileToContext}
                 onRemoveFromContext={removeFileFromContext}
               />

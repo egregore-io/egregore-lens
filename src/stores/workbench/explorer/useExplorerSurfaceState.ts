@@ -14,10 +14,12 @@ import { hasFileManagerOpenPath } from "@/lib/fileManagerContextPaths";
 import {
   resolveScaffoldAssociations,
 } from "@/ui/workbench/contracts/scaffoldAssociations";
+import { useSessionStore } from "@/stores/session/sessions";
 import {
   consumeExplorerFileOpenRequest,
   useExplorerFileOpenRequest,
 } from "./explorerOpenRequests";
+import { collectReadingPaths } from "./explorerReadingPaths";
 
 type FileManagerTreeState = {
   tree: FileTreeNode | null;
@@ -133,6 +135,15 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
         return workspaceReadFromFileBlock(block, path, previewCache[path]);
       }),
     [previewCache, state?.files],
+  );
+
+  // Running tool calls from the active session — used to highlight files the
+  // agent is currently touching in the explorer. Fall back to an empty array
+  // when there are no running calls so the Set is stable.
+  const activeToolCalls = useSessionStore().toolCalls;
+  const readingPaths = useMemo(
+    () => collectReadingPaths(activeToolCalls),
+    [activeToolCalls],
   );
 
   const openFile = useCallback(
@@ -274,6 +285,7 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
     fileLoading,
     openFile,
     openFiles,
+    readingPaths,
     removeFileFromContext,
     selectOpenFile,
     syncFileToContext,

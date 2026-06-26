@@ -6,7 +6,7 @@ import {
   useState,
   type CSSProperties,
 } from "react";
-import { ChevronDown, ChevronRight, FileText, Folder } from "lucide-react";
+import { ChevronDown, ChevronRight, Eye, FileText, Folder } from "lucide-react";
 import { Button, Input, SkeletonList } from "@/ui/design/primitives";
 import {
   ContextMenu,
@@ -31,6 +31,7 @@ export function FileTreePane({
   emptyLabel = "No file manager tree available.",
   onOpenFile,
   syncedPaths,
+  readingPaths,
   onSyncFile,
   onRemoveFromContext,
 }: {
@@ -42,6 +43,7 @@ export function FileTreePane({
   emptyLabel?: string;
   onOpenFile: (node: FileTreeNode) => void;
   syncedPaths?: Set<string>;
+  readingPaths?: Set<string>;
   onSyncFile?: (path: string) => Promise<void>;
   onRemoveFromContext?: (path: string) => Promise<void>;
 }) {
@@ -143,6 +145,7 @@ export function FileTreePane({
                   onToggle={() => toggleCollapsed(row.id)}
                   onOpenFile={onOpenFile}
                   syncedPaths={syncedPaths}
+                  readingPaths={readingPaths}
                   onSyncFile={onSyncFile}
                   onRemoveFromContext={onRemoveFromContext}
                 />
@@ -168,6 +171,7 @@ function FileTreeRow({
   onToggle,
   onOpenFile,
   syncedPaths,
+  readingPaths,
   onSyncFile,
   onRemoveFromContext,
 }: {
@@ -177,11 +181,15 @@ function FileTreeRow({
   onToggle: () => void;
   onOpenFile: (node: FileTreeNode) => void;
   syncedPaths?: Set<string>;
+  readingPaths?: Set<string>;
   onSyncFile?: (path: string) => Promise<void>;
   onRemoveFromContext?: (path: string) => Promise<void>;
 }) {
   const { depth, hasChildren, node } = row;
   const active = Boolean(node.path && activePath === node.path);
+  const filePath = node.is_dir ? null : (node.path ?? null);
+  const inContext = filePath != null && Boolean(syncedPaths?.has(filePath));
+  const isReading = filePath != null && Boolean(readingPaths?.has(filePath));
 
   const button = (
     <Button
@@ -206,6 +214,17 @@ function FileTreeRow({
         <span />
       )}
       {node.is_dir ? <Folder size={14} /> : <FileText size={14} />}
+      {(inContext || isReading) ? (
+        <span
+          aria-label={isReading ? "Agent is reading" : "In agent context"}
+          className={isReading ? "file-context-eye file-context-eye--reading" : "file-context-eye"}
+          title={isReading ? "Agent is reading" : "In agent context"}
+        >
+          <Eye size={11} aria-hidden="true" />
+        </span>
+      ) : (
+        <span aria-hidden="true" />
+      )}
       <span>{node.name}</span>
       {node.vcs_status ? <em>{node.vcs_status}</em> : null}
     </Button>

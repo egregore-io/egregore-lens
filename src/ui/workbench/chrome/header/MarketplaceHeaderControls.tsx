@@ -10,6 +10,7 @@ import {
   DropdownMenuTrigger,
 } from "@/ui/design/primitives";
 import type { ProfileMeta } from "@/ports";
+import { selectableProfiles } from "@/stores/ai/profiles/backgroundProfiles";
 import type { AppPaneContributionId } from "@/ui/workbench/protocol";
 
 type AppPage = AppPaneContributionId;
@@ -33,7 +34,9 @@ export function MarketplaceHeaderControls({
   onNavigate,
   onProfileSelect,
 }: MarketplaceHeaderControlsProps) {
-  const hasActiveProfile = profiles.some(
+  // Background/system profiles are not user-pickable; keep them out of the menu.
+  const selectable = selectableProfiles(profiles);
+  const hasActiveProfile = selectable.some(
     (profile) => profile.id === activeProfileId,
   );
   const showMarketplaceNavigation =
@@ -70,7 +73,7 @@ export function MarketplaceHeaderControls({
               variant="ghost"
               size="xs"
               className="lens-header-select lens-header-profile-select"
-              disabled={profiles.length === 0}
+              disabled={selectable.length === 0}
               title="Egregore profile"
             >
               <span className="u-truncate">{activeProfileName}</span>
@@ -79,7 +82,7 @@ export function MarketplaceHeaderControls({
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" className="lens-header-menu-profiles">
             <DropdownMenuLabel>Profiles</DropdownMenuLabel>
-            {profiles.length === 0 ? (
+            {selectable.length === 0 ? (
               <DropdownMenuItem disabled>{activeProfileName}</DropdownMenuItem>
             ) : (
               <>
@@ -88,7 +91,7 @@ export function MarketplaceHeaderControls({
                     {activeProfileName}
                   </DropdownMenuCheckboxItem>
                 ) : null}
-                {profiles.map((profile) => (
+                {selectable.map((profile) => (
                   <DropdownMenuCheckboxItem
                     key={profile.id}
                     checked={profile.id === activeProfileId}

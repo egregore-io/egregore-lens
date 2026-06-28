@@ -26,9 +26,11 @@ from lens.domains.profiles.normalize import (
     normalise_profile_bundle,
     profile_metadata_to_meta,
     profile_to_meta,
+    resolve_profile_origin,
 )
 from lens.domains.profiles.store import ProfileStore
 from lens.log_bridge import install_frontend_log_handler
+from lens.schemas.profiles import ProfileProvenance
 from lens.runtime.command import CommandService, register_command
 from lens.schemas import (
     ActiveProfileResult,
@@ -75,22 +77,13 @@ class ProfileManager(CommandService):
         state["active_profile_id"] = profile_id
         self._store.write_state(state)
 
-    @staticmethod
-    def _is_background_profile(profile_id: str) -> bool:
-        """Extension/background-owned profiles must NEVER become the user's durable
-        active pointer — only user-selectable profiles do. These are namespaced
-        (`x:y`, e.g. `project-concierge:<id>`) or `lens-`-prefixed built-ins (e.g.
-        the Action Board assistant `lens-action-board-assistant`). User profiles are
-        bare uuids/names."""
-        return profile_id.startswith("lens-") or ":" in profile_id
-
     def _most_recent_profile_id(self) -> str | None:
         best_id: str | None = None
         best_ts = -1
         for pid in self._store.profile_ids():
-            if self._is_background_profile(pid):
-                continue  # extension profiles never win active-profile resolution
             data = self._store.read_profile(pid) or {}
+            if resolve_profile_origin(pid, data) != "user":
+                continue  # machine-owned profiles never win active-profile resolution
             ts = int(data.get("updated_at") or data.get("created_at") or 0)
             if ts > best_ts:
                 best_id, best_ts = pid, ts
@@ -187,7 +180,7 @@ class ProfileManager(CommandService):
         # (provider + scaffolds + instructions all come from the bundle then). But an
         # extension/background profile (e.g. the Action Board assistant) must NOT clobber
         # the user's durable pointer — only the user's own profile selections set it.
-        if not self._is_background_profile(profile_id):
+        if resolve_profile_origin(profile_id, bundle) == "user":
             self._write_active_profile_id(profile_id)
 
         # Live session: push the dynamic fields into the running agent. Scaffolds are
@@ -264,6 +257,19 @@ class ProfileManager(CommandService):
         profile_id = requested or uuid.uuid4().hex
         existing = self._store.read_profile(profile_id) if requested else None
         now = int(time.time() * 1000)
+        # Stamp provenance: explicit from the caller (extensions pass
+        # origin="extension"); else, on overwrite, keep the full stored
+        # provenance (org/origin/owner) — or derive origin from the legacy id
+        # when it predates provenance; else a brand-new profile is the user's.
+        provenance = body.provenance
+        if provenance is None and existing is not None:
+            provenance = ProfileProvenance.from_extra(existing.get("extra")) or (
+                ProfileProvenance(origin=resolve_profile_origin(profile_id, existing))
+            )
+        if provenance is None:
+            provenance = ProfileProvenance()
+        extra = dict(existing.get("extra") or {}) if existing else {}
+        extra.update(provenance.to_extra())
         payload = {
             "name": body.name,
             "provider": body.provider,
@@ -273,6 +279,7 @@ class ProfileManager(CommandService):
             "scaffold_configs": dict(body.scaffold_configs or {}),
             "call_mode": body.call_mode,
             "agent_settings": dict(body.agent_settings or {}),
+            "extra": extra,
             "created_at": existing.get("created_at", now) if existing else now,
             "updated_at": now,
             "builtin": bool(existing.get("builtin")) if existing else False,

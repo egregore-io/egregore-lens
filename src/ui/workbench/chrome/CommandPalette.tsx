@@ -8,6 +8,7 @@ import {
 import { Search } from "lucide-react";
 import type { SessionMeta } from "@/ports";
 import { useProfilePort } from "@/stores/ai/profiles";
+import { isBackgroundProfile } from "@/stores/ai/profiles/backgroundProfiles";
 import { useSessionArchivePort } from "@/stores/session/sessionArchive";
 import { useChatPort } from "@/stores/session/sessions";
 import { reapplyPersistedTheme, useSettings } from "@/stores/workbench/appChrome";
@@ -112,7 +113,11 @@ export function CommandPalette({ close }: OverlayRenderProps<"command-palette">)
         },
       })),
       ...profilePort.profiles
-        .filter((profile) => profile.id !== profilePort.activeProfile?.profile_id)
+        .filter(
+          (profile) =>
+            profile.id !== profilePort.activeProfile?.profile_id &&
+            !isBackgroundProfile(profile),
+        )
         .map((profile) => ({
           id: `profile-${profile.id}`,
           label: `Switch profile: ${profile.name}`,

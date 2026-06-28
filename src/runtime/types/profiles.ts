@@ -5,4 +5,6 @@ export type {
   ProfileListResult,
   ProfileManagerSnapshotResult,
   ProfileMeta,
+  ProfileOrigin,
+  ProfileProvenance,
 } from "../implementations/tauriDomains";

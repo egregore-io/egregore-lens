@@ -14,6 +14,7 @@ from typing import Callable
 from lens.domains.profiles.constants import DEFAULT_PROFILE_ID, DEFAULT_SCAFFOLD_PROFILE_ID, DEFAULT_SCAFFOLD_INSTRUCTIONS
 from lens.domains.profiles.settings import normalize_agent_settings, profile_agent_settings, profile_auxiliaries
 from lens.schemas import ProfileMeta, ScaffoldProfileMeta
+from lens.schemas.profiles import ProfileOrigin, ProfileProvenance
 
 logger = logging.getLogger(__name__)
 
@@ -244,6 +245,27 @@ def current_profile_identity(
 # Meta projections
 # ---------------------------------------------------------------------------
 
+def legacy_origin_from_id(profile_id: str) -> ProfileOrigin:
+    """Backfill heuristic for profiles written before provenance existed:
+    `lens-`-prefixed built-ins are extension-owned, other `:`-namespaced ids
+    (e.g. `project-concierge:<id>`) are system-owned, bare ids are the user's."""
+    if profile_id.startswith("lens-"):
+        return "extension"
+    if ":" in profile_id:
+        return "system"
+    return "user"
+
+
+def resolve_profile_origin(profile_id: str, data: ProfileBundle | None) -> ProfileOrigin:
+    """The single source of truth for "who owns this profile": the stored `extra`
+    provenance when present, else the legacy id heuristic (backfill-on-read).
+    Shared by the picker projection and the active-pointer guard so they agree."""
+    provenance = ProfileProvenance.from_extra((data or {}).get("extra"))
+    if provenance is not None:
+        return provenance.origin
+    return legacy_origin_from_id(profile_id)
+
+
 def profile_to_meta(profile: ProfileBundle) -> ProfileMeta:
     return ProfileMeta(
         id=profile.get("id", ""),
@@ -251,6 +273,7 @@ def profile_to_meta(profile: ProfileBundle) -> ProfileMeta:
         provider=profile.get("provider", "?"),
         scaffold_profile_id=profile.get("scaffold_profile_id"),
         scaffolds=profile.get("scaffolds", []),
+        origin=resolve_profile_origin(profile.get("id", ""), profile),
         created_at=profile.get("created_at", 0),
         updated_at=profile.get("updated_at", 0),
     )
@@ -266,6 +289,7 @@ def profile_metadata_to_meta(profile_id: str, profile: ProfileBundle) -> Profile
         provider=profile.get("provider") or "?",
         scaffold_profile_id=scaffold_profile_id,
         scaffolds=list(profile.get("scaffolds") or []),
+        origin=resolve_profile_origin(profile_id, profile),
         created_at=int(profile.get("created_at") or 0),
         updated_at=int(profile.get("updated_at") or 0),
     )

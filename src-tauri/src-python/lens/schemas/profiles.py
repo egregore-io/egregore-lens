@@ -12,7 +12,7 @@ aggregates the whole profiles/agents/scaffolds surface.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel
 
@@ -21,12 +21,55 @@ from lens.schemas.common import ProviderGroup, ScaffoldInfo
 from lens.schemas.scaffolds import ScaffoldProfileMeta, ScaffoldSchema
 
 
+PROFILE_METADATA_ORG = "egregore-lens.v1"
+
+ProfileOrigin = Literal["user", "extension", "system"]
+
+
+class ProfileProvenance(BaseModel):
+    """Typed provenance stamped on a profile, stored under the profile's `extra`
+    bag (egregore `ProfileBase.extra`), e.g.
+
+        extra = {"org": "egregore-lens.v1", "origin": "extension", "owner": "action-board"}
+
+    Namespaced + versioned by `org` so the struct can evolve. `origin` is the
+    load-bearing field: only `user` profiles are user-selectable; everything else
+    is machine-owned (the Action Board assistant, the concierge, ...). Parse via
+    `from_extra` so the raw `Any` bag never leaves this gate.
+    """
+
+    org: str = PROFILE_METADATA_ORG
+    origin: ProfileOrigin = "user"
+    owner: str | None = None
+
+    @classmethod
+    def from_extra(cls, extra: dict[str, Any] | None) -> "ProfileProvenance | None":
+        """Parse stored provenance. Returns None when no `origin` is recorded
+        (a legacy profile) so the caller can backfill from the id heuristic."""
+        data = extra or {}
+        origin = data.get("origin")
+        if origin not in ("user", "extension", "system"):
+            return None
+        return cls(
+            org=str(data.get("org") or PROFILE_METADATA_ORG),
+            origin=origin,
+            owner=data.get("owner"),
+        )
+
+    def to_extra(self) -> dict[str, Any]:
+        return {"org": self.org, "origin": self.origin, "owner": self.owner}
+
+
 class ProfileMeta(BaseModel):
     id: str
     name: str
     provider: str
     scaffold_profile_id: str | None = None
     scaffolds: list[str]
+    # Provenance: who owns this profile. Only "user" profiles are user-selectable
+    # in the picker; "extension"/"system" are machine-owned. Defaults to "user";
+    # the resolver backfills legacy profiles from the id heuristic.
+    origin: ProfileOrigin = "user"
     created_at: int
     updated_at: int
 
@@ -64,6 +107,10 @@ class ProfileBundle(BaseModel):
     # True for the auto-bootstrapped default profile. Frontend treats it
     # as undeletable / unrenameable so the system always has a profile.
     builtin: bool = False
+    # Open metadata bag mirroring egregore `ProfileBase.extra`; round-trips
+    # unknown keys to egregore on sync. Holds typed provenance (org/origin/owner)
+    # read via `ProfileProvenance.from_extra`, never raw.
+    extra: dict[str, Any] = {}
     created_at: int
     updated_at: int
 
@@ -98,6 +145,10 @@ class SaveProfileBundleArgs(BaseModel):
     agent_settings: dict[str, Any] = {}
     profile_id: str | None = None
     session_id: str | None = None
+    # Who is creating this profile. Omitted by the user editor (→ a user
+    # profile); set by extension/system creators (the Action Board assistant
+    # passes origin="extension", owner="action-board").
+    provenance: ProfileProvenance | None = None
 
 
 class GetProfileArgs(BaseModel):

@@ -433,6 +433,37 @@ test("dockFloatingSurface re-attaches the surface into the target region", () =>
   assertMainInvariant(docked);
 });
 
+test("dockFloatingSurface back into the origin rail does not double the surface", () => {
+  const { state: base, ids } = mkState();
+  // Open the right rail with its single default surface (explorer).
+  const opened = restoreRegion(base, "right", ids);
+  const explorer = firstKind(opened, "explorer");
+  assert.deepEqual(
+    surfaceIdsInRegion(opened, "right"),
+    [explorer],
+    "right starts with exactly one surface",
+  );
+
+  // Float that sole occupant — this collapses the rail and (the bug) stashes a
+  // previousTree that still references the floated surface.
+  const floated = floatSurface(opened, explorer, ids);
+  assert.equal(floated.regions.right.mode, "closed", "rail collapses when its sole surface floats");
+  const overlayId = floated.floating[0].id;
+
+  // Dock it back into the SAME rail it was floated from.
+  const docked = dockFloatingSurface(floated, overlayId, "right", ids);
+
+  // Count actual LEAVES (rendered panes), not deduped surface ids —
+  // surfaceIdsInTree() collapses duplicates and would hide the doubling.
+  const occurrences = leaves(docked.regions.right.tree).filter(
+    (leaf) => leaf.surfaceId === explorer || leaf.tabSurfaceIds?.includes(explorer),
+  );
+  assert.equal(occurrences.length, 1, `surface should dock once, found ${occurrences.length}`);
+  assert.equal(docked.floating.length, 0, "overlay consumed");
+  assert.equal(findSurfaceRegion(docked, explorer), "right", "surface lives in right");
+  assertMainInvariant(docked);
+});
+
 // --- Move -------------------------------------------------------------------
 
 test("moveSurface relocates a surface between regions and keeps main safe", () => {

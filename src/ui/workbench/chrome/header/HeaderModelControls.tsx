@@ -10,6 +10,7 @@ import {
 } from "@/ui/design/primitives";
 import { ProviderLogo } from "@/ui/components/ProviderLogo";
 import { useProfilePort } from "@/stores/ai/profiles";
+import { selectableProfiles } from "@/stores/ai/profiles/backgroundProfiles";
 import { useSessionChromePort } from "@/stores/session/sessionChrome";
 import { useChatPort } from "@/stores/session/sessions";
 import type { SendMode } from "@/ports";
@@ -89,6 +90,9 @@ export function HeaderConversationControls({
 function ModelChip() {
   const profilePort = useProfilePort();
   const { activeProfile, profiles } = profilePort;
+  // Background/system profiles (Action Board assistant, concierge, per-session
+  // overlays) are not user-pickable — keep them out of the chat profile menu.
+  const selectable = selectableProfiles(profiles);
   const provider = activeProfile?.bundle.provider ?? null;
   const label = activeProfile?.bundle.name || activeProfile?.profile_id || "-";
   const activeId = activeProfile?.profile_id ?? null;
@@ -123,10 +127,10 @@ function ModelChip() {
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="lens-header-menu-profiles">
-        {profiles.length === 0 && (
+        {selectable.length === 0 && (
           <DropdownMenuItem disabled>No profiles</DropdownMenuItem>
         )}
-        {profiles.map((profile) => (
+        {selectable.map((profile) => (
           <DropdownMenuCheckboxItem
             key={profile.id}
             checked={profile.id === activeId}

@@ -408,6 +408,9 @@ export function ensureActiveProfileMeta(
     provider: active.bundle.provider,
     scaffold_profile_id: active.bundle.scaffold_profile_id ?? null,
     scaffolds: active.bundle.scaffolds,
+    // The active matched profile already carries its authoritative origin in the
+    // list; a saved-match active is the user's own pick, so default to "user".
+    origin: profiles.find((p) => p.id === active.matched_profile_id)?.origin ?? "user",
     created_at: active.bundle.created_at,
     updated_at: active.bundle.updated_at,
   };

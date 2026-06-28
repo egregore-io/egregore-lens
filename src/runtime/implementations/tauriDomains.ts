@@ -1013,12 +1013,25 @@ export async function updateInstructions(content: string): Promise<InstructionsR
 // agent built from the bundle, conversation starts clean. Profiles live
 // at $XDG_DATA_HOME/egregore-lens/profiles/{id}.json.
 
+// Who owns a profile (provenance). Only "user" profiles are user-selectable in
+// the picker; "extension"/"system" are machine-owned. Mirrors Python ProfileOrigin.
+export type ProfileOrigin = "user" | "extension" | "system";
+
+// Typed provenance stamped on a profile, stored under the bundle's `extra`.
+// Mirrors Python ProfileProvenance; `org` is filled by the backend when omitted.
+export interface ProfileProvenance {
+  org?: string;
+  origin: ProfileOrigin;
+  owner?: string | null;
+}
+
 export interface ProfileMeta {
   id: string;
   name: string;
   provider: string;
   scaffold_profile_id: string | null;
   scaffolds: string[];
+  origin: ProfileOrigin;
   created_at: number;
   updated_at: number;
 }
@@ -1058,6 +1071,9 @@ export interface ProfileBundleInput {
   agent_settings: Record<string, unknown>;
   profile_id?: string | null;
   session_id?: string | null;
+  // Set by extension/system creators (the Action Board assistant passes
+  // origin="extension"); omitted by the user editor (→ a user profile).
+  provenance?: ProfileProvenance | null;
 }
 
 // `get_active_profile` returns whichever profile the running agent was
@@ -1242,6 +1258,7 @@ export async function saveProfileBundle(bundle: ProfileBundleInput): Promise<Pro
     call_mode: bundle.call_mode,
     agent_settings: bundle.agent_settings,
     profile_id: bundle.profile_id ?? null,
+    provenance: bundle.provenance ?? null,
   });
 }
 

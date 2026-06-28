@@ -191,6 +191,8 @@ async function ensureActionBoardAssistantProfile() {
       max_tool_hops: 0,
     },
     profile_id: ACTION_BOARD_ASSISTANT_PROFILE_ID,
+    // Machine-owned: keep it out of the user's profile picker + active pointer.
+    provenance: { origin: "extension", owner: "action-board" },
   });
   return ACTION_BOARD_ASSISTANT_PROFILE_ID;
 }

@@ -1332,14 +1332,25 @@ export function dockFloatingSurface(
     next = restoreRegion(next, targetRegion as OptionalRegionId, ids);
     target = cloneRegion(next.regions[targetRegion]);
   }
+  // The target region's restored tree may still reference this surface: when a
+  // sole-occupant surface is floated, the region collapses and stashes its
+  // previousTree with the surface still in it (captured before closeLeaf), and
+  // restoreRegion above resurrects that tree. Scrub the surface out first so
+  // docking it back into its origin region lands it in exactly one leaf, not
+  // two (which would render as a doubled pane).
+  const baseTree = target.tree ? closeLeaf(target.tree, surfaceId) : null;
   const leaf: TileLeaf = { id: ids("leaf"), type: "leaf", surfaceId };
   let tree: TileNode;
-  if (!target.tree) {
+  if (!baseTree) {
     tree = leaf;
   } else {
-    const anchor = target.activeSurfaceId ?? firstSurfaceId(target.tree);
+    const active = target.activeSurfaceId;
+    const anchor =
+      active && active !== surfaceId && findLeaf(baseTree, active)
+        ? active
+        : firstSurfaceId(baseTree);
     tree = anchor
-      ? splitLeaf(target.tree, anchor, "row", leaf, ids("split"))
+      ? splitLeaf(baseTree, anchor, "row", leaf, ids("split"))
       : leaf;
   }
   next = withRegion(next, targetRegion, {

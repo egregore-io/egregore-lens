@@ -114,7 +114,7 @@ def context_explorer_snapshot_from_artifacts(
     snapshot: dict[str, Any] = {}
     trace_head: dict[str, Any] = {}
     trace_indexes: dict[str, Any] = {}
-    if path is not None:
+    if path is not None and source == "trace_head":
         try:
             loaded = _read_json(path)
             snapshot = loaded if isinstance(loaded, dict) else {}
@@ -169,6 +169,26 @@ def context_explorer_snapshot_from_artifacts(
             warnings.append("Trace head found but no current PACT could be materialized.")
         if pact_projection is None:
             warnings.append("Trace head found but no native PACT projection could be materialized.")
+    elif source == "session_pact" and path is not None:
+        # egregore-v2: no trace head, but session.pact is the canonical store.
+        # Build the same fields the trace-head path builds, from the pact file
+        # directly. Trace-index-derived fields (trace_indexes, normalized_pact,
+        # episode) stay empty — those only exist with a trace head.
+        pact_path = path
+        pact_tree = _read_pact_artifact(path)
+        pact_projection = _read_pact_projection_artifact(path, {})
+        try:
+            lens_projection = lens_ui_projection_from_artifacts(
+                session_id,
+                sessions_root=sessions_root,
+            )
+        except Exception:
+            logger.debug(
+                "[context-artifact] Lens projection unavailable for session_pact path",
+                exc_info=True,
+            )
+        if pact_tree is None and pact_projection is None and lens_projection is None:
+            warnings.append("session.pact found but no PACT view could be materialized.")
     elif isinstance(pact_store, dict):
         normalized_pact = _pact_store_projection(pact_store)
         pact_tree = _materialize_pact_store(pact_store)
@@ -362,6 +382,7 @@ from .pact_projection import (  # noqa: E402
     _overseer_from_component_projection,
     _read_current_pact_from_trace_head,
     _read_json,
+    _read_pact_artifact,
     _read_pact_projection_artifact,
     _read_session_meta,
     _read_trace_index,

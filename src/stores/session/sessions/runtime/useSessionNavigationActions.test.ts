@@ -6,7 +6,6 @@ import { describe, it, expect, vi } from "vitest";
 // so we can pass a minimal mock without satisfying all 50+ dep fields.
 
 import { useSessionNavigationActions } from "./useSessionNavigationActions";
-import { sessionManager } from "@/stores/session/store/sessionManager";
 import { useSessionStore } from "@/stores/session/store/sessionStore";
 
 // Since useSessionNavigationActions uses useCallback internally, we call it
@@ -146,18 +145,21 @@ describe("useSessionNavigationActions.newChat", () => {
     expect(deps.pendingDraftProjectIdRef.current).toBeNull();
   });
 
-  it("clears the draft model override so a fresh chat shows the profile's model", () => {
-    // Seed a draft-slot model override, as if a prior draft had deviated.
-    sessionManager.patch("__draft__", {
-      model: { provider: "anthropic:claude", reasoningEffort: "auto" },
-    });
-    const deps = makeDeps();
+  it("seeds the draft profile from the active profile (the model follows the profile)", () => {
+    const profile = {
+      profile_id: "p1",
+      bundle: { provider: "deepseek-v4-flash", name: "DS Flash" },
+    } as unknown as import("@/runtime/types/profiles").ActiveProfileResult;
+    const deps = makeDeps({ activeProfileRef: { current: profile } });
     const { result } = renderHook(() => useSessionNavigationActions(deps));
     act(() => {
       result.current.newChat();
     });
-    // The override is gone → the resolver falls through to the profile.
-    expect(useSessionStore.getState().sessions["__draft__"]?.model).toBeNull();
+    // No model override exists anymore — the draft carries the active profile, so the
+    // model is ALWAYS that profile's provider (single source of truth).
+    expect(
+      useSessionStore.getState().sessions["__draft__"]?.profile?.bundle.provider,
+    ).toBe("deepseek-v4-flash");
   });
 
   it("dispatches lens:new-chat-requested with outgoingSessionId", () => {

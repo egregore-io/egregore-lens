@@ -10,10 +10,7 @@ import { SessionRuntimeProvider } from "./runtime/SessionRuntimeProvider";
 import { useSessionRuntime } from "./runtime/sessionRuntimeContext";
 import type { WorkspaceContextValue } from "./runtime/types";
 import { ScaffoldStateProvider } from "@/stores/ai/scaffolds/scaffoldStateStore";
-import {
-  useSessionStore as useSessionSliceStore,
-  resolveActiveModelProvider,
-} from "@/stores/session/store/sessionStore";
+import { useSessionStore as useSessionSliceStore } from "@/stores/session/store/sessionStore";
 
 export type SessionStoreValue = WorkspaceContextValue;
 
@@ -40,22 +37,14 @@ export function useChatPort(): ChatPort {
       ? state.sessions[state.currentSessionId]?.profile ?? null
       : null,
   );
-  // Session-local model override (Zustand cache). A mid-chat model swap is stored
-  // on the session slice and WINS over the profile's provider. A fresh session has
-  // no override, so new chats fall back to the profile (the model reverts). The
-  // "__draft__" slot mirrors DRAFT_KEY so a pre-session change shows immediately.
-  const sliceModel = useSessionSliceStore((state) => {
-    const id = state.currentSessionId ?? "__draft__";
-    return state.sessions[id]?.model ?? null;
-  });
   const activeProfile = sliceProfile ?? session.activeProfile;
+  // Single source of truth: the effective profile's provider. No session-local model
+  // override and no `??` fallback — a mid-run model change forks a session-specific
+  // profile onto the slice (see setModelProvider), so the model is ALWAYS the
+  // (possibly forked) profile's provider.
   const activeModel = activeProfile
     ? {
-        // Default is ALWAYS the current profile's model (read from the store).
-        // sliceModel is a session-local override that exists only after a
-        // deliberate mid-session change and stays on that chat; a fresh chat has
-        // none. resolveActiveModelProvider never returns null now.
-        provider: resolveActiveModelProvider(sliceModel, activeProfile.bundle.provider),
+        provider: activeProfile.bundle.provider,
         reasoningEffort: session.reasoningEffort,
       }
     : null;

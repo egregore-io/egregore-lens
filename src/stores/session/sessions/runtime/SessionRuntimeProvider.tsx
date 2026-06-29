@@ -992,6 +992,30 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
     [],
   );
 
+  // Cold-boot draft profile seed: adoptSessionProfile only seeds slots for LOADED
+  // sessions, so booting straight into the empty draft leaves DRAFT_KEY.profile = null
+  // → the chip shows "◆ —" and the composer model falls back to "Auto"
+  // (FE-PROF-STATUS-1, re-exposed by the 67e03f4 revert). Seed the draft slot from the
+  // backend's active profile, reusing the session-load adopt path. Data-only (no session
+  // mint); guarded so a real session that lands first always wins.
+  useEffect(() => {
+    if (useSessionStore.getState().sessions[DRAFT_KEY]?.profile != null) return;
+    let cancelled = false;
+    void runtime.profiles
+      .getActive()
+      .then((active) => {
+        if (cancelled || !active) return;
+        const store = useSessionStore.getState();
+        if (store.currentSessionId != null) return;
+        if (store.sessions[DRAFT_KEY]?.profile != null) return;
+        adoptProfileResult(active);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [adoptProfileResult, runtime]);
+
   const adoptSessionProfile = useCallback(
     (init: InitResult) => {
       const sessionProfile = activeProfileFromInit(init);

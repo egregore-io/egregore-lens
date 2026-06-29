@@ -1,9 +1,4 @@
-import {
-  useSessionStore,
-  emptySlice,
-  type SessionSlice,
-  type SessionModel,
-} from "./sessionStore";
+import { useSessionStore, emptySlice, type SessionSlice } from "./sessionStore";
 
 // The session manager is the ONLY mutator of the session store. For now it's a thin
 // facade over the store setters; the backend sync (apply_profile on setModel,
@@ -22,10 +17,6 @@ export const sessionManager = {
   switch(id: string | null): void {
     if (id) sessionManager.open(id);
     useSessionStore.getState().setCurrent(id);
-  },
-
-  setModel(id: string, model: SessionModel): void {
-    useSessionStore.getState().patchSlice(id, { model });
   },
 
   patch(id: string, patch: Partial<SessionSlice>): void {

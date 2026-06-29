@@ -21,7 +21,6 @@ export interface SessionModel {
 export interface SessionSlice {
   id: string;
   profile: ActiveProfileResult | null;
-  model: SessionModel | null;
   messages: ChatMessage[];
   status: SessionStatus;
   meta: SessionMeta | null;
@@ -37,19 +36,7 @@ export interface SessionStoreState {
 }
 
 export function emptySlice(id: string): SessionSlice {
-  return { id, profile: null, model: null, messages: [], status: "idle", meta: null };
-}
-
-// The provider the composer shows and the agent uses. The current PROFILE's provider
-// is the source of truth — `profileProvider` is always present (a profile is always
-// active), so this NEVER returns null. A session-local override (the slice's `model`,
-// set ONLY by a deliberate mid-session model change) WINS and stays on that chat; a
-// fresh chat has no override, so it shows the profile's model. See useChatPort.
-export function resolveActiveModelProvider(
-  sessionModel: SessionModel | null | undefined,
-  profileProvider: string,
-): string {
-  return sessionModel?.provider ?? profileProvider;
+  return { id, profile: null, messages: [], status: "idle", meta: null };
 }
 
 export const useSessionStore = create<SessionStoreState>((set) => ({

@@ -593,7 +593,7 @@ const newChat = useCallback((options?: { projectId?: string | null }) => {
   // deviation on a real (sent) chat lives on its own slice), and SEED the draft's
   // profile from the active profile so the chip/composer/status show it instead of
   // ◆ — on a cold boot. Data-only: no activeProfile selector/global change → no mint.
-  sessionManager.patch("__draft__", { model: null, profile: activeProfileForDraft });
+  sessionManager.patch("__draft__", { profile: activeProfileForDraft });
   logInteraction("chat", "new-chat:draft-ready", {
     from: outgoingSessionId,
     projectId: options?.projectId ?? null,
@@ -779,12 +779,8 @@ const switchProfile = useCallback(async (profileId: string) => {
   const active = await runtime.profiles.getActive();
   setActiveProfile(active);
   activeProfileRef.current = active;
-  // Switching the profile resets the model to the NEW profile's model: drop any
-  // session-local model override so the composer + header chip follow the
-  // profile instead of a stale deviation that would otherwise win in
-  // resolveActiveModelProvider. (A deliberate model change AFTER the switch
-  // still lands on this session and wins, as before.)
-  sessionManager.patch(targetSessionId ?? "__draft__", { model: null });
+  // The model is the profile's provider (single source of truth), so switching the
+  // profile above already changes the model — there is no override to clear.
   const nextMode = normalizeSendMode(active.bundle.call_mode);
   setApiMode(nextMode);
   apiModeRef.current = nextMode;
@@ -833,19 +829,22 @@ const setReasoningEffort = useCallback(
 const setModelProvider = useCallback(
   async (provider: string) => {
     const sid = sessionIdRef.current;
+    const base = activeProfileRef.current;
     logInteraction("chat", "model-change:requested", {
-      from: activeProfileRef.current?.bundle.provider ?? null,
+      from: base?.bundle.provider ?? null,
       to: provider,
       sessionId: sid,
     });
-    // Session-local model override, cached on the session slice (Zustand). The
-    // chip reads this (useChatPort); a NEW chat has no override and falls back to
-    // the profile, so the model reverts. The saved profile is NEVER mutated, and
-    // we no longer mint/apply a "current:" profile (that round-trip only errored).
-    // "__draft__" mirrors DRAFT_KEY so a pre-session change is cached + shown too.
-    sessionManager.patch(sid ?? "__draft__", {
-      model: { provider, reasoningEffort: "auto" },
-    });
+    // Single source of truth = the slice's profile. A mid-run model change forks a
+    // SESSION-SPECIFIC profile (the active profile carrying this provider) onto the
+    // slice — no separate model override, no `??` fallback. A fresh chat keeps the
+    // plain active profile, so it always shows the profile's model. The saved profile
+    // is NEVER mutated. "__draft__" mirrors DRAFT_KEY so a pre-session change shows too.
+    if (base) {
+      sessionManager.patch(sid ?? "__draft__", {
+        profile: { ...base, bundle: { ...base.bundle, provider } },
+      });
+    }
     // Push the model into the RUNNING session agent so it takes effect now (no
     // rebuild). No-op when no agent is mounted yet — a fresh chat mints from the
     // create() provider. Wrapped so "no live agent" never aborts the cache write.

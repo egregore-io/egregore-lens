@@ -646,6 +646,95 @@ mod tests {
     }
 
     #[test]
+    fn projection_materializes_reasoning_before_assistant_reply() {
+        let tree = serde_json::json!({
+            "nodeType": "root",
+            "children": [{
+                "nodeType": "message_turn",
+                "id": "turn-assistant",
+                "role": "assistant",
+                "depth": 0,
+                "created_at_ns": 1_000_000,
+                "children": [{
+                    "nodeType": "message_container",
+                    "children": [{
+                        "id": "reasoning-1",
+                        "nodeType": "reasoning_content",
+                        "componentType": "reasoning_content",
+                        "content": "The user has just greeted me.",
+                        "created_at_ns": 1_000_001
+                    }, {
+                        "id": "text-1",
+                        "nodeType": "text_content",
+                        "componentType": "text_content",
+                        "content": "Hello! I'm ready to help.",
+                        "created_at_ns": 1_000_002
+                    }]
+                }]
+            }]
+        });
+
+        let raw =
+            projection_json(&tree, Some("session_chat"), None, "pact", None).expect("projection");
+        let projection: Value = serde_json::from_str(&raw).expect("projection json");
+        let rows = projection["chat_rows"].as_array().expect("chat rows");
+
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["id"], "reasoning-1");
+        assert_eq!(rows[0]["role"], "assistant");
+        assert_eq!(rows[0]["content"], "The user has just greeted me.");
+        assert_eq!(rows[0]["render_kind"], "provider_reasoning");
+        assert_eq!(rows[0]["xml_kind"], "none");
+        assert_eq!(rows[1]["id"], "turn-assistant");
+        assert_eq!(rows[1]["role"], "assistant");
+        assert_eq!(rows[1]["content"], "Hello! I'm ready to help.");
+        assert!(rows[1].get("render_kind").is_none());
+    }
+
+    #[test]
+    fn projection_materializes_opaque_reasoning_without_message_text() {
+        let tree = serde_json::json!({
+            "nodeType": "root",
+            "children": [{
+                "nodeType": "message_turn",
+                "id": "turn-assistant",
+                "role": "assistant",
+                "depth": 0,
+                "created_at_ns": 1_000_000,
+                "children": [{
+                    "nodeType": "message_container",
+                    "children": [{
+                        "id": "reasoning-opaque",
+                        "metadata": {
+                            "kind": "reasoning",
+                            "visibility": "opaque"
+                        },
+                        "created_at_ns": 1_000_001
+                    }, {
+                        "id": "text-1",
+                        "nodeType": "text_content",
+                        "componentType": "text_content",
+                        "content": "Visible reply.",
+                        "created_at_ns": 1_000_002
+                    }]
+                }]
+            }]
+        });
+
+        let raw =
+            projection_json(&tree, Some("session_chat"), None, "pact", None).expect("projection");
+        let projection: Value = serde_json::from_str(&raw).expect("projection json");
+        let rows = projection["chat_rows"].as_array().expect("chat rows");
+
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["id"], "reasoning-opaque");
+        assert_eq!(rows[0]["content"], "opaque");
+        assert_eq!(rows[0]["render_kind"], "provider_reasoning_opaque");
+        assert_eq!(rows[0]["xml_kind"], "none");
+        assert_eq!(rows[1]["content"], "Visible reply.");
+    }
+
+    #[test]
     fn projection_materializes_active_message_rows() {
         let tree = serde_json::json!({
             "nodeType": "root",

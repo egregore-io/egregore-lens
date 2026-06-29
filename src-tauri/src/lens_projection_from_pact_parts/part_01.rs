@@ -408,8 +408,34 @@ fn project_chat_rows(pact_tree: &Value) -> Vec<Value> {
             continue;
         }
 
-        let base_timestamp = node_created_ms(turn, index as i64);
         let text = extract_turn_text(turn);
+        let base_timestamp = node_created_ms(turn, index as i64);
+        let mut reasoning_rows = 0_i64;
+        for (reasoning_index, node) in reasoning_nodes(turn).iter().enumerate() {
+            let Some((reasoning_content, render_kind)) = render_reasoning_node(node) else {
+                continue;
+            };
+            let mut row = Map::new();
+            row.insert(
+                "id".to_string(),
+                Value::from(string_field(node, "id").unwrap_or_else(|| {
+                    let turn_id =
+                        string_field(turn, "id").unwrap_or_else(|| format!("turn-{index}"));
+                    format!("{turn_id}-reasoning-{reasoning_index}")
+                })),
+            );
+            row.insert("role".to_string(), Value::from("assistant"));
+            row.insert("content".to_string(), Value::from(reasoning_content));
+            row.insert(
+                "timestamp".to_string(),
+                Value::from(base_timestamp + reasoning_rows),
+            );
+            row.insert("metadata".to_string(), metadata_from_node(node));
+            row.insert("render_kind".to_string(), Value::from(render_kind));
+            row.insert("xml_kind".to_string(), Value::from("none"));
+            rows.push(Value::Object(row));
+            reasoning_rows += 1;
+        }
         if !text.is_empty() && !is_tool_call_placeholder_text(&text) {
             let mut row = Map::new();
             row.insert(
@@ -418,7 +444,10 @@ fn project_chat_rows(pact_tree: &Value) -> Vec<Value> {
             );
             row.insert("role".to_string(), Value::from(role.clone()));
             row.insert("content".to_string(), Value::from(text));
-            row.insert("timestamp".to_string(), Value::from(base_timestamp));
+            row.insert(
+                "timestamp".to_string(),
+                Value::from(base_timestamp + reasoning_rows),
+            );
             row.insert("metadata".to_string(), metadata_from_node(turn));
             rows.push(Value::Object(row));
         }
@@ -688,6 +717,17 @@ fn visible_anchor_counts_by_turn(pact_tree: &Value) -> (AnchorMap, AnchorMap) {
         let role = turn_role(turn).to_lowercase();
         if role == "user" || role == "assistant" {
             let text = extract_turn_text(turn);
+            for (reasoning_index, node) in reasoning_nodes(turn).iter().enumerate() {
+                if render_reasoning_node(node).is_none() {
+                    continue;
+                }
+                visible_count += 1;
+                last_visible_id = Some(string_field(node, "id").unwrap_or_else(|| {
+                    let turn_id =
+                        string_field(turn, "id").unwrap_or_else(|| format!("turn-{index}"));
+                    format!("{turn_id}-reasoning-{reasoning_index}")
+                }));
+            }
             if !text.is_empty() && !is_tool_call_placeholder_text(&text) {
                 visible_count += 1;
                 last_visible_id =
@@ -719,6 +759,12 @@ fn turn_has_visible_message(turn: &Value) -> bool {
     }
     let text = extract_turn_text(turn);
     if !text.is_empty() && !is_tool_call_placeholder_text(&text) {
+        return true;
+    }
+    if reasoning_nodes(turn)
+        .iter()
+        .any(|node| render_reasoning_node(node).is_some())
+    {
         return true;
     }
     worker_visible_xml_nodes(turn)
@@ -830,8 +876,22 @@ fn is_worker_visible_xml_node(node: &Value) -> bool {
     kind == "internal_thought" || kind == "internal_thoughts" || kind == "notification"
 }
 
+fn is_reasoning_node(node: &Value) -> bool {
+    let node_type = node_type(node).unwrap_or_default();
+    if node_type == "reasoning_content" || node_type == "reasoning" {
+        return true;
+    }
+    let kind = node
+        .get("metadata")
+        .and_then(Value::as_object)
+        .and_then(|metadata| metadata.get("kind").or_else(|| metadata.get("type")))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    kind == "reasoning_content" || kind == "reasoning"
+}
+
 fn extract_node_text(node: &Value) -> String {
-    if !node.is_object() || is_tool_or_host_operation_node(node) {
+    if !node.is_object() || is_tool_or_host_operation_node(node) || is_reasoning_node(node) {
         return String::new();
     }
     if let Some(content) = node.get("content").and_then(Value::as_str) {
@@ -864,7 +924,10 @@ fn extract_turn_text(turn: &Value) -> String {
             return String::new();
         }
         let is_root = (node as *const Value as usize) == root_id;
-        if is_tool_or_host_operation_node(node) || (!is_root && is_worker_visible_xml_node(node)) {
+        if is_tool_or_host_operation_node(node)
+            || is_reasoning_node(node)
+            || (!is_root && is_worker_visible_xml_node(node))
+        {
             return String::new();
         }
         if let Some(content) = node.get("content").and_then(Value::as_str) {
@@ -882,6 +945,26 @@ fn extract_turn_text(turn: &Value) -> String {
     }
 
     visit(turn, turn as *const Value as usize)
+}
+
+fn reasoning_nodes(turn: &Value) -> Vec<Value> {
+    fn visit(node: &Value, root_id: usize, out: &mut Vec<Value>) {
+        if !node.is_object() || is_tool_or_host_operation_node(node) {
+            return;
+        }
+        let is_root = (node as *const Value as usize) == root_id;
+        if !is_root && is_reasoning_node(node) {
+            out.push(node.clone());
+            return;
+        }
+        for child in pact_child_nodes(node) {
+            visit(child, root_id, out);
+        }
+    }
+
+    let mut nodes = Vec::new();
+    visit(turn, turn as *const Value as usize, &mut nodes);
+    nodes
 }
 
 fn worker_visible_xml_nodes(turn: &Value) -> Vec<Value> {
@@ -902,6 +985,41 @@ fn worker_visible_xml_nodes(turn: &Value) -> Vec<Value> {
     let mut nodes = Vec::new();
     visit(turn, turn as *const Value as usize, &mut nodes);
     nodes
+}
+
+fn reasoning_visibility(node: &Value) -> String {
+    for container_key in ["attrs", "metadata"] {
+        if let Some(value) = node
+            .get(container_key)
+            .and_then(Value::as_object)
+            .and_then(|container| container.get("visibility"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            return value.to_string();
+        }
+    }
+    node.get("visibility")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("displayable")
+        .to_string()
+}
+
+fn render_reasoning_node(node: &Value) -> Option<(String, &'static str)> {
+    if !is_reasoning_node(node) {
+        return None;
+    }
+    if reasoning_visibility(node) == "opaque" {
+        return Some(("opaque".to_string(), "provider_reasoning_opaque"));
+    }
+    let content = node.get("content").and_then(Value::as_str)?;
+    if content.trim().is_empty() {
+        return None;
+    }
+    Some((content.to_string(), "provider_reasoning"))
 }
 
 fn render_worker_visible_xml_node(node: &Value) -> Option<(String, &'static str, &'static str)> {
@@ -1016,4 +1134,3 @@ fn collect_result_nodes(
         collect_result_nodes(child, by_tool_call_id, by_parent_id);
     }
 }
-

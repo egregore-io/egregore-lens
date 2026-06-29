@@ -165,7 +165,7 @@ export function ChatSurface({
           aria-busy="true"
         />
       )}
-      {chatHydrationStatus === "pact" ? (
+      {chatHydrationStatus === "pact" && !isEmptyDraft ? (
         <div className="lens-chat-shell-hydration-layer">
           <div className="lens-chat-shell-hydration-pill u-row u-gap-2">
             <Loader2 className="lens-chat-shell-hydration-spinner" />

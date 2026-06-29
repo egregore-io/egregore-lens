@@ -87,6 +87,11 @@ def _resolve_snapshot_path(
         trace_head, trace_head_path = _read_trace_head(session_id, sessions_root, meta)
         if trace_head:
             return trace_head_path, "trace_head", warnings
+        # egregore-v2 sessions write NO trace head; the session-bound pact file is
+        # the canonical store. Resolve to it directly.
+        session_pact = sessions_root / session_id / "pact" / "session.pact"
+        if session_pact.exists():
+            return session_pact, "session_pact", warnings
 
     warnings.append(
         "Historical recursive snapshot artifacts are disabled; use transaction traces."

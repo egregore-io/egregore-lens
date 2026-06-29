@@ -32,6 +32,7 @@ __pycache__/
 /.claude/
 /data/
 graphify-out/
+.worktrees/
 
 # Runtime/debug payload captures
 raw_req_*
@@ -52,3 +53,11 @@ wishlist.md
 
 # Local Claude/agent session transcript dumps (keep on disk, never track)
 /documents/Fable/
+
+# Local planning / review artifacts
+/docs/plans/copilotkit-subtractive-chat/
+/docs/superpowers/plans/2026-06-16-copilotkit-subtractive-chat-implementation.md
+/docs/ui-screenshots/context-explorer-current.png
+/docs/ui-screenshots/context-explorer-fixed.png
+/logs-panel-v1*.png
+/skills-lock.json

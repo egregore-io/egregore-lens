@@ -162,7 +162,9 @@ fn pact_child_nodes(node: &Value) -> Vec<&Value> {
 }
 
 fn node_type(node: &Value) -> Option<String> {
-    string_field(node, "nodeType").or_else(|| string_field(node, "type"))
+    string_field(node, "nodeType")
+        .or_else(|| string_field(node, "componentType"))
+        .or_else(|| string_field(node, "type"))
 }
 
 fn string_field(node: &Value, key: &str) -> Option<String> {

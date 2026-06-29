@@ -21,9 +21,8 @@ pub fn projection_from_file(
     let is_binary_pact = path_ref.extension().and_then(|ext| ext.to_str()) == Some("pact");
     let mut storage_meta = None;
     let value = if is_binary_pact {
-        let projected =
-            pact::file_format::file_projection_json(path_ref, None, None, 4096, None, None)
-                .map_err(|e| format!("failed to project Pact file: {e}"))?;
+        let projected = pact::file_format::file_project_head_json(path_ref)
+            .map_err(|e| format!("failed to project Pact file head: {e}"))?;
         storage_meta = pact::file_format::file_fast_open_summary_json(path_ref)
             .ok()
             .and_then(|raw| serde_json::from_str::<Value>(&raw).ok());

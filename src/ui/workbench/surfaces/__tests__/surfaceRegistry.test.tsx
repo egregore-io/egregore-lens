@@ -46,6 +46,7 @@ test("default native surfaces register and resolve", () => {
   assert.ok(hasSurfaceContribution("explorer"));
   assert.ok(hasSurfaceContribution("context"));
   assert.ok(hasSurfaceContribution("shell"));
+  assert.ok(hasSurfaceContribution("logs"));
   assert.ok(listSurfaceContributions().length >= 6);
 
   const chat = getSurfaceContribution("chat");
@@ -59,6 +60,7 @@ test("native surface contributions expose correct default regions", () => {
   assert.equal(getSurfaceContribution("explorer")?.defaultRegion, "right");
   assert.equal(getSurfaceContribution("context")?.defaultRegion, "right");
   assert.equal(getSurfaceContribution("shell")?.defaultRegion, "bottom");
+  assert.equal(getSurfaceContribution("logs")?.defaultRegion, "bottom");
 });
 
 test("surface bridge preserves surface identity while resolving real pane contributions", () => {

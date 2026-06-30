@@ -19,7 +19,6 @@ dependencies = [
     # silently disappear from the dropdown on next launch.
     "egregore-claude-code",
     "egregore-codex",
-    "egregore-opencode",
     "egregore-gemini-cli",
 ]
 
@@ -41,5 +40,4 @@ egregore = { path = "../../egregore-v2", editable = true }
 pactree = { path = "../../pactree-py", editable = true }
 egregore-claude-code = { path = "../../egregore-v2/egregore/providers/claude-code", editable = true }
 egregore-codex = { path = "../../egregore-v2/egregore/providers/codex", editable = true }
-egregore-opencode = { path = "../../egregore-v2/egregore/providers/opencode", editable = true }
 egregore-gemini-cli = { path = "../../egregore-v2/egregore/providers/gemini-cli", editable = true }

@@ -3,6 +3,7 @@ import {
   FileDiff,
   MessageSquarePlus,
   NotebookPen,
+  ScrollText,
   SquareTerminal,
 } from "lucide-react";
 import type {
@@ -18,6 +19,7 @@ import "./new-pane-picker.css";
 const PICKER_TESTIDS: Partial<Record<SurfaceKind, string>> = {
   explorer: "newpane-files",
   events: "newpane-notes",
+  logs: "newpane-logs",
 };
 
 const PICKER_OPTIONS: Array<{
@@ -54,6 +56,13 @@ const PICKER_OPTIONS: Array<{
     label: "Notes",
     hint: "Open the session notes",
     Icon: NotebookPen,
+  },
+  {
+    kind: "logs",
+    title: "Logs",
+    label: "Logs",
+    hint: "Inspect Lens logs",
+    Icon: ScrollText,
   },
 ];
 

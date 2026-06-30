@@ -1,4 +1,4 @@
-import { FileJson2, Menu, Minus, Square, X } from "lucide-react";
+import { FileJson2, Menu, Minus, ScrollText, Square, X } from "lucide-react";
 import {
   Button,
   DropdownMenu,
@@ -80,6 +80,14 @@ export function TitleBar({
       title: "Context Explorer",
     });
   };
+  const openLogs = () => {
+    layout.openSurface({
+      kind: "logs",
+      placement: "split",
+      regionAffinity: "bottom",
+      title: "Logs",
+    });
+  };
 
   return (
     <div
@@ -116,6 +124,10 @@ export function TitleBar({
           >
             <FileJson2 className="lens-shell-glyph-md" />
             Context Explorer Window
+          </DropdownMenuItem>
+          <DropdownMenuItem onSelect={openLogs}>
+            <ScrollText className="lens-shell-glyph-md" />
+            Logs
           </DropdownMenuItem>
           <DropdownMenuSeparator />
           <DropdownMenuItem onSelect={toggleRail}>

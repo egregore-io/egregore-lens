@@ -1,0 +1,324 @@
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from lens.appspace import CACHE_ROOT, LENS_EGREGORE_ROOT, LOGS_ROOT, SESSIONS_ROOT
+from lens.context_artifact_reader import lens_ui_projection_from_artifacts
+from lens.domains.logs.core.ingest import chunk_lines
+from lens.domains.logs.core.records import LogParseContext, ParsedLogLine
+from lens.domains.logs.core.registry import LogSourceRegistry
+from lens.domains.logs.egregore.source import egregore_source
+from lens.domains.logs.egregore_lens.source import egregore_lens_source
+from lens.domains.logs.pact.parser import session_pact_projection_lines
+from lens.domains.logs.pact.source import pact_source
+from lens.log_bridge import install_frontend_log_handler
+from lens.runtime.command import CommandService, register_command
+from lens.schemas import (
+    LogColumnFilters,
+    LogFacetArgs,
+    LogFacetResult,
+    LogIngestArgs,
+    LogIngestResult,
+    LogLineRecord,
+    LogSearchArgs,
+    LogSearchResult,
+    LogSemanticSearchArgs,
+    LogSemanticSearchResult,
+    LogSourceInfo,
+    LogSourcesResult,
+    LogWindowArgs,
+    LogWindowResult,
+)
+from lens.stores.log_index import LogIndexStore
+
+if TYPE_CHECKING:
+    from pytauri import AppHandle
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+class LogsService(CommandService):
+    name = "logs"
+    SESSION_PACT_SOURCE = "session_pact"
+
+    def __init__(
+        self,
+        *,
+        logs_root: Path = LOGS_ROOT,
+        cache_root: Path = CACHE_ROOT,
+        egregore_root: Path = LENS_EGREGORE_ROOT,
+        sessions_root: Path = SESSIONS_ROOT,
+        store: LogIndexStore | None = None,
+    ) -> None:
+        self.logs_root = logs_root
+        self.cache_root = cache_root
+        self.egregore_root = egregore_root
+        self.sessions_root = sessions_root
+        self._store = store or LogIndexStore(cache_root / "logs.sqlite3")
+        self._registry = LogSourceRegistry(
+            [
+                egregore_source(self.egregore_root),
+                egregore_lens_source(self.logs_root),
+                pact_source(),
+            ]
+        )
+
+    def _sources(self) -> list[LogSourceInfo]:
+        return [
+            source.info()
+            for source in self._registry.sources()
+        ] + [
+            LogSourceInfo(
+                id="renderer",
+                label="Renderer console",
+                kind="live",
+                available=False,
+                live=True,
+                error="renderer log file is not available",
+            ),
+            LogSourceInfo(
+                id="python_bridge",
+                label="Python bridge",
+                kind="live",
+                available=False,
+                live=True,
+                error="bridge log file is not available",
+            ),
+        ]
+
+    def _read_source_lines(
+        self,
+        source: LogSourceInfo,
+        max_bytes: int,
+    ) -> list[LogLineRecord]:
+        if not source.path:
+            return []
+        path = Path(source.path)
+        if not path.is_file():
+            return []
+        size = path.stat().st_size
+        start = max(0, size - max_bytes)
+        lines: list[LogLineRecord] = []
+        parser = self._registry.parser_for(source.id)
+        with path.open("rb") as handle:
+            handle.seek(start)
+            if start:
+                handle.readline()
+            byte_offset = handle.tell()
+            line_number = 1
+            for raw_bytes in handle:
+                raw = raw_bytes.decode("utf-8", "replace").rstrip("\n")
+                parsed = parser(
+                    LogParseContext(
+                        source_id=source.id,
+                        source_path=str(path),
+                        line_number=line_number,
+                        byte_offset=byte_offset,
+                        seen_at=_now_iso(),
+                    ),
+                    raw,
+                )
+                lines.append(_to_schema_line(parsed))
+                byte_offset = handle.tell()
+                line_number += 1
+        return lines
+
+    @register_command
+    async def sources(self, app_handle: "AppHandle") -> LogSourcesResult:
+        install_frontend_log_handler(app_handle)
+        return LogSourcesResult(
+            sources=self._sources(),
+            capabilities=self._store.capabilities_dto(),
+        )
+
+    @register_command
+    async def ingest(
+        self,
+        body: LogIngestArgs,
+        app_handle: "AppHandle",
+    ) -> LogIngestResult:
+        install_frontend_log_handler(app_handle)
+        total_lines = 0
+        total_chunks = 0
+        errors: list[str] = []
+        requested_source = _canonical_source_id(body.source)
+        for source in self._sources():
+            if requested_source != "all" and source.id != requested_source:
+                continue
+            if (
+                source.id == self.SESSION_PACT_SOURCE
+                and requested_source == "all"
+                and not body.include_session_pact
+            ):
+                continue
+            if not source.available:
+                continue
+            try:
+                if source.id == self.SESSION_PACT_SOURCE:
+                    lines = self._read_session_pact_lines(body.session_id)
+                    if body.session_id:
+                        self._store.delete_lines(
+                            source_id=source.id,
+                            session_id=str(body.session_id),
+                        )
+                else:
+                    lines = self._read_source_lines(source, body.max_bytes)
+                result = self._store.ingest_lines(source.id, lines, chunk_lines(lines))
+                total_lines += result.indexed_lines
+                total_chunks += result.indexed_chunks
+                if source.id != self.SESSION_PACT_SOURCE:
+                    repaired = self._repair_indexed_source(source)
+                    if repaired:
+                        repair_result = self._store.ingest_lines(
+                            source.id,
+                            repaired,
+                            chunk_lines(repaired),
+                        )
+                        total_lines += repair_result.indexed_lines
+                        total_chunks += repair_result.indexed_chunks
+            except Exception as exc:
+                errors.append(f"{source.id}: {exc}")
+        try:
+            if self._store.capabilities().semantic_available:
+                self._store.embed_pending_chunks(limit=max(100, total_chunks))
+        except Exception as exc:
+            errors.append(f"embedding: {exc}")
+        return LogIngestResult(
+            indexed_lines=total_lines,
+            indexed_chunks=total_chunks,
+            errors=errors,
+            capabilities=self._store.capabilities_dto(),
+        )
+
+    @register_command
+    async def search(
+        self,
+        body: LogSearchArgs,
+        app_handle: "AppHandle",
+    ) -> LogSearchResult:
+        install_frontend_log_handler(app_handle)
+        return self._store.search(
+            pattern=body.pattern,
+            flags=body.flags,
+            scope=body.scope,
+            session_id=body.session_id,
+            source=_canonical_source_id(body.source),
+            limit=body.limit,
+            filters=_filters_to_store(body.filters),
+        )
+
+    @register_command
+    async def semantic_search(
+        self,
+        body: LogSemanticSearchArgs,
+        app_handle: "AppHandle",
+    ) -> LogSemanticSearchResult:
+        install_frontend_log_handler(app_handle)
+        return self._store.semantic_search(
+            query=body.query,
+            scope=body.scope,
+            session_id=body.session_id,
+            source=_canonical_source_id(body.source),
+            limit=body.limit,
+            filters=_filters_to_store(body.filters),
+        )
+
+    @register_command
+    async def facets(
+        self,
+        body: LogFacetArgs,
+        app_handle: "AppHandle",
+    ) -> LogFacetResult:
+        install_frontend_log_handler(app_handle)
+        return self._store.facets(
+            scope=body.scope,
+            session_id=body.session_id,
+            source=_canonical_source_id(body.source),
+        )
+
+    @register_command
+    async def window(
+        self,
+        body: LogWindowArgs,
+        app_handle: "AppHandle",
+    ) -> LogWindowResult:
+        install_frontend_log_handler(app_handle)
+        return self._store.window(
+            source_id=_canonical_source_id(body.source_id),
+            line_number=body.line_number,
+            before=body.before,
+            after=body.after,
+            scope=body.scope,
+            session_id=body.session_id,
+        )
+
+    def _read_session_pact_lines(self, session_id: str | None) -> list[LogLineRecord]:
+        if not session_id:
+            return []
+        projection = lens_ui_projection_from_artifacts(
+            str(session_id),
+            sessions_root=self.sessions_root,
+            row_source="pact",
+        )
+        if not isinstance(projection, dict):
+            return []
+        head = projection.get("head") if isinstance(projection.get("head"), dict) else {}
+        pact_path = head.get("pact_path") if isinstance(head, dict) else None
+        parsed_rows = session_pact_projection_lines(
+            source_id=self.SESSION_PACT_SOURCE,
+            source_path=str(pact_path) if pact_path else None,
+            session_id=str(session_id),
+            projection=projection,
+        )
+        return [_to_schema_line(line) for line in parsed_rows]
+
+    def _repair_indexed_source(self, source: LogSourceInfo) -> list[LogLineRecord]:
+        stale_reader = getattr(self._store, "lines_needing_parse_repair", None)
+        if stale_reader is None:
+            return []
+        parser = self._registry.parser_for(source.id)
+        repaired: list[LogLineRecord] = []
+        for stale in stale_reader(source.id):
+            parsed = parser(
+                LogParseContext(
+                    source_id=source.id,
+                    source_path=stale.source_path or source.path,
+                    line_number=stale.line_number,
+                    byte_offset=stale.byte_offset,
+                    seen_at=stale.seen_at,
+                ),
+                stale.raw,
+            )
+            repaired.append(_to_schema_line(parsed))
+        return repaired
+
+
+def _to_schema_line(line: ParsedLogLine) -> LogLineRecord:
+    schema_fields = getattr(LogLineRecord, "model_fields", None) or getattr(
+        LogLineRecord,
+        "__fields__",
+        {},
+    )
+    return LogLineRecord(
+        **{key: value for key, value in line.__dict__.items() if key in schema_fields}
+    )
+
+
+def _canonical_source_id(source_id: str) -> str:
+    return "egregore-lens" if source_id == "lens" else source_id
+
+
+def _filters_to_store(filters: LogColumnFilters | None) -> dict[str, object] | None:
+    if filters is None:
+        return None
+    data = filters.model_dump() if hasattr(filters, "model_dump") else filters.dict()
+    data["sources"] = [
+        _canonical_source_id(str(source_id))
+        for source_id in data.get("sources") or []
+        if str(source_id)
+    ]
+    return data

@@ -1,0 +1,150 @@
+from __future__ import annotations
+
+from pydantic import BaseModel, Field
+
+
+class LogIndexCapabilitiesDto(BaseModel):
+    driver_available: bool
+    vector_available: bool
+    semantic_available: bool
+    reason: str | None = None
+
+
+class LogSourceInfo(BaseModel):
+    id: str
+    label: str
+    path: str | None = None
+    kind: str
+    available: bool
+    live: bool = False
+    error: str | None = None
+
+
+class LogSourcesResult(BaseModel):
+    sources: list[LogSourceInfo]
+    capabilities: LogIndexCapabilitiesDto
+
+
+class LogLineRecord(BaseModel):
+    id: str
+    source_id: str
+    source_path: str | None = None
+    line_number: int | None = None
+    byte_offset: int | None = None
+    raw: str
+    raw_hash: str
+    content_hash: str | None = None
+    message: str
+    level: str | None = None
+    component: str | None = None
+    logger: str | None = None
+    session_id: str | None = None
+    task_id: str | None = None
+    timestamp_text: str | None = None
+    timestamp_sort: str | None = None
+    sent_at: str | None = None
+    seen_at: str
+
+
+class LogChunkRecord(BaseModel):
+    id: str
+    session_id: str | None = None
+    source_id: str
+    start_line_id: str
+    end_line_id: str
+    text: str
+    redaction_version: int = 1
+    embedding_model: str | None = None
+    embedded_at: str | None = None
+
+
+class LogIngestArgs(BaseModel):
+    source: str = "all"
+    max_bytes: int = Field(default=1_000_000, ge=4096, le=20_000_000)
+    session_id: str | None = None
+    include_session_pact: bool = True
+
+
+class LogIngestResult(BaseModel):
+    indexed_lines: int
+    indexed_chunks: int
+    errors: list[str] = []
+    capabilities: LogIndexCapabilitiesDto
+
+
+class LogColumnFilters(BaseModel):
+    sources: list[str] = []
+    levels: list[str] = []
+    components: list[str] = []
+    time_from: str | None = None
+    time_to: str | None = None
+
+
+class LogFacetArgs(BaseModel):
+    session_id: str | None = None
+    source: str = "all"
+    scope: str = "current_session"
+
+
+class LogFacetResult(BaseModel):
+    sources: list[str] = []
+    levels: list[str] = []
+    components: list[str] = []
+    min_time: str | None = None
+    max_time: str | None = None
+
+
+class LogSearchArgs(BaseModel):
+    pattern: str = ""
+    flags: str = ""
+    scope: str = "current_session"
+    session_id: str | None = None
+    source: str = "all"
+    since: str | None = None
+    limit: int = Field(default=200, ge=1, le=1000)
+    filters: LogColumnFilters | None = None
+
+
+class LogSearchResult(BaseModel):
+    lines: list[LogLineRecord] = []
+    truncated: bool = False
+    error: str | None = None
+    capabilities: LogIndexCapabilitiesDto | None = None
+    fallback_scope: str | None = None
+
+
+class LogSemanticSearchArgs(BaseModel):
+    query: str
+    scope: str = "current_session"
+    session_id: str | None = None
+    source: str = "all"
+    limit: int = Field(default=25, ge=1, le=100)
+    filters: LogColumnFilters | None = None
+
+
+class LogSemanticSearchHit(BaseModel):
+    chunk: LogChunkRecord
+    lines: list[LogLineRecord]
+    distance: float
+
+
+class LogSemanticSearchResult(BaseModel):
+    hits: list[LogSemanticSearchHit] = []
+    unavailable_reason: str | None = None
+    capabilities: LogIndexCapabilitiesDto
+    fallback_scope: str | None = None
+
+
+class LogWindowArgs(BaseModel):
+    source_id: str
+    line_number: int
+    before: int = Field(default=40, ge=0, le=500)
+    after: int = Field(default=40, ge=0, le=500)
+    scope: str = "current_session"
+    session_id: str | None = None
+
+
+class LogWindowResult(BaseModel):
+    lines: list[LogLineRecord] = []
+    error: str | None = None
+    fallback_scope: str | None = None

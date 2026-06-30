@@ -1412,3 +1412,197 @@ export async function openThemesFolder(): Promise<string> {
   );
   return result.path;
 }
+
+// ---------------------------------------------------------------------------
+// Runtime logs
+// ---------------------------------------------------------------------------
+
+export interface LogIndexCapabilities {
+  driver_available: boolean;
+  vector_available: boolean;
+  semantic_available: boolean;
+  reason?: string | null;
+}
+
+export interface LogSourceInfo {
+  id: string;
+  label: string;
+  path?: string | null;
+  kind: string;
+  available: boolean;
+  live: boolean;
+  error?: string | null;
+}
+
+export interface RuntimeLogLine {
+  id: string;
+  source_id: string;
+  source_path?: string | null;
+  line_number?: number | null;
+  byte_offset?: number | null;
+  raw: string;
+  raw_hash: string;
+  content_hash?: string | null;
+  message: string;
+  level?: string | null;
+  component?: string | null;
+  logger?: string | null;
+  session_id?: string | null;
+  task_id?: string | null;
+  timestamp_text?: string | null;
+  timestamp_sort?: string | null;
+  sent_at?: string | null;
+  seen_at: string;
+}
+
+export interface RuntimeLogChunk {
+  id: string;
+  session_id?: string | null;
+  source_id: string;
+  start_line_id: string;
+  end_line_id: string;
+  text: string;
+  redaction_version: number;
+  embedding_model?: string | null;
+  embedded_at?: string | null;
+}
+
+export interface RuntimeLogSourcesResult {
+  sources: LogSourceInfo[];
+  capabilities: LogIndexCapabilities;
+}
+
+export interface RuntimeLogIngestInput {
+  source?: string | null;
+  max_bytes?: number | null;
+  session_id?: string | null;
+  include_session_pact?: boolean | null;
+}
+
+export interface RuntimeLogIngestResult {
+  indexed_lines: number;
+  indexed_chunks: number;
+  capabilities: LogIndexCapabilities;
+  errors: string[];
+}
+
+export interface RuntimeLogColumnFilters {
+  sources?: string[];
+  levels?: string[];
+  components?: string[];
+  time_from?: string | null;
+  time_to?: string | null;
+}
+
+export interface RuntimeLogSearchInput {
+  pattern: string;
+  flags?: string;
+  scope?: string | null;
+  source?: string | null;
+  session_id?: string | null;
+  since?: string | null;
+  limit?: number;
+  filters?: RuntimeLogColumnFilters | null;
+}
+
+export interface RuntimeLogSearchResult {
+  lines: RuntimeLogLine[];
+  truncated: boolean;
+  error?: string | null;
+  capabilities?: LogIndexCapabilities | null;
+  fallback_scope?: string | null;
+}
+
+export interface RuntimeLogSemanticSearchInput {
+  query: string;
+  scope?: string | null;
+  source?: string | null;
+  session_id?: string | null;
+  limit?: number;
+  filters?: RuntimeLogColumnFilters | null;
+}
+
+export interface RuntimeLogSemanticSearchHit {
+  chunk: RuntimeLogChunk;
+  lines: RuntimeLogLine[];
+  distance: number;
+}
+
+export interface RuntimeLogSemanticSearchResult {
+  hits: RuntimeLogSemanticSearchHit[];
+  capabilities: LogIndexCapabilities;
+  unavailable_reason?: string | null;
+  fallback_scope?: string | null;
+}
+
+export interface RuntimeLogWindowInput {
+  source_id: string;
+  line_number: number;
+  scope?: string;
+  session_id?: string | null;
+  before?: number;
+  after?: number;
+}
+
+export interface RuntimeLogWindowResult {
+  lines: RuntimeLogLine[];
+  error?: string | null;
+  fallback_scope?: string | null;
+}
+
+export interface RuntimeLogFacetInput {
+  session_id?: string | null;
+  source?: string | null;
+  scope?: string | null;
+}
+
+export interface RuntimeLogFacetResult {
+  sources: string[];
+  levels: string[];
+  components: string[];
+  min_time?: string | null;
+  max_time?: string | null;
+}
+
+function stripNullish<T extends object>(input: T): Partial<T> {
+  return Object.fromEntries(
+    Object.entries(input).filter(([, value]) => value !== null && value !== undefined),
+  ) as Partial<T>;
+}
+
+export async function listLogSources(): Promise<RuntimeLogSourcesResult> {
+  return invokeBackend<RuntimeLogSourcesResult>("logs.sources", {});
+}
+
+export async function ingestLogs(
+  input: RuntimeLogIngestInput = {},
+): Promise<RuntimeLogIngestResult> {
+  return invokeBackend<RuntimeLogIngestResult>("logs.ingest", stripNullish(input));
+}
+
+export async function searchLogs(
+  input: RuntimeLogSearchInput,
+): Promise<RuntimeLogSearchResult> {
+  return invokeBackend<RuntimeLogSearchResult>("logs.search", stripNullish(input));
+}
+
+export async function semanticSearchLogs(
+  input: RuntimeLogSemanticSearchInput,
+): Promise<RuntimeLogSemanticSearchResult> {
+  return invokeBackend<RuntimeLogSemanticSearchResult>(
+    "logs.semantic_search",
+    stripNullish(input),
+  );
+}
+
+export async function facetsLogs(
+  input: RuntimeLogFacetInput = {},
+): Promise<RuntimeLogFacetResult> {
+  return invokeBackend<RuntimeLogFacetResult>("logs.facets", stripNullish(input));
+}
+
+export async function readLogWindow(
+  input: RuntimeLogWindowInput,
+): Promise<RuntimeLogWindowResult> {
+  return invokeBackend<RuntimeLogWindowResult>("logs.window", { ...input });
+}

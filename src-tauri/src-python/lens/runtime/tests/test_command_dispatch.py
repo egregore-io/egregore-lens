@@ -21,6 +21,7 @@ def test_resolve_wire_namespaced_bare_and_renamed():
     assert resolve_wire("new_session") == "sessions.new_session"           # unique bare method
     assert resolve_wire("list_scaffolds") == "scaffolds.list"              # migration rename alias
     assert resolve_wire("get_profile") == "profile.get"
+    assert resolve_wire("logs.search") == "logs.search"
 
 
 def test_resolve_wire_unknown_raises():

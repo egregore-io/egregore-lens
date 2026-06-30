@@ -77,6 +77,79 @@ function defaultThemes(): LensRuntimeContract["themes"] {
   } as unknown) as LensRuntimeContract["themes"];
 }
 
+function defaultLogs(): LensRuntimeContract["logs"] {
+  const capabilities = {
+    driver_available: true,
+    reason: "vector SQL unavailable: no such function: vector32",
+    semantic_available: false,
+    vector_available: false,
+  };
+  const line = {
+    id: "app-test-log-1",
+    level: "INFO",
+    line_number: 1,
+    logger: "egregore.core.agent.base",
+    message: "app test log index ready",
+    raw: "10:00:00.000 INFO egregore.core.agent.base: app test log index ready",
+    raw_hash: "app-test-log-hash",
+    seen_at: "2026-06-30T10:00:00Z",
+    sent_at: "10:00:00.000",
+    session_id: null,
+    source_id: "egregore",
+    source_path: "/tmp/egregore-debug.log",
+    task_id: null,
+  };
+  return ({
+    sources: async () => ({
+      capabilities,
+      sources: [
+        {
+          available: true,
+          id: "egregore",
+          kind: "file",
+          label: "Egregore debug",
+          live: false,
+          path: "/tmp/egregore-debug.log",
+        },
+        {
+          available: true,
+          id: "lens",
+          kind: "file",
+          label: "Current Lens log",
+          live: false,
+          path: "/tmp/lens.log",
+        },
+      ],
+    }),
+    ingest: async () => ({
+      capabilities,
+      errors: [],
+      indexed_chunks: 1,
+      indexed_lines: 1,
+    }),
+    search: async () => ({
+      capabilities,
+      error: null,
+      fallback_scope: "unscoped_legacy",
+      lines: [line],
+    }),
+    semanticSearch: async () => ({
+      capabilities,
+      fallback_scope: null,
+      hits: [],
+      unavailable_reason: "vector SQL unavailable: no such function: vector32",
+    }),
+    facets: async () => ({
+      components: ["egregore.core.agent.base"],
+      levels: ["INFO"],
+      max_time: "2026-06-30T10:00:00Z",
+      min_time: "2026-06-30T10:00:00Z",
+      sources: ["egregore"],
+    }),
+    window: async () => ({ fallback_scope: null, lines: [line] }),
+  } as unknown) as LensRuntimeContract["logs"];
+}
+
 export interface AppTestRuntimeOverrides {
   sessions?: Partial<LensRuntimeContract["sessions"]>;
   profiles?: Partial<LensRuntimeContract["profiles"]>;
@@ -85,6 +158,7 @@ export interface AppTestRuntimeOverrides {
   projects?: Partial<LensRuntimeContract["projects"]>;
   actionItems?: Partial<LensRuntimeContract["actionItems"]>;
   themes?: Partial<LensRuntimeContract["themes"]>;
+  logs?: Partial<LensRuntimeContract["logs"]>;
 }
 
 export function createAppTestRuntime(
@@ -99,5 +173,6 @@ export function createAppTestRuntime(
     projects: { ...defaultProjects(), ...(overrides.projects ?? {}) },
     actionItems: { ...defaultActionItems(), ...(overrides.actionItems ?? {}) },
     themes: { ...defaultThemes(), ...(overrides.themes ?? {}) },
+    logs: { ...defaultLogs(), ...(overrides.logs ?? {}) },
   });
 }

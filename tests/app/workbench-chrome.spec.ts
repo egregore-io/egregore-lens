@@ -48,6 +48,35 @@ test("File menu trigger opens dropdown and Hide sidebar item toggles the rail", 
   await expect(page.locator(".lens-tiled-rail")).toHaveCount(0);
 });
 
+test("File menu opens Logs in the workbench", async ({ page }) => {
+  await gotoApp(page);
+
+  await page.getByTestId("titlebar-file-menu").click();
+  const logsItem = page.getByRole("menuitem", { name: "Logs" });
+  await expect(logsItem).toBeVisible();
+  await logsItem.click();
+
+  await expect(page.locator('[data-surface-kind="logs"]')).toBeVisible();
+  await expect(page.getByText("app test log index ready")).toBeVisible();
+  await expect(page.getByText(/pyturso is not installed/i)).toHaveCount(0);
+
+  const messageSize = await page
+    .locator(".lens-logs-line-message")
+    .first()
+    .evaluate((element) => Number.parseFloat(getComputedStyle(element).fontSize));
+  expect(messageSize).toBeGreaterThanOrEqual(13);
+
+  const levelColor = await page
+    .locator(".lens-logs-line-level")
+    .first()
+    .evaluate((element) => getComputedStyle(element).color);
+  const messageColor = await page
+    .locator(".lens-logs-line-message")
+    .first()
+    .evaluate((element) => getComputedStyle(element).color);
+  expect(levelColor).not.toBe(messageColor);
+});
+
 test("New-pane picker converts a picker surface to explorer", async ({
   page,
 }) => {

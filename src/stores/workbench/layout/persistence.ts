@@ -119,9 +119,14 @@ function normalizePersistedLayout(
     surfaces,
     right.activeSurfaceId,
   );
+  const bottom = normalizeLegacyOpenShellBottom(
+    state.regions.bottom,
+    surfaces,
+  );
   const surfacesChanged = surfaces !== state.surfaces;
   const treeChanged = tree !== right.tree;
-  if (!surfacesChanged && !treeChanged) return state;
+  const bottomChanged = bottom !== state.regions.bottom;
+  if (!surfacesChanged && !treeChanged && !bottomChanged) return state;
 
   const nextRight =
     treeChanged
@@ -132,12 +137,21 @@ function normalizePersistedLayout(
             tree?.type === "leaf" ? tree.surfaceId : right.activeSurfaceId,
         }
       : right;
+  const activeRegionId =
+    bottomChanged && state.activeRegionId === "bottom" ? "main" : state.activeRegionId;
+  const activeSurfaceId =
+    bottomChanged && state.activeRegionId === "bottom"
+      ? state.regions.main.activeSurfaceId ?? state.activeSurfaceId
+      : state.activeSurfaceId;
   return {
     ...state,
+    activeRegionId,
+    activeSurfaceId,
     surfaces,
     regions: {
       ...state.regions,
       right: nextRight,
+      bottom,
     },
   };
 }
@@ -192,5 +206,25 @@ function normalizeLegacyRightDefaultSplit(
     ...first,
     surfaceId: active,
     tabSurfaceIds: ids,
+  };
+}
+
+function normalizeLegacyOpenShellBottom(
+  bottom: RegionLayout,
+  surfaces: Record<string, SurfaceInstance>,
+): RegionLayout {
+  if (bottom.mode !== "open" || !bottom.tree) return bottom;
+  const bottomSurfaceIds = surfaceIdsInTree(bottom.tree);
+  if (bottomSurfaceIds.length === 0) return bottom;
+  const onlyShell = bottomSurfaceIds.every(
+    (surfaceId) => surfaces[surfaceId]?.kind === "shell",
+  );
+  if (!onlyShell) return bottom;
+  return {
+    ...bottom,
+    mode: "closed",
+    previousTree: bottom.tree,
+    tree: null,
+    activeSurfaceId: null,
   };
 }

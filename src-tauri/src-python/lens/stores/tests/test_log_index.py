@@ -261,6 +261,40 @@ def test_lines_needing_parse_repair_returns_only_stale_rows(
     assert rows[0].raw == raw
 
 
+def test_lines_needing_parse_repair_returns_rows_missing_agent_id(
+    monkeypatch,
+    tmp_path: Path,
+):
+    monkeypatch.setattr(log_index, "_import_turso", lambda: _FakeTurso())
+    store = LogIndexStore(tmp_path / "logs.turso")
+    raw = (
+        "2026-06-30 10:00:01,000 INFO lens.runtime: "
+        "session_id=s1 agent_id=a1 task_id=t1 bridge ready"
+    )
+    parsed = parse_log_line_for_test(
+        "lens",
+        "/tmp/lens.log",
+        1,
+        100,
+        raw,
+        seen_at="2026-06-30T10:00:09Z",
+    )
+    stale = parsed.model_copy(update={"agent_id": None})
+    fresh = parse_log_line_for_test(
+        "lens",
+        "/tmp/lens.log",
+        2,
+        200,
+        "2026-06-30 10:00:02,000 INFO lens.runtime: session_id=s1 already parsed",
+        seen_at="2026-06-30T10:00:09Z",
+    )
+    store.ingest_lines("lens", [stale, fresh], chunk_lines([stale, fresh]))
+
+    rows = store.lines_needing_parse_repair("lens")
+
+    assert [line.id for line in rows] == [stale.id]
+
+
 def test_search_dedupes_visible_rows_by_content_hash(monkeypatch, tmp_path: Path):
     monkeypatch.setattr(log_index, "_import_turso", lambda: _FakeTurso())
     store = LogIndexStore(tmp_path / "logs.turso")

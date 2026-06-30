@@ -129,6 +129,7 @@
 
 .lens-logs-table-head,
 .lens-logs-line,
+.lens-logs-line-detail-row,
 .lens-logs-semantic-head {
   display: grid;
   grid-template-columns: minmax(72px, 110px) 112px 72px minmax(140px, 220px) minmax(0, 1fr);
@@ -283,6 +284,7 @@
 .lens-logs-line {
   align-items: baseline;
   border-bottom: 1px solid color-mix(in srgb, var(--lens-border-subtle) 70%, transparent);
+  cursor: pointer;
   padding: 6px var(--lens-space-2);
   font-family: var(--lens-font-mono);
   font-size: var(--lens-logs-line-font-size);
@@ -291,6 +293,21 @@
 
 .lens-logs-line:hover {
   background: var(--lens-bg-hover);
+}
+
+.lens-logs-line:focus-visible {
+  outline: 1px solid var(--lens-focus-ring, var(--lens-border-strong));
+  outline-offset: -1px;
+}
+
+.lens-logs-line[data-expanded="true"] {
+  background: var(--lens-bg-secondary);
+}
+
+.lens-logs-line-detail-row {
+  border-bottom: 1px solid color-mix(in srgb, var(--lens-border-subtle) 70%, transparent);
+  padding: 0 var(--lens-space-2) 6px;
+  background: var(--lens-bg-secondary);
 }
 
 .lens-logs-line-error {
@@ -358,6 +375,38 @@
   overflow-wrap: anywhere;
   white-space: pre-wrap;
   color: var(--lens-text-readable, var(--lens-text-primary));
+}
+
+.lens-logs-line-detail {
+  grid-column: 1 / -1;
+  min-width: 0;
+  border-top: 1px solid var(--lens-border-subtle);
+  padding-top: var(--lens-space-2);
+}
+
+.lens-logs-line-detail-meta {
+  display: block;
+  margin-bottom: var(--lens-space-1);
+  color: var(--lens-text-muted);
+  font-size: var(--lens-logs-meta-font-size);
+  line-height: 1.4;
+  white-space: normal;
+}
+
+.lens-logs-line-raw {
+  max-height: 240px;
+  overflow: auto;
+  margin: 0;
+  border: 1px solid var(--lens-border-subtle);
+  border-radius: var(--lens-radius-sm);
+  background: var(--lens-surface-inset);
+  padding: var(--lens-space-2);
+  color: var(--lens-text-readable, var(--lens-text-primary));
+  font-family: var(--lens-font-mono);
+  font-size: var(--lens-logs-line-font-size);
+  line-height: 1.55;
+  overflow-wrap: normal;
+  white-space: pre-wrap;
 }
 
 .lens-logs-empty {

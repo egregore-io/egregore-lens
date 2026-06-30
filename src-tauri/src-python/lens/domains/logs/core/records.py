@@ -27,6 +27,7 @@ class ParsedLogLine:
     component: str | None
     logger: str | None
     session_id: str | None
+    agent_id: str | None
     task_id: str | None
     timestamp_text: str | None
     timestamp_sort: str | None

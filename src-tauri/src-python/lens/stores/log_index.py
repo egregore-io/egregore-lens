@@ -231,6 +231,7 @@ SCHEMA_STATEMENTS = [
         component TEXT,
         logger TEXT,
         session_id TEXT,
+        agent_id TEXT,
         task_id TEXT,
         timestamp_text TEXT,
         timestamp_sort TEXT,
@@ -348,6 +349,7 @@ class LogIndexStore:
             "ALTER TABLE log_lines ADD COLUMN component TEXT",
             "ALTER TABLE log_lines ADD COLUMN timestamp_text TEXT",
             "ALTER TABLE log_lines ADD COLUMN timestamp_sort TEXT",
+            "ALTER TABLE log_lines ADD COLUMN agent_id TEXT",
         ]:
             try:
                 conn.execute(statement)
@@ -440,9 +442,9 @@ class LogIndexStore:
                 INSERT INTO log_lines (
                     id, source_id, source_path, line_number, byte_offset, raw,
                     raw_hash, content_hash, message, level, component, logger,
-                    session_id, task_id, timestamp_text, timestamp_sort,
+                    session_id, agent_id, task_id, timestamp_text, timestamp_sort,
                     sent_at, seen_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
                     source_path=excluded.source_path,
                     byte_offset=excluded.byte_offset,
@@ -454,6 +456,7 @@ class LogIndexStore:
                     component=excluded.component,
                     logger=excluded.logger,
                     session_id=excluded.session_id,
+                    agent_id=excluded.agent_id,
                     task_id=excluded.task_id,
                     timestamp_text=excluded.timestamp_text,
                     timestamp_sort=excluded.timestamp_sort,
@@ -474,6 +477,7 @@ class LogIndexStore:
                     line.component,
                     line.logger,
                     line.session_id,
+                    line.agent_id,
                     line.task_id,
                     line.timestamp_text,
                     line.timestamp_sort,
@@ -575,6 +579,16 @@ class LogIndexStore:
                 OR timestamp_text IS NULL OR timestamp_text = ''
                 OR timestamp_sort IS NULL OR timestamp_sort = ''
                 OR message = raw
+                OR (
+                    agent_id IS NULL
+                    AND (
+                        raw LIKE '%agent_id=%'
+                        OR raw LIKE '%agentId=%'
+                        OR raw LIKE '%agent.id=%'
+                        OR raw LIKE '%Agent % initialized%'
+                        OR raw LIKE '%for agent %'
+                    )
+                )
             )
             ORDER BY seen_at DESC
             LIMIT ?

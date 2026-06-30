@@ -39,6 +39,7 @@ class LogLineRecord(BaseModel):
     component: str | None = None
     logger: str | None = None
     session_id: str | None = None
+    agent_id: str | None = None
     task_id: str | None = None
     timestamp_text: str | None = None
     timestamp_sort: str | None = None

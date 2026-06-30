@@ -960,26 +960,63 @@ function ColumnHeader({
 }
 
 function LogLineRow({ line }: { line: RuntimeLogLine }) {
+  const [expanded, setExpanded] = useState(false);
   const level = normalizeLevel(line.level);
+  const detailId = `lens-log-detail-${line.id.replace(/[^A-Za-z0-9_-]/g, "-")}`;
   const className =
     level === "error" ? "lens-logs-line lens-logs-line-error" : "lens-logs-line";
+  const toggle = () => setExpanded((current) => !current);
   return (
-    <div className={className} data-level={level} role="row">
-      <span className="lens-logs-line-source" role="gridcell">
-        {line.source_id}
-      </span>
-      <span className="lens-logs-line-time" role="gridcell">
-        {lineTime(line)}
-      </span>
-      <span className="lens-logs-line-level" data-level={level} role="gridcell">
-        {line.level ?? "LOG"}
-      </span>
-      <span className="lens-logs-line-component" role="gridcell">
-        {line.component ?? line.logger ?? "-"}
-      </span>
-      <span className="lens-logs-line-message" role="gridcell">
-        {line.message}
-      </span>
+    <div className="lens-logs-line-group" role="rowgroup">
+      <div
+        aria-controls={detailId}
+        aria-expanded={expanded}
+        className={className}
+        data-expanded={expanded ? "true" : "false"}
+        data-level={level}
+        onClick={toggle}
+        onKeyDown={(event) => {
+          if (event.key !== "Enter" && event.key !== " ") return;
+          event.preventDefault();
+          toggle();
+        }}
+        role="row"
+        tabIndex={0}
+        title={expanded ? "Collapse log row" : "Expand log row"}
+      >
+        <span className="lens-logs-line-source" role="gridcell">
+          {line.source_id}
+        </span>
+        <span className="lens-logs-line-time" role="gridcell">
+          {lineTime(line)}
+        </span>
+        <span className="lens-logs-line-level" data-level={level} role="gridcell">
+          {line.level ?? "LOG"}
+        </span>
+        <span className="lens-logs-line-component" role="gridcell">
+          {line.component ?? line.logger ?? "-"}
+        </span>
+        <span className="lens-logs-line-message" role="gridcell">
+          {line.message}
+        </span>
+      </div>
+      {expanded && (
+        <div
+          className="lens-logs-line-detail-row"
+          id={detailId}
+          role="row"
+        >
+          <span className="lens-logs-line-detail" role="gridcell">
+            <span className="lens-logs-line-detail-meta">
+              raw
+              {line.session_id ? ` session=${line.session_id}` : ""}
+              {line.agent_id ? ` agent=${line.agent_id}` : ""}
+              {line.task_id ? ` task=${line.task_id}` : ""}
+            </span>
+            <pre className="lens-logs-line-raw">{line.raw}</pre>
+          </span>
+        </div>
+      )}
     </div>
   );
 }

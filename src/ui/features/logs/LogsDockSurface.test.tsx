@@ -304,6 +304,44 @@ describe("LogsDockSurface", () => {
     expect(row?.classList.contains("lens-logs-line-error")).toBe(true);
   });
 
+  it("expands a log row on click to show the full raw line", async () => {
+    const raw =
+      "00:28:44.054 INFO egregore.providers.core.provider: [WIRE] [12] role=tool tool_call_id=call_00_Lva4DJr8JRf084OVAL9H7533 content='<shell session=\"137b7cf7\" cwd=\"/home/user/Projects/egregore-lens\" history_count=\"2\" tokens=\"397\"><shell_history>[No prior commands in viewport]</shell_history><current_input>ls -la /home/user/Downloads</current_input></shell>'";
+    mockSearch.mockResolvedValue({
+      capabilities,
+      error: null,
+      fallback_scope: null,
+      lines: [
+        {
+          ...logLine({
+            id: "line-wire",
+            message: "[WIRE] role=tool content='<shell...'",
+          }),
+          raw,
+        },
+      ],
+    });
+
+    render(<LogsDockSurface />);
+
+    const message = await screen.findByText("[WIRE] role=tool content='<shell...'");
+    expect(screen.queryByText(raw)).toBeNull();
+
+    const row = message.closest(".lens-logs-line")!;
+    expect(row.querySelectorAll('[role="gridcell"]')).toHaveLength(5);
+
+    fireEvent.click(row);
+
+    expect(screen.getByText(raw)).toBeTruthy();
+    expect(row.getAttribute("aria-expanded")).toBe("true");
+    expect(row.querySelectorAll('[role="gridcell"]')).toHaveLength(5);
+    const group = row.closest(".lens-logs-line-group");
+    expect(group?.getAttribute("role")).toBe("rowgroup");
+    const detailRow = group?.querySelector(".lens-logs-line-detail-row");
+    expect(detailRow?.getAttribute("role")).toBe("row");
+    expect(detailRow?.querySelectorAll('[role="gridcell"]')).toHaveLength(1);
+  });
+
   it("runs regex searches through the logs runtime", async () => {
     render(<LogsDockSurface />);
     await screen.findByText("provider bridge ready");
@@ -714,10 +752,13 @@ describe("LogsDockSurface", () => {
     expect(semanticGroup).not.toBeNull();
     expect(screen.getByText("semantic provider bridge context")).toBeTruthy();
     expect(
-      Array.from(semanticGroup?.children ?? []).every(
-        (child) => child.getAttribute("role") === "row",
+      Array.from(semanticGroup?.children ?? []).map((child) =>
+        child.getAttribute("role"),
       ),
-    ).toBe(true);
+    ).toEqual(["row", "rowgroup"]);
+    expect(
+      semanticGroup?.querySelector(".lens-logs-line-group")?.getAttribute("role"),
+    ).toBe("rowgroup");
   });
 
   it("keeps semantic results current when the query has surrounding whitespace", async () => {

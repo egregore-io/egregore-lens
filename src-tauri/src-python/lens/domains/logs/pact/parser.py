@@ -175,6 +175,7 @@ def _session_log_line(
         component=component,
         logger=component,
         session_id=session_id,
+        agent_id=None,
         task_id=task_id,
         timestamp_text=sent_at,
         timestamp_sort=sent_at,

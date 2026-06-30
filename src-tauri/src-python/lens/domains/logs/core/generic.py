@@ -19,6 +19,9 @@ SESSION_RE = re.compile(
 TASK_RE = re.compile(
     r"(?<![A-Za-z0-9_.-])(?:task_id|taskId|active_task_id)[=:]\s*[\"']?(?P<value>[A-Za-z0-9_.:-]+)"
 )
+AGENT_RE = re.compile(
+    r"(?<![A-Za-z0-9_.-])(?:agent_id|agentId|agent\.id)[=:]\s*[\"']?(?P<value>[A-Za-z0-9_.:-]+)"
+)
 INVALID_METADATA_VALUES = frozenset(
     {
         "Annotated",
@@ -49,6 +52,7 @@ def parse_generic_line(ctx: LogParseContext, raw: str) -> ParsedLogLine:
     )
     timestamp = _string_or_none(parsed.get("timestamp"))
     session_id = _string_or_none(parsed.get("session_id")) or _match_value(SESSION_RE, raw)
+    agent_id = _string_or_none(parsed.get("agent_id")) or _match_value(AGENT_RE, raw)
     task_id = _string_or_none(parsed.get("task_id")) or _match_value(TASK_RE, raw)
 
     return ParsedLogLine(
@@ -65,6 +69,7 @@ def parse_generic_line(ctx: LogParseContext, raw: str) -> ParsedLogLine:
         component=component,
         logger=component,
         session_id=session_id,
+        agent_id=agent_id,
         task_id=task_id,
         timestamp_text=timestamp,
         timestamp_sort=timestamp,
@@ -91,6 +96,7 @@ def _parse_json(raw: str) -> dict[str, Any] | None:
         "component": data.get("component") or data.get("logger") or data.get("module"),
         "message": message if message is not None else raw,
         "session_id": data.get("session_id") or data.get("sessionId"),
+        "agent_id": data.get("agent_id") or data.get("agentId"),
         "task_id": data.get("task_id") or data.get("taskId"),
     }
 
@@ -126,6 +132,7 @@ def _parse_logfmt(raw: str) -> dict[str, str] | None:
         "component": fields.get("component") or fields.get("logger") or fields.get("module"),
         "message": f"{message} {' '.join(details)}" if explicit_message and details else message,
         "session_id": fields.get("session_id") or fields.get("session.id"),
+        "agent_id": fields.get("agent_id") or fields.get("agent.id"),
         "task_id": fields.get("task_id") or fields.get("task.id"),
     }
 

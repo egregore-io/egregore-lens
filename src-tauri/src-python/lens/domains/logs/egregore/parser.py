@@ -13,6 +13,9 @@ EGREGORE_RE = re.compile(
     r"^(?P<time>\d{2}:\d{2}:\d{2}\.\d{3})\s+"
     r"(?P<level>[A-Z]+)\s+(?P<component>[^:]+):\s*(?P<message>.*)$"
 )
+EGREGORE_AGENT_RE = re.compile(
+    r"\b(?:Agent\s+(?P<initialized>[A-Za-z0-9_.:-]+)\s+initialized|for\s+agent\s+(?P<for_agent>[A-Za-z0-9_.:-]+))\b"
+)
 
 
 def parse_egregore_line(ctx: LogParseContext, raw: str) -> ParsedLogLine:
@@ -33,6 +36,7 @@ def parse_egregore_line(ctx: LogParseContext, raw: str) -> ParsedLogLine:
         level=match.group("level"),
         component=component,
         logger=component,
+        agent_id=parsed.agent_id or _agent_id_from_message(message),
         message=message,
         content_hash=_content_hash(message),
     )
@@ -41,6 +45,13 @@ def parse_egregore_line(ctx: LogParseContext, raw: str) -> ParsedLogLine:
 def _content_hash(message: str) -> str:
     normalized = normalized_content_key(message)
     return hashlib.sha256(normalized.encode("utf-8", "replace")).hexdigest()
+
+
+def _agent_id_from_message(message: str) -> str | None:
+    match = EGREGORE_AGENT_RE.search(message)
+    if not match:
+        return None
+    return match.group("initialized") or match.group("for_agent")
 
 
 def _local_seen_at_date(seen_at: str) -> str:

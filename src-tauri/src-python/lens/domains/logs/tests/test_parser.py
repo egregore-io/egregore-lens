@@ -200,6 +200,26 @@ def test_generic_parser_extracts_common_text_before_inline_metadata():
     assert line.message == "session_id=s1 bridge ready"
 
 
+def test_generic_parser_extracts_inline_agent_id_from_common_text():
+    line = parse_generic_line(
+        LogParseContext(
+            source_id="extension",
+            source_path="/tmp/ext.log",
+            line_number=6,
+            byte_offset=320,
+            seen_at="2026-06-30T10:02:04Z",
+        ),
+        (
+            "2026-06-30 10:02:03,456 INFO lens.runtime: "
+            "session_id=s1 agent_id=a1 task_id=t1 bridge ready"
+        ),
+    )
+
+    assert line.session_id == "s1"
+    assert line.agent_id == "a1"
+    assert line.task_id == "t1"
+
+
 def test_generic_parser_ignores_unrelated_metadata_suffixes():
     line = parse_generic_line(
         LogParseContext(
@@ -454,6 +474,27 @@ def test_parse_egregore_debug_line():
     assert line.logger == "egregore.core.agent.base"
     assert line.sent_at == "18:28:55.255"
     assert line.message.startswith("Agent 60e8d0bf initialized")
+    assert line.agent_id == "60e8d0bf"
+
+
+def test_parse_egregore_debug_line_with_printed_agent_id_metadata():
+    raw = (
+        "18:28:55.255 INFO  egregore.providers.core.provider: "
+        "session_id=s1 agent_id=a1 [WIRE] role=tool"
+    )
+
+    line = parse_egregore_for_test(
+        "egregore",
+        "/tmp/egregore-debug.log",
+        10,
+        950,
+        raw,
+        seen_at="2026-06-30T10:02:04Z",
+    )
+
+    assert line.session_id == "s1"
+    assert line.agent_id == "a1"
+    assert line.message == "session_id=s1 agent_id=a1 [WIRE] role=tool"
 
 
 def test_parse_generic_logfmt_line_with_session_metadata():

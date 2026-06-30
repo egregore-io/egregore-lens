@@ -253,11 +253,10 @@ function EmptyDraftHeading({ chat }: { chat: ReturnType<typeof useChatPort> }) {
       <div className="lens-chat-shell-empty-hero-inner">
         <div className="lens-chat-shell-empty-heading-row">
           <h2 className="lens-chat-shell-empty-wordmark-heading">
-            <img
-              alt="Egregore"
-              className="lens-chat-shell-empty-wordmark"
-              draggable={false}
-              src="/egregore-wordmark-white.png"
+            <span
+              aria-label="Egregore"
+              className="lens-chat-shell-empty-wordmark-shell"
+              role="img"
             />
           </h2>
         </div>

@@ -1,4 +1,5 @@
 import { renderToStaticMarkup } from "react-dom/server";
+import { readFileSync } from "node:fs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const chatPortState = vi.hoisted(() => ({
@@ -77,9 +78,26 @@ describe("ChatSurface", () => {
   it("uses the Egregore wordmark as the empty draft title", () => {
     const html = renderToStaticMarkup(<ChatSurface />);
 
-    expect(html).toContain('src="/egregore-wordmark-white.png"');
-    expect(html).toContain('alt="Egregore"');
+    expect(html).toContain("lens-chat-shell-empty-wordmark-shell");
+    expect(html).toContain('aria-label="Egregore"');
+    expect(html).toContain('role="img"');
+    expect(html).not.toContain('src="/egregore-wordmark-white.png"');
     expect(html).not.toContain("Start a new conversation");
+  });
+
+  it("defines a slow one-shot left-to-right shimmer for the empty draft wordmark", () => {
+    const css = readFileSync(
+      new URL("./chat-shell.css", import.meta.url),
+      "utf8",
+    );
+
+    expect(css).toContain(".lens-chat-shell-empty-wordmark-shell::after");
+    expect(css).toContain("@keyframes lens-wordmark-shimmer-ltr");
+    expect(css).toContain("translateX(-140%)");
+    expect(css).toContain("translateX(140%)");
+    expect(css).toContain("lens-wordmark-shimmer-ltr 5.6s");
+    expect(css).toContain("0.35s 1 both");
+    expect(css).toContain("@media (prefers-reduced-motion: reduce)");
   });
 
   it("does not render the decorative sigil once a chat session exists", () => {

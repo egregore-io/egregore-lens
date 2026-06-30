@@ -158,12 +158,51 @@
     line-height: 0;
   }
 
-  .lens-chat-shell-empty-wordmark {
+  .lens-chat-shell-empty-wordmark-shell {
     display: block;
+    position: relative;
+    overflow: hidden;
     width: min(360px, calc(100vw - calc(var(--lens-space-8) * 2)));
-    height: auto;
-    opacity: 0.88;
+    aspect-ratio: 5851 / 895;
+    background: color-mix(in srgb, var(--lens-text-primary) 82%, transparent);
+    -webkit-mask: url("/egregore-wordmark-white.png") center / contain no-repeat;
+    mask: url("/egregore-wordmark-white.png") center / contain no-repeat;
+    opacity: 0.92;
     user-select: none;
+  }
+
+  .lens-chat-shell-empty-wordmark-shell::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(
+      90deg,
+      transparent 0%,
+      transparent 38%,
+      color-mix(in srgb, var(--lens-text-primary) 95%, transparent) 49%,
+      color-mix(in srgb, var(--lens-bg-primary) 18%, transparent) 51%,
+      transparent 64%,
+      transparent 100%
+    );
+    transform: translateX(-140%);
+    animation: lens-wordmark-shimmer-ltr 5.6s cubic-bezier(0.16, 1, 0.3, 1) 0.35s 1 both;
+  }
+
+  @keyframes lens-wordmark-shimmer-ltr {
+    from {
+      transform: translateX(-140%);
+    }
+
+    to {
+      transform: translateX(140%);
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .lens-chat-shell-empty-wordmark-shell::after {
+      animation: none;
+      opacity: 0;
+    }
   }
 
   .lens-chat-shell-empty-sub {

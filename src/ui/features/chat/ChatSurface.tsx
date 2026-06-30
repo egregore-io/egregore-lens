@@ -15,6 +15,10 @@ import { requestPaneActivation } from "@/ui/workbench/routing";
 import { scaffoldDisplayName, visibleScaffoldNames } from "./scaffoldNames";
 import { useNavigation } from "@/stores/workbench/navigation/NavigationProvider";
 import "./chat-shell.css";
+import {
+  DEFAULT_CHAT_WATERMARK_PLACEMENT,
+  placementToCssVars,
+} from "./chatWatermarkPlacement";
 
 // Title-bar / utility chrome lives at the Shell level (AppHeader). The
 // chat surface itself is just the transcript scroll + composer + bottom
@@ -37,6 +41,12 @@ export function ChatSurface({
     isConciergeSession(activeSessionMeta) ? activeSessionMeta?.project_id : null,
   );
   const bottomChromeRef = useRef<HTMLDivElement>(null);
+  const paneSessionId = pane?.sessionId ?? chat.sessionId;
+  // A draft is defined by having NO backend session yet. Once a session id
+  // exists, the chat pane is real runtime material and the background sigil
+  // gets out of the way.
+  const isEmptyDraft = paneSessionId == null && !readonlyBranchView;
+  const showWatermark = isEmptyDraft;
   const [topOcclusionPx, setTopOcclusionPx] = useState(48);
   const [bottomOcclusionPx, setBottomOcclusionPx] = useState(148);
 
@@ -105,7 +115,6 @@ export function ChatSurface({
   // a session into a pane); the global is just the active-pane mirror. Per-pane binding
   // means focusing another pane can't swap a running turn out from under this one
   // (the "stops on click-out" bug). Falls back to the global for single-pane / no-pane.
-  const paneSessionId = pane?.sessionId ?? chat.sessionId;
   const lensChatContract = chatPortToContract(chat, {
     chatId: paneId ?? paneSessionId ?? "chat",
     scope: "primary",
@@ -118,29 +127,24 @@ export function ChatSurface({
   const sessionBound =
     paneSessionId == null || chat.sessionId === paneSessionId;
 
-  // True only when the session has no stream rows yet, is not actively running,
-  // and is not mid-PACT hydration (a real session being replayed from disk starts
-  // with rows.length === 0 while chatHydrationStatus === "pact"; gating on that
-  // prevents the centered layout from flashing before history populates).
-  // A draft is defined by having NO backend session yet — sessionId is null
-  // until the first send mints one. This is the STABLE signal: keying the
-  // centered layout on messages/rows/hydration/inFlight made it flip
-  // transiently during the new-chat reset (the layout flickered between
-  // centered and bottom). A real OR loading session always carries an id, so it
-  // never shows the centered draft (and there is no hydration flash to guard).
-  const isEmptyDraft = paneSessionId == null && !readonlyBranchView;
-
   // Header occlusion follows the workbench chrome contract; surrounding pane
   // chrome remains owned by the generic workbench layout.
   return (
     <PanelSurface
       className="lens-chat-shell-root u-relative"
       data-chat-empty={isEmptyDraft ? "true" : undefined}
+      style={placementToCssVars(DEFAULT_CHAT_WATERMARK_PLACEMENT)}
     >
       {overseerStatus?.active || readonlyBranchView ? (
         <div
           aria-hidden="true"
           className="lens-chat-shell-overseer-ring u-absolute u-inset-0"
+        />
+      ) : null}
+      {showWatermark ? (
+        <div
+          aria-hidden="true"
+          className="lens-chat-shell-watermark"
         />
       ) : null}
       {sessionBound ? (
@@ -248,13 +252,13 @@ function EmptyDraftHeading({ chat }: { chat: ReturnType<typeof useChatPort> }) {
     <div className="lens-chat-shell-empty-hero u-absolute">
       <div className="lens-chat-shell-empty-hero-inner">
         <div className="lens-chat-shell-empty-heading-row">
-          <span
-            className="lens-chat-shell-empty-logo"
-            role="img"
-            aria-label="Egregore"
-          />
-          <h2 className="lens-chat-shell-empty-heading">
-            Start a new conversation
+          <h2 className="lens-chat-shell-empty-wordmark-heading">
+            <img
+              alt="Egregore"
+              className="lens-chat-shell-empty-wordmark"
+              draggable={false}
+              src="/egregore-wordmark-white.png"
+            />
           </h2>
         </div>
         {subtitle ? (

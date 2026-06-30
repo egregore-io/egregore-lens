@@ -6,6 +6,31 @@
 @layer lens-features {
   .lens-chat-shell-root {
     overflow: hidden;
+    isolation: isolate;
+  }
+
+  .lens-chat-shell-watermark {
+    pointer-events: none;
+    position: absolute;
+    z-index: 0;
+    inset-block-start: var(--lens-chat-watermark-y, 140px);
+    inset-inline-start: var(--lens-chat-watermark-x, 552px);
+    width: var(--lens-chat-watermark-size, 1775px);
+    aspect-ratio: 600 / 483;
+    opacity: var(--lens-chat-watermark-opacity, 0.63);
+    background: color-mix(in srgb, var(--lens-bg-primary) 88%, var(--lens-border-strong) 12%);
+    -webkit-mask: url("/black-sigil.svg") center / contain no-repeat;
+    mask: url("/black-sigil.svg") center / contain no-repeat;
+    filter:
+      drop-shadow(1px 0 0 color-mix(in srgb, var(--lens-text-muted) 16%, transparent))
+      drop-shadow(-1px 0 0 color-mix(in srgb, var(--lens-text-muted) 12%, transparent))
+      drop-shadow(0 1px 0 color-mix(in srgb, var(--lens-text-muted) 12%, transparent))
+      drop-shadow(0 -1px 0 color-mix(in srgb, var(--lens-text-muted) 10%, transparent));
+  }
+
+  .lens-chat-shell-history {
+    position: relative;
+    z-index: 2;
   }
 
   /* Overseer / readonly supervision ring around the whole surface. */
@@ -126,27 +151,18 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    gap: var(--lens-space-3);
   }
 
-  /* Egregore sigil, tinted to the theme's text color via mask (the SVG fill is
-     irrelevant — only its alpha shape), so it reads on both dark and light. */
-  .lens-chat-shell-empty-logo {
-    flex-shrink: 0;
-    width: 2rem;
-    height: 2rem;
-    background-color: var(--lens-text-primary);
-    -webkit-mask: url("/black-sigil.svg") center / contain no-repeat;
-    mask: url("/black-sigil.svg") center / contain no-repeat;
-  }
-
-  .lens-chat-shell-empty-heading {
+  .lens-chat-shell-empty-wordmark-heading {
     margin: 0;
-    font-size: clamp(var(--lens-text-xl), 3vw, 2rem);
-    font-weight: 650;
-    line-height: 1.2;
-    color: var(--lens-text-primary);
-    text-wrap: balance;
+    line-height: 0;
+  }
+
+  .lens-chat-shell-empty-wordmark {
+    display: block;
+    width: min(360px, calc(100vw - calc(var(--lens-space-8) * 2)));
+    height: auto;
+    opacity: 0.88;
     user-select: none;
   }
 

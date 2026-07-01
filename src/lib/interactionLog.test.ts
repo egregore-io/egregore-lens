@@ -1,7 +1,11 @@
 // src/lib/interactionLog.test.ts
 import { test } from "vitest";
 import assert from "node:assert/strict";
-import { logInteraction, recentInteractions } from "./interactionLog";
+import {
+  interactionLoggingBuildEnabled,
+  logInteraction,
+  recentInteractions,
+} from "./interactionLog";
 
 // This repo runs tests in the `node` environment (no jsdom — DOM-ish suites use
 // react-dom/server `renderToStaticMarkup`). So the DOM-dependent surface of the
@@ -21,4 +25,14 @@ test("logInteraction records to the rolling history; recentInteractions reads it
   const iAlpha = recent.findIndex((e) => e.message === "alpha");
   const iBeta = recent.findIndex((e) => e.message === "beta");
   assert.ok(iBeta > iAlpha);
+});
+
+test("interaction logging env gate can disable dev listeners for performance tests", () => {
+  assert.equal(interactionLoggingBuildEnabled({ DEV: false }), false);
+  assert.equal(interactionLoggingBuildEnabled({ DEV: true }), true);
+  assert.equal(interactionLoggingBuildEnabled({ DEV: true, VITE_LENS_INTERACTION_LOGS: "" }), true);
+  assert.equal(interactionLoggingBuildEnabled({ DEV: true, VITE_LENS_INTERACTION_LOGS: "0" }), false);
+  assert.equal(interactionLoggingBuildEnabled({ DEV: true, VITE_LENS_INTERACTION_LOGS: "false" }), false);
+  assert.equal(interactionLoggingBuildEnabled({ DEV: true, VITE_LENS_INTERACTION_LOGS: "off" }), false);
+  assert.equal(interactionLoggingBuildEnabled({ DEV: true, VITE_LENS_DEV_LOGS: "off" }), false);
 });

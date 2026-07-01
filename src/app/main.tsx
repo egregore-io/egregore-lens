@@ -7,7 +7,9 @@ import "./layer-order.css";
 import App from "./App";
 import "./styles.css";
 import { installInteractionLogging } from "@/lib/interactionLog";
+import { installRendererLogging } from "@/lib/rendererLog";
 
+installRendererLogging();
 installInteractionLogging();
 
 ReactDOM.createRoot(document.getElementById("root")!).render(

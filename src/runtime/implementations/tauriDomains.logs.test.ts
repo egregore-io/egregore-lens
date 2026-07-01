@@ -21,6 +21,9 @@ vi.mock("../transports/nativeBackend", () => ({
 
 import { invokeBackend } from "../transports/nativeBackend";
 import {
+  appendLogData,
+  appendLogInteractions,
+  appendLogRendererEvents,
   facetsLogs,
   ingestLogs,
   listLogSources,
@@ -35,6 +38,43 @@ describe("logs runtime domain", () => {
     await ingestLogs({ max_bytes: 4096, source: "lens" });
     await searchLogs({ pattern: "provider", session_id: "s1" });
     await semanticSearchLogs({ query: "provider bridge", session_id: "s1" });
+    await appendLogData({
+      entries: [
+        {
+          t: 1782813723456,
+          at: "10:02:03.456",
+          mono: 123.4,
+          dir: "recv",
+          channel: "agui:RUN_STARTED",
+          corr: "s1",
+          seq: 12,
+          payload: { type: "RUN_STARTED" },
+        },
+      ],
+    });
+    await appendLogInteractions({
+      entries: [
+        {
+          t: 1782813723456,
+          at: "10:02:03.456",
+          category: "click",
+          message: "pointerdown",
+          session_id: "s1",
+        },
+      ],
+    });
+    await appendLogRendererEvents({
+      entries: [
+        {
+          t: 1782813723456,
+          at: "10:02:03.456",
+          level: "WARN",
+          component: "lens.layout",
+          message: "slot lock forced closed",
+          session_id: "s1",
+        },
+      ],
+    });
     await readLogWindow({
       line_number: 42,
       session_id: "s1",
@@ -46,8 +86,101 @@ describe("logs runtime domain", () => {
       "logs.ingest",
       "logs.search",
       "logs.semantic_search",
+      "logs.append_data",
+      "logs.append_interactions",
+      "logs.append_renderer_events",
       "logs.window",
     ]);
+  });
+
+  it("invokes logs.append_data with data-flow entries", async () => {
+    await appendLogData({
+      entries: [
+        {
+          t: 1782813723456,
+          at: "10:02:03.456",
+          mono: 123.4,
+          dir: "recv",
+          channel: "agui:RUN_STARTED",
+          corr: "s1",
+          seq: 12,
+          payload: { type: "RUN_STARTED" },
+        },
+      ],
+    });
+
+    expect(invokeBackend).toHaveBeenCalledWith("logs.append_data", {
+      entries: [
+        {
+          t: 1782813723456,
+          at: "10:02:03.456",
+          mono: 123.4,
+          dir: "recv",
+          channel: "agui:RUN_STARTED",
+          corr: "s1",
+          seq: 12,
+          payload: { type: "RUN_STARTED" },
+        },
+      ],
+    });
+  });
+
+  it("invokes logs.append_interactions with interaction entries", async () => {
+    await appendLogInteractions({
+      entries: [
+        {
+          t: 1782813723456,
+          at: "10:02:03.456",
+          category: "click",
+          message: "pointerdown",
+          session_id: "s1",
+          details: { surfaceId: "logs" },
+        },
+      ],
+    });
+
+    expect(invokeBackend).toHaveBeenCalledWith("logs.append_interactions", {
+      entries: [
+        {
+          t: 1782813723456,
+          at: "10:02:03.456",
+          category: "click",
+          message: "pointerdown",
+          session_id: "s1",
+          details: { surfaceId: "logs" },
+        },
+      ],
+    });
+  });
+
+  it("invokes logs.append_renderer_events with renderer log entries", async () => {
+    await appendLogRendererEvents({
+      entries: [
+        {
+          t: 1782813723456,
+          at: "10:02:03.456",
+          level: "WARN",
+          component: "lens.layout",
+          message: "slot lock forced closed",
+          session_id: "s1",
+          details: { region: "bottom" },
+        },
+      ],
+    });
+
+    expect(invokeBackend).toHaveBeenCalledWith("logs.append_renderer_events", {
+      entries: [
+        {
+          t: 1782813723456,
+          at: "10:02:03.456",
+          level: "WARN",
+          component: "lens.layout",
+          message: "slot lock forced closed",
+          session_id: "s1",
+          details: { region: "bottom" },
+        },
+      ],
+    });
   });
 
   it("invokes logs.facets", async () => {

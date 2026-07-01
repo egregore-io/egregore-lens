@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import Any
+
 from pydantic import BaseModel, Field
 
 
@@ -72,6 +74,73 @@ class LogIngestResult(BaseModel):
     indexed_chunks: int
     errors: list[str] = []
     capabilities: LogIndexCapabilitiesDto
+
+
+class LogInteractionEntryDto(BaseModel):
+    t: int | float
+    at: str | None = None
+    category: str
+    message: str
+    details: dict[str, Any] | None = None
+    session_id: str | None = None
+    agent_id: str | None = None
+    task_id: str | None = None
+    branch_id: str | None = None
+
+
+class LogAppendInteractionsArgs(BaseModel):
+    entries: list[LogInteractionEntryDto] = Field(default_factory=list, max_length=500)
+
+
+class LogAppendInteractionsResult(BaseModel):
+    appended: int
+    path: str
+
+
+class LogDataEntryDto(BaseModel):
+    t: int | float
+    at: str | None = None
+    mono: int | float | None = None
+    dir: str
+    channel: str
+    corr: str | None = None
+    seq: int | None = None
+    payload: Any | None = None
+    session_id: str | None = None
+    agent_id: str | None = None
+    task_id: str | None = None
+    branch_id: str | None = None
+
+
+class LogAppendDataArgs(BaseModel):
+    entries: list[LogDataEntryDto] = Field(default_factory=list, max_length=500)
+
+
+class LogAppendDataResult(BaseModel):
+    appended: int
+    path: str
+
+
+class LogRendererEventDto(BaseModel):
+    t: int | float
+    at: str | None = None
+    level: str = "LOG"
+    component: str = "lens.renderer"
+    message: str
+    details: dict[str, Any] | None = None
+    session_id: str | None = None
+    agent_id: str | None = None
+    task_id: str | None = None
+    branch_id: str | None = None
+
+
+class LogAppendRendererEventsArgs(BaseModel):
+    entries: list[LogRendererEventDto] = Field(default_factory=list, max_length=500)
+
+
+class LogAppendRendererEventsResult(BaseModel):
+    appended: int
+    path: str
 
 
 class LogColumnFilters(BaseModel):

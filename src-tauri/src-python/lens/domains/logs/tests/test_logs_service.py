@@ -7,10 +7,16 @@ from lens.domains.logs.core.ingest import chunk_lines
 from lens.domains.logs.core.records import LogParseContext
 from lens.domains.logs.egregore.parser import parse_egregore_line
 from lens.schemas import (
+    LogAppendDataArgs,
+    LogAppendInteractionsArgs,
+    LogAppendRendererEventsArgs,
     LogColumnFilters,
+    LogDataEntryDto,
     LogFacetArgs,
     LogIngestArgs,
+    LogInteractionEntryDto,
     LogLineRecord,
+    LogRendererEventDto,
     LogSearchArgs,
     LogSemanticSearchArgs,
 )
@@ -174,7 +180,14 @@ def test_sources_are_registry_driven_without_provider_specific_entries(tmp_path:
     result = run(service.sources(FakeHandle()))
     ids = [source.id for source in result.sources]
 
-    assert ids[:3] == ["egregore", "egregore-lens", "session_pact"]
+    assert ids[:6] == [
+        "egregore",
+        "egregore-lens",
+        "lens-interactions",
+        "lens-data",
+        "lens-renderer",
+        "session_pact",
+    ]
     assert "opencode" not in ids
 
 
@@ -311,6 +324,168 @@ def test_lens_source_alias_ingests_and_searches_egregore_lens_log(tmp_path: Path
     assert ingest.indexed_lines == 1
     assert len(result.lines) == 1
     assert result.lines[0].source_id == "egregore-lens"
+
+
+def test_append_interactions_writes_and_ingests_lens_interaction_source(tmp_path: Path):
+    logs_root = tmp_path / "logs"
+    store = FakeStore()
+    service = LogsService(
+        logs_root=logs_root,
+        cache_root=tmp_path / "cache",
+        store=store,
+    )
+
+    append = run(
+        service.append_interactions(
+            LogAppendInteractionsArgs(
+                entries=[
+                    LogInteractionEntryDto(
+                        t=1782813723456,
+                        at="10:02:03.456",
+                        category="click",
+                        message="pointerdown",
+                        session_id="s1",
+                        details={"surfaceId": "logs"},
+                    )
+                ]
+            ),
+            FakeHandle(),
+        )
+    )
+    ingest = run(service.ingest(LogIngestArgs(source="lens-interactions"), FakeHandle()))
+    result = run(
+        service.search(
+            LogSearchArgs(
+                pattern="pointerdown",
+                source="lens-interactions",
+                session_id="s1",
+            ),
+            FakeHandle(),
+        )
+    )
+
+    assert append.appended == 1
+    assert (logs_root / "lens-interactions.ndjson").is_file()
+    assert ingest.indexed_lines == 1
+    assert len(result.lines) == 1
+    assert result.lines[0].source_id == "lens-interactions"
+    assert result.lines[0].component == "lens.interaction.click"
+
+
+def test_append_interactions_respects_backend_env_off(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("LENS_INTERACTION_LOGS", "off")
+    logs_root = tmp_path / "logs"
+    service = LogsService(
+        logs_root=logs_root,
+        cache_root=tmp_path / "cache",
+        store=FakeStore(),
+    )
+
+    append = run(
+        service.append_interactions(
+            LogAppendInteractionsArgs(
+                entries=[
+                    LogInteractionEntryDto(
+                        t=1782813723456,
+                        category="click",
+                        message="pointerdown",
+                        session_id="s1",
+                    )
+                ]
+            ),
+            FakeHandle(),
+        )
+    )
+
+    assert append.appended == 0
+    assert not (logs_root / "lens-interactions.ndjson").exists()
+
+
+def test_append_data_writes_and_ingests_lens_data_source(tmp_path: Path):
+    logs_root = tmp_path / "logs"
+    store = FakeStore()
+    service = LogsService(
+        logs_root=logs_root,
+        cache_root=tmp_path / "cache",
+        store=store,
+    )
+
+    append = run(
+        service.append_data(
+            LogAppendDataArgs(
+                entries=[
+                    LogDataEntryDto(
+                        t=1782813723456,
+                        at="10:02:03.456",
+                        mono=123.4,
+                        dir="recv",
+                        channel="agui:RUN_STARTED",
+                        corr="s1",
+                        seq=12,
+                        payload={"type": "RUN_STARTED"},
+                    )
+                ]
+            ),
+            FakeHandle(),
+        )
+    )
+    ingest = run(service.ingest(LogIngestArgs(source="lens-data"), FakeHandle()))
+    result = run(
+        service.search(
+            LogSearchArgs(pattern="RUN_STARTED", source="lens-data", session_id="s1"),
+            FakeHandle(),
+        )
+    )
+
+    assert append.appended == 1
+    assert (logs_root / "lens-data.ndjson").is_file()
+    assert ingest.indexed_lines == 1
+    assert len(result.lines) == 1
+    assert result.lines[0].component == "lens.data.agui.RUN_STARTED"
+
+
+def test_append_renderer_events_writes_and_ingests_lens_renderer_source(
+    tmp_path: Path,
+):
+    logs_root = tmp_path / "logs"
+    store = FakeStore()
+    service = LogsService(
+        logs_root=logs_root,
+        cache_root=tmp_path / "cache",
+        store=store,
+    )
+
+    append = run(
+        service.append_renderer_events(
+            LogAppendRendererEventsArgs(
+                entries=[
+                    LogRendererEventDto(
+                        t=1782813723456,
+                        at="10:02:03.456",
+                        level="WARN",
+                        component="lens.layout",
+                        message="slot lock forced closed",
+                        session_id="s1",
+                        details={"region": "bottom"},
+                    )
+                ]
+            ),
+            FakeHandle(),
+        )
+    )
+    ingest = run(service.ingest(LogIngestArgs(source="lens-renderer"), FakeHandle()))
+    result = run(
+        service.search(
+            LogSearchArgs(pattern="slot lock", source="lens-renderer", session_id="s1"),
+            FakeHandle(),
+        )
+    )
+
+    assert append.appended == 1
+    assert (logs_root / "lens-renderer.ndjson").is_file()
+    assert ingest.indexed_lines == 1
+    assert len(result.lines) == 1
+    assert result.lines[0].level == "WARN"
 
 
 def test_search_passes_canonicalized_filters_to_store(tmp_path: Path):

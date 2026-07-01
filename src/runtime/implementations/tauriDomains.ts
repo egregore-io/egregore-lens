@@ -1488,6 +1488,73 @@ export interface RuntimeLogIngestResult {
   errors: string[];
 }
 
+export interface RuntimeLogInteractionEntry {
+  t: number;
+  at?: string | null;
+  category: string;
+  message: string;
+  details?: Record<string, unknown> | null;
+  session_id?: string | null;
+  agent_id?: string | null;
+  task_id?: string | null;
+  branch_id?: string | null;
+}
+
+export interface RuntimeLogAppendInteractionsInput {
+  entries: RuntimeLogInteractionEntry[];
+}
+
+export interface RuntimeLogAppendInteractionsResult {
+  appended: number;
+  path: string;
+}
+
+export interface RuntimeLogDataEntry {
+  t: number;
+  at?: string | null;
+  mono?: number | null;
+  dir: string;
+  channel: string;
+  corr?: string | null;
+  seq?: number | null;
+  payload?: unknown;
+  session_id?: string | null;
+  agent_id?: string | null;
+  task_id?: string | null;
+  branch_id?: string | null;
+}
+
+export interface RuntimeLogAppendDataInput {
+  entries: RuntimeLogDataEntry[];
+}
+
+export interface RuntimeLogAppendDataResult {
+  appended: number;
+  path: string;
+}
+
+export interface RuntimeLogRendererEvent {
+  t: number;
+  at?: string | null;
+  level?: string | null;
+  component?: string | null;
+  message: string;
+  details?: Record<string, unknown> | null;
+  session_id?: string | null;
+  agent_id?: string | null;
+  task_id?: string | null;
+  branch_id?: string | null;
+}
+
+export interface RuntimeLogAppendRendererEventsInput {
+  entries: RuntimeLogRendererEvent[];
+}
+
+export interface RuntimeLogAppendRendererEventsResult {
+  appended: number;
+  path: string;
+}
+
 export interface RuntimeLogColumnFilters {
   sources?: string[];
   levels?: string[];
@@ -1580,6 +1647,33 @@ export async function ingestLogs(
   input: RuntimeLogIngestInput = {},
 ): Promise<RuntimeLogIngestResult> {
   return invokeBackend<RuntimeLogIngestResult>("logs.ingest", stripNullish(input));
+}
+
+export async function appendLogInteractions(
+  input: RuntimeLogAppendInteractionsInput,
+): Promise<RuntimeLogAppendInteractionsResult> {
+  return invokeBackend<RuntimeLogAppendInteractionsResult>("logs.append_interactions", {
+    entries: input.entries,
+  });
+}
+
+export async function appendLogData(
+  input: RuntimeLogAppendDataInput,
+): Promise<RuntimeLogAppendDataResult> {
+  return invokeBackend<RuntimeLogAppendDataResult>("logs.append_data", {
+    entries: input.entries,
+  });
+}
+
+export async function appendLogRendererEvents(
+  input: RuntimeLogAppendRendererEventsInput,
+): Promise<RuntimeLogAppendRendererEventsResult> {
+  return invokeBackend<RuntimeLogAppendRendererEventsResult>(
+    "logs.append_renderer_events",
+    {
+      entries: input.entries,
+    },
+  );
 }
 
 export async function searchLogs(

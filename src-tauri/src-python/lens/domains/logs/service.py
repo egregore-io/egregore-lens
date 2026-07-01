@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import json
+import os
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -11,11 +13,26 @@ from lens.domains.logs.core.records import LogParseContext, ParsedLogLine
 from lens.domains.logs.core.registry import LogSourceRegistry
 from lens.domains.logs.egregore.source import egregore_source
 from lens.domains.logs.egregore_lens.source import egregore_lens_source
+from lens.domains.logs.lens_data.source import DATA_LOG_FILE, lens_data_source
+from lens.domains.logs.lens_interactions.source import (
+    INTERACTION_LOG_FILE,
+    lens_interactions_source,
+)
+from lens.domains.logs.lens_renderer.source import (
+    RENDERER_LOG_FILE,
+    lens_renderer_source,
+)
 from lens.domains.logs.pact.parser import session_pact_projection_lines
 from lens.domains.logs.pact.source import pact_source
 from lens.log_bridge import install_frontend_log_handler
 from lens.runtime.command import CommandService, register_command
 from lens.schemas import (
+    LogAppendDataArgs,
+    LogAppendDataResult,
+    LogAppendInteractionsArgs,
+    LogAppendInteractionsResult,
+    LogAppendRendererEventsArgs,
+    LogAppendRendererEventsResult,
     LogColumnFilters,
     LogFacetArgs,
     LogFacetResult,
@@ -63,6 +80,9 @@ class LogsService(CommandService):
             [
                 egregore_source(self.egregore_root),
                 egregore_lens_source(self.logs_root),
+                lens_interactions_source(self.logs_root),
+                lens_data_source(self.logs_root),
+                lens_renderer_source(self.logs_root),
                 pact_source(),
             ]
         )
@@ -195,6 +215,39 @@ class LogsService(CommandService):
         )
 
     @register_command
+    async def append_interactions(
+        self,
+        body: LogAppendInteractionsArgs,
+        app_handle: "AppHandle",
+    ) -> LogAppendInteractionsResult:
+        install_frontend_log_handler(app_handle)
+        path = self.logs_root / INTERACTION_LOG_FILE
+        appended = _append_ndjson(path, body.entries, "INTERACTION")
+        return LogAppendInteractionsResult(appended=appended, path=str(path))
+
+    @register_command
+    async def append_data(
+        self,
+        body: LogAppendDataArgs,
+        app_handle: "AppHandle",
+    ) -> LogAppendDataResult:
+        install_frontend_log_handler(app_handle)
+        path = self.logs_root / DATA_LOG_FILE
+        appended = _append_ndjson(path, body.entries, "DATA")
+        return LogAppendDataResult(appended=appended, path=str(path))
+
+    @register_command
+    async def append_renderer_events(
+        self,
+        body: LogAppendRendererEventsArgs,
+        app_handle: "AppHandle",
+    ) -> LogAppendRendererEventsResult:
+        install_frontend_log_handler(app_handle)
+        path = self.logs_root / RENDERER_LOG_FILE
+        appended = _append_ndjson(path, body.entries, "RENDERER")
+        return LogAppendRendererEventsResult(appended=appended, path=str(path))
+
+    @register_command
     async def search(
         self,
         body: LogSearchArgs,
@@ -310,6 +363,42 @@ def _to_schema_line(line: ParsedLogLine) -> LogLineRecord:
 
 def _canonical_source_id(source_id: str) -> str:
     return "egregore-lens" if source_id == "lens" else source_id
+
+
+DISABLED_ENV_VALUES = {"0", "false", "off", "no"}
+
+
+def _append_ndjson(path: Path, entries: list[object], stream: str) -> int:
+    if not _stream_appends_enabled(stream):
+        return 0
+    path.parent.mkdir(parents=True, exist_ok=True)
+    appended = 0
+    with path.open("a", encoding="utf-8") as handle:
+        for entry in entries[:500]:
+            payload = (
+                entry.model_dump(exclude_none=True)
+                if hasattr(entry, "model_dump")
+                else dict(entry)
+            )
+            handle.write(
+                json.dumps(
+                    payload,
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                    default=str,
+                )
+            )
+            handle.write("\n")
+            appended += 1
+    return appended
+
+
+def _stream_appends_enabled(stream: str) -> bool:
+    global_value = os.environ.get("LENS_DEV_LOGS", "")
+    if global_value.strip().lower() in DISABLED_ENV_VALUES:
+        return False
+    value = os.environ.get(f"LENS_{stream}_LOGS", "")
+    return value.strip().lower() not in DISABLED_ENV_VALUES
 
 
 def _filters_to_store(filters: LogColumnFilters | None) -> dict[str, object] | None:

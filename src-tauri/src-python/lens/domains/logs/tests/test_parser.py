@@ -6,6 +6,9 @@ from lens.domains.logs.core.ingest import chunk_lines, redact_for_embedding
 from lens.domains.logs.core.records import LogParseContext
 from lens.domains.logs.egregore.parser import parse_egregore_line
 from lens.domains.logs.egregore_lens.parser import parse_lens_line
+from lens.domains.logs.lens_data.parser import parse_data_line
+from lens.domains.logs.lens_interactions.parser import parse_interaction_line
+from lens.domains.logs.lens_renderer.parser import parse_renderer_line
 
 
 def parse_generic_for_test(
@@ -54,6 +57,21 @@ def parse_egregore_for_test(
     seen_at: str,
 ):
     return parse_egregore_line(
+        LogParseContext(source_id, source_path, line_number, byte_offset, seen_at),
+        raw,
+    )
+
+
+def parse_interaction_for_test(
+    source_id: str,
+    source_path: str | None,
+    line_number: int | None,
+    byte_offset: int | None,
+    raw: str,
+    *,
+    seen_at: str,
+):
+    return parse_interaction_line(
         LogParseContext(source_id, source_path, line_number, byte_offset, seen_at),
         raw,
     )
@@ -178,6 +196,75 @@ def test_lens_parser_extracts_datetime_level_component_message():
     assert line.level == "INFO"
     assert line.component == "lens.runtime"
     assert line.message == "session_id=s1 bridge ready"
+
+
+def test_interaction_parser_extracts_dev_ndjson_fields():
+    line = parse_interaction_line(
+        LogParseContext(
+            "lens-interactions",
+            "/tmp/lens-interactions.ndjson",
+            7,
+            512,
+            "2026-06-30T10:02:04Z",
+        ),
+        '{"t":1782813723456,"at":"10:02:03.456","category":"click","message":"pointerdown","session_id":"s1","details":{"surfaceId":"logs","paneId":"bottom"}}',
+    )
+
+    assert line.source_id == "lens-interactions"
+    assert line.timestamp_text == "10:02:03.456"
+    assert line.timestamp_sort == "2026-06-30T10:02:03.456Z"
+    assert line.level == "INFO"
+    assert line.component == "lens.interaction.click"
+    assert line.logger == "lens.interaction.click"
+    assert line.session_id == "s1"
+    assert line.message == "click · pointerdown"
+    assert line.content_hash == line.raw_hash
+
+
+def test_data_parser_extracts_dev_dataflow_ndjson_fields():
+    line = parse_data_line(
+        LogParseContext(
+            "lens-data",
+            "/tmp/lens-data.ndjson",
+            8,
+            700,
+            "2026-06-30T10:02:04Z",
+        ),
+        '{"t":1782813723456,"at":"10:02:03.456","dir":"recv","channel":"agui:RUN_STARTED","corr":"s1","seq":12,"payload":{"type":"RUN_STARTED"}}',
+    )
+
+    assert line.source_id == "lens-data"
+    assert line.timestamp_text == "10:02:03.456"
+    assert line.timestamp_sort == "2026-06-30T10:02:03.456Z"
+    assert line.level == "LOG"
+    assert line.component == "lens.data.agui.RUN_STARTED"
+    assert line.logger == "lens.data.agui.RUN_STARTED"
+    assert line.session_id == "s1"
+    assert line.message == "recv/agui:RUN_STARTED corr=s1 seq=12"
+    assert line.content_hash == line.raw_hash
+
+
+def test_renderer_parser_extracts_dev_renderer_ndjson_fields():
+    line = parse_renderer_line(
+        LogParseContext(
+            "lens-renderer",
+            "/tmp/lens-renderer.ndjson",
+            9,
+            900,
+            "2026-06-30T10:02:04Z",
+        ),
+        '{"t":1782813723456,"at":"10:02:03.456","level":"WARN","component":"lens.layout","message":"slot lock forced closed","session_id":"s1","details":{"region":"bottom"}}',
+    )
+
+    assert line.source_id == "lens-renderer"
+    assert line.timestamp_text == "10:02:03.456"
+    assert line.timestamp_sort == "2026-06-30T10:02:03.456Z"
+    assert line.level == "WARN"
+    assert line.component == "lens.layout"
+    assert line.logger == "lens.layout"
+    assert line.session_id == "s1"
+    assert line.message == "slot lock forced closed"
+    assert line.content_hash == line.raw_hash
     assert line.session_id == "s1"
 
 

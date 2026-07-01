@@ -173,6 +173,9 @@ export function createTauriPythonRuntime(): LensRuntimeContract {
     logs: {
       sources: domain.listLogSources,
       ingest: domain.ingestLogs,
+      appendData: domain.appendLogData,
+      appendInteractions: domain.appendLogInteractions,
+      appendRendererEvents: domain.appendLogRendererEvents,
       search: domain.searchLogs,
       semanticSearch: domain.semanticSearchLogs,
       facets: domain.facetsLogs,

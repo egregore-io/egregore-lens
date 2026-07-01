@@ -202,6 +202,9 @@ export interface LensDisplayRuntime {
 export interface LensLogsRuntime {
   sources: typeof Domain.listLogSources;
   ingest: typeof Domain.ingestLogs;
+  appendData: typeof Domain.appendLogData;
+  appendInteractions: typeof Domain.appendLogInteractions;
+  appendRendererEvents: typeof Domain.appendLogRendererEvents;
   search: typeof Domain.searchLogs;
   semanticSearch: typeof Domain.semanticSearchLogs;
   facets: typeof Domain.facetsLogs;

@@ -14,6 +14,7 @@ import {
   Settings,
   MessagesSquare,
   NotebookText,
+  ScrollText,
   SquareTerminal,
   Wrench,
   Plus,
@@ -26,6 +27,7 @@ import { NewPanePicker } from "@/ui/workbench/surfaces/NewPanePicker";
 import { ProjectsRail } from "@/ui/features/projects";
 import { ExplorerSurface } from "@/ui/features/explorer/ExplorerSurface";
 import { ContextExplorerSurface } from "@/ui/features/context-explorer";
+import { LogsDockSurface } from "@/ui/features/logs/LogsDockSurface";
 import {
   AgentsPane,
   ExtensionsPane,
@@ -118,6 +120,23 @@ registerPaneContribution({
   },
   detachable: true,
   Render: NewPanePicker,
+});
+
+registerPaneContribution({
+  id: "logs",
+  kind: "native",
+  title: "Logs",
+  Icon: ScrollText,
+  defaultPane: {
+    active: false,
+    kind: "logs",
+    open: true,
+    order: 1,
+    pinned: true,
+    slot: "bottom",
+  },
+  detachable: true,
+  Render: LogsDockSurface,
 });
 
 registerPaneContribution({

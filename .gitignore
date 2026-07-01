@@ -1,5 +1,5 @@
 # Logs
-logs
+/logs/
 *.log
 npm-debug.log*
 yarn-debug.log*
@@ -46,6 +46,9 @@ playwright-report/
 prototypes/
 .vscode/
 .impeccable/
+.claire/
+.playwright-mcp/
+.superpowers/**/state/
 .github/workflows/
 tmp/
 PRODUCT.md
@@ -61,3 +64,6 @@ wishlist.md
 /docs/ui-screenshots/context-explorer-fixed.png
 /logs-panel-v1*.png
 /skills-lock.json
+
+# Nexus bus per-session runtime pipe (generated, never tracked)
+nexus-pipe-*.bin

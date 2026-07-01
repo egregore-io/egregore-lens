@@ -15,6 +15,8 @@
 // ---------------------------------------------------------------------------
 
 import { loggingEnabled } from "./devLogging";
+import { devLogStreamBuildEnabled, type DevLogEnv } from "./devLogFlags";
+import { hasBackendBridge, invokeBackend } from "../runtime/transports/nativeBackend";
 
 export type DataDirection =
   | "send" // frontend → backend (a request / user action leaving)
@@ -43,8 +45,27 @@ export interface DataLogEntry {
   payload: unknown;
 }
 
+interface PersistedDataLogEntry extends DataLogEntry {
+  session_id?: string;
+  agent_id?: string;
+  task_id?: string;
+  branch_id?: string;
+}
+
 const RING_LIMIT = 2000;
+const PERSIST_BATCH_LIMIT = 50;
+const PERSIST_FLUSH_MS = 500;
 const ring: DataLogEntry[] = [];
+let persistQueue: PersistedDataLogEntry[] = [];
+let persistTimer: ReturnType<typeof setTimeout> | null = null;
+let persistInFlight = false;
+let persistDisabledAfterFailures = false;
+
+export function dataLoggingBuildEnabled(
+  env: DevLogEnv = import.meta.env,
+): boolean {
+  return devLogStreamBuildEnabled("data", env);
+}
 
 function clockLabel(t: number): string {
   return new Date(t).toISOString().slice(11, 23);
@@ -68,7 +89,7 @@ export function logData(
   payload: unknown | (() => unknown),
   opts?: { corr?: string; seq?: number },
 ): void {
-  if (!loggingEnabled()) return;
+  if (!dataLoggingBuildEnabled() || !loggingEnabled()) return;
   const resolved = typeof payload === "function" ? (payload as () => unknown)() : payload;
   const t = Date.now();
   const entry: DataLogEntry = {
@@ -83,6 +104,7 @@ export function logData(
   };
   ring.push(entry);
   if (ring.length > RING_LIMIT) ring.shift();
+  schedulePersist(entry);
   const tags = `${opts?.seq !== undefined ? ` seq=${opts.seq}` : ""}${opts?.corr !== undefined ? ` corr=${opts.corr}` : ""}`;
   // eslint-disable-next-line no-console
   console.debug(`[lens:data] ${entry.at} ${dir}/${channel}${tags}`, resolved);
@@ -95,6 +117,70 @@ export function recentData(n = 200): DataLogEntry[] {
 /** All entries sharing a correlation id, in capture order — trace one thing end-to-end. */
 export function traceData(corr: string): DataLogEntry[] {
   return ring.filter((entry) => entry.corr === corr);
+}
+
+function schedulePersist(entry: DataLogEntry): void {
+  if (!dataLoggingBuildEnabled() || !hasBackendBridge() || persistDisabledAfterFailures) {
+    return;
+  }
+  persistQueue.push(toPersistedEntry(entry));
+  if (persistQueue.length >= PERSIST_BATCH_LIMIT) {
+    flushPersistQueue();
+    return;
+  }
+  if (persistTimer) return;
+  persistTimer = setTimeout(() => {
+    persistTimer = null;
+    flushPersistQueue();
+  }, PERSIST_FLUSH_MS);
+}
+
+function flushPersistQueue(): void {
+  if (persistInFlight || persistQueue.length === 0 || persistDisabledAfterFailures) return;
+  const batch = persistQueue.splice(0, PERSIST_BATCH_LIMIT);
+  persistInFlight = true;
+  void invokeBackend<{ appended: number; path: string }>("logs.append_data", {
+    entries: batch,
+  })
+    .catch(() => {
+      persistDisabledAfterFailures = true;
+    })
+    .finally(() => {
+      persistInFlight = false;
+      if (persistQueue.length > 0 && !persistDisabledAfterFailures) {
+        flushPersistQueue();
+      }
+    });
+}
+
+function toPersistedEntry(entry: DataLogEntry): PersistedDataLogEntry {
+  const payload = sanitizePayload(entry.payload);
+  return {
+    ...entry,
+    payload,
+    session_id:
+      stringFromPayload(payload, "session_id") ??
+      stringFromPayload(payload, "sessionId") ??
+      entry.corr,
+    agent_id: stringFromPayload(payload, "agent_id") ?? stringFromPayload(payload, "agentId"),
+    task_id: stringFromPayload(payload, "task_id") ?? stringFromPayload(payload, "taskId"),
+    branch_id: stringFromPayload(payload, "branch_id") ?? stringFromPayload(payload, "branchId"),
+  };
+}
+
+function sanitizePayload(payload: unknown): unknown {
+  const json = safeJson(payload);
+  try {
+    return JSON.parse(json);
+  } catch {
+    return String(payload);
+  }
+}
+
+function stringFromPayload(payload: unknown, key: string): string | undefined {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return undefined;
+  const value = (payload as Record<string, unknown>)[key];
+  return typeof value === "string" && value.trim() ? value.trim() : undefined;
 }
 
 if (import.meta.env.DEV && typeof window !== "undefined") {

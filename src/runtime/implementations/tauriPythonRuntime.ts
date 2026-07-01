@@ -170,6 +170,17 @@ export function createTauriPythonRuntime(): LensRuntimeContract {
       hydratePactViewport: ipc.hydratePactViewport,
       recordLayoutMeasurements: ipc.recordLayoutMeasurements,
     },
+    logs: {
+      sources: domain.listLogSources,
+      ingest: domain.ingestLogs,
+      appendData: domain.appendLogData,
+      appendInteractions: domain.appendLogInteractions,
+      appendRendererEvents: domain.appendLogRendererEvents,
+      search: domain.searchLogs,
+      semanticSearch: domain.semanticSearchLogs,
+      facets: domain.facetsLogs,
+      window: domain.readLogWindow,
+    },
     windows: {
       pickFolderPath,
       runNativeWindowCommand,

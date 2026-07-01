@@ -61,6 +61,18 @@ export const CONTROL_RESOLVED_CHANNEL = "control-resolved";
 export const TASK_OUTPUT_CHANNEL = "task-output";
 export const TASK_LIFECYCLE_CHANNEL = "task-lifecycle";
 
+// --- Egregore bus fact kinds -----------------------------------------------
+
+export const SESSION_AGENT_LANE_FACT_PREFIX = "session.agent.lane.";
+export const SESSION_AGENT_LANE_UPSERTED_FACT = "session.agent.lane.upserted";
+export const SESSION_AGENT_LANE_REMOVED_FACT = "session.agent.lane.removed";
+export const SESSION_AGENT_LANE_STATUS_CHANGED_FACT = "session.agent.lane.status.changed";
+export const SESSION_AGENT_LANE_FACTS = [
+  SESSION_AGENT_LANE_UPSERTED_FACT,
+  SESSION_AGENT_LANE_REMOVED_FACT,
+  SESSION_AGENT_LANE_STATUS_CHANGED_FACT,
+] as const;
+
 // --- App bus endpoint -------------------------------------------------------
 
 // Per-subscriber app bus channel: the backend emits on `${BUS_CHANNEL_PREFIX}${channelId}`.

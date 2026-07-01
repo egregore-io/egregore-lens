@@ -6,6 +6,12 @@ import {
   ingestControlRequest,
   ingestControlResolved,
 } from "@/stores/controlRequests/controlRequests";
+import {
+  getRuntimeTurnFactSessionId,
+  isRuntimeTurnFact,
+  RUNTIME_TURN_REFRESH_EVENT,
+  shouldRefreshFromRuntimeTurnFact,
+} from "./turnStatusEvents";
 
 // App-level consumer for the GLOBAL `agui` channel.
 //
@@ -17,8 +23,10 @@ import {
 // showing). This is the one global consumer, decoding via `decodeRuntimeEvent`
 // and fanning each typed `RuntimeEvent` to its domain. Mounted once.
 //
-// `session.turn.*` telemetry rides the per-session channel and is handled there
-// (`applyTurnStatusEvent`), so it never reaches this switch.
+// Stall telemetry rides the per-session channel and is handled there
+// (`applyTurnStatusEvent`). Runtime dispatch/impose turn facts can arrive on the
+// global channel; terminal runtime-driven turns notify the active matching
+// session runtime to refresh chat from PACT.
 const CHANGE_REFRESH_EVENTS: Record<string, string> = {
   "sessions.changed": "lens:sessions-refresh",
 };
@@ -45,6 +53,20 @@ export function useGlobalAguiBridge(): void {
             break;
           }
           default:
+            if (isRuntimeTurnFact(runtime) && shouldRefreshFromRuntimeTurnFact(runtime)) {
+              const sessionId = getRuntimeTurnFactSessionId(runtime);
+              if (sessionId) {
+                window.dispatchEvent(
+                  new CustomEvent(RUNTIME_TURN_REFRESH_EVENT, {
+                    detail: {
+                      kind: runtime.kind,
+                      payload: runtime.payload,
+                      sessionId,
+                    },
+                  }),
+                );
+              }
+            }
             break;
         }
       }

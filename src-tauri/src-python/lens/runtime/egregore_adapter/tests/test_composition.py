@@ -5,6 +5,7 @@ agent (a SimpleNamespace stub stands in for `_agent`). The egregore-coupled bodi
 (turns/scaffolds/agent_factory) are TODO(6a) and not exercised here.
 """
 from types import SimpleNamespace
+import sys
 
 from lens.runtime.egregore_adapter.agent import LensAgent
 
@@ -65,6 +66,26 @@ def test_model_catalog_importable():
     from lens.runtime.egregore_adapter import model_catalog
 
     assert callable(model_catalog.build_catalog)
+
+
+def test_build_agent_does_not_load_plan_comment_reply(monkeypatch):
+    captured: dict = {}
+
+    class AgentStub:
+        def __init__(self, **kwargs):
+            captured.update(kwargs)
+            self.agent_id = "a1"
+            self.config = _stub_agent().config
+
+    monkeypatch.setitem(sys.modules, "egregore", SimpleNamespace(Agent=AgentStub))
+
+    from lens.runtime.egregore_adapter.agent_factory import build_agent
+
+    build_agent("openai")
+
+    tool_names = {tool.__name__ for tool in captured.get("tools", [])}
+    assert "project_status_digest" in tool_names
+    assert "plan_comment_reply" not in tool_names
 
 
 def test_settings_update_applies_to_config():

@@ -187,6 +187,10 @@ an explorer, terminal at the bottom, sidebar-shaped scaffolds on the right.
 
 - [ ] Drag-and-drop scaffolds between regions (DnD, drop zones, validation)
 - [ ] Tabs within a region (multiple scaffolds, only one visible at a time)
+- [ ] Bottom dock tab strip for Shell / Logs / task monitors: the layout model
+      already supports bottom-region `tabSurfaceIds`, but the bottom dock chrome
+      only renders the active `TileFrame`. Add visible switch/close affordances
+      before relying on `placement: "tab"` for bottom surfaces.
 - [ ] Inspector window: drag the title bar to move, drag corner to resize, dock to bottom/left/right
 - [ ] Open Inspector in a separate Tauri window (true OS-level secondary window)
 - [ ] Floating / detached scaffold panels (popout windows)

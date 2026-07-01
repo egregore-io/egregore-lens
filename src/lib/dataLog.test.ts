@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect, beforeEach, vi } from "vitest";
-import { logData, recentData, traceData } from "./dataLog";
+import { dataLoggingBuildEnabled, logData, recentData, traceData } from "./dataLog";
 import { setLogging } from "./devLogging";
 
 // vitest runs with import.meta.env.DEV === true, so logging is active by default.
@@ -54,5 +54,12 @@ describe("logData", () => {
     const after = recentData(1)[0];
     expect(after).toBe(before); // ring unchanged
     expect(traceData("disabled")).toHaveLength(0);
+  });
+
+  it("data log env gate can disable dev persistence and capture for performance tests", () => {
+    expect(dataLoggingBuildEnabled({ DEV: false })).toBe(false);
+    expect(dataLoggingBuildEnabled({ DEV: true })).toBe(true);
+    expect(dataLoggingBuildEnabled({ DEV: true, VITE_LENS_DATA_LOGS: "off" })).toBe(false);
+    expect(dataLoggingBuildEnabled({ DEV: true, VITE_LENS_DEV_LOGS: "false" })).toBe(false);
   });
 });

@@ -223,16 +223,14 @@ def _project_plan_comment_notification_message(
         return (
             f"{verb} for {file_path}{line_text}. Project: {project_id}. "
             f"Comment id: {comment.id}. Session: {owner}.{quote}\n"
-            f"Comment: {comment.body}\n"
-            "Reply with the plan_comment_reply tool when ready."
+            f"Comment: {comment.body}"
         )
     verb = "New plan comment" if event == "created" else "Plan comment reply"
     quote = f"\nQuote: {comment.quote}" if comment.quote else ""
     return (
         f"{verb} for {slug}. Project: {project_id}. "
         f"Comment id: {comment.id}. Owner: {owner}.{quote}\n"
-        f"Comment: {comment.body}\n"
-        "Reply with the plan_comment_reply tool when ready."
+        f"Comment: {comment.body}"
     )
 
 
@@ -303,7 +301,7 @@ def _deliver_project_plan_comment_notification(
     event: str,
     comment: ProjectPlanComment,
 ) -> bool:
-    """Deliver or enqueue a plan comment notification. Live delivery deferred (no runtime_registry yet)."""
+    """Deliver a live runtime notification, or persist it for later delivery."""
     message = _project_plan_comment_notification_message(
         event=event,
         kind=kind,
@@ -312,6 +310,26 @@ def _deliver_project_plan_comment_notification(
         owner=owner,
         comment=comment,
     )
+    try:
+        from lens.runtime.egregore_adapter import agent_factory
+        delivered = agent_factory.notify_runtime_session(
+            owner,
+            message,
+            source="lens.project_code_comments" if kind == "code" else "lens.project_plan_comments",
+            level="info",
+        )
+    except Exception:
+        logger.exception(
+            "[projects.plan-comments] runtime notification failed project_id=%s kind=%s slug=%s owner=%s event=%s",
+            project_id,
+            kind,
+            slug,
+            owner,
+            event,
+        )
+        delivered = False
+    if delivered:
+        return True
     _enqueue_project_plan_comment_notification(
         project_id=project_id,
         kind=kind,
@@ -330,23 +348,15 @@ def _route_project_plan_comment_notification(
     event: str,
     session_id: str | None = None,
 ) -> None:
-    """Route notification to comment owner. Live delivery deferred (no runtime_registry yet)."""
+    """Route notification to the comment owner when a runtime session is live."""
     if result.kind == "code":
-        _enqueue_project_plan_comment_notification(
+        _deliver_project_plan_comment_notification(
             project_id=result.project_id,
             kind=result.kind,
             slug=result.slug,
             owner=str(session_id or ""),
             event=event,
             comment=comment,
-            message=_project_plan_comment_notification_message(
-                event=event,
-                kind=result.kind,
-                project_id=result.project_id,
-                slug=result.slug,
-                owner=str(session_id or ""),
-                comment=comment,
-            ),
         )
         return
     if result.kind != "plans":

@@ -17,6 +17,8 @@ from __future__ import annotations
 import logging
 from typing import Any, Callable
 
+from lens.protocol import SESSION_AGENT_LANE_FACT_PREFIX
+
 logger = logging.getLogger(__name__)
 
 #: Non-state bus kinds the frontend wants, forwarded as AG-UI CUSTOM events.
@@ -27,6 +29,7 @@ _CUSTOM_KIND_PREFIXES = (
     "session.created",
     "session.loaded",
     "session.resumed",
+    SESSION_AGENT_LANE_FACT_PREFIX,
     # Pager / memory telemetry — previously dropped as "internal plumbing", so
     # the worker's compaction/fold progress vanished. The pager is just an
     # agent; its memory work rides the same seam (phase-6c §3.2).
@@ -59,6 +62,13 @@ def project_fact(
                 for key in ("agent_id", "lane_id"):
                     if meta.get(key) is not None:
                         value.setdefault(key, meta.get(key))
+        if kind.startswith(SESSION_AGENT_LANE_FACT_PREFIX) and isinstance(value, dict):
+            source = getattr(event, "source", None)
+            meta = to_jsonable(getattr(event, "meta", None))
+            if source is not None:
+                value.setdefault("source", str(source))
+            if isinstance(meta, dict) and meta:
+                value.setdefault("meta", meta)
         emit(CustomEvent(name=kind, value=value))
         return
     # Everything else is internal egregore plumbing, not frontend-facing.

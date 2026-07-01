@@ -76,8 +76,8 @@ export interface WorkspaceState {
   inFlight: boolean;
   // Frontend queue. Messages submitted while a turn is in flight pile up
   // here and drain one-at-a-time as each turn completes — each as a fresh
-  // send_message turn. inject_message (mid-tool-loop) is a separate
-  // explicit affordance via `actions.sendNow`.
+  // send_message turn. Native runtime queue/steer is a separate explicit
+  // affordance via `actions.inject` / `actions.sendNow`.
   pending: PendingMessage[];
   activeProfile: ActiveProfileResult | null;
   profiles: ProfileMeta[];
@@ -93,8 +93,8 @@ export interface WorkspaceActions {
   // list — drained when the turn completes.
   send: (text: string, mode?: SendMode) => Promise<void>;
   // Explicit power-user "send now": inject_message("now") routes through
-  // the agent's between-hops yield queue so an in-flight tool loop sees
-  // the message at its next yield. No-op when no turn is running.
+  // RuntimeSession.impose, so an active tool loop sees the message at its
+  // next safe yield and an idle session starts a turn.
   sendNow: (text: string) => Promise<void>;
   // Drop / clear queued items.
   removeQueued: (id: string) => void;

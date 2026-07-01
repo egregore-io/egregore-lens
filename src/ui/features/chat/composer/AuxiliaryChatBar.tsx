@@ -121,12 +121,10 @@ export function AuxiliaryChatBar({
     files.length > 0;
 
   const sendQueued = async (message: PendingMessage) => {
-    if (!inFlight) return;
     await chat.sendQueuedMessages([message.id]);
   };
 
   const sendAllQueued = async () => {
-    if (!inFlight) return;
     await chat.sendQueuedMessages();
   };
 
@@ -146,13 +144,13 @@ export function AuxiliaryChatBar({
               {pending.map((message) => (
                 <QueuedMessageRow
                   key={message.id}
-                  canSend={inFlight}
+                  canSend
                   message={message}
                   onRemove={() => chat.removeQueuedMessage(message.id)}
                   onSend={() => sendQueued(message)}
                 />
               ))}
-              {pending.length > 1 && inFlight && (
+              {pending.length > 1 && (
                 <Button
                   type="button"
                   onClick={sendAllQueued}

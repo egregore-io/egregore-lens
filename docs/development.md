@@ -61,12 +61,54 @@ Important paths:
 sessions/                          saved session directories
 cache/ui-cache.sqlite3             projected UI cache
 cache/session-events.sqlite3       durable event stream
+cache/logs.sqlite3                 rebuildable parsed log index
 logs/lens.log                      backend log file
 profiles/                          Lens profile presets/current profile state
 scaffold-profiles/                 Lens scaffold profile presets
 ```
 
 Use `LENS_DATA_HOME=./data/sandbox` when testing migrations or profile/session behavior that should not touch your main app state.
+
+### Agent-Facing Log Commands
+
+The Logs panel, Electron bridge, Python command dispatch, and future MCP
+frontends all use the same `logs.*` command surface. Do not add a second parser
+or read log files directly from an agent tool; call the command surface so UI
+and agents debug against the same SQLite projection.
+
+Core commands:
+
+```text
+logs.sources          list enabled log sources and capability status
+logs.ingest           ingest/repair a bounded source window
+logs.search           regex search over raw lines
+logs.semantic_search  semantic search over redacted chunks when available
+logs.facets           list available source/level/component/time facets
+logs.window           read context around a line
+```
+
+`logs.search` and `logs.semantic_search` both accept column filters:
+
+```json
+{
+  "source": "all",
+  "scope": "current_session",
+  "session_id": "f9b5e3b6b20c4f0a94fae7bdcfa8e2a4",
+  "pattern": "",
+  "limit": 50,
+  "filters": {
+    "sources": ["session_pact"],
+    "levels": ["ERROR"],
+    "components": ["session.tool"],
+    "time_from": "2026-06-30T00:00:00Z",
+    "time_to": "2026-07-01T00:00:00Z"
+  }
+}
+```
+
+Agents should call `logs.facets` first when building a debugging query. Facets
+return the source ids, levels, components, and min/max times available for the
+chosen `scope`, `session_id`, and `source`.
 
 ## Editing The Runtime
 

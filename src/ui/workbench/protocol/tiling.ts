@@ -31,6 +31,7 @@ export type SurfaceKind =
   | "explorer"
   | "context"
   | "shell"
+  | "logs"
   | "events"
   | "token-timeline"
   | "tool-detail"

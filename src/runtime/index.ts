@@ -3,6 +3,7 @@ export type {
   LensChatRuntime,
   LensDisplayRuntime,
   LensEventsRuntime,
+  LensLogsRuntime,
   LensNativePaneWindowInput,
   LensNativeWindowCommand,
   LensProfilesRuntime,

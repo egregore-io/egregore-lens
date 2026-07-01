@@ -434,8 +434,8 @@ export function useSessionTurnActions(deps: Deps) {
           queueDepth: pendingRef.current.length + 1,
         }, { corr: sessionIdRef.current ?? undefined });
         // Frontend queue — drains one-at-a-time when turn_complete clears
-        // inFlight. We do NOT call inject_message here; injection only
-        // makes sense mid tool-loop and is exposed as `actions.sendNow`.
+        // inFlight. Native runtime queue/steer is exposed explicitly as
+        // `actions.inject` / `actions.sendNow`.
         const queued: PendingMessage = {
           id: crypto.randomUUID(),
           content: text,
@@ -559,7 +559,17 @@ export function useSessionTurnActions(deps: Deps) {
 
   const sendNow = useCallback(async (text: string) => {
     if (rejectReadonlyBranchMutation("send-now")) return;
-    if (!taskIdRef.current) return;
+    traceWorkspace("send-now:inject", {
+      sessionId: sessionIdRef.current,
+      messageChars: text.length,
+      inFlight: inFlightRef.current,
+    });
+    logData("send", "inject", {
+      sessionId: sessionIdRef.current,
+      priority: "now",
+      messageChars: text.length,
+      inFlight: inFlightRef.current,
+    }, { corr: sessionIdRef.current ?? undefined });
     try {
       await runtime.chat.injectMessage(text, "now", sessionIdRef.current);
     } catch (e) {
@@ -574,9 +584,13 @@ export function useSessionTurnActions(deps: Deps) {
       (message) => idSet == null || idSet.has(message.id),
     );
     if (selected.length === 0) return;
-    if (!taskIdRef.current) return;
 
     const selectedIds = new Set(selected.map((message) => message.id));
+    traceWorkspace("send-queued-now:inject", {
+      sessionId: sessionIdRef.current,
+      count: selected.length,
+      inFlight: inFlightRef.current,
+    });
     setPending((prev) => {
       const next = prev.filter((message) => !selectedIds.has(message.id));
       pendingRef.current = next;
@@ -585,6 +599,13 @@ export function useSessionTurnActions(deps: Deps) {
 
     for (const message of selected) {
       try {
+        logData("send", "inject", {
+          sessionId: sessionIdRef.current,
+          priority: "now",
+          messageChars: message.content.length,
+          pendingId: message.id,
+          inFlight: inFlightRef.current,
+        }, { corr: sessionIdRef.current ?? undefined });
         await runtime.chat.injectMessage(message.content, "now", sessionIdRef.current);
       } catch (e) {
         console.error("inject_message(now) failed", e);
@@ -645,6 +666,18 @@ export function useSessionTurnActions(deps: Deps) {
   const inject = useCallback(
     async (text: string, priority: "now" | "later" = "later") => {
       if (rejectReadonlyBranchMutation("inject")) return;
+      traceWorkspace("inject:runtime-message", {
+        sessionId: sessionIdRef.current,
+        priority,
+        messageChars: text.length,
+        inFlight: inFlightRef.current,
+      });
+      logData("send", "inject", {
+        sessionId: sessionIdRef.current,
+        priority,
+        messageChars: text.length,
+        inFlight: inFlightRef.current,
+      }, { corr: sessionIdRef.current ?? undefined });
       await runtime.chat.injectMessage(text, priority, sessionIdRef.current);
     },
     [rejectReadonlyBranchMutation, runtime],

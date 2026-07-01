@@ -1,0 +1,1163 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Egregore Lens logs panel mockup</title>
+  <style>
+    :root {
+      --lens-bg-primary: #000000;
+      --lens-bg-secondary: #0a0a0a;
+      --lens-bg-tertiary: #121212;
+      --lens-bg-hover: #1c1c1c;
+      --lens-surface-raised: #161616;
+      --lens-surface-inset: #040404;
+      --lens-header: #050505;
+      --lens-overlay: #111111;
+      --lens-text-normal: #ffffff;
+      --lens-text-readable: #eaeaea;
+      --lens-text-secondary: #a3a3a3;
+      --lens-text-muted: #8f8f8f;
+      --lens-text-faint: #5f5f5f;
+      --lens-text-on-accent: #000000;
+      --lens-border-subtle: rgba(255,255,255,0.04);
+      --lens-border-strong: rgba(255,255,255,0.10);
+      --lens-border-hairline: rgba(255,255,255,0.06);
+      --lens-overlay-hover: rgba(255,255,255,0.025);
+      --lens-overlay-active: rgba(255,255,255,0.045);
+      --lens-focus-halo: rgba(255,255,255,0.16);
+      --lens-status-good: #23c483;
+      --lens-status-warn: #f59e0b;
+      --lens-status-danger: #ff5c66;
+      --lens-font-ui: "Google Sans Flex", Inter, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      --lens-font-mono: "JetBrains Mono", "SFMono-Regular", Menlo, Consolas, monospace;
+      --lens-radius-xs: 4px;
+      --lens-radius-sm: 6px;
+      --lens-radius: 8px;
+      --lens-radius-md: 12px;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    html,
+    body {
+      width: 100%;
+      height: 100%;
+      margin: 0;
+      overflow: hidden;
+      background: var(--lens-bg-primary);
+      color: var(--lens-text-readable);
+      font-family: var(--lens-font-ui);
+      font-size: 13px;
+      letter-spacing: 0;
+    }
+
+    button,
+    input {
+      font: inherit;
+    }
+
+    .lens-shell {
+      width: 100vw;
+      height: 100vh;
+      display: grid;
+      grid-template-rows: 32px 48px 1fr;
+      background: var(--lens-bg-primary);
+    }
+
+    .titlebar {
+      height: 32px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 8px;
+      background: var(--lens-bg-primary);
+      border-bottom: 1px solid var(--lens-border-subtle);
+      color: var(--lens-text-muted);
+      user-select: none;
+    }
+
+    .titlebar-left,
+    .titlebar-right,
+    .header-left,
+    .header-right,
+    .row {
+      display: flex;
+      align-items: center;
+      min-width: 0;
+    }
+
+    .titlebar-left {
+      gap: 10px;
+    }
+
+    .hamburger {
+      width: 24px;
+      height: 24px;
+      border: 0;
+      background: transparent;
+      color: var(--lens-text-muted);
+      display: grid;
+      place-items: center;
+      border-radius: var(--lens-radius-sm);
+    }
+
+    .hamburger::before {
+      content: "☰";
+      font-size: 14px;
+      line-height: 1;
+      opacity: .8;
+    }
+
+    .crumb {
+      height: 24px;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 0 8px;
+      border-radius: var(--lens-radius-sm);
+      color: var(--lens-text-muted);
+      white-space: nowrap;
+    }
+
+    .sigil {
+      width: 8px;
+      height: 8px;
+      transform: rotate(45deg);
+      background: currentColor;
+      opacity: .8;
+    }
+
+    .window-dot {
+      width: 36px;
+      height: 32px;
+      display: grid;
+      place-items: center;
+      color: var(--lens-text-faint);
+    }
+
+    .window-dot span {
+      width: 10px;
+      height: 1px;
+      background: currentColor;
+      display: block;
+    }
+
+    .app-header {
+      height: 48px;
+      display: grid;
+      grid-template-columns: 445px 1fr;
+      border-bottom: 1px solid var(--lens-border-subtle);
+      background: var(--lens-header);
+    }
+
+    .header-nav {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 0 8px;
+      border-right: 1px solid var(--lens-border-subtle);
+    }
+
+    .header-nav button,
+    .icon-btn {
+      width: 28px;
+      height: 28px;
+      border: 1px solid transparent;
+      border-radius: var(--lens-radius-sm);
+      color: var(--lens-text-muted);
+      background: transparent;
+      display: grid;
+      place-items: center;
+    }
+
+    .icon-btn[data-active="true"] {
+      color: var(--lens-text-normal);
+      border-color: var(--lens-border-hairline);
+      background: var(--lens-overlay-active);
+    }
+
+    .header-main {
+      min-width: 0;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 10px 0 24px;
+    }
+
+    .surface-title {
+      color: var(--lens-text-normal);
+      font-weight: 650;
+      font-size: 13px;
+    }
+
+    .chip {
+      height: 28px;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 0 8px;
+      color: var(--lens-text-secondary);
+      border: 1px solid var(--lens-border-hairline);
+      border-radius: var(--lens-radius-sm);
+      background: var(--lens-overlay-active);
+      white-space: nowrap;
+    }
+
+    .chip strong {
+      color: var(--lens-text-readable);
+      font-weight: 600;
+    }
+
+    .workspace {
+      min-height: 0;
+      display: grid;
+      grid-template-columns: 445px 1fr;
+    }
+
+    .rail {
+      min-width: 0;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+      border-right: 1px solid var(--lens-border-subtle);
+      background: var(--lens-bg-secondary);
+    }
+
+    .rail-scroll {
+      min-height: 0;
+      overflow: hidden;
+      padding: 12px 10px;
+    }
+
+    .rail-row {
+      height: 32px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 0 8px;
+      border-radius: var(--lens-radius-sm);
+      color: var(--lens-text-muted);
+      font-weight: 500;
+    }
+
+    .rail-row[data-active="true"] {
+      color: var(--lens-text-normal);
+      border: 1px solid var(--lens-border-hairline);
+      background: var(--lens-overlay-active);
+    }
+
+    .rail-glyph {
+      width: 14px;
+      color: currentColor;
+      text-align: center;
+      opacity: .82;
+      font-family: var(--lens-font-mono);
+      font-size: 11px;
+    }
+
+    .rail-section {
+      margin-top: 18px;
+      padding-top: 12px;
+      border-top: 1px solid var(--lens-border-subtle);
+    }
+
+    .rail-label {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      height: 24px;
+      color: var(--lens-text-secondary);
+      font-size: 12px;
+      font-weight: 650;
+    }
+
+    .session-row {
+      display: grid;
+      grid-template-columns: 18px 1fr auto;
+      align-items: start;
+      gap: 8px;
+      padding: 7px 8px;
+      border-radius: var(--lens-radius-sm);
+      color: var(--lens-text-muted);
+    }
+
+    .session-row[data-active="true"] {
+      color: var(--lens-text-normal);
+      background: var(--lens-overlay-active);
+      border: 1px solid var(--lens-border-hairline);
+    }
+
+    .session-title {
+      color: var(--lens-text-normal);
+      font-weight: 650;
+      line-height: 1.25;
+    }
+
+    .session-sub {
+      color: var(--lens-text-muted);
+      font-size: 12px;
+      line-height: 1.2;
+      margin-top: 2px;
+    }
+
+    .main-area {
+      min-width: 0;
+      min-height: 0;
+      display: grid;
+      grid-template-rows: minmax(300px, 1fr) 430px 24px;
+      background: var(--lens-bg-primary);
+    }
+
+    .chat-tile,
+    .logs-tile {
+      min-width: 0;
+      min-height: 0;
+      border-left: 1px solid var(--lens-border-subtle);
+      border-bottom: 1px solid var(--lens-border-subtle);
+      background: var(--lens-bg-primary);
+    }
+
+    .tile-chrome {
+      height: 28px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 10px;
+      border-bottom: 1px solid var(--lens-border-subtle);
+      background: var(--lens-bg-primary);
+    }
+
+    .tile-actions {
+      display: flex;
+      align-items: center;
+      gap: 2px;
+    }
+
+    .tile-action {
+      width: 20px;
+      height: 20px;
+      border: 0;
+      border-radius: var(--lens-radius-xs);
+      color: var(--lens-text-faint);
+      background: transparent;
+      display: grid;
+      place-items: center;
+      font-family: var(--lens-font-mono);
+      font-size: 10px;
+    }
+
+    .chat-body {
+      height: calc(100% - 28px);
+      position: relative;
+      display: grid;
+      place-items: center;
+      color: var(--lens-text-muted);
+    }
+
+    .chat-empty {
+      transform: translateY(40px);
+      text-align: center;
+    }
+
+    .chat-empty h1 {
+      margin: 0 0 8px;
+      color: var(--lens-text-normal);
+      font-size: 24px;
+      line-height: 1.25;
+      font-weight: 700;
+      letter-spacing: 0;
+    }
+
+    .composer {
+      width: 640px;
+      height: 112px;
+      margin-top: 18px;
+      border: 1px solid var(--lens-border-strong);
+      border-radius: var(--lens-radius-md);
+      background: var(--lens-surface-inset);
+      display: grid;
+      grid-template-rows: 1fr 32px;
+      text-align: left;
+      overflow: hidden;
+    }
+
+    .composer-placeholder {
+      padding: 14px;
+      color: var(--lens-text-muted);
+    }
+
+    .composer-foot {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      border-top: 1px solid var(--lens-border-subtle);
+      padding: 0 10px;
+      color: var(--lens-text-muted);
+    }
+
+    .logs-tile {
+      display: grid;
+      grid-template-rows: 32px 48px 1fr;
+    }
+
+    .logs-chrome {
+      height: 32px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 10px;
+      border-bottom: 1px solid var(--lens-border-subtle);
+      background: var(--lens-bg-primary);
+    }
+
+    .logs-title {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+      color: var(--lens-text-normal);
+      font-weight: 650;
+    }
+
+    .dock-tabs {
+      height: 24px;
+      display: inline-flex;
+      align-items: center;
+      gap: 2px;
+      padding: 2px;
+      border: 1px solid var(--lens-border-hairline);
+      border-radius: var(--lens-radius-sm);
+      background: var(--lens-surface-inset);
+    }
+
+    .dock-tab {
+      height: 18px;
+      display: inline-flex;
+      align-items: center;
+      padding: 0 7px;
+      border-radius: var(--lens-radius-xs);
+      color: var(--lens-text-muted);
+      font-size: 11px;
+      font-weight: 650;
+      white-space: nowrap;
+    }
+
+    .dock-tab[data-active="true"] {
+      color: var(--lens-text-normal);
+      background: var(--lens-overlay-active);
+    }
+
+    .status-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 999px;
+      background: var(--lens-status-good);
+      box-shadow: 0 0 0 3px rgba(35,196,131,.08);
+    }
+
+    .logs-meta {
+      color: var(--lens-text-muted);
+      font-family: var(--lens-font-mono);
+      font-size: 11px;
+      font-weight: 500;
+    }
+
+    .logs-toolbar {
+      height: 48px;
+      display: grid;
+      grid-template-columns: minmax(420px, 1fr) auto;
+      gap: 12px;
+      align-items: center;
+      padding: 0 10px;
+      border-bottom: 1px solid var(--lens-border-subtle);
+      background: var(--lens-header);
+    }
+
+    .log-sources {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      min-width: 0;
+    }
+
+    .source-pill {
+      height: 28px;
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 0 10px;
+      border-radius: var(--lens-radius-sm);
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--lens-text-muted);
+      white-space: nowrap;
+      font-weight: 550;
+    }
+
+    .source-pill[data-active="true"] {
+      color: var(--lens-text-normal);
+      border-color: var(--lens-border-hairline);
+      background: var(--lens-overlay-active);
+    }
+
+    .count {
+      color: var(--lens-text-faint);
+      font-family: var(--lens-font-mono);
+      font-size: 10px;
+      font-weight: 600;
+    }
+
+    .toolbar-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .search {
+      width: 330px;
+      height: 28px;
+      border: 1px solid var(--lens-border-hairline);
+      border-radius: var(--lens-radius-sm);
+      background: var(--lens-surface-inset);
+      color: var(--lens-text-readable);
+      padding: 0 10px;
+      outline: none;
+      font-family: var(--lens-font-mono);
+      font-size: 11px;
+    }
+
+    .search::placeholder {
+      color: var(--lens-text-muted);
+      opacity: 1;
+    }
+
+    .btn {
+      height: 28px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      padding: 0 10px;
+      border: 1px solid var(--lens-border-hairline);
+      border-radius: var(--lens-radius-sm);
+      color: var(--lens-text-secondary);
+      background: transparent;
+      white-space: nowrap;
+    }
+
+    .btn-primary {
+      color: var(--lens-text-on-accent);
+      background: var(--lens-text-normal);
+      border-color: var(--lens-text-normal);
+      font-weight: 650;
+    }
+
+    .logs-body {
+      min-height: 0;
+      display: grid;
+      grid-template-columns: minmax(720px, 1fr) 430px;
+      background: var(--lens-bg-primary);
+    }
+
+    .event-list {
+      min-width: 0;
+      min-height: 0;
+      display: grid;
+      grid-template-rows: 26px 1fr;
+      border-right: 1px solid var(--lens-border-subtle);
+    }
+
+    .event-head,
+    .event-row {
+      display: grid;
+      grid-template-columns: 86px 58px 112px 112px 70px 126px minmax(320px, 1fr);
+      gap: 10px;
+      align-items: center;
+    }
+
+    .event-head {
+      height: 26px;
+      padding: 0 12px;
+      border-bottom: 1px solid var(--lens-border-subtle);
+      color: var(--lens-text-faint);
+      font-family: var(--lens-font-mono);
+      font-size: 10px;
+      font-weight: 650;
+      text-transform: uppercase;
+      letter-spacing: .02em;
+    }
+
+    .event-scroll {
+      min-height: 0;
+      overflow: hidden;
+    }
+
+    .event-row {
+      min-height: 38px;
+      padding: 0 12px;
+      border-bottom: 1px solid var(--lens-border-subtle);
+      color: var(--lens-text-secondary);
+    }
+
+    .event-row[data-selected="true"] {
+      background: var(--lens-overlay-active);
+      box-shadow: inset 2px 0 0 var(--lens-text-normal);
+    }
+
+    .mono {
+      font-family: var(--lens-font-mono);
+      font-size: 11px;
+      color: var(--lens-text-muted);
+      white-space: nowrap;
+    }
+
+    .kind {
+      height: 20px;
+      display: inline-flex;
+      align-items: center;
+      width: fit-content;
+      padding: 0 7px;
+      border-radius: var(--lens-radius-xs);
+      border: 1px solid var(--lens-border-hairline);
+      background: var(--lens-overlay-active);
+      color: var(--lens-text-readable);
+      font-family: var(--lens-font-mono);
+      font-size: 10px;
+      font-weight: 650;
+      white-space: nowrap;
+    }
+
+    .kind[data-tone="good"] {
+      color: var(--lens-status-good);
+    }
+
+    .kind[data-tone="warn"] {
+      color: var(--lens-status-warn);
+    }
+
+    .kind[data-tone="danger"] {
+      color: var(--lens-status-danger);
+    }
+
+    .summary {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      color: var(--lens-text-readable);
+      font-family: var(--lens-font-mono);
+      font-size: 11px;
+    }
+
+    .detail {
+      min-width: 0;
+      min-height: 0;
+      display: grid;
+      grid-template-rows: auto 1fr;
+      background: var(--lens-bg-secondary);
+    }
+
+    .detail-head {
+      padding: 12px;
+      border-bottom: 1px solid var(--lens-border-subtle);
+    }
+
+    .detail-title {
+      color: var(--lens-text-normal);
+      font-size: 15px;
+      font-weight: 700;
+      line-height: 1.25;
+      margin-bottom: 8px;
+    }
+
+    .detail-grid {
+      display: grid;
+      grid-template-columns: 90px 1fr;
+      gap: 6px 10px;
+      color: var(--lens-text-muted);
+      font-size: 12px;
+    }
+
+    .detail-grid strong {
+      color: var(--lens-text-readable);
+      font-weight: 550;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .detail-body {
+      min-height: 0;
+      overflow: hidden;
+      padding: 12px;
+      display: grid;
+      grid-template-rows: auto auto auto 1fr;
+      gap: 12px;
+    }
+
+    .source-strip {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      border: 1px solid var(--lens-border-hairline);
+      border-radius: var(--lens-radius);
+      overflow: hidden;
+    }
+
+    .source-cell {
+      padding: 9px 10px;
+      border-right: 1px solid var(--lens-border-subtle);
+      background: var(--lens-surface-inset);
+    }
+
+    .source-cell:last-child {
+      border-right: 0;
+    }
+
+    .source-label {
+      color: var(--lens-text-faint);
+      font-family: var(--lens-font-mono);
+      font-size: 10px;
+      font-weight: 650;
+      letter-spacing: .02em;
+      text-transform: uppercase;
+    }
+
+    .source-value {
+      margin-top: 5px;
+      color: var(--lens-text-readable);
+      font-family: var(--lens-font-mono);
+      font-size: 11px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .payload {
+      min-height: 0;
+      border: 1px solid var(--lens-border-hairline);
+      border-radius: var(--lens-radius);
+      background: var(--lens-surface-inset);
+      overflow: hidden;
+      display: grid;
+      grid-template-rows: 30px 1fr;
+    }
+
+    .grep-card {
+      border: 1px solid var(--lens-border-hairline);
+      border-radius: var(--lens-radius);
+      background: var(--lens-surface-inset);
+      padding: 10px;
+      color: var(--lens-text-secondary);
+      display: grid;
+      gap: 8px;
+      line-height: 1.4;
+    }
+
+    .grep-card-title {
+      color: var(--lens-text-normal);
+      font-weight: 650;
+    }
+
+    .command-line {
+      border: 1px solid var(--lens-border-subtle);
+      border-radius: var(--lens-radius-xs);
+      background: var(--lens-bg-primary);
+      padding: 7px 8px;
+      color: var(--lens-text-readable);
+      font-family: var(--lens-font-mono);
+      font-size: 11px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .payload-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 10px;
+      border-bottom: 1px solid var(--lens-border-subtle);
+      color: var(--lens-text-muted);
+      font-family: var(--lens-font-mono);
+      font-size: 10px;
+      font-weight: 650;
+      text-transform: uppercase;
+      letter-spacing: .02em;
+    }
+
+    pre {
+      margin: 0;
+      padding: 10px;
+      overflow: hidden;
+      color: var(--lens-text-secondary);
+      font-family: var(--lens-font-mono);
+      font-size: 11px;
+      line-height: 1.45;
+      white-space: pre-wrap;
+    }
+
+    .statusbar {
+      min-width: 0;
+      height: 24px;
+      display: grid;
+      grid-template-columns: 1fr auto 1fr;
+      align-items: center;
+      gap: 12px;
+      padding: 0 16px;
+      border-left: 1px solid var(--lens-border-subtle);
+      background: var(--lens-bg-primary);
+      color: var(--lens-text-muted);
+      font-family: var(--lens-font-mono);
+      font-size: 10px;
+    }
+
+    .statusbar .center {
+      justify-self: center;
+    }
+
+    .statusbar .right {
+      justify-self: end;
+    }
+
+    .snapshot-note {
+      position: absolute;
+      right: 16px;
+      top: 92px;
+      width: 336px;
+      border: 1px solid var(--lens-border-hairline);
+      border-radius: var(--lens-radius);
+      background: rgba(10,10,10,.96);
+      padding: 10px 12px;
+      color: var(--lens-text-secondary);
+      line-height: 1.45;
+      font-size: 12px;
+    }
+
+    .snapshot-note strong {
+      display: block;
+      color: var(--lens-text-normal);
+      margin-bottom: 4px;
+      font-size: 13px;
+    }
+
+    @media (max-width: 1300px) {
+      .app-header,
+      .workspace {
+        grid-template-columns: 320px 1fr;
+      }
+
+      .logs-body {
+        grid-template-columns: 1fr 340px;
+      }
+
+      .event-head,
+      .event-row {
+        grid-template-columns: 72px 52px 98px 64px 104px minmax(220px, 1fr);
+      }
+
+      .event-head > :nth-child(4),
+      .event-row > :nth-child(4) {
+        display: none;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="lens-shell" data-choice="logs-v1" onclick="window.toggleSelect && toggleSelect(this)">
+    <div class="titlebar">
+      <div class="titlebar-left">
+        <button class="hamburger" aria-label="Menu"></button>
+        <div class="crumb"><span class="sigil"></span> DS Pro Streaming</div>
+        <span>·</span>
+        <div class="crumb">⌥ New conversation</div>
+      </div>
+      <div class="titlebar-right">
+        <div class="window-dot"><span></span></div>
+        <div class="window-dot"><span></span></div>
+        <div class="window-dot"><span></span></div>
+      </div>
+    </div>
+
+    <div class="app-header">
+      <div class="header-nav">
+        <button>▣</button>
+        <button>‹</button>
+        <button>›</button>
+      </div>
+      <div class="header-main">
+        <div class="surface-title">New conversation</div>
+        <div class="header-right" style="gap: 8px">
+          <button class="icon-btn" aria-label="Run">▷</button>
+          <span class="chip"><strong>DS Pro Streaming</strong> opencode-go:deepseek-v4-pro</span>
+          <span class="chip">stream</span>
+          <button class="icon-btn" data-active="true" aria-label="Logs">▤</button>
+          <button class="icon-btn" aria-label="Context">▦</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="workspace">
+      <aside class="rail">
+        <div class="rail-scroll">
+          <div class="rail-row"><span class="rail-glyph">⊕</span>New chat</div>
+          <div class="rail-row"><span class="rail-glyph">⌕</span>Search</div>
+          <div class="rail-row"><span class="rail-glyph">▣</span>Projects</div>
+          <div class="rail-row"><span class="rail-glyph">▤</span>Action Board</div>
+          <div class="rail-section">
+            <div class="rail-row"><span class="rail-glyph">◇</span>Extensions</div>
+            <div class="rail-row"><span class="rail-glyph">⌘</span>Tools <span style="margin-left:auto;color:var(--lens-text-faint)">coming soon</span></div>
+            <div class="rail-row"><span class="rail-glyph">⌗</span>MCPs <span style="margin-left:auto;color:var(--lens-text-faint)">coming soon</span></div>
+          </div>
+          <div class="rail-section">
+            <div class="rail-label"><span>Running sessions</span><span>0</span></div>
+            <div class="rail-label"><span>Pinned</span></div>
+            <div style="color: var(--lens-text-muted); padding: 6px 4px 12px">Nothing pinned. Hover a session to pin it.</div>
+            <div class="rail-label"><span>Projects</span><span>▣</span></div>
+            <div class="rail-row"><span class="rail-glyph">▱</span>Egregore</div>
+            <div class="session-row" data-active="true">
+              <div class="rail-glyph">▯</div>
+              <div>
+                <div class="session-title">New session</div>
+                <div class="session-sub">opencode go · 7h</div>
+              </div>
+              <div class="mono">7h</div>
+            </div>
+            <div class="session-row">
+              <div class="rail-glyph">✷</div>
+              <div>
+                <div class="session-title">New session</div>
+                <div class="session-sub">anthropic · 9h</div>
+              </div>
+              <div class="mono">9h</div>
+            </div>
+          </div>
+        </div>
+      </aside>
+
+      <main class="main-area">
+        <section class="chat-tile">
+          <div class="tile-chrome">
+            <span class="surface-title">New conversation</span>
+            <div class="tile-actions">
+              <button class="tile-action">⋯</button>
+              <button class="tile-action">▢</button>
+              <button class="tile-action">×</button>
+            </div>
+          </div>
+          <div class="chat-body">
+            <div class="chat-empty">
+              <h1>Start a new conversation</h1>
+              <div>Mounted on this session: notes, files, tasks, shell.</div>
+              <div class="composer">
+                <div class="composer-placeholder">Message Lens...</div>
+                <div class="composer-foot">
+                  <span>+ · deepseek-v4-pro</span>
+                  <span>High · No project · ↑</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section class="logs-tile">
+          <div class="logs-chrome">
+            <div class="logs-title">
+              <div class="dock-tabs" aria-label="Workbench dock tabs">
+                <span class="dock-tab">Terminal</span>
+                <span class="dock-tab" data-active="true">Logs</span>
+                <span class="dock-tab">Context</span>
+              </div>
+              <span class="status-dot"></span>
+              <span>Lens logs</span>
+              <span class="logs-meta">dock tab · $LENS_DATA_HOME/logs/lens.log · scope=current_session · regex grep · live tail</span>
+            </div>
+            <div class="tile-actions">
+              <button class="tile-action" title="Refresh">↻</button>
+              <button class="tile-action" title="Copy">⧉</button>
+              <button class="tile-action" title="Detach">□</button>
+              <button class="tile-action" title="Close">×</button>
+            </div>
+          </div>
+
+          <div class="logs-toolbar">
+            <div class="log-sources">
+              <button class="source-pill" data-active="true">Current Lens log <span class="count">lens.log</span></button>
+              <button class="source-pill">Egregore debug <span class="count">egregore-debug.log</span></button>
+              <button class="source-pill">Renderer console <span class="count">live</span></button>
+              <button class="source-pill">Python bridge <span class="count">live</span></button>
+            </div>
+            <div class="toolbar-actions">
+              <input class="search" value="" placeholder='/session|ERROR|provider/i'>
+              <button class="btn">Regex</button>
+              <button class="btn">Copy</button>
+              <button class="btn btn-primary">Export</button>
+            </div>
+          </div>
+
+          <div class="logs-body">
+            <div class="event-list">
+              <div class="event-head">
+                <span>Session</span>
+                <span>Line</span>
+                <span>Sent at</span>
+                <span>Seen at</span>
+                <span>Level</span>
+                <span>Source</span>
+                <span>Message</span>
+              </div>
+              <div class="event-scroll">
+                <div class="event-row">
+                  <span class="mono">38938709</span>
+                  <span class="mono">10318</span>
+                  <span class="mono">15:08:58.809</span>
+                  <span class="mono">15:08:58.813</span>
+                  <span class="kind">INFO</span>
+                  <span class="mono">lens-python</span>
+                  <span class="summary">[debug_logging] writing egregore logs to ~/.local/share/egregore-lens/egregore/state/logs/egregore-debug.log</span>
+                </div>
+                <div class="event-row">
+                  <span class="mono">38938709</span>
+                  <span class="mono">10319</span>
+                  <span class="mono">15:08:58.910</span>
+                  <span class="mono">15:08:58.912</span>
+                  <span class="kind" data-tone="danger">ERROR</span>
+                  <span class="mono">gpu-process</span>
+                  <span class="summary">Requested GL implementation not found in allowed implementations: egl-angle/default</span>
+                </div>
+                <div class="event-row">
+                  <span class="mono">38938709</span>
+                  <span class="mono">10320</span>
+                  <span class="mono">15:09:00.334</span>
+                  <span class="mono">15:09:00.335</span>
+                  <span class="kind">DEBUG</span>
+                  <span class="mono">renderer</span>
+                  <span class="summary">[lens:ix] components present {"components":[]}</span>
+                </div>
+                <div class="event-row" data-selected="true">
+                  <span class="mono">38938709</span>
+                  <span class="mono">10321</span>
+                  <span class="mono">15:09:00.769</span>
+                  <span class="mono">15:09:00.774</span>
+                  <span class="kind">INFO</span>
+                  <span class="mono">projects</span>
+                  <span class="summary">[lens-projects] sessions:refresh:done {"count":18,"current_session_id":"38938709c295..."}</span>
+                </div>
+                <div class="event-row">
+                  <span class="mono">38938709</span>
+                  <span class="mono">10322</span>
+                  <span class="mono">15:09:00.892</span>
+                  <span class="mono">15:09:00.896</span>
+                  <span class="kind">DEBUG</span>
+                  <span class="mono">renderer</span>
+                  <span class="summary">[lens:ix] components changed: surface-dac8910d(chat) added</span>
+                </div>
+                <div class="event-row">
+                  <span class="mono">38938709</span>
+                  <span class="mono">10323</span>
+                  <span class="mono">15:09:03.326</span>
+                  <span class="mono">15:09:03.331</span>
+                  <span class="kind">TRACE</span>
+                  <span class="mono">interaction</span>
+                  <span class="summary">hover pointer over textarea.lens-input lens-composer-input</span>
+                </div>
+                <div class="event-row">
+                  <span class="mono">38938709</span>
+                  <span class="mono">10324</span>
+                  <span class="mono">15:09:06.726</span>
+                  <span class="mono">15:09:06.731</span>
+                  <span class="kind">TRACE</span>
+                  <span class="mono">interaction</span>
+                  <span class="summary">focusin textarea.lens-composer-input</span>
+                </div>
+                <div class="event-row">
+                  <span class="mono">38938709</span>
+                  <span class="mono">10325</span>
+                  <span class="mono">15:09:10.858</span>
+                  <span class="mono">15:09:10.861</span>
+                  <span class="kind">TRACE</span>
+                  <span class="mono">interaction</span>
+                  <span class="summary">hover pointer over profile chip DS Pro Streaming</span>
+                </div>
+              </div>
+            </div>
+
+            <aside class="detail">
+              <div class="detail-head">
+                <div class="detail-title">Selected log line</div>
+                <div class="detail-grid">
+                  <span>File</span><strong>$LENS_DATA_HOME/logs/lens.log</strong>
+                  <span>Scope</span><strong>current session · 38938709c295...</strong>
+                  <span>Sent at</span><strong>2026-06-29 15:09:00.769 +08:00</strong>
+                  <span>Seen at</span><strong>2026-06-29 15:09:00.774 +08:00</strong>
+                  <span>Process</span><strong>renderer · projects surface</strong>
+                </div>
+              </div>
+              <div class="detail-body">
+                <div class="source-strip">
+                  <div class="source-cell">
+                    <div class="source-label">Current</div>
+                    <div class="source-value">lens.log</div>
+                  </div>
+                  <div class="source-cell">
+                    <div class="source-label">Runtime</div>
+                    <div class="source-value">egregore-debug.log</div>
+                  </div>
+                  <div class="source-cell">
+                    <div class="source-label">Renderer</div>
+                    <div class="source-value">console stream</div>
+                  </div>
+                  <div class="source-cell">
+                    <div class="source-label">Tool</div>
+                    <div class="source-value">MCP search</div>
+                  </div>
+                </div>
+
+                <div class="detail-grid">
+                  <span>Why visible</span><strong>Matches current-session scope and active regex</strong>
+                  <span>Text source</span><strong>Raw plain text remains copyable and grepable</strong>
+                </div>
+
+                <div class="grep-card">
+                  <div class="grep-card-title">Regex grep contract</div>
+                  <div>Search compiles as a regex pattern over raw current-session log lines. The MCP tool should expose the same pattern, flags, source, and session scope.</div>
+                  <div class="command-line">lens.logs.search({ pattern: "sessions:refresh|ERROR", flags: "i", scope: "current_session", session_id: "38938709c295...", source: "all" })</div>
+                </div>
+
+                <div class="payload">
+                  <div class="payload-head">
+                    <span>Raw line and parsed fields</span>
+                    <span>Copy line</span>
+                  </div>
+                  <pre>[renderer] [lens-projects] sessions:refresh:done {"count":18,"current_session_id":"38938709c295..."}
+
+parsed:
+  level: INFO
+  source: renderer/projects
+  session_id: 38938709c295...
+  sent_at: 2026-06-29T15:09:00.769+08:00
+  seen_at: 2026-06-29T15:09:00.774+08:00</pre>
+                </div>
+              </div>
+            </aside>
+          </div>
+        </section>
+
+        <div class="statusbar">
+          <span><span class="status-dot" style="display:inline-block;margin-right:7px"></span>READY</span>
+          <span class="center">DS Pro Streaming · opencode-go:deepseek-v4-pro · notes / files / tasks / shell</span>
+          <span class="right">TOKENS —</span>
+        </div>
+      </main>
+    </div>
+
+    <div class="snapshot-note">
+      <strong>Mockup source</strong>
+      Built from the live Electron screenshot and current Lens log streams. Logs is a workbench dock tab beside Terminal, defaulting to selected-session regex grep.
+    </div>
+  </div>
+</body>
+</html>

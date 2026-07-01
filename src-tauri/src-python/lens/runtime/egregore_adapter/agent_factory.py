@@ -283,7 +283,7 @@ def build_agent(
         "provider": provider,
         "scaffolds": scaffolds_list,
         "instructions": composed_instructions,
-        "tools": [plan_comment_reply, project_status_digest],
+        "tools": [project_status_digest],
     }
     if agent_id is not None:
         agent_kwargs["agent_id"] = agent_id
@@ -354,27 +354,118 @@ def resume_session(
     )
 
 
-def enqueue_injection(
+async def enqueue_runtime_message(
     session_id: str,
     text: str,
     priority: str,
     *,
     appspace_name: str | None = None,
 ) -> bool:
-    """Queue a steering injection on egregore's session injection lane.
-
-    Consumes ``RuntimeSession.enqueue_injection`` (the backing queue lives in the
-    session, delivered at the next safe yield boundary). Returns ``True`` if a live
-    session received it, ``False`` if there is no live session.
-    """
+    """Route Lens queue/steer commands through egregore's runner queue spine."""
     import lens.appspace as appspace
+    from lens.runtime.egregore_adapter import runtime_registry
     from egregore.core.appspace.sessions import resolve_sessions
 
     name = appspace_name or getattr(appspace, "APPSPACE_NAME", "lens")
-    session = resolve_sessions(name).get(str(session_id))
+    sessions = resolve_sessions(name)
+    session = sessions.get(str(session_id))
     if session is None:
+        lens_agent = runtime_registry.agent_for(str(session_id))
+        if lens_agent is not None:
+            try:
+                session = sessions.get_or_create(
+                    session_id=str(session_id),
+                    agent=lens_agent._agent,
+                    storage_root=getattr(appspace, "SESSIONS_ROOT", None),
+                )
+                logger.info(
+                    "[agent-factory.runtime-message] session_id=%s priority=%s route=materialized_runtime_session message_chars=%d",
+                    session_id,
+                    priority,
+                    len(text or ""),
+                )
+            except Exception:
+                logger.exception(
+                    "[agent-factory.runtime-message] failed to materialize runtime session session_id=%s",
+                    session_id,
+                )
+    if session is None:
+        logger.warning(
+            "[agent-factory.runtime-message] session_id=%s priority=%s route=missing_live_session message_chars=%d",
+            session_id,
+            priority,
+            len(text or ""),
+        )
         return False
-    session.enqueue_injection(text, priority)
+    route = "impose" if priority == "now" else "dispatch"
+    logger.info(
+        "[agent-factory.runtime-message] session_id=%s priority=%s route=%s message_chars=%d",
+        session_id,
+        priority,
+        route,
+        len(text or ""),
+    )
+    if priority == "now":
+        await session.impose(text)
+    else:
+        await session.dispatch(text)
+    return True
+
+
+def notify_runtime_session(
+    session_id: str,
+    message: str,
+    *,
+    source: str,
+    level: str = "info",
+    appspace_name: str | None = None,
+) -> bool:
+    """Route Lens notifications through egregore's native notification turn."""
+    import lens.appspace as appspace
+    from lens.runtime.egregore_adapter import runtime_registry
+    from egregore.core.appspace.sessions import resolve_sessions
+
+    name = appspace_name or getattr(appspace, "APPSPACE_NAME", "lens")
+    sessions = resolve_sessions(name)
+    session = sessions.get(str(session_id))
+    if session is None:
+        lens_agent = runtime_registry.agent_for(str(session_id))
+        if lens_agent is not None:
+            try:
+                session = sessions.get_or_create(
+                    session_id=str(session_id),
+                    agent=lens_agent._agent,
+                    storage_root=getattr(appspace, "SESSIONS_ROOT", None),
+                )
+                logger.info(
+                    "[agent-factory.runtime-notify] session_id=%s route=materialized_runtime_session source=%s level=%s message_chars=%d",
+                    session_id,
+                    source,
+                    level,
+                    len(message or ""),
+                )
+            except Exception:
+                logger.exception(
+                    "[agent-factory.runtime-notify] failed to materialize runtime session session_id=%s",
+                    session_id,
+                )
+    if session is None:
+        logger.info(
+            "[agent-factory.runtime-notify] session_id=%s route=pending_no_live_session source=%s level=%s message_chars=%d",
+            session_id,
+            source,
+            level,
+            len(message or ""),
+        )
+        return False
+    logger.info(
+        "[agent-factory.runtime-notify] session_id=%s route=notify source=%s level=%s message_chars=%d",
+        session_id,
+        source,
+        level,
+        len(message or ""),
+    )
+    session.notify(message, source=source, level=level)
     return True
 
 

@@ -7,8 +7,11 @@ Owns the `sessions.*` command namespace. Thin command methods delegate to
 Agent-lifecycle commands (init_agent, send_message, continue_session,
 stop_send, inject_message, respond_control, rewind_session, save_session,
 load_session, generate_session_title) consume the egregore seam via the
-``egregore_adapter`` runtime registry. ``rewind_session`` orchestrates the
-lens-side fork identity and drives egregore's ``RuntimeSession.rewind`` for the
+``egregore_adapter`` runtime registry. ``inject_message`` is the Lens wire
+command for native queue/steer: ``priority=now`` imposes at the next yield
+boundary, while ``priority=later`` dispatches after the active tool chain.
+``rewind_session`` orchestrates the lens-side fork identity and drives
+egregore's ``RuntimeSession.rewind`` for the
 hard fork-at-revision; it refuses (rather than no-op'ing) when no live runtime
 is up for the session.
 """
@@ -354,9 +357,10 @@ class SessionsService(CommandService):
         flow is reconciled in the 6b frontend).  wire: sessions.init_agent
         """
         from lens.domains.sessions.agent_boot import ensure_session_agent
-        from lens.runtime.egregore_adapter import runtime_registry
+        from lens.runtime.egregore_adapter import bus_relay, runtime_registry
 
         install_frontend_log_handler(app_handle)
+        bus_relay.attach(app_handle)
         session_id = body.session_id or self._current_session_id()
         if session_id:
             self.store["current_session_id"] = session_id
@@ -376,11 +380,12 @@ class SessionsService(CommandService):
         body: InjectMessageArgs,
         app_handle: "AppHandle",
     ) -> InjectMessageResult:
-        """Queue a steering message on egregore's session injection lane (mid-turn).
+        """Queue or impose a runtime user message through egregore's runner spine.
 
-        Consumes ``RuntimeSession.enqueue_injection`` — egregore delivers it at the next
-        safe yield boundary.  wire: sessions.inject_message
+        ``priority=now`` consumes ``RuntimeSession.impose``; ``priority=later``
+        consumes ``RuntimeSession.dispatch``.  wire: sessions.inject_message
         """
+        from lens.domains.sessions.agent_boot import ensure_session_agent
         from lens.runtime.egregore_adapter import agent_factory, runtime_registry
 
         install_frontend_log_handler(app_handle)
@@ -389,8 +394,18 @@ class SessionsService(CommandService):
             raise RuntimeError("inject_message requires a session_id")
         in_flight = runtime_registry.active_task(session_id) is not None
         priority = body.priority or "later"
-        if not agent_factory.enqueue_injection(str(session_id), body.text, priority):
-            raise RuntimeError("no live session to inject into — start a turn first")
+        route = "impose" if priority == "now" else "dispatch"
+        logger.info(
+            "[sessions.inject_message] session_id=%s priority=%s route=%s in_flight=%s message_chars=%d",
+            session_id,
+            priority,
+            route,
+            in_flight,
+            len(body.text or ""),
+        )
+        ensure_session_agent(str(session_id), self.store)
+        if not await agent_factory.enqueue_runtime_message(str(session_id), body.text, priority):
+            raise RuntimeError("no live session to inject into")
         return InjectMessageResult(queued=True, in_flight=in_flight, priority=priority)
 
     @register_command

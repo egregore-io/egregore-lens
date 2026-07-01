@@ -116,6 +116,41 @@ test("deserialize normalizes the old default right split into tabs", () => {
   assert.equal(restored.regions.right.activeSurfaceId, explorerId);
 });
 
+test("deserialize closes legacy shell-only bottom dock", () => {
+  const ids = createIdFactory();
+  const state = restoreRegion(createDefaultLayout(ids), "bottom", ids);
+  const bottomSurfaceId = surfaceIdsInTree(state.regions.bottom.tree)[0];
+  const activeBottom: WorkbenchLayoutState = {
+    ...state,
+    activeRegionId: "bottom",
+    activeSurfaceId: bottomSurfaceId,
+  };
+
+  const restored = deserializeLayout(serializeLayout(activeBottom));
+
+  assert.ok(restored);
+  assert.equal(restored.regions.bottom.mode, "closed");
+  assert.equal(restored.regions.bottom.tree, null);
+  assert.ok(restored.regions.bottom.previousTree);
+  assert.equal(restored.activeRegionId, "main");
+  assert.equal(restored.surfaces[bottomSurfaceId]?.kind, "shell");
+});
+
+test("deserialize preserves bottom dock when it contains logs", () => {
+  const ids = createIdFactory();
+  const opened = openSurface(
+    createDefaultLayout(ids),
+    { kind: "logs", title: "Logs", regionAffinity: "bottom" },
+    ids,
+  ).state;
+
+  const restored = deserializeLayout(serializeLayout(opened));
+
+  assert.ok(restored);
+  assert.equal(restored.regions.bottom.mode, "open");
+  assert.deepEqual(regionKinds(restored, "bottom"), ["logs", "shell"]);
+});
+
 test("deserialize backfills detachable on pre-contract snapshots, preserving explicit values", () => {
   // Snapshots serialized before the window-placement contract carry no
   // `detachable` field. Rehydration must backfill it from the surface kind

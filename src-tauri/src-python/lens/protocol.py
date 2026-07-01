@@ -88,6 +88,10 @@ SESSION_TURN_STARTED_FACT = "session.turn.started"
 SESSION_TURN_COMPLETED_FACT = "session.turn.completed"
 SESSION_TURN_ERRORED_FACT = "session.turn.errored"
 SESSION_TURN_CANCELLED_FACT = "session.turn.cancelled"
+SESSION_AGENT_LANE_FACT_PREFIX = "session.agent.lane."
+SESSION_AGENT_LANE_UPSERTED_FACT = "session.agent.lane.upserted"
+SESSION_AGENT_LANE_REMOVED_FACT = "session.agent.lane.removed"
+SESSION_AGENT_LANE_STATUS_CHANGED_FACT = "session.agent.lane.status.changed"
 SESSION_CREATED_FACT = "session.created"
 SESSION_LOADED_FACT = "session.loaded"
 SESSION_RESUMED_FACT = "session.resumed"
@@ -112,6 +116,12 @@ TOOL_TASK_LIFECYCLE_FACTS = frozenset({
     TOOL_TASK_COMPLETED_FACT,
     TOOL_TASK_FAILED_FACT,
     TOOL_TASK_DEFERRED_FACT,
+})
+
+SESSION_AGENT_LANE_FACTS = frozenset({
+    SESSION_AGENT_LANE_UPSERTED_FACT,
+    SESSION_AGENT_LANE_REMOVED_FACT,
+    SESSION_AGENT_LANE_STATUS_CHANGED_FACT,
 })
 
 # Frontend channels for the task-control forwarders (work item A.1).

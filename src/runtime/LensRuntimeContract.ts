@@ -199,6 +199,18 @@ export interface LensDisplayRuntime {
   recordLayoutMeasurements: typeof Ipc.recordLayoutMeasurements;
 }
 
+export interface LensLogsRuntime {
+  sources: typeof Domain.listLogSources;
+  ingest: typeof Domain.ingestLogs;
+  appendData: typeof Domain.appendLogData;
+  appendInteractions: typeof Domain.appendLogInteractions;
+  appendRendererEvents: typeof Domain.appendLogRendererEvents;
+  search: typeof Domain.searchLogs;
+  semanticSearch: typeof Domain.semanticSearchLogs;
+  facets: typeof Domain.facetsLogs;
+  window: typeof Domain.readLogWindow;
+}
+
 export interface LensWindowsRuntime {
   pickFolderPath(): Promise<string | null | undefined>;
   runNativeWindowCommand(command: LensNativeWindowCommand): Promise<void>;
@@ -232,6 +244,7 @@ export interface LensRuntimeContract {
   scaffolds: LensScaffoldsRuntime;
   workspace: LensWorkspaceRuntime;
   display: LensDisplayRuntime;
+  logs: LensLogsRuntime;
   windows: LensWindowsRuntime;
   events: LensEventsRuntime;
 }

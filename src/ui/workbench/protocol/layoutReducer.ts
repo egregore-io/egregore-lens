@@ -347,6 +347,7 @@ const DEFAULT_TITLES: Record<SurfaceKind, string> = {
   explorer: "Explorer",
   context: "Context",
   shell: "Shell",
+  logs: "Logs",
   events: "Events",
   "token-timeline": "Token Timeline",
   "tool-detail": "Tool Detail",
@@ -365,6 +366,7 @@ export function defaultRegionForKind(kind: SurfaceKind): RegionId {
     case "picker":
       return "right";
     case "shell":
+    case "logs":
     case "events":
     case "token-timeline":
       return "bottom";

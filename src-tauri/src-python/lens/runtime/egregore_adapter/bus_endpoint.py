@@ -9,12 +9,16 @@ carries scaffold_key/changed_fields, not the state); consumers re-pull as needed
 from __future__ import annotations
 
 import logging
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
 
 from pydantic import BaseModel
 
 from lens.json_safety import to_jsonable
+from lens.protocol import SESSION_AGENT_LANE_FACTS
 from lens.runtime.command import CommandService, register_command
+
+if TYPE_CHECKING:
+    from pytauri import AppHandle
 
 logger = logging.getLogger(__name__)
 
@@ -29,7 +33,7 @@ BUS_CHANNEL_PREFIX = "bus:"
 #: changes. Either signals "this scaffold changed — re-pull it" to the UI.
 BUS_FACT_ALLOWLIST: frozenset[str] = frozenset(
     {"scaffold.op.complete", "scaffold.state.changed"}
-)
+) | SESSION_AGENT_LANE_FACTS
 
 #: channel_id -> unsubscribe callable from egregore's bus.subscribe.
 _subs: dict[str, Callable[[], None]] = {}
@@ -45,8 +49,15 @@ def _make_handler(
         if kind not in allowlist:
             return
         payload = to_jsonable(getattr(event, "payload", None))
+        frame: dict[str, Any] = {"kind": kind, "payload": payload}
+        source = getattr(event, "source", None)
+        meta = to_jsonable(getattr(event, "meta", None))
+        if source is not None:
+            frame["source"] = str(source)
+        if isinstance(meta, dict) and meta:
+            frame["meta"] = meta
         try:
-            app_handle.emit(channel, {"kind": kind, "payload": payload})
+            app_handle.emit(channel, frame)
         except Exception:
             logger.debug("[bus_endpoint] emit failed for %s", channel, exc_info=True)
 
@@ -63,7 +74,7 @@ class BusService(CommandService):
     name = "bus"
 
     @register_command
-    def subscribe(self, body: SubscribeBusArgs, app_handle: Any) -> dict[str, Any]:
+    def subscribe(self, body: SubscribeBusArgs, app_handle: AppHandle) -> dict[str, Any]:
         """Start streaming allowlisted bus facts to bus:<channel_id>. Idempotent."""
         channel_id = body.channel_id
         channel = f"{BUS_CHANNEL_PREFIX}{channel_id}"

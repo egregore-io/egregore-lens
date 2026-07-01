@@ -376,6 +376,23 @@ def test_comment_round_negative_clamped():
     assert _comment_round(-5, -3) == 1
 
 
+def test_plan_comment_notification_does_not_instruct_agent_tool_reply():
+    from lens.domains.projects.plan_comments import _project_plan_comment_notification_message
+    from lens.schemas import ProjectPlanComment
+
+    message = _project_plan_comment_notification_message(
+        event="created",
+        kind="plans",
+        project_id="p1",
+        slug="roadmap",
+        owner="session-1",
+        comment=ProjectPlanComment(id="c1", body="please check", created_at=1, updated_at=1),
+    )
+
+    assert "plan_comment_reply" not in message
+    assert "Reply with the" not in message
+
+
 # ---------------------------------------------------------------------------
 # 14. plan_comments round-trip (add / resolve) against temp directory
 # ---------------------------------------------------------------------------
@@ -418,6 +435,121 @@ def _make_comment_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[
     monkeypatch.setattr(docs_mod, "_emit_project_doc_bus_fact", lambda **k: None)
 
     return project_id, slug
+
+
+def test_plan_comment_notification_delivers_to_live_runtime(monkeypatch):
+    from lens.domains.projects import plan_comments as pc_mod
+    from lens.domains.projects.plan_comments import _deliver_project_plan_comment_notification
+    from lens.schemas import ProjectPlanComment
+
+    calls = []
+    queued = []
+    monkeypatch.setattr(
+        "lens.runtime.egregore_adapter.agent_factory.notify_runtime_session",
+        lambda session_id, message, *, source, level: calls.append(
+            (session_id, message, source, level)
+        ) or True,
+    )
+    monkeypatch.setattr(
+        pc_mod,
+        "_enqueue_project_plan_comment_notification",
+        lambda **kwargs: queued.append(kwargs),
+    )
+
+    delivered = _deliver_project_plan_comment_notification(
+        project_id="p1",
+        kind="plans",
+        slug="roadmap",
+        owner="session-1",
+        event="created",
+        comment=ProjectPlanComment(id="c1", body="please check", created_at=1, updated_at=1),
+    )
+
+    assert delivered is True
+    assert queued == []
+    assert len(calls) == 1
+    assert calls[0][0] == "session-1"
+    assert calls[0][2:] == ("lens.project_plan_comments", "info")
+    assert "please check" in calls[0][1]
+
+
+def test_plan_comment_notification_falls_back_to_pending_when_runtime_missing(monkeypatch):
+    from lens.domains.projects import plan_comments as pc_mod
+    from lens.domains.projects.plan_comments import _deliver_project_plan_comment_notification
+    from lens.schemas import ProjectPlanComment
+
+    queued = []
+    monkeypatch.setattr(
+        "lens.runtime.egregore_adapter.agent_factory.notify_runtime_session",
+        lambda *args, **kwargs: False,
+    )
+    monkeypatch.setattr(
+        pc_mod,
+        "_enqueue_project_plan_comment_notification",
+        lambda **kwargs: queued.append(kwargs),
+    )
+
+    delivered = _deliver_project_plan_comment_notification(
+        project_id="p1",
+        kind="plans",
+        slug="roadmap",
+        owner="session-1",
+        event="reply",
+        comment=ProjectPlanComment(id="c1", body="follow up", created_at=1, updated_at=1),
+    )
+
+    assert delivered is False
+    assert len(queued) == 1
+    assert queued[0]["owner"] == "session-1"
+    assert queued[0]["event"] == "reply"
+    assert "follow up" in queued[0]["message"]
+
+
+def test_code_comment_notification_routes_to_explicit_session(monkeypatch):
+    from lens.domains.projects import plan_comments as pc_mod
+    from lens.domains.projects.plan_comments import _route_project_plan_comment_notification
+    from lens.schemas import ProjectPlanComment, ProjectPlanCommentsResult
+
+    calls = []
+    queued = []
+    monkeypatch.setattr(
+        "lens.runtime.egregore_adapter.agent_factory.notify_runtime_session",
+        lambda session_id, message, *, source, level: calls.append(
+            (session_id, message, source, level)
+        ) or True,
+    )
+    monkeypatch.setattr(
+        pc_mod,
+        "_enqueue_project_plan_comment_notification",
+        lambda **kwargs: queued.append(kwargs),
+    )
+
+    _route_project_plan_comment_notification(
+        ProjectPlanCommentsResult(
+            project_id="p1",
+            kind="code",
+            slug="src/app.py",
+            path="",
+            comments=[],
+            open_count=0,
+        ),
+        ProjectPlanComment(
+            id="c1",
+            body="code issue",
+            anchor='{"file":"src/app.py","line":12}',
+            created_at=1,
+            updated_at=1,
+        ),
+        "created",
+        session_id="session-code",
+    )
+
+    assert queued == []
+    assert len(calls) == 1
+    assert calls[0][0] == "session-code"
+    assert calls[0][2:] == ("lens.project_code_comments", "info")
+    assert "code issue" in calls[0][1]
+    assert "plan_comment_reply" not in calls[0][1]
 
 
 def test_plan_comment_add_round_trip(tmp_path, monkeypatch):

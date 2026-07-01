@@ -217,6 +217,7 @@ describe("defaultDetachableForKind: round-trip eligibility", () => {
     "context",
     "shell",
     "events",
+    "logs",
     "tool-detail",
     "auxiliary",
     "settings",

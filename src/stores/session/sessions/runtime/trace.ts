@@ -1,4 +1,7 @@
+import { logRendererEvent } from "@/lib/rendererLog";
+
 export function traceWorkspace(message: string, details?: Record<string, unknown>): void {
+  logRendererEvent("DEBUG", "lens.workspace", message, { details });
   const debugWindow = window as typeof window & {
     __lensDevTrace?: (level: string, message: string, details?: unknown) => void;
   };

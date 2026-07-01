@@ -10,6 +10,7 @@ from lens.schemas.common import *       # noqa: F401,F403
 from lens.schemas.agents import *       # noqa: F401,F403
 from lens.schemas.context import *      # noqa: F401,F403
 from lens.schemas.display_shape import *  # noqa: F401,F403
+from lens.schemas.logs import *         # noqa: F401,F403
 from lens.schemas.profiles import *     # noqa: F401,F403
 from lens.schemas.projects import *     # noqa: F401,F403
 from lens.schemas.scaffolds import *    # noqa: F401,F403

@@ -1,14 +1,15 @@
 // Dev interaction logging for debugging "where am I / what did I click / what happened just
-// before X". Everything goes to the console (the electron dev harness forwards it to the terminal)
-// under the [lens:ix] prefix, and a rolling in-memory history is kept at window.__lensInteractions
-// so you can dump "the last N things that happened" right before a crash/loop.
+// before X". Entries go to the console under the [lens:ix] prefix, a rolling in-memory history is
+// kept at window.__lensInteractions, and dev Electron/Tauri runs batch them into the Logs domain's
+// lens-interactions source so they can be filtered beside runtime logs.
 //
-// Gated on the shared dev-logging switch: `installInteractionLogging` attaches its global
-// listeners + MutationObserver ONLY in a dev build (prod folds `import.meta.env.DEV` to false and
-// the bundler removes them → zero listeners, zero cost), and every `logInteraction` call also
-// short-circuits on the runtime pause toggle (`window.__lensLogging.off()`).
+// Gated on the shared dev-logging switch plus VITE_LENS_INTERACTION_LOGS: prod folds
+// `import.meta.env.DEV` to false, and dev performance runs can set
+// VITE_LENS_INTERACTION_LOGS=off/false/0 to avoid installing listeners at all.
 
 import { loggingEnabled } from "./devLogging";
+import { devLogStreamBuildEnabled, type DevLogEnv } from "./devLogFlags";
+import { hasBackendBridge, invokeBackend } from "../runtime/transports/nativeBackend";
 
 export interface InteractionEntry {
   t: number;
@@ -18,8 +19,28 @@ export interface InteractionEntry {
   details?: Record<string, unknown>;
 }
 
+interface PersistedInteractionEntry extends InteractionEntry {
+  session_id?: string;
+  agent_id?: string;
+  task_id?: string;
+  branch_id?: string;
+}
+
+const ACTIVE_SESSION_STORAGE_KEY = "egregore-lens.active-session-id";
 const HISTORY_LIMIT = 300;
+const PERSIST_BATCH_LIMIT = 50;
+const PERSIST_FLUSH_MS = 500;
 const history: InteractionEntry[] = [];
+let persistQueue: PersistedInteractionEntry[] = [];
+let persistTimer: ReturnType<typeof setTimeout> | null = null;
+let persistInFlight = false;
+let persistDisabledAfterFailures = false;
+
+export function interactionLoggingBuildEnabled(
+  env: DevLogEnv = import.meta.env,
+): boolean {
+  return devLogStreamBuildEnabled("interaction", env);
+}
 
 function clockLabel(t: number): string {
   // HH:MM:SS.mmm — enough to correlate with the console stream
@@ -35,7 +56,7 @@ export function logInteraction(
   message: string,
   details?: Record<string, unknown>,
 ): void {
-  if (!loggingEnabled()) return;
+  if (!interactionLoggingBuildEnabled() || !loggingEnabled()) return;
   const t = Date.now();
   const entry: InteractionEntry = {
     t,
@@ -46,6 +67,7 @@ export function logInteraction(
   };
   history.push(entry);
   if (history.length > HISTORY_LIMIT) history.shift();
+  schedulePersist(entry);
   const renderedDetails = details ? ` ${safeJson(details)}` : "";
   // eslint-disable-next-line no-console
   console.info(`[lens:ix] ${entry.at} ${category} · ${message}${renderedDetails}`);
@@ -56,6 +78,79 @@ function safeJson(value: unknown): string {
     return JSON.stringify(value);
   } catch {
     return String(value);
+  }
+}
+
+function schedulePersist(entry: InteractionEntry): void {
+  if (!interactionLoggingBuildEnabled() || !hasBackendBridge() || persistDisabledAfterFailures) {
+    return;
+  }
+  const persisted = toPersistedEntry(entry);
+  persistQueue.push(persisted);
+  if (persistQueue.length >= PERSIST_BATCH_LIMIT) {
+    flushPersistQueue();
+    return;
+  }
+  if (persistTimer) return;
+  persistTimer = setTimeout(() => {
+    persistTimer = null;
+    flushPersistQueue();
+  }, PERSIST_FLUSH_MS);
+}
+
+function flushPersistQueue(): void {
+  if (persistInFlight || persistQueue.length === 0 || persistDisabledAfterFailures) return;
+  const batch = persistQueue.splice(0, PERSIST_BATCH_LIMIT);
+  persistInFlight = true;
+  void invokeBackend<{ appended: number; path: string }>("logs.append_interactions", {
+    entries: batch,
+  })
+    .catch(() => {
+      persistDisabledAfterFailures = true;
+    })
+    .finally(() => {
+      persistInFlight = false;
+      if (persistQueue.length > 0 && !persistDisabledAfterFailures) {
+        flushPersistQueue();
+      }
+    });
+}
+
+function toPersistedEntry(entry: InteractionEntry): PersistedInteractionEntry {
+  const details = entry.details ?? {};
+  const session_id =
+    stringDetail(details, "session_id") ?? stringDetail(details, "sessionId") ?? activeSessionId();
+  return {
+    ...entry,
+    details: sanitizeDetails(details),
+    session_id,
+    agent_id: stringDetail(details, "agent_id") ?? stringDetail(details, "agentId"),
+    task_id: stringDetail(details, "task_id") ?? stringDetail(details, "taskId"),
+    branch_id: stringDetail(details, "branch_id") ?? stringDetail(details, "branchId"),
+  };
+}
+
+function sanitizeDetails(details: Record<string, unknown>): Record<string, unknown> | undefined {
+  const json = safeJson(details);
+  try {
+    return JSON.parse(json) as Record<string, unknown>;
+  } catch {
+    return { value: String(details) };
+  }
+}
+
+function stringDetail(details: Record<string, unknown>, key: string): string | undefined {
+  const value = details[key];
+  return typeof value === "string" && value.trim() ? value.trim() : undefined;
+}
+
+function activeSessionId(): string | undefined {
+  if (typeof window === "undefined") return undefined;
+  try {
+    const value = window.localStorage.getItem(ACTIVE_SESSION_STORAGE_KEY);
+    return value && value.trim() ? value.trim() : undefined;
+  } catch {
+    return undefined;
   }
 }
 
@@ -186,7 +281,7 @@ export function installInteractionLogging(): void {
   // removes the entire body — no global listeners, no MutationObserver, nothing
   // running in prod. The runtime pause toggle (in logInteraction) silences the
   // stream in dev without detaching the listeners.
-  if (!import.meta.env.DEV) return;
+  if (!interactionLoggingBuildEnabled()) return;
   if (installed || typeof window === "undefined") return;
   installed = true;
 

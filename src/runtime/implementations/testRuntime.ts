@@ -45,6 +45,7 @@ export function createTestRuntime(
     scaffolds: unsupportedDomain("scaffolds"),
     workspace: unsupportedDomain("workspace"),
     display: unsupportedDomain("display"),
+    logs: unsupportedDomain("logs"),
     windows: {
       pickFolderPath: async () => undefined,
       runNativeWindowCommand: async () => {},

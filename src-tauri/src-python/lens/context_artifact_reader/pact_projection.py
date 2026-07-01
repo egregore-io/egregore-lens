@@ -167,6 +167,8 @@ def _trace_rows_from_pact_file(path: Path | str) -> list[dict[str, Any]]:
     try:
         from pactree import file as pact_file
 
+        if not hasattr(pact_file, "query"):
+            return []
         result = pact_file.query(Path(path), "trace")
     except Exception:
         logger.debug("[context-artifact] failed to read Pact trace rows: %s", path, exc_info=True)
@@ -619,6 +621,28 @@ def pact_stream_from_artifacts(
             [],
             session_id=session_id,
             pact_path=sessions_root / session_id / "pact" / "session.pact",
+            mode=mode,
+            projection=projection,
+            anchor_row_id=anchor_row_id,
+            anchor_seq=anchor_seq,
+            direction=direction,
+            limit=limit,
+        )
+    if str(mode or "activity_surface").strip().lower() == "activity_surface":
+        projection = lens_ui_projection_from_artifacts(
+            session_id,
+            sessions_root=sessions_root,
+            row_source=row_source,
+        )
+        rows = project_chat_rows_from_projection(
+            session_id=session_id,
+            messages=projection.get("chat_rows") if isinstance(projection, dict) else None,
+            tool_calls=projection.get("tool_rows") if isinstance(projection, dict) else None,
+        )
+        return _pact_stream_window_from_rows(
+            rows,
+            session_id=session_id,
+            pact_path=pact_path,
             mode=mode,
             projection=projection,
             anchor_row_id=anchor_row_id,

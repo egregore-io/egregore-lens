@@ -13,9 +13,10 @@ from lens import log_bridge  # noqa: F401 — side-effect import
 
 from typing import Any
 
-from lens.appspace import configure_egregore_appspace
+from lens.appspace import LOGS_ROOT, configure_egregore_appspace
 
 configure_egregore_appspace()
+log_bridge.install_file_log_handler(LOGS_ROOT)
 
 # pytauri's Rust extension (`lens.ext_mod`) only loads inside the Tauri host.
 # Headless callers (tests, scripts, mcp) import `lens.runtime.*` without it, so we
@@ -61,6 +62,7 @@ def construct_services() -> None:
     """
     from lens.domains.agents import AgentsService
     from lens.domains.context_explorer import ContextExplorerService
+    from lens.domains.logs import LogsService
     from lens.domains.profiles import ProfileManager
     from lens.domains.projects import ProjectsService
     from lens.domains.scaffolds import ScaffoldsService
@@ -94,6 +96,7 @@ def construct_services() -> None:
     from lens.runtime.egregore_adapter.bus_endpoint import BusService
     BusService()  # app bus-listen endpoint: bus.subscribe / bus.unsubscribe
     UsageService()  # get_subscription_usage: consumes provider_catalog OAuth extensions
+    LogsService()  # logs.*: file-backed Lens logs indexed in SQLite, with optional vector support
     # Phase 6 seam: the runtime-coupled commands (send/stop/continue/init/inject/invoke/apply/...) on egregore_adapter.
 
 

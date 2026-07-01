@@ -6,6 +6,10 @@ const { toastSpy } = vi.hoisted(() => ({ toastSpy: vi.fn() }));
 vi.mock("@/stores/toasts/toasts", () => ({ toast: toastSpy }));
 
 import { applyTurnStatusEvent } from "./turnStatusEvents";
+import {
+  getRuntimeTurnFactSessionId,
+  shouldRefreshFromRuntimeTurnFact,
+} from "./turnStatusEvents";
 import { isTurnStalled, setTurnStalled } from "./turnStallStore";
 
 const ev = (name: string, type = "CUSTOM"): BaseEvent =>
@@ -48,5 +52,75 @@ describe("applyTurnStatusEvent", () => {
     applyTurnStatusEvent(ev("session.turn.stalled"), null);
     expect(isTurnStalled("s")).toBe(false);
     expect(toastSpy).not.toHaveBeenCalled();
+  });
+});
+
+describe("runtime turn fact projection", () => {
+  it("extracts session ids from payload, meta, or metadata", () => {
+    expect(
+      getRuntimeTurnFactSessionId({
+        kind: "session.turn.completed",
+        payload: { session_id: "payload-session" },
+      }),
+    ).toBe("payload-session");
+    expect(
+      getRuntimeTurnFactSessionId({
+        kind: "session.turn.completed",
+        payload: { meta: { session_id: "meta-session" } },
+      }),
+    ).toBe("meta-session");
+    expect(
+      getRuntimeTurnFactSessionId({
+        kind: "session.turn.completed",
+        payload: { metadata: { session_id: "metadata-session" } },
+      }),
+    ).toBe("metadata-session");
+  });
+
+  it("refreshes terminal runtime-driven turn facts and conservative unknown origins", () => {
+    for (const payload of [
+      { session_id: "s", origin: "impose" },
+      { session_id: "s", source: "dispatch" },
+      { session_id: "s", queue_source: "runtime:dispatch" },
+      { session_id: "s", metadata: { queue_source: "runtime:impose" } },
+      { session_id: "s", queue_kind: "impose" },
+      { session_id: "s", origin: "notification_batch" },
+      { session_id: "s", origin: "wake" },
+      { session_id: "s" },
+    ]) {
+      expect(
+        shouldRefreshFromRuntimeTurnFact({
+          kind: "session.turn.completed",
+          payload,
+        }),
+      ).toBe(true);
+    }
+  });
+
+  it("does not refresh non-terminal or explicitly human turn facts", () => {
+    expect(
+      shouldRefreshFromRuntimeTurnFact({
+        kind: "session.turn.started",
+        payload: { session_id: "s", origin: "dispatch" },
+      }),
+    ).toBe(false);
+    expect(
+      shouldRefreshFromRuntimeTurnFact({
+        kind: "session.turn.completed",
+        payload: { session_id: "s", origin: "human" },
+      }),
+    ).toBe(false);
+    expect(
+      shouldRefreshFromRuntimeTurnFact({
+        kind: "session.turn.errored",
+        payload: { session_id: "s", source: "composer" },
+      }),
+    ).toBe(false);
+    expect(
+      shouldRefreshFromRuntimeTurnFact({
+        kind: "session.turn.completed",
+        payload: { session_id: "s", metadata: { origin: "human" } },
+      }),
+    ).toBe(false);
   });
 });

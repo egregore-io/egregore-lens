@@ -108,7 +108,11 @@ def test_wrapper_jsonables_plain_results(monkeypatch):
     P()
     import asyncio
 
-    out = asyncio.get_event_loop().run_until_complete(cmd._REGISTRY["p.ping"](app_handle=object()))
+    loop = asyncio.new_event_loop()
+    try:
+        out = loop.run_until_complete(cmd._REGISTRY["p.ping"](app_handle=object()))
+    finally:
+        loop.close()
     assert out == {"ok": True}
 
 

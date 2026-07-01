@@ -16,6 +16,7 @@ Lens feature genuinely needs them. Speculative items stay here.
 - [ ] Public scaffold registry / discovery — `egregore.list_builtin_scaffolds()` returning `{id, label, description, factory}` so apps don't have to maintain their own registry.
 - [ ] **`FileManagerScaffold.tree()` operation or auto-tree on render.** The scaffold ships with a `TreeGenerator` but never invokes it — `render()` only returns FileBlocks for explicitly opened files. So an empty FileManager renders as `[No files open]` to the LLM, missing the working-dir layout. Lens currently computes the tree client-side via `TreeGenerator(cwd)` at snapshot time as a workaround.
 - [ ] **Auto-augment system instructions with mounted-scaffold descriptions.** Without it the LLM sees `<shell>` / `<internal_notes>` XML in its system block but no explanation of what they are or which tools mutate them. Lens does this in `LensAgent._compose_instructions` — would be cleaner as a framework feature so every consumer benefits.
+- [ ] **Runtime `force` turn primitive.** Cancel/stop the active stream or task at a safe boundary, commit the partial context produced so far, then send the new user message from that committed context. This is distinct from `impose`, which preempts at the next yield without abandoning active work.
 - [ ] `agent.events()` shape stabilization for UI consumers
 - [ ] Per-message usage hook for token-cost UI
 - [ ] Schema versioning on `ContextSnapshot` so old sessions survive framework upgrades

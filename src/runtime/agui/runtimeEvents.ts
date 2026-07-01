@@ -1,4 +1,14 @@
 import type { BaseEvent } from "@ag-ui/client";
+import { SESSION_AGENT_LANE_FACTS } from "@/lib/protocol";
+
+type AgentLaneRuntimeEventKind = (typeof SESSION_AGENT_LANE_FACTS)[number];
+const AGENT_LANE_FACT_SET = new Set<string>(SESSION_AGENT_LANE_FACTS);
+export type RuntimeTurnFactKind =
+  | "session.turn.queued"
+  | "session.turn.started"
+  | "session.turn.completed"
+  | "session.turn.errored"
+  | "session.turn.cancelled";
 
 // The ONE boundary between AG-UI's transport and our domain.
 //
@@ -19,6 +29,8 @@ export type RuntimeEvent =
   | { kind: "session.turn.stalled" }
   | { kind: "session.turn.killed" }
   | { kind: "session.turn.resumed" }
+  | { kind: RuntimeTurnFactKind; payload: Record<string, unknown> }
+  | { kind: AgentLaneRuntimeEventKind; payload: Record<string, unknown> }
   | { kind: "sessions.changed"; payload: Record<string, unknown> };
 
 function asRecord(value: unknown): Record<string, unknown> {
@@ -35,6 +47,12 @@ function asRecord(value: unknown): Record<string, unknown> {
 export function decodeRuntimeEvent(event: BaseEvent): RuntimeEvent | null {
   const e = event as { type?: string; name?: string; value?: unknown };
   if (e.type !== "CUSTOM" || typeof e.name !== "string") return null;
+  if (AGENT_LANE_FACT_SET.has(e.name)) {
+    return {
+      kind: e.name as AgentLaneRuntimeEventKind,
+      payload: asRecord(e.value),
+    };
+  }
 
   switch (e.name) {
     case "control.request":
@@ -47,6 +65,12 @@ export function decodeRuntimeEvent(event: BaseEvent): RuntimeEvent | null {
       return { kind: "session.turn.killed" };
     case "session.turn.resumed":
       return { kind: "session.turn.resumed" };
+    case "session.turn.queued":
+    case "session.turn.started":
+    case "session.turn.completed":
+    case "session.turn.errored":
+    case "session.turn.cancelled":
+      return { kind: e.name, payload: asRecord(e.value) };
     case "sessions_changed":
       return { kind: "sessions.changed", payload: asRecord(e.value) };
     default:

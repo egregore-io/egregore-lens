@@ -33,10 +33,48 @@ describe("decodeRuntimeEvent", () => {
     });
   });
 
+  it("wraps runtime turn facts with their payload", () => {
+    const value = {
+      session_id: "s1",
+      task_id: "t1",
+      origin: "dispatch",
+      meta: { session_id: "fallback-session" },
+    };
+
+    for (const name of [
+      "session.turn.queued",
+      "session.turn.started",
+      "session.turn.completed",
+      "session.turn.errored",
+      "session.turn.cancelled",
+    ]) {
+      expect(decodeRuntimeEvent(custom(name, value))).toEqual({
+        kind: name,
+        payload: value,
+      });
+    }
+  });
+
   it("wraps sessions_changed into the sessions.changed kind", () => {
     expect(decodeRuntimeEvent(custom("sessions_changed", { id: "s1" }))).toEqual({
       kind: "sessions.changed",
       payload: { id: "s1" },
+    });
+  });
+
+  it("wraps agent lane lifecycle facts with their payload", () => {
+    const value = {
+      session_id: "s1",
+      agent_id: "a1",
+      task_id: "s1:a1",
+      role: "main",
+      status: "ready",
+      is_main: true,
+      meta: { boundary: "agent_lane_upserted", session_id: "s1" },
+    };
+    expect(decodeRuntimeEvent(custom("session.agent.lane.upserted", value))).toEqual({
+      kind: "session.agent.lane.upserted",
+      payload: value,
     });
   });
 

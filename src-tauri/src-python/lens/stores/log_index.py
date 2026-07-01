@@ -245,6 +245,10 @@ SCHEMA_STATEMENTS = [
     ON log_lines(session_id, seen_at)
     """,
     """
+    CREATE INDEX IF NOT EXISTS idx_log_lines_seen_id
+    ON log_lines(seen_at DESC, id DESC)
+    """,
+    """
     CREATE INDEX IF NOT EXISTS idx_log_lines_source_line
     ON log_lines(source_id, line_number)
     """,
@@ -646,6 +650,16 @@ class LogIndexStore:
                 capabilities=self.capabilities_dto(),
             )
         conn = self.connect()
+        use_sql_regex = False
+        try:
+            conn.create_function(
+                "lens_regex_match",
+                1,
+                lambda raw: 1 if compiled.search(str(raw or "")) else 0,
+            )
+            use_sql_regex = True
+        except Exception:
+            use_sql_regex = False
         effective_sources = _effective_sources(source, filters)
         if effective_sources == []:
             return LogSearchResult(
@@ -673,29 +687,44 @@ class LogIndexStore:
         elif scope_mode == "legacy":
             clauses.append("(session_id IS NULL OR session_id = '')")
         _append_column_filters(clauses, params, filters)
-        if clauses:
-            query += " WHERE " + " AND ".join(clauses)
-        query += " ORDER BY seen_at DESC"
+        if use_sql_regex:
+            clauses.append("lens_regex_match(raw) = 1")
+        base_query = query
+        base_clauses = list(clauses)
+        base_params = list(params)
         batch_size = max(limit * 10, 100)
-        offset = 0
+        cursor: tuple[str, str] | None = None
         lines: list[LogLineRecord] = []
         deduped_lines: list[LogLineRecord] = []
         while len(deduped_lines) <= limit:
+            batch_query = base_query
+            batch_clauses = list(base_clauses)
+            batch_params = list(base_params)
+            if cursor is not None:
+                batch_clauses.append("(seen_at < ? OR (seen_at = ? AND id < ?))")
+                batch_params.extend([cursor[0], cursor[0], cursor[1]])
+            if batch_clauses:
+                batch_query += " WHERE " + " AND ".join(batch_clauses)
+            batch_query += " ORDER BY seen_at DESC, id DESC"
+            batch_query += " LIMIT ?"
+            batch_params.append(batch_size)
             rows = conn.execute(
-                f"{query} LIMIT ? OFFSET ?",
-                (*params, batch_size, offset),
+                batch_query,
+                tuple(batch_params),
             ).fetchall()
             if not rows:
                 break
             for row in rows:
-                if compiled.search(str(_row_to_dict(row)["raw"])):
+                data = _row_to_dict(row)
+                if use_sql_regex or compiled.search(str(data["raw"])):
                     lines.append(self._row_to_line(row))
                     deduped_lines = _dedupe_lines(lines)
                     if len(deduped_lines) > limit:
                         break
+            last = _row_to_dict(rows[-1])
+            cursor = (str(last["seen_at"]), str(last["id"]))
             if len(rows) < batch_size or len(deduped_lines) > limit:
                 break
-            offset += len(rows)
         deduped_lines = _dedupe_lines(lines)
         return LogSearchResult(
             lines=deduped_lines[:limit],

@@ -202,13 +202,11 @@ export interface InjectMessageResult {
   priority: InjectPriority;
 }
 
-// Mid-loop / queued user message. Routes through Context.queue_injection
-// on the backend; the YIELD hook between hops drains the queue and the
-// agent sees injected user messages naturally in its next prompt.
-//   priority="now"   — drain at the next between-hops yield
-//   priority="later" — queue for the next turn (post tool-loop completion)
-// If no turn is in flight, both priorities behave identically — the
-// message lands on the next turn.
+// Runtime queue/steer command.
+//   priority="now"   — RuntimeSession.impose: preempt at the next safe yield,
+//                      or start immediately if idle.
+//   priority="later" — RuntimeSession.dispatch: wait for the active tool chain,
+//                      or start immediately if idle.
 //
 // Use this for the Claude-Code-style "type while the agent is working"
 // flow. Use stopSend() only for genuine abandon (Stop button).

@@ -440,6 +440,47 @@ def test_search_scans_past_newer_nonmatching_rows(monkeypatch, tmp_path: Path):
     assert result.truncated is False
 
 
+def test_search_uses_seen_at_cursor_not_offset_batches(monkeypatch, tmp_path: Path):
+    monkeypatch.setattr(log_index, "_import_turso", lambda: _FakeTurso())
+    store = LogIndexStore(tmp_path / "logs.turso")
+    lines = [
+        parse_log_line_for_test(
+            "lens",
+            "/tmp/lens.log",
+            n,
+            n * 100,
+            f"2026-06-30 10:00:{n:02d},000 INFO lens.runtime: session_id=s1 row-{n}",
+            seen_at=f"2026-06-30T10:00:{n:02d}Z",
+        )
+        for n in range(1, 15)
+    ]
+    store.ingest_lines("lens", lines, chunk_lines(lines))
+    executed: list[str] = []
+    conn = store.connect()
+
+    class TrackingConnection:
+        def execute(self, sql, params=()):
+            executed.append(str(sql))
+            return conn.execute(sql, params)
+
+        def __getattr__(self, name: str):
+            return getattr(conn, name)
+
+    monkeypatch.setattr(store, "connect", lambda: TrackingConnection())
+
+    result = store.search(
+        pattern="no such row",
+        flags="",
+        scope="current_session",
+        session_id="s1",
+        source="all",
+        limit=1,
+    )
+
+    assert result.lines == []
+    assert all(" OFFSET " not in sql.upper() for sql in executed)
+
+
 def test_search_filters_by_level_component_time_and_source(
     monkeypatch,
     tmp_path: Path,

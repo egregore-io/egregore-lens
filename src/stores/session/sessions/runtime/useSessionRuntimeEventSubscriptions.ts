@@ -36,7 +36,7 @@ import {
 import { clearActiveTurnState, type ActiveTurnStateDeps } from "./lifecycle/turnState";
 import { buildAguiRowSink } from "./aguiRowSink";
 import { addAguiComponent } from "./aguiComponentStore";
-import { applyTurnStatusEvent } from "./turnStatusEvents";
+import { applyTurnStatusEvent, RUNTIME_TURN_REFRESH_EVENT } from "./turnStatusEvents";
 import { setTurnStalled } from "./turnStallStore";
 import { applyAguiEvent } from "@/runtime/agui/aguiReader";
 import { nativeListen } from "@/runtime/transports/nativeEvents";
@@ -180,6 +180,27 @@ export function useSessionRuntimeEventSubscriptions(deps: Deps) {
     updateToolCalls,
     toolCallAnchorsRef,
   ]);
+
+  useEffect(() => {
+    if (!sessionId) return;
+    const onRuntimeTurnRefresh = (event: Event) => {
+      const detail = (event as CustomEvent).detail as
+        | { sessionId?: unknown; kind?: unknown }
+        | undefined;
+      const eventSessionId =
+        typeof detail?.sessionId === "string" && detail.sessionId
+          ? detail.sessionId
+          : null;
+      if (!eventSessionId || eventSessionId !== sessionIdRef.current) return;
+      const source =
+        typeof detail?.kind === "string" ? detail.kind : "runtime-turn-terminal";
+      refreshChatFromPactStream(eventSessionId, source);
+    };
+    window.addEventListener(RUNTIME_TURN_REFRESH_EVENT, onRuntimeTurnRefresh);
+    return () => {
+      window.removeEventListener(RUNTIME_TURN_REFRESH_EVENT, onRuntimeTurnRefresh);
+    };
+  }, [refreshChatFromPactStream, sessionId, sessionIdRef]);
 
   // The boot profile resolution is a one-shot. `applyMountedInit`'s identity churns
   // during boot (its dep `applySnapshotToolCalls` is recreated as tool-call state

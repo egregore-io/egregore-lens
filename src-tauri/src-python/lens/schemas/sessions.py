@@ -124,13 +124,11 @@ class ResolveStepSimulatorChoiceArgs(BaseModel):
 
 
 class InjectMessageArgs(BaseModel):
-    """Mid-turn user injection. Routes through the YIELD hook + the
-    Context injection queue — see
-    internal/plans/tool-loop-yield-and-injection.md for the model.
+    """Runtime user message queue/steer command.
 
     `priority`:
-      - "now"   — drain at the next between-hops yield (mid-loop steer)
-      - "later" — drain at end-of-turn (queued for the next turn)
+      - "now"   — impose at the next safe yield, or start if idle
+      - "later" — dispatch after the active tool chain, or start if idle
     """
     text: str
     priority: str = "later"

@@ -22,8 +22,12 @@ TASK_RE = re.compile(
 AGENT_RE = re.compile(
     r"(?<![A-Za-z0-9_.-])(?:agent_id|agentId|agent\.id)[=:]\s*[\"']?(?P<value>[A-Za-z0-9_.:-]+)"
 )
+BRANCH_RE = re.compile(
+    r"(?<![A-Za-z0-9_.-])(?:branch_id|branchId|branch\.id)[=:]\s*[\"']?(?P<value>[A-Za-z0-9_.:-]+)"
+)
 INVALID_METADATA_VALUES = frozenset(
     {
+        "-",
         "Annotated",
         "Any",
         "FieldInfo",
@@ -54,6 +58,7 @@ def parse_generic_line(ctx: LogParseContext, raw: str) -> ParsedLogLine:
     session_id = _string_or_none(parsed.get("session_id")) or _match_value(SESSION_RE, raw)
     agent_id = _string_or_none(parsed.get("agent_id")) or _match_value(AGENT_RE, raw)
     task_id = _string_or_none(parsed.get("task_id")) or _match_value(TASK_RE, raw)
+    branch_id = _string_or_none(parsed.get("branch_id")) or _match_value(BRANCH_RE, raw)
 
     return ParsedLogLine(
         id=_line_id(ctx.source_id, ctx.line_number, raw_hash),
@@ -71,6 +76,7 @@ def parse_generic_line(ctx: LogParseContext, raw: str) -> ParsedLogLine:
         session_id=session_id,
         agent_id=agent_id,
         task_id=task_id,
+        branch_id=branch_id,
         timestamp_text=timestamp,
         timestamp_sort=timestamp,
         sent_at=timestamp,
@@ -98,6 +104,7 @@ def _parse_json(raw: str) -> dict[str, Any] | None:
         "session_id": data.get("session_id") or data.get("sessionId"),
         "agent_id": data.get("agent_id") or data.get("agentId"),
         "task_id": data.get("task_id") or data.get("taskId"),
+        "branch_id": data.get("branch_id") or data.get("branchId"),
     }
 
 
@@ -134,6 +141,7 @@ def _parse_logfmt(raw: str) -> dict[str, str] | None:
         "session_id": fields.get("session_id") or fields.get("session.id"),
         "agent_id": fields.get("agent_id") or fields.get("agent.id"),
         "task_id": fields.get("task_id") or fields.get("task.id"),
+        "branch_id": fields.get("branch_id") or fields.get("branch.id"),
     }
 
 
@@ -165,6 +173,8 @@ def clean_metadata_value(value: object) -> str | None:
     if not isinstance(value, str):
         return None
     text = str(value).strip()
+    if not text:
+        return None
     base = re.split(r"[\[\(]", text, 1)[0]
     if (
         text in INVALID_METADATA_VALUES

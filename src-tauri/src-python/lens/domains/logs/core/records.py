@@ -29,6 +29,7 @@ class ParsedLogLine:
     session_id: str | None
     agent_id: str | None
     task_id: str | None
+    branch_id: str | None
     timestamp_text: str | None
     timestamp_sort: str | None
     sent_at: str | None

@@ -451,10 +451,16 @@ export function LogsDockSurface(_props: Partial<PaneContributionRenderProps>) {
     <section className="lens-logs-dock" aria-label="Logs">
       <header className="lens-logs-toolbar">
         <div className="lens-logs-title-group">
-          <span className="lens-logs-title">Logs</span>
-          <span className="lens-logs-meta">
-            {sessionId ? `session ${shortId(sessionId)}` : "all sessions"}
-          </span>
+          {sessionId ? (
+            <span className="lens-logs-session-meta">
+              <span className="lens-logs-session-label">Session</span>
+              <span className="lens-logs-session-id">{shortId(sessionId)}</span>
+            </span>
+          ) : (
+            <span className="lens-logs-session-meta">
+              <span className="lens-logs-session-id">all sessions</span>
+            </span>
+          )}
         </div>
         <div className="lens-logs-controls">
           <Select
@@ -1012,6 +1018,7 @@ function LogLineRow({ line }: { line: RuntimeLogLine }) {
               {line.session_id ? ` session=${line.session_id}` : ""}
               {line.agent_id ? ` agent=${line.agent_id}` : ""}
               {line.task_id ? ` task=${line.task_id}` : ""}
+              {line.branch_id ? ` branch=${line.branch_id}` : ""}
             </span>
             <pre className="lens-logs-line-raw">{line.raw}</pre>
           </span>

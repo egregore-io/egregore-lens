@@ -41,6 +41,7 @@ class LogLineRecord(BaseModel):
     session_id: str | None = None
     agent_id: str | None = None
     task_id: str | None = None
+    branch_id: str | None = None
     timestamp_text: str | None = None
     timestamp_sort: str | None = None
     sent_at: str | None = None

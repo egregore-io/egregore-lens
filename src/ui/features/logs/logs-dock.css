@@ -32,17 +32,33 @@
   gap: var(--lens-space-2);
 }
 
-.lens-logs-title {
-  font-size: 15px;
-  font-weight: 600;
-  color: var(--lens-text-primary, var(--lens-text-normal));
-}
-
 .lens-logs-meta,
 .lens-logs-status-note {
   font-family: var(--lens-font-mono);
   font-size: var(--lens-logs-meta-font-size);
   color: var(--lens-text-muted);
+}
+
+.lens-logs-session-meta {
+  display: inline-flex;
+  min-width: 0;
+  align-items: baseline;
+  gap: var(--lens-space-1);
+  font-family: var(--lens-font-mono);
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.lens-logs-session-label {
+  color: var(--lens-text-muted);
+}
+
+.lens-logs-session-id {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+  color: color-mix(in srgb, var(--lens-text-primary, var(--lens-text-normal)) 82%, var(--lens-text-muted));
 }
 
 .lens-logs-controls {

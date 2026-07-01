@@ -152,6 +152,24 @@ describe("LogsDockSurface", () => {
     });
   });
 
+  it("does not repeat the logs title inside the dock surface", () => {
+    const { container } = render(<LogsDockSurface />);
+
+    expect(container.querySelector(".lens-logs-title")).toBeNull();
+    expect(screen.getByLabelText("Logs")).toBeTruthy();
+  });
+
+  it("keeps the session id visually stronger than the session label", () => {
+    const { container } = render(<LogsDockSurface />);
+
+    expect(container.querySelector(".lens-logs-session-label")?.textContent).toBe(
+      "Session",
+    );
+    expect(container.querySelector(".lens-logs-session-id")?.textContent).toBe(
+      "session-1",
+    );
+  });
+
   it("ingests and searches current-session logs on load", async () => {
     render(<LogsDockSurface />);
 

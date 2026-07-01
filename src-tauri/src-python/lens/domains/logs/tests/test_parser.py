@@ -320,6 +320,24 @@ def test_generic_parser_keeps_real_runtime_ids():
     assert line.task_id == "task-7"
 
 
+def test_generic_parser_treats_dash_runtime_context_as_empty():
+    line = parse_generic_line(
+        LogParseContext(
+            source_id="extension",
+            source_path="/tmp/ext.log",
+            line_number=14,
+            byte_offset=832,
+            seen_at="2026-06-30T10:02:04Z",
+        ),
+        "session_id=- agent_id=- task_id=- branch_id=- ready",
+    )
+
+    assert line.session_id is None
+    assert line.agent_id is None
+    assert line.task_id is None
+    assert line.branch_id is None
+
+
 def test_generic_parser_keeps_logfmt_without_message_compact():
     line = parse_generic_line(
         LogParseContext(
@@ -495,6 +513,86 @@ def test_parse_egregore_debug_line_with_printed_agent_id_metadata():
     assert line.session_id == "s1"
     assert line.agent_id == "a1"
     assert line.message == "session_id=s1 agent_id=a1 [WIRE] role=tool"
+
+
+def test_parse_egregore_stamped_runtime_context_line():
+    raw = (
+        "09:03:51.123 INFO  egregore.core.agent.base.controller "
+        "session_id=session-direct agent_id=agent-direct task_id=abcd1234 "
+        "branch_id=main Started execution abcd1234 for agent agent-direct"
+    )
+
+    line = parse_egregore_for_test(
+        "egregore",
+        "/tmp/egregore-debug.log",
+        11,
+        1000,
+        raw,
+        seen_at="2026-06-30T01:03:52Z",
+    )
+
+    assert line.timestamp_text == "09:03:51.123"
+    assert line.timestamp_sort == "2026-06-30T09:03:51.123"
+    assert line.level == "INFO"
+    assert line.component == "egregore.core.agent.base.controller"
+    assert line.logger == "egregore.core.agent.base.controller"
+    assert line.session_id == "session-direct"
+    assert line.agent_id == "agent-direct"
+    assert line.task_id == "abcd1234"
+    assert line.branch_id == "main"
+    assert line.message == "Started execution abcd1234 for agent agent-direct"
+
+
+def test_parse_egregore_stamped_placeholder_context_is_not_indexed():
+    raw = (
+        "09:03:52.124 DEBUG egregore.core.agent.base "
+        "session_id=- agent_id=- task_id=- branch_id=- Tool system initialized"
+    )
+
+    line = parse_egregore_for_test(
+        "egregore",
+        "/tmp/egregore-debug.log",
+        12,
+        1100,
+        raw,
+        seen_at="2026-06-30T01:03:53Z",
+    )
+
+    assert line.session_id is None
+    assert line.agent_id is None
+    assert line.task_id is None
+    assert line.branch_id is None
+    assert line.message == "Tool system initialized"
+
+
+def test_parse_egregore_stamped_content_hash_ignores_context_fields():
+    first = parse_egregore_for_test(
+        "egregore",
+        "/tmp/egregore-debug.log",
+        13,
+        1200,
+        (
+            "09:03:53.125 INFO  egregore.providers.core.provider "
+            "session_id=s1 agent_id=a1 task_id=t1 branch_id=b1 Provider bridge ready"
+        ),
+        seen_at="2026-06-30T01:03:54Z",
+    )
+    second = parse_egregore_for_test(
+        "egregore",
+        "/tmp/egregore-debug.log",
+        14,
+        1300,
+        (
+            "09:03:54.126 INFO  egregore.providers.core.provider "
+            "session_id=s2 agent_id=a2 task_id=t2 branch_id=b2 Provider bridge ready"
+        ),
+        seen_at="2026-06-30T01:03:55Z",
+    )
+
+    assert first.message == "Provider bridge ready"
+    assert second.message == "Provider bridge ready"
+    assert first.content_hash == second.content_hash
+    assert first.content_hash == _content_hash_for_message("Provider bridge ready")
 
 
 def test_parse_generic_logfmt_line_with_session_metadata():

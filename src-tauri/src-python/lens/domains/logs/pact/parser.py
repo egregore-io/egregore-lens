@@ -177,6 +177,7 @@ def _session_log_line(
         session_id=session_id,
         agent_id=None,
         task_id=task_id,
+        branch_id=None,
         timestamp_text=sent_at,
         timestamp_sort=sent_at,
         sent_at=sent_at,

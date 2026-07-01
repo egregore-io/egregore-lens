@@ -1450,6 +1450,7 @@ export interface RuntimeLogLine {
   session_id?: string | null;
   agent_id?: string | null;
   task_id?: string | null;
+  branch_id?: string | null;
   timestamp_text?: string | null;
   timestamp_sort?: string | null;
   sent_at?: string | null;

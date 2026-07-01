@@ -104,6 +104,7 @@ const env = {
   LENS_VITE_POLL_INTERVAL: process.env.LENS_VITE_POLL_INTERVAL || "1000",
   LENS_VITE_USE_POLLING: process.env.LENS_VITE_USE_POLLING || "1",
   LENS_DEV_PORT: String(port),
+  PYTHONDONTWRITEBYTECODE: "1",
   VIRTUAL_ENV: venv,
   LENS_RESOLVED_PACTREE_RUST_PATH: pactreePath,
   ...lensPythonPathEnv(root),

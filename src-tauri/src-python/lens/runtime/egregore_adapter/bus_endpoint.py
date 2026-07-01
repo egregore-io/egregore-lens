@@ -9,12 +9,15 @@ carries scaffold_key/changed_fields, not the state); consumers re-pull as needed
 from __future__ import annotations
 
 import logging
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
 
 from pydantic import BaseModel
 
 from lens.json_safety import to_jsonable
 from lens.runtime.command import CommandService, register_command
+
+if TYPE_CHECKING:
+    from pytauri import AppHandle
 
 logger = logging.getLogger(__name__)
 
@@ -63,7 +66,7 @@ class BusService(CommandService):
     name = "bus"
 
     @register_command
-    def subscribe(self, body: SubscribeBusArgs, app_handle: Any) -> dict[str, Any]:
+    def subscribe(self, body: SubscribeBusArgs, app_handle: AppHandle) -> dict[str, Any]:
         """Start streaming allowlisted bus facts to bus:<channel_id>. Idempotent."""
         channel_id = body.channel_id
         channel = f"{BUS_CHANNEL_PREFIX}{channel_id}"

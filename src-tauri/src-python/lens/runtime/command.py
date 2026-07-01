@@ -71,6 +71,12 @@ def to_pytauri(commands: Any) -> Any:
     """Bind every registered command into a pytauri ``Commands`` registry."""
     for fn in _REGISTRY.values():
         commands.command()(fn)
+    for alias, wire in _name_index().items():
+        if alias == wire:
+            continue
+        fn = _REGISTRY.get(wire)
+        if fn is not None:
+            commands.command()(_alias_wrap(alias, fn))
     return commands
 
 
@@ -195,6 +201,23 @@ def _ipc_wrap(wire: str, impl: Callable) -> Callable:
         for p in signature.parameters.values()
         if p.annotation is not inspect.Parameter.empty
     }
+    return _wrapper
+
+
+def _alias_wrap(alias: str, fn: Callable) -> Callable:
+    """PyTauri-facing compatibility alias with the target command's IPC shape."""
+
+    @wraps(fn)
+    async def _wrapper(*args: Any, __fn: Callable = fn, **kwargs: Any) -> Any:
+        result = __fn(*args, **kwargs)
+        if inspect.isawaitable(result):
+            result = await result
+        return result
+
+    _wrapper.__name__ = alias
+    _wrapper.__qualname__ = alias
+    _wrapper.__signature__ = getattr(fn, "__signature__", inspect.signature(fn))  # type: ignore[attr-defined]
+    _wrapper.__annotations__ = dict(getattr(fn, "__annotations__", {}))
     return _wrapper
 
 

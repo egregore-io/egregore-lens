@@ -110,3 +110,63 @@ def test_wrapper_jsonables_plain_results(monkeypatch):
 
     out = asyncio.get_event_loop().run_until_complete(cmd._REGISTRY["p.ping"](app_handle=object()))
     assert out == {"ok": True}
+
+
+def test_to_pytauri_registers_bare_aliases_with_ipc_signature(monkeypatch):
+    monkeypatch.setattr(cmd, "_REGISTRY", {})
+    monkeypatch.setattr(cmd, "_NAME_INDEX_SIZE", -1)
+
+    class FakeCommands:
+        def __init__(self):
+            self.registered = {}
+
+        def command(self):
+            def _decorator(fn):
+                self.registered[fn.__name__] = fn
+                return fn
+
+            return _decorator
+
+    class Profile(cmd.CommandService):
+        name = "profile"
+
+        @cmd.register_command
+        async def get_active_profile(self, app_handle):
+            return {"ok": True}
+
+    Profile()
+    commands = cmd.to_pytauri(FakeCommands())
+
+    assert {"profile.get_active_profile", "get_active_profile"} <= set(commands.registered)
+    assert (
+        commands.registered["get_active_profile"].__signature__
+        == commands.registered["profile.get_active_profile"].__signature__
+    )
+
+
+def test_to_pytauri_registers_rename_aliases(monkeypatch):
+    monkeypatch.setattr(cmd, "_REGISTRY", {})
+    monkeypatch.setattr(cmd, "_NAME_INDEX_SIZE", -1)
+
+    class FakeCommands:
+        def __init__(self):
+            self.registered = {}
+
+        def command(self):
+            def _decorator(fn):
+                self.registered[fn.__name__] = fn
+                return fn
+
+            return _decorator
+
+    class Scaffolds(cmd.CommandService):
+        name = "scaffolds"
+
+        @cmd.register_command
+        async def list(self, app_handle):
+            return []
+
+    Scaffolds()
+    commands = cmd.to_pytauri(FakeCommands())
+
+    assert {"scaffolds.list", "list_scaffolds"} <= set(commands.registered)

@@ -293,6 +293,12 @@ class SessionsService(CommandService):
             meta["provider"] = agent.provider
             meta["scaffolds"] = agent.scaffold_types
             meta["instructions"] = agent.runtime["instructions"]
+            provider_counters = getattr(agent, "provider_request_counters", None)
+            if callable(provider_counters):
+                meta.update(provider_counters())
+            token_counters = getattr(agent, "token_usage_counters", None)
+            if callable(token_counters):
+                meta.update(token_counters())
         now = int(time.time() * 1000)
         meta.setdefault("created_at", now)
         meta["updated_at"] = now

@@ -148,3 +148,25 @@ class LensAgent:
         self.runtime["outbound_ai_request_count"] = int(meta.get("outbound_ai_request_count") or 0)
         self.runtime["outbound_ai_request_counts_by_turn"] = dict(meta.get("outbound_ai_request_counts_by_turn") or {})
         self.runtime["outbound_ai_request_log"] = list(meta.get("outbound_ai_request_log") or [])
+
+    def token_usage_counters(self) -> dict[str, Any]:
+        return {
+            "total_input_tokens": int(self.runtime.get("total_input_tokens") or 0),
+            "total_output_tokens": int(self.runtime.get("total_output_tokens") or 0),
+            "total_tokens": int(self.runtime.get("total_tokens") or 0),
+            "last_input_tokens": int(self.runtime.get("last_input_tokens") or 0),
+            "last_output_tokens": int(self.runtime.get("last_output_tokens") or 0),
+            "last_total_tokens": int(self.runtime.get("last_total_tokens") or 0),
+            "token_usage_by_turn": dict(self.runtime.get("token_usage_by_turn") or {}),
+            "token_usage_log": list(self.runtime.get("token_usage_log") or []),
+        }
+
+    def restore_token_usage_counters(self, meta: dict[str, Any]) -> None:
+        self.runtime["total_input_tokens"] = int(meta.get("total_input_tokens") or 0)
+        self.runtime["total_output_tokens"] = int(meta.get("total_output_tokens") or 0)
+        self.runtime["total_tokens"] = int(meta.get("total_tokens") or 0)
+        self.runtime["last_input_tokens"] = int(meta.get("last_input_tokens") or 0)
+        self.runtime["last_output_tokens"] = int(meta.get("last_output_tokens") or 0)
+        self.runtime["last_total_tokens"] = int(meta.get("last_total_tokens") or 0)
+        self.runtime["token_usage_by_turn"] = dict(meta.get("token_usage_by_turn") or {})
+        self.runtime["token_usage_log"] = list(meta.get("token_usage_log") or [])

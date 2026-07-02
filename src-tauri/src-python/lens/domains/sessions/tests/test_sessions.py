@@ -234,6 +234,12 @@ def test_list_sessions_with_session(
         "scaffolds": [],
         "created_at": now,
         "updated_at": now,
+        "total_input_tokens": 101,
+        "total_output_tokens": 29,
+        "total_tokens": 130,
+        "last_input_tokens": 11,
+        "last_output_tokens": 7,
+        "last_total_tokens": 18,
         "provider_request_count": 0,
         "provider_request_counts_by_turn": {},
         "outbound_ai_request_count": 0,
@@ -266,6 +272,92 @@ def test_list_sessions_with_session(
     assert len(result.sessions) == 1
     assert result.sessions[0].id == session_id
     assert result.sessions[0].provider == "anthropic"
+    assert result.sessions[0].total_input_tokens == 101
+    assert result.sessions[0].total_output_tokens == 29
+    assert result.sessions[0].total_tokens == 130
+    assert result.sessions[0].last_input_tokens == 11
+    assert result.sessions[0].last_output_tokens == 7
+    assert result.sessions[0].last_total_tokens == 18
+
+
+def test_save_session_persists_runtime_counters_and_token_usage(
+    svc: SessionsService,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Manual save must not reset runtime request counters or token totals."""
+    from lens.schemas import SaveSessionArgs
+
+    sessions_root = tmp_path / "sessions"
+    session_id = "save-usage-session"
+    session_dir = sessions_root / session_id
+    session_dir.mkdir(parents=True)
+    (session_dir / "meta.json").write_text(
+        json.dumps(
+            {
+                "title": "Saved usage",
+                "provider": "old",
+                "scaffolds": [],
+                "created_at": 1,
+                "updated_at": 1,
+                "provider_request_count": 0,
+                "provider_request_counts_by_turn": {},
+                "outbound_ai_request_count": 0,
+                "outbound_ai_request_counts_by_turn": {},
+                "outbound_ai_request_log": [],
+            }
+        )
+    )
+
+    class _Agent:
+        provider = "opencode-go:deepseek-v4-pro"
+        scaffold_types: list[str] = []
+        runtime = {"instructions": "saved instructions"}
+
+        def provider_request_counters(self) -> dict[str, Any]:
+            return {
+                "provider_request_count": 3,
+                "provider_request_counts_by_turn": {"turn-a": 2, "turn-b": 1},
+                "outbound_ai_request_count": 3,
+                "outbound_ai_request_counts_by_turn": {"turn-a": 2, "turn-b": 1},
+                "outbound_ai_request_log": [{"turn_id": "turn-a"}],
+            }
+
+        def token_usage_counters(self) -> dict[str, Any]:
+            return {
+                "total_input_tokens": 30,
+                "total_output_tokens": 12,
+                "total_tokens": 42,
+                "last_input_tokens": 8,
+                "last_output_tokens": 4,
+                "last_total_tokens": 12,
+                "token_usage_by_turn": {"turn-b": {"total_tokens": 12}},
+                "token_usage_log": [{"turn_id": "turn-b", "total_tokens": 12}],
+            }
+
+    monkeypatch.setattr("lens.appspace.SESSIONS_ROOT", sessions_root)
+    monkeypatch.setattr(
+        "lens.domains.sessions.session_admin.SESSIONS_ROOT",
+        sessions_root,
+    )
+    monkeypatch.setattr(
+        "lens.runtime.egregore_adapter.agent_factory.flush_session",
+        lambda sid: None,
+    )
+    monkeypatch.setattr(
+        "lens.runtime.egregore_adapter.runtime_registry.agent_for",
+        lambda sid: _Agent(),
+    )
+
+    result = _run(svc.save_session(SaveSessionArgs(session_id=session_id), _AppHandle()))
+
+    meta = json.loads((session_dir / "meta.json").read_text())
+    assert meta["provider_request_count"] == 3
+    assert meta["provider_request_counts_by_turn"] == {"turn-a": 2, "turn-b": 1}
+    assert meta["total_input_tokens"] == 30
+    assert meta["total_output_tokens"] == 12
+    assert meta["total_tokens"] == 42
+    assert result.meta.total_tokens == 42
 
 
 # ---------------------------------------------------------------------------

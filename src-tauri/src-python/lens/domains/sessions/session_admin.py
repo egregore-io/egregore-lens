@@ -678,6 +678,36 @@ def _meta_to_model(
         is_running=False,
         active_task_id=None,
         hydration_state=None,
+        total_input_tokens=(
+            int(meta.get("total_input_tokens"))
+            if meta.get("total_input_tokens") is not None
+            else None
+        ),
+        total_output_tokens=(
+            int(meta.get("total_output_tokens"))
+            if meta.get("total_output_tokens") is not None
+            else None
+        ),
+        total_tokens=(
+            int(meta.get("total_tokens"))
+            if meta.get("total_tokens") is not None
+            else None
+        ),
+        last_input_tokens=(
+            int(meta.get("last_input_tokens"))
+            if meta.get("last_input_tokens") is not None
+            else None
+        ),
+        last_output_tokens=(
+            int(meta.get("last_output_tokens"))
+            if meta.get("last_output_tokens") is not None
+            else None
+        ),
+        last_total_tokens=(
+            int(meta.get("last_total_tokens"))
+            if meta.get("last_total_tokens") is not None
+            else None
+        ),
         provider_request_count=int(meta.get("provider_request_count") or 0),
         provider_request_counts_by_turn={
             str(k): int(v or 0)
@@ -864,6 +894,8 @@ def new_session(
     scaffolds = list(body.scaffolds or [])
     instructions = ""
     agent_settings: dict[str, Any] = {}
+    scaffold_configs: dict[str, Any] = {}
+    profile_snapshot: dict[str, Any] | None = None
     if body.profile_id:
         from lens.domains.profiles.normalize import normalise_profile_bundle
         from lens.domains.profiles.store import ProfileStore
@@ -874,23 +906,42 @@ def new_session(
             prof = normalise_profile_bundle(body.profile_id, prof, store.read_scaffold_profile)
             provider = prof.get("provider") or provider
             scaffolds = list(prof.get("scaffolds") or scaffolds)
+            scaffold_configs = dict(prof.get("scaffold_configs") or {})
             instructions = prof.get("instructions") or ""
             agent_settings = prof.get("agent_settings") or {}
+            profile_snapshot = {
+                "id": body.profile_id,
+                "name": prof.get("name") or body.profile_id,
+                "provider": provider,
+            }
     stub_meta: dict[str, Any] = {
         "title": "New session",
         "provider": provider,
         "scaffolds": scaffolds,
+        "scaffold_configs": scaffold_configs,
         "instructions": instructions,
         "agent_settings": agent_settings,
         "history_path": "history.jsonl",
         "created_at": now,
         "updated_at": now,
+        "total_input_tokens": 0,
+        "total_output_tokens": 0,
+        "total_tokens": 0,
+        "last_input_tokens": 0,
+        "last_output_tokens": 0,
+        "last_total_tokens": 0,
+        "token_usage_by_turn": {},
+        "token_usage_log": [],
         "provider_request_count": 0,
         "provider_request_counts_by_turn": {},
         "outbound_ai_request_count": 0,
         "outbound_ai_request_counts_by_turn": {},
         "outbound_ai_request_log": [],
     }
+    if body.profile_id:
+        stub_meta["profile_id"] = body.profile_id
+    if profile_snapshot is not None:
+        stub_meta["profile_snapshot"] = profile_snapshot
     try:
         (session_dir / "meta.json").write_text(json.dumps(stub_meta, indent=2))
         cache.upsert_state(
@@ -1056,6 +1107,14 @@ def reserve_branch_session(
         "auxiliary_kind": body.auxiliary_kind or existing_meta.get("auxiliary_kind"),
         "target_branch_id": body.target_branch_id or existing_meta.get("target_branch_id"),
         "fork_ref": body.fork_ref or existing_meta.get("fork_ref"),
+        "total_input_tokens": existing_meta.get("total_input_tokens", 0),
+        "total_output_tokens": existing_meta.get("total_output_tokens", 0),
+        "total_tokens": existing_meta.get("total_tokens", 0),
+        "last_input_tokens": existing_meta.get("last_input_tokens", 0),
+        "last_output_tokens": existing_meta.get("last_output_tokens", 0),
+        "last_total_tokens": existing_meta.get("last_total_tokens", 0),
+        "token_usage_by_turn": existing_meta.get("token_usage_by_turn", {}),
+        "token_usage_log": existing_meta.get("token_usage_log", []),
         "provider_request_count": existing_meta.get("provider_request_count", 0),
         "provider_request_counts_by_turn": existing_meta.get("provider_request_counts_by_turn", {}),
         "outbound_ai_request_count": existing_meta.get("outbound_ai_request_count", 0),

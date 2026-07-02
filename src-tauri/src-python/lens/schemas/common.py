@@ -36,6 +36,12 @@ class SessionMeta(BaseModel):
     active_task_id: str | None = None
     hydration_state: str | None = None
     archived_at: int | None = None
+    total_input_tokens: int | None = None
+    total_output_tokens: int | None = None
+    total_tokens: int | None = None
+    last_input_tokens: int | None = None
+    last_output_tokens: int | None = None
+    last_total_tokens: int | None = None
     provider_request_count: int = 0
     provider_request_counts_by_turn: dict[str, int] = {}
     outbound_ai_request_count: int = 0

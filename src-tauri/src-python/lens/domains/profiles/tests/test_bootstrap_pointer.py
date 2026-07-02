@@ -12,7 +12,10 @@ from pathlib import Path
 import pytest
 
 from lens.domains.profiles.bootstrap import ProfileBootstrap
-from lens.domains.profiles.constants import DEFAULT_PROFILE_ID
+from lens.domains.profiles.constants import (
+    DEFAULT_PROFILE_ID,
+    DEFAULT_SCAFFOLD_PROFILE_ID,
+)
 from lens.domains.profiles.store import ProfileStore
 
 
@@ -81,6 +84,17 @@ class TestEnsureStarterProfile:
 
         new_id = store.profile_ids()[0]
         assert store.read_state().get("active_profile_id") == new_id
+
+    def test_empty_store_seeds_shell_as_managed(self, tmp_path: Path) -> None:
+        """Starter profile feeds agent_boot; shell must not fall back to referred."""
+        store = _make_store(tmp_path)
+        bs = ProfileBootstrap(store)
+
+        bs.ensure_starter_profile()
+
+        data = store.read_profile(store.profile_ids()[0])
+        assert data is not None
+        assert data["scaffold_configs"]["shell"]["tool_management"] == "managed"
 
     def test_non_empty_store_is_noop(self, tmp_path: Path) -> None:
         """At least one existing profile → ensure_starter_profile does nothing."""
@@ -297,3 +311,93 @@ class TestDedupeProfiles:
         bs.dedupe_profiles()
 
         assert store.read_state().get("active_profile_id") == "older-id"
+
+
+# ---------------------------------------------------------------------------
+# shell tool-management defaults
+# ---------------------------------------------------------------------------
+
+
+class TestShellToolManagementDefaults:
+    def test_default_scaffold_profile_seeds_shell_as_managed(self, tmp_path: Path) -> None:
+        store = _make_store(tmp_path)
+        bs = ProfileBootstrap(store)
+
+        bs.ensure_default_scaffold_profile()
+
+        data = store.read_scaffold_profile(DEFAULT_SCAFFOLD_PROFILE_ID)
+        assert data is not None
+        assert data["scaffold_configs"]["shell"]["tool_management"] == "managed"
+
+    def test_run_backfills_missing_shell_tool_management_without_overwriting_user_value(
+        self,
+        tmp_path: Path,
+    ) -> None:
+        store = _make_store(tmp_path)
+        store.write_profile(
+            "missing-tool-management",
+            {
+                "id": "missing-tool-management",
+                "name": "Missing",
+                "provider": "opencode-go:deepseek-v4-flash",
+                "instructions": "hi",
+                "scaffolds": ["shell"],
+                "scaffold_configs": {"shell": {"security": "permissive"}},
+                "scaffold_profile_id": DEFAULT_SCAFFOLD_PROFILE_ID,
+                "call_mode": "call",
+                "agent_settings": {},
+                "builtin": False,
+                "created_at": 1,
+                "updated_at": 1,
+            },
+        )
+        store.write_profile(
+            "explicit-referred",
+            {
+                "id": "explicit-referred",
+                "name": "Explicit",
+                "provider": "opencode-go:deepseek-v4-flash",
+                "instructions": "hi",
+                "scaffolds": ["shell"],
+                "scaffold_configs": {"shell": {"tool_management": "referred"}},
+                "scaffold_profile_id": DEFAULT_SCAFFOLD_PROFILE_ID,
+                "call_mode": "call",
+                "agent_settings": {},
+                "builtin": False,
+                "created_at": 2,
+                "updated_at": 2,
+            },
+        )
+        store.write_scaffold_profile(
+            DEFAULT_SCAFFOLD_PROFILE_ID,
+            {
+                "id": DEFAULT_SCAFFOLD_PROFILE_ID,
+                "name": "default",
+                "scaffolds": ["shell"],
+                "scaffold_configs": {"shell": {"security": "secure"}},
+                "instruction_profile_name": "Default scaffold instructions",
+                "instructions": "# Scaffolds",
+                "builtin": True,
+                "created_at": 3,
+                "updated_at": 3,
+            },
+        )
+        bs = ProfileBootstrap(store)
+
+        bs.run()
+
+        missing = store.read_profile("missing-tool-management")
+        explicit = store.read_profile("explicit-referred")
+        scaffold = store.read_scaffold_profile(DEFAULT_SCAFFOLD_PROFILE_ID)
+        assert missing is not None
+        assert explicit is not None
+        assert scaffold is not None
+        assert missing["scaffold_configs"]["shell"] == {
+            "security": "permissive",
+            "tool_management": "managed",
+        }
+        assert explicit["scaffold_configs"]["shell"]["tool_management"] == "referred"
+        assert scaffold["scaffold_configs"]["shell"] == {
+            "security": "secure",
+            "tool_management": "managed",
+        }

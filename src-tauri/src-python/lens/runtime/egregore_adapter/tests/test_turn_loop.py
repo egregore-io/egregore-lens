@@ -20,7 +20,14 @@ import pytest
 # Scripted egregore events
 # ---------------------------------------------------------------------------
 
-def _make_stream_chunk(channel: str, delta: str = "", *, done: bool = False) -> Any:
+def _make_stream_chunk(
+    channel: str,
+    delta: str = "",
+    *,
+    done: bool = False,
+    usage: dict[str, Any] | None = None,
+    model: str | None = None,
+) -> Any:
     """Minimal StreamChunk stand-in (matches egregore.providers.core.delta.StreamChunk)."""
     from egregore.providers.core.delta import StreamChunk
 
@@ -29,6 +36,8 @@ def _make_stream_chunk(channel: str, delta: str = "", *, done: bool = False) -> 
         channel=channel,
         delta=delta,
         done=done,
+        usage=usage,
+        model=model,
     )
 
 
@@ -203,6 +212,85 @@ async def test_turn_updates_provider_request_count() -> None:
     )
 
     assert lens_agent.provider_request_count == 1
+
+
+@pytest.mark.asyncio
+async def test_turn_records_stream_usage_and_persists_session_meta(
+    tmp_path: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Provider done-chunk usage must become runtime/session token totals."""
+    import json
+
+    from lens.runtime.egregore_adapter import turns as turns_module
+
+    session_id = "usage-session"
+    turn_id = "turn-usage-1"
+    session_dir = tmp_path / session_id
+    session_dir.mkdir()
+    (session_dir / "meta.json").write_text(
+        json.dumps(
+            {
+                "title": "Usage session",
+                "provider": "opencode-go:deepseek-v4-pro",
+                "scaffolds": [],
+                "created_at": 1,
+                "updated_at": 1,
+                "provider_request_count": 0,
+                "provider_request_counts_by_turn": {},
+                "outbound_ai_request_count": 0,
+                "outbound_ai_request_counts_by_turn": {},
+                "outbound_ai_request_log": [],
+            }
+        )
+    )
+    monkeypatch.setattr(turns_module, "SESSIONS_ROOT", tmp_path, raising=False)
+
+    lens_agent = _make_lens_agent(
+        [
+            _make_stream_chunk("text", "Hello"),
+            _make_stream_chunk(
+                "done",
+                done=True,
+                usage={
+                    "prompt_tokens": 11,
+                    "completion_tokens": 7,
+                    "total_tokens": 18,
+                },
+                model="deepseek-v4-pro",
+            ),
+            _make_done_event(),
+        ]
+    )
+
+    await lens_agent.turns.run(
+        "Hello",
+        lambda ev: None,
+        thread_id=str(uuid.uuid4()),
+        run_id=str(uuid.uuid4()),
+        mode="astream",
+        session_id=session_id,
+        turn_id=turn_id,
+    )
+
+    assert lens_agent.runtime["total_input_tokens"] == 11
+    assert lens_agent.runtime["total_output_tokens"] == 7
+    assert lens_agent.runtime["total_tokens"] == 18
+    assert lens_agent.runtime["last_input_tokens"] == 11
+    assert lens_agent.runtime["last_output_tokens"] == 7
+    assert lens_agent.runtime["last_total_tokens"] == 18
+    assert lens_agent.runtime["token_usage_by_turn"][turn_id]["total_tokens"] == 18
+
+    meta = json.loads((session_dir / "meta.json").read_text())
+    assert meta["provider_request_count"] == 1
+    assert meta["provider_request_counts_by_turn"] == {turn_id: 1}
+    assert meta["total_input_tokens"] == 11
+    assert meta["total_output_tokens"] == 7
+    assert meta["total_tokens"] == 18
+    assert meta["last_input_tokens"] == 11
+    assert meta["last_output_tokens"] == 7
+    assert meta["last_total_tokens"] == 18
+    assert meta["token_usage_by_turn"][turn_id]["total_tokens"] == 18
 
 
 @pytest.mark.asyncio

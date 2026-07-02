@@ -85,6 +85,56 @@ def _select_request_record(
     return records[-1]
 
 
+def _string_fragments(value: Any, *, depth: int = 0) -> list[str]:
+    if depth > 8:
+        return []
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, (int, float, bool)) or value is None:
+        return []
+    if isinstance(value, list):
+        out: list[str] = []
+        for item in value:
+            out.extend(_string_fragments(item, depth=depth + 1))
+        return out
+    if isinstance(value, dict):
+        out = []
+        for key in (
+            "content",
+            "text",
+            "delta",
+            "title",
+            "preview",
+            "name",
+            "role",
+            "tool_call_name",
+            "input",
+            "output",
+        ):
+            if key in value:
+                out.extend(_string_fragments(value.get(key), depth=depth + 1))
+        return out
+    return []
+
+
+def _estimate_loaded_tokens(
+    lens_projection: dict[str, Any] | None,
+    pact_tree: Any,
+    pact_projection: Any,
+) -> int:
+    fragments: list[str] = []
+    if isinstance(lens_projection, dict):
+        fragments.extend(_string_fragments(lens_projection.get("chat_rows")))
+        fragments.extend(_string_fragments(lens_projection.get("tool_rows")))
+        fragments.extend(_string_fragments(lens_projection.get("surfaces")))
+    if not fragments:
+        fragments.extend(_string_fragments(pact_projection))
+    if not fragments:
+        fragments.extend(_string_fragments(pact_tree))
+    chars = sum(len(fragment) for fragment in fragments if fragment)
+    return max(1, (chars + 3) // 4) if chars > 0 else 0
+
+
 def context_explorer_snapshot_from_artifacts(
     session_id: str | None,
     selector: int | str = "current",
@@ -223,6 +273,9 @@ def context_explorer_snapshot_from_artifacts(
         elapsed_ms,
     )
 
+    loaded_tokens = _estimate_loaded_tokens(lens_projection, pact_tree, pact_projection)
+    usage_source = "projection_estimate" if loaded_tokens > 0 else "unavailable"
+
     return {
         "episode": trace_head.get("turn_index") or 0,
         "scaffolds": _scaffolds_from_lens_surfaces(lens_projection.get("surfaces"))
@@ -248,7 +301,9 @@ def context_explorer_snapshot_from_artifacts(
             "total": int(meta.get("total_tokens") or 0),
             "last_input": 0,
             "last_output": 0,
-            "loaded": 0,
+            "loaded": loaded_tokens,
+            "loaded_estimated": loaded_tokens > 0,
+            "source": usage_source,
             "provider_requests": int(meta.get("provider_request_count") or 0),
             "outbound_ai_requests": int(meta.get("outbound_ai_request_count") or 0),
         },

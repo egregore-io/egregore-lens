@@ -28,8 +28,11 @@ def test_new_session_seeds_meta_from_profile(monkeypatch, tmp_path):
             if pid != "aba":
                 return None
             return {
+                "id": "aba",
+                "name": "Profile A",
                 "provider": "anthropic:haiku",
                 "scaffolds": ["notes"],
+                "scaffold_configs": {"shell": {"tool_management": "managed"}},
                 "instructions": "capture",
                 "agent_settings": {"max_tool_hops": 0},
             }
@@ -49,6 +52,8 @@ def test_new_session_seeds_meta_from_profile(monkeypatch, tmp_path):
     meta = json.loads((tmp_path / new_id / "meta.json").read_text())
     assert meta["provider"] == "anthropic:haiku"
     assert meta["scaffolds"] == ["notes"]
+    assert meta["profile_id"] == "aba"
+    assert meta["scaffold_configs"] == {"shell": {"tool_management": "managed"}}
     assert meta["instructions"] == "capture"
     assert meta["agent_settings"] == {"max_tool_hops": 0}
 

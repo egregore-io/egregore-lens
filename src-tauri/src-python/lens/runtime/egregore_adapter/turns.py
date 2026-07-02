@@ -19,10 +19,13 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import json
 import logging
 import os
 import time
 from typing import TYPE_CHECKING, Any, Callable
+
+from lens.appspace import SESSIONS_ROOT
 
 if TYPE_CHECKING:
     from lens.runtime.egregore_adapter.agent import LensAgent
@@ -138,6 +141,62 @@ async def _close_stream_iterator(stream_iterator: Any) -> None:
         logger.debug("[turns] stream iterator close failed", exc_info=True)
 
 
+def _as_dict(value: Any) -> dict[str, Any]:
+    if isinstance(value, dict):
+        return value
+    if hasattr(value, "model_dump"):
+        try:
+            dumped = value.model_dump()
+            return dumped if isinstance(dumped, dict) else {}
+        except Exception:
+            return {}
+    if hasattr(value, "dict"):
+        try:
+            dumped = value.dict()
+            return dumped if isinstance(dumped, dict) else {}
+        except Exception:
+            return {}
+    return {}
+
+
+def _token_int(value: Any) -> int:
+    if value is None:
+        return 0
+    try:
+        return max(0, int(float(value)))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _normalise_usage(raw_usage: Any) -> dict[str, Any] | None:
+    usage = _as_dict(raw_usage)
+    if not usage:
+        return None
+    input_tokens = _token_int(
+        usage.get("prompt_tokens")
+        or usage.get("input_tokens")
+        or usage.get("input")
+        or usage.get("total_input_tokens")
+    )
+    output_tokens = _token_int(
+        usage.get("completion_tokens")
+        or usage.get("output_tokens")
+        or usage.get("output")
+        or usage.get("total_output_tokens")
+    )
+    total_tokens = _token_int(usage.get("total_tokens") or usage.get("total"))
+    if total_tokens == 0 and (input_tokens or output_tokens):
+        total_tokens = input_tokens + output_tokens
+    if input_tokens == 0 and output_tokens == 0 and total_tokens == 0:
+        return None
+    return {
+        "input_tokens": input_tokens,
+        "output_tokens": output_tokens,
+        "total_tokens": total_tokens,
+        "raw_usage": usage,
+    }
+
+
 # ---------------------------------------------------------------------------
 # result_resolver for RunTranslator
 # ---------------------------------------------------------------------------
@@ -186,6 +245,62 @@ class Turns:
         if turn_id:
             by_turn[turn_id] = int(by_turn.get(turn_id, 0)) + 1
         runtime["provider_request_count"] = self._lens.provider_request_count + 1
+
+    def _record_stream_usage(self, event: Any, turn_id: str | None) -> None:
+        usage = _normalise_usage(getattr(event, "usage", None))
+        if usage is None:
+            return
+        runtime = self._lens.runtime
+        input_tokens = usage["input_tokens"]
+        output_tokens = usage["output_tokens"]
+        total_tokens = usage["total_tokens"]
+        runtime["total_input_tokens"] = int(runtime.get("total_input_tokens") or 0) + input_tokens
+        runtime["total_output_tokens"] = int(runtime.get("total_output_tokens") or 0) + output_tokens
+        runtime["total_tokens"] = int(runtime.get("total_tokens") or 0) + total_tokens
+        runtime["last_input_tokens"] = input_tokens
+        runtime["last_output_tokens"] = output_tokens
+        runtime["last_total_tokens"] = total_tokens
+
+        record = {
+            "turn_id": turn_id,
+            "model": getattr(event, "model", None),
+            "input_tokens": input_tokens,
+            "output_tokens": output_tokens,
+            "total_tokens": total_tokens,
+            "raw_usage": usage["raw_usage"],
+            "timestamp": int(time.time() * 1000),
+        }
+        runtime.setdefault("token_usage_log", []).append(record)
+        if turn_id:
+            by_turn = runtime.setdefault("token_usage_by_turn", {})
+            previous = by_turn.get(turn_id) if isinstance(by_turn, dict) else None
+            previous_map = previous if isinstance(previous, dict) else {}
+            by_turn[turn_id] = {
+                "input_tokens": int(previous_map.get("input_tokens") or 0) + input_tokens,
+                "output_tokens": int(previous_map.get("output_tokens") or 0) + output_tokens,
+                "total_tokens": int(previous_map.get("total_tokens") or 0) + total_tokens,
+            }
+
+    def _persist_session_runtime_meta(self, session_id: str | None) -> None:
+        if not session_id:
+            return
+        meta_path = SESSIONS_ROOT / str(session_id) / "meta.json"
+        if not meta_path.exists():
+            return
+        try:
+            meta = json.loads(meta_path.read_text())
+            if not isinstance(meta, dict):
+                meta = {}
+        except Exception:
+            logger.debug("[turns] failed to read session meta for usage persistence", exc_info=True)
+            meta = {}
+        meta.update(self._lens.provider_request_counters())
+        meta.update(self._lens.token_usage_counters())
+        meta["updated_at"] = int(time.time() * 1000)
+        try:
+            meta_path.write_text(json.dumps(meta, indent=2))
+        except Exception:
+            logger.exception("[turns] failed to persist session runtime usage meta")
 
     async def run(
         self,
@@ -311,6 +426,8 @@ class Turns:
                                 break
                             raise TimeoutError(msg) from exc
 
+                        self._record_stream_usage(raw, turn_id)
+
                         # Feed to RunTranslator → emit AG-UI events.
                         ag_ui_events = tr.feed(raw)
                         for ag_ev in ag_ui_events:
@@ -326,11 +443,13 @@ class Turns:
                             break
 
                 # Turn completed cleanly — finish the run.
+                self._persist_session_runtime_meta(session_id)
                 for ev in tr.finish():
                     emit(ev)
                 return
 
             except asyncio.CancelledError:
+                self._persist_session_runtime_meta(session_id)
                 for ev in tr.finish():
                     emit(ev)
                 raise
@@ -353,6 +472,7 @@ class Turns:
                 await asyncio.sleep(LENS_SEND_RETRY_BASE_DELAY_SECONDS * attempt)
 
         # Exhausted attempts or non-retryable error.
+        self._persist_session_runtime_meta(session_id)
         err_msg = str(last_error) if last_error is not None else "turn failed"
         for ev in tr.fail(err_msg):
             emit(ev)

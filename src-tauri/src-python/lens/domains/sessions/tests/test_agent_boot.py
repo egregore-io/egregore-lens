@@ -5,6 +5,7 @@ build a NEW/draft session from the active profile, and reuse a live agent. The
 real build/resume need egregore, so they're stubbed.
 """
 import asyncio
+import json
 
 import pytest
 
@@ -78,6 +79,85 @@ def test_apply_agent_settings_noop_when_absent_or_empty():
     agent_boot._apply_agent_settings(agent, {"agent_settings": {}})
     agent_boot._apply_agent_settings(agent, {"agent_settings": None})
     assert agent.settings.applied == {}
+
+
+class _FakeProfileStore:
+    def read_state(self):
+        return {"active_profile_id": "prof"}
+
+    def read_profile(self, pid):
+        if pid != "prof":
+            return None
+        return {
+            "id": "prof",
+            "provider": "anthropic:haiku",
+            "scaffolds": ["shell"],
+            "scaffold_configs": {"shell": {"tool_management": "managed"}},
+            "agent_settings": {"max_tool_hops": 0},
+        }
+
+    def read_scaffold_profile(self, pid):
+        return None
+
+
+def _patch_resume_build(monkeypatch, captured):
+    monkeypatch.setattr("lens.domains.profiles.store.ProfileStore", _FakeProfileStore)
+
+    def _instantiate(scaffold_ids, *, configs=None, session_id=None):
+        captured["scaffold_ids"] = list(scaffold_ids)
+        captured["configs"] = configs
+        captured["session_id"] = session_id
+        return ["shell-scaffold"]
+
+    monkeypatch.setattr("lens.domains.scaffolds.registry._instantiate_scaffolds", _instantiate)
+    monkeypatch.setattr(
+        "lens.runtime.egregore_adapter.agent_factory.build_agent",
+        lambda *args, **kwargs: _CapAgent(),
+    )
+    monkeypatch.setattr("lens.runtime.egregore_adapter.agent_factory.resume_session", lambda *a, **k: None)
+    monkeypatch.setattr("lens.runtime.egregore_adapter.runtime_registry.bind_agent", lambda *a, **k: None)
+
+
+def test_resume_session_agent_resolves_profile_scaffold_configs_when_meta_lacks_them(
+    monkeypatch,
+    tmp_path,
+):
+    monkeypatch.setattr("lens.appspace.SESSIONS_ROOT", tmp_path)
+    session_dir = tmp_path / "s1"
+    session_dir.mkdir()
+    (session_dir / "meta.json").write_text(
+        json.dumps({"provider": "anthropic:haiku", "scaffolds": ["shell"]})
+    )
+    captured = {}
+    _patch_resume_build(monkeypatch, captured)
+
+    agent_boot.resume_session_agent("s1")
+
+    assert captured["configs"] == {"shell": {"tool_management": "managed"}}
+
+
+def test_resume_session_agent_preserves_explicit_session_scaffold_configs(
+    monkeypatch,
+    tmp_path,
+):
+    monkeypatch.setattr("lens.appspace.SESSIONS_ROOT", tmp_path)
+    session_dir = tmp_path / "s1"
+    session_dir.mkdir()
+    (session_dir / "meta.json").write_text(
+        json.dumps(
+            {
+                "provider": "anthropic:haiku",
+                "scaffolds": ["shell"],
+                "scaffold_configs": {"shell": {"tool_management": "referred"}},
+            }
+        )
+    )
+    captured = {}
+    _patch_resume_build(monkeypatch, captured)
+
+    agent_boot.resume_session_agent("s1")
+
+    assert captured["configs"] == {"shell": {"tool_management": "referred"}}
 
 
 def test_init_agent_returns_init_result(monkeypatch):

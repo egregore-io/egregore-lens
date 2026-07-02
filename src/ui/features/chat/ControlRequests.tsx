@@ -7,6 +7,7 @@
 // the active session's dock only, never duplicated in the overlay.
 
 import { useLensRuntime } from "@/runtime";
+import { fireUserAction } from "@/stores/userActions";
 import {
   respondToControlRequest,
   useControlRequests,
@@ -86,10 +87,17 @@ export function ControlRequestCard({ entry }: { entry: ControlRequestEntry }) {
                 variant={format.tone === "danger" ? "destructive" : "outline"}
                 disabled={entry.answering}
                 onClick={() => {
-                  void respondToControlRequest(runtime, entry, action).catch(
-                    () => {
-                      // respondToControlRequest restores the card on failure;
-                      // the bridge logs the error.
+                  fireUserAction(
+                    () => respondToControlRequest(runtime, entry, action),
+                    {
+                      area: "control",
+                      action: "respond",
+                      details: {
+                        controlAction: action,
+                        requestId: entry.requestId,
+                        sessionId: entry.sessionId,
+                      },
+                      message: `Could not answer control request (${format.label}).`,
                     },
                   );
                 }}

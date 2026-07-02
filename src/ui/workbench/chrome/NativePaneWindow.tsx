@@ -20,6 +20,7 @@ import { surfaceKindForContribution } from "@/ui/workbench/surfaces/surfacePaneI
 import { LayoutMaxProvider, LayoutStoreProvider } from "@/stores/workbench/layout";
 import { SettingsProvider } from "@/stores/workbench/appChrome";
 import { NavigationProvider } from "@/stores/workbench/navigation/NavigationProvider";
+import { fireUserAction } from "@/stores/userActions";
 
 export function NativePaneWindow() {
   const search = new URLSearchParams(window.location.search);
@@ -112,7 +113,14 @@ function WindowButton({
     <IconButton
       aria-label={title}
       className="lens-shell-pane-window-button"
-      onClick={() => void runtime.windows.runNativeWindowCommand(command)}
+      onClick={() =>
+        fireUserAction(() => runtime.windows.runNativeWindowCommand(command), {
+          action: `window-${command}`,
+          area: "native-window",
+          details: { command, frame: "native-pane" },
+          message: `Could not ${command} window.`,
+        })
+      }
       size="icon-sm"
       title={title}
       variant="ghost"

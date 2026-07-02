@@ -19,6 +19,7 @@ import { PretextText } from "@/ui/components/PretextText";
 import type { FileBlock, FileManagerState, ToolCallChip } from "@/lib/types";
 import { useChatPort } from "@/stores/session/sessions";
 import { useScaffoldPort } from "@/stores/ai/scaffolds";
+import { fireUserAction } from "@/stores/userActions";
 import type { PendingMessage } from "@/ports";
 import {
   respondToControlRequest,
@@ -301,7 +302,19 @@ function ControlRequestRow({
                   fmt.tone === "danger" && "lens-composer-auxbar-control-btn-danger",
                 )}
                 onClick={() => {
-                  void respondToControlRequest(runtime, entry, action).catch(() => {});
+                  fireUserAction(
+                    () => respondToControlRequest(runtime, entry, action),
+                    {
+                      area: "control",
+                      action: "respond",
+                      details: {
+                        controlAction: action,
+                        requestId: entry.requestId,
+                        sessionId: entry.sessionId,
+                      },
+                      message: `Could not answer control request (${fmt.label}).`,
+                    },
+                  );
                 }}
               >
                 {fmt.label}

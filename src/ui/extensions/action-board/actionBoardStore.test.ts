@@ -142,9 +142,12 @@ describe("Action Board item persistence migration", () => {
 // companionOf + an exclusive claim on registration, and the layout reducer
 // enforces both (see layoutReducer.test.ts).
 describe("Action Board detail route", () => {
-  it("hides the detail drawer by returning focus to explorer", () => {
-    hideActionBoardDetail();
+  it("hides the detail drawer by closing the detail surface", () => {
+    const close = vi.fn();
 
-    expect(routingMocks.requestPaneActivation).toHaveBeenCalledWith("explorer");
+    hideActionBoardDetail(close);
+
+    expect(close).toHaveBeenCalledOnce();
+    expect(routingMocks.requestPaneActivation).not.toHaveBeenCalled();
   });
 });

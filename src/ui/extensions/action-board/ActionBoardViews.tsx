@@ -17,6 +17,7 @@ import {
   SOURCE_LABEL,
   STATUS_LABEL,
   KANBAN_STATUSES,
+  actionDisplayTitle,
   addDays,
   assigneeLabel,
   toDateKey,
@@ -160,6 +161,7 @@ function TriageRow({
   const done = item.status === "done";
   const overdue =
     !done && Boolean(item.dueDate) && item.dueDate < toDateKey(new Date());
+  const title = actionDisplayTitle(item);
   return (
     <div
       role="button"
@@ -177,7 +179,7 @@ function TriageRow({
         type="button"
         className="lens-board-triage-status"
         title={done ? "Reopen (move to Todo)" : "Mark done"}
-        aria-label={done ? `Reopen ${item.title}` : `Mark ${item.title} done`}
+        aria-label={done ? `Reopen ${title}` : `Mark ${title} done`}
         onClick={(event) => {
           event.stopPropagation();
           onMove(item.id, done ? "todo" : "done");
@@ -185,7 +187,7 @@ function TriageRow({
       >
         <StatusRing status={item.status} />
       </button>
-      <span className="lens-board-triage-title">{item.title}</span>
+      <span className="lens-board-triage-title">{title}</span>
       {item.linearKey ? (
         <span className="lens-board-triage-key">{item.linearKey}</span>
       ) : null}
@@ -343,7 +345,7 @@ export function KanbanBoard({
                         />
                         <div className="u-min-w-0 u-flex-1">
                           <div className="lens-board-kanban-card-title">
-                            {item.title}
+                            {actionDisplayTitle(item)}
                           </div>
                           <div className="lens-board-kanban-card-desc">
                             {item.description ||
@@ -552,7 +554,7 @@ export function CalendarProjection({
                   >
                     <Circle className="lens-board-cal-unscheduled-icon" />
                     <span className="u-min-w-0 u-flex-1 u-truncate">
-                      {item.title}
+                      {actionDisplayTitle(item)}
                     </span>
                     <span
                       className={cn(
@@ -602,7 +604,9 @@ function CalendarItem({
         )}
         style={{ width: 6, height: 6 }}
       />
-      <span className="u-min-w-0 u-flex-1 u-truncate">{item.title}</span>
+      <span className="u-min-w-0 u-flex-1 u-truncate">
+        {actionDisplayTitle(item)}
+      </span>
       {item.scheduledStart ? (
         <span className="lens-board-cal-item-time">
           {timeLabel(item.scheduledStart)}

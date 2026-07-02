@@ -313,7 +313,7 @@ export async function resolveRewindTargetForMessage(
   session_id?: string | null,
 ): Promise<ResolveRewindTargetResult> {
   return invokeBackend<ResolveRewindTargetResult>(
-    "resolve_rewind_target_for_message",
+    "context.resolve_rewind",
     {
       session_id: session_id ?? null,
       message_id,
@@ -474,7 +474,7 @@ export async function upsertSessionUiState(
     payload?: Record<string, unknown>;
   },
 ): Promise<Record<string, unknown>> {
-  return invokeBackend<Record<string, unknown>>("upsert_session_ui_state", {
+  return invokeBackend<Record<string, unknown>>("sessions.upsert_session_ui_state", {
     session_id,
     active_surface: state.active_surface ?? null,
     maximized_surface: state.maximized_surface ?? null,
@@ -493,7 +493,7 @@ export async function upsertSessionSurfaceState(
     viewport?: Record<string, unknown>;
   },
 ): Promise<Record<string, unknown>> {
-  return invokeBackend<Record<string, unknown>>("upsert_session_surface_state", {
+  return invokeBackend<Record<string, unknown>>("sessions.upsert_session_surface_state", {
     session_id,
     surface,
     state: state.state ?? {},
@@ -504,7 +504,7 @@ export async function upsertSessionSurfaceState(
 export async function upsertSessionUiRow(
   row: Omit<SessionUiRow, "created_at_ms" | "updated_at_ms">,
 ): Promise<SessionUiRow> {
-  return invokeBackend<SessionUiRow>("upsert_session_ui_row", {
+  return invokeBackend<SessionUiRow>("sessions.upsert_session_ui_row", {
     session_id: row.session_id,
     surface: row.surface,
     row_id: row.row_id,
@@ -521,7 +521,7 @@ export async function replaceSessionUiRows(
   surface: string,
   rows: Omit<SessionUiRow, "created_at_ms" | "updated_at_ms">[],
 ): Promise<{ rows: SessionUiRow[] }> {
-  return invokeBackend<{ rows: SessionUiRow[] }>("replace_session_ui_rows", {
+  return invokeBackend<{ rows: SessionUiRow[] }>("sessions.replace_session_ui_rows", {
     session_id,
     surface,
     rows: rows.map((row) => ({
@@ -541,7 +541,7 @@ export async function getSessionUiHydration(
   session_id: string,
   windows: UiRowWindowRequest[] = [],
 ): Promise<SessionUiHydration> {
-  return invokeBackend<SessionUiHydration>("get_session_ui_hydration", {
+  return invokeBackend<SessionUiHydration>("sessions.get_session_ui_hydration", {
     session_id,
     windows,
   });

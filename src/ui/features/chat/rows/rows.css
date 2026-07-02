@@ -18,6 +18,17 @@
     line-height: 1.625;
   }
 
+  .lens-chat-assistant-status {
+    width: fit-content;
+    border: 1px solid color-mix(in srgb, var(--lens-danger) 48%, transparent);
+    border-radius: calc(var(--lens-radius-md) - 3px);
+    background: color-mix(in srgb, var(--lens-danger) 9%, transparent);
+    padding: 1px var(--lens-space-2);
+    font-size: var(--lens-text-xs);
+    line-height: 1.4;
+    color: color-mix(in srgb, var(--lens-danger) 92%, white);
+  }
+
   .lens-chat-user-bubble {
     width: fit-content;
     max-width: min(85%, 42rem);

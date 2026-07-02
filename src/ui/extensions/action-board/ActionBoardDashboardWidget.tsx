@@ -8,6 +8,7 @@ import type {
   ProjectDashboardWidgetRenderProps,
   ProjectMeta,
 } from "@/ui/extensions/host";
+import { actionDisplayTitle } from "./actionBoardModel";
 import { writeSelectedActionId } from "./actionBoardStore";
 
 const MAX_VISIBLE_ACTIONS = 8;
@@ -127,6 +128,7 @@ function ActionRow({
   onOpen: (item: PersistedActionItem) => void;
 }) {
   const stage = actionStage(item);
+  const title = actionDisplayTitle(item);
   return (
     <div className="lens-projects-action-row" data-done={completed ? "true" : "false"}>
       <input
@@ -135,7 +137,7 @@ function ActionRow({
         checked={completed}
         disabled={completed}
         title="Mark done"
-        aria-label={`Mark "${item.title}" done`}
+        aria-label={`Mark "${title}" done`}
         onChange={() => onComplete(item)}
       />
       <button
@@ -144,7 +146,7 @@ function ActionRow({
         title="Open in Action Board"
         onClick={() => onOpen(item)}
       >
-        <span className="lens-projects-row-title">{item.title}</span>
+        <span className="lens-projects-row-title">{title}</span>
       </button>
       <span className="lens-projects-stage-chip" data-stage={completed ? "plain" : stage.tone}>
         {completed ? "done" : stage.label}

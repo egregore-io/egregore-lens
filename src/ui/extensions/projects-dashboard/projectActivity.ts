@@ -74,13 +74,14 @@ export function activityItemFromSessionEvent(
     stringValue(payload?.tool_name) ??
     stringValue(payload?.name) ??
     stringValue(payload?.signature);
+  const createdSession = sessionCreatedSummary(event.kind, payload);
   return {
     id: event.event_id || `${event.session_id}:${event.seq ?? event.timestamp_ms}`,
     kind: event.kind,
-    label: activityLabel(event.kind, toolName),
+    label: createdSession?.label ?? activityLabel(event.kind, toolName),
     sessionId: event.session_id,
     timestamp: event.timestamp_ms || Date.now(),
-    detail: content ? compactText(content) : undefined,
+    detail: createdSession?.detail ?? (content ? compactText(content) : undefined),
   };
 }
 
@@ -155,6 +156,27 @@ function activityLabel(kind: string, toolName?: string | null): string {
   return kind.replace(/_/g, " ");
 }
 
+function sessionCreatedSummary(
+  kind: string,
+  payload: Record<string, unknown> | null,
+): { label: string; detail?: string } | null {
+  if (kind !== SESSION_CREATED) return null;
+  const title =
+    stringValue(payload?.title) ??
+    stringValue(payload?.session_title) ??
+    stringValue(payload?.profile_name) ??
+    stringValue(payload?.profile_id);
+  const detail = joinActivityDetails(
+    stringValue(payload?.project_name) ?? stringValue(payload?.project_id),
+    stringValue(payload?.profile_name) ?? stringValue(payload?.profile_id),
+    modelLabel(stringValue(payload?.provider)),
+  );
+  return {
+    label: title ? `Created ${title}` : "Session created",
+    detail: detail || undefined,
+  };
+}
+
 function compactText(value: string): string {
   const compact = value.replace(/\s+/g, " ").trim();
   return compact.length > 110 ? `${compact.slice(0, 107)}...` : compact;
@@ -167,4 +189,22 @@ function recordValue(value: unknown): Record<string, unknown> | null {
 
 function stringValue(value: unknown): string | null {
   return typeof value === "string" && value.trim() ? value.trim() : null;
+}
+
+function modelLabel(provider: string | null): string | null {
+  if (!provider) return null;
+  return provider.split(":").pop() || provider;
+}
+
+function joinActivityDetails(
+  ...values: Array<string | null | undefined>
+): string {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const value of values) {
+    if (!value || seen.has(value)) continue;
+    seen.add(value);
+    out.push(value);
+  }
+  return out.join(" · ");
 }

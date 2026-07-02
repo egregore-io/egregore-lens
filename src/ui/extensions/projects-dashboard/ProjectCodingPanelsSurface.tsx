@@ -34,6 +34,8 @@ import {
   codingScaffoldResultFailed,
   codingScaffoldTaskIdFromResult,
   codingSessionActionItems,
+  codingStringParam,
+  codingSurfaceParams,
   defaultCodingRepoResource,
   parseCodingDiffLines,
   sortCodingChanges,
@@ -68,18 +70,22 @@ export function ProjectCodingPanelsSurface({
   contract,
   pane,
 }: ExtensionSurfaceRenderProps) {
-  const surfaceParams = contract.params ?? pane.params ?? {};
+  const surfaceParams = codingSurfaceParams(contract.params, pane.params);
   const scaffoldCapability = contract.capabilities.scaffold.available
     ? contract.capabilities.scaffold
     : null;
-  const projectId =
+  const projectId = codingStringParam(
     (contract.capabilities.project.available
       ? stringParam(contract.capabilities.project.projectId)
-      : undefined) ?? stringParam(surfaceParams.projectId);
-  const sessionId =
+      : undefined),
+    surfaceParams.projectId,
+  );
+  const sessionId = codingStringParam(
     (contract.capabilities.session.available
       ? stringParam(contract.capabilities.session.sessionId)
-      : undefined) ?? stringParam(surfaceParams.sessionId);
+      : undefined),
+    surfaceParams.sessionId,
+  );
   const [projectDetail, setProjectDetail] = useState<ProjectDetail | null>(null);
   const [selectedResourceId, setSelectedResourceId] = useState(() =>
     sessionId ? codingStorage.readText(repoChoiceKey(sessionId)) ?? "" : "",

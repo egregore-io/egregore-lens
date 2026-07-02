@@ -12,6 +12,7 @@ import {
   SkeletonList,
 } from "@/ui/design/primitives";
 import { useScaffoldPortForSurface } from "@/stores/ai/scaffolds";
+import { surfaceUserActionError } from "@/stores/userActions";
 import type { PaneContributionRenderProps } from "@/ui/workbench/protocol";
 import type { ShellCommandEntry, ShellState } from "@/lib/types";
 import "../scaffolds.css";
@@ -69,7 +70,12 @@ export function ShellSurface({
         params: { command },
       });
     } catch (e) {
-      console.error("shell.execute failed", e);
+      surfaceUserActionError(e, {
+        area: "shell",
+        action: "execute",
+        details: { command },
+        message: "Shell command failed.",
+      });
     } finally {
       setRunning(false);
       // Refocus so the user can keep typing without re-clicking.

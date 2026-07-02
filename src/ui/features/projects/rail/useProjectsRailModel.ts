@@ -37,8 +37,58 @@ import {
 } from "./projectRailScope";
 import { useNavigation } from "@/stores/workbench/navigation/NavigationProvider";
 import { appPageViewRef } from "@/stores/workbench/navigation/appPageViewRef";
+import type { WorkbenchPane } from "@/ui/workbench/protocol";
 
 const DELETE_UNDO_WINDOW_MS = 5000;
+type NavigationParam = string | number | boolean;
+type ExtensionSurfaceMatch = NonNullable<ReturnType<typeof getExtensionSurface>>;
+
+function navigationParams(
+  params: Record<string, unknown> | undefined,
+  restorableKeys: readonly string[] | undefined,
+): Record<string, NavigationParam> {
+  if (!params || !restorableKeys?.length) return {};
+  const next: Record<string, NavigationParam> = {};
+  for (const key of restorableKeys) {
+    const value = params[key];
+    if (
+      typeof value === "string" ||
+      typeof value === "number" ||
+      typeof value === "boolean"
+    ) {
+      next[key] = value;
+    }
+  }
+  return next;
+}
+
+function hasTransientSurfaceParams(
+  params: Record<string, unknown> | undefined,
+  restorableKeys: readonly string[] | undefined,
+): boolean {
+  if (!params) return false;
+  const restorable = new Set(restorableKeys ?? []);
+  for (const [key, value] of Object.entries(params)) {
+    if (!restorable.has(key)) return true;
+    if (
+      typeof value !== "string" &&
+      typeof value !== "number" &&
+      typeof value !== "boolean"
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isMainHistorySurface(
+  surface: ExtensionSurfaceMatch["surface"],
+  placement: Partial<Pick<WorkbenchPane, "slot" | "chrome" | "title">> | undefined,
+): boolean {
+  const slot = placement?.slot ?? surface.preferredSlot;
+  const chrome = placement?.chrome ?? surface.preferredChrome;
+  return (slot == null || slot === "main") && (chrome == null || chrome === "main");
+}
 
 export function useProjectsRailModel() {
   const [view, setView] = useState<SessionView>("recent");
@@ -487,6 +537,10 @@ export function useProjectsRailModel() {
     },
     [navigation],
   );
+  const openSessionSearch = useCallback(() => {
+    openOverlay({ kind: "session-search" });
+  }, []);
+
   const openSettingsPage = useCallback(() => {
     closePage();
     // navigation.to records AND activates exactly once; setSection resets
@@ -526,16 +580,36 @@ export function useProjectsRailModel() {
       surfaceId: string,
       params?: Parameters<typeof openExtensionSurface>[2],
       placement?: Parameters<typeof openExtensionSurface>[3],
-    ) =>
-      runRailSurfaceOpen({
-        isExclusive: surfaceContributionIsExclusive(
-          getExtensionSurface(ownerId, surfaceId)?.surface,
-        ),
+    ) => {
+      const surface = getExtensionSurface(ownerId, surfaceId)?.surface;
+      if (surface && isMainHistorySurface(surface, placement)) {
+        const ref = {
+          kind: "extension-surface",
+          extensionId: ownerId,
+          extensionSurfaceId: surfaceId,
+          params: navigationParams(params, surface.restorableParams),
+        } as const;
+        if (hasTransientSurfaceParams(params, surface.restorableParams)) {
+          const paneId = runRailSurfaceOpen({
+            isExclusive: surfaceContributionIsExclusive(surface),
+            openExtensionSurface: () =>
+              openExtensionSurface(ownerId, surfaceId, params, placement),
+            closePage,
+          });
+          if (paneId) navigation.record(ref);
+          return paneId;
+        }
+        navigation.to(ref);
+        return null;
+      }
+      return runRailSurfaceOpen({
+        isExclusive: surfaceContributionIsExclusive(surface),
         openExtensionSurface: () =>
           openExtensionSurface(ownerId, surfaceId, params, placement),
         closePage,
-      }),
-    [closePage, openExtensionSurface],
+      });
+    },
+    [closePage, navigation, openExtensionSurface],
   );
   const openAppPane = useCallback(
     (paneId: AppPaneContributionId) => {
@@ -574,6 +648,7 @@ export function useProjectsRailModel() {
     openRailSurface,
     openSettingsPage,
     openSession,
+    openSessionSearch,
     pinnedOpen,
     pinnedSessions,
     profileGroups,

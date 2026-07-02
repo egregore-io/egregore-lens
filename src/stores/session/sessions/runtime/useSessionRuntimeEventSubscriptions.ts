@@ -61,6 +61,7 @@ export function useSessionRuntimeEventSubscriptions(deps: Deps) {
     liveResponseSegmentHasTextRef,
     liveResponseSegmentRef,
     markStreamingOpaqueReasoning,
+    markLiveRowsErrored,
     messagesRef,
     mountedRef,
     optimisticUserMessagesRef,
@@ -71,6 +72,7 @@ export function useSessionRuntimeEventSubscriptions(deps: Deps) {
     sessionId,
     sessionIdRef,
     setActiveProfile,
+    setActiveSessionMeta,
     setApiMode,
     setAuxiliaryBubbles,
     setAuxLaneState,
@@ -118,8 +120,33 @@ export function useSessionRuntimeEventSubscriptions(deps: Deps) {
       updateToolCalls: (updater) => updateToolCallsForSession(sessionId, updater),
       addComponent: addAguiComponent,
       refreshFromPact: (source) => refreshChatFromPactStream(sessionId, source),
+      refreshSessionMeta: async (source) => {
+        try {
+          const res = await runtime.sessions.list({ fallback: false });
+          if (cancelled) return;
+          if (sessionIdRef.current !== sessionId) return;
+          const current =
+            res.sessions.find((session) => session.id === sessionId) ?? null;
+          if (!current) return;
+          setActiveSessionMeta(current);
+          traceWorkspace("session-meta:refresh-after-agui-terminal", {
+            sessionId,
+            source,
+            totalTokens: current.total_tokens ?? null,
+            inputTokens: current.total_input_tokens ?? null,
+            outputTokens: current.total_output_tokens ?? null,
+          });
+        } catch (error) {
+          traceWorkspace("session-meta:refresh-after-agui-terminal:error", {
+            sessionId,
+            source,
+            error: String(error),
+          });
+        }
+      },
       clearStreaming,
       stripLiveRows: stripLiveResponseRows,
+      markLiveRowsErrored,
       finalizeTurn: (terminal) => {
         logInteraction("chat", "agui:run-terminal", { sessionId, terminal });
         setTurnStalled(sessionId, false); // a finished turn is no longer stalled
@@ -168,16 +195,21 @@ export function useSessionRuntimeEventSubscriptions(deps: Deps) {
     };
   }, [
     sessionId,
+    runtime,
     upsertLiveResponseSegment,
     liveResponseSegmentRef,
     refreshChatFromPactStream,
+    setActiveSessionMeta,
     acceptActiveTurnEventsRef,
     lastTurnActivityAtRef,
     staleTurnNotRunningCountRef,
     taskIdRef,
     clearStreaming,
+    stripLiveResponseRows,
+    markLiveRowsErrored,
     setInFlight,
     updateToolCalls,
+    updateToolCallsForSession,
     toolCallAnchorsRef,
   ]);
 

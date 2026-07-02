@@ -136,7 +136,7 @@ function ModelChip() {
             checked={profile.id === activeId}
             onCheckedChange={() => {
               if (profile.id !== activeId)
-                void profilePort.switchProfile(profile.id);
+                void profilePort.switchProfile(profile.id).catch(() => {});
             }}
           >
             <div className="u-row u-gap-2">

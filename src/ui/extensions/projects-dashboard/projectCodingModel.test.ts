@@ -18,6 +18,8 @@ import {
   codingRepoResources,
   codingResourceIsReadOnly,
   codingResourcePath,
+  codingStringParam,
+  codingSurfaceParams,
   codingScaffoldResultFailed,
   codingScaffoldTaskIdFromResult,
   defaultCodingRepoResource,
@@ -74,7 +76,7 @@ describe("project coding model", () => {
   it("selects repo-like resources and prefers a requested or primary repo", () => {
     const resources = [
       resource({ id: "internal", kind: "folder", role: "session_internal" }),
-      resource({ id: "support", role: "supporting" }),
+      resource({ id: "support", kind: "folder", role: "supporting" }),
       resource({ id: "primary", role: "primary" }),
     ];
 
@@ -92,6 +94,27 @@ describe("project coding model", () => {
     expect(
       codingResourcePath(resource({ path: "", uri: "file:///repo/path" })),
     ).toBe("/repo/path");
+  });
+
+  it("merges coding surface params so empty contracts do not shadow pane params", () => {
+    expect(
+      codingSurfaceParams({}, { projectId: "p1", sessionId: "s1" }),
+    ).toEqual({
+      projectId: "p1",
+      sessionId: "s1",
+    });
+    expect(
+      codingSurfaceParams({ sessionId: "s2" }, { projectId: "p1", sessionId: "s1" }),
+    ).toEqual({
+      projectId: "p1",
+      sessionId: "s2",
+    });
+  });
+
+  it("resolves coding string params from the first non-empty value", () => {
+    expect(codingStringParam("", "p1")).toBe("p1");
+    expect(codingStringParam(undefined, "p1")).toBe("p1");
+    expect(codingStringParam("p2", "p1")).toBe("p2");
   });
 
   it("scopes a scaffold tree to the selected repo when the repo is present", () => {

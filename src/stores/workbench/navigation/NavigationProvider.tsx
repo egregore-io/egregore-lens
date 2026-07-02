@@ -153,16 +153,18 @@ export function NavigationProvider({ children }: { children: ReactNode }) {
         deactivateView: (viewDefId) => requestWorkbenchViewDeactivation(viewDefId),
         focusMainChat: () => focusMainChat(layout),
         loadSession: sessionChrome.loadSession,
+        resolveExtensionSurfaceTitle: (extensionId, extensionSurfaceId) =>
+          getExtensionSurface(extensionId, extensionSurfaceId)?.surface.label,
         openExtensionSurface: (entry) => {
           // Resolve the surface's declared header inset from the registry so the
           // frame offsets it below the header. This inline open bypasses
           // buildExtensionSurfaceOpenInput, so without carrying headerInset a
           // main extension surface (e.g. the projects dashboard) renders UNDER
           // the header — the exact overlap the conformance gate exists to stop.
-          const headerInset = getExtensionSurface(
+          const surface = getExtensionSurface(
             entry.extensionId,
             entry.extensionSurfaceId,
-          )?.surface.headerInset;
+          )?.surface;
           layout.openSurface({
             kind: "extension",
             placement: "tab",
@@ -170,8 +172,10 @@ export function NavigationProvider({ children }: { children: ReactNode }) {
             extensionId: entry.extensionId,
             extensionSurfaceId: entry.extensionSurfaceId,
             params: entry.params,
-            title: entry.title,
-            ...(headerInset !== undefined ? { headerInset } : {}),
+            title: entry.title ?? surface?.label,
+            ...(surface?.headerInset !== undefined
+              ? { headerInset: surface.headerInset }
+              : {}),
           });
         },
         openAppPage: (page) => {
@@ -325,6 +329,20 @@ export function NavigationProvider({ children }: { children: ReactNode }) {
       window.removeEventListener(WORKBENCH_VIEW_DEACTIVATED_EVENT, handleDeactivated);
     };
   }, []);
+
+  useEffect(() => {
+    const handleNewChatCreated = (event: Event) => {
+      const detail = (event as CustomEvent<{ sessionId?: unknown }>).detail;
+      const sessionId =
+        typeof detail?.sessionId === "string" ? detail.sessionId.trim() : "";
+      if (!sessionId) return;
+      store.getState().actions.record({ kind: "session", sessionId });
+    };
+    window.addEventListener("lens:new-chat-created", handleNewChatCreated);
+    return () => {
+      window.removeEventListener("lens:new-chat-created", handleNewChatCreated);
+    };
+  }, [store]);
 
   // ── Head-matches-view invariant (dev/test only) ────────────────────────────
   //

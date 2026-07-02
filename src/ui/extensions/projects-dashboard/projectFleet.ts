@@ -10,6 +10,7 @@ export type ProjectFleetMember = {
   id: string;
   title: string;
   agentLabel: string;
+  contextLabel: string;
   profileLabel: string;
   repoLabel: string;
   status: "running" | "waiting" | "idle" | "concierge";
@@ -92,16 +93,15 @@ function fleetMemberFromSession({
 }): ProjectFleetMember {
   const status = fleetStatus(session);
   const concierge = isConciergeSession(session);
+  const profileLabel = profileLabelForSession(session);
+  const repoLabel = repoLabelForSession({ detail, projects, scope, session });
   return {
     id: session.id,
     title: session.title || session.id,
-    agentLabel:
-      session.agent_name ||
-      session.agent_id ||
-      session.runtime_source ||
-      "Agent session",
-    profileLabel: session.profile_name || session.profile_id || session.provider,
-    repoLabel: repoLabelForSession({ detail, projects, scope, session }),
+    agentLabel: fleetPrimaryLabel(session),
+    contextLabel: joinUniqueLabels(repoLabel, profileLabel),
+    profileLabel,
+    repoLabel,
     status: concierge ? "concierge" : status,
     statusLabel: concierge ? "concierge" : statusLabel(status, session),
     taskId: session.active_task_id ?? null,
@@ -109,6 +109,34 @@ function fleetMemberFromSession({
     concierge,
     session,
   };
+}
+
+function fleetPrimaryLabel(session: SessionMeta): string {
+  if (session.agent_name?.trim()) return session.agent_name.trim();
+  const title = usefulSessionTitle(session.title);
+  if (title) return title;
+  if (session.profile_name?.trim()) return session.profile_name.trim();
+  const model = modelLabel(session.provider);
+  if (model) return model;
+  if (session.agent_id?.trim()) return session.agent_id.trim();
+  if (session.runtime_source?.trim()) return session.runtime_source.trim();
+  return `Session ${session.id.slice(0, 8)}`;
+}
+
+function usefulSessionTitle(title: string | null | undefined): string {
+  const value = (title ?? "").trim();
+  if (!value) return "";
+  const generic = value.toLowerCase();
+  if (generic === "new conversation" || generic === "new session") return "";
+  return value;
+}
+
+function profileLabelForSession(session: SessionMeta): string {
+  if (session.profile_name?.trim()) return session.profile_name.trim();
+  const model = modelLabel(session.provider);
+  if (model) return model;
+  if (session.profile_id?.trim()) return session.profile_id.trim();
+  return "";
 }
 
 function fleetStatus(session: SessionMeta): ProjectFleetMember["status"] {
@@ -150,7 +178,7 @@ function repoLabelForSession({
   const project = session.project_id
     ? projects.find((item) => item.id === session.project_id)
     : null;
-  return project?.name ?? "Unscoped";
+  return project?.name ?? (session.project_id ? session.project_id : "No project");
 }
 
 function repoResourceLabel(resource?: ProjectResource) {
@@ -163,4 +191,22 @@ function statusWeight(status: ProjectFleetMember["status"]) {
   if (status === "waiting") return 2;
   if (status === "concierge") return 0;
   return 1;
+}
+
+function modelLabel(provider: string | null | undefined): string {
+  const value = (provider ?? "").trim();
+  if (!value) return "";
+  return value.split(":").pop() || value;
+}
+
+function joinUniqueLabels(...labels: string[]): string {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const label of labels) {
+    const value = label.trim();
+    if (!value || seen.has(value)) continue;
+    seen.add(value);
+    out.push(value);
+  }
+  return out.join(" · ");
 }

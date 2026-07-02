@@ -11,26 +11,31 @@ export function useLayoutStatePort(): LayoutStatePort {
   const [sessionUiState, setSessionUiState] = useState<SessionUiState | null>(
     null,
   );
+  const [sessionLayoutHydrated, setSessionLayoutHydrated] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
     if (!sessionId) {
       setSessionUiState(null);
+      setSessionLayoutHydrated(false);
       return;
     }
 
     setSessionUiState(null);
+    setSessionLayoutHydrated(false);
     void runtime.sessions
       .getUiHydration(sessionId)
       .then((hydration) => {
         if (!cancelled) {
           setSessionUiState(hydration.state ?? null);
+          setSessionLayoutHydrated(true);
         }
       })
       .catch((error) => {
         if (!cancelled) {
           console.warn("[layout-state] failed to hydrate session UI state", error);
           setSessionUiState(null);
+          setSessionLayoutHydrated(true);
         }
       });
 
@@ -57,8 +62,9 @@ export function useLayoutStatePort(): LayoutStatePort {
       persistSessionLayout,
       sessionId,
       sessionLayout: sessionUiState?.layout ?? null,
+      sessionLayoutHydrated,
     }),
-    [persistSessionLayout, sessionId, sessionUiState],
+    [persistSessionLayout, sessionId, sessionLayoutHydrated, sessionUiState],
   );
 }
 

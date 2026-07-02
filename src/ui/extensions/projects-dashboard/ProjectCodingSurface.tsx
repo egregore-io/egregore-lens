@@ -32,6 +32,7 @@ import {
   type ProjectResource,
   writeProjectDoc,
 } from "@/ui/extensions/host";
+import { surfaceUserActionError } from "@/stores/userActions";
 import {
   codingAgentTabLabel,
   codingFileIsPreviewOnly,
@@ -43,6 +44,8 @@ import {
   codingRepoResources,
   codingResourceIsReadOnly,
   codingResourcePath,
+  codingStringParam,
+  codingSurfaceParams,
   codingScaffoldResultFailed,
   codingScaffoldTaskIdFromResult,
   defaultCodingRepoResource,
@@ -88,19 +91,23 @@ export function ProjectCodingSurface({
   contract,
   pane,
 }: ExtensionSurfaceRenderProps) {
-  const surfaceParams = contract.params ?? pane.params ?? {};
+  const surfaceParams = codingSurfaceParams(contract.params, pane.params);
   const sessionCapability = contract.capabilities.session.available
     ? contract.capabilities.session
     : null;
   const scaffoldCapability = contract.capabilities.scaffold.available
     ? contract.capabilities.scaffold
     : null;
-  const projectId =
+  const projectId = codingStringParam(
     (contract.capabilities.project.available
       ? stringParam(contract.capabilities.project.projectId)
-      : undefined) ?? stringParam(surfaceParams.projectId);
-  const sessionId =
-    stringParam(sessionCapability?.sessionId) ?? stringParam(surfaceParams.sessionId);
+      : undefined),
+    surfaceParams.projectId,
+  );
+  const sessionId = codingStringParam(
+    sessionCapability?.sessionId,
+    surfaceParams.sessionId,
+  );
   const projectName = stringParam(surfaceParams.projectName) || "Project";
   const sessionTitle = stringParam(surfaceParams.sessionTitle) || "session";
   const [projectDetail, setProjectDetail] = useState<ProjectDetail | null>(null);
@@ -619,7 +626,14 @@ export function ProjectCodingSurface({
         }
       }
       void invokeScaffold("file_manager", "close", { path })
-        .catch(() => {});
+        .catch((error) => {
+          surfaceUserActionError(error, {
+            area: "coding-mode",
+            action: "close-file-tab",
+            details: { path },
+            message: "Could not close file tab.",
+          });
+        });
     },
     [activeFilePath, fileTabs, invokeScaffold],
   );

@@ -217,7 +217,7 @@ vi.mock("@/runtime", async (importActual) => {
 
 // ─────────────────────────────────────────────────────────────────────────────
 
-import { renderHook } from "@testing-library/react";
+import { act, renderHook } from "@testing-library/react";
 import React from "react";
 import {
   LayoutStoreProvider,
@@ -278,6 +278,28 @@ describe("useNavigation", () => {
       wrapper: FullProviderWrapper,
     });
     expect(result.current.canGoBack).toBe(false);
+    expect(result.current.canGoForward).toBe(false);
+  });
+
+  it("records the real session when a draft new chat is minted on first send", () => {
+    const { result } = renderHook(() => useNavigation(), {
+      wrapper: FullProviderWrapper,
+    });
+
+    act(() => {
+      result.current.record({ kind: "session", sessionId: "old-session" });
+    });
+    expect(result.current.canGoBack).toBe(false);
+
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent("lens:new-chat-created", {
+          detail: { sessionId: "created-session" },
+        }),
+      );
+    });
+
+    expect(result.current.canGoBack).toBe(true);
     expect(result.current.canGoForward).toBe(false);
   });
 });

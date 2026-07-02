@@ -69,7 +69,7 @@
     background: var(--lens-bg-primary);
     color: var(--lens-text-primary);
     font-family: var(--lens-font-ui);
-    font-size: 15px;
+    font-size: var(--lens-font-ui-size);
     overflow: hidden;
   }
 
@@ -225,6 +225,7 @@
     line-height: 1.35;
     align-items: center;
     overflow: hidden;
+    pointer-events: none;
     background: var(--lens-chrome-bg) !important;
     backdrop-filter: none;
   }
@@ -276,7 +277,7 @@
   .lens-header-main-strip {
     flex: 1 1 auto;
     max-inline-size: 100%;
-    pointer-events: auto;
+    pointer-events: none;
   }
 
   .lens-header-side-slot {
@@ -401,7 +402,12 @@
     justify-content: flex-end;
     gap: 0.5rem;
     padding-inline-end: 0.5rem;
+    pointer-events: none;
     container: lens-header-right-zone / inline-size;
+  }
+
+  .lens-header-right-zone > :not(.u-flex-1) {
+    pointer-events: auto;
   }
 
   .lens-header-side-tabs {

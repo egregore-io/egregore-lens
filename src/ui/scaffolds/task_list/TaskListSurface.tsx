@@ -26,6 +26,7 @@ import {
 import {
   useScaffoldPortForSurface,
 } from "@/stores/ai/scaffolds";
+import { surfaceUserActionError } from "@/stores/userActions";
 import { cn } from "@/lib/utils";
 import type { ScaffoldPort } from "@/ports";
 import type { PaneContributionRenderProps } from "@/ui/workbench/protocol";
@@ -96,7 +97,12 @@ export function TaskListCard({
       });
       setAddDialogOpen(false);
     } catch (e) {
-      console.error("task_list.add failed", e);
+      surfaceUserActionError(e, {
+        area: "task-list",
+        action: "task.add",
+        details: { subject },
+        message: "Could not add task.",
+      });
     } finally {
       setBusy(null);
     }
@@ -116,7 +122,15 @@ export function TaskListCard({
           },
         });
       } catch (e) {
-        console.error("task_list.update_status failed", e);
+        surfaceUserActionError(e, {
+          area: "task-list",
+          action: "task.update-status",
+          details: {
+            taskId: task.id,
+            status: nextStatus(task.status),
+          },
+          message: "Could not update task status.",
+        });
       } finally {
         setBusy(null);
       }
@@ -135,7 +149,12 @@ export function TaskListCard({
           params: { id: task.id },
         });
       } catch (e) {
-        console.error("task_list.remove failed", e);
+        surfaceUserActionError(e, {
+          area: "task-list",
+          action: "task.remove",
+          details: { taskId: task.id },
+          message: "Could not remove task.",
+        });
       } finally {
         setBusy(null);
       }

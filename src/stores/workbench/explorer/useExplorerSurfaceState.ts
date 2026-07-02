@@ -11,6 +11,7 @@ import {
   useScaffoldState,
 } from "@/stores/ai/scaffolds";
 import { hasFileManagerOpenPath } from "@/lib/fileManagerContextPaths";
+import { runUserAction } from "@/stores/userActions";
 import {
   resolveScaffoldAssociations,
 } from "@/ui/workbench/contracts/scaffoldAssociations";
@@ -265,14 +266,30 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
       // this surface — viewing/browsing never syncs.
       const openPaths = new Set(openFilesRef.current.map((file) => file.path));
       if (hasFileManagerOpenPath(openPaths, path)) return;
-      await fileManagerControl.invoke("read", { path });
+      await runUserAction(
+        () => fileManagerControl.invoke("read", { path }),
+        {
+          area: "explorer",
+          action: "file.sync",
+          details: { path },
+          message: "Could not sync file into context.",
+        },
+      );
     },
     [fileManagerControl],
   );
 
   const removeFileFromContext = useCallback(
     async (path: string) => {
-      await fileManagerControl.invoke("close", { path });
+      await runUserAction(
+        () => fileManagerControl.invoke("close", { path }),
+        {
+          area: "explorer",
+          action: "file.remove",
+          details: { path },
+          message: "Could not remove file from context.",
+        },
+      );
     },
     [fileManagerControl],
   );

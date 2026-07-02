@@ -1,15 +1,17 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { serializeLayout } from "@/stores/workbench/layout";
+import { deserializeLayout, serializeLayout } from "@/stores/workbench/layout";
 import {
   createDefaultLayout,
   createIdFactory,
   getWorkbenchView,
   replaceRegionSurface,
+  type WorkbenchSlots,
   viewCompositionForView,
 } from "@/ui/workbench/protocol";
 import {
   deactivationFallbackForComposition,
   deactivationPlanForComposition,
+  leftPaneContributionIdsForRestoreSnapshot,
   viewMainSurfacePresent,
 } from "./viewActivation";
 import "@/ui/workbench/views/register";
@@ -379,6 +381,9 @@ describe("view activation composition helpers", () => {
 
     expect(viewMainSurfacePresent(composition, defaultLayout)).toBe(false);
     expect(viewMainSurfacePresent(composition, settingsLayout)).toBe(true);
+    const restored = deserializeLayout(serializeLayout(settingsLayout));
+    expect(restored).toBeTruthy();
+    expect(viewMainSurfacePresent(composition, restored!)).toBe(true);
   });
 
   it("falls back by replacing main and closing every claimed optional region", () => {
@@ -417,5 +422,37 @@ describe("view activation composition helpers", () => {
       kind: "chat",
       closePolicy: "locked",
     });
+  });
+
+  it("does not capture takeover-owned left panes as the previous workspace", () => {
+    const view = getWorkbenchView("settings");
+    expect(view).toBeTruthy();
+    const composition = viewCompositionForView(view!);
+    const slots: Pick<WorkbenchSlots, "left"> = {
+      left: [
+        {
+          active: false,
+          chrome: "rail",
+          componentId: "settings_nav",
+          id: "pane-settings-nav",
+          kind: "settings",
+          slot: "left",
+          title: "Settings",
+        },
+        {
+          active: false,
+          chrome: "rail",
+          componentId: "projects",
+          id: "pane-projects",
+          kind: "projects",
+          slot: "left",
+          title: "Projects",
+        },
+      ],
+    };
+
+    expect(leftPaneContributionIdsForRestoreSnapshot(slots, composition)).toEqual([
+      "projects",
+    ]);
   });
 });

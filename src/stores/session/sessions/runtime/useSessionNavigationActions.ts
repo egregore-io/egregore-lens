@@ -22,12 +22,18 @@ import { resetLocalSessionState } from "./lifecycle";
 import { forgetToolCallAnchor } from "./tools";
 import { traceWorkspace } from "./trace";
 import { logInteraction } from "@/lib/interactionLog";
+import { toast } from "@/stores/toasts";
 import type { ReasoningEffort } from "./types";
 
 type Deps = Record<string, any>;
 
 function normalizeSendMode(value: unknown): SendMode {
   return value === "stream" || value === "astream" ? "stream" : "call";
+}
+
+function profileSwitchErrorMessage(error: unknown): string {
+  if (error instanceof Error && error.message) return error.message;
+  return String(error);
 }
 
 export function useSessionNavigationActions(deps: Deps) {
@@ -770,33 +776,59 @@ const switchProfile = useCallback(async (profileId: string) => {
   clearBackgroundHydrationTimer();
   navigationEpochRef.current += 1;
   const targetSessionId = sessionIdRef.current;
-  const init = await runtime.profiles.apply(profileId, targetSessionId);
-  applyMountedInit(init, {
-    reconcile: { preserveExistingOnEmpty: true },
-    toolCalls: { source: "switch-profile" },
-    adoptProfile: false,
-  });
-  const active = await runtime.profiles.getActive();
-  setActiveProfile(active);
-  activeProfileRef.current = active;
-  // The model is the profile's provider (single source of truth), so switching the
-  // profile above already changes the model — there is no override to clear.
-  const nextMode = normalizeSendMode(active.bundle.call_mode);
-  setApiMode(nextMode);
-  apiModeRef.current = nextMode;
-  resetLocalSessionState(localSessionResetDeps, {
-    clearActiveTurn: true,
-    inFlight: false,
-    clearStreaming: true,
-    clearToolCalls: true,
-    clearViewport: true,
-    clearSessionUiState: true,
-    clearOptimisticUserMessages: true,
-  });
-  // apply_profile rebuilds the agent only if one was already mounted;
-  // otherwise it leaves _agent=None. Force a fresh lazy mount on the
-  // next send so the new profile actually takes effect.
-}, [applyMountedInit, clearBackgroundHydrationTimer, localSessionResetDeps, runtime]);
+  try {
+    const init = await runtime.profiles.apply(profileId, targetSessionId);
+    applyMountedInit(init, {
+      reconcile: { preserveExistingOnEmpty: true },
+      toolCalls: { source: "switch-profile" },
+      adoptProfile: false,
+    });
+    const active = await runtime.profiles.getActive();
+    setActiveProfile(active);
+    activeProfileRef.current = active;
+    // The model is the profile's provider (single source of truth), so switching the
+    // profile above already changes the model — there is no override to clear.
+    const nextMode = normalizeSendMode(active.bundle.call_mode);
+    setApiMode(nextMode);
+    apiModeRef.current = nextMode;
+    resetLocalSessionState(localSessionResetDeps, {
+      clearActiveTurn: true,
+      inFlight: false,
+      clearStreaming: true,
+      clearToolCalls: true,
+      clearViewport: true,
+      clearSessionUiState: true,
+      clearOptimisticUserMessages: true,
+    });
+    // apply_profile rebuilds the agent only if one was already mounted;
+    // otherwise it leaves _agent=None. Force a fresh lazy mount on the
+    // next send so the new profile actually takes effect.
+  } catch (error) {
+    const message = `Profile switch failed: ${profileSwitchErrorMessage(error)}`;
+    logInteraction("profile", "switch:error", {
+      profileId,
+      sessionId: targetSessionId,
+      error: message,
+    });
+    setBootError(message);
+    toast({ kind: "error", message });
+    void Promise.resolve(refreshActiveProfile()).catch((refreshError) => {
+      logInteraction("profile", "switch:refresh:error", {
+        profileId,
+        sessionId: targetSessionId,
+        error: String(refreshError),
+      });
+    });
+    throw error;
+  }
+}, [
+  applyMountedInit,
+  clearBackgroundHydrationTimer,
+  localSessionResetDeps,
+  refreshActiveProfile,
+  runtime,
+  setBootError,
+]);
 
 const setReasoningEffort = useCallback(
   async (effort: ReasoningEffort) => {

@@ -17,6 +17,7 @@ import {
   Textarea,
 } from "@/ui/design/primitives";
 import { useScaffoldPortForSurface } from "@/stores/ai/scaffolds";
+import { surfaceUserActionError } from "@/stores/userActions";
 import {
   consumeNoteOpenRequest,
   useNoteOpenRequest,
@@ -103,7 +104,11 @@ export function InternalNotesSurface({
       });
       setDraft("");
     } catch (e) {
-      console.error("internal_notes.append failed", e);
+      surfaceUserActionError(e, {
+        area: "internal-notes",
+        action: "note.append",
+        message: "Could not add note.",
+      });
     } finally {
       setBusy(null);
     }
@@ -120,7 +125,12 @@ export function InternalNotesSurface({
           params: { id },
         });
       } catch (e) {
-        console.error("internal_notes.remove failed", e);
+        surfaceUserActionError(e, {
+          area: "internal-notes",
+          action: "note.remove",
+          details: { noteId: id },
+          message: "Could not remove note.",
+        });
       } finally {
         setBusy(null);
       }
@@ -143,7 +153,12 @@ export function InternalNotesSurface({
         },
       });
     } catch (e) {
-      console.error("internal_notes.update_note failed", e);
+      surfaceUserActionError(e, {
+        area: "internal-notes",
+        action: "note.update",
+        details: { noteId: selectedNote.id },
+        message: "Could not save note.",
+      });
     } finally {
       setBusy(null);
     }

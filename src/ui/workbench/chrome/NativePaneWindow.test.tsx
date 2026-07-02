@@ -10,8 +10,14 @@
  * If NativePaneWindow doesn't supply them the probe throws, the tree unmounts,
  * and both the titlebar and the probe sentinel disappear.
  */
-import { describe, it, expect } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { LensRuntimeProvider, createTestRuntime } from "@/runtime";
 import { WorkbenchEngineProvider } from "@/stores/workbench/engine";
 import { WindowStoreProvider } from "@/stores/workbench/windows";
@@ -21,6 +27,19 @@ import { useNavigation } from "@/stores/workbench/navigation/NavigationProvider"
 import { useLayoutPort } from "@/stores/workbench/layout";
 import { useSettings } from "@/stores/workbench/appChrome";
 import { NativePaneWindow } from "./NativePaneWindow";
+
+const { toastMock, logInteractionMock } = vi.hoisted(() => ({
+  toastMock: vi.fn(),
+  logInteractionMock: vi.fn(),
+}));
+
+vi.mock("@/stores/toasts", () => ({
+  toast: toastMock,
+}));
+
+vi.mock("@/lib/interactionLog", () => ({
+  logInteraction: logInteractionMock,
+}));
 
 function ProviderProbe() {
   // All three live ONLY in the WorkbenchShell stack that NativePaneWindow now
@@ -56,6 +75,16 @@ function PaneAppProviders({ children }: { children: React.ReactNode }) {
 }
 
 describe("NativePaneWindow isolated provider stack", () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    toastMock.mockReset();
+    logInteractionMock.mockReset();
+  });
+
+  afterEach(() => {
+    cleanup();
+  });
+
   it("supplies Navigation/Layout/Settings to the detached surface", () => {
     window.history.replaceState(
       {},
@@ -71,5 +100,40 @@ describe("NativePaneWindow isolated provider stack", () => {
     expect(document.querySelector(".lens-shell-pane-titlebar")).not.toBeNull();
     // ... and the probe surface mounted (all three providers were present).
     expect(screen.getByTestId("probe-rendered")).toBeTruthy();
+  });
+
+  it("surfaces rejected native pane window commands", async () => {
+    vi.spyOn(runtime.windows, "runNativeWindowCommand").mockRejectedValueOnce(
+      new Error("native bridge unavailable"),
+    );
+    window.history.replaceState(
+      {},
+      "",
+      "/?window=pane&pane=test-detached-probe&title=Probe",
+    );
+
+    render(
+      <PaneAppProviders>
+        <NativePaneWindow />
+      </PaneAppProviders>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /close/i }));
+
+    await waitFor(() => {
+      expect(toastMock).toHaveBeenCalledWith({
+        kind: "error",
+        message: "Could not close window. native bridge unavailable",
+      });
+    });
+    expect(logInteractionMock).toHaveBeenCalledWith(
+      "native-window",
+      "window-close:error",
+      expect.objectContaining({
+        command: "close",
+        frame: "native-pane",
+        error: "Error: native bridge unavailable",
+      }),
+    );
   });
 });

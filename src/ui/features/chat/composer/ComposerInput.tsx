@@ -35,6 +35,7 @@ import type { ProviderGroup } from "@/lib/types";
 import { buildModelSearchIndex, selectModels } from "./modelPickerFilter";
 import { useProviderPort } from "@/stores/ai/providers";
 import { useChatPort } from "@/stores/session/sessions";
+import { fireUserAction } from "@/stores/userActions";
 import type { ReasoningEffort } from "@/ports";
 
 // Shared composer body. Two presentations:
@@ -443,10 +444,22 @@ function ModelChip() {
                       disabled={inFlight || !group.available}
                       onCheckedChange={() => {
                         if (model.id !== provider) {
-                          void chat.setModel({
-                            provider: model.id,
-                            reasoningEffort,
-                          });
+                          fireUserAction(
+                            () =>
+                              chat.setModel({
+                                provider: model.id,
+                                reasoningEffort,
+                              }),
+                            {
+                              area: "composer",
+                              action: "model.change",
+                              details: {
+                                provider: model.id,
+                                reasoningEffort,
+                              },
+                              message: `Could not change model to ${model.label}.`,
+                            },
+                          );
                         }
                       }}
                     >
@@ -816,10 +829,22 @@ function ReasoningEffortSelect() {
             disabled={disabled}
             onCheckedChange={() => {
               if (!provider || option.value === reasoningEffort) return;
-              void chat.setModel({
-                provider,
-                reasoningEffort: option.value,
-              });
+              fireUserAction(
+                () =>
+                  chat.setModel({
+                    provider,
+                    reasoningEffort: option.value,
+                  }),
+                {
+                  area: "composer",
+                  action: "reasoning.change",
+                  details: {
+                    provider,
+                    reasoningEffort: option.value,
+                  },
+                  message: `Could not change reasoning to ${option.label}.`,
+                },
+              );
             }}
             title={option.hint}
           >

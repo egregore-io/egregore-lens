@@ -165,7 +165,7 @@ function FleetWidget({
             data-status={member.status}
           />
           <span className="lens-projects-row-title">{member.agentLabel}</span>
-          <span className="lens-projects-where">{member.repoLabel}</span>
+          <span className="lens-projects-where">{member.contextLabel}</span>
           <span className="lens-projects-tail" data-status={member.status}>
             {member.statusLabel}
           </span>

@@ -19,6 +19,13 @@ const railDataSpies = vi.hoisted(() => ({
   setSessionArchivedVirtual: vi.fn(),
   setSessions: vi.fn(),
 }));
+const extensionSpies = vi.hoisted(() => ({
+  getExtensionSurface: vi.fn(),
+  openExtensionSurface: vi.fn(),
+}));
+const overlaySpies = vi.hoisted(() => ({
+  openOverlay: vi.fn(),
+}));
 
 // ── mock all port/store hooks ──────────────────────────────────────────────────
 
@@ -70,8 +77,8 @@ vi.mock("@/stores/workbench/windows", () => ({
 }));
 
 vi.mock("@/stores/extensions", () => ({
-  getExtensionSurface: () => null,
-  useOpenExtensionSurface: () => vi.fn(),
+  getExtensionSurface: extensionSpies.getExtensionSurface,
+  useOpenExtensionSurface: () => extensionSpies.openExtensionSurface,
 }));
 
 vi.mock("@/stores/toasts", () => ({
@@ -79,7 +86,7 @@ vi.mock("@/stores/toasts", () => ({
 }));
 
 vi.mock("@/stores/workbench/overlays/overlayStore", () => ({
-  openOverlay: vi.fn(),
+  openOverlay: overlaySpies.openOverlay,
 }));
 
 vi.mock("@/ui/workbench/protocol", () => ({
@@ -130,7 +137,15 @@ vi.mock("./useProjectRailData", () => ({
 
 vi.mock("./extensionSurfaceClaim", () => ({
   surfaceContributionIsExclusive: () => false,
-  runRailSurfaceOpen: (_opts: { isExclusive: boolean; openExtensionSurface: () => void; closePage: () => void }) => vi.fn(),
+  runRailSurfaceOpen: (opts: {
+    isExclusive: boolean;
+    openExtensionSurface: () => string | null;
+    closePage: () => void;
+  }) => {
+    const paneId = opts.openExtensionSurface();
+    if (!opts.isExclusive) opts.closePage();
+    return paneId;
+  },
 }));
 
 vi.mock("../projectRailUtils", () => ({
@@ -152,13 +167,14 @@ vi.mock("./projectRailScope", () => ({
 // ── mock useNavigation ─────────────────────────────────────────────────────────
 
 const mockTo = vi.fn();
+const mockRecord = vi.fn();
 const mockReconcile = vi.fn();
 const mockFocusMainChat = vi.fn();
 
 vi.mock("@/stores/workbench/navigation/NavigationProvider", () => ({
   useNavigation: () => ({
     to: mockTo,
-    record: vi.fn(),
+    record: mockRecord,
     back: vi.fn(),
     forward: vi.fn(),
     reconcile: mockReconcile,
@@ -266,9 +282,28 @@ describe("useProjectsRailModel new-chat navigation", () => {
   });
 });
 
+describe("useProjectsRailModel rail search", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("opens the session-search overlay when rail Search is invoked", () => {
+    const { result } = renderHook(() => useProjectsRailModel());
+
+    act(() => {
+      result.current.openSessionSearch();
+    });
+
+    expect(overlaySpies.openOverlay).toHaveBeenCalledWith({
+      kind: "session-search",
+    });
+  });
+});
+
 describe("useProjectsRailModel app-page navigation", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    extensionSpies.getExtensionSurface.mockReturnValue(null);
   });
 
   it("calls navigation.to with app-page ref when extensions pane is opened", () => {
@@ -295,6 +330,72 @@ describe("useProjectsRailModel app-page navigation", () => {
       subView: { kind: "catalog" },
     });
     expect(mockOpenContributionPane).not.toHaveBeenCalled();
+  });
+});
+
+describe("useProjectsRailModel extension-surface navigation", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    extensionSpies.getExtensionSurface.mockReturnValue({
+      surface: {
+        preferredChrome: "main",
+        preferredSlot: "main",
+        restorableParams: ["view"],
+      },
+    });
+  });
+
+  it("routes rail extension-surface opens through navigation.to with restorable params", () => {
+    const { result } = renderHook(() => useProjectsRailModel());
+
+    act(() => {
+      result.current.openRailSurface("lens.action-board", "action-board", {
+        view: "kanban",
+      });
+    });
+
+    expect(mockTo).toHaveBeenCalledWith({
+      kind: "extension-surface",
+      extensionId: "lens.action-board",
+      extensionSurfaceId: "action-board",
+      params: { view: "kanban" },
+    });
+    expect(extensionSpies.openExtensionSurface).not.toHaveBeenCalled();
+  });
+
+  it("self-realizes transient params while recording only restorable params", () => {
+    extensionSpies.getExtensionSurface.mockReturnValue({
+      surface: {
+        preferredChrome: "main",
+        preferredSlot: "main",
+        restorableParams: ["projectId"],
+      },
+    });
+    extensionSpies.openExtensionSurface.mockReturnValue("pane-1");
+    const { result } = renderHook(() => useProjectsRailModel());
+
+    act(() => {
+      result.current.openRailSurface(
+        "lens.projects",
+        "projects-dashboard",
+        { edit: "1", projectId: "p1" },
+        { chrome: "main", slot: "main", title: "Projects" },
+      );
+    });
+
+    expect(mockTo).not.toHaveBeenCalled();
+    expect(extensionSpies.openExtensionSurface).toHaveBeenCalledWith(
+      "lens.projects",
+      "projects-dashboard",
+      { edit: "1", projectId: "p1" },
+      { chrome: "main", slot: "main", title: "Projects" },
+    );
+    expect(mockRecord).toHaveBeenCalledWith({
+      kind: "extension-surface",
+      extensionId: "lens.projects",
+      extensionSurfaceId: "projects-dashboard",
+      params: { projectId: "p1" },
+    });
   });
 });
 

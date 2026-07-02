@@ -9,7 +9,6 @@ import {
   PinnedSurfacesNav,
   PrimaryRailNav,
 } from "./ProjectRailNav";
-import { useNavigation } from "@/stores/workbench/navigation/NavigationProvider";
 import type { PaneContributionRenderProps } from "@/ui/workbench/protocol";
 import "./projects-rail.css";
 
@@ -37,7 +36,6 @@ export function ProjectsRail({
   railContract,
 }: Pick<PaneContributionRenderProps, "railContract"> = {}) {
   const rail = useProjectsRailModel();
-  const navigation = useNavigation();
   const ActiveRailRender = rail.activeRailRender;
 
   return (
@@ -48,7 +46,7 @@ export function ProjectsRail({
           <PrimaryRailNav
             ready={rail.ready}
             onNewChat={() => rail.startNewChat(null)}
-            onSearch={rail.closePage}
+            onSearch={rail.openSessionSearch}
           />
         </div>
       )}
@@ -61,7 +59,7 @@ export function ProjectsRail({
             <PrimaryRailNav
               ready={rail.ready}
               onNewChat={() => rail.startNewChat(null)}
-              onSearch={rail.closePage}
+              onSearch={rail.openSessionSearch}
             />
             <PinnedSurfacesNav
               surfaces={rail.pinnedSurfaces}
@@ -140,14 +138,6 @@ export function ProjectsRail({
               projectId ? { projectId } : {},
               { chrome: "main", slot: "main", title: "Projects" },
             );
-            // record-only: self-realizes above; record so Back can reach it
-            // after Task 11 removes the observer. Only projectId is restorable.
-            navigation.record({
-              kind: "extension-surface",
-              extensionId: "lens.projects",
-              extensionSurfaceId: "projects-dashboard",
-              params: projectId ? { projectId } : {},
-            });
           }}
           onRemoveSessionFromProject={rail.handleRemoveSessionFromProject}
           onRenameSession={rail.handleRenameSession}
@@ -195,13 +185,6 @@ export function ProjectsRail({
                     { projectId, edit: "1" },
                     { chrome: "main", slot: "main", title: "Projects" },
                   );
-                  // record-only: edit param is not restorable; only projectId survives
-                  navigation.record({
-                    kind: "extension-surface",
-                    extensionId: "lens.projects",
-                    extensionSurfaceId: "projects-dashboard",
-                    params: { projectId },
-                  });
                 }
               : rail.openSettingsPage
           }

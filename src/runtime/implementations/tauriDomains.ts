@@ -55,6 +55,9 @@ export interface SessionMeta {
   total_input_tokens?: number | null;
   total_output_tokens?: number | null;
   total_tokens?: number | null;
+  last_input_tokens?: number | null;
+  last_output_tokens?: number | null;
+  last_total_tokens?: number | null;
   parent_id?: string | null;
   branch_id?: string | null;
   parent_branch_id?: string | null;
@@ -525,7 +528,7 @@ export async function createProject(name: string): Promise<ProjectMeta> {
 }
 
 export async function getProject(project_id: string): Promise<ProjectDetail> {
-  return invokeBackend<ProjectDetail>("get_project", { project_id });
+  return invokeBackend<ProjectDetail>("projects.get_project", { project_id });
 }
 
 export async function listProjectDocs(
@@ -735,24 +738,24 @@ export async function resolveProjectPlanComment(
 }
 
 export async function listActionItems(): Promise<ActionItemsListResult> {
-  return invokeBackend<ActionItemsListResult>("action_items_list", {});
+  return invokeBackend<ActionItemsListResult>("projects.action_items_list", {});
 }
 
 export async function createActionItem(
   item: PersistedActionItem,
 ): Promise<PersistedActionItem> {
-  return invokeBackend<PersistedActionItem>("action_item_create", { item });
+  return invokeBackend<PersistedActionItem>("projects.action_item_create", { item });
 }
 
 export async function updateActionItem(
   id: string,
   patch: Partial<PersistedActionItem>,
 ): Promise<PersistedActionItem> {
-  return invokeBackend<PersistedActionItem>("action_item_update", { id, patch });
+  return invokeBackend<PersistedActionItem>("projects.action_item_update", { id, patch });
 }
 
 export async function deleteActionItem(id: string): Promise<boolean> {
-  return invokeBackend<boolean>("action_item_delete", { id });
+  return invokeBackend<boolean>("projects.action_item_delete", { id });
 }
 
 export async function updateProject(
@@ -1407,7 +1410,7 @@ export async function readSnippetCss(snippetId: string): Promise<string> {
 
 export async function openThemesFolder(): Promise<string> {
   const result = await invokeBackend<{ path: string }>(
-    "open_themes_folder",
+    "themes.open_folder",
     {},
   );
   return result.path;

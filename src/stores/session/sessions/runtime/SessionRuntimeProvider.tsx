@@ -41,6 +41,7 @@ import {
   activeProfileFromInit,
   ensureActiveProfileMeta,
   normalizeReasoningEffort,
+  readRememberedActiveSessionId,
   readonlyBranchViewFromSession,
   rememberActiveSessionId,
   sessionTerminalIsAssistant,
@@ -99,6 +100,7 @@ import { useSessionRuntimeEventSubscriptions } from "./useSessionRuntimeEventSub
 import { useActiveSessionSync } from "./useActiveSessionSync";
 import { useSessionTurnActions } from "./useSessionTurnActions";
 import { useSessionNavigationActions } from "./useSessionNavigationActions";
+import { restoreRememberedActiveSessionOnBoot } from "./restoreRememberedSession";
 
 export type { PendingMessage, ReasoningEffort } from "./types";
 
@@ -305,6 +307,7 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
   const liveResponseSegmentEpochRef = useRef(0);
   const liveResponseSegmentHasTextRef = useRef(false);
   const projectionRefreshSeqRef = useRef(0);
+  const rememberedSessionBootRef = useRef(false);
   const {
     toolCalls,
     toolCallsRef,
@@ -372,6 +375,44 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
     setMessages((prev) => {
       const stripped = withoutLiveResponseSegments(prev);
       return stripped.length === prev.length ? prev : stripped;
+    });
+  }, []);
+
+  const markLiveRowsErrored = useCallback((errorMessage?: string | null) => {
+    const resolvedError =
+      typeof errorMessage === "string" && errorMessage.trim()
+        ? errorMessage.trim()
+        : "Turn failed before the assistant response committed.";
+    const markMessage = (message: ChatMessage): ChatMessage => {
+      if (message.metadata?.lens_ephemeral !== "live_response_segment") {
+        return message;
+      }
+      return {
+        ...message,
+        metadata: {
+          ...message.metadata,
+          live_terminal_status: "error",
+          live_terminal_error: resolvedError,
+          pact_validation: message.metadata.pact_validation ?? "pending",
+        },
+      };
+    };
+
+    for (const [id, segment] of liveResponseSegmentsRef.current) {
+      const marked = markMessage(segment);
+      if (marked !== segment) liveResponseSegmentsRef.current.set(id, marked);
+    }
+
+    setMessages((prev) => {
+      let changed = false;
+      const next = prev.map((message) => {
+        const marked = markMessage(message);
+        if (marked !== message) changed = true;
+        return marked;
+      });
+      if (!changed) return prev;
+      messagesRef.current = next;
+      return next;
     });
   }, []);
 
@@ -1089,6 +1130,7 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
     liveResponseSegmentRef,
     loadMountedSession,
     markStreamingOpaqueReasoning,
+    markLiveRowsErrored,
     messagesRef,
     mountedRef,
     navigationEpochRef,
@@ -1266,6 +1308,20 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
     updateToolCalls,
     backgroundHydrationTimerRef,
   });
+
+  useEffect(() => {
+    if (rememberedSessionBootRef.current) return;
+    rememberedSessionBootRef.current = true;
+    void restoreRememberedActiveSessionOnBoot({
+      currentSessionId: () => sessionIdRef.current,
+      loadSession: loadSessionAction,
+      readRememberedActiveSessionId,
+    }).catch((error) => {
+      traceWorkspace("remembered-session:restore-failed", {
+        error: String(error),
+      });
+    });
+  }, [loadSessionAction, sessionIdRef]);
 
   const { stream } = useSessionChatStream({
     auxiliaryBubbles,

@@ -27,11 +27,16 @@ interface Props {
   // True for the live token-streamed assistant row. Used to suppress
   // turn actions while the text is still changing.
   streaming?: boolean;
+  terminalStatus?: "error" | null;
+  terminalError?: string | null;
   reasoningDurationMs?: number | null;
   panelDragging?: boolean;
   assistantMarkdownComponents?: AssistantMarkdownComponents;
   assistantMarkdownTransform?: (content: string) => string;
   rewindDisabled?: boolean;
+  rewindDisabledReason?: string;
+  branchDisabled?: boolean;
+  branchDisabledReason?: string;
   onBranch?: () => Promise<void>;
   onEdit?: () => Promise<void>;
   onUndo?: () => Promise<void>;
@@ -47,11 +52,16 @@ function ChatTurnImpl({
   xmlKind,
   layoutWidth,
   streaming,
+  terminalStatus,
+  terminalError,
   reasoningDurationMs,
   panelDragging: _panelDragging,
   assistantMarkdownComponents,
   assistantMarkdownTransform,
   rewindDisabled = false,
+  rewindDisabledReason,
+  branchDisabled = rewindDisabled,
+  branchDisabledReason,
   onBranch,
   onEdit,
   onUndo,
@@ -97,6 +107,7 @@ function ChatTurnImpl({
         timestamp={timestamp}
         peerConversationCopy={isPeerConversationCopy}
         rewindDisabled={rewindDisabled}
+        rewindDisabledReason={rewindDisabledReason}
         onCopy={() => copyTextToClipboard(content)}
         onEdit={editAction}
       />
@@ -107,6 +118,7 @@ function ChatTurnImpl({
       className={`lens-chat-turn lens-chat-turn-assistant u-stack u-gap-1 ${
         isPeerConversationCopy ? "lens-chat-turn-peer-context" : ""
       }`}
+      data-terminal-status={terminalStatus ?? undefined}
     >
       <div className="lens-chat-assistant-bounds markdown-body">
 	        {streaming ? (
@@ -122,9 +134,21 @@ function ChatTurnImpl({
             />
 	        )}
       </div>
+      {terminalStatus === "error" ? (
+        <div
+          className="lens-chat-assistant-status"
+          data-status="error"
+          title={terminalError ?? undefined}
+        >
+          Response incomplete
+        </div>
+      ) : null}
       <TurnActionRow
         timestamp={timestamp}
         disabled={rewindDisabled}
+        disabledReason={rewindDisabledReason}
+        branchDisabled={branchDisabled}
+        branchDisabledReason={branchDisabledReason}
         onCopy={() => copyTextToClipboard(content)}
         onBranch={branchAction}
         onUndo={undoAction}
@@ -171,6 +195,7 @@ function UserBubble({
   content,
   timestamp,
   rewindDisabled,
+  rewindDisabledReason,
   peerConversationCopy = false,
   onCopy,
   onEdit,
@@ -178,6 +203,7 @@ function UserBubble({
   content: string;
   timestamp?: number | null;
   rewindDisabled: boolean;
+  rewindDisabledReason?: string;
   peerConversationCopy?: boolean;
   onCopy?: () => Promise<void>;
   onEdit?: () => Promise<void>;
@@ -195,6 +221,7 @@ function UserBubble({
         <TurnActionRow
           timestamp={timestamp}
           disabled={rewindDisabled}
+          disabledReason={rewindDisabledReason}
           onCopy={onCopy}
           onEdit={onEdit}
           align="end"
@@ -208,6 +235,9 @@ function TurnActionRow({
   align = "start",
   timestamp,
   disabled,
+  disabledReason,
+  branchDisabled,
+  branchDisabledReason,
   onBranch,
   onCopy,
   onEdit,
@@ -216,6 +246,9 @@ function TurnActionRow({
   align?: "start" | "end";
   timestamp?: number | null;
   disabled: boolean;
+  disabledReason?: string;
+  branchDisabled?: boolean;
+  branchDisabledReason?: string;
   onBranch?: () => Promise<void>;
   onCopy?: () => Promise<void>;
   onEdit?: () => Promise<void>;
@@ -226,13 +259,20 @@ function TurnActionRow({
   );
   const [copied, setCopied] = useState(false);
   const timestampLabel = formatMessageTimestamp(timestamp);
+  const branchActionDisabled = branchDisabled ?? disabled;
   if (!onBranch && !onCopy && !onEdit && !onUndo && !timestampLabel) return null;
 
   const run = async (
     action: "undo" | "branch" | "edit",
     fn?: () => Promise<void>,
   ) => {
-    if (!fn || (disabled && action !== "edit") || busyAction) return;
+    const actionDisabled =
+      action === "branch"
+        ? branchActionDisabled
+        : action === "undo"
+          ? disabled
+          : false;
+    if (!fn || actionDisabled || busyAction) return;
     setBusyAction(action);
     try {
       await fn();
@@ -254,7 +294,7 @@ function TurnActionRow({
           disabled={disabled || busyAction !== null}
           title={
             disabled
-              ? "Stop the running turn before undoing"
+              ? disabledReason ?? "Stop the running turn before undoing"
               : "Undo to the snapshot before this message"
           }
           onClick={() => run("undo", onUndo)}
@@ -281,10 +321,11 @@ function TurnActionRow({
       )}
       {onBranch && (
         <TurnActionButton
-          disabled={disabled || busyAction !== null}
+          disabled={branchActionDisabled || busyAction !== null}
           title={
-            disabled
-              ? "Stop the running turn before branching this conversation"
+            branchActionDisabled
+              ? branchDisabledReason ??
+                "Stop the running turn before branching this conversation"
               : "Branch conversation from here"
           }
           onClick={() => run("branch", onBranch)}

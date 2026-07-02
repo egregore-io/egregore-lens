@@ -23,6 +23,8 @@ export function renderCodexTurn({
   minimizedAuxiliaryRows,
   onAuxiliaryMinimizedChange,
   onBranchFromMessage,
+  branchDisabled,
+  branchDisabledReason,
   onEditFromMessage,
   onToolCallOpenChange,
   onToolCallRawChange,
@@ -33,6 +35,7 @@ export function renderCodexTurn({
   onInspectAuxiliary,
   panelDragging,
   rewindDisabled,
+  rewindDisabledReason,
   toolLayout,
   turn,
 }: {
@@ -40,6 +43,8 @@ export function renderCodexTurn({
   minimizedAuxiliaryRows: ReadonlySet<string>;
   onAuxiliaryMinimizedChange: (id: string, minimized: boolean) => void;
   onBranchFromMessage: (messageOrdinal: number, messageId: string) => Promise<void>;
+  branchDisabled: boolean;
+  branchDisabledReason?: string;
   onEditFromMessage: (
     messageOrdinal: number,
     messageId: string,
@@ -54,6 +59,7 @@ export function renderCodexTurn({
   onInspectAuxiliary: (sessionId: string) => Promise<void>;
   panelDragging: boolean;
   rewindDisabled: boolean;
+  rewindDisabledReason?: string;
   toolLayout: ToolLayoutState;
   turn: CodexTurn;
 }) {
@@ -85,10 +91,19 @@ export function renderCodexTurn({
                   reasoningDurationMs={numberMetadata(
                     item.item.metadata?.reasoning_duration_ms,
                   )}
+                  terminalStatus={terminalStatusMetadata(
+                    item.item.metadata?.live_terminal_status,
+                  )}
+                  terminalError={stringMetadata(
+                    item.item.metadata?.live_terminal_error,
+                  )}
                   panelDragging={panelDragging}
                   assistantMarkdownComponents={assistantMarkdownComponents}
                   assistantMarkdownTransform={assistantMarkdownTransform}
                   rewindDisabled={rewindDisabled}
+                  rewindDisabledReason={rewindDisabledReason}
+                  branchDisabled={branchDisabled}
+                  branchDisabledReason={branchDisabledReason}
                   onBranch={
                     isNonForkableOverseerContext(item.item)
                       ? undefined
@@ -144,6 +159,14 @@ export function renderCodexTurn({
 
 function numberMetadata(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+function stringMetadata(value: unknown): string | null {
+  return typeof value === "string" && value ? value : null;
+}
+
+function terminalStatusMetadata(value: unknown): "error" | null {
+  return value === "error" ? "error" : null;
 }
 
 // Renders the typed ComponentDTO a turn emitted (correlated by message id == pact_id), if any.

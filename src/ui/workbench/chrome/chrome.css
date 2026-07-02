@@ -266,7 +266,8 @@
   /* Scrim + centering layout for the command-palette band.
      OverlayHost stamps data-overlay-kind on the .lens-overlay-band wrapper so
      we can style it without a dedicated wrapper element inside the component. */
-  .lens-overlay-band[data-overlay-kind="command-palette"] {
+  .lens-overlay-band[data-overlay-kind="command-palette"],
+  .lens-overlay-band[data-overlay-kind="session-search"] {
     display: flex;
     align-items: flex-start;
     justify-content: center;
@@ -364,6 +365,30 @@
     text-transform: uppercase;
     letter-spacing: 0.025em;
     opacity: 0.5;
+  }
+
+  .lens-session-search {
+    max-width: 680px;
+  }
+
+  .lens-session-search-item {
+    align-items: flex-start;
+  }
+
+  .lens-session-search-meta {
+    font-size: var(--lens-text-xs);
+    color: var(--lens-text-muted);
+  }
+
+  .lens-session-search-badge {
+    border: var(--lens-border-width) solid var(--lens-border-subtle);
+    border-radius: calc(var(--lens-radius-md) - 3px);
+    padding: 0 calc(var(--lens-space-1) * 1.5);
+    font-size: 10px;
+    line-height: 1.5;
+    text-transform: uppercase;
+    letter-spacing: 0.025em;
+    color: var(--lens-text-muted);
   }
 
   /* ------------------------------------------------------------------ */

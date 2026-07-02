@@ -11,6 +11,10 @@ import {
 
 afterEach(cleanup);
 
+function railRowForText(node: HTMLElement): HTMLElement | null {
+  return node.closest(".lens-rail-nav-item-row");
+}
+
 describe("ContributedSurfacesNavGroup", () => {
   it("calls onToggle but NOT onOpenCatalog when the group header is clicked", () => {
     const onToggle = vi.fn();
@@ -147,7 +151,7 @@ describe("ContributedSurfacesNavGroup nesting", () => {
         isPinned={() => false}
       />,
     );
-    const row = getByText("Demo Surface").closest("button");
+    const row = railRowForText(getByText("Demo Surface"));
     expect(row?.className).toContain("lens-rail-indent");
     expect(row?.getAttribute("style")).toContain("--lens-rail-depth: 1");
   });
@@ -168,7 +172,8 @@ describe("AgentsNavGroup nesting", () => {
       />,
     );
     for (const label of ["Profiles", "Scaffolds", "Open Agents"]) {
-      const row = getByText(label).closest("button");
+      const row = railRowForText(getByText(label));
+      expect(row?.className).toContain("lens-rail-indent");
       expect(row?.getAttribute("style")).toContain("--lens-rail-depth: 1");
     }
   });

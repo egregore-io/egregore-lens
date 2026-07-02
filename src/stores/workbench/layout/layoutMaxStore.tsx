@@ -69,7 +69,12 @@ export function LayoutMaxProvider({
    */
   ephemeral?: boolean;
 }) {
-  const { persistSessionLayout, sessionId, sessionLayout } = useLayoutStatePort();
+  const {
+    persistSessionLayout,
+    sessionId,
+    sessionLayout,
+    sessionLayoutHydrated,
+  } = useLayoutStatePort();
   // The tiled store is the single source of truth for what's on screen. The
   // booleans below MIRROR the region modes (for chrome that still consults
   // them); every open/close in this provider drives the tiled region too.
@@ -129,6 +134,7 @@ export function LayoutMaxProvider({
   useEffect(() => {
     if (ephemeral) return;
     if (!sessionId || restoredSessionRef.current === sessionId) return;
+    if (!sessionLayoutHydrated) return;
     const saved = sessionLayout ?? undefined;
     restoredSessionRef.current = sessionId;
     if (!saved) return;
@@ -161,7 +167,7 @@ export function LayoutMaxProvider({
       applyRegionOpen("right", saved.sideOpen);
     }
     setPanelSizes(readPanelSizes(saved.panelSizes));
-  }, [applyRegionOpen, ephemeral, sessionId, sessionLayout]);
+  }, [applyRegionOpen, ephemeral, sessionId, sessionLayout, sessionLayoutHydrated]);
 
   useEffect(() => {
     if (ephemeral) return;

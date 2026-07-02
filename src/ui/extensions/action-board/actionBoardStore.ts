@@ -1,5 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
-import { requestPaneActivation } from "@/ui/workbench/routing";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   createActionItem,
   createExtensionStorage,
@@ -20,26 +19,30 @@ const ACTION_BOARD_ASSISTANT_SESSION_KEY = "assistant-session";
 
 export function usePersistentActionItems() {
   const [items, setItemsState] = useState<ActionItem[]>(() => readCachedItems());
+  const itemsRef = useRef(items);
+
+  const replaceItems = useCallback((next: ActionItem[]) => {
+    itemsRef.current = next;
+    setItemsState(next);
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
     void loadPersistedItems().then((loaded) => {
-      if (!cancelled) setItemsState(loaded);
+      if (!cancelled) replaceItems(loaded);
     });
-    const refresh = () => setItemsState(readCachedItems());
+    const refresh = () => replaceItems(readCachedItems());
     return subscribeActionBoardItems(refresh);
-  }, []);
+  }, [replaceItems]);
 
   const setItems = useCallback(
     (updater: (current: ActionItem[]) => ActionItem[]) => {
-      setItemsState((current) => {
-        const next = updater(current);
-        writeCachedItems(next);
-        void persistItemDelta(current, next);
-        return next;
-      });
+      const previousItems = itemsRef.current;
+      const nextItems = updater(previousItems);
+      replaceItems(nextItems);
+      deferActionBoardPersistence(previousItems, nextItems);
     },
-    [],
+    [replaceItems],
   );
 
   return [items, setItems] as const;
@@ -87,9 +90,23 @@ export function useRevealActionBoardDetail() {
   }, [openExtensionSurface]);
 }
 
-export function hideActionBoardDetail() {
-  if (typeof window === "undefined") return;
-  requestPaneActivation("explorer");
+export function hideActionBoardDetail(closeDetail?: () => void) {
+  closeDetail?.();
+}
+
+function deferActionBoardPersistence(
+  previousItems: ActionItem[],
+  nextItems: ActionItem[],
+) {
+  const persist = () => {
+    writeCachedItems(nextItems);
+    void persistItemDelta(previousItems, nextItems);
+  };
+  if (typeof queueMicrotask === "function") {
+    queueMicrotask(persist);
+    return;
+  }
+  void Promise.resolve().then(persist);
 }
 
 function readStoredItems(): ActionItem[] {

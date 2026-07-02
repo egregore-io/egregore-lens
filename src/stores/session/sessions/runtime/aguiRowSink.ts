@@ -16,9 +16,13 @@ export interface AguiRowSinkDeps {
   addComponent: (dto: ComponentDTO) => void;
   // Commit the real turn from PACT. Resolves false when the read was raced/abandoned.
   refreshFromPact: (source: string) => Promise<boolean> | boolean;
+  // Refresh mutable session metadata (usage counters, running state) after PACT commit lands.
+  refreshSessionMeta?: (source: string) => Promise<void> | void;
   clearStreaming: () => void;
   // Retire the flushed live-segment rows from the transcript (committed rows replace them).
   stripLiveRows: () => void;
+  // Keep uncommitted live rows visible after an error, but mark them as incomplete.
+  markLiveRowsErrored?: (message?: string | null) => void;
   // Unstick the chat port (inFlight false, taskId cleared) WITHOUT clearing the live rows yet.
   finalizeTurn: (terminal: "finished" | "error") => void;
   now?: () => number;
@@ -68,14 +72,23 @@ export function buildAguiRowSink(deps: AguiRowSinkDeps): RowSink {
     onRunStart: (r) => {
       runId = r;
     },
-    onRunFinish: (terminal) => {
+    onRunFinish: (terminal, errorMessage) => {
       deps.finalizeTurn(terminal);
+      if (terminal === "error") {
+        deps.markLiveRowsErrored?.(errorMessage);
+      }
       void Promise.resolve(deps.refreshFromPact(`agui-run-${terminal}`)).then(
-        (committed) => {
+        async (committed) => {
+          if (terminal === "error") return;
           // Retire the live rows ONLY once the committed turn has actually landed from PACT.
           // A raced/abandoned refresh resolves false (a thrown one hits the reject arm) — keep
           // the live rows so the reply is never lost or briefly blanked.
           if (committed === false) return;
+          if (deps.refreshSessionMeta) {
+            await Promise.resolve(
+              deps.refreshSessionMeta(`agui-run-${terminal}`),
+            ).catch(() => {});
+          }
           deps.clearStreaming();
           deps.stripLiveRows();
         },

@@ -19,6 +19,10 @@
     color: var(--lens-text-primary);
   }
 
+  .lens-board-scroll {
+    padding-block-end: var(--lens-space-2);
+  }
+
   .lens-board-header-controls {
     overflow: hidden;
   }
@@ -127,30 +131,26 @@
   /* ------------------------------------------------------------------ */
 
   .lens-board-fab-layer {
-    pointer-events: none;
-    position: absolute;
-    inset-inline: 0;
-    bottom: var(--lens-space-4);
-    z-index: 20;
+    position: relative;
+    z-index: 2;
     display: flex;
-    justify-content: center;
-    padding-inline: var(--lens-space-4);
+    justify-content: flex-start;
+    padding: var(--lens-space-3) var(--lens-space-5);
+    border-block-start: 1px solid color-mix(in srgb, var(--lens-border-subtle) 55%, transparent);
+    background: var(--lens-bg-primary);
   }
 
   /* Add-action pill (idle mode) */
   .lens-board-fab {
-    pointer-events: auto;
     display: flex;
     align-items: center;
     gap: var(--lens-space-2);
-    height: 36px;
-    padding-inline: var(--lens-space-4);
-    border-radius: var(--lens-radius-full);
+    height: 32px;
+    padding-inline: var(--lens-space-3);
+    border-radius: calc(var(--lens-radius-md) - 2px);
     border: 1px solid color-mix(in srgb, var(--lens-border-subtle) 70%, transparent);
     background: color-mix(in srgb, var(--lens-bg-secondary) 95%, transparent);
     color: var(--lens-text-primary);
-    /* lens-style-allow: shadow-2xl + ring-1 ring-black/35 committed fab shadow */
-    box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.25), 0 0 0 1px rgba(0, 0, 0, 0.35); /* lens-style-allow: committed fab shadow */
   }
 
   .lens-board-fab:hover {
@@ -159,16 +159,13 @@
 
   /* Chooser pill (chooser mode) */
   .lens-board-chooser {
-    pointer-events: auto;
     display: flex;
     align-items: center;
     gap: calc(var(--lens-space-1) * 1.5);
-    border-radius: var(--lens-radius-full);
+    border-radius: var(--lens-radius-md);
     border: 1px solid color-mix(in srgb, var(--lens-border-subtle) 70%, transparent);
     background: color-mix(in srgb, var(--lens-bg-secondary) 95%, transparent);
     padding: var(--lens-space-1);
-    /* lens-style-allow: shadow-2xl + ring-1 ring-black/35 committed fab shadow */
-    box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.25), 0 0 0 1px rgba(0, 0, 0, 0.35); /* lens-style-allow: committed fab shadow */
   }
 
   .lens-board-chooser-btn {
@@ -187,18 +184,16 @@
 
   /* Aided bar layer (aided mode) */
   .lens-board-aided-layer {
-    pointer-events: none;
-    position: absolute;
-    inset-inline: 0;
-    bottom: var(--lens-space-3);
-    z-index: 20;
-    padding-inline: var(--lens-space-4);
+    position: relative;
+    z-index: 2;
+    padding: var(--lens-space-3) var(--lens-space-5);
+    border-block-start: 1px solid color-mix(in srgb, var(--lens-border-subtle) 55%, transparent);
+    background: var(--lens-bg-primary);
   }
 
   .lens-board-aided-wrap {
-    pointer-events: auto;
-    margin-inline: auto;
-    max-width: 672px;
+    margin-inline: 0;
+    max-width: none;
   }
 
   /* ------------------------------------------------------------------ */

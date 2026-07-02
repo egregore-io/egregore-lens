@@ -18,6 +18,7 @@ export type NavigationEffectDeps = {
   deactivateView(viewDefId: string): void;
   focusMainChat(): void;
   loadSession(sessionId: string): Promise<void>;
+  resolveExtensionSurfaceTitle?(extensionId: string, extensionSurfaceId: string): string | undefined;
   openExtensionSurface(entry: {
     extensionId: string;
     extensionSurfaceId: string;
@@ -44,11 +45,16 @@ export function createNavigationEffects(deps: NavigationEffectDeps): NavigationE
           });
           return;
         case "extension-surface":
+          const title = deps.resolveExtensionSurfaceTitle?.(
+            ref.extensionId,
+            ref.extensionSurfaceId,
+          );
           deps.closePane();
           deps.openExtensionSurface({
             extensionId: ref.extensionId,
             extensionSurfaceId: ref.extensionSurfaceId,
             params: ref.params,
+            ...(title ? { title } : {}),
           });
           return;
         case "app-page":

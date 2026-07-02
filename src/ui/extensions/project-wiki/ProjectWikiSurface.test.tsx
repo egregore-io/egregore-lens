@@ -1,0 +1,255 @@
+// @vitest-environment jsdom
+import React from "react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type {
+  ProjectDoc,
+  ProjectDocIndexResult,
+  ProjectDocSummary,
+  ProjectPlanComment,
+  ProjectPlanCommentsResult,
+} from "@/ui/extensions/host";
+
+const {
+  addProjectPlanCommentMock,
+  createActionItemMock,
+  getProjectPlanCommentsMock,
+  indexProjectDocsMock,
+  listActionItemsMock,
+  listProjectDocsMock,
+  logInteractionMock,
+  promoteProjectDocMock,
+  readProjectDocMock,
+  replyProjectPlanCommentMock,
+  resolveProjectPlanCommentMock,
+  storageMock,
+  toastMock,
+  updateActionItemMock,
+} = vi.hoisted(() => ({
+  addProjectPlanCommentMock: vi.fn(),
+  createActionItemMock: vi.fn(),
+  getProjectPlanCommentsMock: vi.fn(),
+  indexProjectDocsMock: vi.fn(),
+  listActionItemsMock: vi.fn(),
+  listProjectDocsMock: vi.fn(),
+  logInteractionMock: vi.fn(),
+  promoteProjectDocMock: vi.fn(),
+  readProjectDocMock: vi.fn(),
+  replyProjectPlanCommentMock: vi.fn(),
+  resolveProjectPlanCommentMock: vi.fn(),
+  storageMock: {
+    readJson: vi.fn((_key: string, fallback: unknown) => fallback),
+    subscribe: vi.fn(() => vi.fn()),
+    writeJson: vi.fn(),
+  },
+  toastMock: vi.fn(),
+  updateActionItemMock: vi.fn(),
+}));
+
+vi.mock("@/stores/toasts", () => ({
+  toast: toastMock,
+}));
+
+vi.mock("@/lib/interactionLog", () => ({
+  logInteraction: logInteractionMock,
+}));
+
+vi.mock("@/stores/workbench/navigation/NavigationProvider", () => ({
+  useNavigation: () => ({
+    record: vi.fn(),
+  }),
+}));
+
+vi.mock("@/ui/extensions/host", () => ({
+  AssistantMarkdown: ({ content }: { content: string }) =>
+    React.createElement("div", { "data-testid": "markdown" }, content),
+  addProjectPlanComment: addProjectPlanCommentMock,
+  createActionItem: createActionItemMock,
+  createExtensionStorage: vi.fn(() => storageMock),
+  getProjectPlanComments: getProjectPlanCommentsMock,
+  indexProjectDocs: indexProjectDocsMock,
+  listActionItems: listActionItemsMock,
+  listProjectDocs: listProjectDocsMock,
+  promoteProjectDoc: promoteProjectDocMock,
+  readProjectDoc: readProjectDocMock,
+  replyProjectPlanComment: replyProjectPlanCommentMock,
+  resolveProjectPlanComment: resolveProjectPlanCommentMock,
+  updateActionItem: updateActionItemMock,
+  useOpenExtensionSurface: () => vi.fn(),
+}));
+
+import { ProjectWikiSurface } from "./ProjectWikiSurface";
+
+const summary: ProjectDocSummary = {
+  project_id: "project-1",
+  kind: "plans",
+  slug: "roadmap",
+  title: "Roadmap",
+  status: "draft",
+  importance: "high",
+  category: "planning",
+  repo: "egregore-lens",
+  owner: "user",
+  updated_at: 1,
+  path: "internal/plans/roadmap.md",
+  wikilinks: [],
+  metadata: {},
+};
+
+const doc: ProjectDoc = {
+  ...summary,
+  body: "Roadmap body",
+  content: "Roadmap body",
+};
+
+const openComment: ProjectPlanComment = {
+  id: "comment-1",
+  quote: "Roadmap",
+  quote_offset: 0,
+  anchor: "selection:0",
+  body: "Please clarify this.",
+  author: { type: "user", id: "earl" },
+  created_at: 1,
+  updated_at: 2,
+  round: 1,
+  resolved: false,
+  drifted: false,
+  replies: [],
+};
+
+function commentsResult(
+  patch: Partial<ProjectPlanCommentsResult> = {},
+): ProjectPlanCommentsResult {
+  return {
+    project_id: "project-1",
+    kind: "plans",
+    slug: "roadmap",
+    path: "internal/plans/roadmap.md",
+    round: 1,
+    comments: [openComment],
+    open_count: 1,
+    ...patch,
+  };
+}
+
+function planIndex(): ProjectDocIndexResult {
+  return {
+    project_id: "project-1",
+    generated_at: 1,
+    plans: [summary],
+    by_category: { planning: [summary] },
+    by_repo: { "egregore-lens": [summary] },
+    links: [],
+  };
+}
+
+function renderWiki() {
+  return render(
+    <ProjectWikiSurface
+      chat={null as never}
+      contract={{
+        bus: { publish: vi.fn() },
+        identity: { surfaceId: "project-wiki:test" },
+      } as never}
+      extension={{ id: "lens.projects" } as never}
+      pane={{
+        params: { projectId: "project-1", kind: "plans", slug: "roadmap" },
+      } as never}
+      surface={{ id: "project-wiki" } as never}
+      updateParams={vi.fn()}
+    />,
+  );
+}
+
+describe("ProjectWikiSurface silent-failure surfacing", () => {
+  afterEach(() => {
+    cleanup();
+  });
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.stubGlobal("CSS", {
+      highlights: {
+        delete: vi.fn(),
+        set: vi.fn(),
+      },
+    });
+    indexProjectDocsMock.mockResolvedValue(planIndex());
+    listProjectDocsMock.mockImplementation(async (_projectId: string, kind: string) => ({
+      project_id: "project-1",
+      kind,
+      docs: kind === "plans" ? [summary] : [],
+    }));
+    readProjectDocMock.mockResolvedValue(doc);
+    getProjectPlanCommentsMock.mockResolvedValue(commentsResult());
+    listActionItemsMock.mockResolvedValue({ items: [] });
+    createActionItemMock.mockResolvedValue(undefined);
+    updateActionItemMock.mockResolvedValue(undefined);
+    replyProjectPlanCommentMock.mockResolvedValue(
+      commentsResult({ comments: [{ ...openComment, replies: [] }] }),
+    );
+  });
+
+  it("preserves reply drafts and surfaces failed plan-comment replies", async () => {
+    replyProjectPlanCommentMock.mockRejectedValueOnce(new Error("reply bridge down"));
+
+    renderWiki();
+
+    await screen.findByPlaceholderText("Reply");
+    await waitFor(() => {
+      expect(readProjectDocMock.mock.calls.length).toBeGreaterThanOrEqual(2);
+    });
+    await waitFor(() => {
+      expect(screen.queryByText("Loading document...")).toBeNull();
+    });
+    const replyInput = screen.getByPlaceholderText("Reply");
+    fireEvent.change(replyInput, { target: { value: "Keep this draft" } });
+    fireEvent.click(screen.getByRole("button", { name: /^reply$/i }));
+
+    await waitFor(() => {
+      expect(replyProjectPlanCommentMock).toHaveBeenCalled();
+    });
+    await waitFor(() => {
+      expect(toastMock).toHaveBeenCalledWith({
+        kind: "error",
+        message: "Could not reply to comment. reply bridge down",
+      });
+    });
+    expect((screen.getByPlaceholderText("Reply") as HTMLTextAreaElement).value).toBe(
+      "Keep this draft",
+    );
+    expect(screen.getByText(/Could not reply to comment/)).toBeTruthy();
+    expect(logInteractionMock).toHaveBeenCalledWith(
+      "project-wiki",
+      "comment.reply:error",
+      expect.objectContaining({
+        comment_id: "comment-1",
+        error: "Error: reply bridge down",
+      }),
+    );
+  });
+
+  it("surfaces Action Board sync failures instead of logging only to debug", async () => {
+    listActionItemsMock.mockRejectedValueOnce(new Error("action board down"));
+
+    renderWiki();
+
+    await waitFor(() => {
+      expect(listActionItemsMock).toHaveBeenCalled();
+    });
+    await waitFor(() => {
+      expect(toastMock).toHaveBeenCalledWith({
+        kind: "error",
+        message: "Could not sync plan comments to Action Board. action board down",
+      });
+    });
+    expect(logInteractionMock).toHaveBeenCalledWith(
+      "project-wiki",
+      "plan-comment.action-sync:error",
+      expect.objectContaining({
+        error: "Error: action board down",
+        slug: "roadmap",
+      }),
+    );
+  });
+});

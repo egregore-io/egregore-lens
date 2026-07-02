@@ -1,6 +1,6 @@
 import type { ChatStreamRow, ToolCallChip } from "@/lib/types";
 import type { ChatContract } from "@/ui/workbench/contracts";
-import type { ChatInput, ReadonlyBranchView } from "@/ports";
+import type { ChatInput, ChatRewindSnapshotMeta, ReadonlyBranchView } from "@/ports";
 import { nearestSnapshotForMessage } from "@/ui/features/chat/history/turnBuilder";
 import { requestPaneActivation } from "@/ui/workbench/routing";
 
@@ -28,6 +28,7 @@ export type LensChatViewModel = {
   branchFromMessage(messageOrdinal: number, messageId: string): Promise<void>;
   editMessage(messageOrdinal: number, messageId: string, content: string): Promise<void>;
   inspectAuxiliary(sessionId: string): Promise<void>;
+  listRewindSnapshots(): Promise<ChatRewindSnapshotMeta[]>;
   submit(input: ChatInput): Promise<void> | void;
   submitText(text: string): Promise<void> | void;
   undoFromMessage(messageOrdinal: number): Promise<void>;
@@ -73,6 +74,10 @@ export function chatContractToViewModel(
     inspectAuxiliary: async () => {
       // Open the auxiliary lane on the right.
       requestPaneActivation("aux_lane", { slot: "right" });
+    },
+    listRewindSnapshots: async () => {
+      if (!history.available) return [];
+      return history.listRewindSnapshots();
     },
     submit: contract.core.composer.submit,
     submitText: (text) => contract.core.composer.submit({ text, mode: contract.core.composer.mode }),

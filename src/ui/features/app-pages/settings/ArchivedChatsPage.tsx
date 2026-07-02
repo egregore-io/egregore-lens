@@ -4,6 +4,7 @@ import { Button } from "@/ui/design/primitives";
 import type { ChatMessage, ChatStreamRow } from "@/lib/types";
 import { useSubscribe } from "@/lib/useSubscribe";
 import { useSessionArchivePort } from "@/stores/session/sessionArchive";
+import { surfaceUserActionError } from "@/stores/userActions";
 import { createMockChatPort, type ChatPort, type ProjectMeta, type SessionMeta } from "@/ports";
 import { LensChatHistory, chatPortToContract } from "@/ui/features/chat/lens-copilot";
 
@@ -55,6 +56,13 @@ export function ArchivedChatsPage() {
     }
     if (projectResult.status === "fulfilled") {
       setProjects(projectResult.value);
+    } else {
+      surfaceUserActionError(projectResult.reason, {
+        action: "projects.list",
+        area: "settings.archived",
+        message: "Could not load archived chat projects.",
+        setError,
+      });
     }
     setLoading(false);
   }, [archivePort]);
@@ -187,9 +195,30 @@ export function ArchivedChatsPage() {
         for (const id of targetIds) delete next[id];
         return next;
       });
-      await Promise.all(
+      const results = await Promise.allSettled(
         targets.map((session) => archivePort.deleteSession(session.id)),
       );
+      const failures = results.filter(
+        (result): result is PromiseRejectedResult => result.status === "rejected",
+      );
+      if (failures.length) {
+        surfaceUserActionError(
+          new Error(
+            `${failures.length} of ${targets.length} delete requests failed. ${formatErrorReason(failures[0].reason)}`,
+          ),
+          {
+            action: "delete-all",
+            area: "settings.archived",
+            details: {
+              failed_count: failures.length,
+              target_count: targets.length,
+            },
+            message: "Could not delete all archived chats.",
+            setError,
+          },
+        );
+        await refresh();
+      }
     } catch (e) {
       setError(String(e));
       await refresh();
@@ -488,4 +517,9 @@ function formatArchivedChatDate(ms: number): string {
     hour: "numeric",
     minute: "2-digit",
   }).format(new Date(ms));
+}
+
+function formatErrorReason(error: unknown): string {
+  if (error instanceof Error && error.message) return error.message;
+  return String(error);
 }

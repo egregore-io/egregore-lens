@@ -273,7 +273,7 @@ export function AppHeader() {
               onManage={resetMarketplaceView}
               onNavigate={navigateMarketplace}
               onProfileSelect={(profileId) =>
-                void switchMarketplaceProfile(profileId)
+                void switchMarketplaceProfile(profileId).catch(() => {})
               }
             />
           </div>
@@ -583,4 +583,3 @@ function preferredNumber(
   if (typeof b === "number" && Number.isFinite(b)) return b;
   return null;
 }
-

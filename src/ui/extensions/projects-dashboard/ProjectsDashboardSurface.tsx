@@ -56,6 +56,8 @@ import {
   projectWikiCompositionId,
   type ProjectWikiClosedPayload,
 } from "../project-wiki/projectWikiEvents";
+import { homeDashboardTitle } from "./projectDashboardLabels";
+import { projectsDashboardViewRef } from "./projectsDashboardNavigation";
 import {
   HOME_LAYOUT,
   PROJECT_LAYOUT,
@@ -107,6 +109,12 @@ export function ProjectsDashboardSurface({
       }
     },
     [contract, updateParams],
+  );
+  const openDashboardScope = useCallback(
+    (nextProjectId: string | null | undefined) => {
+      navigation.to(projectsDashboardViewRef(nextProjectId));
+    },
+    [navigation],
   );
   const scope: DashboardScope = projectId
     ? { kind: "project", projectId }
@@ -459,7 +467,7 @@ export function ProjectsDashboardSurface({
             fallbackName={selectedProject?.name ?? "Project"}
             statusDigest={statusDigest}
             onEditConsumed={() => updateSurfaceParams({ edit: "" })}
-            onHome={() => updateSurfaceParams({ projectId: "" })}
+            onHome={() => openDashboardScope(null)}
             onNewSession={startNewSession}
             onOpenCodingMode={openCodingMode}
             onOpenConcierge={openConcierge}
@@ -492,9 +500,7 @@ export function ProjectsDashboardSurface({
           onHeight={(widgetId, height) =>
             updateLayout((current) => setDashboardWidgetHeight(current, widgetId, height))
           }
-          onOpenProject={(nextProjectId) =>
-            updateSurfaceParams({ projectId: nextProjectId })
-          }
+          onOpenProject={openDashboardScope}
           onOpenSession={openSession}
           onReorder={(widgetId, targetId) =>
             updateLayout((current) => moveDashboardWidgetTo(current, widgetId, targetId))
@@ -615,18 +621,10 @@ function HomeHero({
   return (
     <section className="lens-projects-greeting">
       <div className="lens-projects-kicker">Projects</div>
-      <h1 className="lens-projects-title">{greetingForNow()}</h1>
+      <h1 className="lens-projects-title">{homeDashboardTitle()}</h1>
       <p className="lens-projects-subtitle">{digest}</p>
     </section>
   );
-}
-
-function greetingForNow() {
-  const hour = new Date().getHours();
-  if (hour < 5) return "Working late";
-  if (hour < 12) return "Good morning";
-  if (hour < 18) return "Good afternoon";
-  return "Good evening";
 }
 
 function ProjectHero({

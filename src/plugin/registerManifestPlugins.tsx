@@ -1,0 +1,461 @@
+/**
+ * P1-7 — the manifest-fed surface plane.
+ *
+ * Static contributions (surfaces / rail / commands) register into the existing
+ * extension host DIRECTLY FROM the validated manifest, BEFORE any plugin code
+ * loads. Plugin code loads LAZILY: the first render of a declared surface (or
+ * first command run) dynamic-imports the plugin's `ui` entry and calls
+ * `activate(ctx)`; renderers bind to their declared ids and the surface
+ * re-renders bound.
+ *
+ * Gate posture (fail alone + LOUD): a plugin whose manifest fails promotion
+ * never registers; a plugin whose activation throws — or whose binds don't
+ * match its declarations both ways — renders a gate-error panel in its own
+ * surfaces. The kernel and other plugins are untouched.
+ *
+ * dean's B5/B6 fire on this path for free: registration goes through
+ * `registerBundledExtension` (namespace uniqueness) and the per-plugin
+ * capability registries (contribution-id dup-throw).
+ */
+import { useEffect, useSyncExternalStore, type ComponentType } from "react";
+import {
+  registerBundledExtension,
+} from "@/stores/extensions/extensionHost";
+import { useOpenExtensionSurface } from "@/stores/extensions/extensionStore";
+import type {
+  ExtensionRailRenderProps,
+  ExtensionSurfaceRenderProps,
+} from "@/ports/extensions/ExtensionPort";
+import type { PluginStorage } from "./storage";
+import { invokeBackend } from "@/runtime/transports/nativeBackend";
+import { surfaceUserActionError } from "@/stores/userActions/userActionErrors";
+import type {
+  CommandRun,
+  Params,
+  PluginContext,
+  RailRender,
+  SurfaceRender,
+} from "./context";
+import type { LensPlugin } from "./plugin";
+import type { PluginManifest } from "./manifest";
+import { pluginNamespace } from "./manifest";
+import {
+  bundledManifestSource,
+  loadManifests,
+  type LoadedPluginManifest,
+} from "./loadManifests";
+
+// --- plugin code entries (wave-1: build-time glob; wave-2 seam mirrors
+// ManifestSource) ------------------------------------------------------------
+export type PluginEntryLoader = () => Promise<{ default: LensPlugin }>;
+export type PluginEntries = Record<string, PluginEntryLoader>;
+
+export function bundledPluginEntries(): PluginEntries {
+  const modules = import.meta.glob("../../plugins/*/ui/index.tsx") as Record<
+    string,
+    PluginEntryLoader
+  >;
+  const entries: PluginEntries = {};
+  for (const [path, loader] of Object.entries(modules)) {
+    const folder = path.split("/").at(-3);
+    if (folder) entries[folder] = loader;
+  }
+  return entries;
+}
+
+// --- activation state (module store; React reads via useSyncExternalStore) ---
+type Binds = {
+  surfaces: Map<string, SurfaceRender>;
+  rail: Map<string, RailRender>;
+  commands: Map<string, CommandRun>;
+};
+
+type Activation =
+  | { status: "idle" | "loading" }
+  | { status: "ready"; binds: Binds }
+  | { status: "error"; error: string };
+
+const activations = new Map<string, Activation>();
+const listeners = new Set<() => void>();
+
+function setActivation(pluginId: string, next: Activation): void {
+  activations.set(pluginId, next);
+  for (const listener of listeners) listener();
+}
+
+function getActivation(pluginId: string): Activation {
+  return activations.get(pluginId) ?? { status: "idle" };
+}
+
+function subscribeActivation(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => void listeners.delete(listener);
+}
+
+// --- canonical-nav bridge -----------------------------------------------------
+// ctx.nav routes through the SAME open path the rest of the app uses. The
+// opener is a hook, so lazy wrappers (always mounted inside the workbench)
+// keep this bridge fresh; plugin code can only navigate while its UI is live.
+type OpenExtensionSurface = ReturnType<typeof useOpenExtensionSurface>;
+let navBridge: OpenExtensionSurface | null = null;
+
+/** Mounted ONCE by the app inside the workbench provider tree (App.tsx).
+ * Detached/provider-less renders simply have no bridge; plugin nav then
+ * surfaces a loud error instead of crashing the tree. */
+export function PluginNavBridge() {
+  const open = useOpenExtensionSurface();
+  useEffect(() => {
+    navBridge = open;
+    return () => {
+      if (navBridge === open) navBridge = null;
+    };
+  }, [open]);
+  return null;
+}
+
+
+// --- storage (dean's PluginStorage over localStorage, plugin-scoped) ----------
+const PLUGIN_STORAGE_PREFIX = "lens.plugin";
+
+function createPluginStorage(pluginId: string): PluginStorage {
+  const prefix = `${PLUGIN_STORAGE_PREFIX}:${pluginId}:`;
+  const scopedKeys = (): string[] => {
+    const keys: string[] = [];
+    for (let index = 0; index < window.localStorage.length; index += 1) {
+      const key = window.localStorage.key(index);
+      if (key?.startsWith(prefix)) keys.push(key.slice(prefix.length));
+    }
+    return keys;
+  };
+  function get<T>(key: string, fallback?: T): T | undefined {
+    try {
+      const raw = window.localStorage.getItem(prefix + key);
+      if (raw === null) return fallback;
+      return JSON.parse(raw) as T;
+    } catch {
+      return fallback;
+    }
+  }
+  return {
+    has: (key) => window.localStorage.getItem(prefix + key) !== null,
+    get,
+    set: async (key, value) => {
+      window.localStorage.setItem(prefix + key, JSON.stringify(value));
+    },
+    delete: async (key) => {
+      window.localStorage.removeItem(prefix + key);
+    },
+    keys: scopedKeys,
+    clear: async () => {
+      for (const key of scopedKeys()) {
+        window.localStorage.removeItem(prefix + key);
+      }
+    },
+  };
+}
+
+// --- ctx (provisional P1-8 shim) ----------------------------------------------
+// TODO(P1-8/oscar+wren): this is the MINIMAL ctx the surface plane needs to
+// activate plugins. oscar's P1-8 replaces the internals (capability-gated
+// events, chatPlane, sessions) behind the SAME PluginContext type — plugins
+// don't change.
+function buildCtx(manifest: PluginManifest, binds: Binds): PluginContext {
+  const namespace = pluginNamespace(manifest.id);
+  const declaredSurfaces = new Set(
+    (manifest.contributes?.surfaces ?? []).map((surface) => surface.id),
+  );
+  const declaredRail = new Set(
+    (manifest.contributes?.rail ?? []).map((rail) => rail.id),
+  );
+  const declaredCommands = new Set(
+    (manifest.contributes?.commands ?? []).map((command) => command.id),
+  );
+  const bindErrors: string[] = [];
+  const assertDeclared = (plane: string, declared: Set<string>, id: string) => {
+    if (!declared.has(id)) {
+      bindErrors.push(
+        `[plugin-gate] ${manifest.id}: ${plane}.bind(${JSON.stringify(id)})` +
+          ` binds an id not declared in the manifest.` +
+          ` Declare it under contributes.${plane}.`,
+      );
+    }
+  };
+  const ctx: PluginContext & { __bindErrors: string[] } = {
+    manifest,
+    surfaces: {
+      bind: (id, render) => {
+        assertDeclared("surfaces", declaredSurfaces, id);
+        binds.surfaces.set(id, render);
+      },
+    },
+    rail: {
+      bind: (id, render) => {
+        assertDeclared("rail", declaredRail, id);
+        binds.rail.set(id, render);
+      },
+    },
+    commands: {
+      bind: (id, run) => {
+        assertDeclared("commands", declaredCommands, id);
+        binds.commands.set(id, run);
+      },
+    },
+    nav: {
+      openSurface: (id, params) => {
+        if (!navBridge) {
+          surfaceUserActionError(
+            new Error(`nav.openSurface(${id}) before any plugin UI mounted`),
+            {
+              area: "plugins",
+              action: `${manifest.id}:nav`,
+              message: `${manifest.name}: could not open ${id}`,
+            },
+          );
+          return;
+        }
+        navBridge(manifest.id, id, (params ?? {}) as Record<string, unknown>);
+      },
+    },
+    backend: {
+      // Namespace is implicit + unforgeable: the wire is derived HERE from the
+      // manifest id; foreign namespaces are inexpressible.
+      invoke: <T,>(verb: string, args?: object) =>
+        invokeBackend<T>(
+          `${namespace}.${verb}`,
+          (args ?? {}) as Record<string, unknown>,
+        ),
+    },
+    storage: manifest.capabilities?.includes("storage")
+      ? createPluginStorage(manifest.id)
+      : undefined,
+    events: undefined, // P1-8 (wren): capability-gated typed streams
+    fail: (action, error) =>
+      surfaceUserActionError(error, {
+        area: "plugins",
+        action: `${manifest.id}:${action}`,
+        message: `${manifest.name}: ${action} failed`,
+      }),
+    __bindErrors: bindErrors,
+  };
+  return ctx;
+}
+
+async function ensureActivated(
+  manifest: PluginManifest,
+  entries: PluginEntries,
+): Promise<void> {
+  const current = getActivation(manifest.id);
+  if (current.status === "ready" || current.status === "loading") return;
+  setActivation(manifest.id, { status: "loading" });
+  const binds: Binds = {
+    surfaces: new Map(),
+    rail: new Map(),
+    commands: new Map(),
+  };
+  try {
+    const loader = entries[manifest.id];
+    if (!loader) {
+      throw new Error(
+        `[plugin-gate] ${manifest.id}: frontend entry not found.` +
+          ` Add plugins/${manifest.id}/ui/index.tsx with a default LensPlugin export.`,
+      );
+    }
+    const module = await loader();
+    const ctx = buildCtx(manifest, binds);
+    module.default.activate(ctx);
+    const errors = (ctx as PluginContext & { __bindErrors: string[] })
+      .__bindErrors;
+    // Cross-check the other direction: declared surfaces/rail must be bound.
+    for (const surface of manifest.contributes?.surfaces ?? []) {
+      if (!binds.surfaces.has(surface.id)) {
+        errors.push(
+          `[plugin-gate] ${manifest.id}: surface "${surface.id}" is declared` +
+            ` in the manifest but activate() never bound it.` +
+            ` Call ctx.surfaces.bind(${JSON.stringify(surface.id)}, Render).`,
+        );
+      }
+    }
+    for (const rail of manifest.contributes?.rail ?? []) {
+      if (!binds.rail.has(rail.id)) {
+        errors.push(
+          `[plugin-gate] ${manifest.id}: rail "${rail.id}" is declared but` +
+            ` never bound. Call ctx.rail.bind(${JSON.stringify(rail.id)}, Render).`,
+        );
+      }
+    }
+    if (errors.length > 0) throw new Error(errors.join("\n"));
+    setActivation(manifest.id, { status: "ready", binds });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    console.error(`[plugin-gate] ${manifest.id}: activation failed`, error);
+    setActivation(manifest.id, { status: "error", error: message });
+  }
+}
+
+// --- fail-loud panel (invariant #3: surfaced failures, never silent) ----------
+function GateErrorPanel({ pluginId, error }: { pluginId: string; error: string }) {
+  return (
+    <div
+      role="alert"
+      data-testid="plugin-gate-error"
+      style={{
+        margin: 16, padding: "14px 16px", borderRadius: 10,
+        border: "1px solid rgba(217,119,87,.45)",
+        background: "rgba(217,119,87,.08)",
+        color: "#e8926f", fontSize: 12.5, whiteSpace: "pre-wrap",
+        fontFamily: "var(--lens-font-mono, monospace)", overflow: "auto",
+      }}
+    >
+      {`plugin "${pluginId}" failed its gate\n\n${error}`}
+    </div>
+  );
+}
+
+function useActivation(
+  manifest: PluginManifest,
+  entries: PluginEntries,
+): Activation {
+  const activation = useSyncExternalStore(subscribeActivation, () =>
+    getActivation(manifest.id),
+  );
+  useEffect(() => {
+    if (activation.status === "idle") void ensureActivated(manifest, entries);
+  }, [activation.status, manifest, entries]);
+  return activation;
+}
+
+// --- lazy wrappers -------------------------------------------------------------
+function makeLazySurface(
+  manifest: PluginManifest,
+  surfaceId: string,
+  entries: PluginEntries,
+): ComponentType<ExtensionSurfaceRenderProps> {
+  return function ManifestSurface(props: ExtensionSurfaceRenderProps) {
+    const activation = useActivation(manifest, entries);
+    if (activation.status === "error") {
+      return <GateErrorPanel pluginId={manifest.id} error={activation.error} />;
+    }
+    if (activation.status !== "ready") return null;
+    const Render = activation.binds.surfaces.get(surfaceId);
+    if (!Render) return null; // unreachable: unbound-declared fails activation
+    return (
+      <Render
+        params={(props.pane.params ?? {}) as Params}
+        updateParams={(next) =>
+          props.updateParams(next as Record<string, unknown>)
+        }
+      />
+    );
+  };
+}
+
+function makeLazyRail(
+  manifest: PluginManifest,
+  railId: string,
+  entries: PluginEntries,
+): ComponentType<ExtensionRailRenderProps> {
+  return function ManifestRail(_props: ExtensionRailRenderProps) {
+    const activation = useActivation(manifest, entries);
+    if (activation.status === "error") {
+      return <GateErrorPanel pluginId={manifest.id} error={activation.error} />;
+    }
+    if (activation.status !== "ready") return null;
+    const Render = activation.binds.rail.get(railId);
+    if (!Render) return null;
+    return <Render />;
+  };
+}
+
+function PluginGlyph({ className }: { className?: string }) {
+  return <span className={className}>⬡</span>;
+}
+
+// --- the registration pass ------------------------------------------------------
+export type RegisterManifestPluginsResult = {
+  registered: string[];
+  /** Plugins that failed promotion (gate error carried; kernel untouched). */
+  failed: { pluginId: string; error: string }[];
+};
+
+export function registerManifestPlugins(options?: {
+  manifests?: LoadedPluginManifest[];
+  entries?: PluginEntries;
+}): RegisterManifestPluginsResult {
+  const loaded =
+    options?.manifests ?? loadManifests(bundledManifestSource());
+  const entries = options?.entries ?? bundledPluginEntries();
+  const result: RegisterManifestPluginsResult = { registered: [], failed: [] };
+
+  for (const item of loaded) {
+    if (!item.manifest) {
+      console.error(item.error);
+      result.failed.push({ pluginId: item.pluginId, error: item.error ?? "" });
+      continue;
+    }
+    const manifest = item.manifest;
+    try {
+      registerBundledExtension(
+        {
+          id: manifest.id,
+          name: manifest.name,
+          description: manifest.description ?? manifest.name,
+          status: "installed",
+          Icon: PluginGlyph,
+        },
+        (host) => {
+          const surfaces = manifest.contributes?.surfaces ?? [];
+          for (const surface of surfaces) {
+            host.surfaces.register({
+              id: surface.id,
+              label: surface.label,
+              description: manifest.name,
+              listed: surface.listed,
+              preferredSlot: surface.slot,
+              preferredChrome: surface.chrome,
+              regionClaim: surface.regionClaim,
+              companionOf: surface.companionOf,
+              restorableParams: surface.restorableParams,
+              ...(surface.slot === "main"
+                ? { headerInset: surface.headerInset }
+                : {}),
+              Render: makeLazySurface(manifest, surface.id, entries),
+            });
+          }
+          const homeSurface = surfaces[0]?.id;
+          for (const rail of manifest.contributes?.rail ?? []) {
+            host.rail.register({
+              id: rail.id,
+              label: rail.label,
+              surfaceId: homeSurface ?? rail.id,
+              Render: makeLazyRail(manifest, rail.id, entries),
+            });
+          }
+          for (const command of manifest.contributes?.commands ?? []) {
+            host.commands.register({
+              id: command.id,
+              label: command.title ?? command.id,
+              run: async () => {
+                await ensureActivated(manifest, entries);
+                const activation = getActivation(manifest.id);
+                if (activation.status !== "ready") return;
+                await activation.binds.commands.get(command.id)?.();
+              },
+            });
+          }
+        },
+      );
+      result.registered.push(manifest.id);
+    } catch (error) {
+      // B5/B6 gate throws land here: THIS plugin fails alone + loud.
+      const message = error instanceof Error ? error.message : String(error);
+      console.error(message);
+      result.failed.push({ pluginId: manifest.id, error: message });
+    }
+  }
+  return result;
+}
+
+/** Test-only: reset activation state between cases. */
+export function __resetPluginActivations(): void {
+  activations.clear();
+}

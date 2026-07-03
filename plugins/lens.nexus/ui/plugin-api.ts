@@ -36,10 +36,13 @@ export type CommandRun = () => void | Promise<void>;
 export type EventStream = "session" | "turn" | "nav" | "fleet";
 
 export interface PluginStorage {
-  readJson<T>(key: string, fallback: T): T;
-  writeJson(key: string, value: unknown): void;
-  remove(key: string): void;
-  subscribe(key: string, refresh: () => void): Unsubscribe;
+  has(key: string): boolean;
+  get<T = unknown>(key: string): T | undefined;
+  get<T>(key: string, fallback: T): T;
+  set(key: string, value: unknown): Promise<void>;
+  delete(key: string): Promise<void>;
+  keys(): readonly string[];
+  clear(): Promise<void>;
 }
 
 export interface PluginContext {

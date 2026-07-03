@@ -32,25 +32,24 @@ export class NexusUi {
 
   // -- identity (first-boot wizard seam) ------------------------------------
   identityName(): string {
-    return this.ctx.storage.readJson<{ name: string } | null>(
-      IDENTITY_KEY, null,
-    )?.name ?? "operator";
+    return (
+      this.ctx.storage.get<{ name: string } | null>(IDENTITY_KEY, null)?.name ??
+      "operator"
+    );
   }
 
   needsFirstBoot(): boolean {
-    return this.ctx.storage.readJson<{ name: string } | null>(
-      IDENTITY_KEY, null,
-    ) === null;
+    return this.ctx.storage.get<{ name: string } | null>(IDENTITY_KEY, null) === null;
   }
 
   async completeFirstBoot(name: string): Promise<void> {
     // Store first (the identity exists even offline), then register on the
     // bus; a gateway failure surfaces loudly but does not undo the local
     // identity — registration retries on the next send.
-    this.ctx.storage.writeJson(IDENTITY_KEY, { name, registered: false });
+    await this.ctx.storage.set(IDENTITY_KEY, { name, registered: false });
     try {
       await this.ctx.backend.invoke("register", { name });
-      this.ctx.storage.writeJson(IDENTITY_KEY, { name, registered: true });
+      await this.ctx.storage.set(IDENTITY_KEY, { name, registered: true });
     } catch (error) {
       this.ctx.fail("nexus.register", error);
     }

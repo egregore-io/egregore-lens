@@ -6,21 +6,50 @@
   "kernel": ">=1 <2",
   "contributes": {
     "surfaces": [
-      { "id": "nexus", "label": "Nexus", "slot": "main",
-        "chrome": "main", "headerInset": "offset",
-        "restorableParams": ["view"] },
-      { "id": "nexus-conversation", "label": "Nexus", "slot": "main",
-        "chrome": "main", "headerInset": "offset", "listed": false,
-        "restorableParams": ["mode", "target"] },
-      { "id": "nexus-pane", "label": "Nexus", "slot": "right",
-        "chrome": "inspector", "listed": false,
-        "regionClaim": "exclusive", "companionOf": "nexus" }
+      {
+        "id": "nexus",
+        "label": "Nexus",
+        "slot": "main",
+        "chrome": "main",
+        "headerInset": "offset",
+        "restorableParams": [
+          "view"
+        ]
+      },
+      {
+        "id": "nexus-conversation",
+        "label": "Nexus",
+        "slot": "main",
+        "chrome": "main",
+        "headerInset": "offset",
+        "listed": false,
+        "restorableParams": [
+          "mode",
+          "target"
+        ]
+      },
+      {
+        "id": "nexus-pane",
+        "label": "Nexus",
+        "slot": "right",
+        "chrome": "inspector",
+        "listed": false,
+        "regionClaim": "exclusive",
+        "companionOf": "nexus"
+      }
     ],
     "rail": [
-      { "id": "nexus-section", "placement": "section", "label": "Nexus" }
+      {
+        "id": "nexus-section",
+        "placement": "section",
+        "label": "Nexus"
+      }
     ],
     "commands": [
-      { "id": "open-dashboard", "title": "Nexus: Open dashboard" }
+      {
+        "id": "open-dashboard",
+        "title": "Nexus: Open dashboard"
+      }
     ]
   },
   "capabilities": [
@@ -30,12 +59,25 @@
     "sidecar",
     "bus:transport"
   ],
-  "backend": { "kind": "python", "module": "lens_nexus.backend" },
+  "backend": {
+    "kind": "python",
+    "module": "lens_nexus.backend"
+  },
   "sidecars": [
-    { "id": "gateway",
-      "command": ["nexus", "daemon"],
-      "health": { "kind": "http", "url": "/api/v1/capabilities" },
-      "restart": "backoff" }
+    {
+      "id": "gateway",
+      "command": [
+        "nexus",
+        "daemon"
+      ],
+      "health": {
+        "kind": "http",
+        "url": "/api/v1/capabilities"
+      },
+      "restart": "backoff"
+    }
   ],
-  "activation": ["onSurface:nexus", "onRail:nexus-section"]
+  "activation": [
+    "onSurface:nexus"
+  ]
 }

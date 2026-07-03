@@ -9,6 +9,7 @@ import { AuxLaneSmokeHarness } from "@/ui/workbench/AuxLaneSmokeHarness";
 import { TilingSmokeHarness } from "@/ui/workbench/TilingSmokeHarness";
 import { ChatSimHarness } from "@/app/ChatSimHarness";
 import { SessionStoreProvider } from "@/stores/session/sessions";
+import { PluginNavBridge } from "@/plugin/registerManifestPlugins";
 import { WindowStoreProvider } from "@/stores/workbench/windows";
 import { WorkbenchEngineProvider } from "@/stores/workbench/engine";
 import { ControlRequestsHost } from "@/ui/features/chat/ControlRequests";
@@ -75,6 +76,7 @@ export default function App() {
           <SessionStoreProvider>
             <TooltipProvider>
               {nativePaneWindow ? <NativePaneWindow /> : <WorkbenchShell />}
+              <PluginNavBridge />
               <ControlRequestsHost />
               <ToastHost />
             </TooltipProvider>

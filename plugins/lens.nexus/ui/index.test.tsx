@@ -33,11 +33,13 @@ function fakeCtx(overrides: {
     nav: { openSurface: vi.fn() },
     backend: { invoke },
     storage: {
-      readJson: <T,>(key: string, fallback: T): T =>
+      has: (key: string) => kv.has(key),
+      get: <T,>(key: string, fallback?: T): T | undefined =>
         (kv.has(key) ? (kv.get(key) as T) : fallback),
-      writeJson: (key: string, value: unknown) => void kv.set(key, value),
-      remove: (key: string) => void kv.delete(key),
-      subscribe: () => () => {},
+      set: async (key: string, value: unknown) => void kv.set(key, value),
+      delete: async (key: string) => void kv.delete(key),
+      keys: () => [...kv.keys()],
+      clear: async () => kv.clear(),
     },
     events: { on: () => () => {} },
     fail: vi.fn(),

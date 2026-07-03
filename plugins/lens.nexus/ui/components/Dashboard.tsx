@@ -1,9 +1,9 @@
 // The Nexus dashboard — the surface the rail item opens (wire-locked shape:
 // label-led nav tiles, registered notification sources, admin rows, wizard).
-import { useEffect, useReducer } from "react";
+import { useEffect } from "react";
 import type { SurfaceRenderProps } from "../plugin-api";
 import type { NexusUi } from "../runtime";
-import { useNexusSnapshot } from "../hooks";
+import { useIdentityVersion, useNexusSnapshot } from "../hooks";
 import { visibleMembers } from "../model";
 import { AgentsGrid } from "./AgentsGrid";
 import { StatusBanner } from "./StatusBanner";
@@ -12,15 +12,10 @@ import { Wizard } from "./Wizard";
 export function makeDashboard(ui: NexusUi) {
   return function NexusDashboard({ params, updateParams }: SurfaceRenderProps) {
     const snapshot = useNexusSnapshot(ui.store);
+    useIdentityVersion(ui); // re-render when first-boot completes
     useEffect(() => {
       void ui.store.refresh();
     }, []);
-    const [, identityChanged] = useReducer((tick: number) => tick + 1, 0);
-    useEffect(() => {
-      if (snapshot.members.length > 0 && ui.maybeAdoptBusIdentity()) {
-        identityChanged();
-      }
-    }, [snapshot.members]);
 
     const view = typeof params.view === "string" ? params.view : "dashboard";
     const members = visibleMembers(snapshot.members);

@@ -71,7 +71,9 @@ class NexusMember(_Camel):
     tier: str | None = None
     name: str
     session_id: str = Field(alias="sessionId")
-    agent: str
+    # Humans have no harness — agent absent on human rows (Earl registered as
+    # a human via login). Defaults to "human" when kind is human, else "other".
+    agent: str | None = None
     role: str | None = None
     presence: str
     current_work: str | None = Field(default=None, alias="currentWork")
@@ -152,3 +154,13 @@ class NexusObserveEvent(_Camel):
 class NexusObserveTailResult(_Camel):
     events: list[NexusObserveEvent]
     live: bool
+
+
+class NexusLoginArgs(_Camel):
+    name: str
+    password: str
+
+
+class NexusLoginResult(_Camel):
+    ok: bool = True
+    name: str

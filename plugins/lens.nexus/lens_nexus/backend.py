@@ -24,6 +24,8 @@ import httpx
 from lens.plugin import BackendHost, PluginCommandError
 from lens_nexus.observe import ObserveRegistry
 from lens_nexus.schemas import (
+    NexusLoginArgs,
+    NexusLoginResult,
     NexusAgent,
     NexusAgentArgs,
     NexusEmptyArgs,
@@ -139,6 +141,12 @@ class NexusBackend:
         headers = {}
         if cfg.get("bearer"):
             headers["Authorization"] = f"Bearer {cfg['bearer']}"
+        # The web-console session cookie (from nexus.login) carries the
+        # HUMAN identity: attributed posts + the Principal that command
+        # intents (session prompt-inject) REQUIRE.
+        cookie_token = self._host.storage.get("humanCookie")
+        if cookie_token:
+            headers["Cookie"] = f"nexus_human={cookie_token}"
         return (
             httpx.AsyncClient(base_url=url, headers=headers, timeout=_TIMEOUT_S),
             url,
@@ -217,6 +225,8 @@ class NexusBackend:
         for member in members:
             if member.agent_id is None:
                 member.agent_id = f"a_{member.session_id}"
+            if member.agent is None:
+                member.agent = "human" if member.kind == "human" else "other"
         return NexusMembersResult(members=members)
 
     async def agent_show(
@@ -290,6 +300,41 @@ class NexusBackend:
                 f"nexus mcp {tool}: {result['error']}", kind="upstream"
             )
         return result
+
+    async def login(
+        self, body: NexusLoginArgs, app_handle: "AppHandle"
+    ) -> NexusLoginResult:
+        """Web-console login (register-or-login): POST /api/login mints the
+        nexus_human session cookie — the identity for attributed posts AND
+        the Principal command intents require.  wire: nexus.login"""
+        client, url = self._client()
+        try:
+            async with client:
+                response = await client.post(
+                    "/api/login",
+                    json={"name": body.name, "password": body.password},
+                )
+        except httpx.HTTPError as err:
+            raise PluginCommandError(
+                f"nexus gateway unreachable at {url}: {err}", kind="upstream"
+            ) from err
+        if response.status_code == 401:
+            raise PluginCommandError(
+                "login rejected — wrong password for this name", kind="user"
+            )
+        if response.status_code >= 400:
+            raise PluginCommandError(
+                f"login failed ({response.status_code}): {response.text[:150]}",
+                kind="upstream",
+            )
+        token = response.cookies.get("nexus_human")
+        if not token:
+            raise PluginCommandError(
+                "login succeeded but no session cookie returned",
+                kind="upstream",
+            )
+        self._host.storage.set("humanCookie", token)
+        return NexusLoginResult(name=body.name)
 
     async def register(
         self, body: NexusRegisterArgs, app_handle: "AppHandle"
@@ -368,6 +413,7 @@ def register(host: BackendHost) -> None:
     host.command(backend.runtimes)
     host.command(backend.search)
     host.command(backend.register)
+    host.command(backend.login)
     host.command(backend.post)
     host.command(backend.prompt)
     host.command(backend.observe_tail)

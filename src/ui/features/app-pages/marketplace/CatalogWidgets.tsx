@@ -1,11 +1,10 @@
 import type { ReactNode } from "react";
 import {
   Check,
-  Loader2,
   Pencil,
   Trash2,
 } from "lucide-react";
-import { Button, IconButton } from "@/ui/design/primitives";
+import { Button, IconButton, Spinner } from "@/ui/design/primitives";
 import { ConfirmDialog, ListItemRow } from "@/ui/design/patterns";
 import { ProviderLogo } from "@/ui/components/ProviderLogo";
 import type { ActiveProfileResult } from "@/ports";
@@ -70,7 +69,7 @@ export function SectionPlusButton({
       className="lens-market-plus-btn"
     >
       {loading ? (
-        <Loader2 className="lens-market-plus-spinner" />
+        <Spinner className="lens-market-plus-spinner" />
       ) : (
         <span aria-hidden="true">+</span>
       )}
@@ -157,7 +156,7 @@ export function ProfileCatalogRow({
           title={`Delete ${title}`}
         >
           {deleting ? (
-            <Loader2 className="lens-market-catalog-btn-spinner" />
+            <Spinner className="lens-market-catalog-btn-spinner" />
           ) : (
             <Trash2 className="lens-market-catalog-btn-glyph-sm" />
           )}
@@ -194,7 +193,7 @@ export function ProfileCatalogRow({
           title={`Apply ${title}`}
         >
           {selecting ? (
-            <Loader2 className="lens-market-catalog-btn-spinner" />
+            <Spinner className="lens-market-catalog-btn-spinner" />
           ) : (
             <Check className="lens-market-catalog-btn-glyph-sm" />
           )}
@@ -256,7 +255,7 @@ export function ProfileDeleteDialog({
       confirmButtonClassName="lens-market-delete-confirm"
       confirmContent={
         <>
-          {busy ? <Loader2 className="lens-market-header-spinner" /> : null}
+          {busy ? <Spinner className="lens-market-header-spinner" /> : null}
           Delete
         </>
       }

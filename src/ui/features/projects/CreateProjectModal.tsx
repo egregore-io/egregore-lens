@@ -1,6 +1,6 @@
 import { useMemo, useRef, useState } from "react";
-import { Folder, FolderPlus, Loader2, Plus, Trash2 } from "lucide-react";
-import { Button, IconButton, Input, Textarea } from "@/ui/design/primitives";
+import { Folder, FolderPlus, Plus, Trash2 } from "lucide-react";
+import { Button, IconButton, Input, Spinner, Textarea } from "@/ui/design/primitives";
 import { ModalDialog } from "@/ui/design/patterns";
 import { useSessionArchivePort } from "@/stores/session/sessionArchive";
 import { useWindowPort } from "@/stores/workbench/windows";
@@ -93,7 +93,7 @@ export function CreateProjectModal({ close }: OverlayRenderProps<"create-project
           disabled={submitting || !name.trim()}
         >
           {submitting ? (
-            <Loader2 className="lens-create-project-icon-sm lens-projects-spin" />
+            <Spinner size="sm" className="lens-create-project-icon-sm lens-projects-spin" />
           ) : (
             <FolderPlus className="lens-create-project-icon-sm" />
           )}
@@ -184,7 +184,7 @@ export function CreateProjectModal({ close }: OverlayRenderProps<"create-project
                   }}
                 >
                   {pickingFolder ? (
-                    <Loader2 className="lens-create-project-icon-sm lens-projects-spin" />
+                    <Spinner size="sm" className="lens-create-project-icon-sm lens-projects-spin" />
                   ) : (
                     <Plus className="lens-create-project-icon-sm" />
                   )}

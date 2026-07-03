@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState } from "react";
-import { Button } from "@/ui/design/primitives";
+import { Button, Spinner } from "@/ui/design/primitives";
 import { useChatPort } from "@/stores/session/sessions";
 import type { PaneContributionRenderProps } from "@/ui/workbench/protocol";
 import { chatPortToContract } from "./lens-copilot";
@@ -8,7 +8,7 @@ import { useTurnStalled } from "@/stores/session/sessions/runtime/turnStallStore
 import { ChatStatusPill, computeChatStatus } from "./ChatStatusPill";
 import { useConciergeWikiMarkdown } from "./conciergeWikiLinks";
 import { Composer } from "./composer/Composer";
-import { ArrowDown, ArrowUp, Bot, Eye, Loader2 } from "lucide-react";
+import { ArrowDown, ArrowUp, Bot, Eye } from "lucide-react";
 import { requestPaneActivation } from "@/ui/workbench/routing";
 import { scaffoldDisplayName, visibleScaffoldNames } from "./scaffoldNames";
 import { useNavigation } from "@/stores/workbench/navigation/NavigationProvider";
@@ -115,7 +115,7 @@ export function ChatSurface({
           {chatHydrationStatus === "pact" && !isEmptyDraft ? (
             <div className="lens-chat-shell-hydration-layer">
               <div className="lens-chat-shell-hydration-pill u-row u-gap-2">
-                <Loader2 className="lens-chat-shell-hydration-spinner" />
+                <Spinner className="lens-chat-shell-hydration-spinner" />
                 <span>Hydrating from PACT</span>
               </div>
             </div>

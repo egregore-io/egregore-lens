@@ -8,7 +8,6 @@ import {
 import {
   ArrowUpRight,
   GripHorizontal,
-  Loader2,
   Maximize2,
   MessageSquare,
   Minimize2,
@@ -18,7 +17,7 @@ import {
   Square,
   X,
 } from "lucide-react";
-import { IconButton } from "@/ui/design/primitives";
+import { IconButton, Spinner } from "@/ui/design/primitives";
 import { useLensRuntime } from "@/runtime";
 import type { SessionMeta } from "@/ports";
 import { useChatPort } from "@/stores/session/sessions";
@@ -197,7 +196,7 @@ export function FloatingChatWindow({
           </div>
         </div>
         {chat.sessionId === active.id && chat.inFlight ? (
-          <Loader2 className="lens-running-indicator lens-chat-shell-icon-sm" />
+          <Spinner className="lens-running-indicator lens-chat-shell-icon-sm" />
         ) : null}
         <IconButton
           type="button"

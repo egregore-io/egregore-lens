@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { ArchiveRestore, ChevronDown, Loader2, Trash2 } from "lucide-react";
-import { Button } from "@/ui/design/primitives";
+import { ArchiveRestore, ChevronDown, Trash2 } from "lucide-react";
+import { Button, Spinner } from "@/ui/design/primitives";
 import {
   AsyncListBoundary,
   ClickableRow,
@@ -261,7 +261,7 @@ export function ArchivedChatsPage() {
             onClick={() => setDeleteConfirm({ kind: "all" })}
           >
             {deletingAll ? (
-              <Loader2 className="lens-settings-spin-md" />
+              <Spinner size="sm" className="lens-settings-spin-md" />
             ) : (
               <Trash2 className="lens-settings-glyph-md" />
             )}
@@ -281,7 +281,7 @@ export function ArchivedChatsPage() {
           isEmpty={archivedSessions.length === 0}
           loadingFallback={
             <div className="lens-settings-state-row">
-              <Loader2 className="lens-settings-spin-lg" />
+              <Spinner size="lg" className="lens-settings-spin-lg" />
               Loading archived chats
             </div>
           }
@@ -332,7 +332,7 @@ export function ArchivedChatsPage() {
                         }}
                       >
                         {busy ? (
-                          <Loader2 className="lens-settings-spin-sm" />
+                          <Spinner size="sm" className="lens-settings-spin-sm" />
                         ) : (
                           <ArchiveRestore className="lens-settings-glyph-sm" />
                         )}
@@ -431,7 +431,7 @@ function ArchivedChatTranscript({
 
         {loading ? (
           <div className="u-row u-gap-2 lens-settings-empty-row">
-            <Loader2 className="lens-settings-spin-lg" />
+            <Spinner size="lg" className="lens-settings-spin-lg" />
             Loading transcript
           </div>
         ) : null}
@@ -490,7 +490,7 @@ function ArchivedChatsDeleteDialog({
       confirmButtonClassName="lens-settings-delete-btn"
       confirmContent={
         <>
-          {busy ? <Loader2 className="lens-settings-spin-md" /> : null}
+          {busy ? <Spinner size="sm" className="lens-settings-spin-md" /> : null}
           Delete
         </>
       }

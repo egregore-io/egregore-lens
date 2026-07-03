@@ -4,7 +4,6 @@ import {
   ChevronRight,
   FileText,
   Forward,
-  Loader2,
   MoreHorizontal,
   Square,
   Terminal,
@@ -14,6 +13,7 @@ import { cn } from "@/lib/utils";
 import {
   Button,
   IconButton,
+  Spinner,
 } from "@/ui/design/primitives";
 import { PretextText } from "@/ui/components/PretextText";
 import type { FileBlock, FileManagerState, ToolCallChip } from "@/lib/types";
@@ -451,7 +451,7 @@ function AuxIcon({ state }: { state: PrimaryKind }) {
   if (state === "queued") return <Forward className={cls} />;
   if (state === "terminal") return <Terminal className={cls} />;
   if (state === "changes" || state === "files") return <FileText className={cls} />;
-  if (state === "working") return <Loader2 className={cn(cls, "lens-composer-spin")} />;
+  if (state === "working") return <Spinner className={cn(cls, "lens-composer-spin")} />;
   return <ChevronRight className={cls} />;
 }
 
@@ -477,7 +477,7 @@ function AuxDetails({
               className="lens-composer-auxbar-terminal u-row"
               title={terminalLabel(terminal)}
             >
-              <Loader2 className="lens-composer-icon-sm lens-composer-muted lens-composer-spin u-shrink-0" />
+              <Spinner size="sm" className="lens-composer-icon-sm lens-composer-muted lens-composer-spin u-shrink-0" />
               <span className="u-truncate">{terminalLabel(terminal)}</span>
             </div>
           ))}

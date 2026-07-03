@@ -3,8 +3,8 @@ import {
   chatItemAuthorFromMetadata,
 } from "./ChatMessageItem";
 import { memo, useState, type ReactNode } from "react";
-import { Check, Copy, Loader2, Pencil, Undo2 } from "lucide-react";
-import { IconButton } from "@/ui/design/primitives";
+import { Check, Copy, Pencil, Undo2 } from "lucide-react";
+import { IconButton, Spinner } from "@/ui/design/primitives";
 import type { ChatKind, ChatRenderKind, ChatXmlKind } from "@/lib/types";
 import {
   getSpecialChatRowRenderer,
@@ -452,7 +452,7 @@ function TurnActionRow({
           onClick={() => run("undo", onUndo)}
         >
           {busyAction === "undo" ? (
-            <Loader2 className="lens-chat-action-icon lens-chat-spin" />
+            <Spinner className="lens-chat-action-icon lens-chat-spin" />
           ) : (
             <Undo2 className="lens-chat-action-icon" />
           )}
@@ -465,7 +465,7 @@ function TurnActionRow({
           onClick={() => run("edit", onEdit)}
         >
           {busyAction === "edit" ? (
-            <Loader2 className="lens-chat-action-icon lens-chat-spin" />
+            <Spinner className="lens-chat-action-icon lens-chat-spin" />
           ) : (
             <Pencil className="lens-chat-action-icon" />
           )}
@@ -483,7 +483,7 @@ function TurnActionRow({
           onClick={() => run("branch", onBranch)}
         >
           {busyAction === "branch" ? (
-            <Loader2 className="lens-chat-action-icon lens-chat-spin" />
+            <Spinner className="lens-chat-action-icon lens-chat-spin" />
           ) : (
             <ForkSigil className="lens-chat-action-icon" />
           )}

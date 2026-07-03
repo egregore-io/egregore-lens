@@ -11,7 +11,6 @@ import {
   Check,
   ChevronDown,
   Circle,
-  Loader2,
   Pin,
   Plus,
   X,
@@ -27,6 +26,7 @@ import {
   IconButton,
   SkeletonList,
   Textarea,
+  Spinner,
 } from "@/ui/design/primitives";
 import {
   useScaffoldPortForSurface,
@@ -335,7 +335,7 @@ function AddTaskModal({
             size="sm"
             className="lens-scaffold-task-modal-btn-add"
           >
-            {busy ? <Loader2 className="lens-scaffold-spin" /> : <Plus className="lens-scaffold-glyph-xs" />}
+            {busy ? <Spinner className="lens-scaffold-spin" /> : <Plus className="lens-scaffold-glyph-xs" />}
             <span>{busy ? "Adding" : "Add"}</span>
           </Button>
         </>
@@ -433,8 +433,8 @@ function StatusIcon({
   status: TaskStatus;
   busy: boolean;
 }) {
-  if (busy) return <Loader2 className="lens-scaffold-task-status-icon" data-spinning="true" />;
+  if (busy) return <Spinner className="lens-scaffold-task-status-icon" />;
   if (status === "completed") return <Check className="lens-scaffold-task-status-icon" />;
-  if (status === "in_progress") return <Loader2 className="lens-scaffold-task-status-icon" data-spinning="true" />;
+  if (status === "in_progress") return <Spinner className="lens-scaffold-task-status-icon" />;
   return <Circle className="lens-scaffold-task-status-icon" />;
 }

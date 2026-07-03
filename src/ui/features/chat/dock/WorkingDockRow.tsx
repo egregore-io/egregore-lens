@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Loader2 } from "lucide-react";
+import { Spinner } from "@/ui/design/primitives";
 import { ChatDockRow, type ChatDockEntryProps } from "./ChatDock";
 import { useChatPort } from "@/stores/session/sessions";
 
@@ -14,7 +14,7 @@ export function WorkingDockRow({ dismiss }: ChatDockEntryProps) {
   if (!inFlight) return null;
   return (
     <ChatDockRow
-      icon={<Loader2 className="lens-dock-icon lens-dock-spin" />}
+      icon={<Spinner className="lens-dock-icon lens-dock-spin" />}
       onDismiss={dismiss}
     >
       <span>Working for {formatElapsed(elapsed)}</span>

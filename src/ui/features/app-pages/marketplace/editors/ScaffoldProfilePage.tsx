@@ -4,7 +4,6 @@ import {
 } from "react";
 import {
   ChevronRight,
-  Loader2,
   Search,
   Trash2,
   Wrench,
@@ -13,6 +12,7 @@ import {
   Button,
   Input,
   Textarea,
+  Spinner,
 } from "@/ui/design/primitives";
 import type { ScaffoldInfo } from "@/lib/types";
 import type {
@@ -122,7 +122,7 @@ export function ScaffoldProfilePage({
             title="Delete this scaffold profile"
           >
             {savingId === bundle.id ? (
-              <Loader2 className="lens-market-header-action-icon" style={{ animation: "lens-spinner-rotate 1s linear infinite" }} />
+              <Spinner className="lens-market-header-action-icon" />
             ) : (
               <Trash2 className="lens-market-header-action-icon" />
             )}
@@ -146,7 +146,7 @@ export function ScaffoldProfilePage({
             onClick={() => saveProfilePatch({ name: profileName })}
           >
             {savingId === bundle.id ? (
-              <Loader2 className="lens-market-header-spinner" />
+              <Spinner className="lens-market-header-spinner" />
             ) : null}
             Save profile
           </Button>
@@ -178,7 +178,7 @@ export function ScaffoldProfilePage({
             onClick={() => saveProfilePatch({})}
           >
             {savingId === bundle.id ? (
-              <Loader2 className="lens-market-header-spinner" />
+              <Spinner className="lens-market-header-spinner" />
             ) : null}
             Save instructions
           </Button>

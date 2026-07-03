@@ -6,7 +6,6 @@ import {
   Boxes,
   Check,
   CircleAlert,
-  Loader2,
   Plus,
   Save,
   Trash2,
@@ -17,6 +16,7 @@ import {
   Select,
   SkeletonList,
   Textarea,
+  Spinner,
 } from "@/ui/design/primitives";
 import { AsyncListBoundary, ConfirmDialog, EmptyState } from "@/ui/design/patterns";
 import { useSubscribe } from "@/lib/useSubscribe";
@@ -434,7 +434,7 @@ function AgentBuilder({
   if (loading || !draft) {
     return (
       <div className="lens-page-loading-fill">
-        <Loader2 className="lens-agents-spin" style={{ width: 16, height: 16 }} />
+        <Spinner className="lens-agents-spin" />
         Loading agent
       </div>
     );
@@ -493,7 +493,7 @@ function AgentBuilder({
                 disabled={saving}
                 onClick={() => void saveCurrent()}
               >
-                {saving ? <Loader2 className="lens-agents-spin" style={{ width: 16, height: 16 }} /> : <Save style={{ width: 16, height: 16 }} />}
+                {saving ? <Spinner className="lens-agents-spin" /> : <Save style={{ width: 16, height: 16 }} />}
                 Save
               </Button>
             </div>

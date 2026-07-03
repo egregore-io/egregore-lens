@@ -1,5 +1,5 @@
-import { Loader2 } from "lucide-react";
 import { ConfirmDialog } from "@/ui/design/patterns";
+import { Spinner } from "@/ui/design/primitives";
 
 export function AgentProfileDeleteDialog({
   busy,
@@ -31,7 +31,7 @@ export function AgentProfileDeleteDialog({
       confirmButtonClassName="lens-settings-delete-btn"
       confirmContent={
         <>
-          {busy ? <Loader2 className="lens-settings-spin-md" /> : null}
+          {busy ? <Spinner size="sm" className="lens-settings-spin-md" /> : null}
           Delete
         </>
       }

@@ -1,7 +1,6 @@
 import {
   BookOpen,
   Code2,
-  Loader2,
   Save,
   X,
 } from "lucide-react";
@@ -19,7 +18,7 @@ import type {
   ShellState,
   WorkspaceFileReadResult,
 } from "@/lib/types";
-import { Button } from "@/ui/design/primitives";
+import { Button, Spinner } from "@/ui/design/primitives";
 import {
   CodeMirrorViewer,
   createExtensionStorage,
@@ -867,7 +866,7 @@ export function ProjectCodingSurface({
               onClick={() => void save()}
             >
               {saving ? (
-                <Loader2 className="lens-projects-button-icon lens-projects-spin" />
+                <Spinner className="lens-projects-button-icon lens-projects-spin" />
               ) : (
                 <Save className="lens-projects-button-icon" />
               )}

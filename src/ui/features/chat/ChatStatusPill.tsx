@@ -1,4 +1,4 @@
-import { Loader2 } from "lucide-react";
+import { Spinner } from "@/ui/design/primitives";
 
 // The bottom status-bar pill: a dot (or spinner) + a one-word status. Pure and
 // presentational so it renders without the chat port — `computeChatStatus` is the
@@ -41,7 +41,7 @@ export function ChatStatusPill({
   return (
     <span className="lens-chat-shell-status-cluster u-row">
       {inFlight && !stalled ? (
-        <Loader2 className="lens-running-indicator lens-chat-shell-status-spinner" />
+        <Spinner className="lens-running-indicator lens-chat-shell-status-spinner" />
       ) : (
         <span className="lens-chat-shell-status-dot" data-tone={tone} />
       )}

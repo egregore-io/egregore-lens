@@ -325,8 +325,8 @@
     display: inline-block;
     width: 14px;
     height: 14px;
-    border: 1.5px solid var(--lens-border-strong);
-    border-top-color: var(--lens-text-primary);
+    border: 1.5px solid color-mix(in srgb, currentColor 28%, transparent);
+    border-top-color: currentColor;
     border-radius: var(--lens-radius-full);
     animation: lens-spinner-rotate 700ms linear infinite;
   }

@@ -1,0 +1,22 @@
+{
+  "name": "invalid-main-missing-header-inset",
+  "folder": "lens.badmain",
+  "valid": false,
+  "errorContains": [
+    "[plugin-gate] lens.badmain",
+    "contributes.surfaces[0]",
+    "without headerInset",
+    "Add \"headerInset\": \"offset\" | \"under\""
+  ],
+  "raw": {
+    "id": "lens.badmain",
+    "name": "Bad main",
+    "version": "0.1.0",
+    "contributes": {
+      "surfaces": [
+        { "id": "home", "label": "Home", "slot": "main", "chrome": "main" }
+      ]
+    },
+    "capabilities": []
+  }
+}

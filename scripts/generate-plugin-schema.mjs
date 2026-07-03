@@ -1,0 +1,1055 @@
+#!/usr/bin/env node
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const repoRoot = path.resolve(__dirname, "..");
+const schemaPath = path.join(
+  repoRoot,
+  "src/plugin/schema/lens-plugin-manifest.v1.schema.json",
+);
+const gatePath = path.join(
+  repoRoot,
+  "src/plugin/schema/lens-plugin-gate.v1.json",
+);
+const tsOut = path.join(repoRoot, "src/plugin/schema/generated.ts");
+const pyOut = path.join(
+  repoRoot,
+  "src-tauri/src-python/lens/plugin/generated_schema.py",
+);
+
+const schema = JSON.parse(fs.readFileSync(schemaPath, "utf8"));
+const gate = JSON.parse(fs.readFileSync(gatePath, "utf8"));
+const defs = schema.$defs;
+
+const json = (value) => JSON.stringify(value, null, 2);
+const q = (value) => JSON.stringify(value);
+
+function enumValues(name) {
+  return defs[name].enum;
+}
+
+function fieldNames(defOrSchema) {
+  return Object.keys(defOrSchema.properties ?? {});
+}
+
+const context = {
+  capabilities: enumValues("fixedCapability"),
+  pluginIdPattern: defs.pluginId.pattern,
+  pluginOpenCapPattern: defs.pluginOpenCapability.pattern,
+  slots: enumValues("slot"),
+  chromes: enumValues("chrome"),
+  headerInsets: enumValues("headerInset"),
+  regionClaims: enumValues("regionClaim"),
+  restartPolicies: defs.sidecar.properties.restart.enum,
+  topFields: fieldNames(schema),
+  contributesFields: fieldNames(defs.contributes),
+  surfaceFields: fieldNames(defs.surface),
+  railFields: fieldNames(defs.rail),
+  commandFields: fieldNames(defs.command),
+  agentToolFields: fieldNames(defs.agentTool),
+  backendPythonFields: fieldNames(defs.backend.oneOf[0]),
+  backendProcessFields: fieldNames(defs.backend.oneOf[1]),
+  sidecarFields: fieldNames(defs.sidecar),
+  healthFields: fieldNames(defs.health),
+  frontendFields: fieldNames(schema.properties.frontend),
+  fixes: gate.fixes,
+};
+
+function renderTs(c) {
+  return `/* Generated from src/plugin/schema/lens-plugin-manifest.v1.schema.json.
+ * Do not edit by hand. Run: node scripts/generate-plugin-schema.mjs
+ */
+
+export const PLUGIN_ID_PATTERN_SOURCE = ${q(c.pluginIdPattern)};
+export const PLUGIN_OPEN_CAP_PATTERN_SOURCE = ${q(c.pluginOpenCapPattern)};
+export const PLUGIN_ID_PATTERN = new RegExp(PLUGIN_ID_PATTERN_SOURCE);
+export const PLUGIN_OPEN_CAP_PATTERN = new RegExp(PLUGIN_OPEN_CAP_PATTERN_SOURCE);
+
+export const PLUGIN_CAPABILITIES = ${json(c.capabilities)} as const;
+export const PLUGIN_SLOTS = ${json(c.slots)} as const;
+export const PLUGIN_CHROMES = ${json(c.chromes)} as const;
+export const SURFACE_HEADER_INSETS = ${json(c.headerInsets)} as const;
+export const REGION_CLAIMS = ${json(c.regionClaims)} as const;
+export const SIDECAR_RESTART_POLICIES = ${json(c.restartPolicies)} as const;
+
+const TOP_LEVEL_FIELDS = ${json(c.topFields)} as const;
+const CONTRIBUTES_FIELDS = ${json(c.contributesFields)} as const;
+const SURFACE_FIELDS = ${json(c.surfaceFields)} as const;
+const RAIL_FIELDS = ${json(c.railFields)} as const;
+const COMMAND_FIELDS = ${json(c.commandFields)} as const;
+const AGENT_TOOL_FIELDS = ${json(c.agentToolFields)} as const;
+const BACKEND_PYTHON_FIELDS = ${json(c.backendPythonFields)} as const;
+const BACKEND_PROCESS_FIELDS = ${json(c.backendProcessFields)} as const;
+const SIDECAR_FIELDS = ${json(c.sidecarFields)} as const;
+const HEALTH_FIELDS = ${json(c.healthFields)} as const;
+const FRONTEND_FIELDS = ${json(c.frontendFields)} as const;
+
+const GATE_FIXES = ${json(c.fixes)} as const;
+
+export type FixedCapability = (typeof PLUGIN_CAPABILITIES)[number];
+export type Capability = FixedCapability | \`plugin:\${string}:open\`;
+export type PluginId = string;
+export type PluginSlot = (typeof PLUGIN_SLOTS)[number];
+export type PluginChrome = (typeof PLUGIN_CHROMES)[number];
+export type SurfaceHeaderInset = (typeof SURFACE_HEADER_INSETS)[number];
+export type RegionClaim = (typeof REGION_CLAIMS)[number];
+export type ActivationEvent =
+  | \`onSurface:\${string}\`
+  | \`onRail:\${string}\`
+  | "onBoot:sidecars"
+  | "onBoot:backend";
+
+export interface PluginRailContribution {
+  id: string;
+  placement: "section";
+  label: string;
+}
+
+export interface PluginCommandContribution {
+  id: string;
+  title: string;
+}
+
+export interface PluginAgentToolContribution {
+  id: string;
+  description?: string;
+}
+
+export interface PluginSettingContribution {
+  id: string;
+}
+
+interface PluginSurfaceContributionBase {
+  id: string;
+  label: string;
+  chrome: PluginChrome;
+  restorableParams?: readonly string[];
+  listed?: boolean;
+  regionClaim?: RegionClaim;
+  companionOf?: string;
+}
+
+export interface MainPluginSurfaceContribution
+  extends PluginSurfaceContributionBase {
+  slot: "main";
+  headerInset: SurfaceHeaderInset;
+}
+
+export interface OtherPluginSurfaceContribution
+  extends PluginSurfaceContributionBase {
+  slot: "left" | "right" | "bottom";
+  headerInset?: never;
+}
+
+export type PluginSurfaceContribution =
+  | MainPluginSurfaceContribution
+  | OtherPluginSurfaceContribution;
+
+export interface PluginContributes {
+  surfaces?: readonly PluginSurfaceContribution[];
+  rail?: readonly PluginRailContribution[];
+  commands?: readonly PluginCommandContribution[];
+  agentTools?: readonly PluginAgentToolContribution[];
+  settings?: readonly PluginSettingContribution[];
+}
+
+export type SidecarRestartPolicy = (typeof SIDECAR_RESTART_POLICIES)[number];
+
+export interface SidecarHealthCheck {
+  kind: "http";
+  url: string;
+}
+
+export interface PluginSidecarDeclaration {
+  id: string;
+  command: readonly string[];
+  health: SidecarHealthCheck;
+  restart: SidecarRestartPolicy;
+  env?: Record<string, string>;
+}
+
+export type PluginBackendDeclaration =
+  | { kind: "python"; module: string }
+  | { kind: "process"; command: readonly string[] };
+
+export interface RawPluginManifest {
+  id: string;
+  name: string;
+  version: string;
+  description?: string;
+  kernel?: string;
+  contributes?: {
+    surfaces?: Array<
+      Omit<PluginSurfaceContributionBase, "id"> & {
+        id: string;
+        slot: PluginSlot;
+        headerInset?: SurfaceHeaderInset;
+      }
+    >;
+    rail?: Array<{ id: string; placement?: string; label?: string }>;
+    commands?: Array<{ id: string; title?: string }>;
+    agentTools?: PluginAgentToolContribution[];
+    settings?: PluginSettingContribution[];
+  };
+  capabilities?: string[];
+  frontend?: { entry: string };
+  backend?: { kind: string; module?: string; command?: string[] };
+  sidecars?: Array<{
+    id: string;
+    command: string[];
+    health?: { kind: string; url: string };
+    restart?: string;
+    env?: Record<string, string>;
+  }>;
+  activation?: string[];
+}
+
+export interface PluginManifest {
+  readonly id: PluginId;
+  readonly name: string;
+  readonly version: string;
+  readonly description?: string;
+  readonly kernel?: string;
+  readonly contributes: Readonly<PluginContributes>;
+  readonly capabilities: readonly Capability[];
+  readonly frontend?: { entry: string };
+  readonly backend?: PluginBackendDeclaration;
+  readonly sidecars?: readonly PluginSidecarDeclaration[];
+  readonly activation?: readonly ActivationEvent[];
+}
+
+export type PluginGateViolation = {
+  pluginId: string;
+  locus: string;
+  violation: string;
+  fix: string;
+};
+
+export type PluginManifestValidationResult =
+  | { manifest: PluginManifest; error: null }
+  | { manifest: null; error: PluginGateViolation };
+
+export function pluginNamespace(id: PluginId): string {
+  const seg = id.split(".").pop();
+  if (!seg) throw new Error(\`plugin id \${id} has no namespace segment\`);
+  return seg;
+}
+
+export function isFixedCapability(value: string): value is FixedCapability {
+  return (PLUGIN_CAPABILITIES as readonly string[]).includes(value);
+}
+
+export function isPluginOpenCapability(value: string): boolean {
+  return PLUGIN_OPEN_CAP_PATTERN.test(value);
+}
+
+export function isCapability(value: string): value is Capability {
+  return isFixedCapability(value) || isPluginOpenCapability(value);
+}
+
+export function formatPluginGateError(error: PluginGateViolation): string {
+  return \`[plugin-gate] \${error.pluginId}: \${error.locus} \${error.violation}. \${error.fix}.\`;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function stringValue(value: unknown): string | null {
+  return typeof value === "string" && value.length > 0 ? value : null;
+}
+
+function stringArray(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((item) => typeof item === "string");
+}
+
+function firstExtraKey(
+  value: Record<string, unknown>,
+  allowed: readonly string[],
+): string | null {
+  for (const key of Object.keys(value)) {
+    if (!allowed.includes(key)) return key;
+  }
+  return null;
+}
+
+function hasOnlyStringValues(value: Record<string, unknown>): boolean {
+  return Object.values(value).every((item) => typeof item === "string");
+}
+
+function fix<K extends keyof typeof GATE_FIXES>(key: K): (typeof GATE_FIXES)[K] {
+  return GATE_FIXES[key];
+}
+
+function gate(
+  pluginId: string,
+  locus: string,
+  violation: string,
+  exactFix: string,
+): PluginGateViolation {
+  return { pluginId, locus, violation, fix: exactFix };
+}
+
+function fail(
+  pluginId: string,
+  locus: string,
+  key: keyof typeof GATE_FIXES,
+  violation?: string,
+  exactFix?: string,
+): PluginManifestValidationResult {
+  const entry = fix(key);
+  const defaultViolation =
+    "violation" in entry ? entry.violation : "violated plugin contract";
+  return {
+    manifest: null,
+    error: gate(
+      pluginId,
+      locus,
+      violation ?? defaultViolation,
+      exactFix ?? entry.fix,
+    ),
+  };
+}
+
+function promoted(raw: Record<string, unknown>): PluginManifestValidationResult {
+  return { manifest: raw as unknown as PluginManifest, error: null };
+}
+
+export function validateRawPluginManifest(
+  folder: string,
+  raw: unknown,
+): PluginManifestValidationResult {
+  if (!isRecord(raw)) {
+    return fail(folder, "lens-plugin.json", "manifestObject");
+  }
+  const topExtra = firstExtraKey(raw, TOP_LEVEL_FIELDS);
+  if (topExtra) {
+    return fail(folder, \`lens-plugin.json#\${topExtra}\`, "extraField");
+  }
+
+  const id = stringValue(raw.id);
+  if (!id || !PLUGIN_ID_PATTERN.test(id)) {
+    return fail(
+      folder,
+      "lens-plugin.json#id",
+      "idInvalid",
+      \`"\${String(raw.id)}" is not a valid plugin id\`,
+    );
+  }
+  if (id !== folder) {
+    return fail(
+      folder,
+      "lens-plugin.json#id",
+      "folderMismatch",
+      \`plugin folder "\${folder}" must match the manifest id "\${id}"\`,
+      \`Rename the folder to "\${id}"\`,
+    );
+  }
+  if (!stringValue(raw.name)) {
+    return fail(folder, "lens-plugin.json#name", "nameMissing");
+  }
+  if (!stringValue(raw.version)) {
+    return fail(folder, "lens-plugin.json#version", "versionMissing");
+  }
+
+  const capabilities = raw.capabilities ?? [];
+  if (!Array.isArray(capabilities)) {
+    return fail(folder, "lens-plugin.json#capabilities", "capabilitiesArray");
+  }
+  for (const capability of capabilities) {
+    if (typeof capability !== "string" || !isCapability(capability)) {
+      return fail(
+        folder,
+        "lens-plugin.json#capabilities",
+        "unknownCapability",
+        \`unknown capability "\${String(capability)}"\`,
+      );
+    }
+  }
+
+  if (raw.contributes !== undefined) {
+    if (!isRecord(raw.contributes)) {
+      return fail(folder, "lens-plugin.json#contributes", "contributesObject");
+    }
+    const extra = firstExtraKey(raw.contributes, CONTRIBUTES_FIELDS);
+    if (extra) {
+      return fail(folder, \`lens-plugin.json#contributes.\${extra}\`, "extraField");
+    }
+    for (const plane of CONTRIBUTES_FIELDS) {
+      const value = raw.contributes[plane];
+      if (value !== undefined && !Array.isArray(value)) {
+        return fail(
+          folder,
+          \`lens-plugin.json#contributes.\${plane}\`,
+          "contributionArray",
+          \`contributes.\${plane} must be an array\`,
+        );
+      }
+    }
+
+    const surfaces = raw.contributes.surfaces ?? [];
+    const seenSurfaceIds = new Set<string>();
+    for (const [index, surface] of (surfaces as unknown[]).entries()) {
+      const locus = \`lens-plugin.json#contributes.surfaces[\${index}]\`;
+      if (!isRecord(surface)) return fail(folder, locus, "surfaceObject");
+      const extra = firstExtraKey(surface, SURFACE_FIELDS);
+      if (extra) return fail(folder, \`\${locus}.\${extra}\`, "extraField");
+      const surfaceId = stringValue(surface.id);
+      if (!surfaceId) return fail(folder, locus, "surfaceIdMissing");
+      if (seenSurfaceIds.has(surfaceId)) {
+        return fail(
+          folder,
+          locus,
+          "surfaceDuplicateId",
+          \`duplicate surface id "\${surfaceId}"\`,
+        );
+      }
+      seenSurfaceIds.add(surfaceId);
+      const slot = surface.slot;
+      if (typeof slot !== "string" || !PLUGIN_SLOTS.includes(slot as PluginSlot)) {
+        return fail(
+          folder,
+          \`\${locus}.slot\`,
+          "surfaceSlotInvalid",
+          \`slot "\${String(slot)}" is not valid\`,
+        );
+      }
+      const headerInset = surface.headerInset;
+      if (
+        slot === "main" &&
+        headerInset !== "offset" &&
+        headerInset !== "under"
+      ) {
+        return fail(
+          folder,
+          locus,
+          "surfaceMainHeaderInset",
+          \`surface "\${surfaceId}" declares slot "main" without headerInset\`,
+        );
+      }
+      if (slot !== "main" && headerInset !== undefined) {
+        return fail(folder, locus, "surfaceNonMainHeaderInset");
+      }
+      if (!stringValue(surface.label)) {
+        return fail(folder, locus, "surfaceLabelMissing");
+      }
+      if (
+        typeof surface.chrome !== "string" ||
+        !PLUGIN_CHROMES.includes(surface.chrome as PluginChrome)
+      ) {
+        return fail(
+          folder,
+          \`\${locus}.chrome\`,
+          "surfaceChromeInvalid",
+          \`chrome "\${String(surface.chrome)}" is not valid\`,
+        );
+      }
+      if (
+        surface.regionClaim !== undefined &&
+        (typeof surface.regionClaim !== "string" ||
+          !REGION_CLAIMS.includes(surface.regionClaim as RegionClaim))
+      ) {
+        return fail(folder, \`\${locus}.regionClaim\`, "surfaceRegionClaimInvalid");
+      }
+      if (surface.listed !== undefined && typeof surface.listed !== "boolean") {
+        return fail(folder, \`\${locus}.listed\`, "surfaceListedInvalid");
+      }
+      if (
+        surface.companionOf !== undefined &&
+        typeof surface.companionOf !== "string"
+      ) {
+        return fail(folder, \`\${locus}.companionOf\`, "surfaceCompanionInvalid");
+      }
+      if (
+        surface.restorableParams !== undefined &&
+        !stringArray(surface.restorableParams)
+      ) {
+        return fail(
+          folder,
+          \`\${locus}.restorableParams\`,
+          "surfaceRestorableParamsInvalid",
+        );
+      }
+    }
+
+    for (const [index, rail] of ((raw.contributes.rail ?? []) as unknown[]).entries()) {
+      const locus = \`lens-plugin.json#contributes.rail[\${index}]\`;
+      if (!isRecord(rail)) return fail(folder, locus, "railObject");
+      const extra = firstExtraKey(rail, RAIL_FIELDS);
+      if (extra) return fail(folder, \`\${locus}.\${extra}\`, "extraField");
+      if (!stringValue(rail.id)) return fail(folder, locus, "railIdMissing");
+      if (!stringValue(rail.label)) return fail(folder, locus, "railLabelMissing");
+      if (rail.placement !== "section") {
+        return fail(folder, \`\${locus}.placement\`, "railPlacementInvalid");
+      }
+    }
+
+    for (const [index, command] of ((raw.contributes.commands ?? []) as unknown[]).entries()) {
+      const locus = \`lens-plugin.json#contributes.commands[\${index}]\`;
+      if (!isRecord(command)) return fail(folder, locus, "commandObject");
+      const extra = firstExtraKey(command, COMMAND_FIELDS);
+      if (extra) return fail(folder, \`\${locus}.\${extra}\`, "extraField");
+      if (!stringValue(command.id)) return fail(folder, locus, "commandIdMissing");
+      if (!stringValue(command.title)) {
+        return fail(folder, \`\${locus}.title\`, "commandTitleMissing");
+      }
+    }
+
+    for (const [index, tool] of ((raw.contributes.agentTools ?? []) as unknown[]).entries()) {
+      const locus = \`lens-plugin.json#contributes.agentTools[\${index}]\`;
+      if (!isRecord(tool)) {
+        return fail(folder, locus, "surfaceObject", "agent tool contribution must be an object", "Use an agent tool contribution object");
+      }
+      const extra = firstExtraKey(tool, AGENT_TOOL_FIELDS);
+      if (extra) return fail(folder, \`\${locus}.\${extra}\`, "extraField");
+    }
+  }
+
+  if (raw.frontend !== undefined) {
+    if (!isRecord(raw.frontend)) {
+      return fail(folder, "lens-plugin.json#frontend", "frontendObject");
+    }
+    const extra = firstExtraKey(raw.frontend, FRONTEND_FIELDS);
+    if (extra) return fail(folder, \`lens-plugin.json#frontend.\${extra}\`, "extraField");
+    if (!stringValue(raw.frontend.entry)) {
+      return fail(folder, "lens-plugin.json#frontend.entry", "frontendEntry");
+    }
+  }
+
+  if (raw.backend !== undefined) {
+    if (!isRecord(raw.backend)) {
+      return fail(folder, "lens-plugin.json#backend", "backendObject");
+    }
+    if (raw.backend.kind !== "python" && raw.backend.kind !== "process") {
+      return fail(folder, "lens-plugin.json#backend.kind", "backendKindInvalid");
+    }
+    const allowed =
+      raw.backend.kind === "python" ? BACKEND_PYTHON_FIELDS : BACKEND_PROCESS_FIELDS;
+    const extra = firstExtraKey(raw.backend, allowed);
+    if (extra) return fail(folder, \`lens-plugin.json#backend.\${extra}\`, "extraField");
+    if (raw.backend.kind === "python" && !stringValue(raw.backend.module)) {
+      return fail(folder, "lens-plugin.json#backend", "backendPythonModule");
+    }
+    if (
+      raw.backend.kind === "process" &&
+      (!stringArray(raw.backend.command) || raw.backend.command.length === 0)
+    ) {
+      return fail(folder, "lens-plugin.json#backend", "backendProcessCommand");
+    }
+  }
+
+  const sidecars = raw.sidecars ?? [];
+  if (!Array.isArray(sidecars)) {
+    return fail(folder, "lens-plugin.json#sidecars", "sidecarsArray");
+  }
+  if (sidecars.length > 0 && !(capabilities as unknown[]).includes("sidecar")) {
+    return fail(folder, "lens-plugin.json#sidecars", "sidecarCapability");
+  }
+  for (const [index, sidecar] of (sidecars as unknown[]).entries()) {
+    const locus = \`lens-plugin.json#sidecars[\${index}]\`;
+    if (!isRecord(sidecar)) return fail(folder, locus, "sidecarObject");
+    const extra = firstExtraKey(sidecar, SIDECAR_FIELDS);
+    if (extra) return fail(folder, \`\${locus}.\${extra}\`, "extraField");
+    if (!stringValue(sidecar.id)) return fail(folder, locus, "sidecarIdMissing");
+    if (!stringArray(sidecar.command) || sidecar.command.length === 0) {
+      return fail(folder, \`\${locus}.command\`, "sidecarCommandInvalid");
+    }
+    if (sidecar.health === undefined) {
+      return fail(folder, \`\${locus}.health\`, "sidecarHealthMissing");
+    }
+    if (!isRecord(sidecar.health)) {
+      return fail(folder, \`\${locus}.health\`, "sidecarHealthObject");
+    }
+    const healthExtra = firstExtraKey(sidecar.health, HEALTH_FIELDS);
+    if (healthExtra) return fail(folder, \`\${locus}.health.\${healthExtra}\`, "extraField");
+    if (sidecar.health.kind !== "http") {
+      return fail(folder, \`\${locus}.health.kind\`, "sidecarHealthKind");
+    }
+    if (!stringValue(sidecar.health.url)) {
+      return fail(folder, \`\${locus}.health.url\`, "sidecarHealthUrl");
+    }
+    if (
+      typeof sidecar.restart !== "string" ||
+      !SIDECAR_RESTART_POLICIES.includes(sidecar.restart as SidecarRestartPolicy)
+    ) {
+      return fail(folder, \`\${locus}.restart\`, "sidecarRestart");
+    }
+    if (
+      sidecar.env !== undefined &&
+      (!isRecord(sidecar.env) || !hasOnlyStringValues(sidecar.env))
+    ) {
+      return fail(folder, \`\${locus}.env\`, "sidecarEnv");
+    }
+  }
+  if (raw.activation !== undefined && !stringArray(raw.activation)) {
+    return fail(folder, "lens-plugin.json#activation", "activationArray");
+  }
+
+  pluginNamespace(id);
+  return promoted(raw);
+}
+`;
+}
+
+function pyList(values) {
+  return `[${values.map((value) => q(value)).join(", ")}]`;
+}
+
+function pyTuple(values) {
+  return `(${values.map((value) => q(value)).join(", ")}${values.length === 1 ? "," : ""})`;
+}
+
+function pyLiteral(values) {
+  return `[${values.map((value) => q(value)).join(", ")}]`;
+}
+
+function renderPy(c) {
+  return `# Generated from src/plugin/schema/lens-plugin-manifest.v1.schema.json.
+# Do not edit by hand. Run: node scripts/generate-plugin-schema.mjs
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+PLUGIN_ID_PATTERN_SOURCE = ${q(c.pluginIdPattern)}
+PLUGIN_OPEN_CAP_PATTERN_SOURCE = ${q(c.pluginOpenCapPattern)}
+PLUGIN_ID_PATTERN = re.compile(PLUGIN_ID_PATTERN_SOURCE)
+PLUGIN_OPEN_CAP_PATTERN = re.compile(PLUGIN_OPEN_CAP_PATTERN_SOURCE)
+
+KNOWN_CAPABILITIES: frozenset[str] = frozenset(${pyTuple(c.capabilities)})
+PLUGIN_SLOTS = ${pyTuple(c.slots)}
+PLUGIN_CHROMES = ${pyTuple(c.chromes)}
+SURFACE_HEADER_INSETS = ${pyTuple(c.headerInsets)}
+REGION_CLAIMS = ${pyTuple(c.regionClaims)}
+SIDECAR_RESTART_POLICIES = ${pyTuple(c.restartPolicies)}
+
+TOP_LEVEL_FIELDS = frozenset(${pyTuple(c.topFields)})
+CONTRIBUTES_FIELDS = frozenset(${pyTuple(c.contributesFields)})
+SURFACE_FIELDS = frozenset(${pyTuple(c.surfaceFields)})
+RAIL_FIELDS = frozenset(${pyTuple(c.railFields)})
+COMMAND_FIELDS = frozenset(${pyTuple(c.commandFields)})
+AGENT_TOOL_FIELDS = frozenset(${pyTuple(c.agentToolFields)})
+BACKEND_PYTHON_FIELDS = frozenset(${pyTuple(c.backendPythonFields)})
+BACKEND_PROCESS_FIELDS = frozenset(${pyTuple(c.backendProcessFields)})
+SIDECAR_FIELDS = frozenset(${pyTuple(c.sidecarFields)})
+HEALTH_FIELDS = frozenset(${pyTuple(c.healthFields)})
+FRONTEND_FIELDS = frozenset(${pyTuple(c.frontendFields)})
+
+GATE_FIXES = ${json(c.fixes)}
+
+
+@dataclass(frozen=True)
+class GateViolation:
+    plugin_id: str
+    locus: str
+    problem: str
+    fix: str
+
+
+class _Model(BaseModel):
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+
+class SurfaceContribution(_Model):
+    id: str
+    label: str
+    slot: Literal${pyLiteral(c.slots)} = "main"
+    chrome: Literal${pyLiteral(c.chromes)} = "main"
+    header_inset: Literal${pyLiteral(c.headerInsets)} | None = Field(
+        default=None, alias="headerInset"
+    )
+    region_claim: Literal${pyLiteral(c.regionClaims)} | None = Field(
+        default=None, alias="regionClaim"
+    )
+    companion_of: str | None = Field(default=None, alias="companionOf")
+    listed: bool = True
+    restorable_params: list[str] | None = Field(
+        default=None, alias="restorableParams"
+    )
+
+
+class RailContribution(_Model):
+    id: str
+    placement: Literal["section"] = "section"
+    label: str
+
+
+class CommandContribution(_Model):
+    id: str
+    title: str
+
+
+class AgentToolContribution(_Model):
+    id: str
+    description: str | None = None
+
+
+class Contributions(_Model):
+    surfaces: list[SurfaceContribution] = Field(default_factory=list)
+    rail: list[RailContribution] = Field(default_factory=list)
+    commands: list[CommandContribution] = Field(default_factory=list)
+    agent_tools: list[AgentToolContribution] = Field(
+        default_factory=list, alias="agentTools"
+    )
+    settings: list[dict] = Field(default_factory=list)
+
+
+class BackendDecl(_Model):
+    kind: Literal["python", "process"]
+    module: str | None = None
+    command: list[str] | None = None
+
+
+class SidecarHealth(_Model):
+    kind: Literal["http"]
+    url: str
+
+
+class SidecarDecl(_Model):
+    id: str
+    command: list[str]
+    health: SidecarHealth
+    restart: Literal${pyLiteral(c.restartPolicies)}
+    env: dict[str, str] = Field(default_factory=dict)
+
+
+class PluginManifest(_Model):
+    id: str
+    name: str
+    version: str
+    description: str | None = None
+    kernel: str | None = None
+    contributes: Contributions = Field(default_factory=Contributions)
+    capabilities: list[str] = Field(default_factory=list)
+    frontend: dict | None = None
+    backend: BackendDecl | None = None
+    sidecars: list[SidecarDecl] = Field(default_factory=list)
+    activation: list[str] = Field(default_factory=list)
+
+    @property
+    def namespace(self) -> str:
+        return self.id.rsplit(".", 1)[-1]
+
+
+def plugin_namespace(plugin_id: str) -> str:
+    return plugin_id.rsplit(".", 1)[-1]
+
+
+def is_fixed_capability(value: str) -> bool:
+    return value in KNOWN_CAPABILITIES
+
+
+def is_plugin_open_capability(value: str) -> bool:
+    return bool(PLUGIN_OPEN_CAP_PATTERN.match(value))
+
+
+def is_capability(value: str) -> bool:
+    return is_fixed_capability(value) or is_plugin_open_capability(value)
+
+
+def _record(value: object) -> dict | None:
+    return value if isinstance(value, dict) else None
+
+
+def _string(value: object) -> str | None:
+    return value if isinstance(value, str) and value else None
+
+
+def _string_list(value: object) -> bool:
+    return isinstance(value, list) and all(isinstance(item, str) for item in value)
+
+
+def _extra_key(value: dict, allowed: frozenset[str]) -> str | None:
+    for key in value.keys():
+        if key not in allowed:
+            return str(key)
+    return None
+
+
+def _only_string_values(value: dict) -> bool:
+    return all(isinstance(item, str) for item in value.values())
+
+
+def _gate(
+    plugin_id: str,
+    locus: str,
+    key: str,
+    problem: str | None = None,
+    exact_fix: str | None = None,
+) -> GateViolation:
+    entry = GATE_FIXES[key]
+    return GateViolation(
+        plugin_id=plugin_id,
+        locus=locus,
+        problem=problem if problem is not None else entry.get("violation", "violated plugin contract"),
+        fix=exact_fix if exact_fix is not None else entry["fix"],
+    )
+
+
+def schema_violation_for_raw(folder: str, raw: object) -> GateViolation | None:
+    if not isinstance(raw, dict):
+        return _gate(folder, "lens-plugin.json", "manifestObject")
+
+    extra = _extra_key(raw, TOP_LEVEL_FIELDS)
+    if extra:
+        return _gate(folder, f"lens-plugin.json#{extra}", "extraField")
+
+    plugin_id = _string(raw.get("id"))
+    if not plugin_id or not PLUGIN_ID_PATTERN.match(plugin_id):
+        return _gate(
+            folder,
+            "lens-plugin.json#id",
+            "idInvalid",
+            f'"{raw.get("id")}" is not a valid plugin id',
+        )
+    if plugin_id != folder:
+        return _gate(
+            folder,
+            "lens-plugin.json#id",
+            "folderMismatch",
+            f'plugin folder "{folder}" must match the manifest id "{plugin_id}"',
+            f'Rename the folder to "{plugin_id}"',
+        )
+    if not _string(raw.get("name")):
+        return _gate(folder, "lens-plugin.json#name", "nameMissing")
+    if not _string(raw.get("version")):
+        return _gate(folder, "lens-plugin.json#version", "versionMissing")
+
+    capabilities = raw.get("capabilities", [])
+    if not isinstance(capabilities, list):
+        return _gate(folder, "lens-plugin.json#capabilities", "capabilitiesArray")
+    for capability in capabilities:
+        if not isinstance(capability, str) or not is_capability(capability):
+            return _gate(
+                folder,
+                "lens-plugin.json#capabilities",
+                "unknownCapability",
+                f'unknown capability "{capability}"',
+            )
+
+    contributes = raw.get("contributes")
+    if contributes is not None:
+        contributes_record = _record(contributes)
+        if contributes_record is None:
+            return _gate(folder, "lens-plugin.json#contributes", "contributesObject")
+        extra = _extra_key(contributes_record, CONTRIBUTES_FIELDS)
+        if extra:
+            return _gate(folder, f"lens-plugin.json#contributes.{extra}", "extraField")
+        for plane in CONTRIBUTES_FIELDS:
+            value = contributes_record.get(plane)
+            if value is not None and not isinstance(value, list):
+                return _gate(
+                    folder,
+                    f"lens-plugin.json#contributes.{plane}",
+                    "contributionArray",
+                    f"contributes.{plane} must be an array",
+                )
+
+        seen_surface_ids: set[str] = set()
+        for index, surface in enumerate(contributes_record.get("surfaces", [])):
+            locus = f"lens-plugin.json#contributes.surfaces[{index}]"
+            surface_record = _record(surface)
+            if surface_record is None:
+                return _gate(folder, locus, "surfaceObject")
+            extra = _extra_key(surface_record, SURFACE_FIELDS)
+            if extra:
+                return _gate(folder, f"{locus}.{extra}", "extraField")
+            surface_id = _string(surface_record.get("id"))
+            if not surface_id:
+                return _gate(folder, locus, "surfaceIdMissing")
+            if surface_id in seen_surface_ids:
+                return _gate(
+                    folder,
+                    locus,
+                    "surfaceDuplicateId",
+                    f'duplicate surface id "{surface_id}"',
+                )
+            seen_surface_ids.add(surface_id)
+            slot = surface_record.get("slot")
+            if not isinstance(slot, str) or slot not in PLUGIN_SLOTS:
+                return _gate(
+                    folder,
+                    f"{locus}.slot",
+                    "surfaceSlotInvalid",
+                    f'slot "{slot}" is not valid',
+                )
+            header_inset = surface_record.get("headerInset")
+            if slot == "main" and header_inset not in SURFACE_HEADER_INSETS:
+                return _gate(
+                    folder,
+                    locus,
+                    "surfaceMainHeaderInset",
+                    f'surface "{surface_id}" declares slot "main" without headerInset',
+                )
+            if slot != "main" and "headerInset" in surface_record:
+                return _gate(folder, locus, "surfaceNonMainHeaderInset")
+            if not _string(surface_record.get("label")):
+                return _gate(folder, locus, "surfaceLabelMissing")
+            chrome = surface_record.get("chrome")
+            if not isinstance(chrome, str) or chrome not in PLUGIN_CHROMES:
+                return _gate(
+                    folder,
+                    f"{locus}.chrome",
+                    "surfaceChromeInvalid",
+                    f'chrome "{chrome}" is not valid',
+                )
+            region_claim = surface_record.get("regionClaim")
+            if region_claim is not None and region_claim not in REGION_CLAIMS:
+                return _gate(folder, f"{locus}.regionClaim", "surfaceRegionClaimInvalid")
+            listed = surface_record.get("listed")
+            if listed is not None and not isinstance(listed, bool):
+                return _gate(folder, f"{locus}.listed", "surfaceListedInvalid")
+            companion_of = surface_record.get("companionOf")
+            if companion_of is not None and not isinstance(companion_of, str):
+                return _gate(folder, f"{locus}.companionOf", "surfaceCompanionInvalid")
+            restorable_params = surface_record.get("restorableParams")
+            if restorable_params is not None and not _string_list(restorable_params):
+                return _gate(
+                    folder,
+                    f"{locus}.restorableParams",
+                    "surfaceRestorableParamsInvalid",
+                )
+
+        for index, rail in enumerate(contributes_record.get("rail", [])):
+            locus = f"lens-plugin.json#contributes.rail[{index}]"
+            rail_record = _record(rail)
+            if rail_record is None:
+                return _gate(folder, locus, "railObject")
+            extra = _extra_key(rail_record, RAIL_FIELDS)
+            if extra:
+                return _gate(folder, f"{locus}.{extra}", "extraField")
+            if not _string(rail_record.get("id")):
+                return _gate(folder, locus, "railIdMissing")
+            if not _string(rail_record.get("label")):
+                return _gate(folder, locus, "railLabelMissing")
+            if rail_record.get("placement") != "section":
+                return _gate(folder, f"{locus}.placement", "railPlacementInvalid")
+
+        for index, command in enumerate(contributes_record.get("commands", [])):
+            locus = f"lens-plugin.json#contributes.commands[{index}]"
+            command_record = _record(command)
+            if command_record is None:
+                return _gate(folder, locus, "commandObject")
+            extra = _extra_key(command_record, COMMAND_FIELDS)
+            if extra:
+                return _gate(folder, f"{locus}.{extra}", "extraField")
+            if not _string(command_record.get("id")):
+                return _gate(folder, locus, "commandIdMissing")
+            if not _string(command_record.get("title")):
+                return _gate(folder, f"{locus}.title", "commandTitleMissing")
+
+        for index, tool in enumerate(contributes_record.get("agentTools", [])):
+            locus = f"lens-plugin.json#contributes.agentTools[{index}]"
+            tool_record = _record(tool)
+            if tool_record is None:
+                return _gate(
+                    folder,
+                    locus,
+                    "surfaceObject",
+                    "agent tool contribution must be an object",
+                    "Use an agent tool contribution object",
+                )
+            extra = _extra_key(tool_record, AGENT_TOOL_FIELDS)
+            if extra:
+                return _gate(folder, f"{locus}.{extra}", "extraField")
+
+    frontend = raw.get("frontend")
+    if frontend is not None:
+        frontend_record = _record(frontend)
+        if frontend_record is None:
+            return _gate(folder, "lens-plugin.json#frontend", "frontendObject")
+        extra = _extra_key(frontend_record, FRONTEND_FIELDS)
+        if extra:
+            return _gate(folder, f"lens-plugin.json#frontend.{extra}", "extraField")
+        if not _string(frontend_record.get("entry")):
+            return _gate(folder, "lens-plugin.json#frontend.entry", "frontendEntry")
+
+    backend = raw.get("backend")
+    if backend is not None:
+        backend_record = _record(backend)
+        if backend_record is None:
+            return _gate(folder, "lens-plugin.json#backend", "backendObject")
+        kind = backend_record.get("kind")
+        if kind not in ("python", "process"):
+            return _gate(folder, "lens-plugin.json#backend.kind", "backendKindInvalid")
+        allowed = BACKEND_PYTHON_FIELDS if kind == "python" else BACKEND_PROCESS_FIELDS
+        extra = _extra_key(backend_record, allowed)
+        if extra:
+            return _gate(folder, f"lens-plugin.json#backend.{extra}", "extraField")
+        if kind == "python" and not _string(backend_record.get("module")):
+            return _gate(folder, "lens-plugin.json#backend", "backendPythonModule")
+        if kind == "process" and not (
+            _string_list(backend_record.get("command"))
+            and len(backend_record["command"]) > 0
+        ):
+            return _gate(folder, "lens-plugin.json#backend", "backendProcessCommand")
+
+    sidecars = raw.get("sidecars", [])
+    if not isinstance(sidecars, list):
+        return _gate(folder, "lens-plugin.json#sidecars", "sidecarsArray")
+    if sidecars and "sidecar" not in capabilities:
+        return _gate(folder, "lens-plugin.json#sidecars", "sidecarCapability")
+    for index, sidecar in enumerate(sidecars):
+        locus = f"lens-plugin.json#sidecars[{index}]"
+        sidecar_record = _record(sidecar)
+        if sidecar_record is None:
+            return _gate(folder, locus, "sidecarObject")
+        extra = _extra_key(sidecar_record, SIDECAR_FIELDS)
+        if extra:
+            return _gate(folder, f"{locus}.{extra}", "extraField")
+        if not _string(sidecar_record.get("id")):
+            return _gate(folder, locus, "sidecarIdMissing")
+        if not (
+            _string_list(sidecar_record.get("command"))
+            and len(sidecar_record["command"]) > 0
+        ):
+            return _gate(folder, f"{locus}.command", "sidecarCommandInvalid")
+        if "health" not in sidecar_record:
+            return _gate(folder, f"{locus}.health", "sidecarHealthMissing")
+        health_record = _record(sidecar_record.get("health"))
+        if health_record is None:
+            return _gate(folder, f"{locus}.health", "sidecarHealthObject")
+        extra = _extra_key(health_record, HEALTH_FIELDS)
+        if extra:
+            return _gate(folder, f"{locus}.health.{extra}", "extraField")
+        if health_record.get("kind") != "http":
+            return _gate(folder, f"{locus}.health.kind", "sidecarHealthKind")
+        if not _string(health_record.get("url")):
+            return _gate(folder, f"{locus}.health.url", "sidecarHealthUrl")
+        if sidecar_record.get("restart") not in SIDECAR_RESTART_POLICIES:
+            return _gate(folder, f"{locus}.restart", "sidecarRestart")
+        env = sidecar_record.get("env")
+        if env is not None and (not isinstance(env, dict) or not _only_string_values(env)):
+            return _gate(folder, f"{locus}.env", "sidecarEnv")
+    activation = raw.get("activation")
+    if activation is not None and not _string_list(activation):
+        return _gate(folder, "lens-plugin.json#activation", "activationArray")
+
+    return None
+`;
+}
+
+function writeOrCheck(filePath, content, check) {
+  if (check) {
+    const current = fs.existsSync(filePath)
+      ? fs.readFileSync(filePath, "utf8")
+      : "";
+    if (current !== content) {
+      console.error(`${path.relative(repoRoot, filePath)} is out of date`);
+      process.exitCode = 1;
+    }
+    return;
+  }
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  fs.writeFileSync(filePath, content);
+}
+
+const check = process.argv.includes("--check");
+writeOrCheck(tsOut, renderTs(context), check);
+writeOrCheck(pyOut, renderPy(context), check);

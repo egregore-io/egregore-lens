@@ -1,0 +1,18 @@
+{
+  "name": "invalid-backend-process-missing-command",
+  "folder": "lens.badprocess",
+  "valid": false,
+  "errorContains": [
+    "[plugin-gate] lens.badprocess",
+    "backend",
+    "requires a command",
+    "Add \"command\""
+  ],
+  "raw": {
+    "id": "lens.badprocess",
+    "name": "Bad process backend",
+    "version": "0.1.0",
+    "backend": { "kind": "process" },
+    "capabilities": []
+  }
+}

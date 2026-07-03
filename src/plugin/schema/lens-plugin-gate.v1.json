@@ -1,0 +1,184 @@
+{
+  "version": 1,
+  "fixes": {
+    "manifestObject": {
+      "violation": "is not a JSON object",
+      "fix": "Fix the manifest file"
+    },
+    "extraField": {
+      "violation": "extra fields are not allowed",
+      "fix": "Remove the unsupported field"
+    },
+    "idInvalid": {
+      "fix": "Use reverse-DNS lowercase, e.g. \"lens.nexus\""
+    },
+    "folderMismatch": {
+      "fix": "Rename the folder to match the manifest id"
+    },
+    "nameMissing": {
+      "violation": "missing name",
+      "fix": "Add a display name"
+    },
+    "versionMissing": {
+      "violation": "missing version",
+      "fix": "Add a semver version"
+    },
+    "capabilitiesArray": {
+      "violation": "capabilities must be an array",
+      "fix": "Use a JSON array of capability strings"
+    },
+    "unknownCapability": {
+      "fix": "Use a capability from the contract's closed set (contract §5)"
+    },
+    "contributesObject": {
+      "violation": "contributes must be an object",
+      "fix": "Use { surfaces: [...], rail: [...], commands: [...] }"
+    },
+    "contributionArray": {
+      "fix": "Use a JSON array of contribution objects"
+    },
+    "surfaceObject": {
+      "violation": "surface contribution must be an object",
+      "fix": "Use a surface contribution object"
+    },
+    "surfaceIdMissing": {
+      "violation": "surface without an id",
+      "fix": "Add an id"
+    },
+    "surfaceLabelMissing": {
+      "violation": "surface without a label",
+      "fix": "Add a display label"
+    },
+    "surfaceSlotInvalid": {
+      "fix": "Use one of: main, left, right, bottom"
+    },
+    "surfaceChromeInvalid": {
+      "fix": "Use one of: main, inspector, rail"
+    },
+    "surfaceDuplicateId": {
+      "fix": "Contribution ids must be unique within a plugin"
+    },
+    "surfaceMainHeaderInset": {
+      "fix": "Add \"headerInset\": \"offset\" | \"under\""
+    },
+    "surfaceNonMainHeaderInset": {
+      "violation": "headerInset is only valid for main surfaces",
+      "fix": "Remove \"headerInset\""
+    },
+    "surfaceRegionClaimInvalid": {
+      "fix": "Use \"regionClaim\": \"shared\" or \"exclusive\""
+    },
+    "surfaceListedInvalid": {
+      "violation": "listed must be a boolean",
+      "fix": "Use true or false"
+    },
+    "surfaceCompanionInvalid": {
+      "violation": "companionOf must be a string",
+      "fix": "Use the sibling surface id"
+    },
+    "surfaceRestorableParamsInvalid": {
+      "violation": "restorableParams must be an array of strings",
+      "fix": "Use a JSON array of param key strings"
+    },
+    "railObject": {
+      "violation": "rail contribution must be an object",
+      "fix": "Use a rail contribution object"
+    },
+    "railIdMissing": {
+      "violation": "rail contribution without an id",
+      "fix": "Add an id"
+    },
+    "railLabelMissing": {
+      "violation": "rail contribution without a label",
+      "fix": "Add a label"
+    },
+    "railPlacementInvalid": {
+      "violation": "must be \"section\"",
+      "fix": "Use \"placement\": \"section\""
+    },
+    "commandObject": {
+      "violation": "command contribution must be an object",
+      "fix": "Use a command contribution object"
+    },
+    "commandIdMissing": {
+      "violation": "command without an id",
+      "fix": "Add an id"
+    },
+    "commandTitleMissing": {
+      "violation": "missing title",
+      "fix": "Add a command title"
+    },
+    "backendObject": {
+      "violation": "backend must be an object",
+      "fix": "Use a backend declaration object"
+    },
+    "backendKindInvalid": {
+      "violation": "backend kind must be \"python\" or \"process\"",
+      "fix": "Use \"kind\": \"python\" or \"kind\": \"process\""
+    },
+    "backendPythonModule": {
+      "violation": "backend kind \"python\" requires a module",
+      "fix": "Add \"module\": \"<import path>\", e.g. \"lens_nexus.backend\""
+    },
+    "backendProcessCommand": {
+      "violation": "backend kind \"process\" requires a command",
+      "fix": "Add \"command\": [\"<executable>\", ...]"
+    },
+    "sidecarsArray": {
+      "violation": "sidecars must be an array",
+      "fix": "Use a JSON array of sidecar declarations"
+    },
+    "sidecarObject": {
+      "violation": "sidecar declaration must be an object",
+      "fix": "Use a sidecar declaration object"
+    },
+    "sidecarIdMissing": {
+      "violation": "sidecar without an id",
+      "fix": "Add an id"
+    },
+    "sidecarCommandInvalid": {
+      "violation": "sidecar command must be a non-empty array of strings",
+      "fix": "Use \"command\": [\"<executable>\", ...]"
+    },
+    "sidecarHealthMissing": {
+      "violation": "missing health",
+      "fix": "Add \"health\": { \"kind\": \"http\", \"url\": \"...\" }"
+    },
+    "sidecarHealthObject": {
+      "violation": "health must be an object",
+      "fix": "Use \"health\": { \"kind\": \"http\", \"url\": \"...\" }"
+    },
+    "sidecarHealthKind": {
+      "violation": "health.kind must be \"http\"",
+      "fix": "Use \"kind\": \"http\""
+    },
+    "sidecarHealthUrl": {
+      "violation": "health.url must be a string",
+      "fix": "Add a health URL"
+    },
+    "sidecarRestart": {
+      "violation": "must be \"backoff\" or \"never\"",
+      "fix": "Use \"restart\": \"backoff\" or \"never\""
+    },
+    "sidecarEnv": {
+      "violation": "env must be an object of strings",
+      "fix": "Use string environment values"
+    },
+    "sidecarCapability": {
+      "violation": "sidecars declared without the sidecar capability",
+      "fix": "Add \"sidecar\" to capabilities"
+    },
+    "frontendObject": {
+      "violation": "frontend must be an object",
+      "fix": "Use { \"entry\": \"ui\" }"
+    },
+    "frontendEntry": {
+      "violation": "frontend.entry must be a string",
+      "fix": "Add \"entry\": \"ui\""
+    },
+    "activationArray": {
+      "violation": "activation must be an array of strings",
+      "fix": "Use activation event strings"
+    }
+  }
+}

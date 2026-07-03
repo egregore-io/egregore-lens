@@ -11,6 +11,7 @@
     "smoke": "playwright test",
     "test:app": "playwright test --config=playwright.app.config.ts",
     "test:ci": "tsc --noEmit && vitest run && playwright test --config=playwright.app.config.ts",
+    "check:plugin-schema": "node scripts/generate-plugin-schema.mjs --check",
     "preview": "vite preview",
     "check:ui-architecture": "node scripts/check-ui-architecture.mjs && node scripts/check-runtime-boundary.mjs && node scripts/check-ui-styles.mjs && node scripts/check-fallback-ledger.mjs",
     "check:ui-styles": "node scripts/check-ui-styles.mjs",

@@ -1,0 +1,606 @@
+# Generated from src/plugin/schema/lens-plugin-manifest.v1.schema.json.
+# Do not edit by hand. Run: node scripts/generate-plugin-schema.mjs
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+PLUGIN_ID_PATTERN_SOURCE = "^[a-z][a-z0-9-]*(\\.[a-z][a-z0-9-]*)+$"
+PLUGIN_OPEN_CAP_PATTERN_SOURCE = "^plugin:[a-z][a-z0-9-]*(\\.[a-z][a-z0-9-]*)+:open$"
+PLUGIN_ID_PATTERN = re.compile(PLUGIN_ID_PATTERN_SOURCE)
+PLUGIN_OPEN_CAP_PATTERN = re.compile(PLUGIN_OPEN_CAP_PATTERN_SOURCE)
+
+KNOWN_CAPABILITIES: frozenset[str] = frozenset(("storage", "events:session", "events:nav", "events:turn", "events:fleet", "bus:transport", "agent:tools", "agent:scaffolds", "network:localhost", "network:internet", "sidecar", "kernel:chat-plane", "kernel:sessions:read"))
+PLUGIN_SLOTS = ("main", "left", "right", "bottom")
+PLUGIN_CHROMES = ("main", "inspector", "rail")
+SURFACE_HEADER_INSETS = ("offset", "under")
+REGION_CLAIMS = ("shared", "exclusive")
+SIDECAR_RESTART_POLICIES = ("backoff", "never")
+
+TOP_LEVEL_FIELDS = frozenset(("id", "name", "version", "description", "kernel", "contributes", "capabilities", "frontend", "backend", "sidecars", "activation"))
+CONTRIBUTES_FIELDS = frozenset(("surfaces", "rail", "commands", "agentTools", "settings"))
+SURFACE_FIELDS = frozenset(("id", "label", "slot", "chrome", "headerInset", "restorableParams", "listed", "regionClaim", "companionOf"))
+RAIL_FIELDS = frozenset(("id", "placement", "label"))
+COMMAND_FIELDS = frozenset(("id", "title"))
+AGENT_TOOL_FIELDS = frozenset(("id", "description"))
+BACKEND_PYTHON_FIELDS = frozenset(("kind", "module"))
+BACKEND_PROCESS_FIELDS = frozenset(("kind", "command"))
+SIDECAR_FIELDS = frozenset(("id", "command", "health", "restart", "env"))
+HEALTH_FIELDS = frozenset(("kind", "url"))
+FRONTEND_FIELDS = frozenset(("entry",))
+
+GATE_FIXES = {
+  "manifestObject": {
+    "violation": "is not a JSON object",
+    "fix": "Fix the manifest file"
+  },
+  "extraField": {
+    "violation": "extra fields are not allowed",
+    "fix": "Remove the unsupported field"
+  },
+  "idInvalid": {
+    "fix": "Use reverse-DNS lowercase, e.g. \"lens.nexus\""
+  },
+  "folderMismatch": {
+    "fix": "Rename the folder to match the manifest id"
+  },
+  "nameMissing": {
+    "violation": "missing name",
+    "fix": "Add a display name"
+  },
+  "versionMissing": {
+    "violation": "missing version",
+    "fix": "Add a semver version"
+  },
+  "capabilitiesArray": {
+    "violation": "capabilities must be an array",
+    "fix": "Use a JSON array of capability strings"
+  },
+  "unknownCapability": {
+    "fix": "Use a capability from the contract's closed set (contract §5)"
+  },
+  "contributesObject": {
+    "violation": "contributes must be an object",
+    "fix": "Use { surfaces: [...], rail: [...], commands: [...] }"
+  },
+  "contributionArray": {
+    "fix": "Use a JSON array of contribution objects"
+  },
+  "surfaceObject": {
+    "violation": "surface contribution must be an object",
+    "fix": "Use a surface contribution object"
+  },
+  "surfaceIdMissing": {
+    "violation": "surface without an id",
+    "fix": "Add an id"
+  },
+  "surfaceLabelMissing": {
+    "violation": "surface without a label",
+    "fix": "Add a display label"
+  },
+  "surfaceSlotInvalid": {
+    "fix": "Use one of: main, left, right, bottom"
+  },
+  "surfaceChromeInvalid": {
+    "fix": "Use one of: main, inspector, rail"
+  },
+  "surfaceDuplicateId": {
+    "fix": "Contribution ids must be unique within a plugin"
+  },
+  "surfaceMainHeaderInset": {
+    "fix": "Add \"headerInset\": \"offset\" | \"under\""
+  },
+  "surfaceNonMainHeaderInset": {
+    "violation": "headerInset is only valid for main surfaces",
+    "fix": "Remove \"headerInset\""
+  },
+  "surfaceRegionClaimInvalid": {
+    "fix": "Use \"regionClaim\": \"shared\" or \"exclusive\""
+  },
+  "surfaceListedInvalid": {
+    "violation": "listed must be a boolean",
+    "fix": "Use true or false"
+  },
+  "surfaceCompanionInvalid": {
+    "violation": "companionOf must be a string",
+    "fix": "Use the sibling surface id"
+  },
+  "surfaceRestorableParamsInvalid": {
+    "violation": "restorableParams must be an array of strings",
+    "fix": "Use a JSON array of param key strings"
+  },
+  "railObject": {
+    "violation": "rail contribution must be an object",
+    "fix": "Use a rail contribution object"
+  },
+  "railIdMissing": {
+    "violation": "rail contribution without an id",
+    "fix": "Add an id"
+  },
+  "railLabelMissing": {
+    "violation": "rail contribution without a label",
+    "fix": "Add a label"
+  },
+  "railPlacementInvalid": {
+    "violation": "must be \"section\"",
+    "fix": "Use \"placement\": \"section\""
+  },
+  "commandObject": {
+    "violation": "command contribution must be an object",
+    "fix": "Use a command contribution object"
+  },
+  "commandIdMissing": {
+    "violation": "command without an id",
+    "fix": "Add an id"
+  },
+  "commandTitleMissing": {
+    "violation": "missing title",
+    "fix": "Add a command title"
+  },
+  "backendObject": {
+    "violation": "backend must be an object",
+    "fix": "Use a backend declaration object"
+  },
+  "backendKindInvalid": {
+    "violation": "backend kind must be \"python\" or \"process\"",
+    "fix": "Use \"kind\": \"python\" or \"kind\": \"process\""
+  },
+  "backendPythonModule": {
+    "violation": "backend kind \"python\" requires a module",
+    "fix": "Add \"module\": \"<import path>\", e.g. \"lens_nexus.backend\""
+  },
+  "backendProcessCommand": {
+    "violation": "backend kind \"process\" requires a command",
+    "fix": "Add \"command\": [\"<executable>\", ...]"
+  },
+  "sidecarsArray": {
+    "violation": "sidecars must be an array",
+    "fix": "Use a JSON array of sidecar declarations"
+  },
+  "sidecarObject": {
+    "violation": "sidecar declaration must be an object",
+    "fix": "Use a sidecar declaration object"
+  },
+  "sidecarIdMissing": {
+    "violation": "sidecar without an id",
+    "fix": "Add an id"
+  },
+  "sidecarCommandInvalid": {
+    "violation": "sidecar command must be a non-empty array of strings",
+    "fix": "Use \"command\": [\"<executable>\", ...]"
+  },
+  "sidecarHealthMissing": {
+    "violation": "missing health",
+    "fix": "Add \"health\": { \"kind\": \"http\", \"url\": \"...\" }"
+  },
+  "sidecarHealthObject": {
+    "violation": "health must be an object",
+    "fix": "Use \"health\": { \"kind\": \"http\", \"url\": \"...\" }"
+  },
+  "sidecarHealthKind": {
+    "violation": "health.kind must be \"http\"",
+    "fix": "Use \"kind\": \"http\""
+  },
+  "sidecarHealthUrl": {
+    "violation": "health.url must be a string",
+    "fix": "Add a health URL"
+  },
+  "sidecarRestart": {
+    "violation": "must be \"backoff\" or \"never\"",
+    "fix": "Use \"restart\": \"backoff\" or \"never\""
+  },
+  "sidecarEnv": {
+    "violation": "env must be an object of strings",
+    "fix": "Use string environment values"
+  },
+  "sidecarCapability": {
+    "violation": "sidecars declared without the sidecar capability",
+    "fix": "Add \"sidecar\" to capabilities"
+  },
+  "frontendObject": {
+    "violation": "frontend must be an object",
+    "fix": "Use { \"entry\": \"ui\" }"
+  },
+  "frontendEntry": {
+    "violation": "frontend.entry must be a string",
+    "fix": "Add \"entry\": \"ui\""
+  },
+  "activationArray": {
+    "violation": "activation must be an array of strings",
+    "fix": "Use activation event strings"
+  }
+}
+
+
+@dataclass(frozen=True)
+class GateViolation:
+    plugin_id: str
+    locus: str
+    problem: str
+    fix: str
+
+
+class _Model(BaseModel):
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+
+class SurfaceContribution(_Model):
+    id: str
+    label: str
+    slot: Literal["main", "left", "right", "bottom"] = "main"
+    chrome: Literal["main", "inspector", "rail"] = "main"
+    header_inset: Literal["offset", "under"] | None = Field(
+        default=None, alias="headerInset"
+    )
+    region_claim: Literal["shared", "exclusive"] | None = Field(
+        default=None, alias="regionClaim"
+    )
+    companion_of: str | None = Field(default=None, alias="companionOf")
+    listed: bool = True
+    restorable_params: list[str] | None = Field(
+        default=None, alias="restorableParams"
+    )
+
+
+class RailContribution(_Model):
+    id: str
+    placement: Literal["section"] = "section"
+    label: str
+
+
+class CommandContribution(_Model):
+    id: str
+    title: str
+
+
+class AgentToolContribution(_Model):
+    id: str
+    description: str | None = None
+
+
+class Contributions(_Model):
+    surfaces: list[SurfaceContribution] = Field(default_factory=list)
+    rail: list[RailContribution] = Field(default_factory=list)
+    commands: list[CommandContribution] = Field(default_factory=list)
+    agent_tools: list[AgentToolContribution] = Field(
+        default_factory=list, alias="agentTools"
+    )
+    settings: list[dict] = Field(default_factory=list)
+
+
+class BackendDecl(_Model):
+    kind: Literal["python", "process"]
+    module: str | None = None
+    command: list[str] | None = None
+
+
+class SidecarHealth(_Model):
+    kind: Literal["http"]
+    url: str
+
+
+class SidecarDecl(_Model):
+    id: str
+    command: list[str]
+    health: SidecarHealth
+    restart: Literal["backoff", "never"]
+    env: dict[str, str] = Field(default_factory=dict)
+
+
+class PluginManifest(_Model):
+    id: str
+    name: str
+    version: str
+    description: str | None = None
+    kernel: str | None = None
+    contributes: Contributions = Field(default_factory=Contributions)
+    capabilities: list[str] = Field(default_factory=list)
+    frontend: dict | None = None
+    backend: BackendDecl | None = None
+    sidecars: list[SidecarDecl] = Field(default_factory=list)
+    activation: list[str] = Field(default_factory=list)
+
+    @property
+    def namespace(self) -> str:
+        return self.id.rsplit(".", 1)[-1]
+
+
+def plugin_namespace(plugin_id: str) -> str:
+    return plugin_id.rsplit(".", 1)[-1]
+
+
+def is_fixed_capability(value: str) -> bool:
+    return value in KNOWN_CAPABILITIES
+
+
+def is_plugin_open_capability(value: str) -> bool:
+    return bool(PLUGIN_OPEN_CAP_PATTERN.match(value))
+
+
+def is_capability(value: str) -> bool:
+    return is_fixed_capability(value) or is_plugin_open_capability(value)
+
+
+def _record(value: object) -> dict | None:
+    return value if isinstance(value, dict) else None
+
+
+def _string(value: object) -> str | None:
+    return value if isinstance(value, str) and value else None
+
+
+def _string_list(value: object) -> bool:
+    return isinstance(value, list) and all(isinstance(item, str) for item in value)
+
+
+def _extra_key(value: dict, allowed: frozenset[str]) -> str | None:
+    for key in value.keys():
+        if key not in allowed:
+            return str(key)
+    return None
+
+
+def _only_string_values(value: dict) -> bool:
+    return all(isinstance(item, str) for item in value.values())
+
+
+def _gate(
+    plugin_id: str,
+    locus: str,
+    key: str,
+    problem: str | None = None,
+    exact_fix: str | None = None,
+) -> GateViolation:
+    entry = GATE_FIXES[key]
+    return GateViolation(
+        plugin_id=plugin_id,
+        locus=locus,
+        problem=problem if problem is not None else entry.get("violation", "violated plugin contract"),
+        fix=exact_fix if exact_fix is not None else entry["fix"],
+    )
+
+
+def schema_violation_for_raw(folder: str, raw: object) -> GateViolation | None:
+    if not isinstance(raw, dict):
+        return _gate(folder, "lens-plugin.json", "manifestObject")
+
+    extra = _extra_key(raw, TOP_LEVEL_FIELDS)
+    if extra:
+        return _gate(folder, f"lens-plugin.json#{extra}", "extraField")
+
+    plugin_id = _string(raw.get("id"))
+    if not plugin_id or not PLUGIN_ID_PATTERN.match(plugin_id):
+        return _gate(
+            folder,
+            "lens-plugin.json#id",
+            "idInvalid",
+            f'"{raw.get("id")}" is not a valid plugin id',
+        )
+    if plugin_id != folder:
+        return _gate(
+            folder,
+            "lens-plugin.json#id",
+            "folderMismatch",
+            f'plugin folder "{folder}" must match the manifest id "{plugin_id}"',
+            f'Rename the folder to "{plugin_id}"',
+        )
+    if not _string(raw.get("name")):
+        return _gate(folder, "lens-plugin.json#name", "nameMissing")
+    if not _string(raw.get("version")):
+        return _gate(folder, "lens-plugin.json#version", "versionMissing")
+
+    capabilities = raw.get("capabilities", [])
+    if not isinstance(capabilities, list):
+        return _gate(folder, "lens-plugin.json#capabilities", "capabilitiesArray")
+    for capability in capabilities:
+        if not isinstance(capability, str) or not is_capability(capability):
+            return _gate(
+                folder,
+                "lens-plugin.json#capabilities",
+                "unknownCapability",
+                f'unknown capability "{capability}"',
+            )
+
+    contributes = raw.get("contributes")
+    if contributes is not None:
+        contributes_record = _record(contributes)
+        if contributes_record is None:
+            return _gate(folder, "lens-plugin.json#contributes", "contributesObject")
+        extra = _extra_key(contributes_record, CONTRIBUTES_FIELDS)
+        if extra:
+            return _gate(folder, f"lens-plugin.json#contributes.{extra}", "extraField")
+        for plane in CONTRIBUTES_FIELDS:
+            value = contributes_record.get(plane)
+            if value is not None and not isinstance(value, list):
+                return _gate(
+                    folder,
+                    f"lens-plugin.json#contributes.{plane}",
+                    "contributionArray",
+                    f"contributes.{plane} must be an array",
+                )
+
+        seen_surface_ids: set[str] = set()
+        for index, surface in enumerate(contributes_record.get("surfaces", [])):
+            locus = f"lens-plugin.json#contributes.surfaces[{index}]"
+            surface_record = _record(surface)
+            if surface_record is None:
+                return _gate(folder, locus, "surfaceObject")
+            extra = _extra_key(surface_record, SURFACE_FIELDS)
+            if extra:
+                return _gate(folder, f"{locus}.{extra}", "extraField")
+            surface_id = _string(surface_record.get("id"))
+            if not surface_id:
+                return _gate(folder, locus, "surfaceIdMissing")
+            if surface_id in seen_surface_ids:
+                return _gate(
+                    folder,
+                    locus,
+                    "surfaceDuplicateId",
+                    f'duplicate surface id "{surface_id}"',
+                )
+            seen_surface_ids.add(surface_id)
+            slot = surface_record.get("slot")
+            if not isinstance(slot, str) or slot not in PLUGIN_SLOTS:
+                return _gate(
+                    folder,
+                    f"{locus}.slot",
+                    "surfaceSlotInvalid",
+                    f'slot "{slot}" is not valid',
+                )
+            header_inset = surface_record.get("headerInset")
+            if slot == "main" and header_inset not in SURFACE_HEADER_INSETS:
+                return _gate(
+                    folder,
+                    locus,
+                    "surfaceMainHeaderInset",
+                    f'surface "{surface_id}" declares slot "main" without headerInset',
+                )
+            if slot != "main" and "headerInset" in surface_record:
+                return _gate(folder, locus, "surfaceNonMainHeaderInset")
+            if not _string(surface_record.get("label")):
+                return _gate(folder, locus, "surfaceLabelMissing")
+            chrome = surface_record.get("chrome")
+            if not isinstance(chrome, str) or chrome not in PLUGIN_CHROMES:
+                return _gate(
+                    folder,
+                    f"{locus}.chrome",
+                    "surfaceChromeInvalid",
+                    f'chrome "{chrome}" is not valid',
+                )
+            region_claim = surface_record.get("regionClaim")
+            if region_claim is not None and region_claim not in REGION_CLAIMS:
+                return _gate(folder, f"{locus}.regionClaim", "surfaceRegionClaimInvalid")
+            listed = surface_record.get("listed")
+            if listed is not None and not isinstance(listed, bool):
+                return _gate(folder, f"{locus}.listed", "surfaceListedInvalid")
+            companion_of = surface_record.get("companionOf")
+            if companion_of is not None and not isinstance(companion_of, str):
+                return _gate(folder, f"{locus}.companionOf", "surfaceCompanionInvalid")
+            restorable_params = surface_record.get("restorableParams")
+            if restorable_params is not None and not _string_list(restorable_params):
+                return _gate(
+                    folder,
+                    f"{locus}.restorableParams",
+                    "surfaceRestorableParamsInvalid",
+                )
+
+        for index, rail in enumerate(contributes_record.get("rail", [])):
+            locus = f"lens-plugin.json#contributes.rail[{index}]"
+            rail_record = _record(rail)
+            if rail_record is None:
+                return _gate(folder, locus, "railObject")
+            extra = _extra_key(rail_record, RAIL_FIELDS)
+            if extra:
+                return _gate(folder, f"{locus}.{extra}", "extraField")
+            if not _string(rail_record.get("id")):
+                return _gate(folder, locus, "railIdMissing")
+            if not _string(rail_record.get("label")):
+                return _gate(folder, locus, "railLabelMissing")
+            if rail_record.get("placement") != "section":
+                return _gate(folder, f"{locus}.placement", "railPlacementInvalid")
+
+        for index, command in enumerate(contributes_record.get("commands", [])):
+            locus = f"lens-plugin.json#contributes.commands[{index}]"
+            command_record = _record(command)
+            if command_record is None:
+                return _gate(folder, locus, "commandObject")
+            extra = _extra_key(command_record, COMMAND_FIELDS)
+            if extra:
+                return _gate(folder, f"{locus}.{extra}", "extraField")
+            if not _string(command_record.get("id")):
+                return _gate(folder, locus, "commandIdMissing")
+            if not _string(command_record.get("title")):
+                return _gate(folder, f"{locus}.title", "commandTitleMissing")
+
+        for index, tool in enumerate(contributes_record.get("agentTools", [])):
+            locus = f"lens-plugin.json#contributes.agentTools[{index}]"
+            tool_record = _record(tool)
+            if tool_record is None:
+                return _gate(
+                    folder,
+                    locus,
+                    "surfaceObject",
+                    "agent tool contribution must be an object",
+                    "Use an agent tool contribution object",
+                )
+            extra = _extra_key(tool_record, AGENT_TOOL_FIELDS)
+            if extra:
+                return _gate(folder, f"{locus}.{extra}", "extraField")
+
+    frontend = raw.get("frontend")
+    if frontend is not None:
+        frontend_record = _record(frontend)
+        if frontend_record is None:
+            return _gate(folder, "lens-plugin.json#frontend", "frontendObject")
+        extra = _extra_key(frontend_record, FRONTEND_FIELDS)
+        if extra:
+            return _gate(folder, f"lens-plugin.json#frontend.{extra}", "extraField")
+        if not _string(frontend_record.get("entry")):
+            return _gate(folder, "lens-plugin.json#frontend.entry", "frontendEntry")
+
+    backend = raw.get("backend")
+    if backend is not None:
+        backend_record = _record(backend)
+        if backend_record is None:
+            return _gate(folder, "lens-plugin.json#backend", "backendObject")
+        kind = backend_record.get("kind")
+        if kind not in ("python", "process"):
+            return _gate(folder, "lens-plugin.json#backend.kind", "backendKindInvalid")
+        allowed = BACKEND_PYTHON_FIELDS if kind == "python" else BACKEND_PROCESS_FIELDS
+        extra = _extra_key(backend_record, allowed)
+        if extra:
+            return _gate(folder, f"lens-plugin.json#backend.{extra}", "extraField")
+        if kind == "python" and not _string(backend_record.get("module")):
+            return _gate(folder, "lens-plugin.json#backend", "backendPythonModule")
+        if kind == "process" and not (
+            _string_list(backend_record.get("command"))
+            and len(backend_record["command"]) > 0
+        ):
+            return _gate(folder, "lens-plugin.json#backend", "backendProcessCommand")
+
+    sidecars = raw.get("sidecars", [])
+    if not isinstance(sidecars, list):
+        return _gate(folder, "lens-plugin.json#sidecars", "sidecarsArray")
+    if sidecars and "sidecar" not in capabilities:
+        return _gate(folder, "lens-plugin.json#sidecars", "sidecarCapability")
+    for index, sidecar in enumerate(sidecars):
+        locus = f"lens-plugin.json#sidecars[{index}]"
+        sidecar_record = _record(sidecar)
+        if sidecar_record is None:
+            return _gate(folder, locus, "sidecarObject")
+        extra = _extra_key(sidecar_record, SIDECAR_FIELDS)
+        if extra:
+            return _gate(folder, f"{locus}.{extra}", "extraField")
+        if not _string(sidecar_record.get("id")):
+            return _gate(folder, locus, "sidecarIdMissing")
+        if not (
+            _string_list(sidecar_record.get("command"))
+            and len(sidecar_record["command"]) > 0
+        ):
+            return _gate(folder, f"{locus}.command", "sidecarCommandInvalid")
+        if "health" not in sidecar_record:
+            return _gate(folder, f"{locus}.health", "sidecarHealthMissing")
+        health_record = _record(sidecar_record.get("health"))
+        if health_record is None:
+            return _gate(folder, f"{locus}.health", "sidecarHealthObject")
+        extra = _extra_key(health_record, HEALTH_FIELDS)
+        if extra:
+            return _gate(folder, f"{locus}.health.{extra}", "extraField")
+        if health_record.get("kind") != "http":
+            return _gate(folder, f"{locus}.health.kind", "sidecarHealthKind")
+        if not _string(health_record.get("url")):
+            return _gate(folder, f"{locus}.health.url", "sidecarHealthUrl")
+        if sidecar_record.get("restart") not in SIDECAR_RESTART_POLICIES:
+            return _gate(folder, f"{locus}.restart", "sidecarRestart")
+        env = sidecar_record.get("env")
+        if env is not None and (not isinstance(env, dict) or not _only_string_values(env)):
+            return _gate(folder, f"{locus}.env", "sidecarEnv")
+    activation = raw.get("activation")
+    if activation is not None and not _string_list(activation):
+        return _gate(folder, "lens-plugin.json#activation", "activationArray")
+
+    return None

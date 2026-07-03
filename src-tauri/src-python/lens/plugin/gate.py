@@ -7,6 +7,8 @@ error that doesn't say how to fix it is itself a bug.
 
 from __future__ import annotations
 
+from lens.plugin.generated_schema import KNOWN_CAPABILITIES
+
 
 class PluginGateError(RuntimeError):
     """A plugin violated the contract at registration. Message follows the
@@ -20,23 +22,6 @@ class PluginGateError(RuntimeError):
         super().__init__(f"[plugin-gate] {plugin_id}: {locus} {problem}. {fix}")
 
 
-#: Capabilities v1 — CLOSED SET (contract §5). Unknown strings hard-error.
-KNOWN_CAPABILITIES: frozenset[str] = frozenset(
-    {
-        "storage",
-        "events:session",
-        "events:turn",
-        "events:nav",
-        "events:fleet",
-        "network:localhost",
-        "network:internet",
-        "sidecar",
-        "bus:transport",
-        "agent:tools",
-        "agent:scaffolds",
-        "kernel:chat-plane",
-        "kernel:sessions:read",
-    }
-    # plugin:<id>:open is validated structurally (see manifest.py) because the
-    # target id is free-form.
-)
+#: Capabilities v1 — CLOSED SET, generated from the language-neutral schema.
+#: ``plugin:<id>:open`` is validated structurally by the generated manifest
+#: validator because the target id is free-form.

@@ -1,0 +1,25 @@
+{
+  "name": "invalid-sidecar-without-capability",
+  "folder": "lens.badsidecarcap",
+  "valid": false,
+  "errorContains": [
+    "[plugin-gate] lens.badsidecarcap",
+    "sidecars",
+    "sidecars declared without the sidecar capability",
+    "Add \"sidecar\" to capabilities"
+  ],
+  "raw": {
+    "id": "lens.badsidecarcap",
+    "name": "Bad sidecar cap",
+    "version": "0.1.0",
+    "capabilities": [],
+    "sidecars": [
+      {
+        "id": "gateway",
+        "command": ["nexus", "daemon"],
+        "health": { "kind": "http", "url": "/api/v1/capabilities" },
+        "restart": "backoff"
+      }
+    ]
+  }
+}

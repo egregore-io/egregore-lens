@@ -1,0 +1,799 @@
+/* Generated from src/plugin/schema/lens-plugin-manifest.v1.schema.json.
+ * Do not edit by hand. Run: node scripts/generate-plugin-schema.mjs
+ */
+
+export const PLUGIN_ID_PATTERN_SOURCE = "^[a-z][a-z0-9-]*(\\.[a-z][a-z0-9-]*)+$";
+export const PLUGIN_OPEN_CAP_PATTERN_SOURCE = "^plugin:[a-z][a-z0-9-]*(\\.[a-z][a-z0-9-]*)+:open$";
+export const PLUGIN_ID_PATTERN = new RegExp(PLUGIN_ID_PATTERN_SOURCE);
+export const PLUGIN_OPEN_CAP_PATTERN = new RegExp(PLUGIN_OPEN_CAP_PATTERN_SOURCE);
+
+export const PLUGIN_CAPABILITIES = [
+  "storage",
+  "events:session",
+  "events:nav",
+  "events:turn",
+  "events:fleet",
+  "bus:transport",
+  "agent:tools",
+  "agent:scaffolds",
+  "network:localhost",
+  "network:internet",
+  "sidecar",
+  "kernel:chat-plane",
+  "kernel:sessions:read"
+] as const;
+export const PLUGIN_SLOTS = [
+  "main",
+  "left",
+  "right",
+  "bottom"
+] as const;
+export const PLUGIN_CHROMES = [
+  "main",
+  "inspector",
+  "rail"
+] as const;
+export const SURFACE_HEADER_INSETS = [
+  "offset",
+  "under"
+] as const;
+export const REGION_CLAIMS = [
+  "shared",
+  "exclusive"
+] as const;
+export const SIDECAR_RESTART_POLICIES = [
+  "backoff",
+  "never"
+] as const;
+
+const TOP_LEVEL_FIELDS = [
+  "id",
+  "name",
+  "version",
+  "description",
+  "kernel",
+  "contributes",
+  "capabilities",
+  "frontend",
+  "backend",
+  "sidecars",
+  "activation"
+] as const;
+const CONTRIBUTES_FIELDS = [
+  "surfaces",
+  "rail",
+  "commands",
+  "agentTools",
+  "settings"
+] as const;
+const SURFACE_FIELDS = [
+  "id",
+  "label",
+  "slot",
+  "chrome",
+  "headerInset",
+  "restorableParams",
+  "listed",
+  "regionClaim",
+  "companionOf"
+] as const;
+const RAIL_FIELDS = [
+  "id",
+  "placement",
+  "label"
+] as const;
+const COMMAND_FIELDS = [
+  "id",
+  "title"
+] as const;
+const AGENT_TOOL_FIELDS = [
+  "id",
+  "description"
+] as const;
+const BACKEND_PYTHON_FIELDS = [
+  "kind",
+  "module"
+] as const;
+const BACKEND_PROCESS_FIELDS = [
+  "kind",
+  "command"
+] as const;
+const SIDECAR_FIELDS = [
+  "id",
+  "command",
+  "health",
+  "restart",
+  "env"
+] as const;
+const HEALTH_FIELDS = [
+  "kind",
+  "url"
+] as const;
+const FRONTEND_FIELDS = [
+  "entry"
+] as const;
+
+const GATE_FIXES = {
+  "manifestObject": {
+    "violation": "is not a JSON object",
+    "fix": "Fix the manifest file"
+  },
+  "extraField": {
+    "violation": "extra fields are not allowed",
+    "fix": "Remove the unsupported field"
+  },
+  "idInvalid": {
+    "fix": "Use reverse-DNS lowercase, e.g. \"lens.nexus\""
+  },
+  "folderMismatch": {
+    "fix": "Rename the folder to match the manifest id"
+  },
+  "nameMissing": {
+    "violation": "missing name",
+    "fix": "Add a display name"
+  },
+  "versionMissing": {
+    "violation": "missing version",
+    "fix": "Add a semver version"
+  },
+  "capabilitiesArray": {
+    "violation": "capabilities must be an array",
+    "fix": "Use a JSON array of capability strings"
+  },
+  "unknownCapability": {
+    "fix": "Use a capability from the contract's closed set (contract §5)"
+  },
+  "contributesObject": {
+    "violation": "contributes must be an object",
+    "fix": "Use { surfaces: [...], rail: [...], commands: [...] }"
+  },
+  "contributionArray": {
+    "fix": "Use a JSON array of contribution objects"
+  },
+  "surfaceObject": {
+    "violation": "surface contribution must be an object",
+    "fix": "Use a surface contribution object"
+  },
+  "surfaceIdMissing": {
+    "violation": "surface without an id",
+    "fix": "Add an id"
+  },
+  "surfaceLabelMissing": {
+    "violation": "surface without a label",
+    "fix": "Add a display label"
+  },
+  "surfaceSlotInvalid": {
+    "fix": "Use one of: main, left, right, bottom"
+  },
+  "surfaceChromeInvalid": {
+    "fix": "Use one of: main, inspector, rail"
+  },
+  "surfaceDuplicateId": {
+    "fix": "Contribution ids must be unique within a plugin"
+  },
+  "surfaceMainHeaderInset": {
+    "fix": "Add \"headerInset\": \"offset\" | \"under\""
+  },
+  "surfaceNonMainHeaderInset": {
+    "violation": "headerInset is only valid for main surfaces",
+    "fix": "Remove \"headerInset\""
+  },
+  "surfaceRegionClaimInvalid": {
+    "fix": "Use \"regionClaim\": \"shared\" or \"exclusive\""
+  },
+  "surfaceListedInvalid": {
+    "violation": "listed must be a boolean",
+    "fix": "Use true or false"
+  },
+  "surfaceCompanionInvalid": {
+    "violation": "companionOf must be a string",
+    "fix": "Use the sibling surface id"
+  },
+  "surfaceRestorableParamsInvalid": {
+    "violation": "restorableParams must be an array of strings",
+    "fix": "Use a JSON array of param key strings"
+  },
+  "railObject": {
+    "violation": "rail contribution must be an object",
+    "fix": "Use a rail contribution object"
+  },
+  "railIdMissing": {
+    "violation": "rail contribution without an id",
+    "fix": "Add an id"
+  },
+  "railLabelMissing": {
+    "violation": "rail contribution without a label",
+    "fix": "Add a label"
+  },
+  "railPlacementInvalid": {
+    "violation": "must be \"section\"",
+    "fix": "Use \"placement\": \"section\""
+  },
+  "commandObject": {
+    "violation": "command contribution must be an object",
+    "fix": "Use a command contribution object"
+  },
+  "commandIdMissing": {
+    "violation": "command without an id",
+    "fix": "Add an id"
+  },
+  "commandTitleMissing": {
+    "violation": "missing title",
+    "fix": "Add a command title"
+  },
+  "backendObject": {
+    "violation": "backend must be an object",
+    "fix": "Use a backend declaration object"
+  },
+  "backendKindInvalid": {
+    "violation": "backend kind must be \"python\" or \"process\"",
+    "fix": "Use \"kind\": \"python\" or \"kind\": \"process\""
+  },
+  "backendPythonModule": {
+    "violation": "backend kind \"python\" requires a module",
+    "fix": "Add \"module\": \"<import path>\", e.g. \"lens_nexus.backend\""
+  },
+  "backendProcessCommand": {
+    "violation": "backend kind \"process\" requires a command",
+    "fix": "Add \"command\": [\"<executable>\", ...]"
+  },
+  "sidecarsArray": {
+    "violation": "sidecars must be an array",
+    "fix": "Use a JSON array of sidecar declarations"
+  },
+  "sidecarObject": {
+    "violation": "sidecar declaration must be an object",
+    "fix": "Use a sidecar declaration object"
+  },
+  "sidecarIdMissing": {
+    "violation": "sidecar without an id",
+    "fix": "Add an id"
+  },
+  "sidecarCommandInvalid": {
+    "violation": "sidecar command must be a non-empty array of strings",
+    "fix": "Use \"command\": [\"<executable>\", ...]"
+  },
+  "sidecarHealthMissing": {
+    "violation": "missing health",
+    "fix": "Add \"health\": { \"kind\": \"http\", \"url\": \"...\" }"
+  },
+  "sidecarHealthObject": {
+    "violation": "health must be an object",
+    "fix": "Use \"health\": { \"kind\": \"http\", \"url\": \"...\" }"
+  },
+  "sidecarHealthKind": {
+    "violation": "health.kind must be \"http\"",
+    "fix": "Use \"kind\": \"http\""
+  },
+  "sidecarHealthUrl": {
+    "violation": "health.url must be a string",
+    "fix": "Add a health URL"
+  },
+  "sidecarRestart": {
+    "violation": "must be \"backoff\" or \"never\"",
+    "fix": "Use \"restart\": \"backoff\" or \"never\""
+  },
+  "sidecarEnv": {
+    "violation": "env must be an object of strings",
+    "fix": "Use string environment values"
+  },
+  "sidecarCapability": {
+    "violation": "sidecars declared without the sidecar capability",
+    "fix": "Add \"sidecar\" to capabilities"
+  },
+  "frontendObject": {
+    "violation": "frontend must be an object",
+    "fix": "Use { \"entry\": \"ui\" }"
+  },
+  "frontendEntry": {
+    "violation": "frontend.entry must be a string",
+    "fix": "Add \"entry\": \"ui\""
+  },
+  "activationArray": {
+    "violation": "activation must be an array of strings",
+    "fix": "Use activation event strings"
+  }
+} as const;
+
+export type FixedCapability = (typeof PLUGIN_CAPABILITIES)[number];
+export type Capability = FixedCapability | `plugin:${string}:open`;
+export type PluginId = string;
+export type PluginSlot = (typeof PLUGIN_SLOTS)[number];
+export type PluginChrome = (typeof PLUGIN_CHROMES)[number];
+export type SurfaceHeaderInset = (typeof SURFACE_HEADER_INSETS)[number];
+export type RegionClaim = (typeof REGION_CLAIMS)[number];
+export type ActivationEvent =
+  | `onSurface:${string}`
+  | `onRail:${string}`
+  | "onBoot:sidecars"
+  | "onBoot:backend";
+
+export interface PluginRailContribution {
+  id: string;
+  placement: "section";
+  label: string;
+}
+
+export interface PluginCommandContribution {
+  id: string;
+  title: string;
+}
+
+export interface PluginAgentToolContribution {
+  id: string;
+  description?: string;
+}
+
+export interface PluginSettingContribution {
+  id: string;
+}
+
+interface PluginSurfaceContributionBase {
+  id: string;
+  label: string;
+  chrome: PluginChrome;
+  restorableParams?: readonly string[];
+  listed?: boolean;
+  regionClaim?: RegionClaim;
+  companionOf?: string;
+}
+
+export interface MainPluginSurfaceContribution
+  extends PluginSurfaceContributionBase {
+  slot: "main";
+  headerInset: SurfaceHeaderInset;
+}
+
+export interface OtherPluginSurfaceContribution
+  extends PluginSurfaceContributionBase {
+  slot: "left" | "right" | "bottom";
+  headerInset?: never;
+}
+
+export type PluginSurfaceContribution =
+  | MainPluginSurfaceContribution
+  | OtherPluginSurfaceContribution;
+
+export interface PluginContributes {
+  surfaces?: readonly PluginSurfaceContribution[];
+  rail?: readonly PluginRailContribution[];
+  commands?: readonly PluginCommandContribution[];
+  agentTools?: readonly PluginAgentToolContribution[];
+  settings?: readonly PluginSettingContribution[];
+}
+
+export type SidecarRestartPolicy = (typeof SIDECAR_RESTART_POLICIES)[number];
+
+export interface SidecarHealthCheck {
+  kind: "http";
+  url: string;
+}
+
+export interface PluginSidecarDeclaration {
+  id: string;
+  command: readonly string[];
+  health: SidecarHealthCheck;
+  restart: SidecarRestartPolicy;
+  env?: Record<string, string>;
+}
+
+export type PluginBackendDeclaration =
+  | { kind: "python"; module: string }
+  | { kind: "process"; command: readonly string[] };
+
+export interface RawPluginManifest {
+  id: string;
+  name: string;
+  version: string;
+  description?: string;
+  kernel?: string;
+  contributes?: {
+    surfaces?: Array<
+      Omit<PluginSurfaceContributionBase, "id"> & {
+        id: string;
+        slot: PluginSlot;
+        headerInset?: SurfaceHeaderInset;
+      }
+    >;
+    rail?: Array<{ id: string; placement?: string; label?: string }>;
+    commands?: Array<{ id: string; title?: string }>;
+    agentTools?: PluginAgentToolContribution[];
+    settings?: PluginSettingContribution[];
+  };
+  capabilities?: string[];
+  frontend?: { entry: string };
+  backend?: { kind: string; module?: string; command?: string[] };
+  sidecars?: Array<{
+    id: string;
+    command: string[];
+    health?: { kind: string; url: string };
+    restart?: string;
+    env?: Record<string, string>;
+  }>;
+  activation?: string[];
+}
+
+export interface PluginManifest {
+  readonly id: PluginId;
+  readonly name: string;
+  readonly version: string;
+  readonly description?: string;
+  readonly kernel?: string;
+  readonly contributes: Readonly<PluginContributes>;
+  readonly capabilities: readonly Capability[];
+  readonly frontend?: { entry: string };
+  readonly backend?: PluginBackendDeclaration;
+  readonly sidecars?: readonly PluginSidecarDeclaration[];
+  readonly activation?: readonly ActivationEvent[];
+}
+
+export type PluginGateViolation = {
+  pluginId: string;
+  locus: string;
+  violation: string;
+  fix: string;
+};
+
+export type PluginManifestValidationResult =
+  | { manifest: PluginManifest; error: null }
+  | { manifest: null; error: PluginGateViolation };
+
+export function pluginNamespace(id: PluginId): string {
+  const seg = id.split(".").pop();
+  if (!seg) throw new Error(`plugin id ${id} has no namespace segment`);
+  return seg;
+}
+
+export function isFixedCapability(value: string): value is FixedCapability {
+  return (PLUGIN_CAPABILITIES as readonly string[]).includes(value);
+}
+
+export function isPluginOpenCapability(value: string): boolean {
+  return PLUGIN_OPEN_CAP_PATTERN.test(value);
+}
+
+export function isCapability(value: string): value is Capability {
+  return isFixedCapability(value) || isPluginOpenCapability(value);
+}
+
+export function formatPluginGateError(error: PluginGateViolation): string {
+  return `[plugin-gate] ${error.pluginId}: ${error.locus} ${error.violation}. ${error.fix}.`;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function stringValue(value: unknown): string | null {
+  return typeof value === "string" && value.length > 0 ? value : null;
+}
+
+function stringArray(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((item) => typeof item === "string");
+}
+
+function firstExtraKey(
+  value: Record<string, unknown>,
+  allowed: readonly string[],
+): string | null {
+  for (const key of Object.keys(value)) {
+    if (!allowed.includes(key)) return key;
+  }
+  return null;
+}
+
+function hasOnlyStringValues(value: Record<string, unknown>): boolean {
+  return Object.values(value).every((item) => typeof item === "string");
+}
+
+function fix<K extends keyof typeof GATE_FIXES>(key: K): (typeof GATE_FIXES)[K] {
+  return GATE_FIXES[key];
+}
+
+function gate(
+  pluginId: string,
+  locus: string,
+  violation: string,
+  exactFix: string,
+): PluginGateViolation {
+  return { pluginId, locus, violation, fix: exactFix };
+}
+
+function fail(
+  pluginId: string,
+  locus: string,
+  key: keyof typeof GATE_FIXES,
+  violation?: string,
+  exactFix?: string,
+): PluginManifestValidationResult {
+  const entry = fix(key);
+  const defaultViolation =
+    "violation" in entry ? entry.violation : "violated plugin contract";
+  return {
+    manifest: null,
+    error: gate(
+      pluginId,
+      locus,
+      violation ?? defaultViolation,
+      exactFix ?? entry.fix,
+    ),
+  };
+}
+
+function promoted(raw: Record<string, unknown>): PluginManifestValidationResult {
+  return { manifest: raw as unknown as PluginManifest, error: null };
+}
+
+export function validateRawPluginManifest(
+  folder: string,
+  raw: unknown,
+): PluginManifestValidationResult {
+  if (!isRecord(raw)) {
+    return fail(folder, "lens-plugin.json", "manifestObject");
+  }
+  const topExtra = firstExtraKey(raw, TOP_LEVEL_FIELDS);
+  if (topExtra) {
+    return fail(folder, `lens-plugin.json#${topExtra}`, "extraField");
+  }
+
+  const id = stringValue(raw.id);
+  if (!id || !PLUGIN_ID_PATTERN.test(id)) {
+    return fail(
+      folder,
+      "lens-plugin.json#id",
+      "idInvalid",
+      `"${String(raw.id)}" is not a valid plugin id`,
+    );
+  }
+  if (id !== folder) {
+    return fail(
+      folder,
+      "lens-plugin.json#id",
+      "folderMismatch",
+      `plugin folder "${folder}" must match the manifest id "${id}"`,
+      `Rename the folder to "${id}"`,
+    );
+  }
+  if (!stringValue(raw.name)) {
+    return fail(folder, "lens-plugin.json#name", "nameMissing");
+  }
+  if (!stringValue(raw.version)) {
+    return fail(folder, "lens-plugin.json#version", "versionMissing");
+  }
+
+  const capabilities = raw.capabilities ?? [];
+  if (!Array.isArray(capabilities)) {
+    return fail(folder, "lens-plugin.json#capabilities", "capabilitiesArray");
+  }
+  for (const capability of capabilities) {
+    if (typeof capability !== "string" || !isCapability(capability)) {
+      return fail(
+        folder,
+        "lens-plugin.json#capabilities",
+        "unknownCapability",
+        `unknown capability "${String(capability)}"`,
+      );
+    }
+  }
+
+  if (raw.contributes !== undefined) {
+    if (!isRecord(raw.contributes)) {
+      return fail(folder, "lens-plugin.json#contributes", "contributesObject");
+    }
+    const extra = firstExtraKey(raw.contributes, CONTRIBUTES_FIELDS);
+    if (extra) {
+      return fail(folder, `lens-plugin.json#contributes.${extra}`, "extraField");
+    }
+    for (const plane of CONTRIBUTES_FIELDS) {
+      const value = raw.contributes[plane];
+      if (value !== undefined && !Array.isArray(value)) {
+        return fail(
+          folder,
+          `lens-plugin.json#contributes.${plane}`,
+          "contributionArray",
+          `contributes.${plane} must be an array`,
+        );
+      }
+    }
+
+    const surfaces = raw.contributes.surfaces ?? [];
+    const seenSurfaceIds = new Set<string>();
+    for (const [index, surface] of (surfaces as unknown[]).entries()) {
+      const locus = `lens-plugin.json#contributes.surfaces[${index}]`;
+      if (!isRecord(surface)) return fail(folder, locus, "surfaceObject");
+      const extra = firstExtraKey(surface, SURFACE_FIELDS);
+      if (extra) return fail(folder, `${locus}.${extra}`, "extraField");
+      const surfaceId = stringValue(surface.id);
+      if (!surfaceId) return fail(folder, locus, "surfaceIdMissing");
+      if (seenSurfaceIds.has(surfaceId)) {
+        return fail(
+          folder,
+          locus,
+          "surfaceDuplicateId",
+          `duplicate surface id "${surfaceId}"`,
+        );
+      }
+      seenSurfaceIds.add(surfaceId);
+      const slot = surface.slot;
+      if (typeof slot !== "string" || !PLUGIN_SLOTS.includes(slot as PluginSlot)) {
+        return fail(
+          folder,
+          `${locus}.slot`,
+          "surfaceSlotInvalid",
+          `slot "${String(slot)}" is not valid`,
+        );
+      }
+      const headerInset = surface.headerInset;
+      if (
+        slot === "main" &&
+        headerInset !== "offset" &&
+        headerInset !== "under"
+      ) {
+        return fail(
+          folder,
+          locus,
+          "surfaceMainHeaderInset",
+          `surface "${surfaceId}" declares slot "main" without headerInset`,
+        );
+      }
+      if (slot !== "main" && headerInset !== undefined) {
+        return fail(folder, locus, "surfaceNonMainHeaderInset");
+      }
+      if (!stringValue(surface.label)) {
+        return fail(folder, locus, "surfaceLabelMissing");
+      }
+      if (
+        typeof surface.chrome !== "string" ||
+        !PLUGIN_CHROMES.includes(surface.chrome as PluginChrome)
+      ) {
+        return fail(
+          folder,
+          `${locus}.chrome`,
+          "surfaceChromeInvalid",
+          `chrome "${String(surface.chrome)}" is not valid`,
+        );
+      }
+      if (
+        surface.regionClaim !== undefined &&
+        (typeof surface.regionClaim !== "string" ||
+          !REGION_CLAIMS.includes(surface.regionClaim as RegionClaim))
+      ) {
+        return fail(folder, `${locus}.regionClaim`, "surfaceRegionClaimInvalid");
+      }
+      if (surface.listed !== undefined && typeof surface.listed !== "boolean") {
+        return fail(folder, `${locus}.listed`, "surfaceListedInvalid");
+      }
+      if (
+        surface.companionOf !== undefined &&
+        typeof surface.companionOf !== "string"
+      ) {
+        return fail(folder, `${locus}.companionOf`, "surfaceCompanionInvalid");
+      }
+      if (
+        surface.restorableParams !== undefined &&
+        !stringArray(surface.restorableParams)
+      ) {
+        return fail(
+          folder,
+          `${locus}.restorableParams`,
+          "surfaceRestorableParamsInvalid",
+        );
+      }
+    }
+
+    for (const [index, rail] of ((raw.contributes.rail ?? []) as unknown[]).entries()) {
+      const locus = `lens-plugin.json#contributes.rail[${index}]`;
+      if (!isRecord(rail)) return fail(folder, locus, "railObject");
+      const extra = firstExtraKey(rail, RAIL_FIELDS);
+      if (extra) return fail(folder, `${locus}.${extra}`, "extraField");
+      if (!stringValue(rail.id)) return fail(folder, locus, "railIdMissing");
+      if (!stringValue(rail.label)) return fail(folder, locus, "railLabelMissing");
+      if (rail.placement !== "section") {
+        return fail(folder, `${locus}.placement`, "railPlacementInvalid");
+      }
+    }
+
+    for (const [index, command] of ((raw.contributes.commands ?? []) as unknown[]).entries()) {
+      const locus = `lens-plugin.json#contributes.commands[${index}]`;
+      if (!isRecord(command)) return fail(folder, locus, "commandObject");
+      const extra = firstExtraKey(command, COMMAND_FIELDS);
+      if (extra) return fail(folder, `${locus}.${extra}`, "extraField");
+      if (!stringValue(command.id)) return fail(folder, locus, "commandIdMissing");
+      if (!stringValue(command.title)) {
+        return fail(folder, `${locus}.title`, "commandTitleMissing");
+      }
+    }
+
+    for (const [index, tool] of ((raw.contributes.agentTools ?? []) as unknown[]).entries()) {
+      const locus = `lens-plugin.json#contributes.agentTools[${index}]`;
+      if (!isRecord(tool)) {
+        return fail(folder, locus, "surfaceObject", "agent tool contribution must be an object", "Use an agent tool contribution object");
+      }
+      const extra = firstExtraKey(tool, AGENT_TOOL_FIELDS);
+      if (extra) return fail(folder, `${locus}.${extra}`, "extraField");
+    }
+  }
+
+  if (raw.frontend !== undefined) {
+    if (!isRecord(raw.frontend)) {
+      return fail(folder, "lens-plugin.json#frontend", "frontendObject");
+    }
+    const extra = firstExtraKey(raw.frontend, FRONTEND_FIELDS);
+    if (extra) return fail(folder, `lens-plugin.json#frontend.${extra}`, "extraField");
+    if (!stringValue(raw.frontend.entry)) {
+      return fail(folder, "lens-plugin.json#frontend.entry", "frontendEntry");
+    }
+  }
+
+  if (raw.backend !== undefined) {
+    if (!isRecord(raw.backend)) {
+      return fail(folder, "lens-plugin.json#backend", "backendObject");
+    }
+    if (raw.backend.kind !== "python" && raw.backend.kind !== "process") {
+      return fail(folder, "lens-plugin.json#backend.kind", "backendKindInvalid");
+    }
+    const allowed =
+      raw.backend.kind === "python" ? BACKEND_PYTHON_FIELDS : BACKEND_PROCESS_FIELDS;
+    const extra = firstExtraKey(raw.backend, allowed);
+    if (extra) return fail(folder, `lens-plugin.json#backend.${extra}`, "extraField");
+    if (raw.backend.kind === "python" && !stringValue(raw.backend.module)) {
+      return fail(folder, "lens-plugin.json#backend", "backendPythonModule");
+    }
+    if (
+      raw.backend.kind === "process" &&
+      (!stringArray(raw.backend.command) || raw.backend.command.length === 0)
+    ) {
+      return fail(folder, "lens-plugin.json#backend", "backendProcessCommand");
+    }
+  }
+
+  const sidecars = raw.sidecars ?? [];
+  if (!Array.isArray(sidecars)) {
+    return fail(folder, "lens-plugin.json#sidecars", "sidecarsArray");
+  }
+  if (sidecars.length > 0 && !(capabilities as unknown[]).includes("sidecar")) {
+    return fail(folder, "lens-plugin.json#sidecars", "sidecarCapability");
+  }
+  for (const [index, sidecar] of (sidecars as unknown[]).entries()) {
+    const locus = `lens-plugin.json#sidecars[${index}]`;
+    if (!isRecord(sidecar)) return fail(folder, locus, "sidecarObject");
+    const extra = firstExtraKey(sidecar, SIDECAR_FIELDS);
+    if (extra) return fail(folder, `${locus}.${extra}`, "extraField");
+    if (!stringValue(sidecar.id)) return fail(folder, locus, "sidecarIdMissing");
+    if (!stringArray(sidecar.command) || sidecar.command.length === 0) {
+      return fail(folder, `${locus}.command`, "sidecarCommandInvalid");
+    }
+    if (sidecar.health === undefined) {
+      return fail(folder, `${locus}.health`, "sidecarHealthMissing");
+    }
+    if (!isRecord(sidecar.health)) {
+      return fail(folder, `${locus}.health`, "sidecarHealthObject");
+    }
+    const healthExtra = firstExtraKey(sidecar.health, HEALTH_FIELDS);
+    if (healthExtra) return fail(folder, `${locus}.health.${healthExtra}`, "extraField");
+    if (sidecar.health.kind !== "http") {
+      return fail(folder, `${locus}.health.kind`, "sidecarHealthKind");
+    }
+    if (!stringValue(sidecar.health.url)) {
+      return fail(folder, `${locus}.health.url`, "sidecarHealthUrl");
+    }
+    if (
+      typeof sidecar.restart !== "string" ||
+      !SIDECAR_RESTART_POLICIES.includes(sidecar.restart as SidecarRestartPolicy)
+    ) {
+      return fail(folder, `${locus}.restart`, "sidecarRestart");
+    }
+    if (
+      sidecar.env !== undefined &&
+      (!isRecord(sidecar.env) || !hasOnlyStringValues(sidecar.env))
+    ) {
+      return fail(folder, `${locus}.env`, "sidecarEnv");
+    }
+  }
+  if (raw.activation !== undefined && !stringArray(raw.activation)) {
+    return fail(folder, "lens-plugin.json#activation", "activationArray");
+  }
+
+  pluginNamespace(id);
+  return promoted(raw);
+}

@@ -1,0 +1,20 @@
+{
+  "name": "invalid-command-missing-title",
+  "folder": "lens.badcommand",
+  "valid": false,
+  "errorContains": [
+    "[plugin-gate] lens.badcommand",
+    "contributes.commands[0].title",
+    "missing title",
+    "Add a command title"
+  ],
+  "raw": {
+    "id": "lens.badcommand",
+    "name": "Bad command",
+    "version": "0.1.0",
+    "contributes": {
+      "commands": [{ "id": "open" }]
+    },
+    "capabilities": []
+  }
+}

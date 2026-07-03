@@ -39,9 +39,10 @@ import type { ProviderUsageResult } from "@/ports";
 import type { ProviderGroup } from "@/lib/types";
 import { buildModelSearchIndex, selectModels } from "./modelPickerFilter";
 import { useProviderPort } from "@/stores/ai/providers";
-import { useChatPort } from "@/stores/session/sessions";
+import { useChatContract } from "../chatContractContext";
+import type { ChatContract } from "@/ui/workbench/contracts";
 import { fireUserAction, surfaceUserActionError } from "@/stores/userActions";
-import type { ChatPort, ReasoningEffort } from "@/ports";
+import type { ReasoningEffort } from "@/ports";
 import type { ChatMediaAttachment } from "@/runtime/types/chat";
 import {
   MODEL_CANNOT_READ_IMAGES,
@@ -80,10 +81,10 @@ export function ComposerInput({
   slim?: boolean;
   submitLabel?: string;
 }) {
-  const chat = useChatPort();
-  const { inFlight, ready } = chat;
+  const contract = useChatContract();
+  const { inFlight, ready } = contract.core.lifecycle;
   const modelAcceptsAttachments = useImageAttachmentCapability(
-    activeProviderFromChat(chat),
+    activeProviderFromContract(contract),
   );
   const canAttachImages = modelAcceptsAttachments === true;
   const attachTitle = "Add content";
@@ -191,11 +192,13 @@ export function ComposerInput({
       return;
     }
     if (!text && outgoingAttachments.length === 0) {
-      await chat.sendQueuedMessages();
+      if (contract.addOns.queue.available) {
+        await contract.addOns.queue.sendQueuedMessages();
+      }
       return;
     }
     try {
-      await chat.sendMessage({
+      await contract.core.composer.submit({
         text,
         ...(attachmentsToSend.length > 0
           ? { attachments: attachmentsToSend }
@@ -269,7 +272,7 @@ export function ComposerInput({
       aria-label="Stop"
       variant="secondary"
       size="icon-sm"
-      onClick={() => chat.stop()}
+      onClick={() => void contract.core.composer.stop?.()}
       className="lens-composer-action lens-composer-send"
     >
       <Square className="lens-composer-icon-sm" />
@@ -507,10 +510,14 @@ function AttachmentPreview({
   );
 }
 
-function activeProviderFromChat(
-  chat: Pick<ChatPort, "activeModel" | "activeProfile">,
-): string | null {
-  return chat.activeModel?.provider ?? chat.activeProfile?.bundle.provider ?? null;
+function activeProviderFromContract(contract: ChatContract): string | null {
+  const profile = contract.addOns.profile;
+  if (!profile.available) return null;
+  return (
+    profile.activeModel?.provider ??
+    profile.activeProfile?.bundle.provider ??
+    null
+  );
 }
 
 // At most this many model rows render at once. The models.dev catalog is ~5k
@@ -521,11 +528,13 @@ const MODEL_RESULT_CAP = 50;
 // Composer model pill. Profiles stay in the header/settings; this only
 // swaps the provider/model used by the current chat profile.
 function ModelChip() {
-  const chat = useChatPort();
+  const contract = useChatContract();
   const providerPort = useProviderPort();
-  const { activeModel, activeProfile, inFlight } = chat;
+  const profile = contract.addOns.profile;
+  const { inFlight } = contract.core.lifecycle;
+  const activeModel = profile.available ? profile.activeModel : null;
   // Session-local model (Zustand cache) wins; falls back to the profile's model.
-  const provider = activeProviderFromChat({ activeModel, activeProfile });
+  const provider = activeProviderFromContract(contract);
   const reasoningEffort = activeModel?.reasoningEffort ?? "auto";
   const label = provider ? formatModelLabel(provider) : "—";
   const [groups, setGroups] = useState<ProviderGroup[]>([]);
@@ -655,10 +664,12 @@ function ModelChip() {
                         if (model.id !== provider) {
                           fireUserAction(
                             () =>
-                              chat.setModel({
-                                provider: model.id,
-                                reasoningEffort,
-                              }),
+                              profile.available
+                                ? profile.setModel({
+                                    provider: model.id,
+                                    reasoningEffort,
+                                  })
+                                : undefined,
                             {
                               area: "composer",
                               action: "model.change",
@@ -714,10 +725,15 @@ function formatModelLabel(provider: string): string {
 // breakdown. Last good result is cached per provider so transient backend
 // unavailability doesn't make the button blink out.
 function UsageRing() {
-  const { activeProfile, snapshot } = useChatPort();
+  const contract = useChatContract();
   const providerPort = useProviderPort();
+  const profile = contract.addOns.profile;
+  const snapshot = contract.addOns.context.available
+    ? contract.addOns.context.snapshot
+    : null;
   const episode = snapshot?.episode ?? 0;
-  const providerId = activeProfile?.bundle.provider ?? "";
+  const providerId =
+    (profile.available ? profile.activeProfile?.bundle.provider : null) ?? "";
   const [usageState, setUsageState] = useState<UsageDisplayState | null>(null);
 
   useEffect(() => {
@@ -1008,8 +1024,10 @@ const REASONING_OPTIONS: Array<{
 ];
 
 function ReasoningEffortSelect() {
-  const chat = useChatPort();
-  const { activeModel, inFlight } = chat;
+  const contract = useChatContract();
+  const profile = contract.addOns.profile;
+  const { inFlight } = contract.core.lifecycle;
+  const activeModel = profile.available ? profile.activeModel : null;
   const provider = activeModel?.provider;
   const reasoningEffort = activeModel?.reasoningEffort ?? "auto";
   const selected = REASONING_OPTIONS.find((option) => option.value === reasoningEffort);
@@ -1040,10 +1058,12 @@ function ReasoningEffortSelect() {
               if (!provider || option.value === reasoningEffort) return;
               fireUserAction(
                 () =>
-                  chat.setModel({
-                    provider,
-                    reasoningEffort: option.value,
-                  }),
+                  profile.available
+                    ? profile.setModel({
+                        provider,
+                        reasoningEffort: option.value,
+                      })
+                    : undefined,
                 {
                   area: "composer",
                   action: "reasoning.change",

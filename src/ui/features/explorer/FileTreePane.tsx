@@ -8,6 +8,7 @@ import {
 } from "react";
 import { ChevronDown, ChevronRight, Eye, FileText, Folder } from "lucide-react";
 import { Button, Input, SkeletonList } from "@/ui/design/primitives";
+import { LoadingPlaceholder } from "@/ui/design/patterns";
 import {
   ContextMenu,
   ContextMenuContent,
@@ -123,7 +124,10 @@ export function FileTreePane({
         {loading && !tree ? (
           <SkeletonList rows={8} rowHeight={26} />
         ) : loading ? (
-          <div className="file-tree-status">{loadingLabel}</div>
+          <LoadingPlaceholder
+            className="file-tree-status"
+            label={loadingLabel}
+          />
         ) : null}
         {error ? <div className="file-tree-error">{error}</div> : null}
         {!loading && !error && rows.length > 0 ? (

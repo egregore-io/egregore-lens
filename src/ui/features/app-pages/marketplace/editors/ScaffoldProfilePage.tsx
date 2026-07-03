@@ -14,6 +14,7 @@ import {
   Textarea,
   Spinner,
 } from "@/ui/design/primitives";
+import { LoadingPlaceholder } from "@/ui/design/patterns";
 import type { ScaffoldInfo } from "@/lib/types";
 import type {
   ScaffoldProfileBundle,
@@ -245,9 +246,10 @@ export function ScaffoldProfilePage({
 
       <CatalogSection title="Available builtins">
         {loading ? (
-          <div className="lens-market-loading-row">
-            Loading builtins...
-          </div>
+          <LoadingPlaceholder
+            className="lens-market-loading-row"
+            label="Loading builtins..."
+          />
         ) : (
           <div className="lens-market-row-grid">
             {availableScaffolds.map((scaffold) => {

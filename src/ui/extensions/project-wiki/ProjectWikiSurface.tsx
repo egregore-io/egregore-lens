@@ -15,6 +15,7 @@ import {
   X,
 } from "lucide-react";
 import { Button } from "@/ui/design/primitives";
+import { LoadingPlaceholder } from "@/ui/design/patterns";
 import { surfaceUserActionError } from "@/stores/userActions";
 import {
   AssistantMarkdown,
@@ -674,7 +675,14 @@ function WikiIndex({
   promotingSlug: string;
 }) {
   const [planSubtab, setPlanSubtab] = useState<"recent" | "category" | "repo">("recent");
-  if (loading) return <div className="lens-project-wiki-empty">Loading wiki...</div>;
+  if (loading) {
+    return (
+      <LoadingPlaceholder
+        className="lens-project-wiki-empty"
+        label="Loading wiki..."
+      />
+    );
+  }
   if (!docs.length && !(kind === "reports" && inboxDocs.length)) {
     return <div className="lens-project-wiki-empty">No {kind} written yet.</div>;
   }
@@ -946,7 +954,14 @@ function WikiDocView({
   }, [commentState.result, doc, projectId]);
 
   if (error) return <div className="lens-project-wiki-error">{error}</div>;
-  if (!doc) return <div className="lens-project-wiki-empty">Loading document...</div>;
+  if (!doc) {
+    return (
+      <LoadingPlaceholder
+        className="lens-project-wiki-empty"
+        label="Loading document..."
+      />
+    );
+  }
   const commentsEnabled = doc.kind === "plans";
   const authoringEnabled =
     commentsEnabled && String(doc.status || "").toLowerCase() === "draft";

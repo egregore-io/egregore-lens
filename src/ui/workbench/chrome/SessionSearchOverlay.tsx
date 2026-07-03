@@ -10,7 +10,7 @@ import type { SessionMeta } from "@/ports";
 import { useSessionArchivePort } from "@/stores/session/sessionArchive";
 import { useNavigation } from "@/stores/workbench/navigation/NavigationProvider";
 import { Input } from "@/ui/design/primitives";
-import { EmptyState, ModalDialog } from "@/ui/design/patterns";
+import { EmptyState, LoadingPlaceholder, ModalDialog } from "@/ui/design/patterns";
 import type { OverlayRenderProps } from "@/ui/workbench/overlays/overlayRegistry";
 import {
   filterSessionSearchResults,
@@ -132,9 +132,9 @@ export function SessionSearchOverlay({
       </div>
       <div ref={listRef} className="lens-shell-palette-list">
         {loading ? (
-          <EmptyState
+          <LoadingPlaceholder
             className="lens-shell-palette-empty"
-            body="Loading conversations"
+            label="Loading conversations"
           />
         ) : error ? (
           <EmptyState

@@ -19,3 +19,8 @@ Use `EmptyState` for reusable no-content copy: title, body, and optional action
 children inside the shared quiet empty shell. Keep it context-free; derive any
 runtime/session facts at the caller and pass plain copy or children into the
 primitive.
+
+Use `LoadingPlaceholder` for text loading rows that are not skeleton lists:
+inline "Loading…" copy, optional spinner, and existing feature layout classes.
+Do not route loading copy through `EmptyState`; loading is transient busy state,
+while empty means the async load completed with no content.

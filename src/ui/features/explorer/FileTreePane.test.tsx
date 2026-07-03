@@ -31,8 +31,9 @@ describe("FileTreePane skeleton", () => {
   it("shows text status when loading but tree exists", () => {
     const tree = { name: "root", path: "/", is_dir: true, children: [] };
     render(<FileTreePane {...baseProps} loading={true} tree={tree} />);
-    expect(screen.queryByRole("status")).toBeNull();
-    expect(screen.getByText("Loading Egregore file tree...")).toBeTruthy();
+    expect(
+      screen.getByRole("status", { name: "Loading Egregore file tree..." }),
+    ).toBeTruthy();
   });
 
   it("shows empty label when not loading and no tree", () => {

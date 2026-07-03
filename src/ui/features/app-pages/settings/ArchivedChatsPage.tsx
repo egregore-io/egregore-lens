@@ -6,6 +6,7 @@ import {
   ClickableRow,
   ConfirmDialog,
   EmptyState,
+  LoadingPlaceholder,
 } from "@/ui/design/patterns";
 import type { ChatMessage, ChatStreamRow } from "@/lib/types";
 import { useSubscribe } from "@/lib/useSubscribe";
@@ -280,10 +281,12 @@ export function ArchivedChatsPage() {
           loading={loading}
           isEmpty={archivedSessions.length === 0}
           loadingFallback={
-            <div className="lens-settings-state-row">
-              <Spinner size="lg" className="lens-settings-spin-lg" />
-              Loading archived chats
-            </div>
+            <LoadingPlaceholder
+              className="lens-settings-state-row"
+              label="Loading archived chats"
+              spinner
+              spinnerSize="lg"
+            />
           }
           emptyFallback={
             <EmptyState
@@ -430,10 +433,12 @@ function ArchivedChatTranscript({
         </div>
 
         {loading ? (
-          <div className="u-row u-gap-2 lens-settings-empty-row">
-            <Spinner size="lg" className="lens-settings-spin-lg" />
-            Loading transcript
-          </div>
+          <LoadingPlaceholder
+            className="u-row u-gap-2 lens-settings-empty-row"
+            label="Loading transcript"
+            spinner
+            spinnerSize="lg"
+          />
         ) : null}
         {!loading && !error && messages.length === 0 ? (
           <EmptyState

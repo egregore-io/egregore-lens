@@ -8,6 +8,7 @@ import {
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import type { TaskListState } from "@/lib/types";
 import { Button } from "@/ui/design/primitives";
+import { LoadingPlaceholder } from "@/ui/design/patterns";
 import {
   addProjectPlanComment,
   createExtensionStorage,
@@ -565,9 +566,14 @@ export function ProjectCodingPanelsSurface({
             ))}
           </div>
         ) : (
-          <div className="lens-project-coding-empty">
-            {gitLoading ? "Inspecting repository changes..." : "No changes this session."}
-          </div>
+          gitLoading ? (
+            <LoadingPlaceholder
+              className="lens-project-coding-empty"
+              label="Inspecting repository changes..."
+            />
+          ) : (
+            <div className="lens-project-coding-empty">No changes this session.</div>
+          )
         )}
         <div className="lens-project-coding-diff" data-empty={!activeDiffPath}>
           {activeDiffPath ? (
@@ -606,9 +612,16 @@ export function ProjectCodingPanelsSurface({
                 ))}
               </div>
             ) : (
-              <div className="lens-project-coding-empty">
-                {gitLoading ? "Loading diff..." : "No textual diff for this file."}
-              </div>
+              gitLoading ? (
+                <LoadingPlaceholder
+                  className="lens-project-coding-empty"
+                  label="Loading diff..."
+                />
+              ) : (
+                <div className="lens-project-coding-empty">
+                  No textual diff for this file.
+                </div>
+              )
             )
           ) : (
             <div className="lens-project-coding-empty">

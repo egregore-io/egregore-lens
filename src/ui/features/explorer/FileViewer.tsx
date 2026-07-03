@@ -2,7 +2,7 @@ import { lazy, Suspense, useEffect, useMemo, useState, type ReactNode } from "re
 import { Code2, Eye, FileText, Search, X } from "lucide-react";
 import StreamdownMarkdown from "@/ui/features/chat/rendering/StreamdownMarkdown";
 import { katexMathPlugin } from "@/ui/features/chat/rendering/katexMathPlugin";
-import { EmptyState } from "@/ui/design/patterns";
+import { EmptyState, LoadingPlaceholder } from "@/ui/design/patterns";
 import { Button, IconButton, Skeleton } from "@/ui/design/primitives";
 import {
   ContextMenu,
@@ -83,7 +83,14 @@ export function FileViewer({
       activeMode === "preview" ? (
           <MarkdownFilePreview contents={file.contents} />
         ) : (
-          <Suspense fallback={<div className="code-editor-loading">Loading editor...</div>}>
+          <Suspense
+            fallback={
+              <LoadingPlaceholder
+                className="code-editor-loading"
+                label="Loading editor..."
+              />
+            }
+          >
             <CodeMirrorViewer contents={file.contents} path={file.path} />
           </Suspense>
         );

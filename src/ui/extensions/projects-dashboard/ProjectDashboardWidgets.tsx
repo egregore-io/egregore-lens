@@ -6,6 +6,7 @@ import {
   Users,
 } from "lucide-react";
 import { useProjectProfileNavigation } from "@/ui/features/projects/projectProfileNavigation";
+import { LoadingPlaceholder } from "@/ui/design/patterns";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
 import type {
   ExtensionHost,
@@ -176,7 +177,10 @@ function FleetWidget({
         <div className="lens-projects-empty">No fleet sessions in this scope.</div>
       ) : null}
       {fleet.loading ? (
-        <div className="lens-projects-empty">Loading fleet sessions...</div>
+        <LoadingPlaceholder
+          className="lens-projects-empty"
+          label="Loading fleet sessions..."
+        />
       ) : null}
     </div>
   );
@@ -209,7 +213,10 @@ function FleetActivityWidget({
       ))}
     </div>
   ) : activity.loading ? (
-    <div className="lens-projects-empty">Loading fleet activity...</div>
+    <LoadingPlaceholder
+      className="lens-projects-empty"
+      label="Loading fleet activity..."
+    />
   ) : (
     <div className="lens-projects-empty">No fleet activity in the last day.</div>
   );
@@ -247,7 +254,10 @@ function ActivityWidget({
         <div className="lens-projects-empty">No runtime activity captured yet.</div>
       ) : null}
       {activity.loading ? (
-        <div className="lens-projects-empty">Loading runtime activity...</div>
+        <LoadingPlaceholder
+          className="lens-projects-empty"
+          label="Loading runtime activity..."
+        />
       ) : null}
       {activity.items.length > activity.visibleCount ? (
         <button

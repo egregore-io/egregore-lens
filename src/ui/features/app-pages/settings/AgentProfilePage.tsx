@@ -1,6 +1,6 @@
 import { Trash2 } from "lucide-react";
 import { Button, Spinner, Textarea } from "@/ui/design/primitives";
-import { PromptDialog } from "@/ui/design/patterns";
+import { LoadingPlaceholder, PromptDialog } from "@/ui/design/patterns";
 import { AgentProfileDeleteDialog } from "./profile/AgentProfileDeleteDialog";
 import { AgentRuntimeSection } from "./profile/AgentRuntimeSection";
 import { AuxiliariesSection } from "./profile/AuxiliariesSection";
@@ -97,10 +97,13 @@ export function AgentProfilePage(props: AgentProfilePageProps = {}) {
       />
 
       {model.loading ? (
-        <section className="lens-settings-loading-card">
-          <Spinner size="lg" className="lens-settings-spin-lg" />
-          Loading profile
-        </section>
+        <LoadingPlaceholder
+          as="section"
+          className="lens-settings-loading-card"
+          label="Loading profile"
+          spinner
+          spinnerSize="lg"
+        />
       ) : (
         <div className="lens-settings-stack">
           <ProfileBasicsSection

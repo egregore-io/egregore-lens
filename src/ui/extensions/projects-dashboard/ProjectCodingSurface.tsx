@@ -19,6 +19,7 @@ import type {
   WorkspaceFileReadResult,
 } from "@/lib/types";
 import { Button, Spinner } from "@/ui/design/primitives";
+import { LoadingPlaceholder } from "@/ui/design/patterns";
 import {
   CodeMirrorViewer,
   createExtensionStorage,
@@ -882,7 +883,10 @@ export function ProjectCodingSurface({
               ) : null}
               <Suspense
                 fallback={
-                  <div className="lens-project-coding-empty">Loading editor...</div>
+                  <LoadingPlaceholder
+                    className="lens-project-coding-empty"
+                    label="Loading editor..."
+                  />
                 }
               >
                 <CodeMirrorViewer

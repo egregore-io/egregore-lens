@@ -14,7 +14,7 @@ import {
   PopoverTrigger,
   IconButton,
 } from "@/ui/design/primitives";
-import { ClickableRow, EmptyState } from "@/ui/design/patterns";
+import { ClickableRow, EmptyState, LoadingPlaceholder } from "@/ui/design/patterns";
 import { TaskListCard } from "@/ui/scaffolds/task_list/TaskListSurface";
 import { useScaffoldPort } from "@/stores/ai/scaffolds";
 import { useSessionStore } from "@/stores/session/sessions";
@@ -188,9 +188,9 @@ function HeaderToolsCard() {
       {!collapsed && (
         <div className="lens-header-notes-list">
           {tools === null ? (
-            <EmptyState
+            <LoadingPlaceholder
               className="lens-header-notes-empty"
-              body="Loading tools..."
+              label="Loading tools..."
             />
           ) : tools.length === 0 ? (
             <EmptyState

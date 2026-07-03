@@ -5,6 +5,7 @@ export {
   type ClickableRowProps,
 } from "./ClickableRow";
 export { EmptyState } from "./EmptyState";
+export { LoadingPlaceholder } from "./LoadingPlaceholder";
 export { ListItemRow, type ListItemRowProps } from "./ListItemRow";
 export { PanelSurface } from "./PanelSurface";
 export { ResizeHandle } from "./ResizeHandle";

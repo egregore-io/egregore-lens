@@ -91,6 +91,7 @@ describe("LensMessageView media rows", () => {
     await waitFor(() => {
       expect(readImageDataUrlMock).toHaveBeenCalledWith(
         "/tmp/session/media/blobs/abc123",
+        "image/png",
       );
       expect(image.getAttribute("src")).toBe("data:image/png;base64,abc123");
     });

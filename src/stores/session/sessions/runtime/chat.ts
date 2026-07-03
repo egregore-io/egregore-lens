@@ -192,12 +192,28 @@ export function chatMessagesRenderEqual(
       left.auxiliarySurface !== right.auxiliarySurface ||
       left.chatKind !== right.chatKind ||
       left.renderKind !== right.renderKind ||
-      left.xmlKind !== right.xmlKind
+      left.xmlKind !== right.xmlKind ||
+      stableMetadataKey(left.metadata) !== stableMetadataKey(right.metadata)
     ) {
       return false;
     }
   }
   return true;
+}
+
+function stableMetadataKey(value: unknown): string {
+  return JSON.stringify(sortMetadataValue(value ?? null));
+}
+
+function sortMetadataValue(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(sortMetadataValue);
+  if (!isRecord(value)) return value;
+  return Object.keys(value)
+    .sort()
+    .reduce<Record<string, unknown>>((acc, key) => {
+      acc[key] = sortMetadataValue(value[key]);
+      return acc;
+    }, {});
 }
 
 export function shouldPreserveVisibleLiveRows(params: {

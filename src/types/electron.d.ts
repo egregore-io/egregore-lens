@@ -19,7 +19,7 @@ declare global {
       pickImageFilePath(): Promise<string | null>;
       getPathForFile(file: File): string;
       convertFileSrc(filePath: string): string;
-      readImageDataUrl(filePath: string): Promise<string>;
+      readImageDataUrl(filePath: string, mimeType?: string | null): Promise<string>;
     };
   }
 }

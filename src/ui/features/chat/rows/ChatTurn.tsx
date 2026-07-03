@@ -242,6 +242,7 @@ type ChatImageMediaRef = {
   componentId?: string;
   label: string;
   localPath?: string;
+  mimeType?: string | null;
   src?: string;
 };
 
@@ -280,7 +281,7 @@ function UserMediaThumbnail({ refItem }: { refItem: ChatImageMediaRef }) {
       };
     }
     bridge
-      .readImageDataUrl(refItem.localPath)
+      .readImageDataUrl(refItem.localPath, refItem.mimeType)
       .then((dataUrl) => {
         if (!cancelled && isRenderableImageUrl(dataUrl)) setSrc(dataUrl);
         else fallback();
@@ -289,7 +290,7 @@ function UserMediaThumbnail({ refItem }: { refItem: ChatImageMediaRef }) {
     return () => {
       cancelled = true;
     };
-  }, [refItem.localPath, refItem.src]);
+  }, [refItem.localPath, refItem.mimeType, refItem.src]);
 
   if (!src) {
     return (
@@ -330,6 +331,7 @@ function imageMediaRefsFromMetadata(
       componentId: componentId ?? undefined,
       id: id ?? undefined,
       label: imageLabelFromMediaRef(ref),
+      mimeType: stringValue(ref.mime_type),
       ...source,
     });
   });

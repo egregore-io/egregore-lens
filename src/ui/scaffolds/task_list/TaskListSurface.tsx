@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import {
   AsyncListBoundary,
+  EmptyState,
   ModalDialog,
   PanelSurface,
 } from "@/ui/design/patterns";
@@ -222,9 +223,10 @@ export function TaskListCard({
                   isEmpty={tasks.length === 0}
                   loadingFallback={<SkeletonList rows={5} leading rowHeight={40} />}
                   emptyFallback={
-                    <div className="lens-scaffold-task-empty">
-                      No progress items yet.
-                    </div>
+                    <EmptyState
+                      className="lens-scaffold-task-empty"
+                      body="No progress items yet."
+                    />
                   }
                 >
                   {tasks.map((task) => (

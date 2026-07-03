@@ -250,7 +250,7 @@
 
   /* Hide the in-transcript EmptyState ("Start with an instruction.") in
      empty-draft mode — the heading above replaces it entirely. */
-  .lens-chat-shell-root[data-chat-empty="true"] .lens-history-empty {
+  .lens-chat-shell-root[data-chat-empty="true"] .lens-empty-state {
     display: none;
   }
 
@@ -857,6 +857,10 @@
 .lens-aux-lane-empty {
   color: var(--color-text-muted);
   font-size: var(--font-size-xs);
+}
+
+.lens-aux-lane-empty {
+  min-height: 0;
 }
 
 .lens-aux-lane-status {

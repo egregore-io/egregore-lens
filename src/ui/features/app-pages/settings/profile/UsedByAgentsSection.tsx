@@ -1,4 +1,5 @@
 import type { AgentMeta } from "@/ports";
+import { EmptyState } from "@/ui/design/patterns";
 
 export function UsedByAgentsSection({
   agents,
@@ -16,9 +17,10 @@ export function UsedByAgentsSection({
         </div>
         <div className="u-min-w-0">
           {agents.length === 0 ? (
-            <div className="lens-profile-agents-empty">
-              No agents reference this profile.
-            </div>
+            <EmptyState
+              className="lens-profile-agents-empty"
+              body="No agents reference this profile."
+            />
           ) : (
             <div className="lens-profile-agents-list">
               {agents.map((agent) => (

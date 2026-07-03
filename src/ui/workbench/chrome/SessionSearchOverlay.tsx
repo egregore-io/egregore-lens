@@ -10,7 +10,7 @@ import type { SessionMeta } from "@/ports";
 import { useSessionArchivePort } from "@/stores/session/sessionArchive";
 import { useNavigation } from "@/stores/workbench/navigation/NavigationProvider";
 import { Input } from "@/ui/design/primitives";
-import { ModalDialog } from "@/ui/design/patterns";
+import { EmptyState, ModalDialog } from "@/ui/design/patterns";
 import type { OverlayRenderProps } from "@/ui/workbench/overlays/overlayRegistry";
 import {
   filterSessionSearchResults,
@@ -132,11 +132,20 @@ export function SessionSearchOverlay({
       </div>
       <div ref={listRef} className="lens-shell-palette-list">
         {loading ? (
-          <p className="lens-shell-palette-empty">Loading conversations</p>
+          <EmptyState
+            className="lens-shell-palette-empty"
+            body="Loading conversations"
+          />
         ) : error ? (
-          <p className="lens-shell-palette-empty">Search unavailable</p>
+          <EmptyState
+            className="lens-shell-palette-empty"
+            body="Search unavailable"
+          />
         ) : results.length === 0 ? (
-          <p className="lens-shell-palette-empty">No matching conversations.</p>
+          <EmptyState
+            className="lens-shell-palette-empty"
+            body="No matching conversations."
+          />
         ) : (
           results.map((session, index) => {
             const hint = sessionSearchHint(session);

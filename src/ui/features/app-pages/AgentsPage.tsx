@@ -18,7 +18,7 @@ import {
   SkeletonList,
   Textarea,
 } from "@/ui/design/primitives";
-import { AsyncListBoundary, ConfirmDialog } from "@/ui/design/patterns";
+import { AsyncListBoundary, ConfirmDialog, EmptyState } from "@/ui/design/patterns";
 import { useSubscribe } from "@/lib/useSubscribe";
 import { useAppPageNavigation } from "./appPageNavigation";
 import type {
@@ -619,7 +619,10 @@ function AgentBuilder({
                 />
               ))
             ) : (
-              <EmptyPreview>No tools from this profile.</EmptyPreview>
+              <EmptyState
+                className="lens-agents-preview-empty"
+                body="No tools from this profile."
+              />
             )}
           </PreviewCard>
 
@@ -633,7 +636,10 @@ function AgentBuilder({
                 />
               ))
             ) : (
-              <EmptyPreview>No auxiliaries attached.</EmptyPreview>
+              <EmptyState
+                className="lens-agents-preview-empty"
+                body="No auxiliaries attached."
+              />
             )}
           </PreviewCard>
 
@@ -782,10 +788,6 @@ function PreviewRow({ label, detail }: { label: string; detail: string }) {
       <span className="lens-agents-preview-row-detail">{detail}</span>
     </div>
   );
-}
-
-function EmptyPreview({ children }: { children: ReactNode }) {
-  return <div className="lens-agents-preview-empty">{children}</div>;
 }
 
 function AgentBadge({ agent }: { agent: AgentMeta }) {

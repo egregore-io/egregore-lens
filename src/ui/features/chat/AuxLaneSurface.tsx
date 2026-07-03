@@ -5,6 +5,7 @@ import type { ChatMessage } from "@/lib/types";
 import type { AuxLaneTurn } from "@/ports/chat/ChatPort";
 import type { PaneContributionRenderProps } from "@/ui/workbench/protocol";
 import { PretextText } from "@/ui/components/PretextText";
+import { EmptyState } from "@/ui/design/patterns";
 
 type LaneTimelineItem =
   | { kind: "turn"; key: string; at: number; turn: AuxLaneTurn }
@@ -98,11 +99,17 @@ export function AuxLaneSurface({ pane }: PaneContributionRenderProps) {
               ),
             )}
             {timeline.length === 0 ? (
-              <div className="lens-aux-lane-empty">No lane activity yet.</div>
+              <EmptyState
+                className="lens-aux-lane-empty"
+                body="No lane activity yet."
+              />
             ) : null}
           </>
         ) : (
-          <div className="lens-aux-lane-empty">No auxiliary lane mounted.</div>
+          <EmptyState
+            className="lens-aux-lane-empty"
+            body="No auxiliary lane mounted."
+          />
         )}
       </div>
     </section>

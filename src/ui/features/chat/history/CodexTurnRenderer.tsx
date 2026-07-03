@@ -3,9 +3,9 @@ import { ChatTurn } from "../rows/ChatTurn";
 import { RegistryComponent } from "../rendering/componentRegistry";
 import { useAguiComponent } from "@/stores/session/sessions/runtime/aguiComponentStore";
 import type { AssistantMarkdownComponents } from "../rendering/xmlRenderers";
+import { EmptyState } from "@/ui/design/patterns";
 import { ToolCallGroupRow } from "../rows/ToolCallGroupRow";
 import { AuxiliaryBubbleRow } from "./AuxiliaryBubbleRow";
-import { EmptyState } from "./EmptyState";
 import { ThinkingDots } from "./ThinkingDots";
 import type {
   CodexTurn,
@@ -70,7 +70,18 @@ export function renderCodexTurn({
       </div>
     );
   }
-  if (turn.kind === "empty") return <EmptyState booting={turn.booting} />;
+  if (turn.kind === "empty") {
+    return (
+      <EmptyState
+        className="u-flex-1"
+        body={
+          turn.booting
+            ? "Starting the session runtime..."
+            : "Start with an instruction."
+        }
+      />
+    );
+  }
   return (
     <div className="u-stack u-gap-3">
       {turn.items.map((item) => {

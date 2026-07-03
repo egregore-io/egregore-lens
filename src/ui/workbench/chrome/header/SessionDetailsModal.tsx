@@ -9,7 +9,7 @@ import {
   Button,
   IconButton,
 } from "@/ui/design/primitives";
-import { ModalDialog } from "@/ui/design/patterns";
+import { EmptyState, ModalDialog } from "@/ui/design/patterns";
 import type { SessionDetailsResult } from "@/ports";
 import { useSessionChromePort } from "@/stores/session/sessionChrome";
 import type { OverlayRenderProps } from "@/ui/workbench/overlays/overlayRegistry";
@@ -196,9 +196,10 @@ export function SessionDetailsModal({ overlayRef, close }: OverlayRenderProps<"s
               ))}
             </div>
           ) : (
-            <div className="lens-header-session-empty">
-              No session meta found.
-            </div>
+            <EmptyState
+              className="lens-header-session-empty"
+              body="No session meta found."
+            />
           )}
         </div>
 

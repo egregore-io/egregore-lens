@@ -12,6 +12,7 @@ import StreamdownMarkdown from "@/ui/features/chat/rendering/StreamdownMarkdown"
 import {
   AsyncListBoundary,
   ClickableRow,
+  EmptyState,
   PanelSurface,
 } from "@/ui/design/patterns";
 import {
@@ -205,13 +206,13 @@ export function InternalNotesSurface({
 
       {!backed ? (
         <div className="lens-scaffold-notes-body">
-          <div className="lens-scaffold-notes-empty">
-            <span>No agent memory yet.</span>
-            <span>
-              Internal notes are the agent's working memory. They appear here
-              once a chat session is running.
-            </span>
-          </div>
+          <EmptyState
+            className="lens-scaffold-notes-empty"
+            title="No agent memory yet."
+            body={
+              "Internal notes are the agent's working memory. They appear here once a chat session is running."
+            }
+          />
         </div>
       ) : selectedNote ? (
         <>
@@ -263,10 +264,11 @@ export function InternalNotesSurface({
               isEmpty={notes.length === 0}
               loadingFallback={<SkeletonList rows={4} leading rowHeight={56} />}
               emptyFallback={
-                <div className="lens-scaffold-notes-empty">
-                  <span>No notes yet.</span>
-                  <span>The agent appends scratch text here as it thinks.</span>
-                </div>
+                <EmptyState
+                  className="lens-scaffold-notes-empty"
+                  title="No notes yet."
+                  body="The agent appends scratch text here as it thinks."
+                />
               }
               contentClassName="lens-scaffold-note-list"
             >

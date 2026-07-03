@@ -14,7 +14,7 @@ import {
   PopoverTrigger,
   IconButton,
 } from "@/ui/design/primitives";
-import { ClickableRow } from "@/ui/design/patterns";
+import { ClickableRow, EmptyState } from "@/ui/design/patterns";
 import { TaskListCard } from "@/ui/scaffolds/task_list/TaskListSurface";
 import { useScaffoldPort } from "@/stores/ai/scaffolds";
 import { useSessionStore } from "@/stores/session/sessions";
@@ -188,11 +188,15 @@ function HeaderToolsCard() {
       {!collapsed && (
         <div className="lens-header-notes-list">
           {tools === null ? (
-            <div className="lens-header-notes-empty">Loading tools…</div>
+            <EmptyState
+              className="lens-header-notes-empty"
+              body="Loading tools..."
+            />
           ) : tools.length === 0 ? (
-            <div className="lens-header-notes-empty">
-              No tools registered for this session.
-            </div>
+            <EmptyState
+              className="lens-header-notes-empty"
+              body="No tools registered for this session."
+            />
           ) : (
             groups.map(([source, sourceTools]) => (
               <div key={source}>
@@ -294,9 +298,10 @@ function HeaderNotesPreview() {
       {!collapsed && (
         <div className="lens-header-notes-list">
           {notes.length === 0 ? (
-            <div className="lens-header-notes-empty">
-              No internal notes yet.
-            </div>
+            <EmptyState
+              className="lens-header-notes-empty"
+              body="No internal notes yet."
+            />
           ) : (
             notes.map((note, index) => {
               const key = noteKey(note, index);

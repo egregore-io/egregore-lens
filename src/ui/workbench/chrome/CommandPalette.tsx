@@ -22,7 +22,7 @@ import {
 import { appPageViewRef } from "@/stores/workbench/navigation/appPageViewRef";
 import { appPageFromContributionId } from "@/ui/workbench/chrome/header/appPage";
 import { Input } from "@/ui/design/primitives";
-import { ModalDialog } from "@/ui/design/patterns";
+import { EmptyState, ModalDialog } from "@/ui/design/patterns";
 import type { OverlayRenderProps } from "@/ui/workbench/overlays/overlayRegistry";
 
 type PaletteCommand = {
@@ -233,9 +233,11 @@ export function CommandPalette({ close }: OverlayRenderProps<"command-palette">)
         </div>
         <div ref={listRef} className="lens-shell-palette-list">
           {commands.length === 0 ? (
-            <p data-testid="palette-empty" className="lens-shell-palette-empty">
-              No matching commands.
-            </p>
+            <EmptyState
+              data-testid="palette-empty"
+              className="lens-shell-palette-empty"
+              body="No matching commands."
+            />
           ) : (
             commands.map((command, index) => (
               <button

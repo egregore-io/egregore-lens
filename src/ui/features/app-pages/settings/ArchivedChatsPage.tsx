@@ -5,6 +5,7 @@ import {
   AsyncListBoundary,
   ClickableRow,
   ConfirmDialog,
+  EmptyState,
 } from "@/ui/design/patterns";
 import type { ChatMessage, ChatStreamRow } from "@/lib/types";
 import { useSubscribe } from "@/lib/useSubscribe";
@@ -285,9 +286,10 @@ export function ArchivedChatsPage() {
             </div>
           }
           emptyFallback={
-            <div className="lens-settings-empty-row">
-              No archived chats.
-            </div>
+            <EmptyState
+              className="lens-settings-empty-row"
+              body="No archived chats."
+            />
           }
         >
           <div className="lens-settings-archived-list">
@@ -434,9 +436,10 @@ function ArchivedChatTranscript({
           </div>
         ) : null}
         {!loading && !error && messages.length === 0 ? (
-          <div className="lens-settings-empty-row">
-            No cached transcript for this chat.
-          </div>
+          <EmptyState
+            className="lens-settings-empty-row"
+            body="No cached transcript for this chat."
+          />
         ) : null}
         {error || messages.length > 0 ? (
           <div className="lens-settings-transcript-chat">

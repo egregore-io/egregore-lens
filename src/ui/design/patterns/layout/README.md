@@ -14,3 +14,8 @@ fallback. Add an empty fallback when the ready-empty state should replace the
 list; omit it for create-card grids that still render useful empty content. It
 keeps existing list content visible during refreshes instead of replacing stale
 rows with a loader.
+
+Use `EmptyState` for reusable no-content copy: title, body, and optional action
+children inside the shared quiet empty shell. Keep it context-free; derive any
+runtime/session facts at the caller and pass plain copy or children into the
+primitive.

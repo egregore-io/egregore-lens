@@ -926,6 +926,7 @@
 
   /* rounded-md border bg-background/40 px-3 py-2 text-sm text-muted-foreground (empty state) */
   .lens-profile-agents-empty {
+    min-height: 0;
     border-radius: calc(var(--lens-radius-md) - 2px);
     border: 1px solid var(--lens-border-subtle);
     background: color-mix(in srgb, var(--lens-bg-primary) 40%, transparent);
@@ -1192,6 +1193,7 @@
   }
 
   .lens-settings-empty-row {
+    min-height: 0;
     padding: var(--lens-space-4);
     font-size: var(--lens-text-sm);
     line-height: 1.45;

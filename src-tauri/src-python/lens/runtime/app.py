@@ -63,6 +63,7 @@ def construct_services() -> None:
     from lens.domains.agents import AgentsService
     from lens.domains.context_explorer import ContextExplorerService
     from lens.domains.logs import LogsService
+    from lens.domains.nexus import NexusService
     from lens.domains.profiles import ProfileManager
     from lens.domains.projects import ProjectsService
     from lens.domains.scaffolds import ScaffoldsService
@@ -74,6 +75,7 @@ def construct_services() -> None:
     from lens.health import Health
 
     Health()
+    NexusService()
     ThemesService()
     DisplayShapeService()
     ContextExplorerService()

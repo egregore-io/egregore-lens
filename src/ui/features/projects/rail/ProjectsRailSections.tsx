@@ -23,6 +23,8 @@ type ProjectSessionGroup = {
 };
 
 type ProjectsRailSectionsProps = {
+  /** Rendered first inside the scroll column (inline rail sections). */
+  leading?: React.ReactNode;
   activeAncestorIds: Set<string>;
   deletingSessionIds: Set<string>;
   generatingNameIds: Set<string>;
@@ -69,6 +71,7 @@ type ProjectsRailSectionsProps = {
 };
 
 export function ProjectsRailSections({
+  leading,
   activeAncestorIds,
   deletingSessionIds,
   generatingNameIds,
@@ -140,6 +143,7 @@ export function ProjectsRailSections({
 
   return (
     <ScrollArea className="u-min-h-0 u-flex-1" viewportClassName="u-min-h-0">
+      {leading}
       <SectionHeader
         label="Running sessions"
         open={runningOpen}

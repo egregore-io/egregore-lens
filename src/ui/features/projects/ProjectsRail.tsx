@@ -149,24 +149,6 @@ export function ProjectsRail({
 
           <Separator />
 
-          {inlineRailSections.map(({ extension, rail: contribution }) => {
-            const SectionRender = contribution.Render;
-            return (
-              <div
-                key={`inline:${extension.id}:${contribution.id}`}
-                className="lens-rail-nav u-shrink-0"
-                data-rail-inline-section={contribution.id}
-              >
-                <SectionRender
-                  activePane={null as never}
-                  contribution={contribution}
-                  contract={null as never}
-                  extension={extension}
-                />
-                <Separator />
-              </div>
-            );
-          })}
         </>
       )}
 
@@ -181,6 +163,24 @@ export function ProjectsRail({
         />
       ) : (
         <ProjectsRailSections
+          leading={inlineRailSections.map(({ extension, rail: contribution }) => {
+            const SectionRender = contribution.Render;
+            return (
+              <div
+                key={`inline:${extension.id}:${contribution.id}`}
+                className="lens-rail-nav"
+                data-rail-inline-section={contribution.id}
+              >
+                <SectionRender
+                  activePane={null as never}
+                  contribution={contribution}
+                  contract={null as never}
+                  extension={extension}
+                />
+                <Separator />
+              </div>
+            );
+          })}
           activeAncestorIds={rail.activeAncestorIds}
           deletingSessionIds={rail.deletingSessionIds}
           generatingNameIds={rail.generatingNameIds}

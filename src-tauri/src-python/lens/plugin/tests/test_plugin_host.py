@@ -1,0 +1,184 @@
+"""Plugin host + gate + loader: the wave-1 backend contract, mechanized.
+
+Covers the gate error contract (id → locus → problem → fix), namespace
+derivation, capability enforcement, failure isolation, and nexus loading
+end-to-end through the loader with a mocked gateway."""
+
+import asyncio
+import json
+from pathlib import Path
+
+import httpx
+import pytest
+
+from lens.plugin.gate import PluginGateError
+from lens.plugin.host import BackendHost
+from lens.plugin.loader import load_bundled_plugins
+from lens.plugin.manifest import load_manifest
+from lens.runtime.command import _REGISTRY, dispatch
+
+REPO_PLUGINS = Path(__file__).resolve().parents[5] / "plugins"
+
+
+def _write_manifest(plugin_dir: Path, overrides: dict | None = None) -> None:
+    manifest = {
+        "id": plugin_dir.name,
+        "name": "Test",
+        "version": "0.0.1",
+        "capabilities": ["storage"],
+    }
+    manifest.update(overrides or {})
+    plugin_dir.mkdir(parents=True, exist_ok=True)
+    (plugin_dir / "lens-plugin.json").write_text(json.dumps(manifest))
+
+
+def _manifest_for(tmp_path: Path, plugin_id: str, overrides: dict | None = None):
+    plugin_dir = tmp_path / plugin_id
+    _write_manifest(plugin_dir, overrides)
+    return load_manifest(plugin_dir)
+
+
+# -- gate: error contract -----------------------------------------------------
+
+def test_gate_missing_header_inset_names_the_fix(tmp_path):
+    plugin_dir = tmp_path / "lens.bad"
+    _write_manifest(plugin_dir, {
+        "contributes": {"surfaces": [{"id": "x", "slot": "main"}]},
+    })
+    with pytest.raises(PluginGateError) as err:
+        load_manifest(plugin_dir)
+    message = str(err.value)
+    assert message.startswith("[plugin-gate] lens.bad:")
+    assert "surfaces[0]" in message and "headerInset" in message
+    assert 'Add "headerInset"' in message  # the exact fix
+
+
+def test_gate_unknown_capability(tmp_path):
+    plugin_dir = tmp_path / "lens.bad"
+    _write_manifest(plugin_dir, {"capabilities": ["telepathy"]})
+    with pytest.raises(PluginGateError) as err:
+        load_manifest(plugin_dir)
+    assert 'unknown capability "telepathy"' in str(err.value)
+
+
+def test_gate_sidecar_requires_capability(tmp_path):
+    plugin_dir = tmp_path / "lens.bad"
+    _write_manifest(plugin_dir, {
+        "sidecars": [{"id": "d", "command": ["sleep", "1"]}],
+        "capabilities": [],
+    })
+    with pytest.raises(PluginGateError) as err:
+        load_manifest(plugin_dir)
+    assert '"sidecar"' in str(err.value)
+
+
+def test_gate_folder_must_match_id(tmp_path):
+    plugin_dir = tmp_path / "wrong-folder"
+    _write_manifest(plugin_dir, {"id": "lens.other"})
+    with pytest.raises(PluginGateError) as err:
+        load_manifest(plugin_dir)
+    assert "must match the manifest id" in str(err.value)
+
+
+# -- host: namespace + capabilities -------------------------------------------
+
+def test_command_wire_is_derived_from_last_segment(tmp_path):
+    manifest = _manifest_for(tmp_path, "lens.testns")
+    host = BackendHost(manifest)
+
+    async def hello(body, app_handle):
+        return {"ok": True}
+
+    host.command(hello)
+    assert "testns.hello" in _REGISTRY
+    result = asyncio.new_event_loop().run_until_complete(
+        dispatch("testns.hello", {}, object())
+    )
+    assert result == {"ok": True}
+
+
+def test_capability_enforced_on_storage(tmp_path, monkeypatch):
+    monkeypatch.setenv("LENS_DATA_HOME", str(tmp_path / "data"))
+    manifest = _manifest_for(tmp_path, "lens.nostore", {"capabilities": []})
+    host = BackendHost(manifest)
+    with pytest.raises(PluginGateError) as err:
+        _ = host.storage_dir
+    assert 'Add "storage"' in str(err.value)
+
+
+def test_storage_scoped_per_plugin(tmp_path, monkeypatch):
+    monkeypatch.setenv("LENS_DATA_HOME", str(tmp_path / "data"))
+    host_a = BackendHost(_manifest_for(tmp_path, "lens.aaa"))
+    host_b = BackendHost(_manifest_for(tmp_path, "lens.bbb"))
+    host_a.storage.set("k", "from-a")
+    assert host_a.storage.get("k") == "from-a"
+    assert host_b.storage.get("k") is None
+    assert host_a.storage_dir != host_b.storage_dir
+
+
+def test_subscribe_requires_event_capability(tmp_path):
+    manifest = _manifest_for(tmp_path, "lens.noevents", {"capabilities": []})
+    host = BackendHost(manifest)
+    with pytest.raises(PluginGateError):
+        host.subscribe("session", lambda e: None)
+
+
+# -- loader: failure isolation + end-to-end -----------------------------------
+
+def test_loader_isolates_failing_plugin(tmp_path):
+    good = tmp_path / "lens.good"
+    _write_manifest(good)
+    bad = tmp_path / "lens.bad"
+    _write_manifest(bad, {"capabilities": ["telepathy"]})
+    registry = load_bundled_plugins(tmp_path)
+    by_id = {p.plugin_id: p for p in registry.plugins}
+    assert by_id["lens.good"].ok
+    assert not by_id["lens.bad"].ok
+    assert "telepathy" in by_id["lens.bad"].error
+
+
+def test_loader_backend_registration_error_fails_alone(tmp_path):
+    plugin_dir = tmp_path / "lens.boom"
+    _write_manifest(plugin_dir, {
+        "backend": {"kind": "python", "module": "lens_boom.backend"},
+    })
+    package = plugin_dir / "lens_boom"
+    package.mkdir()
+    (package / "__init__.py").write_text("")
+    (package / "backend.py").write_text(
+        "def register(host):\n    raise RuntimeError('kaboom')\n"
+    )
+    registry = load_bundled_plugins(tmp_path)
+    plugin = registry.get("lens.boom")
+    assert plugin is not None and not plugin.ok
+    assert "kaboom" in plugin.error
+
+
+def test_nexus_loads_through_the_real_loader(monkeypatch, tmp_path):
+    """End-to-end: the REAL bundled lens.nexus plugin registers through the
+    loader; nexus.threads dispatches against a mocked gateway."""
+    monkeypatch.setenv("LENS_DATA_HOME", str(tmp_path / "data"))
+    monkeypatch.setenv("LENS_NEXUS_GATEWAY_URL", "http://gateway.test")
+    registry = load_bundled_plugins(REPO_PLUGINS)
+    nexus = registry.get("lens.nexus")
+    assert nexus is not None and nexus.ok, nexus and nexus.error
+    assert "nexus.status" in _REGISTRY
+    assert "nexus.threads" in _REGISTRY
+
+    import lens_nexus.backend as backend_module
+
+    rows = [{"name": "core-leads", "members": ["earl"], "lastAt": None}]
+    real_client = httpx.AsyncClient
+
+    def factory(**kwargs):
+        kwargs["transport"] = httpx.MockTransport(
+            lambda request: httpx.Response(200, json={"threads": rows})
+        )
+        return real_client(**kwargs)
+
+    monkeypatch.setattr(backend_module.httpx, "AsyncClient", factory)
+    result = asyncio.new_event_loop().run_until_complete(
+        dispatch("nexus.threads", {}, object())
+    )
+    payload = result.model_dump(by_alias=True)
+    assert payload["threads"][0]["name"] == "core-leads"

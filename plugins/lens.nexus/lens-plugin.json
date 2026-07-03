@@ -1,0 +1,41 @@
+{
+  "id": "lens.nexus",
+  "name": "Nexus",
+  "version": "0.1.0",
+  "description": "The nexus bus: channels, agents, sessions, notifications.",
+  "kernel": ">=1 <2",
+  "contributes": {
+    "surfaces": [
+      { "id": "nexus", "label": "Nexus", "slot": "main",
+        "chrome": "main", "headerInset": "offset",
+        "restorableParams": ["view"] },
+      { "id": "nexus-conversation", "label": "Nexus", "slot": "main",
+        "chrome": "main", "headerInset": "offset", "listed": false,
+        "restorableParams": ["mode", "target"] },
+      { "id": "nexus-pane", "label": "Nexus", "slot": "right",
+        "chrome": "inspector", "listed": false,
+        "regionClaim": "exclusive", "companionOf": "nexus" }
+    ],
+    "rail": [
+      { "id": "nexus-section", "placement": "section", "label": "Nexus" }
+    ],
+    "commands": [
+      { "id": "open-dashboard", "title": "Nexus: Open dashboard" }
+    ]
+  },
+  "capabilities": [
+    "storage",
+    "events:session",
+    "network:localhost",
+    "sidecar",
+    "bus:transport"
+  ],
+  "backend": { "kind": "python", "module": "lens_nexus.backend" },
+  "sidecars": [
+    { "id": "gateway",
+      "command": ["nexus", "daemon"],
+      "health": { "kind": "http", "url": "/api/v1/capabilities" },
+      "restart": "backoff" }
+  ],
+  "activation": ["onSurface:nexus", "onRail:nexus-section"]
+}

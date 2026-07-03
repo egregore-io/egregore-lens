@@ -63,7 +63,6 @@ def construct_services() -> None:
     from lens.domains.agents import AgentsService
     from lens.domains.context_explorer import ContextExplorerService
     from lens.domains.logs import LogsService
-    from lens.domains.nexus import NexusService
     from lens.domains.profiles import ProfileManager
     from lens.domains.projects import ProjectsService
     from lens.domains.scaffolds import ScaffoldsService
@@ -73,9 +72,13 @@ def construct_services() -> None:
     from lens.domains.usage import UsageService
     from lens.domains.workspace import WorkspaceService
     from lens.health import Health
+    from lens.plugin import load_bundled_plugins
 
     Health()
-    NexusService()
+    # Plugins register through the manifest loader — never by name here.
+    # (Contract: internal/design/plugin-contracts-v1.md; a plugin that fails
+    # its gate fails ALONE and LOUDLY without touching the kernel boot.)
+    load_bundled_plugins()
     ThemesService()
     DisplayShapeService()
     ContextExplorerService()

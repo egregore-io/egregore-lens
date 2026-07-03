@@ -7,6 +7,7 @@ import {
   type MutableRefObject,
 } from "react";
 import {
+  BookOpen,
   Code2,
   FolderKanban,
   FolderOpen,
@@ -322,6 +323,18 @@ export function ProjectsDashboardSurface({
       })
       .catch((err) => setError(errorMessage(err, "Could not open concierge.")));
   }, [scope, selectedProject?.name, sessionCapability]);
+  const openProjectWiki = useCallback(() => {
+    if (scope.kind !== "project") return;
+    const projectId = scope.projectId;
+    clearClosedWikiProject(projectId);
+    autoOpenedWikiProjects.current.add(projectId);
+    openProjectWikiSurface({
+      contract,
+      extensionId: extension.id,
+      fallbackOpenSurface: openExtensionSurface,
+      projectId,
+    });
+  }, [contract, extension.id, openExtensionSurface, scope]);
   const openCodingMode = useCallback(async () => {
     if (scope.kind !== "project" || !projectDetail) return;
     const existing =
@@ -471,6 +484,7 @@ export function ProjectsDashboardSurface({
             onNewSession={startNewSession}
             onOpenCodingMode={openCodingMode}
             onOpenConcierge={openConcierge}
+            onOpenProjectWiki={openProjectWiki}
             codingModeAvailable={codingModeAvailable}
             onProjectUpdated={(project) =>
               setProjectDetail((current) =>
@@ -638,6 +652,7 @@ function ProjectHero({
   onNewSession,
   onOpenCodingMode,
   onOpenConcierge,
+  onOpenProjectWiki,
   onProjectUpdated,
 }: {
   autoEdit: boolean;
@@ -650,6 +665,7 @@ function ProjectHero({
   onNewSession: () => void;
   onOpenCodingMode: () => void;
   onOpenConcierge: () => void;
+  onOpenProjectWiki: () => void;
   onProjectUpdated: (project: ProjectDetail["project"]) => void;
 }) {
   const project = detail?.project;
@@ -755,6 +771,10 @@ function ProjectHero({
         <Button size="sm" variant="outline" onClick={onOpenConcierge}>
           <MessageSquarePlus className="lens-projects-button-icon" />
           Concierge
+        </Button>
+        <Button size="sm" variant="outline" onClick={onOpenProjectWiki}>
+          <BookOpen className="lens-projects-button-icon" />
+          Project Wiki
         </Button>
         <Button
           size="sm"
@@ -1103,6 +1123,14 @@ function readClosedWikiProjects(): Record<string, boolean> {
     if (typeof value === "boolean") closed[projectId] = value;
   }
   return closed;
+}
+
+function clearClosedWikiProject(projectId: string): void {
+  const closed = readClosedWikiProjects();
+  if (!closed[projectId]) return;
+  const next = { ...closed };
+  delete next[projectId];
+  dashboardStorage.writeJson(CLOSED_WIKI_PROJECTS_KEY, next);
 }
 
 function surfaceRecord(value: unknown): Record<string, unknown> | null {

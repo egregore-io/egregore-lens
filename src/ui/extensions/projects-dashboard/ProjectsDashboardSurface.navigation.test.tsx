@@ -1,11 +1,20 @@
 // @vitest-environment jsdom
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import React from "react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const { mockTo, mockUpdateParams } = vi.hoisted(() => ({
+const {
+  mockGetProject,
+  mockOpenSurface,
+  mockTo,
+  mockUpdateParams,
+  storageState,
+} = vi.hoisted(() => ({
+  mockGetProject: vi.fn(),
+  mockOpenSurface: vi.fn(),
   mockTo: vi.fn(),
   mockUpdateParams: vi.fn(),
+  storageState: new Map<string, unknown>(),
 }));
 
 vi.mock("@/stores/workbench/navigation/NavigationProvider", () => ({
@@ -59,12 +68,15 @@ vi.mock("@/ui/extensions/host", async () => {
   return {
     PROJECT_CODING_WORKBENCH_VIEW_ID: "coding",
     createExtensionStorage: () => ({
-      readJson: () => null,
-      writeJson: vi.fn(),
+      readJson: (_key: string, fallback: unknown) =>
+        storageState.has(_key) ? storageState.get(_key) : fallback,
+      writeJson: (_key: string, value: unknown) => {
+        storageState.set(_key, value);
+      },
     }),
     ensureProjectConciergeSession: vi.fn(async () => null),
     enterProjectCodingMode: vi.fn(async () => null),
-    getProject: vi.fn(async () => null),
+    getProject: mockGetProject,
     listActionItems: vi.fn(async () => ({ items: [] })),
     listProjectDashboardWidgets: () => [
       {
@@ -104,6 +116,19 @@ vi.mock("@/ui/extensions/host", async () => {
 import { ProjectsDashboardSurface } from "./ProjectsDashboardSurface";
 
 describe("ProjectsDashboardSurface navigation", () => {
+  afterEach(() => {
+    cleanup();
+  });
+
+  beforeEach(() => {
+    mockGetProject.mockReset();
+    mockGetProject.mockResolvedValue(null);
+    mockOpenSurface.mockReset();
+    mockTo.mockReset();
+    mockUpdateParams.mockReset();
+    storageState.clear();
+  });
+
   it("opens project tiles through canonical navigation instead of local param mutation", async () => {
     const Surface = ProjectsDashboardSurface as React.ComponentType<any>;
     render(
@@ -137,5 +162,55 @@ describe("ProjectsDashboardSurface navigation", () => {
       }),
     );
     expect(mockUpdateParams).not.toHaveBeenCalledWith({ projectId: "project-1" });
+  });
+
+  it("reopens a remembered-closed Project Wiki from project detail", async () => {
+    mockGetProject.mockResolvedValue({
+      project: {
+        id: "project-1",
+        name: "Egregore",
+        color: "#6ee7b7",
+        purpose: "Runtime work",
+        description: "",
+        trust_policy: { default_resource_trust: "trusted" },
+      },
+      resources: [],
+      sessions: [],
+    });
+    storageState.set("project-wiki:closed:v1", { "project-1": true });
+    const Surface = ProjectsDashboardSurface as React.ComponentType<any>;
+
+    render(
+      <Surface
+        contract={
+          {
+            actions: { updateParams: mockUpdateParams },
+            bus: { subscribe: vi.fn(() => vi.fn()) },
+            capabilities: {
+              layout: { available: true, openSurface: mockOpenSurface },
+              project: { available: true, projectId: "project-1" },
+              session: { available: false },
+            },
+            params: { projectId: "project-1" },
+          } as any
+        }
+        extension={{ id: "lens.projects" } as any}
+        pane={{ params: { projectId: "project-1" } } as any}
+        updateParams={mockUpdateParams}
+      />,
+    );
+
+    fireEvent.click(await screen.findByRole("button", { name: /project wiki/i }));
+
+    await waitFor(() =>
+      expect(mockOpenSurface).toHaveBeenCalledWith(
+        expect.objectContaining({
+          extensionId: "lens.projects",
+          extensionSurfaceId: "project-wiki",
+          params: { projectId: "project-1", kind: "plans" },
+        }),
+      ),
+    );
+    expect(storageState.get("project-wiki:closed:v1")).toEqual({});
   });
 });

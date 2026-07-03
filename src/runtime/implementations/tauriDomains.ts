@@ -1168,15 +1168,15 @@ export type AgentDefinitionInput = Omit<
 };
 
 export async function listAgents(): Promise<AgentListResult> {
-  return invokeBackend<AgentListResult>("list_agents", {});
+  return invokeBackend<AgentListResult>("agents.list_agents", {});
 }
 
 export async function getAgent(agent_id: string): Promise<AgentDefinition> {
-  return invokeBackend<AgentDefinition>("get_agent", { agent_id });
+  return invokeBackend<AgentDefinition>("agents.get_agent", { agent_id });
 }
 
 export async function saveAgent(agent: AgentDefinitionInput): Promise<AgentMeta> {
-  return invokeBackend<AgentMeta>("save_agent", {
+  return invokeBackend<AgentMeta>("agents.save_agent", {
     id: agent.id ?? null,
     name: agent.name,
     short_code: agent.short_code,
@@ -1192,14 +1192,14 @@ export async function saveAgent(agent: AgentDefinitionInput): Promise<AgentMeta>
 }
 
 export async function deleteAgent(agent_id: string): Promise<boolean> {
-  return invokeBackend<boolean>("delete_agent", { agent_id });
+  return invokeBackend<boolean>("agents.delete_agent", { agent_id });
 }
 
 export async function resolveAgent(
   agent_id?: string | null,
   draft?: Partial<AgentDefinition> | null,
 ): Promise<AgentResolvedRuntime> {
-  return invokeBackend<AgentResolvedRuntime>("resolve_agent", {
+  return invokeBackend<AgentResolvedRuntime>("agents.resolve_agent", {
     agent_id: agent_id ?? null,
     draft: draft ?? null,
   });

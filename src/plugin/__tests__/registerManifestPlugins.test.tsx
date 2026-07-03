@@ -1,17 +1,32 @@
 // @vitest-environment jsdom
 // P1-7 — the manifest-fed surface plane: promotion, registration, lazy
 // activation, both-ways bind cross-check, fail-alone isolation.
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   listRegisteredExtensions,
   unregisterExtension,
 } from "@/stores/extensions/extensionHost";
+import {
+  LayoutMaxProvider,
+  LayoutStoreProvider,
+  useLayoutPort,
+} from "@/stores/workbench/layout";
+import {
+  NavigationProvider,
+  useNavigation,
+} from "@/stores/workbench/navigation/NavigationProvider";
+import { SessionStoreProvider } from "@/stores/session/sessions";
+import { SettingsProvider } from "@/stores/workbench/appChrome";
+import { WindowStoreProvider } from "@/stores/workbench/windows";
+import { WorkbenchEngineProvider } from "@/stores/workbench/engine";
+import { createTestRuntime, LensRuntimeProvider } from "@/runtime";
 import type { ExtensionSurfaceRenderProps } from "@/ports/extensions/ExtensionPort";
 import type { WorkbenchPane } from "@/ui/workbench/protocol/panes";
 import { loadManifests, promoteManifest } from "../loadManifests";
 import {
   __resetPluginActivations,
+  PluginNavBridge,
   registerManifestPlugins,
   type PluginEntries,
 } from "../registerManifestPlugins";
@@ -61,6 +76,47 @@ function paneProps(): ExtensionSurfaceRenderProps {
     surface: {} as ExtensionSurfaceRenderProps["surface"],
     updateParams: () => {},
   };
+}
+
+type NavProbe = {
+  layout: ReturnType<typeof useLayoutPort>;
+  navigation: ReturnType<typeof useNavigation>;
+};
+
+const testRuntime = createTestRuntime();
+
+function PluginNavWrapper({
+  children,
+  onProbe,
+}: {
+  children: React.ReactNode;
+  onProbe: (probe: NavProbe) => void;
+}) {
+  function Probe() {
+    onProbe({ layout: useLayoutPort(), navigation: useNavigation() });
+    return null;
+  }
+  return (
+    <LensRuntimeProvider runtime={testRuntime}>
+      <WorkbenchEngineProvider>
+        <WindowStoreProvider>
+          <SessionStoreProvider>
+            <LayoutStoreProvider ephemeral>
+              <LayoutMaxProvider>
+                <SettingsProvider>
+                  <NavigationProvider>
+                    <PluginNavBridge />
+                    <Probe />
+                    {children}
+                  </NavigationProvider>
+                </SettingsProvider>
+              </LayoutMaxProvider>
+            </LayoutStoreProvider>
+          </SessionStoreProvider>
+        </WindowStoreProvider>
+      </WorkbenchEngineProvider>
+    </LensRuntimeProvider>
+  );
 }
 
 afterEach(cleanup);
@@ -336,6 +392,138 @@ describe("dev proof seam (window.__lensPluginProof)", () => {
     // surface still renders (no blank) even though the invoke failed
     await screen.findByText("probe");
     seam().forceBackendFailure("testnexus.status", false);
+  });
+});
+
+describe("plugin ctx.nav", () => {
+  it("records same-surface param navigation so Back restores the previous lane", async () => {
+    const raw = structuredClone(NEXUS_LIKE) as Record<string, unknown>;
+    const contributes = raw.contributes as {
+      surfaces: Array<Record<string, unknown>>;
+    };
+    contributes.surfaces = [
+      contributes.surfaces[0]!,
+      {
+        id: "conversation",
+        label: "Conversation",
+        slot: "main",
+        chrome: "main",
+        headerInset: "under",
+        restorableParams: ["mode", "target"],
+      },
+      contributes.surfaces[1]!,
+    ];
+    const navPlugin: LensPlugin = {
+      activate(ctx) {
+        const openSurface = ctx.nav.openSurface as (
+          id: string,
+          params?: Record<string, unknown>,
+          placement?: { title?: string },
+        ) => void;
+        ctx.surfaces.bind("home", () => (
+          <div>
+            <button
+              type="button"
+              onClick={() =>
+                openSurface(
+                  "conversation",
+                  {
+                    mode: "thread",
+                    target: "core-leads",
+                  },
+                  { title: "# core-leads" },
+                )
+              }
+            >
+              Open thread
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                openSurface(
+                  "conversation",
+                  {
+                    mode: "session",
+                    target: "hugo",
+                  },
+                  { title: "hugo" },
+                )
+              }
+            >
+              Open session
+            </button>
+          </div>
+        ));
+        ctx.surfaces.bind("conversation", () => <div>conversation</div>);
+        ctx.surfaces.bind("pane", () => <div />);
+        ctx.rail.bind("home-section", () => <div />);
+      },
+    };
+    registerManifestPlugins({
+      manifests: loadManifests(() => [
+        { folder: "lens.testnexus", raw },
+      ]),
+      entries: entriesWith(navPlugin),
+    });
+    const registered = listRegisteredExtensions().find(
+      (extension) => extension.id === "lens.testnexus",
+    )!;
+    const Render = registered.surfaces.find((s) => s.id === "home")!.Render;
+    let probe: NavProbe | null = null;
+    const current = () => {
+      if (!probe) throw new Error("probe not mounted");
+      return probe;
+    };
+    const activeMainSurface = () => {
+      const { layout } = current();
+      const id = layout.state.regions.main.activeSurfaceId;
+      return id ? layout.state.surfaces[id] : undefined;
+    };
+
+    render(
+      <PluginNavWrapper onProbe={(next) => { probe = next; }}>
+        <Render {...paneProps()} />
+      </PluginNavWrapper>,
+    );
+    await screen.findByText("Open thread");
+
+    current().navigation.to({
+      kind: "extension-surface",
+      extensionId: "lens.testnexus",
+      extensionSurfaceId: "home",
+      params: {},
+    });
+    await waitFor(() =>
+      expect(activeMainSurface()?.extensionSurfaceId).toBe("home"),
+    );
+
+    fireEvent.click(screen.getByText("Open thread"));
+    await waitFor(() =>
+      expect(activeMainSurface()?.params).toEqual({
+        mode: "thread",
+        target: "core-leads",
+      }),
+    );
+    expect(activeMainSurface()?.title).toBe("# core-leads");
+
+    fireEvent.click(screen.getByText("Open session"));
+    await waitFor(() =>
+      expect(activeMainSurface()?.params).toEqual({
+        mode: "session",
+        target: "hugo",
+      }),
+    );
+    expect(activeMainSurface()?.title).toBe("hugo");
+
+    expect(current().navigation.canGoBack).toBe(true);
+    current().navigation.back();
+    await waitFor(() =>
+      expect(activeMainSurface()?.params).toEqual({
+        mode: "thread",
+        target: "core-leads",
+      }),
+    );
+    expect(activeMainSurface()?.title).toBe("# core-leads");
   });
 });
 

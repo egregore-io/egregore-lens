@@ -6,7 +6,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { Button, IconButton } from "@/ui/design/primitives";
-import { ListItemRow } from "@/ui/design/patterns";
+import { ConfirmDialog, ListItemRow } from "@/ui/design/patterns";
 import { ProviderLogo } from "@/ui/components/ProviderLogo";
 import type { ActiveProfileResult } from "@/ports";
 import { deleteRequestLabel } from "./model/profileHelpers";
@@ -240,42 +240,29 @@ export function ProfileDeleteDialog({
       ? "This removes the saved scaffold-profile JSON bundle. It does not delete scaffold implementations."
       : "This removes the saved profile JSON. Existing sessions are left alone.";
   return (
-    <div className="lens-modal-overlay u-absolute u-inset-0 u-center" style={{ zIndex: 120, padding: "var(--lens-space-6) var(--lens-space-8)" }}>
-      <section
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="profile-delete-title"
-        className="lens-modal-panel lens-market-delete-panel"
-      >
-        <h2 id="profile-delete-title" className="lens-market-delete-title">
-          Delete {label}?
-        </h2>
-        <p className="lens-market-delete-body">
-          {description}
-        </p>
-        <div className="lens-market-delete-footer">
-          <Button
-            type="button"
-            size="sm"
-            variant="secondary"
-            disabled={busy}
-            onClick={onCancel}
-          >
-            Cancel
-          </Button>
-          <Button
-            type="button"
-            size="sm"
-            disabled={busy}
-            onClick={onConfirm}
-            className="lens-market-delete-confirm"
-          >
-            {busy ? <Loader2 className="lens-market-header-spinner" /> : null}
-            Delete
-          </Button>
-        </div>
-      </section>
-    </div>
+    <ConfirmDialog
+      open
+      title={`Delete ${label}?`}
+      description={description}
+      confirmLabel="Delete"
+      destructive
+      busy={busy}
+      overlayClassName="u-absolute u-inset-0 u-center"
+      overlayStyle={{ zIndex: 120, padding: "var(--lens-space-6) var(--lens-space-8)" }}
+      panelClassName="lens-market-delete-panel"
+      titleClassName="lens-market-delete-title"
+      descriptionClassName="lens-market-delete-body"
+      footerClassName="lens-market-delete-footer"
+      confirmButtonClassName="lens-market-delete-confirm"
+      confirmContent={
+        <>
+          {busy ? <Loader2 className="lens-market-header-spinner" /> : null}
+          Delete
+        </>
+      }
+      onCancel={onCancel}
+      onConfirm={onConfirm}
+    />
   );
 }
 

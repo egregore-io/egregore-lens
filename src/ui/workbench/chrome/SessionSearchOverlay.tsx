@@ -10,6 +10,7 @@ import type { SessionMeta } from "@/ports";
 import { useSessionArchivePort } from "@/stores/session/sessionArchive";
 import { useNavigation } from "@/stores/workbench/navigation/NavigationProvider";
 import { Input } from "@/ui/design/primitives";
+import { ModalDialog } from "@/ui/design/patterns";
 import type { OverlayRenderProps } from "@/ui/workbench/overlays/overlayRegistry";
 import {
   filterSessionSearchResults,
@@ -94,12 +95,11 @@ export function SessionSearchOverlay({
   );
 
   return (
-    <section
-      data-testid="session-search-overlay"
-      role="dialog"
-      aria-modal="true"
-      aria-label="Search conversations"
-      className="lens-modal-panel lens-shell-palette lens-session-search"
+    <ModalDialog
+      overlay={false}
+      ariaLabel="Search conversations"
+      panelClassName="lens-shell-palette lens-session-search"
+      panelProps={{ "data-testid": "session-search-overlay" }}
     >
       <div className="u-row u-gap-2 lens-shell-palette-head">
         <Search className="lens-shell-palette-search-icon u-shrink-0" />
@@ -171,6 +171,6 @@ export function SessionSearchOverlay({
           })
         )}
       </div>
-    </section>
+    </ModalDialog>
   );
 }

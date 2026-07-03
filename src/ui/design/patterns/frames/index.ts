@@ -1,4 +1,4 @@
-export { ModalFrame } from "./ModalFrame";
+export { ModalDialog } from "./ModalDialog";
 export { PopoverFrame } from "./PopoverFrame";
 export {
   Toast,

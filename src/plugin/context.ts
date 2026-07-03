@@ -46,8 +46,10 @@ export type CommandRun = (args?: Params) => void | Promise<void>;
 
 /** Canonical-nav surface. Own surfaces only; cross-plugin opens need a declared
  *  `plugin:<id>:open` capability and use the SAME call (the kernel checks it). */
+export type PluginNavSurfacePlacement = Readonly<{ title?: string }>;
+
 export interface PluginNav {
-  openSurface(id: string, params?: Params): void;
+  openSurface(id: string, params?: Params, placement?: PluginNavSurfacePlacement): void;
 }
 
 /** Per-plane bind APIs. The id MUST be manifest-declared; binding an undeclared

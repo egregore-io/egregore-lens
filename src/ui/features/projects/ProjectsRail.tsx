@@ -2,6 +2,12 @@ import { listInlineRailSections } from "./projectRailSlots";
 import { Button, Separator } from "@/ui/design/primitives";
 import { Settings } from "lucide-react";
 import { PromptDialog } from "@/ui/design/patterns";
+import { useLayoutPort } from "@/stores/workbench/layout";
+import {
+  resolveRegionExit,
+  type RegionExitPorts,
+} from "@/ui/workbench/contracts";
+import { requestWorkbenchViewDeactivation } from "@/ui/workbench/routing";
 import { ProjectsRailSections } from "./rail/ProjectsRailSections";
 import { useProjectsRailModel } from "./rail/useProjectsRailModel";
 import {
@@ -11,7 +17,14 @@ import {
   PrimaryRailNav,
 } from "./ProjectRailNav";
 import type { PaneContributionRenderProps } from "@/ui/workbench/protocol";
+import type { LayoutPort } from "@/ports";
 import "./projects-rail.css";
+
+type ReplaceableRegionId = Parameters<LayoutPort["replaceRegionSurface"]>[0];
+type RailExitLayoutPort = Pick<
+  LayoutPort,
+  "state" | "closeSurface" | "openSurface" | "replaceRegionSurface"
+>;
 
 /** Returns true when the base rail nav (New chat, Extensions, Agents) should
  *  be visible — i.e. when neither a rail slot nor a project scope is active. */
@@ -20,6 +33,30 @@ export function shouldShowBaseRailNav(
   activeProjectRailScope: unknown,
 ): boolean {
   return !activeRailSlot && !activeProjectRailScope;
+}
+
+export function resolveRailExitAction(
+  railContract: PaneContributionRenderProps["railContract"] | undefined,
+  layout: RailExitLayoutPort,
+): (() => void) | undefined {
+  const ports: RegionExitPorts = {
+    deactivateView: requestWorkbenchViewDeactivation,
+    closeSurface: layout.closeSurface,
+    replaceRegionSurface: (regionId, base) =>
+      layout.replaceRegionSurface(regionId as ReplaceableRegionId, base),
+    openSurface: layout.openSurface,
+  };
+  if (railContract?.exit) return resolveRegionExit(railContract.exit, ports);
+
+  const activeMainSurfaceId = layout.state.regions.main.activeSurfaceId;
+  if (!activeMainSurfaceId) return undefined;
+  const activeMainSurface = layout.state.surfaces[activeMainSurfaceId];
+  if (!activeMainSurface || activeMainSurface.kind === "chat") return undefined;
+  if (activeMainSurface.closePolicy === "locked") return undefined;
+  if (activeMainSurface.exit) {
+    return resolveRegionExit(activeMainSurface.exit, ports);
+  }
+  return () => layout.closeSurface(activeMainSurface.id);
 }
 
 // Lens-shell concern (not an egregore scaffold). Codex-shape rail:
@@ -37,8 +74,10 @@ export function ProjectsRail({
   railContract,
 }: Pick<PaneContributionRenderProps, "railContract"> = {}) {
   const rail = useProjectsRailModel();
+  const layout = useLayoutPort();
   const ActiveRailRender = rail.activeRailRender;
   const inlineRailSections = listInlineRailSections();
+  const railExitAction = resolveRailExitAction(railContract, layout);
 
   return (
     <div className="lens-projects-rail lens-rail-root">
@@ -49,6 +88,7 @@ export function ProjectsRail({
             ready={rail.ready}
             onNewChat={() => rail.startNewChat(null)}
             onSearch={rail.openSessionSearch}
+            onExit={railExitAction}
           />
         </div>
       )}
@@ -62,6 +102,7 @@ export function ProjectsRail({
               ready={rail.ready}
               onNewChat={() => rail.startNewChat(null)}
               onSearch={rail.openSessionSearch}
+              onExit={railExitAction}
             />
             <PinnedSurfacesNav
               surfaces={rail.pinnedSurfaces}

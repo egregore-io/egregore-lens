@@ -3,6 +3,7 @@ import type { ComponentType } from "react";
 import type { ExtensionMeta, RegisteredExtension } from "@/ports";
 import { registerBundledExtension } from "./extensionHost";
 import {
+  buildExtensionSurfaceOpenInputs,
   buildExtensionSurfaceOpenInput,
   extensionPaneId,
 } from "./extensionStore";
@@ -25,6 +26,60 @@ afterEach(async () => {
 });
 
 describe("buildExtensionSurfaceOpenInput — exclusive surfaces", () => {
+  it("plans declared right-rail companions when opening their owner surface", () => {
+    const ext = registerBundledExtension(
+      { ...baseMeta, id: "lens.test.companion" },
+      (host) => {
+        host.surfaces.register({
+          id: "nexus",
+          label: "Nexus",
+          description: "Dashboard",
+          preferredChrome: "main",
+          preferredSlot: "main",
+          headerInset: "offset",
+          Render: () => null,
+        });
+        host.surfaces.register({
+          id: "nexus-pane",
+          label: "Nexus",
+          description: "Members",
+          preferredChrome: "inspector",
+          preferredSlot: "right",
+          regionClaim: "exclusive",
+          companionOf: "nexus",
+          Render: () => null,
+        });
+      },
+      { source: "manifest" },
+    );
+    registered.push(ext);
+
+    const inputs = buildExtensionSurfaceOpenInputs({
+      extensionId: "lens.test.companion",
+      surfaceId: "nexus",
+      params: { view: "dashboard" },
+    });
+
+    expect(inputs).toHaveLength(2);
+    expect(inputs[0]).toMatchObject({
+      extensionId: "lens.test.companion",
+      extensionSurfaceId: "nexus",
+      regionAffinity: "main",
+      surfaceId: "extension:lens.test.companion:nexus:main",
+    });
+    expect(inputs[1]).toMatchObject({
+      extensionId: "lens.test.companion",
+      extensionSurfaceId: "nexus-pane",
+      regionAffinity: "right",
+      regionClaim: "exclusive",
+      companionOf: {
+        extensionId: "lens.test.companion",
+        extensionSurfaceId: "nexus",
+      },
+      surfaceId: "extension:lens.test.companion:nexus-pane:right",
+    });
+  });
+
   it("attaches a close-surface exit when regionClaim is exclusive", () => {
     const ext = registerBundledExtension(baseMeta, (host) => {
       host.surfaces.register({

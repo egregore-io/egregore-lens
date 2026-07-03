@@ -124,6 +124,24 @@ describe("PrimaryRailNav — New chat wiring", () => {
     const btn = getByRole("button", { name: "New chat" });
     expect((btn as HTMLButtonElement).disabled).toBe(true);
   });
+
+  it("replaces New chat and Search with Back to chat when an exit is present", () => {
+    const onExit = vi.fn();
+    const { getByRole, queryByRole } = render(
+      <PrimaryRailNav
+        ready
+        onNewChat={vi.fn()}
+        onSearch={vi.fn()}
+        onExit={onExit}
+      />,
+    );
+
+    expect(queryByRole("button", { name: "New chat" })).toBeNull();
+    expect(queryByRole("button", { name: "Search" })).toBeNull();
+
+    fireEvent.click(getByRole("button", { name: "Back to chat" }));
+    expect(onExit).toHaveBeenCalledOnce();
+  });
 });
 
 describe("ContributedSurfacesNavGroup nesting", () => {

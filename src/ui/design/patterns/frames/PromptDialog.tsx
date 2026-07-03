@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { Button, Input, Textarea } from "../../primitives";
+import { ModalDialog } from "./ModalDialog";
 
 // Design-system replacement for window.prompt: one focused value, Enter to
 // confirm, Escape to cancel. `multiline` switches to a textarea for paste
@@ -54,65 +55,25 @@ export function PromptDialog({
   };
 
   return (
-    <div
-      className="lens-modal-overlay lens-prompt-dialog-overlay"
-      onMouseDown={onCancel}
-      onKeyDown={(event) => {
-        if (event.key === "Escape") {
-          event.stopPropagation();
-          onCancel();
-        }
+    <ModalDialog
+      ariaLabel={title}
+      overlayClassName="lens-prompt-dialog-overlay"
+      panelClassName="lens-prompt-dialog-panel"
+      footerClassName="lens-prompt-dialog-footer"
+      overlayProps={{
+        onMouseDown: onCancel,
+        onKeyDown: (event) => {
+          if (event.key === "Escape") {
+            event.stopPropagation();
+            onCancel();
+          }
+        },
       }}
-    >
-      <section
-        role="dialog"
-        aria-modal="true"
-        aria-label={title}
-        className="lens-modal-panel lens-prompt-dialog-panel"
-        onMouseDown={(event) => event.stopPropagation()}
-      >
-        <h2 className="lens-prompt-dialog-title">{title}</h2>
-        {description ? (
-          <p className="lens-prompt-dialog-description">
-            {description}
-          </p>
-        ) : null}
-        <label className="lens-prompt-dialog-field">
-          {label ? (
-            <span className="lens-prompt-dialog-label-text">
-              {label}
-            </span>
-          ) : null}
-          {multiline ? (
-            <Textarea
-              ref={textareaRef}
-              value={draft}
-              placeholder={placeholder}
-              rows={8}
-              spellCheck={false}
-              className="lens-prompt-dialog-textarea"
-              onChange={(event) => setDraft(event.target.value)}
-            />
-          ) : (
-            <Input
-              ref={inputRef}
-              value={draft}
-              placeholder={placeholder}
-              className="lens-prompt-dialog-input"
-              onChange={(event) => setDraft(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === "Enter") {
-                  event.preventDefault();
-                  submit();
-                }
-              }}
-            />
-          )}
-        </label>
-        {error ? (
-          <p className="lens-prompt-dialog-error">{error}</p>
-        ) : null}
-        <div className="lens-prompt-dialog-footer">
+      panelProps={{
+        onMouseDown: (event) => event.stopPropagation(),
+      }}
+      footer={
+        <>
           <Button
             type="button"
             size="sm"
@@ -131,9 +92,51 @@ export function PromptDialog({
           >
             {confirmLabel}
           </Button>
-        </div>
-      </section>
-    </div>
+        </>
+      }
+    >
+      <h2 className="lens-prompt-dialog-title">{title}</h2>
+      {description ? (
+        <p className="lens-prompt-dialog-description">
+          {description}
+        </p>
+      ) : null}
+      <label className="lens-prompt-dialog-field">
+        {label ? (
+          <span className="lens-prompt-dialog-label-text">
+            {label}
+          </span>
+        ) : null}
+        {multiline ? (
+          <Textarea
+            ref={textareaRef}
+            value={draft}
+            placeholder={placeholder}
+            rows={8}
+            spellCheck={false}
+            className="lens-prompt-dialog-textarea"
+            onChange={(event) => setDraft(event.target.value)}
+          />
+        ) : (
+          <Input
+            ref={inputRef}
+            value={draft}
+            placeholder={placeholder}
+            className="lens-prompt-dialog-input"
+            onChange={(event) => setDraft(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") {
+                event.preventDefault();
+                submit();
+              }
+            }}
+          />
+        )}
+      </label>
+      {error ? (
+        <p className="lens-prompt-dialog-error">{error}</p>
+      ) : null}
+    </ModalDialog>
   );
 }
 
@@ -144,6 +147,14 @@ export function ConfirmDialog({
   confirmLabel = "Confirm",
   destructive = false,
   busy = false,
+  overlayClassName = "lens-prompt-dialog-overlay",
+  overlayStyle,
+  panelClassName = "lens-prompt-dialog-panel",
+  titleClassName = "lens-prompt-dialog-title",
+  descriptionClassName = "lens-prompt-dialog-description",
+  footerClassName = "lens-prompt-dialog-footer",
+  confirmButtonClassName,
+  confirmContent,
   onConfirm,
   onCancel,
 }: {
@@ -153,35 +164,39 @@ export function ConfirmDialog({
   confirmLabel?: string;
   destructive?: boolean;
   busy?: boolean;
+  overlayClassName?: string;
+  overlayStyle?: CSSProperties;
+  panelClassName?: string;
+  titleClassName?: string;
+  descriptionClassName?: string;
+  footerClassName?: string;
+  confirmButtonClassName?: string;
+  confirmContent?: ReactNode;
   onConfirm: () => void;
   onCancel: () => void;
 }) {
   if (!open) return null;
   return (
-    <div
-      className="lens-modal-overlay lens-prompt-dialog-overlay"
-      onMouseDown={onCancel}
-      onKeyDown={(event) => {
-        if (event.key === "Escape") {
-          event.stopPropagation();
-          onCancel();
-        }
+    <ModalDialog
+      ariaLabel={title}
+      overlayClassName={overlayClassName}
+      panelClassName={panelClassName}
+      footerClassName={footerClassName}
+      overlayProps={{
+        style: overlayStyle,
+        onMouseDown: onCancel,
+        onKeyDown: (event) => {
+          if (event.key === "Escape") {
+            event.stopPropagation();
+            onCancel();
+          }
+        },
       }}
-    >
-      <section
-        role="dialog"
-        aria-modal="true"
-        aria-label={title}
-        className="lens-modal-panel lens-prompt-dialog-panel"
-        onMouseDown={(event) => event.stopPropagation()}
-      >
-        <h2 className="lens-prompt-dialog-title">{title}</h2>
-        {description ? (
-          <p className="lens-prompt-dialog-description">
-            {description}
-          </p>
-        ) : null}
-        <div className="lens-prompt-dialog-footer">
+      panelProps={{
+        onMouseDown: (event) => event.stopPropagation(),
+      }}
+      footer={
+        <>
           <Button
             type="button"
             size="sm"
@@ -196,12 +211,20 @@ export function ConfirmDialog({
             size="sm"
             variant={destructive ? "destructive" : "primary"}
             disabled={busy}
+            className={confirmButtonClassName}
             onClick={onConfirm}
           >
-            {confirmLabel}
+            {confirmContent ?? confirmLabel}
           </Button>
-        </div>
-      </section>
-    </div>
+        </>
+      }
+    >
+      <h2 className={titleClassName}>{title}</h2>
+      {description ? (
+        <p className={descriptionClassName}>
+          {description}
+        </p>
+      ) : null}
+    </ModalDialog>
   );
 }

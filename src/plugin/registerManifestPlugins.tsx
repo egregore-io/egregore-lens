@@ -23,7 +23,7 @@ import {
   registerBundledExtension,
   unregisterExtension,
 } from "@/stores/extensions/extensionHost";
-import { useOpenExtensionSurface } from "@/stores/extensions/extensionStore";
+import { useNavigation } from "@/stores/workbench/navigation/NavigationProvider";
 import type {
   ExtensionRailRenderProps,
   ExtensionSurfaceRenderProps,
@@ -35,6 +35,7 @@ import type {
   CommandRun,
   Params,
   PluginContext,
+  PluginNavSurfacePlacement,
   RailRender,
   SurfaceRender,
 } from "./context";
@@ -99,24 +100,59 @@ function subscribeActivation(listener: () => void): () => void {
 }
 
 // --- canonical-nav bridge -----------------------------------------------------
-// ctx.nav routes through the SAME open path the rest of the app uses. The
-// opener is a hook, so lazy wrappers (always mounted inside the workbench)
-// keep this bridge fresh; plugin code can only navigate while its UI is live.
-type OpenExtensionSurface = ReturnType<typeof useOpenExtensionSurface>;
-let navBridge: OpenExtensionSurface | null = null;
+// ctx.nav routes through the canonical navigation stack, not directly into the
+// layout. This makes params part of the ViewRef identity, so same-surface
+// changes (e.g. nexus thread -> agent session) are real navigation entries.
+type OpenPluginSurface = (
+  extensionId: string,
+  surfaceId: string,
+  params: Params,
+  placement?: PluginNavSurfacePlacement,
+) => void;
+let navBridge: OpenPluginSurface | null = null;
 
 /** Mounted ONCE by the app inside the workbench provider tree (App.tsx).
  * Detached/provider-less renders simply have no bridge; plugin nav then
  * surfaces a loud error instead of crashing the tree. */
 export function PluginNavBridge() {
-  const open = useOpenExtensionSurface();
+  const navigation = useNavigation();
   useEffect(() => {
+    const open: OpenPluginSurface = (extensionId, surfaceId, params, placement) => {
+      const title = primitiveTitle(placement?.title);
+      navigation.to({
+        kind: "extension-surface",
+        extensionId,
+        extensionSurfaceId: surfaceId,
+        params: primitiveNavParams(params),
+        ...(title ? { title } : {}),
+      });
+    };
     navBridge = open;
     return () => {
       if (navBridge === open) navBridge = null;
     };
-  }, [open]);
+  }, [navigation]);
   return null;
+}
+
+function primitiveNavParams(
+  params: Params = {},
+): Record<string, string | number | boolean> {
+  const out: Record<string, string | number | boolean> = {};
+  for (const [key, value] of Object.entries(params)) {
+    if (
+      typeof value === "string" ||
+      typeof value === "number" ||
+      typeof value === "boolean"
+    ) {
+      out[key] = value;
+    }
+  }
+  return out;
+}
+
+function primitiveTitle(title: unknown): string | undefined {
+  return typeof title === "string" && title.trim() ? title.trim() : undefined;
 }
 
 
@@ -226,7 +262,7 @@ function buildCtx(manifest: PluginManifest, binds: Binds): PluginContext {
       },
     },
     nav: {
-      openSurface: (id, params) => {
+      openSurface: (id, params, placement) => {
         if (!navBridge) {
           surfaceUserActionError(
             new Error(`nav.openSurface(${id}) before any plugin UI mounted`),
@@ -238,7 +274,12 @@ function buildCtx(manifest: PluginManifest, binds: Binds): PluginContext {
           );
           return;
         }
-        navBridge(manifest.id, id, (params ?? {}) as Record<string, unknown>);
+        navBridge(
+          manifest.id,
+          id,
+          (params ?? {}) as Record<string, unknown>,
+          placement,
+        );
       },
     },
     // ONE invoke path (beatrice's P1-8 note): wren's primitive owns wire

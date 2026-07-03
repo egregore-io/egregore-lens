@@ -26,7 +26,10 @@ import type { ViewRef } from "./viewRef";
 import { viewRefKey } from "./viewRef";
 import { deriveViewState, type DeriveViewStateInput } from "./viewState";
 import { restorableParamsFor } from "./restorableParams";
-import { getExtensionSurface } from "@/stores/extensions/extensionStore";
+import {
+  buildExtensionSurfaceOpenInputs,
+  getExtensionSurface,
+} from "@/stores/extensions/extensionStore";
 import { getWorkbenchView } from "@/ui/workbench/protocol/views";
 import { activeWorkbenchViewIdFromSnapshot } from "@/ui/workbench/routing/viewActivation";
 import {
@@ -156,27 +159,19 @@ export function NavigationProvider({ children }: { children: ReactNode }) {
         resolveExtensionSurfaceTitle: (extensionId, extensionSurfaceId) =>
           getExtensionSurface(extensionId, extensionSurfaceId)?.surface.label,
         openExtensionSurface: (entry) => {
-          // Resolve the surface's declared header inset from the registry so the
-          // frame offsets it below the header. This inline open bypasses
-          // buildExtensionSurfaceOpenInput, so without carrying headerInset a
-          // main extension surface (e.g. the projects dashboard) renders UNDER
-          // the header — the exact overlap the conformance gate exists to stop.
-          const surface = getExtensionSurface(
-            entry.extensionId,
-            entry.extensionSurfaceId,
-          )?.surface;
-          layout.openSurface({
-            kind: "extension",
-            placement: "tab",
-            regionAffinity: "main",
+          const inputs = buildExtensionSurfaceOpenInputs({
             extensionId: entry.extensionId,
-            extensionSurfaceId: entry.extensionSurfaceId,
+            surfaceId: entry.extensionSurfaceId,
             params: entry.params,
-            title: entry.title ?? surface?.label,
-            ...(surface?.headerInset !== undefined
-              ? { headerInset: surface.headerInset }
-              : {}),
+            title: entry.title,
           });
+          if (inputs.length === 0) return;
+
+          const openedId = layout.openSurface(inputs[0]!);
+          for (const input of inputs.slice(1)) {
+            layout.openSurface(input);
+          }
+          if (inputs.length > 1) layout.focusSurface(openedId);
         },
         openAppPage: (page) => {
           panes.openContributionPane(page, { closable: true });

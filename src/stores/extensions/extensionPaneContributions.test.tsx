@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import type { ComponentType } from "react";
 import type { WorkbenchPane } from "@/ui/workbench/protocol";
 import { resolvePane } from "@/ui/workbench/routing";
+import { resolvePaneContribution } from "@/ui/workbench/protocol";
 import {
   buildChatContract,
   buildSurfaceContractFromInstance,
@@ -179,6 +180,54 @@ describe("extension pane contributions", () => {
     expect(markup).toContain('data-chat="absent"');
     expect(markup).toContain('data-can-update="yes"');
   });
+
+  it("uses the active pane title in the synthesized header chip", () => {
+    const extension = registerBundledExtension(
+      {
+        id: "lens.phase7.header-title",
+        name: "Phase 7 Header",
+        description: "Test extension",
+        status: "installed",
+        Icon,
+      },
+      (host) => {
+        host.surfaces.register({
+          id: "conversation",
+          label: "Nexus",
+          description: "Conversation surface",
+          preferredChrome: "main",
+          preferredSlot: "main",
+          headerInset: "offset",
+          Render: () => <div />,
+        });
+      },
+      { source: "manifest" },
+    );
+    registered.push(extension);
+
+    const pane = extensionPane({
+      extensionId: extension.id,
+      extensionSurfaceId: "conversation",
+      id: "pane-conversation",
+      surfaceId: "conversation-surface",
+      title: "# Team Leaders",
+    });
+    const contribution = resolvePaneContribution(pane);
+    const HeaderControls = contribution?.HeaderControls;
+
+    const markup = HeaderControls
+      ? renderToStaticMarkup(
+          <HeaderControls
+            pane={pane}
+            paneId={pane.id}
+            slot={pane.slot}
+          />,
+        )
+      : "";
+
+    expect(markup).toContain("# Team Leaders");
+    expect(markup).not.toContain(">Nexus<");
+  });
 });
 
 function extensionPane(
@@ -191,7 +240,7 @@ function extensionPane(
     id: partial.id ?? "pane-extension",
     kind: "extension",
     slot: "main",
-    title: "Extension",
+    title: partial.title ?? "Extension",
     ...(partial.extensionId !== undefined
       ? { extensionId: partial.extensionId }
       : {}),

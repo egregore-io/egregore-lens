@@ -173,27 +173,19 @@ describe("chatContractToViewModel", () => {
   });
 });
 
-describe("presentation-driven row derivation", () => {
-  it('presentation:"thread" derives channel_message for plain message rows only', () => {
-    const contract = createStaticLensCopilotContract();
-    contract.core.identity.presentation = "thread";
-    contract.core.transcript.rows = [
-      { id: "m1", kind: "message", role: "assistant", content: "hi",
-        timestamp: 1 },
-      { id: "m2", kind: "message", role: "user", content: "yo", timestamp: 2,
-        renderKind: "internal_thought" },
-    ] as typeof contract.core.transcript.rows;
-    const viewModel = chatContractToViewModel(contract);
-    expect(viewModel.rows[0]).toMatchObject({ renderKind: "channel_message" });
-    // explicit renderKind always wins over derivation
-    expect(viewModel.rows[1]).toMatchObject({ renderKind: "internal_thought" });
-  });
-
+describe("presentation-agnostic row adaptation", () => {
   it("absent presentation leaves rows untouched (1:1 zero-regression)", () => {
     const contract = createStaticLensCopilotContract();
     const viewModel = chatContractToViewModel(contract);
     expect(
       viewModel.rows.every((row) => !("renderKind" in row) || !row.renderKind),
     ).toBe(true);
+  });
+
+  it("thread presentation does not derive extension row kinds in core", () => {
+    const contract = createStaticLensCopilotContract();
+    contract.core.identity.presentation = "thread";
+    const viewModel = chatContractToViewModel(contract);
+    expect(viewModel.rows).toBe(contract.core.transcript.rows);
   });
 });

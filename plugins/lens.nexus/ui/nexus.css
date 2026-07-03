@@ -304,6 +304,25 @@
 .nx-modal-panel button.nx-btn.nx-btn-primary:disabled { opacity: 0.35 !important; cursor: default; }
 .nx-modal-error { font: 400 var(--lens-text-xs, 14px) / 1.4 var(--lens-font-ui); color: var(--lens-danger); }
 
+.nx-channel-avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: var(--lens-radius-md, 7px);
+  font-size: calc(var(--lens-text-xs, 14px) * 0.85);
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  user-select: none;
+  overflow: hidden;
+}
+.nx-channel-avatar-operator {
+  background: var(--lens-bg-hover, #1c1c1c);
+  border: 1px solid var(--lens-border-subtle, rgba(255,255,255,0.06));
+}
+.nx-channel-avatar-operator img { display: block; opacity: 0.92; }
+
 /* Keyboard focus — muted white halo (DESIGN focus-halo), never a saturated ring. */
 .nx-person-row:focus-visible,
 .nx-search-btn:focus-visible,

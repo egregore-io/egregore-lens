@@ -489,12 +489,10 @@ export type ChatScope =
 /**
  * Surface presentation mode — a BOUNDED, gate-checkable declaration of how the
  * whole chat renders. `"conversation"` (default): user/assistant bubbles.
- * `"thread"`: flat Slack-style multi-author flow — the kernel derives
- * `channel_message` for plain rows, so a plugin declares this ONCE instead of
- * hand-tagging every message's renderKind. `channel_message` stays the one row
- * mechanism underneath; this is declaration + derivation over it, not a second
- * renderer path. Fork-inexpressible: the gate bounds the value to this set, so a
- * custom chat "type" can't smuggle an incoherent mix of bubble rows into a thread.
+ * `"thread"`: flat multi-author flow. Plugins may combine this generic
+ * presentation metadata with their own registered row kind. Fork-inexpressible:
+ * the gate bounds the value to this set, so a custom chat "type" can't smuggle
+ * an incoherent mix of bubble rows into a thread.
  */
 export type ChatPresentation = "conversation" | "thread";
 

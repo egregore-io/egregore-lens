@@ -18,7 +18,7 @@ export interface SpecialChatRowRendererProps {
   layoutWidth?: number;
   role: string;
   /** Message metadata (blessed keys: `author`, …) for kinds that render
-   * attribution — e.g. channel_message. */
+   * attribution. */
   metadata?: Record<string, unknown>;
   timestamp?: number;
   /** True while this row is the live streamed segment (not yet committed). */

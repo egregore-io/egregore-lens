@@ -128,6 +128,13 @@
     padding: var(--lens-space-1) calc(var(--lens-space-1) * 1.5);
   }
 
+  .lens-composer-attachment-error {
+    padding: 0 calc(var(--lens-space-1) * 1.5);
+    color: var(--lens-color-danger, #d65f5f);
+    font-size: var(--lens-text-xs);
+    line-height: 1.35;
+  }
+
   .lens-composer-file-input {
     display: none;
   }

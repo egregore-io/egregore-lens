@@ -31,6 +31,7 @@ import {
 import { chatRowsFromBrokerShape } from "@/stores/session/sessions/displayShape/brokerRows";
 import { loadPactStreamChatRows } from "@/stores/session/sessions/displayShape/pactStreamRows";
 import {
+  buildRunErrorChatMessage,
   chatMessagesRenderEqual,
   normalizeChatMessages,
   pruneResolvedOptimisticMessages,
@@ -383,10 +384,12 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
       typeof errorMessage === "string" && errorMessage.trim()
         ? errorMessage.trim()
         : "Turn failed before the assistant response committed.";
+    let markedAny = false;
     const markMessage = (message: ChatMessage): ChatMessage => {
       if (message.metadata?.lens_ephemeral !== "live_response_segment") {
         return message;
       }
+      markedAny = true;
       return {
         ...message,
         metadata: {
@@ -411,6 +414,24 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
         return marked;
       });
       if (!changed) return prev;
+      messagesRef.current = next;
+      return next;
+    });
+    return markedAny;
+  }, []);
+
+  const appendRunErrorMessage = useCallback((message?: string | null, runId?: string | null) => {
+    const sessionId = sessionIdRef.current;
+    if (!sessionId) return;
+    const errorRow = buildRunErrorChatMessage({
+      sessionId,
+      runId,
+      message,
+      timestamp: Date.now(),
+    });
+    setMessages((prev) => {
+      if (prev.some((item) => item.id === errorRow.id)) return prev;
+      const next = [...prev, errorRow];
       messagesRef.current = next;
       return next;
     });
@@ -1131,6 +1152,7 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
     loadMountedSession,
     markStreamingOpaqueReasoning,
     markLiveRowsErrored,
+    appendRunErrorMessage,
     messagesRef,
     mountedRef,
     navigationEpochRef,

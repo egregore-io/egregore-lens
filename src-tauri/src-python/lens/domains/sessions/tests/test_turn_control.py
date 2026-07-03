@@ -189,6 +189,60 @@ def test_send_message_maps_image_attachments_to_pact_content(monkeypatch, tmp_pa
     assert captured["kwargs"]["session_id"] == "s-media"
 
 
+def test_send_message_emits_run_error_when_background_turn_raises(monkeypatch):
+    """A background turn failure must never disappear as a blank send."""
+    monkeypatch.setattr(
+        "lens.domains.sessions.service.install_frontend_log_handler", lambda *a, **k: None
+    )
+    monkeypatch.setattr("lens.runtime.egregore_adapter.bus_relay.attach", lambda *a, **k: None)
+    monkeypatch.setattr(
+        "lens.domains.sessions.service._turn_content_from_send_args",
+        lambda body, session_id: [body.content, object()],
+    )
+    rr.reset()
+
+    class _Turns:
+        async def run(self, content, emit, **kwargs):
+            raise RuntimeError("image turn exploded")
+
+    class _Agent:
+        turns = _Turns()
+
+    monkeypatch.setattr(
+        "lens.domains.sessions.agent_boot.ensure_session_agent",
+        lambda session_id, _store: _Agent(),
+    )
+
+    captured: list[Any] = []
+
+    class _Emitter:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def emit(self, event):
+            captured.append(event)
+
+    monkeypatch.setattr("lens.runtime.events.emitter.EventEmitter", _Emitter)
+
+    async def _scenario():
+        svc = SessionsService()
+        result = await svc.send_message(
+            SendArgs(session_id="s-error", content="describe image"),
+            object(),
+        )
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        return result
+
+    result = _run(_scenario())
+
+    assert result.task_id
+    assert rr.active_task("s-error") is None
+    assert [(type(event).__name__, getattr(event, "message", None)) for event in captured] == [
+        ("RunErrorEvent", "image turn exploded")
+    ]
+
+
 def test_inject_message_now_routes_to_runtime_impose_when_idle(monkeypatch):
     monkeypatch.setattr(
         "lens.domains.sessions.service.install_frontend_log_handler", lambda *a, **k: None

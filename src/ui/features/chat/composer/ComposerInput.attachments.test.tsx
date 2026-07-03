@@ -170,14 +170,14 @@ describe("ComposerInput image attachments", () => {
 
     await waitFor(() => {
       expect(screen.getByRole("button", { name: "Add content" }).title).toBe(
-        "Add content",
+        "This model can't read images",
       );
     });
     openAddContentMenu();
     const item = await screen.findByRole("menuitem", { name: "Add attachment" });
 
     expect(item.getAttribute("data-disabled")).toBe(null);
-    expect(item.textContent).toContain("This model doesn't support images");
+    expect(item.textContent).toContain("This model can't read images");
 
     fireEvent.click(item);
     fireEvent.change(screen.getByLabelText("Choose image attachment"), {
@@ -200,6 +200,95 @@ describe("ComposerInput image attachments", () => {
     );
     expect(screen.queryByText("cat.png")).toBe(null);
     expect(mockSendMessage).not.toHaveBeenCalled();
+  });
+
+  it("rejects SVG attachments with a plain-English toast and inline error", async () => {
+    render(<ComposerInput />);
+
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Add content" }).title).toContain(
+        "Attach an image",
+      );
+    });
+    openAddContentMenu();
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Add attachment" }));
+    expect(screen.getByLabelText("Choose image attachment").getAttribute("accept")).toBe(
+      "image/png,image/jpeg,image/webp,image/gif,.png,.jpg,.jpeg,.webp,.gif",
+    );
+    fireEvent.change(screen.getByLabelText("Choose image attachment"), {
+      target: {
+        files: [
+          new File(["<svg />"], "claudecode-color.svg", {
+            type: "image/svg+xml",
+          }),
+        ],
+      },
+    });
+
+    expect(mockSurfaceUserActionError).toHaveBeenCalledWith(
+      expect.any(Error),
+      expect.objectContaining({
+        action: "attachment.unsupported-format",
+        area: "composer",
+        message: "SVG images can't be read by AI models. Attach a PNG or JPEG screenshot instead.",
+      }),
+    );
+    expect(
+      screen.getByText("SVG images can't be read by AI models. Attach a PNG or JPEG screenshot instead."),
+    ).toBeTruthy();
+    expect(screen.queryByText("claudecode-color.svg")).toBe(null);
+    expect(mockCreateObjectURL).not.toHaveBeenCalled();
+    expect(mockSendMessage).not.toHaveBeenCalled();
+  });
+
+  it("rejects provider-unsupported raster formats before send", async () => {
+    render(<ComposerInput />);
+
+    openAddContentMenu();
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Add attachment" }));
+    fireEvent.change(screen.getByLabelText("Choose image attachment"), {
+      target: {
+        files: [
+          new File(["bmp"], "scan.bmp", {
+            type: "image/bmp",
+          }),
+        ],
+      },
+    });
+
+    expect(mockSurfaceUserActionError).toHaveBeenCalledWith(
+      expect.any(Error),
+      expect.objectContaining({
+        action: "attachment.unsupported-format",
+        area: "composer",
+        message: "This image format can't be read by AI models. Attach a PNG or JPEG screenshot instead.",
+      }),
+    );
+    expect(
+      screen.getByText("This image format can't be read by AI models. Attach a PNG or JPEG screenshot instead."),
+    ).toBeTruthy();
+    expect(screen.queryByText("scan.bmp")).toBe(null);
+    expect(mockCreateObjectURL).not.toHaveBeenCalled();
+    expect(mockSendMessage).not.toHaveBeenCalled();
+  });
+
+  it("marks mention session and command shortcuts as coming soon instead of fake actions", async () => {
+    render(<ComposerInput />);
+
+    const textarea = screen.getByPlaceholderText("Message Lens…") as HTMLTextAreaElement;
+    fireEvent.change(textarea, { target: { value: "hello" } });
+
+    openAddContentMenu();
+    const mention = await screen.findByRole("menuitem", { name: /Insert @ mention/ });
+    const session = await screen.findByRole("menuitem", { name: /Insert # session/ });
+    const command = await screen.findByRole("menuitem", { name: /Insert \/ command/ });
+
+    for (const item of [mention, session, command]) {
+      expect(item.getAttribute("data-disabled")).toBe("");
+      expect(item.textContent).toContain("Coming soon");
+      fireEvent.click(item);
+    }
+    expect(textarea.value).toBe("hello");
   });
 
   it("uses the effective active model for attachment capability when the profile snapshot is stale", async () => {
@@ -243,7 +332,7 @@ describe("ComposerInput image attachments", () => {
 
     await waitFor(() => {
       expect(screen.getByRole("button", { name: "Add content" }).title).toBe(
-        "Add content",
+        "Attach an image (PNG, JPEG, WebP, or GIF)",
       );
     });
     expect(screen.getByText("claude-haiku-4-5")).toBeTruthy();
@@ -252,7 +341,7 @@ describe("ComposerInput image attachments", () => {
     const item = await screen.findByRole("menuitem", { name: "Add attachment" });
 
     expect(item.getAttribute("data-disabled")).toBe(null);
-    expect(item.textContent).toContain("Image files");
+    expect(item.textContent).toContain("PNG, JPEG, WebP, or GIF");
   });
 
   it("toasts and discards queued images when the active model stops supporting images before send", async () => {
@@ -294,7 +383,7 @@ describe("ComposerInput image attachments", () => {
     rerender(<ComposerInput />);
     await waitFor(() => {
       expect(screen.getByRole("button", { name: "Add content" }).title).toBe(
-        "Add content",
+        "This model can't read images",
       );
     });
 

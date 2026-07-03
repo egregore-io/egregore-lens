@@ -474,7 +474,11 @@ def _pact_current_cycle_for_session(session_id: str) -> int | None:
     try:
         from pactree import file as pact_file
 
-        info = pact_file.open_head_fast(pact_path)
+        open_head_fast = getattr(pact_file, "open_head_fast", None)
+        if callable(open_head_fast):
+            info = open_head_fast(pact_path)
+        else:
+            info = pact_file.open(pact_path)
     except Exception as exc:
         try:
             from lens.context_artifact_reader import is_pact_integrity_error
@@ -496,10 +500,14 @@ def _pact_current_cycle_for_session(session_id: str) -> int | None:
         return None
     manifest = info.get("manifest") if isinstance(info.get("manifest"), dict) else {}
     head = info.get("head") if isinstance(info.get("head"), dict) else {}
+    branch = info.get("branch") if isinstance(info.get("branch"), dict) else {}
     for value in (
         head.get("head_cycle"),
         manifest.get("head_count"),
         manifest.get("commit_count"),
+        branch.get("head_revision"),
+        info.get("head_revision"),
+        info.get("revision"),
     ):
         try:
             if value is not None:

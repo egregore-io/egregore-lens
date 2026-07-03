@@ -62,6 +62,7 @@ export function useSessionRuntimeEventSubscriptions(deps: Deps) {
     liveResponseSegmentRef,
     markStreamingOpaqueReasoning,
     markLiveRowsErrored,
+    appendRunErrorMessage,
     messagesRef,
     mountedRef,
     optimisticUserMessagesRef,
@@ -147,6 +148,7 @@ export function useSessionRuntimeEventSubscriptions(deps: Deps) {
       clearStreaming,
       stripLiveRows: stripLiveResponseRows,
       markLiveRowsErrored,
+      appendRunErrorMessage,
       finalizeTurn: (terminal) => {
         logInteraction("chat", "agui:run-terminal", { sessionId, terminal });
         setTurnStalled(sessionId, false); // a finished turn is no longer stalled
@@ -207,6 +209,7 @@ export function useSessionRuntimeEventSubscriptions(deps: Deps) {
     clearStreaming,
     stripLiveResponseRows,
     markLiveRowsErrored,
+    appendRunErrorMessage,
     setInFlight,
     updateToolCalls,
     updateToolCallsForSession,

@@ -22,7 +22,8 @@ export interface AguiRowSinkDeps {
   // Retire the flushed live-segment rows from the transcript (committed rows replace them).
   stripLiveRows: () => void;
   // Keep uncommitted live rows visible after an error, but mark them as incomplete.
-  markLiveRowsErrored?: (message?: string | null) => void;
+  markLiveRowsErrored?: (message?: string | null) => boolean;
+  appendRunErrorMessage?: (message?: string | null, runId?: string | null) => void;
   // Unstick the chat port (inFlight false, taskId cleared) WITHOUT clearing the live rows yet.
   finalizeTurn: (terminal: "finished" | "error") => void;
   now?: () => number;
@@ -75,7 +76,8 @@ export function buildAguiRowSink(deps: AguiRowSinkDeps): RowSink {
     onRunFinish: (terminal, errorMessage) => {
       deps.finalizeTurn(terminal);
       if (terminal === "error") {
-        deps.markLiveRowsErrored?.(errorMessage);
+        const marked = deps.markLiveRowsErrored?.(errorMessage) ?? false;
+        if (!marked) deps.appendRunErrorMessage?.(errorMessage, runId || null);
       }
       void Promise.resolve(deps.refreshFromPact(`agui-run-${terminal}`)).then(
         async (committed) => {

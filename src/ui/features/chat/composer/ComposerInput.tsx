@@ -56,6 +56,22 @@ type ComposerAttachment = ChatMediaAttachment & {
   previewUrl?: string | null;
 };
 
+const SUPPORTED_IMAGE_ACCEPT =
+  "image/png,image/jpeg,image/webp,image/gif,.png,.jpg,.jpeg,.webp,.gif";
+const SUPPORTED_IMAGE_TOOLTIP =
+  "Attach an image (PNG, JPEG, WebP, or GIF)";
+const MODEL_CANNOT_READ_IMAGES = "This model can't read images";
+const SVG_UNSUPPORTED_MESSAGE =
+  "SVG images can't be read by AI models. Attach a PNG or JPEG screenshot instead.";
+const UNSUPPORTED_IMAGE_FORMAT_MESSAGE =
+  "This image format can't be read by AI models. Attach a PNG or JPEG screenshot instead.";
+const SUPPORTED_IMAGE_MIME_TYPES = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/webp",
+  "image/gif",
+]);
+
 // §8 (catalog plan): resolve the active model's attachment capability from the
 // catalog so the composer can react to it. null = unknown (no model / not loaded).
 function useActiveModelAttachment(): boolean | null {
@@ -116,6 +132,7 @@ export function ComposerInput({
   const controlled = value !== undefined;
   const [internalDraft, setInternalDraft] = useState("");
   const [attachments, setAttachments] = useState<ComposerAttachment[]>([]);
+  const [attachmentError, setAttachmentError] = useState<string | null>(null);
   const attachmentsRef = useRef<ComposerAttachment[]>([]);
   const draft = controlled ? value : internalDraft;
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -181,7 +198,14 @@ export function ComposerInput({
     (file: File | null) => {
       if (!file) return;
       if (!canAttachImages) {
+        setAttachmentError(MODEL_CANNOT_READ_IMAGES);
         surfaceUnsupportedImageAttachment();
+        return;
+      }
+      const formatError = unsupportedImageFormatMessage(file);
+      if (formatError) {
+        setAttachmentError(formatError);
+        surfaceUnsupportedImageFormat(formatError);
         return;
       }
       const path = runtime.windows.getPathForFile(file);
@@ -194,36 +218,11 @@ export function ComposerInput({
         return;
       }
       const attachment = composerAttachmentFromPath(path, file);
+      setAttachmentError(null);
       setAttachments((current) => [...current, attachment]);
       window.requestAnimationFrame(() => textareaRef.current?.focus());
     },
     [canAttachImages, runtime.windows],
-  );
-
-  const insertComposerToken = useCallback(
-    (token: "@" | "#" | "/") => {
-      const textarea = textareaRef.current;
-      const current = draft;
-      const start = textarea?.selectionStart ?? current.length;
-      const end = textarea?.selectionEnd ?? start;
-      const before = current.slice(0, start);
-      const after = current.slice(end);
-      const needsLeadingSpace = before.length > 0 && !/\s$/.test(before);
-      const needsTrailingSpace = after.length > 0 && !/^\s/.test(after);
-      const inserted = `${needsLeadingSpace ? " " : ""}${token}${
-        needsTrailingSpace ? " " : ""
-      }`;
-      const next = `${before}${inserted}${after}`;
-      const cursor = before.length + inserted.length;
-      setDraft(next);
-      window.requestAnimationFrame(() => {
-        const target = textareaRef.current;
-        if (!target) return;
-        target.focus();
-        target.setSelectionRange(cursor, cursor);
-      });
-    },
-    [draft, setDraft],
   );
 
   const removeAttachment = useCallback((id: string) => {
@@ -248,6 +247,7 @@ export function ComposerInput({
     if (outgoingAttachments.length > 0 && !canAttachImages) {
       setAttachments([]);
       attachments.forEach(revokeAttachmentPreview);
+      setAttachmentError(MODEL_CANNOT_READ_IMAGES);
       surfaceUnsupportedImageAttachment();
       return;
     }
@@ -263,6 +263,7 @@ export function ComposerInput({
     }
     setDraft("");
     setAttachments([]);
+    setAttachmentError(null);
     attachments.forEach(revokeAttachmentPreview);
     await chat.sendMessage({
       text,
@@ -292,7 +293,6 @@ export function ComposerInput({
   const attachMenu = (
     <AttachmentMenu
       modelAcceptsAttachments={modelAcceptsAttachments}
-      onInsertToken={insertComposerToken}
       onPickImage={handlePickImage}
       title={attachTitle}
     />
@@ -302,7 +302,7 @@ export function ComposerInput({
     <input
       ref={fileInputRef}
       aria-label="Choose image attachment"
-      accept="image/*"
+      accept={SUPPORTED_IMAGE_ACCEPT}
       className="lens-composer-file-input"
       onChange={(event) => {
         const file = event.currentTarget.files?.[0] ?? null;
@@ -317,6 +317,11 @@ export function ComposerInput({
     attachments.length > 0 ? (
       <AttachmentPreview attachments={attachments} onRemove={removeAttachment} />
     ) : null;
+  const attachmentErrorRow = attachmentError ? (
+    <div className="lens-composer-attachment-error" role="alert">
+      {attachmentError}
+    </div>
+  ) : null;
 
   const sendButton = !onSubmit && inFlight ? (
     <IconButton
@@ -350,6 +355,7 @@ export function ComposerInput({
       <>
         {imageFileInput}
         {attachmentPreview}
+        {attachmentErrorRow}
         <div className="lens-composer-slim-row u-row">
           {attachMenu}
           <Textarea
@@ -390,6 +396,7 @@ export function ComposerInput({
         className="lens-composer-input"
       />
       {attachmentPreview}
+      {attachmentErrorRow}
       <div className="lens-composer-chrome u-row">
         {attachMenu}
         <ModelChip />
@@ -441,28 +448,32 @@ function ChromeChip({
 
 function AttachmentMenu({
   modelAcceptsAttachments,
-  onInsertToken,
   onPickImage,
   title,
 }: {
   modelAcceptsAttachments: boolean | null;
-  onInsertToken: (token: "@" | "#" | "/") => void;
   onPickImage: () => void | Promise<void>;
   title: string;
 }) {
   const attachmentNote =
     modelAcceptsAttachments === false
-      ? "This model doesn't support images"
+      ? MODEL_CANNOT_READ_IMAGES
       : modelAcceptsAttachments === null
         ? "Attachment support unknown"
-        : "Image files";
+        : "PNG, JPEG, WebP, or GIF";
+  const attachmentTitle =
+    modelAcceptsAttachments === false
+      ? MODEL_CANNOT_READ_IMAGES
+      : modelAcceptsAttachments === null
+        ? "Attachment support unknown"
+        : SUPPORTED_IMAGE_TOOLTIP;
 
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
         <Button
           type="button"
-          title={title}
+          title={attachmentTitle || title}
           aria-label="Add content"
           variant="ghost"
           size="icon-sm"
@@ -487,17 +498,26 @@ function AttachmentMenu({
           </span>
         </DropdownMenuItem>
         <DropdownMenuSeparator />
-        <DropdownMenuItem onSelect={() => onInsertToken("@")}>
+        <DropdownMenuItem disabled>
           <AtSign className="lens-composer-menu-icon" />
-          <span>Insert @ mention</span>
+          <span className="lens-composer-menu-copy">
+            <span>Insert @ mention</span>
+            <span>Coming soon</span>
+          </span>
         </DropdownMenuItem>
-        <DropdownMenuItem onSelect={() => onInsertToken("#")}>
+        <DropdownMenuItem disabled>
           <Hash className="lens-composer-menu-icon" />
-          <span>Insert # session</span>
+          <span className="lens-composer-menu-copy">
+            <span>Insert # session</span>
+            <span>Coming soon</span>
+          </span>
         </DropdownMenuItem>
-        <DropdownMenuItem onSelect={() => onInsertToken("/")}>
+        <DropdownMenuItem disabled>
           <Slash className="lens-composer-menu-icon" />
-          <span>Insert / command</span>
+          <span className="lens-composer-menu-copy">
+            <span>Insert / command</span>
+            <span>Coming soon</span>
+          </span>
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
@@ -577,8 +597,22 @@ function imageMimeTypeFromPath(path: string): string | null {
   if (ext === "png") return "image/png";
   if (ext === "webp") return "image/webp";
   if (ext === "gif") return "image/gif";
-  if (ext === "bmp") return "image/bmp";
-  if (ext === "avif") return "image/avif";
+  return null;
+}
+
+function unsupportedImageFormatMessage(file: File): string | null {
+  const name = file.name || "";
+  const mimeType = file.type?.toLowerCase() ?? "";
+  const ext = fileNameFromPath(name).split(".").pop()?.toLowerCase() ?? "";
+  if (mimeType === "image/svg+xml" || ext === "svg") {
+    return SVG_UNSUPPORTED_MESSAGE;
+  }
+  if (mimeType && !SUPPORTED_IMAGE_MIME_TYPES.has(mimeType)) {
+    return UNSUPPORTED_IMAGE_FORMAT_MESSAGE;
+  }
+  if (!mimeType && ext && imageMimeTypeFromPath(name) === null) {
+    return UNSUPPORTED_IMAGE_FORMAT_MESSAGE;
+  }
   return null;
 }
 
@@ -606,6 +640,14 @@ function surfaceUnsupportedImageAttachment(): void {
     action: "attachment.unsupported",
     area: "composer",
     message: "This model doesn't support images",
+  });
+}
+
+function surfaceUnsupportedImageFormat(message: string): void {
+  surfaceUserActionError(new Error(message), {
+    action: "attachment.unsupported-format",
+    area: "composer",
+    message,
   });
 }
 

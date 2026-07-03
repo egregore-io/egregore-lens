@@ -170,12 +170,19 @@ class SessionsService(CommandService):
 
         emitter = EventEmitter(app_handle, channel=agui_channel(session_id))
         mode = _normalise_lens_send_mode(body.mode or "stream")
+        error_emitted = False
+
+        def _emit_turn_event(event: Any) -> None:
+            nonlocal error_emitted
+            if type(event).__name__ == "RunErrorEvent":
+                error_emitted = True
+            emitter.emit(event)
 
         async def _drive() -> None:
             try:
                 await agent.turns.run(
                     turn_content,
-                    emitter.emit,
+                    _emit_turn_event,
                     thread_id=str(session_id or task_id),
                     run_id=task_id,
                     mode=mode,
@@ -186,8 +193,18 @@ class SessionsService(CommandService):
                     queue_kind=body.queue_kind or "message",
                     replay_of_turn_id=body.replay_of_turn_id,
                 )
-            except Exception:
+            except Exception as exc:
                 logger.exception("[sessions] send_message turn failed task=%s", task_id)
+                if not error_emitted:
+                    try:
+                        from ag_ui.core import RunErrorEvent
+
+                        _emit_turn_event(RunErrorEvent(message=str(exc)))
+                    except Exception:
+                        logger.exception(
+                            "[sessions] failed to emit fallback run error task=%s",
+                            task_id,
+                        )
             finally:
                 runtime_registry.clear_active_task(session_id)
 

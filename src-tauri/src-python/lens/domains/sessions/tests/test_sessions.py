@@ -280,6 +280,33 @@ def test_list_sessions_with_session(
     assert result.sessions[0].last_total_tokens == 18
 
 
+def test_pact_current_cycle_uses_open_projection_when_fast_head_is_missing(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Installed pactree exposes open(), not the older open_head_fast helper."""
+    from lens.domains.sessions import session_admin
+    from pactree import file as pact_file
+
+    pact_dir = tmp_path / "session-with-pact" / "pact"
+    pact_dir.mkdir(parents=True)
+    pact_path = pact_dir / "session.pact"
+    pact_path.write_text("placeholder")
+    monkeypatch.setattr(session_admin, "SESSIONS_ROOT", tmp_path)
+    monkeypatch.delattr(pact_file, "open_head_fast", raising=False)
+
+    opened: list[Path] = []
+
+    def _open(path):
+        opened.append(Path(path))
+        return {"schema": "pact.projection.v1", "revision": 7}
+
+    monkeypatch.setattr(pact_file, "open", _open)
+
+    assert session_admin._pact_current_cycle_for_session("session-with-pact") == 7
+    assert opened == [pact_path]
+
+
 def test_save_session_persists_runtime_counters_and_token_usage(
     svc: SessionsService,
     tmp_path: Path,

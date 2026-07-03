@@ -241,6 +241,39 @@ export function pendingMessageToChatMessage(message: PendingMessage): ChatMessag
   };
 }
 
+export function buildRunErrorChatMessage({
+  sessionId,
+  runId,
+  message,
+  timestamp = Date.now(),
+}: {
+  sessionId: string;
+  runId?: string | null;
+  message?: string | null;
+  timestamp?: number;
+}): ChatMessage {
+  const resolvedMessage =
+    typeof message === "string" && message.trim()
+      ? message.trim()
+      : "Turn failed before the assistant response committed.";
+  const safeRunId =
+    typeof runId === "string" && runId.trim()
+      ? runId.trim()
+      : `at-${Math.trunc(timestamp)}`;
+  return {
+    id: `runtime-error:${sessionId}:${safeRunId}`,
+    role: "assistant",
+    content: resolvedMessage,
+    timestamp: normalizeMessageTimestamp(timestamp, 0),
+    metadata: {
+      [EPHEMERAL_CHAT_MESSAGE_METADATA_KEY]: "runtime_error",
+      live_terminal_status: "error",
+      live_terminal_error: resolvedMessage,
+      pact_validation: "pending",
+    },
+  };
+}
+
 export function isEphemeralChatMessage(message: ChatMessage): boolean {
   return Boolean(message.metadata?.[EPHEMERAL_CHAT_MESSAGE_METADATA_KEY]);
 }

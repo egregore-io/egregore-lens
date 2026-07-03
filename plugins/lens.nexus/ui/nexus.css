@@ -210,9 +210,21 @@
   color: var(--lens-text-primary);
 }
 .nx-input-field::placeholder { color: var(--lens-text-muted); }
-.nx-field-count { float: right; color: var(--lens-text-muted); font-weight: 400; }
-/* People LIST — one row per person, click to add/remove (Earl). Rows span the
-   full content width so gutters stay flush with the fields above. */
+/* Members head: label + a search BUTTON that reveals the filter (Earl). */
+.nx-members-head { display: flex; align-items: center; justify-content: space-between; gap: var(--lens-space-2, 8px); }
+.nx-members-label { margin-bottom: 0; }
+.nx-field-count { margin-left: var(--lens-space-2, 8px); color: var(--lens-text-muted); font-weight: 400; }
+.nx-search-btn {
+  flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center;
+  width: 26px; height: 26px; border-radius: var(--lens-radius-sm);
+  border: 1px solid transparent; background: transparent; color: var(--lens-text-muted);
+  cursor: pointer; transition: color .12s, background .12s, border-color .12s;
+}
+.nx-search-btn:hover { color: var(--lens-text-primary); background: var(--lens-bg-hover); }
+.nx-search-btn[data-on="true"] { color: var(--lens-text-primary); background: var(--lens-surface-selected); border-color: var(--lens-border-subtle); }
+.nx-search-input { margin-top: var(--lens-space-1, 4px); }
+/* People LIST — one row per person, click to toggle (Earl). Rows span the full
+   content width so gutters stay flush with the fields above. */
 .nx-people-list {
   display: flex; flex-direction: column;
   max-height: 216px; overflow-y: auto;
@@ -232,15 +244,18 @@
 .nx-person-row:hover { background: var(--lens-bg-hover); color: var(--lens-text-primary); }
 .nx-person-row[data-on="true"] { color: var(--lens-text-primary); }
 .nx-person-name { flex: 1; min-width: 0; font: 500 var(--lens-text-sm, 15px) / 1.3 var(--lens-font-ui); }
-/* The add/added affordance on the right — reads as a button per row. */
-.nx-person-action {
-  flex: 0 0 auto; font: 600 var(--lens-text-xs, 14px) / 1 var(--lens-font-ui);
-  color: var(--lens-text-muted); padding: 3px 9px; border-radius: var(--lens-radius-full);
-  border: 1px solid var(--lens-border-subtle); transition: color .12s, border-color .12s, background .12s;
+/* Selection indicator: a checkbox that only CHANGES COLOR when on — no text
+   morph (Earl). Empty muted ring -> filled white with a check. */
+.nx-person-check {
+  flex: 0 0 auto; width: 15px; height: 15px; border-radius: var(--lens-radius-xs, 4px);
+  border: 1.5px solid var(--lens-border-strong); background: transparent;
+  transition: background .12s, border-color .12s;
 }
-.nx-person-row:hover .nx-person-action { color: var(--lens-text-primary); border-color: var(--lens-border-strong); }
-.nx-person-row[data-on="true"] .nx-person-action {
-  color: var(--lens-chrome-bg, #000); background: var(--lens-text-primary); border-color: transparent;
+.nx-person-row:hover .nx-person-check { border-color: var(--lens-text-muted); }
+.nx-person-row[data-on="true"] .nx-person-check {
+  background: var(--lens-text-primary); border-color: var(--lens-text-primary);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='11' height='11' viewBox='0 0 11 11' fill='none'%3E%3Cpath d='M2.2 5.6L4.4 7.8L8.8 3.4' stroke='%23000' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat; background-position: center;
 }
 .nx-modal-actions { display: flex; justify-content: flex-end; gap: var(--lens-space-2, 8px); margin-top: var(--lens-space-2, 8px); }
 /* [type] on the primary makes it (0,4,1), beating projects.css's
@@ -270,6 +285,7 @@
 
 /* Keyboard focus — muted white halo (DESIGN focus-halo), never a saturated ring. */
 .nx-person-row:focus-visible,
+.nx-search-btn:focus-visible,
 .nx-modal-panel button.nx-btn.nx-btn-ghost:focus-visible,
 .nx-modal-panel button.nx-btn.nx-btn-primary:focus-visible {
   outline: none;
@@ -277,6 +293,6 @@
 }
 .nx-modal-panel button.nx-btn.nx-btn-primary:active:not(:disabled) { background: #d6d6d6 !important; }
 @media (prefers-reduced-motion: reduce) {
-  .nx-person-row, .nx-person-action, .nx-input,
+  .nx-person-row, .nx-person-check, .nx-search-btn, .nx-input,
   .nx-modal-panel button.nx-btn { transition: none !important; }
 }

@@ -22,18 +22,24 @@ export function NewChannelModal({
   members: ReturnType<typeof visibleMembers>;
 }) {
   const [name, setName] = useState("");
+  const [query, setQuery] = useState("");
+  const [searchOpen, setSearchOpen] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const clean = name.trim().replace(/^#+\s*/, "");
 
-  const candidates = useMemo(
-    () => [...members].sort((a, b) => a.name.localeCompare(b.name)),
-    [members],
-  );
+  const candidates = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return [...members]
+      .filter((m) => !searchOpen || !q || m.name.toLowerCase().includes(q))
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }, [members, query, searchOpen]);
 
   const reset = () => {
     setName("");
+    setQuery("");
+    setSearchOpen(false);
     setSelected(new Set());
     setError(null);
     setCreating(false);
@@ -116,15 +122,49 @@ export function NewChannelModal({
 
       {members.length > 0 ? (
         <>
-          <span className="nx-field-label">
-            Add members <span className="nx-field-optional">optional</span>
-            {selected.size > 0 ? (
-              <span className="nx-field-count">{selected.size} selected</span>
-            ) : null}
-          </span>
-          {/* A scannable LIST of people, one row each — click a row to add or
-              remove. Not a pill blob (Earl). */}
+          <div className="nx-members-head">
+            <span className="nx-field-label nx-members-label">
+              Add members <span className="nx-field-optional">optional</span>
+              {selected.size > 0 ? (
+                <span className="nx-field-count">{selected.size} selected</span>
+              ) : null}
+            </span>
+            {/* A button that opens search — not an always-on field (Earl). */}
+            <button
+              type="button"
+              className="nx-search-btn"
+              data-on={searchOpen}
+              aria-label={searchOpen ? "Close search" : "Search people"}
+              aria-pressed={searchOpen}
+              onClick={() => {
+                setSearchOpen((v) => !v);
+                if (searchOpen) setQuery("");
+              }}
+            >
+              <svg width="13" height="13" viewBox="0 0 13 13" fill="none" aria-hidden="true">
+                <circle cx="5.5" cy="5.5" r="3.6" stroke="currentColor" strokeWidth="1.3" />
+                <path d="M8.3 8.3L11 11" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
+              </svg>
+            </button>
+          </div>
+          {searchOpen ? (
+            <div className="nx-input nx-search-input">
+              <input
+                className="nx-input-field"
+                autoFocus
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+                placeholder="Search people"
+                aria-label="Search people"
+              />
+            </div>
+          ) : null}
+          {/* A scannable LIST of people, one row each — click a row to toggle.
+              Not a pill blob; the toggle just changes color, no text morph. */}
           <div className="nx-people-list" role="listbox" aria-label="People">
+            {candidates.length === 0 ? (
+              <span className="nx-modal-empty">No people match “{query}”.</span>
+            ) : null}
             {candidates.map((member) => {
               const on = selected.has(member.name);
               return (
@@ -137,10 +177,10 @@ export function NewChannelModal({
                   aria-selected={on}
                   onClick={() => toggle(member.name)}
                 >
+                  <span className="nx-person-check" aria-hidden="true" />
                   <HarnessMark kind={member.agent} />
                   <span className="nx-person-name">{member.name}</span>
                   <Presence on={member.presence === "online"} />
-                  <span className="nx-person-action">{on ? "Added" : "Add"}</span>
                 </button>
               );
             })}

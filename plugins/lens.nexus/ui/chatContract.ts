@@ -13,6 +13,7 @@ import {
 import type { ChatInput } from "@/ports/chat/ChatPort";
 import type { ChatMessage, ChatStreamRow } from "@/lib/types";
 import type { ConversationMode } from "./runtime";
+import { NEXUS_CHANNEL_MESSAGE_KIND } from "./channelMessage";
 
 export type NexusConversationRow = {
   key: string;
@@ -25,17 +26,13 @@ export type NexusConversationRow = {
 };
 
 /** liv's blessed shape (chat-plane ruling): metadata.author = WHO;
- * role stays layout-only. THREAD rows render as `channel_message` — the
- * Slack-style single-flow kind (Earl's direction: channels flow in one
- * thread, no user/assistant sides). SESSION rows keep the 1:1 bubbles. */
+ * role stays layout-only. SESSION rows keep the 1:1 bubbles. */
 export function toChatMessage(row: NexusConversationRow): ChatMessage {
   return {
     id: row.key,
     role: row.mine ? "user" : "assistant",
     content: row.body,
     timestamp: row.when,
-    // renderKind is DERIVED by the kernel from identity.presentation —
-    // plugins declare the mode once (liv's field), never hand-tag rows.
     metadata: {
       author: {
         id: row.sessionId ?? row.author,
@@ -67,6 +64,9 @@ export function buildNexusChatContract(options: {
   const rows: ChatStreamRow[] = messages.map((message) => ({
     ...message,
     kind: "message" as const,
+    ...(options.mode === "thread"
+      ? { renderKind: NEXUS_CHANNEL_MESSAGE_KIND }
+      : {}),
   }));
   return buildChatContract({
     core: {

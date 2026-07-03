@@ -30,7 +30,7 @@ export type ChatPanelProps = {
   className?: string;
   style?: CSSProperties;
   "data-chat-empty"?: string;
-  /** Optional panel-top chrome (e.g. a nexus channel header). */
+  /** Optional panel-top chrome supplied by the surface. */
   header?: ReactNode;
   /** Render the transcript (false while a pane awaits its session binding). */
   transcriptReady?: boolean;
@@ -69,8 +69,8 @@ export function ChatPanel({
   const [chromeTopPx, setChromeTopPx] = useState(48);
   const [headerHeightPx, setHeaderHeightPx] = useState(0);
   const [bottomOcclusionPx, setBottomOcclusionPx] = useState(148);
-  // The transcript is occluded by the APP header plus any panel header slot
-  // (nexus channel header) — both measured, never assumed.
+  // The transcript is occluded by the app header plus any panel header slot;
+  // both are measured, never assumed.
   const topOcclusionPx = chromeTopPx + headerHeightPx;
 
   useLayoutEffect(() => {

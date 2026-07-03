@@ -2,7 +2,6 @@ import "./rendering.css";
 
 import type { ChatRenderKind, ChatXmlKind } from "@/lib/types";
 import { UnknownXmlTurn } from "./toolRenderers";
-import { ChannelMessageTurn } from "./channelRenderers";
 import {
   OverseerIngressXmlTurn,
   PeerThoughtXmlTurn,
@@ -22,6 +21,8 @@ import type {
   SpecialChatRowRenderer,
 } from "./chatRenderTypes";
 
+const registeredRenderers = new Map<string, SpecialChatRowRenderer>();
+
 const XML_ROUTES: Array<[RegExp, ChatXmlKind]> = [
   [/<introspective-thoughts?(?:\s[^>]*)?>/i, "introspective_thoughts"],
   [/<internal_thoughts?(?:\s[^>]*)?>/i, "internal_thoughts"],
@@ -30,6 +31,18 @@ const XML_ROUTES: Array<[RegExp, ChatXmlKind]> = [
   [/<worker_scaffolds(?:\s[^>]*)?>/i, "worker_scaffolds"],
   [/<ctx(?:\s[^>]*)?>/i, "ctx"],
 ];
+
+export function registerChatRowRenderer(
+  kind: string,
+  Component: SpecialChatRowRenderer,
+): () => void {
+  registeredRenderers.set(kind, Component);
+  return () => {
+    if (registeredRenderers.get(kind) === Component) {
+      registeredRenderers.delete(kind);
+    }
+  };
+}
 
 export function resolveChatRenderRoute(
   message: ChatRenderableMessage,
@@ -61,8 +74,6 @@ export function getSpecialChatRowRenderer(
 ): SpecialChatRowRenderer | null {
   const route = resolveChatRenderRoute(message);
   switch (route.renderKind) {
-    case "channel_message":
-      return ChannelMessageTurn;
     case "worker_context_copy":
       return WorkerContextCopyTurn;
     case "peer_ingress":
@@ -80,7 +91,7 @@ export function getSpecialChatRowRenderer(
     case "unknown_xml":
       return UnknownXmlTurn;
     default:
-      return null;
+      return registeredRenderers.get(route.renderKind) ?? null;
   }
 }
 
@@ -93,7 +104,6 @@ export function detectChatXmlKind(content: string): ChatXmlKind {
 
 export function isSpecialChatRenderKind(renderKind: ChatRenderKind): boolean {
   return (
-    renderKind === "channel_message" ||
     renderKind === "worker_context_copy" ||
     renderKind === "peer_ingress" ||
     renderKind === "peer_thought" ||
@@ -101,7 +111,8 @@ export function isSpecialChatRenderKind(renderKind: ChatRenderKind): boolean {
     renderKind === "provider_reasoning" ||
     renderKind === "provider_reasoning_opaque" ||
     renderKind === "notification" ||
-    renderKind === "unknown_xml"
+    renderKind === "unknown_xml" ||
+    registeredRenderers.has(renderKind)
   );
 }
 
@@ -127,9 +138,6 @@ export function estimateSpecialChatRenderHeight(
 ): number | null {
   const route = resolveChatRenderRoute(message);
   switch (route.renderKind) {
-    case "channel_message":
-      // byline head (~22px) + padding on top of measured markdown
-      return measureMarkdownHeight(message.content, readableWidth) + 34;
     case "worker_context_copy":
       return measureMarkdownHeight(message.content, readableWidth) + 72;
     case "peer_ingress":

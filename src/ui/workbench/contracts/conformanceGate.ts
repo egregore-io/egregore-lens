@@ -136,3 +136,55 @@ export function assertRegionVacancyCollapsible(regionId: RegionId): void {
     );
   }
 }
+
+// ---------------------------------------------------------------------------
+// P1-6 uniqueness invariants (B5 + B6) — invariant #6 (single-renderer /
+// single-source). Error contract is contract §6:
+//   `[plugin-gate] <id>: <locus> <violation>. <EXACT FIX>.`
+// A gate error that does not name the id, the locus, the violated invariant,
+// AND the fix is itself a bug.
+// ---------------------------------------------------------------------------
+
+/**
+ * B5 — within a plugin, contribution ids must be unique per plane (surfaces /
+ * rail / commands / ...). A plugin that registers two contributions with the
+ * same id in one install is ambiguous at resolution; throw at registration.
+ *
+ * Stateless: the caller (the per-plugin registry) performs the `.has(id)` check
+ * and passes the result; the assert owns only the error contract.
+ */
+export function assertContributionIdUnique(
+  pluginId: string,
+  plane: string,
+  contributionId: string,
+  isDuplicate: boolean,
+): void {
+  if (!isDuplicate) return;
+  throw new Error(
+    `[plugin-gate] ${pluginId}: ${plane}.register(${JSON.stringify(contributionId)})` +
+      ` duplicates an id already registered in this plugin.` +
+      ` Contribution ids must be unique within a plugin` +
+      ` — remove the earlier registration or use a distinct id.`,
+  );
+}
+
+/**
+ * B6 — a plugin's manifest namespace (the LAST dotted segment of its id) is the
+ * global backend command namespace, so it must be globally unique. Throws when a
+ * DIFFERENT plugin already owns the namespace. Same-id re-registration (HMR /
+ * update) is allowed (`ownerId === pluginId`). Stateless: the caller owns the
+ * namespace→owner map and passes the current owner (or undefined).
+ */
+export function assertPluginNamespaceUnique(
+  pluginId: string,
+  namespace: string,
+  ownerId: string | undefined,
+): void {
+  if (ownerId === undefined || ownerId === pluginId) return;
+  throw new Error(
+    `[plugin-gate] ${pluginId}: manifest namespace ${JSON.stringify(namespace)}` +
+      ` is already owned by plugin ${JSON.stringify(ownerId)}.` +
+      ` The last id segment is the global backend namespace` +
+      ` — choose a plugin id with a unique last segment.`,
+  );
+}

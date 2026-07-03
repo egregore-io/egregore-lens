@@ -222,6 +222,7 @@ import React from "react";
 import {
   LayoutStoreProvider,
   LayoutMaxProvider,
+  useLayoutPort,
 } from "@/stores/workbench/layout";
 import { SettingsProvider } from "@/stores/workbench/appChrome";
 import {
@@ -230,6 +231,7 @@ import {
 import { WindowStoreProvider } from "@/stores/workbench/windows";
 import { SessionStoreProvider } from "@/stores/session/sessions";
 import { NavigationProvider, useNavigation } from "./NavigationProvider";
+import { registerBundledExtension } from "@/stores/extensions/extensionHost";
 
 function FullProviderWrapper({ children }: { children: React.ReactNode }) {
   return (
@@ -252,6 +254,10 @@ function FullProviderWrapper({ children }: { children: React.ReactNode }) {
 }
 
 describe("useNavigation", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
   describe("throws when used outside the provider", () => {
     // React (in development mode) re-throws errors through jsdom's synthetic
     // event system, which prints them to the test output via console.error AND
@@ -301,5 +307,83 @@ describe("useNavigation", () => {
 
     expect(result.current.canGoBack).toBe(true);
     expect(result.current.canGoForward).toBe(false);
+  });
+
+  it("opens declared right-rail companions when realizing a main extension surface", async () => {
+    const extension = registerBundledExtension(
+      {
+        id: "lens.test.nav-companion",
+        name: "Nav Companion",
+        description: "Navigation companion test",
+        status: "installed",
+        Icon: () => null,
+      },
+      (host) => {
+        host.surfaces.register({
+          id: "nexus",
+          label: "Nexus",
+          description: "Dashboard",
+          preferredChrome: "main",
+          preferredSlot: "main",
+          headerInset: "offset",
+          Render: () => null,
+        });
+        host.surfaces.register({
+          id: "nexus-pane",
+          label: "Nexus Pane",
+          description: "Members",
+          preferredChrome: "inspector",
+          preferredSlot: "right",
+          regionClaim: "exclusive",
+          companionOf: "nexus",
+          Render: () => null,
+        });
+      },
+      { source: "manifest" },
+    );
+
+    try {
+      const { result } = renderHook(
+        () => ({ layout: useLayoutPort(), navigation: useNavigation() }),
+        { wrapper: FullProviderWrapper },
+      );
+
+      act(() => {
+        result.current.navigation.to({
+          kind: "extension-surface",
+          extensionId: "lens.test.nav-companion",
+          extensionSurfaceId: "nexus",
+          params: { view: "dashboard" },
+        });
+      });
+
+      const mainSurface =
+        result.current.layout.state.surfaces[
+          result.current.layout.state.regions.main.activeSurfaceId ?? ""
+        ];
+      const rightSurface =
+        result.current.layout.state.surfaces[
+          result.current.layout.state.regions.right.activeSurfaceId ?? ""
+        ];
+
+      expect(mainSurface).toMatchObject({
+        kind: "extension",
+        extensionId: "lens.test.nav-companion",
+        extensionSurfaceId: "nexus",
+      });
+      expect(result.current.layout.state.regions.right.mode).toBe("open");
+      expect(rightSurface).toMatchObject({
+        kind: "extension",
+        extensionId: "lens.test.nav-companion",
+        extensionSurfaceId: "nexus-pane",
+        companionOf: {
+          extensionId: "lens.test.nav-companion",
+          extensionSurfaceId: "nexus",
+        },
+      });
+      expect(result.current.layout.state.activeSurfaceId).toBe(mainSurface?.id);
+    } finally {
+      await extension.dispose();
+    }
   });
 });

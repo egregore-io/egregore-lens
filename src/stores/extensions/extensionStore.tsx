@@ -64,6 +64,11 @@ export type ExtensionSurfaceOpenInputArgs = {
   regionAffinity?: RegionId;
 };
 
+export type ExtensionSurfaceOpenInputsArgs = Omit<
+  ExtensionSurfaceOpenInputArgs,
+  "paneId"
+>;
+
 /**
  * Pure factory: builds the `SurfaceOpenInput` for a tiled extension surface.
  * Returns null when the surface is not registered.
@@ -118,6 +123,41 @@ export function buildExtensionSurfaceOpenInput(
   };
 }
 
+export function buildExtensionSurfaceOpenInputs(
+  args: ExtensionSurfaceOpenInputsArgs,
+): SurfaceOpenInput[] {
+  const match = getExtensionSurface(args.extensionId, args.surfaceId);
+  if (!match) return [];
+
+  const ownerSlot = args.regionAffinity ?? match.surface.preferredSlot;
+  const ownerInput = buildExtensionSurfaceOpenInput({
+    ...args,
+    paneId: extensionPaneId(args.extensionId, args.surfaceId, ownerSlot),
+    regionAffinity: ownerSlot,
+  });
+  if (!ownerInput) return [];
+
+  const companionInputs = match.extension.surfaces
+    .filter((surface) => surface.companionOf === args.surfaceId)
+    .filter((surface) => shouldOpenAsTiledSurface(surface.preferredChrome))
+    .map((surface) =>
+      buildExtensionSurfaceOpenInput({
+        extensionId: args.extensionId,
+        surfaceId: surface.id,
+        paneId: extensionPaneId(
+          args.extensionId,
+          surface.id,
+          surface.preferredSlot,
+        ),
+        params: args.params,
+        regionAffinity: surface.preferredSlot,
+      }),
+    )
+    .filter((input): input is SurfaceOpenInput => input !== null);
+
+  return [ownerInput, ...companionInputs];
+}
+
 export function useOpenExtensionSurface() {
   const windows = useWindowPort();
   const layout = useLayoutPort();
@@ -134,16 +174,20 @@ export function useOpenExtensionSurface() {
       const chrome = placement?.chrome ?? match.surface.preferredChrome;
       const paneId = extensionPaneId(extensionId, surfaceId, slot);
       if (shouldOpenAsTiledSurface(chrome)) {
-        const input = buildExtensionSurfaceOpenInput({
+        const inputs = buildExtensionSurfaceOpenInputs({
           extensionId,
           surfaceId,
-          paneId,
           params,
           title: placement?.title ?? match.surface.label,
           regionAffinity: slot,
         });
-        if (!input) return null;
-        return layout.openSurface(input);
+        if (inputs.length === 0) return null;
+        const openedId = layout.openSurface(inputs[0]!);
+        for (const input of inputs.slice(1)) {
+          layout.openSurface(input);
+        }
+        if (inputs.length > 1) layout.focusSurface(openedId);
+        return openedId || paneId;
       }
       windows.openPane({
         chrome,

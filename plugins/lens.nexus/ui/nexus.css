@@ -173,7 +173,7 @@
      Its border is border-strong (invisible on black) via layered-!important;
      redefine that var on our panel so the border reads as a visible light
      hairline — channel-modal only (Earl). */
-  --lens-border-strong: color-mix(in srgb, var(--lens-text-primary) 16%, transparent);
+  --lens-border-strong: color-mix(in srgb, var(--lens-text-primary) 34%, transparent);
   width: 420px; max-width: calc(100vw - 64px);
   border-radius: var(--lens-radius-lg);
   box-shadow: var(--lens-shadow-elevated, 0 16px 48px rgba(0,0,0,0.85));

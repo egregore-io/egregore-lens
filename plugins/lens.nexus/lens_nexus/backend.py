@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import threading
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -364,12 +365,45 @@ class NexusBackend:
     async def prompt(
         self, body: NexusPromptArgs, app_handle: "AppHandle"
     ) -> NexusOkResult:
-        """Inject a turn into an agent session (webui Lane B:
-        POST /api/conversation/prompt).  wire: nexus.prompt"""
-        await self._post_json(
-            "/api/conversation/prompt",
-            {"name": body.name, "text": body.message},
-        )
+        """Inject a turn into an agent session.  wire: nexus.prompt
+
+        POST /api/conversation/prompt {name, text} is SYNCHRONOUS-POLL: it
+        blocks ~30s while the daemon injects the prompt and runs the target
+        agent's turn (hugo). Blocking the composer on that is wrong — the
+        REPLY arrives on the observe SSE (this session lane already tails it).
+        So: FIRE-AND-FORGET on a daemon thread with a 45s timeout; the send
+        returns immediately and the observe tail renders the injected turn +
+        the reply."""
+        cfg = self._config()
+        url = cfg.get("gateway_url")
+        if not url:
+            raise PluginCommandError(
+                "nexus gateway not configured", kind="config"
+            )
+        headers = {"Content-Type": "application/json"}
+        if cfg.get("bearer"):
+            headers["Authorization"] = f"Bearer {cfg['bearer']}"
+        cookie = self._host.storage.get("humanCookie")
+        if cookie:
+            headers["Cookie"] = f"nexus_human={cookie}"
+        payload = {"name": body.name, "text": body.message}
+
+        def _inject() -> None:
+            try:
+                with httpx.Client(base_url=url, headers=headers,
+                                  timeout=httpx.Timeout(10.0, read=45.0)) as c:
+                    resp = c.post("/api/conversation/prompt", json=payload)
+                    if resp.status_code >= 400:
+                        logger.error(
+                            "nexus prompt-inject %s: %s",
+                            resp.status_code, resp.text[:200],
+                        )
+            except httpx.HTTPError as err:
+                logger.error("nexus prompt-inject failed: %s", err)
+
+        threading.Thread(
+            target=_inject, daemon=True, name=f"nexus-prompt:{body.name}"
+        ).start()
         return NexusOkResult()
 
     # -- observe (live, never poll) ---------------------------------------------

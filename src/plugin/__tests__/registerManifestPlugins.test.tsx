@@ -132,6 +132,9 @@ describe("registerManifestPlugins", () => {
     expect(registered!.surfaces.map((s) => s.id).sort()).toEqual(
       ["home", "pane"],
     );
+    expect(registered!.commands.map((command) => command.id)).toEqual([
+      "lens.testnexus:open-home",
+    ]);
     expect(registered!.surfaces.find((s) => s.id === "home")!.headerInset).toBe("offset");
     expect(loader).not.toHaveBeenCalled(); // laziness: no code loaded yet
   });

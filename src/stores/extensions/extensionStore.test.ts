@@ -70,6 +70,7 @@ describe("buildExtensionSurfaceOpenInput — exclusive surfaces", () => {
           Render: () => null,
         });
       },
+      { source: "manifest" },
     );
     registered.push(ext);
 
@@ -101,6 +102,7 @@ describe("buildExtensionSurfaceOpenInput — exclusive surfaces", () => {
           Render: () => null,
         });
       },
+      { source: "manifest" },
     );
     registered.push(ext);
 

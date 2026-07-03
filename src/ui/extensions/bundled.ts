@@ -14,10 +14,12 @@ export const bundledExtensions: RegisteredExtension[] = [
   registerBundledExtension(
     PROJECTS_EXTENSION_META,
     registerProjectsExtension,
+    { source: "legacy-builtin" },
   ),
   registerBundledExtension(
     ACTION_BOARD_EXTENSION_META,
     registerActionBoardExtension,
+    { source: "legacy-builtin" },
   ),
 ];
 

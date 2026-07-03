@@ -188,3 +188,43 @@ export function assertPluginNamespaceUnique(
       ` — choose a plugin id with a unique last segment.`,
   );
 }
+
+/**
+ * P1-9 — new main-region plugin surfaces must come through the manifest-fed
+ * path so headerInset / chrome / restore params resolve from the manifest. The
+ * legacy bundled ids are grandfathered only until wave 2 ports them.
+ */
+export function assertPluginMainSurfaceManifestBacked(
+  pluginId: string,
+  surfaceId: string,
+  isManifestBacked: boolean,
+  isGrandfatheredLegacy: boolean,
+): void {
+  if (isManifestBacked || isGrandfatheredLegacy) return;
+  throw new Error(
+    `[plugin-gate] ${pluginId}: surfaces.register(${JSON.stringify(surfaceId)})` +
+      ` declares a main-region surface outside the manifest-fed plugin path.` +
+      ` Declare this surface in plugins/${pluginId}/lens-plugin.json` +
+      ` contributes.surfaces with headerInset, or port the legacy builtin` +
+      ` before registering new main surfaces.`,
+  );
+}
+
+/**
+ * P1-9 — command registry ids are globally visible. Host-level command ids must
+ * be prefixed by the plugin id; manifest command ids stay bare in JSON and are
+ * prefixed by the manifest bridge before entering this registry.
+ */
+export function assertPluginCommandIdNamespaced(
+  pluginId: string,
+  commandId: string,
+): void {
+  const prefix = `${pluginId}:`;
+  if (commandId.startsWith(prefix)) return;
+  throw new Error(
+    `[plugin-gate] ${pluginId}: commands.register(${JSON.stringify(commandId)})` +
+      ` is not plugin-namespaced.` +
+      ` Prefix command ids with ${JSON.stringify(prefix)}` +
+      ` or declare them in lens-plugin.json so the manifest bridge derives it.`,
+  );
+}

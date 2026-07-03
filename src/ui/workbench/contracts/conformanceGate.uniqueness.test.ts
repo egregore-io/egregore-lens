@@ -45,18 +45,16 @@ describe("B5 — within-plugin contribution-id uniqueness", () => {
         id: "dup",
         label: "A",
         description: "first",
-        preferredChrome: "main",
-        preferredSlot: "main",
-        headerInset: "offset",
+        preferredChrome: "inspector",
+        preferredSlot: "right",
         Render: () => null,
       });
       host.surfaces.register({
         id: "dup",
         label: "B",
         description: "second",
-        preferredChrome: "main",
-        preferredSlot: "main",
-        headerInset: "offset",
+        preferredChrome: "inspector",
+        preferredSlot: "right",
         Render: () => null,
       });
     };
@@ -86,9 +84,8 @@ describe("B6 — plugin namespace (last-segment) uniqueness", () => {
         id: "main",
         label: "Alpha",
         description: "first plugin",
-        preferredChrome: "main",
-        preferredSlot: "main",
-        headerInset: "offset",
+        preferredChrome: "inspector",
+        preferredSlot: "right",
         Render: () => null,
       });
     });
@@ -98,9 +95,8 @@ describe("B6 — plugin namespace (last-segment) uniqueness", () => {
           id: "main",
           label: "Other Alpha",
           description: "colliding plugin",
-          preferredChrome: "main",
-          preferredSlot: "main",
-          headerInset: "offset",
+          preferredChrome: "inspector",
+          preferredSlot: "right",
           Render: () => null,
         });
       }),
@@ -115,9 +111,8 @@ describe("B6 — plugin namespace (last-segment) uniqueness", () => {
         id: "main",
         label: "Gamma",
         description: "same id re-install",
-        preferredChrome: "main",
-        preferredSlot: "main",
-        headerInset: "offset",
+        preferredChrome: "inspector",
+        preferredSlot: "right",
         Render: () => null,
       });
     };

@@ -526,7 +526,7 @@ export function registerManifestPlugins(options?: {
           }
           for (const command of manifest.contributes?.commands ?? []) {
             host.commands.register({
-              id: command.id,
+              id: `${manifest.id}:${command.id}`,
               label: command.title ?? command.id,
               run: async () => {
                 await ensureActivated(manifest, entries);
@@ -537,6 +537,7 @@ export function registerManifestPlugins(options?: {
             });
           }
         },
+        { source: "manifest" },
       );
       result.registered.push(manifest.id);
       registeredManifests.set(manifest.id, { manifest, entries });

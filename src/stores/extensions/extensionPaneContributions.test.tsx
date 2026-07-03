@@ -55,6 +55,7 @@ describe("extension pane contributions", () => {
           ),
         });
       },
+      { source: "manifest" },
     );
     registered.push(extension);
 
@@ -158,6 +159,7 @@ describe("extension pane contributions", () => {
           ),
         });
       },
+      { source: "manifest" },
     );
     registered.push(extension);
 

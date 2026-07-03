@@ -20,13 +20,26 @@ import {
   registerWorkbenchView,
   unregisterWorkbenchView,
 } from "@/ui/workbench/protocol";
-import { assertSurfaceDeclaresHeaderInset } from "@/ui/workbench/contracts/conformanceGate";
 import {
+  assertPluginCommandIdNamespaced,
+  assertPluginMainSurfaceManifestBacked,
   assertContributionIdUnique,
   assertPluginNamespaceUnique,
+  assertSurfaceDeclaresHeaderInset,
 } from "@/ui/workbench/contracts/conformanceGate";
 
 const extensionRegistry = new Map<string, RegisteredExtension>();
+
+const LEGACY_NON_MANIFEST_EXTENSION_IDS = new Set([
+  "lens.action-board",
+  "lens.projects",
+]);
+
+export type ExtensionRegistrationSource = "direct" | "manifest" | "legacy-builtin";
+
+export type RegisterBundledExtensionOptions = {
+  source?: ExtensionRegistrationSource;
+};
 
 /**
  * P1-6 B6 — manifest namespace (plugin-id last segment) → owning plugin id.
@@ -40,7 +53,13 @@ const namespaceOwners = new Map<string, string>();
 export function registerBundledExtension(
   meta: ExtensionMeta,
   install: ExtensionInstaller,
+  options: RegisterBundledExtensionOptions = {},
 ): RegisteredExtension {
+  const registrationSource = options.source ?? "direct";
+  const isManifestBacked = registrationSource === "manifest";
+  const isGrandfatheredLegacy =
+    registrationSource === "legacy-builtin" &&
+    LEGACY_NON_MANIFEST_EXTENSION_IDS.has(meta.id);
   // P1-6 B6 — reserve the manifest namespace (id last segment); throw if a
   // DIFFERENT plugin already owns it. Same-id re-install (HMR/update) is allowed.
   const namespace = meta.id.includes(".")
@@ -66,13 +85,30 @@ export function registerBundledExtension(
       get: (id) => surfaces.registry.get(id),
       list: () => surfaces.registry.list(),
       register: (contribution) => {
+        if (contribution.preferredSlot === "main") {
+          assertPluginMainSurfaceManifestBacked(
+            meta.id,
+            contribution.id,
+            isManifestBacked,
+            isGrandfatheredLegacy,
+          );
+        }
         assertSurfaceDeclaresHeaderInset(contribution);
         surfaces.registry.register(contribution);
       },
     };
+  const commandsRegistry: ExtensionCapabilityRegistry<ExtensionCommandContribution> =
+    {
+      get: (id) => commands.registry.get(id),
+      list: () => commands.registry.list(),
+      register: (contribution) => {
+        assertPluginCommandIdNamespaced(meta.id, contribution.id);
+        commands.registry.register(contribution);
+      },
+    };
   const host: ExtensionHost = {
     chips: chips.registry,
-    commands: commands.registry,
+    commands: commandsRegistry,
     dashboardWidgets: dashboardWidgets.registry,
     dockItems: dockItems.registry,
     meta,

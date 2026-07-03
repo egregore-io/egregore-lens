@@ -1,4 +1,5 @@
 import {
+  ArrowLeft,
   Blocks,
   Bot,
   MessageSquarePlus,
@@ -237,14 +238,26 @@ export function AgentsNavGroup({
 }
 
 export function PrimaryRailNav({
+  onExit,
   ready,
   onNewChat,
   onSearch,
 }: {
+  onExit?: () => void;
   ready: boolean;
   onNewChat: () => void;
   onSearch: () => void;
 }) {
+  if (onExit) {
+    return (
+      <NavItem
+        icon={<ArrowLeft className="lens-rail-icon" />}
+        label="Back to chat"
+        onClick={onExit}
+      />
+    );
+  }
+
   return (
     <>
       <NavItem

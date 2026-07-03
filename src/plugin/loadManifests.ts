@@ -131,6 +131,13 @@ export function promoteManifest(
         'Add "headerInset": "offset" | "under"',
       );
     }
+    if (slot !== "main" && surface.headerInset !== undefined) {
+      return fail(
+        locus,
+        `surface "${surface.id}" declares headerInset outside the main slot`,
+        'headerInset is only valid for main surfaces. Remove "headerInset"',
+      );
+    }
   }
   if ((m.sidecars?.length ?? 0) > 0 && !(m.capabilities ?? []).includes("sidecar")) {
     return fail(

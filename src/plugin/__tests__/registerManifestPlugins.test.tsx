@@ -94,6 +94,17 @@ describe("promoteManifest", () => {
     );
   });
 
+  it("rejects a non-main surface that declares headerInset", () => {
+    const raw = structuredClone(NEXUS_LIKE) as Record<string, unknown>;
+    (raw.contributes as { surfaces: { headerInset?: string }[] })
+      .surfaces[1].headerInset = "offset";
+    const result = promoteManifest("lens.testnexus", raw);
+    expect(result.manifest).toBeNull();
+    expect(result.error).toContain("[plugin-gate] lens.testnexus");
+    expect(result.error).toContain("headerInset is only valid for main surfaces");
+    expect(result.error).toContain('Remove "headerInset"');
+  });
+
   it("promotes the real bundled nexus manifest clean", async () => {
     const raw = (
       await import("../../../plugins/lens.nexus/lens-plugin.json")
@@ -224,6 +235,39 @@ describe("registerManifestPlugins", () => {
     expect(result.registered).toEqual(["lens.testnexus"]);
     expect(result.failed).toHaveLength(1);
     expect(result.failed[0].pluginId).toBe("lens.testbad");
+  });
+
+  it("gate rejects a main surface without headerInset through the manifest door", () => {
+    const raw = structuredClone(NEXUS_LIKE) as Record<string, unknown>;
+    delete (raw.contributes as { surfaces: { headerInset?: string }[] })
+      .surfaces[0].headerInset;
+    const result = registerManifestPlugins({
+      manifests: loadManifests(() => [
+        { folder: "lens.testnexus", raw },
+      ]),
+      entries: entriesWith(GOOD_PLUGIN),
+    });
+    expect(result.registered).toEqual([]);
+    expect(result.failed[0]).toMatchObject({ pluginId: "lens.testnexus" });
+    expect(result.failed[0].error).toContain("[plugin-gate] lens.testnexus");
+    expect(result.failed[0].error).toContain('"headerInset": "offset" | "under"');
+  });
+
+  it("gate rejects non-main headerInset through the manifest door", () => {
+    const raw = structuredClone(NEXUS_LIKE) as Record<string, unknown>;
+    (raw.contributes as { surfaces: { headerInset?: string }[] })
+      .surfaces[1].headerInset = "offset";
+    const result = registerManifestPlugins({
+      manifests: loadManifests(() => [
+        { folder: "lens.testnexus", raw },
+      ]),
+      entries: entriesWith(GOOD_PLUGIN),
+    });
+    expect(result.registered).toEqual([]);
+    expect(result.failed[0]).toMatchObject({ pluginId: "lens.testnexus" });
+    expect(result.failed[0].error).toContain(
+      "headerInset is only valid for main surfaces",
+    );
   });
 });
 

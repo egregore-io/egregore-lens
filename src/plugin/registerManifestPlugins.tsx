@@ -29,7 +29,7 @@ import type {
   ExtensionSurfaceRenderProps,
 } from "@/ports/extensions/ExtensionPort";
 import type { PluginStorage } from "./storage";
-import { invokeBackend } from "@/runtime/transports/nativeBackend";
+import { createPluginBackendInvoke } from "./runtime/backendInvoke";
 import { surfaceUserActionError } from "@/stores/userActions/userActionErrors";
 import type {
   CommandRun,
@@ -160,6 +160,25 @@ function createPluginStorage(pluginId: string): PluginStorage {
   };
 }
 
+
+function wrapInvokeForDevProof(
+  namespace: string,
+  backend: ReturnType<typeof createPluginBackendInvoke>,
+): ReturnType<typeof createPluginBackendInvoke> {
+  if (!import.meta.env.DEV) return backend;
+  return {
+    invoke<T = unknown>(verb: string, args?: Record<string, unknown>) {
+      const wire = `${namespace}.${verb}`;
+      if (devForcedFailures.has(wire)) {
+        return Promise.reject(
+          new Error(`[dev-proof] forced failure for ${wire}`),
+        ) as Promise<T>;
+      }
+      return backend.invoke<T>(verb, args);
+    },
+  };
+}
+
 // --- ctx (provisional P1-8 shim) ----------------------------------------------
 // TODO(P1-8/oscar+wren): this is the MINIMAL ctx the surface plane needs to
 // activate plugins. oscar's P1-8 replaces the internals (capability-gated
@@ -222,19 +241,22 @@ function buildCtx(manifest: PluginManifest, binds: Binds): PluginContext {
         navBridge(manifest.id, id, (params ?? {}) as Record<string, unknown>);
       },
     },
-    backend: {
-      // Namespace is implicit + unforgeable: the wire is derived HERE from the
-      // manifest id; foreign namespaces are inexpressible.
-      invoke: <T,>(verb: string, args?: object) => {
-        const wire = `${namespace}.${verb}`;
-        if (import.meta.env.DEV && devForcedFailures.has(wire)) {
-          return Promise.reject(
-            new Error(`[dev-proof] forced failure for ${wire}`),
-          ) as Promise<T>;
-        }
-        return invokeBackend<T>(wire, (args ?? {}) as Record<string, unknown>);
-      },
-    },
+    // ONE invoke path (beatrice's P1-8 note): wren's primitive owns wire
+    // derivation + verb validation + fail routing. The dev proof seam wraps
+    // it (DEV-only) so forced failures stay drivable by the harness.
+    backend: wrapInvokeForDevProof(
+      namespace,
+      createPluginBackendInvoke({
+        manifest,
+        fail: (action, error) =>
+          surfaceUserActionError(error, {
+            area: "plugins",
+            action: `${manifest.id}:${action}`,
+            message: `${manifest.name}: ${action} failed`,
+            toast: false,
+          }),
+      }),
+    ),
     storage: manifest.capabilities?.includes("storage")
       ? createPluginStorage(manifest.id)
       : undefined,

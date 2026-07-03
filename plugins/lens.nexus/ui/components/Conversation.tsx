@@ -35,6 +35,18 @@ export function makeConversation(ui: NexusUi) {
       void load();
     }, [load]);
 
+    // SESSION lanes tail the backend's observe ring buffer (the SSE reader
+    // lives bridge-side; this pull is local IPC, not gateway polling).
+    // THREAD live-follow arrives with the P1-8 events plane — history is a
+    // real gateway read, so threads refresh on send/open only until then.
+    useEffect(() => {
+      if (mode !== "session" || !target) return;
+      const tick = window.setInterval(() => {
+        void load();
+      }, 2000);
+      return () => window.clearInterval(tick);
+    }, [mode, target, load]);
+
     const contract = useMemo(
       () =>
         buildNexusChatContract({

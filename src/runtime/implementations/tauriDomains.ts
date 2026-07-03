@@ -402,7 +402,7 @@ export async function listSessions(
 ): Promise<SessionListResult> {
   try {
     return await withTimeout(
-      invokeBackend<SessionListResult>("list_sessions", {}),
+      invokeBackend<SessionListResult>("sessions.list_sessions", {}),
       3000,
       "list_sessions",
     );
@@ -415,7 +415,7 @@ export async function listSessions(
 export async function getSessionDetails(
   session_id?: string | null,
 ): Promise<SessionDetailsResult> {
-  return invokeBackend<SessionDetailsResult>("get_session_details", {
+  return invokeBackend<SessionDetailsResult>("sessions.get_session_details", {
     session_id: session_id ?? null,
   });
 }
@@ -424,7 +424,7 @@ export async function saveSession(
   title?: string,
   session_id?: string | null,
 ): Promise<SaveSessionResult> {
-  return invokeBackend<SaveSessionResult>("save_session", {
+  return invokeBackend<SaveSessionResult>("sessions.save_session", {
     title: title ?? null,
     session_id: session_id ?? null,
   });
@@ -435,7 +435,7 @@ export async function loadSession(
   navigation_epoch?: number,
   navigation_client_id?: string,
 ): Promise<InitResult> {
-  return invokeBackend<InitResult>("load_session", {
+  return invokeBackend<InitResult>("sessions.load_session", {
     session_id,
     navigation_epoch: navigation_epoch ?? null,
     navigation_client_id: navigation_client_id ?? null,
@@ -446,7 +446,7 @@ export async function clearCurrentSession(
   navigation_epoch?: number,
   navigation_client_id?: string,
 ): Promise<InitResult> {
-  return invokeBackend<InitResult>("clear_current_session", {
+  return invokeBackend<InitResult>("sessions.clear_current_session", {
     navigation_epoch: navigation_epoch ?? null,
     navigation_client_id: navigation_client_id ?? null,
   });
@@ -461,7 +461,7 @@ export async function newSession(
   profile_id?: string | null,
   bindAsCurrent: boolean = true,
 ): Promise<InitResult> {
-  return invokeBackend<InitResult>("new_session", {
+  return invokeBackend<InitResult>("sessions.new_session", {
     provider,
     scaffolds,
     navigation_epoch: navigation_epoch ?? null,
@@ -483,7 +483,7 @@ export async function reserveBranchSession(options: {
   target_branch_id?: string | null;
   fork_ref?: Record<string, unknown> | null;
 }): Promise<SessionMeta> {
-  return invokeBackend<SessionMeta>("reserve_branch_session", {
+  return invokeBackend<SessionMeta>("sessions.reserve_branch_session", {
     branch_session_id: options.branch_session_id,
     parent_session_id: options.parent_session_id ?? null,
     title: options.title ?? null,
@@ -497,18 +497,18 @@ export async function reserveBranchSession(options: {
 }
 
 export async function renameSession(session_id: string, title: string): Promise<SessionMeta> {
-  return invokeBackend<SessionMeta>("rename_session", { session_id, title });
+  return invokeBackend<SessionMeta>("sessions.rename_session", { session_id, title });
 }
 
 export async function generateSessionTitle(session_id: string): Promise<SessionMeta> {
-  return invokeBackend<SessionMeta>("generate_session_title", { session_id });
+  return invokeBackend<SessionMeta>("sessions.generate_session_title", { session_id });
 }
 
 export async function archiveSession(
   session_id: string,
   archived = true,
 ): Promise<SessionMeta> {
-  return invokeBackend<SessionMeta>("archive_session", { session_id, archived });
+  return invokeBackend<SessionMeta>("sessions.archive_session", { session_id, archived });
 }
 
 export async function listProjects(): Promise<ProjectListResult> {
@@ -815,7 +815,7 @@ export async function setSessionProject(
 }
 
 export async function deleteSession(session_id: string): Promise<boolean> {
-  return invokeBackend<boolean>("delete_session", { session_id });
+  return invokeBackend<boolean>("sessions.delete_session", { session_id });
 }
 
 // ----- Scaffold config (Settings panel) ------------------------------------

@@ -118,7 +118,7 @@ export async function initAgent(
   navigation_epoch?: number,
   navigation_client_id?: string,
 ): Promise<InitResult> {
-  return invokeBackend<InitResult>("init_agent", {
+  return invokeBackend<InitResult>("sessions.init_agent", {
     provider,
     scaffolds,
     session_id: session_id ?? null,
@@ -144,7 +144,7 @@ export async function sendMessage(
   navigation_client_id?: string,
   attachments: ChatMediaAttachment[] = [],
 ): Promise<SendStartResult> {
-  return invokeBackend<SendStartResult>("send_message", {
+  return invokeBackend<SendStartResult>("sessions.send_message", {
     content,
     mode,
     session_id: session_id ?? null,
@@ -159,7 +159,7 @@ export async function continueSession(
   navigation_epoch?: number,
   navigation_client_id?: string,
 ): Promise<SendStartResult> {
-  return invokeBackend<SendStartResult>("continue_session", {
+  return invokeBackend<SendStartResult>("sessions.continue_session", {
     session_id,
     navigation_epoch: navigation_epoch ?? null,
     navigation_client_id: navigation_client_id ?? null,
@@ -170,7 +170,7 @@ export async function stopSend(
   session_id?: string | null,
   options: { discard_started_turn?: boolean } = {},
 ): Promise<StopSendResult> {
-  return invokeBackend<StopSendResult>("stop_send", {
+  return invokeBackend<StopSendResult>("sessions.stop_send", {
     session_id: session_id ?? null,
     discard_started_turn: options.discard_started_turn ?? false,
   });
@@ -193,7 +193,7 @@ export async function respondControl(
     reason?: string | null;
   } = {},
 ): Promise<RespondControlResult> {
-  return invokeBackend<RespondControlResult>("respond_control", {
+  return invokeBackend<RespondControlResult>("sessions.respond_control", {
     request_id,
     action,
     session_id: options.session_id ?? null,
@@ -223,7 +223,7 @@ export async function injectMessage(
   priority: InjectPriority = "later",
   session_id?: string | null,
 ): Promise<InjectMessageResult> {
-  return invokeBackend<InjectMessageResult>("inject_message", {
+  return invokeBackend<InjectMessageResult>("sessions.inject_message", {
     text,
     priority,
     session_id: session_id ?? null,
@@ -237,7 +237,7 @@ export async function getContext(session_id?: string | null): Promise<ContextSna
 export async function getAuxiliaryBranchTranscript(
   session_id?: string | null,
 ): Promise<ContextSnapshot> {
-  return invokeBackend<ContextSnapshot>("get_auxiliary_branch_transcript", {
+  return invokeBackend<ContextSnapshot>("sessions.get_auxiliary_branch_transcript", {
     session_id: session_id ?? null,
   });
 }
@@ -334,7 +334,7 @@ export async function rewindSession(
   target: number | string,
   options: RewindSessionOptions = {},
 ): Promise<RewindSessionResult> {
-  return invokeBackend<RewindSessionResult>("rewind_session", {
+  return invokeBackend<RewindSessionResult>("sessions.rewind_session", {
     target,
     session_id: options.session_id ?? null,
     fork_session_id: options.fork_session_id ?? null,
@@ -356,7 +356,7 @@ export interface RestoredMessage {
 // restored ProviderThread. Local React `items` aren't persisted; the
 // agent's thread is canonical, we just reshape it on demand.
 export async function getMessages(session_id?: string | null): Promise<RestoredMessage[]> {
-  return invokeBackend<RestoredMessage[]>("get_messages", { session_id: session_id ?? null });
+  return invokeBackend<RestoredMessage[]>("sessions.get_messages", { session_id: session_id ?? null });
 }
 
 export interface ScaffoldStateMetadata {
@@ -420,7 +420,7 @@ export interface SessionToolsResult {
 export async function listSessionTools(
   session_id: string,
 ): Promise<SessionToolsResult> {
-  return invokeBackend<SessionToolsResult>("list_session_tools", {
+  return invokeBackend<SessionToolsResult>("sessions.list_session_tools", {
     session_id,
   });
 }
@@ -428,14 +428,14 @@ export async function listSessionTools(
 export async function appendSessionEvent(
   event: Omit<SessionEvent, "id" | "seq">,
 ): Promise<SessionEvent> {
-  return invokeBackend<SessionEvent>("append_session_event", event);
+  return invokeBackend<SessionEvent>("sessions.append_session_event", event);
 }
 
 export async function listSessionEvents(
   session_id: string,
   options: { after_seq?: number; limit?: number } = {},
 ): Promise<{ events: SessionEvent[] }> {
-  return invokeBackend<{ events: SessionEvent[] }>("list_session_events", {
+  return invokeBackend<{ events: SessionEvent[] }>("sessions.list_session_events", {
     session_id,
     after_seq: options.after_seq ?? 0,
     limit: options.limit ?? 500,
@@ -454,7 +454,7 @@ export async function listSessionToolTimelineEvents(
   try {
     return await withTimeout(
       invokeBackend<{ events: SessionEvent[] }>(
-        "list_session_tool_timeline_events",
+        "sessions.list_session_tool_timeline_events",
         args,
       ),
       800,
@@ -790,7 +790,7 @@ export interface ToolUiDebugDumpResult {
 export async function getToolUiDebugDump(
   session_id: string,
 ): Promise<ToolUiDebugDumpResult> {
-  return invokeBackend<ToolUiDebugDumpResult>("get_tool_ui_debug_dump", {
+  return invokeBackend<ToolUiDebugDumpResult>("sessions.get_tool_ui_debug_dump", {
     session_id,
   });
 }
@@ -798,7 +798,7 @@ export async function getToolUiDebugDump(
 export async function getLensUiProjection(
   session_id: string,
 ): Promise<LensUiProjectionEnvelope> {
-  return invokeBackend<LensUiProjectionEnvelope>("get_lens_ui_projection", {
+  return invokeBackend<LensUiProjectionEnvelope>("sessions.get_lens_ui_projection", {
     session_id,
   });
 }
@@ -812,7 +812,7 @@ export async function getLensUiProjectionWindow(
     limit?: number;
   } = {},
 ): Promise<LensProjectionWindow> {
-  return invokeBackend<LensProjectionWindow>("get_lens_ui_projection_window", {
+  return invokeBackend<LensProjectionWindow>("sessions.get_lens_ui_projection_window", {
     session_id,
     anchor_row_id: options.anchor_row_id ?? null,
     anchor_seq: options.anchor_seq ?? null,
@@ -831,7 +831,7 @@ export async function getPactStream(
     limit?: number;
   } = {},
 ): Promise<LensProjectionWindow> {
-  return invokeBackend<LensProjectionWindow>("get_pact_stream", {
+  return invokeBackend<LensProjectionWindow>("sessions.get_pact_stream", {
     session_id,
     mode: options.mode ?? "activity_surface",
     anchor_row_id: options.anchor_row_id ?? null,

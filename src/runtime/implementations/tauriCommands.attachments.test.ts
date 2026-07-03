@@ -12,7 +12,7 @@ import { invokeBackend } from "../transports/nativeBackend";
 import { sendMessage } from "./tauriCommands";
 
 describe("sendMessage attachments", () => {
-  it("passes image attachments to the backend send_message command", async () => {
+  it("passes image attachments to the canonical backend send_message command", async () => {
     await sendMessage(
       "Describe this image",
       "stream",
@@ -29,7 +29,7 @@ describe("sendMessage attachments", () => {
       ],
     );
 
-    expect(invokeBackend).toHaveBeenCalledWith("send_message", {
+    expect(invokeBackend).toHaveBeenCalledWith("sessions.send_message", {
       content: "Describe this image",
       mode: "stream",
       session_id: "session-1",

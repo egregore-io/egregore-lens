@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { Button, Input, Textarea } from "../../primitives";
+import { FormField } from "../forms";
 import { ModalDialog } from "./ModalDialog";
 
 // Design-system replacement for window.prompt: one focused value, Enter to
@@ -101,12 +102,13 @@ export function PromptDialog({
           {description}
         </p>
       ) : null}
-      <label className="lens-prompt-dialog-field">
-        {label ? (
-          <span className="lens-prompt-dialog-label-text">
-            {label}
-          </span>
-        ) : null}
+      <FormField
+        className="lens-prompt-dialog-field"
+        label={label}
+        labelClassName="lens-prompt-dialog-label-text"
+        error={error}
+        errorClassName="lens-prompt-dialog-error"
+      >
         {multiline ? (
           <Textarea
             ref={textareaRef}
@@ -132,10 +134,7 @@ export function PromptDialog({
             }}
           />
         )}
-      </label>
-      {error ? (
-        <p className="lens-prompt-dialog-error">{error}</p>
-      ) : null}
+      </FormField>
     </ModalDialog>
   );
 }

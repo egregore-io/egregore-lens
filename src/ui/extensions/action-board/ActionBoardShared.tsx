@@ -1,22 +1,24 @@
 import type { ReactNode } from "react";
 import { cn } from "@/lib/utils";
 import { Select } from "@/ui/design/primitives";
+import { FormField } from "@/ui/design/patterns";
 import type { ActionPriority, ActionStatus } from "./actionBoardModel";
 
-export function Field({
-  children,
-  label,
-}: {
+type FieldProps = {
   children: ReactNode;
   label: string;
-}) {
+};
+
+export function Field(props: FieldProps) {
+  const { children, label } = props;
   return (
-    <label className="lens-board-field-wrap">
-      <span className="lens-board-field-label">
-        {label}
-      </span>
+    <FormField
+      className="lens-board-field-wrap"
+      label={label}
+      labelClassName="lens-board-field-label"
+    >
       {children}
-    </label>
+    </FormField>
   );
 }
 

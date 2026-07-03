@@ -18,6 +18,7 @@ import {
 import {
   AsyncListBoundary,
   EmptyState,
+  FormField,
   ModalDialog,
   PanelSurface,
 } from "@/ui/design/patterns";
@@ -344,23 +345,25 @@ function AddTaskModal({
       onClose={busy ? undefined : onClose}
       formProps={{ onSubmit }}
     >
-      <label
-        htmlFor="new-task-input"
-        className="lens-scaffold-task-modal-label"
+      <FormField
+        as="div"
+        label="Task"
+        labelAs="label"
+        labelClassName="lens-scaffold-task-modal-label"
+        labelProps={{ htmlFor: "new-task-input" }}
       >
-        Task
-      </label>
-      <Textarea
-        id="new-task-input"
-        ref={inputRef}
-        value={draft}
-        onChange={(event) => onDraftChange(event.target.value)}
-        disabled={busy}
-        placeholder="Describe the next concrete thing to do"
-        className="lens-scaffold-task-modal-textarea"
-        autoComplete="off"
-        spellCheck={false}
-      />
+        <Textarea
+          id="new-task-input"
+          ref={inputRef}
+          value={draft}
+          onChange={(event) => onDraftChange(event.target.value)}
+          disabled={busy}
+          placeholder="Describe the next concrete thing to do"
+          className="lens-scaffold-task-modal-textarea"
+          autoComplete="off"
+          spellCheck={false}
+        />
+      </FormField>
     </ModalDialog>,
     document.body,
   );

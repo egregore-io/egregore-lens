@@ -65,14 +65,19 @@ export function ChatPanel({
   ...rest
 }: ChatPanelProps) {
   const bottomChromeRef = useRef<HTMLDivElement>(null);
-  const [topOcclusionPx, setTopOcclusionPx] = useState(48);
+  const headerRef = useRef<HTMLDivElement>(null);
+  const [chromeTopPx, setChromeTopPx] = useState(48);
+  const [headerHeightPx, setHeaderHeightPx] = useState(0);
   const [bottomOcclusionPx, setBottomOcclusionPx] = useState(148);
+  // The transcript is occluded by the APP header plus any panel header slot
+  // (nexus channel header) — both measured, never assumed.
+  const topOcclusionPx = chromeTopPx + headerHeightPx;
 
   useLayoutEffect(() => {
     const update = () => {
       const styles = getComputedStyle(document.documentElement);
       const next = readCssPx(styles, LENS_HEADER_HEIGHT_VAR, 48);
-      setTopOcclusionPx((previous) => {
+      setChromeTopPx((previous) => {
         if (Math.abs(previous - next) < 1) return previous;
         recordPerfTrace("chatSurface.topOcclusionChange", Math.abs(next - previous), {
           from: previous,
@@ -90,6 +95,21 @@ export function ChatPanel({
       window.removeEventListener("lens:appearance-changed", update);
     };
   }, []);
+
+  useLayoutEffect(() => {
+    const node = headerRef.current;
+    if (!node) {
+      setHeaderHeightPx(0);
+      return;
+    }
+    const update = () => {
+      setHeaderHeightPx(Math.ceil(node.getBoundingClientRect().height));
+    };
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [header != null]);
 
   useLayoutEffect(() => {
     const node = bottomChromeRef.current;
@@ -120,7 +140,15 @@ export function ChatPanel({
       {...rest}
     >
       {overlays}
-      {header}
+      {header ? (
+        <div
+          ref={headerRef}
+          className="lens-chat-panel-header u-absolute"
+          style={{ top: chromeTopPx }}
+        >
+          {header}
+        </div>
+      ) : null}
       {transcriptReady ? (
         <LensChatHistory
           assistantMarkdownComponents={assistantMarkdownComponents}

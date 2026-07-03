@@ -70,6 +70,21 @@ export function makeConversation(ui: NexusUi) {
       [mode, target, operator, rows, sending, load],
     );
 
+    // SESSION lanes are regular chats (Earl's ruling): the bare panel,
+    // indistinguishable from a session ChatSurface. Threads keep the
+    // channel header.
+    if (mode === "session") {
+      return (
+        <div className="nx-main" data-testid="nexus-conversation">
+          <ChatPanel
+            contract={contract}
+            surfaceId={`nexus-conversation:${target}`}
+            className="nx-chat-plane"
+            composer={<Composer />}
+          />
+        </div>
+      );
+    }
     return (
       <div className="nx-main" data-testid="nexus-conversation">
         <ChatPanel
@@ -80,22 +95,16 @@ export function makeConversation(ui: NexusUi) {
           header={
         <header className="nx-thread-header">
           <span className="nx-thread-title">
-            {mode === "thread" ? <span className="nx-hash"># </span> : null}
+            <span className="nx-hash"># </span>
             {target}
           </span>
-          {mode === "session" ? (
-            <span className="nx-mode-tag">session · observe</span>
-          ) : (
-            <span className="nx-project-tag">
-              project · {ui.projectForThread(target) ?? "global"}
-            </span>
-          )}
+          <span className="nx-project-tag">
+            project · {ui.projectForThread(target) ?? "global"}
+          </span>
           <span className="nx-thread-actions">
-            {mode === "thread" ? (
-              <button type="button" className="nx-ghostbtn" title="Add agent to thread">
-                + Add agent
-              </button>
-            ) : null}
+            <button type="button" className="nx-ghostbtn" title="Add agent to thread">
+              + Add agent
+            </button>
           </span>
         </header>
           }

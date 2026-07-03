@@ -197,7 +197,10 @@ describe("conversation", () => {
       />,
     );
     await screen.findByText("deploying now");
-    expect(screen.getByText("session · observe")).toBeTruthy();
+    // Earl's ruling: session lanes are REGULAR chats — no nexus chrome,
+    // no mode tag, no identity chip.
+    expect(document.querySelector(".nx-thread-header")).toBeNull();
+    expect(document.querySelector(".lens-composer-custom-chip")).toBeNull();
     fireEvent.change(
       screen.getByPlaceholderText(
         "Prompt session — injects a turn into hugo's session…",

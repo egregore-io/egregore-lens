@@ -15,6 +15,7 @@ import {
   EmptyState,
   PanelSurface,
 } from "@/ui/design/patterns";
+import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
 import {
   Button,
   IconButton,
@@ -360,7 +361,12 @@ function NoteCard({
         <span className="lens-scaffold-note-meta">
           {note.turn != null && <span>turn {note.turn}</span>}
           {note.timestamp && (
-            <span title={note.timestamp}>{formatRelative(note.timestamp)}</span>
+            <span title={note.timestamp}>
+              {formatRelativeTime(note.timestamp, {
+                dateFallbackAfterDays: 7,
+                invalidFallback: (value) => String(value ?? ""),
+              })}
+            </span>
           )}
         </span>
         {onOpen && (
@@ -485,19 +491,4 @@ function UtilizationPill({ pct }: { pct: number }) {
       {pct.toFixed(0)}%
     </span>
   );
-}
-
-function formatRelative(iso: string): string {
-  try {
-    const t = new Date(iso).getTime();
-    if (!Number.isFinite(t)) return iso;
-    const diff = Date.now() - t;
-    if (diff < 60_000) return "now";
-    if (diff < 3_600_000) return `${Math.floor(diff / 60_000)}m`;
-    if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)}h`;
-    if (diff < 7 * 86_400_000) return `${Math.floor(diff / 86_400_000)}d`;
-    return new Date(t).toLocaleDateString();
-  } catch {
-    return iso;
-  }
 }

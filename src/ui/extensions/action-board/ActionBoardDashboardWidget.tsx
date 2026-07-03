@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { ListTodo } from "lucide-react";
+import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
 import { updateActionItem, useOpenExtensionSurface } from "@/ui/extensions/host";
 import { useNavigation } from "@/stores/workbench/navigation/NavigationProvider";
 import type {
@@ -152,7 +153,9 @@ function ActionRow({
         {completed ? "done" : stage.label}
       </span>
       <span className="lens-projects-action-col">{actionAgent(item)}</span>
-      <span className="lens-projects-act-when">{relativeTime(item.updatedAt)}</span>
+      <span className="lens-projects-act-when">
+        {formatRelativeTime(item.updatedAt)}
+      </span>
     </div>
   );
 }
@@ -211,16 +214,6 @@ function actionAgent(item: PersistedActionItem): string {
     return item.assignee.id || "—";
   }
   return item.owner || "—";
-}
-
-function relativeTime(timestamp: number): string {
-  const deltaMs = Date.now() - timestamp;
-  if (deltaMs < 60_000) return "now";
-  const minutes = Math.floor(deltaMs / 60_000);
-  if (minutes < 60) return `${minutes}m`;
-  const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${hours}h`;
-  return `${Math.floor(hours / 24)}d`;
 }
 
 function ActionsWidgetDisabled() {

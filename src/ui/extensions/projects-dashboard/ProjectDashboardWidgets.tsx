@@ -6,6 +6,7 @@ import {
   Users,
 } from "lucide-react";
 import { useProjectProfileNavigation } from "@/ui/features/projects/projectProfileNavigation";
+import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
 import type {
   ExtensionHost,
   ProjectDashboardWidgetRenderProps,
@@ -115,7 +116,7 @@ function SessionsWidget({
             {sessionDisplayTitle(session)}
           </span>
           <span className="lens-projects-tail">
-            {relativeTime(session.updated_at)}
+            {formatRelativeTime(session.updated_at)}
           </span>
         </button>
       ))}
@@ -238,7 +239,7 @@ function ActivityWidget({
           </span>
           <span className="lens-projects-act-kind">{item.kind}</span>
           <span className="lens-projects-act-when">
-            {relativeTime(item.timestamp)}
+            {formatRelativeTime(item.timestamp)}
           </span>
         </div>
       ))}
@@ -269,14 +270,4 @@ function activityTone(kind: string): "good" | "warn" | "info" | "muted" {
   }
   if (kind === "assistant_message" || kind.includes("artifact")) return "info";
   return "muted";
-}
-
-export function relativeTime(timestamp: number): string {
-  const deltaMs = Date.now() - timestamp;
-  if (deltaMs < 60_000) return "now";
-  const minutes = Math.floor(deltaMs / 60_000);
-  if (minutes < 60) return `${minutes}m`;
-  const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${hours}h`;
-  return `${Math.floor(hours / 24)}d`;
 }

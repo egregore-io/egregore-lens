@@ -11,6 +11,7 @@ import {
   Button,
   IconButton,
 } from "@/ui/design/primitives";
+import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
 import { ClickableRow } from "@/ui/design/patterns";
 import { cn } from "@/lib/utils";
 import {
@@ -210,7 +211,7 @@ function TriageRow({
       </span>
       <AssigneeAvatar id={item.assignee.id} type={item.assignee.type} />
       <span className="lens-board-triage-updated">
-        {relativeTimeLabel(item.updatedAt)}
+        {formatRelativeTime(item.updatedAt)}
       </span>
     </ClickableRow>
   );
@@ -224,16 +225,6 @@ function dueLabel(dueDate: string): string {
   const date = new Date(`${dueDate}T00:00:00`);
   if (Number.isNaN(date.getTime())) return dueDate;
   return date.toLocaleDateString(undefined, { month: "short", day: "numeric" });
-}
-
-function relativeTimeLabel(timestamp: number): string {
-  const deltaMs = Date.now() - timestamp;
-  if (deltaMs < 60_000) return "now";
-  const minutes = Math.floor(deltaMs / 60_000);
-  if (minutes < 60) return `${minutes}m`;
-  const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${hours}h`;
-  return `${Math.floor(hours / 24)}d`;
 }
 
 export function KanbanBoard({

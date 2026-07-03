@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import type React from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 
@@ -81,6 +82,70 @@ vi.mock("@/ui/features/chat/attachments/imageCompression", () => ({
 
 import { ComposerInput } from "./ComposerInput";
 
+import { ChatContractProvider } from "../chatContractContext";
+import {
+  buildChatContract,
+  createUnavailableChatAddOns,
+  type ChatContract,
+} from "@/ui/workbench/contracts";
+
+function testContract(): ChatContract {
+  return buildChatContract({
+    core: {
+      identity: { chatId: "t", scope: "primary" },
+      transcript: {
+        hydrationStatus: "idle",
+        projectionMode: "current_surface",
+        viewport: null,
+        messages: [],
+        rows: [],
+        toolCalls: [],
+        snapshot: null,
+      },
+      composer: {
+        mode: "stream",
+        readonly: false,
+        submit: mockSendMessage,
+        stop() {},
+      },
+      lifecycle: {
+        status: "ready",
+        ready: chatState.ready,
+        inFlight: chatState.inFlight,
+        bootError: null,
+        activeSessionMeta: null,
+      },
+    },
+    addOns: {
+      ...createUnavailableChatAddOns("test"),
+      profile: {
+        available: true,
+        activeModel: chatState.activeModel as never,
+        activeProfile: chatState.activeProfile as never,
+        apiMode: "stream",
+        refreshProfiles() {},
+        setApiMode() {},
+        setModel() {},
+        switchProfile() {},
+      },
+      queue: {
+        available: true,
+        pendingMessages: [],
+        removeQueuedMessage() {},
+        sendQueuedMessages: vi.fn(),
+      },
+    },
+  });
+}
+
+function renderComposer(ui?: React.ReactElement) {
+  return render(
+    <ChatContractProvider contract={testContract()}>
+      {ui ?? <ComposerInput />}
+    </ChatContractProvider>,
+  );
+}
+
 describe("ComposerInput image attachments", () => {
   afterEach(() => {
     cleanup();
@@ -143,7 +208,7 @@ describe("ComposerInput image attachments", () => {
   });
 
   it("selects an image, shows a preview chip, and sends it as an attachment", async () => {
-    const { container } = render(<ComposerInput />);
+    const { container } = renderComposer();
 
     openAddContentMenu();
     fireEvent.click(await screen.findByRole("menuitem", { name: "Add attachment" }));
@@ -191,7 +256,7 @@ describe("ComposerInput image attachments", () => {
 
   it("keeps draft text and image attachments when send rejects", async () => {
     mockSendMessage.mockRejectedValueOnce(new Error("network down"));
-    render(<ComposerInput />);
+    renderComposer();
 
     openAddContentMenu();
     fireEvent.click(await screen.findByRole("menuitem", { name: "Add attachment" }));
@@ -229,7 +294,7 @@ describe("ComposerInput image attachments", () => {
   });
 
   it("attaches pasted images through the shared image path", async () => {
-    render(<ComposerInput />);
+    renderComposer();
 
     const file = new File(["paste"], "pasted.png", {
       type: "image/png",
@@ -271,7 +336,7 @@ describe("ComposerInput image attachments", () => {
   });
 
   it("attaches dropped images through the shared image path", async () => {
-    render(<ComposerInput />);
+    renderComposer();
 
     const file = new File(["drop"], "dropped.png", {
       type: "image/png",
@@ -295,7 +360,7 @@ describe("ComposerInput image attachments", () => {
 
   it("passes image attachments through the custom onSubmit path", async () => {
     const onSubmit = vi.fn().mockResolvedValue(undefined);
-    render(<ComposerInput onSubmit={onSubmit} />);
+    renderComposer(<ComposerInput onSubmit={onSubmit} />);
 
     openAddContentMenu();
     fireEvent.click(await screen.findByRole("menuitem", { name: "Add attachment" }));
@@ -341,7 +406,7 @@ describe("ComposerInput image attachments", () => {
       ],
     });
 
-    render(<ComposerInput />);
+    renderComposer();
 
     await waitFor(() => {
       expect(screen.getByRole("button", { name: "Add content" }).title).toBe(
@@ -378,7 +443,7 @@ describe("ComposerInput image attachments", () => {
   });
 
   it("rejects SVG attachments with a plain-English toast and inline error", async () => {
-    render(<ComposerInput />);
+    renderComposer();
 
     await waitFor(() => {
       expect(screen.getByRole("button", { name: "Add content" }).title).toContain(
@@ -417,7 +482,7 @@ describe("ComposerInput image attachments", () => {
   });
 
   it("rejects provider-unsupported raster formats before send", async () => {
-    render(<ComposerInput />);
+    renderComposer();
 
     openAddContentMenu();
     fireEvent.click(await screen.findByRole("menuitem", { name: "Add attachment" }));
@@ -448,7 +513,7 @@ describe("ComposerInput image attachments", () => {
   });
 
   it("marks mention session and command shortcuts as coming soon instead of fake actions", async () => {
-    render(<ComposerInput />);
+    renderComposer();
 
     const textarea = screen.getByPlaceholderText("Message Lens…") as HTMLTextAreaElement;
     fireEvent.change(textarea, { target: { value: "hello" } });
@@ -503,7 +568,7 @@ describe("ComposerInput image attachments", () => {
       ],
     });
 
-    render(<ComposerInput />);
+    renderComposer();
 
     await waitFor(() => {
       expect(screen.getByRole("button", { name: "Add content" }).title).toBe(
@@ -520,7 +585,7 @@ describe("ComposerInput image attachments", () => {
   });
 
   it("toasts and discards queued images when the active model stops supporting images before send", async () => {
-    const { rerender } = render(<ComposerInput />);
+    const { rerender } = renderComposer();
 
     openAddContentMenu();
     fireEvent.click(await screen.findByRole("menuitem", { name: "Add attachment" }));
@@ -555,7 +620,11 @@ describe("ComposerInput image attachments", () => {
         },
       ],
     });
-    rerender(<ComposerInput />);
+    rerender(
+      <ChatContractProvider contract={testContract()}>
+        <ComposerInput />
+      </ChatContractProvider>,
+    );
     await waitFor(() => {
       expect(screen.getByRole("button", { name: "Add content" }).title).toBe(
         "This model can't read images",

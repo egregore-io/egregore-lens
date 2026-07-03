@@ -20,6 +20,7 @@ import type { ChatContract } from "@/ui/workbench/contracts";
 import { LENS_HEADER_HEIGHT_VAR } from "@/ui/workbench/contracts";
 import { recordPerfTrace } from "@/ui/dev/perfTrace";
 import { LensChatHistory } from "./lens-copilot";
+import { ChatContractProvider } from "./chatContractContext";
 import type { AssistantMarkdownComponents } from "./rendering/xmlRenderers";
 import "./chat-shell.css";
 
@@ -112,6 +113,7 @@ export function ChatPanel({
   }, []);
 
   return (
+    <ChatContractProvider contract={contract}>
     <PanelSurface
       className={`lens-chat-shell-root u-relative ${className}`.trim()}
       style={style}
@@ -154,6 +156,7 @@ export function ChatPanel({
       </div>
       {statusDock}
     </PanelSurface>
+    </ChatContractProvider>
   );
 }
 

@@ -13,7 +13,11 @@ from pydantic import BaseModel, ConfigDict, Field
 
 
 class _Camel(BaseModel):
-    model_config = ConfigDict(populate_by_name=True)
+    # serialize_by_alias: the bridge's to_jsonable calls model_dump() with no
+    # args — without this, results cross the IPC as snake_case and the FE
+    # (reading camelCase) sees undefined fields. The live bug: 'Agent
+    # sessions 1' because every member's sessionId dumped as session_id.
+    model_config = ConfigDict(populate_by_name=True, serialize_by_alias=True)
 
 
 class NexusStatusResult(_Camel):

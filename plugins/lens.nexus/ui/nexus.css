@@ -155,43 +155,123 @@
 }
 .nx-rail-sublabel { padding-top: 4px; text-transform: none; letter-spacing: 0; }
 
-/* New-channel modal — DS-aligned (Obsidian Void, monochrome, hairline). */
+/* New-channel modal — Obsidian Void DS, using the APP's real token names
+   (the DS PACKAGE names diverge: --lens-radius-pill/-fs-ui/-focus-halo/
+   -status-danger/-text-readable don't exist in-app — flagged to beatrice/liv).
+   White primary per the DS Button spec; the app's --lens-accent is blue, so
+   the white CTA uses --lens-text-primary (#fff) / black until the accent
+   token is reconciled app-wide. */
 .nx-modal-overlay {
-  position: fixed;
-  inset: 0;
-  z-index: var(--lens-z-modal, 400);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: var(--lens-space-6);
+  position: fixed; inset: 0; z-index: var(--lens-z-modal, 400);
+  display: flex; align-items: center; justify-content: center;
+  padding: var(--lens-space-6, 32px);
   background: color-mix(in srgb, #000 66%, transparent);
   backdrop-filter: blur(3px);
 }
 .nx-modal-panel {
-  width: 420px;
-  max-width: calc(100vw - var(--lens-space-6) * 2);
-  border: 1px solid var(--lens-border-strong);
-  border-radius: var(--lens-radius);
-  background: var(--lens-bg-secondary);
-  box-shadow: var(--lens-shadow-elevated);
-  padding: var(--lens-space-5);
-  display: flex;
-  flex-direction: column;
-  gap: var(--lens-space-2);
+  /* Background comes from the app-wide .lens-modal-panel rule (pure black).
+     Its border is border-strong (invisible on black) via layered-!important;
+     redefine that var on our panel so the border reads as a visible light
+     hairline — channel-modal only (Earl). */
+  --lens-border-strong: color-mix(in srgb, var(--lens-text-primary) 30%, transparent);
+  width: 420px; max-width: calc(100vw - 64px);
+  border-radius: var(--lens-radius-lg);
+  box-shadow: var(--lens-shadow-elevated, 0 16px 48px rgba(0,0,0,0.85));
+  padding: var(--lens-space-5, 24px);
+  display: flex; flex-direction: column; gap: var(--lens-space-3, 12px);
 }
-.nx-modal-titlebar { display: flex; align-items: center; justify-content: space-between; margin-bottom: var(--lens-space-2); }
-.nx-modal-titlebar h2 { font-size: var(--lens-fs-surface-head, 18px); font-weight: var(--lens-weight-semibold, 600); color: var(--lens-text-normal); letter-spacing: var(--lens-tr-tight, -0.01em); }
-.nx-field-label { display: block; margin: var(--lens-space-2) 0 var(--lens-space-1); font-size: var(--lens-fs-ui, 13px); font-weight: var(--lens-weight-medium, 500); color: var(--lens-text-secondary); }
-.nx-field-optional { color: var(--lens-text-muted); font-weight: var(--lens-weight-regular, 400); }
-.nx-field-name { display: flex; align-items: center; gap: var(--lens-space-1); border: 1px solid var(--lens-border-subtle); border-radius: var(--lens-radius-sm); background: var(--lens-surface-inset); padding: 0 var(--lens-space-3); }
-.nx-field-name:focus-within { border-color: var(--lens-border-strong); box-shadow: 0 0 0 2px var(--lens-focus-halo); }
-.nx-field-hash { color: var(--lens-text-muted); }
-.nx-field-name input { flex: 1; border: 0; background: none; outline: none; padding: var(--lens-space-2) 0; font: inherit; font-size: var(--lens-fs-component, 15px); color: var(--lens-text-normal); }
-.nx-field-name input::placeholder { color: var(--lens-text-muted); }
-.nx-modal-members { display: flex; flex-wrap: wrap; gap: var(--lens-space-1); max-height: 168px; overflow-y: auto; margin-bottom: var(--lens-space-2); }
-.nx-member-chip { display: inline-flex; align-items: center; gap: var(--lens-space-1); border: 1px solid var(--lens-border-subtle); border-radius: var(--lens-radius-pill); padding: 3px var(--lens-space-2); font-size: var(--lens-fs-ui, 13px); color: var(--lens-text-muted); background: none; cursor: pointer; transition: background 120ms, color 120ms, border-color 120ms; }
-.nx-member-chip:hover { color: var(--lens-text-normal); border-color: var(--lens-border-strong); }
-.nx-member-chip[data-on="true"] { background: var(--lens-overlay-active); border-color: var(--lens-border-strong); color: var(--lens-text-normal); }
-.nx-member-chip-name { font-weight: var(--lens-weight-medium, 500); }
-.nx-modal-actions { display: flex; justify-content: flex-end; gap: var(--lens-space-2); margin-top: var(--lens-space-3); }
-.nx-modal-error { margin-top: var(--lens-space-1); font-size: var(--lens-fs-ui, 13px); color: var(--lens-status-danger); }
+.nx-modal-titlebar { display: flex; align-items: center; justify-content: space-between; }
+.nx-modal-titlebar h2 {
+  font: 600 var(--lens-font-ui-size, 17px) / 1.3 var(--lens-font-ui);
+  color: var(--lens-text-primary); letter-spacing: -0.01em;
+}
+.nx-field-label {
+  display: block; margin-bottom: var(--lens-space-1, 4px);
+  font: 500 var(--lens-text-xs, 14px) / 1.35 var(--lens-font-ui);
+  color: var(--lens-text-secondary);
+}
+.nx-field-optional { color: var(--lens-text-muted); font-weight: 400; }
+.nx-input {
+  display: flex; align-items: center; gap: var(--lens-space-2, 8px);
+  background: var(--lens-surface-inset);
+  border: 1px solid var(--lens-border-subtle);
+  border-radius: var(--lens-radius-md);
+  padding: 0 var(--lens-space-3, 12px);
+  transition: border-color .15s, box-shadow .15s;
+}
+.nx-input:focus-within {
+  border-color: color-mix(in srgb, var(--lens-text-primary) 32%, transparent);
+}
+.nx-input-prefix { font: 400 var(--lens-text-sm, 15px) / 1 var(--lens-font-mono); color: var(--lens-text-muted); }
+.nx-input-field {
+  flex: 1; border: 0; background: none; outline: none; padding: 10px 0;
+  font: 400 var(--lens-text-sm, 15px) / 1.5 var(--lens-font-ui);
+  color: var(--lens-text-primary);
+}
+.nx-input-field::placeholder { color: var(--lens-text-muted); }
+.nx-modal-empty { font: 400 var(--lens-text-xs, 14px) / 1.4 var(--lens-font-ui); color: var(--lens-text-muted); padding: 2px 0; }
+.nx-members-head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--lens-space-3, 12px); }
+.nx-members-label { margin-bottom: 0; }
+.nx-search { display: inline-flex; align-items: center; gap: 5px; min-width: 0; color: var(--lens-text-muted); }
+.nx-search-icon { flex: 0 0 auto; opacity: 0.8; }
+.nx-search-field {
+  width: 104px; border: 0; background: none; outline: none; padding: 2px 0;
+  font: 400 var(--lens-text-xs, 14px) / 1.3 var(--lens-font-ui);
+  color: var(--lens-text-secondary);
+  border-bottom: 1px solid transparent; transition: border-color .12s, width .16s ease;
+}
+.nx-search-field::placeholder { color: var(--lens-text-muted); }
+.nx-search-field:focus { border-bottom-color: color-mix(in srgb, var(--lens-text-primary) 22%, transparent); width: 132px; }
+.nx-modal-members { display: flex; flex-wrap: wrap; gap: var(--lens-space-1, 4px); max-height: 172px; overflow-y: auto; }
+.nx-member-chip {
+  display: inline-flex; align-items: center; gap: 6px; padding: 3px 8px;
+  border: 1px solid var(--lens-border-subtle);
+  border-radius: var(--lens-radius-sm);
+  background: transparent; color: var(--lens-text-secondary);
+  cursor: pointer; transition: border-color .12s, color .12s, background .12s;
+}
+.nx-member-chip:hover { border-color: var(--lens-border-strong); color: var(--lens-text-primary); }
+.nx-member-chip[data-on="true"] {
+  border-color: var(--lens-border-strong);
+  background: var(--lens-surface-selected);
+  color: var(--lens-text-primary);
+}
+.nx-member-chip-name { font: 400 var(--lens-text-tiny, 14px) / 1 var(--lens-font-mono); }
+.nx-modal-actions { display: flex; justify-content: flex-end; gap: var(--lens-space-2, 8px); margin-top: var(--lens-space-2, 8px); }
+/* [type] on the primary makes it (0,4,1), beating projects.css's
+   `.lens-modal-panel button[type=submit]:not(...)` at (0,3,1). */
+.nx-modal-panel button.nx-btn.nx-btn-ghost,
+.nx-modal-panel button.nx-btn.nx-btn-primary {
+  display: inline-flex !important; align-items: center; justify-content: center;
+  height: 32px !important; padding: 0 16px !important;
+  border-radius: var(--lens-radius-full) !important;
+  font: 600 var(--lens-text-xs, 14px) / 1 var(--lens-font-ui) !important;
+  cursor: pointer; transition: background .12s, color .12s, border-color .12s;
+}
+.nx-modal-panel button.nx-btn.nx-btn-ghost {
+  background: transparent !important;
+  color: var(--lens-text-secondary) !important;
+  border: 1px solid transparent !important;
+}
+.nx-modal-panel button.nx-btn.nx-btn-ghost:hover { background: var(--lens-bg-hover) !important; color: var(--lens-text-primary) !important; }
+.nx-modal-panel button.nx-btn.nx-btn-primary {
+  background: var(--lens-text-primary) !important;   /* DS white primary */
+  color: var(--lens-chrome-bg, #000) !important;     /* black text */
+  border: 1px solid transparent !important;
+}
+.nx-modal-panel button.nx-btn.nx-btn-primary:hover:not(:disabled) { background: #eaeaea !important; }
+.nx-modal-panel button.nx-btn.nx-btn-primary:disabled { opacity: 0.35 !important; cursor: default; }
+.nx-modal-error { font: 400 var(--lens-text-xs, 14px) / 1.4 var(--lens-font-ui); color: var(--lens-danger); }
+
+/* Keyboard focus — muted white halo (DESIGN focus-halo), never a saturated ring. */
+.nx-member-chip:focus-visible,
+.nx-modal-panel button.nx-btn.nx-btn-ghost:focus-visible,
+.nx-modal-panel button.nx-btn.nx-btn-primary:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--lens-text-primary) 45%, transparent) !important;
+}
+.nx-modal-panel button.nx-btn.nx-btn-primary:active:not(:disabled) { background: #d6d6d6 !important; }
+@media (prefers-reduced-motion: reduce) {
+  .nx-member-chip, .nx-search-field, .nx-input,
+  .nx-modal-panel button.nx-btn { transition: none !important; }
+}

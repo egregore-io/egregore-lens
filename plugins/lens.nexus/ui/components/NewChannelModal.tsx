@@ -22,18 +22,22 @@ export function NewChannelModal({
   members: ReturnType<typeof visibleMembers>;
 }) {
   const [name, setName] = useState("");
+  const [query, setQuery] = useState("");
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const clean = name.trim().replace(/^#+\s*/, "");
 
-  const candidates = useMemo(
-    () => [...members].sort((a, b) => a.name.localeCompare(b.name)),
-    [members],
-  );
+  const candidates = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return [...members]
+      .filter((m) => !q || m.name.toLowerCase().includes(q))
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }, [members, query]);
 
   const reset = () => {
     setName("");
+    setQuery("");
     setSelected(new Set());
     setError(null);
     setCreating(false);
@@ -51,8 +55,7 @@ export function NewChannelModal({
       return next;
     });
 
-  const submit = async (event: React.FormEvent) => {
-    event.preventDefault();
+  const doCreate = async () => {
     if (!clean || creating) return;
     setCreating(true);
     setError(null);
@@ -63,6 +66,10 @@ export function NewChannelModal({
       setError(err instanceof Error ? err.message : String(err));
       setCreating(false);
     }
+  };
+  const onFormSubmit = (event: React.FormEvent) => {
+    event.preventDefault();
+    void doCreate();
   };
 
   if (!open || typeof document === "undefined") return null;
@@ -75,11 +82,22 @@ export function NewChannelModal({
       overlayClassName="nx-modal-overlay"
       panelClassName="nx-modal-panel"
       titlebarClassName="nx-modal-titlebar"
-      formProps={{ onSubmit: submit }}
+      formProps={{ onSubmit: onFormSubmit }}
       footer={
         <div className="nx-modal-actions">
-          <button type="button" onClick={close}>Cancel</button>
-          <button type="submit" disabled={!clean || creating}>
+          <button type="button" className="nx-btn nx-btn-ghost" onClick={close}>
+            Cancel
+          </button>
+          {/* type="button" (not submit) so projects.css's layered-!important
+              `.lens-modal-panel button[type=submit]` rule never matches it —
+              our DS white primary wins cleanly. Enter still submits via the
+              form's onSubmit. */}
+          <button
+            type="button"
+            className="nx-btn nx-btn-primary"
+            disabled={!clean || creating}
+            onClick={() => void doCreate()}
+          >
             {creating ? "Creating…" : "Create channel"}
           </button>
         </div>
@@ -88,10 +106,11 @@ export function NewChannelModal({
       <label className="nx-field-label" htmlFor="nx-new-channel-name">
         Channel name
       </label>
-      <div className="nx-field-name">
-        <span className="nx-field-hash">#</span>
+      <div className="nx-input">
+        <span className="nx-input-prefix">#</span>
         <input
           id="nx-new-channel-name"
+          className="nx-input-field"
           autoFocus
           value={name}
           onChange={(event) => setName(event.target.value)}
@@ -99,12 +118,38 @@ export function NewChannelModal({
         />
       </div>
 
-      {candidates.length > 0 ? (
+      {members.length > 0 ? (
         <>
-          <span className="nx-field-label">
-            Add members <span className="nx-field-optional">optional</span>
-          </span>
+          <div className="nx-members-head">
+            <span className="nx-field-label nx-members-label">
+              Add members <span className="nx-field-optional">optional</span>
+            </span>
+            {/* Subtle inline filter — a search line, not a second entry field. */}
+            <div className="nx-search">
+              <svg
+                className="nx-search-icon"
+                width="12"
+                height="12"
+                viewBox="0 0 12 12"
+                fill="none"
+                aria-hidden="true"
+              >
+                <circle cx="5" cy="5" r="3.25" stroke="currentColor" strokeWidth="1.2" />
+                <path d="M7.6 7.6L10 10" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
+              </svg>
+              <input
+                className="nx-search-field"
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+                placeholder="Search people"
+                aria-label="Search people"
+              />
+            </div>
+          </div>
           <div className="nx-modal-members">
+            {candidates.length === 0 ? (
+              <span className="nx-modal-empty">No people match “{query}”.</span>
+            ) : null}
             {candidates.map((member) => {
               const on = selected.has(member.name);
               return (

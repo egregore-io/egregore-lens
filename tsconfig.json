@@ -25,7 +25,8 @@
     /* Path aliases — match vite.config.ts */
     "baseUrl": ".",
     "paths": {
-      "@/*": ["./src/*"]
+      "@/*": ["./src/*"],
+      "@lens/plugin": ["./src/plugin/index.ts"]
     }
   },
   "include": ["src/**/*.ts", "src/**/*.d.ts", "src/**/*.tsx"],

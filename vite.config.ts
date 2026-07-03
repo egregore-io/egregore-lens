@@ -11,6 +11,7 @@ export default defineConfig(async () => ({
     dedupe: ["react", "react-dom"],
     alias: {
       "@": path.resolve(__dirname, "./src"),
+      "@lens/plugin": path.resolve(__dirname, "./src/plugin/index.ts"),
       react: path.resolve(__dirname, "./node_modules/react"),
       "react-dom": path.resolve(__dirname, "./node_modules/react-dom"),
     },

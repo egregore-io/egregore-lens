@@ -1,0 +1,84 @@
+/**
+ * PluginContext (`ctx`) — the ONLY door to the kernel. Source: contract §2.
+ * Nothing else is importable by a plugin. Every member is either always
+ * present (manifest/nav/fail/bind surfaces) or capability-gated (storage/
+ * events/chatPlane/sessions). The bind APIs take a manifest-declared id and a
+ * renderer/command body; existence comes from the manifest, behaviour is bound
+ * here, and the gate cross-checks BOTH directions at activation (declared↔bound).
+ *
+ * Enforcement note: nav "own surfaces only" + backend auto-namespace are
+ * runtime-enforced by the kernel impl (P1-8) and the gate (P1-6). A generic
+ * `PluginContext<TSelf>` that makes those inexpressible at the type level is a
+ * possible strengthening for P1-8; v1 ships the faithful non-generic shape
+ * (matches the contract signature exactly).
+ */
+import type { ComponentType } from "react";
+import type { PluginManifest } from "./manifest";
+import type { PluginStorage } from "./storage";
+import type { PluginEvents } from "./events";
+import type { PluginBackendInvoke } from "./backend";
+import type { ChatPlaneContract, SessionReads } from "./chat-plane";
+
+/** Surface params — the restorable identity keys declared in the manifest. */
+export type Params = Readonly<Record<string, unknown>>;
+
+/** Props every surface renderer receives (v1 minimal; aligned with builtins in P1-7). */
+export interface SurfaceRenderProps {
+  /** Current surface params (only manifest-declared `restorableParams` survive). */
+  params: Params;
+  /** Update the surface's params (routes through canonical nav). */
+  updateParams(next: Params): void;
+}
+
+/** Props every rail-section renderer receives (v1 minimal). */
+export interface RailRenderProps {
+  // TODO P1-7: align rail render props with the builtin rail contract.
+}
+
+/** A surface renderer — plain React component receiving `SurfaceRenderProps`. */
+export type SurfaceRender = ComponentType<SurfaceRenderProps>;
+
+/** A rail-section renderer. */
+export type RailRender = ComponentType<RailRenderProps>;
+
+/** A palette command body. `args` carries command invocation params. */
+export type CommandRun = (args?: Params) => void | Promise<void>;
+
+/** Canonical-nav surface. Own surfaces only; cross-plugin opens need a declared
+ *  `plugin:<id>:open` capability and use the SAME call (the kernel checks it). */
+export interface PluginNav {
+  openSurface(id: string, params?: Params): void;
+}
+
+/** Per-plane bind APIs. The id MUST be manifest-declared; binding an undeclared
+ *  id is a gate error, as is leaving a declared surface/rail unbound. */
+export interface PluginContext {
+  /** The validated, readonly manifest for this plugin (resolve-from-source truth). */
+  readonly manifest: Readonly<PluginManifest>;
+
+  /** Bind renderers/behaviour to manifest-declared contribution ids. */
+  surfaces: { bind(id: string, render: SurfaceRender): void };
+  rail: { bind(id: string, render: RailRender): void };
+  commands: { bind(id: string, run: CommandRun): void };
+
+  /** Canonical nav only — self-realization is not expressible. */
+  nav: PluginNav;
+
+  /** Backend invoke; namespace is implicit + unforgeable (auto-prefixed). */
+  backend: PluginBackendInvoke;
+
+  /** Scoped persistent KV (present iff capability `"storage"` declared). */
+  storage?: PluginStorage;
+
+  /** Typed event streams (present iff a matching `events:<stream>` declared). */
+  events?: PluginEvents;
+
+  /** House failure channel — the ONLY sanctioned error surface. */
+  fail: (action: string, error: unknown) => void;
+
+  /** Render conversations through the chat plane (capability `kernel:chat-plane`). */
+  chatPlane?: ChatPlaneContract;
+
+  /** Typed reads over sessions/PACT projections (capability `kernel:sessions:read`). */
+  sessions?: SessionReads;
+}

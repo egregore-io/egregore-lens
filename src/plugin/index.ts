@@ -1,0 +1,68 @@
+/**
+ * @lens/plugin — the single dev-facing import for Lens plugins. Source: the
+ * frozen contract at `internal/design/plugin-contracts-v1.md`. Versioned with
+ * the kernel major; changing this barrel is a versioned kernel-API change.
+ *
+ * Types + frozen constants only. No runtime ctx/host impl here (those land in
+ * P1-7/P1-8). A plugin author writes:
+ *
+ *   import type { LensPlugin, PluginContext } from "@lens/plugin";
+ *   const plugin: LensPlugin = { activate(ctx) { ctx.surfaces.bind("nexus", View); } };
+ *   export default plugin;
+ */
+export type {
+  Capability,
+  FixedCapability,
+} from "./capabilities";
+export {
+  PLUGIN_CAPABILITIES,
+  isCapability,
+  isFixedCapability,
+  isPluginOpenCapability,
+} from "./capabilities";
+
+export type {
+  PluginId,
+  PluginSlot,
+  PluginChrome,
+  SurfaceHeaderInset,
+  RegionClaim,
+  ActivationEvent,
+  PluginRailContribution,
+  PluginCommandContribution,
+  PluginAgentToolContribution,
+  PluginSettingContribution,
+  PluginSurfaceContribution,
+  MainPluginSurfaceContribution,
+  OtherPluginSurfaceContribution,
+  PluginContributes,
+  SidecarRestartPolicy,
+  SidecarHealthCheck,
+  PluginSidecarDeclaration,
+  PluginBackendDeclaration,
+  RawPluginManifest,
+  PluginManifest,
+} from "./manifest";
+export { PLUGIN_ID_PATTERN, pluginNamespace } from "./manifest";
+
+export type { PluginStorage } from "./storage";
+export type { PluginEvents, EventStreamName, Unsubscribe } from "./events";
+export type {
+  PluginBackendInvoke,
+  BackendInvokeArgs,
+  BackendVerb,
+} from "./backend";
+export type { ChatPlaneContract, SessionReads } from "./chat-plane";
+
+export type {
+  PluginContext,
+  PluginNav,
+  Params,
+  SurfaceRenderProps,
+  RailRenderProps,
+  SurfaceRender,
+  RailRender,
+  CommandRun,
+} from "./context";
+
+export type { LensPlugin } from "./plugin";

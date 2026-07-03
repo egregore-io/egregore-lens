@@ -403,6 +403,7 @@ export function useSessionTurnActions(deps: Deps) {
         lastTurnActivityAtRef.current = Date.now();
         clearStreaming();
         setBootError(String(e));
+        throw e;
       }
     },
     [

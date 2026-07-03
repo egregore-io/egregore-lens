@@ -183,6 +183,45 @@ describe("ComposerInput image attachments", () => {
     });
   });
 
+  it("keeps draft text and image attachments when send rejects", async () => {
+    mockSendMessage.mockRejectedValueOnce(new Error("network down"));
+    render(<ComposerInput />);
+
+    openAddContentMenu();
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Add attachment" }));
+    fireEvent.change(screen.getByLabelText("Choose image attachment"), {
+      target: {
+        files: [
+          new File(["cat"], "cat.png", {
+            type: "image/png",
+          }),
+        ],
+      },
+    });
+
+    expect(await screen.findByText("cat.png")).toBeTruthy();
+    const textarea = screen.getByPlaceholderText("Message Lens…") as HTMLTextAreaElement;
+    fireEvent.change(textarea, {
+      target: { value: "Describe this image" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+
+    await waitFor(() => {
+      expect(mockSendMessage).toHaveBeenCalled();
+    });
+    expect(textarea.value).toBe("Describe this image");
+    expect(screen.getByText("cat.png")).toBeTruthy();
+    expect(mockRevokeObjectURL).not.toHaveBeenCalledWith("blob:lens-preview-cat");
+    expect(mockSurfaceUserActionError).toHaveBeenCalledWith(
+      expect.any(Error),
+      expect.objectContaining({
+        action: "message.send",
+        area: "composer",
+        message: "Could not send message.",
+      }),
+    );
+  });
+
   it("attaches pasted images through the shared image path", async () => {
     render(<ComposerInput />);
 

@@ -40,7 +40,7 @@ import type { ProviderGroup } from "@/lib/types";
 import { buildModelSearchIndex, selectModels } from "./modelPickerFilter";
 import { useProviderPort } from "@/stores/ai/providers";
 import { useChatPort } from "@/stores/session/sessions";
-import { fireUserAction } from "@/stores/userActions";
+import { fireUserAction, surfaceUserActionError } from "@/stores/userActions";
 import type { ChatPort, ReasoningEffort } from "@/ports";
 import type { ChatMediaAttachment } from "@/runtime/types/chat";
 import {
@@ -174,25 +174,42 @@ export function ComposerInput({
       discardUnsupportedAttachments();
       return;
     }
+    const attachmentsToSend = outgoingAttachments;
     if (onSubmit) {
-      if (!text && outgoingAttachments.length === 0) return;
-      setDraft("");
-      clearAttachments();
-      await onSubmit(text, outgoingAttachments);
+      if (!text && attachmentsToSend.length === 0) return;
+      try {
+        await onSubmit(text, attachmentsToSend);
+        setDraft("");
+        clearAttachments();
+      } catch (error) {
+        surfaceUserActionError(error, {
+          action: "message.send",
+          area: "composer",
+          message: "Could not send message.",
+        });
+      }
       return;
     }
     if (!text && outgoingAttachments.length === 0) {
       await chat.sendQueuedMessages();
       return;
     }
-    setDraft("");
-    clearAttachments();
-    await chat.sendMessage({
-      text,
-      ...(outgoingAttachments.length > 0
-        ? { attachments: outgoingAttachments }
-        : {}),
-    });
+    try {
+      await chat.sendMessage({
+        text,
+        ...(attachmentsToSend.length > 0
+          ? { attachments: attachmentsToSend }
+          : {}),
+      });
+      setDraft("");
+      clearAttachments();
+    } catch (error) {
+      surfaceUserActionError(error, {
+        action: "message.send",
+        area: "composer",
+        message: "Could not send message.",
+      });
+    }
   };
 
   const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {

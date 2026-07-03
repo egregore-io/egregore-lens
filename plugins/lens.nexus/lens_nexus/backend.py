@@ -291,7 +291,7 @@ class NexusBackend:
         POST /api/conversation/prompt).  wire: nexus.prompt"""
         await self._post_json(
             "/api/conversation/prompt",
-            {"name": body.name, "message": body.message},
+            {"name": body.name, "text": body.message},
         )
         return NexusOkResult()
 

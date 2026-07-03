@@ -111,6 +111,7 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
   const [previewCache, setPreviewCache] = useState<
     Record<string, WorkspaceFileReadResult>
   >({});
+  const [localOpenPaths, setLocalOpenPaths] = useState<string[]>([]);
   const [activePath, setActivePath] = useState<string | null>(null);
   const [fileLoading, setFileLoading] = useState(false);
   const [fileError, setFileError] = useState<string | null>(null);
@@ -126,10 +127,11 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
     setActiveFile(null);
     setActivePath(null);
     setPreviewCache({});
+    setLocalOpenPaths([]);
     setFileLoading(false);
     setFileError(null);
   }, [sessionId]);
-  const openFiles = useMemo(
+  const contextOpenFiles = useMemo(
     () =>
       collectFileBlocks(state?.files).map(({ key, block }) => {
         const path = fileBlockPath(block, key);
@@ -137,6 +139,22 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
       }),
     [previewCache, state?.files],
   );
+  const contextOpenPaths = useMemo(
+    () => new Set(contextOpenFiles.map((file) => file.path)),
+    [contextOpenFiles],
+  );
+  const openFiles = useMemo(() => {
+    const byPath = new Map<string, WorkspaceFileReadResult>();
+    for (const file of contextOpenFiles) {
+      byPath.set(file.path, file);
+    }
+    for (const path of localOpenPaths) {
+      if (byPath.has(path)) continue;
+      const file = previewCache[path];
+      if (file) byPath.set(path, file);
+    }
+    return [...byPath.values()];
+  }, [contextOpenFiles, localOpenPaths, previewCache]);
 
   // Running tool calls from the active session — used to highlight files the
   // agent is currently touching in the explorer. Fall back to an empty array
@@ -162,6 +180,9 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
         });
         setActiveFile(file);
         setPreviewCache((current) => ({ ...current, [file.path]: file }));
+        setLocalOpenPaths((current) =>
+          current.includes(file.path) ? current : [...current, file.path],
+        );
       } catch (error) {
         setActiveFile(null);
         setFileError(formatExplorerError(error));
@@ -183,6 +204,11 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
       const cached = previewCache[path];
       if (cached) {
         setActiveFile(cached);
+        setLocalOpenPaths((current) =>
+          current.includes(path) || contextOpenPaths.has(path)
+            ? current
+            : [...current, path],
+        );
         setFileLoading(false);
         return;
       }
@@ -193,6 +219,11 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
         });
         setPreviewCache((current) => ({ ...current, [file.path]: file }));
         setActiveFile(file);
+        setLocalOpenPaths((current) =>
+          current.includes(file.path) || contextOpenPaths.has(file.path)
+            ? current
+            : [...current, file.path],
+        );
       } catch (error) {
         setActiveFile(null);
         setFileError(formatExplorerError(error));
@@ -202,6 +233,7 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
     },
     [
       explorer,
+      contextOpenPaths,
       previewCache,
       treeResult?.active_directory,
       treeResult?.working_dir,
@@ -224,6 +256,8 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
   // closures there picked replacement files from a stale list.
   const openFilesRef = useRef(openFiles);
   openFilesRef.current = openFiles;
+  const contextOpenPathsRef = useRef(contextOpenPaths);
+  contextOpenPathsRef.current = contextOpenPaths;
   const activePathRef = useRef(activePath);
   activePathRef.current = activePath;
   const previewCacheRef = useRef(previewCache);
@@ -231,14 +265,17 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
 
   const closeOpenFile = useCallback(
     async (path: string) => {
-      try {
-        await fileManagerControl.invoke("close", { path });
-      } catch (error) {
-        console.error("file_manager.close failed", error);
+      if (contextOpenPathsRef.current.has(path)) {
+        try {
+          await fileManagerControl.invoke("close", { path });
+        } catch (error) {
+          console.error("file_manager.close failed", error);
+        }
       }
       const currentPaths = openFilesRef.current.map((openFile) => openFile.path);
       const closingIndex = currentPaths.indexOf(path);
       const nextPaths = currentPaths.filter((openPath) => openPath !== path);
+      setLocalOpenPaths((current) => current.filter((openPath) => openPath !== path));
       setPreviewCache((current) => {
         const nextCache = { ...current };
         delete nextCache[path];
@@ -264,8 +301,7 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
       // Deliberate sync: add this file to the model's context (the file_manager
       // open set). No-op if already synced. The ONLY place an invoke belongs in
       // this surface — viewing/browsing never syncs.
-      const openPaths = new Set(openFilesRef.current.map((file) => file.path));
-      if (hasFileManagerOpenPath(openPaths, path)) return;
+      if (hasFileManagerOpenPath(contextOpenPathsRef.current, path)) return;
       await runUserAction(
         () => fileManagerControl.invoke("read", { path }),
         {
@@ -305,6 +341,7 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
     readingPaths,
     removeFileFromContext,
     selectOpenFile,
+    syncedPaths: contextOpenPaths,
     syncFileToContext,
     tree: treeResult?.tree ?? null,
     treeError,

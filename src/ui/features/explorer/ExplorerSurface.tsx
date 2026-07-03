@@ -36,10 +36,7 @@ export function ExplorerSurface({
     preferredScaffoldKey: "file_manager",
   });
   const { syncFileToContext, removeFileFromContext, openFiles, readingPaths } = explorer;
-  const syncedPaths = useMemo(
-    () => new Set(openFiles.map((f) => f.path)),
-    [openFiles],
-  );
+  const syncedPaths = explorer.syncedPaths;
   const [treeWidthPx, setTreeWidthPx] = useState(TREE_DEFAULT_WIDTH_PX);
   const [treeOpen, setTreeOpen] = useState(false);
   const bodyRef = useRef<HTMLDivElement>(null);

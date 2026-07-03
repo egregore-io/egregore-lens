@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { ChatMessage, ChatStreamRow, ToolCallChip } from "@/lib/types";
 import { buildChatContract, createUnavailableChatAddOns } from "@/ui/workbench/contracts";
 import { chatContractToViewModel } from "./chatContractAdapter";
+import { createStaticLensCopilotContract } from "../fixtures/staticContract";
 
 const message: ChatMessage & { kind: "message" } = {
   id: "m1",
@@ -169,5 +170,30 @@ describe("chatContractToViewModel", () => {
         attachments: [attachment],
       },
     ]);
+  });
+});
+
+describe("presentation-driven row derivation", () => {
+  it('presentation:"thread" derives channel_message for plain message rows only', () => {
+    const contract = createStaticLensCopilotContract();
+    contract.core.identity.presentation = "thread";
+    contract.core.transcript.rows = [
+      { id: "m1", kind: "message", role: "assistant", content: "hi",
+        timestamp: 1 },
+      { id: "m2", kind: "message", role: "user", content: "yo", timestamp: 2,
+        renderKind: "internal_thought" },
+    ] as typeof contract.core.transcript.rows;
+    const viewModel = chatContractToViewModel(contract);
+    expect(viewModel.rows[0]).toMatchObject({ renderKind: "channel_message" });
+    // explicit renderKind always wins over derivation
+    expect(viewModel.rows[1]).toMatchObject({ renderKind: "internal_thought" });
+  });
+
+  it("absent presentation leaves rows untouched (1:1 zero-regression)", () => {
+    const contract = createStaticLensCopilotContract();
+    const viewModel = chatContractToViewModel(contract);
+    expect(
+      viewModel.rows.every((row) => !("renderKind" in row) || !row.renderKind),
+    ).toBe(true);
   });
 });

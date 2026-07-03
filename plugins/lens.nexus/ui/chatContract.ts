@@ -28,16 +28,14 @@ export type NexusConversationRow = {
  * role stays layout-only. THREAD rows render as `channel_message` — the
  * Slack-style single-flow kind (Earl's direction: channels flow in one
  * thread, no user/assistant sides). SESSION rows keep the 1:1 bubbles. */
-export function toChatMessage(
-  row: NexusConversationRow,
-  mode: ConversationMode,
-): ChatMessage {
+export function toChatMessage(row: NexusConversationRow): ChatMessage {
   return {
     id: row.key,
     role: row.mine ? "user" : "assistant",
     content: row.body,
     timestamp: row.when,
-    renderKind: mode === "thread" ? "channel_message" : null,
+    // renderKind is DERIVED by the kernel from identity.presentation —
+    // plugins declare the mode once (liv's field), never hand-tag rows.
     metadata: {
       author: {
         id: row.sessionId ?? row.author,
@@ -65,7 +63,7 @@ export function buildNexusChatContract(options: {
   inFlight: boolean;
   onSubmit: (text: string) => Promise<void>;
 }): ChatContract {
-  const messages = options.rows.map((row) => toChatMessage(row, options.mode));
+  const messages = options.rows.map(toChatMessage);
   const rows: ChatStreamRow[] = messages.map((message) => ({
     ...message,
     kind: "message" as const,
@@ -75,6 +73,7 @@ export function buildNexusChatContract(options: {
       identity: {
         chatId: `nexus:${options.mode}:${options.target}`,
         scope: "primary",
+        presentation: options.mode === "thread" ? "thread" : "conversation",
         sessionId: `nexus:${options.target}`,
         surfaceId: `nexus-conversation:${options.target}`,
       },

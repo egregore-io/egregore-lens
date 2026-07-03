@@ -162,25 +162,35 @@ export function ProjectsRail({
           projects={rail.projects}
         />
       ) : (
-        <ProjectsRailSections
-          leading={inlineRailSections.map(({ extension, rail: contribution }) => {
-            const SectionRender = contribution.Render;
-            return (
-              <div
-                key={`inline:${extension.id}:${contribution.id}`}
-                className="lens-rail-nav"
-                data-rail-inline-section={contribution.id}
-              >
-                <SectionRender
-                  activePane={null as never}
-                  contribution={contribution}
-                  contract={null as never}
-                  extension={extension}
-                />
-                <Separator />
-              </div>
-            );
-          })}
+        <>
+          {/* Inline extension rail sections (e.g. nexus channels + agents) get
+              their OWN bounded region, independent from the project sections
+              below — so a long channel list never shoves the projects/sessions
+              column around. The host bounds the height; the extension owns its
+              internal scroll(s) (nexus scrolls threads + agents separately). */}
+          {inlineRailSections.length > 0 ? (
+            <div className="lens-rail-inline-region">
+              {inlineRailSections.map(({ extension, rail: contribution }) => {
+                const SectionRender = contribution.Render;
+                return (
+                  <div
+                    key={`inline:${extension.id}:${contribution.id}`}
+                    className="lens-rail-inline-host"
+                    data-rail-inline-section={contribution.id}
+                  >
+                    <SectionRender
+                      activePane={null as never}
+                      contribution={contribution}
+                      contract={null as never}
+                      extension={extension}
+                    />
+                  </div>
+                );
+              })}
+            </div>
+          ) : null}
+          <Separator />
+          <ProjectsRailSections
           activeAncestorIds={rail.activeAncestorIds}
           deletingSessionIds={rail.deletingSessionIds}
           generatingNameIds={rail.generatingNameIds}
@@ -229,6 +239,7 @@ export function ProjectsRail({
           shouldHighlightSession={rail.shouldHighlightSession}
           view={rail.view}
         />
+        </>
       )}
 
       <Separator />

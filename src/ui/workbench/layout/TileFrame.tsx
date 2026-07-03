@@ -75,7 +75,7 @@ export function TileFrame({
       onMouseDownCapture={handleMouseDownCapture}
     >
       <header className="lens-tile-frame-chrome">
-        {compactChrome ? (
+        {compactChrome || surface.ownsHeader ? (
           <span className="lens-tile-frame-title-spacer" aria-hidden="true" />
         ) : (
           <span className="lens-tile-frame-title" title={surface.title}>

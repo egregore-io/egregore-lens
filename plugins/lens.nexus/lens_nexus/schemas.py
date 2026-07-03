@@ -164,3 +164,8 @@ class NexusLoginArgs(_Camel):
 class NexusLoginResult(_Camel):
     ok: bool = True
     name: str
+
+
+class NexusCreateThreadArgs(_Camel):
+    name: str
+    members: list[str] | None = None

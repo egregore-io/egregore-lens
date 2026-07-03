@@ -81,6 +81,32 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+def _turn_content_from_send_args(body: SendArgs, session_id: str | None) -> Any:
+    """Return the runtime turn content, preserving PACT-native media parts."""
+    if not body.attachments:
+        return body.content
+    if not session_id:
+        raise RuntimeError("image attachments require a bound session_id")
+
+    from egregore.media import ImageContent
+
+    parts: list[Any] = [body.content] if body.content else []
+    for attachment in body.attachments:
+        media_kind = (attachment.media_kind or "image").lower()
+        if media_kind != "image":
+            raise RuntimeError(f"unsupported attachment media_kind: {attachment.media_kind!r}")
+        parts.append(
+            ImageContent.from_file(
+                attachment.path,
+                session_id=str(session_id),
+                store=True,
+                mime_type=attachment.mime_type,
+                label=attachment.label,
+            )
+        )
+    return parts
+
+
 class SessionsService(CommandService):
     name = "sessions"
 
@@ -140,6 +166,7 @@ class SessionsService(CommandService):
         # Reuse the cached agent (pact-backed across turns); build it from the active
         # profile on first send. egregore persists the agent's config as session state.
         agent = ensure_session_agent(session_id, self.store)
+        turn_content = _turn_content_from_send_args(body, session_id)
 
         emitter = EventEmitter(app_handle, channel=agui_channel(session_id))
         mode = _normalise_lens_send_mode(body.mode or "stream")
@@ -147,7 +174,7 @@ class SessionsService(CommandService):
         async def _drive() -> None:
             try:
                 await agent.turns.run(
-                    body.content,
+                    turn_content,
                     emitter.emit,
                     thread_id=str(session_id or task_id),
                     run_id=task_id,

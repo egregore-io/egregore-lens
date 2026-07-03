@@ -129,6 +129,12 @@ export async function initAgent(
 
 export type SendMode = "call" | "stream";
 export type StoredCallMode = SendMode | "acall" | "astream" | "events";
+export type ChatMediaAttachment = {
+  path: string;
+  media_kind: "image";
+  mime_type?: string | null;
+  label?: string | null;
+};
 
 export async function sendMessage(
   content: string,
@@ -136,6 +142,7 @@ export async function sendMessage(
   session_id?: string | null,
   navigation_epoch?: number,
   navigation_client_id?: string,
+  attachments: ChatMediaAttachment[] = [],
 ): Promise<SendStartResult> {
   return invokeBackend<SendStartResult>("send_message", {
     content,
@@ -143,6 +150,7 @@ export async function sendMessage(
     session_id: session_id ?? null,
     navigation_epoch: navigation_epoch ?? null,
     navigation_client_id: navigation_client_id ?? null,
+    ...(attachments.length > 0 ? { attachments } : {}),
   });
 }
 

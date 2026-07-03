@@ -8,7 +8,9 @@ import {
 } from "../transports/nativeBackend";
 import { nativeListen } from "../transports/nativeEvents";
 import {
+  getPathForFile,
   openNativePaneWindow,
+  pickImageFilePath,
   pickFolderPath,
   runNativeWindowCommand,
 } from "../transports/nativeDesktop";
@@ -183,6 +185,8 @@ export function createTauriPythonRuntime(): LensRuntimeContract {
     },
     windows: {
       pickFolderPath,
+      pickImageFilePath,
+      getPathForFile,
       runNativeWindowCommand,
       openNativePaneWindow,
     },

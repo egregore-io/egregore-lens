@@ -48,6 +48,8 @@ export function createTestRuntime(
     logs: unsupportedDomain("logs"),
     windows: {
       pickFolderPath: async () => undefined,
+      pickImageFilePath: async () => undefined,
+      getPathForFile: () => null,
       runNativeWindowCommand: async () => {},
       openNativePaneWindow: async () => {},
     },

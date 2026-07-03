@@ -213,6 +213,8 @@ export interface LensLogsRuntime {
 
 export interface LensWindowsRuntime {
   pickFolderPath(): Promise<string | null | undefined>;
+  pickImageFilePath(): Promise<string | null | undefined>;
+  getPathForFile(file: File): string | null;
   runNativeWindowCommand(command: LensNativeWindowCommand): Promise<void>;
   openNativePaneWindow(input: LensNativePaneWindowInput): Promise<void>;
 }

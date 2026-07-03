@@ -7,7 +7,7 @@ import type {
   RewindSnapshotMeta,
   SessionMeta,
 } from "@/runtime/types/sessions";
-import type { SendMode } from "@/runtime/types/chat";
+import type { ChatMediaAttachment, SendMode } from "@/runtime/types/chat";
 import type { SessionUiState } from "@/lib/sessionEvents";
 import type { ChatMessage, ChatStreamRow, ContextSnapshot, ToolCallChip } from "@/lib/types";
 import type {
@@ -91,7 +91,11 @@ export interface WorkspaceActions {
   // Default mode = workspace-level apiMode; explicit `mode` arg overrides.
   // While a turn is in flight, this enqueues onto the frontend `pending`
   // list — drained when the turn completes.
-  send: (text: string, mode?: SendMode) => Promise<void>;
+  send: (
+    text: string,
+    mode?: SendMode,
+    attachments?: ChatMediaAttachment[],
+  ) => Promise<void>;
   // Explicit power-user "send now": inject_message("now") routes through
   // RuntimeSession.impose, so an active tool loop sees the message at its
   // next safe yield and an idle session starts a turn.

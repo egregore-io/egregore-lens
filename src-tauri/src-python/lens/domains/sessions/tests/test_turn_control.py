@@ -4,11 +4,13 @@ Exercises the runtime_registry cache and that ``stop_send`` cancels the in-fligh
 task and clears it. No live agent needed.
 """
 import asyncio
+from pathlib import Path
+from typing import Any
 
 from lens.domains.sessions.service import SessionsService
 from lens.runtime.egregore_adapter import agent_factory
 from lens.runtime.egregore_adapter import runtime_registry as rr
-from lens.schemas import InjectMessageArgs, StopSendArgs
+from lens.schemas import InjectMessageArgs, MediaAttachment, SendArgs, StopSendArgs
 
 
 def _run(coro):
@@ -84,6 +86,107 @@ def test_stop_send_noop_when_idle(monkeypatch):
     svc = SessionsService()
     res = _run(svc.stop_send(StopSendArgs(session_id="idle", discard_started_turn=True), object()))
     assert res.stopped is False
+
+
+def test_send_message_maps_image_attachments_to_pact_content(monkeypatch, tmp_path: Path):
+    """SendArgs.attachments must ride the runtime turn as native PACT image content."""
+    from egregore.core.appspace.media import MediaRecord, MediaStore
+
+    monkeypatch.setattr(
+        "lens.domains.sessions.service.install_frontend_log_handler", lambda *a, **k: None
+    )
+    monkeypatch.setattr("lens.runtime.egregore_adapter.bus_relay.attach", lambda *a, **k: None)
+    rr.reset()
+
+    captured: dict[str, Any] = {}
+
+    class _Turns:
+        async def run(self, content, emit, **kwargs):
+            captured["content"] = content
+            captured["kwargs"] = kwargs
+
+    class _Agent:
+        turns = _Turns()
+
+    monkeypatch.setattr(
+        "lens.domains.sessions.agent_boot.ensure_session_agent",
+        lambda session_id, _store: _Agent(),
+    )
+
+    class _Emitter:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def emit(self, event):
+            captured.setdefault("events", []).append(event)
+
+    monkeypatch.setattr("lens.runtime.events.emitter.EventEmitter", _Emitter)
+
+    stored_path = tmp_path / "stored-image.png"
+    stored_path.write_bytes(b"stored")
+
+    class _Store:
+        def store_file(self, path, *, mime_type=None):
+            captured["stored"] = {"path": str(path), "mime_type": mime_type}
+            return MediaRecord(
+                schema="egregore.media.record.v1",
+                id="sha256:test-image",
+                appspace="egregore-lens",
+                session_id="s-media",
+                path=str(path),
+                stored_path=str(stored_path),
+                uri=stored_path.as_uri(),
+                mime_type=mime_type,
+                bytes=stored_path.stat().st_size,
+                sha256="test-image",
+                created_at="2026-07-03T00:00:00+00:00",
+            )
+
+    monkeypatch.setattr(
+        MediaStore,
+        "for_session",
+        classmethod(lambda cls, session_id, **kwargs: _Store()),
+    )
+
+    image_path = tmp_path / "chart.png"
+    image_path.write_bytes(b"\x89PNG\r\n\x1a\n")
+
+    async def _scenario():
+        svc = SessionsService()
+        result = await svc.send_message(
+            SendArgs(
+                session_id="s-media",
+                content="describe this image",
+                attachments=[
+                    MediaAttachment(
+                        path=str(image_path),
+                        media_kind="image",
+                        mime_type="image/png",
+                        label="chart",
+                    )
+                ],
+            ),
+            object(),
+        )
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        return result
+
+    result = _run(_scenario())
+
+    assert result.task_id
+    assert captured["stored"] == {"path": str(image_path), "mime_type": "image/png"}
+    content = captured["content"]
+    assert isinstance(content, list)
+    assert content[0] == "describe this image"
+    image_part = content[1]
+    assert getattr(image_part, "media_kind", None) == "image"
+    dumped = image_part.model_dump()
+    assert dumped["url"] == stored_path.as_uri()
+    assert dumped["mime_type"] == "image/png"
+    assert dumped["label"] == "chart"
+    assert dumped["external_refs"][0]["data"]["stored_path"] == str(stored_path)
+    assert captured["kwargs"]["session_id"] == "s-media"
 
 
 def test_inject_message_now_routes_to_runtime_impose_when_idle(monkeypatch):

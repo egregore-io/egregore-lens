@@ -121,6 +121,33 @@ class TestEnsureStarterProfile:
 
 
 # ---------------------------------------------------------------------------
+# multimodal test profile
+# ---------------------------------------------------------------------------
+
+
+class TestEnsureMultimodalVisionProfile:
+    def test_run_adds_qwen_vision_profile_to_existing_store(self, tmp_path: Path) -> None:
+        """Bootstrap keeps existing stores but adds the selectable vision test profile."""
+        store = _make_store(tmp_path)
+        _write_profile(store, "existing-abc", name="Existing")
+        bs = ProfileBootstrap(store)
+
+        bs.run()
+
+        data = store.read_profile("qwen36-plus-vision")
+        assert data is not None
+        assert data["name"] == "Qwen 3.6 Plus Vision"
+        assert data["provider"] == "opencode-go:qwen3.6-plus"
+        assert data["builtin"] is True
+        assert data["extra"]["origin"] == "user"
+        assert data["extra"]["capabilities"] == {
+            "multimodal": True,
+            "vision": True,
+        }
+        assert data["scaffold_configs"]["shell"]["tool_management"] == "managed"
+
+
+# ---------------------------------------------------------------------------
 # migrate_legacy_default
 # ---------------------------------------------------------------------------
 

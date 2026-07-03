@@ -236,6 +236,7 @@ export function pendingMessageToChatMessage(message: PendingMessage): ChatMessag
     timestamp: message.timestamp,
     metadata: {
       [EPHEMERAL_CHAT_MESSAGE_METADATA_KEY]: "pending_queue",
+      attachments: message.attachments ?? [],
     },
   };
 }

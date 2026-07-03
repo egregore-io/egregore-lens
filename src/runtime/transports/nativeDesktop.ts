@@ -21,6 +21,37 @@ export async function pickFolderPath(): Promise<string | null | undefined> {
   }
 }
 
+export async function pickImageFilePath(): Promise<string | null | undefined> {
+  if (typeof window === "undefined") return null;
+  if (!window.lensElectron?.pickImageFilePath) return undefined;
+  try {
+    const picked = await window.lensElectron.pickImageFilePath();
+    return picked?.trim() || null;
+  } catch (error) {
+    console.warn("[desktop] native image picker unavailable", error);
+    return undefined;
+  }
+}
+
+export function getPathForFile(file: File): string | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const electronPath = window.lensElectron?.getPathForFile?.(file);
+    if (electronPath?.trim()) return electronPath.trim();
+  } catch (error) {
+    console.warn("[desktop] file path extraction unavailable", error);
+  }
+  if (import.meta.env.DEV) {
+    const testOverrides = (window as typeof window & {
+      __lensAttachmentPathByName?: Record<string, string>;
+    }).__lensAttachmentPathByName;
+    const testPath = testOverrides?.[file.name];
+    if (testPath?.trim()) return testPath.trim();
+  }
+  const legacyPath = (file as File & { path?: string }).path;
+  return legacyPath?.trim() || null;
+}
+
 export async function runNativeWindowCommand(
   command: LensNativeWindowCommand,
 ): Promise<void> {

@@ -1,6 +1,6 @@
 // @ts-nocheck
 import { useCallback, useEffect } from "react";
-import type { SendMode } from "@/runtime/types/chat";
+import type { ChatMediaAttachment, SendMode } from "@/runtime/types/chat";
 import { pendingUserMessageId } from "./chat";
 import { armActiveTurn, loadOrInitSessionForTurn } from "./lifecycle";
 import { rememberActiveSessionId } from "./session";
@@ -119,6 +119,7 @@ export function useSessionTurnActions(deps: Deps) {
     async (
       text: string,
       mode?: SendMode,
+      attachments: ChatMediaAttachment[] = [],
       optimisticOptions: { id?: string; timestamp?: number } = {},
     ) => {
       if (rejectReadonlyBranchMutation("dispatch")) return;
@@ -132,6 +133,7 @@ export function useSessionTurnActions(deps: Deps) {
         messageCount: turnBaseMessageCount,
         mode: turnMode,
         activeProfile: activeProfile?.profile_id ?? null,
+        attachmentCount: attachments.length,
       });
       logInteraction("chat", "send:dispatch:start", {
         targetSessionId,
@@ -140,6 +142,7 @@ export function useSessionTurnActions(deps: Deps) {
         mode: turnMode,
         activeProfile: activeProfile?.profile_id ?? null,
         textLen: text.length,
+        attachmentCount: attachments.length,
       });
       clearBackgroundHydrationTimer();
       clearStreaming();
@@ -341,6 +344,7 @@ export function useSessionTurnActions(deps: Deps) {
           sessionId: sessionIdRef.current,
           mode: turnMode,
           text,
+          attachmentCount: attachments.length,
           navigationEpoch: navigationEpochRef.current,
           navigationClientId: navigationClientIdRef.current,
         }, { corr: sessionIdRef.current ?? undefined });
@@ -350,6 +354,7 @@ export function useSessionTurnActions(deps: Deps) {
           sessionIdRef.current,
           navigationEpochRef.current,
           navigationClientIdRef.current,
+          attachments,
         );
         logData("send", "recv", {
           sessionId: sessionIdRef.current,
@@ -416,7 +421,11 @@ export function useSessionTurnActions(deps: Deps) {
   );
 
   const send = useCallback(
-    async (text: string, mode?: SendMode) => {
+    async (
+      text: string,
+      mode?: SendMode,
+      attachments: ChatMediaAttachment[] = [],
+    ) => {
       if (rejectReadonlyBranchMutation("send")) return;
       if (inFlight) {
         traceWorkspace("send:queued-while-in-flight", {
@@ -430,6 +439,7 @@ export function useSessionTurnActions(deps: Deps) {
         logData("send", "gate", {
           sessionId: sessionIdRef.current,
           text,
+          attachmentCount: attachments.length,
           reason: "in-flight (turn/tool-call running)",
           queueDepth: pendingRef.current.length + 1,
         }, { corr: sessionIdRef.current ?? undefined });
@@ -439,6 +449,7 @@ export function useSessionTurnActions(deps: Deps) {
         const queued: PendingMessage = {
           id: crypto.randomUUID(),
           content: text,
+          attachments,
           timestamp: Date.now(),
         };
         setPending((prev) => {
@@ -452,7 +463,7 @@ export function useSessionTurnActions(deps: Deps) {
         sessionId: sessionIdRef.current,
         mounted: mountedRef.current,
       });
-      await dispatch(text, mode);
+      await dispatch(text, mode, attachments);
     },
     [inFlight, dispatch, rejectReadonlyBranchMutation],
   );
@@ -646,6 +657,7 @@ export function useSessionTurnActions(deps: Deps) {
     logData("send", "hydrate", {
       sessionId: sessionIdRef.current,
       text: head.content,
+      attachmentCount: head.attachments?.length ?? 0,
       waitedMs: Date.now() - head.timestamp,
       remainingInQueue: pendingRef.current.length - 1,
     }, { corr: sessionIdRef.current ?? undefined });
@@ -657,7 +669,7 @@ export function useSessionTurnActions(deps: Deps) {
       pendingRef.current = next;
       return next;
     });
-    void dispatch(head.content, undefined, {
+    void dispatch(head.content, undefined, head.attachments ?? [], {
       id: pendingUserMessageId(head.id),
       timestamp: head.timestamp,
     });

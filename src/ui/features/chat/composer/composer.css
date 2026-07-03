@@ -121,6 +121,62 @@
     gap: calc(var(--lens-space-1) * 1.5);
   }
 
+  .lens-composer-attachments {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--lens-space-1);
+    padding: var(--lens-space-1) calc(var(--lens-space-1) * 1.5);
+  }
+
+  .lens-composer-file-input {
+    display: none;
+  }
+
+  .lens-composer-attachment-chip {
+    display: inline-flex;
+    max-width: min(280px, 100%);
+    height: var(--lens-space-7);
+    align-items: center;
+    gap: var(--lens-space-1);
+    border: var(--lens-border-width) solid var(--lens-border-subtle);
+    border-radius: calc(var(--lens-radius-md) - 2px);
+    background: var(--lens-bg-hover);
+    padding: 2px var(--lens-space-1);
+    color: var(--lens-text-secondary);
+    font-size: var(--lens-text-xs);
+  }
+
+  .lens-composer-attachment-thumb {
+    width: var(--lens-space-5);
+    height: var(--lens-space-5);
+    flex: 0 0 auto;
+    border-radius: calc(var(--lens-radius-md) - 4px);
+    object-fit: cover;
+  }
+
+  .lens-composer-attachment-label {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .lens-composer-attachment-remove {
+    display: inline-flex;
+    width: var(--lens-space-5);
+    height: var(--lens-space-5);
+    flex: 0 0 auto;
+    align-items: center;
+    justify-content: center;
+    border-radius: calc(var(--lens-radius-md) - 4px);
+    color: var(--lens-text-muted);
+  }
+
+  .lens-composer-attachment-remove:hover {
+    background: var(--lens-bg-secondary);
+    color: var(--lens-text-primary);
+  }
+
   .lens-composer-send-slot {
     margin-left: var(--lens-space-1);
   }
@@ -158,6 +214,33 @@
 
   .lens-composer-effort-menu {
     min-width: 208px;
+  }
+
+  .lens-composer-attach-menu {
+    min-width: 220px;
+  }
+
+  .lens-composer-menu-icon {
+    width: var(--lens-space-3);
+    height: var(--lens-space-3);
+    flex: 0 0 auto;
+    color: var(--lens-text-muted);
+  }
+
+  .lens-composer-menu-copy {
+    display: inline-flex;
+    min-width: 0;
+    flex-direction: column;
+    gap: 1px;
+  }
+
+  .lens-composer-menu-copy span:first-child {
+    color: var(--lens-text-primary);
+  }
+
+  .lens-composer-menu-copy span:last-child {
+    color: var(--lens-text-muted);
+    font-size: var(--lens-text-tiny);
   }
 
   .lens-composer-model-menu {

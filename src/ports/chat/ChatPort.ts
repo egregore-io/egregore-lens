@@ -29,6 +29,7 @@ export type OverseerRuntimeStatus = {
 export type PendingMessage = {
   id: string;
   content: string;
+  attachments?: ChatMediaAttachment[];
   timestamp: number;
 };
 
@@ -70,8 +71,16 @@ export type ChatSessionStatus =
   | "error";
 
 export type ChatInput = {
+  attachments?: ChatMediaAttachment[];
   mode?: SendMode;
   text: string;
+};
+
+export type ChatMediaAttachment = {
+  path: string;
+  media_kind: "image";
+  mime_type?: string | null;
+  label?: string | null;
 };
 
 export type ModelSelection = {

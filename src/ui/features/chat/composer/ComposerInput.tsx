@@ -1,15 +1,20 @@
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import {
+  AtSign,
   ArrowUp,
   Brain,
   ChevronDown,
   Glasses,
+  Hash,
+  Image as ImageIcon,
   Mic,
   Paperclip,
   Plus,
   Search,
+  Slash,
   Square,
   Wrench,
+  X,
 } from "lucide-react";
 import {
   Button,
@@ -35,8 +40,10 @@ import type { ProviderGroup } from "@/lib/types";
 import { buildModelSearchIndex, selectModels } from "./modelPickerFilter";
 import { useProviderPort } from "@/stores/ai/providers";
 import { useChatPort } from "@/stores/session/sessions";
-import { fireUserAction } from "@/stores/userActions";
-import type { ReasoningEffort } from "@/ports";
+import { fireUserAction, surfaceUserActionError } from "@/stores/userActions";
+import { useLensRuntime } from "@/runtime";
+import type { ChatPort, ReasoningEffort } from "@/ports";
+import type { ChatMediaAttachment } from "@/runtime/types/chat";
 
 // Shared composer body. Two presentations:
 //   - default: stacked — multi-line textarea + chrome row underneath. Used
@@ -44,12 +51,17 @@ import type { ReasoningEffort } from "@/ports";
   //   - slim:    single-row pill — + | input | model · mic · send. Used by
   //     the floating chat overlay where vertical space is precious.
 
+type ComposerAttachment = ChatMediaAttachment & {
+  id: string;
+  previewUrl?: string | null;
+};
+
 // §8 (catalog plan): resolve the active model's attachment capability from the
 // catalog so the composer can react to it. null = unknown (no model / not loaded).
 function useActiveModelAttachment(): boolean | null {
   const chat = useChatPort();
   const providerPort = useProviderPort();
-  const ref = chat.activeProfile?.bundle.provider ?? null;
+  const ref = activeProviderFromChat(chat);
   const [accepts, setAccepts] = useState<boolean | null>(null);
   useEffect(() => {
     if (!ref) {
@@ -96,18 +108,18 @@ export function ComposerInput({
   submitLabel?: string;
 }) {
   const chat = useChatPort();
+  const runtime = useLensRuntime();
   const { inFlight, ready } = chat;
   const modelAcceptsAttachments = useActiveModelAttachment();
-  // §8: the attach affordance reflects the model's input modalities. It's still
-  // gated behind "coming soon", but models without image/file input say why.
-  const attachTitle =
-    modelAcceptsAttachments === false
-      ? "This model doesn't accept attachments"
-      : "Attach (coming soon)";
+  const canAttachImages = modelAcceptsAttachments === true;
+  const attachTitle = "Add content";
   const controlled = value !== undefined;
   const [internalDraft, setInternalDraft] = useState("");
+  const [attachments, setAttachments] = useState<ComposerAttachment[]>([]);
+  const attachmentsRef = useRef<ComposerAttachment[]>([]);
   const draft = controlled ? value : internalDraft;
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const setDraft = useCallback(
     (next: string) => {
       if (!controlled) setInternalDraft(next);
@@ -150,27 +162,114 @@ export function ComposerInput({
     };
   }, []);
 
+  useEffect(() => {
+    attachmentsRef.current = attachments;
+  }, [attachments]);
+
+  useEffect(() => {
+    return () => {
+      attachmentsRef.current.forEach(revokeAttachmentPreview);
+      attachmentsRef.current = [];
+    };
+  }, []);
+
+  const handlePickImage = useCallback(() => {
+    fileInputRef.current?.click();
+  }, []);
+
+  const handleImageFileSelected = useCallback(
+    (file: File | null) => {
+      if (!file) return;
+      if (!canAttachImages) {
+        surfaceUnsupportedImageAttachment();
+        return;
+      }
+      const path = runtime.windows.getPathForFile(file);
+      if (!path) {
+        surfaceUserActionError(new Error("Could not resolve local file path."), {
+          action: "attachment.pick",
+          area: "composer",
+          message: "Could not attach image.",
+        });
+        return;
+      }
+      const attachment = composerAttachmentFromPath(path, file);
+      setAttachments((current) => [...current, attachment]);
+      window.requestAnimationFrame(() => textareaRef.current?.focus());
+    },
+    [canAttachImages, runtime.windows],
+  );
+
+  const insertComposerToken = useCallback(
+    (token: "@" | "#" | "/") => {
+      const textarea = textareaRef.current;
+      const current = draft;
+      const start = textarea?.selectionStart ?? current.length;
+      const end = textarea?.selectionEnd ?? start;
+      const before = current.slice(0, start);
+      const after = current.slice(end);
+      const needsLeadingSpace = before.length > 0 && !/\s$/.test(before);
+      const needsTrailingSpace = after.length > 0 && !/^\s/.test(after);
+      const inserted = `${needsLeadingSpace ? " " : ""}${token}${
+        needsTrailingSpace ? " " : ""
+      }`;
+      const next = `${before}${inserted}${after}`;
+      const cursor = before.length + inserted.length;
+      setDraft(next);
+      window.requestAnimationFrame(() => {
+        const target = textareaRef.current;
+        if (!target) return;
+        target.focus();
+        target.setSelectionRange(cursor, cursor);
+      });
+    },
+    [draft, setDraft],
+  );
+
+  const removeAttachment = useCallback((id: string) => {
+    setAttachments((current) => {
+      const removed = current.find((item) => item.id === id);
+      if (removed) revokeAttachmentPreview(removed);
+      return current.filter((item) => item.id !== id);
+    });
+  }, []);
+
   const submit = async () => {
     const text = draft.trim();
+    const outgoingAttachments = attachments.map(stripComposerAttachment);
     traceComposer("submit", {
       hasText: Boolean(text),
+      attachmentCount: outgoingAttachments.length,
       inFlight,
       ready,
       customSubmit: Boolean(onSubmit),
     });
     if (disabled) return;
+    if (outgoingAttachments.length > 0 && !canAttachImages) {
+      setAttachments([]);
+      attachments.forEach(revokeAttachmentPreview);
+      surfaceUnsupportedImageAttachment();
+      return;
+    }
     if (onSubmit) {
       if (!text) return;
       setDraft("");
       await onSubmit(text);
       return;
     }
-    if (!text) {
+    if (!text && outgoingAttachments.length === 0) {
       await chat.sendQueuedMessages();
       return;
     }
     setDraft("");
-    await chat.sendMessage({ text });
+    setAttachments([]);
+    attachments.forEach(revokeAttachmentPreview);
+    await chat.sendMessage({
+      text,
+      ...(outgoingAttachments.length > 0
+        ? { attachments: outgoingAttachments }
+        : {}),
+    });
   };
 
   const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -183,7 +282,41 @@ export function ComposerInput({
   const ph =
     placeholder ??
     (inFlight ? "Type to queue for after current turn…" : "Message Lens…");
-  const submitDisabled = disabled || (onSubmit ? !draft.trim() : !ready || !draft.trim());
+  const hasAttachments = attachments.length > 0;
+  const submitDisabled =
+    disabled ||
+    (onSubmit
+      ? !draft.trim()
+      : !ready || (!draft.trim() && !hasAttachments));
+
+  const attachMenu = (
+    <AttachmentMenu
+      modelAcceptsAttachments={modelAcceptsAttachments}
+      onInsertToken={insertComposerToken}
+      onPickImage={handlePickImage}
+      title={attachTitle}
+    />
+  );
+
+  const imageFileInput = (
+    <input
+      ref={fileInputRef}
+      aria-label="Choose image attachment"
+      accept="image/*"
+      className="lens-composer-file-input"
+      onChange={(event) => {
+        const file = event.currentTarget.files?.[0] ?? null;
+        event.currentTarget.value = "";
+        handleImageFileSelected(file);
+      }}
+      type="file"
+    />
+  );
+
+  const attachmentPreview =
+    attachments.length > 0 ? (
+      <AttachmentPreview attachments={attachments} onRemove={removeAttachment} />
+    ) : null;
 
   const sendButton = !onSubmit && inFlight ? (
     <IconButton
@@ -214,35 +347,38 @@ export function ComposerInput({
 
   if (slim) {
     return (
-      <div className="lens-composer-slim-row u-row">
-        <ChromeChip title={attachTitle} disabled iconOnly>
-          <Plus className="lens-composer-icon" />
-        </ChromeChip>
-        <Textarea
-          ref={textareaRef}
-          rows={1}
-          value={draft}
-          onChange={(e) => setDraft(e.target.value)}
-          onKeyDown={onKey}
-          placeholder={ph}
-          disabled={disabled}
-          className="lens-composer-slim-input"
-        />
-        <ModelChip />
-        <ReasoningEffortSelect />
-        <ChromeChip title="Visualize (coming soon)" disabled iconOnly>
-          <Glasses className="lens-composer-icon" />
-        </ChromeChip>
-        <ChromeChip title="Voice (coming soon)" disabled iconOnly>
-          <Mic className="lens-composer-icon" />
-        </ChromeChip>
-        {sendButton}
-      </div>
+      <>
+        {imageFileInput}
+        {attachmentPreview}
+        <div className="lens-composer-slim-row u-row">
+          {attachMenu}
+          <Textarea
+            ref={textareaRef}
+            rows={1}
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            onKeyDown={onKey}
+            placeholder={ph}
+            disabled={disabled}
+            className="lens-composer-slim-input"
+          />
+          <ModelChip />
+          <ReasoningEffortSelect />
+          <ChromeChip title="Visualize (coming soon)" disabled iconOnly>
+            <Glasses className="lens-composer-icon" />
+          </ChromeChip>
+          <ChromeChip title="Voice (coming soon)" disabled iconOnly>
+            <Mic className="lens-composer-icon" />
+          </ChromeChip>
+          {sendButton}
+        </div>
+      </>
     );
   }
 
   return (
     <>
+      {imageFileInput}
       <Textarea
         ref={textareaRef}
         rows={2}
@@ -253,10 +389,9 @@ export function ComposerInput({
         disabled={disabled}
         className="lens-composer-input"
       />
+      {attachmentPreview}
       <div className="lens-composer-chrome u-row">
-        <ChromeChip title={attachTitle} disabled iconOnly>
-          +
-        </ChromeChip>
+        {attachMenu}
         <ModelChip />
         <div className="u-flex-1" />
         <UsageRing />
@@ -304,6 +439,182 @@ function ChromeChip({
   );
 }
 
+function AttachmentMenu({
+  modelAcceptsAttachments,
+  onInsertToken,
+  onPickImage,
+  title,
+}: {
+  modelAcceptsAttachments: boolean | null;
+  onInsertToken: (token: "@" | "#" | "/") => void;
+  onPickImage: () => void | Promise<void>;
+  title: string;
+}) {
+  const attachmentNote =
+    modelAcceptsAttachments === false
+      ? "This model doesn't support images"
+      : modelAcceptsAttachments === null
+        ? "Attachment support unknown"
+        : "Image files";
+
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button
+          type="button"
+          title={title}
+          aria-label="Add content"
+          variant="ghost"
+          size="icon-sm"
+          className="lens-composer-control lens-composer-chip"
+          data-icon-only="true"
+        >
+          <Plus className="lens-composer-icon" />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start" className="lens-composer-attach-menu">
+        <DropdownMenuLabel>Insert into message</DropdownMenuLabel>
+        <DropdownMenuItem
+          aria-label="Add attachment"
+          onSelect={() => {
+            void onPickImage();
+          }}
+        >
+          <ImageIcon className="lens-composer-menu-icon" />
+          <span className="lens-composer-menu-copy">
+            <span>Add attachment</span>
+            <span>{attachmentNote}</span>
+          </span>
+        </DropdownMenuItem>
+        <DropdownMenuSeparator />
+        <DropdownMenuItem onSelect={() => onInsertToken("@")}>
+          <AtSign className="lens-composer-menu-icon" />
+          <span>Insert @ mention</span>
+        </DropdownMenuItem>
+        <DropdownMenuItem onSelect={() => onInsertToken("#")}>
+          <Hash className="lens-composer-menu-icon" />
+          <span>Insert # session</span>
+        </DropdownMenuItem>
+        <DropdownMenuItem onSelect={() => onInsertToken("/")}>
+          <Slash className="lens-composer-menu-icon" />
+          <span>Insert / command</span>
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+function AttachmentPreview({
+  attachments,
+  onRemove,
+}: {
+  attachments: ComposerAttachment[];
+  onRemove: (id: string) => void;
+}) {
+  return (
+    <div className="lens-composer-attachments" aria-label="Attached images">
+      {attachments.map((attachment) => (
+        <span className="lens-composer-attachment-chip" key={attachment.id}>
+          {attachment.previewUrl ? (
+            <img
+              alt=""
+              className="lens-composer-attachment-thumb"
+              src={attachment.previewUrl}
+            />
+          ) : (
+            <ImageIcon className="lens-composer-icon-sm" />
+          )}
+          <span className="lens-composer-attachment-label">
+            {attachment.label ?? attachment.path}
+          </span>
+          <button
+            aria-label={`Remove ${attachment.label ?? attachment.path}`}
+            className="lens-composer-attachment-remove"
+            onClick={() => onRemove(attachment.id)}
+            title="Remove attachment"
+            type="button"
+          >
+            <X className="lens-composer-icon-sm" />
+          </button>
+        </span>
+      ))}
+    </div>
+  );
+}
+
+function composerAttachmentFromPath(path: string, file?: File): ComposerAttachment {
+  const label = fileNameFromPath(path);
+  return {
+    id: `attachment-${crypto.randomUUID()}`,
+    label,
+    media_kind: "image",
+    mime_type: file?.type || imageMimeTypeFromPath(path),
+    path,
+    previewUrl: previewUrlFromFile(file),
+  };
+}
+
+function stripComposerAttachment(
+  attachment: ComposerAttachment,
+): ChatMediaAttachment {
+  return {
+    label: attachment.label,
+    media_kind: "image",
+    mime_type: attachment.mime_type,
+    path: attachment.path,
+  };
+}
+
+function fileNameFromPath(path: string): string {
+  const normalized = path.replace(/\\/g, "/");
+  return normalized.split("/").filter(Boolean).pop() ?? path;
+}
+
+function imageMimeTypeFromPath(path: string): string | null {
+  const ext = fileNameFromPath(path).split(".").pop()?.toLowerCase();
+  if (!ext) return null;
+  if (ext === "jpg" || ext === "jpeg") return "image/jpeg";
+  if (ext === "png") return "image/png";
+  if (ext === "webp") return "image/webp";
+  if (ext === "gif") return "image/gif";
+  if (ext === "bmp") return "image/bmp";
+  if (ext === "avif") return "image/avif";
+  return null;
+}
+
+function previewUrlFromFile(file?: File): string | null {
+  if (!file || typeof URL === "undefined" || !URL.createObjectURL) return null;
+  try {
+    return URL.createObjectURL(file);
+  } catch {
+    return null;
+  }
+}
+
+function revokeAttachmentPreview(attachment: ComposerAttachment): void {
+  const url = attachment.previewUrl;
+  if (!url?.startsWith("blob:")) return;
+  try {
+    URL.revokeObjectURL(url);
+  } catch {
+    // Preview cleanup should never block send/remove.
+  }
+}
+
+function surfaceUnsupportedImageAttachment(): void {
+  surfaceUserActionError(new Error(""), {
+    action: "attachment.unsupported",
+    area: "composer",
+    message: "This model doesn't support images",
+  });
+}
+
+function activeProviderFromChat(
+  chat: Pick<ChatPort, "activeModel" | "activeProfile">,
+): string | null {
+  return chat.activeModel?.provider ?? chat.activeProfile?.bundle.provider ?? null;
+}
+
 // At most this many model rows render at once. The models.dev catalog is ~5k
 // offerings across ~150 providers; mounting them all in a Radix menu (no
 // virtualization) is what made picker search janky. Users narrow by typing.
@@ -316,7 +627,7 @@ function ModelChip() {
   const providerPort = useProviderPort();
   const { activeModel, activeProfile, inFlight } = chat;
   // Session-local model (Zustand cache) wins; falls back to the profile's model.
-  const provider = activeModel?.provider ?? activeProfile?.bundle.provider ?? null;
+  const provider = activeProviderFromChat({ activeModel, activeProfile });
   const reasoningEffort = activeModel?.reasoningEffort ?? "auto";
   const label = provider ? formatModelLabel(provider) : "—";
   const [groups, setGroups] = useState<ProviderGroup[]>([]);

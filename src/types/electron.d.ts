@@ -16,6 +16,8 @@ declare global {
       }): Promise<void>;
       windowCommand(command: "minimize" | "maximize" | "close"): Promise<void>;
       pickFolderPath(): Promise<string | null>;
+      pickImageFilePath(): Promise<string | null>;
+      getPathForFile(file: File): string;
       convertFileSrc(filePath: string): string;
     };
   }

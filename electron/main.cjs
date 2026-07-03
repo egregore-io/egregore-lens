@@ -256,6 +256,22 @@ ipcMain.handle("lens:pick-folder-path", async (event) => {
   return result.filePaths[0] || null;
 });
 
+ipcMain.handle("lens:pick-image-file-path", async (event) => {
+  const win = BrowserWindow.fromWebContents(event.sender);
+  const result = await dialog.showOpenDialog(win ?? undefined, {
+    title: "Choose image",
+    properties: ["openFile"],
+    filters: [
+      {
+        name: "Images",
+        extensions: ["png", "jpg", "jpeg", "webp", "gif", "bmp", "avif"],
+      },
+    ],
+  });
+  if (result.canceled || result.filePaths.length === 0) return null;
+  return result.filePaths[0] || null;
+});
+
 app.whenReady().then(() => {
   bridge.start();
   createWindow();

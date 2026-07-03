@@ -24,6 +24,13 @@ from lens.domains.scaffolds.registry import _public_registry_scaffold_ids
 logger = logging.getLogger(__name__)
 
 MANAGED_SHELL_CONFIG = {"tool_management": "managed"}
+QWEN_VISION_PROFILE_ID = "qwen36-plus-vision"
+QWEN_VISION_PROFILE_NAME = "Qwen 3.6 Plus Vision"
+QWEN_VISION_PROVIDER = "opencode-go:qwen3.6-plus"
+QWEN_VISION_CAPABILITIES = {
+    "multimodal": True,
+    "vision": True,
+}
 
 
 def _managed_shell_scaffold_configs() -> dict:
@@ -91,6 +98,29 @@ class ProfileBootstrap:
             "updated_at": now,
         }
 
+    def _make_qwen_vision_bundle(self) -> dict:
+        """Return the built-in multimodal profile used for image-path validation."""
+        now = int(time.time() * 1000)
+        return {
+            "id": QWEN_VISION_PROFILE_ID,
+            "name": QWEN_VISION_PROFILE_NAME,
+            "provider": QWEN_VISION_PROVIDER,
+            "instructions": DEFAULT_INSTRUCTIONS_FALLBACK,
+            "scaffolds": _public_registry_scaffold_ids(),
+            "scaffold_configs": _managed_shell_scaffold_configs(),
+            "scaffold_profile_id": DEFAULT_SCAFFOLD_PROFILE_ID,
+            "call_mode": "stream",
+            "agent_settings": {},
+            "builtin": True,
+            "extra": {
+                "org": "egregore-lens.v1",
+                "origin": "user",
+                "capabilities": dict(QWEN_VISION_CAPABILITIES),
+            },
+            "created_at": now,
+            "updated_at": now,
+        }
+
     def ensure_starter_profile(self) -> None:
         """Seed ONE real starter profile when the profile store is empty.
 
@@ -107,6 +137,13 @@ class ProfileBootstrap:
         state["active_profile_id"] = new_id
         self.store.write_state(state)
         logger.info("[profile] bootstrapped starter profile id=%s", new_id)
+
+    def ensure_multimodal_test_profile(self) -> None:
+        """Seed the selectable vision-capable opencode-go profile for E2E checks."""
+        if self.store.read_profile(QWEN_VISION_PROFILE_ID) is not None:
+            return
+        self.store.write_profile(QWEN_VISION_PROFILE_ID, self._make_qwen_vision_bundle())
+        logger.info("[profile] bootstrapped multimodal test profile id=%s", QWEN_VISION_PROFILE_ID)
 
     # ------------------------------------------------------------------
     # One-time migration: eliminate the legacy ``profiles/default/`` dir
@@ -393,6 +430,7 @@ class ProfileBootstrap:
         self.ensure_starter_profile()
         # Scaffold/heal steps are kept as-is; they no-op when default is gone.
         self.ensure_default_scaffold_profile()
+        self.ensure_multimodal_test_profile()
         self.heal_shell_tool_management()
         self.heal_default_profile_scaffolds()
         self.recover_session_data_into_default()

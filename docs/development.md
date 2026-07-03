@@ -118,6 +118,13 @@ chosen `scope`, `session_id`, and `source`.
 - Route state updates through the narrow store/port owner under `src/stores/*`
   and expose feature-facing contracts from `src/ports/*`.
 - Keep event routing keyed by `session_id` and `task_id` instead of the visible tab.
+- Use `invokeBackendWithDevFallback` for frontend runtime calls that intentionally
+  have Vite/dev JSON fallbacks. Put the canonical backend wire in `command`, set
+  `timeoutMs`/`label` there, and pass the `devJsonFallback` callback through
+  `fallback`. Use `fallbackPolicy: "always"` only for dev-friendly list/event
+  reads where fallback after a backend error is acceptable. Use the default
+  `fallbackPolicy: "onlyWithoutBackend"` for profile/workspace paths where a
+  real backend error must surface instead of being hidden by fixture JSON.
 
 ### Python Command Surface
 
@@ -125,6 +132,48 @@ chosen `scope`, `session_id`, and `source`.
 - Implement behavior in the appropriate `src-tauri/src-python/lens/bridge_parts/*.py` shard.
 - Register command wrappers in `src-tauri/src-python/lens/commands/*.py`.
 - Keep long-running work in background tasks so pytauri can continue serving IPC.
+
+### CommandService Preflight
+
+`CommandService` owns command-entry preflight. Any command wrapper that receives
+`app_handle` attaches the frontend log bridge before invoking the domain method,
+so buffered Python logs reach the renderer from the first command onward.
+
+Do not import or call `install_frontend_log_handler(app_handle)` inside domain
+commands. Compose new commands through `CommandService` + `@register_command`;
+forking the preflight in individual services recreates the duplication that the
+command wrapper is meant to prevent. The guard lives in
+`src-tauri/src-python/lens/runtime/tests/test_command_registry.py`.
+
+### Session Metadata Store
+
+`SessionMetaStore` owns all production access to `sessions/<id>/meta.json`.
+Use `lens.session_meta.SessionMetaStore` for path resolution, optional/strict
+reads, writes, and read-modify-write updates. Do not hand-roll
+`json.loads(meta_path.read_text())` or `meta_path.write_text(json.dumps(...))`
+in domain, runtime, or projection code.
+
+Pick the root that the caller already owns. If a test or module patches a
+module-local `SESSIONS_ROOT`, construct `SessionMetaStore(SESSIONS_ROOT)` at the
+call site so the test stays isolated. Use `read_optional`/`read_safe` for
+best-effort UI projection paths, `read_strict` for resume paths that must fail
+on missing or invalid metadata, and `update(..., touch_updated_at=True)` for
+metadata overlays that must preserve unknown fields.
+
+### JSON Document Store
+
+`json_document_store` owns object-JSON sidecar reads/writes for project and
+profile documents. Use `lens.json_document_store.read_object` and
+`write_object` for files like dashboard layouts, plan comment sidecars, git
+baseline refs, profile JSON, scaffold profile JSON, and Lens profile state.
+
+Keep raw `json.loads(path.read_text())` and
+`path.write_text(json.dumps(...))` out of object sidecar code. Use
+`malformed_policy="default"` when a malformed file should behave like an empty
+document, `malformed_policy="none"` when the caller should treat malformed data
+as missing, and `malformed_policy="raise"` only for strict paths. Pass
+formatting options to `write_object` when an existing file intentionally uses
+compact JSON; otherwise use the default sorted, newline-terminated object JSON.
 
 ### Scaffolds
 

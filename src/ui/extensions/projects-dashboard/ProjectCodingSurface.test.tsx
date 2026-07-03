@@ -1,10 +1,17 @@
 // @vitest-environment jsdom
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import React from "react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const { mockInvokeScaffold, mockSurfaceUserActionError } = vi.hoisted(() => ({
+const {
+  mockFocusSession,
+  mockInvokeScaffold,
+  mockOpenSurface,
+  mockSurfaceUserActionError,
+} = vi.hoisted(() => ({
+  mockFocusSession: vi.fn(),
   mockInvokeScaffold: vi.fn(),
+  mockOpenSurface: vi.fn(),
   mockSurfaceUserActionError: vi.fn(),
 }));
 
@@ -56,6 +63,7 @@ vi.mock("@/ui/extensions/host", () => ({
     truncated: false,
   })),
   writeProjectDoc: vi.fn(async () => null),
+  useOpenExtensionSurface: () => vi.fn(),
 }));
 
 import { ProjectCodingSurface } from "./ProjectCodingSurface";
@@ -69,7 +77,7 @@ function codingContract() {
       session: {
         available: true,
         activeSessionMeta: null,
-        focusSession: vi.fn(),
+        focusSession: mockFocusSession,
         sessionId: "s1",
       },
       scaffold: {
@@ -97,14 +105,21 @@ function codingContract() {
         invokeScaffold: mockInvokeScaffold,
       },
       workspace: { available: false },
+      layout: { available: true, openSurface: mockOpenSurface },
     },
     bus: { publish: vi.fn(), subscribe: vi.fn(() => vi.fn()) },
   };
 }
 
 describe("ProjectCodingSurface", () => {
+  afterEach(() => {
+    cleanup();
+  });
+
   beforeEach(() => {
+    mockFocusSession.mockReset();
     mockInvokeScaffold.mockReset();
+    mockOpenSurface.mockReset();
     mockSurfaceUserActionError.mockReset();
     mockInvokeScaffold.mockImplementation(({ operation }) =>
       operation === "close"
@@ -145,5 +160,59 @@ describe("ProjectCodingSurface", () => {
         }),
       ),
     );
+  });
+
+  it("offers an actionable Project Wiki path when no editable plan exists", async () => {
+    render(
+      <ProjectCodingSurface
+        chat={null}
+        contract={codingContract() as any}
+        extension={{ id: "lens.projects" } as any}
+        pane={{ params: { projectId: "p1", sessionId: "s1" } } as any}
+        surface={{ id: "project-coding" } as any}
+        updateParams={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(await screen.findByRole("button", { name: "Open Project Wiki" }));
+
+    expect(mockOpenSurface).toHaveBeenCalledWith(
+      expect.objectContaining({
+        extensionSurfaceId: "project-wiki",
+        params: { projectId: "p1", kind: "plans" },
+        regionAffinity: "right",
+        title: "Project Wiki",
+      }),
+    );
+  });
+
+  it("does not refocus the same session when the workbench provides an equivalent new contract object", async () => {
+    const { rerender } = render(
+      <ProjectCodingSurface
+        chat={null}
+        contract={codingContract() as any}
+        extension={{ id: "lens.projects" } as any}
+        pane={{ params: { projectId: "p1", sessionId: "s1" } } as any}
+        surface={{ id: "project-coding" } as any}
+        updateParams={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => expect(mockFocusSession).toHaveBeenCalledWith("s1"));
+    expect(mockFocusSession).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <ProjectCodingSurface
+        chat={null}
+        contract={codingContract() as any}
+        extension={{ id: "lens.projects" } as any}
+        pane={{ params: { projectId: "p1", sessionId: "s1" } } as any}
+        surface={{ id: "project-coding" } as any}
+        updateParams={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => expect(screen.getByText("No editable plan yet")).toBeTruthy());
+    expect(mockFocusSession).toHaveBeenCalledTimes(1);
   });
 });

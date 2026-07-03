@@ -1,4 +1,5 @@
 import {
+  BookOpen,
   Code2,
   Loader2,
   Save,
@@ -30,6 +31,7 @@ import {
   type ProjectDoc,
   type ProjectDocSummary,
   type ProjectResource,
+  useOpenExtensionSurface,
   writeProjectDoc,
 } from "@/ui/extensions/host";
 import { surfaceUserActionError } from "@/stores/userActions";
@@ -60,7 +62,6 @@ import {
   CODING_PLAN_TASK_TOGGLE_EVENT,
   CODING_PLAN_TASKS_EVENT,
   CODING_PLAN_TASKS_REQUEST_EVENT,
-  codingEventScopeFromContract,
   dispatchCodingEvent,
   listenCodingEvent,
   type CodingFileOpenPayload,
@@ -89,12 +90,15 @@ type CodingFileTab = {
 
 export function ProjectCodingSurface({
   contract,
+  extension,
   pane,
 }: ExtensionSurfaceRenderProps) {
+  const openExtensionSurface = useOpenExtensionSurface();
   const surfaceParams = codingSurfaceParams(contract.params, pane.params);
   const sessionCapability = contract.capabilities.session.available
     ? contract.capabilities.session
     : null;
+  const focusSession = sessionCapability?.focusSession;
   const scaffoldCapability = contract.capabilities.scaffold.available
     ? contract.capabilities.scaffold
     : null;
@@ -157,13 +161,13 @@ export function ProjectCodingSurface({
   const editorReadOnly = codingResourceIsReadOnly(selectedResource);
   const selectedResourcePath = codingResourcePath(selectedResource);
   const codingScope = useMemo(
-    () =>
-      codingEventScopeFromContract(contract, {
-        projectId,
-        resourceId: selectedResource?.id ?? null,
-        sessionId,
-      }),
-    [contract, projectId, selectedResource?.id, sessionId],
+    () => ({
+      bus: contract.bus,
+      projectId,
+      resourceId: selectedResource?.id ?? null,
+      sessionId,
+    }),
+    [contract.bus, projectId, selectedResource?.id, sessionId],
   );
   const planTasks = useMemo(
     () => codingPlanTasksFromMarkdown(draft),
@@ -189,6 +193,27 @@ export function ProjectCodingSurface({
     activeTabKind === "file" && (editorReadOnly || activeFilePreviewOnly);
   const activeLanguageLabel = codingLanguageLabel(activeEditorPath);
   const gateStatus = codingGateStatus(shellState?.command_history ?? []);
+  const openProjectWiki = useCallback(() => {
+    if (!projectId) return;
+    const params = { projectId, kind: "plans" };
+    if (contract.capabilities.layout.available) {
+      contract.capabilities.layout.openSurface({
+        kind: "extension",
+        extensionId: extension.id,
+        extensionSurfaceId: "project-wiki",
+        params,
+        placement: "tab",
+        regionAffinity: "right",
+        title: "Project Wiki",
+      });
+      return;
+    }
+    openExtensionSurface(extension.id, "project-wiki", params, {
+      chrome: "inspector",
+      slot: "right",
+      title: "Project Wiki",
+    });
+  }, [contract.capabilities.layout, extension.id, openExtensionSurface, projectId]);
   const dirty = activeTabKind === "file"
     ? Boolean(activeFileTab && activeFileTab.draft !== activeFileTab.savedContent)
     : Boolean(doc && draft !== savedContent);
@@ -267,8 +292,8 @@ export function ProjectCodingSurface({
 
   useEffect(() => {
     if (!sessionId) return;
-    void sessionCapability?.focusSession?.(sessionId);
-  }, [sessionCapability, sessionId]);
+    void focusSession?.(sessionId);
+  }, [focusSession, sessionId]);
 
   useEffect(() => {
     if (!projectId) return;
@@ -894,6 +919,10 @@ export function ProjectCodingSurface({
                 Create or sync a Project Wiki plan to open it as the first
                 Coding Mode tab.
               </p>
+              <Button size="sm" variant="outline" onClick={openProjectWiki}>
+                <BookOpen className="lens-projects-button-icon" />
+                Open Project Wiki
+              </Button>
             </div>
           )}
         </section>

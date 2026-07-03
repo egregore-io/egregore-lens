@@ -22,7 +22,6 @@ import {
 } from "./projectCodingModel";
 import {
   CODING_FILE_OPEN_EVENT,
-  codingEventScopeFromContract,
   dispatchCodingEvent,
 } from "./projectCodingEvents";
 
@@ -70,13 +69,13 @@ export function ProjectCodingFilesSurface({
   const selectedResourcePath = codingResourcePath(selectedResource);
   const editorReadOnly = codingResourceIsReadOnly(selectedResource);
   const codingScope = useMemo(
-    () =>
-      codingEventScopeFromContract(contract, {
-        projectId,
-        resourceId: selectedResource?.id ?? null,
-        sessionId,
-      }),
-    [contract, projectId, selectedResource?.id, sessionId],
+    () => ({
+      bus: contract.bus,
+      projectId,
+      resourceId: selectedResource?.id ?? null,
+      sessionId,
+    }),
+    [contract.bus, projectId, selectedResource?.id, sessionId],
   );
 
   useEffect(() => {

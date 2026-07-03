@@ -65,3 +65,23 @@ def test_trace_probe_without_query_is_silent(monkeypatch):
 
     assert pp._trace_rows_from_pact_file("/tmp/missing-query.pact") == []
     assert debug_calls == []
+
+
+def test_pact_stream_without_canonical_pact_path_returns_empty_window(tmp_path):
+    session_id = "legacy-restored"
+    session_dir = tmp_path / session_id
+    session_dir.mkdir()
+    (session_dir / "head.json").write_text("{}", encoding="utf-8")
+
+    stream = pp.pact_stream_from_artifacts(
+        session_id,
+        sessions_root=tmp_path,
+        mode="activity_surface",
+        direction="before",
+        limit=80,
+    )
+
+    assert stream["schema"] == "pact.stream.v1"
+    assert stream["rows"] == []
+    assert stream["position"]["total_rows"] == 0
+    assert stream["head"]["pact_path"].endswith("legacy-restored/pact/session.pact")

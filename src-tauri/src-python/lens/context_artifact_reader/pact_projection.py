@@ -1012,6 +1012,8 @@ def _current_pact_path_from_trace_head(
         fallback = Path(sessions_root) / str(session_id) / "pact" / "session.pact"
         if fallback.exists():
             return fallback
+        if not current_path:
+            return None
     if not current_path:
         raise FileNotFoundError("trace head has no canonical current_pact_path")
     raise FileNotFoundError(f"canonical PACT file does not exist: {current_path}")

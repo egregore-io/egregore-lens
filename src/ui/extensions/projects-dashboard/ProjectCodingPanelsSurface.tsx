@@ -47,7 +47,6 @@ import {
   CODING_PLAN_TASK_TOGGLE_EVENT,
   CODING_PLAN_TASKS_EVENT,
   CODING_PLAN_TASKS_REQUEST_EVENT,
-  codingEventScopeFromContract,
   dispatchCodingEvent,
   listenCodingEvent,
   type CodingPlanTasksPayload,
@@ -146,13 +145,13 @@ export function ProjectCodingPanelsSurface({
   );
   const selectedResourcePath = codingResourcePath(selectedResource);
   const codingScope = useMemo(
-    () =>
-      codingEventScopeFromContract(contract, {
-        projectId,
-        resourceId: selectedResource?.id ?? null,
-        sessionId,
-      }),
-    [contract, projectId, selectedResource?.id, sessionId],
+    () => ({
+      bus: contract.bus,
+      projectId,
+      resourceId: selectedResource?.id ?? null,
+      sessionId,
+    }),
+    [contract.bus, projectId, selectedResource?.id, sessionId],
   );
   const sortedGitChanges = useMemo(
     () => sortCodingChanges(gitChanges),

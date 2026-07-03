@@ -120,18 +120,31 @@ export function NewChannelModal({
 
       {members.length > 0 ? (
         <>
-          <span className="nx-field-label">
-            Add members <span className="nx-field-optional">optional</span>
-          </span>
-          <div className="nx-input nx-input-search">
-            <span className="nx-input-prefix nx-input-search-icon">⌕</span>
-            <input
-              className="nx-input-field"
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-              placeholder="Search people…"
-              aria-label="Search people"
-            />
+          <div className="nx-members-head">
+            <span className="nx-field-label nx-members-label">
+              Add members <span className="nx-field-optional">optional</span>
+            </span>
+            {/* Subtle inline filter — a search line, not a second entry field. */}
+            <div className="nx-search">
+              <svg
+                className="nx-search-icon"
+                width="12"
+                height="12"
+                viewBox="0 0 12 12"
+                fill="none"
+                aria-hidden="true"
+              >
+                <circle cx="5" cy="5" r="3.25" stroke="currentColor" strokeWidth="1.2" />
+                <path d="M7.6 7.6L10 10" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
+              </svg>
+              <input
+                className="nx-search-field"
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+                placeholder="Search people"
+                aria-label="Search people"
+              />
+            </div>
           </div>
           <div className="nx-modal-members">
             {candidates.length === 0 ? (

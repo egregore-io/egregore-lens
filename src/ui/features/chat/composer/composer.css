@@ -790,3 +790,13 @@
     }
   }
 }
+
+/* Contract addOns.custom chips (identity / mode affordances). */
+.lens-composer-custom-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--lens-text-muted);
+  font-size: calc(var(--lens-text-xs) * 0.9);
+  cursor: default;
+}

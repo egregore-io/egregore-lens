@@ -47,7 +47,25 @@ interface AuxiliaryChatBarProps {
   onToggleTranscript?: () => void;
 }
 
-export function AuxiliaryChatBar({
+export function AuxiliaryChatBar(props: AuxiliaryChatBarProps) {
+  // The strips are SESSION-runtime affordances. The contract decides whether
+  // this conversation has them (queue addOn available = session-backed).
+  // Non-session panels (nexus threads) get the frame + children only, and
+  // the session hooks are NEVER CALLED for a conversation the session store
+  // does not own (the inner component holds every session hook).
+  const contract = useChatContract();
+  const sessionBacked = contract.addOns.queue.available;
+  if (!sessionBacked) {
+    return (
+      <div className={cn("lens-composer-auxbar", props.className)}>
+        {props.children}
+      </div>
+    );
+  }
+  return <SessionAuxiliaryChatBar {...props} />;
+}
+
+function SessionAuxiliaryChatBar({
   children,
   className,
   forceVisible = false,
@@ -55,12 +73,6 @@ export function AuxiliaryChatBar({
   transcriptOpen = false,
   onToggleTranscript,
 }: AuxiliaryChatBarProps) {
-  // The strips are SESSION-runtime affordances. The contract decides whether
-  // this conversation has them (queue addOn available = session-backed);
-  // non-session panels (nexus threads) get the frame + children only, and the
-  // global chat port is never consulted for a conversation it doesn't own.
-  const contract = useChatContract();
-  const sessionBacked = contract.addOns.queue.available;
   const chat = useChatPort();
   const { sessionId } = chat;
   const {
@@ -135,14 +147,6 @@ export function AuxiliaryChatBar({
   const sendAllQueued = async () => {
     await chat.sendQueuedMessages();
   };
-
-  if (!sessionBacked) {
-    return (
-      <div className={cn("lens-composer-auxbar", className)}>
-        {children}
-      </div>
-    );
-  }
 
   return (
     <div className={cn("lens-composer-auxbar", className)}>

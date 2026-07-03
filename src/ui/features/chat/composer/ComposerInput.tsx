@@ -224,6 +224,7 @@ export function ComposerInput({
 
   const ph =
     placeholder ??
+    contract.core.composer.placeholder ??
     (inFlight ? "Type to queue for after current turn…" : "Message Lens…");
   const hasAttachments = attachments.length > 0;
   const submitDisabled =
@@ -347,10 +348,25 @@ export function ComposerInput({
       {attachmentErrorRow}
       <div className="lens-composer-chrome u-row">
         {attachMenu}
-        <ModelChip />
+        {contract.addOns.custom
+          .filter((addOn) => addOn.capability.available)
+          .map((addOn) => (
+            <span
+              key={addOn.id}
+              className="lens-composer-control lens-composer-chip lens-composer-custom-chip"
+              data-addon={addOn.id}
+            >
+              {addOn.label}
+            </span>
+          ))}
+        {contract.addOns.profile.available ? <ModelChip /> : null}
         <div className="u-flex-1" />
-        <UsageRing />
-        <ReasoningEffortSelect />
+        {contract.addOns.profile.available ? (
+          <>
+            <UsageRing />
+            <ReasoningEffortSelect />
+          </>
+        ) : null}
         <span className="lens-composer-send-slot">{sendButton}</span>
       </div>
     </>

@@ -18,7 +18,6 @@ export function ArchivedTranscriptView({ chat }: { chat: ChatPort }) {
         scope: "primary",
         surfaceId: `archived:${sessionId}`,
       })}
-      showComposer={false}
     />
   );
 }

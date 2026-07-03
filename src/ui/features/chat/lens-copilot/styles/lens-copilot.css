@@ -110,22 +110,3 @@
   font-size: 12px;
 }
 
-/* Composer accessory chips — contract addOns.custom (surface-specific
-   affordances: identity chips, mode tags). Theme tokens only. */
-.lens-copilot__accessories {
-  flex-basis: 100%;
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--lens-space-2);
-  padding: 0 var(--lens-space-1) var(--lens-space-1);
-}
-.lens-copilot__accessory-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  border: var(--lens-border-width) solid var(--lens-border-subtle);
-  border-radius: 999px;
-  padding: 1px 10px;
-  font-size: calc(var(--lens-text-xs) * 0.9);
-  color: var(--lens-text-muted);
-}

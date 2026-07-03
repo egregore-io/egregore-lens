@@ -128,7 +128,6 @@ export function ChatPanel({
           bottomOcclusionPx={bottomOcclusionPx}
           className="lens-chat-shell-history"
           contract={contract}
-          showComposer={false}
           surfaceId={surfaceId}
           topOcclusionPx={topOcclusionPx}
         />

@@ -29,7 +29,7 @@ export function FloatingChatOverlay() {
           className="lens-floating-transcript lens-chat-shell-floating-transcript"
           data-open={open ? "true" : "false"}
         >
-          <LensChatHistory contract={contract} showComposer={false} />
+          <LensChatHistory contract={contract} />
         </div>
 
         <AuxiliaryChatBar

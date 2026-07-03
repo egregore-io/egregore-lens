@@ -164,7 +164,7 @@ describe("conversation", () => {
     fireEvent.change(screen.getByPlaceholderText("Message # core-leads…"), {
       target: { value: "onward" },
     });
-    fireEvent.click(screen.getByText("Send"));
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
     await waitFor(() =>
       expect(invoke).toHaveBeenCalledWith("post", {
         thread: "core-leads", message: "onward",
@@ -204,7 +204,7 @@ describe("conversation", () => {
       ),
       { target: { value: "carry on" } },
     );
-    fireEvent.click(screen.getByText("Send"));
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
     await waitFor(() =>
       expect(invoke).toHaveBeenCalledWith("prompt", {
         name: "hugo", message: "carry on",

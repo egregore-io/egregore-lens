@@ -1,6 +1,7 @@
 export type {
   InjectMessageResult,
   InjectPriority,
+  ChatMediaAttachment,
   RestoredMessage,
   SendMode,
   SendStartResult,

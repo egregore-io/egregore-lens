@@ -1,0 +1,20 @@
+import { readFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+
+const css = readFileSync(new URL("./nexus.css", import.meta.url), "utf8");
+
+function cssRule(selector: string): string {
+  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const match = css.match(new RegExp(`${escaped}\\s*\\{(?<body>[^}]*)\\}`));
+  return match?.groups?.body ?? "";
+}
+
+describe("nexus pane scroll contract", () => {
+  it("bounds the right-side companion pane so it owns its vertical scroll", () => {
+    const rule = cssRule(".nx-side");
+
+    expect(rule).toMatch(/height:\s*100%/);
+    expect(rule).toMatch(/min-height:\s*0/);
+    expect(rule).toMatch(/overflow-y:\s*auto/);
+  });
+});

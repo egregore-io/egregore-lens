@@ -1,0 +1,656 @@
+// @vitest-environment jsdom
+import type React from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+
+const {
+  chatState,
+  mockCreateObjectURL,
+  mockCompressImageForAttachment,
+  mockCompressedBlob,
+  mockGetPathForFile,
+  mockListProviders,
+  mockRevokeObjectURL,
+  mockSendMessage,
+  mockSurfaceUserActionError,
+  mockWriteImageAttachment,
+} = vi.hoisted(() => ({
+  chatState: {
+    activeModel: {
+      provider: "opencode-go:qwen3.6-plus",
+      reasoningEffort: "auto",
+    },
+    activeProfile: {
+      bundle: {
+        provider: "opencode-go:qwen3.6-plus",
+      },
+    },
+    inFlight: false,
+    ready: true,
+  },
+  mockCreateObjectURL: vi.fn(),
+  mockCompressImageForAttachment: vi.fn(),
+  mockCompressedBlob: { current: null as Blob | null },
+  mockGetPathForFile: vi.fn(),
+  mockListProviders: vi.fn(),
+  mockRevokeObjectURL: vi.fn(),
+  mockSendMessage: vi.fn(),
+  mockSurfaceUserActionError: vi.fn(),
+  mockWriteImageAttachment: vi.fn(),
+}));
+
+vi.mock("@/stores/session/sessions", () => ({
+  useChatPort: () => ({
+    activeModel: chatState.activeModel,
+    activeProfile: chatState.activeProfile,
+    inFlight: chatState.inFlight,
+    ready: chatState.ready,
+    sendMessage: mockSendMessage,
+    sendQueuedMessages: vi.fn(),
+    stop: vi.fn(),
+  }),
+}));
+
+vi.mock("@/stores/ai/providers", () => ({
+  useProviderPort: () => ({
+    listProviders: mockListProviders,
+  }),
+}));
+
+vi.mock("@/runtime", () => ({
+  useLensRuntimeOptional: () => ({
+    windows: {
+      writeImageAttachment: mockWriteImageAttachment,
+    },
+    providers: { list: mockListProviders },
+  }),
+  useLensRuntime: () => ({
+    windows: {
+      getPathForFile: mockGetPathForFile,
+      writeImageAttachment: mockWriteImageAttachment,
+    },
+  }),
+}));
+
+vi.mock("@/stores/userActions", () => ({
+  surfaceUserActionError: mockSurfaceUserActionError,
+}));
+
+vi.mock("@/ui/features/chat/attachments/imageCompression", () => ({
+  compressImageForAttachment: mockCompressImageForAttachment,
+}));
+
+import { ComposerInput } from "./ComposerInput";
+
+import { ChatContractProvider } from "../chatContractContext";
+import {
+  buildChatContract,
+  createUnavailableChatAddOns,
+  type ChatContract,
+} from "@/ui/workbench/contracts";
+
+function testContract(): ChatContract {
+  return buildChatContract({
+    core: {
+      identity: { chatId: "t", scope: "primary" },
+      transcript: {
+        hydrationStatus: "idle",
+        projectionMode: "current_surface",
+        viewport: null,
+        messages: [],
+        rows: [],
+        toolCalls: [],
+        snapshot: null,
+      },
+      composer: {
+        mode: "stream",
+        readonly: false,
+        submit: mockSendMessage,
+        stop() {},
+      },
+      lifecycle: {
+        status: "ready",
+        ready: chatState.ready,
+        inFlight: chatState.inFlight,
+        bootError: null,
+        activeSessionMeta: null,
+      },
+    },
+    addOns: {
+      ...createUnavailableChatAddOns("test"),
+      profile: {
+        available: true,
+        activeModel: chatState.activeModel as never,
+        activeProfile: chatState.activeProfile as never,
+        apiMode: "stream",
+        refreshProfiles() {},
+        setApiMode() {},
+        setModel() {},
+        switchProfile() {},
+      },
+      queue: {
+        available: true,
+        pendingMessages: [],
+        removeQueuedMessage() {},
+        sendQueuedMessages: vi.fn(),
+      },
+    },
+  });
+}
+
+function renderComposer(ui?: React.ReactElement) {
+  return render(
+    <ChatContractProvider contract={testContract()}>
+      {ui ?? <ComposerInput />}
+    </ChatContractProvider>,
+  );
+}
+
+describe("ComposerInput image attachments", () => {
+  afterEach(() => {
+    cleanup();
+  });
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    chatState.activeModel = {
+      provider: "opencode-go:qwen3.6-plus",
+      reasoningEffort: "auto",
+    };
+    chatState.activeProfile = {
+      bundle: {
+        provider: "opencode-go:qwen3.6-plus",
+      },
+    };
+    mockListProviders.mockResolvedValue({
+      groups: [
+        {
+          id: "opencode-go",
+          label: "OpenCode",
+          models: [
+            {
+              id: "opencode-go:qwen3.6-plus",
+              name: "Qwen 3.6 Plus",
+              attachment: true,
+            },
+          ],
+        },
+      ],
+    });
+    mockGetPathForFile.mockReturnValue("/tmp/cat.png");
+    mockWriteImageAttachment.mockResolvedValue("/tmp/lens-image-attachments/cat.jpg");
+    mockSendMessage.mockResolvedValue(undefined);
+    mockCreateObjectURL.mockReturnValue("blob:lens-preview-cat");
+    mockCompressedBlob.current = new Blob(["compressed-jpeg"], {
+      type: "image/jpeg",
+    });
+    mockCompressImageForAttachment.mockResolvedValue({
+      blob: mockCompressedBlob.current,
+      bytes: mockCompressedBlob.current.size,
+      compressed: true,
+      height: 784,
+      mimeType: "image/jpeg",
+      name: "cat.jpg",
+      originalBytes: 3,
+      originalHeight: 1000,
+      originalMimeType: "image/png",
+      originalWidth: 1000,
+      width: 784,
+    });
+    Object.defineProperty(URL, "createObjectURL", {
+      configurable: true,
+      value: mockCreateObjectURL,
+    });
+    Object.defineProperty(URL, "revokeObjectURL", {
+      configurable: true,
+      value: mockRevokeObjectURL,
+    });
+  });
+
+  it("selects an image, shows a preview chip, and sends it as an attachment", async () => {
+    const { container } = renderComposer();
+
+    openAddContentMenu();
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Add attachment" }));
+    const file = new File(["cat"], "cat.png", {
+      type: "image/png",
+    });
+    fireEvent.change(screen.getByLabelText("Choose image attachment"), {
+      target: {
+        files: [file],
+      },
+    });
+
+    expect(await screen.findByText("cat.png")).toBeTruthy();
+    expect(mockCompressImageForAttachment).toHaveBeenCalledWith(file);
+    expect(mockWriteImageAttachment).toHaveBeenCalledWith({
+      bytes: await mockCompressedBlob.current!.arrayBuffer(),
+      mimeType: "image/jpeg",
+      name: "cat.jpg",
+    });
+    expect(mockCreateObjectURL).toHaveBeenCalledWith(mockCompressedBlob.current);
+    expect(
+      container.querySelector<HTMLImageElement>(".lens-composer-attachment-thumb")
+        ?.getAttribute("src"),
+    ).toBe("blob:lens-preview-cat");
+
+    fireEvent.change(screen.getByPlaceholderText("Message Lens…"), {
+      target: { value: "Describe this image" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+
+    await waitFor(() => {
+      expect(mockSendMessage).toHaveBeenCalledWith({
+        text: "Describe this image",
+        attachments: [
+          {
+            path: "/tmp/lens-image-attachments/cat.jpg",
+            media_kind: "image",
+            mime_type: "image/jpeg",
+            label: "cat.png",
+          },
+        ],
+      });
+    });
+  });
+
+  it("keeps draft text and image attachments when send rejects", async () => {
+    mockSendMessage.mockRejectedValueOnce(new Error("network down"));
+    renderComposer();
+
+    openAddContentMenu();
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Add attachment" }));
+    fireEvent.change(screen.getByLabelText("Choose image attachment"), {
+      target: {
+        files: [
+          new File(["cat"], "cat.png", {
+            type: "image/png",
+          }),
+        ],
+      },
+    });
+
+    expect(await screen.findByText("cat.png")).toBeTruthy();
+    const textarea = screen.getByPlaceholderText("Message Lens…") as HTMLTextAreaElement;
+    fireEvent.change(textarea, {
+      target: { value: "Describe this image" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+
+    await waitFor(() => {
+      expect(mockSendMessage).toHaveBeenCalled();
+    });
+    expect(textarea.value).toBe("Describe this image");
+    expect(screen.getByText("cat.png")).toBeTruthy();
+    expect(mockRevokeObjectURL).not.toHaveBeenCalledWith("blob:lens-preview-cat");
+    expect(mockSurfaceUserActionError).toHaveBeenCalledWith(
+      expect.any(Error),
+      expect.objectContaining({
+        action: "message.send",
+        area: "composer",
+        message: "Could not send message.",
+      }),
+    );
+  });
+
+  it("attaches pasted images through the shared image path", async () => {
+    renderComposer();
+
+    const file = new File(["paste"], "pasted.png", {
+      type: "image/png",
+    });
+    const textarea = screen.getByPlaceholderText("Message Lens…");
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Add content" }).title).toBe(
+        "Attach an image (PNG, JPEG, WebP, or GIF)",
+      );
+    });
+
+    fireEvent.paste(textarea, {
+      clipboardData: {
+        files: [file],
+      },
+    });
+
+    expect(await screen.findByText("pasted.png")).toBeTruthy();
+    expect(mockCompressImageForAttachment).toHaveBeenCalledWith(file);
+
+    fireEvent.change(textarea, {
+      target: { value: "Describe pasted image" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+
+    await waitFor(() => {
+      expect(mockSendMessage).toHaveBeenCalledWith({
+        text: "Describe pasted image",
+        attachments: [
+          {
+            path: "/tmp/lens-image-attachments/cat.jpg",
+            media_kind: "image",
+            mime_type: "image/jpeg",
+            label: "pasted.png",
+          },
+        ],
+      });
+    });
+  });
+
+  it("attaches dropped images through the shared image path", async () => {
+    renderComposer();
+
+    const file = new File(["drop"], "dropped.png", {
+      type: "image/png",
+    });
+    const textarea = screen.getByPlaceholderText("Message Lens…");
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Add content" }).title).toBe(
+        "Attach an image (PNG, JPEG, WebP, or GIF)",
+      );
+    });
+
+    fireEvent.drop(textarea, {
+      dataTransfer: {
+        files: [file],
+      },
+    });
+
+    expect(await screen.findByText("dropped.png")).toBeTruthy();
+    expect(mockCompressImageForAttachment).toHaveBeenCalledWith(file);
+  });
+
+  it("passes image attachments through the custom onSubmit path", async () => {
+    const onSubmit = vi.fn().mockResolvedValue(undefined);
+    renderComposer(<ComposerInput onSubmit={onSubmit} />);
+
+    openAddContentMenu();
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Add attachment" }));
+    fireEvent.change(screen.getByLabelText("Choose image attachment"), {
+      target: {
+        files: [
+          new File(["cat"], "cat.png", {
+            type: "image/png",
+          }),
+        ],
+      },
+    });
+    expect(await screen.findByText("cat.png")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+
+    await waitFor(() => {
+      expect(onSubmit).toHaveBeenCalledWith("", [
+        {
+          path: "/tmp/lens-image-attachments/cat.jpg",
+          media_kind: "image",
+          mime_type: "image/jpeg",
+          label: "cat.png",
+        },
+      ]);
+    });
+  });
+
+  it("toasts and discards selected images for non-multimodal models", async () => {
+    mockListProviders.mockResolvedValue({
+      groups: [
+        {
+          id: "text",
+          label: "Text",
+          models: [
+            {
+              id: "opencode-go:qwen3.6-plus",
+              name: "Text only",
+              attachment: false,
+            },
+          ],
+        },
+      ],
+    });
+
+    renderComposer();
+
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Add content" }).title).toBe(
+        "This model can't read images",
+      );
+    });
+    openAddContentMenu();
+    const item = await screen.findByRole("menuitem", { name: "Add attachment" });
+
+    expect(item.getAttribute("data-disabled")).toBe(null);
+    expect(item.textContent).toContain("This model can't read images");
+
+    fireEvent.click(item);
+    fireEvent.change(screen.getByLabelText("Choose image attachment"), {
+      target: {
+        files: [
+          new File(["cat"], "cat.png", {
+            type: "image/png",
+          }),
+        ],
+      },
+    });
+
+    expect(mockSurfaceUserActionError).toHaveBeenCalledWith(
+      expect.any(Error),
+      expect.objectContaining({
+        action: "attachment.unsupported",
+        area: "composer",
+        message: "This model doesn't support images",
+      }),
+    );
+    expect(screen.queryByText("cat.png")).toBe(null);
+    expect(mockSendMessage).not.toHaveBeenCalled();
+  });
+
+  it("rejects SVG attachments with a plain-English toast and inline error", async () => {
+    renderComposer();
+
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Add content" }).title).toContain(
+        "Attach an image",
+      );
+    });
+    openAddContentMenu();
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Add attachment" }));
+    expect(screen.getByLabelText("Choose image attachment").getAttribute("accept")).toBe(
+      "image/png,image/jpeg,image/webp,image/gif,.png,.jpg,.jpeg,.webp,.gif",
+    );
+    fireEvent.change(screen.getByLabelText("Choose image attachment"), {
+      target: {
+        files: [
+          new File(["<svg />"], "claudecode-color.svg", {
+            type: "image/svg+xml",
+          }),
+        ],
+      },
+    });
+
+    expect(mockSurfaceUserActionError).toHaveBeenCalledWith(
+      expect.any(Error),
+      expect.objectContaining({
+        action: "attachment.unsupported-format",
+        area: "composer",
+        message: "SVG images can't be read by AI models. Attach a PNG or JPEG screenshot instead.",
+      }),
+    );
+    expect(
+      screen.getByText("SVG images can't be read by AI models. Attach a PNG or JPEG screenshot instead."),
+    ).toBeTruthy();
+    expect(screen.queryByText("claudecode-color.svg")).toBe(null);
+    expect(mockCreateObjectURL).not.toHaveBeenCalled();
+    expect(mockSendMessage).not.toHaveBeenCalled();
+  });
+
+  it("rejects provider-unsupported raster formats before send", async () => {
+    renderComposer();
+
+    openAddContentMenu();
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Add attachment" }));
+    fireEvent.change(screen.getByLabelText("Choose image attachment"), {
+      target: {
+        files: [
+          new File(["bmp"], "scan.bmp", {
+            type: "image/bmp",
+          }),
+        ],
+      },
+    });
+
+    expect(mockSurfaceUserActionError).toHaveBeenCalledWith(
+      expect.any(Error),
+      expect.objectContaining({
+        action: "attachment.unsupported-format",
+        area: "composer",
+        message: "This image format can't be read by AI models. Attach a PNG or JPEG screenshot instead.",
+      }),
+    );
+    expect(
+      screen.getByText("This image format can't be read by AI models. Attach a PNG or JPEG screenshot instead."),
+    ).toBeTruthy();
+    expect(screen.queryByText("scan.bmp")).toBe(null);
+    expect(mockCreateObjectURL).not.toHaveBeenCalled();
+    expect(mockSendMessage).not.toHaveBeenCalled();
+  });
+
+  it("marks mention session and command shortcuts as coming soon instead of fake actions", async () => {
+    renderComposer();
+
+    const textarea = screen.getByPlaceholderText("Message Lens…") as HTMLTextAreaElement;
+    fireEvent.change(textarea, { target: { value: "hello" } });
+
+    openAddContentMenu();
+    const mention = await screen.findByRole("menuitem", { name: /Insert @ mention/ });
+    const session = await screen.findByRole("menuitem", { name: /Insert # session/ });
+    const command = await screen.findByRole("menuitem", { name: /Insert \/ command/ });
+
+    for (const item of [mention, session, command]) {
+      expect(item.getAttribute("data-disabled")).toBe("");
+      expect(item.textContent).toContain("Coming soon");
+      fireEvent.click(item);
+    }
+    expect(textarea.value).toBe("hello");
+  });
+
+  it("uses the effective active model for attachment capability when the profile snapshot is stale", async () => {
+    chatState.activeProfile = {
+      bundle: {
+        provider: "text-only:old-model",
+      },
+    };
+    chatState.activeModel = {
+      provider: "opencode:claude-haiku-4-5",
+      reasoningEffort: "auto",
+    };
+    mockListProviders.mockResolvedValue({
+      groups: [
+        {
+          id: "text-only",
+          label: "Text",
+          models: [
+            {
+              id: "text-only:old-model",
+              name: "Old text model",
+              attachment: false,
+            },
+          ],
+        },
+        {
+          id: "opencode",
+          label: "OpenCode",
+          models: [
+            {
+              id: "opencode:claude-haiku-4-5",
+              name: "Claude Haiku 4.5",
+              attachment: true,
+            },
+          ],
+        },
+      ],
+    });
+
+    renderComposer();
+
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Add content" }).title).toBe(
+        "Attach an image (PNG, JPEG, WebP, or GIF)",
+      );
+    });
+    expect(screen.getByText("claude-haiku-4-5")).toBeTruthy();
+
+    openAddContentMenu();
+    const item = await screen.findByRole("menuitem", { name: "Add attachment" });
+
+    expect(item.getAttribute("data-disabled")).toBe(null);
+    expect(item.textContent).toContain("PNG, JPEG, WebP, or GIF");
+  });
+
+  it("toasts and discards queued images when the active model stops supporting images before send", async () => {
+    const { rerender } = renderComposer();
+
+    openAddContentMenu();
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Add attachment" }));
+    fireEvent.change(screen.getByLabelText("Choose image attachment"), {
+      target: {
+        files: [
+          new File(["cat"], "cat.png", {
+            type: "image/png",
+          }),
+        ],
+      },
+    });
+
+    expect(await screen.findByText("cat.png")).toBeTruthy();
+
+    chatState.activeModel = {
+      provider: "text-only:old-model",
+      reasoningEffort: "auto",
+    };
+    mockListProviders.mockResolvedValue({
+      groups: [
+        {
+          id: "text-only",
+          label: "Text",
+          models: [
+            {
+              id: "text-only:old-model",
+              name: "Old text model",
+              attachment: false,
+            },
+          ],
+        },
+      ],
+    });
+    rerender(
+      <ChatContractProvider contract={testContract()}>
+        <ComposerInput />
+      </ChatContractProvider>,
+    );
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Add content" }).title).toBe(
+        "This model can't read images",
+      );
+    });
+
+    fireEvent.change(screen.getByPlaceholderText("Message Lens…"), {
+      target: { value: "Describe this image" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+
+    expect(mockSurfaceUserActionError).toHaveBeenCalledWith(
+      expect.any(Error),
+      expect.objectContaining({
+        action: "attachment.unsupported",
+        area: "composer",
+        message: "This model doesn't support images",
+      }),
+    );
+    expect(screen.queryByText("cat.png")).toBe(null);
+    expect(mockSendMessage).not.toHaveBeenCalled();
+  });
+});
+
+function openAddContentMenu() {
+  const button = screen.getByRole("button", { name: "Add content" });
+  fireEvent.pointerDown(button, { button: 0, ctrlKey: false });
+  fireEvent.click(button);
+}

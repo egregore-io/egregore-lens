@@ -1,0 +1,84 @@
+// The conversation surface — thread + session modes (there are no DMs).
+// BOTH modes render the BARE Lens ChatPanel: one header layer (the app-header
+// with the RP-4 dynamic title), identical to every regular chat (Owner's "one
+// contract" + beatrice's one-header DS rule). No nexus-specific header. Thread
+// affordances ("+ Add agent") live in the members pane. Threads AND sessions
+// live-follow the observe stream. SINGLE RENDERER — no message markup here.
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { ChatPanel } from "@/ui/features/chat/ChatPanel";
+import { Composer } from "@/ui/features/chat/composer/Composer";
+import type { SurfaceRenderProps } from "../plugin-api";
+import type { NexusUi } from "../runtime";
+import { buildNexusChatContract, type NexusConversationRow } from "../chatContract";
+
+export function makeConversation(ui: NexusUi) {
+  return function NexusConversation({ params }: SurfaceRenderProps) {
+    const mode = params.mode === "session" ? "session" : "thread";
+    const target = typeof params.target === "string" ? params.target : "";
+    const [rows, setRows] = useState<readonly NexusConversationRow[] | null>(
+      null,
+    );
+    const [sending, setSending] = useState(false);
+    const operator = ui.identityName();
+
+    const load = useCallback(async () => {
+      if (!target) return;
+      try {
+        setRows(await ui.conversationRows(mode, target));
+      } catch (error) {
+        ui.ctx.fail(`nexus.history(${target})`, error);
+        setRows([]);
+      }
+    }, [mode, target]);
+
+    useEffect(() => {
+      setRows(null);
+      void load();
+    }, [load]);
+
+    // Live-follow, BOTH modes: session lanes tail the observe ring buffer;
+    // threads re-read history — both on a short tick so new posts/replies
+    // appear without a manual refresh (Owner: threads must be realtime).
+    useEffect(() => {
+      if (!target) return;
+      const tick = window.setInterval(() => void load(), 2000);
+      return () => window.clearInterval(tick);
+    }, [mode, target, load]);
+
+    const contract = useMemo(
+      () =>
+        buildNexusChatContract({
+          mode,
+          target,
+          operatorName: operator,
+          rows: rows ?? [],
+          inFlight: sending,
+          onSubmit: async (text) => {
+            setSending(true);
+            try {
+              await ui.send(mode, target, text);
+              void load();
+            } catch (error) {
+              ui.ctx.fail(`nexus.send(${target})`, error);
+            } finally {
+              setSending(false);
+            }
+          },
+        }),
+      [mode, target, operator, rows, sending, load],
+    );
+
+    // ONE header layer: the bare ChatPanel — the app-header carries the name
+    // (# channel / agent), same as any regular Lens chat.
+    return (
+      <div className="nx-main" data-testid="nexus-conversation">
+        <ChatPanel
+          contract={contract}
+          surfaceId={`nexus-conversation:${target}`}
+          className="nx-chat-plane"
+          composer={<Composer />}
+        />
+      </div>
+    );
+  };
+}

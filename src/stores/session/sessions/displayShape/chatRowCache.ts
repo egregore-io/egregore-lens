@@ -567,6 +567,10 @@ function normalizeChatMessage(
     role: raw.role,
     content,
     timestamp,
+    metadata:
+      raw.metadata && typeof raw.metadata === "object" && !Array.isArray(raw.metadata)
+        ? raw.metadata as Record<string, unknown>
+        : undefined,
     auxiliarySurface:
       typeof raw.auxiliarySurface === "string"
         ? raw.auxiliarySurface

@@ -8,10 +8,17 @@ export default defineConfig({
   resolve: {
     alias: {
       "@": path.resolve(__dirname, "./src"),
+      "@lens/plugin": path.resolve(__dirname, "./src/plugin/index.ts"),
     },
   },
   test: {
-    include: ["src/**/*.test.ts", "src/**/*.test.tsx"],
+    include: [
+      "src/**/*.test.ts",
+      "src/**/*.test.tsx",
+      // Bundled plugins are self-contained folders with their own suites.
+      "plugins/**/*.test.ts",
+      "plugins/**/*.test.tsx",
+    ],
     environment: "node",
     globals: false,
   },

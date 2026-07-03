@@ -1,15 +1,20 @@
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import {
+  AtSign,
   ArrowUp,
   Brain,
   ChevronDown,
   Glasses,
+  Hash,
+  Image as ImageIcon,
   Mic,
   Paperclip,
   Plus,
   Search,
+  Slash,
   Square,
   Wrench,
+  X,
 } from "lucide-react";
 import {
   Button,
@@ -34,46 +39,25 @@ import type { ProviderUsageResult } from "@/ports";
 import type { ProviderGroup } from "@/lib/types";
 import { buildModelSearchIndex, selectModels } from "./modelPickerFilter";
 import { useProviderPort } from "@/stores/ai/providers";
-import { useChatPort } from "@/stores/session/sessions";
+import { useChatContract } from "../chatContractContext";
+import type { ChatContract } from "@/ui/workbench/contracts";
+import { fireUserAction, surfaceUserActionError } from "@/stores/userActions";
 import type { ReasoningEffort } from "@/ports";
+import type { ChatMediaAttachment } from "@/runtime/types/chat";
+import {
+  MODEL_CANNOT_READ_IMAGES,
+  SUPPORTED_IMAGE_ACCEPT,
+  SUPPORTED_IMAGE_TOOLTIP,
+  type ComposerImageAttachment,
+  useImageAttachment,
+  useImageAttachmentCapability,
+} from "@/ui/features/chat/attachments/useImageAttachment";
 
 // Shared composer body. Two presentations:
 //   - default: stacked — multi-line textarea + chrome row underneath. Used
 //     by the docked Composer surface.
   //   - slim:    single-row pill — + | input | model · mic · send. Used by
   //     the floating chat overlay where vertical space is precious.
-
-// §8 (catalog plan): resolve the active model's attachment capability from the
-// catalog so the composer can react to it. null = unknown (no model / not loaded).
-function useActiveModelAttachment(): boolean | null {
-  const chat = useChatPort();
-  const providerPort = useProviderPort();
-  const ref = chat.activeProfile?.bundle.provider ?? null;
-  const [accepts, setAccepts] = useState<boolean | null>(null);
-  useEffect(() => {
-    if (!ref) {
-      setAccepts(null);
-      return;
-    }
-    let cancelled = false;
-    providerPort
-      .listProviders()
-      .then((catalog) => {
-        if (cancelled) return;
-        const model = catalog.groups
-          .flatMap((group) => group.models)
-          .find((m) => m.id === ref);
-        setAccepts(model ? Boolean(model.attachment) : null);
-      })
-      .catch(() => {
-        if (!cancelled) setAccepts(null);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [ref, providerPort]);
-  return accepts;
-}
 
 export function ComposerInput({
   autoFocus = false,
@@ -89,24 +73,41 @@ export function ComposerInput({
   disabled?: boolean;
   value?: string;
   onChange?: (value: string) => void;
-  onSubmit?: (text: string) => void | Promise<void>;
+  onSubmit?: (
+    text: string,
+    attachments?: ChatMediaAttachment[],
+  ) => void | Promise<void>;
   placeholder?: string;
   slim?: boolean;
   submitLabel?: string;
 }) {
-  const chat = useChatPort();
-  const { inFlight, ready } = chat;
-  const modelAcceptsAttachments = useActiveModelAttachment();
-  // §8: the attach affordance reflects the model's input modalities. It's still
-  // gated behind "coming soon", but models without image/file input say why.
-  const attachTitle =
-    modelAcceptsAttachments === false
-      ? "This model doesn't accept attachments"
-      : "Attach (coming soon)";
+  const contract = useChatContract();
+  const { inFlight, ready } = contract.core.lifecycle;
+  const modelAcceptsAttachments = useImageAttachmentCapability(
+    activeProviderFromContract(contract),
+  );
+  const canAttachImages = modelAcceptsAttachments === true;
+  const attachTitle = "Add content";
   const controlled = value !== undefined;
   const [internalDraft, setInternalDraft] = useState("");
   const draft = controlled ? value : internalDraft;
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const {
+    attachImageFile,
+    attachmentError,
+    attachments,
+    clearAttachments,
+    discardUnsupportedAttachments,
+    handleDragOver,
+    handleDrop,
+    handlePaste,
+    outgoingAttachments,
+    removeAttachment,
+  } = useImageAttachment({
+    canAttachImages,
+    onAttached: () => window.requestAnimationFrame(() => textareaRef.current?.focus()),
+  });
   const setDraft = useCallback(
     (next: string) => {
       if (!controlled) setInternalDraft(next);
@@ -149,27 +150,69 @@ export function ComposerInput({
     };
   }, []);
 
+  const handlePickImage = useCallback(() => {
+    fileInputRef.current?.click();
+  }, []);
+
+  const handleImageFileSelected = useCallback(
+    (file: File | null) => {
+      void attachImageFile(file);
+    },
+    [attachImageFile],
+  );
+
   const submit = async () => {
     const text = draft.trim();
     traceComposer("submit", {
       hasText: Boolean(text),
+      attachmentCount: outgoingAttachments.length,
       inFlight,
       ready,
       customSubmit: Boolean(onSubmit),
     });
     if (disabled) return;
+    if (outgoingAttachments.length > 0 && !canAttachImages) {
+      discardUnsupportedAttachments();
+      return;
+    }
+    const attachmentsToSend = outgoingAttachments;
     if (onSubmit) {
-      if (!text) return;
+      if (!text && attachmentsToSend.length === 0) return;
+      try {
+        await onSubmit(text, attachmentsToSend);
+        setDraft("");
+        clearAttachments();
+      } catch (error) {
+        surfaceUserActionError(error, {
+          action: "message.send",
+          area: "composer",
+          message: "Could not send message.",
+        });
+      }
+      return;
+    }
+    if (!text && outgoingAttachments.length === 0) {
+      if (contract.addOns.queue.available) {
+        await contract.addOns.queue.sendQueuedMessages();
+      }
+      return;
+    }
+    try {
+      await contract.core.composer.submit({
+        text,
+        ...(attachmentsToSend.length > 0
+          ? { attachments: attachmentsToSend }
+          : {}),
+      });
       setDraft("");
-      await onSubmit(text);
-      return;
+      clearAttachments();
+    } catch (error) {
+      surfaceUserActionError(error, {
+        action: "message.send",
+        area: "composer",
+        message: "Could not send message.",
+      });
     }
-    if (!text) {
-      await chat.sendQueuedMessages();
-      return;
-    }
-    setDraft("");
-    await chat.sendMessage({ text });
   };
 
   const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -181,8 +224,47 @@ export function ComposerInput({
 
   const ph =
     placeholder ??
+    contract.core.composer.placeholder ??
     (inFlight ? "Type to queue for after current turn…" : "Message Lens…");
-  const submitDisabled = disabled || (onSubmit ? !draft.trim() : !ready || !draft.trim());
+  const hasAttachments = attachments.length > 0;
+  const submitDisabled =
+    disabled ||
+    (onSubmit
+      ? !draft.trim() && !hasAttachments
+      : !ready || (!draft.trim() && !hasAttachments));
+
+  const attachMenu = (
+    <AttachmentMenu
+      modelAcceptsAttachments={modelAcceptsAttachments}
+      onPickImage={handlePickImage}
+      title={attachTitle}
+    />
+  );
+
+  const imageFileInput = (
+    <input
+      ref={fileInputRef}
+      aria-label="Choose image attachment"
+      accept={SUPPORTED_IMAGE_ACCEPT}
+      className="lens-composer-file-input"
+      onChange={(event) => {
+        const file = event.currentTarget.files?.[0] ?? null;
+        event.currentTarget.value = "";
+        handleImageFileSelected(file);
+      }}
+      type="file"
+    />
+  );
+
+  const attachmentPreview =
+    attachments.length > 0 ? (
+      <AttachmentPreview attachments={attachments} onRemove={removeAttachment} />
+    ) : null;
+  const attachmentErrorRow = attachmentError ? (
+    <div className="lens-composer-attachment-error" role="alert">
+      {attachmentError}
+    </div>
+  ) : null;
 
   const sendButton = !onSubmit && inFlight ? (
     <IconButton
@@ -191,7 +273,7 @@ export function ComposerInput({
       aria-label="Stop"
       variant="secondary"
       size="icon-sm"
-      onClick={() => chat.stop()}
+      onClick={() => void contract.core.composer.stop?.()}
       className="lens-composer-action lens-composer-send"
     >
       <Square className="lens-composer-icon-sm" />
@@ -213,53 +295,78 @@ export function ComposerInput({
 
   if (slim) {
     return (
-      <div className="lens-composer-slim-row u-row">
-        <ChromeChip title={attachTitle} disabled iconOnly>
-          <Plus className="lens-composer-icon" />
-        </ChromeChip>
-        <Textarea
-          ref={textareaRef}
-          rows={1}
-          value={draft}
-          onChange={(e) => setDraft(e.target.value)}
-          onKeyDown={onKey}
-          placeholder={ph}
-          disabled={disabled}
-          className="lens-composer-slim-input"
-        />
-        <ModelChip />
-        <ReasoningEffortSelect />
-        <ChromeChip title="Visualize (coming soon)" disabled iconOnly>
-          <Glasses className="lens-composer-icon" />
-        </ChromeChip>
-        <ChromeChip title="Voice (coming soon)" disabled iconOnly>
-          <Mic className="lens-composer-icon" />
-        </ChromeChip>
-        {sendButton}
-      </div>
+      <>
+        {imageFileInput}
+        {attachmentPreview}
+        {attachmentErrorRow}
+        <div className="lens-composer-slim-row u-row">
+          {attachMenu}
+          <Textarea
+            ref={textareaRef}
+            rows={1}
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            onDragOver={handleDragOver}
+            onDrop={handleDrop}
+            onKeyDown={onKey}
+            onPaste={handlePaste}
+            placeholder={ph}
+            disabled={disabled}
+            className="lens-composer-slim-input"
+          />
+          <ModelChip />
+          <ReasoningEffortSelect />
+          <ChromeChip title="Visualize (coming soon)" disabled iconOnly>
+            <Glasses className="lens-composer-icon" />
+          </ChromeChip>
+          <ChromeChip title="Voice (coming soon)" disabled iconOnly>
+            <Mic className="lens-composer-icon" />
+          </ChromeChip>
+          {sendButton}
+        </div>
+      </>
     );
   }
 
   return (
     <>
+      {imageFileInput}
       <Textarea
         ref={textareaRef}
         rows={2}
         value={draft}
         onChange={(e) => setDraft(e.target.value)}
+        onDragOver={handleDragOver}
+        onDrop={handleDrop}
         onKeyDown={onKey}
+        onPaste={handlePaste}
         placeholder={ph}
         disabled={disabled}
         className="lens-composer-input"
       />
+      {attachmentPreview}
+      {attachmentErrorRow}
       <div className="lens-composer-chrome u-row">
-        <ChromeChip title={attachTitle} disabled iconOnly>
-          +
-        </ChromeChip>
-        <ModelChip />
+        {attachMenu}
+        {contract.addOns.custom
+          .filter((addOn) => addOn.capability.available)
+          .map((addOn) => (
+            <span
+              key={addOn.id}
+              className="lens-composer-control lens-composer-chip lens-composer-custom-chip"
+              data-addon={addOn.id}
+            >
+              {addOn.label}
+            </span>
+          ))}
+        {contract.addOns.profile.available ? <ModelChip /> : null}
         <div className="u-flex-1" />
-        <UsageRing />
-        <ReasoningEffortSelect />
+        {contract.addOns.profile.available ? (
+          <>
+            <UsageRing />
+            <ReasoningEffortSelect />
+          </>
+        ) : null}
         <span className="lens-composer-send-slot">{sendButton}</span>
       </div>
     </>
@@ -303,6 +410,132 @@ function ChromeChip({
   );
 }
 
+function AttachmentMenu({
+  modelAcceptsAttachments,
+  onPickImage,
+  title,
+}: {
+  modelAcceptsAttachments: boolean | null;
+  onPickImage: () => void | Promise<void>;
+  title: string;
+}) {
+  const attachmentNote =
+    modelAcceptsAttachments === false
+      ? MODEL_CANNOT_READ_IMAGES
+      : modelAcceptsAttachments === null
+        ? "Attachment support unknown"
+        : "PNG, JPEG, WebP, or GIF";
+  const attachmentTitle =
+    modelAcceptsAttachments === false
+      ? MODEL_CANNOT_READ_IMAGES
+      : modelAcceptsAttachments === null
+        ? "Attachment support unknown"
+        : SUPPORTED_IMAGE_TOOLTIP;
+
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button
+          type="button"
+          title={attachmentTitle || title}
+          aria-label="Add content"
+          variant="ghost"
+          size="icon-sm"
+          className="lens-composer-control lens-composer-chip"
+          data-icon-only="true"
+        >
+          <Plus className="lens-composer-icon" />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start" className="lens-composer-attach-menu">
+        <DropdownMenuLabel>Insert into message</DropdownMenuLabel>
+        <DropdownMenuItem
+          aria-label="Add attachment"
+          onSelect={() => {
+            void onPickImage();
+          }}
+        >
+          <ImageIcon className="lens-composer-menu-icon" />
+          <span className="lens-composer-menu-copy">
+            <span>Add attachment</span>
+            <span>{attachmentNote}</span>
+          </span>
+        </DropdownMenuItem>
+        <DropdownMenuSeparator />
+        <DropdownMenuItem disabled>
+          <AtSign className="lens-composer-menu-icon" />
+          <span className="lens-composer-menu-copy">
+            <span>Insert @ mention</span>
+            <span>Coming soon</span>
+          </span>
+        </DropdownMenuItem>
+        <DropdownMenuItem disabled>
+          <Hash className="lens-composer-menu-icon" />
+          <span className="lens-composer-menu-copy">
+            <span>Insert # session</span>
+            <span>Coming soon</span>
+          </span>
+        </DropdownMenuItem>
+        <DropdownMenuItem disabled>
+          <Slash className="lens-composer-menu-icon" />
+          <span className="lens-composer-menu-copy">
+            <span>Insert / command</span>
+            <span>Coming soon</span>
+          </span>
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+function AttachmentPreview({
+  attachments,
+  onRemove,
+}: {
+  attachments: ComposerImageAttachment[];
+  onRemove: (id: string) => void;
+}) {
+  return (
+    <div className="lens-composer-attachments" aria-label="Attached images">
+      {attachments.map((attachment) => (
+        <span className="lens-composer-attachment-chip" key={attachment.id}>
+          {attachment.previewUrl ? (
+            <img
+              alt=""
+              className="lens-composer-attachment-thumb"
+              src={attachment.previewUrl}
+            />
+          ) : (
+            <ImageIcon className="lens-composer-icon-sm" />
+          )}
+          <span className="lens-composer-attachment-label">
+            {attachment.label ?? attachment.path}
+          </span>
+          <button
+            aria-label={`Remove ${attachment.label ?? attachment.path}`}
+            className="lens-composer-attachment-remove"
+            onClick={() => onRemove(attachment.id)}
+            title="Remove attachment"
+            type="button"
+          >
+            <X className="lens-composer-icon-sm" />
+          </button>
+        </span>
+      ))}
+    </div>
+  );
+}
+
+function activeProviderFromContract(contract: ChatContract): string | null {
+  const profile = contract.addOns.profile;
+  if (!profile.available) return null;
+  return (
+    profile.activeModel?.provider ??
+    profile.activeProfile?.bundle.provider ??
+    null
+  );
+}
+
 // At most this many model rows render at once. The models.dev catalog is ~5k
 // offerings across ~150 providers; mounting them all in a Radix menu (no
 // virtualization) is what made picker search janky. Users narrow by typing.
@@ -311,11 +544,13 @@ const MODEL_RESULT_CAP = 50;
 // Composer model pill. Profiles stay in the header/settings; this only
 // swaps the provider/model used by the current chat profile.
 function ModelChip() {
-  const chat = useChatPort();
+  const contract = useChatContract();
   const providerPort = useProviderPort();
-  const { activeModel, activeProfile, inFlight } = chat;
+  const profile = contract.addOns.profile;
+  const { inFlight } = contract.core.lifecycle;
+  const activeModel = profile.available ? profile.activeModel : null;
   // Session-local model (Zustand cache) wins; falls back to the profile's model.
-  const provider = activeModel?.provider ?? activeProfile?.bundle.provider ?? null;
+  const provider = activeProviderFromContract(contract);
   const reasoningEffort = activeModel?.reasoningEffort ?? "auto";
   const label = provider ? formatModelLabel(provider) : "—";
   const [groups, setGroups] = useState<ProviderGroup[]>([]);
@@ -443,10 +678,24 @@ function ModelChip() {
                       disabled={inFlight || !group.available}
                       onCheckedChange={() => {
                         if (model.id !== provider) {
-                          void chat.setModel({
-                            provider: model.id,
-                            reasoningEffort,
-                          });
+                          fireUserAction(
+                            () =>
+                              profile.available
+                                ? profile.setModel({
+                                    provider: model.id,
+                                    reasoningEffort,
+                                  })
+                                : undefined,
+                            {
+                              area: "composer",
+                              action: "model.change",
+                              details: {
+                                provider: model.id,
+                                reasoningEffort,
+                              },
+                              message: `Could not change model to ${model.label}.`,
+                            },
+                          );
                         }
                       }}
                     >
@@ -492,10 +741,15 @@ function formatModelLabel(provider: string): string {
 // breakdown. Last good result is cached per provider so transient backend
 // unavailability doesn't make the button blink out.
 function UsageRing() {
-  const { activeProfile, snapshot } = useChatPort();
+  const contract = useChatContract();
   const providerPort = useProviderPort();
+  const profile = contract.addOns.profile;
+  const snapshot = contract.addOns.context.available
+    ? contract.addOns.context.snapshot
+    : null;
   const episode = snapshot?.episode ?? 0;
-  const providerId = activeProfile?.bundle.provider ?? "";
+  const providerId =
+    (profile.available ? profile.activeProfile?.bundle.provider : null) ?? "";
   const [usageState, setUsageState] = useState<UsageDisplayState | null>(null);
 
   useEffect(() => {
@@ -786,8 +1040,10 @@ const REASONING_OPTIONS: Array<{
 ];
 
 function ReasoningEffortSelect() {
-  const chat = useChatPort();
-  const { activeModel, inFlight } = chat;
+  const contract = useChatContract();
+  const profile = contract.addOns.profile;
+  const { inFlight } = contract.core.lifecycle;
+  const activeModel = profile.available ? profile.activeModel : null;
   const provider = activeModel?.provider;
   const reasoningEffort = activeModel?.reasoningEffort ?? "auto";
   const selected = REASONING_OPTIONS.find((option) => option.value === reasoningEffort);
@@ -816,10 +1072,24 @@ function ReasoningEffortSelect() {
             disabled={disabled}
             onCheckedChange={() => {
               if (!provider || option.value === reasoningEffort) return;
-              void chat.setModel({
-                provider,
-                reasoningEffort: option.value,
-              });
+              fireUserAction(
+                () =>
+                  profile.available
+                    ? profile.setModel({
+                        provider,
+                        reasoningEffort: option.value,
+                      })
+                    : undefined,
+                {
+                  area: "composer",
+                  action: "reasoning.change",
+                  details: {
+                    provider,
+                    reasoningEffort: option.value,
+                  },
+                  message: `Could not change reasoning to ${option.label}.`,
+                },
+              );
             }}
             title={option.hint}
           >

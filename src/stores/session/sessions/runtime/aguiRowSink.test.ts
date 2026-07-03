@@ -12,14 +12,21 @@ import type { ToolCallChip } from "@/lib/types";
 type Seg = { channel: string; text: string; responseId: string; displayRef: string; source: string };
 
 function harness(over: Partial<AguiRowSinkDeps> = {}) {
+  const {
+    markLiveRowsErrored: markLiveRowsErroredOverride,
+    appendRunErrorMessage: appendRunErrorMessageOverride,
+    ...rest
+  } = over;
   const segs: Seg[] = [];
   const refreshed: string[] = [];
   const finalized: string[] = [];
+  const markedErrored: Array<string | null | undefined> = [];
   let cleared = 0;
   let stripped = 0;
   let toolCalls: ToolCallChip[] = [];
   const componentTypes: string[] = [];
-  const deps: AguiRowSinkDeps = {
+  const appendedRunErrors: Array<{ message?: string | null; runId?: string | null }> = [];
+  const deps = {
     sessionId: "s1",
     upsertLiveResponseSegment: (i) => segs.push(i as unknown as Seg),
     liveResponseSegmentRef: (b) => `ref:${b}`,
@@ -40,10 +47,22 @@ function harness(over: Partial<AguiRowSinkDeps> = {}) {
     finalizeTurn: (t) => {
       finalized.push(t);
     },
+    markLiveRowsErrored: (message?: string | null) => {
+      markedErrored.push(message);
+      return markLiveRowsErroredOverride
+        ? Boolean(markLiveRowsErroredOverride(message))
+        : false;
+    },
+    appendRunErrorMessage: (message?: string | null, runId?: string | null) => {
+      appendedRunErrors.push({ message, runId });
+      appendRunErrorMessageOverride?.(message, runId);
+    },
     now: () => 1000,
-    ...over,
+    ...rest,
+  } as AguiRowSinkDeps & {
+    markLiveRowsErrored: (message?: string | null) => boolean;
   };
-  const sink = buildAguiRowSink(deps);
+  const sink = buildAguiRowSink(deps as AguiRowSinkDeps);
   const feed = (e: object) => applyAguiEvent(e as never, sink);
   return {
     feed,
@@ -60,6 +79,8 @@ function harness(over: Partial<AguiRowSinkDeps> = {}) {
       return toolCalls;
     },
     componentTypes,
+    markedErrored,
+    appendedRunErrors,
   };
 }
 
@@ -103,15 +124,44 @@ test("terminal run unsticks, commits from PACT, then clears live rows", async ()
   assert.equal(h.stripped, 1); // and the stale live rows are retired from the transcript
 });
 
-test("RUN_ERROR is terminal too (still unsticks + commits)", async () => {
-  const h = harness();
+test("terminal run refreshes session metadata after the PACT commit lands", async () => {
+  const calls: string[] = [];
+  const h = harness({
+    refreshSessionMeta: (source) => {
+      calls.push(source);
+    },
+  });
+  h.feed({ type: "RUN_FINISHED" });
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.deepEqual(calls, ["agui-run-finished"]);
+  assert.equal(h.cleared, 1);
+  assert.equal(h.stripped, 1);
+});
+
+test("RUN_ERROR keeps live rows after refresh because the assistant may not have committed", async () => {
+  const h = harness({ markLiveRowsErrored: () => true });
   h.feed({ type: "RUN_ERROR", message: "boom" });
   assert.deepEqual(h.finalized, ["error"]);
   assert.deepEqual(h.refreshed, ["agui-run-error"]);
   await Promise.resolve();
   await Promise.resolve();
-  assert.equal(h.cleared, 1);
-  assert.equal(h.stripped, 1);
+  assert.equal(h.cleared, 0);
+  assert.equal(h.stripped, 0);
+  assert.deepEqual(h.markedErrored, ["boom"]);
+  assert.deepEqual(h.appendedRunErrors, []);
+});
+
+test("RUN_ERROR with no live assistant row requests a visible error message", async () => {
+  const h = harness();
+  h.feed({ type: "RUN_STARTED", runId: "turn-1" });
+  h.feed({ type: "RUN_ERROR", message: "image send failed" });
+  assert.deepEqual(h.finalized, ["error"]);
+  assert.deepEqual(h.markedErrored, ["image send failed"]);
+  assert.deepEqual(h.appendedRunErrors, [
+    { message: "image send failed", runId: "turn-1" },
+  ]);
 });
 
 test("a refresh that rejects KEEPS live rows (reply is not lost)", async () => {

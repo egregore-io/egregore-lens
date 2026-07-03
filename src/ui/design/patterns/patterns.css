@@ -152,6 +152,16 @@
     font-size: var(--lens-text-xs);
   }
 
+  .lens-loading-placeholder {
+    color: var(--lens-text-muted);
+    font-size: var(--lens-text-xs);
+  }
+
+  .lens-loading-placeholder-spinner {
+    margin-right: var(--lens-space-2);
+    vertical-align: -0.15em;
+  }
+
   .lens-resize-handle {
     position: relative;
     border: 0;

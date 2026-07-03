@@ -1,0 +1,99 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("../transports/nativeBackend", () => ({
+  hasBackendBridge: vi.fn(() => true),
+  invokeBackend: vi.fn(async (command: string, args: Record<string, unknown>) => ({
+    args,
+    command,
+    css: "",
+    snippets: [],
+    themes: [],
+  })),
+}));
+
+import { invokeBackend } from "../transports/nativeBackend";
+import {
+  exportConversation,
+  getContext,
+  getContextExplorerSnapshot,
+  getDisplayWindow,
+  hydratePactViewport,
+  indexDisplayShape,
+  listRewindSnapshots,
+  openExternalEditor,
+  readWorkspaceFile,
+  readWorkspaceTree,
+  recordLayoutMeasurements,
+} from "./tauriCommands";
+import {
+  getSubscriptionUsage,
+  listThemes,
+  readSnippetCss,
+  readThemeCss,
+} from "./tauriDomains";
+
+describe("final runtime canonical wire names", () => {
+  beforeEach(() => {
+    vi.mocked(invokeBackend).mockClear();
+  });
+
+  it("uses canonical workspace wire names", async () => {
+    await exportConversation("hello", "conversation.txt");
+    await readWorkspaceFile("/repo/README.md", "/repo");
+    await readWorkspaceTree("/repo", { cwd: "/repo", maxDepth: 2, maxItems: 20 });
+    await openExternalEditor("/repo/README.md", "/repo", "code");
+
+    expect(vi.mocked(invokeBackend).mock.calls.map((call) => call[0])).toEqual([
+      "workspace.export_conversation",
+      "workspace.read_workspace_file",
+      "workspace.read_workspace_tree",
+      "workspace.open_external_editor",
+    ]);
+  });
+
+  it("uses canonical display_shape wire names", async () => {
+    await indexDisplayShape("session-1", { pact_head_id: "head-1", force: true });
+    await getDisplayWindow("session-1", { visible_limit: 10 });
+    await hydratePactViewport("^ah", { session_id: "session-1", shape_revision: "rev-1" });
+    await recordLayoutMeasurements("session-1", "main", []);
+
+    expect(vi.mocked(invokeBackend).mock.calls.map((call) => call[0])).toEqual([
+      "display_shape.index",
+      "display_shape.window",
+      "display_shape.hydrate",
+      "display_shape.measure",
+    ]);
+  });
+
+  it("uses canonical context wire names", async () => {
+    await getContext("session-1");
+    await getContextExplorerSnapshot("current", "session-1");
+    await listRewindSnapshots("session-1");
+
+    expect(vi.mocked(invokeBackend).mock.calls.map((call) => call[0])).toEqual([
+      "context.live",
+      "context.snapshot",
+      "context.rewinds",
+    ]);
+  });
+
+  it("uses canonical themes wire names", async () => {
+    await listThemes();
+    await readThemeCss("theme-1");
+    await readSnippetCss("snippet-1");
+
+    expect(vi.mocked(invokeBackend).mock.calls.map((call) => call[0])).toEqual([
+      "themes.discover",
+      "themes.read_css",
+      "themes.read_snippet",
+    ]);
+  });
+
+  it("uses the canonical usage wire name", async () => {
+    await getSubscriptionUsage("claude-code:haiku");
+
+    expect(vi.mocked(invokeBackend).mock.calls.map((call) => call[0])).toEqual([
+      "usage.get_subscription_usage",
+    ]);
+  });
+});

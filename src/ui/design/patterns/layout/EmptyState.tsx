@@ -1,20 +1,21 @@
-import type { HTMLAttributes } from "react";
+import type { HTMLAttributes, ReactNode } from "react";
 import { cn } from "@/lib/utils";
 
 export function EmptyState({
   body,
+  children,
   className,
   title,
   ...props
-}: HTMLAttributes<HTMLDivElement> & {
-  body?: string;
-  title?: string;
+}: Omit<HTMLAttributes<HTMLDivElement>, "title"> & {
+  body?: ReactNode;
+  title?: ReactNode;
 }) {
   return (
     <div className={cn("lens-empty-state", className)} {...props}>
       {title ? <strong>{title}</strong> : null}
       {body ? <span>{body}</span> : null}
-      {props.children}
+      {children}
     </div>
   );
 }

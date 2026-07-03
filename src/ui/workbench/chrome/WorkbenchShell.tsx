@@ -1,3 +1,4 @@
+import { PluginNavBridge } from "@/plugin/registerManifestPlugins";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AppHeader } from "./AppHeader";
 import { useCommandPaletteHotkey } from "./useCommandPaletteHotkey";
@@ -7,6 +8,7 @@ import {
   useLayoutPort,
 } from "@/stores/workbench/layout";
 import { TitleBar } from "./TitleBar";
+import { titleBarChipLabel } from "./titleBarChip";
 import { useAppChromePort } from "@/stores/workbench/appChrome";
 import { DevInspector } from "@/ui/dev/DevInspector";
 import { SettingsProvider } from "@/stores/workbench/appChrome";
@@ -94,6 +96,7 @@ function WorkbenchShellContent({
       <LayoutMaxProvider>
         <SettingsProvider>
           <NavigationProvider>
+            <PluginNavBridge />
             <WorkbenchShellFrame
               activeProfileName={activeProfileName}
               episode={episode}
@@ -174,7 +177,7 @@ function WorkbenchShellFrame({
     <div className="lens-app-shell">
       <TitleBar
         profileName={activeProfileName}
-        sessionTitle={sessionTitle ?? "New conversation"}
+        sessionTitle={titleBarChipLabel(activeSurface ?? null, sessionTitle)}
         sessionCycle={episode}
         cwd={null}
       />

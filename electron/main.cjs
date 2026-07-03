@@ -1,13 +1,39 @@
 const { app, BrowserWindow, ipcMain, dialog } = require("electron");
 const { spawn } = require("node:child_process");
 const fs = require("node:fs");
+const os = require("node:os");
 const path = require("node:path");
 const readline = require("node:readline");
+const { writeImageAttachmentTemp } = require("./imageAttachmentTemp.cjs");
+const { readImageDataUrl } = require("./imageDataUrl.cjs");
 
 const rootDir = path.resolve(__dirname, "..");
 const devUrl = process.env.VITE_DEV_SERVER_URL || "http://localhost:1421";
 const isDev = process.env.NODE_ENV !== "production";
 const maxBridgeLineChars = Number(process.env.LENS_ELECTRON_MAX_LINE_CHARS || 32_000_000);
+const maxImageDataUrlBytes = Number(
+  process.env.LENS_ELECTRON_IMAGE_DATA_URL_MAX_BYTES || 25_000_000,
+);
+
+function resolveLensDataHome() {
+  const override = process.env.LENS_DATA_HOME || process.env.EGREGORE_LENS_DATA_HOME;
+  if (override) return path.resolve(override);
+  const xdgDataHome = process.env.XDG_DATA_HOME;
+  if (xdgDataHome) return path.resolve(xdgDataHome, "egregore-lens");
+  return path.join(os.homedir(), ".local", "share", "egregore-lens");
+}
+
+function lensTempRoot() {
+  return path.join(app.getPath("temp"), "egregore-lens");
+}
+
+function imageAttachmentTempRoot() {
+  return path.join(lensTempRoot(), "attachments");
+}
+
+function lensSessionsRoot() {
+  return path.join(resolveLensDataHome(), "sessions");
+}
 
 class PythonBridge {
   constructor() {
@@ -218,6 +244,22 @@ ipcMain.handle("lens:window-command", (event, command) => {
   if (command === "close") win.close();
 });
 
+ipcMain.handle("lens:read-image-data-url", async (_event, filePath, mimeType) => {
+  return readImageDataUrl(filePath, {
+    attachmentsRoot: imageAttachmentTempRoot(),
+    maxBytes: maxImageDataUrlBytes,
+    mimeType,
+    sessionsRoot: lensSessionsRoot(),
+  });
+});
+
+ipcMain.handle("lens:write-image-attachment", async (_event, input) => {
+  return writeImageAttachmentTemp(input, {
+    allowedRoot: lensTempRoot(),
+    baseDir: imageAttachmentTempRoot(),
+  });
+});
+
 ipcMain.handle("lens:open-pane-window", (_event, args) => {
   const paneId = typeof args?.paneId === "string" ? args.paneId : "";
   if (!paneId) return;
@@ -251,6 +293,22 @@ ipcMain.handle("lens:pick-folder-path", async (event) => {
   const result = await dialog.showOpenDialog(win ?? undefined, {
     title: "Choose folder",
     properties: ["openDirectory", "createDirectory"],
+  });
+  if (result.canceled || result.filePaths.length === 0) return null;
+  return result.filePaths[0] || null;
+});
+
+ipcMain.handle("lens:pick-image-file-path", async (event) => {
+  const win = BrowserWindow.fromWebContents(event.sender);
+  const result = await dialog.showOpenDialog(win ?? undefined, {
+    title: "Choose image",
+    properties: ["openFile"],
+    filters: [
+      {
+        name: "Images",
+        extensions: ["png", "jpg", "jpeg", "webp", "gif", "bmp", "avif"],
+      },
+    ],
   });
   if (result.canceled || result.filePaths.length === 0) return null;
   return result.filePaths[0] || null;

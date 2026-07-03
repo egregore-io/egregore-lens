@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, type CSSProperties } from "react";
+import { useLayoutEffect, useMemo, useRef, type CSSProperties } from "react";
 import type { LayoutPort } from "@/ports";
 import {
   appHeaderStyleVars,
@@ -22,7 +22,7 @@ function usePublishRegionWidths(
   showLeft: boolean,
   showRight: boolean,
 ) {
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (typeof window === "undefined") return;
     const root = document.documentElement;
     const write = () => {

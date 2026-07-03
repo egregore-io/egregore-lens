@@ -13,8 +13,38 @@ import React from "react";
 
 // ── mock port hooks ────────────────────────────────────────────────────────────
 
-const mockSelectSession = vi.fn();
-const mockNewChat = vi.fn();
+const {
+  mockFireUserAction,
+  mockListSessions,
+  mockNewChat,
+  mockOpenContributionPane,
+  mockSelectSession,
+  mockSurfaceUserActionError,
+  mockTo,
+  stableSession,
+} = vi.hoisted(() => {
+  const session = {
+    id: "s9",
+    title: "Test Session",
+    provider: "test",
+    scaffolds: [],
+    created_at: 0,
+    updated_at: 1,
+    is_current: false,
+  };
+  return {
+    mockFireUserAction: vi.fn((action: () => Promise<unknown> | unknown) => {
+      void action();
+    }),
+    mockListSessions: vi.fn(async () => [session]),
+    mockNewChat: vi.fn(),
+    mockOpenContributionPane: vi.fn(),
+    mockSelectSession: vi.fn(),
+    mockSurfaceUserActionError: vi.fn(),
+    mockTo: vi.fn(),
+    stableSession: session,
+  };
+});
 
 vi.mock("@/stores/session/sessions", () => ({
   useChatPort: () => ({
@@ -34,17 +64,8 @@ vi.mock("@/stores/ai/profiles", () => ({
 
 // Stable archive port — must not be recreated on every render to avoid
 // the [archivePort] dep re-triggering the listSessions useEffect in a loop.
-const stableSession = {
-  id: "s9",
-  title: "Test Session",
-  provider: "test",
-  scaffolds: [],
-  created_at: 0,
-  updated_at: 1,
-  is_current: false,
-};
 const stableArchivePort = {
-  listSessions: async () => [stableSession],
+  listSessions: () => mockListSessions(),
 };
 
 vi.mock("@/stores/session/sessionArchive", () => ({
@@ -56,6 +77,11 @@ vi.mock("@/stores/workbench/appChrome", () => ({
   reapplyPersistedTheme: vi.fn(),
 }));
 
+vi.mock("@/stores/userActions", () => ({
+  fireUserAction: mockFireUserAction,
+  surfaceUserActionError: mockSurfaceUserActionError,
+}));
+
 vi.mock("@/runtime", () => ({
   useLensRuntime: () => ({
     themes: {
@@ -63,9 +89,6 @@ vi.mock("@/runtime", () => ({
     },
   }),
 }));
-
-// Named mock so the app-page tests can assert it was NOT called.
-const mockOpenContributionPane = vi.fn();
 
 vi.mock("@/stores/workbench/windows", () => ({
   usePaneNavigation: () => ({
@@ -79,8 +102,6 @@ vi.mock("@/ui/design/primitives", () => ({
 }));
 
 // ── mock useNavigation ─────────────────────────────────────────────────────────
-
-const mockTo = vi.fn();
 
 vi.mock("@/stores/workbench/navigation/NavigationProvider", () => ({
   useNavigation: () => ({
@@ -106,6 +127,7 @@ beforeEach(() => {
   vi.stubGlobal("requestAnimationFrame", (fn: FrameRequestCallback) => { fn(0); return 0; });
   vi.stubGlobal("cancelAnimationFrame", vi.fn());
   vi.clearAllMocks();
+  mockListSessions.mockResolvedValue([stableSession]);
 });
 
 // ── tests ──────────────────────────────────────────────────────────────────────
@@ -178,5 +200,43 @@ describe("CommandPalette session navigation", () => {
     fireEvent.click(sessionItem!);
 
     expect(mockSelectSession).not.toHaveBeenCalled();
+  });
+});
+
+describe("CommandPalette error surfacing", () => {
+  it("surfaces session-list failures instead of silently clearing the list", async () => {
+    const error = new Error("archive unavailable");
+    mockListSessions.mockRejectedValueOnce(error);
+
+    render(React.createElement(CommandPalette, { close: closeMock, overlayRef }));
+
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+    expect(mockSurfaceUserActionError).toHaveBeenCalledWith(
+      error,
+      expect.objectContaining({
+        action: "sessions.list",
+        area: "palette",
+      }),
+    );
+  });
+
+  it("wraps reload-themes in a surfaced user action", () => {
+    render(React.createElement(CommandPalette, { close: closeMock, overlayRef }));
+
+    const item = screen
+      .getAllByTestId("palette-item")
+      .find((el) => el.textContent?.includes("Reload themes"));
+
+    expect(item).toBeDefined();
+    fireEvent.click(item!);
+
+    expect(mockFireUserAction).toHaveBeenCalledWith(
+      expect.any(Function),
+      expect.objectContaining({
+        action: "themes.reload",
+        area: "palette",
+      }),
+    );
   });
 });

@@ -4,7 +4,6 @@ import {
 } from "react";
 import {
   ChevronRight,
-  Loader2,
   Search,
   Trash2,
   Wrench,
@@ -13,7 +12,9 @@ import {
   Button,
   Input,
   Textarea,
+  Spinner,
 } from "@/ui/design/primitives";
+import { LoadingPlaceholder } from "@/ui/design/patterns";
 import type { ScaffoldInfo } from "@/lib/types";
 import type {
   ScaffoldProfileBundle,
@@ -122,7 +123,7 @@ export function ScaffoldProfilePage({
             title="Delete this scaffold profile"
           >
             {savingId === bundle.id ? (
-              <Loader2 className="lens-market-header-action-icon" style={{ animation: "lens-spinner-rotate 1s linear infinite" }} />
+              <Spinner className="lens-market-header-action-icon" />
             ) : (
               <Trash2 className="lens-market-header-action-icon" />
             )}
@@ -146,7 +147,7 @@ export function ScaffoldProfilePage({
             onClick={() => saveProfilePatch({ name: profileName })}
           >
             {savingId === bundle.id ? (
-              <Loader2 className="lens-market-header-spinner" />
+              <Spinner className="lens-market-header-spinner" />
             ) : null}
             Save profile
           </Button>
@@ -178,7 +179,7 @@ export function ScaffoldProfilePage({
             onClick={() => saveProfilePatch({})}
           >
             {savingId === bundle.id ? (
-              <Loader2 className="lens-market-header-spinner" />
+              <Spinner className="lens-market-header-spinner" />
             ) : null}
             Save instructions
           </Button>
@@ -245,9 +246,10 @@ export function ScaffoldProfilePage({
 
       <CatalogSection title="Available builtins">
         {loading ? (
-          <div className="lens-market-loading-row">
-            Loading builtins...
-          </div>
+          <LoadingPlaceholder
+            className="lens-market-loading-row"
+            label="Loading builtins..."
+          />
         ) : (
           <div className="lens-market-row-grid">
             {availableScaffolds.map((scaffold) => {

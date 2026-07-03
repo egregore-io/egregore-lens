@@ -96,6 +96,10 @@ export type SurfaceInstance = {
    * wrapper. Absent for non-main surfaces (no-op).
    */
   headerInset?: "offset" | "under";
+  /** The surface renders its OWN header (e.g. a nexus thread's channel bar),
+   * so the tile frame suppresses its redundant title (→ spacer) while keeping
+   * window-control actions. Generic: any self-headered main surface sets it. */
+  ownsHeader?: boolean;
   /** Whether this surface may open in a detached OS window (gate-checked). */
   detachable?: boolean;
 };
@@ -221,6 +225,10 @@ export type SurfaceOpenInput = {
   /** Threaded from the contribution at open time. The frame uses this to apply
    * the header-offset inset. Absent for non-main surfaces. */
   headerInset?: "offset" | "under";
+  /** The surface renders its OWN header (e.g. a nexus thread's channel bar),
+   * so the tile frame suppresses its redundant title (→ spacer) while keeping
+   * window-control actions. Generic: any self-headered main surface sets it. */
+  ownsHeader?: boolean;
   /** Whether this surface may open in a detached OS window (gate-checked). */
   detachable?: boolean;
 };

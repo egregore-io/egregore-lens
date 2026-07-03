@@ -8,6 +8,7 @@ restore on reopen — there is no lens-side overlay.
 
 from __future__ import annotations
 
+from copy import deepcopy
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -27,6 +28,67 @@ def _apply_agent_settings(agent: "LensAgent", source: dict[str, Any]) -> None:
         agent.settings.update(settings)
 
 
+def _dict_copy(value: Any) -> dict[str, Any]:
+    return deepcopy(value) if isinstance(value, dict) else {}
+
+
+def _merge_scaffold_configs(
+    profile_configs: dict[str, Any],
+    session_configs: dict[str, Any],
+) -> dict[str, Any]:
+    """Overlay session-level scaffold config without dropping profile defaults."""
+    merged = _dict_copy(profile_configs)
+    for scaffold_id, config in session_configs.items():
+        existing = merged.get(scaffold_id)
+        if isinstance(existing, dict) and isinstance(config, dict):
+            next_config = dict(existing)
+            next_config.update(config)
+            merged[scaffold_id] = next_config
+        else:
+            merged[scaffold_id] = deepcopy(config)
+    return merged
+
+
+def _normalised_profile(profile_id: str, store: Any) -> dict[str, Any]:
+    from lens.domains.profiles.normalize import normalise_profile_bundle
+
+    profile = store.read_profile(profile_id)
+    if not isinstance(profile, dict):
+        return {}
+    return normalise_profile_bundle(profile_id, profile, store.read_scaffold_profile)
+
+
+def _active_profile_id(store: Any) -> str | None:
+    try:
+        state = store.read_state()
+    except Exception:
+        return None
+    active_id = state.get("active_profile_id") if isinstance(state, dict) else None
+    return str(active_id) if isinstance(active_id, str) and active_id else None
+
+
+def _effective_scaffold_configs(source: dict[str, Any], store: Any) -> dict[str, Any]:
+    """Return scaffold configs for a session/profile build.
+
+    Session meta is authoritative when it has explicit values, but old session
+    metas often lack scaffold_configs entirely. In that case, resolve the saved
+    profile, then the active profile, so Shell receives Lens' managed default.
+    """
+    session_configs = _dict_copy(source.get("scaffold_configs"))
+    profile_id = (
+        source.get("profile_id")
+        or source.get("source_profile_id")
+        or source.get("id")
+    )
+    if not isinstance(profile_id, str) or not profile_id:
+        profile_id = _active_profile_id(store)
+    if not isinstance(profile_id, str) or not profile_id:
+        return session_configs
+    profile = _normalised_profile(profile_id, store)
+    profile_configs = _dict_copy(profile.get("scaffold_configs"))
+    return _merge_scaffold_configs(profile_configs, session_configs)
+
+
 def build_session_agent(session_id: str | None, store: dict[str, Any]) -> "LensAgent":
     """Build + bind the session's agent from the active profile (consume it)."""
     from lens.appspace import SESSIONS_ROOT
@@ -35,13 +97,14 @@ def build_session_agent(session_id: str | None, store: dict[str, Any]) -> "LensA
     from lens.runtime.egregore_adapter import agent_factory, runtime_registry
 
     active_id = str(store.get("active_profile_id") or "default")
-    profile = ProfileStore().read_profile(active_id) or {}
+    profile_store = ProfileStore()
+    profile = _normalised_profile(active_id, profile_store)
     provider = profile.get("provider")
     if not provider:
         raise RuntimeError(f"active profile {active_id!r} has no provider; cannot build an agent")
     scaffolds = _instantiate_scaffolds(
         list(profile.get("scaffolds") or []),
-        configs=profile.get("scaffold_configs") or {},
+        configs=_effective_scaffold_configs(profile, profile_store),
         session_id=session_id,
     )
     agent = agent_factory.build_agent(
@@ -63,6 +126,7 @@ def resume_session_agent(session_id: str) -> "LensAgent":
     import json
 
     from lens.appspace import SESSIONS_ROOT
+    from lens.domains.profiles.store import ProfileStore
     from lens.domains.scaffolds.registry import _instantiate_scaffolds
     from lens.runtime.egregore_adapter import agent_factory, runtime_registry
 
@@ -71,7 +135,12 @@ def resume_session_agent(session_id: str) -> "LensAgent":
     provider = meta.get("provider")
     if not provider or provider == "?":
         raise RuntimeError(f"session {session_id!r} has no provider to rebuild from")
-    scaffolds = _instantiate_scaffolds(list(meta.get("scaffolds") or []), session_id=session_id)
+    scaffold_configs = _effective_scaffold_configs(meta, ProfileStore())
+    scaffolds = _instantiate_scaffolds(
+        list(meta.get("scaffolds") or []),
+        configs=scaffold_configs,
+        session_id=session_id,
+    )
     agent = agent_factory.build_agent(
         str(provider),
         scaffolds=scaffolds,
@@ -79,6 +148,8 @@ def resume_session_agent(session_id: str) -> "LensAgent":
         session_id=session_id,
         session_storage_root=SESSIONS_ROOT,
     )
+    agent.restore_provider_request_counters(meta)
+    agent.restore_token_usage_counters(meta)
     agent_factory.resume_session(session_id, agent, storage_root=SESSIONS_ROOT)
     runtime_registry.bind_agent(session_id, agent)
     _apply_agent_settings(agent, meta)

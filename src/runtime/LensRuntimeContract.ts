@@ -213,9 +213,18 @@ export interface LensLogsRuntime {
 
 export interface LensWindowsRuntime {
   pickFolderPath(): Promise<string | null | undefined>;
+  pickImageFilePath(): Promise<string | null | undefined>;
+  getPathForFile(file: File): string | null;
+  writeImageAttachment(input: LensImageAttachmentWriteInput): Promise<string | null | undefined>;
   runNativeWindowCommand(command: LensNativeWindowCommand): Promise<void>;
   openNativePaneWindow(input: LensNativePaneWindowInput): Promise<void>;
 }
+
+export type LensImageAttachmentWriteInput = {
+  bytes: ArrayBuffer;
+  mimeType: string;
+  name: string;
+};
 
 export interface LensEventsRuntime {
   subscribe: typeof Domain.subscribe;

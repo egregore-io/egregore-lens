@@ -1,6 +1,11 @@
 import { test } from "vitest";
 import assert from "node:assert/strict";
-import { compareChatStreamItems, upsertChatMessage } from "./chat";
+import {
+  buildRunErrorChatMessage,
+  chatMessagesRenderEqual,
+  compareChatStreamItems,
+  upsertChatMessage,
+} from "./chat";
 import type { ChatMessage } from "@/lib/types";
 
 // Reply-above-thinking regression: the transcript sorts by timestamp; the
@@ -52,4 +57,43 @@ test("non-ephemeral rows keep their original timestamp on upsert", () => {
   const rows = upsertChatMessage([committed], updated);
   assert.equal(rows[0]!.timestamp, 500, "stable rows do not jump in the timeline");
   assert.equal(rows[0]!.content, "v2");
+});
+
+test("runtime error helper creates a visible assistant error row", () => {
+  const row = buildRunErrorChatMessage({
+    sessionId: "s1",
+    runId: "turn-1",
+    message: "image send failed",
+    timestamp: 1234,
+  });
+  assert.equal(row.id, "runtime-error:s1:turn-1");
+  assert.equal(row.role, "assistant");
+  assert.equal(row.content, "image send failed");
+  assert.equal(row.metadata?.live_terminal_status, "error");
+  assert.equal(row.metadata?.live_terminal_error, "image send failed");
+  assert.equal(row.metadata?.pact_validation, "pending");
+});
+
+test("message render equality notices projected media metadata changes", () => {
+  const withoutMedia = message({
+    id: "user-1",
+    role: "user",
+    content: "Describe the attached image.",
+  });
+  const withMedia = message({
+    id: "user-1",
+    role: "user",
+    content: "Describe the attached image.",
+    metadata: {
+      media_refs: [
+        {
+          media_kind: "image",
+          mime_type: "image/png",
+          path: "/tmp/session/media/blobs/abc123",
+        },
+      ],
+    },
+  });
+
+  assert.equal(chatMessagesRenderEqual([withoutMedia], [withMedia]), false);
 });

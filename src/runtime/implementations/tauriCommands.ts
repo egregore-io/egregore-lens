@@ -104,11 +104,11 @@ export interface ScaffoldListResult {
 }
 
 export async function listProviders(): Promise<ProviderListResult> {
-  return invokeBackend<ProviderListResult>("list_providers", {});
+  return invokeBackend<ProviderListResult>("scaffolds.providers", {});
 }
 
 export async function listScaffolds(): Promise<ScaffoldListResult> {
-  return invokeBackend<ScaffoldListResult>("list_scaffolds", {});
+  return invokeBackend<ScaffoldListResult>("scaffolds.list", {});
 }
 
 export async function initAgent(
@@ -118,7 +118,7 @@ export async function initAgent(
   navigation_epoch?: number,
   navigation_client_id?: string,
 ): Promise<InitResult> {
-  return invokeBackend<InitResult>("init_agent", {
+  return invokeBackend<InitResult>("sessions.init_agent", {
     provider,
     scaffolds,
     session_id: session_id ?? null,
@@ -129,6 +129,12 @@ export async function initAgent(
 
 export type SendMode = "call" | "stream";
 export type StoredCallMode = SendMode | "acall" | "astream" | "events";
+export type ChatMediaAttachment = {
+  path: string;
+  media_kind: "image";
+  mime_type?: string | null;
+  label?: string | null;
+};
 
 export async function sendMessage(
   content: string,
@@ -136,13 +142,15 @@ export async function sendMessage(
   session_id?: string | null,
   navigation_epoch?: number,
   navigation_client_id?: string,
+  attachments: ChatMediaAttachment[] = [],
 ): Promise<SendStartResult> {
-  return invokeBackend<SendStartResult>("send_message", {
+  return invokeBackend<SendStartResult>("sessions.send_message", {
     content,
     mode,
     session_id: session_id ?? null,
     navigation_epoch: navigation_epoch ?? null,
     navigation_client_id: navigation_client_id ?? null,
+    ...(attachments.length > 0 ? { attachments } : {}),
   });
 }
 
@@ -151,7 +159,7 @@ export async function continueSession(
   navigation_epoch?: number,
   navigation_client_id?: string,
 ): Promise<SendStartResult> {
-  return invokeBackend<SendStartResult>("continue_session", {
+  return invokeBackend<SendStartResult>("sessions.continue_session", {
     session_id,
     navigation_epoch: navigation_epoch ?? null,
     navigation_client_id: navigation_client_id ?? null,
@@ -162,7 +170,7 @@ export async function stopSend(
   session_id?: string | null,
   options: { discard_started_turn?: boolean } = {},
 ): Promise<StopSendResult> {
-  return invokeBackend<StopSendResult>("stop_send", {
+  return invokeBackend<StopSendResult>("sessions.stop_send", {
     session_id: session_id ?? null,
     discard_started_turn: options.discard_started_turn ?? false,
   });
@@ -185,7 +193,7 @@ export async function respondControl(
     reason?: string | null;
   } = {},
 ): Promise<RespondControlResult> {
-  return invokeBackend<RespondControlResult>("respond_control", {
+  return invokeBackend<RespondControlResult>("sessions.respond_control", {
     request_id,
     action,
     session_id: options.session_id ?? null,
@@ -215,7 +223,7 @@ export async function injectMessage(
   priority: InjectPriority = "later",
   session_id?: string | null,
 ): Promise<InjectMessageResult> {
-  return invokeBackend<InjectMessageResult>("inject_message", {
+  return invokeBackend<InjectMessageResult>("sessions.inject_message", {
     text,
     priority,
     session_id: session_id ?? null,
@@ -223,13 +231,13 @@ export async function injectMessage(
 }
 
 export async function getContext(session_id?: string | null): Promise<ContextSnapshot> {
-  return invokeBackend<ContextSnapshot>("get_context", { session_id: session_id ?? null });
+  return invokeBackend<ContextSnapshot>("context.live", { session_id: session_id ?? null });
 }
 
 export async function getAuxiliaryBranchTranscript(
   session_id?: string | null,
 ): Promise<ContextSnapshot> {
-  return invokeBackend<ContextSnapshot>("get_auxiliary_branch_transcript", {
+  return invokeBackend<ContextSnapshot>("sessions.get_auxiliary_branch_transcript", {
     session_id: session_id ?? null,
   });
 }
@@ -238,7 +246,7 @@ export async function getContextExplorerSnapshot(
   selector: number | string = "current",
   session_id?: string | null,
 ): Promise<ContextSnapshot> {
-  return invokeBackend<ContextSnapshot>("get_context_explorer_snapshot", {
+  return invokeBackend<ContextSnapshot>("context.snapshot", {
     session_id: session_id ?? null,
     selector,
   });
@@ -302,7 +310,7 @@ export interface RewindSessionResult {
 export async function listRewindSnapshots(
   session_id?: string | null,
 ): Promise<RewindSnapshotsResult> {
-  return invokeBackend<RewindSnapshotsResult>("list_rewind_snapshots", {
+  return invokeBackend<RewindSnapshotsResult>("context.rewinds", {
     session_id: session_id ?? null,
   });
 }
@@ -313,7 +321,7 @@ export async function resolveRewindTargetForMessage(
   session_id?: string | null,
 ): Promise<ResolveRewindTargetResult> {
   return invokeBackend<ResolveRewindTargetResult>(
-    "resolve_rewind_target_for_message",
+    "context.resolve_rewind",
     {
       session_id: session_id ?? null,
       message_id,
@@ -326,7 +334,7 @@ export async function rewindSession(
   target: number | string,
   options: RewindSessionOptions = {},
 ): Promise<RewindSessionResult> {
-  return invokeBackend<RewindSessionResult>("rewind_session", {
+  return invokeBackend<RewindSessionResult>("sessions.rewind_session", {
     target,
     session_id: options.session_id ?? null,
     fork_session_id: options.fork_session_id ?? null,
@@ -348,7 +356,7 @@ export interface RestoredMessage {
 // restored ProviderThread. Local React `items` aren't persisted; the
 // agent's thread is canonical, we just reshape it on demand.
 export async function getMessages(session_id?: string | null): Promise<RestoredMessage[]> {
-  return invokeBackend<RestoredMessage[]>("get_messages", { session_id: session_id ?? null });
+  return invokeBackend<RestoredMessage[]>("sessions.get_messages", { session_id: session_id ?? null });
 }
 
 export interface ScaffoldStateMetadata {
@@ -393,7 +401,7 @@ export async function getScaffoldState<T = Record<string, unknown>>(
 export async function listScaffoldStates(
   session_id: string,
 ): Promise<ScaffoldStatesResult> {
-  return invokeBackend<ScaffoldStatesResult>("list_scaffold_states", {
+  return invokeBackend<ScaffoldStatesResult>("scaffolds.list_scaffold_states", {
     session_id,
   });
 }
@@ -412,7 +420,7 @@ export interface SessionToolsResult {
 export async function listSessionTools(
   session_id: string,
 ): Promise<SessionToolsResult> {
-  return invokeBackend<SessionToolsResult>("list_session_tools", {
+  return invokeBackend<SessionToolsResult>("sessions.list_session_tools", {
     session_id,
   });
 }
@@ -420,14 +428,14 @@ export async function listSessionTools(
 export async function appendSessionEvent(
   event: Omit<SessionEvent, "id" | "seq">,
 ): Promise<SessionEvent> {
-  return invokeBackend<SessionEvent>("append_session_event", event);
+  return invokeBackend<SessionEvent>("sessions.append_session_event", event);
 }
 
 export async function listSessionEvents(
   session_id: string,
   options: { after_seq?: number; limit?: number } = {},
 ): Promise<{ events: SessionEvent[] }> {
-  return invokeBackend<{ events: SessionEvent[] }>("list_session_events", {
+  return invokeBackend<{ events: SessionEvent[] }>("sessions.list_session_events", {
     session_id,
     after_seq: options.after_seq ?? 0,
     limit: options.limit ?? 500,
@@ -446,7 +454,7 @@ export async function listSessionToolTimelineEvents(
   try {
     return await withTimeout(
       invokeBackend<{ events: SessionEvent[] }>(
-        "list_session_tool_timeline_events",
+        "sessions.list_session_tool_timeline_events",
         args,
       ),
       800,
@@ -474,7 +482,7 @@ export async function upsertSessionUiState(
     payload?: Record<string, unknown>;
   },
 ): Promise<Record<string, unknown>> {
-  return invokeBackend<Record<string, unknown>>("upsert_session_ui_state", {
+  return invokeBackend<Record<string, unknown>>("sessions.upsert_session_ui_state", {
     session_id,
     active_surface: state.active_surface ?? null,
     maximized_surface: state.maximized_surface ?? null,
@@ -493,7 +501,7 @@ export async function upsertSessionSurfaceState(
     viewport?: Record<string, unknown>;
   },
 ): Promise<Record<string, unknown>> {
-  return invokeBackend<Record<string, unknown>>("upsert_session_surface_state", {
+  return invokeBackend<Record<string, unknown>>("sessions.upsert_session_surface_state", {
     session_id,
     surface,
     state: state.state ?? {},
@@ -504,7 +512,7 @@ export async function upsertSessionSurfaceState(
 export async function upsertSessionUiRow(
   row: Omit<SessionUiRow, "created_at_ms" | "updated_at_ms">,
 ): Promise<SessionUiRow> {
-  return invokeBackend<SessionUiRow>("upsert_session_ui_row", {
+  return invokeBackend<SessionUiRow>("sessions.upsert_session_ui_row", {
     session_id: row.session_id,
     surface: row.surface,
     row_id: row.row_id,
@@ -521,7 +529,7 @@ export async function replaceSessionUiRows(
   surface: string,
   rows: Omit<SessionUiRow, "created_at_ms" | "updated_at_ms">[],
 ): Promise<{ rows: SessionUiRow[] }> {
-  return invokeBackend<{ rows: SessionUiRow[] }>("replace_session_ui_rows", {
+  return invokeBackend<{ rows: SessionUiRow[] }>("sessions.replace_session_ui_rows", {
     session_id,
     surface,
     rows: rows.map((row) => ({
@@ -541,7 +549,7 @@ export async function getSessionUiHydration(
   session_id: string,
   windows: UiRowWindowRequest[] = [],
 ): Promise<SessionUiHydration> {
-  return invokeBackend<SessionUiHydration>("get_session_ui_hydration", {
+  return invokeBackend<SessionUiHydration>("sessions.get_session_ui_hydration", {
     session_id,
     windows,
   });
@@ -555,7 +563,7 @@ export async function exportConversation(
   content: string,
   filename?: string,
 ): Promise<ExportConversationResult> {
-  return invokeBackend<ExportConversationResult>("export_conversation", {
+  return invokeBackend<ExportConversationResult>("workspace.export_conversation", {
     content,
     filename: filename ?? null,
   });
@@ -600,7 +608,7 @@ export async function readWorkspaceFile(
       `/__lens/workspace-file?${params.toString()}`,
     );
   }
-  return invokeBackend<WorkspaceFileReadResult>("read_workspace_file", {
+  return invokeBackend<WorkspaceFileReadResult>("workspace.read_workspace_file", {
     path,
     cwd: cwd ?? null,
   });
@@ -623,7 +631,7 @@ export async function readWorkspaceTree(
       `/__lens/workspace-tree?${params.toString()}`,
     );
   }
-  return invokeBackend<WorkspaceTreeResult>("read_workspace_tree", {
+  return invokeBackend<WorkspaceTreeResult>("workspace.read_workspace_tree", {
     path,
     cwd: options.cwd ?? null,
     max_depth: options.maxDepth ?? null,
@@ -642,7 +650,7 @@ export async function openExternalEditor(
   cwd?: string | null,
   command?: string | null,
 ): Promise<OpenExternalEditorResult> {
-  return invokeBackend<OpenExternalEditorResult>("open_external_editor", {
+  return invokeBackend<OpenExternalEditorResult>("workspace.open_external_editor", {
     path,
     cwd: cwd ?? null,
     command: command ?? null,
@@ -656,7 +664,7 @@ export async function invokeScaffold(
   session_id?: string | null,
   agent_id?: string | null,
 ): Promise<InvokeScaffoldResult> {
-  return invokeBackend<InvokeScaffoldResult>("invoke_scaffold", {
+  return invokeBackend<InvokeScaffoldResult>("scaffolds.invoke_scaffold", {
     scaffold_type,
     scaffold_key: scaffold_type,
     operation,
@@ -782,7 +790,7 @@ export interface ToolUiDebugDumpResult {
 export async function getToolUiDebugDump(
   session_id: string,
 ): Promise<ToolUiDebugDumpResult> {
-  return invokeBackend<ToolUiDebugDumpResult>("get_tool_ui_debug_dump", {
+  return invokeBackend<ToolUiDebugDumpResult>("sessions.get_tool_ui_debug_dump", {
     session_id,
   });
 }
@@ -790,7 +798,7 @@ export async function getToolUiDebugDump(
 export async function getLensUiProjection(
   session_id: string,
 ): Promise<LensUiProjectionEnvelope> {
-  return invokeBackend<LensUiProjectionEnvelope>("get_lens_ui_projection", {
+  return invokeBackend<LensUiProjectionEnvelope>("sessions.get_lens_ui_projection", {
     session_id,
   });
 }
@@ -804,7 +812,7 @@ export async function getLensUiProjectionWindow(
     limit?: number;
   } = {},
 ): Promise<LensProjectionWindow> {
-  return invokeBackend<LensProjectionWindow>("get_lens_ui_projection_window", {
+  return invokeBackend<LensProjectionWindow>("sessions.get_lens_ui_projection_window", {
     session_id,
     anchor_row_id: options.anchor_row_id ?? null,
     anchor_seq: options.anchor_seq ?? null,
@@ -823,7 +831,7 @@ export async function getPactStream(
     limit?: number;
   } = {},
 ): Promise<LensProjectionWindow> {
-  return invokeBackend<LensProjectionWindow>("get_pact_stream", {
+  return invokeBackend<LensProjectionWindow>("sessions.get_pact_stream", {
     session_id,
     mode: options.mode ?? "activity_surface",
     anchor_row_id: options.anchor_row_id ?? null,
@@ -852,7 +860,7 @@ export async function indexDisplayShape(
   session_id?: string | null,
   options: { pact_head_id?: string | null; force?: boolean } = {},
 ): Promise<DisplayShapeRevisionResult> {
-  return invokeBackend<DisplayShapeRevisionResult>("index_display_shape", {
+  return invokeBackend<DisplayShapeRevisionResult>("display_shape.index", {
     session_id: session_id ?? null,
     pact_head_id: options.pact_head_id ?? null,
     force: options.force ?? false,
@@ -870,7 +878,7 @@ export async function getDisplayWindow(
     layout_context_key?: string;
   } = {},
 ): Promise<DisplayWindowResult> {
-  return invokeBackend<DisplayWindowResult>("get_display_window", {
+  return invokeBackend<DisplayWindowResult>("display_shape.window", {
     session_id,
     anchor: options.anchor ?? null,
     direction: options.direction ?? "around",
@@ -885,7 +893,7 @@ export async function hydratePactViewport(
   selector: string,
   options: { session_id?: string | null; shape_revision?: string | null } = {},
 ): Promise<HydratePactViewportResult> {
-  return invokeBackend<HydratePactViewportResult>("hydrate_pact_viewport", {
+  return invokeBackend<HydratePactViewportResult>("display_shape.hydrate", {
     session_id: options.session_id ?? null,
     selector,
     shape_revision: options.shape_revision ?? null,
@@ -897,7 +905,7 @@ export async function recordLayoutMeasurements(
   layout_context_key: string,
   measurements: RecordLayoutMeasurementInput[],
 ): Promise<RecordLayoutResult> {
-  return invokeBackend<RecordLayoutResult>("record_layout_measurements", {
+  return invokeBackend<RecordLayoutResult>("display_shape.measure", {
     session_id,
     layout_context_key,
     measurements,

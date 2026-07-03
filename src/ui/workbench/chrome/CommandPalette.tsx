@@ -15,9 +15,14 @@ import { reapplyPersistedTheme, useSettings } from "@/stores/workbench/appChrome
 import { useLensRuntime } from "@/runtime";
 import { usePaneNavigation } from "@/stores/workbench/windows";
 import { useNavigation } from "@/stores/workbench/navigation/NavigationProvider";
+import {
+  fireUserAction,
+  surfaceUserActionError,
+} from "@/stores/userActions";
 import { appPageViewRef } from "@/stores/workbench/navigation/appPageViewRef";
 import { appPageFromContributionId } from "@/ui/workbench/chrome/header/appPage";
 import { Input } from "@/ui/design/primitives";
+import { EmptyState, ModalDialog } from "@/ui/design/patterns";
 import type { OverlayRenderProps } from "@/ui/workbench/overlays/overlayRegistry";
 
 type PaletteCommand = {
@@ -70,7 +75,14 @@ export function CommandPalette({ close }: OverlayRenderProps<"command-palette">)
             .slice(0, 20),
         ),
       )
-      .catch(() => setSessions([]));
+      .catch((error) => {
+        surfaceUserActionError(error, {
+          area: "palette",
+          action: "sessions.list",
+          message: "Could not load sessions.",
+        });
+        setSessions([]);
+      });
     return () => window.cancelAnimationFrame(frame);
   }, [archivePort]);
 
@@ -97,7 +109,12 @@ export function CommandPalette({ close }: OverlayRenderProps<"command-palette">)
         id: "reload-themes",
         label: "Reload themes",
         hint: "appearance",
-        run: () => void reapplyPersistedTheme(runtime.themes).catch(() => {}),
+        run: () =>
+          fireUserAction(() => reapplyPersistedTheme(runtime.themes), {
+            area: "palette",
+            action: "themes.reload",
+            message: "Could not reload themes.",
+          }),
       },
       ...PAGE_COMMANDS.map((page) => ({
         id: `page-${page.id}`,
@@ -122,7 +139,14 @@ export function CommandPalette({ close }: OverlayRenderProps<"command-palette">)
           id: `profile-${profile.id}`,
           label: `Switch profile: ${profile.name}`,
           hint: profile.provider || "profile",
-          run: () => void profilePort.switchProfile(profile.id),
+          run: () =>
+            fireUserAction(() => profilePort.switchProfile(profile.id), {
+              area: "palette",
+              action: "profile.switch",
+              message: "Profile switch failed.",
+              details: { profileId: profile.id },
+              toast: false,
+            }),
         })),
       ...sessions
         .filter((session) => session.id !== chat.sessionId)
@@ -170,12 +194,11 @@ export function CommandPalette({ close }: OverlayRenderProps<"command-palette">)
   );
 
   return (
-    <section
-      data-testid="palette-overlay"
-      role="dialog"
-      aria-modal="true"
-      aria-label="Command palette"
-      className="lens-modal-panel lens-shell-palette"
+    <ModalDialog
+      overlay={false}
+      ariaLabel="Command palette"
+      panelClassName="lens-shell-palette"
+      panelProps={{ "data-testid": "palette-overlay" }}
     >
         <div className="u-row u-gap-2 lens-shell-palette-head">
           <Search className="lens-shell-palette-search-icon u-shrink-0" />
@@ -210,9 +233,11 @@ export function CommandPalette({ close }: OverlayRenderProps<"command-palette">)
         </div>
         <div ref={listRef} className="lens-shell-palette-list">
           {commands.length === 0 ? (
-            <p data-testid="palette-empty" className="lens-shell-palette-empty">
-              No matching commands.
-            </p>
+            <EmptyState
+              data-testid="palette-empty"
+              className="lens-shell-palette-empty"
+              body="No matching commands."
+            />
           ) : (
             commands.map((command, index) => (
               <button
@@ -234,6 +259,6 @@ export function CommandPalette({ close }: OverlayRenderProps<"command-palette">)
             ))
           )}
         </div>
-    </section>
+    </ModalDialog>
   );
 }

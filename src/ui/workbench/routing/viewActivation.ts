@@ -25,6 +25,7 @@ import {
   type OptionalRegionId,
   type RegionId,
   type SurfaceSeed,
+  type WorkbenchSlots,
   viewSlotPoliciesForComposition,
   type WorkbenchViewDefinition,
 } from "@/ui/workbench/protocol";
@@ -447,8 +448,9 @@ export function useWorkbenchViewActivationEvents(): void {
         writeRestoreSnapshot({
           viewId,
           layout: serializeLayout(layout.state),
-          leftPaneContributions: windows.slots.left.map((pane) =>
-            paneContributionIdForPane(pane),
+          leftPaneContributions: leftPaneContributionIdsForRestoreSnapshot(
+            windows.slots,
+            composition,
           ),
         });
       }
@@ -717,6 +719,37 @@ function windowPaneIdsForComposition(
         contributionIds.has(paneContributionIdForPane(pane)),
     )
     .map((pane) => pane.id);
+}
+
+export function leftPaneContributionIdsForRestoreSnapshot(
+  slots: Pick<WorkbenchSlots, "left">,
+  composition: WorkbenchViewComposition,
+): string[] {
+  const viewOwnedContributionIds =
+    viewOwnedLeftPaneContributionIds(composition);
+  return slots.left
+    .map((pane) => paneContributionIdForPane(pane))
+    .filter((contributionId) => !viewOwnedContributionIds.has(contributionId));
+}
+
+function viewOwnedLeftPaneContributionIds(
+  composition: WorkbenchViewComposition,
+): Set<string> {
+  const ids = new Set<string>();
+  for (const rail of Object.values(composition.rails)) {
+    if (!rail) continue;
+    for (const pane of railPaneSeeds(rail.composition)) {
+      if (pane.contributionId) ids.add(pane.contributionId);
+      if (pane.surfaceId) ids.add(pane.surfaceId);
+      if (pane.paneId) ids.add(pane.paneId);
+    }
+  }
+  for (const surface of composition.surfaces) {
+    if (surface.regionAffinity !== "left") continue;
+    if (surface.contributionId) ids.add(surface.contributionId);
+    if (surface.surfaceId) ids.add(surface.surfaceId);
+  }
+  return ids;
 }
 
 function railPaneSeeds(

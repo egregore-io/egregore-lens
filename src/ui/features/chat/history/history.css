@@ -193,31 +193,6 @@
     color: var(--lens-text-muted);
   }
 
-  /* Empty transcript state. */
-  .lens-history-empty {
-    align-items: center;
-    justify-content: center;
-    padding-block: calc(var(--lens-space-6) * 2);
-    padding-inline: var(--lens-space-6);
-    text-align: center;
-    user-select: none;
-  }
-
-  .lens-history-empty-lead {
-    max-width: 42ch;
-    font-size: var(--lens-text-sm);
-    line-height: 1.5rem;
-    color: var(--lens-text-muted);
-  }
-
-  .lens-history-empty-sub {
-    margin-top: var(--lens-space-2);
-    max-width: 42ch;
-    font-size: var(--lens-text-xs);
-    line-height: 1.25rem;
-    color: color-mix(in srgb, var(--lens-text-muted) 70%, transparent);
-  }
-
   /* Thinking indicator. */
   .lens-history-thinking {
     color: var(--lens-text-muted);

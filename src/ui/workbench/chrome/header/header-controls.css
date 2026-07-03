@@ -235,6 +235,7 @@
   }
 
   .lens-header-notes-empty {
+    min-height: 0;
     padding: var(--lens-space-2) calc(var(--lens-space-1) / 2);
     font-size: var(--lens-text-xs);
     line-height: 1.35;
@@ -513,6 +514,7 @@
   }
 
   .lens-header-session-empty {
+    min-height: 0;
     padding: var(--lens-space-3);
     color: var(--lens-text-muted);
   }

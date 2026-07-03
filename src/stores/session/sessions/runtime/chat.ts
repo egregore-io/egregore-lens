@@ -192,12 +192,28 @@ export function chatMessagesRenderEqual(
       left.auxiliarySurface !== right.auxiliarySurface ||
       left.chatKind !== right.chatKind ||
       left.renderKind !== right.renderKind ||
-      left.xmlKind !== right.xmlKind
+      left.xmlKind !== right.xmlKind ||
+      stableMetadataKey(left.metadata) !== stableMetadataKey(right.metadata)
     ) {
       return false;
     }
   }
   return true;
+}
+
+function stableMetadataKey(value: unknown): string {
+  return JSON.stringify(sortMetadataValue(value ?? null));
+}
+
+function sortMetadataValue(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(sortMetadataValue);
+  if (!isRecord(value)) return value;
+  return Object.keys(value)
+    .sort()
+    .reduce<Record<string, unknown>>((acc, key) => {
+      acc[key] = sortMetadataValue(value[key]);
+      return acc;
+    }, {});
 }
 
 export function shouldPreserveVisibleLiveRows(params: {
@@ -236,6 +252,40 @@ export function pendingMessageToChatMessage(message: PendingMessage): ChatMessag
     timestamp: message.timestamp,
     metadata: {
       [EPHEMERAL_CHAT_MESSAGE_METADATA_KEY]: "pending_queue",
+      attachments: message.attachments ?? [],
+    },
+  };
+}
+
+export function buildRunErrorChatMessage({
+  sessionId,
+  runId,
+  message,
+  timestamp = Date.now(),
+}: {
+  sessionId: string;
+  runId?: string | null;
+  message?: string | null;
+  timestamp?: number;
+}): ChatMessage {
+  const resolvedMessage =
+    typeof message === "string" && message.trim()
+      ? message.trim()
+      : "Turn failed before the assistant response committed.";
+  const safeRunId =
+    typeof runId === "string" && runId.trim()
+      ? runId.trim()
+      : `at-${Math.trunc(timestamp)}`;
+  return {
+    id: `runtime-error:${sessionId}:${safeRunId}`,
+    role: "assistant",
+    content: resolvedMessage,
+    timestamp: normalizeMessageTimestamp(timestamp, 0),
+    metadata: {
+      [EPHEMERAL_CHAT_MESSAGE_METADATA_KEY]: "runtime_error",
+      live_terminal_status: "error",
+      live_terminal_error: resolvedMessage,
+      pact_validation: "pending",
     },
   };
 }

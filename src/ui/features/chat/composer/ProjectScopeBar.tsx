@@ -11,6 +11,7 @@ import {
 } from "@/ui/design/primitives";
 import { useChatPort } from "@/stores/session/sessions";
 import { useSessionArchivePort } from "@/stores/session/sessionArchive";
+import { surfaceUserActionError } from "@/stores/userActions";
 import type { ProjectMeta } from "@/ports";
 
 // ProjectScopeBar — quiet bottom row inside the composer shell.
@@ -47,7 +48,11 @@ export function ProjectScopeBar() {
       const list = await archivePort.listProjects();
       setProjects(list);
     } catch (err) {
-      console.warn("[ProjectScopeBar] failed to load projects", err);
+      surfaceUserActionError(err, {
+        area: "composer",
+        action: "projects.list",
+        message: "Could not load projects.",
+      });
       setProjects([]);
     } finally {
       setLoading(false);
@@ -68,8 +73,17 @@ export function ProjectScopeBar() {
         // Draft path: update the pending project ref via newChat.
         // newChat() resets the draft — only call it if the project actually changed.
         if (projectId !== pendingDraftProjectId) {
-          chat.newChat({ projectId });
-          setPendingDraftProjectId(projectId);
+          try {
+            await chat.newChat({ projectId });
+            setPendingDraftProjectId(projectId);
+          } catch (err) {
+            surfaceUserActionError(err, {
+              area: "composer",
+              action: "project.scope",
+              details: { projectId },
+              message: "Could not update project scope.",
+            });
+          }
         }
       } else {
         // Existing session path: move via the archive port.
@@ -77,7 +91,12 @@ export function ProjectScopeBar() {
           try {
             await archivePort.setSessionProject(sessionId, { project_id: projectId });
           } catch (err) {
-            console.warn("[ProjectScopeBar] setSessionProject failed", err);
+            surfaceUserActionError(err, {
+              area: "composer",
+              action: "project.scope",
+              details: { projectId, sessionId },
+              message: "Could not update project scope.",
+            });
           }
         }
       }

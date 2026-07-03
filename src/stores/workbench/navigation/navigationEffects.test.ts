@@ -52,6 +52,23 @@ describe("createNavigationEffects.enterView", () => {
     });
   });
 
+  it("opens an extension surface with the dynamic title recorded in history", () => {
+    const deps = stubDeps();
+    createNavigationEffects(deps).enterView({
+      kind: "extension-surface",
+      extensionId: "e",
+      extensionSurfaceId: "s",
+      params: { mode: "thread", target: "core-leads" },
+      title: "# core-leads",
+    } as ViewRef);
+    expect(deps.openExtensionSurface).toHaveBeenCalledWith({
+      extensionId: "e",
+      extensionSurfaceId: "s",
+      params: { mode: "thread", target: "core-leads" },
+      title: "# core-leads",
+    });
+  });
+
   it("exit still deactivates", () => {
     const deps = stubDeps();
     createNavigationEffects(deps).deactivateView("coding");

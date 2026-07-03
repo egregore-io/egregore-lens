@@ -23,6 +23,49 @@ from lens.domains.scaffolds.registry import _public_registry_scaffold_ids
 
 logger = logging.getLogger(__name__)
 
+MANAGED_SHELL_CONFIG = {"tool_management": "managed"}
+QWEN_VISION_PROFILE_ID = "qwen36-plus-vision"
+QWEN_VISION_PROFILE_NAME = "Qwen 3.6 Plus Vision"
+QWEN_VISION_PROVIDER = "opencode-go:qwen3.6-plus"
+QWEN_VISION_CAPABILITIES = {
+    "multimodal": True,
+    "vision": True,
+}
+
+
+def _managed_shell_scaffold_configs() -> dict:
+    return {"shell": dict(MANAGED_SHELL_CONFIG)}
+
+
+def _shell_is_mounted(data: dict) -> bool:
+    scaffolds = data.get("scaffolds")
+    if isinstance(scaffolds, list) and "shell" in scaffolds:
+        return True
+    configs = data.get("scaffold_configs")
+    return isinstance(configs, dict) and "shell" in configs
+
+
+def _ensure_shell_tool_management(data: dict) -> bool:
+    """Backfill shell.tool_management only when the user has not set it."""
+    if not _shell_is_mounted(data):
+        return False
+    configs = data.get("scaffold_configs")
+    if configs is None:
+        configs = {}
+        data["scaffold_configs"] = configs
+    if not isinstance(configs, dict):
+        return False
+    shell_config = configs.get("shell")
+    if shell_config is None:
+        shell_config = {}
+        configs["shell"] = shell_config
+    if not isinstance(shell_config, dict):
+        return False
+    if "tool_management" in shell_config:
+        return False
+    shell_config["tool_management"] = "managed"
+    return True
+
 
 class ProfileBootstrap:
     """Idempotent bootstrap for the Lens profile tree.
@@ -46,11 +89,34 @@ class ProfileBootstrap:
             "provider": "opencode-go:deepseek-v4-flash",
             "instructions": DEFAULT_INSTRUCTIONS_FALLBACK,
             "scaffolds": _public_registry_scaffold_ids(),
-            "scaffold_configs": {},
+            "scaffold_configs": _managed_shell_scaffold_configs(),
             "scaffold_profile_id": DEFAULT_SCAFFOLD_PROFILE_ID,
             "call_mode": "call",
             "agent_settings": {},
             "builtin": True,
+            "created_at": now,
+            "updated_at": now,
+        }
+
+    def _make_qwen_vision_bundle(self) -> dict:
+        """Return the built-in multimodal profile used for image-path validation."""
+        now = int(time.time() * 1000)
+        return {
+            "id": QWEN_VISION_PROFILE_ID,
+            "name": QWEN_VISION_PROFILE_NAME,
+            "provider": QWEN_VISION_PROVIDER,
+            "instructions": DEFAULT_INSTRUCTIONS_FALLBACK,
+            "scaffolds": _public_registry_scaffold_ids(),
+            "scaffold_configs": _managed_shell_scaffold_configs(),
+            "scaffold_profile_id": DEFAULT_SCAFFOLD_PROFILE_ID,
+            "call_mode": "stream",
+            "agent_settings": {},
+            "builtin": True,
+            "extra": {
+                "org": "egregore-lens.v1",
+                "origin": "user",
+                "capabilities": dict(QWEN_VISION_CAPABILITIES),
+            },
             "created_at": now,
             "updated_at": now,
         }
@@ -71,6 +137,13 @@ class ProfileBootstrap:
         state["active_profile_id"] = new_id
         self.store.write_state(state)
         logger.info("[profile] bootstrapped starter profile id=%s", new_id)
+
+    def ensure_multimodal_test_profile(self) -> None:
+        """Seed the selectable vision-capable opencode-go profile for E2E checks."""
+        if self.store.read_profile(QWEN_VISION_PROFILE_ID) is not None:
+            return
+        self.store.write_profile(QWEN_VISION_PROFILE_ID, self._make_qwen_vision_bundle())
+        logger.info("[profile] bootstrapped multimodal test profile id=%s", QWEN_VISION_PROFILE_ID)
 
     # ------------------------------------------------------------------
     # One-time migration: eliminate the legacy ``profiles/default/`` dir
@@ -205,7 +278,7 @@ class ProfileBootstrap:
             "id": DEFAULT_SCAFFOLD_PROFILE_ID,
             "name": "default",
             "scaffolds": _public_registry_scaffold_ids(),
-            "scaffold_configs": {},
+            "scaffold_configs": _managed_shell_scaffold_configs(),
             "instruction_profile_name": "Default scaffold instructions",
             "instructions": DEFAULT_SCAFFOLD_INSTRUCTIONS,
             "builtin": True,
@@ -214,6 +287,45 @@ class ProfileBootstrap:
         }
         self.store.write_scaffold_profile(DEFAULT_SCAFFOLD_PROFILE_ID, data)
         logger.info("[scaffold-profile] bootstrapped default scaffold profile")
+
+    def heal_shell_tool_management(self) -> None:
+        """Backfill missing shell.tool_management without overwriting user choice."""
+        now = int(time.time() * 1000)
+        profile_count = 0
+        scaffold_profile_count = 0
+        for profile_id in self.store.profile_ids():
+            data = self.store.read_profile(profile_id)
+            if data is None:
+                continue
+            if not _ensure_shell_tool_management(data):
+                continue
+            data["updated_at"] = now
+            try:
+                self.store.write_profile(profile_id, data)
+                profile_count += 1
+            except Exception:
+                logger.exception("[profile] failed to heal shell tool_management id=%s", profile_id)
+        for profile_id in self.store.scaffold_profile_ids():
+            data = self.store.read_scaffold_profile(profile_id)
+            if data is None:
+                continue
+            if not _ensure_shell_tool_management(data):
+                continue
+            data["updated_at"] = now
+            try:
+                self.store.write_scaffold_profile(profile_id, data)
+                scaffold_profile_count += 1
+            except Exception:
+                logger.exception(
+                    "[scaffold-profile] failed to heal shell tool_management id=%s",
+                    profile_id,
+                )
+        if profile_count or scaffold_profile_count:
+            logger.info(
+                "[profile] healed shell tool_management profile_count=%d scaffold_profile_count=%d",
+                profile_count,
+                scaffold_profile_count,
+            )
 
     def heal_default_profile_scaffolds(self) -> None:
         """Repair: if the default profile exists but has empty ``scaffolds``,
@@ -318,5 +430,7 @@ class ProfileBootstrap:
         self.ensure_starter_profile()
         # Scaffold/heal steps are kept as-is; they no-op when default is gone.
         self.ensure_default_scaffold_profile()
+        self.ensure_multimodal_test_profile()
+        self.heal_shell_tool_management()
         self.heal_default_profile_scaffolds()
         self.recover_session_data_into_default()

@@ -3,7 +3,7 @@ import type { ExtensionHost, ExtensionMeta } from "@/ports";
 import { ProjectWikiSurface } from "../project-wiki/ProjectWikiSurface";
 import { ProjectCodingFilesSurface } from "./ProjectCodingFilesSurface";
 import { ProjectCodingPanelsSurface } from "./ProjectCodingPanelsSurface";
-import { ProjectCodingSurface } from "./ProjectCodingSurface";
+import { ProjectCodingHeaderControls, ProjectCodingSurface } from "./ProjectCodingSurface";
 import { registerProjectDashboardWidgets } from "./ProjectDashboardWidgets";
 import { ProjectsDashboardSurface } from "./ProjectsDashboardSurface";
 
@@ -62,6 +62,7 @@ export function registerProjectsExtension(host: ExtensionHost): void {
     preferredChrome: "main",
     preferredSlot: "main",
     headerInset: "offset",
+    HeaderControls: ProjectCodingHeaderControls,
     Render: ProjectCodingSurface,
   });
   host.surfaces.register({

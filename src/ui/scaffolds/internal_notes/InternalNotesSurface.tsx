@@ -9,7 +9,13 @@ import {
   X,
 } from "lucide-react";
 import StreamdownMarkdown from "@/ui/features/chat/rendering/StreamdownMarkdown";
-import { PanelSurface } from "@/ui/design/patterns";
+import {
+  AsyncListBoundary,
+  ClickableRow,
+  EmptyState,
+  PanelSurface,
+} from "@/ui/design/patterns";
+import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
 import {
   Button,
   IconButton,
@@ -17,6 +23,7 @@ import {
   Textarea,
 } from "@/ui/design/primitives";
 import { useScaffoldPortForSurface } from "@/stores/ai/scaffolds";
+import { surfaceUserActionError } from "@/stores/userActions";
 import {
   consumeNoteOpenRequest,
   useNoteOpenRequest,
@@ -44,7 +51,7 @@ export function InternalNotesSurface({
   const backed = data != null;
   const state = data?.state as InternalNotesState | undefined;
   const notes = state?.notes ?? [];
-  const firstLoad = data?.status === "loading" && notes.length === 0;
+  const loading = data?.status === "loading";
   const utilization = state?.utilization ?? 0;
   const [draft, setDraft] = useState("");
   const [selectedNoteId, setSelectedNoteId] = useState<string | null>(null);
@@ -103,7 +110,11 @@ export function InternalNotesSurface({
       });
       setDraft("");
     } catch (e) {
-      console.error("internal_notes.append failed", e);
+      surfaceUserActionError(e, {
+        area: "internal-notes",
+        action: "note.append",
+        message: "Could not add note.",
+      });
     } finally {
       setBusy(null);
     }
@@ -120,7 +131,12 @@ export function InternalNotesSurface({
           params: { id },
         });
       } catch (e) {
-        console.error("internal_notes.remove failed", e);
+        surfaceUserActionError(e, {
+          area: "internal-notes",
+          action: "note.remove",
+          details: { noteId: id },
+          message: "Could not remove note.",
+        });
       } finally {
         setBusy(null);
       }
@@ -143,7 +159,12 @@ export function InternalNotesSurface({
         },
       });
     } catch (e) {
-      console.error("internal_notes.update_note failed", e);
+      surfaceUserActionError(e, {
+        area: "internal-notes",
+        action: "note.update",
+        details: { noteId: selectedNote.id },
+        message: "Could not save note.",
+      });
     } finally {
       setBusy(null);
     }
@@ -186,13 +207,13 @@ export function InternalNotesSurface({
 
       {!backed ? (
         <div className="lens-scaffold-notes-body">
-          <div className="lens-scaffold-notes-empty">
-            <span>No agent memory yet.</span>
-            <span>
-              Internal notes are the agent's working memory. They appear here
-              once a chat session is running.
-            </span>
-          </div>
+          <EmptyState
+            className="lens-scaffold-notes-empty"
+            title="No agent memory yet."
+            body={
+              "Internal notes are the agent's working memory. They appear here once a chat session is running."
+            }
+          />
         </div>
       ) : selectedNote ? (
         <>
@@ -239,26 +260,29 @@ export function InternalNotesSurface({
       ) : (
         <>
           <div className="lens-scaffold-notes-body">
-            {firstLoad ? (
-              <SkeletonList rows={4} leading rowHeight={56} />
-            ) : notes.length === 0 ? (
-              <div className="lens-scaffold-notes-empty">
-                <span>No notes yet.</span>
-                <span>The agent appends scratch text here as it thinks.</span>
-              </div>
-            ) : (
-              <div className="lens-scaffold-note-list">
-                {notes.map((note, i) => (
-                  <NoteCard
-                    key={note.id ?? `note-${i}`}
-                    note={note}
-                    onOpen={() => setSelectedNoteId(noteKey(note, i))}
-                    onRemove={note.id ? () => remove(note.id!) : undefined}
-                    removing={!!note.id && busy === note.id}
-                  />
-                ))}
-              </div>
-            )}
+            <AsyncListBoundary
+              loading={loading}
+              isEmpty={notes.length === 0}
+              loadingFallback={<SkeletonList rows={4} leading rowHeight={56} />}
+              emptyFallback={
+                <EmptyState
+                  className="lens-scaffold-notes-empty"
+                  title="No notes yet."
+                  body="The agent appends scratch text here as it thinks."
+                />
+              }
+              contentClassName="lens-scaffold-note-list"
+            >
+              {notes.map((note, i) => (
+                <NoteCard
+                  key={note.id ?? `note-${i}`}
+                  note={note}
+                  onOpen={() => setSelectedNoteId(noteKey(note, i))}
+                  onRemove={note.id ? () => remove(note.id!) : undefined}
+                  removing={!!note.id && busy === note.id}
+                />
+              ))}
+            </AsyncListBoundary>
           </div>
 
           <div className="lens-scaffold-draft-footer">
@@ -315,16 +339,8 @@ function NoteCard({
 
   return (
     <div className="lens-scaffold-note-card">
-      <div
-        role="button"
-        tabIndex={0}
-        onClick={() => setOpen((v) => !v)}
-        onKeyDown={(event) => {
-          if (event.key === "Enter" || event.key === " ") {
-            event.preventDefault();
-            setOpen((v) => !v);
-          }
-        }}
+      <ClickableRow
+        onPress={() => setOpen((v) => !v)}
         className="lens-scaffold-note-header"
       >
         <ChevronRight
@@ -345,7 +361,12 @@ function NoteCard({
         <span className="lens-scaffold-note-meta">
           {note.turn != null && <span>turn {note.turn}</span>}
           {note.timestamp && (
-            <span title={note.timestamp}>{formatRelative(note.timestamp)}</span>
+            <span title={note.timestamp}>
+              {formatRelativeTime(note.timestamp, {
+                dateFallbackAfterDays: 7,
+                invalidFallback: (value) => String(value ?? ""),
+              })}
+            </span>
           )}
         </span>
         {onOpen && (
@@ -381,7 +402,7 @@ function NoteCard({
             <X className="lens-scaffold-glyph-xs" />
           </IconButton>
         )}
-      </div>
+      </ClickableRow>
       {open && (
         <div className="lens-scaffold-note-body">
           <div className="lens-scaffold-note-markdown markdown-body">
@@ -470,19 +491,4 @@ function UtilizationPill({ pct }: { pct: number }) {
       {pct.toFixed(0)}%
     </span>
   );
-}
-
-function formatRelative(iso: string): string {
-  try {
-    const t = new Date(iso).getTime();
-    if (!Number.isFinite(t)) return iso;
-    const diff = Date.now() - t;
-    if (diff < 60_000) return "now";
-    if (diff < 3_600_000) return `${Math.floor(diff / 60_000)}m`;
-    if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)}h`;
-    if (diff < 7 * 86_400_000) return `${Math.floor(diff / 86_400_000)}d`;
-    return new Date(t).toLocaleDateString();
-  } catch {
-    return iso;
-  }
 }

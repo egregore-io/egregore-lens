@@ -119,6 +119,10 @@ export type ExtensionRailContribution = {
   id: string;
   label: string;
   surfaceId: string;
+  /** "section": renders INLINE in the regular rail among its sections (the
+   * manifest-fed shape — nexus). "takeover": replaces the rail while the
+   * owning surface is active (legacy builtin shape — action board). */
+  placement?: "section" | "takeover";
   Render: ComponentType<ExtensionRailRenderProps>;
 };
 

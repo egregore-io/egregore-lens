@@ -16,7 +16,15 @@ declare global {
       }): Promise<void>;
       windowCommand(command: "minimize" | "maximize" | "close"): Promise<void>;
       pickFolderPath(): Promise<string | null>;
+      pickImageFilePath(): Promise<string | null>;
+      getPathForFile(file: File): string;
+      writeImageAttachment(input: {
+        bytes: ArrayBuffer;
+        mimeType: string;
+        name: string;
+      }): Promise<string | null>;
       convertFileSrc(filePath: string): string;
+      readImageDataUrl(filePath: string, mimeType?: string | null): Promise<string>;
     };
   }
 }

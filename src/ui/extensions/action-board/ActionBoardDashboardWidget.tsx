@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { ListTodo } from "lucide-react";
+import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
 import { updateActionItem, useOpenExtensionSurface } from "@/ui/extensions/host";
 import { useNavigation } from "@/stores/workbench/navigation/NavigationProvider";
 import type {
@@ -8,6 +9,7 @@ import type {
   ProjectDashboardWidgetRenderProps,
   ProjectMeta,
 } from "@/ui/extensions/host";
+import { actionDisplayTitle } from "./actionBoardModel";
 import { writeSelectedActionId } from "./actionBoardStore";
 
 const MAX_VISIBLE_ACTIONS = 8;
@@ -127,6 +129,7 @@ function ActionRow({
   onOpen: (item: PersistedActionItem) => void;
 }) {
   const stage = actionStage(item);
+  const title = actionDisplayTitle(item);
   return (
     <div className="lens-projects-action-row" data-done={completed ? "true" : "false"}>
       <input
@@ -135,7 +138,7 @@ function ActionRow({
         checked={completed}
         disabled={completed}
         title="Mark done"
-        aria-label={`Mark "${item.title}" done`}
+        aria-label={`Mark "${title}" done`}
         onChange={() => onComplete(item)}
       />
       <button
@@ -144,13 +147,15 @@ function ActionRow({
         title="Open in Action Board"
         onClick={() => onOpen(item)}
       >
-        <span className="lens-projects-row-title">{item.title}</span>
+        <span className="lens-projects-row-title">{title}</span>
       </button>
       <span className="lens-projects-stage-chip" data-stage={completed ? "plain" : stage.tone}>
         {completed ? "done" : stage.label}
       </span>
       <span className="lens-projects-action-col">{actionAgent(item)}</span>
-      <span className="lens-projects-act-when">{relativeTime(item.updatedAt)}</span>
+      <span className="lens-projects-act-when">
+        {formatRelativeTime(item.updatedAt)}
+      </span>
     </div>
   );
 }
@@ -209,16 +214,6 @@ function actionAgent(item: PersistedActionItem): string {
     return item.assignee.id || "—";
   }
   return item.owner || "—";
-}
-
-function relativeTime(timestamp: number): string {
-  const deltaMs = Date.now() - timestamp;
-  if (deltaMs < 60_000) return "now";
-  const minutes = Math.floor(deltaMs / 60_000);
-  if (minutes < 60) return `${minutes}m`;
-  const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${hours}h`;
-  return `${Math.floor(hours / 24)}d`;
 }
 
 function ActionsWidgetDisabled() {

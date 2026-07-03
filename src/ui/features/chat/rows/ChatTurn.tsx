@@ -1,6 +1,10 @@
+import {
+  ChatMessageItem,
+  chatItemAuthorFromMetadata,
+} from "./ChatMessageItem";
 import { memo, useState, type ReactNode } from "react";
-import { Check, Copy, Loader2, Pencil, Undo2 } from "lucide-react";
-import { IconButton } from "@/ui/design/primitives";
+import { Check, Copy, Pencil, Undo2 } from "lucide-react";
+import { IconButton, Spinner } from "@/ui/design/primitives";
 import type { ChatKind, ChatRenderKind, ChatXmlKind } from "@/lib/types";
 import {
   getSpecialChatRowRenderer,
@@ -10,6 +14,11 @@ import {
   AssistantMarkdown,
   type AssistantMarkdownComponents,
 } from "../rendering/xmlRenderers";
+import {
+  ChatImageThumbnail,
+  isRenderableImageUrl,
+  type ChatImageThumbnailRef,
+} from "@/ui/features/chat/attachments/ChatImageThumbnail";
 import "./rows.css";
 
 // User turns render as right-aligned filled bubbles; assistant turns
@@ -19,6 +28,7 @@ interface Props {
   role: string;
   content: string;
   timestamp?: number | null;
+  metadata?: Record<string, unknown>;
   auxiliarySurface?: string | null;
   chatKind?: ChatKind | null;
   renderKind?: ChatRenderKind | null;
@@ -27,11 +37,16 @@ interface Props {
   // True for the live token-streamed assistant row. Used to suppress
   // turn actions while the text is still changing.
   streaming?: boolean;
+  terminalStatus?: "error" | null;
+  terminalError?: string | null;
   reasoningDurationMs?: number | null;
   panelDragging?: boolean;
   assistantMarkdownComponents?: AssistantMarkdownComponents;
   assistantMarkdownTransform?: (content: string) => string;
   rewindDisabled?: boolean;
+  rewindDisabledReason?: string;
+  branchDisabled?: boolean;
+  branchDisabledReason?: string;
   onBranch?: () => Promise<void>;
   onEdit?: () => Promise<void>;
   onUndo?: () => Promise<void>;
@@ -41,17 +56,23 @@ function ChatTurnImpl({
   role,
   content,
   timestamp,
+  metadata,
   auxiliarySurface,
   chatKind,
   renderKind,
   xmlKind,
   layoutWidth,
   streaming,
+  terminalStatus,
+  terminalError,
   reasoningDurationMs,
   panelDragging: _panelDragging,
   assistantMarkdownComponents,
   assistantMarkdownTransform,
   rewindDisabled = false,
+  rewindDisabledReason,
+  branchDisabled = rewindDisabled,
+  branchDisabledReason,
   onBranch,
   onEdit,
   onUndo,
@@ -87,27 +108,52 @@ function ChatTurnImpl({
         layoutWidth={layoutWidth}
         streaming={streaming}
         reasoningDurationMs={reasoningDurationMs}
+        metadata={metadata}
+        timestamp={timestamp ?? undefined}
       />
     );
   }
+  const author = chatItemAuthorFromMetadata(metadata);
   if (role === "user") {
     return (
-      <UserBubble
-        content={content}
-        timestamp={timestamp}
-        peerConversationCopy={isPeerConversationCopy}
-        rewindDisabled={rewindDisabled}
-        onCopy={() => copyTextToClipboard(content)}
-        onEdit={editAction}
-      />
+      <ChatMessageItem layout="bubble-end" author={author}>
+        <UserBubble
+          content={content}
+          mediaRefs={imageMediaRefsFromMetadata(metadata)}
+          timestamp={timestamp}
+          peerConversationCopy={isPeerConversationCopy}
+          rewindDisabled={rewindDisabled}
+          rewindDisabledReason={rewindDisabledReason}
+          onCopy={() => copyTextToClipboard(content)}
+          onEdit={editAction}
+        />
+      </ChatMessageItem>
     );
   }
   return (
-    <div
+    <ChatMessageItem
+      layout="bubble-start"
+      author={author}
       className={`lens-chat-turn lens-chat-turn-assistant u-stack u-gap-1 ${
         isPeerConversationCopy ? "lens-chat-turn-peer-context" : ""
       }`}
+      actions={
+        <TurnActionRow
+          timestamp={timestamp}
+          disabled={rewindDisabled}
+          disabledReason={rewindDisabledReason}
+          branchDisabled={branchDisabled}
+          branchDisabledReason={branchDisabledReason}
+          onCopy={() => copyTextToClipboard(content)}
+          onBranch={branchAction}
+          onUndo={undoAction}
+        />
+      }
     >
+      <div
+        data-terminal-status={terminalStatus ?? undefined}
+        className="u-stack u-gap-1"
+      >
       <div className="lens-chat-assistant-bounds markdown-body">
 	        {streaming ? (
 	          <StreamingAssistantText
@@ -122,16 +168,21 @@ function ChatTurnImpl({
             />
 	        )}
       </div>
-      <TurnActionRow
-        timestamp={timestamp}
-        disabled={rewindDisabled}
-        onCopy={() => copyTextToClipboard(content)}
-        onBranch={branchAction}
-        onUndo={undoAction}
-      />
-    </div>
+      {terminalStatus === "error" ? (
+        <div
+          className="lens-chat-assistant-status"
+          data-status="error"
+          title={terminalError ?? undefined}
+        >
+          Response incomplete
+        </div>
+      ) : null}
+      </div>
+    </ChatMessageItem>
   );
 }
+
+
 
 export const ChatTurn = memo(ChatTurnImpl);
 
@@ -169,15 +220,19 @@ function StreamingAssistantText({
 
 function UserBubble({
   content,
+  mediaRefs,
   timestamp,
   rewindDisabled,
+  rewindDisabledReason,
   peerConversationCopy = false,
   onCopy,
   onEdit,
 }: {
   content: string;
+  mediaRefs: ChatImageMediaRef[];
   timestamp?: number | null;
   rewindDisabled: boolean;
+  rewindDisabledReason?: string;
   peerConversationCopy?: boolean;
   onCopy?: () => Promise<void>;
   onEdit?: () => Promise<void>;
@@ -189,12 +244,14 @@ function UserBubble({
       }`}
     >
       <div className="lens-chat-user-bubble u-min-w-0">
-        {content}
+        {content ? <div className="lens-chat-user-text">{content}</div> : null}
+        {mediaRefs.length > 0 ? <UserMediaGrid mediaRefs={mediaRefs} /> : null}
       </div>
       <div className="lens-chat-user-actions">
         <TurnActionRow
           timestamp={timestamp}
           disabled={rewindDisabled}
+          disabledReason={rewindDisabledReason}
           onCopy={onCopy}
           onEdit={onEdit}
           align="end"
@@ -204,10 +261,135 @@ function UserBubble({
   );
 }
 
+type ChatImageMediaRef = ChatImageThumbnailRef & {
+  id?: string;
+  componentId?: string;
+};
+
+function UserMediaGrid({ mediaRefs }: { mediaRefs: ChatImageMediaRef[] }) {
+  return (
+    <div className="lens-chat-user-media-grid" aria-label="Attached images">
+      {mediaRefs.map((ref, index) => (
+        <figure
+          className="lens-chat-user-media-card"
+          key={ref.id ?? ref.componentId ?? ref.src ?? ref.localPath ?? index}
+        >
+          <ChatImageThumbnail image={ref} />
+          <figcaption className="lens-chat-user-media-label">
+            {ref.label}
+          </figcaption>
+        </figure>
+      ))}
+    </div>
+  );
+}
+
+function imageMediaRefsFromMetadata(
+  metadata: Record<string, unknown> | undefined,
+): ChatImageMediaRef[] {
+  if (!metadata) return [];
+  const rawRefs = arrayValue(metadata.media_refs) ?? arrayValue(metadata.attachments);
+  if (!rawRefs) return [];
+  const refs: ChatImageMediaRef[] = [];
+  const seen = new Set<string>();
+  rawRefs.forEach((raw) => {
+    const ref = recordValue(raw);
+    if (!ref || !isImageMediaRef(ref)) return;
+    const source = imageSourceFromMediaRef(ref);
+    if (!source) return;
+    const id = stringValue(ref.id);
+    const componentId = stringValue(ref.component_id);
+    const identity = id ?? componentId ?? source.src ?? source.localPath ?? JSON.stringify(source);
+    if (seen.has(identity)) return;
+    seen.add(identity);
+    refs.push({
+      componentId: componentId ?? undefined,
+      id: id ?? undefined,
+      label: imageLabelFromMediaRef(ref),
+      mimeType: stringValue(ref.mime_type),
+      ...source,
+    });
+  });
+  return refs;
+}
+
+function isImageMediaRef(ref: Record<string, unknown>): boolean {
+  const mediaKind = stringValue(ref.media_kind)?.toLowerCase();
+  const mimeType = stringValue(ref.mime_type)?.toLowerCase();
+  if (mediaKind) return mediaKind === "image" || mediaKind === "image_content";
+  return Boolean(mimeType?.startsWith("image/"));
+}
+
+function imageSourceFromMediaRef(
+  ref: Record<string, unknown>,
+): Pick<ChatImageMediaRef, "localPath" | "src"> | null {
+  const mimeType = stringValue(ref.mime_type) ?? "image/png";
+  const dataUrl = stringValue(ref.data_url) ?? stringValue(ref.dataUrl);
+  if (dataUrl && isRenderableImageUrl(dataUrl)) return { src: dataUrl };
+  const data = stringValue(ref.data);
+  if (data) {
+    if (isRenderableImageUrl(data)) return { src: data };
+    if (mimeType.startsWith("image/")) {
+      return { src: `data:${mimeType};base64,${data}` };
+    }
+  }
+  const url = stringValue(ref.url);
+  if (url && isRenderableImageUrl(url)) return { src: url };
+  const localPath =
+    stringValue(ref.path) ??
+    stringValue(ref.stored_path) ??
+    filePathFromUrl(url);
+  if (localPath) return { localPath };
+  return null;
+}
+
+function filePathFromUrl(url: string | null): string | null {
+  if (!url?.startsWith("file://")) return null;
+  try {
+    return decodeURIComponent(new URL(url).pathname);
+  } catch {
+    return url.replace(/^file:\/\//, "");
+  }
+}
+
+function imageLabelFromMediaRef(ref: Record<string, unknown>): string {
+  return (
+    stringValue(ref.label) ??
+    basename(stringValue(ref.source_path)) ??
+    basename(stringValue(ref.path)) ??
+    basename(stringValue(ref.stored_path)) ??
+    "Attached image"
+  );
+}
+
+function basename(value: string | null): string | null {
+  if (!value) return null;
+  const normalized = value.replace(/\/+$/, "");
+  const tail = normalized.split(/[\\/]/).pop();
+  return tail || null;
+}
+
+function arrayValue(value: unknown): unknown[] | null {
+  return Array.isArray(value) ? value : null;
+}
+
+function recordValue(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+function stringValue(value: unknown): string | null {
+  return typeof value === "string" && value.length > 0 ? value : null;
+}
+
 function TurnActionRow({
   align = "start",
   timestamp,
   disabled,
+  disabledReason,
+  branchDisabled,
+  branchDisabledReason,
   onBranch,
   onCopy,
   onEdit,
@@ -216,6 +398,9 @@ function TurnActionRow({
   align?: "start" | "end";
   timestamp?: number | null;
   disabled: boolean;
+  disabledReason?: string;
+  branchDisabled?: boolean;
+  branchDisabledReason?: string;
   onBranch?: () => Promise<void>;
   onCopy?: () => Promise<void>;
   onEdit?: () => Promise<void>;
@@ -226,13 +411,20 @@ function TurnActionRow({
   );
   const [copied, setCopied] = useState(false);
   const timestampLabel = formatMessageTimestamp(timestamp);
+  const branchActionDisabled = branchDisabled ?? disabled;
   if (!onBranch && !onCopy && !onEdit && !onUndo && !timestampLabel) return null;
 
   const run = async (
     action: "undo" | "branch" | "edit",
     fn?: () => Promise<void>,
   ) => {
-    if (!fn || (disabled && action !== "edit") || busyAction) return;
+    const actionDisabled =
+      action === "branch"
+        ? branchActionDisabled
+        : action === "undo"
+          ? disabled
+          : false;
+    if (!fn || actionDisabled || busyAction) return;
     setBusyAction(action);
     try {
       await fn();
@@ -254,13 +446,13 @@ function TurnActionRow({
           disabled={disabled || busyAction !== null}
           title={
             disabled
-              ? "Stop the running turn before undoing"
+              ? disabledReason ?? "Stop the running turn before undoing"
               : "Undo to the snapshot before this message"
           }
           onClick={() => run("undo", onUndo)}
         >
           {busyAction === "undo" ? (
-            <Loader2 className="lens-chat-action-icon lens-chat-spin" />
+            <Spinner className="lens-chat-action-icon lens-chat-spin" />
           ) : (
             <Undo2 className="lens-chat-action-icon" />
           )}
@@ -273,7 +465,7 @@ function TurnActionRow({
           onClick={() => run("edit", onEdit)}
         >
           {busyAction === "edit" ? (
-            <Loader2 className="lens-chat-action-icon lens-chat-spin" />
+            <Spinner className="lens-chat-action-icon lens-chat-spin" />
           ) : (
             <Pencil className="lens-chat-action-icon" />
           )}
@@ -281,16 +473,17 @@ function TurnActionRow({
       )}
       {onBranch && (
         <TurnActionButton
-          disabled={disabled || busyAction !== null}
+          disabled={branchActionDisabled || busyAction !== null}
           title={
-            disabled
-              ? "Stop the running turn before branching this conversation"
+            branchActionDisabled
+              ? branchDisabledReason ??
+                "Stop the running turn before branching this conversation"
               : "Branch conversation from here"
           }
           onClick={() => run("branch", onBranch)}
         >
           {busyAction === "branch" ? (
-            <Loader2 className="lens-chat-action-icon lens-chat-spin" />
+            <Spinner className="lens-chat-action-icon lens-chat-spin" />
           ) : (
             <ForkSigil className="lens-chat-action-icon" />
           )}

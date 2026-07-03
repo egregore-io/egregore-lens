@@ -631,6 +631,7 @@
   }
 
   .lens-agents-preview-empty {
+    min-height: 0;
     font-size: var(--lens-text-sm);
     line-height: 1.45;
     color: var(--lens-text-muted);

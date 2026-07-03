@@ -133,6 +133,26 @@ describe("extension-surface ViewRef shape for record-only sites", () => {
     expect(deps.deactivateView).not.toHaveBeenCalled();
   });
 
+  it("realizer preserves registered extension titles when none is recorded", () => {
+    const deps = stubDeps({
+      resolveExtensionSurfaceTitle: () => "Action Board",
+    });
+    const { enterView } = createNavigationEffects(deps);
+    enterView({
+      kind: "extension-surface",
+      extensionId: "lens.action-board",
+      extensionSurfaceId: "action-board",
+      params: {},
+    });
+
+    expect(deps.openExtensionSurface).toHaveBeenCalledWith({
+      extensionId: "lens.action-board",
+      extensionSurfaceId: "action-board",
+      params: {},
+      title: "Action Board",
+    });
+  });
+
   it("action-board-DETAIL (right region) is NOT recorded as a main extension-surface", () => {
     // action-board-detail goes to right (preferredSlot:"right", companionOf:"action-board")
     // It should never appear as a MAIN ViewRef — its preferredChrome is "inspector"

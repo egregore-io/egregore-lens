@@ -9,7 +9,7 @@ export type LiveChannel = "content" | "reasoning";
 // implementation does.
 export interface RowSink {
   onRunStart(runId: string): void;
-  onRunFinish(terminal: "finished" | "error"): void;
+  onRunFinish(terminal: "finished" | "error", errorMessage?: string | null): void;
   onTextStart(messageId: string, channel: LiveChannel): void;
   onTextDelta(messageId: string, channel: LiveChannel, delta: string): void;
   onTextEnd(messageId: string, channel: LiveChannel): void;
@@ -39,7 +39,7 @@ export function applyAguiEvent(event: BaseEvent, sink: RowSink): void {
       sink.onRunFinish("finished");
       return;
     case "RUN_ERROR":
-      sink.onRunFinish("error");
+      sink.onRunFinish("error", str(e.message) || null);
       return;
 
     case "TEXT_MESSAGE_START":

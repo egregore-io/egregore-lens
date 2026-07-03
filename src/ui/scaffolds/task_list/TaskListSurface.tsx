@@ -11,21 +11,27 @@ import {
   Check,
   ChevronDown,
   Circle,
-  Loader2,
   Pin,
   Plus,
   X,
 } from "lucide-react";
-import { PanelSurface } from "@/ui/design/patterns";
+import {
+  AsyncListBoundary,
+  EmptyState,
+  ModalDialog,
+  PanelSurface,
+} from "@/ui/design/patterns";
 import {
   Button,
   IconButton,
   SkeletonList,
   Textarea,
+  Spinner,
 } from "@/ui/design/primitives";
 import {
   useScaffoldPortForSurface,
 } from "@/stores/ai/scaffolds";
+import { surfaceUserActionError } from "@/stores/userActions";
 import { cn } from "@/lib/utils";
 import type { ScaffoldPort } from "@/ports";
 import type { PaneContributionRenderProps } from "@/ui/workbench/protocol";
@@ -75,7 +81,7 @@ export function TaskListCard({
   const data = scaffolds.getScaffold("task_list");
   const state = data?.state as TaskListState | undefined;
   const tasks = state?.tasks ?? [];
-  const firstLoad = data?.status === "loading" && tasks.length === 0;
+  const loading = data?.status === "loading";
   const [draft, setDraft] = useState("");
   const [addDialogOpen, setAddDialogOpen] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
@@ -96,7 +102,12 @@ export function TaskListCard({
       });
       setAddDialogOpen(false);
     } catch (e) {
-      console.error("task_list.add failed", e);
+      surfaceUserActionError(e, {
+        area: "task-list",
+        action: "task.add",
+        details: { subject },
+        message: "Could not add task.",
+      });
     } finally {
       setBusy(null);
     }
@@ -116,7 +127,15 @@ export function TaskListCard({
           },
         });
       } catch (e) {
-        console.error("task_list.update_status failed", e);
+        surfaceUserActionError(e, {
+          area: "task-list",
+          action: "task.update-status",
+          details: {
+            taskId: task.id,
+            status: nextStatus(task.status),
+          },
+          message: "Could not update task status.",
+        });
       } finally {
         setBusy(null);
       }
@@ -135,7 +154,12 @@ export function TaskListCard({
           params: { id: task.id },
         });
       } catch (e) {
-        console.error("task_list.remove failed", e);
+        surfaceUserActionError(e, {
+          area: "task-list",
+          action: "task.remove",
+          details: { taskId: task.id },
+          message: "Could not remove task.",
+        });
       } finally {
         setBusy(null);
       }
@@ -194,14 +218,18 @@ export function TaskListCard({
           {!collapsed && (
             <>
               <div className="lens-scaffold-task-rows">
-                {firstLoad ? (
-                  <SkeletonList rows={5} leading rowHeight={40} />
-                ) : tasks.length === 0 ? (
-                  <div className="lens-scaffold-task-empty">
-                    No progress items yet.
-                  </div>
-                ) : (
-                  tasks.map((task) => (
+                <AsyncListBoundary
+                  loading={loading}
+                  isEmpty={tasks.length === 0}
+                  loadingFallback={<SkeletonList rows={5} leading rowHeight={40} />}
+                  emptyFallback={
+                    <EmptyState
+                      className="lens-scaffold-task-empty"
+                      body="No progress items yet."
+                    />
+                  }
+                >
+                  {tasks.map((task) => (
                     <ProgressTaskRow
                       key={task.id}
                       task={task}
@@ -210,8 +238,8 @@ export function TaskListCard({
                       onCycle={() => void cycleTask(task)}
                       onRemove={() => void removeTask(task)}
                     />
-                  ))
-                )}
+                  ))}
+                </AsyncListBoundary>
               </div>
 
               <Button
@@ -272,19 +300,13 @@ function AddTaskModal({
   if (typeof document === "undefined") return null;
 
   return createPortal(
-    <div
-      className="lens-modal-overlay lens-scaffold-task-modal-overlay"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget && !busy) onClose();
-      }}
-    >
-      <form
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="add-task-title"
-        onSubmit={onSubmit}
-        className="lens-modal-panel lens-scaffold-task-modal-panel"
-      >
+    <ModalDialog
+      titleId="add-task-title"
+      overlayClassName="lens-scaffold-task-modal-overlay"
+      panelClassName="lens-scaffold-task-modal-panel"
+      bodyClassName="lens-scaffold-task-modal-body"
+      footerClassName="lens-scaffold-task-modal-footer"
+      header={
         <div className="lens-modal-titlebar lens-scaffold-task-modal-titlebar">
           <h3
             id="add-task-title"
@@ -293,28 +315,9 @@ function AddTaskModal({
             Task details
           </h3>
         </div>
-
-        <div className="lens-scaffold-task-modal-body">
-          <label
-            htmlFor="new-task-input"
-            className="lens-scaffold-task-modal-label"
-          >
-            Task
-          </label>
-          <Textarea
-            id="new-task-input"
-            ref={inputRef}
-            value={draft}
-            onChange={(event) => onDraftChange(event.target.value)}
-            disabled={busy}
-            placeholder="Describe the next concrete thing to do"
-            className="lens-scaffold-task-modal-textarea"
-            autoComplete="off"
-            spellCheck={false}
-          />
-        </div>
-
-        <div className="lens-scaffold-task-modal-footer">
+      }
+      footer={
+        <>
           <Button
             type="button"
             onClick={onClose}
@@ -332,12 +335,33 @@ function AddTaskModal({
             size="sm"
             className="lens-scaffold-task-modal-btn-add"
           >
-            {busy ? <Loader2 className="lens-scaffold-spin" /> : <Plus className="lens-scaffold-glyph-xs" />}
+            {busy ? <Spinner className="lens-scaffold-spin" /> : <Plus className="lens-scaffold-glyph-xs" />}
             <span>{busy ? "Adding" : "Add"}</span>
           </Button>
-        </div>
-      </form>
-    </div>,
+        </>
+      }
+      closeOnOverlayMouseDown
+      onClose={busy ? undefined : onClose}
+      formProps={{ onSubmit }}
+    >
+      <label
+        htmlFor="new-task-input"
+        className="lens-scaffold-task-modal-label"
+      >
+        Task
+      </label>
+      <Textarea
+        id="new-task-input"
+        ref={inputRef}
+        value={draft}
+        onChange={(event) => onDraftChange(event.target.value)}
+        disabled={busy}
+        placeholder="Describe the next concrete thing to do"
+        className="lens-scaffold-task-modal-textarea"
+        autoComplete="off"
+        spellCheck={false}
+      />
+    </ModalDialog>,
     document.body,
   );
 }
@@ -409,8 +433,8 @@ function StatusIcon({
   status: TaskStatus;
   busy: boolean;
 }) {
-  if (busy) return <Loader2 className="lens-scaffold-task-status-icon" data-spinning="true" />;
+  if (busy) return <Spinner className="lens-scaffold-task-status-icon" />;
   if (status === "completed") return <Check className="lens-scaffold-task-status-icon" />;
-  if (status === "in_progress") return <Loader2 className="lens-scaffold-task-status-icon" data-spinning="true" />;
+  if (status === "in_progress") return <Spinner className="lens-scaffold-task-status-icon" />;
   return <Circle className="lens-scaffold-task-status-icon" />;
 }

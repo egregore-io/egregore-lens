@@ -11,6 +11,10 @@ import {
 
 afterEach(cleanup);
 
+function railRowForText(node: HTMLElement): HTMLElement | null {
+  return node.closest(".lens-rail-nav-item-row");
+}
+
 describe("ContributedSurfacesNavGroup", () => {
   it("calls onToggle but NOT onOpenCatalog when the group header is clicked", () => {
     const onToggle = vi.fn();
@@ -120,6 +124,24 @@ describe("PrimaryRailNav — New chat wiring", () => {
     const btn = getByRole("button", { name: "New chat" });
     expect((btn as HTMLButtonElement).disabled).toBe(true);
   });
+
+  it("replaces New chat and Search with Back to chat when an exit is present", () => {
+    const onExit = vi.fn();
+    const { getByRole, queryByRole } = render(
+      <PrimaryRailNav
+        ready
+        onNewChat={vi.fn()}
+        onSearch={vi.fn()}
+        onExit={onExit}
+      />,
+    );
+
+    expect(queryByRole("button", { name: "New chat" })).toBeNull();
+    expect(queryByRole("button", { name: "Search" })).toBeNull();
+
+    fireEvent.click(getByRole("button", { name: "Back to chat" }));
+    expect(onExit).toHaveBeenCalledOnce();
+  });
 });
 
 describe("ContributedSurfacesNavGroup nesting", () => {
@@ -147,7 +169,7 @@ describe("ContributedSurfacesNavGroup nesting", () => {
         isPinned={() => false}
       />,
     );
-    const row = getByText("Demo Surface").closest("button");
+    const row = railRowForText(getByText("Demo Surface"));
     expect(row?.className).toContain("lens-rail-indent");
     expect(row?.getAttribute("style")).toContain("--lens-rail-depth: 1");
   });
@@ -168,7 +190,8 @@ describe("AgentsNavGroup nesting", () => {
       />,
     );
     for (const label of ["Profiles", "Scaffolds", "Open Agents"]) {
-      const row = getByText(label).closest("button");
+      const row = railRowForText(getByText(label));
+      expect(row?.className).toContain("lens-rail-indent");
       expect(row?.getAttribute("style")).toContain("--lens-rail-depth: 1");
     }
   });

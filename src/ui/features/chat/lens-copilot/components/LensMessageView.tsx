@@ -16,6 +16,7 @@ import type { AssistantMarkdownComponents } from "@/ui/features/chat/rendering/x
 import { chatRowsToRenderableTurns } from "../adapters/chatRowsToRenderableTurns";
 import type { LensChatViewModel } from "../adapters/chatContractAdapter";
 import { isNearBottom, shouldVirtualizeTurns } from "./messageViewLogic";
+import { surfaceUserActionError } from "@/stores/userActions";
 
 export type LensMessageViewProps = {
   viewModel: LensChatViewModel;
@@ -25,6 +26,7 @@ export type LensMessageViewProps = {
 
 const STICK_TO_BOTTOM_PX = 120;
 const MIN_CONTENT_WIDTH_PX = 320;
+type RewindSnapshotStatus = "checking" | "available" | "unavailable";
 
 export function LensMessageView({
   assistantMarkdownComponents,
@@ -39,6 +41,8 @@ export function LensMessageView({
     ReadonlySet<string>
   >(() => new Set());
   const [contentWidth, setContentWidth] = useState(720);
+  const [rewindSnapshotStatus, setRewindSnapshotStatus] =
+    useState<RewindSnapshotStatus>("unavailable");
   // Pinned-to-bottom intent captured from scroll events BEFORE rows grow, so a
   // large streaming chunk doesn't read a stale "far from bottom" height.
   const pinnedRef = useRef(true);
@@ -109,6 +113,43 @@ export function LensMessageView({
   // on every row-key change — two sessions can share a first-row shape, and
   // hydration can swap rows without changing the first key.
   const threadKey = viewModel.sessionId ?? viewModel.chatId;
+  useEffect(() => {
+    let cancelled = false;
+    if (!viewModel.canRewind || !viewModel.sessionId) {
+      setRewindSnapshotStatus("unavailable");
+      return () => {
+        cancelled = true;
+      };
+    }
+    if (viewModel.inFlight) {
+      setRewindSnapshotStatus("unavailable");
+      return () => {
+        cancelled = true;
+      };
+    }
+    setRewindSnapshotStatus("checking");
+    viewModel
+      .listRewindSnapshots()
+      .then((snapshots) => {
+        if (cancelled) return;
+        setRewindSnapshotStatus(snapshots.length > 0 ? "available" : "unavailable");
+      })
+      .catch((error) => {
+        if (cancelled) return;
+        setRewindSnapshotStatus("unavailable");
+        surfaceUserActionError(error, {
+          action: "rewind.snapshots",
+          area: "chat",
+          message: "Could not check rewind snapshots.",
+        });
+      });
+    return () => {
+      cancelled = true;
+    };
+    // Re-check after row count or in-flight state changes; future snapshot
+    // producers may make rewind targets appear after a turn finishes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [threadKey, viewModel.canRewind, viewModel.inFlight, viewModel.rows.length]);
   useLayoutEffect(() => {
     pinnedRef.current = true;
     // Drop cached turn heights from the previous thread before re-landing.
@@ -135,6 +176,39 @@ export function LensMessageView({
     return () => observer.disconnect();
   }, [scrollToBottom]);
 
+  const historyActionsDisabled = !viewModel.canRewind || viewModel.inFlight;
+  const historyActionsDisabledReason = viewModel.inFlight
+    ? "Stop the running turn before branching this conversation"
+    : !viewModel.canRewind
+      ? "History actions are unavailable for this chat"
+      : undefined;
+  const rewindDisabled =
+    historyActionsDisabled || rewindSnapshotStatus !== "available";
+  const rewindDisabledReason = viewModel.inFlight
+    ? "Stop the running turn before undoing"
+    : !viewModel.canRewind
+      ? "Rewind is unavailable for this chat"
+      : rewindSnapshotStatus === "checking"
+        ? "Checking rewind snapshots"
+        : rewindSnapshotStatus === "unavailable"
+          ? "No rewind snapshot is available for this turn yet"
+          : undefined;
+
+  const undoFromMessage = useCallback(
+    async (messageOrdinal: number) => {
+      try {
+        await viewModel.undoFromMessage(messageOrdinal);
+      } catch (error) {
+        surfaceUserActionError(error, {
+          action: "rewind.undo",
+          area: "chat",
+          message: "Could not rewind this turn.",
+        });
+      }
+    },
+    [viewModel],
+  );
+
   const renderTurn = useCallback(
     (turn: (typeof turns)[number]) =>
       renderCodexTurn({
@@ -150,6 +224,8 @@ export function LensMessageView({
             return next;
           }),
         onBranchFromMessage: viewModel.branchFromMessage,
+        branchDisabled: historyActionsDisabled,
+        branchDisabledReason: historyActionsDisabledReason,
         onEditFromMessage: viewModel.editMessage,
         onInspectAuxiliary: viewModel.inspectAuxiliary,
         onToolCallOpenChange: (id, open) =>
@@ -164,9 +240,10 @@ export function LensMessageView({
           setToolLayout((previous) =>
             updateToolLayoutSet(previous, "openGroups", id, open),
           ),
-        onUndoFromMessage: viewModel.undoFromMessage,
+        onUndoFromMessage: undoFromMessage,
         panelDragging: false,
-        rewindDisabled: !viewModel.canRewind || viewModel.inFlight,
+        rewindDisabled,
+        rewindDisabledReason,
         toolLayout,
         turn,
       }),
@@ -177,11 +254,13 @@ export function LensMessageView({
       minimizedAuxiliaryRows,
       toolLayout,
       viewModel.branchFromMessage,
-      viewModel.canRewind,
       viewModel.editMessage,
-      viewModel.inFlight,
       viewModel.inspectAuxiliary,
-      viewModel.undoFromMessage,
+      historyActionsDisabled,
+      historyActionsDisabledReason,
+      undoFromMessage,
+      rewindDisabled,
+      rewindDisabledReason,
     ],
   );
 

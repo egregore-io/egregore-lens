@@ -1,8 +1,10 @@
 import "./action-board.css";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Columns3, CalendarDays, List, Search } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Input } from "@/ui/design/primitives";
+import { SectionHeaderCount } from "@/ui/design/patterns";
+import { useLayoutMax } from "@/stores/workbench/layout";
 import type {
   ExtensionHeaderControlsProps,
   ExtensionSurfaceRenderProps,
@@ -56,6 +58,8 @@ export function ActionBoardSurface({
 }: ExtensionSurfaceRenderProps) {
   const [items, setItems] = usePersistentActionItems();
   const revealActionBoardDetail = useRevealActionBoardDetail();
+  const { setSlotOpen } = useLayoutMax();
+  const initialSidePolicyAppliedRef = useRef(false);
   const [selectedId, setSelectedId] = useState<string | null>(() =>
     readSelectedActionId(),
   );
@@ -82,6 +86,14 @@ export function ActionBoardSurface({
   );
   const { filter, routeProject, routeProjectId, search, view } =
     getActionBoardRouteState(surfaceParams);
+
+  const detailRequested = surfaceParams.detail === "1";
+
+  useEffect(() => {
+    if (initialSidePolicyAppliedRef.current) return;
+    initialSidePolicyAppliedRef.current = true;
+    if (!detailRequested) setSlotOpen("right", false);
+  }, [detailRequested, setSlotOpen]);
 
   useEffect(() => {
     let cancelled = false;
@@ -151,7 +163,6 @@ export function ActionBoardSurface({
   // Deep links (e.g. the dashboard Actions widget) open the board with
   // detail=1: the board mounts first, then reveals its companion — the
   // detail can never appear without the board.
-  const detailRequested = surfaceParams.detail === "1";
   useEffect(() => {
     if (!detailRequested) return;
     revealActionBoardDetail();
@@ -166,8 +177,7 @@ export function ActionBoardSurface({
         ...patch,
         id: `action-${now}`,
         title:
-          patch.title?.trim() ||
-          (source === "linear" ? "New Linear-linked action" : "New action"),
+          patch.title?.trim() || "",
         source,
         createdAt: now,
         updatedAt: now,
@@ -207,7 +217,7 @@ export function ActionBoardSurface({
               ...EMPTY_DRAFT,
               ...patch,
               id,
-              title: patch.title?.trim() || "New action",
+              title: patch.title?.trim() || "",
               source,
               createdAt: now + index,
               updatedAt: now + index,
@@ -269,7 +279,7 @@ export function ActionBoardSurface({
       <main className="u-stack u-min-w-0 u-flex-1">
         <div className="u-min-h-0 u-flex-1">
           <section className="u-relative u-stack u-min-h-0" style={{ height: "100%" }}>
-            <div className="u-min-h-0 u-flex-1 u-scroll-y" style={{ paddingBottom: "80px" }}>
+            <div className="lens-board-scroll u-min-h-0 u-flex-1 u-scroll-y">
               {filteredItems.length === 0 ? (
                 <EmptyActionBoard
                   onCreate={() => createAction()}
@@ -385,14 +395,16 @@ export function ActionBoardHeaderControls({
   );
 
   return (
-    <div className="lens-board-header-controls u-row u-flex-1 u-min-w-0 u-gap-3" style={{ height: "100%" }}>
-      <List className="lens-board-rail-heading-glyph u-shrink-0" />
-      <h1 className="lens-board-header-title u-min-w-0 u-truncate">
-        {routeProject || filterTitle(filter)}
-      </h1>
-      <span className="lens-board-header-count">
-        {filteredItems.length}
-      </span>
+    <SectionHeaderCount
+      className="lens-board-header-controls u-row u-flex-1 u-min-w-0 u-gap-3"
+      style={{ height: "100%" }}
+      leading={<List className="lens-board-rail-heading-glyph u-shrink-0" />}
+      title={routeProject || filterTitle(filter)}
+      titleAs="h1"
+      titleClassName="lens-board-header-title u-min-w-0 u-truncate"
+      count={filteredItems.length}
+      countClassName="lens-board-header-count"
+    >
       <div className="lens-board-search-wrap u-relative">
         <Search className="lens-board-search-icon" />
         <Input
@@ -417,12 +429,12 @@ export function ActionBoardHeaderControls({
           </button>
         ))}
       </div>
-    </div>
+    </SectionHeaderCount>
   );
 }
 
 
-export function ActionBoardDetailSurface() {
+export function ActionBoardDetailSurface({ contract }: ExtensionSurfaceRenderProps) {
   const [items, setItems] = usePersistentActionItems();
   const [selectedId, setSelectedId] = useState<string | null>(() =>
     readSelectedActionId(),
@@ -444,6 +456,15 @@ export function ActionBoardDetailSurface() {
     const refresh = () => setSelectedId(readSelectedActionId());
     return listenSelectedActionIdChange(refresh);
   }, []);
+
+  const closeDetail = useCallback(
+    () => hideActionBoardDetail(contract.actions.close),
+    [contract.actions.close],
+  );
+
+  useEffect(() => {
+    if (selectedId === null) closeDetail();
+  }, [closeDetail, selectedId]);
 
   useEffect(() => {
     if (!selected) {
@@ -492,8 +513,8 @@ export function ActionBoardDetailSurface() {
     setItems((current) => current.filter((item) => item.id !== selected.id));
     clearSelectedActionId();
     setSelectedId(null);
-    hideActionBoardDetail();
-  }, [selected, setItems]);
+    closeDetail();
+  }, [closeDetail, selected, setItems]);
 
   return (
     <ActionDetail
@@ -507,6 +528,7 @@ export function ActionBoardDetailSurface() {
         setDirty(true);
       }}
       onDelete={deleteSelected}
+      onClose={closeDetail}
       onSave={saveSelected}
     />
   );

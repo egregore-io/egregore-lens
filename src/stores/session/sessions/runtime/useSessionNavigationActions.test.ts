@@ -1,16 +1,29 @@
 // @vitest-environment jsdom
-import { describe, it, expect, vi } from "vitest";
+import { beforeEach, describe, it, expect, vi } from "vitest";
+
+const { toastSpy } = vi.hoisted(() => ({
+  toastSpy: vi.fn(),
+}));
+
+vi.mock("@/stores/toasts", () => ({
+  toast: toastSpy,
+}));
 
 // Minimal deps to exercise newChat in isolation.
 // useSessionNavigationActions accepts a plain `deps` record and is @ts-nocheck,
 // so we can pass a minimal mock without satisfying all 50+ dep fields.
 
 import { useSessionNavigationActions } from "./useSessionNavigationActions";
+import { restoreRememberedActiveSessionOnBoot } from "./restoreRememberedSession";
 import { useSessionStore } from "@/stores/session/store/sessionStore";
 
 // Since useSessionNavigationActions uses useCallback internally, we call it
 // inside a React render via renderHook.
 import { renderHook, act } from "@testing-library/react";
+
+beforeEach(() => {
+  toastSpy.mockClear();
+});
 
 function makeDeps(overrides: Record<string, unknown> = {}) {
   const sessionIdRef = { current: "old-session-id" };
@@ -188,5 +201,112 @@ describe("useSessionNavigationActions.newChat", () => {
     });
     window.removeEventListener("lens:new-chat-created", handler);
     expect(events).toHaveLength(0);
+  });
+});
+
+describe("useSessionNavigationActions.switchProfile", () => {
+  it("surfaces apply failures before rejecting", async () => {
+    const deps = makeDeps({
+      runtime: {
+        profiles: {
+          apply: vi.fn().mockRejectedValue(new Error("apply exploded")),
+          getActive: vi.fn(),
+        },
+      },
+    });
+    const { result } = renderHook(() => useSessionNavigationActions(deps));
+
+    await expect(result.current.switchProfile("bad-profile")).rejects.toThrow(
+      "apply exploded",
+    );
+
+    expect(deps.setBootError).toHaveBeenCalledWith(
+      "Profile switch failed: apply exploded",
+    );
+    expect(toastSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: "error",
+        message: "Profile switch failed: apply exploded",
+      }),
+    );
+  });
+
+  it("surfaces getActive failures after apply before rejecting", async () => {
+    const deps = makeDeps({
+      runtime: {
+        profiles: {
+          apply: vi.fn().mockResolvedValue({ session_id: "session-1" }),
+          getActive: vi.fn().mockRejectedValue(new Error("active exploded")),
+        },
+      },
+    });
+    const { result } = renderHook(() => useSessionNavigationActions(deps));
+
+    await expect(result.current.switchProfile("bad-profile")).rejects.toThrow(
+      "active exploded",
+    );
+
+    expect(deps.applyMountedInit).toHaveBeenCalledWith(
+      { session_id: "session-1" },
+      expect.objectContaining({
+        toolCalls: { source: "switch-profile" },
+      }),
+    );
+    expect(deps.setBootError).toHaveBeenCalledWith(
+      "Profile switch failed: active exploded",
+    );
+    expect(toastSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: "error",
+        message: "Profile switch failed: active exploded",
+      }),
+    );
+  });
+});
+
+describe("restoreRememberedActiveSessionOnBoot", () => {
+  it("loads the remembered active session on a normal app boot", async () => {
+    const loadSession = vi.fn().mockResolvedValue(undefined);
+
+    await expect(
+      restoreRememberedActiveSessionOnBoot({
+        currentSessionId: () => null,
+        loadSession,
+        locationSearch: "",
+        readRememberedActiveSessionId: () => "remembered-session",
+      }),
+    ).resolves.toBe(true);
+
+    expect(loadSession).toHaveBeenCalledWith("remembered-session");
+  });
+
+  it("does not override an already-selected session", async () => {
+    const loadSession = vi.fn().mockResolvedValue(undefined);
+
+    await expect(
+      restoreRememberedActiveSessionOnBoot({
+        currentSessionId: () => "current-session",
+        loadSession,
+        locationSearch: "",
+        readRememberedActiveSessionId: () => "remembered-session",
+      }),
+    ).resolves.toBe(false);
+
+    expect(loadSession).not.toHaveBeenCalled();
+  });
+
+  it("does not run in native pane windows", async () => {
+    const loadSession = vi.fn().mockResolvedValue(undefined);
+
+    await expect(
+      restoreRememberedActiveSessionOnBoot({
+        currentSessionId: () => null,
+        loadSession,
+        locationSearch: "?window=pane&session=target-session",
+        readRememberedActiveSessionId: () => "remembered-session",
+      }),
+    ).resolves.toBe(false);
+
+    expect(loadSession).not.toHaveBeenCalled();
   });
 });

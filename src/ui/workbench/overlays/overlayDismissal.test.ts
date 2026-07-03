@@ -95,6 +95,14 @@ describe("default overlays have dismissal config set", () => {
     expect(d?.escape).toBe(true);
     expect(d?.backdrop).toBe(true);
   });
+
+  it("session-search is registered with escape=true and backdrop=true", () => {
+    registerDefaultOverlays();
+    const d = getDismissal("session-search");
+    expect(d).not.toBeNull();
+    expect(d?.escape).toBe(true);
+    expect(d?.backdrop).toBe(true);
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -166,7 +174,12 @@ describe("backdrop scrim-only guard", () => {
 describe("dismissal authority: host is the single source of truth", () => {
   it("all default overlays have both escape and backdrop wired through the registry", () => {
     registerDefaultOverlays();
-    const kinds = ["command-palette", "create-project", "session-details"] as const;
+    const kinds = [
+      "command-palette",
+      "create-project",
+      "session-details",
+      "session-search",
+    ] as const;
     for (const kind of kinds) {
       const d = getDismissal(kind);
       expect(d, `${kind} must have a dismissal config`).not.toBeNull();

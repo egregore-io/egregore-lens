@@ -1,9 +1,17 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { ArchiveRestore, ChevronDown, Loader2, Trash2 } from "lucide-react";
-import { Button } from "@/ui/design/primitives";
+import { ArchiveRestore, ChevronDown, Trash2 } from "lucide-react";
+import { Button, Spinner } from "@/ui/design/primitives";
+import {
+  AsyncListBoundary,
+  ClickableRow,
+  ConfirmDialog,
+  EmptyState,
+  LoadingPlaceholder,
+} from "@/ui/design/patterns";
 import type { ChatMessage, ChatStreamRow } from "@/lib/types";
 import { useSubscribe } from "@/lib/useSubscribe";
 import { useSessionArchivePort } from "@/stores/session/sessionArchive";
+import { surfaceUserActionError } from "@/stores/userActions";
 import { createMockChatPort, type ChatPort, type ProjectMeta, type SessionMeta } from "@/ports";
 import { LensChatHistory, chatPortToContract } from "@/ui/features/chat/lens-copilot";
 
@@ -16,7 +24,6 @@ export function ArchivedTranscriptView({ chat }: { chat: ChatPort }) {
         scope: "primary",
         surfaceId: `archived:${sessionId}`,
       })}
-      showComposer={false}
     />
   );
 }
@@ -55,6 +62,13 @@ export function ArchivedChatsPage() {
     }
     if (projectResult.status === "fulfilled") {
       setProjects(projectResult.value);
+    } else {
+      surfaceUserActionError(projectResult.reason, {
+        action: "projects.list",
+        area: "settings.archived",
+        message: "Could not load archived chat projects.",
+        setError,
+      });
     }
     setLoading(false);
   }, [archivePort]);
@@ -187,9 +201,30 @@ export function ArchivedChatsPage() {
         for (const id of targetIds) delete next[id];
         return next;
       });
-      await Promise.all(
+      const results = await Promise.allSettled(
         targets.map((session) => archivePort.deleteSession(session.id)),
       );
+      const failures = results.filter(
+        (result): result is PromiseRejectedResult => result.status === "rejected",
+      );
+      if (failures.length) {
+        surfaceUserActionError(
+          new Error(
+            `${failures.length} of ${targets.length} delete requests failed. ${formatErrorReason(failures[0].reason)}`,
+          ),
+          {
+            action: "delete-all",
+            area: "settings.archived",
+            details: {
+              failed_count: failures.length,
+              target_count: targets.length,
+            },
+            message: "Could not delete all archived chats.",
+            setError,
+          },
+        );
+        await refresh();
+      }
     } catch (e) {
       setError(String(e));
       await refresh();
@@ -227,7 +262,7 @@ export function ArchivedChatsPage() {
             onClick={() => setDeleteConfirm({ kind: "all" })}
           >
             {deletingAll ? (
-              <Loader2 className="lens-settings-spin-md" />
+              <Spinner size="sm" className="lens-settings-spin-md" />
             ) : (
               <Trash2 className="lens-settings-glyph-md" />
             )}
@@ -242,16 +277,24 @@ export function ArchivedChatsPage() {
             {error}
           </div>
         )}
-        {loading && archivedSessions.length === 0 ? (
-          <div className="lens-settings-state-row">
-            <Loader2 className="lens-settings-spin-lg" />
-            Loading archived chats
-          </div>
-        ) : archivedSessions.length === 0 ? (
-          <div className="lens-settings-empty-row">
-            No archived chats.
-          </div>
-        ) : (
+        <AsyncListBoundary
+          loading={loading}
+          isEmpty={archivedSessions.length === 0}
+          loadingFallback={
+            <LoadingPlaceholder
+              className="lens-settings-state-row"
+              label="Loading archived chats"
+              spinner
+              spinnerSize="lg"
+            />
+          }
+          emptyFallback={
+            <EmptyState
+              className="lens-settings-empty-row"
+              body="No archived chats."
+            />
+          }
+        >
           <div className="lens-settings-archived-list">
             {archivedSessions.map((session) => {
               const projectName = session.project_id
@@ -265,18 +308,10 @@ export function ArchivedChatsPage() {
 
               return (
                 <article key={session.id} className="lens-settings-archived-item">
-                  <div
-                    role="button"
-                    tabIndex={0}
+                  <ClickableRow
                     aria-expanded={open}
                     data-open={open ? "true" : "false"}
-                    onClick={() => toggleSession(session)}
-                    onKeyDown={(event) => {
-                      if (event.key === "Enter" || event.key === " ") {
-                        event.preventDefault();
-                        toggleSession(session);
-                      }
-                    }}
+                    onPress={() => toggleSession(session)}
                     className="lens-settings-archived-row"
                   >
                     <div className="u-min-w-0">
@@ -300,7 +335,7 @@ export function ArchivedChatsPage() {
                         }}
                       >
                         {busy ? (
-                          <Loader2 className="lens-settings-spin-sm" />
+                          <Spinner size="sm" className="lens-settings-spin-sm" />
                         ) : (
                           <ArchiveRestore className="lens-settings-glyph-sm" />
                         )}
@@ -326,7 +361,7 @@ export function ArchivedChatsPage() {
                         data-open={open ? "true" : "false"}
                       />
                     </div>
-                  </div>
+                  </ClickableRow>
 
                   {open && (
                     <ArchivedChatTranscript
@@ -340,7 +375,7 @@ export function ArchivedChatsPage() {
               );
             })}
           </div>
-        )}
+        </AsyncListBoundary>
       </section>
       <ArchivedChatsDeleteDialog
         request={deleteConfirm}
@@ -398,15 +433,18 @@ function ArchivedChatTranscript({
         </div>
 
         {loading ? (
-          <div className="u-row u-gap-2 lens-settings-empty-row">
-            <Loader2 className="lens-settings-spin-lg" />
-            Loading transcript
-          </div>
+          <LoadingPlaceholder
+            className="u-row u-gap-2 lens-settings-empty-row"
+            label="Loading transcript"
+            spinner
+            spinnerSize="lg"
+          />
         ) : null}
         {!loading && !error && messages.length === 0 ? (
-          <div className="lens-settings-empty-row">
-            No cached transcript for this chat.
-          </div>
+          <EmptyState
+            className="lens-settings-empty-row"
+            body="No cached transcript for this chat."
+          />
         ) : null}
         {error || messages.length > 0 ? (
           <div className="lens-settings-transcript-chat">
@@ -442,40 +480,28 @@ function ArchivedChatsDeleteDialog({
       : "This permanently deletes this archived chat. This cannot be undone.";
 
   return (
-    <div className="lens-modal-overlay lens-settings-modal-overlay">
-      <section
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="archived-delete-title"
-        className="lens-modal-panel lens-settings-modal-panel"
-      >
-        <h2 id="archived-delete-title" className="lens-settings-section-title">
-          {title}
-        </h2>
-        <p className="lens-settings-dialog-body">{body}</p>
-        <div className="lens-settings-dialog-actions">
-          <Button
-            type="button"
-            size="sm"
-            variant="secondary"
-            disabled={busy}
-            onClick={onCancel}
-          >
-            Cancel
-          </Button>
-          <Button
-            type="button"
-            size="sm"
-            disabled={busy}
-            onClick={onConfirm}
-            className="lens-settings-delete-btn"
-          >
-            {busy ? <Loader2 className="lens-settings-spin-md" /> : null}
-            Delete
-          </Button>
-        </div>
-      </section>
-    </div>
+    <ConfirmDialog
+      open
+      title={title}
+      description={body}
+      confirmLabel="Delete"
+      destructive
+      busy={busy}
+      overlayClassName="lens-settings-modal-overlay"
+      panelClassName="lens-settings-modal-panel"
+      titleClassName="lens-settings-section-title"
+      descriptionClassName="lens-settings-dialog-body"
+      footerClassName="lens-settings-dialog-actions"
+      confirmButtonClassName="lens-settings-delete-btn"
+      confirmContent={
+        <>
+          {busy ? <Spinner size="sm" className="lens-settings-spin-md" /> : null}
+          Delete
+        </>
+      }
+      onCancel={onCancel}
+      onConfirm={onConfirm}
+    />
   );
 }
 
@@ -488,4 +514,9 @@ function formatArchivedChatDate(ms: number): string {
     hour: "numeric",
     minute: "2-digit",
   }).format(new Date(ms));
+}
+
+function formatErrorReason(error: unknown): string {
+  if (error instanceof Error && error.message) return error.message;
+  return String(error);
 }

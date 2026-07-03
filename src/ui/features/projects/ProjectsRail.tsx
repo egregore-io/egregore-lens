@@ -1,6 +1,13 @@
+import { listInlineRailSections } from "./projectRailSlots";
 import { Button, Separator } from "@/ui/design/primitives";
 import { Settings } from "lucide-react";
 import { PromptDialog } from "@/ui/design/patterns";
+import { useLayoutPort } from "@/stores/workbench/layout";
+import {
+  resolveRegionExit,
+  type RegionExitPorts,
+} from "@/ui/workbench/contracts";
+import { requestWorkbenchViewDeactivation } from "@/ui/workbench/routing";
 import { ProjectsRailSections } from "./rail/ProjectsRailSections";
 import { useProjectsRailModel } from "./rail/useProjectsRailModel";
 import {
@@ -9,9 +16,15 @@ import {
   PinnedSurfacesNav,
   PrimaryRailNav,
 } from "./ProjectRailNav";
-import { useNavigation } from "@/stores/workbench/navigation/NavigationProvider";
 import type { PaneContributionRenderProps } from "@/ui/workbench/protocol";
+import type { LayoutPort } from "@/ports";
 import "./projects-rail.css";
+
+type ReplaceableRegionId = Parameters<LayoutPort["replaceRegionSurface"]>[0];
+type RailExitLayoutPort = Pick<
+  LayoutPort,
+  "state" | "closeSurface" | "openSurface" | "replaceRegionSurface"
+>;
 
 /** Returns true when the base rail nav (New chat, Extensions, Agents) should
  *  be visible — i.e. when neither a rail slot nor a project scope is active. */
@@ -20,6 +33,30 @@ export function shouldShowBaseRailNav(
   activeProjectRailScope: unknown,
 ): boolean {
   return !activeRailSlot && !activeProjectRailScope;
+}
+
+export function resolveRailExitAction(
+  railContract: PaneContributionRenderProps["railContract"] | undefined,
+  layout: RailExitLayoutPort,
+): (() => void) | undefined {
+  const ports: RegionExitPorts = {
+    deactivateView: requestWorkbenchViewDeactivation,
+    closeSurface: layout.closeSurface,
+    replaceRegionSurface: (regionId, base) =>
+      layout.replaceRegionSurface(regionId as ReplaceableRegionId, base),
+    openSurface: layout.openSurface,
+  };
+  if (railContract?.exit) return resolveRegionExit(railContract.exit, ports);
+
+  const activeMainSurfaceId = layout.state.regions.main.activeSurfaceId;
+  if (!activeMainSurfaceId) return undefined;
+  const activeMainSurface = layout.state.surfaces[activeMainSurfaceId];
+  if (!activeMainSurface || activeMainSurface.kind === "chat") return undefined;
+  if (activeMainSurface.closePolicy === "locked") return undefined;
+  if (activeMainSurface.exit) {
+    return resolveRegionExit(activeMainSurface.exit, ports);
+  }
+  return () => layout.closeSurface(activeMainSurface.id);
 }
 
 // Lens-shell concern (not an egregore scaffold). Codex-shape rail:
@@ -37,8 +74,10 @@ export function ProjectsRail({
   railContract,
 }: Pick<PaneContributionRenderProps, "railContract"> = {}) {
   const rail = useProjectsRailModel();
-  const navigation = useNavigation();
+  const layout = useLayoutPort();
   const ActiveRailRender = rail.activeRailRender;
+  const inlineRailSections = listInlineRailSections();
+  const railExitAction = resolveRailExitAction(railContract, layout);
 
   return (
     <div className="lens-projects-rail lens-rail-root">
@@ -48,7 +87,8 @@ export function ProjectsRail({
           <PrimaryRailNav
             ready={rail.ready}
             onNewChat={() => rail.startNewChat(null)}
-            onSearch={rail.closePage}
+            onSearch={rail.openSessionSearch}
+            onExit={railExitAction}
           />
         </div>
       )}
@@ -61,7 +101,8 @@ export function ProjectsRail({
             <PrimaryRailNav
               ready={rail.ready}
               onNewChat={() => rail.startNewChat(null)}
-              onSearch={rail.closePage}
+              onSearch={rail.openSessionSearch}
+              onExit={railExitAction}
             />
             <PinnedSurfacesNav
               surfaces={rail.pinnedSurfaces}
@@ -107,6 +148,7 @@ export function ProjectsRail({
           </div>
 
           <Separator />
+
         </>
       )}
 
@@ -121,6 +163,24 @@ export function ProjectsRail({
         />
       ) : (
         <ProjectsRailSections
+          leading={inlineRailSections.map(({ extension, rail: contribution }) => {
+            const SectionRender = contribution.Render;
+            return (
+              <div
+                key={`inline:${extension.id}:${contribution.id}`}
+                className="lens-rail-nav"
+                data-rail-inline-section={contribution.id}
+              >
+                <SectionRender
+                  activePane={null as never}
+                  contribution={contribution}
+                  contract={null as never}
+                  extension={extension}
+                />
+                <Separator />
+              </div>
+            );
+          })}
           activeAncestorIds={rail.activeAncestorIds}
           deletingSessionIds={rail.deletingSessionIds}
           generatingNameIds={rail.generatingNameIds}
@@ -140,14 +200,6 @@ export function ProjectsRail({
               projectId ? { projectId } : {},
               { chrome: "main", slot: "main", title: "Projects" },
             );
-            // record-only: self-realizes above; record so Back can reach it
-            // after Task 11 removes the observer. Only projectId is restorable.
-            navigation.record({
-              kind: "extension-surface",
-              extensionId: "lens.projects",
-              extensionSurfaceId: "projects-dashboard",
-              params: projectId ? { projectId } : {},
-            });
           }}
           onRemoveSessionFromProject={rail.handleRemoveSessionFromProject}
           onRenameSession={rail.handleRenameSession}
@@ -195,13 +247,6 @@ export function ProjectsRail({
                     { projectId, edit: "1" },
                     { chrome: "main", slot: "main", title: "Projects" },
                   );
-                  // record-only: edit param is not restorable; only projectId survives
-                  navigation.record({
-                    kind: "extension-surface",
-                    extensionId: "lens.projects",
-                    extensionSurfaceId: "projects-dashboard",
-                    params: { projectId },
-                  });
                 }
               : rail.openSettingsPage
           }

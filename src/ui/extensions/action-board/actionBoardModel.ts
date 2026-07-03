@@ -299,6 +299,47 @@ export function waitingOnLabel(item: Pick<ActionItem, "metadata">) {
   return String(value).trim();
 }
 
+export function actionDisplayTitle(
+  item: Pick<
+    ActionItem,
+    "description" | "linearKey" | "linkedFile" | "repo" | "title"
+  >,
+): string {
+  const title = cleanActionTitle(item.title);
+  if (title) return title;
+  const firstDescriptionLine = firstMeaningfulLine(item.description);
+  if (firstDescriptionLine) return firstDescriptionLine;
+  const linearKey = item.linearKey.trim();
+  if (linearKey) return linearKey;
+  const linkedFile = item.linkedFile.trim();
+  if (linkedFile) return linkedFile.split(/[\\/]/).pop() || linkedFile;
+  const repo = item.repo.trim();
+  if (repo) return repo.split(/[\\/]/).pop() || repo;
+  return "Untitled action";
+}
+
+function cleanActionTitle(value: string): string {
+  const title = value.trim();
+  if (
+    title === "New action" ||
+    title === "New Linear-linked action" ||
+    title === "Untitled action"
+  ) {
+    return "";
+  }
+  return title;
+}
+
+function firstMeaningfulLine(value: string): string {
+  return (
+    value
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .find(Boolean)
+      ?.slice(0, 80) ?? ""
+  );
+}
+
 export function normalizeEnum<T extends string>(
   value: unknown,
   values: readonly T[],

@@ -39,6 +39,40 @@ def test_session_pact_only_session_is_not_missing_artifact(tmp_path, monkeypatch
     assert snap["context_debug"]["pact"] == {"id": "root", "children": []}
 
 
+def test_session_pact_snapshot_estimates_loaded_tokens_from_projection(tmp_path, monkeypatch):
+    """The usage.loaded field must not stay hardcoded to zero for real rows."""
+    session_id = "sess-usage"
+    _make_session_pact(tmp_path, session_id)
+
+    monkeypatch.setattr(
+        ce,
+        "lens_ui_projection_from_artifacts",
+        lambda session_id, *, sessions_root, **_k: {
+            "chat_rows": [
+                {
+                    "role": "user",
+                    "content": "Summarize this token footer issue in detail.",
+                },
+                {
+                    "role": "assistant",
+                    "content": "The footer needs an estimated context token count.",
+                },
+            ],
+            "tool_rows": [],
+            "surfaces": [],
+            "context": {"message_turn_first_seen": {}},
+        },
+    )
+    monkeypatch.setattr(ce, "_read_pact_projection_artifact", lambda path, head: {"components": []})
+    monkeypatch.setattr(ce, "_read_pact_artifact", lambda path: {"id": "root", "children": []})
+
+    snap = ce.context_explorer_snapshot_from_artifacts(session_id, "current", sessions_root=tmp_path)
+
+    assert snap["usage"]["loaded"] > 0
+    assert snap["usage"]["loaded_estimated"] is True
+    assert snap["usage"]["source"] == "projection_estimate"
+
+
 def test_no_artifact_at_all_is_still_missing_artifact(tmp_path):
     """A session with neither a trace head NOR a session.pact still reports missing."""
     snap = ce.context_explorer_snapshot_from_artifacts("ghost", "current", sessions_root=tmp_path)

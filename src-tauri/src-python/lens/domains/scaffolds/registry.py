@@ -84,7 +84,10 @@ def _make_shell(persistence_backend=None, persistence_key=None):
         logger.info("[shell] mounted with TauriShellBackend (Rust-side fork)")
         return Shell(backend=backend, **pkw)
     except Exception:
-        logger.exception("[shell] TauriShellBackend init failed; falling back to SubprocessBackend")
+        logger.warning(
+            "[shell] desktop shell backend unavailable; falling back to SubprocessBackend"
+        )
+        logger.debug("[shell] TauriShellBackend fallback details", exc_info=True)
         return Shell(**pkw)
 
 def _make_internal_notes(persistence_backend=None, persistence_key=None):

@@ -399,18 +399,23 @@ export function ensureActiveProfileMeta(
   profiles: ProfileMeta[],
   active: ActiveProfileResult,
 ): ProfileMeta[] {
-  if (!active.is_saved_match || !active.matched_profile_id) {
+  const id =
+    active.is_saved_match && active.matched_profile_id
+      ? active.matched_profile_id
+      : active.profile_id;
+  if (!id) {
     return profiles;
   }
+  const existing = profiles.find((profile) => profile.id === id);
   const meta: ProfileMeta = {
-    id: active.matched_profile_id,
-    name: active.bundle.name || active.matched_profile_id,
+    id,
+    name: active.bundle.name || id,
     provider: active.bundle.provider,
     scaffold_profile_id: active.bundle.scaffold_profile_id ?? null,
     scaffolds: active.bundle.scaffolds,
     // The active matched profile already carries its authoritative origin in the
     // list; a saved-match active is the user's own pick, so default to "user".
-    origin: profiles.find((p) => p.id === active.matched_profile_id)?.origin ?? "user",
+    origin: existing?.origin ?? activeProfileMetaOrigin(id, active),
     created_at: active.bundle.created_at,
     updated_at: active.bundle.updated_at,
   };
@@ -419,4 +424,14 @@ export function ensureActiveProfileMeta(
   const next = profiles.slice();
   next[index] = { ...next[index], ...meta };
   return next;
+}
+
+function activeProfileMetaOrigin(
+  profileId: string,
+  active: ActiveProfileResult,
+): ProfileMeta["origin"] {
+  if (active.is_saved_match) return "user";
+  if (profileId.startsWith("lens-")) return "extension";
+  if (profileId.includes(":")) return "system";
+  return "user";
 }

@@ -11,7 +11,9 @@ import {
   Input,
   SkeletonList,
 } from "@/ui/design/primitives";
+import { AsyncListBoundary } from "@/ui/design/patterns";
 import { useScaffoldPortForSurface } from "@/stores/ai/scaffolds";
+import { surfaceUserActionError } from "@/stores/userActions";
 import type { PaneContributionRenderProps } from "@/ui/workbench/protocol";
 import type { ShellCommandEntry, ShellState } from "@/lib/types";
 import "../scaffolds.css";
@@ -35,7 +37,7 @@ export function ShellSurface({
   const state = data?.state as ShellState | undefined;
   const history = state?.command_history ?? [];
   const cwd = state?.current_directory ?? "~";
-  const firstLoad = data?.status === "loading" && history.length === 0;
+  const loading = data?.status === "loading";
 
   const [draft, setDraft] = useState("");
   const [running, setRunning] = useState(false);
@@ -69,7 +71,12 @@ export function ShellSurface({
         params: { command },
       });
     } catch (e) {
-      console.error("shell.execute failed", e);
+      surfaceUserActionError(e, {
+        area: "shell",
+        action: "execute",
+        details: { command },
+        message: "Shell command failed.",
+      });
     } finally {
       setRunning(false);
       // Refocus so the user can keep typing without re-clicking.
@@ -94,12 +101,16 @@ export function ShellSurface({
         onScroll={onScroll}
         className="lens-scaffold-shell-scroll"
       >
-        {firstLoad ? (
-          <SkeletonList rows={3} rowHeight={28} />
-        ) : null}
-        {history.map((entry, i) => (
-          <CommandBlock key={i} entry={entry} />
-        ))}
+        <AsyncListBoundary
+          loading={loading}
+          isEmpty={history.length === 0}
+          loadingFallback={<SkeletonList rows={3} rowHeight={28} />}
+          emptyFallback={null}
+        >
+          {history.map((entry, i) => (
+            <CommandBlock key={i} entry={entry} />
+          ))}
+        </AsyncListBoundary>
 
         <LivePrompt
           cwd={cwd}

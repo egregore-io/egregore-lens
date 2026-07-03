@@ -20,6 +20,7 @@ export type ViewRef =
       extensionId: string;
       extensionSurfaceId: string;
       params: Record<string, string | number | boolean>;
+      title?: string;
     }
   | {
       kind: "takeover";

@@ -244,3 +244,42 @@ function activePane(partial: Partial<WorkbenchPane> = {}): WorkbenchPane {
     ...partial,
   };
 }
+
+describe("single-rail extension follow (nexus)", () => {
+  it("keeps the rail section active for OTHER surfaces of a single-rail extension", () => {
+    const rail = {
+      id: "nexus-section",
+      label: "Nexus",
+      surfaceId: "nexus",
+      Render: () => null,
+    };
+    const extension = { id: "lens.nexus" } as never;
+    const contributions = [{ extension, rail }] as never;
+    const conversationPane = {
+      kind: "extension",
+      extensionId: "lens.nexus",
+      surfaceId: "nexus-conversation",
+      id: "p1",
+    } as never;
+    const slot = resolveExtensionRailSlot(conversationPane, contributions);
+    expect(slot?.label).toBe("Nexus");
+  });
+
+  it("multi-rail extensions still require the exact surface match", () => {
+    const mk = (id: string, surfaceId: string) => ({
+      id, label: id, surfaceId, Render: () => null,
+    });
+    const extension = { id: "lens.projects" } as never;
+    const contributions = [
+      { extension, rail: mk("a", "surf-a") },
+      { extension, rail: mk("b", "surf-b") },
+    ] as never;
+    const otherPane = {
+      kind: "extension",
+      extensionId: "lens.projects",
+      surfaceId: "surf-c",
+      id: "p2",
+    } as never;
+    expect(resolveExtensionRailSlot(otherPane, contributions)).toBeNull();
+  });
+});

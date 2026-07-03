@@ -5,6 +5,7 @@ export type ChatKind = "worker_chat" | "peer_chat" | "auxiliary_chat";
 export type ChatRenderKind =
   | "user_message"
   | "assistant_message"
+  | "channel_message"
   | "tool_request"
   | "tool_response"
   | "tool_summary"
@@ -190,6 +191,8 @@ export interface UsageSummary {
   last_output: number;
   loaded: number;       // rough chars/4 estimate of what's in context RIGHT NOW
                         // (post-retention, post tool-call nuking)
+  loaded_estimated?: boolean; // true when loaded is derived from projection text, not provider accounting
+  source?: string;      // e.g. provider usage, projection estimate, or unavailable
   provider_requests?: number; // provider requests started for this session
   outbound_ai_requests?: number; // actual HTTP requests sent to AI provider endpoints
 }

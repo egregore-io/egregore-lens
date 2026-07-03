@@ -11,6 +11,7 @@ import {
   Button,
   IconButton,
 } from "@/ui/design/primitives";
+import { EmptyState } from "@/ui/design/patterns";
 import { useLayoutMax } from "@/stores/workbench/layout";
 import { useChatPort } from "@/stores/session/sessions";
 import { useScaffoldState } from "@/stores/ai/scaffolds";
@@ -191,9 +192,10 @@ function ChangedFilesPreview({ summary }: { summary: DiffSummary }) {
 function DiffPreview({ lines }: { lines: DiffLine[] }) {
   if (lines.length === 0) {
     return (
-      <div className="lens-dock-changes-empty">
-        No line-level diff available for this file.
-      </div>
+      <EmptyState
+        className="lens-dock-changes-empty"
+        body="No line-level diff available for this file."
+      />
     );
   }
 

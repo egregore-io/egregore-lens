@@ -6,7 +6,6 @@ import {
   Boxes,
   Check,
   CircleAlert,
-  Loader2,
   Plus,
   Save,
   Trash2,
@@ -17,8 +16,9 @@ import {
   Select,
   SkeletonList,
   Textarea,
+  Spinner,
 } from "@/ui/design/primitives";
-import { ConfirmDialog } from "@/ui/design/patterns";
+import { AsyncListBoundary, ConfirmDialog, EmptyState } from "@/ui/design/patterns";
 import { useSubscribe } from "@/lib/useSubscribe";
 import { useAppPageNavigation } from "./appPageNavigation";
 import type {
@@ -171,9 +171,13 @@ function AgentsGallery({
           </div>
         ) : null}
 
-        {loading && agents.length === 0 ? (
-          <SkeletonList rows={6} leading rowHeight={64} className="lens-agents-skeleton" />
-        ) : (
+        <AsyncListBoundary
+          loading={loading}
+          isEmpty={agents.length === 0}
+          loadingFallback={
+            <SkeletonList rows={6} leading rowHeight={64} className="lens-agents-skeleton" />
+          }
+        >
           <div className="lens-agents-sections">
             {runningAgents.length > 0 ? (
               <AgentCardGrid
@@ -216,7 +220,7 @@ function AgentsGallery({
               </div>
             </div>
           </div>
-        )}
+        </AsyncListBoundary>
       </div>
     </section>
   );
@@ -430,7 +434,7 @@ function AgentBuilder({
   if (loading || !draft) {
     return (
       <div className="lens-page-loading-fill">
-        <Loader2 className="lens-agents-spin" style={{ width: 16, height: 16 }} />
+        <Spinner className="lens-agents-spin" />
         Loading agent
       </div>
     );
@@ -489,7 +493,7 @@ function AgentBuilder({
                 disabled={saving}
                 onClick={() => void saveCurrent()}
               >
-                {saving ? <Loader2 className="lens-agents-spin" style={{ width: 16, height: 16 }} /> : <Save style={{ width: 16, height: 16 }} />}
+                {saving ? <Spinner className="lens-agents-spin" /> : <Save style={{ width: 16, height: 16 }} />}
                 Save
               </Button>
             </div>
@@ -615,7 +619,10 @@ function AgentBuilder({
                 />
               ))
             ) : (
-              <EmptyPreview>No tools from this profile.</EmptyPreview>
+              <EmptyState
+                className="lens-agents-preview-empty"
+                body="No tools from this profile."
+              />
             )}
           </PreviewCard>
 
@@ -629,7 +636,10 @@ function AgentBuilder({
                 />
               ))
             ) : (
-              <EmptyPreview>No auxiliaries attached.</EmptyPreview>
+              <EmptyState
+                className="lens-agents-preview-empty"
+                body="No auxiliaries attached."
+              />
             )}
           </PreviewCard>
 
@@ -778,10 +788,6 @@ function PreviewRow({ label, detail }: { label: string; detail: string }) {
       <span className="lens-agents-preview-row-detail">{detail}</span>
     </div>
   );
-}
-
-function EmptyPreview({ children }: { children: ReactNode }) {
-  return <div className="lens-agents-preview-empty">{children}</div>;
 }
 
 function AgentBadge({ agent }: { agent: AgentMeta }) {

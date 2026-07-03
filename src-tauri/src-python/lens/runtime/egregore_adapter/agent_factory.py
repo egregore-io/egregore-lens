@@ -257,6 +257,14 @@ def build_agent(
         "outbound_ai_request_count": 0,
         "outbound_ai_request_counts_by_turn": {},
         "outbound_ai_request_log": [],
+        "total_input_tokens": 0,
+        "total_output_tokens": 0,
+        "total_tokens": 0,
+        "last_input_tokens": 0,
+        "last_output_tokens": 0,
+        "last_total_tokens": 0,
+        "token_usage_by_turn": {},
+        "token_usage_log": [],
     }
 
     # --- build the egregore Agent ---

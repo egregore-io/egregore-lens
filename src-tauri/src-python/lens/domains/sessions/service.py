@@ -81,6 +81,32 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+def _turn_content_from_send_args(body: SendArgs, session_id: str | None) -> Any:
+    """Return the runtime turn content, preserving PACT-native media parts."""
+    if not body.attachments:
+        return body.content
+    if not session_id:
+        raise RuntimeError("image attachments require a bound session_id")
+
+    from egregore.media import ImageContent
+
+    parts: list[Any] = [body.content] if body.content else []
+    for attachment in body.attachments:
+        media_kind = (attachment.media_kind or "image").lower()
+        if media_kind != "image":
+            raise RuntimeError(f"unsupported attachment media_kind: {attachment.media_kind!r}")
+        parts.append(
+            ImageContent.from_file(
+                attachment.path,
+                session_id=str(session_id),
+                store=True,
+                mime_type=attachment.mime_type,
+                label=attachment.label,
+            )
+        )
+    return parts
+
+
 class SessionsService(CommandService):
     name = "sessions"
 
@@ -140,15 +166,23 @@ class SessionsService(CommandService):
         # Reuse the cached agent (pact-backed across turns); build it from the active
         # profile on first send. egregore persists the agent's config as session state.
         agent = ensure_session_agent(session_id, self.store)
+        turn_content = _turn_content_from_send_args(body, session_id)
 
         emitter = EventEmitter(app_handle, channel=agui_channel(session_id))
         mode = _normalise_lens_send_mode(body.mode or "stream")
+        error_emitted = False
+
+        def _emit_turn_event(event: Any) -> None:
+            nonlocal error_emitted
+            if type(event).__name__ == "RunErrorEvent":
+                error_emitted = True
+            emitter.emit(event)
 
         async def _drive() -> None:
             try:
                 await agent.turns.run(
-                    body.content,
-                    emitter.emit,
+                    turn_content,
+                    _emit_turn_event,
                     thread_id=str(session_id or task_id),
                     run_id=task_id,
                     mode=mode,
@@ -159,8 +193,19 @@ class SessionsService(CommandService):
                     queue_kind=body.queue_kind or "message",
                     replay_of_turn_id=body.replay_of_turn_id,
                 )
-            except Exception:
+            except Exception as exc:
                 logger.exception("[sessions] send_message turn failed task=%s", task_id)
+                if not error_emitted:
+                    try:
+                        from ag_ui.core import RunErrorEvent
+                        from lens.runtime.egregore_adapter.turns import friendly_turn_error_message
+
+                        _emit_turn_event(RunErrorEvent(message=friendly_turn_error_message(exc)))
+                    except Exception:
+                        logger.exception(
+                            "[sessions] failed to emit fallback run error task=%s",
+                            task_id,
+                        )
             finally:
                 runtime_registry.clear_active_task(session_id)
 
@@ -293,6 +338,12 @@ class SessionsService(CommandService):
             meta["provider"] = agent.provider
             meta["scaffolds"] = agent.scaffold_types
             meta["instructions"] = agent.runtime["instructions"]
+            provider_counters = getattr(agent, "provider_request_counters", None)
+            if callable(provider_counters):
+                meta.update(provider_counters())
+            token_counters = getattr(agent, "token_usage_counters", None)
+            if callable(token_counters):
+                meta.update(token_counters())
         now = int(time.time() * 1000)
         meta.setdefault("created_at", now)
         meta["updated_at"] = now

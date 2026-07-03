@@ -1,5 +1,7 @@
+import { ChatMessageItem } from "../rows/ChatMessageItem";
 import { useMemo, useRef, useState } from "react";
 import { AssistantMarkdown } from "./xmlRenderers";
+import { formatDuration } from "@/ui/design/utils/duration";
 
 import { PRODUCT_NAME } from "@/lib/branding";
 
@@ -45,7 +47,11 @@ export function ProviderReasoningTurn({
   const label = streaming
     ? "Thinking"
     : durationMs != null
-      ? `Thought for ${formatReasoningDuration(durationMs)}`
+      ? `Thought for ${formatDuration(durationMs, {
+          inputUnit: "milliseconds",
+          subSecondLabel: "<1s",
+          underMinute: "seconds",
+        })}`
       : "Thought";
   const line = (
     <button
@@ -65,9 +71,9 @@ export function ProviderReasoningTurn({
   );
 
   return (
-    <div
+    <ChatMessageItem
+      layout="bubble-start"
       className="lens-chat-turn lens-chat-turn-provider-reasoning lens-render-turn"
-      data-align="start"
     >
       <div className="u-stack u-min-w-0 lens-render-reasoning-open">
         {line}
@@ -79,17 +85,8 @@ export function ProviderReasoningTurn({
           </div>
         ) : null}
       </div>
-    </div>
+    </ChatMessageItem>
   );
-}
-
-function formatReasoningDuration(ms: number): string {
-  if (ms < 1000) return "<1s";
-  const totalSeconds = Math.round(ms / 1000);
-  if (totalSeconds < 60) return `${totalSeconds}s`;
-  const minutes = Math.floor(totalSeconds / 60);
-  const seconds = totalSeconds % 60;
-  return `${minutes}m ${seconds}s`;
 }
 
 export function OpaqueProviderReasoningTurn(_props: {
@@ -102,16 +99,16 @@ export function OpaqueProviderReasoningTurn(_props: {
     [],
   );
   return (
-    <div
+    <ChatMessageItem
+      layout="bubble-start"
       className="lens-chat-turn lens-chat-turn-provider-reasoning-opaque lens-render-turn"
-      data-align="start"
     >
       <div className="lens-render-pill" data-tone="sky-soft">
         <ReasoningGlyph pulse />
         <span className="lens-render-pill-label">{phrase}</span>
         <span className="lens-render-pill-hint">encrypted</span>
       </div>
-    </div>
+    </ChatMessageItem>
   );
 }
 

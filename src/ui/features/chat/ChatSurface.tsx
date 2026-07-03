@@ -1,16 +1,14 @@
 import { useLayoutEffect, useRef, useState } from "react";
-import { PanelSurface } from "@/ui/design/patterns";
-import { Button } from "@/ui/design/primitives";
+import { Button, Spinner } from "@/ui/design/primitives";
 import { useChatPort } from "@/stores/session/sessions";
 import type { PaneContributionRenderProps } from "@/ui/workbench/protocol";
-import { LensChatHistory, chatPortToContract } from "./lens-copilot";
+import { chatPortToContract } from "./lens-copilot";
+import { ChatPanel } from "./ChatPanel";
 import { useTurnStalled } from "@/stores/session/sessions/runtime/turnStallStore";
 import { ChatStatusPill, computeChatStatus } from "./ChatStatusPill";
 import { useConciergeWikiMarkdown } from "./conciergeWikiLinks";
 import { Composer } from "./composer/Composer";
-import { ArrowDown, ArrowUp, Bot, Eye, Loader2 } from "lucide-react";
-import { recordPerfTrace } from "@/ui/dev/perfTrace";
-import { LENS_HEADER_HEIGHT_VAR } from "@/ui/workbench/contracts";
+import { ArrowDown, ArrowUp, Bot, Eye } from "lucide-react";
 import { requestPaneActivation } from "@/ui/workbench/routing";
 import { scaffoldDisplayName, visibleScaffoldNames } from "./scaffoldNames";
 import { useNavigation } from "@/stores/workbench/navigation/NavigationProvider";
@@ -40,15 +38,12 @@ export function ChatSurface({
   const conciergeWikiMarkdown = useConciergeWikiMarkdown(
     isConciergeSession(activeSessionMeta) ? activeSessionMeta?.project_id : null,
   );
-  const bottomChromeRef = useRef<HTMLDivElement>(null);
   const paneSessionId = pane?.sessionId ?? chat.sessionId;
   // A draft is defined by having NO backend session yet. Once a session id
   // exists, the chat pane is real runtime material and the background sigil
   // gets out of the way.
   const isEmptyDraft = paneSessionId == null && !readonlyBranchView;
   const showWatermark = isEmptyDraft;
-  const [topOcclusionPx, setTopOcclusionPx] = useState(48);
-  const [bottomOcclusionPx, setBottomOcclusionPx] = useState(148);
 
   // Hydration sync: when a split-pane surface is bound to a specific session,
   // sync the chat store to that session. This is NOT a user navigation — do NOT
@@ -65,50 +60,6 @@ export function ChatSurface({
     void current.selectSession(pane.sessionId);
     navigationRef.current.reconcile();
   }, [active, pane?.sessionId]);
-
-  useLayoutEffect(() => {
-    const update = () => {
-      const styles = getComputedStyle(document.documentElement);
-      const next = readCssPx(styles, LENS_HEADER_HEIGHT_VAR, 48);
-      setTopOcclusionPx((previous) => {
-        if (Math.abs(previous - next) < 1) return previous;
-        recordPerfTrace("chatSurface.topOcclusionChange", Math.abs(next - previous), {
-          from: previous,
-          to: next,
-        });
-        return next;
-      });
-    };
-    update();
-    const observer = new ResizeObserver(update);
-    observer.observe(document.documentElement);
-    window.addEventListener("lens:appearance-changed", update);
-    return () => {
-      observer.disconnect();
-      window.removeEventListener("lens:appearance-changed", update);
-    };
-  }, []);
-
-  useLayoutEffect(() => {
-    const node = bottomChromeRef.current;
-    if (!node) return;
-    const update = () => {
-      const rect = node.getBoundingClientRect();
-      setBottomOcclusionPx((previous) => {
-        const next = Math.ceil(rect.height);
-        if (Math.abs(previous - next) < 1) return previous;
-        recordPerfTrace("chatSurface.bottomOcclusionChange", Math.abs(next - previous), {
-          from: previous,
-          to: next,
-        });
-        return next;
-      });
-    };
-    update();
-    const observer = new ResizeObserver(update);
-    observer.observe(node);
-    return () => observer.disconnect();
-  }, []);
 
   // Session-store plan Phase 4: bind the AG-UI chat to THIS pane's session, not the
   // global current session. Panes already carry their own sessionId (the workbench opens
@@ -130,106 +81,83 @@ export function ChatSurface({
   // Header occlusion follows the workbench chrome contract; surrounding pane
   // chrome remains owned by the generic workbench layout.
   return (
-    <PanelSurface
-      className="lens-chat-shell-root u-relative"
+    <ChatPanel
+      className=""
+      contract={lensChatContract}
+      surfaceId={paneId}
       data-chat-empty={isEmptyDraft ? "true" : undefined}
       style={placementToCssVars(DEFAULT_CHAT_WATERMARK_PLACEMENT)}
-    >
-      {overseerStatus?.active || readonlyBranchView ? (
-        <div
-          aria-hidden="true"
-          className="lens-chat-shell-overseer-ring u-absolute u-inset-0"
-        />
-      ) : null}
-      {showWatermark ? (
-        <div
-          aria-hidden="true"
-          className="lens-chat-shell-watermark"
-        />
-      ) : null}
-      {sessionBound ? (
-        <LensChatHistory
-          assistantMarkdownComponents={
-            conciergeWikiMarkdown.assistantMarkdownComponents
-          }
-          assistantMarkdownTransform={
-            conciergeWikiMarkdown.assistantMarkdownTransform
-          }
-          bottomOcclusionPx={bottomOcclusionPx}
-          className="lens-chat-shell-history"
-          contract={lensChatContract}
-          showComposer={false}
-          surfaceId={paneId}
-          topOcclusionPx={topOcclusionPx}
-        />
-      ) : (
+      transcriptReady={sessionBound}
+      transcriptFallback={
         <div
           className="lens-chat-shell-history"
           data-lens-chat-binding
           aria-busy="true"
         />
-      )}
-      {chatHydrationStatus === "pact" && !isEmptyDraft ? (
-        <div className="lens-chat-shell-hydration-layer">
-          <div className="lens-chat-shell-hydration-pill u-row u-gap-2">
-            <Loader2 className="lens-chat-shell-hydration-spinner" />
-            <span>Hydrating from PACT</span>
-          </div>
-        </div>
-      ) : null}
-      {isEmptyDraft ? (
-        <EmptyDraftHeading chat={chat} />
-      ) : null}
-      <div
-        aria-hidden="true"
-        className="lens-chat-top-occlusion lens-chat-shell-occlusion-top u-absolute"
-        style={{ height: topOcclusionPx, right: "var(--lens-scrollbar-gutter)" }}
-      />
-      <div
-        aria-hidden="true"
-        className="lens-chat-bottom-occlusion lens-chat-shell-occlusion-bottom u-absolute"
-        style={{ height: bottomOcclusionPx, right: "var(--lens-scrollbar-gutter)" }}
-      />
-      <div
-        ref={bottomChromeRef}
-        className="lens-chat-shell-bottom-chrome u-absolute"
-      >
-        <div className="lens-chat-shell-bottom-chrome-inner">
-          {readonlyBranchView ? (
-            <div className="lens-chat-shell-readonly-banner u-row u-gap-3">
-              <Eye className="lens-chat-shell-readonly-icon u-shrink-0" />
-              <span className="lens-chat-shell-readonly-text u-min-w-0 u-flex-1 u-truncate">
-                Viewing {readonlyBranchView.auxiliaryKind || "auxiliary"} branch
-                (read-only)
-              </span>
-              <Button
-                type="button"
-                size="xs"
-                variant="secondary"
-                onClick={() =>
-                  navigation.to({
-                    kind: "session",
-                    sessionId: readonlyBranchView.parentSessionId,
-                  })
-                }
-              >
-                Back to main session
-              </Button>
-            </div>
-          ) : sessionBound ? (
-            <Composer />
+      }
+      assistantMarkdownComponents={
+        conciergeWikiMarkdown.assistantMarkdownComponents
+      }
+      assistantMarkdownTransform={
+        conciergeWikiMarkdown.assistantMarkdownTransform
+      }
+      overlays={
+        <>
+          {overseerStatus?.active || readonlyBranchView ? (
+            <div
+              aria-hidden="true"
+              className="lens-chat-shell-overseer-ring u-absolute u-inset-0"
+            />
           ) : null}
-          {!isEmptyDraft ? <BottomStatusBar /> : null}
-        </div>
-      </div>
-      {/* In the empty draft the composer is centered, so the status strip is
-          docked to the pane bottom on its own instead of riding along. */}
-      {isEmptyDraft ? (
-        <div className="lens-chat-shell-status-dock">
-          <BottomStatusBar />
-        </div>
-      ) : null}
-    </PanelSurface>
+          {showWatermark ? (
+            <div aria-hidden="true" className="lens-chat-shell-watermark" />
+          ) : null}
+          {chatHydrationStatus === "pact" && !isEmptyDraft ? (
+            <div className="lens-chat-shell-hydration-layer">
+              <div className="lens-chat-shell-hydration-pill u-row u-gap-2">
+                <Spinner className="lens-chat-shell-hydration-spinner" />
+                <span>Hydrating from PACT</span>
+              </div>
+            </div>
+          ) : null}
+          {isEmptyDraft ? <EmptyDraftHeading chat={chat} /> : null}
+        </>
+      }
+      composer={
+        readonlyBranchView ? (
+          <div className="lens-chat-shell-readonly-banner u-row u-gap-3">
+            <Eye className="lens-chat-shell-readonly-icon u-shrink-0" />
+            <span className="lens-chat-shell-readonly-text u-min-w-0 u-flex-1 u-truncate">
+              Viewing {readonlyBranchView.auxiliaryKind || "auxiliary"} branch
+              (read-only)
+            </span>
+            <Button
+              type="button"
+              size="xs"
+              variant="secondary"
+              onClick={() =>
+                navigation.to({
+                  kind: "session",
+                  sessionId: readonlyBranchView.parentSessionId,
+                })
+              }
+            >
+              Back to main session
+            </Button>
+          </div>
+        ) : sessionBound ? (
+          <Composer />
+        ) : null
+      }
+      belowComposer={!isEmptyDraft ? <BottomStatusBar /> : null}
+      statusDock={
+        isEmptyDraft ? (
+          <div className="lens-chat-shell-status-dock">
+            <BottomStatusBar />
+          </div>
+        ) : null
+      }
+    />
   );
 }
 
@@ -278,14 +206,6 @@ function isConciergeSession(
   );
 }
 
-function readCssPx(
-  styles: CSSStyleDeclaration,
-  name: string,
-  fallback: number,
-): number {
-  const value = Number.parseFloat(styles.getPropertyValue(name));
-  return Number.isFinite(value) && value > 0 ? value : fallback;
-}
 
 function BottomStatusBar() {
   const {
@@ -302,7 +222,7 @@ function BottomStatusBar() {
   } = useChatPort();
   const stalled = useTurnStalled(sessionId);
   const [tokenMode, setTokenMode] = useState<"current" | "total">("current");
-  const currentTokens = snapshot?.usage?.loaded ?? null;
+  const snapshotCurrentTokens = snapshot?.usage?.loaded ?? null;
   const scaffoldTokens = sumScaffoldTokens(snapshot?.scaffolds);
   const sessionInputTokens = activeSessionMeta?.total_input_tokens ?? null;
   const sessionOutputTokens = activeSessionMeta?.total_output_tokens ?? null;
@@ -310,6 +230,9 @@ function BottomStatusBar() {
     activeSessionMeta?.total_tokens ??
     sumIfKnown(sessionInputTokens, sessionOutputTokens);
   const lifetimeTokens = sessionTotalTokens ?? snapshot?.usage?.total ?? null;
+  const currentTokens = snapshotCurrentTokens ?? lifetimeTokens;
+  const currentTokensAreLifetimeFallback =
+    snapshotCurrentTokens == null && lifetimeTokens != null;
   const profileName =
     activeProfile?.bundle.name ?? activeSessionMeta?.profile_name ?? "profile";
   const provider = activeModel?.provider ?? activeSessionMeta?.provider ?? "provider";
@@ -407,8 +330,15 @@ function BottomStatusBar() {
             currentTokens == null && lifetimeTokens == null
               ? "No token estimate loaded yet"
               : `Showing ${
-                  tokenMode === "current" ? "current context" : "lifetime session"
-                } tokens\nLifetime total: ${formatTokenTitle(lifetimeTokens)} tokens\nInput: ${formatTokenTitle(sessionInputTokens)} tokens\nOutput: ${formatTokenTitle(sessionOutputTokens)} tokens\nCurrent context: ${formatTokenTitle(currentTokens)} tokens\nScaffold render estimate: ${scaffoldTokens.toLocaleString()} tokens`
+                  tokenMode === "current" && currentTokensAreLifetimeFallback
+                    ? "lifetime session fallback"
+                    : tokenMode === "current"
+                    ? "current context"
+                    : "lifetime session"
+                } tokens\nLifetime total: ${formatTokenTitle(lifetimeTokens)} tokens\nInput: ${formatTokenTitle(sessionInputTokens)} tokens\nOutput: ${formatTokenTitle(sessionOutputTokens)} tokens\nCurrent context: ${formatCurrentContextTokenTitle(
+                  snapshotCurrentTokens,
+                  lifetimeTokens,
+                )}\nScaffold render estimate: ${scaffoldTokens.toLocaleString()} tokens`
           }
         >
           {tokenMode === "total" ? (
@@ -513,6 +443,17 @@ function formatOptionalTokens(n: number | null): string {
 
 function formatTokenTitle(n: number | null): string {
   return n == null ? "unknown" : n.toLocaleString();
+}
+
+function formatCurrentContextTokenTitle(
+  currentTokens: number | null,
+  lifetimeFallback: number | null,
+): string {
+  if (currentTokens != null) return `${formatTokenTitle(currentTokens)} tokens`;
+  if (lifetimeFallback != null) {
+    return `not loaded; showing lifetime session total (${formatTokenTitle(lifetimeFallback)} tokens)`;
+  }
+  return "unknown tokens";
 }
 
 function sumIfKnown(a: number | null, b: number | null): number | null {

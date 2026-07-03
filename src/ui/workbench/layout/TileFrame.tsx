@@ -1,3 +1,4 @@
+import { ChromeActionButton } from "./ChromeActionButton";
 import type {
   MouseEvent as ReactMouseEvent,
   CSSProperties,
@@ -15,6 +16,7 @@ import {
 } from "lucide-react";
 import type { RegionChromeContract } from "@/ui/workbench/contracts";
 import type { RegionId, SurfaceInstance, TileDirection } from "@/ui/workbench/protocol";
+import { mainSurfaceHeaderInset } from "@/ui/workbench/protocol";
 import { cn } from "@/lib/utils";
 
 // Generic chrome around a single mounted surface. It knows nothing about the
@@ -73,7 +75,7 @@ export function TileFrame({
       onMouseDownCapture={handleMouseDownCapture}
     >
       <header className="lens-tile-frame-chrome">
-        {compactChrome ? (
+        {compactChrome || surface.ownsHeader ? (
           <span className="lens-tile-frame-title-spacer" aria-hidden="true" />
         ) : (
           <span className="lens-tile-frame-title" title={surface.title}>
@@ -83,84 +85,62 @@ export function TileFrame({
         <div className="lens-tile-frame-actions">
           {onSplit ? (
             <>
-              <button
-                type="button"
-                className="lens-tile-frame-action"
-                title="Split right"
-                aria-label="Split right"
-                data-testid="tile-split-right"
+              <ChromeActionButton
+                icon={Columns2}
+                label="Split right"
+                dataTestId="tile-split-right"
                 onClick={() => onSplit("row")}
-              >
-                <Columns2 className="lens-layout-action-icon" />
-              </button>
-              <button
-                type="button"
-                className="lens-tile-frame-action"
-                title="Split down"
-                aria-label="Split down"
-                data-testid="tile-split-down"
+              />
+              <ChromeActionButton
+                icon={Rows2}
+                label="Split down"
+                dataTestId="tile-split-down"
                 onClick={() => onSplit("column")}
-              >
-                <Rows2 className="lens-layout-action-icon" />
-              </button>
+              />
             </>
           ) : null}
           {onRestore ? (
-            <button
-              type="button"
-              className="lens-tile-frame-action"
+            <ChromeActionButton
+              icon={Minimize2}
+              label={`Restore ${surface.title}`}
               title="Restore surface"
-              aria-label={`Restore ${surface.title}`}
-              data-testid="tile-restore"
+              dataTestId="tile-restore"
               onClick={onRestore}
-            >
-              <Minimize2 className="lens-layout-action-icon" />
-            </button>
+            />
           ) : onMaximize ? (
-            <button
-              type="button"
-              className="lens-tile-frame-action"
+            <ChromeActionButton
+              icon={Maximize2}
+              label={`Maximize ${surface.title}`}
               title="Maximize surface"
-              aria-label={`Maximize ${surface.title}`}
-              data-testid="tile-maximize"
+              dataTestId="tile-maximize"
               onClick={onMaximize}
-            >
-              <Maximize2 className="lens-layout-action-icon" />
-            </button>
+            />
           ) : null}
           {onFloat && canClose ? (
-            <button
-              type="button"
-              className="lens-tile-frame-action"
+            <ChromeActionButton
+              icon={PictureInPicture2}
+              label={`Float ${surface.title}`}
               title="Float surface"
-              aria-label={`Float ${surface.title}`}
               onClick={onFloat}
-            >
-              <PictureInPicture2 className="lens-layout-action-icon" />
-            </button>
+            />
           ) : null}
           {onDetach ? (
-            <button
-              type="button"
-              className="lens-tile-frame-action"
+            <ChromeActionButton
+              icon={ExternalLink}
+              label={`Detach ${surface.title} to a window`}
               title="Detach to a window"
-              aria-label={`Detach ${surface.title} to a window`}
               onClick={onDetach}
-            >
-              <ExternalLink className="lens-layout-action-icon" />
-            </button>
+            />
           ) : null}
           {canClose ? (
-            <button
-              type="button"
-              className="lens-tile-frame-action lens-tile-frame-action-close"
+            <ChromeActionButton
+              icon={X}
+              label={`Close ${surface.title}`}
               title="Close surface"
-              aria-label={`Close ${surface.title}`}
-              data-testid="tile-close"
+              close
+              dataTestId="tile-close"
               onClick={onClose}
-            >
-              <X className="lens-layout-action-icon" />
-            </button>
+            />
           ) : (
             <span
               className="lens-tile-frame-lock"
@@ -175,7 +155,12 @@ export function TileFrame({
       <div
         className={cn(
           "lens-tile-frame-body",
-          regionId === "main" && surface.headerInset === "offset" && "lens-header-offset",
+          // The inset resolves from the surface's REGISTERED CONTRIBUTION
+          // (single source of truth), never from threaded open-input state —
+          // takeover seeds and rehydrated layouts can't drop it in transit.
+          regionId === "main" &&
+            mainSurfaceHeaderInset(surface) === "offset" &&
+            "lens-header-offset",
         )}
       >
         {children}

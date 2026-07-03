@@ -1,4 +1,4 @@
-const { contextBridge, ipcRenderer } = require("electron");
+const { contextBridge, ipcRenderer, webUtils } = require("electron");
 
 ipcRenderer.setMaxListeners(100);
 
@@ -22,8 +22,20 @@ contextBridge.exposeInMainWorld("lensElectron", {
   pickFolderPath() {
     return ipcRenderer.invoke("lens:pick-folder-path");
   },
+  pickImageFilePath() {
+    return ipcRenderer.invoke("lens:pick-image-file-path");
+  },
+  getPathForFile(file) {
+    return webUtils.getPathForFile(file);
+  },
+  writeImageAttachment(input) {
+    return ipcRenderer.invoke("lens:write-image-attachment", input || {});
+  },
   convertFileSrc(filePath) {
     const url = new URL(`file://${filePath}`);
     return url.href;
+  },
+  readImageDataUrl(filePath, mimeType) {
+    return ipcRenderer.invoke("lens:read-image-data-url", filePath, mimeType);
   },
 });

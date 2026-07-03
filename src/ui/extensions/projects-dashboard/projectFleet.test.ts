@@ -132,6 +132,32 @@ describe("project dashboard fleet model", () => {
       "Runtime",
     ]);
   });
+
+  it("falls back to model and explicit no-project labels instead of placeholder fleet rows", () => {
+    const summary = buildProjectFleetSummary({
+      activeInFlight: false,
+      activeSessionMeta: null,
+      detail: null,
+      projects: [],
+      scope: { kind: "home" },
+      sessions: [
+        session({
+          id: "session-abc123",
+          title: "",
+          provider: "opencode-go:deepseek-v4-pro",
+          project_id: null,
+        }),
+      ],
+    });
+
+    expect(summary.members[0]).toMatchObject({
+      agentLabel: "deepseek-v4-pro",
+      contextLabel: "No project · deepseek-v4-pro",
+      profileLabel: "deepseek-v4-pro",
+      repoLabel: "No project",
+      statusLabel: "idle",
+    });
+  });
 });
 
 function session(input: Partial<SessionMeta>): SessionMeta {

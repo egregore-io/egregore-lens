@@ -1,3 +1,4 @@
+import { ChatMessageItem } from "../rows/ChatMessageItem";
 import { lazy, Suspense, useState } from "react";
 import {
   ChevronRight,
@@ -43,9 +44,9 @@ export function InternalThoughtTurn({
   const visibleThoughts = thoughts.length > 0 ? thoughts : ["Reviewed the worker context."];
   if (minimized) {
     return (
-      <div
+      <ChatMessageItem
+        layout="bubble-end"
         className="lens-chat-turn lens-chat-turn-internal lens-render-turn"
-        data-align="end"
       >
         <Button
           type="button"
@@ -61,14 +62,14 @@ export function InternalThoughtTurn({
           <span className="lens-render-pill-hint">watched</span>
           <ChevronRight className="lens-render-icon-xs" />
         </Button>
-      </div>
+      </ChatMessageItem>
     );
   }
 
   return (
-    <div
+    <ChatMessageItem
+      layout="center"
       className="lens-chat-turn lens-chat-turn-internal lens-render-turn"
-      data-align="center"
     >
       <div className="lens-render-overseer-bubble">
         <div className="lens-render-overseer-head u-row u-gap-2">
@@ -135,7 +136,7 @@ export function InternalThoughtTurn({
           <div className="lens-render-overseer-notice">{notice}</div>
         ) : null}
       </div>
-    </div>
+    </ChatMessageItem>
   );
 }
 
@@ -179,9 +180,9 @@ export function NotificationXmlTurn({
     .trim();
   if (notices.length === 0 && !remainder) return null;
   return (
-    <div
+    <ChatMessageItem
+      layout="center"
       className="lens-chat-turn lens-chat-turn-notification lens-render-turn"
-      data-align="center"
     >
       <div className="lens-render-notification-stack u-stack u-gap-2 u-min-w-0">
         {notices.map((notice, index) => {
@@ -220,7 +221,7 @@ export function NotificationXmlTurn({
           </div>
         ) : null}
       </div>
-    </div>
+    </ChatMessageItem>
   );
 }
 

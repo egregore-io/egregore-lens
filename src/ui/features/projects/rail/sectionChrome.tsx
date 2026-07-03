@@ -7,12 +7,12 @@ import {
   DropdownMenuRadioItem,
   DropdownMenuTrigger,
   IconButton,
+  Spinner,
 } from "@/ui/design/primitives";
 import {
   ChevronDown,
   Folder,
   FolderPlus,
-  Loader2,
   MoreHorizontal,
 } from "lucide-react";
 import { type SessionView, VIEW_LABEL } from "../projectRailData";
@@ -90,7 +90,7 @@ export function RunningCount({ count }: { count: number }) {
 
   return (
     <span className="lens-rail-tiny lens-rail-count lens-rail-plain lens-rail-running">
-      <Loader2 className="lens-rail-icon-xs lens-projects-spin" />
+      <Spinner size="sm" className="lens-rail-icon-xs lens-projects-spin" />
       {count}
     </span>
   );

@@ -62,9 +62,10 @@ export function codingRepoResources(
   return resources.filter((resource) => {
     const kind = String(resource.kind || "").toLowerCase();
     const role = String(resource.role || "").toLowerCase();
+    if (role === "internal" || role === "session_internal") return false;
+    if (resource.metadata?.lens_internal === true) return false;
     return (
-      (kind === "repo" || kind === "workspace") &&
-      role !== "session_internal" &&
+      (kind === "repo" || kind === "workspace" || kind === "folder") &&
       Boolean(resource.path || resource.uri)
     );
   });
@@ -93,6 +94,25 @@ export function codingResourceIsReadOnly(
 export function codingResourcePath(resource: ProjectResource | null): string {
   if (!resource) return "";
   return resource.path || resource.uri.replace(/^file:\/\//, "") || "";
+}
+
+export function codingSurfaceParams(
+  contractParams?: Record<string, unknown>,
+  paneParams?: Record<string, unknown>,
+): Record<string, unknown> {
+  return {
+    ...(paneParams ?? {}),
+    ...(contractParams ?? {}),
+  };
+}
+
+export function codingStringParam(
+  ...values: unknown[]
+): string {
+  for (const value of values) {
+    if (typeof value === "string" && value.trim()) return value;
+  }
+  return "";
 }
 
 export function codingTreeForResource(

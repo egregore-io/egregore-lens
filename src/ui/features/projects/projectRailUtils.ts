@@ -1,4 +1,5 @@
 import type { ProjectMeta, SessionMeta } from "@/ports";
+import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
 
 export interface SessionGroup {
   id: string;
@@ -158,11 +159,9 @@ export function collectAncestorSessionIds(
 }
 
 export function formatRelative(ms: number): string {
-  if (!ms) return "--";
-  const diff = Date.now() - ms;
-  if (diff < 60_000) return "now";
-  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)}m`;
-  if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)}h`;
-  if (diff < 7 * 86_400_000) return `${Math.floor(diff / 86_400_000)}d`;
-  return new Date(ms).toLocaleDateString();
+  return formatRelativeTime(ms, {
+    dateFallbackAfterDays: 7,
+    missingFallback: "--",
+    treatZeroAsMissing: true,
+  });
 }

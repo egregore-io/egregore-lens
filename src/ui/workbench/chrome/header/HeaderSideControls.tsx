@@ -27,7 +27,6 @@ export function HeaderSideControls({
 }: HeaderSideControlsProps) {
   return (
     <div
-      aria-hidden={!sideOpen && !freezeSideHeader}
       data-freezing={freezeSideHeader ? "true" : undefined}
       data-side-closing={isSideHeaderClosing ? "true" : undefined}
       className="lens-header-side-slot"

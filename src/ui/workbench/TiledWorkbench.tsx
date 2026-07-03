@@ -30,9 +30,12 @@ import {
 } from "@/ui/workbench/surfaces";
 import { surfaceKindForContribution } from "@/ui/workbench/surfaces/surfacePaneIds";
 import type {
+  WorkbenchViewComposition,
+  WorkbenchViewDefinition,
   SurfaceInstance,
   SurfaceAssociation,
   SurfaceKind,
+  WorkbenchLayoutState,
   WorkbenchPane,
 } from "@/ui/workbench/protocol";
 import type {
@@ -67,7 +70,11 @@ export function TiledWorkbench() {
     [activeViewId],
   );
   const activeView = activeViewId ? getWorkbenchView(activeViewId) : null;
-  const activeViewComposition = activeView ? viewCompositionForView(activeView) : null;
+  const activeViewComposition = activeViewCompositionForWorkbenchState(
+    activeView,
+    port.state,
+    windows.slots.left,
+  );
   const activeViewRail = activeViewComposition?.rails.left ?? null;
   const railContract = buildRailContractFromPanes({
     id: "left",
@@ -276,6 +283,56 @@ function surfaceInstanceForRailPane(
       : {}),
     ...(pane.params !== undefined ? { params: pane.params } : {}),
   };
+}
+
+export function activeViewCompositionForWorkbenchState(
+  activeView: WorkbenchViewDefinition | null,
+  layout: WorkbenchLayoutState,
+  leftPanes: WorkbenchPane[],
+): WorkbenchViewComposition | null {
+  if (!activeView) return null;
+  return viewCompositionForView(
+    activeView,
+    activeViewActivationParams(activeView, layout, leftPanes),
+  );
+}
+
+function activeViewActivationParams(
+  activeView: WorkbenchViewDefinition,
+  layout: WorkbenchLayoutState,
+  leftPanes: WorkbenchPane[],
+): Record<string, unknown> {
+  const allow = new Set(activeView.restorableParams ?? []);
+  if (allow.size === 0) return {};
+  const params = {
+    ...paramsRecord(leftPanes[0]?.params),
+    ...paramsRecord(activeMainSurfaceForWorkbench(layout)?.params),
+  };
+  return Object.fromEntries(
+    Object.entries(params).filter(([key, value]) => {
+      if (!allow.has(key)) return false;
+      return (
+        typeof value === "string" ||
+        typeof value === "number" ||
+        typeof value === "boolean"
+      );
+    }),
+  );
+}
+
+function activeMainSurfaceForWorkbench(
+  layout: WorkbenchLayoutState,
+): SurfaceInstance | null {
+  const mainSurfaces = Object.values(layout.surfaces).filter(
+    (surface) => surface.regionAffinity === "main",
+  );
+  return (
+    mainSurfaces.find(
+      (surface) => surface.id === layout.regions.main?.activeSurfaceId,
+    ) ??
+    mainSurfaces[0] ??
+    null
+  );
 }
 
 function scaffoldAssociationsForSurface(

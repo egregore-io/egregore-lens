@@ -15,6 +15,8 @@ import {
   X,
 } from "lucide-react";
 import { Button } from "@/ui/design/primitives";
+import { LoadingPlaceholder } from "@/ui/design/patterns";
+import { surfaceUserActionError } from "@/stores/userActions";
 import {
   AssistantMarkdown,
   addProjectPlanComment,
@@ -190,11 +192,14 @@ export function ProjectWikiSurface({
   pane,
   updateParams,
 }: ExtensionSurfaceRenderProps) {
+  const surfaceParams = contract.params ?? pane.params ?? {};
+  const surfaceKindParam = surfaceParams.kind;
+  const surfaceSlugParam = surfaceParams.slug;
   const projectId =
-    typeof pane.params?.projectId === "string" ? pane.params.projectId : "";
-  const initialKind = wikiKindValue(pane.params?.kind) ?? "plans";
+    typeof surfaceParams.projectId === "string" ? surfaceParams.projectId : "";
+  const initialKind = wikiKindValue(surfaceKindParam) ?? "plans";
   const initialSlug =
-    typeof pane.params?.slug === "string" ? pane.params.slug : "";
+    typeof surfaceSlugParam === "string" ? surfaceSlugParam : "";
   const openExtensionSurface = useOpenExtensionSurface();
   const navigation = useNavigation();
   const navigationRef = useRef(navigation);
@@ -331,8 +336,8 @@ export function ProjectWikiSurface({
 
   useEffect(() => {
     if (!projectId) return;
-    const nextKind = wikiKindValue(pane.params?.kind) ?? "plans";
-    const rawSlug = typeof pane.params?.slug === "string" ? pane.params.slug : "";
+    const nextKind = wikiKindValue(surfaceKindParam) ?? "plans";
+    const rawSlug = typeof surfaceSlugParam === "string" ? surfaceSlugParam : "";
     const nextSlug = normalizeWikiTarget(rawSlug);
     if (!nextSlug) {
       setActiveKind(nextKind);
@@ -347,7 +352,7 @@ export function ProjectWikiSurface({
       ...current,
       [resolvedKind]: { mode: "doc", slug: resolvedSlug },
     }));
-  }, [lookup, pane.params?.kind, pane.params?.slug, projectId]);
+  }, [lookup, surfaceKindParam, surfaceSlugParam, projectId]);
 
   useEffect(() => {
     if (!projectId || !activePlanSlug) {
@@ -423,21 +428,42 @@ export function ProjectWikiSurface({
   );
 
   const replyToPlanComment = useCallback(
-    (commentId: string, body: string) => {
-      if (!projectId || !activePlanSlug || !body.trim()) return;
+    async (commentId: string, body: string): Promise<boolean> => {
+      if (!projectId || !activePlanSlug || !body.trim()) return false;
       setCommentState((current) => ({ ...current, submitting: commentId, error: "" }));
-      void replyProjectPlanComment(projectId, "plans", activePlanSlug, commentId, {
-        body: body.trim(),
-        round: commentState.result?.round ?? null,
-      })
-        .then(applyCommentResult)
-        .catch((err) => {
-          setCommentState((current) => ({
-            ...current,
-            submitting: "",
-            error: errorMessage(err, "Could not reply to comment."),
-          }));
+      try {
+        const result = await replyProjectPlanComment(
+          projectId,
+          "plans",
+          activePlanSlug,
+          commentId,
+          {
+            body: body.trim(),
+            round: commentState.result?.round ?? null,
+          },
+        );
+        applyCommentResult(result);
+        return true;
+      } catch (err) {
+        surfaceUserActionError(err, {
+          action: "comment.reply",
+          area: "project-wiki",
+          details: {
+            comment_id: commentId,
+            project_id: projectId,
+            slug: activePlanSlug,
+          },
+          message: "Could not reply to comment.",
+          setError: (message) => {
+            setCommentState((current) => ({
+              ...current,
+              submitting: "",
+              error: message,
+            }));
+          },
         });
+        return false;
+      }
     },
     [activePlanSlug, applyCommentResult, commentState.result?.round, projectId],
   );
@@ -649,7 +675,14 @@ function WikiIndex({
   promotingSlug: string;
 }) {
   const [planSubtab, setPlanSubtab] = useState<"recent" | "category" | "repo">("recent");
-  if (loading) return <div className="lens-project-wiki-empty">Loading wiki...</div>;
+  if (loading) {
+    return (
+      <LoadingPlaceholder
+        className="lens-project-wiki-empty"
+        label="Loading wiki..."
+      />
+    );
+  }
   if (!docs.length && !(kind === "reports" && inboxDocs.length)) {
     return <div className="lens-project-wiki-empty">No {kind} written yet.</div>;
   }
@@ -845,7 +878,7 @@ function WikiDocView({
   onCreateComment: (selection: PendingCommentSelection, body: string) => void;
   onExpand: () => void;
   onFollowWikiLink: (target: string) => void;
-  onReplyComment: (commentId: string, body: string) => void;
+  onReplyComment: (commentId: string, body: string) => Promise<boolean> | boolean;
   onResolveComment: (commentId: string) => void;
   projectId: string;
 }) {
@@ -907,12 +940,28 @@ function WikiDocView({
         return null;
       })
       .catch((err) => {
-        console.debug("[projects] could not sync plan comment action", err);
+        surfaceUserActionError(err, {
+          action: "plan-comment.action-sync",
+          area: "project-wiki",
+          details: {
+            open_count: openCount,
+            project_id: projectId,
+            slug: doc.slug,
+          },
+          message: "Could not sync plan comments to Action Board.",
+        });
       });
   }, [commentState.result, doc, projectId]);
 
   if (error) return <div className="lens-project-wiki-error">{error}</div>;
-  if (!doc) return <div className="lens-project-wiki-empty">Loading document...</div>;
+  if (!doc) {
+    return (
+      <LoadingPlaceholder
+        className="lens-project-wiki-empty"
+        label="Loading document..."
+      />
+    );
+  }
   const commentsEnabled = doc.kind === "plans";
   const authoringEnabled =
     commentsEnabled && String(doc.status || "").toLowerCase() === "draft";
@@ -1106,7 +1155,7 @@ function PlanCommentRail({
   onCancelDraft: () => void;
   onChangeDraft: (value: string) => void;
   onPinComment: (comment: ProjectPlanComment) => void;
-  onReplyComment: (commentId: string, body: string) => void;
+  onReplyComment: (commentId: string, body: string) => Promise<boolean> | boolean;
   onResolveComment: (commentId: string) => void;
   onSubmitDraft: () => void;
   openComments: ProjectPlanComment[];
@@ -1120,8 +1169,10 @@ function PlanCommentRail({
   const submitReply = (commentId: string) => {
     const body = replyDrafts[commentId] ?? "";
     if (!body.trim()) return;
-    onReplyComment(commentId, body);
-    setReplyDrafts((current) => ({ ...current, [commentId]: "" }));
+    void Promise.resolve(onReplyComment(commentId, body)).then((succeeded) => {
+      if (succeeded === false) return;
+      setReplyDrafts((current) => ({ ...current, [commentId]: "" }));
+    });
   };
 
   return (

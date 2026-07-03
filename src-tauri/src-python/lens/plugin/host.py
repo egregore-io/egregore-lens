@@ -1,0 +1,238 @@
+"""BackendHost — what a plugin backend's ``register(host)`` receives.
+
+Contract §3.2 (FROZEN). The host is the plugin's ONLY door to the kernel:
+- ``command(fn)``: wire name is DERIVED (``<ns>.<fn.__name__>``) — a foreign
+  namespace is inexpressible, not merely validated.
+- ``storage`` / ``storage_dir``: private, scoped to the plugin id.
+- ``subscribe`` / ``emit``: capability-gated event streams.
+- ``sidecar(id)``: handles for the plugin's OWN sidecars.
+- ``kernel``: capability-gated read access to kernel services.
+
+Command fns keep the existing CommandService anatomy (pydantic ``body``,
+``app_handle``, pydantic result) — plugin commands are indistinguishable from
+domain commands on the wire.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+from collections.abc import Callable
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from lens.plugin.gate import PluginGateError
+from lens.runtime.command import _REGISTRY, _ipc_wrap
+
+if TYPE_CHECKING:
+    from lens.plugin.manifest import PluginManifest
+    from lens.plugin.sidecar import SidecarHandle, SidecarSupervisor
+
+logger = logging.getLogger(__name__)
+
+#: capability → event streams it grants (contract §5)
+_STREAM_CAPABILITY = {
+    "session": "events:session",
+    "turn": "events:turn",
+    "nav": "events:nav",
+    "fleet": "events:fleet",
+}
+
+
+class PluginCommandError(RuntimeError):
+    """Raise from a plugin command for a renderer-facing failure. ``kind``
+    routes presentation: user | config | upstream (unknown exceptions map to
+    "internal" on the same surfaceUserAction path)."""
+
+    def __init__(self, message: str, kind: str = "user"):
+        self.kind = kind
+        super().__init__(message)
+
+
+def _data_root() -> Path:
+    override = os.environ.get("LENS_DATA_HOME")
+    if override:
+        return Path(override).expanduser()
+    return Path.home() / ".local" / "share" / "egregore-lens"
+
+
+class _Storage:
+    """Plugin-scoped KV, JSON-file backed (wave-1; swap for a store later
+    without contract change — get/set/delete is the frozen surface)."""
+
+    def __init__(self, path: Path):
+        self._path = path
+
+    def _read(self) -> dict[str, Any]:
+        if not self._path.is_file():
+            return {}
+        try:
+            return json.loads(self._path.read_text())
+        except (OSError, json.JSONDecodeError):
+            logger.error("plugin storage unreadable at %s", self._path)
+            return {}
+
+    def get(self, key: str, default: Any = None) -> Any:
+        return self._read().get(key, default)
+
+    def set(self, key: str, value: Any) -> None:
+        data = self._read()
+        data[key] = value
+        self._path.parent.mkdir(parents=True, exist_ok=True)
+        self._path.write_text(json.dumps(data, indent=1))
+
+    def delete(self, key: str) -> None:
+        data = self._read()
+        if key in data:
+            del data[key]
+            self._path.write_text(json.dumps(data, indent=1))
+
+
+class KernelReads:
+    """Read-only kernel access (contract §3.2). Writes go through commands."""
+
+    def __init__(self, host: "BackendHost"):
+        self._host = host
+
+    @property
+    def appspace(self) -> Any:
+        self._host.require_capability("kernel:sessions:read")
+        from egregore import appspace  # lazy — egregore boots on use
+
+        return appspace.current
+
+
+class BackendHost:
+    def __init__(
+        self,
+        manifest: "PluginManifest",
+        supervisor: "SidecarSupervisor | None" = None,
+    ):
+        self.manifest = manifest
+        self.plugin_id = manifest.id
+        self.namespace = manifest.namespace
+        self.capabilities: frozenset[str] = frozenset(manifest.capabilities)
+        self._supervisor = supervisor
+        self._subscriptions: list[tuple[str, Callable]] = []
+        self.kernel = KernelReads(self)
+
+    # -- capabilities ------------------------------------------------------
+    def require_capability(self, capability: str) -> None:
+        if capability not in self.capabilities:
+            raise PluginGateError(
+                self.plugin_id, "capabilities",
+                f'uses "{capability}" without declaring it',
+                f'Add "{capability}" to capabilities in lens-plugin.json',
+            )
+
+    # -- commands ----------------------------------------------------------
+    def command(self, fn: Callable) -> None:
+        """Register ``fn`` as ``<ns>.<fn.__name__>`` — namespace derived,
+        unforgeable. Keeps the CommandService anatomy (body/app_handle)."""
+        wire = f"{self.namespace}.{fn.__name__}"
+        if wire in _REGISTRY:
+            raise PluginGateError(
+                self.plugin_id, f"command {fn.__name__}",
+                f'wire "{wire}" is already registered',
+                "Rename the function — one handler per wire",
+            )
+        _REGISTRY[wire] = _ipc_wrap(wire, fn)
+
+    # -- storage -----------------------------------------------------------
+    @property
+    def storage_dir(self) -> Path:
+        self.require_capability("storage")
+        path = _data_root() / "plugins" / self.plugin_id
+        path.mkdir(parents=True, exist_ok=True)
+        return path
+
+    @property
+    def storage(self) -> _Storage:
+        return _Storage(self.storage_dir / "storage.json")
+
+    # -- events ------------------------------------------------------------
+    def subscribe(self, stream: str, handler: Callable) -> Callable[[], None]:
+        capability = _STREAM_CAPABILITY.get(stream)
+        if capability is None:
+            raise PluginGateError(
+                self.plugin_id, f'subscribe("{stream}")',
+                "unknown event stream",
+                f"Use one of: {', '.join(sorted(_STREAM_CAPABILITY))}",
+            )
+        self.require_capability(capability)
+        entry = (stream, handler)
+        self._subscriptions.append(entry)
+        _stream_subscribers.setdefault(stream, []).append(handler)
+
+        def _unsubscribe() -> None:
+            if entry in self._subscriptions:
+                self._subscriptions.remove(entry)
+            handlers = _stream_subscribers.get(stream, [])
+            if handler in handlers:
+                handlers.remove(handler)
+
+        return _unsubscribe
+
+    def emit(self, stream: str, payload: Any) -> None:
+        """Emit onto the plugin's OWN prefix (``<ns>.<stream>``). Gated like
+        ``subscribe`` — emitting a stream kind requires its events capability
+        (beatrice's audit: fleet = read + emit-own, BOTH gated)."""
+        capability = _STREAM_CAPABILITY.get(stream)
+        if capability is None:
+            raise PluginGateError(
+                self.plugin_id, f'emit("{stream}")',
+                "unknown event stream",
+                f"Use one of: {', '.join(sorted(_STREAM_CAPABILITY))}",
+            )
+        self.require_capability(capability)
+        wire_stream = f"{self.namespace}.{stream}"
+        for handler in _stream_subscribers.get(wire_stream, []):
+            try:
+                handler(payload)
+            except Exception:  # subscriber bugs never take the emitter down
+                logger.exception(
+                    "subscriber failed on %s (emitted by %s)",
+                    wire_stream, self.plugin_id,
+                )
+
+    # -- sidecars ----------------------------------------------------------
+    def sidecar(self, sidecar_id: str) -> "SidecarHandle":
+        self.require_capability("sidecar")
+        if self._supervisor is None:
+            raise PluginGateError(
+                self.plugin_id, f'sidecar("{sidecar_id}")',
+                "no sidecar supervisor attached",
+                "Declare the sidecar in lens-plugin.json (the loader attaches"
+                " the supervisor)",
+            )
+        return self._supervisor.handle(sidecar_id)
+
+    # -- bus transport (contract §3.2, capability bus:transport) ------------
+    def register_bus_transport(self, transport: Any) -> None:
+        self.require_capability("bus:transport")
+        from lens.plugin import bus_bridge
+
+        bus_bridge.register_transport(self.plugin_id, transport)
+
+    # -- lifecycle ----------------------------------------------------------
+    def dispose(self) -> None:
+        for stream, handler in list(self._subscriptions):
+            handlers = _stream_subscribers.get(stream, [])
+            if handler in handlers:
+                handlers.remove(handler)
+        self._subscriptions.clear()
+
+
+#: kernel-side stream fan-out: kernel emitters call publish(); plugin
+#: subscriptions land here. Streams: session/turn/nav/fleet + <ns>.<stream>.
+_stream_subscribers: dict[str, list[Callable]] = {}
+
+
+def publish(stream: str, payload: Any) -> None:
+    """Kernel-side entry: fan a kernel event out to plugin subscribers."""
+    for handler in list(_stream_subscribers.get(stream, [])):
+        try:
+            handler(payload)
+        except Exception:
+            logger.exception("plugin subscriber failed on %s", stream)

@@ -1,0 +1,195 @@
+// New-channel modal — built on the Lens ModalDialog primitive, portaled to
+// document.body (escapes the rail DOM) and centered. DS-aligned (beatrice):
+// Obsidian Void, monochrome chrome, hairline borders not shadows, white
+// primary CTA with black text, member pills as restrained monochrome chips
+// with mono harness marks + status dots. No cardy SaaS styling, no brand hue.
+import { useMemo, useState } from "react";
+import { createPortal } from "react-dom";
+import { ModalDialog } from "@/ui/design/patterns/frames";
+import type { NexusUi } from "../runtime";
+import { visibleMembers } from "../model";
+import { HarnessMark, Presence } from "../shared";
+
+export function NewChannelModal({
+  ui,
+  open,
+  onClose,
+  members,
+}: {
+  ui: NexusUi;
+  open: boolean;
+  onClose: () => void;
+  members: ReturnType<typeof visibleMembers>;
+}) {
+  const [name, setName] = useState("");
+  const [query, setQuery] = useState("");
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [creating, setCreating] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const clean = name.trim().replace(/^#+\s*/, "");
+
+  const candidates = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return [...members]
+      .filter((m) => !searchOpen || !q || m.name.toLowerCase().includes(q))
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }, [members, query, searchOpen]);
+
+  const reset = () => {
+    setName("");
+    setQuery("");
+    setSearchOpen(false);
+    setSelected(new Set());
+    setError(null);
+    setCreating(false);
+  };
+  const close = () => {
+    reset();
+    onClose();
+  };
+
+  const toggle = (agentName: string) =>
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (next.has(agentName)) next.delete(agentName);
+      else next.add(agentName);
+      return next;
+    });
+
+  const doCreate = async () => {
+    if (!clean || creating) return;
+    setCreating(true);
+    setError(null);
+    try {
+      await ui.createThread(clean, [...selected]);
+      close();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+      setCreating(false);
+    }
+  };
+  const onFormSubmit = (event: React.FormEvent) => {
+    event.preventDefault();
+    void doCreate();
+  };
+
+  if (!open || typeof document === "undefined") return null;
+
+  return createPortal(
+    <ModalDialog
+      title="New channel"
+      onClose={close}
+      closeOnOverlayMouseDown
+      overlayClassName="nx-modal-overlay"
+      panelClassName="nx-modal-panel"
+      titlebarClassName="nx-modal-titlebar"
+      formProps={{ onSubmit: onFormSubmit }}
+      footer={
+        <div className="nx-modal-actions">
+          <button type="button" className="nx-btn nx-btn-ghost" onClick={close}>
+            Cancel
+          </button>
+          {/* type="button" (not submit) so projects.css's layered-!important
+              `.lens-modal-panel button[type=submit]` rule never matches it —
+              our DS white primary wins cleanly. Enter still submits via the
+              form's onSubmit. */}
+          <button
+            type="button"
+            className="nx-btn nx-btn-primary"
+            disabled={!clean || creating}
+            onClick={() => void doCreate()}
+          >
+            {creating ? "Creating…" : "Create channel"}
+          </button>
+        </div>
+      }
+    >
+      <label className="nx-field-label" htmlFor="nx-new-channel-name">
+        Channel name
+      </label>
+      <div className="nx-input">
+        <span className="nx-input-prefix">#</span>
+        <input
+          id="nx-new-channel-name"
+          className="nx-input-field"
+          autoFocus
+          value={name}
+          onChange={(event) => setName(event.target.value)}
+          placeholder="e.g. backend"
+        />
+      </div>
+
+      {members.length > 0 ? (
+        <>
+          <div className="nx-members-head">
+            <span className="nx-field-label nx-members-label">
+              Add members <span className="nx-field-optional">optional</span>
+              {selected.size > 0 ? (
+                <span className="nx-field-count">{selected.size} selected</span>
+              ) : null}
+            </span>
+            {/* A button that opens search — not an always-on field (Owner). */}
+            <button
+              type="button"
+              className="nx-search-btn"
+              data-on={searchOpen}
+              aria-label={searchOpen ? "Close search" : "Search people"}
+              aria-pressed={searchOpen}
+              onClick={() => {
+                setSearchOpen((v) => !v);
+                if (searchOpen) setQuery("");
+              }}
+            >
+              <svg width="13" height="13" viewBox="0 0 13 13" fill="none" aria-hidden="true">
+                <circle cx="5.5" cy="5.5" r="3.6" stroke="currentColor" strokeWidth="1.3" />
+                <path d="M8.3 8.3L11 11" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
+              </svg>
+            </button>
+          </div>
+          {searchOpen ? (
+            <div className="nx-input nx-search-input">
+              <input
+                className="nx-input-field"
+                autoFocus
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+                placeholder="Search people"
+                aria-label="Search people"
+              />
+            </div>
+          ) : null}
+          {/* A scannable LIST of people, one row each — click a row to toggle.
+              Not a pill blob; the toggle just changes color, no text morph. */}
+          <div className="nx-people-list" role="listbox" aria-label="People">
+            {candidates.length === 0 ? (
+              <span className="nx-modal-empty">No people match “{query}”.</span>
+            ) : null}
+            {candidates.map((member) => {
+              const on = selected.has(member.name);
+              return (
+                <button
+                  type="button"
+                  key={member.agentId}
+                  className="nx-person-row"
+                  data-on={on}
+                  role="option"
+                  aria-selected={on}
+                  onClick={() => toggle(member.name)}
+                >
+                  <span className="nx-person-check" aria-hidden="true" />
+                  <HarnessMark kind={member.agent} />
+                  <span className="nx-person-name">{member.name}</span>
+                  <Presence on={member.presence === "online"} />
+                </button>
+              );
+            })}
+          </div>
+        </>
+      ) : null}
+
+      {error ? <div className="nx-modal-error">{error}</div> : null}
+    </ModalDialog>,
+    document.body,
+  );
+}

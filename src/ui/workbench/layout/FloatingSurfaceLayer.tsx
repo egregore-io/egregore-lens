@@ -1,3 +1,4 @@
+import { ChromeActionButton } from "./ChromeActionButton";
 import {
   useRef,
   type CSSProperties,
@@ -139,33 +140,25 @@ function FloatingWindow({
       >
         <span className="lens-floating-surface-title">{surface.title}</span>
         <div className="lens-floating-surface-actions">
-          <button
-            type="button"
-            className="lens-tile-frame-action"
+          <ChromeActionButton
+            icon={PanelTop}
+            label={`Dock ${surface.title} back to main`}
             title="Dock back to main"
-            aria-label={`Dock ${surface.title} back to main`}
             onClick={() => port.dockFloatingSurface(overlay.id, "main")}
-          >
-            <PanelTop className="lens-layout-action-icon" />
-          </button>
-          <button
-            type="button"
-            className="lens-tile-frame-action"
+          />
+          <ChromeActionButton
+            icon={PanelRight}
+            label={`Dock ${surface.title} to right`}
             title="Dock to right"
-            aria-label={`Dock ${surface.title} to right`}
             onClick={() => port.dockFloatingSurface(overlay.id, "right")}
-          >
-            <PanelRight className="lens-layout-action-icon" />
-          </button>
-          <button
-            type="button"
-            className="lens-tile-frame-action lens-tile-frame-action-close"
+          />
+          <ChromeActionButton
+            icon={X}
+            label={`Close ${surface.title}`}
             title="Close floating surface"
-            aria-label={`Close ${surface.title}`}
+            close
             onClick={() => port.closeFloatingSurface(overlay.id)}
-          >
-            <X className="lens-layout-action-icon" />
-          </button>
+          />
         </div>
       </header>
       <div className="lens-floating-surface-body">

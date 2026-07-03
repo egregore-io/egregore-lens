@@ -6,6 +6,7 @@ import {
   createIdFactory,
   leaves,
   openSurface,
+  replaceRegionSurface,
   restoreRegion,
   surfaceIdsInTree,
   type WorkbenchLayoutState,
@@ -56,18 +57,6 @@ test("deserialize rejects non-v2 / broken / invariant-violating payloads", () =>
   assert.equal(deserializeLayout(JSON.stringify({ schemaVersion: 1 })), null);
 
   const state = defaultState();
-  // main with no chat -> rejected
-  const noChat: WorkbenchLayoutState = {
-    ...state,
-    surfaces: Object.fromEntries(
-      Object.entries(state.surfaces).map(([id, s]) => [
-        id,
-        s.id === state.activeSurfaceId ? { ...s, kind: "settings" as const } : s,
-      ]),
-    ),
-  };
-  assert.equal(deserializeLayout(serializeLayout(noChat)), null);
-
   // dangling surface reference -> rejected
   const dangling: WorkbenchLayoutState = { ...state, surfaces: {} };
   assert.equal(deserializeLayout(serializeLayout(dangling)), null);
@@ -78,6 +67,30 @@ test("deserialize rejects non-v2 / broken / invariant-violating payloads", () =>
     regions: { ...state.regions, main: { ...state.regions.main, tree: null } },
   };
   assert.equal(deserializeLayout(serializeLayout(nullMain)), null);
+});
+
+test("deserialize preserves a takeover Settings surface in main", () => {
+  const ids = createIdFactory();
+  const settings = replaceRegionSurface(
+    createDefaultLayout(ids),
+    "main",
+    {
+      kind: "settings",
+      surfaceId: "settings",
+      title: "Settings",
+      closePolicy: "close-leaf",
+      regionAffinity: "main",
+      regionClaim: "exclusive",
+      exit: { kind: "deactivate-view", viewId: "settings" },
+    },
+    ids,
+  ).state;
+
+  const restored = deserializeLayout(serializeLayout(settings));
+
+  assert.ok(restored);
+  assert.equal(restored.surfaces.settings?.kind, "settings");
+  assert.equal(restored.regions.main.activeSurfaceId, "settings");
 });
 
 test("persisted layout JSON carries no stream/content fields", () => {

@@ -183,6 +183,7 @@
   }
 
   .lens-dock-changes-empty {
+    min-height: 0;
     padding-block: var(--lens-space-4);
     padding-inline: var(--lens-space-3);
     text-align: center;

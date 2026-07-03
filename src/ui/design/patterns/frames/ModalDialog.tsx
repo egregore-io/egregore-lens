@@ -1,0 +1,159 @@
+import { X } from "lucide-react";
+import type {
+  FormHTMLAttributes,
+  HTMLAttributes,
+  ReactNode,
+} from "react";
+import { useId } from "react";
+import { cn } from "@/lib/utils";
+import { IconButton } from "../../primitives";
+
+type DataAttributes = {
+  [key: `data-${string}`]: string | number | boolean | undefined;
+};
+
+type ModalDialogProps = {
+  open?: boolean;
+  overlay?: boolean;
+  overlayClassName?: string;
+  panelClassName?: string;
+  titlebarClassName?: string;
+  titleClassName?: string;
+  bodyClassName?: string;
+  footerClassName?: string;
+  header?: ReactNode;
+  title?: ReactNode;
+  titleId?: string;
+  ariaLabel?: string;
+  children: ReactNode;
+  footer?: ReactNode;
+  onClose?: () => void;
+  closeLabel?: string;
+  closeDisabled?: boolean;
+  closeButtonClassName?: string;
+  closeIconClassName?: string;
+  closeOnOverlayMouseDown?: boolean;
+  overlayProps?: HTMLAttributes<HTMLDivElement> & DataAttributes;
+  panelProps?: HTMLAttributes<HTMLElement> & DataAttributes;
+  formProps?: FormHTMLAttributes<HTMLFormElement>;
+};
+
+export function ModalDialog({
+  open = true,
+  overlay = true,
+  overlayClassName,
+  panelClassName,
+  titlebarClassName,
+  titleClassName,
+  bodyClassName,
+  footerClassName,
+  header,
+  title,
+  titleId,
+  ariaLabel,
+  children,
+  footer,
+  onClose,
+  closeLabel = "Close",
+  closeDisabled = false,
+  closeButtonClassName,
+  closeIconClassName,
+  closeOnOverlayMouseDown = false,
+  overlayProps,
+  panelProps,
+  formProps,
+}: ModalDialogProps) {
+  const generatedTitleId = useId();
+  if (!open) return null;
+
+  const resolvedTitleId = title ? (titleId ?? generatedTitleId) : titleId;
+  const labelledBy = resolvedTitleId ?? panelProps?.["aria-labelledby"];
+  const label = ariaLabel ?? panelProps?.["aria-label"];
+
+  const titlebar = header ?? (
+    title || onClose ? (
+      <div className={cn("lens-modal-titlebar", titlebarClassName)}>
+        {title ? (
+          <h2 id={resolvedTitleId} className={titleClassName}>
+            {title}
+          </h2>
+        ) : (
+          <span />
+        )}
+        {onClose ? (
+          <IconButton
+            type="button"
+            aria-label={closeLabel}
+            variant="ghost"
+            size="icon-sm"
+            className={closeButtonClassName}
+            disabled={closeDisabled}
+            onClick={onClose}
+          >
+            <X className={closeIconClassName} />
+          </IconButton>
+        ) : null}
+      </div>
+    ) : null
+  );
+
+  const panelContent = (
+    <>
+      {titlebar}
+      {bodyClassName ? <div className={bodyClassName}>{children}</div> : children}
+      {footer ? <div className={footerClassName}>{footer}</div> : null}
+    </>
+  );
+
+  const panelClass = cn(
+    "lens-modal-panel",
+    panelClassName,
+    panelProps?.className,
+    formProps?.className,
+  );
+
+  const panel = formProps ? (
+    <form
+      {...formProps}
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby={labelledBy}
+      aria-label={labelledBy ? undefined : label}
+      className={panelClass}
+    >
+      {panelContent}
+    </form>
+  ) : (
+    <section
+      {...panelProps}
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby={labelledBy}
+      aria-label={labelledBy ? undefined : label}
+      className={panelClass}
+    >
+      {panelContent}
+    </section>
+  );
+
+  if (!overlay) return panel;
+
+  return (
+    <div
+      {...overlayProps}
+      className={cn("lens-modal-overlay", overlayClassName, overlayProps?.className)}
+      onMouseDown={(event) => {
+        overlayProps?.onMouseDown?.(event);
+        if (
+          closeOnOverlayMouseDown &&
+          onClose &&
+          event.target === event.currentTarget
+        ) {
+          onClose();
+        }
+      }}
+    >
+      {panel}
+    </div>
+  );
+}

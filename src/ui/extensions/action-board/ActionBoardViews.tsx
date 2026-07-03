@@ -11,12 +11,15 @@ import {
   Button,
   IconButton,
 } from "@/ui/design/primitives";
+import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
+import { ClickableRow, SectionHeaderCount } from "@/ui/design/patterns";
 import { cn } from "@/lib/utils";
 import {
   PRIORITY_LABEL,
   SOURCE_LABEL,
   STATUS_LABEL,
   KANBAN_STATUSES,
+  actionDisplayTitle,
   addDays,
   assigneeLabel,
   toDateKey,
@@ -99,15 +102,15 @@ export function TickTickActionList({
           className="lens-board-triage-group"
           data-status={group.status}
         >
-          <header className="lens-board-triage-head">
-            <StatusRing status={group.status} />
-            <span className="lens-board-triage-head-label">
-              {STATUS_LABEL[group.status]}
-            </span>
-            <span className="lens-board-triage-head-count">
-              {group.items.length}
-            </span>
-          </header>
+          <SectionHeaderCount
+            as="header"
+            className="lens-board-triage-head"
+            leading={<StatusRing status={group.status} />}
+            title={STATUS_LABEL[group.status]}
+            titleClassName="lens-board-triage-head-label"
+            count={group.items.length}
+            countClassName="lens-board-triage-head-count"
+          />
           {group.items.map((item) => (
             <TriageRow
               key={item.id}
@@ -160,24 +163,20 @@ function TriageRow({
   const done = item.status === "done";
   const overdue =
     !done && Boolean(item.dueDate) && item.dueDate < toDateKey(new Date());
+  const title = actionDisplayTitle(item);
   return (
-    <div
-      role="button"
-      tabIndex={0}
+    <ClickableRow
       className="lens-board-triage-row"
       data-selected={selected ? "true" : "false"}
       data-done={done ? "true" : "false"}
-      onClick={() => onSelect(item.id)}
-      onKeyDown={(event) => {
-        if (event.key === "Enter" || event.key === " ") onSelect(item.id);
-      }}
+      onPress={() => onSelect(item.id)}
     >
       <PriorityGlyph priority={done ? "none" : item.priority} />
       <button
         type="button"
         className="lens-board-triage-status"
         title={done ? "Reopen (move to Todo)" : "Mark done"}
-        aria-label={done ? `Reopen ${item.title}` : `Mark ${item.title} done`}
+        aria-label={done ? `Reopen ${title}` : `Mark ${title} done`}
         onClick={(event) => {
           event.stopPropagation();
           onMove(item.id, done ? "todo" : "done");
@@ -185,7 +184,7 @@ function TriageRow({
       >
         <StatusRing status={item.status} />
       </button>
-      <span className="lens-board-triage-title">{item.title}</span>
+      <span className="lens-board-triage-title">{title}</span>
       {item.linearKey ? (
         <span className="lens-board-triage-key">{item.linearKey}</span>
       ) : null}
@@ -212,9 +211,9 @@ function TriageRow({
       </span>
       <AssigneeAvatar id={item.assignee.id} type={item.assignee.type} />
       <span className="lens-board-triage-updated">
-        {relativeTimeLabel(item.updatedAt)}
+        {formatRelativeTime(item.updatedAt)}
       </span>
-    </div>
+    </ClickableRow>
   );
 }
 
@@ -226,16 +225,6 @@ function dueLabel(dueDate: string): string {
   const date = new Date(`${dueDate}T00:00:00`);
   if (Number.isNaN(date.getTime())) return dueDate;
   return date.toLocaleDateString(undefined, { month: "short", day: "numeric" });
-}
-
-function relativeTimeLabel(timestamp: number): string {
-  const deltaMs = Date.now() - timestamp;
-  if (deltaMs < 60_000) return "now";
-  const minutes = Math.floor(deltaMs / 60_000);
-  if (minutes < 60) return `${minutes}m`;
-  const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${hours}h`;
-  return `${Math.floor(hours / 24)}d`;
 }
 
 export function KanbanBoard({
@@ -295,14 +284,14 @@ export function KanbanBoard({
                 setDragOverStatus(null);
               }}
             >
-              <div className="lens-board-kanban-col-header">
-                <h2 className="lens-board-kanban-col-title">
-                  {STATUS_LABEL[status]}
-                </h2>
-                <span className="lens-board-kanban-col-count">
-                  {columnItems.length}
-                </span>
-              </div>
+              <SectionHeaderCount
+                className="lens-board-kanban-col-header"
+                title={STATUS_LABEL[status]}
+                titleAs="h2"
+                titleClassName="lens-board-kanban-col-title"
+                count={columnItems.length}
+                countClassName="lens-board-kanban-col-count"
+              />
               <div className="lens-board-kanban-col-body">
                 {columnItems.length === 0 ? (
                   <div className="lens-board-kanban-empty">
@@ -310,19 +299,13 @@ export function KanbanBoard({
                   </div>
                 ) : (
                   columnItems.map((item) => (
-                    <div
+                    <ClickableRow
                       key={item.id}
-                      role="button"
-                      tabIndex={0}
                       draggable
                       className="lens-board-kanban-card"
                       data-selected={selectedId === item.id ? "true" : "false"}
                       data-dragging={draggedId === item.id ? "true" : "false"}
-                      onClick={() => onOpenDetail(item.id)}
-                      onKeyDown={(event) => {
-                        if (event.key === "Enter" || event.key === " ")
-                          onOpenDetail(item.id);
-                      }}
+                      onPress={() => onOpenDetail(item.id)}
                       onDragStart={(event) => {
                         setDraggedId(item.id);
                         event.dataTransfer.effectAllowed = "move";
@@ -343,7 +326,7 @@ export function KanbanBoard({
                         />
                         <div className="u-min-w-0 u-flex-1">
                           <div className="lens-board-kanban-card-title">
-                            {item.title}
+                            {actionDisplayTitle(item)}
                           </div>
                           <div className="lens-board-kanban-card-desc">
                             {item.description ||
@@ -410,7 +393,7 @@ export function KanbanBoard({
                           />
                         ))}
                       </div>
-                    </div>
+                    </ClickableRow>
                   ))
                 )}
               </div>
@@ -469,13 +452,15 @@ export function CalendarProjection({
     <div className="lens-board-cal-scroll">
       <div className="lens-board-cal-grid">
         <section className="lens-board-cal-main">
-          <div className="lens-board-cal-header">
-            <CalendarDays className="lens-board-cal-header-glyph" />
-            <h2 className="lens-board-cal-month-title">{monthLabel}</h2>
-            <span className="lens-board-cal-scheduled-count">
-              {scheduledCount} scheduled
-            </span>
-          </div>
+          <SectionHeaderCount
+            className="lens-board-cal-header"
+            leading={<CalendarDays className="lens-board-cal-header-glyph" />}
+            title={monthLabel}
+            titleAs="h2"
+            titleClassName="lens-board-cal-month-title"
+            count={`${scheduledCount} scheduled`}
+            countClassName="lens-board-cal-scheduled-count"
+          />
           <div className="lens-board-cal-weekdays">
             {weekdayLabels.map((label) => (
               <div
@@ -552,7 +537,7 @@ export function CalendarProjection({
                   >
                     <Circle className="lens-board-cal-unscheduled-icon" />
                     <span className="u-min-w-0 u-flex-1 u-truncate">
-                      {item.title}
+                      {actionDisplayTitle(item)}
                     </span>
                     <span
                       className={cn(
@@ -602,7 +587,9 @@ function CalendarItem({
         )}
         style={{ width: 6, height: 6 }}
       />
-      <span className="u-min-w-0 u-flex-1 u-truncate">{item.title}</span>
+      <span className="u-min-w-0 u-flex-1 u-truncate">
+        {actionDisplayTitle(item)}
+      </span>
       {item.scheduledStart ? (
         <span className="lens-board-cal-item-time">
           {timeLabel(item.scheduledStart)}

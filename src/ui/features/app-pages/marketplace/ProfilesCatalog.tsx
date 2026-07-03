@@ -1,5 +1,6 @@
 import { Wrench } from "lucide-react";
 import { SkeletonList } from "@/ui/design/primitives";
+import { AsyncListBoundary } from "@/ui/design/patterns";
 import { ProviderLogo } from "@/ui/components/ProviderLogo";
 import type {
   ActiveProfileResult,
@@ -99,38 +100,39 @@ export function ProfilesCatalog({
           />
         }
       >
-        {loading && profiles.length === 0 ? (
-          <SkeletonList rows={6} leading rowHeight={56} />
-        ) : (
-          <div className="lens-market-row-grid">
-            {visibleProfiles.map((profile) => (
-              <ProfileCatalogRow
-                key={profile.id}
-                title={profile.name || "Default"}
-                description={profile.provider || "Agent profile"}
-                current={false}
-                icon={
-                  isDefaultAgentProfile(profile) ? (
-                    <EgregoreLogo />
-                  ) : profile.provider ? (
-                    <ProviderLogo providerKey={profile.provider} size={24} />
-                  ) : (
-                    <EgregoreLogo />
-                  )
-                }
-                onOpen={() => onOpenAgent(profile.id)}
-                onDelete={
-                  isDefaultAgentProfile(profile)
-                    ? undefined
-                    : () => onDeleteAgent(profile)
-                }
-                deleting={deletingProfileId === profile.id}
-                onSelect={() => onSwitchAgent(profile.id)}
-                selecting={switchingProfileId === profile.id}
-              />
-            ))}
-          </div>
-        )}
+        <AsyncListBoundary
+          loading={loading}
+          isEmpty={profiles.length === 0}
+          loadingFallback={<SkeletonList rows={6} leading rowHeight={56} />}
+          contentClassName="lens-market-row-grid"
+        >
+          {visibleProfiles.map((profile) => (
+            <ProfileCatalogRow
+              key={profile.id}
+              title={profile.name || "Default"}
+              description={profile.provider || "Agent profile"}
+              current={false}
+              icon={
+                isDefaultAgentProfile(profile) ? (
+                  <EgregoreLogo />
+                ) : profile.provider ? (
+                  <ProviderLogo providerKey={profile.provider} size={24} />
+                ) : (
+                  <EgregoreLogo />
+                )
+              }
+              onOpen={() => onOpenAgent(profile.id)}
+              onDelete={
+                isDefaultAgentProfile(profile)
+                  ? undefined
+                  : () => onDeleteAgent(profile)
+              }
+              deleting={deletingProfileId === profile.id}
+              onSelect={() => onSwitchAgent(profile.id)}
+              selecting={switchingProfileId === profile.id}
+            />
+          ))}
+        </AsyncListBoundary>
       </CatalogSection>
 
       <CatalogSection
@@ -145,45 +147,46 @@ export function ProfilesCatalog({
           />
         }
       >
-        {loading && scaffoldProfiles.length === 0 ? (
-          <SkeletonList rows={6} leading rowHeight={56} />
-        ) : (
-          <div className="lens-market-row-grid">
-            {scaffoldProfiles.map((profile) => {
-              const attachedProfiles =
-                profileByScaffoldProfileId.get(profile.id) ?? [];
-              const summary =
-                attachedProfiles.length > 0
-                  ? `Used by ${attachedProfiles.join(", ")}`
-                  : `${profile.scaffolds.length} scaffold${
-                      profile.scaffolds.length === 1 ? "" : "s"
-                    }`;
-              return (
-                <ProfileCatalogRow
-                  key={profile.id}
-                  title={profile.name || "default"}
-                  description={summary}
-                  current={profile.id === activeScaffoldProfileId}
-                  icon={
-                    isDefaultScaffoldProfile(profile) ? (
-                      <EgregoreLogo />
-                    ) : (
-                      <Wrench className="lens-market-header-icon-glyph" />
-                    )
-                  }
-                  onOpen={() => onOpenScaffoldProfile(profile.id)}
-                  onDelete={
-                    isDefaultScaffoldProfile(profile)
-                      ? undefined
-                      : () => onDeleteScaffoldProfile(profile)
-                  }
-                  deleting={deletingProfileId === profile.id}
-                  selecting={false}
-                />
-              );
-            })}
-          </div>
-        )}
+        <AsyncListBoundary
+          loading={loading}
+          isEmpty={scaffoldProfiles.length === 0}
+          loadingFallback={<SkeletonList rows={6} leading rowHeight={56} />}
+          contentClassName="lens-market-row-grid"
+        >
+          {scaffoldProfiles.map((profile) => {
+            const attachedProfiles =
+              profileByScaffoldProfileId.get(profile.id) ?? [];
+            const summary =
+              attachedProfiles.length > 0
+                ? `Used by ${attachedProfiles.join(", ")}`
+                : `${profile.scaffolds.length} scaffold${
+                    profile.scaffolds.length === 1 ? "" : "s"
+                  }`;
+            return (
+              <ProfileCatalogRow
+                key={profile.id}
+                title={profile.name || "default"}
+                description={summary}
+                current={profile.id === activeScaffoldProfileId}
+                icon={
+                  isDefaultScaffoldProfile(profile) ? (
+                    <EgregoreLogo />
+                  ) : (
+                    <Wrench className="lens-market-header-icon-glyph" />
+                  )
+                }
+                onOpen={() => onOpenScaffoldProfile(profile.id)}
+                onDelete={
+                  isDefaultScaffoldProfile(profile)
+                    ? undefined
+                    : () => onDeleteScaffoldProfile(profile)
+                }
+                deleting={deletingProfileId === profile.id}
+                selecting={false}
+              />
+            );
+          })}
+        </AsyncListBoundary>
       </CatalogSection>
     </>
   );

@@ -89,18 +89,17 @@ export function deserializeLayout(raw: string | null): WorkbenchLayoutState | nu
   const main = candidate.regions.main;
   if (!main.tree || !isTileNode(main.tree)) return null;
 
-  // Every referenced surface must exist; main must hold a chat.
+  // Every referenced surface must exist. Main must hold a valid surface, but it
+  // need not be a chat: takeover views such as Settings and Coding Mode
+  // intentionally replace main with non-chat surfaces across reload.
   const surfaces = candidate.surfaces as WorkbenchLayoutState["surfaces"];
-  let mainHasChat = false;
   for (const regionId of REGION_IDS) {
     const region = candidate.regions[regionId] as RegionLayout;
     for (const surfaceId of surfaceIdsInTree(region.tree)) {
       const surface = surfaces[surfaceId];
       if (!surface) return null;
-      if (regionId === "main" && surface.kind === "chat") mainHasChat = true;
     }
   }
-  if (!mainHasChat) return null;
 
   return normalizePersistedLayout(candidate as WorkbenchLayoutState);
 }

@@ -1,3 +1,4 @@
+import { ChatMessageItem } from "../rows/ChatMessageItem";
 import { ChevronRight } from "lucide-react";
 import {
   AssistantMarkdown,
@@ -18,9 +19,9 @@ export function WorkerContextCopyTurn({
 }) {
   const isUser = role === "user";
   return (
-    <div
+    <ChatMessageItem
+      layout={isUser ? "bubble-end" : "bubble-start"}
       className="lens-chat-turn lens-render-turn"
-      data-align={isUser ? "end" : "start"}
     >
       <div className="lens-render-worker-bubble">
         <div className="lens-render-worker-head u-row u-gap-2">
@@ -31,7 +32,7 @@ export function WorkerContextCopyTurn({
           <AssistantMarkdown content={content} layoutWidth={layoutWidth} />
         </div>
       </div>
-    </div>
+    </ChatMessageItem>
   );
 }
 
@@ -44,9 +45,9 @@ export function OverseerIngressTurn({
 }) {
   const visibleThoughts = thoughts.length > 0 ? thoughts : ["<introspective-thoughts />"];
   return (
-    <div
+    <ChatMessageItem
+      layout="bubble-end"
       className="lens-chat-turn lens-chat-turn-overseer-ingress lens-render-turn"
-      data-align="end"
     >
       <div className="lens-render-ingress-bubble">
         <div className="lens-render-ingress-title">
@@ -81,7 +82,7 @@ export function OverseerIngressTurn({
           ))}
         </div>
       </div>
-    </div>
+    </ChatMessageItem>
   );
 }
 

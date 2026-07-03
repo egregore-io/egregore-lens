@@ -4,6 +4,7 @@
 // any props the component needs ride on the variant.
 export type OverlayRef =
   | { kind: "command-palette" }
+  | { kind: "session-search" }
   | { kind: "create-project" }
   | { kind: "session-details"; sessionId: string };
 
@@ -12,6 +13,7 @@ export type OverlayBand = "floating" | "modal";
 export function overlayBand(ref: OverlayRef): OverlayBand {
   switch (ref.kind) {
     case "command-palette":
+    case "session-search":
     case "create-project":
     case "session-details":
       return "modal";
@@ -24,6 +26,8 @@ export function overlayRefKey(ref: OverlayRef): string {
   switch (ref.kind) {
     case "command-palette":
       return "command-palette";
+    case "session-search":
+      return "session-search";
     case "create-project":
       return "create-project";
     case "session-details":

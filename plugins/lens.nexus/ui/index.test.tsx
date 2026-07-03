@@ -1,0 +1,247 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import plugin from "./index";
+import type { PluginContext, SurfaceRender } from "./plugin-api";
+
+afterEach(cleanup);
+
+// jsdom lacks ResizeObserver; the REAL Lens chat view (which conversation now
+// renders through) observes content size.
+class ResizeObserverStub {
+  observe() {}
+  unobserve() {}
+  disconnect() {}
+}
+(globalThis as Record<string, unknown>).ResizeObserver ??= ResizeObserverStub;
+
+function fakeCtx(overrides: {
+  responses?: Record<string, unknown>;
+  identity?: { name: string } | null;
+} = {}) {
+  const bound = {
+    surfaces: new Map<string, SurfaceRender>(),
+    rail: new Map<string, unknown>(),
+    commands: new Map<string, unknown>(),
+  };
+  const kv = new Map<string, unknown>();
+  if (overrides.identity !== undefined && overrides.identity !== null) {
+    kv.set("identity", overrides.identity);
+  }
+  const invoke = vi.fn(async (verb: string) => {
+    const canned = overrides.responses?.[verb];
+    if (canned instanceof Error) throw canned;
+    if (canned !== undefined) return canned;
+    throw new Error(`unexpected verb ${verb}`);
+  });
+  const ctx = {
+    manifest: { id: "lens.nexus", name: "Nexus", version: "0.0.1" },
+    surfaces: { bind: (id: string, r: SurfaceRender) => bound.surfaces.set(id, r) },
+    rail: { bind: (id: string, r: unknown) => bound.rail.set(id, r) },
+    commands: { bind: (id: string, r: unknown) => bound.commands.set(id, r) },
+    nav: { openSurface: vi.fn() },
+    backend: { invoke },
+    storage: {
+      has: (key: string) => kv.has(key),
+      get: <T,>(key: string, fallback?: T): T | undefined =>
+        (kv.has(key) ? (kv.get(key) as T) : fallback),
+      set: async (key: string, value: unknown) => void kv.set(key, value),
+      delete: async (key: string) => void kv.delete(key),
+      keys: () => [...kv.keys()],
+      clear: async () => kv.clear(),
+    },
+    events: { on: () => () => {} },
+    fail: vi.fn(),
+  } as unknown as PluginContext;
+  return { ctx, bound, invoke, kv };
+}
+
+const CONNECTED = {
+  status: { configured: true, connected: true, gatewayUrl: "http://g" },
+  threads: { threads: [{ name: "core-leads", members: ["owner", "harbor"], lastAt: null }] },
+  members: {
+    members: [
+      { agentId: "a1", name: "harbor", sessionId: "s_475", agent: "claude",
+        role: null, presence: "online", currentWork: "deploy" },
+      { agentId: "a2", name: "atlas", sessionId: "e_51", agent: "egregore",
+        role: null, presence: "online", currentWork: null },
+    ],
+  },
+  runtimes: { runtimes: [{ name: "harbor", transport: "pty", presence: "online",
+    harness: "claude" }] },
+};
+
+describe("activate", () => {
+  it("binds every manifest-declared contribution", () => {
+    const { ctx, bound } = fakeCtx();
+    plugin.activate(ctx);
+    expect([...bound.surfaces.keys()].sort()).toEqual(
+      ["nexus", "nexus-conversation", "nexus-pane"].sort(),
+    );
+    expect([...bound.rail.keys()]).toEqual(["nexus-section"]);
+    expect([...bound.commands.keys()]).toEqual(["open-dashboard"]);
+  });
+});
+
+describe("dashboard", () => {
+  it("renders tiles from live reads and hides internal egregore agents", async () => {
+    const { ctx, bound } = fakeCtx({
+      responses: CONNECTED, identity: { name: "Operator" },
+    });
+    plugin.activate(ctx);
+    const Dashboard = bound.surfaces.get("nexus")!;
+    render(<Dashboard params={{}} updateParams={() => {}} active />);
+    await waitFor(() =>
+      expect(screen.getByText("1 on the bus · 1 online")).toBeTruthy(),
+    );
+    expect(screen.getByText("Channels")).toBeTruthy();
+    expect(screen.queryByRole("dialog")).toBeNull(); // identity set → no wizard
+  });
+
+  it("first boot: wizard LOGS IN (name+password) and stores the identity", async () => {
+    const { ctx, bound, invoke, kv } = fakeCtx({
+      responses: { ...CONNECTED, login: { ok: true, name: "Operator" } },
+      identity: null,
+    });
+    plugin.activate(ctx);
+    const Dashboard = bound.surfaces.get("nexus")!;
+    render(<Dashboard params={{}} updateParams={() => {}} active />);
+    expect(await screen.findByRole("dialog")).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Your name"), {
+      target: { value: "Operator" },
+    });
+    fireEvent.change(screen.getByLabelText("Password"), {
+      target: { value: "hunter2" },
+    });
+    fireEvent.click(screen.getByText("Continue"));
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("login", {
+        name: "Operator", password: "hunter2",
+      }),
+    );
+    expect(kv.get("identity")).toEqual({ name: "Operator", registered: true });
+  });
+
+  it("gateway down renders the loud banner, never a silent empty", async () => {
+    const { ctx, bound } = fakeCtx({
+      responses: {
+        status: { configured: true, connected: false, gatewayUrl: "http://g",
+          error: "unreachable" },
+      },
+      identity: { name: "Operator" },
+    });
+    plugin.activate(ctx);
+    const Dashboard = bound.surfaces.get("nexus")!;
+    render(<Dashboard params={{}} updateParams={() => {}} active />);
+    const banner = await screen.findByRole("alert");
+    expect(banner.textContent).toContain("unreachable");
+    expect(screen.getByText("Retry connection")).toBeTruthy();
+  });
+});
+
+describe("conversation", () => {
+  it("thread mode: renders history and posts through nexus.post", async () => {
+    const { ctx, bound, invoke } = fakeCtx({
+      responses: {
+        ...CONNECTED,
+        thread_history: {
+          entries: [
+            { from: "harbor", when: 1000, summary: null, body: "deploying" },
+            { from: "Operator", when: 2000, summary: null, body: "good" },
+          ],
+        },
+        post: { ok: true },
+      },
+      identity: { name: "Operator" },
+    });
+    plugin.activate(ctx);
+    const Conversation = bound.surfaces.get("nexus-conversation")!;
+    render(
+      <Conversation
+        params={{ mode: "thread", target: "core-leads" }}
+        updateParams={() => {}}
+        active
+      />,
+    );
+    await screen.findByText("deploying");
+    expect(screen.getByText("good")).toBeTruthy(); // operator bubble
+    fireEvent.change(screen.getByPlaceholderText("Message # core-leads…"), {
+      target: { value: "onward" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("post", {
+        thread: "core-leads", message: "onward",
+      }),
+    );
+  });
+
+  it("session mode: observe rows + the inject-a-turn composer", async () => {
+    const { ctx, bound, invoke } = fakeCtx({
+      responses: {
+        ...CONNECTED,
+        observe_tail: {
+          events: [
+            { role: "operator", from: null, when: 1, text: "status?" },
+            { role: "agent", from: null, when: 2, text: "deploying now" },
+          ],
+          live: true,
+        },
+        prompt: { ok: true },
+      },
+      identity: { name: "Operator" },
+    });
+    plugin.activate(ctx);
+    const Conversation = bound.surfaces.get("nexus-conversation")!;
+    render(
+      <Conversation
+        params={{ mode: "session", target: "harbor" }}
+        updateParams={() => {}}
+        active
+      />,
+    );
+    await screen.findByText("deploying now");
+    // Owner's ruling: session lanes are REGULAR chats — no nexus chrome,
+    // no mode tag, no identity chip.
+    expect(document.querySelector(".nx-thread-header")).toBeNull();
+    expect(document.querySelector(".lens-composer-custom-chip")).toBeNull();
+    fireEvent.change(
+      screen.getByPlaceholderText(
+        "Prompt session — injects a turn into harbor's session…",
+      ),
+      { target: { value: "carry on" } },
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("prompt", {
+        name: "harbor", message: "carry on",
+      }),
+    );
+  });
+});
+
+describe("identity prefill", () => {
+  it("prefills the wizard name from the single registered human (still asks)", async () => {
+    const withHuman = {
+      ...CONNECTED,
+      members: {
+        members: [
+          ...CONNECTED.members.members,
+          { agentId: "h1", name: "Operator", sessionId: "s_h", agent: "other",
+            kind: "human", role: null, presence: "offline", currentWork: null },
+        ],
+      },
+    };
+    const { ctx, bound } = fakeCtx({ responses: withHuman, identity: null });
+    plugin.activate(ctx);
+    const Dashboard = bound.surfaces.get("nexus")!;
+    render(<Dashboard params={{}} updateParams={() => {}} active />);
+    // wizard still shows (login needs a password); name is prefilled
+    expect(await screen.findByRole("dialog")).toBeTruthy();
+    await waitFor(() =>
+      expect((screen.getByLabelText("Your name") as HTMLInputElement).value).toBe(
+        "Operator",
+      ),
+    );
+  });
+});

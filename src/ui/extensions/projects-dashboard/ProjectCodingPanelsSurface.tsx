@@ -8,6 +8,7 @@ import {
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import type { TaskListState } from "@/lib/types";
 import { Button } from "@/ui/design/primitives";
+import { LoadingPlaceholder } from "@/ui/design/patterns";
 import {
   addProjectPlanComment,
   createExtensionStorage,
@@ -34,6 +35,8 @@ import {
   codingScaffoldResultFailed,
   codingScaffoldTaskIdFromResult,
   codingSessionActionItems,
+  codingStringParam,
+  codingSurfaceParams,
   defaultCodingRepoResource,
   parseCodingDiffLines,
   sortCodingChanges,
@@ -45,7 +48,6 @@ import {
   CODING_PLAN_TASK_TOGGLE_EVENT,
   CODING_PLAN_TASKS_EVENT,
   CODING_PLAN_TASKS_REQUEST_EVENT,
-  codingEventScopeFromContract,
   dispatchCodingEvent,
   listenCodingEvent,
   type CodingPlanTasksPayload,
@@ -68,18 +70,22 @@ export function ProjectCodingPanelsSurface({
   contract,
   pane,
 }: ExtensionSurfaceRenderProps) {
-  const surfaceParams = contract.params ?? pane.params ?? {};
+  const surfaceParams = codingSurfaceParams(contract.params, pane.params);
   const scaffoldCapability = contract.capabilities.scaffold.available
     ? contract.capabilities.scaffold
     : null;
-  const projectId =
+  const projectId = codingStringParam(
     (contract.capabilities.project.available
       ? stringParam(contract.capabilities.project.projectId)
-      : undefined) ?? stringParam(surfaceParams.projectId);
-  const sessionId =
+      : undefined),
+    surfaceParams.projectId,
+  );
+  const sessionId = codingStringParam(
     (contract.capabilities.session.available
       ? stringParam(contract.capabilities.session.sessionId)
-      : undefined) ?? stringParam(surfaceParams.sessionId);
+      : undefined),
+    surfaceParams.sessionId,
+  );
   const [projectDetail, setProjectDetail] = useState<ProjectDetail | null>(null);
   const [selectedResourceId, setSelectedResourceId] = useState(() =>
     sessionId ? codingStorage.readText(repoChoiceKey(sessionId)) ?? "" : "",
@@ -140,13 +146,13 @@ export function ProjectCodingPanelsSurface({
   );
   const selectedResourcePath = codingResourcePath(selectedResource);
   const codingScope = useMemo(
-    () =>
-      codingEventScopeFromContract(contract, {
-        projectId,
-        resourceId: selectedResource?.id ?? null,
-        sessionId,
-      }),
-    [contract, projectId, selectedResource?.id, sessionId],
+    () => ({
+      bus: contract.bus,
+      projectId,
+      resourceId: selectedResource?.id ?? null,
+      sessionId,
+    }),
+    [contract.bus, projectId, selectedResource?.id, sessionId],
   );
   const sortedGitChanges = useMemo(
     () => sortCodingChanges(gitChanges),
@@ -560,9 +566,14 @@ export function ProjectCodingPanelsSurface({
             ))}
           </div>
         ) : (
-          <div className="lens-project-coding-empty">
-            {gitLoading ? "Inspecting repository changes..." : "No changes this session."}
-          </div>
+          gitLoading ? (
+            <LoadingPlaceholder
+              className="lens-project-coding-empty"
+              label="Inspecting repository changes..."
+            />
+          ) : (
+            <div className="lens-project-coding-empty">No changes this session.</div>
+          )
         )}
         <div className="lens-project-coding-diff" data-empty={!activeDiffPath}>
           {activeDiffPath ? (
@@ -601,9 +612,16 @@ export function ProjectCodingPanelsSurface({
                 ))}
               </div>
             ) : (
-              <div className="lens-project-coding-empty">
-                {gitLoading ? "Loading diff..." : "No textual diff for this file."}
-              </div>
+              gitLoading ? (
+                <LoadingPlaceholder
+                  className="lens-project-coding-empty"
+                  label="Loading diff..."
+                />
+              ) : (
+                <div className="lens-project-coding-empty">
+                  No textual diff for this file.
+                </div>
+              )
             )
           ) : (
             <div className="lens-project-coding-empty">

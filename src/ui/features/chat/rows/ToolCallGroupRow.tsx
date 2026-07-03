@@ -2,10 +2,9 @@ import { memo, useMemo, useState } from "react";
 import {
   CheckCircle2,
   ChevronRight,
-  Loader2,
   XCircle,
 } from "lucide-react";
-import { Button } from "@/ui/design/primitives";
+import { Button, Spinner } from "@/ui/design/primitives";
 import type { ToolCallChip } from "@/lib/types";
 import { DisclosureBody } from "./tool-call/DisclosureBody";
 import { ShellTerminal } from "./tool-call/ShellTerminal";
@@ -127,7 +126,7 @@ function StatusIcon({
   const cls = "lens-tool-group-glyph u-shrink-0";
   const tone = auxiliary ? "auxiliary" : "default";
   if (running) {
-    return <Loader2 className={`${cls} lens-tool-spin`} data-tone={tone} />;
+    return <Spinner className={`${cls} lens-tool-spin`} data-tone={tone} />;
   }
   if (error) return <XCircle className={cls} data-tone="error" />;
   return <CheckCircle2 className={cls} data-tone={tone} />;

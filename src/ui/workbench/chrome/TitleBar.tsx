@@ -16,6 +16,7 @@ import {
   activePaneContributionIdForState,
   isAppPaneContributionId,
 } from "@/ui/workbench/protocol";
+import { fireUserAction } from "@/stores/userActions";
 
 // Custom title bar — replaces the default OS chrome (decorations:false in
 // tauri.conf.json) with a Starship-shaped breadcrumb + native-style window
@@ -45,7 +46,12 @@ export function TitleBar({
 }: TitleBarProps) {
   const windows = useWindowPort();
   const runWindowCommand = (command: "minimize" | "maximize" | "close") => {
-    void windows.runNativeWindowCommand(command);
+    fireUserAction(() => windows.runNativeWindowCommand(command), {
+      action: `window-${command}`,
+      area: "native-window",
+      details: { command },
+      message: `Could not ${command} window.`,
+    });
   };
   const onMin = () => runWindowCommand("minimize");
   const onMax = () => runWindowCommand("maximize");
@@ -75,10 +81,19 @@ export function TitleBar({
   };
   const openContextExplorerWindow = () => {
     if (activePaneIsAppPane) return;
-    void windows.openNativePaneWindow({
-      paneId: "context_explorer",
-      title: "Context Explorer",
-    });
+    fireUserAction(
+      () =>
+        windows.openNativePaneWindow({
+          paneId: "context_explorer",
+          title: "Context Explorer",
+        }),
+      {
+        action: "open-context-explorer-window",
+        area: "native-window",
+        details: { paneId: "context_explorer" },
+        message: "Could not open Context Explorer window.",
+      },
+    );
   };
   const openLogs = () => {
     layout.openSurface({

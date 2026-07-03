@@ -17,6 +17,10 @@ describe("overlayBand", () => {
   it('returns "modal" for session-details', () => {
     expect(overlayBand({ kind: "session-details", sessionId: "s-1" })).toBe("modal");
   });
+
+  it('returns "modal" for session-search', () => {
+    expect(overlayBand({ kind: "session-search" })).toBe("modal");
+  });
 });
 
 describe("overlayRefKey", () => {
@@ -29,6 +33,10 @@ describe("overlayRefKey", () => {
 
   it("returns a stable key for create-project", () => {
     expect(overlayRefKey({ kind: "create-project" })).toBe("create-project");
+  });
+
+  it("returns a stable key for session-search", () => {
+    expect(overlayRefKey({ kind: "session-search" })).toBe("session-search");
   });
 
   it("includes sessionId in the key for session-details", () => {

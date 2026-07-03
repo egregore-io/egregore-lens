@@ -89,7 +89,7 @@ export function useChatPort(): ChatPort {
       rows: session.stream,
       sendQueuedMessages: session.actions.sendQueuedNow,
       sendMessage: (input: ChatInput) =>
-        session.actions.send(input.text, input.mode),
+        session.actions.send(input.text, input.mode, input.attachments),
       selectSession: session.actions.selectSession,
       sessionId: session.sessionId,
       refreshContext: session.actions.refreshContext,

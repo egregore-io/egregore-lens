@@ -61,6 +61,12 @@ function resolveExtensionPaneContribution(
     id: extensionPaneContributionId(match.extension.id, match.surface.id),
     kind: "extension",
     title: label,
+    // The header-inset contract resolves from contributions (see
+    // protocol/headerInset.ts) — the synthesized extension contribution must
+    // carry the surface's declaration or extension surfaces fail open.
+    ...(match.surface.headerInset !== undefined
+      ? { headerInset: match.surface.headerInset }
+      : {}),
     HeaderControls({ contract, pane: activePane, updatePaneParams }) {
       if (SurfaceHeaderControls) {
         return (
@@ -71,16 +77,17 @@ function resolveExtensionPaneContribution(
           />
         );
       }
+      const displayTitle = activePane.title?.trim() || label;
       return (
         <div className="u-row u-flex-1 u-min-w-0" style={{ height: "100%", overflow: "hidden" }}>
           <div className="u-min-w-0 u-flex-1" />
           <div
             className="lens-header-chip u-row u-min-w-0 u-shrink-0 u-gap-1"
             style={{ padding: "0 var(--lens-space-2)", borderRadius: "calc(var(--lens-radius-md) - 2px)" }}
-            title={label}
+            title={displayTitle}
           >
             <Icon className="lens-shell-glyph-sm u-shrink-0" />
-            <span className="u-truncate">{label}</span>
+            <span className="u-truncate">{displayTitle}</span>
           </div>
         </div>
       );

@@ -21,6 +21,7 @@ import { Button, Input, Select } from "@/ui/design/primitives";
 import { PromptDialog } from "@/ui/design/patterns";
 import { uiWarn } from "@/lib/uiLog";
 import { useSettings, useThemeLoader } from "@/stores/workbench/appChrome";
+import { fireUserAction } from "@/stores/userActions";
 import {
   FontSizeRow,
   IconAction,
@@ -98,10 +99,21 @@ export function AppearancePage() {
 
   const copyTheme = () => {
     const text = exportAppearanceSettings(appearance);
-    void navigator.clipboard?.writeText(text).then(() => {
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1200);
-    });
+    fireUserAction(
+      async () => {
+        if (!navigator.clipboard?.writeText) {
+          throw new Error("Clipboard API unavailable");
+        }
+        await navigator.clipboard.writeText(text);
+        setCopied(true);
+        window.setTimeout(() => setCopied(false), 1200);
+      },
+      {
+        action: "copy-theme",
+        area: "settings.appearance",
+        message: "Could not copy theme.",
+      },
+    );
   };
 
   const [importOpen, setImportOpen] = useState(false);

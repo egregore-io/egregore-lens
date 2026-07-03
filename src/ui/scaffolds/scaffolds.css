@@ -167,12 +167,9 @@
 
   /* Empty state inside note list */
   .lens-scaffold-notes-empty {
-    display: flex;
     height: 100%;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
     gap: var(--lens-space-1);
+    min-height: 0;
     text-align: center;
     font-size: var(--lens-text-xs);
     line-height: 1.35;
@@ -506,6 +503,7 @@
 
   /* Empty placeholder */
   .lens-scaffold-task-empty {
+    min-height: 0;
     padding: var(--lens-space-2) calc(var(--lens-space-1) * 0.5);
     font-size: var(--lens-text-xs);
     line-height: 1.35;

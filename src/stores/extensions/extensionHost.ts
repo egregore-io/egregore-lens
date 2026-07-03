@@ -20,24 +20,64 @@ import {
   registerWorkbenchView,
   unregisterWorkbenchView,
 } from "@/ui/workbench/protocol";
-import { assertSurfaceDeclaresHeaderInset } from "@/ui/workbench/contracts/conformanceGate";
+import {
+  assertPluginCommandIdNamespaced,
+  assertPluginMainSurfaceManifestBacked,
+  assertContributionIdUnique,
+  assertPluginNamespaceUnique,
+  assertSurfaceDeclaresHeaderInset,
+} from "@/ui/workbench/contracts/conformanceGate";
 
 const extensionRegistry = new Map<string, RegisteredExtension>();
+
+const LEGACY_NON_MANIFEST_EXTENSION_IDS = new Set([
+  "lens.action-board",
+  "lens.projects",
+]);
+
+export type ExtensionRegistrationSource = "direct" | "manifest" | "legacy-builtin";
+
+export type RegisterBundledExtensionOptions = {
+  source?: ExtensionRegistrationSource;
+};
+
+/**
+ * P1-6 B6 — manifest namespace (plugin-id last segment) → owning plugin id.
+ * The last segment IS the global backend command namespace, so it must be
+ * globally unique across installed plugins. Same-id re-registration (HMR /
+ * update) is allowed; a DIFFERENT plugin claiming an owned namespace throws at
+ * registration via assertPluginNamespaceUnique.
+ */
+const namespaceOwners = new Map<string, string>();
 
 export function registerBundledExtension(
   meta: ExtensionMeta,
   install: ExtensionInstaller,
+  options: RegisterBundledExtensionOptions = {},
 ): RegisteredExtension {
-  const chips = createCapabilityRegistry<ExtensionChipContribution>();
-  const commands = createCapabilityRegistry<ExtensionCommandContribution>();
+  const registrationSource = options.source ?? "direct";
+  const isManifestBacked = registrationSource === "manifest";
+  const isGrandfatheredLegacy =
+    registrationSource === "legacy-builtin" &&
+    LEGACY_NON_MANIFEST_EXTENSION_IDS.has(meta.id);
+  // P1-6 B6 — reserve the manifest namespace (id last segment); throw if a
+  // DIFFERENT plugin already owns it. Same-id re-install (HMR/update) is allowed.
+  const namespace = meta.id.includes(".")
+    ? (meta.id.split(".").pop() as string)
+    : meta.id;
+  assertPluginNamespaceUnique(meta.id, namespace, namespaceOwners.get(namespace));
+  namespaceOwners.set(namespace, meta.id);
+
+  const chips = createCapabilityRegistry<ExtensionChipContribution>(meta.id, "chips");
+  const commands = createCapabilityRegistry<ExtensionCommandContribution>(meta.id, "commands");
   const dashboardWidgets =
-    createCapabilityRegistry<ProjectDashboardWidgetContribution>();
-  const dockItems = createCapabilityRegistry<ExtensionDockItemContribution>();
-  const modals = createCapabilityRegistry<ExtensionModalContribution>();
-  const rail = createCapabilityRegistry<ExtensionRailContribution>();
-  const surfaces = createCapabilityRegistry<ExtensionSurfaceContribution>();
-  const toasts = createCapabilityRegistry<ExtensionToastContribution>();
-  const views = createCapabilityRegistry<ExtensionViewContribution>();
+    createCapabilityRegistry<ProjectDashboardWidgetContribution>(meta.id, "dashboardWidgets");
+  const dockItems = createCapabilityRegistry<ExtensionDockItemContribution>(meta.id, "dockItems");
+  const modals = createCapabilityRegistry<ExtensionModalContribution>(meta.id, "modals");
+  const rail = createCapabilityRegistry<ExtensionRailContribution>(meta.id, "rail");
+  const surfaces = createCapabilityRegistry<ExtensionSurfaceContribution>(meta.id, "surfaces");
+  const toasts = createCapabilityRegistry<ExtensionToastContribution>(meta.id, "toasts");
+  const views = createCapabilityRegistry<ExtensionViewContribution>(meta.id, "views");
   // Wrap the raw surface registry with the headerInset conformance gate so the
   // gate fires at registration time (same as assertWorkbenchViewHasExit).
   const surfacesRegistry: ExtensionCapabilityRegistry<ExtensionSurfaceContribution> =
@@ -45,13 +85,30 @@ export function registerBundledExtension(
       get: (id) => surfaces.registry.get(id),
       list: () => surfaces.registry.list(),
       register: (contribution) => {
+        if (contribution.preferredSlot === "main") {
+          assertPluginMainSurfaceManifestBacked(
+            meta.id,
+            contribution.id,
+            isManifestBacked,
+            isGrandfatheredLegacy,
+          );
+        }
         assertSurfaceDeclaresHeaderInset(contribution);
         surfaces.registry.register(contribution);
       },
     };
+  const commandsRegistry: ExtensionCapabilityRegistry<ExtensionCommandContribution> =
+    {
+      get: (id) => commands.registry.get(id),
+      list: () => commands.registry.list(),
+      register: (contribution) => {
+        assertPluginCommandIdNamespaced(meta.id, contribution.id);
+        commands.registry.register(contribution);
+      },
+    };
   const host: ExtensionHost = {
     chips: chips.registry,
-    commands: commands.registry,
+    commands: commandsRegistry,
     dashboardWidgets: dashboardWidgets.registry,
     dockItems: dockItems.registry,
     meta,
@@ -61,24 +118,36 @@ export function registerBundledExtension(
     surfaces: surfacesRegistry,
     toasts: toasts.registry,
     views: views.registry,
-    async dispose() {
-      for (const view of host.views.list()) {
-        unregisterWorkbenchView(extensionViewId(meta.id, view.id));
-      }
-      chips.clear();
-      commands.clear();
-      dashboardWidgets.clear();
-      dockItems.clear();
-      modals.clear();
-      rail.clear();
-      surfaces.clear();
-      toasts.clear();
-      views.clear();
-      extensionRegistry.delete(meta.id);
-    },
+  async dispose() {
+    for (const view of host.views.list()) {
+      unregisterWorkbenchView(extensionViewId(meta.id, view.id));
+    }
+    chips.clear();
+    commands.clear();
+    dashboardWidgets.clear();
+    dockItems.clear();
+    modals.clear();
+    rail.clear();
+    surfaces.clear();
+    toasts.clear();
+    views.clear();
+    if (namespaceOwners.get(namespace) === meta.id) {
+      namespaceOwners.delete(namespace);
+    }
+    extensionRegistry.delete(meta.id);
+  },
   };
 
-  install(host);
+  try {
+    install(host);
+  } catch (err) {
+    // A failed install (e.g. a B5 dup-id throw) must leave no residue: undo the
+    // namespace reservation made at the top of registerBundledExtension.
+    if (namespaceOwners.get(namespace) === meta.id) {
+      namespaceOwners.delete(namespace);
+    }
+    throw err;
+  }
   for (const view of host.views.list()) {
     registerWorkbenchView({
       ...view,
@@ -174,7 +243,10 @@ export function createExtensionPorts(ports: ExtensionPorts): ExtensionPorts {
   return ports;
 }
 
-function createCapabilityRegistry<TContribution extends { id: string }>(): {
+function createCapabilityRegistry<TContribution extends { id: string }>(
+  pluginId: string,
+  plane: string,
+): {
   clear(): void;
   registry: ExtensionCapabilityRegistry<TContribution>;
 } {
@@ -191,6 +263,8 @@ function createCapabilityRegistry<TContribution extends { id: string }>(): {
         return Array.from(items.values());
       },
       register(contribution) {
+        // P1-6 B5 — within-plugin contribution-id uniqueness (invariant #6).
+        assertContributionIdUnique(pluginId, plane, contribution.id, items.has(contribution.id));
         items.set(contribution.id, contribution);
       },
     },

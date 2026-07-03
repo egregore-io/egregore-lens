@@ -27,6 +27,7 @@ export {
   installLensRuntime,
   LensRuntimeProvider,
   useLensRuntime,
+  useLensRuntimeOptional,
 } from "./LensRuntimeProvider";
 export { createTauriPythonRuntime } from "./implementations/tauriPythonRuntime";
 export { createTestRuntime } from "./implementations/testRuntime";

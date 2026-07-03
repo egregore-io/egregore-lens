@@ -1,6 +1,6 @@
-import { Loader2, Trash2 } from "lucide-react";
-import { Button, Textarea } from "@/ui/design/primitives";
-import { PromptDialog } from "@/ui/design/patterns";
+import { Trash2 } from "lucide-react";
+import { Button, Spinner, Textarea } from "@/ui/design/primitives";
+import { LoadingPlaceholder, PromptDialog } from "@/ui/design/patterns";
 import { AgentProfileDeleteDialog } from "./profile/AgentProfileDeleteDialog";
 import { AgentRuntimeSection } from "./profile/AgentRuntimeSection";
 import { AuxiliariesSection } from "./profile/AuxiliariesSection";
@@ -46,7 +46,7 @@ export function AgentProfilePage(props: AgentProfilePageProps = {}) {
               title="Delete this saved profile"
             >
               {model.saving ? (
-                <Loader2 className="lens-settings-spin-md" />
+                <Spinner size="sm" className="lens-settings-spin-md" />
               ) : (
                 <Trash2 className="lens-settings-glyph-md" />
               )}
@@ -60,7 +60,7 @@ export function AgentProfilePage(props: AgentProfilePageProps = {}) {
             onClick={model.save}
           >
             {model.saving ? (
-              <Loader2 className="lens-settings-spin-md" />
+              <Spinner size="sm" className="lens-settings-spin-md" />
             ) : null}
             {model.creatingPreset
               ? "Create profile"
@@ -97,10 +97,13 @@ export function AgentProfilePage(props: AgentProfilePageProps = {}) {
       />
 
       {model.loading ? (
-        <section className="lens-settings-loading-card">
-          <Loader2 className="lens-settings-spin-lg" />
-          Loading profile
-        </section>
+        <LoadingPlaceholder
+          as="section"
+          className="lens-settings-loading-card"
+          label="Loading profile"
+          spinner
+          spinnerSize="lg"
+        />
       ) : (
         <div className="lens-settings-stack">
           <ProfileBasicsSection

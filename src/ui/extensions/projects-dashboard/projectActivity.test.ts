@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createTestRuntime } from "@/runtime/implementations/testRuntime";
-import { TOOL_START, USER_MESSAGE } from "@/lib/protocol";
+import { SESSION_CREATED, TOOL_START, USER_MESSAGE } from "@/lib/protocol";
 import type { SessionEvent } from "@/lib/sessionEvents";
 import {
   activityEventMatchesScope,
@@ -21,6 +21,23 @@ describe("project dashboard activity", () => {
 
     expect(item.label).toBe("Started shell");
     expect(item.detail).toBe("npm run build");
+  });
+
+  it("uses session-created payload metadata so activity rows carry signal", () => {
+    const item = activityItemFromSessionEvent(
+      event({
+        kind: SESSION_CREATED,
+        payload: {
+          profile_name: "DS Pro Streaming",
+          project_name: "Egregore",
+          provider: "opencode-go:deepseek-v4-pro",
+          title: "Release hardening",
+        },
+      }),
+    );
+
+    expect(item.label).toBe("Created Release hardening");
+    expect(item.detail).toBe("Egregore · DS Pro Streaming · deepseek-v4-pro");
   });
 
   it("filters live events to a project scope", () => {

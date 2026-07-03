@@ -31,3 +31,14 @@
   src: url("/fonts/inter/Inter-Bold.ttf") format("truetype");
 }
 
+/* Google Sans Flex — the brand UI/chat font (OFL, variable: full weight axis).
+   Named to match the "Google Sans Flex" family the --lens-font-* stacks lead with. */
+@font-face {
+  font-family: "Google Sans Flex";
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("/fonts/google-sans/GoogleSansFlex-Variable.ttf")
+    format("truetype-variations");
+}
+

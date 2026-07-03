@@ -1,9 +1,10 @@
 import {
+  BookOpen,
   Code2,
-  Loader2,
   Save,
   X,
 } from "lucide-react";
+import type { ExtensionHeaderControlsProps } from "@/ports";
 import {
   useCallback,
   useEffect,
@@ -17,7 +18,8 @@ import type {
   ShellState,
   WorkspaceFileReadResult,
 } from "@/lib/types";
-import { Button } from "@/ui/design/primitives";
+import { Button, Spinner } from "@/ui/design/primitives";
+import { LoadingPlaceholder } from "@/ui/design/patterns";
 import {
   CodeMirrorViewer,
   createExtensionStorage,
@@ -30,8 +32,10 @@ import {
   type ProjectDoc,
   type ProjectDocSummary,
   type ProjectResource,
+  useOpenExtensionSurface,
   writeProjectDoc,
 } from "@/ui/extensions/host";
+import { surfaceUserActionError } from "@/stores/userActions";
 import {
   codingAgentTabLabel,
   codingFileIsPreviewOnly,
@@ -43,6 +47,8 @@ import {
   codingRepoResources,
   codingResourceIsReadOnly,
   codingResourcePath,
+  codingStringParam,
+  codingSurfaceParams,
   codingScaffoldResultFailed,
   codingScaffoldTaskIdFromResult,
   defaultCodingRepoResource,
@@ -57,7 +63,6 @@ import {
   CODING_PLAN_TASK_TOGGLE_EVENT,
   CODING_PLAN_TASKS_EVENT,
   CODING_PLAN_TASKS_REQUEST_EVENT,
-  codingEventScopeFromContract,
   dispatchCodingEvent,
   listenCodingEvent,
   type CodingFileOpenPayload,
@@ -86,22 +91,28 @@ type CodingFileTab = {
 
 export function ProjectCodingSurface({
   contract,
+  extension,
   pane,
 }: ExtensionSurfaceRenderProps) {
-  const surfaceParams = contract.params ?? pane.params ?? {};
+  const openExtensionSurface = useOpenExtensionSurface();
+  const surfaceParams = codingSurfaceParams(contract.params, pane.params);
   const sessionCapability = contract.capabilities.session.available
     ? contract.capabilities.session
     : null;
+  const focusSession = sessionCapability?.focusSession;
   const scaffoldCapability = contract.capabilities.scaffold.available
     ? contract.capabilities.scaffold
     : null;
-  const projectId =
+  const projectId = codingStringParam(
     (contract.capabilities.project.available
       ? stringParam(contract.capabilities.project.projectId)
-      : undefined) ?? stringParam(surfaceParams.projectId);
-  const sessionId =
-    stringParam(sessionCapability?.sessionId) ?? stringParam(surfaceParams.sessionId);
-  const projectName = stringParam(surfaceParams.projectName) || "Project";
+      : undefined),
+    surfaceParams.projectId,
+  );
+  const sessionId = codingStringParam(
+    sessionCapability?.sessionId,
+    surfaceParams.sessionId,
+  );
   const sessionTitle = stringParam(surfaceParams.sessionTitle) || "session";
   const [projectDetail, setProjectDetail] = useState<ProjectDetail | null>(null);
   const [selectedResourceId, setSelectedResourceId] = useState("");
@@ -150,13 +161,13 @@ export function ProjectCodingSurface({
   const editorReadOnly = codingResourceIsReadOnly(selectedResource);
   const selectedResourcePath = codingResourcePath(selectedResource);
   const codingScope = useMemo(
-    () =>
-      codingEventScopeFromContract(contract, {
-        projectId,
-        resourceId: selectedResource?.id ?? null,
-        sessionId,
-      }),
-    [contract, projectId, selectedResource?.id, sessionId],
+    () => ({
+      bus: contract.bus,
+      projectId,
+      resourceId: selectedResource?.id ?? null,
+      sessionId,
+    }),
+    [contract.bus, projectId, selectedResource?.id, sessionId],
   );
   const planTasks = useMemo(
     () => codingPlanTasksFromMarkdown(draft),
@@ -182,6 +193,27 @@ export function ProjectCodingSurface({
     activeTabKind === "file" && (editorReadOnly || activeFilePreviewOnly);
   const activeLanguageLabel = codingLanguageLabel(activeEditorPath);
   const gateStatus = codingGateStatus(shellState?.command_history ?? []);
+  const openProjectWiki = useCallback(() => {
+    if (!projectId) return;
+    const params = { projectId, kind: "plans" };
+    if (contract.capabilities.layout.available) {
+      contract.capabilities.layout.openSurface({
+        kind: "extension",
+        extensionId: extension.id,
+        extensionSurfaceId: "project-wiki",
+        params,
+        placement: "tab",
+        regionAffinity: "right",
+        title: "Project Wiki",
+      });
+      return;
+    }
+    openExtensionSurface(extension.id, "project-wiki", params, {
+      chrome: "inspector",
+      slot: "right",
+      title: "Project Wiki",
+    });
+  }, [contract.capabilities.layout, extension.id, openExtensionSurface, projectId]);
   const dirty = activeTabKind === "file"
     ? Boolean(activeFileTab && activeFileTab.draft !== activeFileTab.savedContent)
     : Boolean(doc && draft !== savedContent);
@@ -260,8 +292,8 @@ export function ProjectCodingSurface({
 
   useEffect(() => {
     if (!sessionId) return;
-    void sessionCapability?.focusSession?.(sessionId);
-  }, [sessionCapability, sessionId]);
+    void focusSession?.(sessionId);
+  }, [focusSession, sessionId]);
 
   useEffect(() => {
     if (!projectId) return;
@@ -619,7 +651,14 @@ export function ProjectCodingSurface({
         }
       }
       void invokeScaffold("file_manager", "close", { path })
-        .catch(() => {});
+        .catch((error) => {
+          surfaceUserActionError(error, {
+            area: "coding-mode",
+            action: "close-file-tab",
+            details: { path },
+            message: "Could not close file tab.",
+          });
+        });
     },
     [activeFilePath, fileTabs, invokeScaffold],
   );
@@ -732,20 +771,6 @@ export function ProjectCodingSurface({
 
   return (
     <div className="lens-project-coding">
-      <header className="lens-project-coding-header">
-        <div className="lens-project-coding-title">
-          <span className="lens-project-coding-glyph">
-            <Code2 className="lens-projects-button-icon" />
-          </span>
-          <span>
-            <span className="lens-project-coding-kicker">{projectName}</span>
-            <strong>Coding Mode</strong>
-          </span>
-        </div>
-        <div className="lens-project-coding-session lens-project-coding-truncate">
-          {sessionTitle}
-        </div>
-      </header>
       <main className="lens-project-coding-grid">
         <section className="lens-project-coding-pane" data-pane="editor">
           <div className="lens-project-coding-tabs">
@@ -842,7 +867,7 @@ export function ProjectCodingSurface({
               onClick={() => void save()}
             >
               {saving ? (
-                <Loader2 className="lens-projects-button-icon lens-projects-spin" />
+                <Spinner className="lens-projects-button-icon lens-projects-spin" />
               ) : (
                 <Save className="lens-projects-button-icon" />
               )}
@@ -858,7 +883,10 @@ export function ProjectCodingSurface({
               ) : null}
               <Suspense
                 fallback={
-                  <div className="lens-project-coding-empty">Loading editor...</div>
+                  <LoadingPlaceholder
+                    className="lens-project-coding-empty"
+                    label="Loading editor..."
+                  />
                 }
               >
                 <CodeMirrorViewer
@@ -880,6 +908,10 @@ export function ProjectCodingSurface({
                 Create or sync a Project Wiki plan to open it as the first
                 Coding Mode tab.
               </p>
+              <Button size="sm" variant="outline" onClick={openProjectWiki}>
+                <BookOpen className="lens-projects-button-icon" />
+                Open Project Wiki
+              </Button>
             </div>
           )}
         </section>
@@ -908,6 +940,33 @@ export function ProjectCodingSurface({
 
 function stringParam(value: unknown): string {
   return typeof value === "string" ? value : "";
+}
+
+/**
+ * Chrome header contribution for the project-coding surface. With the surface
+ * no longer rendering its own `<header>` (the chrome overlay is the single
+ * header), the project-name kicker + session pill live here so they appear in
+ * the one chrome header strip instead of a redundant, overlapping surface
+ * header.
+ */
+export function ProjectCodingHeaderControls({
+  contract,
+  pane,
+}: ExtensionHeaderControlsProps) {
+  const surfaceParams =
+    (contract?.params as Record<string, unknown> | undefined) ??
+    pane.params ??
+    {};
+  const projectName = stringParam(surfaceParams.projectName) || "Project";
+  const sessionTitle = stringParam(surfaceParams.sessionTitle) || "session";
+  return (
+    <div className="lens-project-coding-header-controls">
+      <span className="lens-project-coding-kicker">{projectName}</span>
+      <span className="lens-project-coding-session lens-project-coding-truncate">
+        {sessionTitle}
+      </span>
+    </div>
+  );
 }
 
 function errorMessage(error: unknown, fallback: string): string {

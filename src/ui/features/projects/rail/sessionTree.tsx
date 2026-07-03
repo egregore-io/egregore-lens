@@ -11,6 +11,7 @@ import {
   ContextMenuTrigger,
   Button,
   IconButton,
+  Spinner,
 } from "@/ui/design/primitives";
 import {
   Archive,
@@ -21,7 +22,6 @@ import {
   FolderPlus,
   GitBranch,
   Keyboard,
-  Loader2,
   Pencil,
   Pin,
   PinOff,
@@ -473,7 +473,7 @@ export function SessionRow({
             title={`${session.title} · ${providerLabel}`}
             className="lens-rail-session-open"
           >
-            {isRunning && <Loader2 className="lens-rail-icon-xs lens-projects-spin lens-rail-running u-shrink-0" />}
+            {isRunning && <Spinner size="sm" className="lens-rail-icon-xs lens-projects-spin lens-rail-running u-shrink-0" />}
             {session.provider ? (
               <ProviderLogo
                 providerKey={session.provider}
@@ -546,7 +546,7 @@ export function SessionRow({
               </IconButton>
             )}
             {generatingName ? (
-              <Loader2 className="lens-rail-icon-xs lens-projects-spin lens-rail-running" />
+              <Spinner size="sm" className="lens-rail-icon-xs lens-projects-spin lens-rail-running" />
             ) : (
               <span
                 className={`lens-rail-meta lens-rail-row-time u-truncate ${
@@ -580,7 +580,7 @@ export function SessionRow({
                 data-visible={deleting ? "true" : "false"}
               >
                 {deleting ? (
-                  <Loader2 className="lens-rail-icon-xs lens-projects-spin" />
+                  <Spinner size="sm" className="lens-rail-icon-xs lens-projects-spin" />
                 ) : onArchive ? (
                   <Archive className="lens-rail-icon-xs" />
                 ) : (
@@ -758,7 +758,7 @@ export function SessionRow({
             }}
           >
             {deleting ? (
-              <Loader2 className="lens-rail-icon lens-projects-spin" />
+              <Spinner className="lens-rail-icon lens-projects-spin" />
             ) : (
               <Trash2 className="lens-rail-icon" />
             )}

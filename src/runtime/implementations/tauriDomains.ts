@@ -55,6 +55,9 @@ export interface SessionMeta {
   total_input_tokens?: number | null;
   total_output_tokens?: number | null;
   total_tokens?: number | null;
+  last_input_tokens?: number | null;
+  last_output_tokens?: number | null;
+  last_total_tokens?: number | null;
   parent_id?: string | null;
   branch_id?: string | null;
   parent_branch_id?: string | null;
@@ -399,7 +402,7 @@ export async function listSessions(
 ): Promise<SessionListResult> {
   try {
     return await withTimeout(
-      invokeBackend<SessionListResult>("list_sessions", {}),
+      invokeBackend<SessionListResult>("sessions.list_sessions", {}),
       3000,
       "list_sessions",
     );
@@ -412,7 +415,7 @@ export async function listSessions(
 export async function getSessionDetails(
   session_id?: string | null,
 ): Promise<SessionDetailsResult> {
-  return invokeBackend<SessionDetailsResult>("get_session_details", {
+  return invokeBackend<SessionDetailsResult>("sessions.get_session_details", {
     session_id: session_id ?? null,
   });
 }
@@ -421,7 +424,7 @@ export async function saveSession(
   title?: string,
   session_id?: string | null,
 ): Promise<SaveSessionResult> {
-  return invokeBackend<SaveSessionResult>("save_session", {
+  return invokeBackend<SaveSessionResult>("sessions.save_session", {
     title: title ?? null,
     session_id: session_id ?? null,
   });
@@ -432,7 +435,7 @@ export async function loadSession(
   navigation_epoch?: number,
   navigation_client_id?: string,
 ): Promise<InitResult> {
-  return invokeBackend<InitResult>("load_session", {
+  return invokeBackend<InitResult>("sessions.load_session", {
     session_id,
     navigation_epoch: navigation_epoch ?? null,
     navigation_client_id: navigation_client_id ?? null,
@@ -443,7 +446,7 @@ export async function clearCurrentSession(
   navigation_epoch?: number,
   navigation_client_id?: string,
 ): Promise<InitResult> {
-  return invokeBackend<InitResult>("clear_current_session", {
+  return invokeBackend<InitResult>("sessions.clear_current_session", {
     navigation_epoch: navigation_epoch ?? null,
     navigation_client_id: navigation_client_id ?? null,
   });
@@ -458,7 +461,7 @@ export async function newSession(
   profile_id?: string | null,
   bindAsCurrent: boolean = true,
 ): Promise<InitResult> {
-  return invokeBackend<InitResult>("new_session", {
+  return invokeBackend<InitResult>("sessions.new_session", {
     provider,
     scaffolds,
     navigation_epoch: navigation_epoch ?? null,
@@ -480,7 +483,7 @@ export async function reserveBranchSession(options: {
   target_branch_id?: string | null;
   fork_ref?: Record<string, unknown> | null;
 }): Promise<SessionMeta> {
-  return invokeBackend<SessionMeta>("reserve_branch_session", {
+  return invokeBackend<SessionMeta>("sessions.reserve_branch_session", {
     branch_session_id: options.branch_session_id,
     parent_session_id: options.parent_session_id ?? null,
     title: options.title ?? null,
@@ -494,26 +497,26 @@ export async function reserveBranchSession(options: {
 }
 
 export async function renameSession(session_id: string, title: string): Promise<SessionMeta> {
-  return invokeBackend<SessionMeta>("rename_session", { session_id, title });
+  return invokeBackend<SessionMeta>("sessions.rename_session", { session_id, title });
 }
 
 export async function generateSessionTitle(session_id: string): Promise<SessionMeta> {
-  return invokeBackend<SessionMeta>("generate_session_title", { session_id });
+  return invokeBackend<SessionMeta>("sessions.generate_session_title", { session_id });
 }
 
 export async function archiveSession(
   session_id: string,
   archived = true,
 ): Promise<SessionMeta> {
-  return invokeBackend<SessionMeta>("archive_session", { session_id, archived });
+  return invokeBackend<SessionMeta>("sessions.archive_session", { session_id, archived });
 }
 
 export async function listProjects(): Promise<ProjectListResult> {
   try {
     return await withTimeout(
-      invokeBackend<ProjectListResult>("list_projects", {}),
+      invokeBackend<ProjectListResult>("projects.list_projects", {}),
       3000,
-      "list_projects",
+      "projects.list_projects",
     );
   } catch {
     return devJsonFallback<ProjectListResult>("/__lens/projects");
@@ -521,18 +524,18 @@ export async function listProjects(): Promise<ProjectListResult> {
 }
 
 export async function createProject(name: string): Promise<ProjectMeta> {
-  return invokeBackend<ProjectMeta>("create_project", { name });
+  return invokeBackend<ProjectMeta>("projects.create_project", { name });
 }
 
 export async function getProject(project_id: string): Promise<ProjectDetail> {
-  return invokeBackend<ProjectDetail>("get_project", { project_id });
+  return invokeBackend<ProjectDetail>("projects.get_project", { project_id });
 }
 
 export async function listProjectDocs(
   project_id: string,
   kind: string,
 ): Promise<ProjectDocsListResult> {
-  return invokeBackend<ProjectDocsListResult>("project_docs_list", {
+  return invokeBackend<ProjectDocsListResult>("projects.project_docs_list", {
     project_id,
     kind,
   });
@@ -543,7 +546,7 @@ export async function readProjectDoc(
   kind: string,
   slug: string,
 ): Promise<ProjectDoc> {
-  return invokeBackend<ProjectDoc>("project_doc_read", {
+  return invokeBackend<ProjectDoc>("projects.project_doc_read", {
     project_id,
     kind,
     slug,
@@ -561,7 +564,7 @@ export async function writeProjectDoc(
     profile_id?: string | null;
   } = {},
 ): Promise<ProjectDoc> {
-  return invokeBackend<ProjectDoc>("project_doc_write", {
+  return invokeBackend<ProjectDoc>("projects.project_doc_write", {
     project_id,
     kind,
     slug,
@@ -577,7 +580,7 @@ export async function promoteProjectDoc(
   slug: string,
   target_kind = "reports",
 ): Promise<ProjectDoc> {
-  return invokeBackend<ProjectDoc>("project_doc_promote", {
+  return invokeBackend<ProjectDoc>("projects.project_doc_promote", {
     project_id,
     slug,
     target_kind,
@@ -585,14 +588,14 @@ export async function promoteProjectDoc(
 }
 
 export async function indexProjectDocs(project_id: string): Promise<ProjectDocIndexResult> {
-  return invokeBackend<ProjectDocIndexResult>("project_doc_index", { project_id });
+  return invokeBackend<ProjectDocIndexResult>("projects.project_doc_index", { project_id });
 }
 
 export async function readProjectDashboardLayout(
   project_id: string,
 ): Promise<ProjectDashboardLayoutResult> {
   return invokeBackend<ProjectDashboardLayoutResult>(
-    "project_dashboard_layout_read",
+    "projects.project_dashboard_layout_read",
     { project_id },
   );
 }
@@ -602,7 +605,7 @@ export async function writeProjectDashboardLayout(
   content: Record<string, unknown>,
 ): Promise<ProjectDashboardLayoutResult> {
   return invokeBackend<ProjectDashboardLayoutResult>(
-    "project_dashboard_layout_write",
+    "projects.project_dashboard_layout_write",
     { project_id, content },
   );
 }
@@ -615,7 +618,7 @@ export interface ProjectWorkspaceResult {
 export async function openProjectWorkspaceFolder(
   project_id: string,
 ): Promise<ProjectWorkspaceResult> {
-  return invokeBackend<ProjectWorkspaceResult>("open_project_workspace", {
+  return invokeBackend<ProjectWorkspaceResult>("projects.open_project_workspace", {
     project_id,
   });
 }
@@ -627,7 +630,7 @@ export async function projectGitChanges(input: {
   file_path?: string | null;
   session_id?: string | null;
 }): Promise<ProjectGitChangesResult> {
-  return invokeBackend<ProjectGitChangesResult>("project_git_changes", {
+  return invokeBackend<ProjectGitChangesResult>("projects.project_git_changes", {
     project_id: input.project_id ?? null,
     resource_id: input.resource_id ?? null,
     repo_path: input.repo_path,
@@ -639,7 +642,7 @@ export async function projectGitChanges(input: {
 export async function projectStatusDigest(
   project_id: string,
 ): Promise<ProjectStatusDigestResult> {
-  return invokeBackend<ProjectStatusDigestResult>("project_status_digest", {
+  return invokeBackend<ProjectStatusDigestResult>("projects.project_status_digest", {
     project_id,
   });
 }
@@ -647,7 +650,7 @@ export async function projectStatusDigest(
 export async function ensureProjectConciergeSession(
   project_id: string,
 ): Promise<SessionMeta> {
-  return invokeBackend<SessionMeta>("ensure_project_concierge_session", {
+  return invokeBackend<SessionMeta>("projects.ensure_project_concierge_session", {
     project_id,
   });
 }
@@ -657,7 +660,7 @@ export async function getProjectPlanComments(
   kind: string,
   slug: string,
 ): Promise<ProjectPlanCommentsResult> {
-  return invokeBackend<ProjectPlanCommentsResult>("plan_comments_get", {
+  return invokeBackend<ProjectPlanCommentsResult>("projects.plan_comments_get", {
     project_id,
     kind,
     slug,
@@ -678,7 +681,7 @@ export async function addProjectPlanComment(
     session_id?: string | null;
   },
 ): Promise<ProjectPlanCommentsResult> {
-  return invokeBackend<ProjectPlanCommentsResult>("plan_comments_add", {
+  return invokeBackend<ProjectPlanCommentsResult>("projects.plan_comments_add", {
     project_id,
     kind,
     slug,
@@ -704,7 +707,7 @@ export async function replyProjectPlanComment(
     session_id?: string | null;
   },
 ): Promise<ProjectPlanCommentsResult> {
-  return invokeBackend<ProjectPlanCommentsResult>("plan_comments_reply", {
+  return invokeBackend<ProjectPlanCommentsResult>("projects.plan_comments_reply", {
     project_id,
     kind,
     slug,
@@ -724,7 +727,7 @@ export async function resolveProjectPlanComment(
   resolved = true,
   round?: number | null,
 ): Promise<ProjectPlanCommentsResult> {
-  return invokeBackend<ProjectPlanCommentsResult>("plan_comments_resolve", {
+  return invokeBackend<ProjectPlanCommentsResult>("projects.plan_comments_resolve", {
     project_id,
     kind,
     slug,
@@ -735,24 +738,24 @@ export async function resolveProjectPlanComment(
 }
 
 export async function listActionItems(): Promise<ActionItemsListResult> {
-  return invokeBackend<ActionItemsListResult>("action_items_list", {});
+  return invokeBackend<ActionItemsListResult>("projects.action_items_list", {});
 }
 
 export async function createActionItem(
   item: PersistedActionItem,
 ): Promise<PersistedActionItem> {
-  return invokeBackend<PersistedActionItem>("action_item_create", { item });
+  return invokeBackend<PersistedActionItem>("projects.action_item_create", { item });
 }
 
 export async function updateActionItem(
   id: string,
   patch: Partial<PersistedActionItem>,
 ): Promise<PersistedActionItem> {
-  return invokeBackend<PersistedActionItem>("action_item_update", { id, patch });
+  return invokeBackend<PersistedActionItem>("projects.action_item_update", { id, patch });
 }
 
 export async function deleteActionItem(id: string): Promise<boolean> {
-  return invokeBackend<boolean>("action_item_delete", { id });
+  return invokeBackend<boolean>("projects.action_item_delete", { id });
 }
 
 export async function updateProject(
@@ -774,14 +777,14 @@ export async function updateProject(
     >
   >,
 ): Promise<Project> {
-  return invokeBackend<Project>("update_project", { project_id, ...patch });
+  return invokeBackend<Project>("projects.update_project", { project_id, ...patch });
 }
 
 export async function addProjectResource(
   project_id: string,
   input: Omit<ProjectResource, "id" | "project_id" | "created_at" | "updated_at">,
 ): Promise<ProjectResource> {
-  return invokeBackend<ProjectResource>("add_project_resource", { project_id, ...input });
+  return invokeBackend<ProjectResource>("projects.add_project_resource", { project_id, ...input });
 }
 
 export async function updateProjectResource(
@@ -790,21 +793,21 @@ export async function updateProjectResource(
     Omit<ProjectResource, "id" | "project_id" | "created_at" | "updated_at">
   >,
 ): Promise<ProjectResource> {
-  return invokeBackend<ProjectResource>("update_project_resource", {
+  return invokeBackend<ProjectResource>("projects.update_project_resource", {
     resource_id,
     ...patch,
   });
 }
 
 export async function removeProjectResource(resource_id: string): Promise<boolean> {
-  return invokeBackend<boolean>("remove_project_resource", { resource_id });
+  return invokeBackend<boolean>("projects.remove_project_resource", { resource_id });
 }
 
 export async function setSessionProject(
   session_id: string,
   options: { project_id?: string | null; project_name?: string | null },
 ): Promise<SessionMeta> {
-  return invokeBackend<SessionMeta>("set_session_project", {
+  return invokeBackend<SessionMeta>("projects.set_session_project", {
     session_id,
     project_id: options.project_id ?? null,
     project_name: options.project_name ?? null,
@@ -812,7 +815,7 @@ export async function setSessionProject(
 }
 
 export async function deleteSession(session_id: string): Promise<boolean> {
-  return invokeBackend<boolean>("delete_session", { session_id });
+  return invokeBackend<boolean>("sessions.delete_session", { session_id });
 }
 
 // ----- Scaffold config (Settings panel) ------------------------------------
@@ -851,13 +854,13 @@ export interface AgentSettingsResult {
 }
 
 export async function getAgentSettings(): Promise<AgentSettingsResult> {
-  return invokeBackend<AgentSettingsResult>("get_agent_settings", {});
+  return invokeBackend<AgentSettingsResult>("scaffolds.get_agent_settings", {});
 }
 
 export async function updateAgentSettings(
   updates: Record<string, unknown>,
 ): Promise<AgentSettingsResult> {
-  return invokeBackend<AgentSettingsResult>("update_agent_settings", { updates });
+  return invokeBackend<AgentSettingsResult>("scaffolds.update_agent_settings", { updates });
 }
 
 export interface ScaffoldSchema {
@@ -923,37 +926,37 @@ export interface ScaffoldProfileBundleInput {
 }
 
 export async function getScaffoldSchemas(): Promise<ScaffoldSchemasResult> {
-  return invokeBackend<ScaffoldSchemasResult>("get_scaffold_schemas", {});
+  return invokeBackend<ScaffoldSchemasResult>("scaffolds.get_scaffold_schemas", {});
 }
 
 export async function getScaffoldConfigs(): Promise<ScaffoldConfigsResult> {
-  return invokeBackend<ScaffoldConfigsResult>("get_scaffold_configs", {});
+  return invokeBackend<ScaffoldConfigsResult>("scaffolds.get_scaffold_configs", {});
 }
 
 export async function updateScaffoldConfigs(
   configs: Record<string, Record<string, unknown>>,
 ): Promise<InitResult> {
-  return invokeBackend<InitResult>("update_scaffold_configs", { configs });
+  return invokeBackend<InitResult>("scaffolds.update_scaffold_configs", { configs });
 }
 
 export async function listScaffoldProfiles(): Promise<ScaffoldProfileListResult> {
-  return invokeBackend<ScaffoldProfileListResult>("list_scaffold_profiles", {});
+  return invokeBackend<ScaffoldProfileListResult>("scaffolds.list_scaffold_profiles", {});
 }
 
 export async function getActiveScaffoldProfile(): Promise<ActiveScaffoldProfileResult> {
-  return invokeBackend<ActiveScaffoldProfileResult>("get_active_scaffold_profile", {});
+  return invokeBackend<ActiveScaffoldProfileResult>("scaffolds.get_active_scaffold_profile", {});
 }
 
 export async function getScaffoldProfile(
   profile_id: string,
 ): Promise<ScaffoldProfileBundle> {
-  return invokeBackend<ScaffoldProfileBundle>("get_scaffold_profile", { profile_id });
+  return invokeBackend<ScaffoldProfileBundle>("scaffolds.get_scaffold_profile", { profile_id });
 }
 
 export async function saveScaffoldProfileBundle(
   bundle: ScaffoldProfileBundleInput,
 ): Promise<ScaffoldProfileMeta> {
-  return invokeBackend<ScaffoldProfileMeta>("save_scaffold_profile_bundle", {
+  return invokeBackend<ScaffoldProfileMeta>("scaffolds.save_scaffold_profile_bundle", {
     name: bundle.name,
     scaffolds: bundle.scaffolds,
     scaffold_configs: bundle.scaffold_configs,
@@ -964,7 +967,7 @@ export async function saveScaffoldProfileBundle(
 }
 
 export async function deleteScaffoldProfile(profile_id: string): Promise<boolean> {
-  return invokeBackend<boolean>("delete_scaffold_profile", { profile_id });
+  return invokeBackend<boolean>("scaffolds.delete_scaffold_profile", { profile_id });
 }
 
 export async function saveCurrentScaffoldProfileBundle(
@@ -984,7 +987,7 @@ export async function saveCurrentScaffoldProfileBundle(
 }
 
 export async function applyScaffoldProfile(profile_id: string): Promise<InitResult> {
-  return invokeBackend<InitResult>("apply_scaffold_profile", { profile_id });
+  return invokeBackend<InitResult>("scaffolds.apply_scaffold_profile", { profile_id });
 }
 
 // ----- Instructions panel --------------------------------------------------
@@ -999,11 +1002,11 @@ export interface InstructionsResult {
 }
 
 export async function getInstructions(): Promise<InstructionsResult> {
-  return invokeBackend<InstructionsResult>("get_instructions", {});
+  return invokeBackend<InstructionsResult>("scaffolds.get_instructions", {});
 }
 
 export async function updateInstructions(content: string): Promise<InstructionsResult> {
-  return invokeBackend<InstructionsResult>("update_instructions", { content });
+  return invokeBackend<InstructionsResult>("scaffolds.update_instructions", { content });
 }
 
 // ----- Profiles ------------------------------------------------------------
@@ -1165,15 +1168,15 @@ export type AgentDefinitionInput = Omit<
 };
 
 export async function listAgents(): Promise<AgentListResult> {
-  return invokeBackend<AgentListResult>("list_agents", {});
+  return invokeBackend<AgentListResult>("agents.list_agents", {});
 }
 
 export async function getAgent(agent_id: string): Promise<AgentDefinition> {
-  return invokeBackend<AgentDefinition>("get_agent", { agent_id });
+  return invokeBackend<AgentDefinition>("agents.get_agent", { agent_id });
 }
 
 export async function saveAgent(agent: AgentDefinitionInput): Promise<AgentMeta> {
-  return invokeBackend<AgentMeta>("save_agent", {
+  return invokeBackend<AgentMeta>("agents.save_agent", {
     id: agent.id ?? null,
     name: agent.name,
     short_code: agent.short_code,
@@ -1189,14 +1192,14 @@ export async function saveAgent(agent: AgentDefinitionInput): Promise<AgentMeta>
 }
 
 export async function deleteAgent(agent_id: string): Promise<boolean> {
-  return invokeBackend<boolean>("delete_agent", { agent_id });
+  return invokeBackend<boolean>("agents.delete_agent", { agent_id });
 }
 
 export async function resolveAgent(
   agent_id?: string | null,
   draft?: Partial<AgentDefinition> | null,
 ): Promise<AgentResolvedRuntime> {
-  return invokeBackend<AgentResolvedRuntime>("resolve_agent", {
+  return invokeBackend<AgentResolvedRuntime>("agents.resolve_agent", {
     agent_id: agent_id ?? null,
     draft: draft ?? null,
   });
@@ -1205,7 +1208,7 @@ export async function resolveAgent(
 export async function listProfiles(): Promise<ProfileListResult> {
   try {
     return await withTimeout(
-      invokeBackend<ProfileListResult>("list_profiles", {}),
+      invokeBackend<ProfileListResult>("profile.list", {}),
       PROFILE_COMMAND_TIMEOUT_MS,
       "list_profiles",
     );
@@ -1219,7 +1222,7 @@ export async function getProfileManagerSnapshot(): Promise<ProfileManagerSnapsho
   try {
     return await withTimeout(
       invokeBackend<ProfileManagerSnapshotResult>(
-        "get_profile_manager_snapshot",
+        "profile.get_profile_manager_snapshot",
         {},
       ),
       PROFILE_COMMAND_TIMEOUT_MS,
@@ -1244,11 +1247,11 @@ export async function getProfileManagerSnapshot(): Promise<ProfileManagerSnapsho
 }
 
 export async function saveProfile(name: string, profile_id?: string): Promise<ProfileMeta> {
-  return invokeBackend<ProfileMeta>("save_profile", { name, profile_id: profile_id ?? null });
+  return invokeBackend<ProfileMeta>("profile.save_profile", { name, profile_id: profile_id ?? null });
 }
 
 export async function saveProfileBundle(bundle: ProfileBundleInput): Promise<ProfileMeta> {
-  return invokeBackend<ProfileMeta>("save_profile_bundle", {
+  return invokeBackend<ProfileMeta>("profile.save_profile_bundle", {
     name: bundle.name,
     provider: bundle.provider,
     scaffold_profile_id: bundle.scaffold_profile_id ?? null,
@@ -1263,7 +1266,7 @@ export async function saveProfileBundle(bundle: ProfileBundleInput): Promise<Pro
 }
 
 export async function saveCurrentProfileBundle(bundle: ProfileBundleInput): Promise<ActiveProfileResult> {
-  return invokeBackend<ActiveProfileResult>("save_current_profile_bundle", {
+  return invokeBackend<ActiveProfileResult>("profile.save_current_profile_bundle", {
     name: bundle.name,
     provider: bundle.provider,
     scaffold_profile_id: bundle.scaffold_profile_id ?? null,
@@ -1280,7 +1283,7 @@ export async function saveCurrentProfileBundle(bundle: ProfileBundleInput): Prom
 export async function getProfile(profile_id: string): Promise<ProfileBundle> {
   try {
     return await withTimeout(
-      invokeBackend<ProfileBundle>("get_profile", { profile_id }),
+      invokeBackend<ProfileBundle>("profile.get", { profile_id }),
       PROFILE_COMMAND_TIMEOUT_MS,
       "get_profile",
     );
@@ -1295,7 +1298,7 @@ export async function getProfile(profile_id: string): Promise<ProfileBundle> {
 export async function getActiveProfile(): Promise<ActiveProfileResult> {
   try {
     return await withTimeout(
-      invokeBackend<ActiveProfileResult>("get_active_profile", {}),
+      invokeBackend<ActiveProfileResult>("profile.get_active_profile", {}),
       PROFILE_COMMAND_TIMEOUT_MS,
       "get_active_profile",
     );
@@ -1311,7 +1314,7 @@ export async function applyProfile(
 ): Promise<InitResult> {
   try {
     return await withTimeout(
-      invokeBackend<InitResult>("apply_profile", {
+      invokeBackend<InitResult>("profile.apply_profile", {
         profile_id,
         session_id: session_id ?? null,
       }),
@@ -1328,11 +1331,11 @@ export async function applyProfile(
 }
 
 export async function renameProfile(profile_id: string, name: string): Promise<ProfileMeta> {
-  return invokeBackend<ProfileMeta>("rename_profile", { profile_id, name });
+  return invokeBackend<ProfileMeta>("profile.rename", { profile_id, name });
 }
 
 export async function deleteProfile(profile_id: string): Promise<boolean> {
-  return invokeBackend<boolean>("delete_profile", { profile_id });
+  return invokeBackend<boolean>("profile.delete_profile", { profile_id });
 }
 
 export interface UsageBucket {
@@ -1362,7 +1365,7 @@ export interface UsageResult {
 export async function getSubscriptionUsage(
   providerId?: string | null,
 ): Promise<UsageResult> {
-  return invokeBackend<UsageResult>("get_subscription_usage", {
+  return invokeBackend<UsageResult>("usage.get_subscription_usage", {
     provider_id: providerId ?? null,
   });
 }
@@ -1388,18 +1391,18 @@ export type ThemeListResult = {
 };
 
 export async function listThemes(): Promise<ThemeListResult> {
-  return invokeBackend<ThemeListResult>("list_themes", {});
+  return invokeBackend<ThemeListResult>("themes.discover", {});
 }
 
 export async function readThemeCss(themeId: string): Promise<string> {
-  const result = await invokeBackend<{ css: string }>("read_theme_css", {
+  const result = await invokeBackend<{ css: string }>("themes.read_css", {
     asset_id: themeId,
   });
   return result.css;
 }
 
 export async function readSnippetCss(snippetId: string): Promise<string> {
-  const result = await invokeBackend<{ css: string }>("read_snippet_css", {
+  const result = await invokeBackend<{ css: string }>("themes.read_snippet", {
     asset_id: snippetId,
   });
   return result.css;
@@ -1407,7 +1410,7 @@ export async function readSnippetCss(snippetId: string): Promise<string> {
 
 export async function openThemesFolder(): Promise<string> {
   const result = await invokeBackend<{ path: string }>(
-    "open_themes_folder",
+    "themes.open_folder",
     {},
   );
   return result.path;

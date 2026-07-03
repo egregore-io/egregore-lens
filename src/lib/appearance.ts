@@ -74,7 +74,7 @@ type AppearanceTheme = {
 
 const STORAGE_KEY = "lens.appearance.v1";
 const BUNDLED_UI_FONT =
-  'Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif';
+  '"Google Sans Flex", "Google Sans Text", "Google Sans", Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif';
 const GOOGLE_SANS_FLEX_CHAT_FONT =
   '"Google Sans Flex", "Google Sans Text", "Google Sans", Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif';
 const PRE_PARALLAX_UI_FONT =

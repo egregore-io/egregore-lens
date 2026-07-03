@@ -8,7 +8,6 @@ export type LensChatHistoryProps = {
   surfaceId?: string;
   bottomOcclusionPx?: number;
   className?: string;
-  showComposer?: boolean;
   topOcclusionPx?: number;
   assistantMarkdownComponents?: AssistantMarkdownComponents;
   assistantMarkdownTransform?: (content: string) => string;
@@ -20,7 +19,6 @@ export function LensChatHistory({
   bottomOcclusionPx,
   className,
   contract,
-  showComposer = true,
   surfaceId,
   topOcclusionPx,
 }: LensChatHistoryProps) {
@@ -31,7 +29,6 @@ export function LensChatHistory({
       assistantMarkdownTransform={assistantMarkdownTransform}
       bottomOcclusionPx={bottomOcclusionPx}
       className={className}
-      showComposer={showComposer}
       topOcclusionPx={topOcclusionPx}
       viewModel={viewModel}
     />

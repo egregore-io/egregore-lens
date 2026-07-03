@@ -14,7 +14,6 @@ import {
   Textarea,
 } from "@/ui/design/primitives";
 import type { ProjectMeta } from "@/ui/extensions/host";
-import { hideActionBoardDetail } from "./actionBoardStore";
 import {
   EXECUTION_LABEL,
   OWNER_LABEL,
@@ -33,6 +32,7 @@ export function ActionDetail({
   dirty,
   draft,
   onChange,
+  onClose,
   onDelete,
   onSave,
   projectNameById,
@@ -42,6 +42,7 @@ export function ActionDetail({
   dirty: boolean;
   draft: DraftAction;
   onChange: (patch: Partial<DraftAction>) => void;
+  onClose: () => void;
   onDelete: () => void;
   onSave: () => void;
   projectNameById: Map<string, string>;
@@ -65,7 +66,7 @@ export function ActionDetail({
               title="Close action detail"
               variant="ghost"
               size="icon"
-              onClick={hideActionBoardDetail}
+              onClick={onClose}
             >
               <ArrowLeft className="lens-board-rail-heading-glyph" />
             </IconButton>

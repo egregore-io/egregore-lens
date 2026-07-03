@@ -3,7 +3,20 @@ import { readFileSync } from "node:fs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const chatPortState = vi.hoisted(() => ({
+  activeSessionMeta: null as {
+    id: string;
+    title: string;
+    provider: string;
+    scaffolds: string[];
+    created_at: number;
+    updated_at: number;
+    total_input_tokens?: number | null;
+    total_output_tokens?: number | null;
+    total_tokens?: number | null;
+    is_current: boolean;
+  } | null,
   sessionId: null as string | null,
+  snapshot: null as { usage?: { loaded?: number | null; total?: number | null } } | null,
 }));
 
 vi.mock("@/stores/session/sessions", () => ({
@@ -16,7 +29,7 @@ vi.mock("@/stores/session/sessions", () => ({
         scaffolds: [],
       },
     },
-    activeSessionMeta: null,
+    activeSessionMeta: chatPortState.activeSessionMeta,
     auxLaneState: {},
     bootError: null,
     chatHydrationStatus: "idle",
@@ -26,7 +39,7 @@ vi.mock("@/stores/session/sessions", () => ({
     ready: true,
     selectSession: vi.fn(),
     sessionId: chatPortState.sessionId,
-    snapshot: null,
+    snapshot: chatPortState.snapshot,
   }),
 }));
 
@@ -63,7 +76,9 @@ import { ChatSurface } from "./ChatSurface";
 
 describe("ChatSurface", () => {
   beforeEach(() => {
+    chatPortState.activeSessionMeta = null;
     chatPortState.sessionId = null;
+    chatPortState.snapshot = null;
   });
 
   it("renders a decorative sigil watermark behind the chat pane", () => {
@@ -107,5 +122,29 @@ describe("ChatSurface", () => {
 
     expect(html).not.toContain("lens-chat-shell-watermark");
     expect(html).toContain("lens-chat-shell-history");
+  });
+
+  it("falls back to lifetime tokens when the current context estimate is not loaded yet", () => {
+    chatPortState.sessionId = "session-1";
+    chatPortState.activeSessionMeta = {
+      id: "session-1",
+      title: "Token session",
+      provider: "opencode:claude-haiku-4-5",
+      scaffolds: [],
+      created_at: 0,
+      updated_at: 0,
+      total_input_tokens: 1200,
+      total_output_tokens: 300,
+      total_tokens: 1500,
+      is_current: true,
+    };
+
+    const html = renderToStaticMarkup(<ChatSurface />);
+
+    expect(html).toContain("tokens 1.50k");
+    expect(html).toContain(
+      "Current context: not loaded; showing lifetime session total (1,500 tokens)",
+    );
+    expect(html).not.toContain("tokens —");
   });
 });

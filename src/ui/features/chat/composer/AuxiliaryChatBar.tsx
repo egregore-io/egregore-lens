@@ -4,21 +4,24 @@ import {
   ChevronRight,
   FileText,
   Forward,
-  Loader2,
   MoreHorizontal,
   Square,
   Terminal,
   Trash2,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { formatDuration } from "@/ui/design/utils/duration";
 import {
   Button,
   IconButton,
+  Spinner,
 } from "@/ui/design/primitives";
 import { PretextText } from "@/ui/components/PretextText";
 import type { FileBlock, FileManagerState, ToolCallChip } from "@/lib/types";
 import { useChatPort } from "@/stores/session/sessions";
+import { useChatContract } from "../chatContractContext";
 import { useScaffoldPort } from "@/stores/ai/scaffolds";
+import { fireUserAction } from "@/stores/userActions";
 import type { PendingMessage } from "@/ports";
 import {
   respondToControlRequest,
@@ -45,7 +48,25 @@ interface AuxiliaryChatBarProps {
   onToggleTranscript?: () => void;
 }
 
-export function AuxiliaryChatBar({
+export function AuxiliaryChatBar(props: AuxiliaryChatBarProps) {
+  // The strips are SESSION-runtime affordances. The contract decides whether
+  // this conversation has them (queue addOn available = session-backed).
+  // Non-session panels (nexus threads) get the frame + children only, and
+  // the session hooks are NEVER CALLED for a conversation the session store
+  // does not own (the inner component holds every session hook).
+  const contract = useChatContract();
+  const sessionBacked = contract.addOns.queue.available;
+  if (!sessionBacked) {
+    return (
+      <div className={cn("lens-composer-auxbar", props.className)}>
+        {props.children}
+      </div>
+    );
+  }
+  return <SessionAuxiliaryChatBar {...props} />;
+}
+
+function SessionAuxiliaryChatBar({
   children,
   className,
   forceVisible = false,
@@ -301,7 +322,19 @@ function ControlRequestRow({
                   fmt.tone === "danger" && "lens-composer-auxbar-control-btn-danger",
                 )}
                 onClick={() => {
-                  void respondToControlRequest(runtime, entry, action).catch(() => {});
+                  fireUserAction(
+                    () => respondToControlRequest(runtime, entry, action),
+                    {
+                      area: "control",
+                      action: "respond",
+                      details: {
+                        controlAction: action,
+                        requestId: entry.requestId,
+                        sessionId: entry.sessionId,
+                      },
+                      message: `Could not answer control request (${fmt.label}).`,
+                    },
+                  );
                 }}
               >
                 {fmt.label}
@@ -378,7 +411,7 @@ function getPrimaryState({
       label: command,
       meta:
         runningTerminals.length === 1
-          ? `running for ${formatElapsed(elapsed)}`
+          ? `running for ${formatDuration(elapsed)}`
           : `${runningTerminals.length} terminals`,
       title: command,
     };
@@ -387,7 +420,7 @@ function getPrimaryState({
   if (showWorkingState && inFlight) {
     return {
       kind: "working",
-      label: `Working for ${formatElapsed(elapsed)}`,
+      label: `Working for ${formatDuration(elapsed)}`,
       meta: "agent active",
     };
   }
@@ -419,7 +452,7 @@ function AuxIcon({ state }: { state: PrimaryKind }) {
   if (state === "queued") return <Forward className={cls} />;
   if (state === "terminal") return <Terminal className={cls} />;
   if (state === "changes" || state === "files") return <FileText className={cls} />;
-  if (state === "working") return <Loader2 className={cn(cls, "lens-composer-spin")} />;
+  if (state === "working") return <Spinner className={cn(cls, "lens-composer-spin")} />;
   return <ChevronRight className={cls} />;
 }
 
@@ -445,7 +478,7 @@ function AuxDetails({
               className="lens-composer-auxbar-terminal u-row"
               title={terminalLabel(terminal)}
             >
-              <Loader2 className="lens-composer-icon-sm lens-composer-muted lens-composer-spin u-shrink-0" />
+              <Spinner size="sm" className="lens-composer-icon-sm lens-composer-muted lens-composer-spin u-shrink-0" />
               <span className="u-truncate">{terminalLabel(terminal)}</span>
             </div>
           ))}
@@ -585,10 +618,4 @@ function useElapsed(running: boolean): number {
 
   if (start == null) return 0;
   return Math.floor((now - start) / 1000);
-}
-
-function formatElapsed(seconds: number): string {
-  const m = Math.floor(seconds / 60);
-  const s = seconds % 60;
-  return `${m}m ${s}s`;
 }

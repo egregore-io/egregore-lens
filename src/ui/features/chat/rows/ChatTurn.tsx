@@ -1,4 +1,4 @@
-import { memo, useEffect, useState, type ReactNode } from "react";
+import { memo, useState, type ReactNode } from "react";
 import { Check, Copy, Loader2, Pencil, Undo2 } from "lucide-react";
 import { IconButton } from "@/ui/design/primitives";
 import type { ChatKind, ChatRenderKind, ChatXmlKind } from "@/lib/types";
@@ -10,6 +10,11 @@ import {
   AssistantMarkdown,
   type AssistantMarkdownComponents,
 } from "../rendering/xmlRenderers";
+import {
+  ChatImageThumbnail,
+  isRenderableImageUrl,
+  type ChatImageThumbnailRef,
+} from "@/ui/features/chat/attachments/ChatImageThumbnail";
 import "./rows.css";
 
 // User turns render as right-aligned filled bubbles; assistant turns
@@ -237,13 +242,9 @@ function UserBubble({
   );
 }
 
-type ChatImageMediaRef = {
+type ChatImageMediaRef = ChatImageThumbnailRef & {
   id?: string;
   componentId?: string;
-  label: string;
-  localPath?: string;
-  mimeType?: string | null;
-  src?: string;
 };
 
 function UserMediaGrid({ mediaRefs }: { mediaRefs: ChatImageMediaRef[] }) {
@@ -254,58 +255,13 @@ function UserMediaGrid({ mediaRefs }: { mediaRefs: ChatImageMediaRef[] }) {
           className="lens-chat-user-media-card"
           key={ref.id ?? ref.componentId ?? ref.src ?? ref.localPath ?? index}
         >
-          <UserMediaThumbnail refItem={ref} />
+          <ChatImageThumbnail image={ref} />
           <figcaption className="lens-chat-user-media-label">
             {ref.label}
           </figcaption>
         </figure>
       ))}
     </div>
-  );
-}
-
-function UserMediaThumbnail({ refItem }: { refItem: ChatImageMediaRef }) {
-  const [src, setSrc] = useState(refItem.src ?? null);
-  useEffect(() => {
-    setSrc(refItem.src ?? null);
-    if (refItem.src || !refItem.localPath) return;
-    const bridge = typeof window !== "undefined" ? window.lensElectron : undefined;
-    let cancelled = false;
-    const fallback = () => {
-      if (!cancelled) setSrc(localImageUrl(refItem.localPath!));
-    };
-    if (!bridge?.readImageDataUrl) {
-      fallback();
-      return () => {
-        cancelled = true;
-      };
-    }
-    bridge
-      .readImageDataUrl(refItem.localPath, refItem.mimeType)
-      .then((dataUrl) => {
-        if (!cancelled && isRenderableImageUrl(dataUrl)) setSrc(dataUrl);
-        else fallback();
-      })
-      .catch(fallback);
-    return () => {
-      cancelled = true;
-    };
-  }, [refItem.localPath, refItem.mimeType, refItem.src]);
-
-  if (!src) {
-    return (
-      <div className="lens-chat-user-media-placeholder">
-        Loading image...
-      </div>
-    );
-  }
-  return (
-    <img
-      alt={refItem.label}
-      className="lens-chat-user-media-thumb"
-      loading="lazy"
-      src={src}
-    />
   );
 }
 
@@ -366,24 +322,6 @@ function imageSourceFromMediaRef(
     filePathFromUrl(url);
   if (localPath) return { localPath };
   return null;
-}
-
-function isRenderableImageUrl(value: string): boolean {
-  return (
-    value.startsWith("data:image/") ||
-    value.startsWith("blob:") ||
-    value.startsWith("http://") ||
-    value.startsWith("https://")
-  );
-}
-
-function localImageUrl(path: string): string {
-  if (typeof window !== "undefined") {
-    const converted = window.lensElectron?.convertFileSrc?.(path);
-    if (converted) return converted;
-  }
-  if (path.startsWith("file://")) return path;
-  return path.startsWith("/") ? `file://${path}` : path;
 }
 
 function filePathFromUrl(url: string | null): string | null {

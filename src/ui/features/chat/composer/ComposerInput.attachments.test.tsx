@@ -5,11 +5,14 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 const {
   chatState,
   mockCreateObjectURL,
+  mockCompressImageForAttachment,
+  mockCompressedBlob,
   mockGetPathForFile,
   mockListProviders,
   mockRevokeObjectURL,
   mockSendMessage,
   mockSurfaceUserActionError,
+  mockWriteImageAttachment,
 } = vi.hoisted(() => ({
   chatState: {
     activeModel: {
@@ -25,11 +28,14 @@ const {
     ready: true,
   },
   mockCreateObjectURL: vi.fn(),
+  mockCompressImageForAttachment: vi.fn(),
+  mockCompressedBlob: { current: null as Blob | null },
   mockGetPathForFile: vi.fn(),
   mockListProviders: vi.fn(),
   mockRevokeObjectURL: vi.fn(),
   mockSendMessage: vi.fn(),
   mockSurfaceUserActionError: vi.fn(),
+  mockWriteImageAttachment: vi.fn(),
 }));
 
 vi.mock("@/stores/session/sessions", () => ({
@@ -54,12 +60,17 @@ vi.mock("@/runtime", () => ({
   useLensRuntime: () => ({
     windows: {
       getPathForFile: mockGetPathForFile,
+      writeImageAttachment: mockWriteImageAttachment,
     },
   }),
 }));
 
 vi.mock("@/stores/userActions", () => ({
   surfaceUserActionError: mockSurfaceUserActionError,
+}));
+
+vi.mock("@/ui/features/chat/attachments/imageCompression", () => ({
+  compressImageForAttachment: mockCompressImageForAttachment,
 }));
 
 import { ComposerInput } from "./ComposerInput";
@@ -96,8 +107,25 @@ describe("ComposerInput image attachments", () => {
       ],
     });
     mockGetPathForFile.mockReturnValue("/tmp/cat.png");
+    mockWriteImageAttachment.mockResolvedValue("/tmp/lens-image-attachments/cat.jpg");
     mockSendMessage.mockResolvedValue(undefined);
     mockCreateObjectURL.mockReturnValue("blob:lens-preview-cat");
+    mockCompressedBlob.current = new Blob(["compressed-jpeg"], {
+      type: "image/jpeg",
+    });
+    mockCompressImageForAttachment.mockResolvedValue({
+      blob: mockCompressedBlob.current,
+      bytes: mockCompressedBlob.current.size,
+      compressed: true,
+      height: 784,
+      mimeType: "image/jpeg",
+      name: "cat.jpg",
+      originalBytes: 3,
+      originalHeight: 1000,
+      originalMimeType: "image/png",
+      originalWidth: 1000,
+      width: 784,
+    });
     Object.defineProperty(URL, "createObjectURL", {
       configurable: true,
       value: mockCreateObjectURL,
@@ -123,7 +151,13 @@ describe("ComposerInput image attachments", () => {
     });
 
     expect(await screen.findByText("cat.png")).toBeTruthy();
-    expect(mockCreateObjectURL).toHaveBeenCalledWith(file);
+    expect(mockCompressImageForAttachment).toHaveBeenCalledWith(file);
+    expect(mockWriteImageAttachment).toHaveBeenCalledWith({
+      bytes: await mockCompressedBlob.current!.arrayBuffer(),
+      mimeType: "image/jpeg",
+      name: "cat.jpg",
+    });
+    expect(mockCreateObjectURL).toHaveBeenCalledWith(mockCompressedBlob.current);
     expect(
       container.querySelector<HTMLImageElement>(".lens-composer-attachment-thumb")
         ?.getAttribute("src"),
@@ -139,9 +173,9 @@ describe("ComposerInput image attachments", () => {
         text: "Describe this image",
         attachments: [
           {
-            path: "/tmp/cat.png",
+            path: "/tmp/lens-image-attachments/cat.jpg",
             media_kind: "image",
-            mime_type: "image/png",
+            mime_type: "image/jpeg",
             label: "cat.png",
           },
         ],

@@ -40,37 +40,21 @@ import type { ProviderGroup } from "@/lib/types";
 import { buildModelSearchIndex, selectModels } from "./modelPickerFilter";
 import { useProviderPort } from "@/stores/ai/providers";
 import { useChatPort } from "@/stores/session/sessions";
-import { fireUserAction, surfaceUserActionError } from "@/stores/userActions";
-import { useLensRuntime } from "@/runtime";
+import { fireUserAction } from "@/stores/userActions";
 import type { ChatPort, ReasoningEffort } from "@/ports";
-import type { ChatMediaAttachment } from "@/runtime/types/chat";
+import {
+  MODEL_CANNOT_READ_IMAGES,
+  SUPPORTED_IMAGE_ACCEPT,
+  SUPPORTED_IMAGE_TOOLTIP,
+  type ComposerImageAttachment,
+  useImageAttachment,
+} from "@/ui/features/chat/attachments/useImageAttachment";
 
 // Shared composer body. Two presentations:
 //   - default: stacked — multi-line textarea + chrome row underneath. Used
 //     by the docked Composer surface.
   //   - slim:    single-row pill — + | input | model · mic · send. Used by
   //     the floating chat overlay where vertical space is precious.
-
-type ComposerAttachment = ChatMediaAttachment & {
-  id: string;
-  previewUrl?: string | null;
-};
-
-const SUPPORTED_IMAGE_ACCEPT =
-  "image/png,image/jpeg,image/webp,image/gif,.png,.jpg,.jpeg,.webp,.gif";
-const SUPPORTED_IMAGE_TOOLTIP =
-  "Attach an image (PNG, JPEG, WebP, or GIF)";
-const MODEL_CANNOT_READ_IMAGES = "This model can't read images";
-const SVG_UNSUPPORTED_MESSAGE =
-  "SVG images can't be read by AI models. Attach a PNG or JPEG screenshot instead.";
-const UNSUPPORTED_IMAGE_FORMAT_MESSAGE =
-  "This image format can't be read by AI models. Attach a PNG or JPEG screenshot instead.";
-const SUPPORTED_IMAGE_MIME_TYPES = new Set([
-  "image/png",
-  "image/jpeg",
-  "image/webp",
-  "image/gif",
-]);
 
 // §8 (catalog plan): resolve the active model's attachment capability from the
 // catalog so the composer can react to it. null = unknown (no model / not loaded).
@@ -124,19 +108,27 @@ export function ComposerInput({
   submitLabel?: string;
 }) {
   const chat = useChatPort();
-  const runtime = useLensRuntime();
   const { inFlight, ready } = chat;
   const modelAcceptsAttachments = useActiveModelAttachment();
   const canAttachImages = modelAcceptsAttachments === true;
   const attachTitle = "Add content";
   const controlled = value !== undefined;
   const [internalDraft, setInternalDraft] = useState("");
-  const [attachments, setAttachments] = useState<ComposerAttachment[]>([]);
-  const [attachmentError, setAttachmentError] = useState<string | null>(null);
-  const attachmentsRef = useRef<ComposerAttachment[]>([]);
   const draft = controlled ? value : internalDraft;
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const {
+    attachImageFile,
+    attachmentError,
+    attachments,
+    clearAttachments,
+    discardUnsupportedAttachments,
+    outgoingAttachments,
+    removeAttachment,
+  } = useImageAttachment({
+    canAttachImages,
+    onAttached: () => window.requestAnimationFrame(() => textareaRef.current?.focus()),
+  });
   const setDraft = useCallback(
     (next: string) => {
       if (!controlled) setInternalDraft(next);
@@ -179,63 +171,19 @@ export function ComposerInput({
     };
   }, []);
 
-  useEffect(() => {
-    attachmentsRef.current = attachments;
-  }, [attachments]);
-
-  useEffect(() => {
-    return () => {
-      attachmentsRef.current.forEach(revokeAttachmentPreview);
-      attachmentsRef.current = [];
-    };
-  }, []);
-
   const handlePickImage = useCallback(() => {
     fileInputRef.current?.click();
   }, []);
 
   const handleImageFileSelected = useCallback(
     (file: File | null) => {
-      if (!file) return;
-      if (!canAttachImages) {
-        setAttachmentError(MODEL_CANNOT_READ_IMAGES);
-        surfaceUnsupportedImageAttachment();
-        return;
-      }
-      const formatError = unsupportedImageFormatMessage(file);
-      if (formatError) {
-        setAttachmentError(formatError);
-        surfaceUnsupportedImageFormat(formatError);
-        return;
-      }
-      const path = runtime.windows.getPathForFile(file);
-      if (!path) {
-        surfaceUserActionError(new Error("Could not resolve local file path."), {
-          action: "attachment.pick",
-          area: "composer",
-          message: "Could not attach image.",
-        });
-        return;
-      }
-      const attachment = composerAttachmentFromPath(path, file);
-      setAttachmentError(null);
-      setAttachments((current) => [...current, attachment]);
-      window.requestAnimationFrame(() => textareaRef.current?.focus());
+      void attachImageFile(file);
     },
-    [canAttachImages, runtime.windows],
+    [attachImageFile],
   );
-
-  const removeAttachment = useCallback((id: string) => {
-    setAttachments((current) => {
-      const removed = current.find((item) => item.id === id);
-      if (removed) revokeAttachmentPreview(removed);
-      return current.filter((item) => item.id !== id);
-    });
-  }, []);
 
   const submit = async () => {
     const text = draft.trim();
-    const outgoingAttachments = attachments.map(stripComposerAttachment);
     traceComposer("submit", {
       hasText: Boolean(text),
       attachmentCount: outgoingAttachments.length,
@@ -245,10 +193,7 @@ export function ComposerInput({
     });
     if (disabled) return;
     if (outgoingAttachments.length > 0 && !canAttachImages) {
-      setAttachments([]);
-      attachments.forEach(revokeAttachmentPreview);
-      setAttachmentError(MODEL_CANNOT_READ_IMAGES);
-      surfaceUnsupportedImageAttachment();
+      discardUnsupportedAttachments();
       return;
     }
     if (onSubmit) {
@@ -262,9 +207,7 @@ export function ComposerInput({
       return;
     }
     setDraft("");
-    setAttachments([]);
-    setAttachmentError(null);
-    attachments.forEach(revokeAttachmentPreview);
+    clearAttachments();
     await chat.sendMessage({
       text,
       ...(outgoingAttachments.length > 0
@@ -528,7 +471,7 @@ function AttachmentPreview({
   attachments,
   onRemove,
 }: {
-  attachments: ComposerAttachment[];
+  attachments: ComposerImageAttachment[];
   onRemove: (id: string) => void;
 }) {
   return (
@@ -560,95 +503,6 @@ function AttachmentPreview({
       ))}
     </div>
   );
-}
-
-function composerAttachmentFromPath(path: string, file?: File): ComposerAttachment {
-  const label = fileNameFromPath(path);
-  return {
-    id: `attachment-${crypto.randomUUID()}`,
-    label,
-    media_kind: "image",
-    mime_type: file?.type || imageMimeTypeFromPath(path),
-    path,
-    previewUrl: previewUrlFromFile(file),
-  };
-}
-
-function stripComposerAttachment(
-  attachment: ComposerAttachment,
-): ChatMediaAttachment {
-  return {
-    label: attachment.label,
-    media_kind: "image",
-    mime_type: attachment.mime_type,
-    path: attachment.path,
-  };
-}
-
-function fileNameFromPath(path: string): string {
-  const normalized = path.replace(/\\/g, "/");
-  return normalized.split("/").filter(Boolean).pop() ?? path;
-}
-
-function imageMimeTypeFromPath(path: string): string | null {
-  const ext = fileNameFromPath(path).split(".").pop()?.toLowerCase();
-  if (!ext) return null;
-  if (ext === "jpg" || ext === "jpeg") return "image/jpeg";
-  if (ext === "png") return "image/png";
-  if (ext === "webp") return "image/webp";
-  if (ext === "gif") return "image/gif";
-  return null;
-}
-
-function unsupportedImageFormatMessage(file: File): string | null {
-  const name = file.name || "";
-  const mimeType = file.type?.toLowerCase() ?? "";
-  const ext = fileNameFromPath(name).split(".").pop()?.toLowerCase() ?? "";
-  if (mimeType === "image/svg+xml" || ext === "svg") {
-    return SVG_UNSUPPORTED_MESSAGE;
-  }
-  if (mimeType && !SUPPORTED_IMAGE_MIME_TYPES.has(mimeType)) {
-    return UNSUPPORTED_IMAGE_FORMAT_MESSAGE;
-  }
-  if (!mimeType && ext && imageMimeTypeFromPath(name) === null) {
-    return UNSUPPORTED_IMAGE_FORMAT_MESSAGE;
-  }
-  return null;
-}
-
-function previewUrlFromFile(file?: File): string | null {
-  if (!file || typeof URL === "undefined" || !URL.createObjectURL) return null;
-  try {
-    return URL.createObjectURL(file);
-  } catch {
-    return null;
-  }
-}
-
-function revokeAttachmentPreview(attachment: ComposerAttachment): void {
-  const url = attachment.previewUrl;
-  if (!url?.startsWith("blob:")) return;
-  try {
-    URL.revokeObjectURL(url);
-  } catch {
-    // Preview cleanup should never block send/remove.
-  }
-}
-
-function surfaceUnsupportedImageAttachment(): void {
-  surfaceUserActionError(new Error(""), {
-    action: "attachment.unsupported",
-    area: "composer",
-    message: "This model doesn't support images",
-  });
-}
-
-function surfaceUnsupportedImageFormat(message: string): void {
-  surfaceUserActionError(new Error(message), {
-    action: "attachment.unsupported-format",
-    area: "composer",
-    message,
-  });
 }
 
 function activeProviderFromChat(

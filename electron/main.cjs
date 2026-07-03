@@ -3,6 +3,7 @@ const { spawn } = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
 const readline = require("node:readline");
+const { writeImageAttachmentTemp } = require("./imageAttachmentTemp.cjs");
 const { readImageDataUrl } = require("./imageDataUrl.cjs");
 
 const rootDir = path.resolve(__dirname, "..");
@@ -225,6 +226,12 @@ ipcMain.handle("lens:read-image-data-url", async (_event, filePath, mimeType) =>
   return readImageDataUrl(filePath, {
     maxBytes: maxImageDataUrlBytes,
     mimeType,
+  });
+});
+
+ipcMain.handle("lens:write-image-attachment", async (_event, input) => {
+  return writeImageAttachmentTemp(input, {
+    baseDir: path.join(app.getPath("temp"), "egregore-lens", "attachments"),
   });
 });
 

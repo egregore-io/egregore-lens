@@ -13,6 +13,7 @@ import {
   pickImageFilePath,
   pickFolderPath,
   runNativeWindowCommand,
+  writeImageAttachment,
 } from "../transports/nativeDesktop";
 
 export function createTauriPythonRuntime(): LensRuntimeContract {
@@ -187,6 +188,7 @@ export function createTauriPythonRuntime(): LensRuntimeContract {
       pickFolderPath,
       pickImageFilePath,
       getPathForFile,
+      writeImageAttachment,
       runNativeWindowCommand,
       openNativePaneWindow,
     },

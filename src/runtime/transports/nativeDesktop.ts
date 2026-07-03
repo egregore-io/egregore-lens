@@ -1,6 +1,7 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
 import type {
+  LensImageAttachmentWriteInput,
   LensNativePaneWindowInput,
   LensNativeWindowCommand,
 } from "../LensRuntimeContract";
@@ -50,6 +51,20 @@ export function getPathForFile(file: File): string | null {
   }
   const legacyPath = (file as File & { path?: string }).path;
   return legacyPath?.trim() || null;
+}
+
+export async function writeImageAttachment(
+  input: LensImageAttachmentWriteInput,
+): Promise<string | null | undefined> {
+  if (typeof window === "undefined") return null;
+  if (!window.lensElectron?.writeImageAttachment) return undefined;
+  try {
+    const written = await window.lensElectron.writeImageAttachment(input);
+    return written?.trim() || null;
+  } catch (error) {
+    console.warn("[desktop] image attachment write unavailable", error);
+    return undefined;
+  }
 }
 
 export async function runNativeWindowCommand(

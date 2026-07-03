@@ -1,0 +1,234 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { ChatMediaAttachment } from "@/runtime/types/chat";
+import type { LensWindowsRuntime } from "@/runtime/LensRuntimeContract";
+import { useLensRuntime } from "@/runtime";
+import { surfaceUserActionError } from "@/stores/userActions";
+import { compressImageForAttachment } from "@/ui/features/chat/attachments/imageCompression";
+
+export type ComposerImageAttachment = ChatMediaAttachment & {
+  bytes?: number;
+  compressed?: boolean;
+  id: string;
+  originalBytes?: number;
+  previewUrl?: string | null;
+};
+
+export const SUPPORTED_IMAGE_ACCEPT =
+  "image/png,image/jpeg,image/webp,image/gif,.png,.jpg,.jpeg,.webp,.gif";
+export const SUPPORTED_IMAGE_TOOLTIP =
+  "Attach an image (PNG, JPEG, WebP, or GIF)";
+export const MODEL_CANNOT_READ_IMAGES = "This model can't read images";
+export const SVG_UNSUPPORTED_MESSAGE =
+  "SVG images can't be read by AI models. Attach a PNG or JPEG screenshot instead.";
+export const UNSUPPORTED_IMAGE_FORMAT_MESSAGE =
+  "This image format can't be read by AI models. Attach a PNG or JPEG screenshot instead.";
+
+const SUPPORTED_IMAGE_MIME_TYPES = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/webp",
+  "image/gif",
+]);
+
+export function useImageAttachment({
+  canAttachImages,
+  onAttached,
+}: {
+  canAttachImages: boolean;
+  onAttached?: () => void;
+}) {
+  const runtime = useLensRuntime();
+  const [attachments, setAttachments] = useState<ComposerImageAttachment[]>([]);
+  const [attachmentError, setAttachmentError] = useState<string | null>(null);
+  const attachmentsRef = useRef<ComposerImageAttachment[]>([]);
+
+  useEffect(() => {
+    attachmentsRef.current = attachments;
+  }, [attachments]);
+
+  useEffect(() => {
+    return () => {
+      attachmentsRef.current.forEach(revokeAttachmentPreview);
+      attachmentsRef.current = [];
+    };
+  }, []);
+
+  const attachImageFile = useCallback(
+    async (file: File | null) => {
+      if (!file) return;
+      if (!canAttachImages) {
+        setAttachmentError(MODEL_CANNOT_READ_IMAGES);
+        surfaceUnsupportedImageAttachment();
+        return;
+      }
+      const formatError = unsupportedImageFormatMessage(file);
+      if (formatError) {
+        setAttachmentError(formatError);
+        surfaceUnsupportedImageFormat(formatError);
+        return;
+      }
+      try {
+        const compressed = await compressImageForAttachment(file);
+        const path = await writeCompressedImageAttachment(
+          runtime.windows,
+          file,
+          compressed,
+        );
+        const attachment: ComposerImageAttachment = {
+          bytes: compressed.bytes,
+          compressed: compressed.compressed,
+          id: `attachment-${crypto.randomUUID()}`,
+          label: file.name || compressed.name,
+          media_kind: "image",
+          mime_type: compressed.mimeType,
+          originalBytes: compressed.originalBytes,
+          path,
+          previewUrl: previewUrlFromBlob(compressed.blob),
+        };
+        setAttachmentError(null);
+        setAttachments((current) => [...current, attachment]);
+        onAttached?.();
+      } catch (error) {
+        surfaceUserActionError(error, {
+          action: "attachment.pick",
+          area: "composer",
+          message: "Could not attach image.",
+        });
+      }
+    },
+    [canAttachImages, onAttached, runtime.windows],
+  );
+
+  const removeAttachment = useCallback((id: string) => {
+    setAttachments((current) => {
+      const removed = current.find((item) => item.id === id);
+      if (removed) revokeAttachmentPreview(removed);
+      return current.filter((item) => item.id !== id);
+    });
+  }, []);
+
+  const clearAttachments = useCallback(() => {
+    setAttachments((current) => {
+      current.forEach(revokeAttachmentPreview);
+      return [];
+    });
+  }, []);
+
+  const discardUnsupportedAttachments = useCallback(() => {
+    clearAttachments();
+    setAttachmentError(MODEL_CANNOT_READ_IMAGES);
+    surfaceUnsupportedImageAttachment();
+  }, [clearAttachments]);
+
+  const outgoingAttachments = useMemo(
+    () => attachments.map(stripComposerAttachment),
+    [attachments],
+  );
+
+  return {
+    attachImageFile,
+    attachmentError,
+    attachments,
+    clearAttachments,
+    discardUnsupportedAttachments,
+    outgoingAttachments,
+    removeAttachment,
+  };
+}
+
+export function stripComposerAttachment(
+  attachment: ComposerImageAttachment,
+): ChatMediaAttachment {
+  return {
+    label: attachment.label,
+    media_kind: "image",
+    mime_type: attachment.mime_type,
+    path: attachment.path,
+  };
+}
+
+export function fileNameFromPath(path: string): string {
+  const normalized = path.replace(/\\/g, "/");
+  return normalized.split("/").filter(Boolean).pop() ?? path;
+}
+
+export function imageMimeTypeFromPath(path: string): string | null {
+  const ext = fileNameFromPath(path).split(".").pop()?.toLowerCase();
+  if (!ext) return null;
+  if (ext === "jpg" || ext === "jpeg") return "image/jpeg";
+  if (ext === "png") return "image/png";
+  if (ext === "webp") return "image/webp";
+  if (ext === "gif") return "image/gif";
+  return null;
+}
+
+export function unsupportedImageFormatMessage(file: File): string | null {
+  const name = file.name || "";
+  const mimeType = file.type?.toLowerCase() ?? "";
+  const ext = fileNameFromPath(name).split(".").pop()?.toLowerCase() ?? "";
+  if (mimeType === "image/svg+xml" || ext === "svg") {
+    return SVG_UNSUPPORTED_MESSAGE;
+  }
+  if (mimeType && !SUPPORTED_IMAGE_MIME_TYPES.has(mimeType)) {
+    return UNSUPPORTED_IMAGE_FORMAT_MESSAGE;
+  }
+  if (!mimeType && ext && imageMimeTypeFromPath(name) === null) {
+    return UNSUPPORTED_IMAGE_FORMAT_MESSAGE;
+  }
+  return null;
+}
+
+export function revokeAttachmentPreview(attachment: ComposerImageAttachment): void {
+  const url = attachment.previewUrl;
+  if (!url?.startsWith("blob:")) return;
+  try {
+    URL.revokeObjectURL(url);
+  } catch {
+    // Preview cleanup should never block send/remove.
+  }
+}
+
+async function writeCompressedImageAttachment(
+  windows: LensWindowsRuntime,
+  originalFile: File,
+  compressed: Awaited<ReturnType<typeof compressImageForAttachment>>,
+): Promise<string> {
+  if (windows.writeImageAttachment) {
+    const path = await windows.writeImageAttachment({
+      bytes: await compressed.blob.arrayBuffer(),
+      mimeType: compressed.mimeType,
+      name: compressed.name,
+    });
+    if (path) return path;
+  }
+  if (!compressed.compressed) {
+    const originalPath = windows.getPathForFile(originalFile);
+    if (originalPath) return originalPath;
+  }
+  throw new Error("Could not resolve local file path.");
+}
+
+function previewUrlFromBlob(blob: Blob): string | null {
+  if (typeof URL === "undefined" || !URL.createObjectURL) return null;
+  try {
+    return URL.createObjectURL(blob);
+  } catch {
+    return null;
+  }
+}
+
+function surfaceUnsupportedImageAttachment(): void {
+  surfaceUserActionError(new Error(""), {
+    action: "attachment.unsupported",
+    area: "composer",
+    message: "This model doesn't support images",
+  });
+}
+
+function surfaceUnsupportedImageFormat(message: string): void {
+  surfaceUserActionError(new Error(message), {
+    action: "attachment.unsupported-format",
+    area: "composer",
+    message,
+  });
+}

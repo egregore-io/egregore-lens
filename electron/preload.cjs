@@ -28,6 +28,9 @@ contextBridge.exposeInMainWorld("lensElectron", {
   getPathForFile(file) {
     return webUtils.getPathForFile(file);
   },
+  writeImageAttachment(input) {
+    return ipcRenderer.invoke("lens:write-image-attachment", input || {});
+  },
   convertFileSrc(filePath) {
     const url = new URL(`file://${filePath}`);
     return url.href;

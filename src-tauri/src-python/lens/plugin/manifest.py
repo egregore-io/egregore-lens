@@ -11,6 +11,8 @@ import json
 import re
 from pathlib import Path
 
+from typing import Literal
+
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from lens.plugin.gate import KNOWN_CAPABILITIES, PluginGateError
@@ -28,10 +30,14 @@ class _Model(BaseModel):
 class SurfaceContribution(_Model):
     id: str
     label: str | None = None
-    slot: str = "main"                      # main | right | left | bottom
-    chrome: str = "main"                    # main | inspector | rail
-    header_inset: str | None = Field(default=None, alias="headerInset")
-    region_claim: str | None = Field(default=None, alias="regionClaim")
+    slot: Literal["main", "right", "left", "bottom"] = "main"
+    chrome: Literal["main", "inspector", "rail"] = "main"
+    header_inset: Literal["offset", "under"] | None = Field(
+        default=None, alias="headerInset"
+    )
+    region_claim: Literal["shared", "exclusive"] | None = Field(
+        default=None, alias="regionClaim"
+    )
     companion_of: str | None = Field(default=None, alias="companionOf")
     listed: bool = True
     restorable_params: list[str] | None = Field(
@@ -41,7 +47,7 @@ class SurfaceContribution(_Model):
 
 class RailContribution(_Model):
     id: str
-    placement: str = "section"              # section | item
+    placement: Literal["section", "item"] = "section"
     label: str
 
 
@@ -66,13 +72,13 @@ class Contributions(_Model):
 
 
 class BackendDecl(_Model):
-    kind: str                               # python | process
+    kind: Literal["python", "process"]
     module: str | None = None               # python import path
     command: list[str] | None = None        # process launch
 
 
 class SidecarHealth(_Model):
-    kind: str = "http"
+    kind: Literal["http"] = "http"
     url: str
 
 
@@ -80,7 +86,7 @@ class SidecarDecl(_Model):
     id: str
     command: list[str]
     health: SidecarHealth | None = None
-    restart: str = "backoff"                # backoff | on-failure | no
+    restart: Literal["backoff", "never"] = "backoff"
     env: dict[str, str] = {}
 
 
@@ -175,9 +181,9 @@ def _validate(manifest: PluginManifest, plugin_dir: Path) -> None:
                 'backend kind "python" requires a module',
                 'Add "module": "<import path>", e.g. "lens_nexus.backend"',
             )
-        if manifest.backend.kind not in ("python", "process"):
+        if manifest.backend.kind == "process" and not manifest.backend.command:
             raise PluginGateError(
-                mid, f"{MANIFEST_FILENAME}#backend.kind",
-                f'unknown backend kind "{manifest.backend.kind}"',
-                'Use "python" or "process"',
+                mid, f"{MANIFEST_FILENAME}#backend",
+                'backend kind "process" requires a command',
+                'Add "command": ["<executable>", ...]',
             )

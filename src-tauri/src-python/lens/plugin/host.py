@@ -175,7 +175,17 @@ class BackendHost:
         return _unsubscribe
 
     def emit(self, stream: str, payload: Any) -> None:
-        """Emit onto the plugin's OWN prefix (``<ns>.<stream>``)."""
+        """Emit onto the plugin's OWN prefix (``<ns>.<stream>``). Gated like
+        ``subscribe`` — emitting a stream kind requires its events capability
+        (beatrice's audit: fleet = read + emit-own, BOTH gated)."""
+        capability = _STREAM_CAPABILITY.get(stream)
+        if capability is None:
+            raise PluginGateError(
+                self.plugin_id, f'emit("{stream}")',
+                "unknown event stream",
+                f"Use one of: {', '.join(sorted(_STREAM_CAPABILITY))}",
+            )
+        self.require_capability(capability)
         wire_stream = f"{self.namespace}.{stream}"
         for handler in _stream_subscribers.get(wire_stream, []):
             try:

@@ -65,12 +65,19 @@ def load_bundled_plugins(plugins_root: Path | None = None) -> PluginRegistry:
     if not root.is_dir():
         logger.info("no bundled plugins dir at %s", root)
         return registry
+    # The id's last segment IS the wire namespace — globally unique across
+    # installed plugins (beatrice's audit: lens.alpha + other.alpha must not
+    # both load).
+    namespaces: dict[str, str] = {}
     for plugin_dir in sorted(root.iterdir()):
         if not plugin_dir.is_dir():
             continue
         if not (plugin_dir / MANIFEST_FILENAME).exists():
             continue  # not a plugin folder
-        registry.plugins.append(_load_one(plugin_dir))
+        loaded = _load_one(plugin_dir, namespaces)
+        if loaded.ok and loaded.manifest is not None:
+            namespaces[loaded.manifest.namespace] = loaded.plugin_id
+        registry.plugins.append(loaded)
     loaded = [p.plugin_id for p in registry.plugins if p.ok]
     failed = [p.plugin_id for p in registry.plugins if not p.ok]
     logger.info(
@@ -81,10 +88,21 @@ def load_bundled_plugins(plugins_root: Path | None = None) -> PluginRegistry:
     return registry
 
 
-def _load_one(plugin_dir: Path) -> LoadedPlugin:
+def _load_one(
+    plugin_dir: Path, namespaces: dict[str, str] | None = None
+) -> LoadedPlugin:
     plugin_id = plugin_dir.name
     try:
         manifest = load_manifest(plugin_dir)
+        taken = (namespaces or {}).get(manifest.namespace)
+        if taken is not None:
+            raise PluginGateError(
+                manifest.id, "lens-plugin.json#id",
+                f'namespace "{manifest.namespace}" is already owned by'
+                f' plugin "{taken}" (the id\'s last segment is the wire'
+                " namespace and must be globally unique)",
+                "Rename the plugin id's last segment",
+            )
     except PluginGateError as err:
         logger.error("%s", err)
         return LoadedPlugin(plugin_id=plugin_id, manifest=None, error=str(err))

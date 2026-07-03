@@ -182,3 +182,50 @@ def test_nexus_loads_through_the_real_loader(monkeypatch, tmp_path):
     )
     payload = result.model_dump(by_alias=True)
     assert payload["threads"][0]["name"] == "core-leads"
+
+
+# -- beatrice's audit (conformance gaps in 1027b86) ----------------------------
+
+def test_loader_rejects_namespace_segment_collision(tmp_path):
+    """lens.alpha + other.alpha share the wire namespace 'alpha' — the second
+    plugin must fail its gate, not silently share the namespace."""
+    _write_manifest(tmp_path / "lens.alpha")
+    _write_manifest(tmp_path / "other.alpha")
+    registry = load_bundled_plugins(tmp_path)
+    by_id = {p.plugin_id: p for p in registry.plugins}
+    assert by_id["lens.alpha"].ok
+    assert not by_id["other.alpha"].ok
+    assert 'already owned by plugin "lens.alpha"' in by_id["other.alpha"].error
+
+
+def test_emit_is_capability_gated_like_subscribe(tmp_path):
+    manifest = _manifest_for(tmp_path, "lens.noemit", {"capabilities": []})
+    host = BackendHost(manifest)
+    with pytest.raises(PluginGateError) as err:
+        host.emit("fleet", {"x": 1})
+    assert 'Add "events:fleet"' in str(err.value)
+
+
+def test_gate_process_backend_requires_command(tmp_path):
+    plugin_dir = tmp_path / "lens.proc"
+    _write_manifest(plugin_dir, {"backend": {"kind": "process"}})
+    with pytest.raises(PluginGateError) as err:
+        load_manifest(plugin_dir)
+    assert 'requires a command' in str(err.value)
+
+
+def test_gate_rejects_loose_sidecar_shapes(tmp_path):
+    plugin_dir = tmp_path / "lens.loose"
+    _write_manifest(plugin_dir, {
+        "capabilities": ["sidecar"],
+        "sidecars": [{"id": "d", "command": ["x"], "restart": "no"}],
+    })
+    with pytest.raises(PluginGateError):
+        load_manifest(plugin_dir)
+    _write_manifest(plugin_dir, {
+        "capabilities": ["sidecar"],
+        "sidecars": [{"id": "d", "command": ["x"],
+                      "health": {"kind": "tcp", "url": "x"}}],
+    })
+    with pytest.raises(PluginGateError):
+        load_manifest(plugin_dir)

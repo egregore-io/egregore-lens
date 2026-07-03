@@ -1,0 +1,170 @@
+// ChatPanel — THE panel-level chat primitive (missing-primitives hunt; plan:
+// internal/plans/chat-panel-contract.md). Every chat surface renders THIS:
+// the shell root, the occlusion mechanics, the virtualized transcript
+// (LensChatHistory), and the bottom-chrome structure that docks the composer.
+//
+// It is CONTRACT-fed: everything session-specific (overseer ring, watermark,
+// hydration pill, draft hero, readonly banner, status bar, the session
+// Composer until step 2 makes it contract-fed) arrives through slots from the
+// caller. ChatSurface (sessions) and the nexus conversation both compose this
+// one panel — same shell, same virtualization, same classes.
+import {
+  useLayoutEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+} from "react";
+import { PanelSurface } from "@/ui/design/patterns";
+import type { ChatContract } from "@/ui/workbench/contracts";
+import { LENS_HEADER_HEIGHT_VAR } from "@/ui/workbench/contracts";
+import { recordPerfTrace } from "@/ui/dev/perfTrace";
+import { LensChatHistory } from "./lens-copilot";
+import type { AssistantMarkdownComponents } from "./rendering/xmlRenderers";
+import "./chat-shell.css";
+
+export type ChatPanelProps = {
+  contract: ChatContract;
+  surfaceId?: string;
+  className?: string;
+  style?: CSSProperties;
+  "data-chat-empty"?: string;
+  /** Optional panel-top chrome (e.g. a nexus channel header). */
+  header?: ReactNode;
+  /** Render the transcript (false while a pane awaits its session binding). */
+  transcriptReady?: boolean;
+  /** Shown in the transcript slot while `transcriptReady` is false. */
+  transcriptFallback?: ReactNode;
+  assistantMarkdownComponents?: AssistantMarkdownComponents;
+  assistantMarkdownTransform?: (content: string) => string;
+  /** Absolute overlays (overseer ring, watermark, hydration pill, hero). */
+  overlays?: ReactNode;
+  /** The docked composer region content (readonly banner OR composer). */
+  composer?: ReactNode;
+  /** Rides inside the bottom chrome under the composer (status strip). */
+  belowComposer?: ReactNode;
+  /** Docked to the pane bottom OUTSIDE the composer chrome (draft state). */
+  statusDock?: ReactNode;
+};
+
+export function ChatPanel({
+  contract,
+  surfaceId,
+  className = "",
+  style,
+  header,
+  transcriptReady = true,
+  transcriptFallback,
+  assistantMarkdownComponents,
+  assistantMarkdownTransform,
+  overlays,
+  composer,
+  belowComposer,
+  statusDock,
+  ...rest
+}: ChatPanelProps) {
+  const bottomChromeRef = useRef<HTMLDivElement>(null);
+  const [topOcclusionPx, setTopOcclusionPx] = useState(48);
+  const [bottomOcclusionPx, setBottomOcclusionPx] = useState(148);
+
+  useLayoutEffect(() => {
+    const update = () => {
+      const styles = getComputedStyle(document.documentElement);
+      const next = readCssPx(styles, LENS_HEADER_HEIGHT_VAR, 48);
+      setTopOcclusionPx((previous) => {
+        if (Math.abs(previous - next) < 1) return previous;
+        recordPerfTrace("chatSurface.topOcclusionChange", Math.abs(next - previous), {
+          from: previous,
+          to: next,
+        });
+        return next;
+      });
+    };
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(document.documentElement);
+    window.addEventListener("lens:appearance-changed", update);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("lens:appearance-changed", update);
+    };
+  }, []);
+
+  useLayoutEffect(() => {
+    const node = bottomChromeRef.current;
+    if (!node) return;
+    const update = () => {
+      const rect = node.getBoundingClientRect();
+      setBottomOcclusionPx((previous) => {
+        const next = Math.ceil(rect.height);
+        if (Math.abs(previous - next) < 1) return previous;
+        recordPerfTrace("chatSurface.bottomOcclusionChange", Math.abs(next - previous), {
+          from: previous,
+          to: next,
+        });
+        return next;
+      });
+    };
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, []);
+
+  return (
+    <PanelSurface
+      className={`lens-chat-shell-root u-relative ${className}`.trim()}
+      style={style}
+      {...rest}
+    >
+      {overlays}
+      {header}
+      {transcriptReady ? (
+        <LensChatHistory
+          assistantMarkdownComponents={assistantMarkdownComponents}
+          assistantMarkdownTransform={assistantMarkdownTransform}
+          bottomOcclusionPx={bottomOcclusionPx}
+          className="lens-chat-shell-history"
+          contract={contract}
+          showComposer={false}
+          surfaceId={surfaceId}
+          topOcclusionPx={topOcclusionPx}
+        />
+      ) : (
+        transcriptFallback ?? null
+      )}
+      <div
+        aria-hidden="true"
+        className="lens-chat-top-occlusion lens-chat-shell-occlusion-top u-absolute"
+        style={{ height: topOcclusionPx, right: "var(--lens-scrollbar-gutter)" }}
+      />
+      <div
+        aria-hidden="true"
+        className="lens-chat-bottom-occlusion lens-chat-shell-occlusion-bottom u-absolute"
+        style={{ height: bottomOcclusionPx, right: "var(--lens-scrollbar-gutter)" }}
+      />
+      <div
+        ref={bottomChromeRef}
+        className="lens-chat-shell-bottom-chrome u-absolute"
+      >
+        <div className="lens-chat-shell-bottom-chrome-inner">
+          {composer}
+          {belowComposer}
+        </div>
+      </div>
+      {statusDock}
+    </PanelSurface>
+  );
+}
+
+function readCssPx(
+  styles: CSSDeclarationLike,
+  variable: string,
+  fallback: number,
+): number {
+  const raw = styles.getPropertyValue(variable);
+  const parsed = Number.parseFloat(raw);
+  return Number.isFinite(parsed) ? parsed : fallback;
+}
+
+type CSSDeclarationLike = { getPropertyValue(name: string): string };

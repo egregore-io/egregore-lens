@@ -28,10 +28,6 @@ class _FakeHandle:
 
 @pytest.fixture(scope="module")
 def svc(monkeypatch_module):
-    monkeypatch_module.setattr(
-        "lens.domains.workspace.service.install_frontend_log_handler",
-        lambda *a, **k: None,
-    )
     return WorkspaceService()
 
 
@@ -64,10 +60,6 @@ def test_workspace_commands_registered():
 
 
 def test_read_workspace_file_real(tmp_path, monkeypatch):
-    monkeypatch.setattr(
-        "lens.domains.workspace.service.install_frontend_log_handler",
-        lambda *a, **k: None,
-    )
     text_file = tmp_path / "hello.txt"
     text_file.write_text("hello world\n", encoding="utf-8")
 
@@ -90,10 +82,6 @@ def test_read_workspace_file_real(tmp_path, monkeypatch):
 
 
 def test_read_workspace_file_not_found(tmp_path, monkeypatch):
-    monkeypatch.setattr(
-        "lens.domains.workspace.service.install_frontend_log_handler",
-        lambda *a, **k: None,
-    )
     svc = WorkspaceService()
     body = ReadWorkspaceFileArgs(path=str(tmp_path / "nonexistent.txt"))
 
@@ -147,10 +135,6 @@ def test_workspace_tree_skips_heavy_directories(tmp_path):
 
 
 def test_read_workspace_tree_command(tmp_path, monkeypatch):
-    monkeypatch.setattr(
-        "lens.domains.workspace.service.install_frontend_log_handler",
-        lambda *a, **k: None,
-    )
     (tmp_path / "file.py").write_text("x = 1\n", encoding="utf-8")
 
     svc = WorkspaceService()

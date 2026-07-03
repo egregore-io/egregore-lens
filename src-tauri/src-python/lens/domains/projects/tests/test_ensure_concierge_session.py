@@ -62,11 +62,6 @@ def _wire(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     import lens.domains.projects._helpers as helpers_mod
     monkeypatch.setattr(helpers_mod, "LENS_DATA_HOME", tmp_path)
 
-    for mod in ("crud", "concierge"):
-        monkeypatch.setattr(
-            f"lens.domains.projects.{mod}.install_frontend_log_handler",
-            lambda *a, **k: None,
-        )
     monkeypatch.setattr("lens.domains.projects.crud.emit_change", lambda *a, **k: None)
 
     # No live runtime for any session.

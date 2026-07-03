@@ -31,9 +31,6 @@ def test_resolve_wire_unknown_raises():
 
 
 def test_dispatch_runs_a_command(monkeypatch):
-    monkeypatch.setattr(
-        "lens.domains.scaffolds.registry.install_frontend_log_handler", lambda *a, **k: None
-    )
     construct_services()
     res = _run(dispatch("list_scaffolds", {}, object()))
     assert hasattr(res, "scaffolds")  # scaffolds.list → ScaffoldListResult

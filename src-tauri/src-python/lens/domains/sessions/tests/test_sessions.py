@@ -54,10 +54,6 @@ def svc(
 ) -> SessionsService:
     # Patch out egregore-dependent calls at service boundaries.
     monkeypatch.setattr(
-        "lens.domains.sessions.service.install_frontend_log_handler",
-        lambda *a, **k: None,
-    )
-    monkeypatch.setattr(
         "lens.domains.sessions.service.emit_change",
         lambda *a, **k: None,
     )

@@ -28,11 +28,9 @@ from lens.domains.projects.docs import _project_doc_summaries
 from lens.domains.sessions import session_admin
 from lens.domains.sessions.session_admin import (
     _meta_to_model,
-    _read_session_meta,
     _read_session_ui_map,
     _set_session_project,
 )
-from lens.log_bridge import install_frontend_log_handler
 from lens.schemas import (
     InitArgs,
     Project,
@@ -41,6 +39,7 @@ from lens.schemas import (
     ProjectStatusDigestResult,
     SessionMeta,
 )
+from lens.session_meta import SessionMetaStore
 from lens.stores.scaffold_cache import _connect_ui_cache_db
 
 if TYPE_CHECKING:
@@ -72,13 +71,14 @@ def _read_project_sessions(project_id: str) -> list[SessionMeta]:
     session_ui_by_id = _read_session_ui_map()
     if not appspace.SESSIONS_ROOT.exists():
         return sessions
+    meta_store = SessionMetaStore(appspace.SESSIONS_ROOT)
     for child in appspace.SESSIONS_ROOT.iterdir():
         if not child.is_dir():
             continue
         ui = session_ui_by_id.get(child.name)
         if not ui or ui.get("project_id") != project_id:
             continue
-        meta = _read_session_meta(child)
+        meta = meta_store.read_optional_dir(child, log_context="projects")
         if meta is None or not meta.get("provider"):
             continue
         model = _meta_to_model(child.name, meta, session_ui_by_id)
@@ -225,7 +225,6 @@ async def project_status_digest_impl(
     app_handle: "AppHandle",
 ) -> ProjectStatusDigestResult:
     """wire: projects.project_status_digest"""
-    install_frontend_log_handler(app_handle)
     return _project_status_digest_payload(body.project_id)
 
 
@@ -326,13 +325,14 @@ def _find_project_concierge_session(project_id: str) -> SessionMeta | None:
     if not appspace.SESSIONS_ROOT.exists():
         return None
     session_ui_by_id = _read_session_ui_map()
+    meta_store = SessionMetaStore(appspace.SESSIONS_ROOT)
     for child in appspace.SESSIONS_ROOT.iterdir():
         if not child.is_dir():
             continue
         ui = session_ui_by_id.get(child.name)
         if not ui or ui.get("project_id") != project_id:
             continue
-        meta = _read_session_meta(child)
+        meta = meta_store.read_optional_dir(child, log_context="projects")
         if meta is None or not _meta_is_concierge(meta):
             continue
         return _meta_to_model(child.name, meta, session_ui_by_id)
@@ -348,17 +348,23 @@ def _stamp_concierge_meta(session_id: str, profile_id: str) -> None:
     """
     import lens.appspace as appspace
 
-    session_dir = appspace.SESSIONS_ROOT / session_id
-    meta = _read_session_meta(session_dir) or {}
-    meta["profile_id"] = profile_id
-    meta["terminal_chat_state"] = {
-        "awaiting_assistant": False,
-        "kind": "concierge",
-        "role": "concierge",
-        "source": "lens.projects",
-    }
-    meta["updated_at"] = int(time.time() * 1000)
-    (session_dir / "meta.json").write_text(json.dumps(meta, indent=2))
+    def update_meta(meta: dict[str, Any]) -> None:
+        meta["profile_id"] = profile_id
+        meta["terminal_chat_state"] = {
+            "awaiting_assistant": False,
+            "kind": "concierge",
+            "role": "concierge",
+            "source": "lens.projects",
+        }
+
+    SessionMetaStore(appspace.SESSIONS_ROOT).update(
+        session_id,
+        mutate=update_meta,
+        touch_updated_at=True,
+        create=True,
+        malformed_as_empty=True,
+        log_context="projects.concierge",
+    )
 
 
 def _ensure_project_concierge_session(project_id: str) -> SessionMeta:
@@ -407,7 +413,11 @@ def _ensure_project_concierge_session(project_id: str) -> SessionMeta:
     _set_session_project(new_id, project.id, title)
 
     session_dir = appspace.SESSIONS_ROOT / new_id
-    return _meta_to_model(new_id, _read_session_meta(session_dir) or {}, _read_session_ui_map())
+    meta = SessionMetaStore(appspace.SESSIONS_ROOT).read_optional_dir(
+        session_dir,
+        log_context="projects",
+    )
+    return _meta_to_model(new_id, meta or {}, _read_session_ui_map())
 
 
 async def ensure_project_concierge_session_impl(
@@ -415,5 +425,4 @@ async def ensure_project_concierge_session_impl(
     app_handle: "AppHandle",
 ) -> SessionMeta:
     """wire: projects.ensure_project_concierge_session"""
-    install_frontend_log_handler(app_handle)
     return _ensure_project_concierge_session(body.project_id)

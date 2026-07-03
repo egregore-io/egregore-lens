@@ -22,7 +22,6 @@ from lens.domains.projects._helpers import (
     _read_project,
     _validate_project_id,
 )
-from lens.log_bridge import install_frontend_log_handler
 from lens.schemas import (
     AddProjectResourceArgs,
     CreateProjectArgs,
@@ -277,7 +276,6 @@ def _read_project_detail(project_id: str) -> ProjectDetail:
 async def list_projects_impl(
     app_handle: "AppHandle",
 ) -> ProjectListResult:
-    install_frontend_log_handler(app_handle)
     return ProjectListResult(projects=_read_projects_list())
 
 
@@ -285,7 +283,6 @@ async def create_project_impl(
     body: CreateProjectArgs,
     app_handle: "AppHandle",
 ) -> Project:
-    install_frontend_log_handler(app_handle)
     name = _normalize_project_name(body.name)
     if not name:
         raise RuntimeError("project name cannot be empty")
@@ -316,7 +313,6 @@ async def get_project_impl(
     body: GetProjectArgs,
     app_handle: "AppHandle",
 ) -> ProjectDetail:
-    install_frontend_log_handler(app_handle)
     return _read_project_detail(body.project_id)
 
 
@@ -324,7 +320,6 @@ async def update_project_impl(
     body: UpdateProjectArgs,
     app_handle: "AppHandle",
 ) -> Project:
-    install_frontend_log_handler(app_handle)
     project_id = _validate_project_id(body.project_id)
     project = _read_project(project_id)
     if project is None:
@@ -393,7 +388,6 @@ async def add_project_resource_impl(
     body: AddProjectResourceArgs,
     app_handle: "AppHandle",
 ) -> ProjectDetail:
-    install_frontend_log_handler(app_handle)
     project_id = _validate_project_id(body.project_id)
     project = _read_project(project_id)
     if project is None:
@@ -436,7 +430,6 @@ async def update_project_resource_impl(
     body: UpdateProjectResourceArgs,
     app_handle: "AppHandle",
 ) -> ProjectDetail:
-    install_frontend_log_handler(app_handle)
     resource_id = str(body.resource_id or "").strip()
     if not resource_id:
         raise RuntimeError("resource_id cannot be empty")
@@ -494,7 +487,6 @@ async def remove_project_resource_impl(
     body: RemoveProjectResourceArgs,
     app_handle: "AppHandle",
 ) -> ProjectDetail:
-    install_frontend_log_handler(app_handle)
     resource_id = str(body.resource_id or "").strip()
     if not resource_id:
         raise RuntimeError("resource_id cannot be empty")
@@ -521,7 +513,6 @@ async def set_session_project_impl(
     body: SetSessionProjectArgs,
     app_handle: "AppHandle",
 ) -> bool:
-    install_frontend_log_handler(app_handle)
     session_id = _validate_cache_session_id(body.session_id)
     project_id = _validate_project_id(body.project_id) if body.project_id else None
     now = time.time()

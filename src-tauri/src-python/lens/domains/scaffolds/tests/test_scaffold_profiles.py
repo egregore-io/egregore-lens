@@ -81,10 +81,6 @@ class TestRegistration:
 
 class TestScaffoldProfileRoundtrip:
     def test_save_then_get(self, tmp_path: Path, monkeypatch):
-        monkeypatch.setattr(
-            "lens.domains.scaffolds.profiles.install_frontend_log_handler",
-            lambda *a, **k: None,
-        )
         store = _store(tmp_path)
         from lens.schemas import SaveScaffoldProfileBundleArgs
 
@@ -105,10 +101,6 @@ class TestScaffoldProfileRoundtrip:
         assert fetched.instructions == "# Test\nBe helpful."
 
     def test_save_then_list(self, tmp_path: Path, monkeypatch):
-        monkeypatch.setattr(
-            "lens.domains.scaffolds.profiles.install_frontend_log_handler",
-            lambda *a, **k: None,
-        )
         store = _store(tmp_path)
         from lens.schemas import SaveScaffoldProfileBundleArgs
         from lens.domains.scaffolds import profiles as _profiles
@@ -122,10 +114,6 @@ class TestScaffoldProfileRoundtrip:
         assert "Gamma" in names
 
     def test_delete_removes_profile(self, tmp_path: Path, monkeypatch):
-        monkeypatch.setattr(
-            "lens.domains.scaffolds.profiles.install_frontend_log_handler",
-            lambda *a, **k: None,
-        )
         store = _store(tmp_path)
         from lens.schemas import DeleteProfileArgs, GetScaffoldProfileArgs, SaveScaffoldProfileBundleArgs
         from lens.domains.scaffolds import profiles as _profiles
@@ -142,10 +130,6 @@ class TestScaffoldProfileRoundtrip:
             _run(_profiles.get_scaffold_profile(GetScaffoldProfileArgs(profile_id=profile_id), APP, store))
 
     def test_delete_builtin_raises(self, tmp_path: Path, monkeypatch):
-        monkeypatch.setattr(
-            "lens.domains.scaffolds.profiles.install_frontend_log_handler",
-            lambda *a, **k: None,
-        )
         store = _store(tmp_path)
         from lens.schemas import DeleteProfileArgs, SaveScaffoldProfileBundleArgs
         from lens.domains.scaffolds import profiles as _profiles
@@ -171,10 +155,6 @@ class TestScaffoldProfileRoundtrip:
             _run(_profiles.delete_scaffold_profile(DeleteProfileArgs(profile_id="default"), APP, store))
 
     def test_overwrite_existing_profile(self, tmp_path: Path, monkeypatch):
-        monkeypatch.setattr(
-            "lens.domains.scaffolds.profiles.install_frontend_log_handler",
-            lambda *a, **k: None,
-        )
         store = _store(tmp_path)
         from lens.schemas import GetScaffoldProfileArgs, SaveScaffoldProfileBundleArgs
         from lens.domains.scaffolds import profiles as _profiles
@@ -199,10 +179,6 @@ class TestScaffoldProfileRoundtrip:
 
 class TestReadOnlyViews:
     def test_get_scaffold_configs_no_session(self, tmp_path: Path, monkeypatch):
-        monkeypatch.setattr(
-            "lens.domains.scaffolds.profiles.install_frontend_log_handler",
-            lambda *a, **k: None,
-        )
         store = _store(tmp_path)
         from lens.domains.scaffolds import profiles as _profiles
 
@@ -210,10 +186,6 @@ class TestReadOnlyViews:
         assert isinstance(result.configs, dict)
 
     def test_get_instructions_no_session(self, tmp_path: Path, monkeypatch):
-        monkeypatch.setattr(
-            "lens.domains.scaffolds.profiles.install_frontend_log_handler",
-            lambda *a, **k: None,
-        )
         store = _store(tmp_path)
         from lens.domains.scaffolds import profiles as _profiles
 
@@ -222,10 +194,6 @@ class TestReadOnlyViews:
         assert isinstance(result.path, str)
 
     def test_get_agent_settings_no_session(self, tmp_path: Path, monkeypatch):
-        monkeypatch.setattr(
-            "lens.domains.scaffolds.profiles.install_frontend_log_handler",
-            lambda *a, **k: None,
-        )
         store = _store(tmp_path)
         from lens.domains.scaffolds import profiles as _profiles
 
@@ -240,10 +208,6 @@ class TestReadOnlyViews:
 
 class TestGetScaffoldSchemas:
     def test_returns_registered_scaffolds(self, monkeypatch):
-        monkeypatch.setattr(
-            "lens.domains.scaffolds.profiles.install_frontend_log_handler",
-            lambda *a, **k: None,
-        )
         from lens.domains.scaffolds import profiles as _profiles
         from lens.domains.scaffolds.registry import _SCAFFOLD_REGISTRY
 
@@ -254,10 +218,6 @@ class TestGetScaffoldSchemas:
         assert public_ids <= returned_ids
 
     def test_schema_fields_are_scaffold_field_instances(self, monkeypatch):
-        monkeypatch.setattr(
-            "lens.domains.scaffolds.profiles.install_frontend_log_handler",
-            lambda *a, **k: None,
-        )
         from lens.domains.scaffolds import profiles as _profiles
         from lens.schemas import ScaffoldField
 

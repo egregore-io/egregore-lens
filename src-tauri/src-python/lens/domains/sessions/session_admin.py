@@ -8,7 +8,6 @@ no runtime_registry.
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import re
 import shutil
@@ -43,6 +42,7 @@ from lens.schemas import (
     SessionMeta,
     SessionScopedArgs,
 )
+from lens.session_meta import SessionMetaStore
 from lens.stores.event_store import SessionEventStore
 from lens.stores.scaffold_cache import (
     _connect_ui_cache_db,
@@ -58,14 +58,10 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 
 def _read_session_meta(session_dir: Path) -> dict[str, Any] | None:
-    meta_path = session_dir / "meta.json"
-    if not meta_path.exists():
-        return None
-    try:
-        return json.loads(meta_path.read_text())
-    except Exception:
-        logger.exception("Failed to read session meta at %s", meta_path)
-        return None
+    return SessionMetaStore(session_dir.parent).read_optional_dir(
+        session_dir,
+        log_context="session",
+    )
 
 
 def _read_session_ui(session_id: str) -> dict[str, Any] | None:
@@ -951,7 +947,7 @@ def new_session(
     if profile_snapshot is not None:
         stub_meta["profile_snapshot"] = profile_snapshot
     try:
-        (session_dir / "meta.json").write_text(json.dumps(stub_meta, indent=2))
+        SessionMetaStore(SESSIONS_ROOT).write(new_id, stub_meta)
         cache.upsert_state(
             new_id,
             active_surface="chat",
@@ -1130,7 +1126,7 @@ def reserve_branch_session(
         "outbound_ai_request_log": existing_meta.get("outbound_ai_request_log", []),
     }
     try:
-        (session_dir / "meta.json").write_text(json.dumps(stub_meta, indent=2))
+        SessionMetaStore(SESSIONS_ROOT).write(branch_session_id, stub_meta)
         (session_dir / str(stub_meta["history_path"])).touch(exist_ok=True)
         _write_session_ui_title(branch_session_id, title, "placeholder")
         if parent_project_id:
@@ -1232,7 +1228,7 @@ def rewind_session(
     }
     fork_meta["updated_at"] = int(time.time() * 1000)
     try:
-        (fork_dir / "meta.json").write_text(json.dumps(fork_meta, indent=2))
+        SessionMetaStore(SESSIONS_ROOT).write(fork_session_id, fork_meta)
     except Exception:
         logger.exception("[rewind] failed to stamp fork meta for %s", fork_session_id)
 

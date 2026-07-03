@@ -12,6 +12,7 @@ from typing import Any
 
 from lens.appspace import egregore_session_roots
 from lens.chat_event_projection import project_chat_rows_from_projection
+from lens.session_meta import SessionMetaStore
 
 logger = logging.getLogger(__name__)
 _RUST_TOOL_PROJECTION_AVAILABLE: bool | None = None
@@ -894,15 +895,10 @@ def lens_ui_projection_window_from_artifacts(
 
 
 def _read_session_meta(sessions_root: Path, session_id: str) -> dict[str, Any]:
-    meta_path = sessions_root / session_id / "meta.json"
-    if not meta_path.exists():
-        return {}
-    try:
-        data = _read_json(meta_path)
-        return data if isinstance(data, dict) else {}
-    except Exception:
-        logger.exception("[context-artifact] failed to read session meta: %s", meta_path)
-        return {}
+    return SessionMetaStore(sessions_root).read_safe(
+        session_id,
+        log_context="context-artifact",
+    )
 
 
 def _resolve_sidecar_path(session_dir: Path, raw_path: Any) -> Path | None:

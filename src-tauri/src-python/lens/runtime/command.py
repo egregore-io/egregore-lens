@@ -186,6 +186,10 @@ def _ipc_wrap(wire: str, impl: Callable) -> Callable:
     ) -> Any:
         if __body and __body != "body" and "body" in kwargs:
             kwargs[__body] = kwargs.pop("body")
+        if "app_handle" in kwargs:
+            from lens.log_bridge import install_frontend_log_handler
+
+            install_frontend_log_handler(kwargs["app_handle"])
         result = __impl(*args, **kwargs)
         if inspect.isawaitable(result):
             result = await result

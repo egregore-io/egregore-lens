@@ -1,7 +1,6 @@
 """Project dashboard layout helpers and command implementations."""
 from __future__ import annotations
 
-import json
 import logging
 import time
 from pathlib import Path
@@ -15,7 +14,7 @@ from lens.domains.projects._helpers import (
     _validate_project_id,
 )
 from lens.domains.projects.docs import _emit_project_doc_bus_fact
-from lens.log_bridge import install_frontend_log_handler
+from lens.json_document_store import read_object, write_object
 from lens.schemas import (
     ProjectDashboardLayoutArgs,
     ProjectDashboardLayoutResult,
@@ -43,18 +42,19 @@ def _project_dashboard_layout_path(project_id: str) -> Path:
 
 def _project_dashboard_layout_payload(project_id: str) -> ProjectDashboardLayoutResult:
     path = _project_dashboard_layout_path(project_id)
-    content: dict[str, Any] = {}
+    content = read_object(
+        path,
+        default={},
+        malformed_policy="default",
+        log_context="projects.dashboard",
+    )
     updated_at: int | None = None
     if path.exists():
         try:
-            decoded = json.loads(path.read_text(encoding="utf-8"))
-            if isinstance(decoded, dict):
-                content = decoded
             updated_at = int(path.stat().st_mtime * 1000)
         except Exception:
-            logger.exception("[projects] failed to read dashboard layout %s", path)
-            content = {}
-            updated_at = int(path.stat().st_mtime * 1000)
+            logger.exception("[projects] failed to stat dashboard layout %s", path)
+            updated_at = None
     return ProjectDashboardLayoutResult(
         project_id=_validate_project_id(project_id),
         path=str(path.resolve(strict=False)),
@@ -75,7 +75,6 @@ async def dashboard_layout_read_impl(
     body: ProjectDashboardLayoutArgs,
     app_handle: "AppHandle",
 ) -> ProjectDashboardLayoutResult:
-    install_frontend_log_handler(app_handle)
     return _project_dashboard_layout_payload(body.project_id)
 
 
@@ -83,13 +82,12 @@ async def dashboard_layout_write_impl(
     body: ProjectDashboardLayoutWriteArgs,
     app_handle: "AppHandle",
 ) -> ProjectDashboardLayoutResult:
-    install_frontend_log_handler(app_handle)
     project_id = _validate_project_id(body.project_id)
     path = _project_dashboard_layout_path(project_id)
     content = _normalize_dashboard_layout_content(body.content)
     content["project_id"] = project_id
     content["updated_at"] = int(time.time() * 1000)
-    path.write_text(json.dumps(content, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    write_object(path, content)
     _emit_project_doc_bus_fact(
         kind="dashboard.updated",
         project_id=project_id,

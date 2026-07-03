@@ -4,8 +4,6 @@ Real normalise + current_profile_identity run; the live agent is faked.
 """
 import asyncio
 
-import pytest
-
 from lens.domains.profiles.manager import ProfileManager
 
 
@@ -35,11 +33,6 @@ class _ActiveStore:
 
     def write_state(self, state: dict) -> None:
         self._state = dict(state)
-
-
-@pytest.fixture(autouse=True)
-def _quiet(monkeypatch):
-    monkeypatch.setattr("lens.domains.profiles.manager.install_frontend_log_handler", lambda *a, **k: None)
 
 
 def test_get_active_profile_cold_matches_saved(monkeypatch):

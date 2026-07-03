@@ -16,7 +16,7 @@ from lens.domains.projects._helpers import (
     _read_project,
     _validate_project_id,
 )
-from lens.log_bridge import install_frontend_log_handler
+from lens.json_document_store import read_object, write_object
 from lens.schemas import (
     ProjectPlanComment,
     ProjectPlanCommentAddArgs,
@@ -120,14 +120,12 @@ def _project_plan_comments_payload(
     kind = _validate_project_comment_kind(kind)
     slug = _slugify_project_doc_slug(slug)
     path = _project_plan_comments_path(project_id, kind, slug)
-    payload: dict[str, Any] = {}
-    if path.exists():
-        try:
-            decoded = json.loads(path.read_text(encoding="utf-8"))
-            if isinstance(decoded, dict):
-                payload = decoded
-        except Exception:
-            logger.warning("[projects] ignoring malformed comments file %s", path)
+    payload = read_object(
+        path,
+        default={},
+        malformed_policy="default",
+        log_context="projects.comments",
+    )
 
     comments: list[ProjectPlanComment] = []
     for raw in payload.get("comments", []):
@@ -157,7 +155,6 @@ def _write_project_plan_comments_payload(
     result: ProjectPlanCommentsResult,
 ) -> ProjectPlanCommentsResult:
     path = Path(result.path)
-    path.parent.mkdir(parents=True, exist_ok=True)
     content = {
         "schema": _PROJECT_PLAN_COMMENTS_SCHEMA,
         "project_id": result.project_id,
@@ -167,7 +164,7 @@ def _write_project_plan_comments_payload(
         "comments": [comment.model_dump() for comment in result.comments],
         "updated_at": int(time.time() * 1000),
     }
-    path.write_text(json.dumps(content, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    write_object(path, content)
     return _project_plan_comments_payload(result.project_id, result.kind, result.slug)
 
 
@@ -236,13 +233,12 @@ def _project_plan_comment_notification_message(
 
 def _read_project_plan_comment_notifications(project_id: str) -> list[dict[str, Any]]:
     path = _project_plan_comment_notifications_path(project_id)
-    if not path.exists():
-        return []
-    try:
-        decoded = json.loads(path.read_text(encoding="utf-8"))
-    except Exception:
-        logger.warning("[projects] ignoring malformed pending comment notifications %s", path)
-        return []
+    decoded = read_object(
+        path,
+        default={},
+        malformed_policy="default",
+        log_context="projects.comment-notifications",
+    )
     raw_items = decoded.get("notifications") if isinstance(decoded, dict) else []
     return [item for item in raw_items if isinstance(item, dict)]
 
@@ -264,7 +260,7 @@ def _write_project_plan_comment_notifications(
         "notifications": notifications,
         "updated_at": int(time.time() * 1000),
     }
-    path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    write_object(path, payload)
 
 
 def _enqueue_project_plan_comment_notification(
@@ -504,7 +500,6 @@ async def plan_comments_get_impl(
     body: ProjectPlanCommentsGetArgs,
     app_handle: "AppHandle",
 ) -> ProjectPlanCommentsResult:
-    install_frontend_log_handler(app_handle)
     return _project_plan_comments_payload(body.project_id, body.kind, body.slug)
 
 
@@ -512,7 +507,6 @@ async def plan_comments_add_impl(
     body: ProjectPlanCommentAddArgs,
     app_handle: "AppHandle",
 ) -> ProjectPlanCommentsResult:
-    install_frontend_log_handler(app_handle)
     result = _project_plan_comments_payload(body.project_id, body.kind, body.slug)
     now = int(time.time() * 1000)
     round_value = _comment_round(body.round, result.round)
@@ -558,7 +552,6 @@ async def plan_comments_reply_impl(
     body: ProjectPlanCommentReplyArgs,
     app_handle: "AppHandle",
 ) -> ProjectPlanCommentsResult:
-    install_frontend_log_handler(app_handle)
     result = _project_plan_comments_payload(body.project_id, body.kind, body.slug)
     comment = _find_project_plan_comment(result.comments, body.comment_id)
     now = int(time.time() * 1000)
@@ -603,7 +596,6 @@ async def plan_comments_resolve_impl(
     body: ProjectPlanCommentResolveArgs,
     app_handle: "AppHandle",
 ) -> ProjectPlanCommentsResult:
-    install_frontend_log_handler(app_handle)
     result = _project_plan_comments_payload(body.project_id, body.kind, body.slug)
     comment = _find_project_plan_comment(result.comments, body.comment_id)
     now = int(time.time() * 1000)

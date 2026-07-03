@@ -44,7 +44,6 @@ def test_registers_commands():
 
 
 def test_list_sorted_newest_first(tmp_path, monkeypatch):
-    monkeypatch.setattr("lens.domains.profiles.manager.install_frontend_log_handler", lambda *a, **k: None)
     store = ProfileStore.for_root(tmp_path)
     svc = ProfileManager(store=store)
     _seed(store, "alpha", "Alpha", updated_at=100)

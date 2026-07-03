@@ -116,6 +116,35 @@ def test_wrapper_jsonables_plain_results(monkeypatch):
     assert out == {"ok": True}
 
 
+def test_wrapper_attaches_frontend_log_handler(monkeypatch):
+    monkeypatch.setattr(cmd, "_REGISTRY", {})
+    from lens import log_bridge
+
+    calls = []
+    monkeypatch.setattr(log_bridge, "install_frontend_log_handler", calls.append)
+
+    class L(cmd.CommandService):
+        name = "l"
+
+        @cmd.register_command
+        async def ping(self, app_handle):
+            return {"ok": True}
+
+    L()
+    app_handle = object()
+
+    import asyncio
+
+    loop = asyncio.new_event_loop()
+    try:
+        out = loop.run_until_complete(cmd._REGISTRY["l.ping"](app_handle=app_handle))
+    finally:
+        loop.close()
+
+    assert out == {"ok": True}
+    assert calls == [app_handle]
+
+
 def test_to_pytauri_registers_bare_aliases_with_ipc_signature(monkeypatch):
     monkeypatch.setattr(cmd, "_REGISTRY", {})
     monkeypatch.setattr(cmd, "_NAME_INDEX_SIZE", -1)

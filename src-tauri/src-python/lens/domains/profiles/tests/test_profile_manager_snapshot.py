@@ -7,8 +7,6 @@ under test: every list is threaded from its owning source, overseers are dropped
 """
 import asyncio
 
-import pytest
-
 from lens.domains.profiles.manager import ProfileManager
 from lens.runtime.command import _REGISTRY
 from lens.schemas import (
@@ -39,13 +37,6 @@ def _active() -> ActiveProfileResult:
         source_profile_id="p1",
         matched_profile_id="p1",
         is_saved_match=True,
-    )
-
-
-@pytest.fixture(autouse=True)
-def _quiet(monkeypatch):
-    monkeypatch.setattr(
-        "lens.domains.profiles.manager.install_frontend_log_handler", lambda *a, **k: None
     )
 
 

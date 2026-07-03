@@ -56,9 +56,6 @@ def test_registry_active_task_ignores_done():
 
 
 def test_stop_send_cancels_and_clears(monkeypatch):
-    monkeypatch.setattr(
-        "lens.domains.sessions.service.install_frontend_log_handler", lambda *a, **k: None
-    )
     rr.reset()
     svc = SessionsService()
 
@@ -79,9 +76,6 @@ def test_stop_send_cancels_and_clears(monkeypatch):
 
 
 def test_stop_send_noop_when_idle(monkeypatch):
-    monkeypatch.setattr(
-        "lens.domains.sessions.service.install_frontend_log_handler", lambda *a, **k: None
-    )
     rr.reset()
     svc = SessionsService()
     res = _run(svc.stop_send(StopSendArgs(session_id="idle", discard_started_turn=True), object()))
@@ -91,10 +85,6 @@ def test_stop_send_noop_when_idle(monkeypatch):
 def test_send_message_maps_image_attachments_to_pact_content(monkeypatch, tmp_path: Path):
     """SendArgs.attachments must ride the runtime turn as native PACT image content."""
     from egregore.core.appspace.media import MediaRecord, MediaStore
-
-    monkeypatch.setattr(
-        "lens.domains.sessions.service.install_frontend_log_handler", lambda *a, **k: None
-    )
     monkeypatch.setattr("lens.runtime.egregore_adapter.bus_relay.attach", lambda *a, **k: None)
     rr.reset()
 
@@ -191,9 +181,6 @@ def test_send_message_maps_image_attachments_to_pact_content(monkeypatch, tmp_pa
 
 def test_send_message_emits_run_error_when_background_turn_raises(monkeypatch):
     """A background turn failure must never disappear as a blank send."""
-    monkeypatch.setattr(
-        "lens.domains.sessions.service.install_frontend_log_handler", lambda *a, **k: None
-    )
     monkeypatch.setattr("lens.runtime.egregore_adapter.bus_relay.attach", lambda *a, **k: None)
     monkeypatch.setattr(
         "lens.domains.sessions.service._turn_content_from_send_args",
@@ -244,9 +231,6 @@ def test_send_message_emits_run_error_when_background_turn_raises(monkeypatch):
 
 
 def test_inject_message_now_routes_to_runtime_impose_when_idle(monkeypatch):
-    monkeypatch.setattr(
-        "lens.domains.sessions.service.install_frontend_log_handler", lambda *a, **k: None
-    )
     monkeypatch.setattr("lens.runtime.egregore_adapter.runtime_registry.active_task", lambda _sid: None)
     ensured = []
     monkeypatch.setattr(
@@ -281,9 +265,6 @@ def test_inject_message_now_routes_to_runtime_impose_when_idle(monkeypatch):
 
 
 def test_inject_message_later_routes_to_runtime_dispatch(monkeypatch):
-    monkeypatch.setattr(
-        "lens.domains.sessions.service.install_frontend_log_handler", lambda *a, **k: None
-    )
     in_flight = object()
     monkeypatch.setattr(
         "lens.runtime.egregore_adapter.runtime_registry.active_task", lambda _sid: in_flight

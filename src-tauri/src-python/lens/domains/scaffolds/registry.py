@@ -16,7 +16,6 @@ from egregore.providers import catalog
 
 from lens.appspace import SESSIONS_ROOT
 from lens.bridge_defaults import DEFAULT_STARTING_CWD
-from lens.log_bridge import install_frontend_log_handler
 from lens.provider_catalog import build_catalog as _build_catalog
 from lens.schemas import (
     ProviderGroup,
@@ -538,7 +537,6 @@ _catalog_refreshed = False
 
 async def list_scaffolds(app_handle: AppHandle) -> ScaffoldListResult:
     """Available scaffolds the user can mount on the agent."""
-    install_frontend_log_handler(app_handle)
     return ScaffoldListResult(
         scaffolds=[
             ScaffoldInfo(id=sid, label=entry["label"], description=entry["description"])
@@ -554,7 +552,6 @@ async def list_providers(app_handle: AppHandle) -> ProviderListResult:
     On first call, force-refreshes the catalog from models.dev so newly released
     models show up in the dropdown rather than the bundled snapshot.
     """
-    install_frontend_log_handler(app_handle)
     global _catalog_refreshed
     if not _catalog_refreshed:
         try:

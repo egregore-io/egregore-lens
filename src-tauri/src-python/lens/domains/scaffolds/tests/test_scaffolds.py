@@ -18,7 +18,6 @@ def test_registers_namespace():
 
 
 def test_list_returns_builtin_scaffolds(monkeypatch):
-    monkeypatch.setattr("lens.domains.scaffolds.registry.install_frontend_log_handler", lambda *a, **k: None)
     svc = ScaffoldsService()
     res = asyncio.new_event_loop().run_until_complete(svc.list(object()))
     assert len(res.scaffolds) >= 1  # the egregore builtins are registered standalone

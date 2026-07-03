@@ -36,7 +36,6 @@ from lens.bridge_events import emit_change
 from lens.domains.profiles.normalize import normalise_profile_bundle
 from lens.domains.profiles.settings import profile_agent_settings
 from lens.domains.profiles.store import ProfileStore
-from lens.log_bridge import install_frontend_log_handler
 from lens.runtime.command import CommandService, register_command
 from lens.schemas import (
     AgentDefinition,
@@ -250,7 +249,6 @@ class AgentsService(CommandService):
         NOTE: The running-session overlay (agents with source='runtime') is
         DEFERRED — it requires session_manager / runtime_registry.
         """
-        install_frontend_log_handler(app_handle)
         agents: list[AgentMeta] = []
         self._agents_root.mkdir(parents=True, exist_ok=True)
         for child in self._agents_root.iterdir():
@@ -266,7 +264,6 @@ class AgentsService(CommandService):
     @register_command
     async def get_agent(self, body: GetAgentArgs, app_handle: "AppHandle") -> AgentDefinition:
         """Return a saved agent definition.  wire: agents.get_agent"""
-        install_frontend_log_handler(app_handle)
         data = _read_agent(self._agents_root, body.agent_id)
         if data is None:
             raise RuntimeError(f"agent not found: {body.agent_id}")
@@ -285,7 +282,6 @@ class AgentsService(CommandService):
         later (the ``current:`` profile-ref path rides the Phase 6 execution seam
         and is refused here until it exists).  wire: agents.resolve_agent
         """
-        install_frontend_log_handler(app_handle)
         if body.draft is not None:
             draft_id = str(body.draft.get("id") or body.agent_id or "draft")
             agent = _normalise_agent_definition(self._agents_root, draft_id, body.draft)
@@ -300,7 +296,6 @@ class AgentsService(CommandService):
     @register_command
     async def save_agent(self, body: SaveAgentArgs, app_handle: "AppHandle") -> AgentMeta:
         """Persist an agent definition (create or update).  wire: agents.save_agent"""
-        install_frontend_log_handler(app_handle)
         agent_id = _agent_slug(body.id or body.name)
         data = _normalise_agent_definition(self._agents_root, agent_id, body.model_dump())
         _write_agent(self._agents_root, agent_id, data)
@@ -310,7 +305,6 @@ class AgentsService(CommandService):
     @register_command
     async def delete_agent(self, body: DeleteAgentArgs, app_handle: "AppHandle") -> bool:
         """Delete a saved agent definition.  wire: agents.delete_agent"""
-        install_frontend_log_handler(app_handle)
         path = _agent_path(self._agents_root, body.agent_id)
         if not path.exists():
             return False

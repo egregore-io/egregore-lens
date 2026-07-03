@@ -22,7 +22,6 @@ from lens.domains.workspace.files import (
     resolve_workspace_file_target,
 )
 from lens.domains.workspace.tree import workspace_tree_payload
-from lens.log_bridge import install_frontend_log_handler
 from lens.runtime.command import CommandService, register_command
 from lens.schemas import (
     ExportConversationArgs,
@@ -51,7 +50,6 @@ class WorkspaceService(CommandService):
         app_handle: "AppHandle",
     ) -> ExportConversationResult:
         """Write a plain-text conversation dump to ~/Downloads.  wire: workspace.export_conversation"""
-        install_frontend_log_handler(app_handle)
         downloads = Path.home() / "Downloads"
         target_dir = downloads if downloads.is_dir() else (LENS_DATA_HOME / "exports")
         target_dir.mkdir(parents=True, exist_ok=True)
@@ -98,7 +96,6 @@ class WorkspaceService(CommandService):
         app_handle: "AppHandle",
     ) -> OpenExternalEditorResult:
         """Open a file in the user's configured external editor/opener.  wire: workspace.open_external_editor"""
-        install_frontend_log_handler(app_handle)
         target = resolve_workspace_file_target(body.path, body.cwd, DEFAULT_STARTING_CWD)
         command = external_editor_command(target, body.command)
         launch_external_editor(target, command)

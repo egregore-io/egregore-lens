@@ -19,13 +19,13 @@ from __future__ import annotations
 
 import asyncio
 import inspect
-import json
 import logging
 import os
 import time
 from typing import TYPE_CHECKING, Any, Callable
 
 from lens.appspace import SESSIONS_ROOT
+from lens.session_meta import SessionMetaStore
 
 if TYPE_CHECKING:
     from lens.runtime.egregore_adapter.agent import LensAgent
@@ -328,21 +328,23 @@ class Turns:
     def _persist_session_runtime_meta(self, session_id: str | None) -> None:
         if not session_id:
             return
-        meta_path = SESSIONS_ROOT / str(session_id) / "meta.json"
-        if not meta_path.exists():
+        store = SessionMetaStore(SESSIONS_ROOT)
+        if not store.path(str(session_id)).exists():
             return
+
+        def update_meta(meta: dict[str, Any]) -> None:
+            meta.update(self._lens.provider_request_counters())
+            meta.update(self._lens.token_usage_counters())
+
         try:
-            meta = json.loads(meta_path.read_text())
-            if not isinstance(meta, dict):
-                meta = {}
-        except Exception:
-            logger.debug("[turns] failed to read session meta for usage persistence", exc_info=True)
-            meta = {}
-        meta.update(self._lens.provider_request_counters())
-        meta.update(self._lens.token_usage_counters())
-        meta["updated_at"] = int(time.time() * 1000)
-        try:
-            meta_path.write_text(json.dumps(meta, indent=2))
+            store.update(
+                str(session_id),
+                mutate=update_meta,
+                touch_updated_at=True,
+                create=False,
+                malformed_as_empty=True,
+                log_context="turns",
+            )
         except Exception:
             logger.exception("[turns] failed to persist session runtime usage meta")
 

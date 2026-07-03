@@ -23,7 +23,6 @@ from typing import TYPE_CHECKING, Any
 
 from lens.appspace import CACHE_ROOT
 from lens.bridge_events import emit_change
-from lens.log_bridge import install_frontend_log_handler
 from lens.runtime.command import CommandService, register_command
 from lens.schemas import (
     AppendSessionEventArgs,
@@ -152,8 +151,6 @@ class SessionsService(CommandService):
         from lens.runtime.egregore_adapter import bus_relay, runtime_registry
         from lens.runtime.egregore_adapter.agent_factory import _normalise_lens_send_mode
         from lens.runtime.events.emitter import EventEmitter, agui_channel
-
-        install_frontend_log_handler(app_handle)
         # Consume egregore's bus (scaffold.state.changed / tool.task.* / control.*) and
         # forward it to the frontend as AG-UI STATE/CUSTOM events. Idempotent.
         bus_relay.attach(app_handle)
@@ -227,8 +224,6 @@ class SessionsService(CommandService):
         """
         from egregore.interfaces.agui.translate import _history_snapshot
         from lens.domains.sessions.agent_boot import ensure_session_agent
-
-        install_frontend_log_handler(app_handle)
         session_id = body.session_id or self._current_session_id()
         if not session_id:
             return AguiHistoryResult(session_id=session_id, messages=[])
@@ -253,8 +248,6 @@ class SessionsService(CommandService):
         this.  wire: sessions.stop_send
         """
         from lens.runtime.egregore_adapter import runtime_registry
-
-        install_frontend_log_handler(app_handle)
         session_id = body.session_id or self._current_session_id()
         task = runtime_registry.active_task(session_id)
         stopped = False
@@ -279,7 +272,6 @@ class SessionsService(CommandService):
         turn rides the normal AG-UI path — counters, tool events, autosave, and
         the active-task guard all apply.  wire: sessions.continue_session
         """
-        install_frontend_log_handler(app_handle)
         session_id = body.session_id or self._current_session_id()
         if not session_id:
             raise RuntimeError("continue_session requires a session_id")
@@ -312,13 +304,11 @@ class SessionsService(CommandService):
         flush + writing lens's own session→profile mapping (provider/scaffolds) + title —
         NOT re-persisting egregore state.  wire: sessions.save_session
         """
-        import json
         import time
 
         from lens.appspace import SESSIONS_ROOT
         from lens.runtime.egregore_adapter import agent_factory, runtime_registry
-
-        install_frontend_log_handler(app_handle)
+        from lens.session_meta import SessionMetaStore
         session_id = body.session_id or self._current_session_id()
         if not session_id:
             raise RuntimeError("save_session requires a session_id")
@@ -326,31 +316,37 @@ class SessionsService(CommandService):
 
         session_dir = SESSIONS_ROOT / str(session_id)
         session_dir.mkdir(parents=True, exist_ok=True)
-        meta_path = session_dir / "meta.json"
-        meta: dict[str, Any] = {}
-        if meta_path.exists():
-            try:
-                meta = json.loads(meta_path.read_text())
-            except Exception:
-                meta = {}
-        agent = runtime_registry.agent_for(session_id)
-        if agent is not None:
-            meta["provider"] = agent.provider
-            meta["scaffolds"] = agent.scaffold_types
-            meta["instructions"] = agent.runtime["instructions"]
-            provider_counters = getattr(agent, "provider_request_counters", None)
-            if callable(provider_counters):
-                meta.update(provider_counters())
-            token_counters = getattr(agent, "token_usage_counters", None)
-            if callable(token_counters):
-                meta.update(token_counters())
         now = int(time.time() * 1000)
-        meta.setdefault("created_at", now)
-        meta["updated_at"] = now
-        if body.title is not None:
-            meta["title"] = body.title
-        meta.setdefault("title", "New session")
-        meta_path.write_text(json.dumps(meta, indent=2))
+        agent = runtime_registry.agent_for(session_id)
+
+        def update_meta(meta: dict[str, Any]) -> None:
+            if agent is not None:
+                meta["provider"] = agent.provider
+                meta["scaffolds"] = agent.scaffold_types
+                meta["instructions"] = agent.runtime["instructions"]
+                provider_counters = getattr(agent, "provider_request_counters", None)
+                if callable(provider_counters):
+                    meta.update(provider_counters())
+                token_counters = getattr(agent, "token_usage_counters", None)
+                if callable(token_counters):
+                    meta.update(token_counters())
+            meta.setdefault("created_at", now)
+            if body.title is not None:
+                meta["title"] = body.title
+            meta.setdefault("title", "New session")
+
+        store = SessionMetaStore(SESSIONS_ROOT)
+        meta = store.update(
+            str(session_id),
+            mutate=update_meta,
+            touch_updated_at=True,
+            now_ms=now,
+            create=True,
+            malformed_as_empty=True,
+            log_context="sessions.save_session",
+        )
+        if meta is None:
+            raise RuntimeError(f"failed to save session meta: {session_id}")
         emit_change(app_handle, "sessions_changed", {"id": str(session_id)})
         return SaveSessionResult(
             session_id=str(session_id),
@@ -372,14 +368,13 @@ class SessionsService(CommandService):
         from lens.appspace import SESSIONS_ROOT
         from lens.domains.sessions.agent_boot import resume_session_agent
         from lens.runtime.egregore_adapter import runtime_registry
-
-        install_frontend_log_handler(app_handle)
+        from lens.session_meta import SessionMetaStore
         session_id = str(body.session_id)
         self.store["current_session_id"] = session_id
 
         agent = runtime_registry.agent_for(session_id)
         if agent is None:
-            if not (SESSIONS_ROOT / session_id / "meta.json").exists():
+            if not SessionMetaStore(SESSIONS_ROOT).path(session_id).exists():
                 raise RuntimeError(f"session not found: {session_id}")
             agent = resume_session_agent(session_id)
 
@@ -409,8 +404,6 @@ class SessionsService(CommandService):
         """
         from lens.domains.sessions.agent_boot import ensure_session_agent
         from lens.runtime.egregore_adapter import bus_relay, runtime_registry
-
-        install_frontend_log_handler(app_handle)
         bus_relay.attach(app_handle)
         session_id = body.session_id or self._current_session_id()
         if session_id:
@@ -438,8 +431,6 @@ class SessionsService(CommandService):
         """
         from lens.domains.sessions.agent_boot import ensure_session_agent
         from lens.runtime.egregore_adapter import agent_factory, runtime_registry
-
-        install_frontend_log_handler(app_handle)
         session_id = body.session_id or self._current_session_id()
         if not session_id:
             raise RuntimeError("inject_message requires a session_id")
@@ -470,8 +461,6 @@ class SessionsService(CommandService):
         wire: sessions.respond_control
         """
         from lens.runtime.egregore_adapter import control, runtime_registry
-
-        install_frontend_log_handler(app_handle)
         agent = runtime_registry.agent_for(body.session_id or self._current_session_id())
         if agent is None:
             return {"ok": False, "success": False, "error": "no active agent for session"}
@@ -493,8 +482,6 @@ class SessionsService(CommandService):
         runtime is up for the session.  wire: sessions.rewind_session
         """
         from lens.runtime.egregore_adapter import runtime_registry
-
-        install_frontend_log_handler(app_handle)
         parent_session_id = body.session_id or self._current_session_id()
         if parent_session_id and runtime_registry.active_task(parent_session_id) is not None:
             raise RuntimeError("cannot rewind a session while a turn is running")
@@ -525,7 +512,6 @@ class SessionsService(CommandService):
         app_handle: "AppHandle",
     ) -> dict[str, Any]:
         """Append a durable session event.  wire: sessions.append_session_event"""
-        install_frontend_log_handler(app_handle)
         return ui_hydration.append_session_event(self._event_store, body)
 
     @register_command
@@ -535,7 +521,6 @@ class SessionsService(CommandService):
         app_handle: "AppHandle",
     ) -> SessionEventsResult:
         """List events for a session after a sequence number.  wire: sessions.list_session_events"""
-        install_frontend_log_handler(app_handle)
         return ui_hydration.list_session_events(self._event_store, body)
 
     @register_command
@@ -545,7 +530,6 @@ class SessionsService(CommandService):
         app_handle: "AppHandle",
     ) -> SessionEventsResult:
         """List tool-timeline events.  wire: sessions.list_session_tool_timeline_events"""
-        install_frontend_log_handler(app_handle)
         return ui_hydration.list_session_tool_timeline_events(self._event_store, body)
 
     @register_command
@@ -560,7 +544,6 @@ class SessionsService(CommandService):
         (attributing each tool to its scaffold); empty otherwise — the cold event
         store records invocations, not the declarable surface.  wire: sessions.list_session_tools
         """
-        install_frontend_log_handler(app_handle)
         return ui_hydration.list_session_tools(
             body.session_id or self._current_session_id()
         )
@@ -576,7 +559,6 @@ class SessionsService(CommandService):
         Joins the durable tool-timeline events with the live agent's declarable
         tool projection and surfaces name-collision groups.  wire: sessions.get_tool_ui_debug_dump
         """
-        install_frontend_log_handler(app_handle)
         return ui_hydration.tool_ui_debug_dump(
             self._event_store,
             body.session_id or self._current_session_id(),
@@ -594,7 +576,6 @@ class SessionsService(CommandService):
         tool calls straight from the peer pact (artifact reader, no live agent).
         wire: sessions.get_auxiliary_branch_transcript
         """
-        install_frontend_log_handler(app_handle)
         return ui_hydration.auxiliary_branch_transcript(
             body.session_id or self._current_session_id()
         )
@@ -610,7 +591,6 @@ class SessionsService(CommandService):
         app_handle: "AppHandle",
     ) -> dict[str, Any]:
         """Upsert top-level session UI state.  wire: sessions.upsert_session_ui_state"""
-        install_frontend_log_handler(app_handle)
         return ui_hydration.upsert_session_ui_state(self._ui_cache, body)
 
     @register_command
@@ -620,7 +600,6 @@ class SessionsService(CommandService):
         app_handle: "AppHandle",
     ) -> dict[str, Any]:
         """Upsert per-surface viewport state.  wire: sessions.upsert_session_surface_state"""
-        install_frontend_log_handler(app_handle)
         return ui_hydration.upsert_session_surface_state(self._ui_cache, body)
 
     @register_command
@@ -630,7 +609,6 @@ class SessionsService(CommandService):
         app_handle: "AppHandle",
     ) -> dict[str, Any]:
         """No-op passthrough — PACT stream is row source of truth.  wire: sessions.upsert_session_ui_row"""
-        install_frontend_log_handler(app_handle)
         return ui_hydration.upsert_session_ui_row(self._ui_cache, body)
 
     @register_command
@@ -640,7 +618,6 @@ class SessionsService(CommandService):
         app_handle: "AppHandle",
     ) -> dict[str, Any]:
         """No-op passthrough — PACT stream is row source of truth.  wire: sessions.replace_session_ui_rows"""
-        install_frontend_log_handler(app_handle)
         return ui_hydration.replace_session_ui_rows(self._ui_cache, body)
 
     @register_command
@@ -650,7 +627,6 @@ class SessionsService(CommandService):
         app_handle: "AppHandle",
     ) -> SessionUiHydrationResult:
         """Hydrate UI surfaces and row windows for a session.  wire: sessions.get_session_ui_hydration"""
-        install_frontend_log_handler(app_handle)
         return ui_hydration.get_session_ui_hydration(self._ui_cache, body)
 
     @register_command
@@ -660,7 +636,6 @@ class SessionsService(CommandService):
         app_handle: "AppHandle",
     ) -> list[dict[str, Any]]:
         """Return chat messages — deferred stub (no live agent).  wire: sessions.get_messages"""
-        install_frontend_log_handler(app_handle)
         return ui_hydration.get_messages(self._current_session_id(), body)
 
     # ------------------------------------------------------------------
@@ -673,7 +648,6 @@ class SessionsService(CommandService):
         app_handle: "AppHandle",
     ) -> SessionListResult:
         """Browse saved sessions for the sidebar.  wire: sessions.list_sessions"""
-        install_frontend_log_handler(app_handle)
         return session_admin.list_sessions(self._current_session_id())
 
     @register_command
@@ -683,7 +657,6 @@ class SessionsService(CommandService):
         app_handle: "AppHandle",
     ) -> SessionDetailsResult:
         """Return filesystem details for the active or requested session.  wire: sessions.get_session_details"""
-        install_frontend_log_handler(app_handle)
         return session_admin.get_session_details(
             body, self._event_store, self._current_session_id()
         )
@@ -695,7 +668,6 @@ class SessionsService(CommandService):
         app_handle: "AppHandle",
     ) -> dict[str, Any]:
         """Return the Lens-owned UI projection from committed PACT.  wire: sessions.get_lens_ui_projection"""
-        install_frontend_log_handler(app_handle)
         return session_admin.get_lens_ui_projection(body, self._current_session_id())
 
     @register_command
@@ -705,7 +677,6 @@ class SessionsService(CommandService):
         app_handle: "AppHandle",
     ) -> dict[str, Any]:
         """Return a cursor-addressed PACT stream window.  wire: sessions.get_lens_ui_projection_window"""
-        install_frontend_log_handler(app_handle)
         return session_admin.get_lens_ui_projection_window(body, self._current_session_id())
 
     @register_command
@@ -715,7 +686,6 @@ class SessionsService(CommandService):
         app_handle: "AppHandle",
     ) -> dict[str, Any]:
         """Return a cursor-addressed PACT stream window.  wire: sessions.get_pact_stream"""
-        install_frontend_log_handler(app_handle)
         return session_admin.get_pact_stream(body, self._current_session_id())
 
     @register_command
@@ -725,7 +695,6 @@ class SessionsService(CommandService):
         app_handle: "AppHandle",
     ) -> InitResult:
         """Mint a blank session and bind it as current.  wire: sessions.new_session"""
-        install_frontend_log_handler(app_handle)
         new_id, result = session_admin.new_session(
             body, self._ui_cache, self._event_store, self._current_session_id()
         )
@@ -742,7 +711,6 @@ class SessionsService(CommandService):
         app_handle: "AppHandle",
     ) -> InitResult:
         """Select the draft lane (New Chat navigation).  wire: sessions.clear_current_session"""
-        install_frontend_log_handler(app_handle)
         self.store["current_session_id"] = None
         logger.info(
             "[session] selected draft lane (epoch=%s)",
@@ -757,7 +725,6 @@ class SessionsService(CommandService):
         app_handle: "AppHandle",
     ) -> SessionMeta:
         """Update the display title for a session.  wire: sessions.rename_session"""
-        install_frontend_log_handler(app_handle)
         result = session_admin.rename_session(body)
         emit_change(app_handle, "sessions_changed", {"id": body.session_id})
         return result
@@ -773,7 +740,6 @@ class SessionsService(CommandService):
         Pure orchestration over the durable event store; the LLM call rides
         egregore's ``@semantic`` via the adapter.  wire: sessions.generate_session_title
         """
-        install_frontend_log_handler(app_handle)
         result = await session_admin.generate_session_title(body, self._event_store)
         emit_change(app_handle, "sessions_changed", {"id": body.session_id, "title_generated": True})
         return result
@@ -785,7 +751,6 @@ class SessionsService(CommandService):
         app_handle: "AppHandle",
     ) -> SessionMeta:
         """Archive or restore a session without deleting its files.  wire: sessions.archive_session"""
-        install_frontend_log_handler(app_handle)
         session_meta, auxiliary_ids = session_admin.archive_session(body)
         emit_change(app_handle, "sessions_changed", {
             "id": body.session_id,
@@ -806,7 +771,6 @@ class SessionsService(CommandService):
         app_handle: "AppHandle",
     ) -> bool:
         """Delete an archived session folder. Irreversible.  wire: sessions.delete_session"""
-        install_frontend_log_handler(app_handle)
         deleted = await session_admin.delete_session(body)
         if deleted:
             emit_change(app_handle, "sessions_changed", {
@@ -822,7 +786,6 @@ class SessionsService(CommandService):
         app_handle: "AppHandle",
     ) -> SessionMeta:
         """Reserve a branch session identity before rewind.  wire: sessions.reserve_branch_session"""
-        install_frontend_log_handler(app_handle)
         branch_id, session_meta = session_admin.reserve_branch_session(
             body, self._ui_cache, self._current_session_id()
         )

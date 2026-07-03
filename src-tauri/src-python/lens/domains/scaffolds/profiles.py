@@ -24,7 +24,7 @@ from lens.domains.profiles.constants import (
 )
 from lens.domains.profiles.settings import profile_agent_settings
 from lens.domains.profiles.store import ProfileStore
-from lens.log_bridge import install_frontend_log_handler
+from lens.session_meta import SessionMetaStore
 from lens.schemas import (
     ActiveScaffoldProfileResult,
     AgentSettingsResult,
@@ -123,7 +123,6 @@ async def list_scaffold_profiles(
     app_handle: "AppHandle",
     store: ProfileStore,
 ) -> ScaffoldProfileListResult:
-    install_frontend_log_handler(app_handle)
     profiles: list[ScaffoldProfileMeta] = []
     for profile_id in store.scaffold_profile_ids():
         data = _store_read_scaffold_profile(store, profile_id)
@@ -139,7 +138,6 @@ async def get_scaffold_profile(
     app_handle: "AppHandle",
     store: ProfileStore,
 ) -> ScaffoldProfileBundle:
-    install_frontend_log_handler(app_handle)
     data = _store_read_scaffold_profile(store, body.profile_id)
     if data is None:
         raise RuntimeError(f"scaffold profile not found: {body.profile_id}")
@@ -150,7 +148,6 @@ async def get_active_scaffold_profile(
     app_handle: "AppHandle",
     store: ProfileStore,
 ) -> ActiveScaffoldProfileResult:
-    install_frontend_log_handler(app_handle)
     bundle = _current_scaffold_profile_bundle(store)
     return ActiveScaffoldProfileResult(profile_id=bundle.id, bundle=bundle)
 
@@ -161,8 +158,6 @@ async def save_scaffold_profile_bundle(
     store: ProfileStore,
 ) -> ScaffoldProfileMeta:
     import time
-
-    install_frontend_log_handler(app_handle)
     now = int(time.time() * 1000)
 
     # Resolve new vs existing profile id. A bare new_id or None → mint a UUID.
@@ -212,7 +207,6 @@ async def delete_scaffold_profile(
     app_handle: "AppHandle",
     store: ProfileStore,
 ) -> bool:
-    install_frontend_log_handler(app_handle)
     data = _store_read_scaffold_profile(store, body.profile_id)
     if data is None:
         return False
@@ -242,17 +236,11 @@ def _session_profile_data(
         return None
     from lens.appspace import SESSIONS_ROOT
 
-    meta_path = SESSIONS_ROOT / current_session_id / "meta.json"
-    if not meta_path.exists():
-        return None
-    try:
-        import json
-
-        meta = json.loads(meta_path.read_text())
-    except Exception:
-        logger.exception("[scaffold-profiles] failed to read session meta for %s", current_session_id)
-        return None
-    if not isinstance(meta, dict):
+    meta = SessionMetaStore(SESSIONS_ROOT).read_optional(
+        current_session_id,
+        log_context="scaffold-profiles",
+    )
+    if meta is None:
         return None
     snapshot = meta.get("profile_snapshot")
     return dict(snapshot) if isinstance(snapshot, dict) else None
@@ -264,7 +252,6 @@ async def get_scaffold_configs(
     current_session_id: str | None,
 ) -> ScaffoldConfigsResult:
     """Return the current profile's per-scaffold configs from persisted data."""
-    install_frontend_log_handler(app_handle)
     data = _session_profile_data(store, current_session_id)
     if data is None:
         # Fall back to the active scaffold profile's configs.
@@ -281,7 +268,6 @@ async def get_instructions(
     current_session_id: str | None,
 ) -> InstructionsResult:
     """Read the current profile's system instructions from persisted data."""
-    install_frontend_log_handler(app_handle)
     from lens.domains.profiles.constants import DEFAULT_INSTRUCTIONS_FALLBACK
 
     data = _session_profile_data(store, current_session_id)
@@ -301,7 +287,6 @@ async def get_agent_settings(
     current_session_id: str | None,
 ) -> AgentSettingsResult:
     """Read agent settings from the current persisted profile (no live agent required)."""
-    install_frontend_log_handler(app_handle)
     data = _session_profile_data(store, current_session_id)
     if data is not None:
         settings = profile_agent_settings(data)
@@ -330,7 +315,6 @@ async def get_scaffold_schemas(
     Derives from the scaffold registry in ``lens.domains.scaffolds.registry``.
     Static — no live agent or session required.
     """
-    install_frontend_log_handler(app_handle)
     from lens.domains.scaffolds.registry import (
         _SCAFFOLD_REGISTRY,
         _scaffold_class,

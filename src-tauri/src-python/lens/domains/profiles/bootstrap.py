@@ -20,6 +20,7 @@ from lens.domains.profiles.constants import (
 )
 from lens.domains.profiles.store import ProfileStore
 from lens.domains.scaffolds.registry import _public_registry_scaffold_ids
+from lens.session_meta import SessionMetaStore
 
 logger = logging.getLogger(__name__)
 
@@ -356,7 +357,7 @@ class ProfileBootstrap:
         fallback instructions, find the freshest session with either and
         copy those slices into the default profile. Idempotent.
 
-        Reads ``sessions/<id>/meta.json`` directly with ``json.loads`` — no
+        Reads ``sessions/<id>/meta.json`` through SessionMetaStore — no
         session_manager or runtime dependency.
         """
         default_data = self.store.read_profile(DEFAULT_PROFILE_ID)
@@ -371,17 +372,15 @@ class ProfileBootstrap:
         if not sessions_root.exists():
             return
         candidates: list[tuple[int, dict, str | None]] = []
+        meta_store = SessionMetaStore(sessions_root)
         for session_dir in sessions_root.iterdir():
             if not session_dir.is_dir():
                 continue
-            meta_path = session_dir / "meta.json"
-            if not meta_path.exists():
-                continue
-            try:
-                meta = json.loads(meta_path.read_text())
-            except Exception:
-                continue
-            if not isinstance(meta, dict):
+            meta = meta_store.read_optional_dir(
+                session_dir,
+                log_context="profile-bootstrap",
+            )
+            if meta is None:
                 continue
             cfgs = meta.get("scaffold_configs") or {}
             instr_path = session_dir / "instructions.md"

@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import type { RegionChromeContract } from "@/ui/workbench/contracts";
 import type { RegionId, SurfaceInstance, TileDirection } from "@/ui/workbench/protocol";
+import { mainSurfaceHeaderInset } from "@/ui/workbench/protocol";
 import { cn } from "@/lib/utils";
 
 // Generic chrome around a single mounted surface. It knows nothing about the
@@ -175,7 +176,12 @@ export function TileFrame({
       <div
         className={cn(
           "lens-tile-frame-body",
-          regionId === "main" && surface.headerInset === "offset" && "lens-header-offset",
+          // The inset resolves from the surface's REGISTERED CONTRIBUTION
+          // (single source of truth), never from threaded open-input state —
+          // takeover seeds and rehydrated layouts can't drop it in transit.
+          regionId === "main" &&
+            mainSurfaceHeaderInset(surface) === "offset" &&
+            "lens-header-offset",
         )}
       >
         {children}

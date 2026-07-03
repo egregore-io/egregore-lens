@@ -1,4 +1,5 @@
 import { useMemo, type ComponentType } from "react";
+import type { SurfaceInstance } from "@/ui/workbench/protocol/tiling";
 import type {
   ExtensionRailContribution,
   ExtensionRailProject,
@@ -73,6 +74,7 @@ export type ProjectRailSlotState = {
 
 export function useProjectRailSlots(
   windows: WindowPortSnapshot,
+  layoutActiveSurface?: SurfaceInstance | null,
 ): ProjectRailSlotState {
   const surfaces = useMemo(() => collectProjectRailSurfaces(), []);
   const railContributions = useMemo(
@@ -80,8 +82,10 @@ export function useProjectRailSlots(
     [],
   );
   const activePane = useMemo(
-    () => findActivePane(windows),
-    [windows.activePaneId, windows.slots],
+    () =>
+      findActivePane(windows) ??
+      paneFromLayoutSurface(layoutActiveSurface ?? null),
+    [windows.activePaneId, windows.slots, layoutActiveSurface],
   );
   const activeRailSlot = useMemo(
     () => resolveActiveRailSlot(activePane, railContributions),
@@ -97,6 +101,31 @@ export function useProjectRailSlots(
 
 function findActivePane(windows: WindowPortSnapshot): WorkbenchPane | null {
   return findActiveWorkbenchPane(windows);
+}
+
+/** TILED extension surfaces live in the LAYOUT store, not the windows port —
+ * the rail slot broke silently at the tiled cutover because this path only
+ * ever saw windows panes. Synthesize the pane-shaped descriptor the resolver
+ * needs from the layout's active surface. */
+export function paneFromLayoutSurface(
+  surface: SurfaceInstance | null,
+): WorkbenchPane | null {
+  if (
+    !surface ||
+    surface.kind !== "extension" ||
+    !surface.extensionId ||
+    !surface.extensionSurfaceId
+  ) {
+    return null;
+  }
+  return {
+    id: `extension:${surface.extensionId}:${surface.extensionSurfaceId}`,
+    kind: "extension",
+    extensionId: surface.extensionId,
+    surfaceId: surface.extensionSurfaceId,
+    params: (surface.params ?? {}) as WorkbenchPane["params"],
+    title: surface.title,
+  } as WorkbenchPane;
 }
 
 function resolveActiveRailSlot(

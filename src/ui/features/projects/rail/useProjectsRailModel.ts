@@ -130,7 +130,10 @@ export function useProjectsRailModel() {
   const windows = useWindowPort();
   const layout = useLayoutPort();
   const { activeRailSlot, activeSurfaceKey, surfaces } =
-    useProjectRailSlots(windows);
+    useProjectRailSlots(
+      windows,
+      layout.state.surfaces[layout.state.activeSurfaceId] ?? null,
+    );
   const {
     isPinned: isExtensionPinned,
     togglePin: toggleExtensionPin,

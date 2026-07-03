@@ -378,6 +378,18 @@ function installDevProofSeam(): void {
     /** LIVE registry state (not history): manifest-fed plugin ids currently
      * registered — disable drops the id, enable re-adds it (wren's 4th
      * acceptance check needs the round-trip observable). */
+    get railDebug(): unknown {
+      // DEV diagnosis: what the rail-slot resolver would see right now.
+      return {
+        railContributions: listRegisteredExtensions().flatMap((extension) =>
+          extension.rail.map((rail) => ({
+            extensionId: extension.id,
+            railId: rail.id,
+            surfaceId: rail.surfaceId,
+          })),
+        ),
+      };
+    },
     get activePluginIds(): string[] {
       return listRegisteredExtensions()
         .map((extension) => extension.id)

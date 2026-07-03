@@ -299,7 +299,6 @@ export function FloatingChatWindow({
                   scope: "primary",
                   surfaceId: `floating-window:${active.id}`,
                 })}
-                showComposer={false}
                 assistantMarkdownComponents={
                   conciergeWikiMarkdown.assistantMarkdownComponents
                 }

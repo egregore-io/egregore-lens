@@ -4,7 +4,8 @@
 // chrome is the thread header (mode/project tags); everything below it is the
 // house chat plane. SINGLE RENDERER — this plugin owns no message markup.
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { LensChatHistory } from "@/ui/features/chat/lens-copilot/LensChatHistory";
+import { ChatPanel } from "@/ui/features/chat/ChatPanel";
+import { Composer } from "@/ui/features/chat/composer/Composer";
 import type { SurfaceRenderProps } from "../plugin-api";
 import type { NexusUi } from "../runtime";
 import { buildNexusChatContract, type NexusConversationRow } from "../chatContract";
@@ -71,6 +72,12 @@ export function makeConversation(ui: NexusUi) {
 
     return (
       <div className="nx-main" data-testid="nexus-conversation">
+        <ChatPanel
+          contract={contract}
+          surfaceId={`nexus-conversation:${target}`}
+          className="nx-chat-plane"
+          composer={<Composer />}
+          header={
         <header className="nx-thread-header">
           <span className="nx-thread-title">
             {mode === "thread" ? <span className="nx-hash"># </span> : null}
@@ -91,10 +98,7 @@ export function makeConversation(ui: NexusUi) {
             ) : null}
           </span>
         </header>
-        <LensChatHistory
-          contract={contract}
-          surfaceId={`nexus-conversation:${target}`}
-          className="nx-chat-plane"
+          }
         />
       </div>
     );

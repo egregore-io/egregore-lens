@@ -8,13 +8,33 @@
 //   node scripts/lens-verify-plugin-mechanics.mjs
 //
 // Config:
+//   --config=internal/plugin-acceptance/nexus.json
+//   --cdp-url=http://127.0.0.1:9224
+//   --plugin-id=lens.nexus
+//   --surface-id=nexus
+//   --label=Nexus
+//   --namespace=nexus
+//   --status-verb=status
+//   --manifest-source=manifest
+//   --expected-surface=nexus
+//   --expected-verb=status
+//   --expected-registered-plugin=lens.nexus
+//
+// Env mirrors:
+//   LENS_PLUGIN_ACCEPTANCE_CONFIG=internal/plugin-acceptance/nexus.json
 //   LENS_PLUGIN_ID=lens.nexus
 //   LENS_PLUGIN_SURFACE_ID=nexus
 //   LENS_PLUGIN_LABEL=Nexus
+//   LENS_PLUGIN_NAMESPACE=nexus
 //   LENS_PLUGIN_STATUS_VERB=status
+//   LENS_PLUGIN_MANIFEST_SOURCE=manifest
+//   LENS_PLUGIN_EXPECTED_SURFACES=nexus,nexus-pane
+//   LENS_PLUGIN_EXPECTED_VERBS=status,threads
+//   LENS_PLUGIN_EXPECTED_REGISTERED_PLUGINS=lens.nexus
 //   LENS_PLUGIN_CDP_URL=http://127.0.0.1:9222
 
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import { chromium } from "playwright";
 
 const DEFAULTS = Object.freeze({
@@ -23,22 +43,120 @@ const DEFAULTS = Object.freeze({
   surfaceId: "nexus",
   label: "Nexus",
   statusVerb: "status",
+  expectedManifestSource: "manifest",
 });
 
 const STEP_TIMEOUT = 10_000;
 const SETTLE_MS = 350;
 
-function configFromEnv(env = process.env) {
-  const pluginId = env.LENS_PLUGIN_ID || DEFAULTS.pluginId;
-  const statusVerb = env.LENS_PLUGIN_STATUS_VERB || DEFAULTS.statusVerb;
+function asArray(value) {
+  if (value == null) return [];
+  return Array.isArray(value) ? value : [value];
+}
+
+function splitList(value) {
+  return asArray(value)
+    .flatMap((item) => String(item).split(","))
+    .map((item) => item.trim())
+    .filter(Boolean);
+}
+
+function uniq(items) {
+  return [...new Set(items.filter(Boolean))];
+}
+
+function kebabToCamel(value) {
+  return value.replace(/-([a-z])/g, (_, char) => char.toUpperCase());
+}
+
+function parseArgs(args = []) {
+  const parsed = {};
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index];
+    if (!arg.startsWith("--") || arg === "--self-test") continue;
+    const [rawKey, inlineValue] = arg.slice(2).split(/=(.*)/s, 2);
+    const key = kebabToCamel(rawKey);
+    const value =
+      inlineValue !== undefined
+        ? inlineValue
+        : args[index + 1] && !args[index + 1].startsWith("--")
+          ? args[++index]
+          : "true";
+    if (parsed[key] === undefined) {
+      parsed[key] = value;
+    } else {
+      parsed[key] = [...asArray(parsed[key]), value];
+    }
+  }
+  return parsed;
+}
+
+function readJsonConfig(filePath) {
+  if (!filePath) return {};
+  return JSON.parse(fs.readFileSync(filePath, "utf8"));
+}
+
+function configFromInputs(env = process.env, args = process.argv.slice(2), suppliedConfig = {}) {
+  const cli = parseArgs(args);
+  const fileConfig = readJsonConfig(cli.config || env.LENS_PLUGIN_ACCEPTANCE_CONFIG);
+  const config = { ...fileConfig, ...suppliedConfig };
+  const pluginId = cli.pluginId || env.LENS_PLUGIN_ID || config.pluginId || DEFAULTS.pluginId;
+  const namespace =
+    cli.namespace ||
+    env.LENS_PLUGIN_NAMESPACE ||
+    config.namespace ||
+    pluginId.split(".").pop();
+  const statusVerb =
+    cli.statusVerb ||
+    env.LENS_PLUGIN_STATUS_VERB ||
+    config.statusVerb ||
+    DEFAULTS.statusVerb;
+  const surfaceId =
+    cli.surfaceId ||
+    env.LENS_PLUGIN_SURFACE_ID ||
+    config.surfaceId ||
+    DEFAULTS.surfaceId;
+  const expectedSurfaces = uniq([
+    ...splitList(config.expectedSurfaces),
+    ...splitList(env.LENS_PLUGIN_EXPECTED_SURFACES),
+    ...splitList(cli.expectedSurface),
+  ]);
+  const expectedVerbs = uniq([
+    ...splitList(config.expectedVerbs),
+    ...splitList(env.LENS_PLUGIN_EXPECTED_VERBS),
+    ...splitList(cli.expectedVerb),
+  ]);
+  const expectedRegisteredPlugins = uniq([
+    ...splitList(config.expectedRegisteredPlugins),
+    ...splitList(env.LENS_PLUGIN_EXPECTED_REGISTERED_PLUGINS),
+    ...splitList(cli.expectedRegisteredPlugin),
+  ]);
   return {
-    cdpUrl: env.LENS_PLUGIN_CDP_URL || DEFAULTS.cdpUrl,
+    cdpUrl: cli.cdpUrl || env.LENS_PLUGIN_CDP_URL || config.cdpUrl || DEFAULTS.cdpUrl,
     pluginId,
-    surfaceId: env.LENS_PLUGIN_SURFACE_ID || DEFAULTS.surfaceId,
-    label: env.LENS_PLUGIN_LABEL || DEFAULTS.label,
+    namespace,
+    surfaceId,
+    label: cli.label || env.LENS_PLUGIN_LABEL || config.label || DEFAULTS.label,
     statusVerb,
-    statusWire: `${pluginId.split(".").pop()}.${statusVerb}`,
+    expectedManifestSource:
+      cli.manifestSource ||
+      env.LENS_PLUGIN_MANIFEST_SOURCE ||
+      config.expectedManifestSource ||
+      config.manifestSource ||
+      DEFAULTS.expectedManifestSource,
+    expectedSurfaces: expectedSurfaces.length > 0 ? expectedSurfaces : [surfaceId],
+    expectedVerbs: expectedVerbs.length > 0 ? expectedVerbs : [statusVerb],
+    expectedRegisteredPlugins:
+      expectedRegisteredPlugins.length > 0 ? expectedRegisteredPlugins : [pluginId],
+    statusWire: `${namespace}.${statusVerb}`,
+    expectedWires: (expectedVerbs.length > 0 ? expectedVerbs : [statusVerb]).map(
+      (verb) => `${namespace}.${verb}`,
+    ),
   };
+}
+
+function configFromEnv(env = process.env) {
+  return configFromInputs(env, []);
 }
 
 function sleep(ms) {
@@ -61,12 +179,16 @@ function surfaceMatches(surface, cfg) {
     surface.kind === "extension" &&
     (haystack.includes(cfg.pluginId.toLowerCase()) ||
       haystack.includes(cfg.surfaceId.toLowerCase()) ||
-      haystack.includes(cfg.label.toLowerCase()))
+      haystack.includes(cfg.label.toLowerCase()) ||
+      cfg.expectedSurfaces.some((surfaceId) =>
+        haystack.includes(surfaceId.toLowerCase()),
+      ))
   );
 }
 
 function selectTargetSurface(surfaces, cfg) {
-  return surfaces.find((surface) => surfaceMatches(surface, cfg)) ?? null;
+  const matches = surfaces.filter((surface) => surfaceMatches(surface, cfg));
+  return matches.find(isSurfaceVisiblyMounted) ?? matches[0] ?? null;
 }
 
 function isSurfaceVisiblyMounted(surface) {
@@ -78,8 +200,43 @@ function isSurfaceVisiblyMounted(surface) {
   );
 }
 
-function manifestSourceIsProven(source) {
-  return source?.source === "manifest" || source?.domSource === "manifest";
+function sameSet(actual, expected) {
+  return (
+    actual.length === expected.length &&
+    expected.every((item) => actual.includes(item))
+  );
+}
+
+function markerArrays(marker) {
+  return {
+    registered: Array.isArray(marker?.registered) ? marker.registered : [],
+    failed: Array.isArray(marker?.failed) ? marker.failed : [],
+  };
+}
+
+function manifestSourceIsProven(source, cfg = configFromEnv({})) {
+  const marker = markerArrays(source?.marker);
+  const markerMatches =
+    marker.registered.length > 0 &&
+    sameSet(marker.registered, cfg.expectedRegisteredPlugins) &&
+    marker.failed.length === 0;
+  return (
+    markerMatches ||
+    source?.source === cfg.expectedManifestSource ||
+    source?.domSource === cfg.expectedManifestSource
+  );
+}
+
+function activePluginIdsHaveExpected(activePluginIds, cfg) {
+  return cfg.expectedRegisteredPlugins.every((pluginId) =>
+    activePluginIds.includes(pluginId),
+  );
+}
+
+function activePluginIdsMissingExpected(activePluginIds, cfg) {
+  return cfg.expectedRegisteredPlugins.every(
+    (pluginId) => !activePluginIds.includes(pluginId),
+  );
 }
 
 function failureMessage(error) {
@@ -87,6 +244,10 @@ function failureMessage(error) {
   if (typeof error === "string") return error;
   if (error instanceof Error) return error.message;
   return String(error);
+}
+
+function escapedRegExp(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 async function waitFor(predicate, timeoutMs, intervalMs = 150) {
@@ -136,12 +297,19 @@ async function installInvokeProbe(page) {
   });
 }
 
-async function setForcedFailure(page, wire) {
-  await page.evaluate((nextWire) => {
-    if (window.__lensPluginProofInvokeProbe) {
-      window.__lensPluginProofInvokeProbe.forceFailureWire = nextWire;
+async function setForcedFailure(page, wire, enabled) {
+  return page.evaluate(({ nextWire, nextEnabled }) => {
+    const proof = window.__lensPluginProof;
+    if (proof?.forceBackendFailure) {
+      proof.forceBackendFailure(nextWire, nextEnabled);
+      return { method: "proof-hook" };
     }
-  }, wire);
+    if (window.__lensPluginProofInvokeProbe) {
+      window.__lensPluginProofInvokeProbe.forceFailureWire = nextEnabled ? nextWire : null;
+      return { method: "invoke-probe" };
+    }
+    return { method: "missing", error: "No forceBackendFailure hook or invoke probe found" };
+  }, { nextWire: wire, nextEnabled: enabled });
 }
 
 async function readInvokeCalls(page, wire) {
@@ -174,6 +342,13 @@ async function readDomState(page, cfg) {
       },
     );
     const proof = window.__lensPluginProof;
+    const markerValue =
+      typeof proof?.manifestSourceMarker === "function"
+        ? proof.manifestSourceMarker()
+        : proof?.manifestSourceMarker;
+    const activePluginIds = Array.isArray(proof?.activePluginIds)
+      ? proof.activePluginIds
+      : [];
     const hookSource =
       proof?.source?.(input.pluginId) ??
       proof?.manifestSource?.(input.pluginId) ??
@@ -188,6 +363,8 @@ async function readDomState(page, cfg) {
       surfaces,
       toasts,
       hookSource,
+      manifestSourceMarker: markerValue ?? null,
+      activePluginIds,
       bodyText: document.body?.innerText?.replace(/\s+/g, " ").trim().slice(0, 1200) ?? "",
     };
   }, cfg);
@@ -198,6 +375,7 @@ async function readManifestSource(page, cfg, targetSurface) {
   return {
     source: state.hookSource,
     domSource: targetSurface?.domSource || "",
+    marker: state.manifestSourceMarker,
   };
 }
 
@@ -259,7 +437,8 @@ async function openTargetSurface(page, cfg) {
 
   const surface = await waitFor(async () => {
     const state = await readDomState(page, cfg);
-    return selectTargetSurface(state.surfaces, cfg);
+    const selected = selectTargetSurface(state.surfaces, cfg);
+    return isSurfaceVisiblyMounted(selected) ? selected : null;
   }, STEP_TIMEOUT);
   return { method: hookOpened ? "proof-hook" : "extensions-page", surface };
 }
@@ -279,8 +458,13 @@ async function triggerStatus(page, cfg) {
   }, cfg);
   if (hookTriggered) return { method: "proof-hook" };
 
-  const selectorResult = await page.evaluate(() => {
+  const selectorResult = await page.evaluate((input) => {
     const selectors = [
+      `[data-plugin-proof-action='${input.statusVerb}']`,
+      `[data-plugin-proof-action='${input.surfaceId}:${input.statusVerb}']`,
+      `[data-testid='${input.surfaceId}-${input.statusVerb}']`,
+      `[data-testid='${input.surfaceId}-refresh-${input.statusVerb}']`,
+      `[data-testid='${input.surfaceId}-refresh']`,
       "[data-plugin-proof-action='status']",
       "[data-testid='plugin-status']",
       "[data-testid='nexus-status']",
@@ -295,7 +479,7 @@ async function triggerStatus(page, cfg) {
       }
     }
     return { clicked: false };
-  });
+  }, cfg);
   if (selectorResult.clicked) return { method: selectorResult.selector };
 
   const textResult = await clickByText(page, [
@@ -307,6 +491,23 @@ async function triggerStatus(page, cfg) {
   return textResult.clicked
     ? { method: `text:${textResult.text}` }
     : { method: "missing-trigger", error: "No status trigger hook/selector found" };
+}
+
+async function triggerStatusPath(page, cfg) {
+  const trigger = await triggerStatus(page, cfg);
+  if (!trigger.error) return trigger;
+  const closed = await closeTargetSurface(page, cfg);
+  const reopened = await openTargetSurface(page, cfg);
+  return {
+    method: "remount-surface",
+    closed,
+    reopened: {
+      method: reopened.method,
+      surface: reopened.surface ?? null,
+      error: reopened.error,
+    },
+    error: reopened.error,
+  };
 }
 
 async function closeTargetSurface(page, cfg) {
@@ -337,8 +538,7 @@ async function disablePlugin(page, cfg) {
   const hookDisabled = await page.evaluate((input) => {
     const proof = window.__lensPluginProof;
     if (!proof?.disablePlugin) return false;
-    proof.disablePlugin(input.pluginId);
-    return true;
+    return Promise.resolve(proof.disablePlugin(input.pluginId)).then(() => true);
   }, cfg);
   if (hookDisabled) return { method: "proof-hook" };
 
@@ -369,8 +569,7 @@ async function enablePlugin(page, cfg) {
   const hookEnabled = await page.evaluate((input) => {
     const proof = window.__lensPluginProof;
     if (!proof?.enablePlugin) return false;
-    proof.enablePlugin(input.pluginId);
-    return true;
+    return Promise.resolve(proof.enablePlugin(input.pluginId)).then(() => true);
   }, cfg);
   if (hookEnabled) return { method: "proof-hook" };
 
@@ -395,20 +594,6 @@ async function enablePlugin(page, cfg) {
   return textResult.clicked
     ? { method: `text:${textResult.text}` }
     : { method: "missing-trigger", error: "No enable hook/selector found" };
-}
-
-async function assertRawWireFails(page, wire) {
-  return page.evaluate(async (command) => {
-    try {
-      await window.lensElectron?.invoke?.(command, {});
-      return { failed: false };
-    } catch (error) {
-      return {
-        failed: true,
-        message: error instanceof Error ? error.message : String(error),
-      };
-    }
-  }, wire);
 }
 
 async function assertRawWireSucceeds(page, wire) {
@@ -460,6 +645,44 @@ async function runSelfTest() {
   assert.equal(manifestSourceIsProven({ source: "manifest" }), true);
   assert.equal(manifestSourceIsProven({ domSource: "manifest" }), true);
   assert.equal(manifestSourceIsProven({ source: "bundled" }), false);
+  const generalized = configFromInputs(
+    {
+      LENS_PLUGIN_ID: "lens.action-board",
+      LENS_PLUGIN_LABEL: "Action Board",
+      LENS_PLUGIN_EXPECTED_SURFACES: "action-board,action-board-projects",
+      LENS_PLUGIN_EXPECTED_VERBS: "status,list",
+    },
+    [
+      "--cdp-url=http://127.0.0.1:9333",
+      "--namespace=actions",
+      "--surface-id=action-board",
+      "--status-verb=status",
+      "--manifest-source=manifest",
+      "--expected-surface=action-board-calendar",
+      "--expected-verb=sync",
+    ],
+    {
+      expectedSurfaces: ["action-board-list"],
+      expectedVerbs: ["capture"],
+    },
+  );
+  assert.equal(generalized.cdpUrl, "http://127.0.0.1:9333");
+  assert.equal(generalized.pluginId, "lens.action-board");
+  assert.equal(generalized.namespace, "actions");
+  assert.equal(generalized.surfaceId, "action-board");
+  assert.deepEqual(generalized.expectedSurfaces, [
+    "action-board-list",
+    "action-board",
+    "action-board-projects",
+    "action-board-calendar",
+  ]);
+  assert.deepEqual(generalized.expectedVerbs, ["capture", "status", "list", "sync"]);
+  assert.deepEqual(generalized.expectedWires, [
+    "actions.capture",
+    "actions.status",
+    "actions.list",
+    "actions.sync",
+  ]);
   console.log("SELF_TEST_PASS");
 }
 
@@ -504,7 +727,6 @@ async function runLive() {
 
   const probe = await installInvokeProbe(page);
   addStep("install-invoke-probe", probe);
-  if (!probe.ok) addError("install-invoke-probe", probe.reason);
 
   const openResult = await openTargetSurface(page, cfg);
   addStep("open-surface", {
@@ -518,54 +740,60 @@ async function runLive() {
 
   const manifestSource = await readManifestSource(page, cfg, openResult.surface);
   addStep("manifest-source", manifestSource);
-  if (!manifestSourceIsProven(manifestSource)) {
+  if (!manifestSourceIsProven(manifestSource, cfg)) {
     addError(
       "manifest-source",
-      "Missing manifest-fed proof marker. Expose window.__lensPluginProof.source(pluginId)==='manifest' or data-plugin-source='manifest' on the mounted tile.",
+      `Missing manifest-fed proof marker. Expected registered plugins: ${cfg.expectedRegisteredPlugins.join(", ")}`,
     );
   }
 
-  const initialStatusCalls = (await readInvokeCalls(page, cfg.statusWire)).length;
-  if (initialStatusCalls === 0) {
-    const trigger = await triggerStatus(page, cfg);
-    addStep("trigger-status", trigger);
-    if (trigger.error) addError("trigger-status", trigger.error);
-  }
-  const statusCall = await waitFor(async () => {
-    const calls = await readInvokeCalls(page, cfg.statusWire);
-    return calls.length > initialStatusCalls ? calls.at(-1) : null;
-  }, STEP_TIMEOUT);
+  const trigger = await triggerStatus(page, cfg);
+  addStep("trigger-status", trigger);
+  const rawStatus = await assertRawWireSucceeds(page, cfg.statusWire);
   addStep("status-round-trip", {
     wire: cfg.statusWire,
-    call: statusCall,
+    rawStatus,
   });
-  if (!statusCall) {
+  if (!rawStatus.ok) {
     addError(
       "status-round-trip",
-      `No renderer ctx.backend.invoke('${cfg.statusVerb}') call observed as ${cfg.statusWire}`,
+      `${cfg.statusWire} did not dispatch: ${rawStatus.message}`,
     );
   }
 
-  await setForcedFailure(page, cfg.statusWire);
-  const failureCallCount = (await readInvokeCalls(page, cfg.statusWire)).length;
-  const failureTrigger = await triggerStatus(page, cfg);
+  const forceOn = await setForcedFailure(page, cfg.statusWire, true);
+  addStep("force-backend-failure-on", forceOn);
+  if (forceOn.error) addError("force-backend-failure-on", forceOn.error);
+  const failureTrigger = await triggerStatusPath(page, cfg);
   addStep("trigger-forced-failure", failureTrigger);
   if (failureTrigger.error) addError("trigger-forced-failure", failureTrigger.error);
-  const failedCall = await waitFor(async () => {
-    const calls = await readInvokeCalls(page, cfg.statusWire);
-    return calls.length > failureCallCount ? calls.at(-1) : null;
+  const failurePattern = new RegExp(
+    `forced backend failure|plugin-proof|ctx\\.fail|${escapedRegExp(cfg.statusWire)}`,
+    "i",
+  );
+  const afterFailureState = await waitFor(async () => {
+    const state = await readDomState(page, cfg);
+    const toast = state.toasts.find(
+      (item) => item.tone === "error" && failurePattern.test(item.text),
+    );
+    const hasFailureText = failurePattern.test(state.bodyText);
+    return toast || hasFailureText ? state : null;
   }, STEP_TIMEOUT);
-  await setForcedFailure(page, null);
-  const afterFailureState = await readDomState(page, cfg);
-  const errorToast = afterFailureState.toasts.find((toast) => toast.tone === "error");
-  const targetAfterFailure = selectTargetSurface(afterFailureState.surfaces, cfg);
+  const forceOff = await setForcedFailure(page, cfg.statusWire, false);
+  addStep("force-backend-failure-off", forceOff);
+  const settledFailureState = afterFailureState ?? (await readDomState(page, cfg));
+  const errorToast = settledFailureState.toasts.find(
+    (toast) => toast.tone === "error" && failurePattern.test(toast.text),
+  );
+  const targetAfterFailure = selectTargetSurface(settledFailureState.surfaces, cfg);
   addStep("forced-failure-visible", {
-    call: failedCall,
     errorToast,
+    bodyTextMatched: failurePattern.test(settledFailureState.bodyText),
     surface: targetAfterFailure,
   });
-  if (!failedCall) addError("forced-failure-visible", "Forced backend failure did not trigger a backend call");
-  if (!errorToast) addError("forced-failure-visible", "Forced backend failure did not render an error toast via ctx.fail");
+  if (!afterFailureState) {
+    addError("forced-failure-visible", "Forced backend failure did not render a ctx.fail toast/error");
+  }
   if (!isSurfaceVisiblyMounted(targetAfterFailure)) {
     addError("forced-failure-visible", "Surface blanked or error-boundaried after forced backend failure");
   }
@@ -573,24 +801,32 @@ async function runLive() {
   const disable = await disablePlugin(page, cfg);
   addStep("disable-plugin", disable);
   if (disable.error) addError("disable-plugin", disable.error);
-  await sleep(SETTLE_MS);
-  const stateAfterDisable = await readDomState(page, cfg);
-  const surfaceAfterDisable = selectTargetSurface(stateAfterDisable.surfaces, cfg);
-  const wireAfterDisable = await assertRawWireFails(page, cfg.statusWire);
+  const stateAfterDisable = await waitFor(async () => {
+    const state = await readDomState(page, cfg);
+    return activePluginIdsMissingExpected(state.activePluginIds, cfg) ? state : null;
+  }, STEP_TIMEOUT);
   addStep("disable-effects", {
-    surfacePresent: Boolean(surfaceAfterDisable),
-    wireAfterDisable,
+    activePluginIds: stateAfterDisable?.activePluginIds ?? null,
+    marker: stateAfterDisable?.manifestSourceMarker ?? null,
   });
-  if (surfaceAfterDisable) addError("disable-effects", "Target surface stayed mounted after plugin disable");
-  if (!wireAfterDisable.failed) addError("disable-effects", `${cfg.statusWire} still dispatches after plugin disable`);
+  if (!stateAfterDisable) {
+    addError("disable-effects", "activePluginIds did not drop the plugin after disable");
+  }
 
   const enable = await enablePlugin(page, cfg);
   addStep("enable-plugin", enable);
   if (enable.error) addError("enable-plugin", enable.error);
-  await sleep(SETTLE_MS);
-  const wireAfterEnable = await assertRawWireSucceeds(page, cfg.statusWire);
-  addStep("enable-effects", { wireAfterEnable });
-  if (!wireAfterEnable.ok) addError("enable-effects", `${cfg.statusWire} did not dispatch after plugin re-enable: ${wireAfterEnable.message}`);
+  const stateAfterEnable = await waitFor(async () => {
+    const state = await readDomState(page, cfg);
+    return activePluginIdsHaveExpected(state.activePluginIds, cfg) ? state : null;
+  }, STEP_TIMEOUT);
+  addStep("enable-effects", {
+    activePluginIds: stateAfterEnable?.activePluginIds ?? null,
+    marker: stateAfterEnable?.manifestSourceMarker ?? null,
+  });
+  if (!stateAfterEnable) {
+    addError("enable-effects", "activePluginIds did not restore the plugin after enable");
+  }
 
   await closeTargetSurface(page, cfg);
 

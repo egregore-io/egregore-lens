@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi } from "vitest";
 import { resolveRailExitAction, shouldShowBaseRailNav } from "../ProjectsRail";
+import { registerBundledExtension } from "@/stores/extensions/extensionHost";
 import type { RailContract } from "@/ui/workbench/contracts";
 import type { WorkbenchLayoutState } from "@/ui/workbench/protocol";
 import {
@@ -103,5 +104,78 @@ describe("resolveRailExitAction", () => {
 
     expect(action).toBeUndefined();
     expect(layout.closeSurface).not.toHaveBeenCalled();
+  });
+
+  // Contract invariant: a surface that presents as chat gets NO "Back to chat"
+  // exit — whether the instance carries presentation, or only its contribution
+  // declares it (the paneActivation open path that doesn't thread it onto the
+  // instance). Guards the nexus session-lane parity fix from regressing.
+  it("suppresses the exit when the SurfaceInstance declares presentation:chat", () => {
+    const ids = createIdFactory();
+    const state = openSurface(
+      createDefaultLayout(ids),
+      {
+        kind: "extension",
+        placement: "tab",
+        regionAffinity: "main",
+        extensionId: "lens.nexus",
+        extensionSurfaceId: "nexus-conversation",
+        presentation: "chat",
+        surfaceId: "extension:lens.nexus:nexus-conversation:main",
+        title: "Nexus",
+      },
+      ids,
+    ).state;
+    const layout = layoutPorts(state);
+    expect(resolveRailExitAction(undefined, layout)).toBeUndefined();
+    expect(layout.closeSurface).not.toHaveBeenCalled();
+  });
+
+  it("suppresses the exit when only the surface CONTRIBUTION declares presentation:chat", async () => {
+    const ext = registerBundledExtension(
+      {
+        id: "lens.nexus.presentationtest",
+        name: "Nexus",
+        description: "test",
+        status: "installed",
+        Icon: () => null,
+      },
+      (host) => {
+        host.surfaces.register({
+          id: "conv",
+          label: "Nexus",
+          description: "conversation",
+          preferredChrome: "main",
+          preferredSlot: "main",
+          headerInset: "under",
+          presentation: "chat",
+          Render: () => null,
+        });
+      },
+      { source: "manifest" },
+    );
+    try {
+      const ids = createIdFactory();
+      // Open WITHOUT presentation on the input — mimics paneActivation's tab
+      // path. The resolver must still read it from the contribution.
+      const state = openSurface(
+        createDefaultLayout(ids),
+        {
+          kind: "extension",
+          placement: "tab",
+          regionAffinity: "main",
+          extensionId: "lens.nexus.presentationtest",
+          extensionSurfaceId: "conv",
+          surfaceId: "extension:lens.nexus.presentationtest:conv:main",
+          title: "Nexus",
+        },
+        ids,
+      ).state;
+      const layout = layoutPorts(state);
+      expect(resolveRailExitAction(undefined, layout)).toBeUndefined();
+      expect(layout.closeSurface).not.toHaveBeenCalled();
+    } finally {
+      await ext.dispose();
+    }
   });
 });

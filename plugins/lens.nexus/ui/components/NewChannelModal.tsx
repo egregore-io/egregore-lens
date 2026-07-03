@@ -22,22 +22,18 @@ export function NewChannelModal({
   members: ReturnType<typeof visibleMembers>;
 }) {
   const [name, setName] = useState("");
-  const [query, setQuery] = useState("");
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const clean = name.trim().replace(/^#+\s*/, "");
 
-  const candidates = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return [...members]
-      .filter((m) => !q || m.name.toLowerCase().includes(q))
-      .sort((a, b) => a.name.localeCompare(b.name));
-  }, [members, query]);
+  const candidates = useMemo(
+    () => [...members].sort((a, b) => a.name.localeCompare(b.name)),
+    [members],
+  );
 
   const reset = () => {
     setName("");
-    setQuery("");
     setSelected(new Set());
     setError(null);
     setCreating(false);
@@ -120,50 +116,31 @@ export function NewChannelModal({
 
       {members.length > 0 ? (
         <>
-          <div className="nx-members-head">
-            <span className="nx-field-label nx-members-label">
-              Add members <span className="nx-field-optional">optional</span>
-            </span>
-            {/* Subtle inline filter — a search line, not a second entry field. */}
-            <div className="nx-search">
-              <svg
-                className="nx-search-icon"
-                width="12"
-                height="12"
-                viewBox="0 0 12 12"
-                fill="none"
-                aria-hidden="true"
-              >
-                <circle cx="5" cy="5" r="3.25" stroke="currentColor" strokeWidth="1.2" />
-                <path d="M7.6 7.6L10 10" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
-              </svg>
-              <input
-                className="nx-search-field"
-                value={query}
-                onChange={(event) => setQuery(event.target.value)}
-                placeholder="Search people"
-                aria-label="Search people"
-              />
-            </div>
-          </div>
-          <div className="nx-modal-members">
-            {candidates.length === 0 ? (
-              <span className="nx-modal-empty">No people match “{query}”.</span>
+          <span className="nx-field-label">
+            Add members <span className="nx-field-optional">optional</span>
+            {selected.size > 0 ? (
+              <span className="nx-field-count">{selected.size} selected</span>
             ) : null}
+          </span>
+          {/* A scannable LIST of people, one row each — click a row to add or
+              remove. Not a pill blob (Earl). */}
+          <div className="nx-people-list" role="listbox" aria-label="People">
             {candidates.map((member) => {
               const on = selected.has(member.name);
               return (
                 <button
                   type="button"
                   key={member.agentId}
-                  className="nx-member-chip"
+                  className="nx-person-row"
                   data-on={on}
-                  aria-pressed={on}
+                  role="option"
+                  aria-selected={on}
                   onClick={() => toggle(member.name)}
                 >
                   <HarnessMark kind={member.agent} />
-                  <span className="nx-member-chip-name">{member.name}</span>
+                  <span className="nx-person-name">{member.name}</span>
                   <Presence on={member.presence === "online"} />
+                  <span className="nx-person-action">{on ? "Added" : "Add"}</span>
                 </button>
               );
             })}

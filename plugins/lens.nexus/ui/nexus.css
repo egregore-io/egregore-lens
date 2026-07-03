@@ -172,7 +172,7 @@
   width: 420px; max-width: calc(100vw - 64px);
   border: 1px solid var(--lens-border-strong);
   border-radius: var(--lens-radius-lg);
-  background: var(--lens-bg-secondary);
+  background: var(--lens-bg-primary, #000);
   box-shadow: var(--lens-shadow-elevated, 0 16px 48px rgba(0,0,0,0.85));
   padding: var(--lens-space-5, 24px);
   display: flex; flex-direction: column; gap: var(--lens-space-3, 12px);

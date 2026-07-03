@@ -143,17 +143,24 @@ function planIndex(): ProjectDocIndexResult {
   };
 }
 
-function renderWiki() {
+function renderWiki({
+  contractParams,
+  paneParams,
+}: {
+  contractParams?: Record<string, unknown>;
+  paneParams?: Record<string, unknown>;
+} = {}) {
   return render(
     <ProjectWikiSurface
       chat={null as never}
       contract={{
         bus: { publish: vi.fn() },
         identity: { surfaceId: "project-wiki:test" },
+        params: contractParams,
       } as never}
       extension={{ id: "lens.projects" } as never}
       pane={{
-        params: { projectId: "project-1", kind: "plans", slug: "roadmap" },
+        params: paneParams ?? { projectId: "project-1", kind: "plans", slug: "roadmap" },
       } as never}
       surface={{ id: "project-wiki" } as never}
       updateParams={vi.fn()}
@@ -227,6 +234,17 @@ describe("ProjectWikiSurface silent-failure surfacing", () => {
         error: "Error: reply bridge down",
       }),
     );
+  });
+
+  it("uses current contract params so stale pane params do not drop an open doc to the index", async () => {
+    renderWiki({
+      contractParams: { projectId: "project-1", kind: "plans", slug: "roadmap" },
+      paneParams: { projectId: "project-1", kind: "plans" },
+    });
+
+    await screen.findByRole("heading", { name: "Roadmap" });
+    await screen.findByPlaceholderText("Reply");
+    expect(screen.queryByText("No plans written yet.")).toBeNull();
   });
 
   it("surfaces Action Board sync failures instead of logging only to debug", async () => {

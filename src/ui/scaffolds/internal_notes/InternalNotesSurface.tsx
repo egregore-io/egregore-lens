@@ -9,7 +9,11 @@ import {
   X,
 } from "lucide-react";
 import StreamdownMarkdown from "@/ui/features/chat/rendering/StreamdownMarkdown";
-import { ClickableRow, PanelSurface } from "@/ui/design/patterns";
+import {
+  AsyncListBoundary,
+  ClickableRow,
+  PanelSurface,
+} from "@/ui/design/patterns";
 import {
   Button,
   IconButton,
@@ -45,7 +49,7 @@ export function InternalNotesSurface({
   const backed = data != null;
   const state = data?.state as InternalNotesState | undefined;
   const notes = state?.notes ?? [];
-  const firstLoad = data?.status === "loading" && notes.length === 0;
+  const loading = data?.status === "loading";
   const utilization = state?.utilization ?? 0;
   const [draft, setDraft] = useState("");
   const [selectedNoteId, setSelectedNoteId] = useState<string | null>(null);
@@ -254,26 +258,28 @@ export function InternalNotesSurface({
       ) : (
         <>
           <div className="lens-scaffold-notes-body">
-            {firstLoad ? (
-              <SkeletonList rows={4} leading rowHeight={56} />
-            ) : notes.length === 0 ? (
-              <div className="lens-scaffold-notes-empty">
-                <span>No notes yet.</span>
-                <span>The agent appends scratch text here as it thinks.</span>
-              </div>
-            ) : (
-              <div className="lens-scaffold-note-list">
-                {notes.map((note, i) => (
-                  <NoteCard
-                    key={note.id ?? `note-${i}`}
-                    note={note}
-                    onOpen={() => setSelectedNoteId(noteKey(note, i))}
-                    onRemove={note.id ? () => remove(note.id!) : undefined}
-                    removing={!!note.id && busy === note.id}
-                  />
-                ))}
-              </div>
-            )}
+            <AsyncListBoundary
+              loading={loading}
+              isEmpty={notes.length === 0}
+              loadingFallback={<SkeletonList rows={4} leading rowHeight={56} />}
+              emptyFallback={
+                <div className="lens-scaffold-notes-empty">
+                  <span>No notes yet.</span>
+                  <span>The agent appends scratch text here as it thinks.</span>
+                </div>
+              }
+              contentClassName="lens-scaffold-note-list"
+            >
+              {notes.map((note, i) => (
+                <NoteCard
+                  key={note.id ?? `note-${i}`}
+                  note={note}
+                  onOpen={() => setSelectedNoteId(noteKey(note, i))}
+                  onRemove={note.id ? () => remove(note.id!) : undefined}
+                  removing={!!note.id && busy === note.id}
+                />
+              ))}
+            </AsyncListBoundary>
           </div>
 
           <div className="lens-scaffold-draft-footer">

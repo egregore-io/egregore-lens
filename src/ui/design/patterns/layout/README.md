@@ -7,3 +7,10 @@ Use `ClickableRow` for row-like `<div>` activators that need button semantics:
 Use `ListItemRow` for the common icon + title + badge + subtitle + actions
 composition. Keep feature-specific paint in CSS classes passed through its slot
 class props instead of hand-assembling another row.
+
+Use `AsyncListBoundary` for async list bodies with the common first-load,
+empty, and ready-list split. Pass `loading`, `isEmpty`, and a skeleton/loading
+fallback. Add an empty fallback when the ready-empty state should replace the
+list; omit it for create-card grids that still render useful empty content. It
+keeps existing list content visible during refreshes instead of replacing stale
+rows with a loader.

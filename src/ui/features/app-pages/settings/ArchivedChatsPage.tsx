@@ -1,7 +1,11 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { ArchiveRestore, ChevronDown, Loader2, Trash2 } from "lucide-react";
 import { Button } from "@/ui/design/primitives";
-import { ClickableRow, ConfirmDialog } from "@/ui/design/patterns";
+import {
+  AsyncListBoundary,
+  ClickableRow,
+  ConfirmDialog,
+} from "@/ui/design/patterns";
 import type { ChatMessage, ChatStreamRow } from "@/lib/types";
 import { useSubscribe } from "@/lib/useSubscribe";
 import { useSessionArchivePort } from "@/stores/session/sessionArchive";
@@ -271,16 +275,21 @@ export function ArchivedChatsPage() {
             {error}
           </div>
         )}
-        {loading && archivedSessions.length === 0 ? (
-          <div className="lens-settings-state-row">
-            <Loader2 className="lens-settings-spin-lg" />
-            Loading archived chats
-          </div>
-        ) : archivedSessions.length === 0 ? (
-          <div className="lens-settings-empty-row">
-            No archived chats.
-          </div>
-        ) : (
+        <AsyncListBoundary
+          loading={loading}
+          isEmpty={archivedSessions.length === 0}
+          loadingFallback={
+            <div className="lens-settings-state-row">
+              <Loader2 className="lens-settings-spin-lg" />
+              Loading archived chats
+            </div>
+          }
+          emptyFallback={
+            <div className="lens-settings-empty-row">
+              No archived chats.
+            </div>
+          }
+        >
           <div className="lens-settings-archived-list">
             {archivedSessions.map((session) => {
               const projectName = session.project_id
@@ -361,7 +370,7 @@ export function ArchivedChatsPage() {
               );
             })}
           </div>
-        )}
+        </AsyncListBoundary>
       </section>
       <ArchivedChatsDeleteDialog
         request={deleteConfirm}

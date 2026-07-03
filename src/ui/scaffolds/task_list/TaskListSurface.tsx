@@ -16,7 +16,11 @@ import {
   Plus,
   X,
 } from "lucide-react";
-import { ModalDialog, PanelSurface } from "@/ui/design/patterns";
+import {
+  AsyncListBoundary,
+  ModalDialog,
+  PanelSurface,
+} from "@/ui/design/patterns";
 import {
   Button,
   IconButton,
@@ -76,7 +80,7 @@ export function TaskListCard({
   const data = scaffolds.getScaffold("task_list");
   const state = data?.state as TaskListState | undefined;
   const tasks = state?.tasks ?? [];
-  const firstLoad = data?.status === "loading" && tasks.length === 0;
+  const loading = data?.status === "loading";
   const [draft, setDraft] = useState("");
   const [addDialogOpen, setAddDialogOpen] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
@@ -213,14 +217,17 @@ export function TaskListCard({
           {!collapsed && (
             <>
               <div className="lens-scaffold-task-rows">
-                {firstLoad ? (
-                  <SkeletonList rows={5} leading rowHeight={40} />
-                ) : tasks.length === 0 ? (
-                  <div className="lens-scaffold-task-empty">
-                    No progress items yet.
-                  </div>
-                ) : (
-                  tasks.map((task) => (
+                <AsyncListBoundary
+                  loading={loading}
+                  isEmpty={tasks.length === 0}
+                  loadingFallback={<SkeletonList rows={5} leading rowHeight={40} />}
+                  emptyFallback={
+                    <div className="lens-scaffold-task-empty">
+                      No progress items yet.
+                    </div>
+                  }
+                >
+                  {tasks.map((task) => (
                     <ProgressTaskRow
                       key={task.id}
                       task={task}
@@ -229,8 +236,8 @@ export function TaskListCard({
                       onCycle={() => void cycleTask(task)}
                       onRemove={() => void removeTask(task)}
                     />
-                  ))
-                )}
+                  ))}
+                </AsyncListBoundary>
               </div>
 
               <Button

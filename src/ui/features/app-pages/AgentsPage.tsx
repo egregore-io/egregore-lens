@@ -18,7 +18,7 @@ import {
   SkeletonList,
   Textarea,
 } from "@/ui/design/primitives";
-import { ConfirmDialog } from "@/ui/design/patterns";
+import { AsyncListBoundary, ConfirmDialog } from "@/ui/design/patterns";
 import { useSubscribe } from "@/lib/useSubscribe";
 import { useAppPageNavigation } from "./appPageNavigation";
 import type {
@@ -171,9 +171,13 @@ function AgentsGallery({
           </div>
         ) : null}
 
-        {loading && agents.length === 0 ? (
-          <SkeletonList rows={6} leading rowHeight={64} className="lens-agents-skeleton" />
-        ) : (
+        <AsyncListBoundary
+          loading={loading}
+          isEmpty={agents.length === 0}
+          loadingFallback={
+            <SkeletonList rows={6} leading rowHeight={64} className="lens-agents-skeleton" />
+          }
+        >
           <div className="lens-agents-sections">
             {runningAgents.length > 0 ? (
               <AgentCardGrid
@@ -216,7 +220,7 @@ function AgentsGallery({
               </div>
             </div>
           </div>
-        )}
+        </AsyncListBoundary>
       </div>
     </section>
   );

@@ -98,6 +98,9 @@ export function buildExtensionSurfaceOpenInput(
     // learns it occupies "offset" and a main extension surface (e.g. the
     // projects dashboard) renders UNDER the header — the bug this gate exists
     // to prevent. The conformance gate guarantees match.surface declares it.
+    ...(params && typeof (params as Record<string, unknown>).ownsHeader === "boolean"
+      ? { ownsHeader: (params as Record<string, unknown>).ownsHeader as boolean }
+      : {}),
     ...(match.surface.headerInset !== undefined
       ? { headerInset: match.surface.headerInset }
       : {}),

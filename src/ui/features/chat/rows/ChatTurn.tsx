@@ -1,4 +1,4 @@
-import { memo, useState, type ReactNode } from "react";
+import { memo, useEffect, useState, type ReactNode } from "react";
 import { Check, Copy, Loader2, Pencil, Undo2 } from "lucide-react";
 import { IconButton } from "@/ui/design/primitives";
 import type { ChatKind, ChatRenderKind, ChatXmlKind } from "@/lib/types";
@@ -19,6 +19,7 @@ interface Props {
   role: string;
   content: string;
   timestamp?: number | null;
+  metadata?: Record<string, unknown>;
   auxiliarySurface?: string | null;
   chatKind?: ChatKind | null;
   renderKind?: ChatRenderKind | null;
@@ -46,6 +47,7 @@ function ChatTurnImpl({
   role,
   content,
   timestamp,
+  metadata,
   auxiliarySurface,
   chatKind,
   renderKind,
@@ -104,6 +106,7 @@ function ChatTurnImpl({
     return (
       <UserBubble
         content={content}
+        mediaRefs={imageMediaRefsFromMetadata(metadata)}
         timestamp={timestamp}
         peerConversationCopy={isPeerConversationCopy}
         rewindDisabled={rewindDisabled}
@@ -193,6 +196,7 @@ function StreamingAssistantText({
 
 function UserBubble({
   content,
+  mediaRefs,
   timestamp,
   rewindDisabled,
   rewindDisabledReason,
@@ -201,6 +205,7 @@ function UserBubble({
   onEdit,
 }: {
   content: string;
+  mediaRefs: ChatImageMediaRef[];
   timestamp?: number | null;
   rewindDisabled: boolean;
   rewindDisabledReason?: string;
@@ -215,7 +220,8 @@ function UserBubble({
       }`}
     >
       <div className="lens-chat-user-bubble u-min-w-0">
-        {content}
+        {content ? <div className="lens-chat-user-text">{content}</div> : null}
+        {mediaRefs.length > 0 ? <UserMediaGrid mediaRefs={mediaRefs} /> : null}
       </div>
       <div className="lens-chat-user-actions">
         <TurnActionRow
@@ -229,6 +235,193 @@ function UserBubble({
       </div>
     </div>
   );
+}
+
+type ChatImageMediaRef = {
+  id?: string;
+  componentId?: string;
+  label: string;
+  localPath?: string;
+  src?: string;
+};
+
+function UserMediaGrid({ mediaRefs }: { mediaRefs: ChatImageMediaRef[] }) {
+  return (
+    <div className="lens-chat-user-media-grid" aria-label="Attached images">
+      {mediaRefs.map((ref, index) => (
+        <figure
+          className="lens-chat-user-media-card"
+          key={ref.id ?? ref.componentId ?? ref.src ?? ref.localPath ?? index}
+        >
+          <UserMediaThumbnail refItem={ref} />
+          <figcaption className="lens-chat-user-media-label">
+            {ref.label}
+          </figcaption>
+        </figure>
+      ))}
+    </div>
+  );
+}
+
+function UserMediaThumbnail({ refItem }: { refItem: ChatImageMediaRef }) {
+  const [src, setSrc] = useState(refItem.src ?? null);
+  useEffect(() => {
+    setSrc(refItem.src ?? null);
+    if (refItem.src || !refItem.localPath) return;
+    const bridge = typeof window !== "undefined" ? window.lensElectron : undefined;
+    let cancelled = false;
+    const fallback = () => {
+      if (!cancelled) setSrc(localImageUrl(refItem.localPath!));
+    };
+    if (!bridge?.readImageDataUrl) {
+      fallback();
+      return () => {
+        cancelled = true;
+      };
+    }
+    bridge
+      .readImageDataUrl(refItem.localPath)
+      .then((dataUrl) => {
+        if (!cancelled && isRenderableImageUrl(dataUrl)) setSrc(dataUrl);
+        else fallback();
+      })
+      .catch(fallback);
+    return () => {
+      cancelled = true;
+    };
+  }, [refItem.localPath, refItem.src]);
+
+  if (!src) {
+    return (
+      <div className="lens-chat-user-media-placeholder">
+        Loading image...
+      </div>
+    );
+  }
+  return (
+    <img
+      alt={refItem.label}
+      className="lens-chat-user-media-thumb"
+      loading="lazy"
+      src={src}
+    />
+  );
+}
+
+function imageMediaRefsFromMetadata(
+  metadata: Record<string, unknown> | undefined,
+): ChatImageMediaRef[] {
+  if (!metadata) return [];
+  const rawRefs = arrayValue(metadata.media_refs) ?? arrayValue(metadata.attachments);
+  if (!rawRefs) return [];
+  const refs: ChatImageMediaRef[] = [];
+  const seen = new Set<string>();
+  rawRefs.forEach((raw) => {
+    const ref = recordValue(raw);
+    if (!ref || !isImageMediaRef(ref)) return;
+    const source = imageSourceFromMediaRef(ref);
+    if (!source) return;
+    const id = stringValue(ref.id);
+    const componentId = stringValue(ref.component_id);
+    const identity = id ?? componentId ?? source.src ?? source.localPath ?? JSON.stringify(source);
+    if (seen.has(identity)) return;
+    seen.add(identity);
+    refs.push({
+      componentId: componentId ?? undefined,
+      id: id ?? undefined,
+      label: imageLabelFromMediaRef(ref),
+      ...source,
+    });
+  });
+  return refs;
+}
+
+function isImageMediaRef(ref: Record<string, unknown>): boolean {
+  const mediaKind = stringValue(ref.media_kind)?.toLowerCase();
+  const mimeType = stringValue(ref.mime_type)?.toLowerCase();
+  if (mediaKind) return mediaKind === "image" || mediaKind === "image_content";
+  return Boolean(mimeType?.startsWith("image/"));
+}
+
+function imageSourceFromMediaRef(
+  ref: Record<string, unknown>,
+): Pick<ChatImageMediaRef, "localPath" | "src"> | null {
+  const mimeType = stringValue(ref.mime_type) ?? "image/png";
+  const dataUrl = stringValue(ref.data_url) ?? stringValue(ref.dataUrl);
+  if (dataUrl && isRenderableImageUrl(dataUrl)) return { src: dataUrl };
+  const data = stringValue(ref.data);
+  if (data) {
+    if (isRenderableImageUrl(data)) return { src: data };
+    if (mimeType.startsWith("image/")) {
+      return { src: `data:${mimeType};base64,${data}` };
+    }
+  }
+  const url = stringValue(ref.url);
+  if (url && isRenderableImageUrl(url)) return { src: url };
+  const localPath =
+    stringValue(ref.path) ??
+    stringValue(ref.stored_path) ??
+    filePathFromUrl(url);
+  if (localPath) return { localPath };
+  return null;
+}
+
+function isRenderableImageUrl(value: string): boolean {
+  return (
+    value.startsWith("data:image/") ||
+    value.startsWith("blob:") ||
+    value.startsWith("http://") ||
+    value.startsWith("https://")
+  );
+}
+
+function localImageUrl(path: string): string {
+  if (typeof window !== "undefined") {
+    const converted = window.lensElectron?.convertFileSrc?.(path);
+    if (converted) return converted;
+  }
+  if (path.startsWith("file://")) return path;
+  return path.startsWith("/") ? `file://${path}` : path;
+}
+
+function filePathFromUrl(url: string | null): string | null {
+  if (!url?.startsWith("file://")) return null;
+  try {
+    return decodeURIComponent(new URL(url).pathname);
+  } catch {
+    return url.replace(/^file:\/\//, "");
+  }
+}
+
+function imageLabelFromMediaRef(ref: Record<string, unknown>): string {
+  return (
+    stringValue(ref.label) ??
+    basename(stringValue(ref.source_path)) ??
+    basename(stringValue(ref.path)) ??
+    basename(stringValue(ref.stored_path)) ??
+    "Attached image"
+  );
+}
+
+function basename(value: string | null): string | null {
+  if (!value) return null;
+  const normalized = value.replace(/\/+$/, "");
+  const tail = normalized.split(/[\\/]/).pop();
+  return tail || null;
+}
+
+function arrayValue(value: unknown): unknown[] | null {
+  return Array.isArray(value) ? value : null;
+}
+
+function recordValue(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+function stringValue(value: unknown): string | null {
+  return typeof value === "string" && value.length > 0 ? value : null;
 }
 
 function TurnActionRow({

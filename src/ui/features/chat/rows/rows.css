@@ -40,6 +40,51 @@
     overflow-wrap: break-word;
   }
 
+  .lens-chat-user-media-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(9rem, max-content));
+    gap: var(--lens-space-2);
+    margin-top: var(--lens-space-2);
+    white-space: normal;
+  }
+
+  .lens-chat-user-media-card {
+    max-width: 14rem;
+    margin: 0;
+  }
+
+  .lens-chat-user-media-thumb {
+    display: block;
+    width: 100%;
+    max-height: 12rem;
+    border: 1px solid color-mix(in srgb, var(--lens-border-subtle) 55%, transparent);
+    border-radius: var(--lens-radius-md);
+    background: var(--lens-surface-inset);
+    object-fit: contain;
+  }
+
+  .lens-chat-user-media-placeholder {
+    display: grid;
+    min-height: 7rem;
+    place-items: center;
+    border: 1px solid color-mix(in srgb, var(--lens-border-subtle) 45%, transparent);
+    border-radius: var(--lens-radius-md);
+    background: color-mix(in srgb, var(--lens-surface-inset) 80%, transparent);
+    padding: var(--lens-space-3);
+    font-size: var(--lens-text-xs);
+    line-height: 1.35;
+    color: var(--lens-text-muted);
+  }
+
+  .lens-chat-user-media-label {
+    margin-top: calc(var(--lens-space-1) * 0.75);
+    overflow: hidden;
+    font-size: var(--lens-text-xs);
+    line-height: 1.35;
+    text-overflow: ellipsis;
+    color: var(--lens-text-muted);
+  }
+
   /* chat.css declares this tint in @layer base, which the background above
      silently beats (layers outrank specificity) — restate it here so
      peer-context bubbles keep their translucent raised look. */

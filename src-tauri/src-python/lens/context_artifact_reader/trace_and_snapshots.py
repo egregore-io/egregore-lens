@@ -139,6 +139,13 @@ def _turn_created_ns(node: dict[str, Any]) -> int:
         return 0
 
 
+def _safe_int(value: Any, fallback: int = 0) -> int:
+    try:
+        return int(value)
+    except Exception:
+        return fallback
+
+
 def _message_turn_order_key(node: dict[str, Any]) -> tuple[int, int, int]:
     """Chronological display order for PACT d-depth message turns.
 
@@ -225,6 +232,16 @@ def _is_tool_or_scaffold_node(node: dict[str, Any]) -> bool:
     return False
 
 
+def _is_media_node(node: dict[str, Any]) -> bool:
+    node_type = _node_type(node)
+    if node_type in {"media_content", "image_content"}:
+        return True
+    media_kind = node.get("media_kind")
+    if isinstance(media_kind, str) and media_kind.strip():
+        return True
+    return False
+
+
 def _is_reasoning_node(node: dict[str, Any]) -> bool:
     node_type = _node_type(node)
     if node_type in {"reasoning_content", "reasoning"}:
@@ -296,7 +313,7 @@ def _is_worker_visible_xml_node(node: dict[str, Any]) -> bool:
 def _extract_node_text(node: Any) -> str:
     if not isinstance(node, dict):
         return ""
-    if _is_tool_or_scaffold_node(node) or _is_reasoning_node(node):
+    if _is_tool_or_scaffold_node(node) or _is_reasoning_node(node) or _is_media_node(node):
         return ""
     content = node.get("content")
     if isinstance(content, str) and content:
@@ -376,6 +393,7 @@ def _extract_turn_text(turn: dict[str, Any]) -> str:
         if (
             _is_tool_or_scaffold_node(node)
             or _is_reasoning_node(node)
+            or _is_media_node(node)
             or (node is not turn and _is_worker_visible_xml_node(node))
         ):
             return ""
@@ -410,6 +428,7 @@ def _turn_text_component_ids(turn: dict[str, Any]) -> list[str]:
         if (
             _is_tool_or_scaffold_node(node)
             or _is_reasoning_node(node)
+            or _is_media_node(node)
             or (node is not turn and _is_worker_visible_xml_node(node))
         ):
             return
@@ -462,6 +481,174 @@ def _node_projection_metadata(
     return metadata
 
 
+def _media_external_ref(node: dict[str, Any]) -> tuple[str | None, dict[str, Any]]:
+    external_refs = node.get("external_refs")
+    if not isinstance(external_refs, list):
+        return None, {}
+    for ref in external_refs:
+        if not isinstance(ref, dict):
+            continue
+        role = str(ref.get("role") or "")
+        kind = str(ref.get("kind") or "")
+        if role and role != "media_source":
+            continue
+        data = ref.get("data") if isinstance(ref.get("data"), dict) else {}
+        if kind == "egregore.appspace.media" or data:
+            uri = ref.get("uri")
+            return (uri if isinstance(uri, str) and uri else None), data
+    return None, {}
+
+
+def _path_from_file_url(url: str | None) -> str | None:
+    if not isinstance(url, str) or not url.startswith("file://"):
+        return None
+    try:
+        from urllib.parse import unquote, urlparse
+
+        parsed = urlparse(url)
+        return unquote(parsed.path) if parsed.path else None
+    except Exception:
+        return url.removeprefix("file://") or None
+
+
+def _media_ref_from_node(node: dict[str, Any]) -> dict[str, Any] | None:
+    if not _is_media_node(node):
+        return None
+    uri, external_data = _media_external_ref(node)
+    url = node.get("url")
+    media_kind = node.get("media_kind") or external_data.get("media_kind")
+    mime_type = node.get("mime_type") or external_data.get("mime_type")
+    label = node.get("label") or external_data.get("label")
+    stored_path = external_data.get("stored_path")
+    source_path = external_data.get("path")
+    path = stored_path or _path_from_file_url(url if isinstance(url, str) else None)
+    node_id = str(node.get("id") or "").strip()
+    ref: dict[str, Any] = {
+        "media_kind": str(media_kind or "image"),
+        "source": "pact",
+    }
+    if node_id:
+        ref["id"] = node_id
+        ref["component_id"] = node_id
+    if isinstance(mime_type, str) and mime_type:
+        ref["mime_type"] = mime_type
+    if isinstance(label, str) and label:
+        ref["label"] = label
+    if isinstance(url, str) and url:
+        ref["url"] = url
+    if isinstance(uri, str) and uri:
+        ref["uri"] = uri
+    if isinstance(path, str) and path:
+        ref["path"] = path
+    if isinstance(stored_path, str) and stored_path:
+        ref["stored_path"] = stored_path
+    if isinstance(source_path, str) and source_path:
+        ref["source_path"] = source_path
+    for key in ("bytes", "sha256"):
+        value = external_data.get(key)
+        if value is not None:
+            ref[key] = value
+    return ref if ("url" in ref or "path" in ref or "uri" in ref) else None
+
+
+def _media_refs_from_turn(turn: dict[str, Any]) -> list[dict[str, Any]]:
+    refs: list[tuple[tuple[int, int, str], dict[str, Any]]] = []
+
+    def visit(node: Any) -> None:
+        if not isinstance(node, dict):
+            return
+        ref = _media_ref_from_node(node)
+        if ref is not None:
+            refs.append(
+                (
+                    (
+                        _safe_int(node.get("offset")),
+                        _turn_created_ns(node),
+                        str(node.get("id") or ""),
+                    ),
+                    ref,
+                )
+            )
+            return
+        for child in node.get("children", []) or []:
+            visit(child)
+
+    visit(turn)
+    return [ref for _key, ref in sorted(refs, key=lambda item: item[0])]
+
+
+def _media_ref_identity(ref: dict[str, Any]) -> str:
+    for key in ("id", "component_id", "uri", "url", "path", "stored_path"):
+        value = ref.get(key)
+        if isinstance(value, str) and value:
+            return f"{key}:{value}"
+    return json.dumps(ref, sort_keys=True, separators=(",", ":"), default=str)
+
+
+def _dedupe_media_refs(refs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for ref in refs:
+        if not isinstance(ref, dict):
+            continue
+        key = _media_ref_identity(ref)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(ref)
+    return out
+
+
+def _merge_media_refs_into_metadata(
+    metadata: dict[str, Any],
+    media_refs: list[dict[str, Any]],
+) -> dict[str, Any]:
+    if not media_refs:
+        return metadata
+    out = dict(metadata)
+    for key in ("attachments", "media_refs"):
+        existing = out.get(key)
+        existing_refs = existing if isinstance(existing, list) else []
+        out[key] = _dedupe_media_refs([*existing_refs, *media_refs])
+    return out
+
+
+def _turn_media_refs_by_id(pact_tree: Any) -> dict[str, list[dict[str, Any]]]:
+    refs_by_turn: dict[str, list[dict[str, Any]]] = {}
+    for turn in _message_turns_from_pact(pact_tree):
+        turn_id = str(turn.get("id") or "").strip()
+        if not turn_id:
+            continue
+        refs = _media_refs_from_turn(turn)
+        if refs:
+            refs_by_turn[turn_id] = refs
+    return refs_by_turn
+
+
+def attach_pact_media_refs_to_messages(
+    messages: list[Any] | None,
+    pact_tree: Any,
+) -> list[Any]:
+    if not isinstance(messages, list):
+        return [] if messages is None else messages
+    refs_by_turn = _turn_media_refs_by_id(pact_tree)
+    if not refs_by_turn:
+        return messages
+    out: list[Any] = []
+    for raw in messages:
+        if not isinstance(raw, dict):
+            out.append(raw)
+            continue
+        message_id = str(raw.get("id") or "").strip()
+        refs = refs_by_turn.get(message_id)
+        if not refs:
+            out.append(raw)
+            continue
+        metadata = raw.get("metadata") if isinstance(raw.get("metadata"), dict) else {}
+        out.append({**raw, "metadata": _merge_media_refs_into_metadata(metadata, refs)})
+    return out
+
+
 def _messages_from_pact(pact_tree: Any) -> list[dict[str, Any]]:
     now = int(time.time() * 1000)
     messages: list[dict[str, Any]] = []
@@ -472,6 +659,7 @@ def _messages_from_pact(pact_tree: Any) -> list[dict[str, Any]]:
         text = _extract_turn_text(turn)
         metadata = _node_projection_metadata(turn)
         base_timestamp = _node_created_ms(turn, now + index)
+        media_refs = _media_refs_from_turn(turn)
         # In-turn rows get ORDINAL timestamps anchored to the turn. The UI
         # transcript sorts by timestamp; real per-node times invert canonical
         # order (the turn/text node is minted before reasoning streams), which
@@ -498,13 +686,14 @@ def _messages_from_pact(pact_tree: Any) -> list[dict[str, Any]]:
                 }
             )
             reasoning_rows += 1
-        if text and not _is_tool_call_placeholder_text(text):
+        if (text or media_refs) and (not text or not _is_tool_call_placeholder_text(text)):
             row_metadata = dict(metadata) if isinstance(metadata, dict) else {}
             component_ids = _turn_text_component_ids(turn)
             if component_ids and "stream_refs" not in row_metadata:
                 # Streamed component ids: lets the UI cover leftover live
                 # rows by exact identity when re-entering a session.
                 row_metadata["stream_refs"] = component_ids
+            row_metadata = _merge_media_refs_into_metadata(row_metadata, media_refs)
             messages.append(
                 {
                     "id": str(turn.get("id") or f"turn-{index}"),

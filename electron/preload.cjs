@@ -32,4 +32,7 @@ contextBridge.exposeInMainWorld("lensElectron", {
     const url = new URL(`file://${filePath}`);
     return url.href;
   },
+  readImageDataUrl(filePath) {
+    return ipcRenderer.invoke("lens:read-image-data-url", filePath);
+  },
 });

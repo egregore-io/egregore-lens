@@ -457,6 +457,7 @@ def lens_ui_projection_from_artifacts(
             row_source=row_source,
             trace_head=trace_head,
         )
+    loaded = _attach_pact_media_refs_to_projection(loaded, pact_path)
     trace_tool_rows = trace_tool_rows_from_pact_file(pact_path, row_source="pact_trace")
     if trace_tool_rows:
         loaded = dict(loaded)
@@ -488,6 +489,29 @@ def lens_ui_projection_from_artifacts(
         int((time.perf_counter() - started) * 1000),
     )
     return loaded
+
+
+def _attach_pact_media_refs_to_projection(
+    loaded: dict[str, Any],
+    pact_path: Path,
+) -> dict[str, Any]:
+    chat_rows = loaded.get("chat_rows")
+    if not isinstance(chat_rows, list) or not chat_rows:
+        return loaded
+    try:
+        pact_tree = _read_pact_artifact(pact_path)
+    except Exception as exc:
+        if not is_pact_integrity_error(exc):
+            logger.debug(
+                "[lens-projection] failed to augment chat rows with PACT media refs path=%s",
+                pact_path,
+                exc_info=True,
+            )
+        return loaded
+    augmented = attach_pact_media_refs_to_messages(chat_rows, pact_tree)
+    if augmented == chat_rows:
+        return loaded
+    return {**loaded, "chat_rows": augmented}
 
 
 def latest_assistant_text_from_artifacts(
@@ -1200,6 +1224,7 @@ def _overseer_from_component_projection(projection: Any) -> dict[str, Any] | Non
 
 
 from .trace_and_snapshots import (  # noqa: E402
+    attach_pact_media_refs_to_messages,
     _message_turn_first_seen_from_projection,
     _messages_from_pact,
     _node_content_json,

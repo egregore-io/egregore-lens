@@ -82,6 +82,7 @@ export function renderCodexTurn({
                   role={item.item.role}
                   content={item.item.content}
                   timestamp={item.item.timestamp}
+                  metadata={item.item.metadata}
                   auxiliarySurface={item.item.auxiliarySurface}
                   chatKind={item.item.chatKind}
                   renderKind={item.item.renderKind}

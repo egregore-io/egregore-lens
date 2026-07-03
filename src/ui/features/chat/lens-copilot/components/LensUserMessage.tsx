@@ -7,6 +7,7 @@ export function LensUserMessage({ message }: { message: ChatMessage }) {
       role="user"
       content={message.content}
       timestamp={message.timestamp}
+      metadata={message.metadata}
       renderKind={message.renderKind}
       xmlKind={message.xmlKind}
     />

@@ -8,6 +8,16 @@ const rootDir = path.resolve(__dirname, "..");
 const devUrl = process.env.VITE_DEV_SERVER_URL || "http://localhost:1421";
 const isDev = process.env.NODE_ENV !== "production";
 const maxBridgeLineChars = Number(process.env.LENS_ELECTRON_MAX_LINE_CHARS || 32_000_000);
+const maxImageDataUrlBytes = Number(
+  process.env.LENS_ELECTRON_IMAGE_DATA_URL_MAX_BYTES || 25_000_000,
+);
+const IMAGE_MIME_BY_EXT = new Map([
+  [".gif", "image/gif"],
+  [".jpeg", "image/jpeg"],
+  [".jpg", "image/jpeg"],
+  [".png", "image/png"],
+  [".webp", "image/webp"],
+]);
 
 class PythonBridge {
   constructor() {
@@ -216,6 +226,25 @@ ipcMain.handle("lens:window-command", (event, command) => {
     else win.maximize();
   }
   if (command === "close") win.close();
+});
+
+ipcMain.handle("lens:read-image-data-url", async (_event, filePath) => {
+  if (typeof filePath !== "string" || !filePath) {
+    throw new Error("Image path is required.");
+  }
+  const mimeType = IMAGE_MIME_BY_EXT.get(path.extname(filePath).toLowerCase());
+  if (!mimeType) {
+    throw new Error("Unsupported image format.");
+  }
+  const stat = await fs.promises.stat(filePath);
+  if (!stat.isFile()) {
+    throw new Error("Image path is not a file.");
+  }
+  if (stat.size > maxImageDataUrlBytes) {
+    throw new Error("Image is too large to preview.");
+  }
+  const bytes = await fs.promises.readFile(filePath);
+  return `data:${mimeType};base64,${bytes.toString("base64")}`;
 });
 
 ipcMain.handle("lens:open-pane-window", (_event, args) => {

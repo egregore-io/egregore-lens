@@ -82,13 +82,23 @@
     overflow: hidden;
   }
 
-  /* Inline extension rail sections (nexus channels + agents) scroll in their
-     OWN bounded region — up to ~55% of the rail, then its own scrollbar — so
-     the project/session sections below keep an independent scrollbar. */
-  .lens-rail-inline-scroll {
+  /* Inline extension rail sections (nexus) get their OWN bounded region — up to
+     ~58% of the rail — independent from the project/session sections below.
+     The host only bounds the height; the extension owns the scrolling inside
+     (nexus scrolls threads + agents separately). */
+  .lens-rail-inline-region {
     flex: 0 1 auto;
     min-height: 0;
-    max-height: 55%;
+    max-height: 58%;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .lens-rail-inline-host {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
   }
 
   .lens-rail-nav {

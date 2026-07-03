@@ -1,5 +1,5 @@
 import { listInlineRailSections } from "./projectRailSlots";
-import { Button, ScrollArea, Separator } from "@/ui/design/primitives";
+import { Button, Separator } from "@/ui/design/primitives";
 import { Settings } from "lucide-react";
 import { PromptDialog } from "@/ui/design/patterns";
 import { useLayoutPort } from "@/stores/workbench/layout";
@@ -164,20 +164,18 @@ export function ProjectsRail({
       ) : (
         <>
           {/* Inline extension rail sections (e.g. nexus channels + agents) get
-              their OWN bounded scroll region, independent from the project
-              sections below — two scrollbars, so a long channel list never
-              shoves the projects/sessions column around (Earl). */}
+              their OWN bounded region, independent from the project sections
+              below — so a long channel list never shoves the projects/sessions
+              column around. The host bounds the height; the extension owns its
+              internal scroll(s) (nexus scrolls threads + agents separately). */}
           {inlineRailSections.length > 0 ? (
-            <ScrollArea
-              className="lens-rail-inline-scroll"
-              viewportClassName="u-min-h-0"
-            >
+            <div className="lens-rail-inline-region">
               {inlineRailSections.map(({ extension, rail: contribution }) => {
                 const SectionRender = contribution.Render;
                 return (
                   <div
                     key={`inline:${extension.id}:${contribution.id}`}
-                    className="lens-rail-nav"
+                    className="lens-rail-inline-host"
                     data-rail-inline-section={contribution.id}
                   >
                     <SectionRender
@@ -189,7 +187,7 @@ export function ProjectsRail({
                   </div>
                 );
               })}
-            </ScrollArea>
+            </div>
           ) : null}
           <Separator />
           <ProjectsRailSections

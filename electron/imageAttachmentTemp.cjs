@@ -16,13 +16,15 @@ function imageExtensionForAttachmentWrite(mimeType) {
   return extension;
 }
 
-async function writeImageAttachmentTemp(input, { baseDir }) {
+async function writeImageAttachmentTemp(input, { baseDir, allowedRoot }) {
   const extension = imageExtensionForAttachmentWrite(input?.mimeType);
   const bytes = bytesToBuffer(input?.bytes);
   if (bytes.length === 0) throw new Error("Image attachment is empty.");
   await fs.mkdir(baseDir, { recursive: true });
+  await assertWriteBaseInAllowedRoot(baseDir, allowedRoot);
   const stem = safeFileStem(input?.name);
   const filePath = path.join(baseDir, `${stem}-${crypto.randomUUID()}.${extension}`);
+  assertPathInsideBase(filePath, baseDir);
   await fs.writeFile(filePath, bytes);
   return filePath;
 }
@@ -44,7 +46,31 @@ function safeFileStem(name) {
   return safe || "image";
 }
 
+async function assertWriteBaseInAllowedRoot(baseDir, allowedRoot) {
+  if (typeof allowedRoot !== "string" || !allowedRoot.trim()) return;
+  await fs.mkdir(allowedRoot, { recursive: true });
+  const realBase = await fs.realpath(baseDir);
+  const realRoot = await fs.realpath(allowedRoot);
+  if (!isPathInside(realBase, realRoot)) {
+    throw new Error("Image attachment path is outside Lens temp storage.");
+  }
+}
+
+function assertPathInsideBase(filePath, baseDir) {
+  const resolvedFile = path.resolve(filePath);
+  const resolvedBase = path.resolve(baseDir);
+  if (!isPathInside(resolvedFile, resolvedBase)) {
+    throw new Error("Image attachment path is outside Lens temp storage.");
+  }
+}
+
+function isPathInside(filePath, rootPath) {
+  const relative = path.relative(rootPath, filePath);
+  return relative === "" || (!!relative && !relative.startsWith("..") && !path.isAbsolute(relative));
+}
+
 module.exports = {
+  assertWriteBaseInAllowedRoot,
   imageExtensionForAttachmentWrite,
   writeImageAttachmentTemp,
 };

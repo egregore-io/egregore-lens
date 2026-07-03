@@ -198,8 +198,9 @@ class SessionsService(CommandService):
                 if not error_emitted:
                     try:
                         from ag_ui.core import RunErrorEvent
+                        from lens.runtime.egregore_adapter.turns import friendly_turn_error_message
 
-                        _emit_turn_event(RunErrorEvent(message=str(exc)))
+                        _emit_turn_event(RunErrorEvent(message=friendly_turn_error_message(exc)))
                     except Exception:
                         logger.exception(
                             "[sessions] failed to emit fallback run error task=%s",

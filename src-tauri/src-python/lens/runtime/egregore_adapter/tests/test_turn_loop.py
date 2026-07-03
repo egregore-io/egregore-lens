@@ -85,6 +85,30 @@ class _FakeEgregoreAgent:
         yield _FakeSession(self._events)
 
 
+class _FailingSession:
+    def __init__(self, error: BaseException) -> None:
+        self._error = error
+
+    def send(self, content: Any, **kwargs: Any) -> Any:
+        async def _gen() -> Any:
+            raise self._error
+            yield  # pragma: no cover - keeps this an async generator
+
+        return _gen()
+
+
+class _FailingEgregoreAgent:
+    agent_id = "failing-agent-001"
+    context = None
+
+    def __init__(self, error: BaseException) -> None:
+        self._error = error
+
+    @asynccontextmanager
+    async def session(self, *, session_id: Any = None) -> Any:
+        yield _FailingSession(self._error)
+
+
 # ---------------------------------------------------------------------------
 # Build a minimal LensAgent with the fake egregore agent
 # ---------------------------------------------------------------------------
@@ -105,6 +129,24 @@ def _make_lens_agent(events: list[Any]) -> Any:
         "outbound_ai_request_log": [],
     }
     return LensAgent(_FakeEgregoreAgent(events), runtime)
+
+
+def _make_failing_lens_agent(error: BaseException) -> Any:
+    from lens.runtime.egregore_adapter.agent import LensAgent
+
+    runtime: dict[str, Any] = {
+        "provider": "opencode-go:claude-haiku-4-5",
+        "scaffolds": [],
+        "instructions": "test",
+        "auxiliaries": {},
+        "restored_session_id": None,
+        "provider_request_count": 0,
+        "provider_request_counts_by_turn": {},
+        "outbound_ai_request_count": 0,
+        "outbound_ai_request_counts_by_turn": {},
+        "outbound_ai_request_log": [],
+    }
+    return LensAgent(_FailingEgregoreAgent(error), runtime)
 
 
 # ---------------------------------------------------------------------------
@@ -212,6 +254,36 @@ async def test_turn_updates_provider_request_count() -> None:
     )
 
     assert lens_agent.provider_request_count == 1
+
+
+@pytest.mark.asyncio
+async def test_provider_image_error_emits_plain_english_run_error() -> None:
+    """Provider/image failures should not surface raw 400/API jargon to users."""
+    from ag_ui.core import RunErrorEvent
+
+    raw_error = RuntimeError(
+        "Provider error: 400 Bad Request: Invalid image format: image/svg+xml"
+    )
+    lens_agent = _make_failing_lens_agent(raw_error)
+    emitted: list[Any] = []
+
+    with pytest.raises(RuntimeError):
+        await lens_agent.turns.run(
+            "Describe this image",
+            emitted.append,
+            thread_id=str(uuid.uuid4()),
+            run_id=str(uuid.uuid4()),
+            mode="astream",
+        )
+
+    errors = [event for event in emitted if isinstance(event, RunErrorEvent)]
+    assert len(errors) == 1
+    assert errors[0].message == (
+        "The image could not be read by the AI model. "
+        "Attach a PNG or JPEG screenshot and try again."
+    )
+    assert "400" not in errors[0].message
+    assert "Bad Request" not in errors[0].message
 
 
 @pytest.mark.asyncio

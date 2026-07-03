@@ -32,6 +32,7 @@ async function readImageDataUrl(filePath, options = {}) {
     throw new Error("Image path is required.");
   }
   const mimeType = imageMimeTypeForDataUrlRead(filePath, options.mimeType);
+  await assertAllowedImageReadPath(filePath, options);
   const stat = await fs.promises.stat(filePath);
   if (!stat.isFile()) {
     throw new Error("Image path is not a file.");
@@ -44,8 +45,54 @@ async function readImageDataUrl(filePath, options = {}) {
   return `data:${mimeType};base64,${bytes.toString("base64")}`;
 }
 
+async function assertAllowedImageReadPath(filePath, options = {}) {
+  const attachmentsRoot = stringOption(options.attachmentsRoot);
+  const sessionsRoot = stringOption(options.sessionsRoot);
+  if (!attachmentsRoot && !sessionsRoot) return;
+
+  const realFile = await fs.promises.realpath(filePath);
+  if (attachmentsRoot) {
+    const realAttachmentsRoot = await maybeRealpath(attachmentsRoot);
+    if (realAttachmentsRoot && isPathInside(realFile, realAttachmentsRoot)) {
+      return;
+    }
+  }
+  if (sessionsRoot) {
+    const realSessionsRoot = await maybeRealpath(sessionsRoot);
+    if (realSessionsRoot && isSessionMediaBlobPath(realFile, realSessionsRoot)) {
+      return;
+    }
+  }
+  throw new Error("Image path is outside Lens image storage.");
+}
+
+async function maybeRealpath(value) {
+  try {
+    return await fs.promises.realpath(value);
+  } catch {
+    return null;
+  }
+}
+
+function stringOption(value) {
+  return typeof value === "string" && value.trim() ? value.trim() : "";
+}
+
+function isPathInside(filePath, rootPath) {
+  const relative = path.relative(rootPath, filePath);
+  return relative === "" || (!!relative && !relative.startsWith("..") && !path.isAbsolute(relative));
+}
+
+function isSessionMediaBlobPath(filePath, sessionsRoot) {
+  if (!isPathInside(filePath, sessionsRoot)) return false;
+  const relative = path.relative(sessionsRoot, filePath);
+  const parts = relative.split(path.sep);
+  return parts.length === 4 && parts[1] === "media" && parts[2] === "blobs" && !!parts[3];
+}
+
 module.exports = {
   IMAGE_MIME_BY_EXT,
+  assertAllowedImageReadPath,
   imageMimeTypeForDataUrlRead,
   readImageDataUrl,
 };

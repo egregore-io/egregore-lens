@@ -1,6 +1,7 @@
 const { app, BrowserWindow, ipcMain, dialog } = require("electron");
 const { spawn } = require("node:child_process");
 const fs = require("node:fs");
+const os = require("node:os");
 const path = require("node:path");
 const readline = require("node:readline");
 const { writeImageAttachmentTemp } = require("./imageAttachmentTemp.cjs");
@@ -13,6 +14,27 @@ const maxBridgeLineChars = Number(process.env.LENS_ELECTRON_MAX_LINE_CHARS || 32
 const maxImageDataUrlBytes = Number(
   process.env.LENS_ELECTRON_IMAGE_DATA_URL_MAX_BYTES || 25_000_000,
 );
+
+function resolveLensDataHome() {
+  const override = process.env.LENS_DATA_HOME || process.env.EGREGORE_LENS_DATA_HOME;
+  if (override) return path.resolve(override);
+  const xdgDataHome = process.env.XDG_DATA_HOME;
+  if (xdgDataHome) return path.resolve(xdgDataHome, "egregore-lens");
+  return path.join(os.homedir(), ".local", "share", "egregore-lens");
+}
+
+function lensTempRoot() {
+  return path.join(app.getPath("temp"), "egregore-lens");
+}
+
+function imageAttachmentTempRoot() {
+  return path.join(lensTempRoot(), "attachments");
+}
+
+function lensSessionsRoot() {
+  return path.join(resolveLensDataHome(), "sessions");
+}
+
 class PythonBridge {
   constructor() {
     this.nextId = 1;
@@ -224,14 +246,17 @@ ipcMain.handle("lens:window-command", (event, command) => {
 
 ipcMain.handle("lens:read-image-data-url", async (_event, filePath, mimeType) => {
   return readImageDataUrl(filePath, {
+    attachmentsRoot: imageAttachmentTempRoot(),
     maxBytes: maxImageDataUrlBytes,
     mimeType,
+    sessionsRoot: lensSessionsRoot(),
   });
 });
 
 ipcMain.handle("lens:write-image-attachment", async (_event, input) => {
   return writeImageAttachmentTemp(input, {
-    baseDir: path.join(app.getPath("temp"), "egregore-lens", "attachments"),
+    allowedRoot: lensTempRoot(),
+    baseDir: imageAttachmentTempRoot(),
   });
 });
 

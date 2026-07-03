@@ -48,16 +48,20 @@ def _is_retryable_send_error(error: BaseException) -> bool:
         return False
 
     non_retryable_needles = (
+        "400",
         "agent not initialized",
+        "bad request",
         "call init_agent first",
         "a turn is already in flight",
         "expected idle",
         "unknown send mode",
         "not supported",
         "invalid configuration",
+        "invalid image format",
         "authentication",
         "unauthorized",
         "forbidden",
+        "missing media_content",
         "missing a required argument",
         "parameter validation failed",
     )
@@ -88,6 +92,46 @@ def _is_retryable_send_error(error: BaseException) -> bool:
         "provider unavailable",
     )
     return any(needle in message for needle in retryable_needles)
+
+
+def friendly_turn_error_message(error: BaseException | str | None) -> str:
+    raw = str(error or "").strip()
+    message = raw.lower()
+    if not message:
+        return "The turn failed before the assistant could respond."
+    image_needles = (
+        "image",
+        "media_content",
+        "image_url",
+        "image/svg",
+        "unsupported media",
+        "invalid media",
+    )
+    provider_needles = (
+        "provider error",
+        "bad request",
+        "invalid image format",
+        "unsupported image format",
+        "missing media_content",
+        "400",
+    )
+    if any(needle in message for needle in image_needles) and any(
+        needle in message for needle in provider_needles
+    ):
+        return (
+            "The image could not be read by the AI model. "
+            "Attach a PNG or JPEG screenshot and try again."
+        )
+    if (
+        "temporarily unavailable" in message
+        or "failover_exhausted" in message
+        or "503" in message
+        or "service unavailable" in message
+    ):
+        return "The AI provider is temporarily unavailable. Try again in a moment."
+    if "provider error" in message:
+        return "The AI provider returned an error. Try again or choose another model."
+    return raw
 
 
 # ---------------------------------------------------------------------------
@@ -473,7 +517,7 @@ class Turns:
 
         # Exhausted attempts or non-retryable error.
         self._persist_session_runtime_meta(session_id)
-        err_msg = str(last_error) if last_error is not None else "turn failed"
+        err_msg = friendly_turn_error_message(last_error)
         for ev in tr.fail(err_msg):
             emit(ev)
         if last_error is not None:

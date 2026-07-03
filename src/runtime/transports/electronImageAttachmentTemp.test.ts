@@ -33,4 +33,21 @@ describe("Electron image attachment temp writer", () => {
       "Unsupported image format.",
     );
   });
+
+  it("refuses to write outside the configured Lens temp root", async () => {
+    const allowedRoot = await mkdtemp(path.join(tmpdir(), "lens-temp-root-"));
+    const outsideBase = await mkdtemp(path.join(tmpdir(), "outside-attachments-"));
+    const bytes = new TextEncoder().encode("jpeg-bytes").buffer;
+
+    await expect(
+      writeImageAttachmentTemp(
+        {
+          bytes,
+          mimeType: "image/jpeg",
+          name: "cat.jpg",
+        },
+        { baseDir: outsideBase, allowedRoot },
+      ),
+    ).rejects.toThrow("Image attachment path is outside Lens temp storage.");
+  });
 });

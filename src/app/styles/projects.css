@@ -250,7 +250,8 @@
   .lens-modal-panel {
     border-color: var(--lens-border-strong) !important;
     border-radius: var(--lens-radius-xl) !important;
-    background: var(--lens-surface-control-hover) !important;
+    /* Obsidian Void — modals sit on pure black, not a raised grey (Earl). */
+    background: var(--lens-bg-primary, #000) !important;
     color: var(--lens-text-secondary);
     box-shadow:
       0 24px 72px color-mix(in srgb, var(--lens-chrome-bg) 62%, transparent),
@@ -259,7 +260,7 @@
 
   .lens-modal-titlebar {
     border-color: var(--lens-border-strong) !important;
-    background: var(--lens-surface-control-hover);
+    background: transparent;
   }
 
   .lens-modal-panel input,

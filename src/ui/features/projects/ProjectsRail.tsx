@@ -1,3 +1,4 @@
+import { listInlineRailSections } from "./projectRailSlots";
 import { Button, Separator } from "@/ui/design/primitives";
 import { Settings } from "lucide-react";
 import { PromptDialog } from "@/ui/design/patterns";
@@ -37,6 +38,7 @@ export function ProjectsRail({
 }: Pick<PaneContributionRenderProps, "railContract"> = {}) {
   const rail = useProjectsRailModel();
   const ActiveRailRender = rail.activeRailRender;
+  const inlineRailSections = listInlineRailSections();
 
   return (
     <div className="lens-projects-rail lens-rail-root">
@@ -105,6 +107,25 @@ export function ProjectsRail({
           </div>
 
           <Separator />
+
+          {inlineRailSections.map(({ extension, rail: contribution }) => {
+            const SectionRender = contribution.Render;
+            return (
+              <div
+                key={`inline:${extension.id}:${contribution.id}`}
+                className="lens-rail-nav u-shrink-0"
+                data-rail-inline-section={contribution.id}
+              >
+                <SectionRender
+                  activePane={null as never}
+                  contribution={contribution}
+                  contract={null as never}
+                  extension={extension}
+                />
+                <Separator />
+              </div>
+            );
+          })}
         </>
       )}
 

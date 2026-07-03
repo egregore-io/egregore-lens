@@ -148,7 +148,9 @@ export function resolveExtensionRailSlot(
   }
 
   const forExtension = railContributions.filter(
-    ({ extension }) => extension.id === activePane.extensionId,
+    ({ extension, rail }) =>
+      extension.id === activePane.extensionId &&
+      rail.placement !== "section",
   );
   // Exact surface match wins; a SINGLE-rail extension's section follows the
   // whole extension (nexus: channels/agents stay while a conversation is
@@ -305,6 +307,15 @@ function chromeForSlot(
   if (slot === "right") return "inspector";
   if (slot === "bottom") return "dock";
   return "main";
+}
+
+/** Section-placement rail contributions render INLINE in the regular rail
+ * (the prototype shape: base nav stays; the section slots in among the
+ * rail's own sections). */
+export function listInlineRailSections(): ExtensionRailEntry[] {
+  return listExtensionRailContributions().filter(
+    ({ rail }) => rail.placement === "section",
+  );
 }
 
 function collectProjectRailSurfaces(): ProjectRailSurfaceEntry[] {

@@ -532,6 +532,7 @@ export function registerManifestPlugins(options?: {
             host.rail.register({
               id: rail.id,
               label: rail.label,
+              placement: rail.placement ?? "section",
               surfaceId: homeSurface ?? rail.id,
               Render: makeLazyRail(manifest, rail.id, entries),
             });

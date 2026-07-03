@@ -101,18 +101,12 @@
     flex-direction: column;
   }
 
-  /* Base-rail sections (Running · Pinned · Projects · Sessions) each scroll in
-     their own bounded body — a flex column where every section header stays
-     put and its body scrolls independently (Earl). */
-  .lens-rail-sections {
-    display: flex;
-    flex-direction: column;
-    overflow: hidden;
-  }
-  .lens-rail-sections > .lens-rail-section-body {
-    flex: 0 1 auto;
-    min-height: 0;
-    max-height: 40vh;
+  /* Base-rail sections (Running · Pinned · Projects · Sessions): each body caps
+     its height and scrolls internally, so a long Projects/Sessions list never
+     buries Running/Pinned (Earl). The outer ScrollArea handles the remainder;
+     empty sections stay short (max-height only caps, never reserves). */
+  .lens-rail-section-body {
+    max-height: 42vh;
     overflow-y: auto;
     overflow-x: hidden;
   }

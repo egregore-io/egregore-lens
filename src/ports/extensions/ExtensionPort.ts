@@ -112,6 +112,15 @@ export type ExtensionSurfaceContribution = {
    * if omitted for a main-slot surface.
    */
   headerInset?: "offset" | "under";
+  /**
+   * How the workbench chrome should treat this surface. "view" (default) is a
+   * distinct destination: the rail offers a "Back to chat" exit while it's
+   * active. "chat" declares the surface IS a primary chat projection (e.g. a
+   * nexus session lane rendering the house ChatPanel) — the workbench treats
+   * it like a native chat: NO back-to-chat rail exit, since you're already in
+   * a conversation. The plugin owns this declaration; the host reads it.
+   */
+  presentation?: "chat" | "view";
   Render: ComponentType<ExtensionSurfaceRenderProps>;
 };
 

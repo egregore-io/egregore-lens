@@ -121,9 +121,9 @@ class SidecarSupervisor:
                     "[sidecar] %s/%s exited with %s",
                     self._manifest.id, sidecar_id, process.returncode,
                 )
-                if decl.restart == "no":
+                if decl.restart == "never":
                     return
-                if decl.restart in ("backoff", "on-failure"):
+                if decl.restart in ("backoff", "never"):
                     time.sleep(backoff)
                     backoff = min(backoff * 2, _BACKOFF_MAX_S)
                     self._launch(sidecar_id)

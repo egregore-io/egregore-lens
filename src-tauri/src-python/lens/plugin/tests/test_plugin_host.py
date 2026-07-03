@@ -158,7 +158,7 @@ def test_nexus_loads_through_the_real_loader(monkeypatch, tmp_path):
     """End-to-end: the REAL bundled lens.nexus plugin registers through the
     loader; nexus.threads dispatches against a mocked gateway."""
     monkeypatch.setenv("LENS_DATA_HOME", str(tmp_path / "data"))
-    monkeypatch.setenv("LENS_NEXUS_GATEWAY_URL", "http://gateway.test")
+    monkeypatch.setenv("LENS_NEXUS_GATEWAY_URL", "http://localhost:19999")
     registry = load_bundled_plugins(REPO_PLUGINS)
     nexus = registry.get("lens.nexus")
     assert nexus is not None and nexus.ok, nexus and nexus.error
@@ -235,7 +235,7 @@ def test_gate_rejects_loose_sidecar_shapes(tmp_path):
 
 def _nexus_env(monkeypatch, tmp_path):
     monkeypatch.setenv("LENS_DATA_HOME", str(tmp_path / "data"))
-    monkeypatch.setenv("LENS_NEXUS_GATEWAY_URL", "http://gateway.test")
+    monkeypatch.setenv("LENS_NEXUS_GATEWAY_URL", "http://localhost:19999")
     load_bundled_plugins(REPO_PLUGINS)
     import lens_nexus.backend as backend_module
     return backend_module

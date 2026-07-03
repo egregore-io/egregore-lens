@@ -54,10 +54,8 @@
   },
   "capabilities": [
     "storage",
-    "events:session",
     "network:localhost",
-    "sidecar",
-    "bus:transport"
+    "sidecar"
   ],
   "backend": {
     "kind": "python",

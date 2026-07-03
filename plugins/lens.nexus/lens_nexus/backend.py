@@ -56,6 +56,23 @@ logger = logging.getLogger(__name__)
 _TIMEOUT_S = 5.0
 
 
+_LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1", "[::1]")
+
+
+def _assert_loopback(url: str) -> None:
+    """The manifest declares network:localhost ONLY — a remote gateway needs
+    network:internet declared instead (beatrice's audit: make the declared
+    capability actually bound what the code can reach)."""
+    host = httpx.URL(url).host
+    if host not in _LOOPBACK_HOSTS:
+        raise PluginCommandError(
+            f"gateway URL {url} is not loopback, but lens.nexus declares only"
+            " network:localhost — use a local gateway or declare"
+            " network:internet",
+            kind="config",
+        )
+
+
 def _legacy_config_path() -> Path:
     override = os.environ.get("LENS_CONFIG_DIR")
     root = Path(override).expanduser() if override else (
@@ -97,6 +114,7 @@ class NexusBackend:
                 " store gatewayUrl in the plugin settings",
                 kind="config",
             )
+        _assert_loopback(url)
         headers = {}
         if cfg.get("bearer"):
             headers["Authorization"] = f"Bearer {cfg['bearer']}"
@@ -289,6 +307,7 @@ class NexusBackend:
             raise PluginCommandError(
                 "nexus gateway not configured", kind="config"
             )
+        _assert_loopback(url)
         headers = {}
         if cfg.get("bearer"):
             headers["Authorization"] = f"Bearer {cfg['bearer']}"

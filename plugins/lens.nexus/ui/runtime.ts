@@ -135,11 +135,14 @@ export class NexusUi {
   }
 
   /** Create a channel then refresh + open it. */
-  async createThread(name: string): Promise<void> {
+  async createThread(name: string, members: string[] = []): Promise<void> {
     const clean = name.trim().replace(/^#+\s*/, "");
     if (!clean) return;
     try {
-      await this.ctx.backend.invoke("create_thread", { name: clean });
+      await this.ctx.backend.invoke("create_thread", {
+        name: clean,
+        ...(members.length ? { members } : {}),
+      });
       await this.store.refresh();
       this.openConversation("thread", clean);
     } catch (error) {

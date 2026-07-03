@@ -154,3 +154,17 @@
   color: var(--lens-text-primary); outline: none;
 }
 .nx-rail-sublabel { padding-top: 4px; text-transform: none; letter-spacing: 0; }
+
+/* New-channel modal (on the ModalDialog primitive) */
+.nx-modal { width: 440px; max-width: calc(100vw - 2rem); }
+.nx-modal-label { display: block; margin: var(--lens-space-2) 0 4px; font-size: calc(var(--lens-font-ui-size) * 0.8); font-weight: 500; color: var(--lens-text-muted); }
+.nx-modal-optional { color: var(--lens-text-faint, var(--lens-text-muted)); }
+.nx-modal-name { display: flex; align-items: center; gap: 6px; border: 1px solid var(--lens-border-subtle); border-radius: var(--lens-radius-md); background: var(--lens-surface-inset, var(--lens-bg-primary)); padding: 0 10px; }
+.nx-modal-name input { flex: 1; border: 0; background: none; outline: none; padding: 8px 0; font: inherit; font-size: calc(var(--lens-font-ui-size) * 0.9); color: var(--lens-text-primary); }
+.nx-modal-members { display: flex; flex-wrap: wrap; gap: 6px; max-height: 160px; overflow-y: auto; margin-bottom: var(--lens-space-2); }
+.nx-member-pill { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--lens-border-subtle); border-radius: 999px; padding: 3px 9px; font-size: calc(var(--lens-font-ui-size) * 0.8); color: var(--lens-text-muted); background: none; cursor: pointer; transition: background 120ms, color 120ms, border-color 120ms; }
+.nx-member-pill:hover { color: var(--lens-text-primary); }
+.nx-member-pill[data-on="true"] { background: var(--lens-bg-hover); border-color: color-mix(in srgb, #34d399 45%, transparent); color: var(--lens-text-primary); }
+.nx-member-pill-name { font-weight: 500; }
+.nx-modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: var(--lens-space-3); }
+.nx-modal-error { margin-top: 6px; font-size: calc(var(--lens-font-ui-size) * 0.8); color: var(--lens-danger, #e5484d); }

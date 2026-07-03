@@ -92,8 +92,10 @@ function isMainHistorySurface(
 
 export function useProjectsRailModel() {
   const [view, setView] = useState<SessionView>("recent");
-  const [contributedSurfacesOpen, setContributedSurfacesOpen] = useState(true);
-  const [agentsOpen, setAgentsOpen] = useState(true);
+  // Extensions + Agents groups start COLLAPSED (Earl) — the rail opens on the
+  // operational sections (projects/sessions), not the nav catalog.
+  const [contributedSurfacesOpen, setContributedSurfacesOpen] = useState(false);
+  const [agentsOpen, setAgentsOpen] = useState(false);
   const [sessionsOpen, setSessionsOpen] = useState(true);
   const [projectsOpen, setProjectsOpen] = useState(true);
   const [pinnedOpen, setPinnedOpen] = useState(true);

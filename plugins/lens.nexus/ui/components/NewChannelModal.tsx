@@ -22,18 +22,22 @@ export function NewChannelModal({
   members: ReturnType<typeof visibleMembers>;
 }) {
   const [name, setName] = useState("");
+  const [query, setQuery] = useState("");
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const clean = name.trim().replace(/^#+\s*/, "");
 
-  const candidates = useMemo(
-    () => [...members].sort((a, b) => a.name.localeCompare(b.name)),
-    [members],
-  );
+  const candidates = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return [...members]
+      .filter((m) => !q || m.name.toLowerCase().includes(q))
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }, [members, query]);
 
   const reset = () => {
     setName("");
+    setQuery("");
     setSelected(new Set());
     setError(null);
     setCreating(false);
@@ -114,12 +118,25 @@ export function NewChannelModal({
         />
       </div>
 
-      {candidates.length > 0 ? (
+      {members.length > 0 ? (
         <>
           <span className="nx-field-label">
             Add members <span className="nx-field-optional">optional</span>
           </span>
+          <div className="nx-input nx-input-search">
+            <span className="nx-input-prefix nx-input-search-icon">⌕</span>
+            <input
+              className="nx-input-field"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              placeholder="Search people…"
+              aria-label="Search people"
+            />
+          </div>
           <div className="nx-modal-members">
+            {candidates.length === 0 ? (
+              <span className="nx-modal-empty">No people match “{query}”.</span>
+            ) : null}
             {candidates.map((member) => {
               const on = selected.has(member.name);
               return (

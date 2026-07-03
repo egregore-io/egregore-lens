@@ -207,6 +207,9 @@
   color: var(--lens-text-primary);
 }
 .nx-input-field::placeholder { color: var(--lens-text-muted); }
+.nx-input-search { margin-bottom: var(--lens-space-2, 8px); }
+.nx-input-search-icon { font-size: 15px; }
+.nx-modal-empty { font: 400 var(--lens-text-xs, 14px) / 1.4 var(--lens-font-ui); color: var(--lens-text-muted); padding: 2px 0; }
 .nx-modal-members { display: flex; flex-wrap: wrap; gap: var(--lens-space-1, 4px); max-height: 172px; overflow-y: auto; }
 .nx-member-chip {
   display: inline-flex; align-items: center; gap: 6px; padding: 3px 8px;

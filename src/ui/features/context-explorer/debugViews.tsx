@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { Copy } from "lucide-react";
 import type { ContextSnapshot } from "@/lib/types";
 import { IconButton } from "@/ui/design/primitives";
+import { SectionHeaderCount } from "@/ui/design/patterns";
 import {
   formatNumber,
   numberValue,
@@ -196,12 +197,13 @@ function ComparisonColumnHeader({
 }) {
   return (
     <div className="lens-explorer-cmp-col-header">
-      <div className="lens-explorer-cmp-col-title-row">
-        <span className="lens-explorer-cmp-col-title">{title}</span>
-        <span className="lens-explorer-cmp-col-count">
-          {count}
-        </span>
-      </div>
+      <SectionHeaderCount
+        className="lens-explorer-cmp-col-title-row"
+        title={title}
+        titleClassName="lens-explorer-cmp-col-title"
+        count={count}
+        countClassName="lens-explorer-cmp-col-count"
+      />
       <div className="lens-explorer-cmp-col-subtitle">{subtitle}</div>
     </div>
   );

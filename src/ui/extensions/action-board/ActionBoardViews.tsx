@@ -12,7 +12,7 @@ import {
   IconButton,
 } from "@/ui/design/primitives";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
-import { ClickableRow } from "@/ui/design/patterns";
+import { ClickableRow, SectionHeaderCount } from "@/ui/design/patterns";
 import { cn } from "@/lib/utils";
 import {
   PRIORITY_LABEL,
@@ -102,15 +102,15 @@ export function TickTickActionList({
           className="lens-board-triage-group"
           data-status={group.status}
         >
-          <header className="lens-board-triage-head">
-            <StatusRing status={group.status} />
-            <span className="lens-board-triage-head-label">
-              {STATUS_LABEL[group.status]}
-            </span>
-            <span className="lens-board-triage-head-count">
-              {group.items.length}
-            </span>
-          </header>
+          <SectionHeaderCount
+            as="header"
+            className="lens-board-triage-head"
+            leading={<StatusRing status={group.status} />}
+            title={STATUS_LABEL[group.status]}
+            titleClassName="lens-board-triage-head-label"
+            count={group.items.length}
+            countClassName="lens-board-triage-head-count"
+          />
           {group.items.map((item) => (
             <TriageRow
               key={item.id}
@@ -284,14 +284,14 @@ export function KanbanBoard({
                 setDragOverStatus(null);
               }}
             >
-              <div className="lens-board-kanban-col-header">
-                <h2 className="lens-board-kanban-col-title">
-                  {STATUS_LABEL[status]}
-                </h2>
-                <span className="lens-board-kanban-col-count">
-                  {columnItems.length}
-                </span>
-              </div>
+              <SectionHeaderCount
+                className="lens-board-kanban-col-header"
+                title={STATUS_LABEL[status]}
+                titleAs="h2"
+                titleClassName="lens-board-kanban-col-title"
+                count={columnItems.length}
+                countClassName="lens-board-kanban-col-count"
+              />
               <div className="lens-board-kanban-col-body">
                 {columnItems.length === 0 ? (
                   <div className="lens-board-kanban-empty">
@@ -452,13 +452,15 @@ export function CalendarProjection({
     <div className="lens-board-cal-scroll">
       <div className="lens-board-cal-grid">
         <section className="lens-board-cal-main">
-          <div className="lens-board-cal-header">
-            <CalendarDays className="lens-board-cal-header-glyph" />
-            <h2 className="lens-board-cal-month-title">{monthLabel}</h2>
-            <span className="lens-board-cal-scheduled-count">
-              {scheduledCount} scheduled
-            </span>
-          </div>
+          <SectionHeaderCount
+            className="lens-board-cal-header"
+            leading={<CalendarDays className="lens-board-cal-header-glyph" />}
+            title={monthLabel}
+            titleAs="h2"
+            titleClassName="lens-board-cal-month-title"
+            count={`${scheduledCount} scheduled`}
+            countClassName="lens-board-cal-scheduled-count"
+          />
           <div className="lens-board-cal-weekdays">
             {weekdayLabels.map((label) => (
               <div

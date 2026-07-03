@@ -20,6 +20,10 @@ children inside the shared quiet empty shell. Keep it context-free; derive any
 runtime/session facts at the caller and pass plain copy or children into the
 primitive.
 
+Use `SectionHeaderCount` for section headings that pair a title with a trailing
+count. Keep the feature's visual classes in the provided slot class props; the
+primitive owns the repeated title/count structure, not one universal paint.
+
 Use `LoadingPlaceholder` for text loading rows that are not skeleton lists:
 inline "Loading…" copy, optional spinner, and existing feature layout classes.
 Do not route loading copy through `EmptyState`; loading is transient busy state,

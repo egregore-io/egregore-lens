@@ -1,4 +1,5 @@
 import { numberValue, objectValue, stringValue } from "./helpers";
+import { SectionHeaderCount } from "@/ui/design/patterns";
 
 interface RuntimeVariableRow {
   group: string;
@@ -223,12 +224,15 @@ export function RuntimeVariablesContent({
       <div className="lens-explorer-vars-grid">
         {Array.from(groups.entries()).map(([group, groupRows]) => (
           <section key={group} className="lens-explorer-vars-group">
-            <div className="lens-explorer-vars-group-header">
-              <h3 className="lens-explorer-vars-group-name">{group}</h3>
-              <p className="lens-explorer-vars-group-count">
-                {groupRows.length} resolved value{groupRows.length === 1 ? "" : "s"}
-              </p>
-            </div>
+            <SectionHeaderCount
+              className="lens-explorer-vars-group-header"
+              title={group}
+              titleAs="h3"
+              titleClassName="lens-explorer-vars-group-name"
+              count={`${groupRows.length} resolved value${groupRows.length === 1 ? "" : "s"}`}
+              countAs="p"
+              countClassName="lens-explorer-vars-group-count"
+            />
             <div className="lens-explorer-vars-list">
               {groupRows.map((row) => (
                 <div

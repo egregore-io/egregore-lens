@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Columns3, CalendarDays, List, Search } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Input } from "@/ui/design/primitives";
+import { SectionHeaderCount } from "@/ui/design/patterns";
 import { useLayoutMax } from "@/stores/workbench/layout";
 import type {
   ExtensionHeaderControlsProps,
@@ -394,14 +395,16 @@ export function ActionBoardHeaderControls({
   );
 
   return (
-    <div className="lens-board-header-controls u-row u-flex-1 u-min-w-0 u-gap-3" style={{ height: "100%" }}>
-      <List className="lens-board-rail-heading-glyph u-shrink-0" />
-      <h1 className="lens-board-header-title u-min-w-0 u-truncate">
-        {routeProject || filterTitle(filter)}
-      </h1>
-      <span className="lens-board-header-count">
-        {filteredItems.length}
-      </span>
+    <SectionHeaderCount
+      className="lens-board-header-controls u-row u-flex-1 u-min-w-0 u-gap-3"
+      style={{ height: "100%" }}
+      leading={<List className="lens-board-rail-heading-glyph u-shrink-0" />}
+      title={routeProject || filterTitle(filter)}
+      titleAs="h1"
+      titleClassName="lens-board-header-title u-min-w-0 u-truncate"
+      count={filteredItems.length}
+      countClassName="lens-board-header-count"
+    >
       <div className="lens-board-search-wrap u-relative">
         <Search className="lens-board-search-icon" />
         <Input
@@ -426,7 +429,7 @@ export function ActionBoardHeaderControls({
           </button>
         ))}
       </div>
-    </div>
+    </SectionHeaderCount>
   );
 }
 

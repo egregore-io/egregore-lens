@@ -72,8 +72,13 @@ def construct_services() -> None:
     from lens.domains.usage import UsageService
     from lens.domains.workspace import WorkspaceService
     from lens.health import Health
+    from lens.plugin import load_bundled_plugins
 
     Health()
+    # Plugins register through the manifest loader — never by name here.
+    # (Contract: internal/design/plugin-contracts-v1.md; a plugin that fails
+    # its gate fails ALONE and LOUDLY without touching the kernel boot.)
+    load_bundled_plugins()
     ThemesService()
     DisplayShapeService()
     ContextExplorerService()

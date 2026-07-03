@@ -12,7 +12,13 @@ export default defineConfig({
     },
   },
   test: {
-    include: ["src/**/*.test.ts", "src/**/*.test.tsx"],
+    include: [
+      "src/**/*.test.ts",
+      "src/**/*.test.tsx",
+      // Bundled plugins are self-contained folders with their own suites.
+      "plugins/**/*.test.ts",
+      "plugins/**/*.test.tsx",
+    ],
     environment: "node",
     globals: false,
   },

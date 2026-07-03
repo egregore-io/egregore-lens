@@ -1,0 +1,161 @@
+"""The bundled-plugin loader — replaces hand-wiring in ``runtime/app.py``.
+
+Scans the bundled plugins root (``<repo>/plugins`` or
+``LENS_BUNDLED_PLUGINS_DIR``), validates each manifest through the gate,
+loads declared python backends, and calls ``register(host)``.
+
+Failure isolation: a plugin that fails the gate or throws at registration
+fails ALONE and LOUDLY — the error is logged with the gate error contract and
+recorded on the plugin record (surfaces render it); the kernel and sibling
+plugins are untouched.
+"""
+
+from __future__ import annotations
+
+import importlib
+import logging
+import os
+import sys
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from lens.plugin.gate import PluginGateError
+from lens.plugin.host import BackendHost
+from lens.plugin.manifest import MANIFEST_FILENAME, PluginManifest, load_manifest
+from lens.plugin.sidecar import SidecarSupervisor
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass
+class LoadedPlugin:
+    plugin_id: str
+    manifest: PluginManifest | None
+    host: BackendHost | None = None
+    supervisor: SidecarSupervisor | None = None
+    error: str | None = None
+
+    @property
+    def ok(self) -> bool:
+        return self.error is None
+
+
+@dataclass
+class PluginRegistry:
+    plugins: list[LoadedPlugin] = field(default_factory=list)
+
+    def get(self, plugin_id: str) -> LoadedPlugin | None:
+        for plugin in self.plugins:
+            if plugin.plugin_id == plugin_id:
+                return plugin
+        return None
+
+
+def _default_plugins_root() -> Path:
+    override = os.environ.get("LENS_BUNDLED_PLUGINS_DIR")
+    if override:
+        return Path(override).expanduser()
+    # lens/plugin/loader.py -> lens -> src-python -> src-tauri -> <repo>
+    return Path(__file__).resolve().parents[3] / "plugins"
+
+
+def load_bundled_plugins(plugins_root: Path | None = None) -> PluginRegistry:
+    root = plugins_root or _default_plugins_root()
+    registry = PluginRegistry()
+    if not root.is_dir():
+        logger.info("no bundled plugins dir at %s", root)
+        return registry
+    # The id's last segment IS the wire namespace — globally unique across
+    # installed plugins (beatrice's audit: lens.alpha + other.alpha must not
+    # both load).
+    namespaces: dict[str, str] = {}
+    for plugin_dir in sorted(root.iterdir()):
+        if not plugin_dir.is_dir():
+            continue
+        if not (plugin_dir / MANIFEST_FILENAME).exists():
+            continue  # not a plugin folder
+        loaded = _load_one(plugin_dir, namespaces)
+        if loaded.ok and loaded.manifest is not None:
+            namespaces[loaded.manifest.namespace] = loaded.plugin_id
+        registry.plugins.append(loaded)
+    loaded = [p.plugin_id for p in registry.plugins if p.ok]
+    failed = [p.plugin_id for p in registry.plugins if not p.ok]
+    logger.info(
+        "plugins loaded: %s%s",
+        ", ".join(loaded) or "(none)",
+        f" — FAILED: {', '.join(failed)}" if failed else "",
+    )
+    return registry
+
+
+def _load_one(
+    plugin_dir: Path, namespaces: dict[str, str] | None = None
+) -> LoadedPlugin:
+    plugin_id = plugin_dir.name
+    try:
+        manifest = load_manifest(plugin_dir)
+        taken = (namespaces or {}).get(manifest.namespace)
+        if taken is not None:
+            raise PluginGateError(
+                manifest.id, "lens-plugin.json#id",
+                f'namespace "{manifest.namespace}" is already owned by'
+                f' plugin "{taken}" (the id\'s last segment is the wire'
+                " namespace and must be globally unique)",
+                "Rename the plugin id's last segment",
+            )
+    except PluginGateError as err:
+        logger.error("%s", err)
+        return LoadedPlugin(plugin_id=plugin_id, manifest=None, error=str(err))
+
+    supervisor = SidecarSupervisor(manifest) if manifest.sidecars else None
+    host = BackendHost(manifest, supervisor=supervisor)
+    try:
+        if manifest.backend is not None and manifest.backend.kind == "python":
+            _register_python_backend(plugin_dir, manifest, host)
+        if supervisor is not None and "onBoot:sidecars" in manifest.activation:
+            supervisor.start_all()
+    except PluginGateError as err:
+        logger.error("%s", err)
+        return LoadedPlugin(
+            plugin_id=manifest.id, manifest=manifest, error=str(err)
+        )
+    except Exception as err:  # plugin bugs fail the PLUGIN, not the bridge
+        logger.exception(
+            "[plugin-gate] %s: backend registration raised", manifest.id
+        )
+        return LoadedPlugin(
+            plugin_id=manifest.id, manifest=manifest,
+            error=f"backend registration raised: {err}",
+        )
+    return LoadedPlugin(
+        plugin_id=manifest.id, manifest=manifest,
+        host=host, supervisor=supervisor,
+    )
+
+
+def _register_python_backend(
+    plugin_dir: Path, manifest: PluginManifest, host: BackendHost
+) -> None:
+    # The plugin folder is self-contained: its root is importable, so
+    # "lens_nexus.backend" lives at plugins/lens.nexus/lens_nexus/backend.py.
+    root = str(plugin_dir)
+    if root not in sys.path:
+        sys.path.insert(0, root)
+    module_path = manifest.backend.module  # validated non-null by the gate
+    try:
+        module = importlib.import_module(module_path)
+    except ImportError as err:
+        raise PluginGateError(
+            manifest.id, f"{MANIFEST_FILENAME}#backend.module",
+            f'module "{module_path}" not importable ({err})',
+            f"Ensure the package exists inside the plugin folder"
+            f" ({plugin_dir}/{module_path.split('.')[0]}/)",
+        ) from err
+    register = getattr(module, "register", None)
+    if not callable(register):
+        raise PluginGateError(
+            manifest.id, f"{module_path}",
+            "backend module has no register(host) function",
+            "Export `def register(host: BackendHost) -> None`",
+        )
+    register(host)

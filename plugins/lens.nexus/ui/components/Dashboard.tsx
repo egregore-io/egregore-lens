@@ -19,7 +19,7 @@ export function makeDashboard(ui: NexusUi) {
     const view = typeof params.view === "string" ? params.view : "dashboard";
     const members = visibleMembers(snapshot.members);
     const online = members.filter((m) => m.presence === "online").length;
-    const sessions = snapshot.runtimes.length;
+    const sessions = new Set(members.map((m) => m.sessionId)).size;
 
     if (view === "agents") {
       return <AgentsView ui={ui} onBack={() => updateParams({ view: "dashboard" })} />;

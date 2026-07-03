@@ -291,3 +291,26 @@ describe("dev proof seam (window.__lensPluginProof)", () => {
     seam().forceBackendFailure("testnexus.status", false);
   });
 });
+
+describe("activePluginIds (live registry, not history)", () => {
+  it("drops on disable and returns on enable", async () => {
+    registerManifestPlugins({
+      manifests: loadManifests(() => [
+        { folder: "lens.testnexus", raw: NEXUS_LIKE },
+      ]),
+      entries: entriesWith(GOOD_PLUGIN),
+    });
+    type Seam = {
+      disablePlugin(id: string): Promise<boolean>;
+      enablePlugin(id: string): boolean;
+      activePluginIds: string[];
+    };
+    const proof = (window as unknown as Record<string, unknown>)
+      .__lensPluginProof as Seam;
+    expect(proof.activePluginIds).toContain("lens.testnexus");
+    await proof.disablePlugin("lens.testnexus");
+    expect(proof.activePluginIds).not.toContain("lens.testnexus");
+    proof.enablePlugin("lens.testnexus");
+    expect(proof.activePluginIds).toContain("lens.testnexus");
+  });
+});

@@ -73,6 +73,14 @@ def _assert_loopback(url: str) -> None:
         )
 
 
+def _gateway_discovery_path() -> Path:
+    """~/.nexus/gateway.json {url,port,instanceId,authMode} — the discovery
+    file the gateway will write (Earl+hugo's design, spec pending). Reading it
+    now makes the plugin pick up the real gateway the day it lands; env and
+    plugin storage still override."""
+    return Path.home() / ".nexus" / "gateway.json"
+
+
 def _legacy_config_path() -> Path:
     override = os.environ.get("LENS_CONFIG_DIR")
     root = Path(override).expanduser() if override else (
@@ -93,15 +101,28 @@ class NexusBackend:
         storage = self._host.storage
         stored_url = storage.get("gatewayUrl")
         stored_bearer = storage.get("bearer")
+        discovered: dict[str, Any] = {}
         legacy: dict[str, Any] = {}
-        legacy_path = _legacy_config_path()
-        if not (url or stored_url) and legacy_path.is_file():
-            try:
-                legacy = json.loads(legacy_path.read_text())
-            except (OSError, json.JSONDecodeError) as err:
-                logger.error("nexus.json unreadable at %s: %s", legacy_path, err)
+        if not (url or stored_url):
+            discovery_path = _gateway_discovery_path()
+            if discovery_path.is_file():
+                try:
+                    discovered = json.loads(discovery_path.read_text())
+                except (OSError, json.JSONDecodeError) as err:
+                    logger.error(
+                        "gateway.json unreadable at %s: %s", discovery_path, err
+                    )
+            legacy_path = _legacy_config_path()
+            if not discovered and legacy_path.is_file():
+                try:
+                    legacy = json.loads(legacy_path.read_text())
+                except (OSError, json.JSONDecodeError) as err:
+                    logger.error(
+                        "nexus.json unreadable at %s: %s", legacy_path, err
+                    )
         return {
-            "gateway_url": url or stored_url or legacy.get("gatewayUrl"),
+            "gateway_url": url or stored_url or discovered.get("url")
+            or legacy.get("gatewayUrl"),
             "bearer": bearer or stored_bearer or legacy.get("bearer"),
         }
 
@@ -192,9 +213,11 @@ class NexusBackend:
     ) -> NexusMembersResult:
         payload = await self._get("/api/v1/members")
         rows = payload.get("members", payload) if isinstance(payload, dict) else payload
-        return NexusMembersResult(
-            members=[NexusMember.model_validate(row) for row in rows]
-        )
+        members = [NexusMember.model_validate(row) for row in rows]
+        for member in members:
+            if member.agent_id is None:
+                member.agent_id = f"a_{member.session_id}"
+        return NexusMembersResult(members=members)
 
     async def agent_show(
         self, body: NexusAgentArgs, app_handle: "AppHandle"
@@ -205,7 +228,8 @@ class NexusBackend:
     async def agent_runtimes(
         self, body: NexusAgentArgs, app_handle: "AppHandle"
     ) -> NexusRuntimesResult:
-        payload = await self._get(f"/api/v1/agents/{body.agent_id}/runtimes")
+        # Live route (re-pinned): /api/v1/runtimes?name=<agent name>
+        payload = await self._get("/api/v1/runtimes", params={"name": body.agent_id})
         rows = payload.get("runtimes", payload) if isinstance(payload, dict) else payload
         return NexusRuntimesResult(
             runtimes=[NexusRuntime.model_validate(row) for row in rows]

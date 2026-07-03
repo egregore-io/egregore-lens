@@ -69,18 +69,18 @@ export class NexusStore {
       this.commit({ loading: false, status, errors: {} });
       return;
     }
+    // Bulk /runtimes has no live route (per-agent only) — sessions derive
+    // from members (each member row IS an agent session lane).
     const errors: Record<string, string> = {};
-    const [threads, members, runtimes] = await Promise.all([
+    const [threads, members] = await Promise.all([
       this.read<{ threads: NexusThread[] }>("threads", errors),
       this.read<{ members: NexusMember[] }>("members", errors),
-      this.read<{ runtimes: NexusRuntime[] }>("runtimes", errors),
     ]);
     this.commit({
       loading: false,
       status,
       threads: threads?.threads ?? this.snapshot.threads,
       members: members?.members ?? this.snapshot.members,
-      runtimes: runtimes?.runtimes ?? this.snapshot.runtimes,
       errors,
     });
   }

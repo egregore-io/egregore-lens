@@ -60,7 +60,11 @@ class NexusHistoryResult(_Camel):
 
 
 class NexusMember(_Camel):
-    agent_id: str = Field(alias="agentId")
+    # Live gateway (re-pinned 2026-07-03) has no agentId on member rows;
+    # derived from sessionId when absent. kind/tier are new live fields.
+    agent_id: str | None = Field(default=None, alias="agentId")
+    kind: str | None = None
+    tier: str | None = None
     name: str
     session_id: str = Field(alias="sessionId")
     agent: str

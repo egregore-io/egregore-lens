@@ -19,6 +19,7 @@
  */
 import { useEffect, useSyncExternalStore, type ComponentType } from "react";
 import {
+  listRegisteredExtensions,
   registerBundledExtension,
   unregisterExtension,
 } from "@/stores/extensions/extensionHost";
@@ -351,6 +352,14 @@ function installDevProofSeam(): void {
       failed: { pluginId: string; error: string }[];
     } | null {
       return lastRegistrationResult;
+    },
+    /** LIVE registry state (not history): manifest-fed plugin ids currently
+     * registered — disable drops the id, enable re-adds it (wren's 4th
+     * acceptance check needs the round-trip observable). */
+    get activePluginIds(): string[] {
+      return listRegisteredExtensions()
+        .map((extension) => extension.id)
+        .filter((id) => registeredManifests.has(id));
     },
   };
 }

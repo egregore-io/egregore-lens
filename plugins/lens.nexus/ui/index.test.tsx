@@ -212,3 +212,28 @@ describe("conversation", () => {
     );
   });
 });
+
+describe("identity adoption", () => {
+  it("adopts the single registered human's bus identity — no wizard", async () => {
+    const withHuman = {
+      ...CONNECTED,
+      members: {
+        members: [
+          ...CONNECTED.members.members,
+          { agentId: "h1", name: "Earl Tan", sessionId: "s_h", agent: "other",
+            kind: "human", role: null, presence: "offline", currentWork: null },
+        ],
+      },
+    };
+    const { ctx, bound, kv } = fakeCtx({ responses: withHuman, identity: null });
+    plugin.activate(ctx);
+    const Dashboard = bound.surfaces.get("nexus")!;
+    render(<Dashboard params={{}} updateParams={() => {}} active />);
+    await waitFor(() =>
+      expect(kv.get("identity")).toEqual({
+        name: "Earl Tan", registered: true, adopted: "bus",
+      }),
+    );
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+});

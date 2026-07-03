@@ -43,6 +43,27 @@ export class NexusUi {
     return this.ctx.storage.get<{ name: string } | null>(IDENTITY_KEY, null) === null;
   }
 
+  /** Local-mode gateways have no caller->human mapping (whoami resolves the
+   * literal "operator"). When EXACTLY ONE registered human is on the bus,
+   * adopt that identity instead of asking — fixes operator rows rendering as
+   * foreign because the wizard name ("Earl") differed from the bus name
+   * ("Earl Tan"). Multiple humans -> the wizard still asks. */
+  maybeAdoptBusIdentity(): boolean {
+    if (!this.needsFirstBoot()) return false;
+    const humans = this.store
+      .getSnapshot()
+      .members.filter((member) => member.kind === "human" || member.agent === "human");
+    const unique = new Set(humans.map((member) => member.name));
+    if (unique.size !== 1) return false;
+    const name = [...unique][0];
+    void this.ctx.storage.set(IDENTITY_KEY, {
+      name,
+      registered: true,
+      adopted: "bus",
+    });
+    return true;
+  }
+
   async completeFirstBoot(name: string): Promise<void> {
     // Store first (the identity exists even offline), then register on the
     // bus; a gateway failure surfaces loudly but does not undo the local

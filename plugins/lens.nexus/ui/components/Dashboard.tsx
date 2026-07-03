@@ -1,6 +1,6 @@
 // The Nexus dashboard — the surface the rail item opens (wire-locked shape:
 // label-led nav tiles, registered notification sources, admin rows, wizard).
-import { useEffect } from "react";
+import { useEffect, useReducer } from "react";
 import type { SurfaceRenderProps } from "../plugin-api";
 import type { NexusUi } from "../runtime";
 import { useNexusSnapshot } from "../hooks";
@@ -15,6 +15,12 @@ export function makeDashboard(ui: NexusUi) {
     useEffect(() => {
       void ui.store.refresh();
     }, []);
+    const [, identityChanged] = useReducer((tick: number) => tick + 1, 0);
+    useEffect(() => {
+      if (snapshot.members.length > 0 && ui.maybeAdoptBusIdentity()) {
+        identityChanged();
+      }
+    }, [snapshot.members]);
 
     const view = typeof params.view === "string" ? params.view : "dashboard";
     const members = visibleMembers(snapshot.members);

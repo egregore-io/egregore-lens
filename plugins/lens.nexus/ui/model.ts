@@ -19,6 +19,7 @@ export type NexusThread = {
 
 export type NexusMember = {
   agentId: string;
+  kind?: string | null;
   name: string;
   sessionId: string;
   agent: string;

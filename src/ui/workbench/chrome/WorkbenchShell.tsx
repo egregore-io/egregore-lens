@@ -7,6 +7,7 @@ import {
   useLayoutPort,
 } from "@/stores/workbench/layout";
 import { TitleBar } from "./TitleBar";
+import { titleBarChipLabel } from "./titleBarChip";
 import { useAppChromePort } from "@/stores/workbench/appChrome";
 import { DevInspector } from "@/ui/dev/DevInspector";
 import { SettingsProvider } from "@/stores/workbench/appChrome";
@@ -174,7 +175,7 @@ function WorkbenchShellFrame({
     <div className="lens-app-shell">
       <TitleBar
         profileName={activeProfileName}
-        sessionTitle={sessionTitle ?? "New conversation"}
+        sessionTitle={titleBarChipLabel(activeSurface ?? null, sessionTitle)}
         sessionCycle={episode}
         cwd={null}
       />

@@ -22,7 +22,7 @@ export type NexusMember = {
   kind?: string | null;
   name: string;
   sessionId: string;
-  agent: string;
+  agent: string;  // "human" for humans (no harness)
   role: string | null;
   presence: string;
   currentWork: string | null;

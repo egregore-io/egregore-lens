@@ -20,9 +20,22 @@ const IDENTITY_KEY = "identity";
 
 export class NexusUi {
   readonly store: NexusStore;
+  private identityListeners = new Set<() => void>();
 
   constructor(readonly ctx: PluginContext) {
     this.store = new NexusStore(ctx);
+  }
+
+  /** React glue: surfaces re-render when the operator identity changes
+   * (wizard completes). needsFirstBoot() reads storage, which is not
+   * otherwise reactive. */
+  onIdentityChange(listener: () => void): () => void {
+    this.identityListeners.add(listener);
+    return () => this.identityListeners.delete(listener);
+  }
+
+  private notifyIdentity(): void {
+    for (const listener of this.identityListeners) listener();
   }
 
   // -- navigation (canonical only) ----------------------------------------
@@ -71,6 +84,7 @@ export class NexusUi {
     try {
       await this.ctx.backend.invoke("login", { name, password });
       await this.ctx.storage.set(IDENTITY_KEY, { name, registered: true });
+      this.notifyIdentity();
       return null;
     } catch (error) {
       this.ctx.fail("nexus.login", error);

@@ -3,7 +3,7 @@
 import { useEffect } from "react";
 import type { SurfaceRenderProps } from "../plugin-api";
 import type { NexusUi } from "../runtime";
-import { useNexusSnapshot } from "../hooks";
+import { useIdentityVersion, useNexusSnapshot } from "../hooks";
 import { visibleMembers } from "../model";
 import { AgentsGrid } from "./AgentsGrid";
 import { StatusBanner } from "./StatusBanner";
@@ -12,6 +12,7 @@ import { Wizard } from "./Wizard";
 export function makeDashboard(ui: NexusUi) {
   return function NexusDashboard({ params, updateParams }: SurfaceRenderProps) {
     const snapshot = useNexusSnapshot(ui.store);
+    useIdentityVersion(ui); // re-render when first-boot completes
     useEffect(() => {
       void ui.store.refresh();
     }, []);

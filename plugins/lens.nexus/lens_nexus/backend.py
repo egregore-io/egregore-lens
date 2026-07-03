@@ -225,6 +225,8 @@ class NexusBackend:
         for member in members:
             if member.agent_id is None:
                 member.agent_id = f"a_{member.session_id}"
+            if member.agent is None:
+                member.agent = "human" if member.kind == "human" else "other"
         return NexusMembersResult(members=members)
 
     async def agent_show(

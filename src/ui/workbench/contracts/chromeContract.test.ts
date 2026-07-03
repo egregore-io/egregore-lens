@@ -46,9 +46,7 @@ describe("chrome contract builder", () => {
     const chrome = buildChromeContract({ layout });
     const right = regionChromeForWorkbenchChrome(chrome, "right", "tile-frame");
 
-    expect(right.inlineSize).toBe(
-      "var(--side-panel-width-px, var(--lens-workbench-right-width, 30vw))",
-    );
+    expect(right.inlineSize).toBe("var(--side-panel-width-px, 0px)");
     expect(right.safeAreaClassName).toBe(LENS_REGION_HEADER_OFFSET_CLASS);
     expect(right.controls).toBe("tile-frame");
     expect(right.styleVars[LENS_CONTRACT_HEADER_INSET_VAR]).toBe(

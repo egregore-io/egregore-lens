@@ -186,7 +186,7 @@ function regionInlineSize(
   }
   if (regionId === "right") {
     return region.mode === "open" && region.tree
-      ? "var(--side-panel-width-px, var(--lens-workbench-right-width, 30vw))"
+      ? "var(--side-panel-width-px, 0px)"
       : "var(--lens-header-side-closed-width)";
   }
   return undefined;

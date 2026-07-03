@@ -30,9 +30,8 @@ import type {
 } from "@/stores/session/sessions/displayShape/types";
 import { devJsonFallback } from "../transports/devFallback";
 import {
-  hasBackendBridge,
   invokeBackend,
-  withTimeout,
+  invokeBackendWithDevFallback,
 } from "../transports/nativeBackend";
 import { nativeListen as tauriListen } from "../transports/nativeEvents";
 
@@ -451,24 +450,22 @@ export async function listSessionToolTimelineEvents(
     after_seq: options.after_seq ?? 0,
     limit: options.limit ?? 500,
   };
-  try {
-    return await withTimeout(
-      invokeBackend<{ events: SessionEvent[] }>(
-        "sessions.list_session_tool_timeline_events",
-        args,
-      ),
-      800,
-      "list_session_tool_timeline_events",
-    );
-  } catch {
-    const params = new URLSearchParams({
-      after_seq: String(args.after_seq),
-      limit: String(args.limit),
-    });
-    return devJsonFallback<{ events: SessionEvent[] }>(
-      `/__lens/events/tool-timeline/${encodeURIComponent(session_id)}?${params}`,
-    );
-  }
+  return invokeBackendWithDevFallback<{ events: SessionEvent[] }>({
+    command: "sessions.list_session_tool_timeline_events",
+    args,
+    timeoutMs: 800,
+    label: "list_session_tool_timeline_events",
+    fallback: () => {
+      const params = new URLSearchParams({
+        after_seq: String(args.after_seq),
+        limit: String(args.limit),
+      });
+      return devJsonFallback<{ events: SessionEvent[] }>(
+        `/__lens/events/tool-timeline/${encodeURIComponent(session_id)}?${params}`,
+      );
+    },
+    fallbackPolicy: "always",
+  });
 }
 
 export async function upsertSessionUiState(
@@ -601,16 +598,20 @@ export async function readWorkspaceFile(
   path: string,
   cwd?: string | null,
 ): Promise<WorkspaceFileReadResult> {
-  if (!hasBackendBridge()) {
-    const params = new URLSearchParams({ path });
-    if (cwd) params.set("cwd", cwd);
-    return devJsonFallback<WorkspaceFileReadResult>(
-      `/__lens/workspace-file?${params.toString()}`,
-    );
-  }
-  return invokeBackend<WorkspaceFileReadResult>("workspace.read_workspace_file", {
-    path,
-    cwd: cwd ?? null,
+  return invokeBackendWithDevFallback<WorkspaceFileReadResult>({
+    command: "workspace.read_workspace_file",
+    args: {
+      path,
+      cwd: cwd ?? null,
+    },
+    fallback: () => {
+      const params = new URLSearchParams({ path });
+      if (cwd) params.set("cwd", cwd);
+      return devJsonFallback<WorkspaceFileReadResult>(
+        `/__lens/workspace-file?${params.toString()}`,
+      );
+    },
+    fallbackPolicy: "onlyWithoutBackend",
   });
 }
 
@@ -622,20 +623,25 @@ export async function readWorkspaceTree(
     maxItems?: number | null;
   } = {},
 ): Promise<WorkspaceTreeResult> {
-  if (!hasBackendBridge()) {
-    const params = new URLSearchParams({ path });
-    if (options.cwd) params.set("cwd", options.cwd);
-    if (options.maxDepth != null) params.set("max_depth", String(options.maxDepth));
-    if (options.maxItems != null) params.set("max_items", String(options.maxItems));
-    return devJsonFallback<WorkspaceTreeResult>(
-      `/__lens/workspace-tree?${params.toString()}`,
-    );
-  }
-  return invokeBackend<WorkspaceTreeResult>("workspace.read_workspace_tree", {
+  const args = {
     path,
     cwd: options.cwd ?? null,
     max_depth: options.maxDepth ?? null,
     max_items: options.maxItems ?? null,
+  };
+  return invokeBackendWithDevFallback<WorkspaceTreeResult>({
+    command: "workspace.read_workspace_tree",
+    args,
+    fallback: () => {
+      const params = new URLSearchParams({ path });
+      if (options.cwd) params.set("cwd", options.cwd);
+      if (options.maxDepth != null) params.set("max_depth", String(options.maxDepth));
+      if (options.maxItems != null) params.set("max_items", String(options.maxItems));
+      return devJsonFallback<WorkspaceTreeResult>(
+        `/__lens/workspace-tree?${params.toString()}`,
+      );
+    },
+    fallbackPolicy: "onlyWithoutBackend",
   });
 }
 

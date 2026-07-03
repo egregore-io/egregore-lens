@@ -44,3 +44,37 @@ export async function invokeBackend<T>(
   }
   return pyInvoke<T>(command, args);
 }
+
+export type BackendFallbackPolicy = "always" | "onlyWithoutBackend";
+
+export interface InvokeBackendWithDevFallbackOptions<T> {
+  command: string;
+  args?: Record<string, unknown>;
+  timeoutMs?: number;
+  label?: string;
+  fallback?: (error: unknown) => Promise<T>;
+  fallbackPolicy?: BackendFallbackPolicy;
+}
+
+export async function invokeBackendWithDevFallback<T>(
+  options: InvokeBackendWithDevFallbackOptions<T>,
+): Promise<T> {
+  const {
+    command,
+    args = {},
+    timeoutMs,
+    label = command,
+    fallback,
+    fallbackPolicy = "onlyWithoutBackend",
+  } = options;
+  try {
+    const invoke = invokeBackend<T>(command, args);
+    return timeoutMs == null ? await invoke : await withTimeout(invoke, timeoutMs, label);
+  } catch (error) {
+    if (!fallback) throw error;
+    if (fallbackPolicy === "onlyWithoutBackend" && hasBackendBridge()) {
+      throw error;
+    }
+    return fallback(error);
+  }
+}

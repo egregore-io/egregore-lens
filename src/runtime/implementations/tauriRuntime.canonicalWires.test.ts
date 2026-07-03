@@ -1,16 +1,23 @@
 import { describe, expect, it, vi } from "vitest";
 
-vi.mock("../transports/nativeBackend", () => ({
-  hasBackendBridge: vi.fn(() => true),
-  invokeBackend: vi.fn(async (command: string, args: Record<string, unknown>) => ({
+vi.mock("../transports/nativeBackend", () => {
+  const invokeBackend = vi.fn(async (command: string, args: Record<string, unknown>) => ({
     args,
     command,
     message_id: "message-1",
     mode: "before",
     path: "/tmp/lens-themes",
-  })),
-  withTimeout: vi.fn((promise: Promise<unknown>) => promise),
-}));
+  }));
+  return {
+    hasBackendBridge: vi.fn(() => true),
+    invokeBackend,
+    invokeBackendWithDevFallback: vi.fn(
+      async (options: { command: string; args?: Record<string, unknown> }) =>
+        invokeBackend(options.command, options.args ?? {}),
+    ),
+    withTimeout: vi.fn((promise: Promise<unknown>) => promise),
+  };
+});
 
 import { invokeBackend } from "../transports/nativeBackend";
 import {

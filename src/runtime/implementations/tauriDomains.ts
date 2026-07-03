@@ -5,10 +5,9 @@ import type {
 } from "@/lib/types";
 import { devJsonFallback } from "../transports/devFallback";
 import {
-  hasBackendBridge,
   invokeBackend,
+  invokeBackendWithDevFallback,
   PROFILE_COMMAND_TIMEOUT_MS,
-  withTimeout,
 } from "../transports/nativeBackend";
 import { nativeListen as tauriListen } from "../transports/nativeEvents";
 import type {
@@ -400,16 +399,15 @@ export interface SaveSessionResult {
 export async function listSessions(
   options: { fallback?: boolean } = {},
 ): Promise<SessionListResult> {
-  try {
-    return await withTimeout(
-      invokeBackend<SessionListResult>("sessions.list_sessions", {}),
-      3000,
-      "list_sessions",
-    );
-  } catch (e) {
-    if (options.fallback === false) throw e;
-    return devJsonFallback<SessionListResult>("/__lens/sessions");
-  }
+  return invokeBackendWithDevFallback<SessionListResult>({
+    command: "sessions.list_sessions",
+    timeoutMs: 3000,
+    label: "list_sessions",
+    fallback: options.fallback === false
+      ? undefined
+      : () => devJsonFallback<SessionListResult>("/__lens/sessions"),
+    fallbackPolicy: "always",
+  });
 }
 
 export async function getSessionDetails(
@@ -512,15 +510,13 @@ export async function archiveSession(
 }
 
 export async function listProjects(): Promise<ProjectListResult> {
-  try {
-    return await withTimeout(
-      invokeBackend<ProjectListResult>("projects.list_projects", {}),
-      3000,
-      "projects.list_projects",
-    );
-  } catch {
-    return devJsonFallback<ProjectListResult>("/__lens/projects");
-  }
+  return invokeBackendWithDevFallback<ProjectListResult>({
+    command: "projects.list_projects",
+    timeoutMs: 3000,
+    label: "projects.list_projects",
+    fallback: () => devJsonFallback<ProjectListResult>("/__lens/projects"),
+    fallbackPolicy: "always",
+  });
 }
 
 export async function createProject(name: string): Promise<ProjectMeta> {
@@ -1206,44 +1202,37 @@ export async function resolveAgent(
 }
 
 export async function listProfiles(): Promise<ProfileListResult> {
-  try {
-    return await withTimeout(
-      invokeBackend<ProfileListResult>("profile.list", {}),
-      PROFILE_COMMAND_TIMEOUT_MS,
-      "list_profiles",
-    );
-  } catch (error) {
-    if (hasBackendBridge()) throw error;
-    return devJsonFallback<ProfileListResult>("/__lens/profiles");
-  }
+  return invokeBackendWithDevFallback<ProfileListResult>({
+    command: "profile.list",
+    timeoutMs: PROFILE_COMMAND_TIMEOUT_MS,
+    label: "list_profiles",
+    fallback: () => devJsonFallback<ProfileListResult>("/__lens/profiles"),
+    fallbackPolicy: "onlyWithoutBackend",
+  });
 }
 
 export async function getProfileManagerSnapshot(): Promise<ProfileManagerSnapshotResult> {
-  try {
-    return await withTimeout(
-      invokeBackend<ProfileManagerSnapshotResult>(
-        "profile.get_profile_manager_snapshot",
-        {},
-      ),
-      PROFILE_COMMAND_TIMEOUT_MS,
-      "get_profile_manager_snapshot",
-    );
-  } catch (error) {
-    if (hasBackendBridge()) throw error;
-    const [active, profiles] = await Promise.all([
-      devJsonFallback<ActiveProfileResult>("/__lens/active-profile"),
-      devJsonFallback<ProfileListResult>("/__lens/profiles"),
-    ]);
-    return {
-      active,
-      profiles: profiles.profiles,
-      scaffold_profiles: [],
-      provider_groups: [],
-      agents: [],
-      scaffolds: [],
-      scaffold_schemas: [],
-    };
-  }
+  return invokeBackendWithDevFallback<ProfileManagerSnapshotResult>({
+    command: "profile.get_profile_manager_snapshot",
+    timeoutMs: PROFILE_COMMAND_TIMEOUT_MS,
+    label: "get_profile_manager_snapshot",
+    fallback: async () => {
+      const [active, profiles] = await Promise.all([
+        devJsonFallback<ActiveProfileResult>("/__lens/active-profile"),
+        devJsonFallback<ProfileListResult>("/__lens/profiles"),
+      ]);
+      return {
+        active,
+        profiles: profiles.profiles,
+        scaffold_profiles: [],
+        provider_groups: [],
+        agents: [],
+        scaffolds: [],
+        scaffold_schemas: [],
+      };
+    },
+    fallbackPolicy: "onlyWithoutBackend",
+  });
 }
 
 export async function saveProfile(name: string, profile_id?: string): Promise<ProfileMeta> {
@@ -1281,53 +1270,46 @@ export async function saveCurrentProfileBundle(bundle: ProfileBundleInput): Prom
 }
 
 export async function getProfile(profile_id: string): Promise<ProfileBundle> {
-  try {
-    return await withTimeout(
-      invokeBackend<ProfileBundle>("profile.get", { profile_id }),
-      PROFILE_COMMAND_TIMEOUT_MS,
-      "get_profile",
-    );
-  } catch (error) {
-    if (hasBackendBridge()) throw error;
-    return devJsonFallback<ProfileBundle>(
+  return invokeBackendWithDevFallback<ProfileBundle>({
+    command: "profile.get",
+    args: { profile_id },
+    timeoutMs: PROFILE_COMMAND_TIMEOUT_MS,
+    label: "get_profile",
+    fallback: () => devJsonFallback<ProfileBundle>(
       `/__lens/profile/${encodeURIComponent(profile_id)}`,
-    );
-  }
+    ),
+    fallbackPolicy: "onlyWithoutBackend",
+  });
 }
 
 export async function getActiveProfile(): Promise<ActiveProfileResult> {
-  try {
-    return await withTimeout(
-      invokeBackend<ActiveProfileResult>("profile.get_active_profile", {}),
-      PROFILE_COMMAND_TIMEOUT_MS,
-      "get_active_profile",
-    );
-  } catch (error) {
-    if (hasBackendBridge()) throw error;
-    return devJsonFallback<ActiveProfileResult>("/__lens/active-profile");
-  }
+  return invokeBackendWithDevFallback<ActiveProfileResult>({
+    command: "profile.get_active_profile",
+    timeoutMs: PROFILE_COMMAND_TIMEOUT_MS,
+    label: "get_active_profile",
+    fallback: () => devJsonFallback<ActiveProfileResult>("/__lens/active-profile"),
+    fallbackPolicy: "onlyWithoutBackend",
+  });
 }
 
 export async function applyProfile(
   profile_id: string,
   session_id?: string | null,
 ): Promise<InitResult> {
-  try {
-    return await withTimeout(
-      invokeBackend<InitResult>("profile.apply_profile", {
-        profile_id,
-        session_id: session_id ?? null,
-      }),
-      PROFILE_COMMAND_TIMEOUT_MS,
-      "apply_profile",
-    );
-  } catch (error) {
-    if (hasBackendBridge()) throw error;
-    return devJsonFallback<InitResult>(
+  return invokeBackendWithDevFallback<InitResult>({
+    command: "profile.apply_profile",
+    args: {
+      profile_id,
+      session_id: session_id ?? null,
+    },
+    timeoutMs: PROFILE_COMMAND_TIMEOUT_MS,
+    label: "apply_profile",
+    fallback: () => devJsonFallback<InitResult>(
       `/__lens/apply-profile/${encodeURIComponent(profile_id)}`,
       { method: "POST" },
-    );
-  }
+    ),
+    fallbackPolicy: "onlyWithoutBackend",
+  });
 }
 
 export async function renameProfile(profile_id: string, name: string): Promise<ProfileMeta> {

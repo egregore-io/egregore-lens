@@ -169,8 +169,11 @@
   backdrop-filter: blur(3px);
 }
 .nx-modal-panel {
-  /* Panel background + border come from the app-wide .lens-modal-panel rule
-     (now pure black by default). We only set width + layout here. */
+  /* Background comes from the app-wide .lens-modal-panel rule (pure black).
+     Its border is border-strong (invisible on black) via layered-!important;
+     redefine that var on our panel so the border reads as a visible light
+     hairline — channel-modal only (Earl). */
+  --lens-border-strong: color-mix(in srgb, var(--lens-text-primary) 16%, transparent);
   width: 420px; max-width: calc(100vw - 64px);
   border-radius: var(--lens-radius-lg);
   box-shadow: var(--lens-shadow-elevated, 0 16px 48px rgba(0,0,0,0.85));
@@ -197,8 +200,7 @@
   transition: border-color .15s, box-shadow .15s;
 }
 .nx-input:focus-within {
-  border-color: var(--lens-border-strong);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--lens-text-primary) 12%, transparent);
+  border-color: color-mix(in srgb, var(--lens-text-primary) 32%, transparent);
 }
 .nx-input-prefix { font: 400 var(--lens-text-sm, 15px) / 1 var(--lens-font-mono); color: var(--lens-text-muted); }
 .nx-input-field {

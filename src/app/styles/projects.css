@@ -279,10 +279,9 @@
   .lens-modal-panel input:focus,
   .lens-modal-panel textarea:focus,
   .lens-modal-panel select:focus {
+    /* Focus feedback is the border brightening only — no glow halo (Earl). */
     border-color: var(--lens-text-muted) !important;
-    box-shadow:
-      0 0 0 1px color-mix(in srgb, var(--lens-text-muted) 52%, transparent),
-      0 0 0 4px color-mix(in srgb, var(--lens-text-muted) 8%, transparent);
+    box-shadow: none !important;
   }
 
   .lens-modal-panel button:not([class*="bg-destructive"]) {

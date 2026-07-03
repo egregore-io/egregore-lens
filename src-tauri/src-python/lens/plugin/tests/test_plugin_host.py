@@ -241,7 +241,7 @@ def _nexus_env(monkeypatch, tmp_path):
     return backend_module
 
 
-def test_nexus_post_uses_the_gateway_mcp(monkeypatch, tmp_path):
+def test_nexus_post_uses_the_messages_route(monkeypatch, tmp_path):
     backend_module = _nexus_env(monkeypatch, tmp_path)
     seen = {}
 
@@ -261,11 +261,10 @@ def test_nexus_post_uses_the_gateway_mcp(monkeypatch, tmp_path):
         dispatch("nexus.post", {"thread": "core-leads", "message": "hi"}, object())
     )
     assert result.model_dump()["ok"] is True
-    assert seen["path"] == "/api/mcp"
-    assert seen["body"]["method"] == "tools/call"
-    assert seen["body"]["params"] == {
-        "name": "post",
-        "arguments": {"thread": "core-leads", "message": "hi"},
+    assert seen["path"] == "/api/v1/messages"
+    assert seen["body"] == {
+        "to": {"verb": "post", "thread": "core-leads"},
+        "body": "hi",
     }
 
 

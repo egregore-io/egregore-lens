@@ -112,20 +112,10 @@
 .nx-rail-fold[data-open="true"] .nx-fold-chevron { transform: rotate(90deg); }
 .nx-fold-label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .nx-rail-glabel-actions { display: inline-flex; align-items: center; gap: 2px; margin-left: auto; }
-.nx-rail-icon-btn { width: 18px; height: 18px; display: inline-flex; align-items: center; justify-content: center; border: none; background: none; color: var(--lens-text-muted); border-radius: 4px; cursor: pointer; }
-.nx-rail-icon-btn:hover { background: var(--lens-bg-hover); color: var(--lens-text-primary); }
-.nx-rail-icon-btn[data-on="true"] { color: var(--lens-text-primary); background: var(--lens-surface-selected); }
-.nx-rail-icon { width: 12px; height: 12px; }
-/* Each open section: its own flex share + independent scroll. */
-.nx-rail-section-body { flex: 1 1 0; min-height: 44px; display: flex; flex-direction: column; }
-.nx-rail-scroll { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; padding-bottom: 2px;
-  /* Fade the scroll edges so a bounded list reads as natural, not cut off. */
-  mask-image: linear-gradient(to bottom, transparent 0, #000 6px, #000 calc(100% - 10px), transparent 100%);
-}
-.nx-rail-search { display: flex; align-items: center; gap: 6px; margin: 2px 8px 4px 12px; padding: 0 8px; border: 1px solid var(--lens-border-subtle); border-radius: var(--lens-radius-sm); background: var(--lens-surface-inset); }
-.nx-rail-search-icon { width: 12px; height: 12px; color: var(--lens-text-muted); flex: 0 0 auto; }
-.nx-rail-search input { flex: 1; min-width: 0; border: 0; background: none; outline: none; padding: 5px 0; font: inherit; font-size: calc(var(--lens-font-ui-size) * 0.85); color: var(--lens-text-primary); }
-.nx-rail-search input::placeholder { color: var(--lens-text-muted); }
+/* Each open section sizes to its content but can shrink + scroll when the
+   region is tight — no forced 50/50, no fade (reads natural, not cut off). */
+.nx-rail-section-body { flex: 0 1 auto; min-height: 0; display: flex; flex-direction: column; }
+.nx-rail-scroll { flex: 1 1 auto; min-height: 0; max-height: 300px; overflow-y: auto; overflow-x: hidden; padding-bottom: 2px; }
 .nx-rail-empty { padding: 6px 12px; font-size: calc(var(--lens-font-ui-size) * 0.82); color: var(--lens-text-muted); }
 .nx-chan-row { display: flex; align-items: center; gap: 7px; width: 100%; text-align: left; border: 0; background: none; color: inherit; font: inherit; font-size: var(--lens-font-ui-size); padding: 5px 10px 5px 14px; border-radius: 6px; cursor: pointer; min-width: 0; transition: background 150ms cubic-bezier(.25,1,.5,1); }
 .nx-chan-row:hover { background: rgba(255,255,255,.04); }

@@ -4,8 +4,8 @@
 // grouped by project and searchable; each Agent row opens the agent's SESSION
 // (the operator's direct line; there are no DMs). Fold state persists per
 // section via ctx.storage.
-import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { ChevronRight, Search } from "lucide-react";
+import { useEffect, useState, type ReactNode } from "react";
+import { ChevronRight } from "lucide-react";
 import { NewChannelModal } from "./NewChannelModal";
 import { useNexusSnapshot } from "../hooks";
 import type { NexusUi } from "../runtime";
@@ -19,8 +19,6 @@ export function makeRailSection(ui: NexusUi) {
   return function NexusRailSection() {
     const snapshot = useNexusSnapshot(ui.store);
     const [modalOpen, setModalOpen] = useState(false);
-    const [searchOpen, setSearchOpen] = useState(false);
-    const [query, setQuery] = useState("");
     const [folds, setFolds] = useState<Folds>(
       () => ui.ctx.storage.get<Folds>(FOLD_KEY, {}),
     );
@@ -40,14 +38,7 @@ export function makeRailSection(ui: NexusUi) {
     const members = visibleMembers(snapshot.members);
     const channelsOpen = isOpen("channels");
     const agentsOpen = isOpen("agents");
-
-    const filteredThreads = useMemo(() => {
-      const q = query.trim().toLowerCase();
-      return q
-        ? snapshot.threads.filter((t) => t.name.toLowerCase().includes(q))
-        : snapshot.threads;
-    }, [snapshot.threads, query]);
-    const groups = groupThreadsByProject(filteredThreads, (name) =>
+    const groups = groupThreadsByProject(snapshot.threads, (name) =>
       ui.projectForThread(name),
     );
 
@@ -58,35 +49,18 @@ export function makeRailSection(ui: NexusUi) {
           onToggle={() => toggle("channels")}
           label="Channels"
           action={
-            <>
-              <button
-                type="button"
-                className="nx-rail-icon-btn"
-                data-on={searchOpen}
-                title="Search channels"
-                aria-label="Search channels"
-                aria-pressed={searchOpen}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  setSearchOpen((v) => !v);
-                  if (searchOpen) setQuery("");
-                }}
-              >
-                <Search className="nx-rail-icon" aria-hidden="true" />
-              </button>
-              <button
-                type="button"
-                className="nx-rail-add"
-                title="New channel"
-                aria-label="New channel"
-                onClick={(event) => {
-                  event.stopPropagation();
-                  setModalOpen(true);
-                }}
-              >
-                +
-              </button>
-            </>
+            <button
+              type="button"
+              className="nx-rail-add"
+              title="New channel"
+              aria-label="New channel"
+              onClick={(event) => {
+                event.stopPropagation();
+                setModalOpen(true);
+              }}
+            >
+              +
+            </button>
           }
         />
         <NewChannelModal
@@ -97,18 +71,6 @@ export function makeRailSection(ui: NexusUi) {
         />
         {channelsOpen ? (
           <div className="nx-rail-section-body">
-            {searchOpen ? (
-              <div className="nx-rail-search">
-                <Search className="nx-rail-search-icon" aria-hidden="true" />
-                <input
-                  autoFocus
-                  value={query}
-                  onChange={(event) => setQuery(event.target.value)}
-                  placeholder="Search channels"
-                  aria-label="Search channels"
-                />
-              </div>
-            ) : null}
             <div className="nx-rail-scroll">
               {[...groups.entries()].map(([project, threads]) => (
                 <div key={project}>
@@ -133,9 +95,7 @@ export function makeRailSection(ui: NexusUi) {
                 </div>
               ))}
               {groups.size === 0 ? (
-                <div className="nx-rail-empty">
-                  {query ? "No channels match." : "No channels yet."}
-                </div>
+                <div className="nx-rail-empty">No channels yet.</div>
               ) : null}
             </div>
           </div>

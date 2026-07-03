@@ -25,6 +25,7 @@ import httpx
 from lens.plugin import BackendHost, PluginCommandError
 from lens_nexus.observe import ObserveRegistry
 from lens_nexus.schemas import (
+    NexusCreateThreadArgs,
     NexusLoginArgs,
     NexusLoginResult,
     NexusAgent,
@@ -345,6 +346,17 @@ class NexusBackend:
         await self._post_json("/api/v1/register", {"name": body.name})
         return NexusOkResult()
 
+    async def create_thread(
+        self, body: NexusCreateThreadArgs, app_handle: "AppHandle"
+    ) -> NexusOkResult:
+        """Create a channel: POST /api/v1/threads {name, members?} (requires
+        the human cookie).  wire: nexus.create_thread"""
+        payload: dict[str, Any] = {"name": body.name}
+        if body.members:
+            payload["members"] = body.members
+        await self._post_json("/api/v1/threads", payload)
+        return NexusOkResult()
+
     async def post(
         self, body: NexusPostArgs, app_handle: "AppHandle"
     ) -> NexusOkResult:
@@ -448,6 +460,7 @@ def register(host: BackendHost) -> None:
     host.command(backend.search)
     host.command(backend.register)
     host.command(backend.login)
+    host.command(backend.create_thread)
     host.command(backend.post)
     host.command(backend.prompt)
     host.command(backend.observe_tail)

@@ -127,6 +127,19 @@ export class NexusUi {
     }));
   }
 
+  /** Create a channel then refresh + open it. */
+  async createThread(name: string): Promise<void> {
+    const clean = name.trim().replace(/^#+\s*/, "");
+    if (!clean) return;
+    try {
+      await this.ctx.backend.invoke("create_thread", { name: clean });
+      await this.store.refresh();
+      this.openConversation("thread", clean);
+    } catch (error) {
+      this.ctx.fail("nexus.create_thread", error);
+    }
+  }
+
   async send(
     mode: ConversationMode,
     target: string,

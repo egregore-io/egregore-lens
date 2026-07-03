@@ -98,22 +98,26 @@ describe("dashboard", () => {
     expect(screen.queryByRole("dialog")).toBeNull(); // identity set → no wizard
   });
 
-  it("first boot shows the wizard; completing it stores + registers", async () => {
+  it("first boot: wizard LOGS IN (name+password) and stores the identity", async () => {
     const { ctx, bound, invoke, kv } = fakeCtx({
-      responses: { ...CONNECTED, register: { ok: true } },
+      responses: { ...CONNECTED, login: { ok: true, name: "Earl Tan" } },
       identity: null,
     });
     plugin.activate(ctx);
     const Dashboard = bound.surfaces.get("nexus")!;
     render(<Dashboard params={{}} updateParams={() => {}} active />);
-    const dialog = await screen.findByRole("dialog");
-    expect(dialog).toBeTruthy();
+    expect(await screen.findByRole("dialog")).toBeTruthy();
     fireEvent.change(screen.getByLabelText("Your name"), {
       target: { value: "Earl Tan" },
     });
+    fireEvent.change(screen.getByLabelText("Password"), {
+      target: { value: "hunter2" },
+    });
     fireEvent.click(screen.getByText("Continue"));
     await waitFor(() =>
-      expect(invoke).toHaveBeenCalledWith("register", { name: "Earl Tan" }),
+      expect(invoke).toHaveBeenCalledWith("login", {
+        name: "Earl Tan", password: "hunter2",
+      }),
     );
     expect(kv.get("identity")).toEqual({ name: "Earl Tan", registered: true });
   });
@@ -216,8 +220,8 @@ describe("conversation", () => {
   });
 });
 
-describe("identity adoption", () => {
-  it("adopts the single registered human's bus identity — no wizard", async () => {
+describe("identity prefill", () => {
+  it("prefills the wizard name from the single registered human (still asks)", async () => {
     const withHuman = {
       ...CONNECTED,
       members: {
@@ -228,15 +232,16 @@ describe("identity adoption", () => {
         ],
       },
     };
-    const { ctx, bound, kv } = fakeCtx({ responses: withHuman, identity: null });
+    const { ctx, bound } = fakeCtx({ responses: withHuman, identity: null });
     plugin.activate(ctx);
     const Dashboard = bound.surfaces.get("nexus")!;
     render(<Dashboard params={{}} updateParams={() => {}} active />);
+    // wizard still shows (login needs a password); name is prefilled
+    expect(await screen.findByRole("dialog")).toBeTruthy();
     await waitFor(() =>
-      expect(kv.get("identity")).toEqual({
-        name: "Earl Tan", registered: true, adopted: "bus",
-      }),
+      expect((screen.getByLabelText("Your name") as HTMLInputElement).value).toBe(
+        "Earl Tan",
+      ),
     );
-    expect(screen.queryByRole("dialog")).toBeNull();
   });
 });

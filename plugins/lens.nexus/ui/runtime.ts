@@ -48,32 +48,33 @@ export class NexusUi {
    * adopt that identity instead of asking — fixes operator rows rendering as
    * foreign because the wizard name ("Earl") differed from the bus name
    * ("Earl Tan"). Multiple humans -> the wizard still asks. */
-  maybeAdoptBusIdentity(): boolean {
-    if (!this.needsFirstBoot()) return false;
+  /** The single registered human's name, if exactly one is on the bus —
+   * used to PREFILL the wizard name so it matches the bus identity. Does NOT
+   * skip the wizard: login (name+password) is required to mint the session
+   * cookie that attributed posts + session prompt-inject depend on. */
+  suggestedIdentityName(): string | null {
     const humans = this.store
       .getSnapshot()
       .members.filter((member) => member.kind === "human" || member.agent === "human");
     const unique = new Set(humans.map((member) => member.name));
-    if (unique.size !== 1) return false;
-    const name = [...unique][0];
-    void this.ctx.storage.set(IDENTITY_KEY, {
-      name,
-      registered: true,
-      adopted: "bus",
-    });
-    return true;
+    return unique.size === 1 ? [...unique][0] : null;
   }
 
-  async completeFirstBoot(name: string): Promise<void> {
-    // Store first (the identity exists even offline), then register on the
-    // bus; a gateway failure surfaces loudly but does not undo the local
-    // identity — registration retries on the next send.
-    await this.ctx.storage.set(IDENTITY_KEY, { name, registered: false });
+  /** First boot LOGS IN (register-or-login): the returned session cookie is
+   * the HUMAN Principal — required for attributed thread posts AND session
+   * prompt-inject (POST /api/conversation/prompt is 401 without it). Returns
+   * the error message on failure so the wizard can keep the user in place. */
+  async completeFirstBoot(
+    name: string,
+    password: string,
+  ): Promise<string | null> {
     try {
-      await this.ctx.backend.invoke("register", { name });
+      await this.ctx.backend.invoke("login", { name, password });
       await this.ctx.storage.set(IDENTITY_KEY, { name, registered: true });
+      return null;
     } catch (error) {
-      this.ctx.fail("nexus.register", error);
+      this.ctx.fail("nexus.login", error);
+      return error instanceof Error ? error.message : String(error);
     }
   }
 

@@ -130,3 +130,9 @@
 @media (prefers-reduced-motion: reduce) {
   .nx-card, .nx-member, .nx-log, .nx-chan-row, .nx-sess-open, .nx-ghostbtn { transition: none; }
 }
+
+.nx-wizard-error {
+  font-size: calc(var(--lens-text-xs) * 0.9);
+  color: var(--lens-danger, #e5484d);
+  padding: 2px 0;
+}

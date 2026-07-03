@@ -78,10 +78,8 @@ export function NewChannelModal({
       formProps={{ onSubmit: submit }}
       footer={
         <div className="nx-modal-actions">
-          <button type="button" className="nx-btn-ghost" onClick={close}>
-            Cancel
-          </button>
-          <button type="submit" className="nx-btn-primary" disabled={!clean || creating}>
+          <button type="button" onClick={close}>Cancel</button>
+          <button type="submit" disabled={!clean || creating}>
             {creating ? "Creating…" : "Create channel"}
           </button>
         </div>

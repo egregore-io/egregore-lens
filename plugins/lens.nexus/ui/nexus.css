@@ -194,9 +194,4 @@
 .nx-member-chip[data-on="true"] { background: var(--lens-overlay-active); border-color: var(--lens-border-strong); color: var(--lens-text-normal); }
 .nx-member-chip-name { font-weight: var(--lens-weight-medium, 500); }
 .nx-modal-actions { display: flex; justify-content: flex-end; gap: var(--lens-space-2); margin-top: var(--lens-space-3); }
-.nx-btn-ghost { border: 1px solid var(--lens-border-subtle); background: none; color: var(--lens-text-secondary); border-radius: var(--lens-radius-sm); padding: var(--lens-space-1) var(--lens-space-3); font: inherit; font-size: var(--lens-fs-ui, 13px); font-weight: var(--lens-weight-medium, 500); cursor: pointer; transition: background 120ms, color 120ms; }
-.nx-btn-ghost:hover { background: var(--lens-overlay-hover); color: var(--lens-text-normal); }
-.nx-btn-primary { border: 1px solid var(--lens-accent); background: var(--lens-accent); color: var(--lens-text-on-accent); border-radius: var(--lens-radius-sm); padding: var(--lens-space-1) var(--lens-space-3); font: inherit; font-size: var(--lens-fs-ui, 13px); font-weight: var(--lens-weight-semibold, 600); cursor: pointer; transition: background 120ms; }
-.nx-btn-primary:hover:not(:disabled) { background: var(--lens-accent-hover); }
-.nx-btn-primary:disabled { opacity: 0.4; cursor: default; }
 .nx-modal-error { margin-top: var(--lens-space-1); font-size: var(--lens-fs-ui, 13px); color: var(--lens-status-danger); }

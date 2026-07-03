@@ -1365,7 +1365,7 @@ export interface UsageResult {
 export async function getSubscriptionUsage(
   providerId?: string | null,
 ): Promise<UsageResult> {
-  return invokeBackend<UsageResult>("get_subscription_usage", {
+  return invokeBackend<UsageResult>("usage.get_subscription_usage", {
     provider_id: providerId ?? null,
   });
 }
@@ -1391,18 +1391,18 @@ export type ThemeListResult = {
 };
 
 export async function listThemes(): Promise<ThemeListResult> {
-  return invokeBackend<ThemeListResult>("list_themes", {});
+  return invokeBackend<ThemeListResult>("themes.discover", {});
 }
 
 export async function readThemeCss(themeId: string): Promise<string> {
-  const result = await invokeBackend<{ css: string }>("read_theme_css", {
+  const result = await invokeBackend<{ css: string }>("themes.read_css", {
     asset_id: themeId,
   });
   return result.css;
 }
 
 export async function readSnippetCss(snippetId: string): Promise<string> {
-  const result = await invokeBackend<{ css: string }>("read_snippet_css", {
+  const result = await invokeBackend<{ css: string }>("themes.read_snippet", {
     asset_id: snippetId,
   });
   return result.css;

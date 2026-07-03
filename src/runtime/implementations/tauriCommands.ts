@@ -231,7 +231,7 @@ export async function injectMessage(
 }
 
 export async function getContext(session_id?: string | null): Promise<ContextSnapshot> {
-  return invokeBackend<ContextSnapshot>("get_context", { session_id: session_id ?? null });
+  return invokeBackend<ContextSnapshot>("context.live", { session_id: session_id ?? null });
 }
 
 export async function getAuxiliaryBranchTranscript(
@@ -246,7 +246,7 @@ export async function getContextExplorerSnapshot(
   selector: number | string = "current",
   session_id?: string | null,
 ): Promise<ContextSnapshot> {
-  return invokeBackend<ContextSnapshot>("get_context_explorer_snapshot", {
+  return invokeBackend<ContextSnapshot>("context.snapshot", {
     session_id: session_id ?? null,
     selector,
   });
@@ -310,7 +310,7 @@ export interface RewindSessionResult {
 export async function listRewindSnapshots(
   session_id?: string | null,
 ): Promise<RewindSnapshotsResult> {
-  return invokeBackend<RewindSnapshotsResult>("list_rewind_snapshots", {
+  return invokeBackend<RewindSnapshotsResult>("context.rewinds", {
     session_id: session_id ?? null,
   });
 }
@@ -563,7 +563,7 @@ export async function exportConversation(
   content: string,
   filename?: string,
 ): Promise<ExportConversationResult> {
-  return invokeBackend<ExportConversationResult>("export_conversation", {
+  return invokeBackend<ExportConversationResult>("workspace.export_conversation", {
     content,
     filename: filename ?? null,
   });
@@ -608,7 +608,7 @@ export async function readWorkspaceFile(
       `/__lens/workspace-file?${params.toString()}`,
     );
   }
-  return invokeBackend<WorkspaceFileReadResult>("read_workspace_file", {
+  return invokeBackend<WorkspaceFileReadResult>("workspace.read_workspace_file", {
     path,
     cwd: cwd ?? null,
   });
@@ -631,7 +631,7 @@ export async function readWorkspaceTree(
       `/__lens/workspace-tree?${params.toString()}`,
     );
   }
-  return invokeBackend<WorkspaceTreeResult>("read_workspace_tree", {
+  return invokeBackend<WorkspaceTreeResult>("workspace.read_workspace_tree", {
     path,
     cwd: options.cwd ?? null,
     max_depth: options.maxDepth ?? null,
@@ -650,7 +650,7 @@ export async function openExternalEditor(
   cwd?: string | null,
   command?: string | null,
 ): Promise<OpenExternalEditorResult> {
-  return invokeBackend<OpenExternalEditorResult>("open_external_editor", {
+  return invokeBackend<OpenExternalEditorResult>("workspace.open_external_editor", {
     path,
     cwd: cwd ?? null,
     command: command ?? null,
@@ -860,7 +860,7 @@ export async function indexDisplayShape(
   session_id?: string | null,
   options: { pact_head_id?: string | null; force?: boolean } = {},
 ): Promise<DisplayShapeRevisionResult> {
-  return invokeBackend<DisplayShapeRevisionResult>("index_display_shape", {
+  return invokeBackend<DisplayShapeRevisionResult>("display_shape.index", {
     session_id: session_id ?? null,
     pact_head_id: options.pact_head_id ?? null,
     force: options.force ?? false,
@@ -878,7 +878,7 @@ export async function getDisplayWindow(
     layout_context_key?: string;
   } = {},
 ): Promise<DisplayWindowResult> {
-  return invokeBackend<DisplayWindowResult>("get_display_window", {
+  return invokeBackend<DisplayWindowResult>("display_shape.window", {
     session_id,
     anchor: options.anchor ?? null,
     direction: options.direction ?? "around",
@@ -893,7 +893,7 @@ export async function hydratePactViewport(
   selector: string,
   options: { session_id?: string | null; shape_revision?: string | null } = {},
 ): Promise<HydratePactViewportResult> {
-  return invokeBackend<HydratePactViewportResult>("hydrate_pact_viewport", {
+  return invokeBackend<HydratePactViewportResult>("display_shape.hydrate", {
     session_id: options.session_id ?? null,
     selector,
     shape_revision: options.shape_revision ?? null,
@@ -905,7 +905,7 @@ export async function recordLayoutMeasurements(
   layout_context_key: string,
   measurements: RecordLayoutMeasurementInput[],
 ): Promise<RecordLayoutResult> {
-  return invokeBackend<RecordLayoutResult>("record_layout_measurements", {
+  return invokeBackend<RecordLayoutResult>("display_shape.measure", {
     session_id,
     layout_context_key,
     measurements,

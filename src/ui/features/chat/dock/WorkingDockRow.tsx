@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { Spinner } from "@/ui/design/primitives";
+import { formatDuration } from "@/ui/design/utils/duration";
 import { ChatDockRow, type ChatDockEntryProps } from "./ChatDock";
 import { useChatPort } from "@/stores/session/sessions";
 
@@ -17,7 +18,7 @@ export function WorkingDockRow({ dismiss }: ChatDockEntryProps) {
       icon={<Spinner className="lens-dock-icon lens-dock-spin" />}
       onDismiss={dismiss}
     >
-      <span>Working for {formatElapsed(elapsed)}</span>
+      <span>Working for {formatDuration(elapsed)}</span>
     </ChatDockRow>
   );
 }
@@ -39,10 +40,4 @@ function useElapsed(running: boolean): number {
 
   if (start == null) return 0;
   return Math.floor((now - start) / 1000);
-}
-
-function formatElapsed(seconds: number): string {
-  const m = Math.floor(seconds / 60);
-  const s = seconds % 60;
-  return `${m}m ${s}s`;
 }

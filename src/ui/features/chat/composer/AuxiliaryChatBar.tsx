@@ -10,6 +10,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { formatDuration } from "@/ui/design/utils/duration";
 import {
   Button,
   IconButton,
@@ -410,7 +411,7 @@ function getPrimaryState({
       label: command,
       meta:
         runningTerminals.length === 1
-          ? `running for ${formatElapsed(elapsed)}`
+          ? `running for ${formatDuration(elapsed)}`
           : `${runningTerminals.length} terminals`,
       title: command,
     };
@@ -419,7 +420,7 @@ function getPrimaryState({
   if (showWorkingState && inFlight) {
     return {
       kind: "working",
-      label: `Working for ${formatElapsed(elapsed)}`,
+      label: `Working for ${formatDuration(elapsed)}`,
       meta: "agent active",
     };
   }
@@ -617,10 +618,4 @@ function useElapsed(running: boolean): number {
 
   if (start == null) return 0;
   return Math.floor((now - start) / 1000);
-}
-
-function formatElapsed(seconds: number): string {
-  const m = Math.floor(seconds / 60);
-  const s = seconds % 60;
-  return `${m}m ${s}s`;
 }

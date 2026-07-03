@@ -1,6 +1,7 @@
 import { ChatMessageItem } from "../rows/ChatMessageItem";
 import { useMemo, useRef, useState } from "react";
 import { AssistantMarkdown } from "./xmlRenderers";
+import { formatDuration } from "@/ui/design/utils/duration";
 
 import { PRODUCT_NAME } from "@/lib/branding";
 
@@ -46,7 +47,11 @@ export function ProviderReasoningTurn({
   const label = streaming
     ? "Thinking"
     : durationMs != null
-      ? `Thought for ${formatReasoningDuration(durationMs)}`
+      ? `Thought for ${formatDuration(durationMs, {
+          inputUnit: "milliseconds",
+          subSecondLabel: "<1s",
+          underMinute: "seconds",
+        })}`
       : "Thought";
   const line = (
     <button
@@ -82,15 +87,6 @@ export function ProviderReasoningTurn({
       </div>
     </ChatMessageItem>
   );
-}
-
-function formatReasoningDuration(ms: number): string {
-  if (ms < 1000) return "<1s";
-  const totalSeconds = Math.round(ms / 1000);
-  if (totalSeconds < 60) return `${totalSeconds}s`;
-  const minutes = Math.floor(totalSeconds / 60);
-  const seconds = totalSeconds % 60;
-  return `${minutes}m ${seconds}s`;
 }
 
 export function OpaqueProviderReasoningTurn(_props: {

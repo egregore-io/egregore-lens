@@ -1208,7 +1208,7 @@ export async function resolveAgent(
 export async function listProfiles(): Promise<ProfileListResult> {
   try {
     return await withTimeout(
-      invokeBackend<ProfileListResult>("list_profiles", {}),
+      invokeBackend<ProfileListResult>("profile.list", {}),
       PROFILE_COMMAND_TIMEOUT_MS,
       "list_profiles",
     );
@@ -1222,7 +1222,7 @@ export async function getProfileManagerSnapshot(): Promise<ProfileManagerSnapsho
   try {
     return await withTimeout(
       invokeBackend<ProfileManagerSnapshotResult>(
-        "get_profile_manager_snapshot",
+        "profile.get_profile_manager_snapshot",
         {},
       ),
       PROFILE_COMMAND_TIMEOUT_MS,
@@ -1247,11 +1247,11 @@ export async function getProfileManagerSnapshot(): Promise<ProfileManagerSnapsho
 }
 
 export async function saveProfile(name: string, profile_id?: string): Promise<ProfileMeta> {
-  return invokeBackend<ProfileMeta>("save_profile", { name, profile_id: profile_id ?? null });
+  return invokeBackend<ProfileMeta>("profile.save_profile", { name, profile_id: profile_id ?? null });
 }
 
 export async function saveProfileBundle(bundle: ProfileBundleInput): Promise<ProfileMeta> {
-  return invokeBackend<ProfileMeta>("save_profile_bundle", {
+  return invokeBackend<ProfileMeta>("profile.save_profile_bundle", {
     name: bundle.name,
     provider: bundle.provider,
     scaffold_profile_id: bundle.scaffold_profile_id ?? null,
@@ -1266,7 +1266,7 @@ export async function saveProfileBundle(bundle: ProfileBundleInput): Promise<Pro
 }
 
 export async function saveCurrentProfileBundle(bundle: ProfileBundleInput): Promise<ActiveProfileResult> {
-  return invokeBackend<ActiveProfileResult>("save_current_profile_bundle", {
+  return invokeBackend<ActiveProfileResult>("profile.save_current_profile_bundle", {
     name: bundle.name,
     provider: bundle.provider,
     scaffold_profile_id: bundle.scaffold_profile_id ?? null,
@@ -1283,7 +1283,7 @@ export async function saveCurrentProfileBundle(bundle: ProfileBundleInput): Prom
 export async function getProfile(profile_id: string): Promise<ProfileBundle> {
   try {
     return await withTimeout(
-      invokeBackend<ProfileBundle>("get_profile", { profile_id }),
+      invokeBackend<ProfileBundle>("profile.get", { profile_id }),
       PROFILE_COMMAND_TIMEOUT_MS,
       "get_profile",
     );
@@ -1298,7 +1298,7 @@ export async function getProfile(profile_id: string): Promise<ProfileBundle> {
 export async function getActiveProfile(): Promise<ActiveProfileResult> {
   try {
     return await withTimeout(
-      invokeBackend<ActiveProfileResult>("get_active_profile", {}),
+      invokeBackend<ActiveProfileResult>("profile.get_active_profile", {}),
       PROFILE_COMMAND_TIMEOUT_MS,
       "get_active_profile",
     );
@@ -1314,7 +1314,7 @@ export async function applyProfile(
 ): Promise<InitResult> {
   try {
     return await withTimeout(
-      invokeBackend<InitResult>("apply_profile", {
+      invokeBackend<InitResult>("profile.apply_profile", {
         profile_id,
         session_id: session_id ?? null,
       }),
@@ -1331,11 +1331,11 @@ export async function applyProfile(
 }
 
 export async function renameProfile(profile_id: string, name: string): Promise<ProfileMeta> {
-  return invokeBackend<ProfileMeta>("rename_profile", { profile_id, name });
+  return invokeBackend<ProfileMeta>("profile.rename", { profile_id, name });
 }
 
 export async function deleteProfile(profile_id: string): Promise<boolean> {
-  return invokeBackend<boolean>("delete_profile", { profile_id });
+  return invokeBackend<boolean>("profile.delete_profile", { profile_id });
 }
 
 export interface UsageBucket {

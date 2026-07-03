@@ -100,6 +100,10 @@ export type SurfaceInstance = {
    * so the tile frame suppresses its redundant title (→ spacer) while keeping
    * window-control actions. Generic: any self-headered main surface sets it. */
   ownsHeader?: boolean;
+  /** Chrome presentation, threaded from the surface contribution. "chat" =
+   * a primary chat projection: the rail suppresses its "Back to chat" exit
+   * (you're already in a conversation). Default/absent = a distinct view. */
+  presentation?: "chat" | "view";
   /** Whether this surface may open in a detached OS window (gate-checked). */
   detachable?: boolean;
 };
@@ -229,6 +233,9 @@ export type SurfaceOpenInput = {
    * so the tile frame suppresses its redundant title (→ spacer) while keeping
    * window-control actions. Generic: any self-headered main surface sets it. */
   ownsHeader?: boolean;
+  /** Chrome presentation from the contribution. "chat" = a primary chat
+   * projection; the rail suppresses its "Back to chat" exit. */
+  presentation?: "chat" | "view";
   /** Whether this surface may open in a detached OS window (gate-checked). */
   detachable?: boolean;
 };

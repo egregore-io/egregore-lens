@@ -139,10 +139,11 @@ export function ProjectsRailSections({
   }
 
   return (
-    // Each section (Running · Pinned · Projects · Sessions) scrolls in its own
-    // bounded body, independent from the others (Earl) — a flex column instead
-    // of one shared ScrollArea.
-    <div className="lens-rail-sections u-min-h-0 u-flex-1">
+    // The column scrolls as a whole (safety net, nothing clips), and each
+    // section body caps its own height + scrolls internally so a long section
+    // (Projects/Sessions) never buries the others — Running/Pinned stay in view
+    // (Earl). Two-level: section scroll first, outer scroll for the rest.
+    <ScrollArea className="lens-rail-sections u-min-h-0 u-flex-1" viewportClassName="u-min-h-0">
       <SectionHeader
         label="Running sessions"
         open={runningOpen}
@@ -383,7 +384,7 @@ export function ProjectsRailSections({
           )}
         </div>
       )}
-    </div>
+    </ScrollArea>
   );
 }
 

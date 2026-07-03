@@ -52,6 +52,10 @@ export function resolveRailExitAction(
   if (!activeMainSurfaceId) return undefined;
   const activeMainSurface = layout.state.surfaces[activeMainSurfaceId];
   if (!activeMainSurface || activeMainSurface.kind === "chat") return undefined;
+  // A surface that declares itself a chat projection (presentation contract) is
+  // treated like a native chat: no "Back to chat" exit — you're already in a
+  // conversation (e.g. a nexus session lane). The plugin owns this declaration.
+  if (activeMainSurface.presentation === "chat") return undefined;
   if (activeMainSurface.closePolicy === "locked") return undefined;
   if (activeMainSurface.exit) {
     return resolveRegionExit(activeMainSurface.exit, ports);

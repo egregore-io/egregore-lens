@@ -226,7 +226,7 @@
 /* [type] on the primary makes it (0,4,1), beating projects.css's
    `.lens-modal-panel button[type=submit]:not(...)` at (0,3,1). */
 .nx-modal-panel button.nx-btn.nx-btn-ghost,
-.nx-modal-panel button.nx-btn.nx-btn-primary[type="submit"] {
+.nx-modal-panel button.nx-btn.nx-btn-primary {
   display: inline-flex !important; align-items: center; justify-content: center;
   height: 32px !important; padding: 0 16px !important;
   border-radius: var(--lens-radius-full) !important;
@@ -239,11 +239,11 @@
   border: 1px solid transparent !important;
 }
 .nx-modal-panel button.nx-btn.nx-btn-ghost:hover { background: var(--lens-bg-hover) !important; color: var(--lens-text-primary) !important; }
-.nx-modal-panel button.nx-btn.nx-btn-primary[type="submit"] {
+.nx-modal-panel button.nx-btn.nx-btn-primary {
   background: var(--lens-text-primary) !important;   /* DS white primary */
   color: var(--lens-chrome-bg, #000) !important;     /* black text */
   border: 1px solid transparent !important;
 }
-.nx-modal-panel button.nx-btn.nx-btn-primary[type="submit"]:hover:not(:disabled) { background: #eaeaea !important; }
-.nx-modal-panel button.nx-btn.nx-btn-primary[type="submit"]:disabled { opacity: 0.35 !important; cursor: default; }
+.nx-modal-panel button.nx-btn.nx-btn-primary:hover:not(:disabled) { background: #eaeaea !important; }
+.nx-modal-panel button.nx-btn.nx-btn-primary:disabled { opacity: 0.35 !important; cursor: default; }
 .nx-modal-error { font: 400 var(--lens-text-xs, 14px) / 1.4 var(--lens-font-ui); color: var(--lens-danger); }

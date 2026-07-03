@@ -51,8 +51,7 @@ export function NewChannelModal({
       return next;
     });
 
-  const submit = async (event: React.FormEvent) => {
-    event.preventDefault();
+  const doCreate = async () => {
     if (!clean || creating) return;
     setCreating(true);
     setError(null);
@@ -63,6 +62,10 @@ export function NewChannelModal({
       setError(err instanceof Error ? err.message : String(err));
       setCreating(false);
     }
+  };
+  const onFormSubmit = (event: React.FormEvent) => {
+    event.preventDefault();
+    void doCreate();
   };
 
   if (!open || typeof document === "undefined") return null;
@@ -75,16 +78,21 @@ export function NewChannelModal({
       overlayClassName="nx-modal-overlay"
       panelClassName="nx-modal-panel"
       titlebarClassName="nx-modal-titlebar"
-      formProps={{ onSubmit: submit }}
+      formProps={{ onSubmit: onFormSubmit }}
       footer={
         <div className="nx-modal-actions">
           <button type="button" className="nx-btn nx-btn-ghost" onClick={close}>
             Cancel
           </button>
+          {/* type="button" (not submit) so projects.css's layered-!important
+              `.lens-modal-panel button[type=submit]` rule never matches it —
+              our DS white primary wins cleanly. Enter still submits via the
+              form's onSubmit. */}
           <button
-            type="submit"
+            type="button"
             className="nx-btn nx-btn-primary"
             disabled={!clean || creating}
+            onClick={() => void doCreate()}
           >
             {creating ? "Creating…" : "Create channel"}
           </button>

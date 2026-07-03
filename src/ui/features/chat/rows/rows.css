@@ -609,3 +609,19 @@
 .lens-chat-item-head { display: flex; align-items: baseline; gap: 8px; }
 .lens-chat-item-when { font-size: calc(var(--lens-text-xs) * 0.85); color: var(--lens-text-muted, var(--lens-text-muted)); }
 .lens-chat-item-body { min-width: 0; }
+
+/* Channel flow rows with a leading avatar — the Slack-style [avatar | body]. */
+.lens-chat-item-avatared { display: flex; align-items: flex-start; gap: 10px; }
+.lens-chat-item-avatared .lens-chat-item-column { flex: 1; min-width: 0; }
+.lens-chat-item-avatar { flex: 0 0 auto; padding-top: 1px; }
+.lens-chat-avatar {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 34px; height: 34px; border-radius: var(--lens-radius-md, 7px);
+  font-size: calc(var(--lens-text-xs, 14px) * 0.85); font-weight: 600;
+  letter-spacing: 0.02em; user-select: none; overflow: hidden;
+}
+.lens-chat-avatar-operator {
+  background: var(--lens-bg-hover, #1c1c1c);
+  border: 1px solid var(--lens-border-subtle, rgba(255,255,255,0.06));
+}
+.lens-chat-avatar-operator img { display: block; opacity: 0.92; }

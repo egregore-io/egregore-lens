@@ -41,12 +41,12 @@ export class NexusUi {
   // -- navigation (canonical only) ----------------------------------------
   openConversation(mode: ConversationMode, target: string | undefined): void {
     if (!target) return;
+    // BOTH modes render bare (one header layer = the app-header). The title
+    // shows in the app-header via placement.title — # for channels, plain for
+    // agent lanes. No ownsHeader: the surface owns no header.
     this.ctx.nav.openSurface(
       "nexus-conversation",
-      // ownsHeader: THREAD renders its own channel header → the tile frame
-      // suppresses its redundant title. SESSION lanes are bare → keep the
-      // tile title (agent name), like a regular chat.
-      { mode, target, ownsHeader: mode === "thread" },
+      { mode, target },
       { title: mode === "thread" ? `# ${target}` : target },
     );
   }

@@ -1,8 +1,10 @@
-// New-channel modal — the definitive nexus channel-create UX (Earl). Built on
-// the Lens ModalDialog primitive (DRY), matching + exceeding the webui's
-// NewThreadDialog: channel name + toggleable member pills (WITH harness marks,
-// which the webui lacks) + Create. Members are the live bus members.
+// New-channel modal — built on the Lens ModalDialog primitive, portaled to
+// document.body (escapes the rail DOM) and centered. DS-aligned (beatrice):
+// Obsidian Void, monochrome chrome, hairline borders not shadows, white
+// primary CTA with black text, member pills as restrained monochrome chips
+// with mono harness marks + status dots. No cardy SaaS styling, no brand hue.
 import { useMemo, useState } from "react";
+import { createPortal } from "react-dom";
 import { ModalDialog } from "@/ui/design/patterns/frames";
 import type { NexusUi } from "../runtime";
 import { visibleMembers } from "../model";
@@ -36,15 +38,18 @@ export function NewChannelModal({
     setError(null);
     setCreating(false);
   };
+  const close = () => {
+    reset();
+    onClose();
+  };
 
-  const toggle = (agentName: string) => {
+  const toggle = (agentName: string) =>
     setSelected((prev) => {
       const next = new Set(prev);
       if (next.has(agentName)) next.delete(agentName);
       else next.add(agentName);
       return next;
     });
-  };
 
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -53,53 +58,40 @@ export function NewChannelModal({
     setError(null);
     try {
       await ui.createThread(clean, [...selected]);
-      reset();
-      onClose();
+      close();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
       setCreating(false);
     }
   };
 
-  if (!open) return null;
+  if (!open || typeof document === "undefined") return null;
 
-  return (
+  return createPortal(
     <ModalDialog
       title="New channel"
-      onClose={() => {
-        reset();
-        onClose();
-      }}
+      onClose={close}
       closeOnOverlayMouseDown
-      panelClassName="nx-modal"
+      overlayClassName="nx-modal-overlay"
+      panelClassName="nx-modal-panel"
+      titlebarClassName="nx-modal-titlebar"
       formProps={{ onSubmit: submit }}
       footer={
         <div className="nx-modal-actions">
-          <button
-            type="button"
-            className="nx-ghostbtn"
-            onClick={() => {
-              reset();
-              onClose();
-            }}
-          >
+          <button type="button" className="nx-btn-ghost" onClick={close}>
             Cancel
           </button>
-          <button
-            type="submit"
-            className="nx-send"
-            disabled={!clean || creating}
-          >
+          <button type="submit" className="nx-btn-primary" disabled={!clean || creating}>
             {creating ? "Creating…" : "Create channel"}
           </button>
         </div>
       }
     >
-      <label className="nx-modal-label" htmlFor="nx-new-channel-name">
+      <label className="nx-field-label" htmlFor="nx-new-channel-name">
         Channel name
       </label>
-      <div className="nx-modal-name">
-        <span className="nx-hash">#</span>
+      <div className="nx-field-name">
+        <span className="nx-field-hash">#</span>
         <input
           id="nx-new-channel-name"
           autoFocus
@@ -111,8 +103,8 @@ export function NewChannelModal({
 
       {candidates.length > 0 ? (
         <>
-          <span className="nx-modal-label">
-            Add members <span className="nx-modal-optional">(optional)</span>
+          <span className="nx-field-label">
+            Add members <span className="nx-field-optional">optional</span>
           </span>
           <div className="nx-modal-members">
             {candidates.map((member) => {
@@ -121,13 +113,13 @@ export function NewChannelModal({
                 <button
                   type="button"
                   key={member.agentId}
-                  className="nx-member-pill"
+                  className="nx-member-chip"
                   data-on={on}
                   aria-pressed={on}
                   onClick={() => toggle(member.name)}
                 >
                   <HarnessMark kind={member.agent} />
-                  <span className="nx-member-pill-name">{member.name}</span>
+                  <span className="nx-member-chip-name">{member.name}</span>
                   <Presence on={member.presence === "online"} />
                 </button>
               );
@@ -137,6 +129,7 @@ export function NewChannelModal({
       ) : null}
 
       {error ? <div className="nx-modal-error">{error}</div> : null}
-    </ModalDialog>
+    </ModalDialog>,
+    document.body,
   );
 }

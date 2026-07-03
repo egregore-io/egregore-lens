@@ -1,8 +1,9 @@
 // The conversation surface — thread + session modes (there are no DMs).
-// Renders through the REAL Lens chat surface (LensChatHistory + the Lens
-// composer) via a ChatContract built from nexus data. The only nexus-specific
-// chrome is the thread header (mode/project tags); everything below it is the
-// house chat plane. SINGLE RENDERER — this plugin owns no message markup.
+// BOTH modes render the BARE Lens ChatPanel: one header layer (the app-header
+// with the RP-4 dynamic title), identical to every regular chat (Earl's "one
+// contract" + beatrice's one-header DS rule). No nexus-specific header. Thread
+// affordances ("+ Add agent") live in the members pane. Threads AND sessions
+// live-follow the observe stream. SINGLE RENDERER — no message markup here.
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { ChatPanel } from "@/ui/features/chat/ChatPanel";
 import { Composer } from "@/ui/features/chat/composer/Composer";
@@ -35,15 +36,12 @@ export function makeConversation(ui: NexusUi) {
       void load();
     }, [load]);
 
-    // SESSION lanes tail the backend's observe ring buffer (the SSE reader
-    // lives bridge-side; this pull is local IPC, not gateway polling).
-    // THREAD live-follow arrives with the P1-8 events plane — history is a
-    // real gateway read, so threads refresh on send/open only until then.
+    // Live-follow, BOTH modes: session lanes tail the observe ring buffer;
+    // threads re-read history — both on a short tick so new posts/replies
+    // appear without a manual refresh (Earl: threads must be realtime).
     useEffect(() => {
-      if (mode !== "session" || !target) return;
-      const tick = window.setInterval(() => {
-        void load();
-      }, 2000);
+      if (!target) return;
+      const tick = window.setInterval(() => void load(), 2000);
       return () => window.clearInterval(tick);
     }, [mode, target, load]);
 
@@ -58,10 +56,6 @@ export function makeConversation(ui: NexusUi) {
           onSubmit: async (text) => {
             setSending(true);
             try {
-              // Thread posts are quick (await + reload). Session prompt-inject
-              // is fire-and-forget on the backend (a turn takes ~30s); don't
-              // block the composer — the reply arrives on the observe tail
-              // (polled every 2s above), and load() shows the injected turn.
               await ui.send(mode, target, text);
               void load();
             } catch (error) {
@@ -74,21 +68,8 @@ export function makeConversation(ui: NexusUi) {
       [mode, target, operator, rows, sending, load],
     );
 
-    // SESSION lanes are regular chats (Earl's ruling): the bare panel,
-    // indistinguishable from a session ChatSurface. Threads keep the
-    // channel header.
-    if (mode === "session") {
-      return (
-        <div className="nx-main" data-testid="nexus-conversation">
-          <ChatPanel
-            contract={contract}
-            surfaceId={`nexus-conversation:${target}`}
-            className="nx-chat-plane"
-            composer={<Composer />}
-          />
-        </div>
-      );
-    }
+    // ONE header layer: the bare ChatPanel — the app-header carries the name
+    // (# channel / agent), same as any regular Lens chat.
     return (
       <div className="nx-main" data-testid="nexus-conversation">
         <ChatPanel
@@ -96,22 +77,6 @@ export function makeConversation(ui: NexusUi) {
           surfaceId={`nexus-conversation:${target}`}
           className="nx-chat-plane"
           composer={<Composer />}
-          header={
-        <header className="nx-thread-header">
-          <span className="nx-thread-title">
-            <span className="nx-hash"># </span>
-            {target}
-          </span>
-          <span className="nx-project-tag">
-            project · {ui.projectForThread(target) ?? "global"}
-          </span>
-          <span className="nx-thread-actions">
-            <button type="button" className="nx-ghostbtn" title="Add agent to thread">
-              + Add agent
-            </button>
-          </span>
-        </header>
-          }
         />
       </div>
     );

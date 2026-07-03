@@ -58,8 +58,12 @@ export function makeConversation(ui: NexusUi) {
           onSubmit: async (text) => {
             setSending(true);
             try {
+              // Thread posts are quick (await + reload). Session prompt-inject
+              // is fire-and-forget on the backend (a turn takes ~30s); don't
+              // block the composer — the reply arrives on the observe tail
+              // (polled every 2s above), and load() shows the injected turn.
               await ui.send(mode, target, text);
-              await load();
+              void load();
             } catch (error) {
               ui.ctx.fail(`nexus.send(${target})`, error);
             } finally {

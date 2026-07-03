@@ -78,8 +78,14 @@ export function NewChannelModal({
       formProps={{ onSubmit: submit }}
       footer={
         <div className="nx-modal-actions">
-          <button type="button" onClick={close}>Cancel</button>
-          <button type="submit" disabled={!clean || creating}>
+          <button type="button" className="nx-btn nx-btn-ghost" onClick={close}>
+            Cancel
+          </button>
+          <button
+            type="submit"
+            className="nx-btn nx-btn-primary"
+            disabled={!clean || creating}
+          >
             {creating ? "Creating…" : "Create channel"}
           </button>
         </div>
@@ -88,10 +94,11 @@ export function NewChannelModal({
       <label className="nx-field-label" htmlFor="nx-new-channel-name">
         Channel name
       </label>
-      <div className="nx-field-name">
-        <span className="nx-field-hash">#</span>
+      <div className="nx-input">
+        <span className="nx-input-prefix">#</span>
         <input
           id="nx-new-channel-name"
+          className="nx-input-field"
           autoFocus
           value={name}
           onChange={(event) => setName(event.target.value)}

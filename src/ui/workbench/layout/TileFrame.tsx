@@ -1,4 +1,5 @@
 import { ChromeActionButton } from "./ChromeActionButton";
+import { SurfaceTitleBar } from "./SurfaceTitleBar";
 import type {
   MouseEvent as ReactMouseEvent,
   CSSProperties,
@@ -74,84 +75,86 @@ export function TileFrame({
       style={chrome?.styleVars as CSSProperties | undefined}
       onMouseDownCapture={handleMouseDownCapture}
     >
-      <header className="lens-tile-frame-chrome">
-        {compactChrome || surface.ownsHeader ? (
-          <span className="lens-tile-frame-title-spacer" aria-hidden="true" />
-        ) : (
-          <span className="lens-tile-frame-title" title={surface.title}>
-            {surface.title}
-          </span>
-        )}
-        <div className="lens-tile-frame-actions">
-          {onSplit ? (
-            <>
+      <SurfaceTitleBar
+        className="lens-tile-frame-chrome"
+        spacer={compactChrome || surface.ownsHeader}
+        spacerClassName="lens-tile-frame-title-spacer"
+        titleClassName="lens-tile-frame-title"
+        titleContent={surface.title}
+        titleText={surface.title}
+        actionsClassName="lens-tile-frame-actions"
+        actions={
+          <>
+            {onSplit ? (
+              <>
+                <ChromeActionButton
+                  icon={Columns2}
+                  label="Split right"
+                  dataTestId="tile-split-right"
+                  onClick={() => onSplit("row")}
+                />
+                <ChromeActionButton
+                  icon={Rows2}
+                  label="Split down"
+                  dataTestId="tile-split-down"
+                  onClick={() => onSplit("column")}
+                />
+              </>
+            ) : null}
+            {onRestore ? (
               <ChromeActionButton
-                icon={Columns2}
-                label="Split right"
-                dataTestId="tile-split-right"
-                onClick={() => onSplit("row")}
+                icon={Minimize2}
+                label={`Restore ${surface.title}`}
+                title="Restore surface"
+                dataTestId="tile-restore"
+                onClick={onRestore}
               />
+            ) : onMaximize ? (
               <ChromeActionButton
-                icon={Rows2}
-                label="Split down"
-                dataTestId="tile-split-down"
-                onClick={() => onSplit("column")}
+                icon={Maximize2}
+                label={`Maximize ${surface.title}`}
+                title="Maximize surface"
+                dataTestId="tile-maximize"
+                onClick={onMaximize}
               />
-            </>
-          ) : null}
-          {onRestore ? (
-            <ChromeActionButton
-              icon={Minimize2}
-              label={`Restore ${surface.title}`}
-              title="Restore surface"
-              dataTestId="tile-restore"
-              onClick={onRestore}
-            />
-          ) : onMaximize ? (
-            <ChromeActionButton
-              icon={Maximize2}
-              label={`Maximize ${surface.title}`}
-              title="Maximize surface"
-              dataTestId="tile-maximize"
-              onClick={onMaximize}
-            />
-          ) : null}
-          {onFloat && canClose ? (
-            <ChromeActionButton
-              icon={PictureInPicture2}
-              label={`Float ${surface.title}`}
-              title="Float surface"
-              onClick={onFloat}
-            />
-          ) : null}
-          {onDetach ? (
-            <ChromeActionButton
-              icon={ExternalLink}
-              label={`Detach ${surface.title} to a window`}
-              title="Detach to a window"
-              onClick={onDetach}
-            />
-          ) : null}
-          {canClose ? (
-            <ChromeActionButton
-              icon={X}
-              label={`Close ${surface.title}`}
-              title="Close surface"
-              close
-              dataTestId="tile-close"
-              onClick={onClose}
-            />
-          ) : (
-            <span
-              className="lens-tile-frame-lock"
-              title="Locked surface"
-              aria-hidden="true"
-            >
-              <Lock className="lens-layout-control-icon" />
-            </span>
-          )}
-        </div>
-      </header>
+            ) : null}
+            {onFloat && canClose ? (
+              <ChromeActionButton
+                icon={PictureInPicture2}
+                label={`Float ${surface.title}`}
+                title="Float surface"
+                onClick={onFloat}
+              />
+            ) : null}
+            {onDetach ? (
+              <ChromeActionButton
+                icon={ExternalLink}
+                label={`Detach ${surface.title} to a window`}
+                title="Detach to a window"
+                onClick={onDetach}
+              />
+            ) : null}
+            {canClose ? (
+              <ChromeActionButton
+                icon={X}
+                label={`Close ${surface.title}`}
+                title="Close surface"
+                close
+                dataTestId="tile-close"
+                onClick={onClose}
+              />
+            ) : (
+              <span
+                className="lens-tile-frame-lock"
+                title="Locked surface"
+                aria-hidden="true"
+              >
+                <Lock className="lens-layout-control-icon" />
+              </span>
+            )}
+          </>
+        }
+      />
       <div
         className={cn(
           "lens-tile-frame-body",

@@ -28,3 +28,8 @@ Use `LoadingPlaceholder` for text loading rows that are not skeleton lists:
 inline "Loading…" copy, optional spinner, and existing feature layout classes.
 Do not route loading copy through `EmptyState`; loading is transient busy state,
 while empty means the async load completed with no content.
+
+Use `SurfaceTitleBar` from `@/ui/workbench/layout` for workbench surface chrome:
+drag-region/window titlebars, surface titles, title spacers, and action clusters.
+Keep each frame's visual classes at the caller; the primitive owns the repeated
+title/spacer/actions structure.

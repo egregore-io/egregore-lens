@@ -2,6 +2,7 @@ import "./rendering.css";
 
 import type { ChatRenderKind, ChatXmlKind } from "@/lib/types";
 import { UnknownXmlTurn } from "./toolRenderers";
+import { ChannelMessageTurn } from "./channelRenderers";
 import {
   OverseerIngressXmlTurn,
   PeerThoughtXmlTurn,
@@ -60,6 +61,8 @@ export function getSpecialChatRowRenderer(
 ): SpecialChatRowRenderer | null {
   const route = resolveChatRenderRoute(message);
   switch (route.renderKind) {
+    case "channel_message":
+      return ChannelMessageTurn;
     case "worker_context_copy":
       return WorkerContextCopyTurn;
     case "peer_ingress":
@@ -90,6 +93,7 @@ export function detectChatXmlKind(content: string): ChatXmlKind {
 
 export function isSpecialChatRenderKind(renderKind: ChatRenderKind): boolean {
   return (
+    renderKind === "channel_message" ||
     renderKind === "worker_context_copy" ||
     renderKind === "peer_ingress" ||
     renderKind === "peer_thought" ||
@@ -123,6 +127,9 @@ export function estimateSpecialChatRenderHeight(
 ): number | null {
   const route = resolveChatRenderRoute(message);
   switch (route.renderKind) {
+    case "channel_message":
+      // byline head (~22px) + padding on top of measured markdown
+      return measureMarkdownHeight(message.content, readableWidth) + 34;
     case "worker_context_copy":
       return measureMarkdownHeight(message.content, readableWidth) + 72;
     case "peer_ingress":

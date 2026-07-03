@@ -29,6 +29,12 @@ export function useLensRuntime(): LensRuntimeContract {
   return runtime;
 }
 
+/** Null outside a runtime — for CONTRACT-RENDERED leaves that must degrade
+ * (hide the capability) instead of crashing when no runtime exists. */
+export function useLensRuntimeOptional(): LensRuntimeContract | null {
+  return useContext(LensRuntimeContext) ?? installedRuntime ?? null;
+}
+
 export function LensRuntimeProvider({
   children,
   runtime,

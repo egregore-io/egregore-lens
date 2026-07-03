@@ -1,0 +1,65 @@
+// The frozen frontend plugin contract (§2 of plugin-contracts-v1.md) as a
+// local type module. SUPERSEDED BY `@lens/plugin` when dean's types land —
+// the shapes here are verbatim from the settled contract, so the swap is an
+// import-path change only. No implementation lives here: nexus consumes
+// these types; the host implements them.
+import type { ComponentType } from "react";
+
+export type Params = Record<string, unknown>;
+export type Unsubscribe = () => void;
+
+export type Capability =
+  | "storage"
+  | "events:session"
+  | "events:turn"
+  | "events:nav"
+  | "events:fleet"
+  | "network:localhost"
+  | "network:internet"
+  | "sidecar"
+  | "bus:transport"
+  | "agent:tools"
+  | "agent:scaffolds"
+  | "kernel:chat-plane"
+  | "kernel:sessions:read"
+  | `plugin:${string}:open`;
+
+export type SurfaceRenderProps = {
+  params: Params;
+  updateParams: (params: Params) => void;
+  active: boolean;
+};
+export type SurfaceRender = ComponentType<SurfaceRenderProps>;
+export type RailRender = ComponentType<Record<string, never>>;
+export type CommandRun = () => void | Promise<void>;
+
+export type EventStream = "session" | "turn" | "nav" | "fleet";
+
+export interface PluginStorage {
+  has(key: string): boolean;
+  get<T = unknown>(key: string): T | undefined;
+  get<T>(key: string, fallback: T): T;
+  set(key: string, value: unknown): Promise<void>;
+  delete(key: string): Promise<void>;
+  keys(): readonly string[];
+  clear(): Promise<void>;
+}
+
+export interface PluginContext {
+  manifest: Readonly<{ id: string; name: string; version: string }>;
+  surfaces: { bind(id: string, render: SurfaceRender): void };
+  rail: { bind(id: string, render: RailRender): void };
+  commands: { bind(id: string, run: CommandRun): void };
+  nav: { openSurface(id: string, params?: Params): void };
+  backend: { invoke<T>(verb: string, args?: object): Promise<T> };
+  storage: PluginStorage;
+  events: {
+    on<E>(stream: EventStream, handler: (event: E) => void): Unsubscribe;
+  };
+  fail: (action: string, error: unknown) => void;
+}
+
+export interface LensPlugin {
+  activate(ctx: PluginContext): void | Promise<void>;
+  deactivate?(): void | Promise<void>;
+}

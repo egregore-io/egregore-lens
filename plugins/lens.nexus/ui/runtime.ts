@@ -1,0 +1,130 @@
+// NexusUi — the plugin's shared runtime: store + navigation + identity +
+// conversation data. Everything reaches the kernel exclusively through the
+// frozen ctx.
+import type { PluginContext } from "./plugin-api";
+import { NexusStore } from "./store";
+
+export type ConversationMode = "thread" | "session";
+
+type HistoryRow = {
+  key: string;
+  author: string;
+  authorKind: string;
+  sessionId: string | null;
+  mine: boolean;
+  when: number;
+  body: string;
+};
+
+const IDENTITY_KEY = "identity";
+
+export class NexusUi {
+  readonly store: NexusStore;
+
+  constructor(readonly ctx: PluginContext) {
+    this.store = new NexusStore(ctx);
+  }
+
+  // -- navigation (canonical only) ----------------------------------------
+  openConversation(mode: ConversationMode, target: string | undefined): void {
+    if (!target) return;
+    this.ctx.nav.openSurface("nexus-conversation", { mode, target });
+  }
+
+  // -- identity (first-boot wizard seam) ------------------------------------
+  identityName(): string {
+    return (
+      this.ctx.storage.get<{ name: string } | null>(IDENTITY_KEY, null)?.name ??
+      "operator"
+    );
+  }
+
+  needsFirstBoot(): boolean {
+    return this.ctx.storage.get<{ name: string } | null>(IDENTITY_KEY, null) === null;
+  }
+
+  async completeFirstBoot(name: string): Promise<void> {
+    // Store first (the identity exists even offline), then register on the
+    // bus; a gateway failure surfaces loudly but does not undo the local
+    // identity — registration retries on the next send.
+    await this.ctx.storage.set(IDENTITY_KEY, { name, registered: false });
+    try {
+      await this.ctx.backend.invoke("register", { name });
+      await this.ctx.storage.set(IDENTITY_KEY, { name, registered: true });
+    } catch (error) {
+      this.ctx.fail("nexus.register", error);
+    }
+  }
+
+  // -- conversations ----------------------------------------------------------
+  async conversationRows(
+    mode: ConversationMode,
+    target: string,
+  ): Promise<readonly HistoryRow[]> {
+    const me = this.identityName();
+    if (mode === "thread") {
+      const entries = await this.store.threadHistory(target);
+      return entries.map((entry, index) => ({
+        key: `${entry.when}-${index}`,
+        author: entry.from,
+        authorKind: this.kindForAgent(entry.from),
+        sessionId: this.sessionForAgent(entry.from),
+        mine: entry.from === me,
+        when: entry.when,
+        body: entry.body,
+      }));
+    }
+    // Session mode: rows come from the observe buffer the backend maintains
+    // (the AG-UI observe stream is the session's source of truth).
+    const result = await this.ctx.backend.invoke<{
+      events: { role: string; from: string | null; when: number; text: string }[];
+    }>("observe_tail", { name: target });
+    return result.events.map((event, index) => ({
+      key: `${event.when}-${index}`,
+      author: event.role === "operator" ? me : target,
+      authorKind:
+        event.role === "operator" ? "human" : this.kindForAgent(target),
+      sessionId: this.sessionForAgent(target),
+      mine: event.role === "operator",
+      when: event.when,
+      body: event.text,
+    }));
+  }
+
+  async send(
+    mode: ConversationMode,
+    target: string,
+    body: string,
+  ): Promise<void> {
+    if (mode === "thread") {
+      await this.ctx.backend.invoke("post", { thread: target, message: body });
+    } else {
+      await this.ctx.backend.invoke("prompt", { name: target, message: body });
+    }
+  }
+
+  // -- lookups -------------------------------------------------------------------
+  sessionForAgent(name: string): string | null {
+    return (
+      this.store.getSnapshot().members.find((m) => m.name === name)
+        ?.sessionId ?? null
+    );
+  }
+
+  kindForAgent(name: string): string {
+    return (
+      this.store.getSnapshot().members.find((m) => m.name === name)?.agent ??
+      "other"
+    );
+  }
+
+  /** nexus project ↔ Lens project mapping: lands with the projects-store
+   * read on the platform ctx; until then everything is "global"/untagged. */
+  projectForThread(_name: string): string | null {
+    return null;
+  }
+
+  projectForAgent(_name: string): string | null {
+    return null;
+  }
+}

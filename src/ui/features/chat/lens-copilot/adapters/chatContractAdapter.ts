@@ -19,6 +19,7 @@ export type LensChatViewModel = {
   inFlight: boolean;
   messages: ChatContract["core"]["transcript"]["messages"];
   mode?: ChatInput["mode"];
+  placeholder?: string;
   ready: boolean;
   readonly: boolean;
   readonlyBranchView: ReadonlyBranchView | null;
@@ -63,6 +64,7 @@ export function chatContractToViewModel(
     inFlight: contract.core.lifecycle.inFlight,
     messages: contract.core.transcript.messages,
     mode: contract.core.composer.mode,
+    placeholder: contract.core.composer.placeholder,
     ready: contract.core.lifecycle.ready,
     readonly: contract.core.composer.readonly,
     readonlyBranchView: contract.addOns.auxiliaries.available

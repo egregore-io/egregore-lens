@@ -1,0 +1,399 @@
+// @vitest-environment jsdom
+// P1-7 — the manifest-fed surface plane: promotion, registration, lazy
+// activation, both-ways bind cross-check, fail-alone isolation.
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  listRegisteredExtensions,
+  unregisterExtension,
+} from "@/stores/extensions/extensionHost";
+import type { ExtensionSurfaceRenderProps } from "@/ports/extensions/ExtensionPort";
+import type { WorkbenchPane } from "@/ui/workbench/protocol/panes";
+import { loadManifests, promoteManifest } from "../loadManifests";
+import {
+  __resetPluginActivations,
+  registerManifestPlugins,
+  type PluginEntries,
+} from "../registerManifestPlugins";
+import type { LensPlugin } from "../plugin";
+
+const NEXUS_LIKE = {
+  id: "lens.testnexus",
+  name: "Test Nexus",
+  version: "0.0.1",
+  contributes: {
+    surfaces: [
+      {
+        id: "home",
+        label: "Home",
+        slot: "main",
+        chrome: "main",
+        headerInset: "offset",
+      },
+      { id: "pane", label: "Pane", slot: "right", chrome: "inspector" },
+    ],
+    rail: [{ id: "home-section", placement: "section", label: "Test Nexus" }],
+    commands: [{ id: "open-home", title: "Test: open home" }],
+  },
+  capabilities: ["storage"],
+  activation: ["onSurface:home"],
+};
+
+function entriesWith(plugin: LensPlugin): PluginEntries {
+  return { "lens.testnexus": async () => ({ default: plugin }) };
+}
+
+const GOOD_PLUGIN: LensPlugin = {
+  activate(ctx) {
+    ctx.surfaces.bind("home", () => <div>home-surface-content</div>);
+    ctx.surfaces.bind("pane", () => <div>pane-content</div>);
+    ctx.rail.bind("home-section", () => <div>rail-content</div>);
+    ctx.commands.bind("open-home", () => ctx.nav.openSurface("home"));
+  },
+};
+
+function paneProps(): ExtensionSurfaceRenderProps {
+  return {
+    chat: null,
+    contract: {} as ExtensionSurfaceRenderProps["contract"],
+    extension: {} as ExtensionSurfaceRenderProps["extension"],
+    pane: { params: {} } as unknown as WorkbenchPane,
+    surface: {} as ExtensionSurfaceRenderProps["surface"],
+    updateParams: () => {},
+  };
+}
+
+afterEach(cleanup);
+beforeEach(() => {
+  __resetPluginActivations();
+  for (const registered of listRegisteredExtensions()) {
+    if (registered.id.startsWith("lens.test")) {
+      unregisterExtension(registered.id);
+    }
+  }
+});
+
+describe("promoteManifest", () => {
+  it("rejects a main surface without headerInset, naming the exact fix", () => {
+    const raw = structuredClone(NEXUS_LIKE) as Record<string, unknown>;
+    delete (raw.contributes as { surfaces: { headerInset?: string }[] })
+      .surfaces[0].headerInset;
+    const result = promoteManifest("lens.testnexus", raw);
+    expect(result.manifest).toBeNull();
+    expect(result.error).toContain("[plugin-gate] lens.testnexus");
+    expect(result.error).toContain('"headerInset": "offset" | "under"');
+  });
+
+  it("rejects folder/id mismatch and unknown capabilities", () => {
+    expect(promoteManifest("wrong-folder", NEXUS_LIKE).error).toContain(
+      "must match the manifest id",
+    );
+    const badCap = { ...NEXUS_LIKE, capabilities: ["telepathy"] };
+    expect(promoteManifest("lens.testnexus", badCap).error).toContain(
+      'unknown capability "telepathy"',
+    );
+  });
+
+  it("rejects a non-main surface that declares headerInset", () => {
+    const raw = structuredClone(NEXUS_LIKE) as Record<string, unknown>;
+    (raw.contributes as { surfaces: { headerInset?: string }[] })
+      .surfaces[1].headerInset = "offset";
+    const result = promoteManifest("lens.testnexus", raw);
+    expect(result.manifest).toBeNull();
+    expect(result.error).toContain("[plugin-gate] lens.testnexus");
+    expect(result.error).toContain("headerInset is only valid for main surfaces");
+    expect(result.error).toContain('Remove "headerInset"');
+  });
+
+  it("promotes the real bundled nexus manifest clean", async () => {
+    const raw = (
+      await import("../../../plugins/lens.nexus/lens-plugin.json")
+    ).default;
+    const result = promoteManifest("lens.nexus", raw);
+    expect(result.error).toBeNull();
+    expect(result.manifest?.contributes?.surfaces?.length).toBe(3);
+  });
+});
+
+describe("registerManifestPlugins", () => {
+  it("registers static contributions BEFORE any plugin code loads", () => {
+    const loader = vi.fn(async () => ({ default: GOOD_PLUGIN }));
+    const result = registerManifestPlugins({
+      manifests: loadManifests(() => [
+        { folder: "lens.testnexus", raw: NEXUS_LIKE },
+      ]),
+      entries: { "lens.testnexus": loader },
+    });
+    expect(result.registered).toEqual(["lens.testnexus"]);
+    const registered = listRegisteredExtensions().find(
+      (extension) => extension.id === "lens.testnexus",
+    );
+    expect(registered).toBeTruthy();
+    expect(registered!.surfaces.map((s) => s.id).sort()).toEqual(
+      ["home", "pane"],
+    );
+    expect(registered!.surfaces.find((s) => s.id === "home")!.headerInset).toBe("offset");
+    expect(loader).not.toHaveBeenCalled(); // laziness: no code loaded yet
+  });
+
+  it("lazy-activates on first surface render and renders the bound component", async () => {
+    registerManifestPlugins({
+      manifests: loadManifests(() => [
+        { folder: "lens.testnexus", raw: NEXUS_LIKE },
+      ]),
+      entries: entriesWith(GOOD_PLUGIN),
+    });
+    const registered = listRegisteredExtensions().find(
+      (extension) => extension.id === "lens.testnexus",
+    )!;
+    const Render = registered.surfaces.find((s) => s.id === "home")!.Render;
+    render(<Render {...paneProps()} />);
+    await waitFor(() =>
+      expect(screen.getByText("home-surface-content")).toBeTruthy(),
+    );
+  });
+
+  it("activation failure renders the gate-error panel, not a blank", async () => {
+    const broken: LensPlugin = {
+      activate() {
+        throw new Error("kaboom in activate");
+      },
+    };
+    registerManifestPlugins({
+      manifests: loadManifests(() => [
+        { folder: "lens.testnexus", raw: NEXUS_LIKE },
+      ]),
+      entries: entriesWith(broken),
+    });
+    const registered = listRegisteredExtensions().find(
+      (extension) => extension.id === "lens.testnexus",
+    )!;
+    const Render = registered.surfaces.find((s) => s.id === "home")!.Render;
+    render(<Render {...paneProps()} />);
+    const panel = await screen.findByTestId("plugin-gate-error");
+    expect(panel.textContent).toContain("kaboom in activate");
+  });
+
+  it("gate cross-check: binding an undeclared id fails activation loudly", async () => {
+    const overbinder: LensPlugin = {
+      activate(ctx) {
+        ctx.surfaces.bind("home", () => <div />);
+        ctx.surfaces.bind("pane", () => <div />);
+        ctx.surfaces.bind("smuggled", () => <div />);
+        ctx.rail.bind("home-section", () => <div />);
+      },
+    };
+    registerManifestPlugins({
+      manifests: loadManifests(() => [
+        { folder: "lens.testnexus", raw: NEXUS_LIKE },
+      ]),
+      entries: entriesWith(overbinder),
+    });
+    const registered = listRegisteredExtensions().find(
+      (extension) => extension.id === "lens.testnexus",
+    )!;
+    const Render = registered.surfaces.find((s) => s.id === "home")!.Render;
+    render(<Render {...paneProps()} />);
+    const panel = await screen.findByTestId("plugin-gate-error");
+    expect(panel.textContent).toContain('surfaces.bind("smuggled")');
+    expect(panel.textContent).toContain("not declared in the manifest");
+  });
+
+  it("gate cross-check: a declared surface left unbound fails activation", async () => {
+    const underbinder: LensPlugin = {
+      activate(ctx) {
+        ctx.surfaces.bind("home", () => <div />);
+        ctx.rail.bind("home-section", () => <div />);
+        // "pane" declared but never bound
+      },
+    };
+    registerManifestPlugins({
+      manifests: loadManifests(() => [
+        { folder: "lens.testnexus", raw: NEXUS_LIKE },
+      ]),
+      entries: entriesWith(underbinder),
+    });
+    const registered = listRegisteredExtensions().find(
+      (extension) => extension.id === "lens.testnexus",
+    )!;
+    const Render = registered.surfaces.find((s) => s.id === "home")!.Render;
+    render(<Render {...paneProps()} />);
+    const panel = await screen.findByTestId("plugin-gate-error");
+    expect(panel.textContent).toContain('surface "pane" is declared');
+    expect(panel.textContent).toContain("never bound");
+  });
+
+  it("a failing manifest fails ALONE — the good plugin still registers", () => {
+    const bad = { ...NEXUS_LIKE, id: "lens.testbad", capabilities: ["nope"] };
+    const result = registerManifestPlugins({
+      manifests: loadManifests(() => [
+        { folder: "lens.testbad", raw: bad },
+        { folder: "lens.testnexus", raw: NEXUS_LIKE },
+      ]),
+      entries: entriesWith(GOOD_PLUGIN),
+    });
+    expect(result.registered).toEqual(["lens.testnexus"]);
+    expect(result.failed).toHaveLength(1);
+    expect(result.failed[0].pluginId).toBe("lens.testbad");
+  });
+
+  it("gate rejects a main surface without headerInset through the manifest door", () => {
+    const raw = structuredClone(NEXUS_LIKE) as Record<string, unknown>;
+    delete (raw.contributes as { surfaces: { headerInset?: string }[] })
+      .surfaces[0].headerInset;
+    const result = registerManifestPlugins({
+      manifests: loadManifests(() => [
+        { folder: "lens.testnexus", raw },
+      ]),
+      entries: entriesWith(GOOD_PLUGIN),
+    });
+    expect(result.registered).toEqual([]);
+    expect(result.failed[0]).toMatchObject({ pluginId: "lens.testnexus" });
+    expect(result.failed[0].error).toContain("[plugin-gate] lens.testnexus");
+    expect(result.failed[0].error).toContain('"headerInset": "offset" | "under"');
+  });
+
+  it("gate rejects non-main headerInset through the manifest door", () => {
+    const raw = structuredClone(NEXUS_LIKE) as Record<string, unknown>;
+    (raw.contributes as { surfaces: { headerInset?: string }[] })
+      .surfaces[1].headerInset = "offset";
+    const result = registerManifestPlugins({
+      manifests: loadManifests(() => [
+        { folder: "lens.testnexus", raw },
+      ]),
+      entries: entriesWith(GOOD_PLUGIN),
+    });
+    expect(result.registered).toEqual([]);
+    expect(result.failed[0]).toMatchObject({ pluginId: "lens.testnexus" });
+    expect(result.failed[0].error).toContain(
+      "headerInset is only valid for main surfaces",
+    );
+  });
+});
+
+describe("dev proof seam (window.__lensPluginProof)", () => {
+  type ProofSeam = {
+    forceBackendFailure(wire: string, on?: boolean): void;
+    disablePlugin(id: string): Promise<boolean>;
+    enablePlugin(id: string): boolean;
+    manifestSourceMarker: { registered: string[] } | null;
+  };
+  const seam = (): ProofSeam =>
+    (window as unknown as Record<string, unknown>).__lensPluginProof as ProofSeam;
+
+  it("exposes the marker and drives disable -> enable round-trips", async () => {
+    registerManifestPlugins({
+      manifests: loadManifests(() => [
+        { folder: "lens.testnexus", raw: NEXUS_LIKE },
+      ]),
+      entries: entriesWith(GOOD_PLUGIN),
+    });
+    expect(seam().manifestSourceMarker?.registered).toContain("lens.testnexus");
+
+    expect(await seam().disablePlugin("lens.testnexus")).toBe(true);
+    expect(
+      listRegisteredExtensions().some((e) => e.id === "lens.testnexus"),
+    ).toBe(false);
+
+    expect(seam().enablePlugin("lens.testnexus")).toBe(true);
+    expect(
+      listRegisteredExtensions().some((e) => e.id === "lens.testnexus"),
+    ).toBe(true);
+    expect(await seam().disablePlugin("unknown.plugin")).toBe(false);
+  });
+
+  it("forceBackendFailure makes ctx invoke reject and routes through fail", async () => {
+    registerManifestPlugins({
+      manifests: loadManifests(() => [
+        { folder: "lens.testnexus", raw: NEXUS_LIKE },
+      ]),
+      entries: {
+        "lens.testnexus": async () => ({
+          default: {
+            activate(ctx) {
+              ctx.surfaces.bind("home", function Probe() {
+                return <div>probe</div>;
+              });
+              ctx.surfaces.bind("pane", () => <div />);
+              ctx.rail.bind("home-section", () => <div />);
+              void ctx.backend
+                .invoke("status")
+                .catch((error) => ctx.fail("status", error));
+            },
+          },
+        }),
+      },
+    });
+    seam().forceBackendFailure("testnexus.status");
+    const registered = listRegisteredExtensions().find(
+      (extension) => extension.id === "lens.testnexus",
+    )!;
+    const Render = registered.surfaces.find((s) => s.id === "home")!.Render;
+    render(<Render {...paneProps()} />);
+    // surface still renders (no blank) even though the invoke failed
+    await screen.findByText("probe");
+    seam().forceBackendFailure("testnexus.status", false);
+  });
+});
+
+describe("activePluginIds (live registry, not history)", () => {
+  it("drops on disable and returns on enable", async () => {
+    registerManifestPlugins({
+      manifests: loadManifests(() => [
+        { folder: "lens.testnexus", raw: NEXUS_LIKE },
+      ]),
+      entries: entriesWith(GOOD_PLUGIN),
+    });
+    type Seam = {
+      disablePlugin(id: string): Promise<boolean>;
+      enablePlugin(id: string): boolean;
+      activePluginIds: string[];
+    };
+    const proof = (window as unknown as Record<string, unknown>)
+      .__lensPluginProof as Seam;
+    expect(proof.activePluginIds).toContain("lens.testnexus");
+    await proof.disablePlugin("lens.testnexus");
+    expect(proof.activePluginIds).not.toContain("lens.testnexus");
+    proof.enablePlugin("lens.testnexus");
+    expect(proof.activePluginIds).toContain("lens.testnexus");
+  });
+});
+
+describe("fail-alone under malformed manifests (beatrice's merge blocker)", () => {
+  it("an object where an array belongs fails THAT plugin, not the pass", () => {
+    const malformed = {
+      ...NEXUS_LIKE,
+      id: "lens.testmalformed",
+      contributes: { surfaces: { id: "sneaky" } },
+    };
+    const result = registerManifestPlugins({
+      manifests: loadManifests(() => [
+        { folder: "lens.testmalformed", raw: malformed },
+        { folder: "lens.testnexus", raw: NEXUS_LIKE },
+      ]),
+      entries: entriesWith(GOOD_PLUGIN),
+    });
+    expect(result.registered).toEqual(["lens.testnexus"]);
+    expect(result.failed[0].pluginId).toBe("lens.testmalformed");
+    expect(result.failed[0].error).toContain("must be an array");
+  });
+
+  it("capabilities as a string and sidecars as an object also fail alone", () => {
+    const badCaps = { ...NEXUS_LIKE, id: "lens.testbadcaps", capabilities: "storage" };
+    const badSidecars = {
+      ...NEXUS_LIKE, id: "lens.testbadside", sidecars: { id: "d" },
+    };
+    const result = registerManifestPlugins({
+      manifests: loadManifests(() => [
+        { folder: "lens.testbadcaps", raw: badCaps },
+        { folder: "lens.testbadside", raw: badSidecars },
+        { folder: "lens.testnexus", raw: NEXUS_LIKE },
+      ]),
+      entries: entriesWith(GOOD_PLUGIN),
+    });
+    expect(result.registered).toEqual(["lens.testnexus"]);
+    expect(result.failed.map((f) => f.pluginId).sort()).toEqual([
+      "lens.testbadcaps", "lens.testbadside",
+    ]);
+  });
+});

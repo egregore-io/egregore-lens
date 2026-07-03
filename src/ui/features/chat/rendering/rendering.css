@@ -632,3 +632,23 @@
     margin: 0;
   }
 }
+
+/* channel_message — Slack-style single-flow thread row (multi-party). */
+.lens-channel-message {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 6px 2px;
+  border-radius: 8px;
+}
+.lens-channel-message:hover { background: rgba(255, 255, 255, 0.02); }
+.lens-channel-message-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+.lens-channel-message-when {
+  font-size: 10.5px;
+  color: var(--lens-text-muted, #8f8f8f);
+}
+.lens-channel-message-body { line-height: 1.6; }

@@ -1,0 +1,56 @@
+// Agent cards on hugo's real contract: identity (agent.show) + runtime rows
+// (transport, heartbeat presence) + capability tags (attach inferred from
+// pty transport until the declared capabilities[] lands).
+import { useNexusSnapshot } from "../hooks";
+import type { NexusUi } from "../runtime";
+import { runtimeCapabilities, shortSession, visibleMembers } from "../model";
+import { HarnessBadge, HarnessMark, Presence } from "../shared";
+
+export function AgentsGrid({ ui }: { ui: NexusUi }) {
+  const snapshot = useNexusSnapshot(ui.store);
+  const members = visibleMembers(snapshot.members);
+  const runtimesByName = new Map(
+    snapshot.runtimes.map((runtime) => [runtime.name, runtime]),
+  );
+  return (
+    <div className="nx-agents-grid">
+      {members.map((member) => {
+        const runtime = runtimesByName.get(member.name);
+        return (
+          <div className="nx-agent-card" key={member.agentId}>
+            <div className="nx-agent-head">
+              <HarnessMark kind={member.agent} />
+              <b>{member.name}</b>
+              <HarnessBadge kind={member.agent} />
+              <Presence on={member.presence === "online"} />
+              {member.role ? (
+                <span className="nx-lane-tag">{member.role}</span>
+              ) : null}
+            </div>
+            <div className="nx-agent-work">
+              {member.currentWork ?? "idle"}
+            </div>
+            <div className="nx-agent-runtime">
+              <code>{shortSession(member.sessionId)}</code>
+              {runtime ? <span className="nx-lane-tag">{runtime.transport}</span> : null}
+            </div>
+            <div className="nx-agent-foot">
+              <button
+                type="button"
+                className="nx-ghostbtn"
+                onClick={() => ui.openConversation("session", member.name)}
+              >
+                Open session
+              </button>
+              <span className="nx-caps">
+                {runtime
+                  ? runtimeCapabilities(runtime).join(" · ")
+                  : "prompt · observe"}
+              </span>
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}

@@ -1,3 +1,7 @@
+import {
+  ChatMessageItem,
+  chatItemAuthorFromMetadata,
+} from "./ChatMessageItem";
 import { memo, useState, type ReactNode } from "react";
 import { Check, Copy, Loader2, Pencil, Undo2 } from "lucide-react";
 import { IconButton } from "@/ui/design/primitives";
@@ -104,30 +108,52 @@ function ChatTurnImpl({
         layoutWidth={layoutWidth}
         streaming={streaming}
         reasoningDurationMs={reasoningDurationMs}
+        metadata={metadata}
+        timestamp={timestamp ?? undefined}
       />
     );
   }
+  const author = chatItemAuthorFromMetadata(metadata);
   if (role === "user") {
     return (
-      <UserBubble
-        content={content}
-        mediaRefs={imageMediaRefsFromMetadata(metadata)}
-        timestamp={timestamp}
-        peerConversationCopy={isPeerConversationCopy}
-        rewindDisabled={rewindDisabled}
-        rewindDisabledReason={rewindDisabledReason}
-        onCopy={() => copyTextToClipboard(content)}
-        onEdit={editAction}
-      />
+      <ChatMessageItem layout="bubble-end" author={author}>
+        <UserBubble
+          content={content}
+          mediaRefs={imageMediaRefsFromMetadata(metadata)}
+          timestamp={timestamp}
+          peerConversationCopy={isPeerConversationCopy}
+          rewindDisabled={rewindDisabled}
+          rewindDisabledReason={rewindDisabledReason}
+          onCopy={() => copyTextToClipboard(content)}
+          onEdit={editAction}
+        />
+      </ChatMessageItem>
     );
   }
   return (
-    <div
+    <ChatMessageItem
+      layout="bubble-start"
+      author={author}
       className={`lens-chat-turn lens-chat-turn-assistant u-stack u-gap-1 ${
         isPeerConversationCopy ? "lens-chat-turn-peer-context" : ""
       }`}
-      data-terminal-status={terminalStatus ?? undefined}
+      actions={
+        <TurnActionRow
+          timestamp={timestamp}
+          disabled={rewindDisabled}
+          disabledReason={rewindDisabledReason}
+          branchDisabled={branchDisabled}
+          branchDisabledReason={branchDisabledReason}
+          onCopy={() => copyTextToClipboard(content)}
+          onBranch={branchAction}
+          onUndo={undoAction}
+        />
+      }
     >
+      <div
+        data-terminal-status={terminalStatus ?? undefined}
+        className="u-stack u-gap-1"
+      >
       <div className="lens-chat-assistant-bounds markdown-body">
 	        {streaming ? (
 	          <StreamingAssistantText
@@ -151,19 +177,12 @@ function ChatTurnImpl({
           Response incomplete
         </div>
       ) : null}
-      <TurnActionRow
-        timestamp={timestamp}
-        disabled={rewindDisabled}
-        disabledReason={rewindDisabledReason}
-        branchDisabled={branchDisabled}
-        branchDisabledReason={branchDisabledReason}
-        onCopy={() => copyTextToClipboard(content)}
-        onBranch={branchAction}
-        onUndo={undoAction}
-      />
-    </div>
+      </div>
+    </ChatMessageItem>
   );
 }
+
+
 
 export const ChatTurn = memo(ChatTurnImpl);
 

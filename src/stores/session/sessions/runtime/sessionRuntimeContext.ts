@@ -17,3 +17,9 @@ export function useSessionRuntime(): WorkspaceContextValue {
   }
   return ctx;
 }
+
+/** Null outside SessionRuntimeProvider — contract-rendered chat leaves use
+ * this to degrade gracefully when the chat is not session-backed. */
+export function useSessionRuntimeOptional(): WorkspaceContextValue | null {
+  return useContext(SessionRuntimeContext);
+}

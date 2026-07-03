@@ -1,3 +1,4 @@
+import { PluginNavBridge } from "@/plugin/registerManifestPlugins";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AppHeader } from "./AppHeader";
 import { useCommandPaletteHotkey } from "./useCommandPaletteHotkey";
@@ -95,6 +96,7 @@ function WorkbenchShellContent({
       <LayoutMaxProvider>
         <SettingsProvider>
           <NavigationProvider>
+            <PluginNavBridge />
             <WorkbenchShellFrame
               activeProfileName={activeProfileName}
               episode={episode}

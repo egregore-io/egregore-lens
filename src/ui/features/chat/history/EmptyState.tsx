@@ -1,14 +1,16 @@
-import { useChatPort } from "@/stores/session/sessions";
+import { useSessionRuntimeOptional } from "@/stores/session/sessions/runtime/sessionRuntimeContext";
 import { visibleScaffoldNames } from "../scaffoldNames";
 
 // The empty state projects what is ACTUALLY mounted on this session
 // (runtime snapshot first, profile as the pre-boot fallback) instead of
-// asserting a static list that may be wrong.
+// asserting a static list that may be wrong. Contract-rendered chats with no
+// session store (nexus threads, simulator) degrade to the generic copy —
+// nothing is "mounted" on a conversation that is not session-backed.
 export function EmptyState({ booting }: { booting: boolean }) {
-  const { activeProfile, snapshot } = useChatPort();
+  const session = useSessionRuntimeOptional();
   const scaffoldTypes =
-    snapshot?.scaffolds?.map((scaffold) => scaffold.type) ??
-    activeProfile?.bundle.scaffolds ??
+    session?.snapshot?.scaffolds?.map((scaffold) => scaffold.type) ??
+    session?.activeProfile?.bundle.scaffolds ??
     [];
   const mounted = visibleScaffoldNames(scaffoldTypes);
 

@@ -5,6 +5,7 @@ export type ChatKind = "worker_chat" | "peer_chat" | "auxiliary_chat";
 export type ChatRenderKind =
   | "user_message"
   | "assistant_message"
+  | "channel_message"
   | "tool_request"
   | "tool_response"
   | "tool_summary"

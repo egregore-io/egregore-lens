@@ -1,0 +1,108 @@
+// THE chat item primitive — the one composable unit every message row kind
+// builds from (Earl's ruling: its absence was the architecture gap; row kinds
+// were each hand-assembling byline/body/actions).
+//
+// A chat item = optional author header (blessed metadata.author shape) +
+// body + optional trailing actions, in one of three layouts:
+//   "flow"         — full-width single-column (Slack-style threads)
+//   "bubble-start" — assistant-side turn (default 1:1 conversation)
+//   "bubble-end"   — user-side turn
+//
+// Row kinds (channel_message, assistant/user turns, future plugin kinds)
+// COMPOSE this; none of them re-own message chrome.
+import type { ReactNode } from "react";
+import "./rows.css";
+
+export type ChatItemAuthor = {
+  id: string;
+  name: string;
+  kind?: string;
+  sessionChip?: string;
+};
+
+export type ChatMessageItemLayout = "flow" | "bubble-start" | "bubble-end";
+
+export function chatItemAuthorFromMetadata(
+  metadata: Record<string, unknown> | undefined,
+): ChatItemAuthor | null {
+  const raw = metadata?.author;
+  if (!raw || typeof raw !== "object") return null;
+  const author = raw as Partial<ChatItemAuthor>;
+  if (typeof author.name !== "string" || !author.name) return null;
+  return {
+    id: typeof author.id === "string" ? author.id : author.name,
+    name: author.name,
+    kind: typeof author.kind === "string" ? author.kind : undefined,
+    sessionChip:
+      typeof author.sessionChip === "string" ? author.sessionChip : undefined,
+  };
+}
+
+export function ChatItemAuthorLine({
+  author,
+  timestamp,
+}: {
+  author: ChatItemAuthor | null;
+  timestamp?: number;
+}) {
+  if (!author && !timestamp) return null;
+  return (
+    <div className="lens-chat-item-head">
+      {author ? (
+        <span
+          className="lens-chat-author-byline"
+          data-author-kind={author.kind}
+        >
+          <span className="lens-chat-author-name">{author.name}</span>
+          {author.kind ? (
+            <span className="lens-chat-author-kind">{author.kind}</span>
+          ) : null}
+          {author.sessionChip ? (
+            <span className="lens-chat-author-session">{author.sessionChip}</span>
+          ) : null}
+        </span>
+      ) : null}
+      {timestamp ? (
+        <span className="lens-chat-item-when">
+          {new Date(timestamp).toLocaleTimeString([], {
+            hour: "2-digit",
+            minute: "2-digit",
+          })}
+        </span>
+      ) : null}
+    </div>
+  );
+}
+
+export function ChatMessageItem({
+  layout,
+  author = null,
+  timestamp,
+  actions,
+  className = "",
+  children,
+  dataTestId,
+}: {
+  layout: ChatMessageItemLayout;
+  author?: ChatItemAuthor | null;
+  timestamp?: number;
+  /** Trailing action row (copy/branch/rewind …) — slot, not re-owned. */
+  actions?: ReactNode;
+  className?: string;
+  children: ReactNode;
+  dataTestId?: string;
+}) {
+  return (
+    <div
+      className={`lens-chat-item lens-chat-item-${layout} ${className}`.trim()}
+      data-testid={dataTestId}
+    >
+      <ChatItemAuthorLine
+        author={author}
+        timestamp={layout === "flow" ? timestamp : undefined}
+      />
+      <div className="lens-chat-item-body">{children}</div>
+      {actions ?? null}
+    </div>
+  );
+}

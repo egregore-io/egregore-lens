@@ -6,6 +6,15 @@ import type { PluginContext, SurfaceRender } from "./plugin-api";
 
 afterEach(cleanup);
 
+// jsdom lacks ResizeObserver; the REAL Lens chat view (which conversation now
+// renders through) observes content size.
+class ResizeObserverStub {
+  observe() {}
+  unobserve() {}
+  disconnect() {}
+}
+(globalThis as Record<string, unknown>).ResizeObserver ??= ResizeObserverStub;
+
 function fakeCtx(overrides: {
   responses?: Record<string, unknown>;
   identity?: { name: string } | null;

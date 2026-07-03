@@ -103,7 +103,11 @@ export function LensChatInput({ viewModel }: { viewModel: LensChatViewModel }) {
       <textarea
         name="message"
         aria-label={DEFAULT_LENS_CHAT_LABELS.placeholder}
-        placeholder={viewModel.readonly ? "Read-only branch" : DEFAULT_LENS_CHAT_LABELS.placeholder}
+        placeholder={
+          viewModel.readonly
+            ? "Read-only branch"
+            : viewModel.placeholder ?? DEFAULT_LENS_CHAT_LABELS.placeholder
+        }
         disabled={disabled}
         defaultValue={viewModel.draft}
         onKeyDown={onKeyDown}

@@ -57,6 +57,12 @@ vi.mock("@/stores/ai/providers", () => ({
 }));
 
 vi.mock("@/runtime", () => ({
+  useLensRuntimeOptional: () => ({
+    windows: {
+      writeImageAttachment: mockWriteImageAttachment,
+    },
+    providers: { list: mockListProviders },
+  }),
   useLensRuntime: () => ({
     windows: {
       getPathForFile: mockGetPathForFile,

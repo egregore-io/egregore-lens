@@ -54,7 +54,24 @@ export function bundledManifestSource(): ManifestSource {
 export function loadManifests(source: ManifestSource): LoadedPluginManifest[] {
   const loaded: LoadedPluginManifest[] = [];
   for (const { folder, raw } of source()) {
-    loaded.push(promoteManifest(folder, raw));
+    // Fail ALONE: a promotion crash on one manifest must never abort the
+    // pass (beatrice's pre-merge audit — the fail-alone invariant applies to
+    // the loader itself, not just to registration).
+    try {
+      loaded.push(promoteManifest(folder, raw));
+    } catch (error) {
+      loaded.push({
+        pluginId: folder,
+        folder,
+        manifest: null,
+        error: gateError(
+          folder,
+          "lens-plugin.json",
+          `manifest promotion crashed (${error instanceof Error ? error.message : String(error)})`,
+          "Fix the manifest to match the schema in plugin-contracts-v1",
+        ),
+      });
+    }
   }
   return loaded;
 }
@@ -95,6 +112,13 @@ export function promoteManifest(
   if (typeof m.version !== "string" || !m.version) {
     return fail("lens-plugin.json#version", "missing version", "Add a semver version");
   }
+  if (m.capabilities !== undefined && !Array.isArray(m.capabilities)) {
+    return fail(
+      "lens-plugin.json#capabilities",
+      "capabilities must be an array",
+      "Use a JSON array of capability strings",
+    );
+  }
   for (const capability of m.capabilities ?? []) {
     if (!isCapability(capability)) {
       return fail(
@@ -103,6 +127,30 @@ export function promoteManifest(
         "Use a capability from the contract's closed set (contract §5)",
       );
     }
+  }
+  if (m.contributes !== undefined && (typeof m.contributes !== "object" || m.contributes === null || Array.isArray(m.contributes))) {
+    return fail(
+      "lens-plugin.json#contributes",
+      "contributes must be an object",
+      "Use { surfaces: [...], rail: [...], commands: [...] }",
+    );
+  }
+  for (const plane of ["surfaces", "rail", "commands"] as const) {
+    const value = m.contributes?.[plane];
+    if (value !== undefined && !Array.isArray(value)) {
+      return fail(
+        `lens-plugin.json#contributes.${plane}`,
+        `contributes.${plane} must be an array`,
+        "Use a JSON array of contribution objects",
+      );
+    }
+  }
+  if (m.sidecars !== undefined && !Array.isArray(m.sidecars)) {
+    return fail(
+      "lens-plugin.json#sidecars",
+      "sidecars must be an array",
+      "Use a JSON array of sidecar declarations",
+    );
   }
   const surfaces = m.contributes?.surfaces ?? [];
   const seenSurfaceIds = new Set<string>();

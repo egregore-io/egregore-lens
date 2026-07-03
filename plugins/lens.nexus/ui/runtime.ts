@@ -10,6 +10,7 @@ type HistoryRow = {
   key: string;
   author: string;
   authorKind: string;
+  sessionId: string | null;
   mine: boolean;
   when: number;
   body: string;
@@ -67,6 +68,7 @@ export class NexusUi {
         key: `${entry.when}-${index}`,
         author: entry.from,
         authorKind: this.kindForAgent(entry.from),
+        sessionId: this.sessionForAgent(entry.from),
         mine: entry.from === me,
         when: entry.when,
         body: entry.body,
@@ -82,6 +84,7 @@ export class NexusUi {
       author: event.role === "operator" ? me : target,
       authorKind:
         event.role === "operator" ? "human" : this.kindForAgent(target),
+      sessionId: this.sessionForAgent(target),
       mine: event.role === "operator",
       when: event.when,
       body: event.text,

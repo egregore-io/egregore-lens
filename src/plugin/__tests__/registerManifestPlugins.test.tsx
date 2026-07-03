@@ -358,3 +358,42 @@ describe("activePluginIds (live registry, not history)", () => {
     expect(proof.activePluginIds).toContain("lens.testnexus");
   });
 });
+
+describe("fail-alone under malformed manifests (beatrice's merge blocker)", () => {
+  it("an object where an array belongs fails THAT plugin, not the pass", () => {
+    const malformed = {
+      ...NEXUS_LIKE,
+      id: "lens.testmalformed",
+      contributes: { surfaces: { id: "sneaky" } },
+    };
+    const result = registerManifestPlugins({
+      manifests: loadManifests(() => [
+        { folder: "lens.testmalformed", raw: malformed },
+        { folder: "lens.testnexus", raw: NEXUS_LIKE },
+      ]),
+      entries: entriesWith(GOOD_PLUGIN),
+    });
+    expect(result.registered).toEqual(["lens.testnexus"]);
+    expect(result.failed[0].pluginId).toBe("lens.testmalformed");
+    expect(result.failed[0].error).toContain("must be an array");
+  });
+
+  it("capabilities as a string and sidecars as an object also fail alone", () => {
+    const badCaps = { ...NEXUS_LIKE, id: "lens.testbadcaps", capabilities: "storage" };
+    const badSidecars = {
+      ...NEXUS_LIKE, id: "lens.testbadside", sidecars: { id: "d" },
+    };
+    const result = registerManifestPlugins({
+      manifests: loadManifests(() => [
+        { folder: "lens.testbadcaps", raw: badCaps },
+        { folder: "lens.testbadside", raw: badSidecars },
+        { folder: "lens.testnexus", raw: NEXUS_LIKE },
+      ]),
+      entries: entriesWith(GOOD_PLUGIN),
+    });
+    expect(result.registered).toEqual(["lens.testnexus"]);
+    expect(result.failed.map((f) => f.pluginId).sort()).toEqual([
+      "lens.testbadcaps", "lens.testbadside",
+    ]);
+  });
+});

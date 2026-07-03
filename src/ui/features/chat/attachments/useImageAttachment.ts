@@ -2,8 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ClipboardEvent, DragEvent } from "react";
 import type { ChatMediaAttachment } from "@/runtime/types/chat";
 import type { LensWindowsRuntime } from "@/runtime/LensRuntimeContract";
-import { useLensRuntime } from "@/runtime";
-import { useProviderPort } from "@/stores/ai/providers";
+import { useLensRuntimeOptional } from "@/runtime";
 import { surfaceUserActionError } from "@/stores/userActions";
 import { compressImageForAttachment } from "@/ui/features/chat/attachments/imageCompression";
 
@@ -39,7 +38,9 @@ export function useImageAttachment({
   canAttachImages: boolean;
   onAttached?: () => void;
 }) {
-  const runtime = useLensRuntime();
+  // Optional: contract-rendered chats without a runtime cannot attach —
+  // the affordance hides instead of the renderer crashing.
+  const runtime = useLensRuntimeOptional();
   const [attachments, setAttachments] = useState<ComposerImageAttachment[]>([]);
   const [attachmentError, setAttachmentError] = useState<string | null>(null);
   const attachmentsRef = useRef<ComposerImageAttachment[]>([]);
@@ -67,6 +68,10 @@ export function useImageAttachment({
       if (formatError) {
         setAttachmentError(formatError);
         surfaceUnsupportedImageFormat(formatError);
+        return;
+      }
+      if (!runtime) {
+        setAttachmentError("Attachments need the Lens runtime.");
         return;
       }
       try {
@@ -98,7 +103,7 @@ export function useImageAttachment({
         });
       }
     },
-    [canAttachImages, onAttached, runtime.windows],
+    [canAttachImages, onAttached, runtime],
   );
 
   const handlePaste = useCallback(
@@ -169,16 +174,16 @@ export function useImageAttachment({
 export function useImageAttachmentCapability(
   providerRef: string | null | undefined,
 ): boolean | null {
-  const providerPort = useProviderPort();
+  const runtime = useLensRuntimeOptional();
   const [accepts, setAccepts] = useState<boolean | null>(null);
   useEffect(() => {
-    if (!providerRef) {
+    if (!providerRef || !runtime) {
       setAccepts(null);
       return;
     }
     let cancelled = false;
-    providerPort
-      .listProviders()
+    runtime.providers
+      .list()
       .then((catalog) => {
         if (cancelled) return;
         const model = catalog.groups
@@ -192,7 +197,7 @@ export function useImageAttachmentCapability(
     return () => {
       cancelled = true;
     };
-  }, [providerRef, providerPort]);
+  }, [providerRef, runtime]);
   return accepts;
 }
 

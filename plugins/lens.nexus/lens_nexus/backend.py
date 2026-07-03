@@ -302,9 +302,17 @@ class NexusBackend:
     async def post(
         self, body: NexusPostArgs, app_handle: "AppHandle"
     ) -> NexusOkResult:
-        """Post to a thread as the operator (MCP `post`).  wire: nexus.post"""
-        await self._mcp_call(
-            "post", {"thread": body.thread, "message": body.message}
+        """Post to a thread as the operator.  wire: nexus.post
+
+        Live route (re-pinned 2026-07-03, felix probe): POST /api/v1/messages
+        {to: {verb: "post", thread}, body}. The /api/mcp write path from the
+        parked contract was never deployed."""
+        await self._post_json(
+            "/api/v1/messages",
+            {
+                "to": {"verb": "post", "thread": body.thread},
+                "body": body.message,
+            },
         )
         return NexusOkResult()
 

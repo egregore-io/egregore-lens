@@ -155,93 +155,95 @@
 }
 .nx-rail-sublabel { padding-top: 4px; text-transform: none; letter-spacing: 0; }
 
-/* New-channel modal — Obsidian Void DS (readme + Button/Input/Badge specs). */
+/* New-channel modal — Obsidian Void DS, using the APP's real token names
+   (the DS PACKAGE names diverge: --lens-radius-pill/-fs-ui/-focus-halo/
+   -status-danger/-text-readable don't exist in-app — flagged to beatrice/liv).
+   White primary per the DS Button spec; the app's --lens-accent is blue, so
+   the white CTA uses --lens-text-primary (#fff) / black until the accent
+   token is reconciled app-wide. */
 .nx-modal-overlay {
   position: fixed; inset: 0; z-index: var(--lens-z-modal, 400);
   display: flex; align-items: center; justify-content: center;
-  padding: var(--lens-space-6);
+  padding: var(--lens-space-6, 32px);
   background: color-mix(in srgb, #000 66%, transparent);
   backdrop-filter: blur(3px);
 }
-/* DS surface: bg-secondary, hairline border-strong, radius, elevated (floating). */
 .nx-modal-panel {
-  width: 420px; max-width: calc(100vw - var(--lens-space-6) * 2);
+  width: 420px; max-width: calc(100vw - 64px);
   border: 1px solid var(--lens-border-strong);
-  border-radius: var(--lens-radius);
+  border-radius: var(--lens-radius-lg);
   background: var(--lens-bg-secondary);
-  box-shadow: var(--lens-shadow-elevated);
-  padding: var(--lens-space-5);
-  display: flex; flex-direction: column; gap: var(--lens-space-3);
+  box-shadow: var(--lens-shadow-elevated, 0 16px 48px rgba(0,0,0,0.85));
+  padding: var(--lens-space-5, 24px);
+  display: flex; flex-direction: column; gap: var(--lens-space-3, 12px);
 }
 .nx-modal-titlebar { display: flex; align-items: center; justify-content: space-between; }
 .nx-modal-titlebar h2 {
-  font: var(--lens-weight-semibold, 600) var(--lens-fs-surface-head, 18px) / var(--lens-lh-surface-head, 1.3) var(--lens-font-ui);
-  color: var(--lens-text-normal); letter-spacing: var(--lens-tr-tight, -0.01em);
+  font: 600 var(--lens-font-ui-size, 17px) / 1.3 var(--lens-font-ui);
+  color: var(--lens-text-primary); letter-spacing: -0.01em;
 }
-/* Field label — sentence case, ui micro-label. */
 .nx-field-label {
-  display: block; margin-bottom: var(--lens-space-1);
-  font: var(--lens-weight-medium, 500) var(--lens-fs-ui, 13px) / var(--lens-lh-ui, 1.35) var(--lens-font-ui);
+  display: block; margin-bottom: var(--lens-space-1, 4px);
+  font: 500 var(--lens-text-xs, 14px) / 1.35 var(--lens-font-ui);
   color: var(--lens-text-secondary);
 }
-.nx-field-optional { color: var(--lens-text-muted); font-weight: var(--lens-weight-regular, 400); }
-/* DS Input: flat inset, hairline, radius, focus halo. */
+.nx-field-optional { color: var(--lens-text-muted); font-weight: 400; }
 .nx-input {
-  display: flex; align-items: center; gap: var(--lens-space-2);
+  display: flex; align-items: center; gap: var(--lens-space-2, 8px);
   background: var(--lens-surface-inset);
   border: 1px solid var(--lens-border-subtle);
-  border-radius: var(--lens-radius);
-  padding: 0 var(--lens-space-3);
+  border-radius: var(--lens-radius-md);
+  padding: 0 var(--lens-space-3, 12px);
   transition: border-color .15s, box-shadow .15s;
 }
-.nx-input:focus-within { border-color: var(--lens-border-strong); box-shadow: 0 0 0 3px var(--lens-focus-halo); }
-.nx-input-prefix { font: 400 var(--lens-fs-component, 15px) / 1 var(--lens-font-mono); color: var(--lens-text-muted); }
+.nx-input:focus-within {
+  border-color: var(--lens-border-strong);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--lens-text-primary) 12%, transparent);
+}
+.nx-input-prefix { font: 400 var(--lens-text-sm, 15px) / 1 var(--lens-font-mono); color: var(--lens-text-muted); }
 .nx-input-field {
-  flex: 1; border: 0; background: none; outline: none;
-  padding: 10px 0;
-  font: var(--lens-weight-regular, 400) var(--lens-fs-component, 15px) / 1.5 var(--lens-font-ui);
-  color: var(--lens-text-readable);
+  flex: 1; border: 0; background: none; outline: none; padding: 10px 0;
+  font: 400 var(--lens-text-sm, 15px) / 1.5 var(--lens-font-ui);
+  color: var(--lens-text-primary);
 }
 .nx-input-field::placeholder { color: var(--lens-text-muted); }
-/* Member chips — DS Badge (neutral) as a toggle. Hairline, mono name, radius-xs. */
-.nx-modal-members { display: flex; flex-wrap: wrap; gap: var(--lens-space-1); max-height: 172px; overflow-y: auto; }
+.nx-modal-members { display: flex; flex-wrap: wrap; gap: var(--lens-space-1, 4px); max-height: 172px; overflow-y: auto; }
 .nx-member-chip {
-  display: inline-flex; align-items: center; gap: 6px;
-  padding: 3px 8px;
+  display: inline-flex; align-items: center; gap: 6px; padding: 3px 8px;
   border: 1px solid var(--lens-border-subtle);
-  border-radius: var(--lens-radius-xs);
+  border-radius: var(--lens-radius-sm);
   background: transparent; color: var(--lens-text-secondary);
   cursor: pointer; transition: border-color .12s, color .12s, background .12s;
 }
-.nx-member-chip:hover { border-color: var(--lens-border-strong); color: var(--lens-text-normal); }
+.nx-member-chip:hover { border-color: var(--lens-border-strong); color: var(--lens-text-primary); }
 .nx-member-chip[data-on="true"] {
   border-color: var(--lens-border-strong);
-  background: var(--lens-overlay-active);
-  color: var(--lens-text-normal);
+  background: var(--lens-surface-selected);
+  color: var(--lens-text-primary);
 }
-.nx-member-chip-name { font: 400 var(--lens-fs-tiny, 11px) / 1 var(--lens-font-mono); }
-/* Footer + DS Buttons. The extra class beats projects.css's
-   `.lens-modal-panel button[type=submit] !important` (higher specificity). */
-.nx-modal-actions { display: flex; justify-content: flex-end; gap: var(--lens-space-2); margin-top: var(--lens-space-2); }
+.nx-member-chip-name { font: 400 var(--lens-text-tiny, 14px) / 1 var(--lens-font-mono); }
+.nx-modal-actions { display: flex; justify-content: flex-end; gap: var(--lens-space-2, 8px); margin-top: var(--lens-space-2, 8px); }
+/* [type] on the primary makes it (0,4,1), beating projects.css's
+   `.lens-modal-panel button[type=submit]:not(...)` at (0,3,1). */
 .nx-modal-panel button.nx-btn.nx-btn-ghost,
-.nx-modal-panel button.nx-btn.nx-btn-primary {
+.nx-modal-panel button.nx-btn.nx-btn-primary[type="submit"] {
   display: inline-flex !important; align-items: center; justify-content: center;
-  height: 32px !important; padding: 0 var(--lens-space-4) !important;
-  border-radius: var(--lens-radius-pill) !important;
-  font: var(--lens-weight-semibold, 600) var(--lens-fs-ui, 13px) / 1 var(--lens-font-ui) !important;
+  height: 32px !important; padding: 0 16px !important;
+  border-radius: var(--lens-radius-full) !important;
+  font: 600 var(--lens-text-xs, 14px) / 1 var(--lens-font-ui) !important;
   cursor: pointer; transition: background .12s, color .12s, border-color .12s;
 }
 .nx-modal-panel button.nx-btn.nx-btn-ghost {
   background: transparent !important;
-  color: var(--lens-text-readable) !important;
+  color: var(--lens-text-secondary) !important;
   border: 1px solid transparent !important;
 }
-.nx-modal-panel button.nx-btn.nx-btn-ghost:hover { background: var(--lens-overlay-active) !important; color: var(--lens-text-normal) !important; }
-.nx-modal-panel button.nx-btn.nx-btn-primary {
-  background: var(--lens-accent) !important;
-  color: var(--lens-text-on-accent) !important;
+.nx-modal-panel button.nx-btn.nx-btn-ghost:hover { background: var(--lens-bg-hover) !important; color: var(--lens-text-primary) !important; }
+.nx-modal-panel button.nx-btn.nx-btn-primary[type="submit"] {
+  background: var(--lens-text-primary) !important;   /* DS white primary */
+  color: var(--lens-chrome-bg, #000) !important;     /* black text */
   border: 1px solid transparent !important;
 }
-.nx-modal-panel button.nx-btn.nx-btn-primary:hover:not(:disabled) { background: var(--lens-accent-hover) !important; }
-.nx-modal-panel button.nx-btn.nx-btn-primary:disabled { opacity: 0.4 !important; cursor: default; }
-.nx-modal-error { font: 400 var(--lens-fs-ui, 13px) / 1.4 var(--lens-font-ui); color: var(--lens-status-danger); }
+.nx-modal-panel button.nx-btn.nx-btn-primary[type="submit"]:hover:not(:disabled) { background: #eaeaea !important; }
+.nx-modal-panel button.nx-btn.nx-btn-primary[type="submit"]:disabled { opacity: 0.35 !important; cursor: default; }
+.nx-modal-error { font: 400 var(--lens-text-xs, 14px) / 1.4 var(--lens-font-ui); color: var(--lens-danger); }

@@ -55,8 +55,8 @@ def _default_plugins_root() -> Path:
     override = os.environ.get("LENS_BUNDLED_PLUGINS_DIR")
     if override:
         return Path(override).expanduser()
-    # lens/plugin/loader.py -> lens -> src-python -> src-tauri -> <repo>
-    return Path(__file__).resolve().parents[3] / "plugins"
+    # loader.py -> plugin -> lens -> src-python -> src-tauri -> <repo>
+    return Path(__file__).resolve().parents[4] / "plugins"
 
 
 def load_bundled_plugins(plugins_root: Path | None = None) -> PluginRegistry:

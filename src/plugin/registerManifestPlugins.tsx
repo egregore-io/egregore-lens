@@ -78,13 +78,17 @@ type Activation =
 const activations = new Map<string, Activation>();
 const listeners = new Set<() => void>();
 
+// Stable reference: useSyncExternalStore requires getSnapshot to return the
+// SAME object until state changes (fresh objects loop the render).
+const IDLE_ACTIVATION: Activation = { status: "idle" };
+
 function setActivation(pluginId: string, next: Activation): void {
   activations.set(pluginId, next);
   for (const listener of listeners) listener();
 }
 
 function getActivation(pluginId: string): Activation {
-  return activations.get(pluginId) ?? { status: "idle" };
+  return activations.get(pluginId) ?? IDLE_ACTIVATION;
 }
 
 function subscribeActivation(listener: () => void): () => void {

@@ -331,3 +331,13 @@ def test_observe_tail_buffers_sse_events(monkeypatch, tmp_path):
     loop.run_until_complete(
         dispatch("nexus.observe_stop", {"name": "liv"}, object())
     )
+
+
+def test_default_plugins_root_is_the_repo_plugins_dir():
+    """Regression: parents[3] pointed at src-tauri/plugins — the bridge booted
+    with ZERO plugins and every nexus.* invoke died 'unknown command'."""
+    from lens.plugin.loader import _default_plugins_root
+
+    root = _default_plugins_root()
+    assert root == REPO_PLUGINS
+    assert (root / "lens.nexus" / "lens-plugin.json").is_file()

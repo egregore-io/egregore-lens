@@ -11,12 +11,14 @@ export type LensSuggestion = {
 };
 
 export type LensChatViewModel = {
+  activeProvider?: string | null;
   bootError: string | null;
   canRewind: boolean;
   chatId: string;
   draft: string;
   inFlight: boolean;
   messages: ChatContract["core"]["transcript"]["messages"];
+  mode?: ChatInput["mode"];
   ready: boolean;
   readonly: boolean;
   readonlyBranchView: ReadonlyBranchView | null;
@@ -30,7 +32,10 @@ export type LensChatViewModel = {
   inspectAuxiliary(sessionId: string): Promise<void>;
   listRewindSnapshots(): Promise<ChatRewindSnapshotMeta[]>;
   submit(input: ChatInput): Promise<void> | void;
-  submitText(text: string): Promise<void> | void;
+  submitText(
+    text: string,
+    attachments?: ChatInput["attachments"],
+  ): Promise<void> | void;
   undoFromMessage(messageOrdinal: number): Promise<void>;
   stop(): Promise<void> | void;
 };
@@ -44,13 +49,20 @@ export function chatContractToViewModel(
       ? contract.addOns.tools.toolCalls
       : contract.core.transcript.toolCalls;
   const history = contract.addOns.history;
+  const activeProvider = contract.addOns.profile.available
+    ? contract.addOns.profile.activeModel?.provider ??
+      contract.addOns.profile.activeProfile?.bundle.provider ??
+      null
+    : null;
   return {
+    activeProvider,
     bootError: contract.core.lifecycle.bootError,
     canRewind: history.available,
     chatId: contract.core.identity.chatId,
     draft: contract.core.composer.draft ?? "",
     inFlight: contract.core.lifecycle.inFlight,
     messages: contract.core.transcript.messages,
+    mode: contract.core.composer.mode,
     ready: contract.core.lifecycle.ready,
     readonly: contract.core.composer.readonly,
     readonlyBranchView: contract.addOns.auxiliaries.available
@@ -80,7 +92,12 @@ export function chatContractToViewModel(
       return history.listRewindSnapshots();
     },
     submit: contract.core.composer.submit,
-    submitText: (text) => contract.core.composer.submit({ text, mode: contract.core.composer.mode }),
+    submitText: (text, attachments) =>
+      contract.core.composer.submit({
+        text,
+        mode: contract.core.composer.mode,
+        ...(attachments && attachments.length > 0 ? { attachments } : {}),
+      }),
     undoFromMessage: async (messageOrdinal) => {
       if (history.available) {
         const target = nearestSnapshotForMessage(

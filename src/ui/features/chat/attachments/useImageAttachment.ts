@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { ClipboardEvent, DragEvent } from "react";
 import type { ChatMediaAttachment } from "@/runtime/types/chat";
 import type { LensWindowsRuntime } from "@/runtime/LensRuntimeContract";
 import { useLensRuntime } from "@/runtime";
+import { useProviderPort } from "@/stores/ai/providers";
 import { surfaceUserActionError } from "@/stores/userActions";
 import { compressImageForAttachment } from "@/ui/features/chat/attachments/imageCompression";
 
@@ -99,6 +101,31 @@ export function useImageAttachment({
     [canAttachImages, onAttached, runtime.windows],
   );
 
+  const handlePaste = useCallback(
+    (event: ClipboardEvent<HTMLElement>) => {
+      const file = firstClipboardImageFile(event.clipboardData);
+      if (!file) return;
+      event.preventDefault();
+      void attachImageFile(file);
+    },
+    [attachImageFile],
+  );
+
+  const handleDrop = useCallback(
+    (event: DragEvent<HTMLElement>) => {
+      const file = firstDataTransferImageFile(event.dataTransfer);
+      if (!file) return;
+      event.preventDefault();
+      void attachImageFile(file);
+    },
+    [attachImageFile],
+  );
+
+  const handleDragOver = useCallback((event: DragEvent<HTMLElement>) => {
+    if (!firstDataTransferImageFile(event.dataTransfer)) return;
+    event.preventDefault();
+  }, []);
+
   const removeAttachment = useCallback((id: string) => {
     setAttachments((current) => {
       const removed = current.find((item) => item.id === id);
@@ -131,9 +158,42 @@ export function useImageAttachment({
     attachments,
     clearAttachments,
     discardUnsupportedAttachments,
+    handleDragOver,
+    handleDrop,
+    handlePaste,
     outgoingAttachments,
     removeAttachment,
   };
+}
+
+export function useImageAttachmentCapability(
+  providerRef: string | null | undefined,
+): boolean | null {
+  const providerPort = useProviderPort();
+  const [accepts, setAccepts] = useState<boolean | null>(null);
+  useEffect(() => {
+    if (!providerRef) {
+      setAccepts(null);
+      return;
+    }
+    let cancelled = false;
+    providerPort
+      .listProviders()
+      .then((catalog) => {
+        if (cancelled) return;
+        const model = catalog.groups
+          .flatMap((group) => group.models)
+          .find((m) => m.id === providerRef);
+        setAccepts(model ? Boolean(model.attachment) : null);
+      })
+      .catch(() => {
+        if (!cancelled) setAccepts(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [providerRef, providerPort]);
+  return accepts;
 }
 
 export function stripComposerAttachment(
@@ -159,6 +219,35 @@ export function imageMimeTypeFromPath(path: string): string | null {
   if (ext === "png") return "image/png";
   if (ext === "webp") return "image/webp";
   if (ext === "gif") return "image/gif";
+  return null;
+}
+
+function firstClipboardImageFile(
+  data: DataTransfer | null | undefined,
+): File | null {
+  return firstImageFile(data?.files) ?? firstImageItemFile(data?.items);
+}
+
+function firstDataTransferImageFile(
+  data: DataTransfer | null | undefined,
+): File | null {
+  return firstImageFile(data?.files) ?? firstImageItemFile(data?.items);
+}
+
+function firstImageFile(files: FileList | File[] | null | undefined): File | null {
+  if (!files) return null;
+  return Array.from(files).find((file) => file.type.startsWith("image/")) ?? null;
+}
+
+function firstImageItemFile(
+  items: DataTransferItemList | DataTransferItem[] | null | undefined,
+): File | null {
+  if (!items) return null;
+  for (const item of Array.from(items)) {
+    if (item.kind !== "file" || !item.type.startsWith("image/")) continue;
+    const file = item.getAsFile();
+    if (file) return file;
+  }
   return null;
 }
 

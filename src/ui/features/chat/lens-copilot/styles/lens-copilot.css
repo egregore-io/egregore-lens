@@ -43,12 +43,69 @@
 
 .lens-copilot__input {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-columns: auto minmax(0, 1fr) auto;
   gap: 8px;
   padding: 12px 16px;
+}
+
+.lens-copilot__file-input {
+  display: none;
+}
+
+.lens-copilot__attach {
+  align-self: start;
+  min-height: 44px;
 }
 
 .lens-copilot__input textarea {
   min-height: 44px;
   resize: vertical;
+}
+
+.lens-copilot__attachments,
+.lens-copilot__attachment-error {
+  grid-column: 1 / -1;
+}
+
+.lens-copilot__attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.lens-copilot__attachment-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-inline-size: min(100%, 320px);
+  border: 1px solid var(--lens-border-subtle);
+  border-radius: 6px;
+  background: var(--lens-surface-raised);
+  padding: 4px 6px;
+  color: var(--lens-text-primary);
+}
+
+.lens-copilot__attachment-chip span {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lens-copilot__attachment-chip button {
+  border: 0;
+  background: transparent;
+  color: inherit;
+}
+
+.lens-copilot__attachment-thumb {
+  inline-size: 28px;
+  block-size: 28px;
+  border-radius: 4px;
+  object-fit: cover;
+}
+
+.lens-copilot__attachment-error {
+  color: var(--lens-danger, #d14);
+  font-size: 12px;
 }

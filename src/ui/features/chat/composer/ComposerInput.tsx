@@ -42,12 +42,14 @@ import { useProviderPort } from "@/stores/ai/providers";
 import { useChatPort } from "@/stores/session/sessions";
 import { fireUserAction } from "@/stores/userActions";
 import type { ChatPort, ReasoningEffort } from "@/ports";
+import type { ChatMediaAttachment } from "@/runtime/types/chat";
 import {
   MODEL_CANNOT_READ_IMAGES,
   SUPPORTED_IMAGE_ACCEPT,
   SUPPORTED_IMAGE_TOOLTIP,
   type ComposerImageAttachment,
   useImageAttachment,
+  useImageAttachmentCapability,
 } from "@/ui/features/chat/attachments/useImageAttachment";
 
 // Shared composer body. Two presentations:
@@ -55,38 +57,6 @@ import {
 //     by the docked Composer surface.
   //   - slim:    single-row pill — + | input | model · mic · send. Used by
   //     the floating chat overlay where vertical space is precious.
-
-// §8 (catalog plan): resolve the active model's attachment capability from the
-// catalog so the composer can react to it. null = unknown (no model / not loaded).
-function useActiveModelAttachment(): boolean | null {
-  const chat = useChatPort();
-  const providerPort = useProviderPort();
-  const ref = activeProviderFromChat(chat);
-  const [accepts, setAccepts] = useState<boolean | null>(null);
-  useEffect(() => {
-    if (!ref) {
-      setAccepts(null);
-      return;
-    }
-    let cancelled = false;
-    providerPort
-      .listProviders()
-      .then((catalog) => {
-        if (cancelled) return;
-        const model = catalog.groups
-          .flatMap((group) => group.models)
-          .find((m) => m.id === ref);
-        setAccepts(model ? Boolean(model.attachment) : null);
-      })
-      .catch(() => {
-        if (!cancelled) setAccepts(null);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [ref, providerPort]);
-  return accepts;
-}
 
 export function ComposerInput({
   autoFocus = false,
@@ -102,14 +72,19 @@ export function ComposerInput({
   disabled?: boolean;
   value?: string;
   onChange?: (value: string) => void;
-  onSubmit?: (text: string) => void | Promise<void>;
+  onSubmit?: (
+    text: string,
+    attachments?: ChatMediaAttachment[],
+  ) => void | Promise<void>;
   placeholder?: string;
   slim?: boolean;
   submitLabel?: string;
 }) {
   const chat = useChatPort();
   const { inFlight, ready } = chat;
-  const modelAcceptsAttachments = useActiveModelAttachment();
+  const modelAcceptsAttachments = useImageAttachmentCapability(
+    activeProviderFromChat(chat),
+  );
   const canAttachImages = modelAcceptsAttachments === true;
   const attachTitle = "Add content";
   const controlled = value !== undefined;
@@ -123,6 +98,9 @@ export function ComposerInput({
     attachments,
     clearAttachments,
     discardUnsupportedAttachments,
+    handleDragOver,
+    handleDrop,
+    handlePaste,
     outgoingAttachments,
     removeAttachment,
   } = useImageAttachment({
@@ -197,9 +175,10 @@ export function ComposerInput({
       return;
     }
     if (onSubmit) {
-      if (!text) return;
+      if (!text && outgoingAttachments.length === 0) return;
       setDraft("");
-      await onSubmit(text);
+      clearAttachments();
+      await onSubmit(text, outgoingAttachments);
       return;
     }
     if (!text && outgoingAttachments.length === 0) {
@@ -230,7 +209,7 @@ export function ComposerInput({
   const submitDisabled =
     disabled ||
     (onSubmit
-      ? !draft.trim()
+      ? !draft.trim() && !hasAttachments
       : !ready || (!draft.trim() && !hasAttachments));
 
   const attachMenu = (
@@ -306,7 +285,10 @@ export function ComposerInput({
             rows={1}
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
+            onDragOver={handleDragOver}
+            onDrop={handleDrop}
             onKeyDown={onKey}
+            onPaste={handlePaste}
             placeholder={ph}
             disabled={disabled}
             className="lens-composer-slim-input"
@@ -333,7 +315,10 @@ export function ComposerInput({
         rows={2}
         value={draft}
         onChange={(e) => setDraft(e.target.value)}
+        onDragOver={handleDragOver}
+        onDrop={handleDrop}
         onKeyDown={onKey}
+        onPaste={handlePaste}
         placeholder={ph}
         disabled={disabled}
         className="lens-composer-input"

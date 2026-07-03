@@ -183,6 +183,102 @@ describe("ComposerInput image attachments", () => {
     });
   });
 
+  it("attaches pasted images through the shared image path", async () => {
+    render(<ComposerInput />);
+
+    const file = new File(["paste"], "pasted.png", {
+      type: "image/png",
+    });
+    const textarea = screen.getByPlaceholderText("Message Lens…");
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Add content" }).title).toBe(
+        "Attach an image (PNG, JPEG, WebP, or GIF)",
+      );
+    });
+
+    fireEvent.paste(textarea, {
+      clipboardData: {
+        files: [file],
+      },
+    });
+
+    expect(await screen.findByText("pasted.png")).toBeTruthy();
+    expect(mockCompressImageForAttachment).toHaveBeenCalledWith(file);
+
+    fireEvent.change(textarea, {
+      target: { value: "Describe pasted image" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+
+    await waitFor(() => {
+      expect(mockSendMessage).toHaveBeenCalledWith({
+        text: "Describe pasted image",
+        attachments: [
+          {
+            path: "/tmp/lens-image-attachments/cat.jpg",
+            media_kind: "image",
+            mime_type: "image/jpeg",
+            label: "pasted.png",
+          },
+        ],
+      });
+    });
+  });
+
+  it("attaches dropped images through the shared image path", async () => {
+    render(<ComposerInput />);
+
+    const file = new File(["drop"], "dropped.png", {
+      type: "image/png",
+    });
+    const textarea = screen.getByPlaceholderText("Message Lens…");
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Add content" }).title).toBe(
+        "Attach an image (PNG, JPEG, WebP, or GIF)",
+      );
+    });
+
+    fireEvent.drop(textarea, {
+      dataTransfer: {
+        files: [file],
+      },
+    });
+
+    expect(await screen.findByText("dropped.png")).toBeTruthy();
+    expect(mockCompressImageForAttachment).toHaveBeenCalledWith(file);
+  });
+
+  it("passes image attachments through the custom onSubmit path", async () => {
+    const onSubmit = vi.fn().mockResolvedValue(undefined);
+    render(<ComposerInput onSubmit={onSubmit} />);
+
+    openAddContentMenu();
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Add attachment" }));
+    fireEvent.change(screen.getByLabelText("Choose image attachment"), {
+      target: {
+        files: [
+          new File(["cat"], "cat.png", {
+            type: "image/png",
+          }),
+        ],
+      },
+    });
+    expect(await screen.findByText("cat.png")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+
+    await waitFor(() => {
+      expect(onSubmit).toHaveBeenCalledWith("", [
+        {
+          path: "/tmp/lens-image-attachments/cat.jpg",
+          media_kind: "image",
+          mime_type: "image/jpeg",
+          label: "cat.png",
+        },
+      ]);
+    });
+  });
+
   it("toasts and discards selected images for non-multimodal models", async () => {
     mockListProviders.mockResolvedValue({
       groups: [

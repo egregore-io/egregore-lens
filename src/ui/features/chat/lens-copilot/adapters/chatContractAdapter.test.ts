@@ -104,4 +104,70 @@ describe("chatContractToViewModel", () => {
 
     expect(submitted).toEqual([{ text: "hello", mode: "stream" }]);
   });
+
+  it("projects the effective active provider and forwards submitText attachments", async () => {
+    const submitted: unknown[] = [];
+    const contract = buildChatContract({
+      core: {
+        identity: { chatId: "chat-1", scope: "primary", sessionId: "s1" },
+        transcript: {
+          hydrationStatus: "idle",
+          projectionMode: "current_surface",
+          viewport: null,
+          messages: [],
+          rows: [],
+          toolCalls: [],
+          snapshot: null,
+        },
+        composer: {
+          mode: "stream",
+          readonly: false,
+          submit(input) {
+            submitted.push(input);
+          },
+        },
+        lifecycle: {
+          status: "ready",
+          ready: true,
+          inFlight: false,
+          bootError: null,
+          activeSessionMeta: null,
+        },
+      },
+      addOns: {
+        ...createUnavailableChatAddOns("test"),
+        profile: {
+          available: true,
+          activeModel: {
+            provider: "opencode:claude-haiku-4-5",
+            reasoningEffort: "auto",
+          },
+          activeProfile: null,
+          apiMode: "stream",
+          refreshProfiles() {},
+          setApiMode() {},
+          setModel() {},
+          switchProfile() {},
+        },
+      },
+    });
+    const attachment = {
+      path: "/tmp/image.jpg",
+      media_kind: "image" as const,
+      mime_type: "image/jpeg",
+      label: "image.jpg",
+    };
+
+    const vm = chatContractToViewModel(contract);
+    await vm.submitText("hello", [attachment]);
+
+    expect(vm.activeProvider).toBe("opencode:claude-haiku-4-5");
+    expect(submitted).toEqual([
+      {
+        text: "hello",
+        mode: "stream",
+        attachments: [attachment],
+      },
+    ]);
+  });
 });

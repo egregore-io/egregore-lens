@@ -854,13 +854,13 @@ export interface AgentSettingsResult {
 }
 
 export async function getAgentSettings(): Promise<AgentSettingsResult> {
-  return invokeBackend<AgentSettingsResult>("get_agent_settings", {});
+  return invokeBackend<AgentSettingsResult>("scaffolds.get_agent_settings", {});
 }
 
 export async function updateAgentSettings(
   updates: Record<string, unknown>,
 ): Promise<AgentSettingsResult> {
-  return invokeBackend<AgentSettingsResult>("update_agent_settings", { updates });
+  return invokeBackend<AgentSettingsResult>("scaffolds.update_agent_settings", { updates });
 }
 
 export interface ScaffoldSchema {
@@ -926,37 +926,37 @@ export interface ScaffoldProfileBundleInput {
 }
 
 export async function getScaffoldSchemas(): Promise<ScaffoldSchemasResult> {
-  return invokeBackend<ScaffoldSchemasResult>("get_scaffold_schemas", {});
+  return invokeBackend<ScaffoldSchemasResult>("scaffolds.get_scaffold_schemas", {});
 }
 
 export async function getScaffoldConfigs(): Promise<ScaffoldConfigsResult> {
-  return invokeBackend<ScaffoldConfigsResult>("get_scaffold_configs", {});
+  return invokeBackend<ScaffoldConfigsResult>("scaffolds.get_scaffold_configs", {});
 }
 
 export async function updateScaffoldConfigs(
   configs: Record<string, Record<string, unknown>>,
 ): Promise<InitResult> {
-  return invokeBackend<InitResult>("update_scaffold_configs", { configs });
+  return invokeBackend<InitResult>("scaffolds.update_scaffold_configs", { configs });
 }
 
 export async function listScaffoldProfiles(): Promise<ScaffoldProfileListResult> {
-  return invokeBackend<ScaffoldProfileListResult>("list_scaffold_profiles", {});
+  return invokeBackend<ScaffoldProfileListResult>("scaffolds.list_scaffold_profiles", {});
 }
 
 export async function getActiveScaffoldProfile(): Promise<ActiveScaffoldProfileResult> {
-  return invokeBackend<ActiveScaffoldProfileResult>("get_active_scaffold_profile", {});
+  return invokeBackend<ActiveScaffoldProfileResult>("scaffolds.get_active_scaffold_profile", {});
 }
 
 export async function getScaffoldProfile(
   profile_id: string,
 ): Promise<ScaffoldProfileBundle> {
-  return invokeBackend<ScaffoldProfileBundle>("get_scaffold_profile", { profile_id });
+  return invokeBackend<ScaffoldProfileBundle>("scaffolds.get_scaffold_profile", { profile_id });
 }
 
 export async function saveScaffoldProfileBundle(
   bundle: ScaffoldProfileBundleInput,
 ): Promise<ScaffoldProfileMeta> {
-  return invokeBackend<ScaffoldProfileMeta>("save_scaffold_profile_bundle", {
+  return invokeBackend<ScaffoldProfileMeta>("scaffolds.save_scaffold_profile_bundle", {
     name: bundle.name,
     scaffolds: bundle.scaffolds,
     scaffold_configs: bundle.scaffold_configs,
@@ -967,7 +967,7 @@ export async function saveScaffoldProfileBundle(
 }
 
 export async function deleteScaffoldProfile(profile_id: string): Promise<boolean> {
-  return invokeBackend<boolean>("delete_scaffold_profile", { profile_id });
+  return invokeBackend<boolean>("scaffolds.delete_scaffold_profile", { profile_id });
 }
 
 export async function saveCurrentScaffoldProfileBundle(
@@ -987,7 +987,7 @@ export async function saveCurrentScaffoldProfileBundle(
 }
 
 export async function applyScaffoldProfile(profile_id: string): Promise<InitResult> {
-  return invokeBackend<InitResult>("apply_scaffold_profile", { profile_id });
+  return invokeBackend<InitResult>("scaffolds.apply_scaffold_profile", { profile_id });
 }
 
 // ----- Instructions panel --------------------------------------------------
@@ -1002,11 +1002,11 @@ export interface InstructionsResult {
 }
 
 export async function getInstructions(): Promise<InstructionsResult> {
-  return invokeBackend<InstructionsResult>("get_instructions", {});
+  return invokeBackend<InstructionsResult>("scaffolds.get_instructions", {});
 }
 
 export async function updateInstructions(content: string): Promise<InstructionsResult> {
-  return invokeBackend<InstructionsResult>("update_instructions", { content });
+  return invokeBackend<InstructionsResult>("scaffolds.update_instructions", { content });
 }
 
 // ----- Profiles ------------------------------------------------------------

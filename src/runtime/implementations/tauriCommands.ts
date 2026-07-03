@@ -104,11 +104,11 @@ export interface ScaffoldListResult {
 }
 
 export async function listProviders(): Promise<ProviderListResult> {
-  return invokeBackend<ProviderListResult>("list_providers", {});
+  return invokeBackend<ProviderListResult>("scaffolds.providers", {});
 }
 
 export async function listScaffolds(): Promise<ScaffoldListResult> {
-  return invokeBackend<ScaffoldListResult>("list_scaffolds", {});
+  return invokeBackend<ScaffoldListResult>("scaffolds.list", {});
 }
 
 export async function initAgent(
@@ -401,7 +401,7 @@ export async function getScaffoldState<T = Record<string, unknown>>(
 export async function listScaffoldStates(
   session_id: string,
 ): Promise<ScaffoldStatesResult> {
-  return invokeBackend<ScaffoldStatesResult>("list_scaffold_states", {
+  return invokeBackend<ScaffoldStatesResult>("scaffolds.list_scaffold_states", {
     session_id,
   });
 }
@@ -664,7 +664,7 @@ export async function invokeScaffold(
   session_id?: string | null,
   agent_id?: string | null,
 ): Promise<InvokeScaffoldResult> {
-  return invokeBackend<InvokeScaffoldResult>("invoke_scaffold", {
+  return invokeBackend<InvokeScaffoldResult>("scaffolds.invoke_scaffold", {
     scaffold_type,
     scaffold_key: scaffold_type,
     operation,

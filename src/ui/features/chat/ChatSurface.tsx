@@ -302,7 +302,7 @@ function BottomStatusBar() {
   } = useChatPort();
   const stalled = useTurnStalled(sessionId);
   const [tokenMode, setTokenMode] = useState<"current" | "total">("current");
-  const currentTokens = snapshot?.usage?.loaded ?? null;
+  const snapshotCurrentTokens = snapshot?.usage?.loaded ?? null;
   const scaffoldTokens = sumScaffoldTokens(snapshot?.scaffolds);
   const sessionInputTokens = activeSessionMeta?.total_input_tokens ?? null;
   const sessionOutputTokens = activeSessionMeta?.total_output_tokens ?? null;
@@ -310,6 +310,9 @@ function BottomStatusBar() {
     activeSessionMeta?.total_tokens ??
     sumIfKnown(sessionInputTokens, sessionOutputTokens);
   const lifetimeTokens = sessionTotalTokens ?? snapshot?.usage?.total ?? null;
+  const currentTokens = snapshotCurrentTokens ?? lifetimeTokens;
+  const currentTokensAreLifetimeFallback =
+    snapshotCurrentTokens == null && lifetimeTokens != null;
   const profileName =
     activeProfile?.bundle.name ?? activeSessionMeta?.profile_name ?? "profile";
   const provider = activeModel?.provider ?? activeSessionMeta?.provider ?? "provider";
@@ -407,8 +410,15 @@ function BottomStatusBar() {
             currentTokens == null && lifetimeTokens == null
               ? "No token estimate loaded yet"
               : `Showing ${
-                  tokenMode === "current" ? "current context" : "lifetime session"
-                } tokens\nLifetime total: ${formatTokenTitle(lifetimeTokens)} tokens\nInput: ${formatTokenTitle(sessionInputTokens)} tokens\nOutput: ${formatTokenTitle(sessionOutputTokens)} tokens\nCurrent context: ${formatTokenTitle(currentTokens)} tokens\nScaffold render estimate: ${scaffoldTokens.toLocaleString()} tokens`
+                  tokenMode === "current" && currentTokensAreLifetimeFallback
+                    ? "lifetime session fallback"
+                    : tokenMode === "current"
+                    ? "current context"
+                    : "lifetime session"
+                } tokens\nLifetime total: ${formatTokenTitle(lifetimeTokens)} tokens\nInput: ${formatTokenTitle(sessionInputTokens)} tokens\nOutput: ${formatTokenTitle(sessionOutputTokens)} tokens\nCurrent context: ${formatCurrentContextTokenTitle(
+                  snapshotCurrentTokens,
+                  lifetimeTokens,
+                )}\nScaffold render estimate: ${scaffoldTokens.toLocaleString()} tokens`
           }
         >
           {tokenMode === "total" ? (
@@ -513,6 +523,17 @@ function formatOptionalTokens(n: number | null): string {
 
 function formatTokenTitle(n: number | null): string {
   return n == null ? "unknown" : n.toLocaleString();
+}
+
+function formatCurrentContextTokenTitle(
+  currentTokens: number | null,
+  lifetimeFallback: number | null,
+): string {
+  if (currentTokens != null) return `${formatTokenTitle(currentTokens)} tokens`;
+  if (lifetimeFallback != null) {
+    return `not loaded; showing lifetime session total (${formatTokenTitle(lifetimeFallback)} tokens)`;
+  }
+  return "unknown tokens";
 }
 
 function sumIfKnown(a: number | null, b: number | null): number | null {

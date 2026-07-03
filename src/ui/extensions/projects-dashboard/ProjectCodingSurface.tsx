@@ -5,6 +5,7 @@ import {
   Save,
   X,
 } from "lucide-react";
+import type { ExtensionHeaderControlsProps } from "@/ports";
 import {
   useCallback,
   useEffect,
@@ -112,7 +113,6 @@ export function ProjectCodingSurface({
     sessionCapability?.sessionId,
     surfaceParams.sessionId,
   );
-  const projectName = stringParam(surfaceParams.projectName) || "Project";
   const sessionTitle = stringParam(surfaceParams.sessionTitle) || "session";
   const [projectDetail, setProjectDetail] = useState<ProjectDetail | null>(null);
   const [selectedResourceId, setSelectedResourceId] = useState("");
@@ -771,20 +771,6 @@ export function ProjectCodingSurface({
 
   return (
     <div className="lens-project-coding">
-      <header className="lens-project-coding-header">
-        <div className="lens-project-coding-title">
-          <span className="lens-project-coding-glyph">
-            <Code2 className="lens-projects-button-icon" />
-          </span>
-          <span>
-            <span className="lens-project-coding-kicker">{projectName}</span>
-            <strong>Coding Mode</strong>
-          </span>
-        </div>
-        <div className="lens-project-coding-session lens-project-coding-truncate">
-          {sessionTitle}
-        </div>
-      </header>
       <main className="lens-project-coding-grid">
         <section className="lens-project-coding-pane" data-pane="editor">
           <div className="lens-project-coding-tabs">
@@ -951,6 +937,33 @@ export function ProjectCodingSurface({
 
 function stringParam(value: unknown): string {
   return typeof value === "string" ? value : "";
+}
+
+/**
+ * Chrome header contribution for the project-coding surface. With the surface
+ * no longer rendering its own `<header>` (the chrome overlay is the single
+ * header), the project-name kicker + session pill live here so they appear in
+ * the one chrome header strip instead of a redundant, overlapping surface
+ * header.
+ */
+export function ProjectCodingHeaderControls({
+  contract,
+  pane,
+}: ExtensionHeaderControlsProps) {
+  const surfaceParams =
+    (contract?.params as Record<string, unknown> | undefined) ??
+    pane.params ??
+    {};
+  const projectName = stringParam(surfaceParams.projectName) || "Project";
+  const sessionTitle = stringParam(surfaceParams.sessionTitle) || "session";
+  return (
+    <div className="lens-project-coding-header-controls">
+      <span className="lens-project-coding-kicker">{projectName}</span>
+      <span className="lens-project-coding-session lens-project-coding-truncate">
+        {sessionTitle}
+      </span>
+    </div>
+  );
 }
 
 function errorMessage(error: unknown, fallback: string): string {

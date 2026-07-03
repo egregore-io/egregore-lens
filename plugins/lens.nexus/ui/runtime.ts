@@ -133,10 +133,14 @@ export class NexusUi {
   }
 
   kindForAgent(name: string): string {
-    return (
-      this.store.getSnapshot().members.find((m) => m.name === name)?.agent ??
-      "other"
-    );
+    const member = this.store
+      .getSnapshot()
+      .members.find((m) => m.name === name);
+    if (!member) return "other";
+    // Live member rows carry kind ("human"/"agent") separate from the
+    // harness field — humans are humans regardless of transport.
+    if (member.kind === "human") return "human";
+    return member.agent ?? "other";
   }
 
   /** nexus project ↔ Lens project mapping: lands with the projects-store

@@ -82,6 +82,15 @@
     overflow: hidden;
   }
 
+  /* Inline extension rail sections (nexus channels + agents) scroll in their
+     OWN bounded region — up to ~55% of the rail, then its own scrollbar — so
+     the project/session sections below keep an independent scrollbar. */
+  .lens-rail-inline-scroll {
+    flex: 0 1 auto;
+    min-height: 0;
+    max-height: 55%;
+  }
+
   .lens-rail-nav {
     display: flex;
     flex-direction: column;

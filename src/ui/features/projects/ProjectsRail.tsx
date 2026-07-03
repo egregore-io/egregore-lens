@@ -1,5 +1,5 @@
 import { listInlineRailSections } from "./projectRailSlots";
-import { Button, Separator } from "@/ui/design/primitives";
+import { Button, ScrollArea, Separator } from "@/ui/design/primitives";
 import { Settings } from "lucide-react";
 import { PromptDialog } from "@/ui/design/patterns";
 import { useLayoutPort } from "@/stores/workbench/layout";
@@ -162,25 +162,37 @@ export function ProjectsRail({
           projects={rail.projects}
         />
       ) : (
-        <ProjectsRailSections
-          leading={inlineRailSections.map(({ extension, rail: contribution }) => {
-            const SectionRender = contribution.Render;
-            return (
-              <div
-                key={`inline:${extension.id}:${contribution.id}`}
-                className="lens-rail-nav"
-                data-rail-inline-section={contribution.id}
-              >
-                <SectionRender
-                  activePane={null as never}
-                  contribution={contribution}
-                  contract={null as never}
-                  extension={extension}
-                />
-                <Separator />
-              </div>
-            );
-          })}
+        <>
+          {/* Inline extension rail sections (e.g. nexus channels + agents) get
+              their OWN bounded scroll region, independent from the project
+              sections below — two scrollbars, so a long channel list never
+              shoves the projects/sessions column around (Earl). */}
+          {inlineRailSections.length > 0 ? (
+            <ScrollArea
+              className="lens-rail-inline-scroll"
+              viewportClassName="u-min-h-0"
+            >
+              {inlineRailSections.map(({ extension, rail: contribution }) => {
+                const SectionRender = contribution.Render;
+                return (
+                  <div
+                    key={`inline:${extension.id}:${contribution.id}`}
+                    className="lens-rail-nav"
+                    data-rail-inline-section={contribution.id}
+                  >
+                    <SectionRender
+                      activePane={null as never}
+                      contribution={contribution}
+                      contract={null as never}
+                      extension={extension}
+                    />
+                  </div>
+                );
+              })}
+            </ScrollArea>
+          ) : null}
+          <Separator />
+          <ProjectsRailSections
           activeAncestorIds={rail.activeAncestorIds}
           deletingSessionIds={rail.deletingSessionIds}
           generatingNameIds={rail.generatingNameIds}
@@ -229,6 +241,7 @@ export function ProjectsRail({
           shouldHighlightSession={rail.shouldHighlightSession}
           view={rail.view}
         />
+        </>
       )}
 
       <Separator />

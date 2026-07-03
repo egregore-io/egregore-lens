@@ -14,6 +14,7 @@ import {
   PopoverTrigger,
   IconButton,
 } from "@/ui/design/primitives";
+import { ClickableRow } from "@/ui/design/patterns";
 import { TaskListCard } from "@/ui/scaffolds/task_list/TaskListSurface";
 import { useScaffoldPort } from "@/stores/ai/scaffolds";
 import { useSessionStore } from "@/stores/session/sessions";
@@ -303,16 +304,8 @@ function HeaderNotesPreview() {
               const content = note.content ?? "";
               return (
                 <div key={key}>
-                  <div
-                    role="button"
-                    tabIndex={0}
-                    onClick={() => setOpenNoteId(open ? null : key)}
-                    onKeyDown={(event) => {
-                      if (event.key === "Enter" || event.key === " ") {
-                        event.preventDefault();
-                        setOpenNoteId(open ? null : key);
-                      }
-                    }}
+                  <ClickableRow
+                    onPress={() => setOpenNoteId(open ? null : key)}
                     className="lens-header-notes-row"
                     data-open={open ? "true" : "false"}
                   >
@@ -334,7 +327,7 @@ function HeaderNotesPreview() {
                     >
                       <Maximize2 className="lens-shell-glyph-sm" />
                     </IconButton>
-                  </div>
+                  </ClickableRow>
                   {open && (
                     <div className="lens-header-notes-body">
                       {previewBlock(content)}

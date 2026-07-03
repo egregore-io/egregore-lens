@@ -2,6 +2,7 @@ import "./app-pages.css";
 import { useEffect, useState, type ReactNode } from "react";
 import { Check, ChevronDown, ChevronRight, Plus } from "lucide-react";
 import { Button, IconButton, Input, Select, Textarea } from "@/ui/design/primitives";
+import { ListItemRow } from "@/ui/design/patterns";
 import type {
   ScaffoldField,
   ScaffoldSchema,
@@ -45,56 +46,44 @@ export function CatalogRow({
   saving?: boolean;
   title: string;
 }) {
-  return (
-    <div
-      role="button"
-      tabIndex={0}
-      onClick={onOpen}
-      onKeyDown={(event) => {
-        if (event.key === "Enter" || event.key === " ") {
-          event.preventDefault();
-          onOpen?.();
-        }
+  const actions = onToggle ? (
+    <IconButton
+      type="button"
+      variant="ghost"
+      size="icon-sm"
+      onClick={(event) => {
+        event.stopPropagation();
+        onToggle();
       }}
-      className="lens-scaffoldviews-catalog-row"
+      disabled={saving}
+      className="lens-scaffoldviews-toggle-btn"
+      aria-label={enabled ? `Disable ${title}` : `Enable ${title}`}
     >
-      <div className="lens-scaffoldviews-catalog-icon">
-        {icon}
-      </div>
-      <div className="u-min-w-0">
-        <div className="u-row u-gap-2">
-          <div className="lens-scaffoldviews-catalog-title">{title}</div>
-          {enabled && enabledLabel ? (
-            <span className="lens-scaffoldviews-catalog-badge">
-              {enabledLabel}
-            </span>
-          ) : null}
-        </div>
-        <div className="lens-scaffoldviews-catalog-sub">{description}</div>
-      </div>
-      {onToggle ? (
-        <IconButton
-          type="button"
-          variant="ghost"
-          size="icon-sm"
-          onClick={(event) => {
-            event.stopPropagation();
-            onToggle();
-          }}
-          disabled={saving}
-          className="lens-scaffoldviews-toggle-btn"
-          aria-label={enabled ? `Disable ${title}` : `Enable ${title}`}
-        >
-          {enabled ? <Check style={{ width: 16, height: 16 }} /> : <Plus style={{ width: 16, height: 16 }} />}
-        </IconButton>
-      ) : enabled ? (
-        <span className="lens-scaffoldviews-enabled-check">
-          <Check style={{ width: 16, height: 16 }} />
-        </span>
-      ) : (
-        <span />
-      )}
-    </div>
+      {enabled ? <Check style={{ width: 16, height: 16 }} /> : <Plus style={{ width: 16, height: 16 }} />}
+    </IconButton>
+  ) : enabled ? (
+    <span className="lens-scaffoldviews-enabled-check">
+      <Check style={{ width: 16, height: 16 }} />
+    </span>
+  ) : (
+    <span />
+  );
+  return (
+    <ListItemRow
+      className="lens-scaffoldviews-catalog-row"
+      icon={icon}
+      iconClassName="lens-scaffoldviews-catalog-icon"
+      contentClassName="u-min-w-0"
+      title={title}
+      titleClassName="lens-scaffoldviews-catalog-title"
+      titleRowClassName="u-row u-gap-2"
+      badge={enabled && enabledLabel ? enabledLabel : undefined}
+      badgeClassName="lens-scaffoldviews-catalog-badge"
+      subtitle={description}
+      subtitleClassName="lens-scaffoldviews-catalog-sub"
+      actions={actions}
+      onPress={onOpen}
+    />
   );
 }
 

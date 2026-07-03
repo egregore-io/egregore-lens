@@ -11,6 +11,7 @@ import {
   Button,
   IconButton,
 } from "@/ui/design/primitives";
+import { ClickableRow } from "@/ui/design/patterns";
 import { cn } from "@/lib/utils";
 import {
   PRIORITY_LABEL,
@@ -163,16 +164,11 @@ function TriageRow({
     !done && Boolean(item.dueDate) && item.dueDate < toDateKey(new Date());
   const title = actionDisplayTitle(item);
   return (
-    <div
-      role="button"
-      tabIndex={0}
+    <ClickableRow
       className="lens-board-triage-row"
       data-selected={selected ? "true" : "false"}
       data-done={done ? "true" : "false"}
-      onClick={() => onSelect(item.id)}
-      onKeyDown={(event) => {
-        if (event.key === "Enter" || event.key === " ") onSelect(item.id);
-      }}
+      onPress={() => onSelect(item.id)}
     >
       <PriorityGlyph priority={done ? "none" : item.priority} />
       <button
@@ -216,7 +212,7 @@ function TriageRow({
       <span className="lens-board-triage-updated">
         {relativeTimeLabel(item.updatedAt)}
       </span>
-    </div>
+    </ClickableRow>
   );
 }
 
@@ -312,19 +308,13 @@ export function KanbanBoard({
                   </div>
                 ) : (
                   columnItems.map((item) => (
-                    <div
+                    <ClickableRow
                       key={item.id}
-                      role="button"
-                      tabIndex={0}
                       draggable
                       className="lens-board-kanban-card"
                       data-selected={selectedId === item.id ? "true" : "false"}
                       data-dragging={draggedId === item.id ? "true" : "false"}
-                      onClick={() => onOpenDetail(item.id)}
-                      onKeyDown={(event) => {
-                        if (event.key === "Enter" || event.key === " ")
-                          onOpenDetail(item.id);
-                      }}
+                      onPress={() => onOpenDetail(item.id)}
                       onDragStart={(event) => {
                         setDraggedId(item.id);
                         event.dataTransfer.effectAllowed = "move";
@@ -412,7 +402,7 @@ export function KanbanBoard({
                           />
                         ))}
                       </div>
-                    </div>
+                    </ClickableRow>
                   ))
                 )}
               </div>

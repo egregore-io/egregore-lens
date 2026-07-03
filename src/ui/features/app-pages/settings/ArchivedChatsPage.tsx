@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { ArchiveRestore, ChevronDown, Loader2, Trash2 } from "lucide-react";
 import { Button } from "@/ui/design/primitives";
+import { ClickableRow } from "@/ui/design/patterns";
 import type { ChatMessage, ChatStreamRow } from "@/lib/types";
 import { useSubscribe } from "@/lib/useSubscribe";
 import { useSessionArchivePort } from "@/stores/session/sessionArchive";
@@ -294,18 +295,10 @@ export function ArchivedChatsPage() {
 
               return (
                 <article key={session.id} className="lens-settings-archived-item">
-                  <div
-                    role="button"
-                    tabIndex={0}
+                  <ClickableRow
                     aria-expanded={open}
                     data-open={open ? "true" : "false"}
-                    onClick={() => toggleSession(session)}
-                    onKeyDown={(event) => {
-                      if (event.key === "Enter" || event.key === " ") {
-                        event.preventDefault();
-                        toggleSession(session);
-                      }
-                    }}
+                    onPress={() => toggleSession(session)}
                     className="lens-settings-archived-row"
                   >
                     <div className="u-min-w-0">
@@ -355,7 +348,7 @@ export function ArchivedChatsPage() {
                         data-open={open ? "true" : "false"}
                       />
                     </div>
-                  </div>
+                  </ClickableRow>
 
                   {open && (
                     <ArchivedChatTranscript

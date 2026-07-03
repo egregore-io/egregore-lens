@@ -6,6 +6,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { Button, IconButton } from "@/ui/design/primitives";
+import { ListItemRow } from "@/ui/design/patterns";
 import { ProviderLogo } from "@/ui/components/ProviderLogo";
 import type { ActiveProfileResult } from "@/ports";
 import { deleteRequestLabel } from "./model/profileHelpers";
@@ -138,99 +139,86 @@ export function ProfileCatalogRow({
   selecting: boolean;
   title: string;
 }) {
-  return (
-    <div
-      role="button"
-      tabIndex={0}
-      onClick={onOpen}
-      onKeyDown={(event) => {
-        if (event.key === "Enter" || event.key === " ") {
-          event.preventDefault();
-          onOpen();
-        }
-      }}
-      className="lens-market-catalog-row"
-    >
-      <div className="lens-market-catalog-icon">
-        {icon}
-      </div>
-      <div className="lens-market-catalog-text">
-        <div className="lens-market-catalog-title-row">
-          <div className="lens-market-catalog-title">{title}</div>
-          {badge ? (
-            <span className="lens-market-catalog-badge">
-              {badge}
-            </span>
-          ) : current ? (
-            <span className="lens-market-catalog-badge">
-              Current
-            </span>
-          ) : null}
-        </div>
-        <div className="lens-market-catalog-description">{description}</div>
-      </div>
-      <div className="lens-market-catalog-actions">
-        {onDelete ? (
-          <IconButton
-            type="button"
-            variant="ghost"
-            size="icon-sm"
-            onClick={(event) => {
-              event.stopPropagation();
-              onDelete();
-            }}
-            disabled={deleting || selecting}
-            className="lens-market-catalog-btn"
-            data-tone="delete"
-            aria-label={`Delete ${title}`}
-            title={`Delete ${title}`}
-          >
-            {deleting ? (
-              <Loader2 className="lens-market-catalog-btn-spinner" />
-            ) : (
-              <Trash2 className="lens-market-catalog-btn-glyph-sm" />
-            )}
-          </IconButton>
-        ) : null}
+  const actions = (
+    <>
+      {onDelete ? (
         <IconButton
           type="button"
           variant="ghost"
           size="icon-sm"
           onClick={(event) => {
             event.stopPropagation();
-            onOpen();
+            onDelete();
           }}
+          disabled={deleting || selecting}
+          className="lens-market-catalog-btn"
+          data-tone="delete"
+          aria-label={`Delete ${title}`}
+          title={`Delete ${title}`}
+        >
+          {deleting ? (
+            <Loader2 className="lens-market-catalog-btn-spinner" />
+          ) : (
+            <Trash2 className="lens-market-catalog-btn-glyph-sm" />
+          )}
+        </IconButton>
+      ) : null}
+      <IconButton
+        type="button"
+        variant="ghost"
+        size="icon-sm"
+        onClick={(event) => {
+          event.stopPropagation();
+          onOpen();
+        }}
+        className="lens-market-catalog-btn"
+        data-tone="neutral"
+        aria-label={`Edit ${title}`}
+        title={`Edit ${title}`}
+      >
+        <Pencil className="lens-market-catalog-btn-glyph-sm" />
+      </IconButton>
+      {onSelect && !current ? (
+        <IconButton
+          type="button"
+          variant="ghost"
+          size="icon-sm"
+          onClick={(event) => {
+            event.stopPropagation();
+            onSelect();
+          }}
+          disabled={selecting}
           className="lens-market-catalog-btn"
           data-tone="neutral"
-          aria-label={`Edit ${title}`}
-          title={`Edit ${title}`}
+          aria-label={`Apply ${title}`}
+          title={`Apply ${title}`}
         >
-          <Pencil className="lens-market-catalog-btn-glyph-sm" />
+          {selecting ? (
+            <Loader2 className="lens-market-catalog-btn-spinner" />
+          ) : (
+            <Check className="lens-market-catalog-btn-glyph-sm" />
+          )}
         </IconButton>
-        {onSelect && !current ? (
-          <IconButton
-            type="button"
-            variant="ghost"
-            size="icon-sm"
-            onClick={(event) => {
-              event.stopPropagation();
-              onSelect();
-            }}
-            disabled={selecting}
-            className="lens-market-catalog-btn"
-            data-tone="neutral"
-            aria-label={`Apply ${title}`}
-            title={`Apply ${title}`}
-          >
-            {selecting ? (
-              <Loader2 className="lens-market-catalog-btn-spinner" />
-            ) : (
-              <Check className="lens-market-catalog-btn-glyph-sm" />
-            )}
-          </IconButton>
-        ) : null}
-      </div>
-    </div>
+      ) : null}
+    </>
+  );
+  return (
+    <ListItemRow
+      className="lens-market-catalog-row"
+      icon={icon}
+      iconClassName="lens-market-catalog-icon"
+      contentClassName="lens-market-catalog-text"
+      title={title}
+      titleClassName="lens-market-catalog-title"
+      titleRowClassName="lens-market-catalog-title-row"
+      badge={badge ?? (current ? "Current" : undefined)}
+      badgeClassName="lens-market-catalog-badge"
+      subtitle={description}
+      subtitleClassName="lens-market-catalog-description"
+      actions={actions}
+      actionsClassName="lens-market-catalog-actions"
+      onPress={onOpen}
+    />
   );
 }
 

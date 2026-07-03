@@ -9,7 +9,7 @@ import {
   X,
 } from "lucide-react";
 import StreamdownMarkdown from "@/ui/features/chat/rendering/StreamdownMarkdown";
-import { PanelSurface } from "@/ui/design/patterns";
+import { ClickableRow, PanelSurface } from "@/ui/design/patterns";
 import {
   Button,
   IconButton,
@@ -330,16 +330,8 @@ function NoteCard({
 
   return (
     <div className="lens-scaffold-note-card">
-      <div
-        role="button"
-        tabIndex={0}
-        onClick={() => setOpen((v) => !v)}
-        onKeyDown={(event) => {
-          if (event.key === "Enter" || event.key === " ") {
-            event.preventDefault();
-            setOpen((v) => !v);
-          }
-        }}
+      <ClickableRow
+        onPress={() => setOpen((v) => !v)}
         className="lens-scaffold-note-header"
       >
         <ChevronRight
@@ -396,7 +388,7 @@ function NoteCard({
             <X className="lens-scaffold-glyph-xs" />
           </IconButton>
         )}
-      </div>
+      </ClickableRow>
       {open && (
         <div className="lens-scaffold-note-body">
           <div className="lens-scaffold-note-markdown markdown-body">

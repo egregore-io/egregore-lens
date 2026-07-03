@@ -20,6 +20,7 @@
 import { useEffect, useSyncExternalStore, type ComponentType } from "react";
 import {
   registerBundledExtension,
+  unregisterExtension,
 } from "@/stores/extensions/extensionHost";
 import { useOpenExtensionSurface } from "@/stores/extensions/extensionStore";
 import type {
@@ -223,11 +224,15 @@ function buildCtx(manifest: PluginManifest, binds: Binds): PluginContext {
     backend: {
       // Namespace is implicit + unforgeable: the wire is derived HERE from the
       // manifest id; foreign namespaces are inexpressible.
-      invoke: <T,>(verb: string, args?: object) =>
-        invokeBackend<T>(
-          `${namespace}.${verb}`,
-          (args ?? {}) as Record<string, unknown>,
-        ),
+      invoke: <T,>(verb: string, args?: object) => {
+        const wire = `${namespace}.${verb}`;
+        if (import.meta.env.DEV && devForcedFailures.has(wire)) {
+          return Promise.reject(
+            new Error(`[dev-proof] forced failure for ${wire}`),
+          ) as Promise<T>;
+        }
+        return invokeBackend<T>(wire, (args ?? {}) as Record<string, unknown>);
+      },
     },
     storage: manifest.capabilities?.includes("storage")
       ? createPluginStorage(manifest.id)
@@ -294,6 +299,60 @@ async function ensureActivated(
     console.error(`[plugin-gate] ${manifest.id}: activation failed`, error);
     setActivation(manifest.id, { status: "error", error: message });
   }
+}
+
+
+// --- DEV-ONLY proof seam (liv's acceptance ask; never ships) -------------------
+// window.__lensPluginProof lets wren's harness drive the two remaining Wave-1
+// acceptance items without monkey-patching the frozen lensElectron bridge:
+//   forceBackendFailure -> proves ctx.fail -> toast + no-blank
+//   disable/enablePlugin -> proves namespace unload/reload (FE lifecycle;
+//     backend wire lifecycle is a wave-2 item and flagged as such)
+//   manifestSourceMarker -> deterministic manifest-fed-vs-bundled assert
+const devForcedFailures = new Set<string>();
+const registeredManifests = new Map<
+  string,
+  { manifest: PluginManifest; entries: PluginEntries }
+>();
+let lastRegistrationResult: RegisterManifestPluginsResult | null = null;
+
+function installDevProofSeam(): void {
+  if (!import.meta.env.DEV || typeof window === "undefined") return;
+  (window as unknown as Record<string, unknown>).__lensPluginProof = {
+    forceBackendFailure(wire: string, on = true): void {
+      if (on) devForcedFailures.add(wire);
+      else devForcedFailures.delete(wire);
+    },
+    async disablePlugin(pluginId: string): Promise<boolean> {
+      if (!registeredManifests.has(pluginId)) return false;
+      await unregisterExtension(pluginId);
+      activations.delete(pluginId);
+      for (const listener of listeners) listener();
+      return true;
+    },
+    enablePlugin(pluginId: string): boolean {
+      const entry = registeredManifests.get(pluginId);
+      if (!entry) return false;
+      const result = registerManifestPlugins({
+        manifests: [
+          {
+            pluginId,
+            folder: pluginId,
+            manifest: entry.manifest,
+            error: null,
+          },
+        ],
+        entries: entry.entries,
+      });
+      return result.registered.includes(pluginId);
+    },
+    get manifestSourceMarker(): {
+      registered: string[];
+      failed: { pluginId: string; error: string }[];
+    } | null {
+      return lastRegistrationResult;
+    },
+  };
 }
 
 // --- fail-loud panel (invariant #3: surfaced failures, never silent) ----------
@@ -449,6 +508,7 @@ export function registerManifestPlugins(options?: {
         },
       );
       result.registered.push(manifest.id);
+      registeredManifests.set(manifest.id, { manifest, entries });
     } catch (error) {
       // B5/B6 gate throws land here: THIS plugin fails alone + loud.
       const message = error instanceof Error ? error.message : String(error);
@@ -456,6 +516,21 @@ export function registerManifestPlugins(options?: {
       result.failed.push({ pluginId: manifest.id, error: message });
     }
   }
+  lastRegistrationResult = {
+    registered: [
+      ...(lastRegistrationResult?.registered.filter(
+        (id) => !result.registered.includes(id),
+      ) ?? []),
+      ...result.registered,
+    ],
+    failed: [
+      ...(lastRegistrationResult?.failed.filter(
+        (f) => !result.failed.some((g) => g.pluginId === f.pluginId),
+      ) ?? []),
+      ...result.failed,
+    ],
+  };
+  installDevProofSeam();
   return result;
 }
 

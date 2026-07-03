@@ -226,3 +226,68 @@ describe("registerManifestPlugins", () => {
     expect(result.failed[0].pluginId).toBe("lens.testbad");
   });
 });
+
+describe("dev proof seam (window.__lensPluginProof)", () => {
+  type ProofSeam = {
+    forceBackendFailure(wire: string, on?: boolean): void;
+    disablePlugin(id: string): Promise<boolean>;
+    enablePlugin(id: string): boolean;
+    manifestSourceMarker: { registered: string[] } | null;
+  };
+  const seam = (): ProofSeam =>
+    (window as unknown as Record<string, unknown>).__lensPluginProof as ProofSeam;
+
+  it("exposes the marker and drives disable -> enable round-trips", async () => {
+    registerManifestPlugins({
+      manifests: loadManifests(() => [
+        { folder: "lens.testnexus", raw: NEXUS_LIKE },
+      ]),
+      entries: entriesWith(GOOD_PLUGIN),
+    });
+    expect(seam().manifestSourceMarker?.registered).toContain("lens.testnexus");
+
+    expect(await seam().disablePlugin("lens.testnexus")).toBe(true);
+    expect(
+      listRegisteredExtensions().some((e) => e.id === "lens.testnexus"),
+    ).toBe(false);
+
+    expect(seam().enablePlugin("lens.testnexus")).toBe(true);
+    expect(
+      listRegisteredExtensions().some((e) => e.id === "lens.testnexus"),
+    ).toBe(true);
+    expect(await seam().disablePlugin("unknown.plugin")).toBe(false);
+  });
+
+  it("forceBackendFailure makes ctx invoke reject and routes through fail", async () => {
+    registerManifestPlugins({
+      manifests: loadManifests(() => [
+        { folder: "lens.testnexus", raw: NEXUS_LIKE },
+      ]),
+      entries: {
+        "lens.testnexus": async () => ({
+          default: {
+            activate(ctx) {
+              ctx.surfaces.bind("home", function Probe() {
+                return <div>probe</div>;
+              });
+              ctx.surfaces.bind("pane", () => <div />);
+              ctx.rail.bind("home-section", () => <div />);
+              void ctx.backend
+                .invoke("status")
+                .catch((error) => ctx.fail("status", error));
+            },
+          },
+        }),
+      },
+    });
+    seam().forceBackendFailure("testnexus.status");
+    const registered = listRegisteredExtensions().find(
+      (extension) => extension.id === "lens.testnexus",
+    )!;
+    const Render = registered.surfaces.find((s) => s.id === "home")!.Render;
+    render(<Render {...paneProps()} />);
+    // surface still renders (no blank) even though the invoke failed
+    await screen.findByText("probe");
+    seam().forceBackendFailure("testnexus.status", false);
+  });
+});

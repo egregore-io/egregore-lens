@@ -55,6 +55,10 @@
     "surfaceChromeInvalid": {
       "fix": "Use one of: main, inspector, rail"
     },
+    "surfacePresentationInvalid": {
+      "violation": "presentation must be \"chat\" or \"view\"",
+      "fix": "Use \"presentation\": \"chat\" or \"presentation\": \"view\""
+    },
     "surfaceDuplicateId": {
       "fix": "Contribution ids must be unique within a plugin"
     },
@@ -95,6 +99,10 @@
     "railPlacementInvalid": {
       "violation": "must be \"section\"",
       "fix": "Use \"placement\": \"section\""
+    },
+    "railDefaultCollapsedInvalid": {
+      "violation": "defaultCollapsed must be a boolean",
+      "fix": "Use true or false"
     },
     "commandObject": {
       "violation": "command contribution must be an object",

@@ -16,6 +16,7 @@
           "slot": "main",
           "chrome": "main",
           "headerInset": "offset",
+          "presentation": "view",
           "restorableParams": ["view"]
         },
         {
@@ -29,7 +30,12 @@
         }
       ],
       "rail": [
-        { "id": "nexus-section", "placement": "section", "label": "Nexus" }
+        {
+          "id": "nexus-section",
+          "placement": "section",
+          "label": "Nexus",
+          "defaultCollapsed": false
+        }
       ],
       "commands": [
         { "id": "open-dashboard", "title": "Nexus: Open dashboard" }

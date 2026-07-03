@@ -37,6 +37,10 @@ export const SURFACE_HEADER_INSETS = [
   "offset",
   "under"
 ] as const;
+export const SURFACE_PRESENTATIONS = [
+  "chat",
+  "view"
+] as const;
 export const REGION_CLAIMS = [
   "shared",
   "exclusive"
@@ -72,6 +76,7 @@ const SURFACE_FIELDS = [
   "slot",
   "chrome",
   "headerInset",
+  "presentation",
   "restorableParams",
   "listed",
   "regionClaim",
@@ -80,7 +85,8 @@ const SURFACE_FIELDS = [
 const RAIL_FIELDS = [
   "id",
   "placement",
-  "label"
+  "label",
+  "defaultCollapsed"
 ] as const;
 const COMMAND_FIELDS = [
   "id",
@@ -168,6 +174,10 @@ const GATE_FIXES = {
   "surfaceChromeInvalid": {
     "fix": "Use one of: main, inspector, rail"
   },
+  "surfacePresentationInvalid": {
+    "violation": "presentation must be \"chat\" or \"view\"",
+    "fix": "Use \"presentation\": \"chat\" or \"presentation\": \"view\""
+  },
   "surfaceDuplicateId": {
     "fix": "Contribution ids must be unique within a plugin"
   },
@@ -208,6 +218,10 @@ const GATE_FIXES = {
   "railPlacementInvalid": {
     "violation": "must be \"section\"",
     "fix": "Use \"placement\": \"section\""
+  },
+  "railDefaultCollapsedInvalid": {
+    "violation": "defaultCollapsed must be a boolean",
+    "fix": "Use true or false"
   },
   "commandObject": {
     "violation": "command contribution must be an object",
@@ -301,6 +315,7 @@ export type PluginId = string;
 export type PluginSlot = (typeof PLUGIN_SLOTS)[number];
 export type PluginChrome = (typeof PLUGIN_CHROMES)[number];
 export type SurfaceHeaderInset = (typeof SURFACE_HEADER_INSETS)[number];
+export type SurfacePresentation = (typeof SURFACE_PRESENTATIONS)[number];
 export type RegionClaim = (typeof REGION_CLAIMS)[number];
 export type ActivationEvent =
   | `onSurface:${string}`
@@ -312,6 +327,7 @@ export interface PluginRailContribution {
   id: string;
   placement: "section";
   label: string;
+  defaultCollapsed?: boolean;
 }
 
 export interface PluginCommandContribution {
@@ -332,6 +348,7 @@ interface PluginSurfaceContributionBase {
   id: string;
   label: string;
   chrome: PluginChrome;
+  presentation?: SurfacePresentation;
   restorableParams?: readonly string[];
   listed?: boolean;
   regionClaim?: RegionClaim;
@@ -393,9 +410,15 @@ export interface RawPluginManifest {
         id: string;
         slot: PluginSlot;
         headerInset?: SurfaceHeaderInset;
+        presentation?: SurfacePresentation;
       }
     >;
-    rail?: Array<{ id: string; placement?: string; label?: string }>;
+    rail?: Array<{
+      id: string;
+      placement?: string;
+      label?: string;
+      defaultCollapsed?: boolean;
+    }>;
     commands?: Array<{ id: string; title?: string }>;
     agentTools?: PluginAgentToolContribution[];
     settings?: PluginSettingContribution[];
@@ -654,6 +677,19 @@ export function validateRawPluginManifest(
         );
       }
       if (
+        surface.presentation !== undefined &&
+        (typeof surface.presentation !== "string" ||
+          !SURFACE_PRESENTATIONS.includes(
+            surface.presentation as SurfacePresentation,
+          ))
+      ) {
+        return fail(
+          folder,
+          `${locus}.presentation`,
+          "surfacePresentationInvalid",
+        );
+      }
+      if (
         surface.regionClaim !== undefined &&
         (typeof surface.regionClaim !== "string" ||
           !REGION_CLAIMS.includes(surface.regionClaim as RegionClaim))
@@ -690,6 +726,16 @@ export function validateRawPluginManifest(
       if (!stringValue(rail.label)) return fail(folder, locus, "railLabelMissing");
       if (rail.placement !== "section") {
         return fail(folder, `${locus}.placement`, "railPlacementInvalid");
+      }
+      if (
+        rail.defaultCollapsed !== undefined &&
+        typeof rail.defaultCollapsed !== "boolean"
+      ) {
+        return fail(
+          folder,
+          `${locus}.defaultCollapsed`,
+          "railDefaultCollapsedInvalid",
+        );
       }
     }
 

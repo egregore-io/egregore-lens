@@ -27,6 +27,7 @@ export type {
   SidecarHealthCheck,
   SidecarRestartPolicy,
   SurfaceHeaderInset,
+  SurfacePresentation,
 } from "./schema/generated";
 export {
   PLUGIN_ID_PATTERN,

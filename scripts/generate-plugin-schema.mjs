@@ -41,6 +41,7 @@ const context = {
   slots: enumValues("slot"),
   chromes: enumValues("chrome"),
   headerInsets: enumValues("headerInset"),
+  surfacePresentations: enumValues("surfacePresentation"),
   regionClaims: enumValues("regionClaim"),
   restartPolicies: defs.sidecar.properties.restart.enum,
   topFields: fieldNames(schema),
@@ -71,6 +72,7 @@ export const PLUGIN_CAPABILITIES = ${json(c.capabilities)} as const;
 export const PLUGIN_SLOTS = ${json(c.slots)} as const;
 export const PLUGIN_CHROMES = ${json(c.chromes)} as const;
 export const SURFACE_HEADER_INSETS = ${json(c.headerInsets)} as const;
+export const SURFACE_PRESENTATIONS = ${json(c.surfacePresentations)} as const;
 export const REGION_CLAIMS = ${json(c.regionClaims)} as const;
 export const SIDECAR_RESTART_POLICIES = ${json(c.restartPolicies)} as const;
 
@@ -94,6 +96,7 @@ export type PluginId = string;
 export type PluginSlot = (typeof PLUGIN_SLOTS)[number];
 export type PluginChrome = (typeof PLUGIN_CHROMES)[number];
 export type SurfaceHeaderInset = (typeof SURFACE_HEADER_INSETS)[number];
+export type SurfacePresentation = (typeof SURFACE_PRESENTATIONS)[number];
 export type RegionClaim = (typeof REGION_CLAIMS)[number];
 export type ActivationEvent =
   | \`onSurface:\${string}\`
@@ -105,6 +108,7 @@ export interface PluginRailContribution {
   id: string;
   placement: "section";
   label: string;
+  defaultCollapsed?: boolean;
 }
 
 export interface PluginCommandContribution {
@@ -125,6 +129,7 @@ interface PluginSurfaceContributionBase {
   id: string;
   label: string;
   chrome: PluginChrome;
+  presentation?: SurfacePresentation;
   restorableParams?: readonly string[];
   listed?: boolean;
   regionClaim?: RegionClaim;
@@ -186,9 +191,15 @@ export interface RawPluginManifest {
         id: string;
         slot: PluginSlot;
         headerInset?: SurfaceHeaderInset;
+        presentation?: SurfacePresentation;
       }
     >;
-    rail?: Array<{ id: string; placement?: string; label?: string }>;
+    rail?: Array<{
+      id: string;
+      placement?: string;
+      label?: string;
+      defaultCollapsed?: boolean;
+    }>;
     commands?: Array<{ id: string; title?: string }>;
     agentTools?: PluginAgentToolContribution[];
     settings?: PluginSettingContribution[];
@@ -447,6 +458,19 @@ export function validateRawPluginManifest(
         );
       }
       if (
+        surface.presentation !== undefined &&
+        (typeof surface.presentation !== "string" ||
+          !SURFACE_PRESENTATIONS.includes(
+            surface.presentation as SurfacePresentation,
+          ))
+      ) {
+        return fail(
+          folder,
+          \`\${locus}.presentation\`,
+          "surfacePresentationInvalid",
+        );
+      }
+      if (
         surface.regionClaim !== undefined &&
         (typeof surface.regionClaim !== "string" ||
           !REGION_CLAIMS.includes(surface.regionClaim as RegionClaim))
@@ -483,6 +507,16 @@ export function validateRawPluginManifest(
       if (!stringValue(rail.label)) return fail(folder, locus, "railLabelMissing");
       if (rail.placement !== "section") {
         return fail(folder, \`\${locus}.placement\`, "railPlacementInvalid");
+      }
+      if (
+        rail.defaultCollapsed !== undefined &&
+        typeof rail.defaultCollapsed !== "boolean"
+      ) {
+        return fail(
+          folder,
+          \`\${locus}.defaultCollapsed\`,
+          "railDefaultCollapsedInvalid",
+        );
       }
     }
 
@@ -626,6 +660,7 @@ KNOWN_CAPABILITIES: frozenset[str] = frozenset(${pyTuple(c.capabilities)})
 PLUGIN_SLOTS = ${pyTuple(c.slots)}
 PLUGIN_CHROMES = ${pyTuple(c.chromes)}
 SURFACE_HEADER_INSETS = ${pyTuple(c.headerInsets)}
+SURFACE_PRESENTATIONS = ${pyTuple(c.surfacePresentations)}
 REGION_CLAIMS = ${pyTuple(c.regionClaims)}
 SIDECAR_RESTART_POLICIES = ${pyTuple(c.restartPolicies)}
 
@@ -664,6 +699,7 @@ class SurfaceContribution(_Model):
     header_inset: Literal${pyLiteral(c.headerInsets)} | None = Field(
         default=None, alias="headerInset"
     )
+    presentation: Literal${pyLiteral(c.surfacePresentations)} | None = None
     region_claim: Literal${pyLiteral(c.regionClaims)} | None = Field(
         default=None, alias="regionClaim"
     )
@@ -678,6 +714,7 @@ class RailContribution(_Model):
     id: str
     placement: Literal["section"] = "section"
     label: str
+    default_collapsed: bool | None = Field(default=None, alias="defaultCollapsed")
 
 
 class CommandContribution(_Model):
@@ -899,6 +936,13 @@ def schema_violation_for_raw(folder: str, raw: object) -> GateViolation | None:
                     "surfaceChromeInvalid",
                     f'chrome "{chrome}" is not valid',
                 )
+            presentation = surface_record.get("presentation")
+            if presentation is not None and presentation not in SURFACE_PRESENTATIONS:
+                return _gate(
+                    folder,
+                    f"{locus}.presentation",
+                    "surfacePresentationInvalid",
+                )
             region_claim = surface_record.get("regionClaim")
             if region_claim is not None and region_claim not in REGION_CLAIMS:
                 return _gate(folder, f"{locus}.regionClaim", "surfaceRegionClaimInvalid")
@@ -930,6 +974,13 @@ def schema_violation_for_raw(folder: str, raw: object) -> GateViolation | None:
                 return _gate(folder, locus, "railLabelMissing")
             if rail_record.get("placement") != "section":
                 return _gate(folder, f"{locus}.placement", "railPlacementInvalid")
+            default_collapsed = rail_record.get("defaultCollapsed")
+            if default_collapsed is not None and not isinstance(default_collapsed, bool):
+                return _gate(
+                    folder,
+                    f"{locus}.defaultCollapsed",
+                    "railDefaultCollapsedInvalid",
+                )
 
         for index, command in enumerate(contributes_record.get("commands", [])):
             locus = f"lens-plugin.json#contributes.commands[{index}]"

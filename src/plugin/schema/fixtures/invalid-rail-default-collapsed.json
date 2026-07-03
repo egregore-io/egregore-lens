@@ -1,0 +1,26 @@
+{
+  "name": "invalid-rail-default-collapsed",
+  "folder": "lens.badrailcollapsed",
+  "valid": false,
+  "expectErrorContains": [
+    "[plugin-gate] lens.badrailcollapsed",
+    "contributes.rail[0].defaultCollapsed",
+    "defaultCollapsed must be a boolean",
+    "Use true or false"
+  ],
+  "raw": {
+    "id": "lens.badrailcollapsed",
+    "name": "Bad rail collapse",
+    "version": "0.1.0",
+    "contributes": {
+      "rail": [
+        {
+          "id": "home",
+          "placement": "section",
+          "label": "Home",
+          "defaultCollapsed": "no"
+        }
+      ]
+    }
+  }
+}

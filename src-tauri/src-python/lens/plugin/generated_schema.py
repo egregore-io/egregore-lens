@@ -18,13 +18,14 @@ KNOWN_CAPABILITIES: frozenset[str] = frozenset(("storage", "events:session", "ev
 PLUGIN_SLOTS = ("main", "left", "right", "bottom")
 PLUGIN_CHROMES = ("main", "inspector", "rail")
 SURFACE_HEADER_INSETS = ("offset", "under")
+SURFACE_PRESENTATIONS = ("chat", "view")
 REGION_CLAIMS = ("shared", "exclusive")
 SIDECAR_RESTART_POLICIES = ("backoff", "never")
 
 TOP_LEVEL_FIELDS = frozenset(("id", "name", "version", "description", "kernel", "contributes", "capabilities", "frontend", "backend", "sidecars", "activation"))
 CONTRIBUTES_FIELDS = frozenset(("surfaces", "rail", "commands", "agentTools", "settings"))
-SURFACE_FIELDS = frozenset(("id", "label", "slot", "chrome", "headerInset", "restorableParams", "listed", "regionClaim", "companionOf"))
-RAIL_FIELDS = frozenset(("id", "placement", "label"))
+SURFACE_FIELDS = frozenset(("id", "label", "slot", "chrome", "headerInset", "presentation", "restorableParams", "listed", "regionClaim", "companionOf"))
+RAIL_FIELDS = frozenset(("id", "placement", "label", "defaultCollapsed"))
 COMMAND_FIELDS = frozenset(("id", "title"))
 AGENT_TOOL_FIELDS = frozenset(("id", "description"))
 BACKEND_PYTHON_FIELDS = frozenset(("kind", "module"))
@@ -88,6 +89,10 @@ GATE_FIXES = {
   "surfaceChromeInvalid": {
     "fix": "Use one of: main, inspector, rail"
   },
+  "surfacePresentationInvalid": {
+    "violation": "presentation must be \"chat\" or \"view\"",
+    "fix": "Use \"presentation\": \"chat\" or \"presentation\": \"view\""
+  },
   "surfaceDuplicateId": {
     "fix": "Contribution ids must be unique within a plugin"
   },
@@ -128,6 +133,10 @@ GATE_FIXES = {
   "railPlacementInvalid": {
     "violation": "must be \"section\"",
     "fix": "Use \"placement\": \"section\""
+  },
+  "railDefaultCollapsedInvalid": {
+    "violation": "defaultCollapsed must be a boolean",
+    "fix": "Use true or false"
   },
   "commandObject": {
     "violation": "command contribution must be an object",
@@ -236,6 +245,7 @@ class SurfaceContribution(_Model):
     header_inset: Literal["offset", "under"] | None = Field(
         default=None, alias="headerInset"
     )
+    presentation: Literal["chat", "view"] | None = None
     region_claim: Literal["shared", "exclusive"] | None = Field(
         default=None, alias="regionClaim"
     )
@@ -250,6 +260,7 @@ class RailContribution(_Model):
     id: str
     placement: Literal["section"] = "section"
     label: str
+    default_collapsed: bool | None = Field(default=None, alias="defaultCollapsed")
 
 
 class CommandContribution(_Model):
@@ -471,6 +482,13 @@ def schema_violation_for_raw(folder: str, raw: object) -> GateViolation | None:
                     "surfaceChromeInvalid",
                     f'chrome "{chrome}" is not valid',
                 )
+            presentation = surface_record.get("presentation")
+            if presentation is not None and presentation not in SURFACE_PRESENTATIONS:
+                return _gate(
+                    folder,
+                    f"{locus}.presentation",
+                    "surfacePresentationInvalid",
+                )
             region_claim = surface_record.get("regionClaim")
             if region_claim is not None and region_claim not in REGION_CLAIMS:
                 return _gate(folder, f"{locus}.regionClaim", "surfaceRegionClaimInvalid")
@@ -502,6 +520,13 @@ def schema_violation_for_raw(folder: str, raw: object) -> GateViolation | None:
                 return _gate(folder, locus, "railLabelMissing")
             if rail_record.get("placement") != "section":
                 return _gate(folder, f"{locus}.placement", "railPlacementInvalid")
+            default_collapsed = rail_record.get("defaultCollapsed")
+            if default_collapsed is not None and not isinstance(default_collapsed, bool):
+                return _gate(
+                    folder,
+                    f"{locus}.defaultCollapsed",
+                    "railDefaultCollapsedInvalid",
+                )
 
         for index, command in enumerate(contributes_record.get("commands", [])):
             locus = f"lens-plugin.json#contributes.commands[{index}]"

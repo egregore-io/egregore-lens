@@ -1,0 +1,28 @@
+{
+  "name": "invalid-surface-presentation",
+  "folder": "lens.badpresentation",
+  "valid": false,
+  "expectErrorContains": [
+    "[plugin-gate] lens.badpresentation",
+    "contributes.surfaces[0].presentation",
+    "presentation must be \"chat\" or \"view\"",
+    "Use \"presentation\": \"chat\" or \"presentation\": \"view\""
+  ],
+  "raw": {
+    "id": "lens.badpresentation",
+    "name": "Bad presentation",
+    "version": "0.1.0",
+    "contributes": {
+      "surfaces": [
+        {
+          "id": "home",
+          "label": "Home",
+          "slot": "main",
+          "chrome": "main",
+          "headerInset": "offset",
+          "presentation": "dashboard"
+        }
+      ]
+    }
+  }
+}

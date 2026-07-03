@@ -1,3 +1,4 @@
+import { ChatMessageItem } from "../rows/ChatMessageItem";
 import { useMemo, useRef, useState } from "react";
 import { AssistantMarkdown } from "./xmlRenderers";
 
@@ -65,9 +66,9 @@ export function ProviderReasoningTurn({
   );
 
   return (
-    <div
+    <ChatMessageItem
+      layout="bubble-start"
       className="lens-chat-turn lens-chat-turn-provider-reasoning lens-render-turn"
-      data-align="start"
     >
       <div className="u-stack u-min-w-0 lens-render-reasoning-open">
         {line}
@@ -79,7 +80,7 @@ export function ProviderReasoningTurn({
           </div>
         ) : null}
       </div>
-    </div>
+    </ChatMessageItem>
   );
 }
 
@@ -102,16 +103,16 @@ export function OpaqueProviderReasoningTurn(_props: {
     [],
   );
   return (
-    <div
+    <ChatMessageItem
+      layout="bubble-start"
       className="lens-chat-turn lens-chat-turn-provider-reasoning-opaque lens-render-turn"
-      data-align="start"
     >
       <div className="lens-render-pill" data-tone="sky-soft">
         <ReasoningGlyph pulse />
         <span className="lens-render-pill-label">{phrase}</span>
         <span className="lens-render-pill-hint">encrypted</span>
       </div>
-    </div>
+    </ChatMessageItem>
   );
 }
 

@@ -20,7 +20,18 @@ export type ChatItemAuthor = {
   sessionChip?: string;
 };
 
-export type ChatMessageItemLayout = "flow" | "bubble-start" | "bubble-end";
+export type ChatMessageItemLayout =
+  | "flow"
+  | "bubble-start"
+  | "bubble-end"
+  | "center";
+
+const LAYOUT_ALIGN: Record<ChatMessageItemLayout, string | undefined> = {
+  flow: undefined,
+  "bubble-start": "start",
+  "bubble-end": "end",
+  center: "center",
+};
 
 export function chatItemAuthorFromMetadata(
   metadata: Record<string, unknown> | undefined,
@@ -95,6 +106,7 @@ export function ChatMessageItem({
   return (
     <div
       className={`lens-chat-item lens-chat-item-${layout} ${className}`.trim()}
+      data-align={LAYOUT_ALIGN[layout]}
       data-testid={dataTestId}
     >
       <ChatItemAuthorLine

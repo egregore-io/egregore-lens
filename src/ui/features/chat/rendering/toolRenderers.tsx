@@ -1,3 +1,4 @@
+import { ChatMessageItem } from "../rows/ChatMessageItem";
 import { AssistantMarkdown } from "./xmlRenderers";
 
 export function UnknownXmlTurn({
@@ -8,13 +9,13 @@ export function UnknownXmlTurn({
   layoutWidth?: number;
 }) {
   return (
-    <div
+    <ChatMessageItem
+      layout="center"
       className="lens-chat-turn lens-chat-turn-unknown-xml lens-render-turn"
-      data-align="center"
     >
       <div className="lens-render-unknown-bubble">
         <AssistantMarkdown content={content} layoutWidth={layoutWidth} />
       </div>
-    </div>
+    </ChatMessageItem>
   );
 }

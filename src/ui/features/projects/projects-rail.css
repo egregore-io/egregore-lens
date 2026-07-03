@@ -101,6 +101,22 @@
     flex-direction: column;
   }
 
+  /* Base-rail sections (Running · Pinned · Projects · Sessions) each scroll in
+     their own bounded body — a flex column where every section header stays
+     put and its body scrolls independently (Earl). */
+  .lens-rail-sections {
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .lens-rail-sections > .lens-rail-section-body {
+    flex: 0 1 auto;
+    min-height: 0;
+    max-height: 40vh;
+    overflow-y: auto;
+    overflow-x: hidden;
+  }
+
   .lens-rail-nav {
     display: flex;
     flex-direction: column;

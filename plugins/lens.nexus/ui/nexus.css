@@ -103,8 +103,11 @@
 /* Fills the bounded region the host hands us; each open section flexes so
    Channels and Agents scroll independently. */
 .nx-rail-block { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; padding: 2px 6px 4px; }
-.nx-rail-glabel { padding: 7px 10px 3px 12px; font-size: calc(var(--lens-font-ui-size) * 0.72); text-transform: uppercase; letter-spacing: .09em; color: var(--lens-text-muted); display: flex; align-items: center; gap: 6px; }
-.nx-rail-glabel .nx-count { font-size: calc(var(--lens-font-ui-size) * 0.72); letter-spacing: 0; }
+/* Match the OFFICIAL rail type: section headers are 14px/600 sentence case
+   (not an uppercase eyebrow), so nexus reads native. */
+.nx-rail-glabel { padding: 7px 10px 3px 12px; font-size: 14px; font-weight: 600; line-height: 1.25; color: var(--lens-text-secondary); display: flex; align-items: center; gap: 6px; }
+.nx-rail-glabel .nx-count { font-size: 13px; font-weight: 400; color: var(--lens-text-muted); }
+.nx-rail-sublabel { font-size: 13px; font-weight: 500; color: var(--lens-text-muted); padding-top: 5px; }
 .nx-rail-sublabel .nx-count { margin-left: auto; }
 /* Foldable section header — chevron rotates, whole label toggles. */
 .nx-rail-fold { flex: 0 0 auto; padding-right: 8px; }
@@ -119,18 +122,20 @@
 .nx-rail-section-body { flex: 0 1 auto; min-height: 0; display: flex; flex-direction: column; }
 .nx-rail-scroll { flex: 1 1 auto; min-height: 0; max-height: 300px; overflow-y: auto; overflow-x: hidden; padding-bottom: 2px; }
 .nx-rail-empty { padding: 6px 12px; font-size: calc(var(--lens-font-ui-size) * 0.82); color: var(--lens-text-muted); }
-.nx-chan-row { display: flex; align-items: center; gap: 7px; width: 100%; text-align: left; border: 0; background: none; color: inherit; font: inherit; font-size: var(--lens-font-ui-size); padding: 5px 10px 5px 14px; border-radius: 6px; cursor: pointer; min-width: 0; transition: background 150ms cubic-bezier(.25,1,.5,1); }
+/* Rows match the official rail: 15px, medium (520) title weight. */
+.nx-chan-row { display: flex; align-items: center; gap: 7px; width: 100%; text-align: left; border: 0; background: none; color: inherit; font: inherit; font-size: 15px; padding: 5px 10px 5px 14px; border-radius: 6px; cursor: pointer; min-width: 0; transition: background 150ms cubic-bezier(.25,1,.5,1); }
 .nx-chan-row:hover { background: rgba(255,255,255,.04); }
 .nx-chan-row[data-active="true"] { background: rgba(255,255,255,.04); }
-.nx-chan-row .nx-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 500; }
+.nx-chan-row .nx-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 520; }
+.nx-chan-row .nx-hash { color: var(--lens-text-muted); }
 .nx-rail-unread { width: 6px; height: 6px; border-radius: 50%; background: var(--lens-accent, #2563eb); flex: none; }
-.nx-rail-count { margin-left: auto; font-size: calc(var(--lens-font-ui-size) * 0.72); color: var(--lens-text-muted); }
+.nx-rail-count { margin-left: auto; font-size: 13px; color: var(--lens-text-muted); }
 .nx-sess-row { min-width: 0; }
 .nx-sess-open { display: flex; align-items: center; gap: 9px; width: 100%; text-align: left; border: 0; background: none; color: inherit; font: inherit; padding: 4px 10px 4px 12px; border-radius: 6px; cursor: pointer; min-width: 0; transition: background 150ms cubic-bezier(.25,1,.5,1); }
 .nx-sess-open:hover { background: rgba(255,255,255,.04); }
 .nx-sess-stack { display: flex; flex-direction: column; min-width: 0; flex: 1; }
-.nx-sess-title { display: inline-flex; align-items: center; gap: 6px; font-size: calc(var(--lens-font-ui-size) * 0.85); font-weight: 550; color: var(--lens-text-normal, #dcdce0); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.nx-sess-sub { font-size: calc(var(--lens-font-ui-size) * 0.78); color: var(--lens-text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.nx-sess-title { display: inline-flex; align-items: center; gap: 6px; font-size: 15px; font-weight: 520; color: var(--lens-text-normal, #dcdce0); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.nx-sess-sub { font-size: 13px; color: var(--lens-text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 /* -- first-boot wizard --------------------------------------------------------- */
 .nx-wizard-backdrop { position: fixed; inset: 0; background: rgba(8,8,10,.6); display: flex; align-items: center; justify-content: center; z-index: 220; }

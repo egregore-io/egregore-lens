@@ -50,7 +50,13 @@ export interface PluginContext {
   surfaces: { bind(id: string, render: SurfaceRender): void };
   rail: { bind(id: string, render: RailRender): void };
   commands: { bind(id: string, run: CommandRun): void };
-  nav: { openSurface(id: string, params?: Params): void };
+  nav: {
+    openSurface(
+      id: string,
+      params?: Params,
+      placement?: { title?: string },
+    ): void;
+  };
   backend: { invoke<T>(verb: string, args?: object): Promise<T> };
   storage: PluginStorage;
   events: {

@@ -129,6 +129,7 @@ export function deriveViewState(input: DeriveViewStateInput): ViewState {
         extensionId: surface.extensionId,
         extensionSurfaceId: surface.extensionSurfaceId,
         params: primitiveParams(surface.params ?? {}, allowed),
+        title: surface.title,
       },
       surfaceIds: mainSurfaceIds,
     };

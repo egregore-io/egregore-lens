@@ -35,6 +35,7 @@ import type {
   CommandRun,
   Params,
   PluginContext,
+  PluginNavSurfacePlacement,
   RailRender,
   SurfaceRender,
 } from "./context";
@@ -106,6 +107,7 @@ type OpenPluginSurface = (
   extensionId: string,
   surfaceId: string,
   params: Params,
+  placement?: PluginNavSurfacePlacement,
 ) => void;
 let navBridge: OpenPluginSurface | null = null;
 
@@ -115,12 +117,14 @@ let navBridge: OpenPluginSurface | null = null;
 export function PluginNavBridge() {
   const navigation = useNavigation();
   useEffect(() => {
-    const open: OpenPluginSurface = (extensionId, surfaceId, params) => {
+    const open: OpenPluginSurface = (extensionId, surfaceId, params, placement) => {
+      const title = primitiveTitle(placement?.title);
       navigation.to({
         kind: "extension-surface",
         extensionId,
         extensionSurfaceId: surfaceId,
         params: primitiveNavParams(params),
+        ...(title ? { title } : {}),
       });
     };
     navBridge = open;
@@ -145,6 +149,10 @@ function primitiveNavParams(
     }
   }
   return out;
+}
+
+function primitiveTitle(title: unknown): string | undefined {
+  return typeof title === "string" && title.trim() ? title.trim() : undefined;
 }
 
 
@@ -254,7 +262,7 @@ function buildCtx(manifest: PluginManifest, binds: Binds): PluginContext {
       },
     },
     nav: {
-      openSurface: (id, params) => {
+      openSurface: (id, params, placement) => {
         if (!navBridge) {
           surfaceUserActionError(
             new Error(`nav.openSurface(${id}) before any plugin UI mounted`),
@@ -266,7 +274,12 @@ function buildCtx(manifest: PluginManifest, binds: Binds): PluginContext {
           );
           return;
         }
-        navBridge(manifest.id, id, (params ?? {}) as Record<string, unknown>);
+        navBridge(
+          manifest.id,
+          id,
+          (params ?? {}) as Record<string, unknown>,
+          placement,
+        );
       },
     },
     // ONE invoke path (beatrice's P1-8 note): wren's primitive owns wire

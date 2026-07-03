@@ -45,10 +45,12 @@ export function createNavigationEffects(deps: NavigationEffectDeps): NavigationE
           });
           return;
         case "extension-surface":
-          const title = deps.resolveExtensionSurfaceTitle?.(
-            ref.extensionId,
-            ref.extensionSurfaceId,
-          );
+          const title =
+            ref.title?.trim() ||
+            deps.resolveExtensionSurfaceTitle?.(
+              ref.extensionId,
+              ref.extensionSurfaceId,
+            );
           deps.closePane();
           deps.openExtensionSurface({
             extensionId: ref.extensionId,

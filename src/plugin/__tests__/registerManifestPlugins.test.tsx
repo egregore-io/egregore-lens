@@ -415,15 +415,24 @@ describe("plugin ctx.nav", () => {
     ];
     const navPlugin: LensPlugin = {
       activate(ctx) {
+        const openSurface = ctx.nav.openSurface as (
+          id: string,
+          params?: Record<string, unknown>,
+          placement?: { title?: string },
+        ) => void;
         ctx.surfaces.bind("home", () => (
           <div>
             <button
               type="button"
               onClick={() =>
-                ctx.nav.openSurface("conversation", {
-                  mode: "thread",
-                  target: "core-leads",
-                })
+                openSurface(
+                  "conversation",
+                  {
+                    mode: "thread",
+                    target: "core-leads",
+                  },
+                  { title: "# core-leads" },
+                )
               }
             >
               Open thread
@@ -431,10 +440,14 @@ describe("plugin ctx.nav", () => {
             <button
               type="button"
               onClick={() =>
-                ctx.nav.openSurface("conversation", {
-                  mode: "session",
-                  target: "hugo",
-                })
+                openSurface(
+                  "conversation",
+                  {
+                    mode: "session",
+                    target: "hugo",
+                  },
+                  { title: "hugo" },
+                )
               }
             >
               Open session
@@ -491,6 +504,7 @@ describe("plugin ctx.nav", () => {
         target: "core-leads",
       }),
     );
+    expect(activeMainSurface()?.title).toBe("# core-leads");
 
     fireEvent.click(screen.getByText("Open session"));
     await waitFor(() =>
@@ -499,6 +513,7 @@ describe("plugin ctx.nav", () => {
         target: "hugo",
       }),
     );
+    expect(activeMainSurface()?.title).toBe("hugo");
 
     expect(current().navigation.canGoBack).toBe(true);
     current().navigation.back();
@@ -508,6 +523,7 @@ describe("plugin ctx.nav", () => {
         target: "core-leads",
       }),
     );
+    expect(activeMainSurface()?.title).toBe("# core-leads");
   });
 });
 

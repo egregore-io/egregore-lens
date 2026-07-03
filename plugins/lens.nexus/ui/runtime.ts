@@ -41,7 +41,9 @@ export class NexusUi {
   // -- navigation (canonical only) ----------------------------------------
   openConversation(mode: ConversationMode, target: string | undefined): void {
     if (!target) return;
-    this.ctx.nav.openSurface("nexus-conversation", { mode, target });
+    this.ctx.nav.openSurface("nexus-conversation", { mode, target }, {
+      title: mode === "thread" ? `# ${target}` : target,
+    });
   }
 
   // -- identity (first-boot wizard seam) ------------------------------------

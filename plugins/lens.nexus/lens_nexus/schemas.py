@@ -110,3 +110,37 @@ class NexusSearchResult(_Camel):
     still registry-level in the parked snapshot."""
 
     hits: list[dict]
+
+
+class NexusRegisterArgs(_Camel):
+    name: str
+
+
+class NexusPostArgs(_Camel):
+    thread: str
+    message: str
+
+
+class NexusPromptArgs(_Camel):
+    name: str
+    message: str
+
+
+class NexusOkResult(_Camel):
+    ok: bool = True
+
+
+class NexusObserveArgs(_Camel):
+    name: str
+
+
+class NexusObserveEvent(_Camel):
+    role: str                     # "operator" | "agent"
+    from_: str | None = Field(default=None, alias="from")
+    when: int
+    text: str
+
+
+class NexusObserveTailResult(_Camel):
+    events: list[NexusObserveEvent]
+    live: bool

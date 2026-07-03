@@ -22,11 +22,19 @@ from typing import TYPE_CHECKING, Any
 import httpx
 
 from lens.plugin import BackendHost, PluginCommandError
+from lens_nexus.observe import ObserveRegistry
 from lens_nexus.schemas import (
     NexusAgent,
     NexusAgentArgs,
     NexusEmptyArgs,
     NexusHistoryArgs,
+    NexusObserveArgs,
+    NexusObserveEvent,
+    NexusObserveTailResult,
+    NexusOkResult,
+    NexusPostArgs,
+    NexusPromptArgs,
+    NexusRegisterArgs,
     NexusHistoryEntry,
     NexusHistoryResult,
     NexusMember,
@@ -59,6 +67,7 @@ def _legacy_config_path() -> Path:
 class NexusBackend:
     def __init__(self, host: BackendHost):
         self._host = host
+        self._observers = ObserveRegistry()
 
     # -- config ---------------------------------------------------------------
     def _config(self) -> dict[str, Any]:
@@ -204,6 +213,99 @@ class NexusBackend:
         return NexusSearchResult(hits=list(rows))
 
 
+    # -- writes (P2): the gateway network MCP + session prompt + identity ------
+    async def _post_json(self, path: str, payload: dict[str, Any]) -> Any:
+        client, url = self._client()
+        try:
+            async with client:
+                response = await client.post(path, json=payload)
+        except httpx.HTTPError as err:
+            raise PluginCommandError(
+                f"nexus gateway unreachable at {url}: {err}", kind="upstream"
+            ) from err
+        if response.status_code >= 400:
+            raise PluginCommandError(
+                f"nexus gateway {response.status_code} on {path}:"
+                f" {response.text[:200]}",
+                kind="upstream",
+            )
+        return response.json() if response.content else {}
+
+    async def _mcp_call(self, tool: str, arguments: dict[str, Any]) -> Any:
+        """Write path (hugo's seam): the authed gateway network MCP —
+        POST /api/mcp, JSON-RPC tools/call. Exact framing re-verified against
+        the live gateway when it deploys; regression-tested against this
+        shape meanwhile."""
+        payload = {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": tool, "arguments": arguments},
+        }
+        result = await self._post_json("/api/mcp", payload)
+        if isinstance(result, dict) and result.get("error"):
+            raise PluginCommandError(
+                f"nexus mcp {tool}: {result['error']}", kind="upstream"
+            )
+        return result
+
+    async def register(
+        self, body: NexusRegisterArgs, app_handle: "AppHandle"
+    ) -> NexusOkResult:
+        """First-boot identity: POST /api/v1/register (identity.register on
+        the command spine).  wire: nexus.register"""
+        await self._post_json("/api/v1/register", {"name": body.name})
+        return NexusOkResult()
+
+    async def post(
+        self, body: NexusPostArgs, app_handle: "AppHandle"
+    ) -> NexusOkResult:
+        """Post to a thread as the operator (MCP `post`).  wire: nexus.post"""
+        await self._mcp_call(
+            "post", {"thread": body.thread, "message": body.message}
+        )
+        return NexusOkResult()
+
+    async def prompt(
+        self, body: NexusPromptArgs, app_handle: "AppHandle"
+    ) -> NexusOkResult:
+        """Inject a turn into an agent session (webui Lane B:
+        POST /api/conversation/prompt).  wire: nexus.prompt"""
+        await self._post_json(
+            "/api/conversation/prompt",
+            {"name": body.name, "message": body.message},
+        )
+        return NexusOkResult()
+
+    # -- observe (live, never poll) ---------------------------------------------
+    async def observe_tail(
+        self, body: NexusObserveArgs, app_handle: "AppHandle"
+    ) -> NexusObserveTailResult:
+        """Tail the AG-UI observe buffer for a session/thread; starts the
+        stream reader on first call.  wire: nexus.observe_tail"""
+        cfg = self._config()
+        url = cfg.get("gateway_url")
+        if not url:
+            raise PluginCommandError(
+                "nexus gateway not configured", kind="config"
+            )
+        headers = {}
+        if cfg.get("bearer"):
+            headers["Authorization"] = f"Bearer {cfg['bearer']}"
+        reader = self._observers.ensure(url, headers, body.name)
+        return NexusObserveTailResult(
+            events=[NexusObserveEvent.model_validate(e) for e in reader.tail()],
+            live=reader.live,
+        )
+
+    async def observe_stop(
+        self, body: NexusObserveArgs, app_handle: "AppHandle"
+    ) -> NexusOkResult:
+        """Stop observing a target.  wire: nexus.observe_stop"""
+        self._observers.stop(body.name)
+        return NexusOkResult()
+
+
 def register(host: BackendHost) -> None:
     backend = NexusBackend(host)
     host.command(backend.status)
@@ -214,3 +316,8 @@ def register(host: BackendHost) -> None:
     host.command(backend.agent_runtimes)
     host.command(backend.runtimes)
     host.command(backend.search)
+    host.command(backend.register)
+    host.command(backend.post)
+    host.command(backend.prompt)
+    host.command(backend.observe_tail)
+    host.command(backend.observe_stop)

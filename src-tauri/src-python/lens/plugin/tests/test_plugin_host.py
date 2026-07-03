@@ -229,3 +229,105 @@ def test_gate_rejects_loose_sidecar_shapes(tmp_path):
     })
     with pytest.raises(PluginGateError):
         load_manifest(plugin_dir)
+
+
+# -- nexus P2 writes + observe (through the loader-registered wires) -----------
+
+def _nexus_env(monkeypatch, tmp_path):
+    monkeypatch.setenv("LENS_DATA_HOME", str(tmp_path / "data"))
+    monkeypatch.setenv("LENS_NEXUS_GATEWAY_URL", "http://gateway.test")
+    load_bundled_plugins(REPO_PLUGINS)
+    import lens_nexus.backend as backend_module
+    return backend_module
+
+
+def test_nexus_post_uses_the_gateway_mcp(monkeypatch, tmp_path):
+    backend_module = _nexus_env(monkeypatch, tmp_path)
+    seen = {}
+
+    def handler(request):
+        seen["path"] = request.url.path
+        seen["body"] = json.loads(request.content)
+        return httpx.Response(200, json={"ok": True})
+
+    real_client = httpx.AsyncClient
+
+    def factory(**kwargs):
+        kwargs["transport"] = httpx.MockTransport(handler)
+        return real_client(**kwargs)
+
+    monkeypatch.setattr(backend_module.httpx, "AsyncClient", factory)
+    result = asyncio.new_event_loop().run_until_complete(
+        dispatch("nexus.post", {"thread": "core-leads", "message": "hi"}, object())
+    )
+    assert result.model_dump()["ok"] is True
+    assert seen["path"] == "/api/mcp"
+    assert seen["body"]["method"] == "tools/call"
+    assert seen["body"]["params"] == {
+        "name": "post",
+        "arguments": {"thread": "core-leads", "message": "hi"},
+    }
+
+
+def test_nexus_register_posts_identity(monkeypatch, tmp_path):
+    backend_module = _nexus_env(monkeypatch, tmp_path)
+    seen = {}
+
+    def handler(request):
+        seen["path"] = request.url.path
+        seen["body"] = json.loads(request.content)
+        return httpx.Response(200, json={})
+
+    real_client = httpx.AsyncClient
+
+    def factory(**kwargs):
+        kwargs["transport"] = httpx.MockTransport(handler)
+        return real_client(**kwargs)
+
+    monkeypatch.setattr(backend_module.httpx, "AsyncClient", factory)
+    asyncio.new_event_loop().run_until_complete(
+        dispatch("nexus.register", {"name": "Earl Tan"}, object())
+    )
+    assert seen["path"] == "/api/v1/register"
+    assert seen["body"] == {"name": "Earl Tan"}
+
+
+def test_observe_tail_buffers_sse_events(monkeypatch, tmp_path):
+    import time as time_module
+
+    backend_module = _nexus_env(monkeypatch, tmp_path)
+    import lens_nexus.observe as observe_module
+
+    sse = (
+        'data: {"type": "response.output_text.delta", "delta": "hello", "when": 5}\n'
+        'data: {"type": "session.input", "text": "status?", "when": 4}\n'
+    )
+
+    def handler(request):
+        assert request.url.path == "/api/agui/observe"
+        assert request.url.params["session"] == "liv"
+        return httpx.Response(200, text=sse)
+
+    real_sync = httpx.Client
+
+    def sync_factory(**kwargs):
+        kwargs["transport"] = httpx.MockTransport(handler)
+        return real_sync(**kwargs)
+
+    monkeypatch.setattr(observe_module.httpx, "Client", sync_factory)
+    loop = asyncio.new_event_loop()
+    result = None
+    for _ in range(40):  # reader thread needs a beat to consume the stream
+        result = loop.run_until_complete(
+            dispatch("nexus.observe_tail", {"name": "liv"}, object())
+        )
+        if result.model_dump()["events"]:
+            break
+        time_module.sleep(0.05)
+    events = result.model_dump(by_alias=True)["events"]
+    assert {e["text"] for e in events} == {"hello", "status?"}
+    roles = {e["text"]: e["role"] for e in events}
+    assert roles["status?"] == "operator" and roles["hello"] == "agent"
+    loop.run_until_complete(
+        dispatch("nexus.observe_stop", {"name": "liv"}, object())
+    )

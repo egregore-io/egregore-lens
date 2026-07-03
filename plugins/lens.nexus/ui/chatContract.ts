@@ -107,8 +107,22 @@ export function buildNexusChatContract(options: {
         activeSessionMeta: null,
       },
     },
-    addOns: createUnavailableChatAddOns(
-      "nexus conversations carry no session add-ons",
-    ),
+    addOns: {
+      ...createUnavailableChatAddOns(
+        "nexus conversations carry no session add-ons",
+      ),
+      // The identity/mode chip renders IN the house composer (addOns.custom
+      // — liv's ruling; the composer accessory slot displays it).
+      custom: [
+        {
+          id: "nexus-identity",
+          label:
+            options.mode === "session"
+              ? `as ${options.operatorName} · operator · injects a turn`
+              : `posting as ${options.operatorName} · operator`,
+          capability: { available: true },
+        },
+      ],
+    },
   });
 }

@@ -91,6 +91,21 @@ export function LensChatInput({ viewModel }: { viewModel: LensChatViewModel }) {
         }}
         type="file"
       />
+      {viewModel.customAddOns?.some((addOn) => addOn.capability.available) ? (
+        <div className="lens-copilot__accessories">
+          {(viewModel.customAddOns ?? [])
+            .filter((addOn) => addOn.capability.available)
+            .map((addOn) => (
+              <span
+                key={addOn.id}
+                className="lens-copilot__accessory-chip"
+                data-addon={addOn.id}
+              >
+                {addOn.label}
+              </span>
+            ))}
+        </div>
+      ) : null}
       <button
         aria-label="Add content"
         className="lens-copilot__attach"

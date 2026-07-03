@@ -8,7 +8,6 @@ import { LensChatHistory } from "@/ui/features/chat/lens-copilot/LensChatHistory
 import type { SurfaceRenderProps } from "../plugin-api";
 import type { NexusUi } from "../runtime";
 import { buildNexusChatContract, type NexusConversationRow } from "../chatContract";
-import { HarnessBadge } from "../shared";
 
 export function makeConversation(ui: NexusUi) {
   return function NexusConversation({ params }: SurfaceRenderProps) {
@@ -84,11 +83,6 @@ export function makeConversation(ui: NexusUi) {
               project · {ui.projectForThread(target) ?? "global"}
             </span>
           )}
-          <span className="nx-identity">
-            {mode === "session" ? "as" : "posting as"} <b>{operator}</b>
-            <HarnessBadge kind="human" />
-            {mode === "session" ? "operator · injects a turn" : "operator"}
-          </span>
           <span className="nx-thread-actions">
             {mode === "thread" ? (
               <button type="button" className="nx-ghostbtn" title="Add agent to thread">

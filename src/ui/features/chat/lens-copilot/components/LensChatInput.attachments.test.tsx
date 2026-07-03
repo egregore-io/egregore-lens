@@ -56,6 +56,7 @@ function viewModel(overrides: Partial<LensChatViewModel> = {}): LensChatViewMode
   return {
     activeProvider: "opencode:claude-haiku-4-5",
     bootError: null,
+  customAddOns: [],
     canRewind: true,
     chatId: "chat-1",
     draft: "",

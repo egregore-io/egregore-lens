@@ -20,6 +20,8 @@ export type LensChatViewModel = {
   messages: ChatContract["core"]["transcript"]["messages"];
   mode?: ChatInput["mode"];
   placeholder?: string;
+  /** Surface-specific composer affordances (contract addOns.custom). */
+  customAddOns?: ChatContract["addOns"]["custom"];
   ready: boolean;
   readonly: boolean;
   readonlyBranchView: ReadonlyBranchView | null;
@@ -65,6 +67,7 @@ export function chatContractToViewModel(
     messages: contract.core.transcript.messages,
     mode: contract.core.composer.mode,
     placeholder: contract.core.composer.placeholder,
+    customAddOns: contract.addOns.custom,
     ready: contract.core.lifecycle.ready,
     readonly: contract.core.composer.readonly,
     readonlyBranchView: contract.addOns.auxiliaries.available

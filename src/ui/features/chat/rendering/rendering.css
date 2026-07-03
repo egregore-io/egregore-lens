@@ -131,7 +131,7 @@
     list-style-type: none;
     padding: var(--lens-space-2) var(--lens-space-3);
     /* lens-style-allow: 11px micro-label, no Lens token between micro (10px) and xs (12px) */
-    font-size: 11px;
+    font-size: calc(var(--lens-text-xs) * 0.9);
     font-weight: 500;
     text-transform: uppercase;
     letter-spacing: 0.025em;
@@ -257,7 +257,7 @@
   .lens-render-tag {
     font-family: var(--lens-font-code);
     /* lens-style-allow: 11px micro-label, no Lens token between micro (10px) and xs (12px) */
-    font-size: 11px;
+    font-size: calc(var(--lens-text-xs) * 0.9);
     color: color-mix(in srgb, var(--lens-render-amber-200) 65%, transparent);
   }
 
@@ -338,7 +338,7 @@
   .lens-render-xml-name {
     font-family: var(--lens-font-code);
     /* lens-style-allow: 11px micro-label, no Lens token between micro (10px) and xs (12px) */
-    font-size: 11px;
+    font-size: calc(var(--lens-text-xs) * 0.9);
     font-weight: 500;
   }
 
@@ -538,7 +538,7 @@
   .lens-render-ingress-title {
     margin-bottom: var(--lens-space-2);
     /* lens-style-allow: 11px micro-label, no Lens token between micro (10px) and xs (12px) */
-    font-size: 11px;
+    font-size: calc(var(--lens-text-xs) * 0.9);
     font-weight: 500;
     text-transform: uppercase;
     letter-spacing: 0.025em;
@@ -648,7 +648,7 @@
   gap: 8px;
 }
 .lens-channel-message-when {
-  font-size: 10.5px;
-  color: var(--lens-text-muted, #8f8f8f);
+  font-size: calc(var(--lens-text-xs) * 0.85);
+  color: var(--lens-text-muted, var(--lens-text-muted));
 }
 .lens-channel-message-body { line-height: 1.6; }

@@ -8,6 +8,8 @@ import {
   type RegionExitPorts,
 } from "@/ui/workbench/contracts";
 import { requestWorkbenchViewDeactivation } from "@/ui/workbench/routing";
+import { getExtensionSurface } from "@/stores/extensions";
+import type { SurfaceInstance } from "@/ui/workbench/protocol/tiling";
 import { ProjectsRailSections } from "./rail/ProjectsRailSections";
 import { useProjectsRailModel } from "./rail/useProjectsRailModel";
 import {
@@ -35,6 +37,22 @@ export function shouldShowBaseRailNav(
   return !activeRailSlot && !activeProjectRailScope;
 }
 
+/** A surface presents as a primary chat (presentation contract) when either the
+ * materialized instance declares it, or its extension-surface contribution does.
+ * Reading the contribution covers open paths that don't thread presentation onto
+ * the instance (e.g. paneActivation's tab open). */
+function surfacePresentsAsChat(surface: SurfaceInstance): boolean {
+  if (surface.presentation === "chat") return true;
+  if (surface.extensionId && surface.extensionSurfaceId) {
+    const match = getExtensionSurface(
+      surface.extensionId,
+      surface.extensionSurfaceId,
+    );
+    if (match?.surface.presentation === "chat") return true;
+  }
+  return false;
+}
+
 export function resolveRailExitAction(
   railContract: PaneContributionRenderProps["railContract"] | undefined,
   layout: RailExitLayoutPort,
@@ -54,8 +72,10 @@ export function resolveRailExitAction(
   if (!activeMainSurface || activeMainSurface.kind === "chat") return undefined;
   // A surface that declares itself a chat projection (presentation contract) is
   // treated like a native chat: no "Back to chat" exit — you're already in a
-  // conversation (e.g. a nexus session lane). The plugin owns this declaration.
-  if (activeMainSurface.presentation === "chat") return undefined;
+  // conversation (e.g. a nexus session lane). The plugin owns this declaration;
+  // read it from the instance, else from the surface contribution (open paths
+  // that don't thread it onto the instance still honor the contract).
+  if (surfacePresentsAsChat(activeMainSurface)) return undefined;
   if (activeMainSurface.closePolicy === "locked") return undefined;
   if (activeMainSurface.exit) {
     return resolveRegionExit(activeMainSurface.exit, ports);

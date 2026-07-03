@@ -22,6 +22,7 @@ import {
 import { appPageViewRef } from "@/stores/workbench/navigation/appPageViewRef";
 import { appPageFromContributionId } from "@/ui/workbench/chrome/header/appPage";
 import { Input } from "@/ui/design/primitives";
+import { ModalDialog } from "@/ui/design/patterns";
 import type { OverlayRenderProps } from "@/ui/workbench/overlays/overlayRegistry";
 
 type PaletteCommand = {
@@ -193,12 +194,11 @@ export function CommandPalette({ close }: OverlayRenderProps<"command-palette">)
   );
 
   return (
-    <section
-      data-testid="palette-overlay"
-      role="dialog"
-      aria-modal="true"
-      aria-label="Command palette"
-      className="lens-modal-panel lens-shell-palette"
+    <ModalDialog
+      overlay={false}
+      ariaLabel="Command palette"
+      panelClassName="lens-shell-palette"
+      panelProps={{ "data-testid": "palette-overlay" }}
     >
         <div className="u-row u-gap-2 lens-shell-palette-head">
           <Search className="lens-shell-palette-search-icon u-shrink-0" />
@@ -257,6 +257,6 @@ export function CommandPalette({ close }: OverlayRenderProps<"command-palette">)
             ))
           )}
         </div>
-    </section>
+    </ModalDialog>
   );
 }

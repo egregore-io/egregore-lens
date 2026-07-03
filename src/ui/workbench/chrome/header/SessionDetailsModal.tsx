@@ -9,6 +9,7 @@ import {
   Button,
   IconButton,
 } from "@/ui/design/primitives";
+import { ModalDialog } from "@/ui/design/patterns";
 import type { SessionDetailsResult } from "@/ports";
 import { useSessionChromePort } from "@/stores/session/sessionChrome";
 import type { OverlayRenderProps } from "@/ui/workbench/overlays/overlayRegistry";
@@ -104,15 +105,11 @@ export function SessionDetailsModal({ overlayRef, close }: OverlayRenderProps<"s
     : [];
 
   return (
-    <div
-      aria-labelledby="session-details-title"
-      aria-modal="true"
-      className="lens-modal-overlay lens-header-session-overlay"
-      role="dialog"
-    >
-      <div
-        className="lens-modal-panel lens-header-session-panel"
-      >
+    <ModalDialog
+      titleId="session-details-title"
+      overlayClassName="lens-header-session-overlay"
+      panelClassName="lens-header-session-panel"
+      header={
         <div className="u-row u-shrink-0 u-gap-3 lens-header-session-head">
           <h2 id="session-details-title" className="lens-header-session-title">
             Session details
@@ -128,7 +125,20 @@ export function SessionDetailsModal({ overlayRef, close }: OverlayRenderProps<"s
             <X className="lens-shell-glyph-md" />
           </IconButton>
         </div>
-
+      }
+      footerClassName="lens-header-session-footer u-shrink-0"
+      footer={
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          className="lens-header-session-close"
+          onClick={close}
+        >
+          Close
+        </Button>
+      }
+    >
         <div className="lens-header-session-summary u-shrink-0">
           <SessionDetailRow
             label="Session ID"
@@ -192,19 +202,7 @@ export function SessionDetailsModal({ overlayRef, close }: OverlayRenderProps<"s
           )}
         </div>
 
-        <div className="lens-header-session-footer u-shrink-0">
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            className="lens-header-session-close"
-            onClick={close}
-          >
-            Close
-          </Button>
-        </div>
-      </div>
-    </div>
+    </ModalDialog>
   );
 }
 

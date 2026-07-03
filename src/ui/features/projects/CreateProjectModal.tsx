@@ -1,6 +1,7 @@
 import { useMemo, useRef, useState } from "react";
-import { Folder, FolderPlus, Loader2, Plus, Trash2, X } from "lucide-react";
+import { Folder, FolderPlus, Loader2, Plus, Trash2 } from "lucide-react";
 import { Button, IconButton, Input, Textarea } from "@/ui/design/primitives";
+import { ModalDialog } from "@/ui/design/patterns";
 import { useSessionArchivePort } from "@/stores/session/sessionArchive";
 import { useWindowPort } from "@/stores/workbench/windows";
 import type { OverlayRenderProps } from "@/ui/workbench/overlays/overlayRegistry";
@@ -66,17 +67,59 @@ export function CreateProjectModal({ close }: OverlayRenderProps<"create-project
     window.dispatchEvent(new CustomEvent("lens:sessions-refresh"));
   };
 
+  const footer = (
+    <>
+      <span className="lens-create-project-note">
+        {folderPaths.length
+          ? `${folderPaths.length} folder${folderPaths.length === 1 ? "" : "s"} will be linked`
+          : "Folders can be added later"}
+      </span>
+      <div className="u-row u-gap-3">
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          className="lens-create-project-cancel"
+          disabled={submitting}
+          onClick={() => close()}
+        >
+          Cancel
+        </Button>
+        <Button
+          type="submit"
+          variant="secondary"
+          size="sm"
+          className="lens-create-project-submit"
+          disabled={submitting || !name.trim()}
+        >
+          {submitting ? (
+            <Loader2 className="lens-create-project-icon-sm lens-projects-spin" />
+          ) : (
+            <FolderPlus className="lens-create-project-icon-sm" />
+          )}
+          Create
+        </Button>
+      </div>
+    </>
+  );
+
   return (
-    <div
-      className="lens-modal-overlay lens-create-project-overlay"
-      role="presentation"
-    >
-      <form
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="create-project-title"
-        className="lens-modal-panel lens-create-project-modal"
-        onSubmit={async (event) => {
+    <ModalDialog
+      overlayClassName="lens-create-project-overlay"
+      panelClassName="lens-create-project-modal"
+      title="Create project"
+      titleId="create-project-title"
+      titlebarClassName="lens-create-project-titlebar"
+      titleClassName="lens-create-project-title"
+      bodyClassName="lens-create-project-body"
+      footerClassName="lens-create-project-footer u-row u-gap-3"
+      footer={footer}
+      onClose={close}
+      closeDisabled={submitting}
+      closeButtonClassName="lens-create-project-close"
+      closeIconClassName="lens-create-project-icon"
+      formProps={{
+        onSubmit: async (event) => {
           event.preventDefault();
           setError(null);
           try {
@@ -91,30 +134,9 @@ export function CreateProjectModal({ close }: OverlayRenderProps<"create-project
           } finally {
             setSubmitting(false);
           }
-        }}
-      >
-        <div className="lens-modal-titlebar lens-create-project-titlebar">
-          <div className="u-min-w-0">
-            <h2
-              id="create-project-title"
-              className="lens-create-project-title"
-            >
-              Create project
-            </h2>
-          </div>
-          <IconButton
-            variant="ghost"
-            size="icon-sm"
-            className="lens-create-project-close"
-            disabled={submitting}
-            onClick={() => close()}
-            aria-label="Close"
-          >
-            <X className="lens-create-project-icon" />
-          </IconButton>
-        </div>
-
-        <div className="lens-create-project-body">
+        },
+      }}
+    >
           <div className="lens-create-project-stack">
             <section className="lens-create-project-section">
               <label className="lens-create-project-field">
@@ -310,42 +332,6 @@ export function CreateProjectModal({ close }: OverlayRenderProps<"create-project
               </div>
             )}
           </div>
-        </div>
-
-        <div className="lens-create-project-footer u-row u-gap-3">
-          <span className="lens-create-project-note">
-            {folderPaths.length
-              ? `${folderPaths.length} folder${folderPaths.length === 1 ? "" : "s"} will be linked`
-              : "Folders can be added later"}
-          </span>
-          <div className="u-row u-gap-3">
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              className="lens-create-project-cancel"
-              disabled={submitting}
-              onClick={() => close()}
-            >
-              Cancel
-            </Button>
-            <Button
-              type="submit"
-              variant="secondary"
-              size="sm"
-              className="lens-create-project-submit"
-              disabled={submitting || !name.trim()}
-            >
-              {submitting ? (
-                <Loader2 className="lens-create-project-icon-sm lens-projects-spin" />
-              ) : (
-                <FolderPlus className="lens-create-project-icon-sm" />
-              )}
-              Create
-            </Button>
-          </div>
-        </div>
-      </form>
-    </div>
+    </ModalDialog>
   );
 }

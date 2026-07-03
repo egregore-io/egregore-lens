@@ -16,7 +16,7 @@ import {
   Plus,
   X,
 } from "lucide-react";
-import { PanelSurface } from "@/ui/design/patterns";
+import { ModalDialog, PanelSurface } from "@/ui/design/patterns";
 import {
   Button,
   IconButton,
@@ -291,19 +291,13 @@ function AddTaskModal({
   if (typeof document === "undefined") return null;
 
   return createPortal(
-    <div
-      className="lens-modal-overlay lens-scaffold-task-modal-overlay"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget && !busy) onClose();
-      }}
-    >
-      <form
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="add-task-title"
-        onSubmit={onSubmit}
-        className="lens-modal-panel lens-scaffold-task-modal-panel"
-      >
+    <ModalDialog
+      titleId="add-task-title"
+      overlayClassName="lens-scaffold-task-modal-overlay"
+      panelClassName="lens-scaffold-task-modal-panel"
+      bodyClassName="lens-scaffold-task-modal-body"
+      footerClassName="lens-scaffold-task-modal-footer"
+      header={
         <div className="lens-modal-titlebar lens-scaffold-task-modal-titlebar">
           <h3
             id="add-task-title"
@@ -312,28 +306,9 @@ function AddTaskModal({
             Task details
           </h3>
         </div>
-
-        <div className="lens-scaffold-task-modal-body">
-          <label
-            htmlFor="new-task-input"
-            className="lens-scaffold-task-modal-label"
-          >
-            Task
-          </label>
-          <Textarea
-            id="new-task-input"
-            ref={inputRef}
-            value={draft}
-            onChange={(event) => onDraftChange(event.target.value)}
-            disabled={busy}
-            placeholder="Describe the next concrete thing to do"
-            className="lens-scaffold-task-modal-textarea"
-            autoComplete="off"
-            spellCheck={false}
-          />
-        </div>
-
-        <div className="lens-scaffold-task-modal-footer">
+      }
+      footer={
+        <>
           <Button
             type="button"
             onClick={onClose}
@@ -354,9 +329,30 @@ function AddTaskModal({
             {busy ? <Loader2 className="lens-scaffold-spin" /> : <Plus className="lens-scaffold-glyph-xs" />}
             <span>{busy ? "Adding" : "Add"}</span>
           </Button>
-        </div>
-      </form>
-    </div>,
+        </>
+      }
+      closeOnOverlayMouseDown
+      onClose={busy ? undefined : onClose}
+      formProps={{ onSubmit }}
+    >
+      <label
+        htmlFor="new-task-input"
+        className="lens-scaffold-task-modal-label"
+      >
+        Task
+      </label>
+      <Textarea
+        id="new-task-input"
+        ref={inputRef}
+        value={draft}
+        onChange={(event) => onDraftChange(event.target.value)}
+        disabled={busy}
+        placeholder="Describe the next concrete thing to do"
+        className="lens-scaffold-task-modal-textarea"
+        autoComplete="off"
+        spellCheck={false}
+      />
+    </ModalDialog>,
     document.body,
   );
 }

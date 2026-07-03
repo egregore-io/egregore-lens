@@ -118,11 +118,15 @@ export function resolveExtensionRailSlot(
     return null;
   }
 
-  const match = railContributions.find(
-    ({ extension, rail }) =>
-      extension.id === activePane.extensionId &&
-      rail.surfaceId === activePane.surfaceId,
+  const forExtension = railContributions.filter(
+    ({ extension }) => extension.id === activePane.extensionId,
   );
+  // Exact surface match wins; a SINGLE-rail extension's section follows the
+  // whole extension (nexus: channels/agents stay while a conversation is
+  // active). Multi-rail extensions keep strict per-surface matching.
+  const match =
+    forExtension.find(({ rail }) => rail.surfaceId === activePane.surfaceId) ??
+    (forExtension.length === 1 ? forExtension[0] : undefined);
   if (!match) return null;
 
   const ExtensionRailRender = match.rail.Render;

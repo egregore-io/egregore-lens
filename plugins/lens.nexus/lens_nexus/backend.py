@@ -16,7 +16,6 @@ from __future__ import annotations
 import json
 import logging
 import os
-import threading
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -396,26 +395,50 @@ class NexusBackend:
         if cfg.get("bearer"):
             headers["Authorization"] = f"Bearer {cfg['bearer']}"
         cookie = self._host.storage.get("humanCookie")
-        if cookie:
-            headers["Cookie"] = f"nexus_human={cookie}"
+        # FAIL LOUD: injecting a turn requires a human Principal. Without a
+        # stored login cookie the gateway rejects the inject — but as
+        # fire-and-forget that failure was invisible, so the operator saw
+        # "nothing happened". Surface it up front instead.
+        if not cookie:
+            raise PluginCommandError(
+                "Sign in to message agents — no human identity is stored. "
+                "Complete the Nexus sign-in, then try again.",
+                kind="user",
+            )
+        headers["Cookie"] = f"nexus_human={cookie}"
         payload = {"name": body.name, "text": body.message}
 
-        def _inject() -> None:
-            try:
-                with httpx.Client(base_url=url, headers=headers,
-                                  timeout=httpx.Timeout(10.0, read=45.0)) as c:
-                    resp = c.post("/api/conversation/prompt", json=payload)
-                    if resp.status_code >= 400:
-                        logger.error(
-                            "nexus prompt-inject %s: %s",
-                            resp.status_code, resp.text[:200],
-                        )
-            except httpx.HTTPError as err:
-                logger.error("nexus prompt-inject failed: %s", err)
-
-        threading.Thread(
-            target=_inject, daemon=True, name=f"nexus-prompt:{body.name}"
-        ).start()
+        # Send the FIRST leg synchronously with a short read window: auth /
+        # membership rejections (4xx) come back fast (before the ~30s turn), so
+        # we can surface them loudly. If the turn is genuinely running (read
+        # times out), that's success — the reply arrives on the observe tail.
+        try:
+            with httpx.Client(
+                base_url=url, headers=headers,
+                timeout=httpx.Timeout(10.0, read=6.0),
+            ) as c:
+                resp = c.post("/api/conversation/prompt", json=payload)
+            if 400 <= resp.status_code < 500:
+                raise PluginCommandError(
+                    f"Nexus rejected the message ({resp.status_code}): "
+                    f"{resp.text[:160]}",
+                    kind="user",
+                )
+            if resp.status_code >= 500:
+                raise PluginCommandError(
+                    f"Nexus gateway error ({resp.status_code}) delivering the "
+                    "message.",
+                    kind="upstream",
+                )
+        except httpx.ReadTimeout:
+            # Expected: the agent's turn is running server-side; the reply
+            # streams back on the observe tail. This is the success path.
+            pass
+        except httpx.HTTPError as err:
+            raise PluginCommandError(
+                f"Nexus gateway unreachable delivering the message: {err}",
+                kind="upstream",
+            ) from err
         return NexusOkResult()
 
     # -- observe (live, never poll) ---------------------------------------------

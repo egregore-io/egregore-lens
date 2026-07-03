@@ -892,3 +892,12 @@
 .lens-aux-lane-text {
   font-size: var(--font-size-sm);
 }
+
+/* Panel header slot (e.g. nexus channel header): pinned below the app
+   header; its measured height joins the transcript's top occlusion. */
+.lens-chat-panel-header {
+  left: 0;
+  right: var(--lens-scrollbar-gutter, 0px);
+  z-index: 3;
+  background: var(--lens-bg-primary);
+}

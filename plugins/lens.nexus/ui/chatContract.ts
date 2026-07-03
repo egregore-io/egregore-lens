@@ -111,18 +111,19 @@ export function buildNexusChatContract(options: {
       ...createUnavailableChatAddOns(
         "nexus conversations carry no session add-ons",
       ),
-      // The identity/mode chip renders IN the house composer (addOns.custom
-      // — liv's ruling; the composer accessory slot displays it).
-      custom: [
-        {
-          id: "nexus-identity",
-          label:
-            options.mode === "session"
-              ? `as ${options.operatorName} · operator · injects a turn`
-              : `posting as ${options.operatorName} · operator`,
-          capability: { available: true },
-        },
-      ],
+      // Thread mode only: the posting-identity chip in the house composer
+      // (liv's addOns.custom ruling). SESSION lanes are regular chats —
+      // no nexus chrome, no identity chip (Earl's ruling).
+      custom:
+        options.mode === "thread"
+          ? [
+              {
+                id: "nexus-identity",
+                label: `posting as ${options.operatorName}`,
+                capability: { available: true },
+              },
+            ]
+          : [],
     },
   });
 }

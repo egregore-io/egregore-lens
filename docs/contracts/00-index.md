@@ -83,7 +83,7 @@ Reference implementation of the pattern: the **header contract**
 | C5 | Design-token binding (DS ↔ app) | ellie | 🟦 DEFINED (ratified liv + countersigned cara 2026-07-04) — one typed token registry; audit script can no longer diverge | `docs/contracts/design-token-binding.md` |
 | C6 | Gateway/sidecar resolution | cara | 🟦 DEFINED (ratified liv 2026-07-04) · gate 🟠 IN BUILD on cara/gateway-resolution — reference pattern for discovered-service seams | `docs/contracts/gateway-resolution.md` |
 | C8 | Open-input vs contribution-truth audit | cara | 🟦 DEFINED (ratified liv 2026-07-04) — exhaustiveness family with C1/C9 | `docs/contracts/surface-open-input.md` |
-| C9 | Extension→pane adapter completeness | percy | 🟦 DEFINED (ratified liv + countersigned cara 2026-07-04) — exhaustive contribution-key forwarding | `/home/user/Projects/egregore-lens/docs/contracts/extension-pane-adapter.md` |
+| C9 | Extension→pane adapter completeness | percy | 🟩 ENFORCED — `/home/user/Projects/egregore-lens/src/stores/extensions/extensionPaneAdapterContract.ts` + forwarding fixtures | `/home/user/Projects/egregore-lens/docs/contracts/extension-pane-adapter.md` |
 | C10 | Session-lane purity | cara | 🟦 DEFINED (ratified liv 2026-07-04) — prime-law generic: built-in-set membership | `docs/contracts/session-lane-purity.md` |
 | C11 | Composer attachment core | ellie | 🟦 DEFINED (ratified liv + countersigned cara 2026-07-04) — B/E/F bug-family turned law: onSubmit second-arg, restore-on-failure, revoke-once | `docs/contracts/composer-attachments.md` |
 | C12 | Wire snapshot fixture schema | percy | 🟦 DEFINED (ratified liv + countersigned cara 2026-07-04) — identity hard-required, no compat shims | `/home/user/Projects/egregore-lens/docs/contracts/wire-snapshot-fixture.md` |
@@ -114,3 +114,5 @@ Reference implementation of the pattern: the **header contract**
   now requires `identity` in every fixture and forbids consumer fallback shims.
 - 2026-07-04 — C1 gate enforced by `/home/user/Projects/egregore-lens/src/stores/workbench/layout/surfaceRehydrationSchema.ts`
   and `/home/user/Projects/egregore-lens/src/stores/workbench/layout/__tests__/layoutPersistence.test.ts`.
+- 2026-07-04 — C9 gate enforced by `/home/user/Projects/egregore-lens/src/stores/extensions/extensionPaneAdapterContract.ts`
+  and `/home/user/Projects/egregore-lens/src/stores/extensions/extensionPaneContributions.test.tsx`.

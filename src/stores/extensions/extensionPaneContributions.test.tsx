@@ -11,6 +11,7 @@ import {
 } from "@/ui/workbench/contracts";
 import type { RegisteredExtension } from "@/ports";
 import { registerBundledExtension } from "./extensionHost";
+import { EXTENSION_PANE_ADAPTER_FIELD_POLICY } from "./extensionPaneAdapterContract";
 import "./extensionPaneContributions";
 
 const Icon: ComponentType<{ className?: string }> = () => null;
@@ -23,6 +24,45 @@ afterEach(async () => {
 });
 
 describe("extension pane contributions", () => {
+  it("classifies every ExtensionSurfaceContribution field in the adapter policy", () => {
+    expect(Object.keys(EXTENSION_PANE_ADAPTER_FIELD_POLICY).sort()).toEqual(
+      [
+        "HeaderControls",
+        "HeaderRightControls",
+        "Render",
+        "companionOf",
+        "description",
+        "headerInset",
+        "id",
+        "label",
+        "listed",
+        "preferredChrome",
+        "preferredSlot",
+        "presentation",
+        "regionClaim",
+        "restorableParams",
+      ].sort(),
+    );
+    expect(EXTENSION_PANE_ADAPTER_FIELD_POLICY.Render).toMatchObject({
+      destination: "render-prop",
+      required: true,
+    });
+    expect(
+      EXTENSION_PANE_ADAPTER_FIELD_POLICY.HeaderRightControls,
+    ).toMatchObject({
+      destination: "pane-contribution",
+      required: false,
+    });
+    expect(EXTENSION_PANE_ADAPTER_FIELD_POLICY.headerInset).toMatchObject({
+      destination: "pane-contribution",
+      required: false,
+    });
+    expect(EXTENSION_PANE_ADAPTER_FIELD_POLICY.presentation).toMatchObject({
+      destination: "open-input-only",
+      required: false,
+    });
+  });
+
   it("passes SurfaceContract and ChatContract to extension render props", () => {
     const extension = registerBundledExtension(
       {
@@ -227,6 +267,81 @@ describe("extension pane contributions", () => {
 
     expect(markup).toContain("# Team Leaders");
     expect(markup).not.toContain(">Nexus<");
+  });
+
+  it("forwards extension HeaderControls with the standard header props", () => {
+    const extension = registerBundledExtension(
+      {
+        id: "lens.phase7.header-controls",
+        name: "Phase 7 Header Controls",
+        description: "Test extension",
+        status: "installed",
+        Icon,
+      },
+      (host) => {
+        host.surfaces.register({
+          id: "conversation",
+          label: "Nexus",
+          description: "Conversation surface",
+          preferredChrome: "main",
+          preferredSlot: "main",
+          headerInset: "offset",
+          HeaderControls: ({ active, contract, pane, paneId, slot, updateParams }) => (
+            <div
+              data-active={active ? "yes" : "no"}
+              data-can-update={typeof updateParams === "function" ? "yes" : "no"}
+              data-pane={pane.id}
+              data-pane-id={paneId}
+              data-slot={slot}
+              data-surface={contract?.identity.surfaceId ?? "none"}
+            />
+          ),
+          Render: () => <div />,
+        });
+      },
+      { source: "manifest" },
+    );
+    registered.push(extension);
+
+    const pane = extensionPane({
+      extensionId: extension.id,
+      extensionSurfaceId: "conversation",
+      id: "pane-conversation",
+      surfaceId: "conversation-surface",
+    });
+    const contribution = resolvePaneContribution(pane);
+    const HeaderControls = contribution?.HeaderControls;
+    const contract = buildSurfaceContractFromInstance({
+      active: true,
+      surface: {
+        id: "conversation-surface",
+        kind: "extension",
+        title: "Nexus",
+        closePolicy: "close-leaf",
+        extensionId: extension.id,
+        extensionSurfaceId: "conversation",
+        regionAffinity: "main",
+      },
+    });
+
+    const markup = HeaderControls
+      ? renderToStaticMarkup(
+          <HeaderControls
+            contract={contract}
+            pane={pane}
+            paneId={pane.id}
+            slot={pane.slot}
+            updatePaneParams={() => {}}
+          />,
+        )
+      : "";
+
+    expect(markup).toContain('data-active="yes"');
+    expect(markup).toContain('data-pane="pane-conversation"');
+    expect(markup).toContain('data-pane-id="pane-conversation"');
+    expect(markup).toContain('data-slot="main"');
+    expect(markup).toContain('data-surface="conversation-surface"');
+    expect(markup).toContain('data-can-update="yes"');
   });
 
   it("forwards extension HeaderRightControls with the standard header props", () => {

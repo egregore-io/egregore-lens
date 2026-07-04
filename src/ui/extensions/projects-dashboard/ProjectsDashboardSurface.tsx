@@ -42,6 +42,7 @@ import {
   type ProjectStatusDigestResult,
   type RegisteredExtension,
   updateProject,
+  useNavigation,
   useOpenExtensionSurface,
   writeProjectDashboardLayout,
 } from "@/ui/extensions/host";
@@ -49,7 +50,6 @@ import type {
   PaneParams,
   SurfaceOpenInput,
 } from "@/ui/workbench/protocol";
-import { useNavigation } from "@/stores/workbench/navigation/NavigationProvider";
 import { useLensRuntime } from "@/runtime";
 import {
   PROJECT_WIKI_CLOSED_EVENT,

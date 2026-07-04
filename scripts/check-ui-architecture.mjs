@@ -115,12 +115,7 @@ const failures = [];
 //     for all new code;
 //   - an entry whose violation no longer occurs fails the check until the
 //     entry is deleted — the list only shrinks, never silently grows stale.
-const GRANDFATHERED_VIOLATIONS = new Set([
-  "extension UI must use the extension host boundary: src/ui/extensions/project-wiki/ProjectWikiSurface.test.tsx matches /@\\/stores/",
-  "extension UI must use the extension host boundary: src/ui/extensions/project-wiki/ProjectWikiSurface.tsx matches /@\\/stores/",
-  "extension UI must use the extension host boundary: src/ui/extensions/projects-dashboard/ProjectsDashboardSurface.navigation.test.tsx matches /@\\/stores/",
-  "extension UI must use the extension host boundary: src/ui/extensions/projects-dashboard/ProjectsDashboardSurface.tsx matches /@\\/stores/",
-]);
+const GRANDFATHERED_VIOLATIONS = new Set([]);
 const grandfatheredHits = new Set();
 const warnings = [];
 

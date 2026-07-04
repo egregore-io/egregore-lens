@@ -16,6 +16,7 @@ import {
   serializeLayout,
   TILING_LAYOUT_STORAGE_KEY,
 } from "../persistence";
+import { SURFACE_REHYDRATION_SCHEMA } from "../surfaceRehydrationSchema";
 
 function defaultState(): WorkbenchLayoutState {
   return createDefaultLayout(createIdFactory());
@@ -95,7 +96,49 @@ test("deserialize preserves a takeover Settings surface in main", () => {
 
 test("persisted layout JSON carries no stream/content fields", () => {
   const json = serializeLayout(defaultState());
-  assert.ok(!/contents|messages|streamText|toolOutput|scrollHeight/.test(json));
+  for (const field of SURFACE_REHYDRATION_SCHEMA.structuralOnlyDenylist) {
+    assert.ok(!json.includes(field), `${field} must not persist in layout JSON`);
+  }
+});
+
+test("surface rehydration schema classifies every SurfaceInstance field", () => {
+  assert.equal(SURFACE_REHYDRATION_SCHEMA.schemaVersion, 2);
+  assert.deepEqual(
+    Object.keys(SURFACE_REHYDRATION_SCHEMA.fields).sort(),
+    [
+      "associations",
+      "closePolicy",
+      "companionOf",
+      "detachable",
+      "exit",
+      "extensionId",
+      "extensionSurfaceId",
+      "headerInset",
+      "id",
+      "kind",
+      "ownsHeader",
+      "params",
+      "presentation",
+      "regionAffinity",
+      "regionClaim",
+      "sessionId",
+      "title",
+    ].sort(),
+  );
+  assert.equal(SURFACE_REHYDRATION_SCHEMA.fields.id.source, "persisted");
+  assert.equal(SURFACE_REHYDRATION_SCHEMA.fields.id.required, true);
+  assert.equal(
+    SURFACE_REHYDRATION_SCHEMA.fields.detachable.source,
+    "derived-from-surface-kind",
+  );
+  assert.equal(
+    SURFACE_REHYDRATION_SCHEMA.fields.detachable.fillWhen,
+    "missing-only",
+  );
+  assert.deepEqual(SURFACE_REHYDRATION_SCHEMA.legacyNormalizers, [
+    "right-default-split-tabs",
+    "bottom-shell-only-dock-close",
+  ]);
 });
 
 test("deserialize normalizes the old default right split into tabs", () => {

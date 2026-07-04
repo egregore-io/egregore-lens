@@ -1,0 +1,32 @@
+{
+  "name": "WireSnapshotFixture",
+  "version": 1,
+  "requiredRootKeys": [
+    "gatewayUrl",
+    "identity",
+    "threads",
+    "members",
+    "histories",
+    "sessions"
+  ],
+  "requiredThreadKeys": ["name"],
+  "requiredMemberKeys": ["name", "sessionId"],
+  "requiredHistoryEntryKeys": ["from", "when", "body"],
+  "requiredSessionKeys": [],
+  "supportedReadVerbs": [
+    "status",
+    "threads",
+    "members",
+    "thread_history",
+    "runtimes",
+    "observe_tail",
+    "search"
+  ],
+  "supportedWriteLikeVerbs": [
+    "create_thread",
+    "post",
+    "prompt",
+    "login",
+    "first_boot"
+  ]
+}

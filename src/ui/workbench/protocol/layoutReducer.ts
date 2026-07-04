@@ -21,6 +21,7 @@ import {
   assertExclusiveInputHasExit,
   assertNavProvenance,
   EXEMPT_LAYOUT_BOOTSTRAP,
+  EXEMPT_REDUCER_STRUCTURAL,
 } from "../contracts/conformanceGate";
 import { buildRegionVacancyContract } from "../contracts/buildRegionVacancyContract";
 import { defaultDetachableForKind } from "../surfaces/surfacePaneIds";
@@ -928,7 +929,7 @@ export function convertSurface(
       ...input,
       regionAffinity: regionId,
       ...(regionId === "main" && input.navProvenance === undefined
-        ? { navProvenance: EXEMPT_LAYOUT_BOOTSTRAP }
+        ? { navProvenance: EXEMPT_REDUCER_STRUCTURAL }
         : {}),
     },
     regionId,
@@ -990,7 +991,7 @@ export function splitSurface(
     {
       ...input,
       ...(regionId === "main" && input.navProvenance === undefined
-        ? { navProvenance: EXEMPT_LAYOUT_BOOTSTRAP }
+        ? { navProvenance: EXEMPT_REDUCER_STRUCTURAL }
         : {}),
     },
     regionId,
@@ -1043,7 +1044,7 @@ export function closeSurface(
       {
         kind: "chat",
         ...(regionId === "main"
-          ? { navProvenance: EXEMPT_LAYOUT_BOOTSTRAP }
+          ? { navProvenance: EXEMPT_REDUCER_STRUCTURAL }
           : {}),
       },
       regionId,

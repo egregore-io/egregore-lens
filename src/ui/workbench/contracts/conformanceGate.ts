@@ -18,7 +18,10 @@ import { MAX_RAIL_DEPTH } from "./railNestingConstants";
 
 type MainSurfaceContribution = ExtensionSurfaceContribution | PaneContribution;
 type NavDrivenOperation = "to" | "record" | "reconcile";
-type NavExemptionReason = "layout-bootstrap" | "marketplace-self-materialize";
+type NavExemptionReason =
+  | "layout-bootstrap"
+  | "marketplace-self-materialize"
+  | "reducer-structural";
 const NAV_BRAND: unique symbol = Symbol("NavProvenance");
 
 type BrandedNavProvenance = { readonly [NAV_BRAND]: true };
@@ -41,6 +44,12 @@ export const EXEMPT_LAYOUT_BOOTSTRAP: NavProvenance = {
 export const EXEMPT_MARKETPLACE_SELF_MATERIALIZE: NavProvenance = {
   kind: "exempt",
   reason: "marketplace-self-materialize",
+  [NAV_BRAND]: true,
+};
+
+export const EXEMPT_REDUCER_STRUCTURAL: NavProvenance = {
+  kind: "exempt",
+  reason: "reducer-structural",
   [NAV_BRAND]: true,
 };
 

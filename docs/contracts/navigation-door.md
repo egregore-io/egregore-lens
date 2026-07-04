@@ -32,11 +32,12 @@ type BrandedNavProvenance = { readonly [NAV_BRAND]: true };
 export type NavProvenance =
   | { kind: "direct" }
   | ({ kind: "nav-driven"; op: "to" | "record" | "reconcile" } & BrandedNavProvenance)
-  | ({ kind: "exempt"; reason: "marketplace-self-materialize" | "layout-bootstrap" } & BrandedNavProvenance);
+  | ({ kind: "exempt"; reason: "marketplace-self-materialize" | "layout-bootstrap" | "reducer-structural" } & BrandedNavProvenance);
 
 export function markNavDriven(op: "to" | "record" | "reconcile"): NavProvenance;
 export const EXEMPT_LAYOUT_BOOTSTRAP: NavProvenance;
 export const EXEMPT_MARKETPLACE_SELF_MATERIALIZE: NavProvenance;
+export const EXEMPT_REDUCER_STRUCTURAL: NavProvenance;
 ```
 
 The gate is not a render record (unlike the header contract); it is a
@@ -64,7 +65,9 @@ the active `ViewRef`.
   ALLOW without provenance (out of scope; L4).
 - Marketplace self-materialize (manages its own tab state, calls `record` not
   `to`) → `exempt: marketplace-self-materialize`. Bootstrap (initial layout
-  hydration) → `exempt: layout-bootstrap`. Both exemptions are ENUMERATED and
+  hydration) → `exempt: layout-bootstrap`. Reducer-owned structural
+  materializations that transform an already-authorized main layout →
+  `exempt: reducer-structural`. All exemptions are ENUMERATED and
   capability-scoped, not escape-hatches.
 
 ### The canonical-vs-bypass split (pinned, not implicit)
@@ -120,8 +123,9 @@ smuggled truth is "this open belongs in history."
 
 ## 6. Post-ratification rulings (recorded at merge, liv 2026-07-04)
 
-- **Structural-path exemption reading — RATIFIED (cara).** The reducer stamps
-  `EXEMPT_LAYOUT_BOOTSTRAP` on three reducer-owned structural paths when the
+- **Structural-path exemption reading — RATIFIED (cara), follow-up closed.**
+  The reducer stamps `EXEMPT_REDUCER_STRUCTURAL` on three reducer-owned
+  structural paths when the
   caller passes no provenance: `convertSurface` (in-place kind conversion),
   `splitSurface`, and `closeSurface`'s replace-with-empty-chat. Deciding
   evidence: the extension-facing `LayoutCapability`
@@ -131,9 +135,10 @@ smuggled truth is "this open belongs in history."
   reading cannot become an extension escape. These paths transform an
   already-authorized main layout; navigation enters only through the doors
   that assert.
-- **Tracked follow-up (non-blocking):** the reused constant is semantically
-  "reducer-structural", not "bootstrap" — if diagnostics ever care, introduce
-  a named `EXEMPT_REDUCER_STRUCTURAL` third constant.
+- **Tracked follow-up (non-blocking) — CLOSED (percy, 2026-07-05):** the
+  structural reducer paths now use the named `EXEMPT_REDUCER_STRUCTURAL`
+  constant; `EXEMPT_LAYOUT_BOOTSTRAP` is reserved for initial layout
+  bootstrap.
 - **Gate record:** liv probes 3/3 decisive on merge head `c7dbc3a`
   (forge-resistance brand knockout → exactly the 2 forged tests red;
   closed-set `markExempt` injection → exactly the structural test red;

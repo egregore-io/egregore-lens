@@ -6,6 +6,10 @@ import pytest
 
 from lens.runtime import command as cmd
 
+# C4 wire-naming contract: fixture domains must be admitted explicitly.
+for _fixture_domain in ("foo", "s", "q", "t", "p", "l"):
+    cmd.register_wire_domain(_fixture_domain, owner="test_command_registry fixtures")
+
 
 def test_construction_registers_namespaced(monkeypatch):
     monkeypatch.setattr(cmd, "_REGISTRY", {})

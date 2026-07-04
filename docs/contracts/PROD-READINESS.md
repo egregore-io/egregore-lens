@@ -10,8 +10,8 @@
 | Bucket | Count | Rows |
 |---|---|---|
 | 🟩 ENFORCED (done) | **17 of 18** | C1 rehydration · C2 failure-surfacing · C3 render-registry · C4 wire-naming · C5 design-tokens · C6 gateway-resolution · C8 open-input · C9 adapter · C10 lane-purity · C11 composer-attachments · C12 wire-fixture · L1 titlebar · L3 footer · L4 tiling/claims · L5 lifecycle · L6 rail-composition · (+header H0) |
-| 🟠 gate IN BUILD (owner active now) | **1** | L2 nav-door (oscar, rebuild) |
-| 🟦 DEFINED, gate build QUEUED | **2** | L7 overlay-host + L8 door-symmetry (oscar, after L2) |
+| 🟠 gate IN BUILD (owner active now) | **1** | L2 nav-door (SWARMED to percy 2026-07-04 — oscar dark through a status ping, zero rebuild activity; rebuild from the salvaged 8-test spec + ratified branded-minter rulings) |
+| 🟦 DEFINED, gate build QUEUED | **2** | L7 overlay-host + L8 door-symmetry (oscar on return, else reassigned) |
 · 18/18 defined (definitions are BINDING — violations are bugs even before
 gates land). All 12 liv-gated on main: full suite 219 files / 1140 tests
 green, tsc clean, style audit in test:ci, sessions pytest 68/68 (uv);
@@ -42,6 +42,9 @@ wire boots on L1/L3/header.**
 
 ## Risks to the estimate
 
-- oscar's L2 is a rebuild (data loss); test file survived so ~half-day.
+- L2 is a rebuild (data loss); test file survived so ~half-day. Swarmed to
+  percy 2026-07-04 after oscar went unresponsive; the salvaged spec test
+  (internal/msg/oscar/salvage/conformanceGate.navProvenance.test.ts) + the
+  ratified rulings in navigation-door.md make it fully reconstructible.
 - check:ui-architecture has PRE-EXISTING failures that must be burned down
   before it can hard-gate (prime-law work, size unknown until triaged).

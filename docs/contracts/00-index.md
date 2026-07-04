@@ -64,6 +64,7 @@ Reference implementation of the pattern: the **header contract**
 | ViewRef address space + restorableParams | `viewRef.ts` (typed, fail-closed) | type-level + `restorableParams.ts` tests |
 | Nav head invariant | record-at-navigation | `navHeadInvariant` (DEV assert, test-mode throw) |
 | ChatContract | `buildChatContract` | contract type + adapter tests |
+| Titlebar chip | `docs/contracts/titlebar-chip.md` (I1–I7) | `buildTitlebarContract.ts` + tests; `TitleBar` consumes `TitlebarContract` only |
 | Presentation (conversation/thread) | workbench contracts types | typed + invariant tests |
 | Row-renderer registration | #33 registry | `registerChatRowRenderer` + declared↔bound gate |
 | Plugin manifest schema | `internal/design/plugin-contracts-v1.md` | generated shared schema, extra=forbid BOTH sides (P1-6/P1-9) |
@@ -87,7 +88,6 @@ Reference implementation of the pattern: the **header contract**
 | C10 | Session-lane purity | cara | 🔴 | `docs/contracts/session-lane-purity.md` |
 | C11 | Composer attachment core | ellie | 🔴 | `docs/contracts/composer-attachments.md` |
 | C12 | Wire snapshot fixture schema | percy | 🔴 | `docs/contracts/wire-snapshot-fixture.md` |
-| L1 | Titlebar chip | beatrice | 🟦 DEFINED (ratified liv 2026-07-04); build: buildTitlebarContract + TitleBar prop-shape gate | `docs/contracts/titlebar-chip.md` |
 | L2 | Navigation door provenance | oscar | 🟦 DEFINED (ratified liv 2026-07-04) — nav-door gate; bypass fixtures ActionBoardRail:309/ProjectWiki:541 | `docs/contracts/navigation-door.md` |
 | L3 | Footer/status-bar seating | beatrice | 🟦 DEFINED (ratified liv 2026-07-04); build: buildFooterStatusContract + ChatPanel slot removal | `docs/contracts/footer-seating.md` |
 | L5 | Session lifecycle verbs (reserve/branch/rewind/fork) | wren | 🟦 DEFINED (ratified liv 2026-07-04) — reserved≠forked pinned; first_seen forbidden as target source | `docs/contracts/session-lifecycle.md` |
@@ -104,3 +104,6 @@ Reference implementation of the pattern: the **header contract**
   states, target provenance, and half-created fork failure invariant.
 - 2026-07-05 — C4 wire-naming RATIFIED (first of the push): spec at
   `/home/user/Projects/egregore-lens/docs/contracts/wire-naming.md`.
+- 2026-07-04 — L1 titlebar chip FLIPPED to enforced (beatrice): titlebar
+  identity is derived by `buildTitlebarContract`; `TitleBar` no longer accepts
+  raw session/surface identity props.

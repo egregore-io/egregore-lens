@@ -105,7 +105,7 @@ Reference implementation of the pattern: the **header contract**
 
 | — | Tiling/claims (L4) | code-as-spec — `src/ui/workbench/protocol/tiling.ts` + `conformanceGate.ts` | — | — | 🟩 DONE | flipped on audit evidence |
 
-Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:ci` runs the full compound, see PROD-READINESS.md) · `check:ui-architecture` burn-down → hard gate (prime-law ratcheted lists, 17 lines, unassigned) · style-audit→CI (rides C5).
+Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:ci` runs the full compound, see PROD-READINESS.md) · prime-law ratchet burn-down — ✅ EMPTY (percy, 5 gated batches 2026-07-05: 17 ui-arch + 6 runtime-boundary entries and ledger baseline 8 → all zero; new violations hard-fail) · RB3 detector-gap widening (percy, assigned — see PROD-READINESS "Risks": `@/runtime/transports/*` imports not yet policed, 3 known occupants) · style-audit→CI (rides C5).
 
 ## Update log
 

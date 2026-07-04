@@ -30,6 +30,13 @@ _ALLOWED = {
     # The Electron transport: ElectronAppHandle.emit IS the app_handle that the
     # EventEmitter / log seams write through (the pytauri Emitter equivalent).
     (LENS_ROOT / "electron_bridge.py").resolve(),
+    # The bus endpoint is a deliberate SECOND frontend lane, not a bypass:
+    # raw {kind, payload} bus facts on per-subscriber "bus:<id>" channels
+    # (the push counterpart of get_scaffold_state; sibling of the AG-UI
+    # relay). Its frames are allowlisted by kind and are not AG-UI events,
+    # so the EventEmitter encoder is the wrong seam for it. Ruled a
+    # recognized seam (Earl, 2026-07-04).
+    (LENS_ROOT / "runtime" / "egregore_adapter" / "bus_endpoint.py").resolve(),
 }
 
 #: Raw frontend emits: pytauri ``Emitter.emit*`` (the ``\b`` excludes

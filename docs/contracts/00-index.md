@@ -90,7 +90,7 @@ Reference implementation of the pattern: the **header contract**
 | L1 | Titlebar chip | beatrice | 🟦 DEFINED (ratified liv 2026-07-04); build: buildTitlebarContract + TitleBar prop-shape gate | `docs/contracts/titlebar-chip.md` |
 | L2 | Navigation door provenance | oscar | 🟦 DEFINED (ratified liv 2026-07-04) — nav-door gate; bypass fixtures ActionBoardRail:309/ProjectWiki:541 | `docs/contracts/navigation-door.md` |
 | L3 | Footer/status-bar seating | beatrice | 🟦 DEFINED (ratified liv 2026-07-04); build: buildFooterStatusContract + ChatPanel slot removal | `docs/contracts/footer-seating.md` |
-| L5 | Session lifecycle verbs (reserve/branch/rewind/fork) | wren | 🟠 IN BUILD — target resolver implements I4/I5 (RH4 first, trace fallback); reserved≠forked pinned | `docs/contracts/session-lifecycle.md` |
+| L5 | Session lifecycle verbs (reserve/branch/rewind/fork) | wren | 🟦 DEFINED + resolver LANDED (I4/I5 implemented: RH4 rewind_targets-first with traces fallback, integer at/before targets, loud null reasons, first_seen forbidden-and-absent; liv ground-truth gate: user 0→1, assistant 1→2 exact) | `docs/contracts/session-lifecycle.md` |
 | L6 | Rail composition (band order + seating) | cara | 🔴 | `docs/contracts/rail-composition.md` |
 | L7 | Overlay host (modal/toast layering) | oscar | 🟦 DEFINED (ratified liv 2026-07-04) — single-mount authority; direct createPortal bypasses killed | `docs/contracts/overlay-host.md` |
 | L8 | Extension-host door symmetry (native vs plugin) | oscar | 🟦 DEFINED (ratified liv 2026-07-04) — native honors plugin-plane rules or enumerated exemption; adds ctx.nav declared-id gate | `docs/contracts/door-symmetry.md` |

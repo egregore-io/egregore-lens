@@ -217,7 +217,7 @@ vi.mock("@/runtime", async (importActual) => {
 
 // ─────────────────────────────────────────────────────────────────────────────
 
-import { act, renderHook } from "@testing-library/react";
+import { act, render, renderHook } from "@testing-library/react";
 import React from "react";
 import {
   LayoutStoreProvider,
@@ -253,6 +253,29 @@ function FullProviderWrapper({ children }: { children: React.ReactNode }) {
   );
 }
 
+class NavigationGuardBoundary extends React.Component<
+  { children: React.ReactNode },
+  { message: string | null }
+> {
+  state = { message: null };
+
+  static getDerivedStateFromError(error: unknown) {
+    return { message: error instanceof Error ? error.message : String(error) };
+  }
+
+  render() {
+    if (this.state.message !== null) {
+      return <output data-testid="navigation-error">{this.state.message}</output>;
+    }
+    return this.props.children;
+  }
+}
+
+function NavigationConsumer() {
+  useNavigation();
+  return null;
+}
+
 describe("useNavigation", () => {
   afterEach(() => {
     vi.restoreAllMocks();
@@ -264,18 +287,32 @@ describe("useNavigation", () => {
     // via window's unhandled-error pathway. Silence both for this test only so
     // the suite output is pristine; the assertion itself is not weakened.
     let originalOnError: typeof window.onerror;
+    let suppressExpectedWindowError: (event: ErrorEvent) => void;
     beforeEach(() => {
       vi.spyOn(console, "error").mockImplementation(() => {});
       originalOnError = window.onerror;
       window.onerror = () => true; // return true = suppress jsdom's default stderr print
+      suppressExpectedWindowError = (event) => {
+        event.preventDefault();
+      };
+      window.addEventListener("error", suppressExpectedWindowError);
     });
     afterEach(() => {
       vi.restoreAllMocks();
       window.onerror = originalOnError;
+      window.removeEventListener("error", suppressExpectedWindowError);
     });
 
     it("throws", () => {
-      expect(() => renderHook(() => useNavigation())).toThrow(/NavigationProvider/);
+      const { getByTestId } = render(
+        <NavigationGuardBoundary>
+          <NavigationConsumer />
+        </NavigationGuardBoundary>,
+      );
+
+      expect(getByTestId("navigation-error").textContent).toMatch(
+        /NavigationProvider/,
+      );
     });
   });
 

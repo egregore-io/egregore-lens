@@ -49,6 +49,7 @@ Reference implementation of the pattern: the **header contract**
 | Plugin activation cross-check | plugin gate | per-plugin fail-loud, declared↔bound both directions |
 | Sidecar lifecycle state machine | contract §4 | `sidecar.py` supervisor (single-instance adoption: 🟠 see below) |
 | Projection/stream schema | `pact.projection.v1` / `pact.stream.v1` | versioned + engine-pinned (piper's lane) |
+| Tiling / slot locks / regionClaim (was L4) | tiling protocol + views | FLIPPED 🟢 by liv's enforcement audit 2026-07-05 (`/home/user/Projects/egregore-lens/internal/msg/liv/contract-enforcement-audit.md` row 7): typed source `src/ui/workbench/protocol/tiling.ts` + registry/resolver + gates `conformanceGate.ts:84`, `layoutReducer.ts:397`, `viewSlotLocks.ts:65` + tests |
 
 ## In definition / in build (the 2026-07-05 push — ALL defined this pass)
 
@@ -68,7 +69,6 @@ Reference implementation of the pattern: the **header contract**
 | L1 | Titlebar chip | beatrice | 🔴 | `docs/contracts/titlebar-chip.md` |
 | L2 | Navigation door provenance | oscar | 🔴 | `docs/contracts/navigation-door.md` |
 | L3 | Footer/status-bar seating | beatrice | 🔴 | `docs/contracts/footer-seating.md` |
-| L4 | Tiling/claims beyond header | liv | 🔴 | `docs/contracts/tiling-claims.md` |
 | L5 | Session lifecycle verbs (reserve/branch/rewind/fork) | wren | 🔴 | `docs/contracts/session-lifecycle.md` |
 | L6 | Rail composition (band order + seating) | cara | 🔴 | `docs/contracts/rail-composition.md` |
 | L7 | Overlay host (modal/toast layering) | oscar | 🔴 | `docs/contracts/overlay-host.md` |
@@ -77,3 +77,5 @@ Reference implementation of the pattern: the **header contract**
 ## Update log
 
 - 2026-07-05 — index created (cara); definitions push mobilized, both lanes.
+- 2026-07-05 — L4 tiling/claims FLIPPED to enforced (liv's audit, row 7);
+  removed from the definitions push.

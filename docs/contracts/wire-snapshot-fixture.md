@@ -79,8 +79,8 @@ type WireSession = {
 
 type WireSnapshotFixture = {
   capturedAt?: number;
-  gatewayUrl?: string | null;
-  identity?: string | null;
+  gatewayUrl: string;
+  identity: string;
   threads: WireThread[];
   members: WireMember[];
   histories: Record<string, WireHistoryEntry[]>;
@@ -139,10 +139,9 @@ can boot.
 I2. The producer output validates against the same schema as the resolver input.
 The producer comment, fixture JSON, and resolver types may not drift.
 
-I3. `gatewayUrl` and `identity` are present in producer output. If `identity` is
-missing from an older fixture, `wireIdentity` may synthesize the fallback for
-compatibility, but the fixture validation gate fails for newly generated
-fixtures.
+I3. `gatewayUrl` and `identity` are required in every tracked fixture and every
+producer output. A fixture missing either field is red; consumers must not
+synthesize compatibility fallbacks for absent identity.
 
 I4. `threads[].name`, `members[].name`, `members[].sessionId`,
 `histories[*][].from`, `histories[*][].when`, `histories[*][].body`, and

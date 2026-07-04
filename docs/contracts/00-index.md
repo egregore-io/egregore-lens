@@ -86,7 +86,7 @@ Reference implementation of the pattern: the **header contract**
 | C9 | Extension→pane adapter completeness | percy | 🔴 DRAFT posted; liv ratification pending | `/home/user/Projects/egregore-lens/docs/contracts/extension-pane-adapter.md` |
 | C10 | Session-lane purity | cara | 🔴 | `docs/contracts/session-lane-purity.md` |
 | C11 | Composer attachment core | ellie | 🔴 | `docs/contracts/composer-attachments.md` |
-| C12 | Wire snapshot fixture schema | percy | 🔴 DRAFT posted; liv ratification pending | `/home/user/Projects/egregore-lens/docs/contracts/wire-snapshot-fixture.md` |
+| C12 | Wire snapshot fixture schema | percy | 🔴 DRAFT tightened per cara; liv ratification pending | `/home/user/Projects/egregore-lens/docs/contracts/wire-snapshot-fixture.md` |
 | L1 | Titlebar chip | beatrice | 🟦 DEFINED (ratified liv 2026-07-04); build: buildTitlebarContract + TitleBar prop-shape gate | `docs/contracts/titlebar-chip.md` |
 | L2 | Navigation door provenance | oscar | 🟦 DEFINED (ratified liv 2026-07-04) — nav-door gate; bypass fixtures ActionBoardRail:309/ProjectWiki:541 | `docs/contracts/navigation-door.md` |
 | L3 | Footer/status-bar seating | beatrice | 🟦 DEFINED (ratified liv 2026-07-04); build: buildFooterStatusContract + ChatPanel slot removal | `docs/contracts/footer-seating.md` |
@@ -108,3 +108,5 @@ Reference implementation of the pattern: the **header contract**
   `/home/user/Projects/egregore-lens/docs/contracts/surface-rehydration.md`,
   `/home/user/Projects/egregore-lens/docs/contracts/extension-pane-adapter.md`,
   and `/home/user/Projects/egregore-lens/docs/contracts/wire-snapshot-fixture.md`.
+- 2026-07-05 — C12 tightened per cara: `/home/user/Projects/egregore-lens/docs/contracts/wire-snapshot-fixture.md`
+  now requires `identity` in every fixture and forbids consumer fallback shims.

@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -84,6 +85,92 @@ def _gateway_discovery_path() -> Path:
     return Path.home() / ".nexus" / "gateway.json"
 
 
+# -- gateway resolution contract (C6, ratified 2026-07-05) --------------------
+# docs/contracts/gateway-resolution.md — env (unprobed) → discovery (pid-alive
+# + healthy, PREFERRED over stored) → storage (health-gated) → legacy
+# (health-gated). Never adopt a gateway failing /capabilities; nothing healthy
+# = fail loud naming every candidate tried.
+
+_HEALTH_PATH = "/api/v1/capabilities"
+_HEALTH_TIMEOUT_S = 2.0
+_HEALTH_TTL_S = 10.0
+_health_cache: dict[str, tuple[float, bool]] = {}
+
+
+def _pid_alive(pid: int) -> bool:
+    try:
+        os.kill(int(pid), 0)
+    except (OSError, ValueError, TypeError):
+        return False
+    return True
+
+
+async def _probe_gateway_health(url: str) -> bool:
+    """One cached GET on capabilities. TTL keeps this to ~one probe per URL
+    per ten seconds, not one per invoke (contract §2)."""
+    now = time.monotonic()
+    cached = _health_cache.get(url)
+    if cached is not None and now - cached[0] < _HEALTH_TTL_S:
+        return cached[1]
+    try:
+        async with httpx.AsyncClient(timeout=_HEALTH_TIMEOUT_S) as client:
+            response = await client.get(url.rstrip("/") + _HEALTH_PATH)
+        healthy = response.status_code < 500
+    except httpx.HTTPError:
+        healthy = False
+    _health_cache[url] = (now, healthy)
+    return healthy
+
+
+def _invalidate_gateway_health(url: str) -> None:
+    """Bust the cache after an upstream failure so the NEXT call re-resolves
+    through the candidate chain (contract §2: failure invalidates)."""
+    _health_cache.pop(url, None)
+
+
+async def resolve_gateway_url(
+    *,
+    env_url: str | None,
+    stored_url: str | None,
+    discovery: dict[str, Any],
+    legacy_url: str | None,
+    probe=_probe_gateway_health,
+    pid_alive=_pid_alive,
+) -> tuple[str, str]:
+    """Pure resolution per the contract: returns (url, source);
+    probe/pid_alive injectable for tests."""
+    if env_url:
+        return env_url, "env"
+    tried: list[tuple[str, str, str]] = []
+    discovery_url = discovery.get("url") if isinstance(discovery, dict) else None
+    if discovery_url:
+        pid = discovery.get("pid")
+        if pid is not None and not pid_alive(pid):
+            tried.append((discovery_url, "discovery", "stale — pid not alive"))
+        elif await probe(discovery_url):
+            return discovery_url, "discovery"
+        else:
+            tried.append((discovery_url, "discovery", "failed health"))
+    for candidate, source in ((stored_url, "storage"), (legacy_url, "legacy")):
+        if not candidate:
+            continue
+        if await probe(candidate):
+            return candidate, source
+        tried.append((candidate, source, "failed health"))
+    if not tried:
+        raise PluginCommandError(
+            "nexus gateway not configured — set LENS_NEXUS_GATEWAY_URL, run"
+            " the nexus daemon (discovery at ~/.nexus/gateway.json), or store"
+            " gatewayUrl in the plugin settings",
+            kind="config",
+        )
+    detail = "; ".join(f"{source}: {url} ({why})" for url, source, why in tried)
+    raise PluginCommandError(
+        f"no healthy nexus gateway — candidates tried: {detail}",
+        kind="config",
+    )
+
+
 def _legacy_config_path() -> Path:
     override = os.environ.get("LENS_CONFIG_DIR")
     root = Path(override).expanduser() if override else (
@@ -98,50 +185,59 @@ class NexusBackend:
         self._observers = ObserveRegistry()
 
     # -- config ---------------------------------------------------------------
-    def _config(self) -> dict[str, Any]:
-        url = os.environ.get("LENS_NEXUS_GATEWAY_URL")
-        bearer = os.environ.get("LENS_NEXUS_BEARER")
+    async def _resolve_gateway(self) -> tuple[str, str]:
+        """Contract C6: read ALL candidates (no short-circuit — the old
+        storage-beats-discovery ordering is the 4104 bug), then resolve."""
         storage = self._host.storage
-        stored_url = storage.get("gatewayUrl")
-        stored_bearer = storage.get("bearer")
         discovered: dict[str, Any] = {}
+        discovery_path = _gateway_discovery_path()
+        if discovery_path.is_file():
+            try:
+                discovered = json.loads(discovery_path.read_text())
+            except (OSError, json.JSONDecodeError) as err:
+                logger.error(
+                    "gateway.json unreadable at %s: %s", discovery_path, err
+                )
         legacy: dict[str, Any] = {}
-        if not (url or stored_url):
-            discovery_path = _gateway_discovery_path()
-            if discovery_path.is_file():
-                try:
-                    discovered = json.loads(discovery_path.read_text())
-                except (OSError, json.JSONDecodeError) as err:
-                    logger.error(
-                        "gateway.json unreadable at %s: %s", discovery_path, err
-                    )
-            legacy_path = _legacy_config_path()
-            if not discovered and legacy_path.is_file():
-                try:
-                    legacy = json.loads(legacy_path.read_text())
-                except (OSError, json.JSONDecodeError) as err:
-                    logger.error(
-                        "nexus.json unreadable at %s: %s", legacy_path, err
-                    )
-        return {
-            "gateway_url": url or stored_url or discovered.get("url")
-            or legacy.get("gatewayUrl"),
-            "bearer": bearer or stored_bearer or legacy.get("bearer"),
-        }
+        legacy_path = _legacy_config_path()
+        if legacy_path.is_file():
+            try:
+                legacy = json.loads(legacy_path.read_text())
+            except (OSError, json.JSONDecodeError) as err:
+                logger.error(
+                    "nexus.json unreadable at %s: %s", legacy_path, err
+                )
+        return await resolve_gateway_url(
+            env_url=os.environ.get("LENS_NEXUS_GATEWAY_URL"),
+            stored_url=storage.get("gatewayUrl"),
+            discovery=discovered,
+            legacy_url=legacy.get("gatewayUrl"),
+        )
 
-    def _client(self) -> tuple[httpx.AsyncClient, str]:
-        cfg = self._config()
-        url = cfg.get("gateway_url")
-        if not url:
-            raise PluginCommandError(
-                "nexus gateway not configured — set LENS_NEXUS_GATEWAY_URL or"
-                " store gatewayUrl in the plugin settings",
-                kind="config",
-            )
+    def _bearer(self) -> str | None:
+        bearer = os.environ.get("LENS_NEXUS_BEARER")
+        if bearer:
+            return bearer
+        stored = self._host.storage.get("bearer")
+        if stored:
+            return stored
+        legacy_path = _legacy_config_path()
+        if legacy_path.is_file():
+            try:
+                legacy = json.loads(legacy_path.read_text())
+            except (OSError, json.JSONDecodeError):
+                return None
+            return legacy.get("bearer")
+        return None
+
+    async def _client(self) -> tuple[httpx.AsyncClient, str]:
+        url, source = await self._resolve_gateway()
+        logger.debug("nexus gateway resolved: %s (source=%s)", url, source)
         _assert_loopback(url)
         headers = {}
-        if cfg.get("bearer"):
-            headers["Authorization"] = f"Bearer {cfg['bearer']}"
+        bearer = self._bearer()
+        if bearer:
+            headers["Authorization"] = f"Bearer {bearer}"
         # The web-console session cookie (from nexus.login) carries the
         # HUMAN identity: attributed posts + the Principal that command
         # intents (session prompt-inject) REQUIRE.
@@ -154,11 +250,12 @@ class NexusBackend:
         )
 
     async def _get(self, path: str, params: dict[str, Any] | None = None) -> Any:
-        client, url = self._client()
+        client, url = await self._client()
         try:
             async with client:
                 response = await client.get(path, params=params or {})
         except httpx.HTTPError as err:
+            _invalidate_gateway_health(url)  # contract §2: failure invalidates
             raise PluginCommandError(
                 f"nexus gateway unreachable at {url}: {err}", kind="upstream"
             ) from err
@@ -174,12 +271,12 @@ class NexusBackend:
     async def status(
         self, body: NexusEmptyArgs, app_handle: "AppHandle"
     ) -> NexusStatusResult:
-        cfg = self._config()
-        url = cfg.get("gateway_url")
-        if not url:
+        try:
+            url, _source = await self._resolve_gateway()
+        except PluginCommandError as err:
             return NexusStatusResult(
                 configured=False, connected=False,
-                error="gateway not configured",
+                error=str(err),
             )
         try:
             payload = await self._get("/api/v1/capabilities")
@@ -268,11 +365,12 @@ class NexusBackend:
 
     # -- writes (P2): the gateway network MCP + session prompt + identity ------
     async def _post_json(self, path: str, payload: dict[str, Any]) -> Any:
-        client, url = self._client()
+        client, url = await self._client()
         try:
             async with client:
                 response = await client.post(path, json=payload)
         except httpx.HTTPError as err:
+            _invalidate_gateway_health(url)  # contract §2: failure invalidates
             raise PluginCommandError(
                 f"nexus gateway unreachable at {url}: {err}", kind="upstream"
             ) from err
@@ -308,7 +406,7 @@ class NexusBackend:
         """Web-console login (register-or-login): POST /api/login mints the
         nexus_human session cookie — the identity for attributed posts AND
         the Principal command intents require.  wire: nexus.login"""
-        client, url = self._client()
+        client, url = await self._client()
         try:
             async with client:
                 response = await client.post(
@@ -316,6 +414,7 @@ class NexusBackend:
                     json={"name": body.name, "password": body.password},
                 )
         except httpx.HTTPError as err:
+            _invalidate_gateway_health(url)  # contract §2: failure invalidates
             raise PluginCommandError(
                 f"nexus gateway unreachable at {url}: {err}", kind="upstream"
             ) from err
@@ -385,15 +484,11 @@ class NexusBackend:
         So: FIRE-AND-FORGET on a daemon thread with a 45s timeout; the send
         returns immediately and the observe tail renders the injected turn +
         the reply."""
-        cfg = self._config()
-        url = cfg.get("gateway_url")
-        if not url:
-            raise PluginCommandError(
-                "nexus gateway not configured", kind="config"
-            )
+        url, _source = await self._resolve_gateway()
         headers = {"Content-Type": "application/json"}
-        if cfg.get("bearer"):
-            headers["Authorization"] = f"Bearer {cfg['bearer']}"
+        bearer = self._bearer()
+        if bearer:
+            headers["Authorization"] = f"Bearer {bearer}"
         cookie = self._host.storage.get("humanCookie")
         # FAIL LOUD: injecting a turn requires a human Principal. Without a
         # stored login cookie the gateway rejects the inject — but as
@@ -447,16 +542,12 @@ class NexusBackend:
     ) -> NexusObserveTailResult:
         """Tail the AG-UI observe buffer for a session/thread; starts the
         stream reader on first call.  wire: nexus.observe_tail"""
-        cfg = self._config()
-        url = cfg.get("gateway_url")
-        if not url:
-            raise PluginCommandError(
-                "nexus gateway not configured", kind="config"
-            )
+        url, _source = await self._resolve_gateway()
         _assert_loopback(url)
         headers = {}
-        if cfg.get("bearer"):
-            headers["Authorization"] = f"Bearer {cfg['bearer']}"
+        bearer = self._bearer()
+        if bearer:
+            headers["Authorization"] = f"Bearer {bearer}"
         reader = self._observers.ensure(url, headers, body.name)
         return NexusObserveTailResult(
             events=[NexusObserveEvent.model_validate(e) for e in reader.tail()],

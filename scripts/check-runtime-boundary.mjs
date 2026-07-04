@@ -27,12 +27,8 @@ const allowedRawHelperFiles = new Set([
 // known pre-existing violations, warned not failed; new violations fail; an
 // entry that stops violating fails until deleted. The list only shrinks.
 const GRANDFATHERED_VIOLATIONS = new Set([
-  "runtime boundary raw helper violation: src/lib/dataLog.ts references invokeBackend/tauriListen/hasBackendBridge",
-  "runtime boundary raw helper violation: src/lib/interactionLog.ts references invokeBackend/tauriListen/hasBackendBridge",
-  "runtime boundary raw helper violation: src/lib/rendererLog.ts references invokeBackend/tauriListen/hasBackendBridge",
   "runtime boundary raw helper violation: src/stores/bus/useBusChannel.ts references invokeBackend/tauriListen/hasBackendBridge",
   "runtime boundary raw helper violation: src/stores/bus/useBusChannel.test.ts references invokeBackend/tauriListen/hasBackendBridge",
-  "feature runtime implementation import violation: src/ui/features/logs/LogsDockSurface.tsx imports @/runtime/implementations/tauriDomains",
 ]);
 const grandfatheredHits = new Set();
 const warnings = [];

@@ -9,7 +9,11 @@ import { ChatPanel } from "@/ui/features/chat/ChatPanel";
 import { Composer } from "@/ui/features/chat/composer/Composer";
 import type { SurfaceRenderProps } from "../plugin-api";
 import type { NexusUi } from "../runtime";
-import { buildNexusChatContract, type NexusConversationRow } from "../chatContract";
+import {
+  buildNexusChatContract,
+  type NexusConversationRow,
+  type NexusReplyTarget,
+} from "../chatContract";
 
 export function makeConversation(ui: NexusUi) {
   return function NexusConversation({ params }: SurfaceRenderProps) {
@@ -29,6 +33,12 @@ export function makeConversation(ui: NexusUi) {
       detail: string;
     } | null>(null);
     const [sending, setSending] = useState(false);
+    const [replyTarget, setReplyTarget] = useState<NexusReplyTarget | null>(
+      null,
+    );
+    const [activeModel, setActiveModel] = useState(() =>
+      ui.modelForConversation(mode, target),
+    );
     const operator = ui.identityName();
 
     const load = useCallback(async () => {
@@ -40,9 +50,10 @@ export function makeConversation(ui: NexusUi) {
       } catch (error) {
         ui.ctx.fail(`nexus.history(${target})`, error);
         setLoadError({
-          message: mode === "thread"
-            ? `Could not load #${target}`
-            : `Could not load ${target}`,
+          message:
+            mode === "thread"
+              ? `Could not load #${target}`
+              : `Could not load ${target}`,
           detail: errorMessage(error),
         });
         setRows([]);
@@ -52,8 +63,10 @@ export function makeConversation(ui: NexusUi) {
     useEffect(() => {
       setRows(null);
       setLoadError(null);
+      setReplyTarget(null);
+      setActiveModel(ui.modelForConversation(mode, target));
       void load();
-    }, [load]);
+    }, [load, mode, target, ui]);
 
     // Live-follow, BOTH modes: session lanes tail the observe ring buffer;
     // threads re-read history — both on a short tick so new posts/replies
@@ -64,6 +77,38 @@ export function makeConversation(ui: NexusUi) {
       return () => window.clearInterval(tick);
     }, [mode, target, load]);
 
+    useEffect(() => {
+      const onReply = (event: Event) => {
+        if (!(event instanceof CustomEvent) || !event.detail) return;
+        const detail = event.detail as Partial<NexusReplyTarget>;
+        if (detail.mode !== mode || detail.target !== target) return;
+        if (
+          typeof detail.messageId !== "string" ||
+          typeof detail.author !== "string"
+        ) {
+          return;
+        }
+        setReplyTarget({
+          messageId: detail.messageId,
+          author: detail.author,
+          mode,
+          target,
+        });
+      };
+      const onOpenAuthor = (event: Event) => {
+        if (!(event instanceof CustomEvent) || !event.detail) return;
+        const name = (event.detail as { name?: unknown }).name;
+        if (typeof name === "string" && name)
+          ui.openConversation("session", name);
+      };
+      window.addEventListener("lens:nexus-reply", onReply);
+      window.addEventListener("lens:nexus-open-author", onOpenAuthor);
+      return () => {
+        window.removeEventListener("lens:nexus-reply", onReply);
+        window.removeEventListener("lens:nexus-open-author", onOpenAuthor);
+      };
+    }, [mode, target, ui]);
+
     const contract = useMemo(
       () =>
         buildNexusChatContract({
@@ -73,11 +118,18 @@ export function makeConversation(ui: NexusUi) {
           operatorName: operator,
           rows: rows ?? [],
           inFlight: sending,
+          replyTarget,
+          activeModel,
+          onModelChange: async (model) => {
+            setActiveModel(model);
+            await ui.setModelForConversation(mode, target, model);
+          },
           resolveMessage: (id) => ui.resolvedMessage(id),
           onSubmit: async (text) => {
             setSending(true);
             try {
               await ui.send(mode, target, text);
+              setReplyTarget(null);
               void load();
             } catch (error) {
               ui.ctx.fail(`nexus.send(${target})`, error);
@@ -86,7 +138,17 @@ export function makeConversation(ui: NexusUi) {
             }
           },
         }),
-      [mode, target, operator, rows, sending, load],
+      [
+        mode,
+        target,
+        operator,
+        rows,
+        sending,
+        replyTarget,
+        activeModel,
+        load,
+        ui,
+      ],
     );
 
     // ONE header layer: the bare ChatPanel — the app-header carries the name
@@ -121,9 +183,9 @@ export function makeConversation(ui: NexusUi) {
 export function makeSideChat(ui: NexusUi) {
   const Inner = makeConversation(ui);
   return function NexusSideChat(props: SurfaceRenderProps) {
-    const [override, setOverride] = useState<SurfaceRenderProps["params"] | null>(
-      null,
-    );
+    const [override, setOverride] = useState<
+      SurfaceRenderProps["params"] | null
+    >(null);
     useEffect(() => {
       const onParams = (event: Event) => {
         if (event instanceof CustomEvent && event.detail) {

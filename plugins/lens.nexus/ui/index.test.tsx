@@ -1,9 +1,21 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import plugin from "./index";
 import type { PluginContext, SurfaceRender } from "./plugin-api";
 import { createChatPlaneContract } from "@/plugin/chat-plane";
+
+vi.mock("@/stores/ai/providers", () => ({
+  useProviderPort: () => ({
+    listProviders: vi.fn(async () => ({ groups: [] })),
+  }),
+}));
 
 afterEach(cleanup);
 
@@ -16,11 +28,13 @@ class ResizeObserverStub {
 }
 (globalThis as Record<string, unknown>).ResizeObserver ??= ResizeObserverStub;
 
-function fakeCtx(overrides: {
-  responses?: Record<string, unknown>;
-  identity?: { name: string } | null;
-  chatPlane?: PluginContext["chatPlane"] | null;
-} = {}) {
+function fakeCtx(
+  overrides: {
+    responses?: Record<string, unknown>;
+    identity?: { name: string } | null;
+    chatPlane?: PluginContext["chatPlane"] | null;
+  } = {},
+) {
   const bound = {
     surfaces: new Map<string, SurfaceRender>(),
     rail: new Map<string, unknown>(),
@@ -38,7 +52,9 @@ function fakeCtx(overrides: {
   });
   const ctx = {
     manifest: { id: "lens.nexus", name: "Nexus", version: "0.0.1" },
-    surfaces: { bind: (id: string, r: SurfaceRender) => bound.surfaces.set(id, r) },
+    surfaces: {
+      bind: (id: string, r: SurfaceRender) => bound.surfaces.set(id, r),
+    },
     rail: { bind: (id: string, r: unknown) => bound.rail.set(id, r) },
     commands: { bind: (id: string, r: unknown) => bound.commands.set(id, r) },
     nav: { openSurface: vi.fn() },
@@ -46,7 +62,7 @@ function fakeCtx(overrides: {
     storage: {
       has: (key: string) => kv.has(key),
       get: <T,>(key: string, fallback?: T): T | undefined =>
-        (kv.has(key) ? (kv.get(key) as T) : fallback),
+        kv.has(key) ? (kv.get(key) as T) : fallback,
       set: async (key: string, value: unknown) => void kv.set(key, value),
       delete: async (key: string) => void kv.delete(key),
       keys: () => [...kv.keys()],
@@ -57,24 +73,43 @@ function fakeCtx(overrides: {
     chatPlane:
       overrides.chatPlane === null
         ? undefined
-        : overrides.chatPlane ?? createChatPlaneContract(),
+        : (overrides.chatPlane ?? createChatPlaneContract()),
   } as unknown as PluginContext;
   return { ctx, bound, invoke, kv };
 }
 
 const CONNECTED = {
   status: { configured: true, connected: true, gatewayUrl: "http://g" },
-  threads: { threads: [{ name: "core-leads", members: ["earl", "hugo"], lastAt: null }] },
+  threads: {
+    threads: [{ name: "core-leads", members: ["earl", "hugo"], lastAt: null }],
+  },
   members: {
     members: [
-      { agentId: "a1", name: "hugo", sessionId: "s_475", agent: "claude",
-        role: null, presence: "online", currentWork: "deploy" },
-      { agentId: "a2", name: "atlas", sessionId: "e_51", agent: "egregore",
-        role: null, presence: "online", currentWork: null },
+      {
+        agentId: "a1",
+        name: "hugo",
+        sessionId: "s_475",
+        agent: "claude",
+        role: null,
+        presence: "online",
+        currentWork: "deploy",
+      },
+      {
+        agentId: "a2",
+        name: "atlas",
+        sessionId: "e_51",
+        agent: "egregore",
+        role: null,
+        presence: "online",
+        currentWork: null,
+      },
     ],
   },
-  runtimes: { runtimes: [{ name: "hugo", transport: "pty", presence: "online",
-    harness: "claude" }] },
+  runtimes: {
+    runtimes: [
+      { name: "hugo", transport: "pty", presence: "online", harness: "claude" },
+    ],
+  },
 };
 
 describe("activate", () => {
@@ -100,7 +135,8 @@ describe("activate", () => {
 describe("dashboard", () => {
   it("renders tiles from live reads and hides internal egregore agents", async () => {
     const { ctx, bound } = fakeCtx({
-      responses: CONNECTED, identity: { name: "Earl Tan" },
+      responses: CONNECTED,
+      identity: { name: "Earl Tan" },
     });
     plugin.activate(ctx);
     const Dashboard = bound.surfaces.get("nexus")!;
@@ -130,7 +166,8 @@ describe("dashboard", () => {
     fireEvent.click(screen.getByText("Continue"));
     await waitFor(() =>
       expect(invoke).toHaveBeenCalledWith("login", {
-        name: "Earl Tan", password: "hunter2",
+        name: "Earl Tan",
+        password: "hunter2",
       }),
     );
     expect(kv.get("identity")).toEqual({ name: "Earl Tan", registered: true });
@@ -139,8 +176,12 @@ describe("dashboard", () => {
   it("gateway down renders the loud banner, never a silent empty", async () => {
     const { ctx, bound } = fakeCtx({
       responses: {
-        status: { configured: true, connected: false, gatewayUrl: "http://g",
-          error: "unreachable" },
+        status: {
+          configured: true,
+          connected: false,
+          gatewayUrl: "http://g",
+          error: "unreachable",
+        },
       },
       identity: { name: "Earl Tan" },
     });
@@ -179,14 +220,20 @@ describe("conversation", () => {
     );
     await screen.findByText("deploying");
     expect(screen.getByText("good")).toBeTruthy();
-    expect(document.querySelectorAll('[data-testid="channel-message"]')).toHaveLength(2);
+    expect(
+      document.querySelectorAll('[data-testid="channel-message"]'),
+    ).toHaveLength(2);
+    expect(
+      screen.getByTitle("Running gpt-5-codex. Click to switch model."),
+    ).toBeTruthy();
     fireEvent.change(screen.getByPlaceholderText("Message # core-leads…"), {
       target: { value: "onward" },
     });
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
     await waitFor(() =>
       expect(invoke).toHaveBeenCalledWith("post", {
-        thread: "core-leads", message: "onward",
+        thread: "core-leads",
+        message: "onward",
       }),
     );
   });
@@ -261,7 +308,8 @@ describe("conversation", () => {
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
     await waitFor(() =>
       expect(invoke).toHaveBeenCalledWith("prompt", {
-        name: "hugo", message: "carry on",
+        name: "hugo",
+        message: "carry on",
       }),
     );
   });
@@ -274,8 +322,16 @@ describe("identity prefill", () => {
       members: {
         members: [
           ...CONNECTED.members.members,
-          { agentId: "h1", name: "Earl Tan", sessionId: "s_h", agent: "other",
-            kind: "human", role: null, presence: "offline", currentWork: null },
+          {
+            agentId: "h1",
+            name: "Earl Tan",
+            sessionId: "s_h",
+            agent: "other",
+            kind: "human",
+            role: null,
+            presence: "offline",
+            currentWork: null,
+          },
         ],
       },
     };
@@ -286,9 +342,61 @@ describe("identity prefill", () => {
     // wizard still shows (login needs a password); name is prefilled
     expect(await screen.findByRole("dialog")).toBeTruthy();
     await waitFor(() =>
-      expect((screen.getByLabelText("Your name") as HTMLInputElement).value).toBe(
-        "Earl Tan",
-      ),
+      expect(
+        (screen.getByLabelText("Your name") as HTMLInputElement).value,
+      ).toBe("Earl Tan"),
     );
+  });
+});
+
+describe("harnesses", () => {
+  it("adds the Harnesses section with harness marks only on harness cards", async () => {
+    const { ctx, bound } = fakeCtx({
+      responses: CONNECTED,
+      identity: { name: "Earl Tan" },
+    });
+    plugin.activate(ctx);
+    const Dashboard = bound.surfaces.get("nexus")!;
+    render(
+      <Dashboard
+        params={{ view: "harnesses" }}
+        updateParams={() => {}}
+        active
+      />,
+    );
+
+    await screen.findByText("Harnesses");
+    await waitFor(() =>
+      expect(
+        document.querySelector('[data-nxh="claude"]')?.textContent,
+      ).toContain("1agents"),
+    );
+    expect(screen.getByText("Claude")).toBeTruthy();
+    expect(
+      document.querySelector(".nx-harness-card .nx-harness-mark .nx-logo"),
+    ).toBeTruthy();
+  });
+
+  it("renders harness status with agent identicons, not harness logos", async () => {
+    const { ctx, bound } = fakeCtx({
+      responses: CONNECTED,
+      identity: { name: "Earl Tan" },
+    });
+    plugin.activate(ctx);
+    const Dashboard = bound.surfaces.get("nexus")!;
+    render(
+      <Dashboard
+        params={{ view: "harness-status", harness: "claude" }}
+        updateParams={() => {}}
+        active
+      />,
+    );
+
+    await screen.findByText("Claude status");
+    expect(await screen.findByText("hugo")).toBeTruthy();
+    expect(
+      document.querySelector(".nx-admin-agent .nx-agent-av .nx-identicon"),
+    ).toBeTruthy();
+    expect(document.querySelector(".nx-admin-agent .nx-logo")).toBeNull();
   });
 });

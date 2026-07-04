@@ -2,6 +2,7 @@ import type {
   ChatContract,
   ChatCustomAddOnContract,
   ChatIdentityContract,
+  ChatProfileAddOnCapability,
 } from "@/ui/workbench/contracts";
 import {
   buildChatContract,
@@ -34,6 +35,7 @@ export type ChatPlaneBuildConversationInput = {
   addOns?: {
     unavailableReason?: string;
     custom?: ChatPlaneCustomAddOn[];
+    profile?: ChatProfileAddOnCapability;
   };
 };
 
@@ -77,6 +79,9 @@ export function createChatPlaneContract(): ChatPlaneContract {
               "plugin chat conversations carry no session add-ons",
           ),
           custom: input.addOns?.custom ?? [],
+          ...(input.addOns?.profile
+            ? { profile: { available: true, ...input.addOns.profile } }
+            : {}),
         },
       });
     },

@@ -1,77 +1,136 @@
 // @vitest-environment jsdom
-// Avatar contract for channel rows (Earl's approved wire look, 2026-07-04):
-// agents = harness mark with the author's first letter superimposed (muted),
-// tinted per harness; humans = plain initial; the operator's own rows keep the
-// egregore sigil.
-import { describe, expect, it } from "vitest";
-import { cleanup, render, screen } from "@testing-library/react";
-import { afterEach } from "vitest";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import { afterEach, describe, expect, it } from "vitest";
 import { ChannelMessageTurn } from "./channelMessage";
-
-function renderTurn(overrides: {
-  role?: "user" | "assistant";
-  author?: Record<string, unknown>;
-}) {
-  return render(
-    <ChannelMessageTurn
-      content="hello"
-      layoutWidth={720}
-      metadata={{ author: overrides.author, source: "nexus" }}
-      timestamp={1000}
-      role={overrides.role ?? "assistant"}
-    />,
-  );
-}
 
 afterEach(cleanup);
 
-describe("ChannelMessageTurn avatars", () => {
-  it("agent rows superimpose the first letter on the harness mark", () => {
-    renderTurn({
-      author: { id: "s_liv", name: "liv", kind: "agent", harness: "claude" },
-    });
-    const avatar = document.querySelector(".nx-channel-avatar");
-    expect(avatar).not.toBeNull();
-    expect(avatar!.getAttribute("data-harness")).toBe("claude");
-    // the harness mark is present…
-    expect(avatar!.querySelector(".nx-logo")).not.toBeNull();
-    // …with the author's first letter over it
-    expect(avatar!.querySelector(".nx-channel-avatar-letter")?.textContent).toBe("L");
+function messageMetadata(
+  replies: Record<string, unknown> | null = null,
+): Record<string, unknown> {
+  return {
+    author: {
+      id: "s_hugo",
+      name: "hugo",
+      kind: "agent",
+      harness: "claude",
+      model: "claude-opus-4.8",
+      currentWork: "deploying the route",
+      summary: "deploying",
+      presence: "online",
+      lastSeen: Date.now(),
+      sessionId: "s_hugo",
+      sessionChip: "claude · s_hugo",
+    },
+    nexus: {
+      mode: "thread",
+      target: "core-leads",
+      messageId: "m_1234",
+      replies,
+    },
+  };
+}
+
+describe("ChannelMessageTurn social layer", () => {
+  it("uses the shared identicon for channel authors", () => {
+    render(
+      <ChannelMessageTurn
+        content="deploying"
+        role="assistant"
+        metadata={messageMetadata()}
+      />,
+    );
+
+    expect(screen.getByText("hugo")).toBeTruthy();
+    expect(
+      document.querySelector(".nx-channel-avatar .nx-identicon"),
+    ).toBeTruthy();
   });
 
-  it("non-operator human rows get a plain initial (no mark)", () => {
-    renderTurn({
-      author: { id: "faye", name: "faye", kind: "human", harness: "human" },
-    });
-    const avatar = document.querySelector(".nx-channel-avatar");
-    expect(avatar!.getAttribute("data-harness")).toBe("human");
-    expect(avatar!.querySelector(".nx-logo")).toBeNull();
-    expect(avatar!.querySelector(".nx-channel-avatar-letter")?.textContent).toBe("F");
+  it("shows a wire-shaped hovercard that can open the author session", async () => {
+    const events: unknown[] = [];
+    const onOpen = (event: Event) => {
+      if (event instanceof CustomEvent) events.push(event.detail);
+    };
+    window.addEventListener("lens:nexus-open-author", onOpen);
+    try {
+      render(
+        <ChannelMessageTurn
+          content="deploying"
+          role="assistant"
+          metadata={messageMetadata()}
+        />,
+      );
+
+      fireEvent.mouseOver(screen.getByText("hugo"));
+      await waitFor(() =>
+        expect(document.querySelector(".nx-hovercard.on")).toBeTruthy(),
+      );
+      expect(document.querySelector(".nx-hovercard")?.textContent).toContain(
+        "claude-opus-4.8",
+      );
+
+      fireEvent.click(screen.getByRole("button", { name: "Open session" }));
+      expect(events).toEqual([{ name: "hugo" }]);
+    } finally {
+      window.removeEventListener("lens:nexus-open-author", onOpen);
+    }
   });
 
-  it("the operator's own rows keep the egregore sigil", () => {
-    renderTurn({
-      role: "user",
-      author: { id: "op", name: "Earl Tan", kind: "human", harness: "human" },
-    });
-    const avatar = document.querySelector(".nx-channel-avatar");
-    expect(avatar!.classList.contains("nx-channel-avatar-operator")).toBe(true);
-    expect(avatar!.querySelector("img")).not.toBeNull();
+  it("reveals message actions, toggles a reaction pill, and emits reply intent", () => {
+    const events: unknown[] = [];
+    const onReply = (event: Event) => {
+      if (event instanceof CustomEvent) events.push(event.detail);
+    };
+    window.addEventListener("lens:nexus-reply", onReply);
+    try {
+      render(
+        <ChannelMessageTurn
+          content="deploying"
+          role="assistant"
+          metadata={messageMetadata()}
+        />,
+      );
+
+      fireEvent.click(screen.getByRole("button", { name: "Add reaction" }));
+      expect(document.querySelector(".nxw-react")?.textContent).toContain("1");
+
+      fireEvent.click(screen.getByRole("button", { name: "Reply in thread" }));
+      expect(events).toEqual([
+        {
+          messageId: "m_1234",
+          author: "hugo",
+          mode: "thread",
+          target: "core-leads",
+        },
+      ]);
+    } finally {
+      window.removeEventListener("lens:nexus-reply", onReply);
+    }
   });
 
-  it("unknown harness falls back to a plain initial, honestly untinted", () => {
-    renderTurn({
-      author: { id: "x", name: "mystery", kind: "agent", harness: "other" },
-    });
-    const avatar = document.querySelector(".nx-channel-avatar");
-    expect(avatar!.getAttribute("data-harness")).toBe("other");
-    expect(avatar!.querySelector(".nx-channel-avatar-letter")?.textContent).toBe("M");
-  });
+  it("renders reply indicators only when row metadata carries real replies", () => {
+    render(
+      <ChannelMessageTurn
+        content="deploying"
+        role="assistant"
+        metadata={messageMetadata({
+          count: 2,
+          repliers: ["cara", "liv"],
+          lastAt: Date.now(),
+        })}
+      />,
+    );
 
-  it("still renders the row body", () => {
-    renderTurn({
-      author: { id: "s_liv", name: "liv", kind: "agent", harness: "claude" },
-    });
-    expect(screen.getByText("hello")).toBeTruthy();
+    expect(screen.getByText("2 replies")).toBeTruthy();
+    expect(
+      document.querySelectorAll(".nxw-replies-av .nx-identicon"),
+    ).toHaveLength(2);
   });
 });

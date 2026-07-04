@@ -4,8 +4,8 @@ Status: RATIFIED (liv, 2026-07-04) · authored cara
 Tracker row: C10 in /home/user/Projects/egregore-lens/internal/trackers/missing-contracts-hunt.md
 Origin: "liv's blessed shape" comment + Earl's ruling (session lanes are
 regular chats), previously enforced only by comment + one test.
-> **Tracker** · row C10 · stage: **🟦 QUEUED** · spec: cara · build: cara
-> 🟦 gate queued — prime-law generic derivation invariant
+> **Tracker** · row C10 · stage: **🟩 ENFORCED** · spec: cara · build: cara
+> 🟩 enforced at `src/ui/workbench/contracts/chatLanePurity.ts` (DEV hard-error in `buildChatContract`); gates `src/ui/workbench/contracts/chatLanePurity.test.ts`
 > Hub: [00-index.md](./00-index.md) · Burn-down: [PROD-READINESS.md](./PROD-READINESS.md)
 
 ## 0. Decision — what owns this seam

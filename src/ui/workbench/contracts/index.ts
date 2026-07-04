@@ -4,6 +4,7 @@ export * from "./conformanceGate";
 export * from "./railNestingConstants";
 export * from "./buildRailNestingContract";
 export * from "./buildChatContract";
+export * from "./chatLanePurity";
 export * from "./buildChromeContract";
 export * from "./buildHeaderContract";
 export * from "./buildTitlebarContract";

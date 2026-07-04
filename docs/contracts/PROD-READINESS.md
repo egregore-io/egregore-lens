@@ -22,10 +22,16 @@ wire boots on L1/L3/header.**
 
 1. **The remaining in-flight gate lands** (L2) — the pattern is proven
    across L1/L3/L5 and the C1/C9/C12 gates.
-2. **CI-ization** — the conformance suite + `check:ui-architecture`
-   (prime-law boundary audit, currently failing = open violations) + style
-   audit move into the CI command. Suite exit-code masking already fixed.
-   Owner: liv, after C4's gate.
+2. **CI-ization — ✅ DONE (liv)** — `test:ci` now runs the FULL gate
+   compound: tsc + vitest + style audit + ui-architecture + runtime
+   boundary + fallback ledger + plugin schema. The compound's first-script
+   exit-1 had been masking the other three scripts (8 never-seen runtime
+   boundary violations, a never-run ledger). Pre-existing prime-law
+   violations live in closed ratcheted burn-down lists (new violations
+   fail; fixed entries must be deleted; lists only shrink): 11 in
+   check-ui-architecture.mjs, 6 in check-runtime-boundary.mjs, ledger
+   baseline 8. Burn-down of those 17 lines = Wave-2-flavored extension
+   porting work, tracked but NOT blocking prod-ready.
 3. **The queued 6** — observed throughput now ~6 gates/day across lanes
    (percy did six today). At current staffing (percy free + beatrice free +
    oscar on L2 + cara part-time): **~1 working day to all-🟩**, dominated

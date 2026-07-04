@@ -1,6 +1,6 @@
 # Rail Composition Contract — standard-contract spec
 
-Status: DEFINED (cara authored; liv ratification pending) · 2026-07-05
+Status: RATIFIED (liv, 2026-07-04) · authored cara
 Tracker row: L6 in /home/user/Projects/egregore-lens/internal/trackers/missing-contracts-hunt.md
 (merged with C7 — same seam). Origin: the band order lives hardcoded in
 /home/user/Projects/egregore-lens/src/ui/features/projects/ProjectsRail.tsx:82-268;

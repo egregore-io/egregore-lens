@@ -1,6 +1,6 @@
 # Session-Lane Purity Contract — standard-contract spec
 
-Status: DEFINED (cara authored; liv ratification pending) · 2026-07-05
+Status: RATIFIED (liv, 2026-07-04) · authored cara
 Tracker row: C10 in /home/user/Projects/egregore-lens/internal/trackers/missing-contracts-hunt.md
 Origin: "liv's blessed shape" comment + Earl's ruling (session lanes are
 regular chats), previously enforced only by comment + one test.

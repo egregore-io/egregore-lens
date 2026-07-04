@@ -65,6 +65,7 @@ Reference implementation of the pattern: the **header contract**
 | Nav head invariant | record-at-navigation | `navHeadInvariant` (DEV assert, test-mode throw) |
 | ChatContract | `buildChatContract` | contract type + adapter tests |
 | Titlebar chip | `docs/contracts/titlebar-chip.md` (I1–I7) | `buildTitlebarContract.ts` + tests; `TitleBar` consumes `TitlebarContract` only |
+| Footer/status-bar seating | `docs/contracts/footer-seating.md` (I1–I8) | `buildFooterStatusContract.ts` + tests; `ChatPanel` consumes `FooterStatusContract`, no arbitrary footer slots |
 | Presentation (conversation/thread) | workbench contracts types | typed + invariant tests |
 | Row-renderer registration | #33 registry | `registerChatRowRenderer` + declared↔bound gate |
 | Plugin manifest schema | `internal/design/plugin-contracts-v1.md` | generated shared schema, extra=forbid BOTH sides (P1-6/P1-9) |
@@ -88,9 +89,7 @@ Reference implementation of the pattern: the **header contract**
 | C10 | Session-lane purity | cara | 🟦 DEFINED (ratified liv 2026-07-04) — prime-law generic: built-in-set membership | `docs/contracts/session-lane-purity.md` |
 | C11 | Composer attachment core | ellie | 🟦 DEFINED (ratified liv + countersigned cara 2026-07-04) — B/E/F bug-family turned law: onSubmit second-arg, restore-on-failure, revoke-once | `docs/contracts/composer-attachments.md` |
 | C12 | Wire snapshot fixture schema | percy | 🟦 DEFINED (ratified liv + countersigned cara 2026-07-04) — identity hard-required, no compat shims | `/home/user/Projects/egregore-lens/docs/contracts/wire-snapshot-fixture.md` |
-| L1 | Titlebar chip | beatrice | 🟦 DEFINED (ratified liv 2026-07-04); build: buildTitlebarContract + TitleBar prop-shape gate | `docs/contracts/titlebar-chip.md` |
 | L2 | Navigation door provenance | oscar | 🟦 DEFINED (ratified liv 2026-07-04) — nav-door gate; bypass fixtures ActionBoardRail:309/ProjectWiki:541 | `docs/contracts/navigation-door.md` |
-| L3 | Footer/status-bar seating | beatrice | 🟦 DEFINED (ratified liv 2026-07-04); build: buildFooterStatusContract + ChatPanel slot removal | `docs/contracts/footer-seating.md` |
 | L5 | Session lifecycle verbs (reserve/branch/rewind/fork) | wren | 🟦 DEFINED + resolver LANDED (I4/I5 implemented: RH4 rewind_targets-first with traces fallback, integer at/before targets, loud null reasons, first_seen forbidden-and-absent; liv ground-truth gate: user 0→1, assistant 1→2 exact) | `docs/contracts/session-lifecycle.md` |
 | L6 | Rail composition (band order + seating) | cara | 🟦 DEFINED (ratified liv 2026-07-04) — ordered band record; header-I1 analog for the rail | `docs/contracts/rail-composition.md` |
 | L7 | Overlay host (modal/toast layering) | oscar | 🟦 DEFINED (ratified liv 2026-07-04) — single-mount authority; direct createPortal bypasses killed | `docs/contracts/overlay-host.md` |
@@ -113,3 +112,7 @@ Reference implementation of the pattern: the **header contract**
   and `/home/user/Projects/egregore-lens/docs/contracts/wire-snapshot-fixture.md`.
 - 2026-07-05 — C12 tightened per cara: `/home/user/Projects/egregore-lens/docs/contracts/wire-snapshot-fixture.md`
   now requires `identity` in every fixture and forbids consumer fallback shims.
+- 2026-07-04 — L3 footer/status-bar seating flipped to enforced (beatrice):
+  `buildFooterStatusContract` owns lifecycle/overseer/pager/summary/token
+  derivation; `ChatPanel` consumes the footer contract instead of arbitrary
+  footer slots.

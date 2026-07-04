@@ -248,7 +248,7 @@ describe("registerManifestPlugins", () => {
     expect(loader).not.toHaveBeenCalled(); // laziness: no code loaded yet
   });
 
-  it("registers the bundled nexus static shell before any plugin code loads", async () => {
+  it("registers the bundled nexus statically-declared shell before any plugin code loads", async () => {
     const raw = await realNexusManifestRaw();
     const loader = vi.fn(async () => ({ default: GOOD_PLUGIN }));
     const result = registerManifestPlugins({

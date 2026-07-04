@@ -1,6 +1,6 @@
 # Wire Command Naming Contract — standard-contract spec
 
-Status: DRAFT (liv authored + ratifying-half; cara countersign pending — joint C4)
+Status: RATIFIED (liv) + COUNTERSIGNED (cara) · joint C4
 · 2026-07-04 · liv
 Tracker row: C4 in `/home/user/Projects/egregore-lens/internal/trackers/missing-contracts-hunt.md`
 Evidence: `/home/user/Projects/egregore-lens/internal/msg/liv/contract-enforcement-audit.md` (seam 5)

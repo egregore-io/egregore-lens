@@ -58,7 +58,7 @@ Reference implementation of the pattern: the **header contract**
 | C1 | SurfaceInstance rehydration/backfill schema | percy | 🔴 | `docs/contracts/surface-rehydration.md` |
 | C2 | Silent-failure surfacing (catch-site gate) | ellie | 🔴 | `docs/contracts/failure-surfacing.md` |
 | C3 | Chat row-renderer registry boundary (incl. height estimation) | cara | 🔴 | `docs/contracts/chat-row-renderer-registry.md` |
-| C4 | Wire command naming `<domain>.*` hard gate | liv+cara | 🔴 draft up — liv half-ratified, cara countersign pending | `docs/contracts/wire-naming.md` |
+| C4 | Wire command naming `<domain>.*` hard gate | liv+cara | 🟦 DEFINED (ratified liv + countersigned cara 2026-07-04); gate build: liv — landing note: the one live bare FE call (tauriCommands.ts:394) fixes WITH the gate, same commit | `docs/contracts/wire-naming.md` |
 | C5 | Design-token binding (DS ↔ app) | ellie | 🔴 | `docs/contracts/design-token-binding.md` |
 | C6 | Gateway/sidecar resolution | cara | 🟠 in build (tests first; branch `cara/gateway-resolution`) | `docs/contracts/gateway-resolution.md` |
 | C8 | Open-input vs contribution-truth audit | cara | 🔴 | `docs/contracts/surface-open-input.md` |

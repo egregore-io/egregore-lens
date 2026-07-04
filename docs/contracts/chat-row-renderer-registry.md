@@ -1,0 +1,68 @@
+# Chat Row-Renderer Registry Contract — standard-contract spec
+
+Status: DEFINED (cara authored; liv ratification pending) · 2026-07-05
+Tracker row: C3 in /home/user/Projects/egregore-lens/internal/trackers/missing-contracts-hunt.md
+Origin: the #33 extension point (channel renderer evicted from core) + the
+height-estimation boundary flagged in percy's #33 report and never pinned.
+
+## 0. Decision — what owns this seam
+
+The registry at
+/home/user/Projects/egregore-lens/src/ui/features/chat/rendering/chatRenderRegistry.ts
+is the ONLY router from a row's `renderKind` to a special renderer. Core keeps
+a closed built-in switch; registered (plugin) kinds resolve by fallthrough.
+`ChatRenderKind = BuiltInChatRenderKind | (string & {})` — core never
+enumerates a plugin kind (prime law).
+
+## 1. The derived record
+
+```ts
+registerChatRowRenderer(kind: string, Component: SpecialChatRowRenderer): () => void
+// returns the unregister; registration is idempotent-safe for HMR/tests
+getSpecialChatRowRenderer(route): Component | null   // built-ins first, then registered
+isSpecialChatRenderKind(kind): boolean               // built-ins ∪ registered
+estimateSpecialChatRenderHeight(route): number | null // BUILT-INS ONLY (see §2)
+```
+
+## 2. Derivation rules — the height-estimation boundary (pinned)
+
+- The estimator answers ONLY for built-in kinds. For registered kinds it
+  returns `null`, and the virtualized transcript MUST measure those rows live
+  (`virtualizer.measureElement`) — plugin rows are never given a guessed
+  height and never overlap/jitter from a stale estimate.
+- A plugin wanting estimated heights is a FUTURE versioned extension of the
+  registration signature (kind, Component, estimator?) — not an ad-hoc side
+  table. Until then, measured-live is the contract, not an accident.
+- Unknown `renderKind` (plugin unloaded, stale persisted rows): the row falls
+  back to DEFAULT message rendering — visible content, never a blank row,
+  never a crash.
+
+## 3. Invariants (conformance tests)
+
+- **I1**: registration returns a working unregister; double-registration of
+  the same kind replaces (idempotent), never duplicates.
+- **I2**: built-in resolution is untouched by registrations (core switch
+  first); a registered kind never shadows a built-in name — registering a
+  built-in kind is a registration-time hard error.
+- **I3**: unknown renderKind renders the default message path (fixture test:
+  row with `renderKind: "not-registered"` shows its content).
+- **I4**: `estimateSpecialChatRenderHeight` returns `null` for every
+  registered kind; the virtual path measures live (test at the LensMessageView
+  virtualization seam).
+- **I5**: prime-law grep gate — no registered kind literal appears under
+  `src/` (the generalized `rg channel_message src = 0` gate from #33).
+- **I6**: declared↔bound stays covered by the plugin activation gate
+  (existing).
+
+## 4. Silent-violation mode this kills
+
+Long plugin transcripts jitter/overlap under virtualization because plugin
+rows silently rode a built-in height guess (or none) — invisible in short
+tests. And: a stale persisted row with an unloaded plugin's kind renders
+blank. Both become tested behavior.
+
+## 5. Out of scope
+
+The estimator-extension design (versioned kernel-API change when a plugin
+needs it); lane decoration rules (owned by
+/home/user/Projects/egregore-lens/docs/contracts/session-lane-purity.md).

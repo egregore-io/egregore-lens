@@ -149,7 +149,6 @@ const stubRuntime = {
     getActiveScaffoldProfile: neverResolve,
     getScaffoldProfile: neverResolve,
     saveScaffoldProfileBundle: neverResolve,
-    saveCurrentScaffoldProfileBundle: neverResolve,
     applyScaffoldProfile: neverResolve,
     deleteScaffoldProfile: neverResolve,
   },

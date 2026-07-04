@@ -39,6 +39,9 @@ Every contract row below is subordinate to this law.
    `internal/trackers/missing-contracts-hunt.md`.
 
 
+**Prod-readiness burn-down:** `PROD-READINESS.md` (same dir) — the
+distance-to-all-🟩 view, same maintenance law.
+
 **Status legend:**
 🟩 ENFORCED on main (definition + gate/tests live) ·
 🟦 DEFINED (spec ratified; gate pending — the definition is still binding:

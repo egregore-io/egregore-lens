@@ -77,20 +77,20 @@ Reference implementation of the pattern: the **header contract**
 | Row | Contract | Owner | Status | Target file |
 |---|---|---|---|---|
 | C1 | SurfaceInstance rehydration/backfill schema | percy | 🔴 DRAFT posted; liv ratification pending | `/home/user/Projects/egregore-lens/docs/contracts/surface-rehydration.md` |
-| C2 | Silent-failure surfacing (catch-site gate) | ellie | 🔴 | `docs/contracts/failure-surfacing.md` |
+| C2 | Silent-failure surfacing (catch-site gate) | ellie | 🟦 DEFINED (ratified liv + countersigned cara 2026-07-04) — exemption-record design; toast-alone insufficient for visible content (#34 law) | `docs/contracts/failure-surfacing.md` |
 | C3 | Chat row-renderer registry boundary (incl. height estimation) | cara | 🔴 | `docs/contracts/chat-row-renderer-registry.md` |
 | C4 | Wire command naming `<domain>.*` hard gate | liv+cara | 🟦 DEFINED (ratified liv + countersigned cara 2026-07-04); gate build: liv — landing note: the one live bare FE call (tauriCommands.ts:394) fixes WITH the gate, same commit | `docs/contracts/wire-naming.md` |
-| C5 | Design-token binding (DS ↔ app) | ellie | 🔴 | `docs/contracts/design-token-binding.md` |
+| C5 | Design-token binding (DS ↔ app) | ellie | 🟦 DEFINED (ratified liv + countersigned cara 2026-07-04) — one typed token registry; audit script can no longer diverge | `docs/contracts/design-token-binding.md` |
 | C6 | Gateway/sidecar resolution | cara | 🟦 DEFINED (ratified liv 2026-07-04) · gate 🟠 IN BUILD on cara/gateway-resolution — reference pattern for discovered-service seams | `docs/contracts/gateway-resolution.md` |
 | C8 | Open-input vs contribution-truth audit | cara | 🔴 | `docs/contracts/surface-open-input.md` |
 | C9 | Extension→pane adapter completeness | percy | 🔴 DRAFT posted; liv ratification pending | `/home/user/Projects/egregore-lens/docs/contracts/extension-pane-adapter.md` |
 | C10 | Session-lane purity | cara | 🔴 | `docs/contracts/session-lane-purity.md` |
-| C11 | Composer attachment core | ellie | 🔴 | `docs/contracts/composer-attachments.md` |
+| C11 | Composer attachment core | ellie | 🟦 DEFINED (ratified liv + countersigned cara 2026-07-04) — B/E/F bug-family turned law: onSubmit second-arg, restore-on-failure, revoke-once | `docs/contracts/composer-attachments.md` |
 | C12 | Wire snapshot fixture schema | percy | 🔴 DRAFT tightened per cara; liv ratification pending | `/home/user/Projects/egregore-lens/docs/contracts/wire-snapshot-fixture.md` |
 | L1 | Titlebar chip | beatrice | 🟦 DEFINED (ratified liv 2026-07-04); build: buildTitlebarContract + TitleBar prop-shape gate | `docs/contracts/titlebar-chip.md` |
 | L2 | Navigation door provenance | oscar | 🟦 DEFINED (ratified liv 2026-07-04) — nav-door gate; bypass fixtures ActionBoardRail:309/ProjectWiki:541 | `docs/contracts/navigation-door.md` |
 | L3 | Footer/status-bar seating | beatrice | 🟦 DEFINED (ratified liv 2026-07-04); build: buildFooterStatusContract + ChatPanel slot removal | `docs/contracts/footer-seating.md` |
-| L5 | Session lifecycle verbs (reserve/branch/rewind/fork) | wren | 🟦 DEFINED (ratified liv 2026-07-04) — reserved≠forked pinned; first_seen forbidden as target source | `docs/contracts/session-lifecycle.md` |
+| L5 | Session lifecycle verbs (reserve/branch/rewind/fork) | wren | 🟠 IN BUILD — target resolver implements I4/I5 (RH4 first, trace fallback); reserved≠forked pinned | `docs/contracts/session-lifecycle.md` |
 | L6 | Rail composition (band order + seating) | cara | 🔴 | `docs/contracts/rail-composition.md` |
 | L7 | Overlay host (modal/toast layering) | oscar | 🟦 DEFINED (ratified liv 2026-07-04) — single-mount authority; direct createPortal bypasses killed | `docs/contracts/overlay-host.md` |
 | L8 | Extension-host door symmetry (native vs plugin) | oscar | 🟦 DEFINED (ratified liv 2026-07-04) — native honors plugin-plane rules or enumerated exemption; adds ctx.nav declared-id gate | `docs/contracts/door-symmetry.md` |
@@ -102,6 +102,8 @@ Reference implementation of the pattern: the **header contract**
   removed from the definitions push.
 - 2026-07-04 — L5 session lifecycle DRAFT added (wren): reserve/resolve/rewind
   states, target provenance, and half-created fork failure invariant.
+- 2026-07-04 — L5 build started (wren): native PACT target resolver implements
+  I4/I5 via `pact.rewind_targets.v1` feature-detect + trace fallback.
 - 2026-07-05 — C4 wire-naming RATIFIED (first of the push): spec at
   `/home/user/Projects/egregore-lens/docs/contracts/wire-naming.md`.
 - 2026-07-05 — C1/C9/C12 DRAFT definitions posted by percy at

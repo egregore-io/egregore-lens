@@ -76,17 +76,17 @@ Reference implementation of the pattern: the **header contract**
 
 | Row | Contract | Owner | Status | Target file |
 |---|---|---|---|---|
-| C1 | SurfaceInstance rehydration/backfill schema | percy | 🔴 | `docs/contracts/surface-rehydration.md` |
+| C1 | SurfaceInstance rehydration/backfill schema | percy | 🔴 DRAFT posted; liv ratification pending | `/home/user/Projects/egregore-lens/docs/contracts/surface-rehydration.md` |
 | C2 | Silent-failure surfacing (catch-site gate) | ellie | 🔴 | `docs/contracts/failure-surfacing.md` |
 | C3 | Chat row-renderer registry boundary (incl. height estimation) | cara | 🔴 | `docs/contracts/chat-row-renderer-registry.md` |
 | C4 | Wire command naming `<domain>.*` hard gate | liv+cara | 🟦 DEFINED (ratified liv + countersigned cara 2026-07-04); gate build: liv — landing note: the one live bare FE call (tauriCommands.ts:394) fixes WITH the gate, same commit | `docs/contracts/wire-naming.md` |
 | C5 | Design-token binding (DS ↔ app) | ellie | 🔴 | `docs/contracts/design-token-binding.md` |
 | C6 | Gateway/sidecar resolution | cara | 🟦 DEFINED (ratified liv 2026-07-04) · gate 🟠 IN BUILD on cara/gateway-resolution — reference pattern for discovered-service seams | `docs/contracts/gateway-resolution.md` |
 | C8 | Open-input vs contribution-truth audit | cara | 🔴 | `docs/contracts/surface-open-input.md` |
-| C9 | Extension→pane adapter completeness | percy | 🔴 | `docs/contracts/extension-pane-adapter.md` |
+| C9 | Extension→pane adapter completeness | percy | 🔴 DRAFT posted; liv ratification pending | `/home/user/Projects/egregore-lens/docs/contracts/extension-pane-adapter.md` |
 | C10 | Session-lane purity | cara | 🔴 | `docs/contracts/session-lane-purity.md` |
 | C11 | Composer attachment core | ellie | 🔴 | `docs/contracts/composer-attachments.md` |
-| C12 | Wire snapshot fixture schema | percy | 🔴 | `docs/contracts/wire-snapshot-fixture.md` |
+| C12 | Wire snapshot fixture schema | percy | 🔴 DRAFT posted; liv ratification pending | `/home/user/Projects/egregore-lens/docs/contracts/wire-snapshot-fixture.md` |
 | L1 | Titlebar chip | beatrice | 🟦 DEFINED (ratified liv 2026-07-04); build: buildTitlebarContract + TitleBar prop-shape gate | `docs/contracts/titlebar-chip.md` |
 | L2 | Navigation door provenance | oscar | 🟦 DEFINED (ratified liv 2026-07-04) — nav-door gate; bypass fixtures ActionBoardRail:309/ProjectWiki:541 | `docs/contracts/navigation-door.md` |
 | L3 | Footer/status-bar seating | beatrice | 🟦 DEFINED (ratified liv 2026-07-04); build: buildFooterStatusContract + ChatPanel slot removal | `docs/contracts/footer-seating.md` |
@@ -104,3 +104,7 @@ Reference implementation of the pattern: the **header contract**
   states, target provenance, and half-created fork failure invariant.
 - 2026-07-05 — C4 wire-naming RATIFIED (first of the push): spec at
   `/home/user/Projects/egregore-lens/docs/contracts/wire-naming.md`.
+- 2026-07-05 — C1/C9/C12 DRAFT definitions posted by percy at
+  `/home/user/Projects/egregore-lens/docs/contracts/surface-rehydration.md`,
+  `/home/user/Projects/egregore-lens/docs/contracts/extension-pane-adapter.md`,
+  and `/home/user/Projects/egregore-lens/docs/contracts/wire-snapshot-fixture.md`.

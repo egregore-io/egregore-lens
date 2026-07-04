@@ -18,6 +18,21 @@ the assumption that main behaves according to the contracts listed here.
    six gate invariants, waves). Evidence tracker:
    `internal/trackers/missing-contracts-hunt.md`.
 
+**THE EXTENSION ISOLATION LAW (Earl, 2026-07-04 — supreme over every row):**
+Extensions/plugins NEVER touch core code and MUST operate independently. An
+extension may manipulate core behavior ONLY through its own declared
+contracts (manifest contributions + ctx capabilities). Concretely:
+1. No extension imports core internals (private stores/features/runtime) —
+   enforced: plugin door gates (P1-5/P1-8), `plugin-contracts-v1.md`.
+2. No core code names a specific extension — core exposes generic
+   contract seats; extensions fill them (the channel-renderer /
+   HeaderRightControls pattern).
+3. An extension failure is ISOLATED and LOUD — it can never take the kernel
+   or a sibling down (per-plugin failure isolation, plugin-system plan).
+4. Symmetry: native/core code honors the same doors it imposes on
+   extensions (`docs/contracts/door-symmetry.md`, L8).
+Violations of any of these are bugs against this index, wherever found.
+
 **Status legend:**
 🟩 ENFORCED on main (definition + gate/tests live) ·
 🟦 DEFINED (spec ratified; gate pending — the definition is still binding:

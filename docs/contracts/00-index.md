@@ -81,7 +81,7 @@ Reference implementation of the pattern: the **header contract**
 | C3 | Chat row-renderer registry boundary (incl. height estimation) | cara | 🔴 | `docs/contracts/chat-row-renderer-registry.md` |
 | C4 | Wire command naming `<domain>.*` hard gate | liv+cara | 🟦 DEFINED (ratified liv + countersigned cara 2026-07-04); gate build: liv — landing note: the one live bare FE call (tauriCommands.ts:394) fixes WITH the gate, same commit | `docs/contracts/wire-naming.md` |
 | C5 | Design-token binding (DS ↔ app) | ellie | 🔴 | `docs/contracts/design-token-binding.md` |
-| C6 | Gateway/sidecar resolution | cara | 🟠 in build (tests first; branch `cara/gateway-resolution`) | `docs/contracts/gateway-resolution.md` |
+| C6 | Gateway/sidecar resolution | cara | 🟦 DEFINED (2026-07-05, liv ratification pending) + 🟠 gate in build (`cara/gateway-resolution`) | `docs/contracts/gateway-resolution.md` |
 | C8 | Open-input vs contribution-truth audit | cara | 🔴 | `docs/contracts/surface-open-input.md` |
 | C9 | Extension→pane adapter completeness | percy | 🔴 | `docs/contracts/extension-pane-adapter.md` |
 | C10 | Session-lane purity | cara | 🔴 | `docs/contracts/session-lane-purity.md` |

@@ -149,7 +149,8 @@ function isSpecialBuiltInChatRenderKind(renderKind: ChatRenderKind): boolean {
     renderKind === "provider_reasoning" ||
     renderKind === "provider_reasoning_opaque" ||
     renderKind === "notification" ||
-    renderKind === "unknown_xml"
+    renderKind === "unknown_xml" ||
+    registeredRenderers.has(renderKind)
   );
 }
 

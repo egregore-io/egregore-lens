@@ -10,9 +10,15 @@ import type {
   ChatPlaneMessage,
   ChatPlaneStreamRow,
 } from "./plugin-api";
-import type { ConversationMode } from "./runtime";
+import type { ToolCallChip, ToolCallGroup } from "@/lib/types";
+import type {
+  ConversationMode,
+  NexusObserveToolCall,
+  NexusResolvedMessage,
+} from "./runtime";
 import { NEXUS_CHANNEL_MESSAGE_KIND } from "./channelMessage";
 import { NEXUS_CHANNEL_INTRO_KIND } from "./channelIntro";
+import { hasNexusTag, NEXUS_SIGNAL_KIND } from "./signalTile";
 
 export type NexusConversationRow = {
   key: string;
@@ -22,36 +28,141 @@ export type NexusConversationRow = {
   mine: boolean;
   when: number;
   body: string;
+  tool?: NexusObserveToolCall | null;
 };
 
+/** Session tool row → the house ToolCallChip, so agent-session lanes render
+ * the same kind-tinted chips as any Lens chat. toolCallName carries the
+ * literal command for shell calls — surface it as params.command so the
+ * shell chip path (terminal styling, command-led summary) engages. */
+const MESSAGE_ID_RE = /m_[0-9a-f]{16,}/;
+
+function toToolChip(
+  row: NexusConversationRow,
+  tool: NexusObserveToolCall,
+  resolveMessage?: (id: string) => NexusResolvedMessage | null,
+): ToolCallChip {
+  const looksLikeCommand = /\s/.test(tool.name) || tool.name.startsWith("/");
+  let params: Record<string, unknown> = looksLikeCommand
+    ? { command: tool.name }
+    : {};
+  if (tool.args) {
+    const parsed = parseToolArgs(tool.args);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      params = { ...(parsed as Record<string, unknown>), ...params };
+    } else if (parsed !== undefined) {
+      params = { args: parsed, ...params };
+    }
+  }
+  const anonymous = !looksLikeCommand && (tool.name === "tool" || !tool.name);
+  const name = looksLikeCommand
+    ? "shell"
+    : anonymous
+      ? inferAnonymousToolName(tool.result)
+      : tool.name;
+  // Nexus calls whose result names a message id get the O1 envelope: the
+  // full message (from / lane / body) resolved from bus history by id.
+  if (name.startsWith("nexus") && resolveMessage) {
+    const messageId = tool.result.match(MESSAGE_ID_RE)?.[0];
+    if (messageId) {
+      const resolved = resolveMessage(messageId);
+      if (resolved) {
+        const fanout = tool.result.match(/\(fanout (\d+)\)/)?.[1];
+        params = {
+          ...params,
+          nexusMessage: {
+            ...resolved,
+            fanout: fanout ? Number(fanout) : null,
+          },
+        };
+      }
+    }
+  }
+  return {
+    id: `nexus-tool:${tool.id}`,
+    kind: "tool_call",
+    name,
+    params,
+    status:
+      tool.status === "running" || tool.status === "error"
+        ? tool.status
+        : "done",
+    result: tool.result || undefined,
+    timestamp: row.when,
+    toolCallId: tool.id,
+    sessionId: row.sessionId,
+  };
+}
+
+/** The gateway strips MCP tool names (START arrives as literal "tool"), but
+ * nexus-bus results have unmistakable shapes — infer the verb so bus calls
+ * read as `nexus · send` instead of a generic "tool". Unknown MCP results
+ * stay honest as "mcp". */
+function inferAnonymousToolName(result: string): string {
+  if (!result) return "mcp";
+  if (/\(fanout \d+\)/.test(result)) return "nexus · send";
+  if (/^NAME\s+HARNESS/m.test(result)) return "nexus · members";
+  if (/session=s_[0-9a-f]+/.test(result) && /(tier|presence)=/.test(result)) {
+    return "nexus · whoami";
+  }
+  if (/<nexus(?![\w-])[^>]*>/.test(result)) return "nexus · read";
+  if (/\bnexus\b/i.test(result)) return "nexus";
+  return "mcp";
+}
+
+/** Args arrive JSON-encoded — and from claude-harness sessions DOUBLE-encoded
+ * (a JSON string whose content is the JSON object). Unwrap up to twice so
+ * `params.command` surfaces and Bash calls get the ShellTerminal rendering. */
+function parseToolArgs(raw: string): unknown {
+  let value: unknown = raw;
+  for (let pass = 0; pass < 2 && typeof value === "string"; pass += 1) {
+    try {
+      value = JSON.parse(value);
+    } catch {
+      return pass === 0 ? undefined : value;
+    }
+  }
+  return value;
+}
+
 /** liv's blessed shape (chat-plane ruling): metadata.author = WHO;
- * role stays layout-only. SESSION rows keep the 1:1 bubbles. */
-export function toChatMessage(row: NexusConversationRow): ChatPlaneMessage {
+ * role stays layout-only. SESSION rows keep the 1:1 bubbles — and carry NO
+ * author metadata at all: a 1:1 lane repeating "faye AGENT claude · s_…"
+ * on every turn is noise (Earl, 2026-07-05). Threads and synthetic DM
+ * threads keep the byline, including the RAW harness for the avatar mark. */
+export function toChatMessage(
+  row: NexusConversationRow,
+  mode: ConversationMode = "thread",
+  laneOwner?: string,
+): ChatPlaneMessage {
   return {
     id: row.key,
     role: row.mine ? "user" : "assistant",
     content: row.body,
     timestamp: row.when,
-    metadata: {
-      author: {
-        id: row.sessionId ?? row.author,
-        name: row.author,
-        kind: row.authorKind === "human" ? "human" : "agent",
-        // The RAW harness (claude/codex/opencode/egregore/human/other) —
-        // authorKind verbatim. The avatar renders the harness mark from this;
-        // `kind` above stays the core two-value taxonomy.
-        harness: row.authorKind,
-        sessionChip: row.mine
-          ? "operator"
-          : [
-              row.authorKind !== "human" ? row.authorKind : null,
-              row.sessionId ? row.sessionId.slice(0, 10) : null,
-            ]
-              .filter(Boolean)
-              .join(" · "),
-      },
-      source: "nexus",
-    },
+    metadata:
+      mode === "session"
+        ? { source: "nexus", laneOwner: laneOwner ?? null }
+        : {
+            author: {
+              id: row.sessionId ?? row.author,
+              name: row.author,
+              kind: row.authorKind === "human" ? "human" : "agent",
+              // The RAW harness (claude/codex/opencode/egregore/human/other) —
+              // authorKind verbatim. The avatar renders the harness mark from
+              // this; `kind` above stays the core two-value taxonomy.
+              harness: row.authorKind,
+              sessionChip: row.mine
+                ? "operator"
+                : [
+                    row.authorKind !== "human" ? row.authorKind : null,
+                    row.sessionId ? row.sessionId.slice(0, 10) : null,
+                  ]
+                    .filter(Boolean)
+                    .join(" · "),
+            },
+            source: "nexus",
+          },
   };
 }
 
@@ -63,15 +174,45 @@ export function buildNexusChatContract(options: {
   rows: readonly NexusConversationRow[];
   inFlight: boolean;
   onSubmit: (text: string) => Promise<void>;
+  resolveMessage?: (id: string) => NexusResolvedMessage | null;
 }) {
-  const messages = options.rows.map(toChatMessage);
-  const rows: ChatPlaneStreamRow[] = messages.map((message) => ({
-    ...message,
-    kind: "message" as const,
-    ...(options.mode === "thread"
-      ? { renderKind: NEXUS_CHANNEL_MESSAGE_KIND }
-      : {}),
-  }));
+  // Message rows keep the 1:1 bubbles; consecutive tool rows collapse into
+  // one tool_call_group so the house turn builder renders them as chips.
+  const messages: ChatPlaneMessage[] = [];
+  const rows: ChatPlaneStreamRow[] = [];
+  let openGroup: ToolCallGroup | null = null;
+  for (const row of options.rows) {
+    if (row.tool) {
+      const chip = toToolChip(row, row.tool, options.resolveMessage);
+      if (openGroup) {
+        openGroup.calls.push(chip);
+      } else {
+        openGroup = {
+          id: `nexus-tools:${chip.id}`,
+          kind: "tool_call_group",
+          calls: [chip],
+        };
+        rows.push(openGroup);
+      }
+      continue;
+    }
+    openGroup = null;
+    const message = toChatMessage(row, options.mode, options.target);
+    messages.push(message);
+    // Threads and DM threads keep the channel renderer; SESSION lanes upgrade
+    // only the turns that carry <nexus …> bus blocks to the D5 signal tile.
+    const renderKind =
+      options.mode === "thread" || options.mode === "dm"
+        ? NEXUS_CHANNEL_MESSAGE_KIND
+        : hasNexusTag(row.body)
+          ? NEXUS_SIGNAL_KIND
+          : null;
+    rows.push({
+      ...message,
+      kind: "message" as const,
+      ...(renderKind ? { renderKind } : {}),
+    });
+  }
   // Thread transcripts open with the channel intro hero (#39) — a plugin
   // render kind, sorted strictly before the earliest real message.
   if (options.mode === "thread") {
@@ -90,7 +231,7 @@ export function buildNexusChatContract(options: {
     identity: {
       chatId: `nexus:${options.mode}:${options.target}`,
       scope: "primary",
-      presentation: options.mode === "thread" ? "thread" : "conversation",
+      presentation: options.mode === "session" ? "conversation" : "thread",
       sessionId: `nexus:${options.target}`,
       surfaceId: `nexus-conversation:${options.target}`,
     },
@@ -102,7 +243,9 @@ export function buildNexusChatContract(options: {
       placeholder:
         options.mode === "session"
           ? `Prompt session — injects a turn into ${options.target}'s session…`
-          : `Message # ${options.target}…`,
+          : options.mode === "dm"
+            ? `DM ${options.target}…`
+            : `Message # ${options.target}…`,
       inFlight: options.inFlight,
       submit: async (input) => {
         const text = input.text.trim();
@@ -116,11 +259,11 @@ export function buildNexusChatContract(options: {
     },
     addOns: {
       unavailableReason: "nexus conversations carry no session add-ons",
-      // Thread mode only: the posting-identity chip in the house composer
+      // Thread + DM modes: the posting-identity chip in the house composer
       // (liv's addOns.custom ruling). SESSION lanes are regular chats —
       // no nexus chrome, no identity chip (Earl's ruling).
       custom:
-        options.mode === "thread"
+        options.mode === "thread" || options.mode === "dm"
           ? [
               {
                 id: "nexus-identity",

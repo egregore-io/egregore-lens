@@ -56,6 +56,11 @@ export function usePaneNavigation(): PaneNavigation {
 
   const closeActivePane = useCallback(() => {
     if (!activePane) return false;
+    // Pinned panes (projects rail, explorer) are permanent chrome — ambient
+    // evictions (navigation's "close the active app-page pane") must never
+    // take them down. Clicking a rail item makes the rail the ACTIVE pane, so
+    // without this guard the very next navigation closed the projects rail.
+    if (activePane.pinned) return false;
     windows.closePane(activePane.id);
     return true;
   }, [activePane, windows]);

@@ -137,3 +137,71 @@ describe("buildNexusChatContract", () => {
     }
   });
 });
+
+// --- union coverage: cara's session-lane suite over the chatPlane path -------
+import { NEXUS_SIGNAL_KIND } from "./signalTile";
+
+describe("buildNexusChatContract (session-lane suite)", () => {
+  const chatPlane2 = createChatPlaneContract();
+
+  it("dm mode renders as a thread (synthetic DM thread) with the channel row kind", () => {
+    const contract = buildNexusChatContract({
+      chatPlane: chatPlane2,
+      mode: "dm",
+      target: "hugo",
+      operatorName: "cara",
+      rows: ROWS,
+      inFlight: false,
+      onSubmit: async () => {},
+    });
+    expect(contract.core.identity.presentation).toBe("thread");
+    // no intro row for DM lanes — that's channel-only chrome
+    expect(contract.core.transcript.rows[0]).toMatchObject({
+      kind: "message",
+      renderKind: NEXUS_CHANNEL_MESSAGE_KIND,
+    });
+  });
+
+  it("session rows with <nexus> blocks upgrade to the D5 signal tile", () => {
+    const contract = buildNexusChatContract({
+      chatPlane: chatPlane2,
+      mode: "session",
+      target: "hugo",
+      operatorName: "cara",
+      rows: [
+        {
+          ...ROWS[0],
+          body: '<nexus from="liv" kind="agent">status?</nexus>',
+        },
+      ],
+      inFlight: false,
+      onSubmit: async () => {},
+    });
+    const row = contract.core.transcript.rows[0];
+    expect(row).toMatchObject({ kind: "message", renderKind: NEXUS_SIGNAL_KIND });
+  });
+
+  it("consecutive session tool rows collapse into ONE tool_call_group", () => {
+    const toolRow = (id: string) => ({
+      ...ROWS[0],
+      key: id,
+      body: "",
+      tool: { id, name: "tool", status: "done", args: "", result: "" },
+    });
+    const contract = buildNexusChatContract({
+      chatPlane: chatPlane2,
+      mode: "session",
+      target: "hugo",
+      operatorName: "cara",
+      rows: [toolRow("t1"), toolRow("t2")],
+      inFlight: false,
+      onSubmit: async () => {},
+    });
+    expect(contract.core.transcript.rows).toHaveLength(1);
+    const group = contract.core.transcript.rows[0];
+    expect(group).toMatchObject({ kind: "tool_call_group" });
+    if (group?.kind === "tool_call_group") {
+      expect(group.calls.map((c) => c.toolCallId)).toEqual(["t1", "t2"]);
+    }
+  });
+});

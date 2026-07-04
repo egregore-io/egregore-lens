@@ -3,8 +3,14 @@
  * Spec: docs/contracts/session-lane-purity.md
  *
  * A chat whose presentation is "conversation" (the default) is a PLAIN 1:1
- * chat: no plugin render kinds in the transcript, no custom composer add-ons.
- * Only non-conversation presentations ("thread") may carry plugin decoration.
+ * chat: no custom composer add-ons, no plugin LANE chrome. Only
+ * non-conversation presentations ("thread") may carry composer add-ons.
+ *
+ * AMENDED 2026-07-05 (Earl's D5 ruling, post-dates the original ratification):
+ * per-ROW plugin render kinds ARE permitted in conversation lanes — a session
+ * turn carrying <nexus> bus blocks renders as the D5 signal tile. Row
+ * decoration is registry-gated (C3: unregistered kinds fall back to default
+ * rendering), so the lane's chrome stays core; only individual rows upgrade.
  *
  * Prime law: this module never names a plugin kind. "Plugin kind" is defined
  * structurally — any renderKind outside BuiltInChatRenderKind.
@@ -76,20 +82,13 @@ export function assertChatLanePurity(contract: ChatContract): ChatContract {
   if (!import.meta.env.DEV) return contract;
   const purity = deriveLanePurity(contract);
   if (purity.presentation !== "conversation") return contract;
-  const violations: string[] = [];
-  if (purity.pluginRowKinds.length > 0) {
-    violations.push(
-      `plugin renderKind rows: ${purity.pluginRowKinds.join(", ")}`,
-    );
-  }
-  if (purity.customAddOns.length > 0) {
-    violations.push(`custom add-ons: ${purity.customAddOns.join(", ")}`);
-  }
-  if (violations.length === 0) return contract;
+  // Per-row renderKinds are allowed (D5 amendment) — only composer add-ons
+  // constitute lane chrome in a conversation-presentation chat.
+  if (purity.customAddOns.length === 0) return contract;
   throw new Error(
-    `[contract:session-lane-purity] chat "${contract.core.identity.chatId}" has presentation "conversation" but carries ${violations.join(
-      " and ",
-    )}. Plugin decoration requires a non-conversation presentation ` +
+    `[contract:session-lane-purity] chat "${contract.core.identity.chatId}" has presentation "conversation" but carries custom add-ons: ${purity.customAddOns.join(
+      ", ",
+    )}. Composer add-ons require a non-conversation presentation ` +
       `(docs/contracts/session-lane-purity.md).`,
   );
 }

@@ -28,6 +28,11 @@ logger = logging.getLogger(__name__)
 _BUFFER_SIZE = 500
 _BACKOFF_BASE_S = 1.0
 _BACKOFF_MAX_S = 30.0
+# The claude forwarder double-emits assistant text (distinct messageIds,
+# same content, seconds apart) until hugo's producer fix lands. Same safe
+# key as his store sweep: identical content within a tight window is a dup;
+# a real repeat ("Noted." hours later) is far outside it.
+_DUP_WINDOW_MS = 10_000
 
 
 class ObserveReader:
@@ -38,6 +43,20 @@ class ObserveReader:
         self._headers = headers
         self.name = name
         self._events: deque[dict[str, Any]] = deque(maxlen=_BUFFER_SIZE)
+        # Open tool calls by toolCallId — rows are mutated IN PLACE as
+        # ARGS/RESULT events land (the deque holds the same dict objects).
+        self._open_tools: dict[str, dict[str, Any]] = {}
+        # Ids already settled by RUN_FINISHED: a placeholder START arriving
+        # after the turn closed must NOT mint a second row with the same id
+        # (dup React keys downstream).
+        self._settled_tools: set[str] = set()
+        # At-least-once redelivery guard: every event carries streamEventId
+        # since nexus db107a3 — consume each id once per connection.
+        self._seen_stream_ids: set[str] = set()
+        # Open text messages by messageId — with #72 token streaming, CONTENT
+        # deltas arrive word-by-word; ONE row per message, grown in place
+        # (a new row per delta rendered every word as its own turn).
+        self._open_messages: dict[str, dict[str, Any]] = {}
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self.live = False
@@ -51,7 +70,12 @@ class ObserveReader:
 
     def tail(self, limit: int = 200) -> list[dict[str, Any]]:
         with self._lock:
-            return list(self._events)[-limit:]
+            rows = [
+                event
+                for event in self._events
+                if event.get("tool") or event.get("text")
+            ]
+            return rows[-limit:]
 
     # -- internals -----------------------------------------------------------
     def _run(self) -> None:
@@ -68,6 +92,16 @@ class ObserveReader:
                         params={"session": self.name},
                     ) as response:
                         response.raise_for_status()
+                        # The gateway REPLAYS history from scratch on every
+                        # connect — start each connection from an empty
+                        # buffer or every reconnect (daemon restart, blip)
+                        # doubles the whole transcript.
+                        with self._lock:
+                            self._events.clear()
+                            self._open_tools.clear()
+                            self._settled_tools.clear()
+                            self._seen_stream_ids.clear()
+                            self._open_messages.clear()
                         self.live = True
                         backoff = _BACKOFF_BASE_S
                         for line in response.iter_lines():
@@ -95,10 +129,193 @@ class ObserveReader:
             event = json.loads(payload)
         except json.JSONDecodeError:
             return
+        if isinstance(event, dict):
+            stream_id = event.get("streamEventId")
+            if isinstance(stream_id, str) and stream_id:
+                with self._lock:
+                    if stream_id in self._seen_stream_ids:
+                        return
+                    self._seen_stream_ids.add(stream_id)
+                self._last_stream_id = stream_id
+            else:
+                self._last_stream_id = None
+        if isinstance(event, dict) and str(event.get("type", "")).startswith(
+            "TEXT_MESSAGE"
+        ):
+            self._consume_text(event)
+            return
+        if isinstance(event, dict) and str(event.get("type", "")).startswith(
+            "TOOL_CALL"
+        ):
+            self._consume_tool(event)
+            return
+        if isinstance(event, dict) and event.get("type") == "RUN_FINISHED":
+            # Turn is over: no RESULT is coming for anything still running —
+            # settle those rows instead of leaving eternal "running" chips,
+            # and drop the id map (ids never repeat across turns).
+            with self._lock:
+                for open_row in self._open_tools.values():
+                    if open_row["tool"]["status"] == "running":
+                        open_row["tool"]["status"] = "done"
+                self._settled_tools.update(self._open_tools)
+                self._open_tools.clear()
+            return
         normalized = _normalize(event)
         if normalized is not None:
             with self._lock:
-                self._events.append(normalized)
+                if self._recent_duplicate(
+                    normalized["role"], normalized["text"], normalized["when"]
+                ) is None:
+                    self._events.append(normalized)
+
+    def _recent_duplicate(
+        self,
+        role: str,
+        text: str,
+        when_ms: int,
+        exclude: dict[str, Any] | None = None,
+    ) -> dict[str, Any] | None:
+        """The identical text row (same role, same content) already sitting
+        within the dup window, or None. Caller holds the lock."""
+        if not text:
+            return None
+        for other in reversed(self._events):
+            if other is exclude:
+                continue
+            if when_ms - int(other.get("when", 0)) > _DUP_WINDOW_MS:
+                break
+            if other.get("role") == role and other.get("text") == text:
+                return other
+        return None
+
+    def _consume_text(self, event: dict[str, Any]) -> None:
+        """TEXT_MESSAGE_* → one row per messageId, grown in place as #72
+        token deltas stream in. START opens (or CONTENT implicitly opens for
+        history replays that skip START); END settles."""
+        kind = str(event.get("type", ""))
+        message_id = event.get("messageId") or event.get("message_id")
+        if not isinstance(message_id, str) or not message_id:
+            return
+        when = event.get("timestamp") or event.get("when")
+        when_ms = int(when) if isinstance(when, (int, float)) else int(
+            time.time() * 1000
+        )
+        role = (
+            "operator"
+            if event.get("role") == "user" or "input" in kind.lower()
+            else "agent"
+        )
+        with self._lock:
+            row = self._open_messages.get(message_id)
+            if kind == "TEXT_MESSAGE_END":
+                settled = self._open_messages.pop(message_id, None)
+                # Forwarder double-emit guard: an identical settled row
+                # within the window is a duplicate — tombstone it (empty
+                # text rows never leave tail()).
+                if settled is not None:
+                    kept = self._recent_duplicate(
+                        settled["role"], settled["text"], settled["when"], settled
+                    )
+                    if kept is not None:
+                        logger.warning(
+                            "nexus dup tombstone (#73 forensics): dropped"
+                            " mid=%s sid=%s kept mid=%s sid=%s text=%r",
+                            settled.get("mid"), settled.get("sid"),
+                            kept.get("mid"), kept.get("sid"),
+                            settled["text"][:60],
+                        )
+                        settled["text"] = ""
+                return
+            if row is None:
+                row = {
+                    "role": role,
+                    "from": event.get("from"),
+                    "when": when_ms,
+                    "text": "",
+                    "mid": message_id,
+                    "sid": getattr(self, "_last_stream_id", None),
+                }
+                if len(self._open_messages) > 64:
+                    self._open_messages.clear()
+                self._open_messages[message_id] = row
+                self._events.append(row)
+            if kind == "TEXT_MESSAGE_CONTENT":
+                delta = event.get("delta") or event.get("text")
+                if isinstance(delta, str):
+                    row["text"] += delta
+
+    def _consume_tool(self, event: dict[str, Any]) -> None:
+        """TOOL_CALL_* → one row per call, appended on START and mutated in
+        place as ARGS accumulate and RESULT completes it. Verified live wire
+        shape (percy, 2026-07-05): toolCallName carries the literal command
+        for shell calls; RESULT (no END on this gateway) carries content."""
+        kind = str(event.get("type", ""))
+        tool_id = event.get("toolCallId") or event.get("tool_call_id")
+        if not isinstance(tool_id, str) or not tool_id:
+            return
+        when = event.get("timestamp") or event.get("when")
+        when_ms = int(when) if isinstance(when, (int, float)) else int(
+            time.time() * 1000
+        )
+        with self._lock:
+            row = self._open_tools.get(tool_id)
+            if kind == "TOOL_CALL_START":
+                if row is None and tool_id in self._settled_tools:
+                    # Placeholder START after RUN_FINISHED already settled this
+                    # call — a second row here duplicates the id downstream.
+                    return
+                name = event.get("toolCallName") or event.get("tool_call_name")
+                if row is not None:
+                    # Duplicate START for an already-open call — the claude
+                    # harness emits a second placeholder START ("tool") right
+                    # before RESULT. ONE row per call: upgrade the name if the
+                    # new one is real, never append a second row (that
+                    # orphaned the first as an eternal "running" chip).
+                    if (
+                        isinstance(name, str)
+                        and name
+                        and name != "tool"
+                        and row["tool"]["name"] in ("tool", "")
+                    ):
+                        row["tool"]["name"] = name
+                    return
+                row = {
+                    "role": "tool",
+                    "from": None,
+                    "when": when_ms,
+                    "text": "",
+                    "tool": {
+                        "id": tool_id,
+                        "name": name if isinstance(name, str) and name else "tool",
+                        "status": "running",
+                        "args": "",
+                        "result": "",
+                    },
+                }
+                if len(self._open_tools) > 256:
+                    self._open_tools.clear()
+                self._open_tools[tool_id] = row
+                self._events.append(row)
+                return
+            if row is None:
+                return
+            if kind == "TOOL_CALL_ARGS":
+                delta = event.get("delta")
+                if isinstance(delta, str):
+                    row["tool"]["args"] += delta
+                return
+            if kind in ("TOOL_CALL_END", "TOOL_CALL_RESULT"):
+                status = str(event.get("status", ""))
+                row["tool"]["status"] = (
+                    "error" if status in ("error", "failed") else "done"
+                )
+                content = event.get("content")
+                if isinstance(content, str):
+                    row["tool"]["result"] = content
+                # Keep the id mapped until RUN_FINISHED: the claude harness
+                # sometimes emits its placeholder START ("tool") AFTER the
+                # RESULT — popping here let that late START mint a phantom
+                # second chip.
 
 
 def _normalize(event: Any) -> dict[str, Any] | None:

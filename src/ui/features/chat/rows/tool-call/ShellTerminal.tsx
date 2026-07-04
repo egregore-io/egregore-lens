@@ -1,5 +1,7 @@
-import { SquareTerminal } from "lucide-react";
+import { useState } from "react";
+import { ChevronDown, SquareTerminal } from "lucide-react";
 import type { ToolCallChip } from "@/lib/types";
+import { DisclosureBody } from "./DisclosureBody";
 import type { ShellRun } from "./types";
 import { stringifyResult, stringParam } from "./values";
 import {
@@ -13,6 +15,9 @@ import {
 // not N chips with N menus. The group header carries the count.
 
 export function ShellTerminal({ calls }: { calls: ToolCallChip[] }) {
+  // The header toggles the scrollback closed — a long transcript shouldn't
+  // be un-hideable. Default open (the terminal IS the content).
+  const [collapsed, setCollapsed] = useState(false);
   const runs = calls.map((chip) => ({ chip, run: parseShellRun(chip) }));
   const status = calls.some((call) => call.status === "error")
     ? "error"
@@ -24,7 +29,12 @@ export function ShellTerminal({ calls }: { calls: ToolCallChip[] }) {
 
   return (
     <div className="lens-shell-terminal u-min-w-0">
-      <div className="lens-tool-shell-head u-row u-gap-2">
+      <button
+        type="button"
+        className="lens-tool-shell-head u-row u-gap-2"
+        onClick={() => setCollapsed((previous) => !previous)}
+        title={collapsed ? "Show scrollback" : "Hide scrollback"}
+      >
         <SquareTerminal className="lens-tool-shell-glyph lens-tool-icon-md u-shrink-0" />
         <span className="lens-tool-shell-title">Shell</span>
         <span className="lens-tool-shell-count u-shrink-0">
@@ -38,27 +48,37 @@ export function ShellTerminal({ calls }: { calls: ToolCallChip[] }) {
             {cwd}
           </span>
         )}
-        <span className="lens-tool-shell-status u-shrink-0" data-status={status}>
-          {status}
-        </span>
-      </div>
-      <div className="lens-shell-terminal-body u-min-w-0">
-        {runs.map(({ chip, run }) => (
-          <div
-            key={chip.id}
-            className="lens-tool-shell-block"
-            data-status={chip.status}
-          >
-            <div className="lens-tool-shell-cmd">
-              <span className="lens-tool-shell-prompt u-shrink-0">❯</span>
-              <span className="u-min-w-0">{run.command || chip.name}</span>
+        {/* "done" is the default state — only running/error are worth ink,
+            and muted at that (Earl, 2026-07-05). */}
+        {status !== "done" ? (
+          <span className="lens-tool-shell-status u-shrink-0" data-status={status}>
+            {status}
+          </span>
+        ) : null}
+        <ChevronDown
+          className="lens-tool-shell-caret u-shrink-0"
+          data-open={collapsed ? "false" : "true"}
+        />
+      </button>
+      <DisclosureBody open={!collapsed}>
+        <div className="lens-shell-terminal-body u-min-w-0">
+          {runs.map(({ chip, run }) => (
+            <div
+              key={chip.id}
+              className="lens-tool-shell-block"
+              data-status={chip.status}
+            >
+              <div className="lens-tool-shell-cmd">
+                <span className="lens-tool-shell-prompt u-shrink-0">❯</span>
+                <span className="u-min-w-0">{run.command || chip.name}</span>
+              </div>
+              {run.output ? (
+                <pre className="lens-tool-shell-output">{run.output}</pre>
+              ) : null}
             </div>
-            {run.output ? (
-              <pre className="lens-tool-shell-output">{run.output}</pre>
-            ) : null}
-          </div>
-        ))}
-      </div>
+          ))}
+        </div>
+      </DisclosureBody>
     </div>
   );
 }

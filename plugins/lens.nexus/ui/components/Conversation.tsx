@@ -1,4 +1,4 @@
-// The conversation surface — thread + session modes (there are no DMs).
+// The conversation surface — thread + session + dm (synthetic DM thread) modes.
 // BOTH modes render the BARE Lens ChatPanel: one header layer (the app-header
 // with the RP-4 dynamic title), identical to every regular chat (Earl's "one
 // contract" + beatrice's one-header DS rule). No nexus-specific header. Thread
@@ -13,8 +13,14 @@ import { buildNexusChatContract, type NexusConversationRow } from "../chatContra
 
 export function makeConversation(ui: NexusUi) {
   return function NexusConversation({ params }: SurfaceRenderProps) {
-    const mode = params.mode === "session" ? "session" : "thread";
+    const mode =
+      params.mode === "session"
+        ? "session"
+        : params.mode === "dm"
+          ? "dm"
+          : "thread";
     const target = typeof params.target === "string" ? params.target : "";
+    const viewAs = typeof params.me === "string" ? params.me : undefined;
     const [rows, setRows] = useState<readonly NexusConversationRow[] | null>(
       null,
     );
@@ -28,7 +34,7 @@ export function makeConversation(ui: NexusUi) {
     const load = useCallback(async () => {
       if (!target) return;
       try {
-        const nextRows = await ui.conversationRows(mode, target);
+        const nextRows = await ui.conversationRows(mode, target, viewAs);
         setRows(nextRows);
         setLoadError(null);
       } catch (error) {
@@ -41,7 +47,7 @@ export function makeConversation(ui: NexusUi) {
         });
         setRows([]);
       }
-    }, [mode, target]);
+    }, [mode, target, viewAs]);
 
     useEffect(() => {
       setRows(null);
@@ -67,6 +73,7 @@ export function makeConversation(ui: NexusUi) {
           operatorName: operator,
           rows: rows ?? [],
           inFlight: sending,
+          resolveMessage: (id) => ui.resolvedMessage(id),
           onSubmit: async (text) => {
             setSending(true);
             try {
@@ -104,6 +111,30 @@ export function makeConversation(ui: NexusUi) {
         />
       </div>
     );
+  };
+}
+
+/** The right-rail side chat is a SINGLETON surface — reopening it with a
+ * different lane must retarget the existing panel. The kernel keeps the
+ * original params on dedupe, so openSideChat also broadcasts the new lane
+ * and this wrapper overrides params live. */
+export function makeSideChat(ui: NexusUi) {
+  const Inner = makeConversation(ui);
+  return function NexusSideChat(props: SurfaceRenderProps) {
+    const [override, setOverride] = useState<SurfaceRenderProps["params"] | null>(
+      null,
+    );
+    useEffect(() => {
+      const onParams = (event: Event) => {
+        if (event instanceof CustomEvent && event.detail) {
+          setOverride(event.detail as SurfaceRenderProps["params"]);
+        }
+      };
+      window.addEventListener("lens:nexus-side-chat-params", onParams);
+      return () =>
+        window.removeEventListener("lens:nexus-side-chat-params", onParams);
+    }, []);
+    return <Inner {...props} params={override ?? props.params} />;
   };
 }
 

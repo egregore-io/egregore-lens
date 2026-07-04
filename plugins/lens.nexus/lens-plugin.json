@@ -26,7 +26,8 @@
         "listed": false,
         "restorableParams": [
           "mode",
-          "target"
+          "target",
+          "me"
         ]
       },
       {
@@ -37,6 +38,18 @@
         "listed": false,
         "regionClaim": "exclusive",
         "companionOf": "nexus"
+      },
+      {
+        "id": "nexus-side-chat",
+        "label": "Thread",
+        "slot": "right",
+        "chrome": "inspector",
+        "listed": false,
+        "restorableParams": [
+          "mode",
+          "target",
+          "me"
+        ]
       }
     ],
     "rail": [

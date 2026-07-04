@@ -66,6 +66,7 @@ function expectRealNexusBornNativeShape(manifest: PluginManifest) {
     "nexus",
     "nexus-conversation",
     "nexus-pane",
+    "nexus-side-chat",
   ]);
 
   const byId = new Map(surfaces.map((surface) => [surface.id, surface]));
@@ -81,7 +82,7 @@ function expectRealNexusBornNativeShape(manifest: PluginManifest) {
     headerInset: "under",
     presentation: "chat",
     listed: false,
-    restorableParams: ["mode", "target"],
+    restorableParams: ["mode", "target", "me"],
   });
   expect(byId.get("nexus-pane")).toMatchObject({
     slot: "right",
@@ -89,6 +90,12 @@ function expectRealNexusBornNativeShape(manifest: PluginManifest) {
     listed: false,
     regionClaim: "exclusive",
     companionOf: "nexus",
+  });
+  expect(byId.get("nexus-side-chat")).toMatchObject({
+    slot: "right",
+    chrome: "inspector",
+    listed: false,
+    restorableParams: ["mode", "target", "me"],
   });
   expect([...manifest.capabilities].sort()).toEqual([
     "kernel:chat-plane",
@@ -268,6 +275,7 @@ describe("registerManifestPlugins", () => {
       "nexus",
       "nexus-conversation",
       "nexus-pane",
+      "nexus-side-chat",
     ]);
     expect(
       registered!.surfaces.find((surface) => surface.id === "nexus")!

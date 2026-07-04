@@ -24,6 +24,11 @@ import {
   unregisterExtension,
 } from "@/stores/extensions/extensionHost";
 import { useNavigation } from "@/stores/workbench/navigation/NavigationProvider";
+import { useLayoutPort } from "@/stores/workbench/layout";
+import {
+  buildExtensionSurfaceOpenInputs,
+  getExtensionSurface,
+} from "@/stores/extensions/extensionStore";
 import type {
   ExtensionRailRenderProps,
   ExtensionSurfaceRenderProps,
@@ -121,9 +126,28 @@ let navBridge: OpenPluginSurface | null = null;
  * surfaces a loud error instead of crashing the tree. */
 export function PluginNavBridge() {
   const navigation = useNavigation();
+  const layout = useLayoutPort();
   useEffect(() => {
     const open: OpenPluginSurface = (extensionId, surfaceId, params, placement) => {
       const title = primitiveTitle(placement?.title);
+      // Only MAIN-slot surfaces are navigation: the nav stack models the main
+      // view, so recording a side-slot surface (e.g. a right-rail inspector)
+      // as the history head leaves head≠main forever and trips the §5.6.3
+      // nav-head invariant. Non-main surfaces open directly into the layout.
+      const slot = getExtensionSurface(extensionId, surfaceId)?.surface
+        .preferredSlot;
+      if (slot && slot !== "main") {
+        const inputs = buildExtensionSurfaceOpenInputs({
+          extensionId,
+          surfaceId,
+          params: primitiveNavParams(params),
+          ...(title ? { title } : {}),
+        });
+        const openedId = inputs.length ? layout.openSurface(inputs[0]!) : null;
+        for (const input of inputs.slice(1)) layout.openSurface(input);
+        if (openedId && inputs.length > 1) layout.focusSurface(openedId);
+        return;
+      }
       navigation.to({
         kind: "extension-surface",
         extensionId,
@@ -136,7 +160,7 @@ export function PluginNavBridge() {
     return () => {
       if (navBridge === open) navBridge = null;
     };
-  }, [navigation]);
+  }, [navigation, layout]);
   return null;
 }
 
@@ -526,8 +550,17 @@ function makeLazyRail(
   };
 }
 
-function PluginGlyph({ className }: { className?: string }) {
-  return <span className={className}>⬡</span>;
+function PluginGlyph({
+  className,
+  ...rest
+}: { className?: string } & Record<string, unknown>) {
+  // Spread the rest through (lucide icons do the same) — the header tab's
+  // icon⇄close hover swap keys on a data-swap attribute reaching the glyph.
+  return (
+    <span className={className} {...rest}>
+      ⬡
+    </span>
+  );
 }
 
 // --- the registration pass ------------------------------------------------------

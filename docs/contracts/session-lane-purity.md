@@ -8,6 +8,20 @@ regular chats), previously enforced only by comment + one test.
 > 🟩 enforced at `src/ui/workbench/contracts/chatLanePurity.ts` (DEV hard-error in `buildChatContract`); gates `src/ui/workbench/contracts/chatLanePurity.test.ts`
 > Hub: [00-index.md](./00-index.md) · Burn-down: [PROD-READINESS.md](./PROD-READINESS.md)
 
+## 0.a Amendment — D5 signal tiles (Earl, 2026-07-05)
+
+Earl's D5 ruling post-dates ratification: session-lane turns that carry
+`<nexus ...>` bus blocks render as D5 signal tiles — a per-ROW plugin
+renderKind inside a `presentation: "conversation"` lane. The LAW is amended:
+
+```ts
+// LAW (amended): presentation === "conversation" => customAddOns = []
+// pluginRowKinds are PERMITTED in any presentation — row decoration is
+// registry-gated (C3 fallback), lane chrome (composer add-ons) is not.
+```
+
+I1 below is superseded accordingly; I2 stands. Ratifier (liv) notified.
+
 ## 0. Decision — what owns this seam
 
 The chat contract derivation owns lane purity. A conversation surface whose

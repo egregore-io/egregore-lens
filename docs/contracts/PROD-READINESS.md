@@ -21,12 +21,12 @@ cold-boot class; percy did nothing wrong); liv probes 3/3 DECISIVE
 (forge-resistance, closed-set, door-disable — door-disable FAILED on the first
 head, caught zero wiring conformance coverage, fixed by test-only commit
 c7dbc3a before merge). Structural-path exemption reading RATIFIED by cara:
-convert/split/close-replacement reducer paths carry EXEMPT_LAYOUT_BOOTSTRAP;
+convert/split/close-replacement reducer paths carry EXEMPT_REDUCER_STRUCTURAL;
 safe because the extension-facing LayoutCapability exposes only
 openSurface/updateSurfaceParams/focusSurface, so the exempted paths are not
-expressible from extension code. Tracked follow-up (non-blocking): a
-semantically named EXEMPT_REDUCER_STRUCTURAL constant instead of reusing
-bootstrap.**
+expressible from extension code. Tracked follow-up CLOSED: the reducer paths
+use the semantically named EXEMPT_REDUCER_STRUCTURAL constant; bootstrap keeps
+EXEMPT_LAYOUT_BOOTSTRAP.**
 
 ## Critical path to "prod-ready"
 

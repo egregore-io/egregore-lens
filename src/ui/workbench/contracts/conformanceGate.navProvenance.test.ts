@@ -13,6 +13,7 @@ import {
   assertNavProvenance,
   EXEMPT_LAYOUT_BOOTSTRAP,
   EXEMPT_MARKETPLACE_SELF_MATERIALIZE,
+  EXEMPT_REDUCER_STRUCTURAL,
   markNavDriven,
   type NavProvenance,
 } from "./conformanceGate";
@@ -38,6 +39,7 @@ describe("assertNavProvenance — L2 navigation-door gate", () => {
     expect(() =>
       assertNavProvenance("main", EXEMPT_MARKETPLACE_SELF_MATERIALIZE),
     ).not.toThrow();
+    expect(() => assertNavProvenance("main", EXEMPT_REDUCER_STRUCTURAL)).not.toThrow();
   });
 
   it("does NOT gate non-main regions (L4 owns them)", () => {
@@ -82,7 +84,7 @@ describe("assertNavProvenance — L2 navigation-door gate", () => {
   });
 
   it("exposes NO parameterized exemption constructor (closed set)", () => {
-    // The only exemption-minting surface is the two named constants; there is
+    // The only exemption-minting surface is the named constants; there is
     // no markExempt(reason) export. Structural guarantee — a future refactor
     // that adds a constructor breaks this test.
     expect("markExempt" in gateExports).toBe(false);

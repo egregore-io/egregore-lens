@@ -277,6 +277,15 @@ export function surfaceOpenInputFromInstance(
       ? { extensionSurfaceId: surface.extensionSurfaceId }
       : {}),
     ...(surface.params !== undefined ? { params: surface.params } : {}),
+    ...(surface.headerInset !== undefined
+      ? { headerInset: surface.headerInset }
+      : {}),
+    ...(surface.ownsHeader !== undefined
+      ? { ownsHeader: surface.ownsHeader }
+      : {}),
+    ...(surface.presentation !== undefined
+      ? { presentation: surface.presentation }
+      : {}),
     ...(surface.detachable !== undefined ? { detachable: surface.detachable } : {}),
   };
 }

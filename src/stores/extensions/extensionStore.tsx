@@ -111,7 +111,9 @@ export function buildExtensionSurfaceOpenInput(
       : {}),
     // The surface's declared claim travels with every open, so callers
     // never need to know whether it owns its panel.
-    ...(isExclusive ? { regionClaim: "exclusive" as const } : {}),
+    ...(match.surface.regionClaim !== undefined
+      ? { regionClaim: match.surface.regionClaim }
+      : {}),
     // Exclusive extension surfaces close themselves on exit.
     ...(isExclusive
       ? { exit: { kind: "close-surface" as const, surfaceId: paneId } }

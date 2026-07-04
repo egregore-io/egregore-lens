@@ -10,6 +10,7 @@ import type {
   ChatPlaneMessage,
   ChatPlaneStreamRow,
 } from "./plugin-api";
+import type { ModelSelection } from "@/ports/chat/ChatPort";
 import type { ToolCallChip, ToolCallGroup } from "@/lib/types";
 import type {
   ConversationMode,
@@ -27,8 +28,24 @@ export type NexusConversationRow = {
   sessionId: string | null;
   mine: boolean;
   when: number;
+  summary?: string | null;
   body: string;
+  presence?: string | null;
+  currentWork?: string | null;
+  model?: string | null;
+  replies?: {
+    count: number;
+    repliers: readonly string[];
+    lastAt: number | null;
+  } | null;
   tool?: NexusObserveToolCall | null;
+};
+
+export type NexusReplyTarget = {
+  messageId: string;
+  author: string;
+  mode: ConversationMode;
+  target: string;
 };
 
 /** Session tool row → the house ToolCallChip, so agent-session lanes render
@@ -100,6 +117,26 @@ function toToolChip(
  * stay honest as "mcp". */
 function inferAnonymousToolName(result: string): string {
   if (!result) return "mcp";
+  // MCP-served nexus verbs return JSON (the CLI returns text) — recognize
+  // both. {messageId|fanout} = send; {counts+dms|threads} = inbox;
+  // {members:[…]} = members; {threads:[…]} = threads; {id:m_…, body} = read.
+  const parsed = parseToolArgs(result);
+  if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+    const shape = parsed as Record<string, unknown>;
+    if ("messageId" in shape || "fanout" in shape) return "nexus · send";
+    if ("counts" in shape && ("dms" in shape || "threads" in shape)) {
+      return "nexus · inbox";
+    }
+    if (Array.isArray(shape.members)) return "nexus · members";
+    if (Array.isArray(shape.threads)) return "nexus · threads";
+    if (
+      typeof shape.id === "string" &&
+      shape.id.startsWith("m_") &&
+      "body" in shape
+    ) {
+      return "nexus · read";
+    }
+  }
   if (/\(fanout \d+\)/.test(result)) return "nexus · send";
   if (/^NAME\s+HARNESS/m.test(result)) return "nexus · members";
   if (/session=s_[0-9a-f]+/.test(result) && /(tier|presence)=/.test(result)) {
@@ -135,6 +172,17 @@ export function toChatMessage(
   mode: ConversationMode = "thread",
   laneOwner?: string,
 ): ChatPlaneMessage {
+  const summary = row.summary ?? summarizeBody(row.body);
+  const authorKind = row.authorKind === "human" ? "human" : "agent";
+  const harness = row.authorKind === "human" ? "human" : row.authorKind;
+  const replyPayload =
+    row.replies && row.replies.count > 0
+      ? {
+          count: row.replies.count,
+          repliers: row.replies.repliers,
+          lastAt: row.replies.lastAt,
+        }
+      : null;
   return {
     id: row.key,
     role: row.mine ? "user" : "assistant",
@@ -147,11 +195,16 @@ export function toChatMessage(
             author: {
               id: row.sessionId ?? row.author,
               name: row.author,
-              kind: row.authorKind === "human" ? "human" : "agent",
-              // The RAW harness (claude/codex/opencode/egregore/human/other) —
-              // authorKind verbatim. The avatar renders the harness mark from
-              // this; `kind` above stays the core two-value taxonomy.
-              harness: row.authorKind,
+              kind: authorKind,
+              // The RAW harness (claude/codex/opencode/egregore/human/other)
+              // stays beside the core two-value taxonomy for plugin row UI.
+              harness,
+              model: row.model ?? null,
+              currentWork: row.currentWork ?? null,
+              summary,
+              presence: row.presence ?? null,
+              lastSeen: row.when,
+              sessionId: row.sessionId,
               sessionChip: row.mine
                 ? "operator"
                 : [
@@ -162,6 +215,13 @@ export function toChatMessage(
                     .join(" · "),
             },
             source: "nexus",
+            nexus: {
+              mode,
+              target: laneOwner ?? null,
+              messageId: row.key,
+              summary,
+              replies: replyPayload,
+            },
           },
   };
 }
@@ -173,6 +233,9 @@ export function buildNexusChatContract(options: {
   operatorName: string;
   rows: readonly NexusConversationRow[];
   inFlight: boolean;
+  replyTarget?: NexusReplyTarget | null;
+  activeModel: ModelSelection;
+  onModelChange: (model: ModelSelection) => Promise<void> | void;
   onSubmit: (text: string) => Promise<void>;
   resolveMessage?: (id: string) => NexusResolvedMessage | null;
 }) {
@@ -240,12 +303,11 @@ export function buildNexusChatContract(options: {
       rows,
     },
     composer: {
-      placeholder:
-        options.mode === "session"
-          ? `Prompt session — injects a turn into ${options.target}'s session…`
-          : options.mode === "dm"
-            ? `DM ${options.target}…`
-            : `Message # ${options.target}…`,
+      placeholder: composerPlaceholder(
+        options.mode,
+        options.target,
+        options.replyTarget,
+      ),
       inFlight: options.inFlight,
       submit: async (input) => {
         const text = input.text.trim();
@@ -259,11 +321,12 @@ export function buildNexusChatContract(options: {
     },
     addOns: {
       unavailableReason: "nexus conversations carry no session add-ons",
-      // Thread + DM modes: the posting-identity chip in the house composer
-      // (liv's addOns.custom ruling). SESSION lanes are regular chats —
-      // no nexus chrome, no identity chip (Earl's ruling).
+      // Thread mode only: the posting-identity chip + model add-on live in
+      // the composer, and only threads HAVE a composer. Synthetic DM threads
+      // are a READ view (no composer — Earl 2026-07-05); session lanes are
+      // regular chats (no nexus chrome — Earl's ruling).
       custom:
-        options.mode === "thread" || options.mode === "dm"
+        options.mode === "thread"
           ? [
               {
                 id: "nexus-identity",
@@ -272,6 +335,35 @@ export function buildNexusChatContract(options: {
               },
             ]
           : [],
+      profile:
+        options.mode === "thread"
+          ? {
+              activeModel: options.activeModel,
+              activeProfile: null,
+              apiMode: "stream",
+              refreshProfiles() {},
+              setApiMode() {},
+              setModel: options.onModelChange,
+              switchProfile() {},
+            }
+          : undefined,
     },
   });
+}
+
+function composerPlaceholder(
+  mode: ConversationMode,
+  target: string,
+  replyTarget: NexusReplyTarget | null | undefined,
+): string {
+  if (replyTarget) return `Reply to ${replyTarget.author} in thread…`;
+  if (mode === "session") {
+    return `Prompt session — injects a turn into ${target}'s session…`;
+  }
+  if (mode === "dm") return `DM ${target}…`;
+  return `Message # ${target}…`;
+}
+
+function summarizeBody(body: string): string {
+  return body.replace(/\s+/g, " ").trim().slice(0, 260);
 }

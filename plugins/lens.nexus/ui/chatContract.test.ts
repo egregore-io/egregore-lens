@@ -9,19 +9,34 @@ const ROWS = [
   {
     key: "1",
     author: "hugo",
-    authorKind: "agent",
+    authorKind: "claude",
     sessionId: "s_hugo",
     mine: false,
     when: 1000,
+    summary: "deploying",
     body: "deploying",
+    presence: "online",
+    currentWork: "deploy",
+    model: "claude-opus-4.8",
+    replies: { count: 2, repliers: ["cara", "liv"], lastAt: 900 },
   },
 ] as const;
 
 const chatPlane = createChatPlaneContract();
 
+function baseOptions() {
+  return {
+    activeModel: { provider: "gpt-5-codex", reasoningEffort: "auto" as const },
+    onModelChange: async () => {},
+  };
+}
+
 describe("buildNexusChatContract", () => {
   it("builds through ctx.chatPlane instead of importing the core contract builder", () => {
-    const source = fs.readFileSync(new URL("./chatContract.ts", import.meta.url), "utf8");
+    const source = fs.readFileSync(
+      new URL("./chatContract.ts", import.meta.url),
+      "utf8",
+    );
     expect(source).not.toContain("@/ui/workbench/contracts");
     expect(source).toContain("chatPlane.buildConversation");
   });
@@ -34,6 +49,7 @@ describe("buildNexusChatContract", () => {
       operatorName: "Earl Tan",
       rows: ROWS,
       inFlight: false,
+      ...baseOptions(),
       onSubmit: async () => {},
     });
 
@@ -42,6 +58,20 @@ describe("buildNexusChatContract", () => {
     expect(contract.core.transcript.rows[1]).toMatchObject({
       kind: "message",
       renderKind: NEXUS_CHANNEL_MESSAGE_KIND,
+    });
+    expect(contract.core.transcript.messages[0]?.metadata).toMatchObject({
+      author: {
+        name: "hugo",
+        harness: "claude",
+        model: "claude-opus-4.8",
+        currentWork: "deploy",
+        presence: "online",
+      },
+      nexus: {
+        mode: "thread",
+        target: "core-leads",
+        replies: { count: 2, repliers: ["cara", "liv"], lastAt: 900 },
+      },
     });
   });
 
@@ -64,6 +94,7 @@ describe("buildNexusChatContract", () => {
         },
       ],
       inFlight: false,
+      ...baseOptions(),
       onSubmit: async () => {},
     });
 
@@ -86,6 +117,7 @@ describe("buildNexusChatContract", () => {
       operatorName: "Earl Tan",
       rows: ROWS,
       inFlight: false,
+      ...baseOptions(),
       onSubmit: async () => {},
     });
 
@@ -110,6 +142,7 @@ describe("buildNexusChatContract", () => {
       operatorName: "Earl Tan",
       rows: [],
       inFlight: false,
+      ...baseOptions(),
       onSubmit: async () => {},
     });
     expect(contract.core.transcript.rows).toHaveLength(1);
@@ -126,10 +159,12 @@ describe("buildNexusChatContract", () => {
       operatorName: "Earl Tan",
       rows: ROWS,
       inFlight: false,
+      ...baseOptions(),
       onSubmit: async () => {},
     });
 
     expect(contract.core.identity.presentation).toBe("conversation");
+    expect(contract.addOns.profile.available).toBe(false);
     const row = contract.core.transcript.rows[0];
     expect(row?.kind).toBe("message");
     if (row?.kind === "message") {
@@ -152,6 +187,7 @@ describe("buildNexusChatContract (session-lane suite)", () => {
       operatorName: "cara",
       rows: ROWS,
       inFlight: false,
+      ...baseOptions(),
       onSubmit: async () => {},
     });
     expect(contract.core.identity.presentation).toBe("thread");
@@ -175,10 +211,14 @@ describe("buildNexusChatContract (session-lane suite)", () => {
         },
       ],
       inFlight: false,
+      ...baseOptions(),
       onSubmit: async () => {},
     });
     const row = contract.core.transcript.rows[0];
-    expect(row).toMatchObject({ kind: "message", renderKind: NEXUS_SIGNAL_KIND });
+    expect(row).toMatchObject({
+      kind: "message",
+      renderKind: NEXUS_SIGNAL_KIND,
+    });
   });
 
   it("consecutive session tool rows collapse into ONE tool_call_group", () => {
@@ -195,6 +235,7 @@ describe("buildNexusChatContract (session-lane suite)", () => {
       operatorName: "cara",
       rows: [toolRow("t1"), toolRow("t2")],
       inFlight: false,
+      ...baseOptions(),
       onSubmit: async () => {},
     });
     expect(contract.core.transcript.rows).toHaveLength(1);
@@ -203,5 +244,24 @@ describe("buildNexusChatContract (session-lane suite)", () => {
     if (group?.kind === "tool_call_group") {
       expect(group.calls.map((c) => c.toolCallId)).toEqual(["t1", "t2"]);
     }
+  });
+
+  it("exposes the shared composer model picker only outside session lanes", () => {
+    const contract = buildNexusChatContract({
+      chatPlane: chatPlane2,
+      mode: "thread",
+      target: "core-leads",
+      operatorName: "cara",
+      rows: ROWS,
+      inFlight: false,
+      ...baseOptions(),
+      onSubmit: async () => {},
+    });
+
+    expect(contract.addOns.profile).toMatchObject({
+      available: true,
+      activeModel: { provider: "gpt-5-codex", reasoningEffort: "auto" },
+      apiMode: "stream",
+    });
   });
 });

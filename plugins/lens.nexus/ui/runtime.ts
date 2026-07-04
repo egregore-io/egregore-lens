@@ -3,6 +3,8 @@
 // frozen ctx.
 import type { PluginContext } from "./plugin-api";
 import { NexusStore } from "./store";
+import type { ModelSelection } from "@/ports/chat/ChatPort";
+import { COMPOSER_MODEL_DEFAULT, defaultModelForHarness } from "./harnesses";
 
 /** "dm" is the SYNTHETIC DM THREAD: the full two-way DM lane with one peer,
  * rendered like a channel (Earl, 2026-07-05). */
@@ -35,11 +37,23 @@ type HistoryRow = {
   sessionId: string | null;
   mine: boolean;
   when: number;
+  summary?: string | null;
   body: string;
+  presence?: string | null;
+  currentWork?: string | null;
+  model?: string | null;
+  replies?: NexusReplyInfo | null;
   tool?: NexusObserveToolCall | null;
 };
 
+export type NexusReplyInfo = {
+  count: number;
+  repliers: readonly string[];
+  lastAt: number | null;
+};
+
 const IDENTITY_KEY = "identity";
+const CONVERSATION_MODELS_KEY = "conversationModels";
 
 export class NexusUi {
   readonly store: NexusStore;
@@ -105,7 +119,9 @@ export class NexusUi {
   }
 
   needsFirstBoot(): boolean {
-    return this.ctx.storage.get<{ name: string } | null>(IDENTITY_KEY, null) === null;
+    return (
+      this.ctx.storage.get<{ name: string } | null>(IDENTITY_KEY, null) === null
+    );
   }
 
   /** Local-mode gateways have no caller->human mapping (whoami resolves the
@@ -120,7 +136,9 @@ export class NexusUi {
   suggestedIdentityName(): string | null {
     const humans = this.store
       .getSnapshot()
-      .members.filter((member) => member.kind === "human" || member.agent === "human");
+      .members.filter(
+        (member) => member.kind === "human" || member.agent === "human",
+      );
     const unique = new Set(humans.map((member) => member.name));
     return unique.size === 1 ? [...unique][0] : null;
   }
@@ -157,7 +175,7 @@ export class NexusUi {
           ? await this.store.threadHistory(target)
           : (
               await this.ctx.backend.invoke<{
-                entries: { from: string; when: number; body: string }[];
+                entries: HistoryEntry[];
               }>("dm_history", {
                 name: target,
                 ...(viewAs ? { me: viewAs } : {}),
@@ -170,7 +188,12 @@ export class NexusUi {
         sessionId: this.sessionForAgent(entry.from),
         mine: entry.from === me,
         when: entry.when,
+        summary: entry.summary ?? null,
         body: entry.body,
+        presence: this.memberForAgent(entry.from)?.presence ?? null,
+        currentWork: this.memberForAgent(entry.from)?.currentWork ?? null,
+        model: this.modelForAuthor(entry.from).provider,
+        replies: normalizeReplies(entry),
       }));
     }
     // Session mode: rows come from the observe buffer the backend maintains
@@ -192,7 +215,20 @@ export class NexusUi {
       sessionId: this.sessionForAgent(target),
       mine: event.role === "operator",
       when: event.when,
+      summary: null,
       body: event.text,
+      presence:
+        event.role === "operator"
+          ? null
+          : (this.memberForAgent(target)?.presence ?? null),
+      currentWork:
+        event.role === "operator"
+          ? null
+          : (this.memberForAgent(target)?.currentWork ?? null),
+      model:
+        event.role === "operator"
+          ? this.modelForConversation("session", target).provider
+          : this.modelForAuthor(target).provider,
       tool: event.tool ?? null,
     }));
   }
@@ -318,18 +354,46 @@ export class NexusUi {
     }
   }
 
+  modelForConversation(mode: ConversationMode, target: string): ModelSelection {
+    const stored = this.modelSelections()[conversationModelKey(mode, target)];
+    if (stored) return stored;
+    if (mode === "session" || mode === "dm") return this.modelForAuthor(target);
+    return { provider: COMPOSER_MODEL_DEFAULT, reasoningEffort: "auto" };
+  }
+
+  async setModelForConversation(
+    mode: ConversationMode,
+    target: string,
+    model: ModelSelection,
+  ): Promise<void> {
+    await this.ctx.storage.set(CONVERSATION_MODELS_KEY, {
+      ...this.modelSelections(),
+      [conversationModelKey(mode, target)]: model,
+    });
+  }
+
+  modelForAuthor(name: string): ModelSelection {
+    const stored = this.modelSelections()[`agent:${name}`];
+    if (stored) return stored;
+    return {
+      provider: defaultModelForHarness(this.kindForAgent(name)),
+      reasoningEffort: "auto",
+    };
+  }
+
   // -- lookups -------------------------------------------------------------------
-  sessionForAgent(name: string): string | null {
+  memberForAgent(name: string) {
     return (
-      this.store.getSnapshot().members.find((m) => m.name === name)
-        ?.sessionId ?? null
+      this.store.getSnapshot().members.find((m) => m.name === name) ?? null
     );
   }
 
+  sessionForAgent(name: string): string | null {
+    return this.memberForAgent(name)?.sessionId ?? null;
+  }
+
   kindForAgent(name: string): string {
-    const member = this.store
-      .getSnapshot()
-      .members.find((m) => m.name === name);
+    const member = this.memberForAgent(name);
     if (!member) return "other";
     // Live member rows carry kind ("human"/"agent") separate from the
     // harness field — humans are humans regardless of transport.
@@ -346,10 +410,86 @@ export class NexusUi {
   projectForAgent(_name: string): string | null {
     return null;
   }
+
+  private modelSelections(): Record<string, ModelSelection> {
+    const raw = this.ctx.storage.get<Record<string, ModelSelection> | null>(
+      CONVERSATION_MODELS_KEY,
+      null,
+    );
+    if (!raw || typeof raw !== "object") return {};
+    return raw;
+  }
 }
 
 function conversationTitle(mode: ConversationMode, target: string): string {
   if (mode === "thread") return `# ${target}`;
   if (mode === "dm") return `\u2709 ${target}`;
   return target;
+}
+
+type HistoryEntry = {
+  from: string;
+  when: number;
+  summary?: string | null;
+  body: string;
+  replies?: unknown;
+  replyCount?: unknown;
+  reply_count?: unknown;
+  replyAuthors?: unknown;
+  reply_authors?: unknown;
+  repliers?: unknown;
+  lastReplyAt?: unknown;
+  last_reply_at?: unknown;
+  lastAt?: unknown;
+};
+
+function conversationModelKey(mode: ConversationMode, target: string): string {
+  return `${mode}:${target}`;
+}
+
+function normalizeReplies(entry: HistoryEntry): NexusReplyInfo | null {
+  const replyObject =
+    entry.replies && typeof entry.replies === "object"
+      ? (entry.replies as Record<string, unknown>)
+      : null;
+  const count = numberValue(
+    replyObject?.count ?? entry.replyCount ?? entry.reply_count,
+  );
+  if (!count || count <= 0) return null;
+  const repliers = stringArray(
+    replyObject?.repliers ??
+      replyObject?.authors ??
+      entry.replyAuthors ??
+      entry.reply_authors ??
+      entry.repliers,
+  );
+  const lastAt = numberValue(
+    replyObject?.lastAt ??
+      replyObject?.lastReplyAt ??
+      replyObject?.last_reply_at ??
+      entry.lastReplyAt ??
+      entry.last_reply_at ??
+      entry.lastAt,
+  );
+  return {
+    count,
+    repliers,
+    lastAt: lastAt ?? null,
+  };
+}
+
+function numberValue(value: unknown): number | null {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "string" && value.trim()) {
+    const parsed = Number(value);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
+}
+
+function stringArray(value: unknown): readonly string[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter(
+    (item): item is string => typeof item === "string" && item.length > 0,
+  );
 }

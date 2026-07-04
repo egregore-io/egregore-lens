@@ -9,12 +9,12 @@
 
 | Bucket | Count | Rows |
 |---|---|---|
-| 🟩 ENFORCED (done) | **12 of 18** | C1 rehydration · C2 failure-surfacing · C5 design-tokens · C6 gateway-resolution · C9 adapter · C11 composer-attachments · C12 wire-fixture · L1 titlebar · L3 footer · L4 tiling/claims · L5 lifecycle |
+| 🟩 ENFORCED (done) | **13 of 18** | C1 rehydration · C2 failure-surfacing · C5 design-tokens · C6 gateway-resolution · C9 adapter · C10 lane-purity · C11 composer-attachments · C12 wire-fixture · L1 titlebar · L3 footer · L4 tiling/claims · L5 lifecycle |
 | 🟠 gate IN BUILD (owner active now) | **1** | L2 nav-door (oscar, rebuild) |
-| 🟦 DEFINED, gate build QUEUED | **6** | C4 wire-naming (liv, next) · C3/C8/C10/L6 (cara's lane) · L7 overlay-host + L8 door-symmetry (oscar, after L2) |
+| 🟦 DEFINED, gate build QUEUED | **5** | C4 wire-naming (liv — BUILT @ 90dc77d, awaiting cara countersign) · C3/C8 (percy) · L6 (beatrice) · L7/L8 (oscar, after L2) |
 | Pre-existing enforced inventory | 19 seams | see `00-index.md` §Enforced |
 
-**% toward prod-ready (hunt rows): 12/18 enforced · 13/18 enforced-or-in-build
+**% toward prod-ready (hunt rows): 13/18 enforced · 14/18 enforced-or-in-build
 · 18/18 defined (definitions are BINDING — violations are bugs even before
 gates land). All 12 liv-gated on main: full suite 219 files / 1140 tests
 green, tsc clean, style audit in test:ci, sessions pytest 68/68 (uv);

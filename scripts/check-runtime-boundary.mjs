@@ -26,10 +26,7 @@ const allowedRawHelperFiles = new Set([
 // Prime-law burn-down ratchet (same semantics as check-ui-architecture.mjs):
 // known pre-existing violations, warned not failed; new violations fail; an
 // entry that stops violating fails until deleted. The list only shrinks.
-const GRANDFATHERED_VIOLATIONS = new Set([
-  "runtime boundary raw helper violation: src/stores/bus/useBusChannel.ts references invokeBackend/tauriListen/hasBackendBridge",
-  "runtime boundary raw helper violation: src/stores/bus/useBusChannel.test.ts references invokeBackend/tauriListen/hasBackendBridge",
-]);
+const GRANDFATHERED_VIOLATIONS = new Set([]);
 const grandfatheredHits = new Set();
 const warnings = [];
 

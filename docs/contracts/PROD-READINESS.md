@@ -10,8 +10,8 @@
 | Bucket | Count | Rows |
 |---|---|---|
 | 🟩 ENFORCED (done) | **17 of 18** | C1 rehydration · C2 failure-surfacing · C3 render-registry · C4 wire-naming · C5 design-tokens · C6 gateway-resolution · C8 open-input · C9 adapter · C10 lane-purity · C11 composer-attachments · C12 wire-fixture · L1 titlebar · L3 footer · L4 tiling/claims · L5 lifecycle · L6 rail-composition · (+header H0) |
-| 🟠 gate IN BUILD (owner active now) | **1** | L2 nav-door (SWARMED to percy 2026-07-04 — oscar dark through a status ping, zero rebuild activity; rebuild from the salvaged 8-test spec + ratified branded-minter rulings) |
-| 🟦 DEFINED, gate build QUEUED | **2** | L7 overlay-host + L8 door-symmetry (oscar on return, else reassigned) |
+| 🟠 gate IN BUILD (owner active now) | **2** | L2 nav-door (SWARMED to percy 2026-07-04 — oscar's silence was a cold-session context loss, since recovered; rebuild from the salvaged 8-test spec + ratified branded-minter rulings) · L7 overlay-host (oscar, off 666c5c5: I1 single-mount + I4 registered-before-open + uniqueness assert, 2 bypass sites → openOverlay) |
+| 🟦 DEFINED, gate build QUEUED | **1** | L8 door-symmetry (oscar, after L7) |
 · 18/18 defined (definitions are BINDING — violations are bugs even before
 gates land). All 12 liv-gated on main: full suite 219 files / 1140 tests
 green, tsc clean, style audit in test:ci, sessions pytest 68/68 (uv);

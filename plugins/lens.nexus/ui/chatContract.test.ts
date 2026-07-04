@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { buildNexusChatContract } from "./chatContract";
 import { NEXUS_CHANNEL_MESSAGE_KIND } from "./channelMessage";
+import { NEXUS_CHANNEL_INTRO_KIND } from "./channelIntro";
 
 const ROWS = [
   {
@@ -26,7 +27,8 @@ describe("buildNexusChatContract", () => {
     });
 
     expect(contract.core.identity.presentation).toBe("thread");
-    expect(contract.core.transcript.rows[0]).toMatchObject({
+    // rows[0] is the channel intro (#39); real messages start at [1]
+    expect(contract.core.transcript.rows[1]).toMatchObject({
       kind: "message",
       renderKind: NEXUS_CHANNEL_MESSAGE_KIND,
     });
@@ -53,7 +55,7 @@ describe("buildNexusChatContract", () => {
       onSubmit: async () => {},
     });
 
-    const [agentRow, humanRow] = contract.core.transcript.rows;
+    const [, agentRow, humanRow] = contract.core.transcript.rows; // [0] = intro
     expect(agentRow).toMatchObject({
       kind: "message",
       metadata: { author: { kind: "agent", harness: "claude" } },
@@ -61,6 +63,44 @@ describe("buildNexusChatContract", () => {
     expect(humanRow).toMatchObject({
       kind: "message",
       metadata: { author: { kind: "human", harness: "human" } },
+    });
+  });
+
+  it("thread mode opens with the channel intro row (plugin render kind)", () => {
+    const contract = buildNexusChatContract({
+      mode: "thread",
+      target: "core-leads",
+      operatorName: "Earl Tan",
+      rows: ROWS,
+      inFlight: false,
+      onSubmit: async () => {},
+    });
+
+    const [intro, first] = contract.core.transcript.rows;
+    expect(intro).toMatchObject({
+      kind: "message",
+      renderKind: NEXUS_CHANNEL_INTRO_KIND,
+      metadata: { channel: "core-leads", source: "nexus" },
+    });
+    // the intro sorts strictly before the first real message
+    if (intro?.kind === "message" && first?.kind === "message") {
+      expect(intro.timestamp).toBeLessThan(first.timestamp);
+    }
+    expect(first).toMatchObject({ renderKind: NEXUS_CHANNEL_MESSAGE_KIND });
+  });
+
+  it("empty thread still gets the intro row", () => {
+    const contract = buildNexusChatContract({
+      mode: "thread",
+      target: "fresh",
+      operatorName: "Earl Tan",
+      rows: [],
+      inFlight: false,
+      onSubmit: async () => {},
+    });
+    expect(contract.core.transcript.rows).toHaveLength(1);
+    expect(contract.core.transcript.rows[0]).toMatchObject({
+      renderKind: NEXUS_CHANNEL_INTRO_KIND,
     });
   });
 

@@ -14,6 +14,7 @@ import type { ChatInput } from "@/ports/chat/ChatPort";
 import type { ChatMessage, ChatStreamRow } from "@/lib/types";
 import type { ConversationMode } from "./runtime";
 import { NEXUS_CHANNEL_MESSAGE_KIND } from "./channelMessage";
+import { NEXUS_CHANNEL_INTRO_KIND } from "./channelIntro";
 
 export type NexusConversationRow = {
   key: string;
@@ -72,6 +73,20 @@ export function buildNexusChatContract(options: {
       ? { renderKind: NEXUS_CHANNEL_MESSAGE_KIND }
       : {}),
   }));
+  // Thread transcripts open with the channel intro hero (#39) — a plugin
+  // render kind, sorted strictly before the earliest real message.
+  if (options.mode === "thread") {
+    const firstWhen = options.rows[0]?.when ?? 1;
+    rows.unshift({
+      id: `nexus-intro:${options.target}`,
+      role: "assistant",
+      content: "",
+      timestamp: firstWhen - 1,
+      kind: "message" as const,
+      renderKind: NEXUS_CHANNEL_INTRO_KIND,
+      metadata: { channel: options.target, source: "nexus" },
+    });
+  }
   return buildChatContract({
     core: {
       identity: {

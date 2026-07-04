@@ -8,6 +8,7 @@ import {
   ChannelMessageTurn,
   NEXUS_CHANNEL_MESSAGE_KIND,
 } from "./channelMessage";
+import { ChannelIntroTurn, NEXUS_CHANNEL_INTRO_KIND } from "./channelIntro";
 import { makeConversation } from "./components/Conversation";
 import { makeDashboard } from "./components/Dashboard";
 import { makeNexusPane } from "./components/NexusPane";
@@ -15,6 +16,7 @@ import { makeRailSection } from "./components/RailSection";
 import { NexusUi } from "./runtime";
 
 let unregisterChannelMessage: (() => void) | null = null;
+let unregisterChannelIntro: (() => void) | null = null;
 
 const plugin: LensPlugin = {
   activate(ctx) {
@@ -22,6 +24,11 @@ const plugin: LensPlugin = {
     unregisterChannelMessage = registerChatRowRenderer(
       NEXUS_CHANNEL_MESSAGE_KIND,
       ChannelMessageTurn,
+    );
+    unregisterChannelIntro?.();
+    unregisterChannelIntro = registerChatRowRenderer(
+      NEXUS_CHANNEL_INTRO_KIND,
+      ChannelIntroTurn,
     );
     const ui = new NexusUi(ctx);
     ctx.surfaces.bind("nexus", makeDashboard(ui));
@@ -33,6 +40,8 @@ const plugin: LensPlugin = {
   deactivate() {
     unregisterChannelMessage?.();
     unregisterChannelMessage = null;
+    unregisterChannelIntro?.();
+    unregisterChannelIntro = null;
   },
 };
 

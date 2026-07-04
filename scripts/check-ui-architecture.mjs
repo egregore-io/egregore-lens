@@ -118,11 +118,8 @@ const failures = [];
 const GRANDFATHERED_VIOLATIONS = new Set([
   "extension UI must use the extension host boundary: src/ui/extensions/project-wiki/ProjectWikiSurface.test.tsx matches /@\\/stores/",
   "extension UI must use the extension host boundary: src/ui/extensions/project-wiki/ProjectWikiSurface.tsx matches /@\\/stores/",
-  "extension UI must use the extension host boundary: src/ui/extensions/projects-dashboard/ProjectCodingSurface.test.tsx matches /@\\/stores/",
-  "extension UI must use the extension host boundary: src/ui/extensions/projects-dashboard/ProjectCodingSurface.tsx matches /@\\/stores/",
   "extension UI must use the extension host boundary: src/ui/extensions/projects-dashboard/ProjectsDashboardSurface.navigation.test.tsx matches /@\\/stores/",
   "extension UI must use the extension host boundary: src/ui/extensions/projects-dashboard/ProjectsDashboardSurface.tsx matches /@\\/stores/",
-  "extension UI must use the extension host boundary: src/ui/extensions/projects-dashboard/projectsDashboardNavigation.ts matches /@\\/stores/",
 ]);
 const grandfatheredHits = new Set();
 const warnings = [];

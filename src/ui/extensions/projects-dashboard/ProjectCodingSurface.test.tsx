@@ -15,10 +15,6 @@ const {
   mockSurfaceUserActionError: vi.fn(),
 }));
 
-vi.mock("@/stores/userActions", () => ({
-  surfaceUserActionError: mockSurfaceUserActionError,
-}));
-
 vi.mock("@/ui/design/primitives", () => ({
   Button: ({ children, ...props }: React.ButtonHTMLAttributes<HTMLButtonElement>) =>
     React.createElement("button", props, children),
@@ -62,6 +58,7 @@ vi.mock("@/ui/extensions/host", () => ({
     tokens: 0,
     truncated: false,
   })),
+  surfaceUserActionError: mockSurfaceUserActionError,
   writeProjectDoc: vi.fn(async () => null),
   useOpenExtensionSurface: () => vi.fn(),
 }));

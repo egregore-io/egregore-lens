@@ -4,6 +4,21 @@
 egregore-lens-contgracts, 2026-07-05). The operator and every lead OPERATE on
 the assumption that main behaves according to the contracts listed here.
 
+**THE PRIME LAW (Earl, 2026-07-05):** extensions NEVER touch core code and
+must operate independently. An extension may manipulate core behavior ONLY
+through its own declared contracts (manifest contributions + the ctx door +
+registered renderers/seats). The inverse binds core equally: core code never
+names a specific extension — it exposes contract seats extensions fill.
+Both directions are enforced, not conventional:
+- extension→core: the plugin gate (declared↔bound, capability-gated ctx,
+  auto-namespaced backend) + `npm run check:ui-architecture` import-boundary
+  audit (currently failing = open violations; fixing + promoting it to a
+  hard gate is row E3/L8 work).
+- core→extension: no extension id, render kind, or behavior branch in
+  `src/` outside registries (the #33 `channel_message` precedent: found in
+  core, evicted to `plugins/lens.nexus/`).
+Every contract row below is subordinate to this law.
+
 **Operating rules:**
 1. Any observed behavior that violates a listed contract is a BUG, filed
    against the contract row — never "just how it works".

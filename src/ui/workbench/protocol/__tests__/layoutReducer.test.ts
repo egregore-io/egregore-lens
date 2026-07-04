@@ -814,3 +814,47 @@ test("main invariant holds under a long mixed operation sequence", () => {
     assertSizesNormalized(state.regions.bottom.tree);
   }
 });
+
+// --- Navigation door: I2 wiring conformance ---------------------------------
+// These assert the door FIRES through the reducer entry points, not just that
+// assertNavProvenance works in isolation — unwiring either call site must turn
+// at least one of these red.
+
+test("openSurface into main without nav provenance is rejected at the door", () => {
+  const { state, ids } = mkState();
+  assert.throws(
+    () =>
+      openSurface(
+        state,
+        { kind: "settings", placement: "tab", regionAffinity: "main", title: "Settings" },
+        ids,
+      ),
+    /bypassed navigation history/,
+  );
+});
+
+test("replaceRegionSurface on main without nav provenance is rejected at materialization", () => {
+  const { state, ids } = mkState();
+  assert.throws(
+    () =>
+      replaceRegionSurface(
+        state,
+        "main",
+        { kind: "settings", title: "Settings" },
+        ids,
+      ),
+    /bypassed navigation history/,
+  );
+});
+
+test("a non-main open without nav provenance stays allowed (no over-gating)", () => {
+  const { state, ids } = mkState();
+  const restored = restoreRegion(state, "right", ids);
+  const result = openSurface(
+    restored,
+    { kind: "context", placement: "tab", regionAffinity: "right", title: "Context" },
+    ids,
+  );
+  assert.notEqual(result.surfaceId, "");
+  assert.ok(result.state.surfaces[result.surfaceId]);
+});

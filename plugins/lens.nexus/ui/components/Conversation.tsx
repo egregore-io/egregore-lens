@@ -61,6 +61,7 @@ export function makeConversation(ui: NexusUi) {
     const contract = useMemo(
       () =>
         buildNexusChatContract({
+          chatPlane: ui.ctx.chatPlane!,
           mode,
           target,
           operatorName: operator,

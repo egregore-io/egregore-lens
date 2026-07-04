@@ -56,7 +56,8 @@
   "capabilities": [
     "storage",
     "network:localhost",
-    "sidecar"
+    "sidecar",
+    "kernel:chat-plane"
   ],
   "backend": {
     "kind": "python",

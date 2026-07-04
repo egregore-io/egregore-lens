@@ -4,6 +4,13 @@
 // import-path change only. No implementation lives here: nexus consumes
 // these types; the host implements them.
 import type { ComponentType } from "react";
+import type { ChatPlaneContract } from "@/plugin/chat-plane";
+
+export type {
+  ChatPlaneContract,
+  ChatPlaneMessage,
+  ChatPlaneStreamRow,
+} from "@/plugin/chat-plane";
 
 export type Params = Record<string, unknown>;
 export type Unsubscribe = () => void;
@@ -63,6 +70,7 @@ export interface PluginContext {
     on<E>(stream: EventStream, handler: (event: E) => void): Unsubscribe;
   };
   fail: (action: string, error: unknown) => void;
+  chatPlane?: ChatPlaneContract;
 }
 
 export interface LensPlugin {

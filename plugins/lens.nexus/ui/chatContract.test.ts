@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import fs from "node:fs";
+import { createChatPlaneContract } from "@/plugin/chat-plane";
 import { buildNexusChatContract } from "./chatContract";
 import { NEXUS_CHANNEL_MESSAGE_KIND } from "./channelMessage";
 import { NEXUS_CHANNEL_INTRO_KIND } from "./channelIntro";
@@ -15,9 +17,18 @@ const ROWS = [
   },
 ] as const;
 
+const chatPlane = createChatPlaneContract();
+
 describe("buildNexusChatContract", () => {
+  it("builds through ctx.chatPlane instead of importing the core contract builder", () => {
+    const source = fs.readFileSync(new URL("./chatContract.ts", import.meta.url), "utf8");
+    expect(source).not.toContain("@/ui/workbench/contracts");
+    expect(source).toContain("chatPlane.buildConversation");
+  });
+
   it("thread mode stamps the nexus-owned channel row kind", () => {
     const contract = buildNexusChatContract({
+      chatPlane,
       mode: "thread",
       target: "core-leads",
       operatorName: "Earl Tan",
@@ -36,6 +47,7 @@ describe("buildNexusChatContract", () => {
 
   it("author metadata carries the RAW harness for avatar rendering", () => {
     const contract = buildNexusChatContract({
+      chatPlane,
       mode: "thread",
       target: "core-leads",
       operatorName: "Earl Tan",
@@ -68,6 +80,7 @@ describe("buildNexusChatContract", () => {
 
   it("thread mode opens with the channel intro row (plugin render kind)", () => {
     const contract = buildNexusChatContract({
+      chatPlane,
       mode: "thread",
       target: "core-leads",
       operatorName: "Earl Tan",
@@ -91,6 +104,7 @@ describe("buildNexusChatContract", () => {
 
   it("empty thread still gets the intro row", () => {
     const contract = buildNexusChatContract({
+      chatPlane,
       mode: "thread",
       target: "fresh",
       operatorName: "Earl Tan",
@@ -106,6 +120,7 @@ describe("buildNexusChatContract", () => {
 
   it("session mode leaves rows on the core conversation path", () => {
     const contract = buildNexusChatContract({
+      chatPlane,
       mode: "session",
       target: "hugo",
       operatorName: "Earl Tan",

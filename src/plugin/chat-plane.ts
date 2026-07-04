@@ -1,28 +1,86 @@
-/**
- * Kernel service contracts that plugins MAY consume (present on `ctx` iff the
- * matching capability is declared). Source: contract §2 (`chatPlane?`,
- * `sessions?`) + §5. The frozen contract NAMES these but does not specify
- * their members in v1; they are declared here as opaque forward interfaces so
- * `ctx` compiles and importers are not blocked.
- *
- * DEFERRED to later Wave-1 tasks:
- *  - `ChatPlaneContract` — fleshed out when the chat-plane capability lands
- *    (oscar/dean, P1-8 ctx surface). Currently opaque.
- *  - `SessionReads`      — typed reads over sessions/PACT projections
- *    (capability `kernel:sessions:read`); shaped with felix's backend host.
- *  - `KernelReads`       — the backend-side `host.kernel()` typed reads
- *    (felix's lane); surfaced here only as the FE-facing `SessionReads` alias.
- *
- * When a member is added, it MUST be added here (single source) and NOT
- * re-declared in a consuming plugin.
- */
+import type {
+  ChatContract,
+  ChatCustomAddOnContract,
+  ChatIdentityContract,
+} from "@/ui/workbench/contracts";
+import {
+  buildChatContract,
+  createUnavailableChatAddOns,
+} from "@/ui/workbench/contracts";
+import type { ChatMessage, ChatStreamRow } from "@/lib/types";
+import type { ChatInput, ChatSessionStatus } from "@/ports/chat/ChatPort";
 
-/**
- * Opaque in v1. Renderers route conversations through the chat plane when the
- * `kernel:chat-plane` capability is declared. Members land with P1-8.
- */
+export type ChatPlaneMessage = ChatMessage;
+export type ChatPlaneStreamRow = ChatStreamRow;
+export type ChatPlaneCustomAddOn = ChatCustomAddOnContract;
+
+export type ChatPlaneBuildConversationInput = {
+  identity: ChatIdentityContract;
+  transcript: {
+    messages: ChatPlaneMessage[];
+    rows: ChatPlaneStreamRow[];
+  };
+  composer: {
+    placeholder?: string;
+    readonly?: boolean;
+    inFlight?: boolean;
+    submit(input: ChatInput): Promise<void> | void;
+  };
+  lifecycle?: {
+    status?: ChatSessionStatus;
+    ready?: boolean;
+    bootError?: string | null;
+  };
+  addOns?: {
+    unavailableReason?: string;
+    custom?: ChatPlaneCustomAddOn[];
+  };
+};
+
 export interface ChatPlaneContract {
-  // TODO P1-8: chat-plane render/send/read surface.
+  buildConversation(input: ChatPlaneBuildConversationInput): ChatContract;
+}
+
+export function createChatPlaneContract(): ChatPlaneContract {
+  return {
+    buildConversation(input) {
+      return buildChatContract({
+        core: {
+          identity: input.identity,
+          transcript: {
+            hydrationStatus: "idle",
+            projectionMode: "current_surface",
+            viewport: null,
+            messages: input.transcript.messages,
+            rows: input.transcript.rows,
+            toolCalls: [],
+            snapshot: null,
+          },
+          composer: {
+            mode: "stream",
+            readonly: input.composer.readonly ?? false,
+            placeholder: input.composer.placeholder,
+            submit: input.composer.submit,
+            stop() {},
+          },
+          lifecycle: {
+            status: input.lifecycle?.status ?? "ready",
+            ready: input.lifecycle?.ready ?? true,
+            inFlight: input.composer.inFlight ?? false,
+            bootError: input.lifecycle?.bootError ?? null,
+            activeSessionMeta: null,
+          },
+        },
+        addOns: {
+          ...createUnavailableChatAddOns(
+            input.addOns?.unavailableReason ??
+              "plugin chat conversations carry no session add-ons",
+          ),
+          custom: input.addOns?.custom ?? [],
+        },
+      });
+    },
+  };
 }
 
 /**

@@ -20,6 +20,11 @@ let unregisterChannelIntro: (() => void) | null = null;
 
 const plugin: LensPlugin = {
   activate(ctx) {
+    if (!ctx.chatPlane) {
+      throw new Error(
+        '[plugin-gate] lens.nexus: ctx.chatPlane unavailable. Declare capability "kernel:chat-plane".',
+      );
+    }
     unregisterChannelMessage?.();
     unregisterChannelMessage = registerChatRowRenderer(
       NEXUS_CHANNEL_MESSAGE_KIND,

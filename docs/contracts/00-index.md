@@ -66,10 +66,10 @@ Reference implementation of the pattern: the **header contract**
 | C10 | Session-lane purity | cara | 🔴 | `docs/contracts/session-lane-purity.md` |
 | C11 | Composer attachment core | ellie | 🔴 | `docs/contracts/composer-attachments.md` |
 | C12 | Wire snapshot fixture schema | percy | 🔴 | `docs/contracts/wire-snapshot-fixture.md` |
-| L1 | Titlebar chip | beatrice | 🔴 | `docs/contracts/titlebar-chip.md` |
+| L1 | Titlebar chip | beatrice | 🟦 DEFINED (ratified liv 2026-07-04); build: buildTitlebarContract + TitleBar prop-shape gate | `docs/contracts/titlebar-chip.md` |
 | L2 | Navigation door provenance | oscar | 🔴 | `docs/contracts/navigation-door.md` |
-| L3 | Footer/status-bar seating | beatrice | 🔴 | `docs/contracts/footer-seating.md` |
-| L5 | Session lifecycle verbs (reserve/branch/rewind/fork) | wren | 🔴 | `docs/contracts/session-lifecycle.md` |
+| L3 | Footer/status-bar seating | beatrice | 🟦 DEFINED (ratified liv 2026-07-04); build: buildFooterStatusContract + ChatPanel slot removal | `docs/contracts/footer-seating.md` |
+| L5 | Session lifecycle verbs (reserve/branch/rewind/fork) | wren | 🔴 spec drafted; liv ratify pending | `docs/contracts/session-lifecycle.md` |
 | L6 | Rail composition (band order + seating) | cara | 🔴 | `docs/contracts/rail-composition.md` |
 | L7 | Overlay host (modal/toast layering) | oscar | 🔴 | `docs/contracts/overlay-host.md` |
 | L8 | Extension-host door symmetry (native vs plugin) | oscar | 🔴 | `docs/contracts/door-symmetry.md` |
@@ -79,5 +79,7 @@ Reference implementation of the pattern: the **header contract**
 - 2026-07-05 — index created (cara); definitions push mobilized, both lanes.
 - 2026-07-05 — L4 tiling/claims FLIPPED to enforced (liv's audit, row 7);
   removed from the definitions push.
+- 2026-07-04 — L5 session lifecycle DRAFT added (wren): reserve/resolve/rewind
+  states, target provenance, and half-created fork failure invariant.
 - 2026-07-05 — C4 wire-naming RATIFIED (first of the push): spec at
   `/home/user/Projects/egregore-lens/docs/contracts/wire-naming.md`.

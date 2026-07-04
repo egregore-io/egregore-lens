@@ -51,3 +51,24 @@ bootstrap.**
 
 - check:ui-architecture has PRE-EXISTING failures that must be burned down
   before it can hard-gate (prime-law work, size unknown until triaged).
+
+## Known red: Playwright app suite (pre-existing, owner needed)
+
+`test:ci`'s final leg (`playwright test --config=playwright.app.config.ts`,
+22 tests) fails 4 — a LONG-STANDING latent breakage surfaced by the
+CI-ization, NOT caused by any 2026-07-04 merge. Evidence (liv): the same 4
+fail on a FRESH private-port server at fd2eabd (pre-L2/pre-rulings) AND at
+9b92184 (main, 2026-07-03, pre-everything-today); clock-freeze to the
+fixture epoch changes nothing; node_modules untouched since 06-29. The 4:
+1. `chat-sim.spec.ts` — transcript renders both PACT messages (sim session
+   appears in the rail but its transcript never binds into main; the chat
+   surface shows the bootstrap "New conversation").
+2. `chat-sim.spec.ts` — polished markdown affordances (same root: no
+   transcript).
+3. `overlays.spec.ts` — Session details overlay closes on backdrop click.
+4. `workbench-chrome.spec.ts` — File menu opens Logs (the log line exists
+   in the DOM but is hidden).
+The conformance battery itself (tsc + vitest 226/1178 + style audit +
+ui-architecture + runtime boundary + fallback ledger + plugin schema) is
+GREEN; only this app-behavior leg is red. Until fixed, test:ci exits 1 at
+the last step — do NOT read that as a contracts-gate failure.

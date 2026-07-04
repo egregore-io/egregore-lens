@@ -239,21 +239,6 @@ function shouldOpenAsTiledSurface(
   return chrome !== "floating";
 }
 
-export function useOpenWorkbenchChat() {
-  const layout = useLayoutPort();
-  return useCallback(
-    (sessionId?: string | null, title?: string) =>
-      layout.openSurface({
-        kind: "chat",
-        placement: "tab",
-        regionAffinity: "main",
-        sessionId: sessionId ?? undefined,
-        title: title || "Chat",
-      }),
-    [layout],
-  );
-}
-
 export function extensionPaneId(
   extensionId: string,
   surfaceId: string,

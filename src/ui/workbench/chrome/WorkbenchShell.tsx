@@ -13,6 +13,7 @@ import { useAppChromePort } from "@/stores/workbench/appChrome";
 import { DevInspector } from "@/ui/dev/DevInspector";
 import { SettingsProvider } from "@/stores/workbench/appChrome";
 import { NavigationProvider } from "@/stores/workbench/navigation/NavigationProvider";
+import { WireDevHook } from "@/testing/wire/WireDevHook";
 import { TiledWorkbench } from "@/ui/workbench";
 import {
   usePaneActivationEvents,
@@ -97,6 +98,7 @@ function WorkbenchShellContent({
         <SettingsProvider>
           <NavigationProvider>
             <PluginNavBridge />
+            {import.meta.env.DEV ? <WireDevHook /> : null}
             <WorkbenchShellFrame
               activeProfileName={activeProfileName}
               episode={episode}

@@ -1,0 +1,10 @@
+import { chromium } from "playwright";
+const b = await chromium.connectOverCDP("http://127.0.0.1:9224", { timeout: 15000 });
+const ctx = b.contexts()[0];
+const p = ctx.pages().find(pg => !pg.url().startsWith("devtools://")) || ctx.pages()[0];
+await p.waitForTimeout(1500);
+const rail = p.locator('.lens-rail-root').first();
+if (await rail.count()) await rail.screenshot({ path: "docs/ui-screenshots/nexus-rail-fixed.png" });
+else await p.screenshot({ path: "docs/ui-screenshots/nexus-rail-fixed.png" });
+console.log("shot ok");
+process.exit(0);

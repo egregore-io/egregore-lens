@@ -101,6 +101,16 @@
     flex-direction: column;
   }
 
+  /* Base-rail sections (Running · Pinned · Projects · Sessions): each body caps
+     its height and scrolls internally, so a long Projects/Sessions list never
+     buries Running/Pinned (Earl). The outer ScrollArea handles the remainder;
+     empty sections stay short (max-height only caps, never reserves). */
+  .lens-rail-section-body {
+    max-height: 42vh;
+    overflow-y: auto;
+    overflow-x: hidden;
+  }
+
   .lens-rail-nav {
     display: flex;
     flex-direction: column;

@@ -104,6 +104,11 @@ export function buildExtensionSurfaceOpenInput(
     ...(match.surface.headerInset !== undefined
       ? { headerInset: match.surface.headerInset }
       : {}),
+    // Chrome presentation contract: a "chat" surface is a primary conversation
+    // projection, so the rail suppresses its "Back to chat" exit.
+    ...(match.surface.presentation !== undefined
+      ? { presentation: match.surface.presentation }
+      : {}),
     // The surface's declared claim travels with every open, so callers
     // never need to know whether it owns its panel.
     ...(isExclusive ? { regionClaim: "exclusive" as const } : {}),

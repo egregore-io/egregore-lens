@@ -574,6 +574,9 @@ export function registerManifestPlugins(options?: {
               ...(surface.slot === "main"
                 ? { headerInset: surface.headerInset }
                 : {}),
+              ...(surface.presentation !== undefined
+                ? { presentation: surface.presentation }
+                : {}),
               Render: makeLazySurface(manifest, surface.id, entries),
             });
           }

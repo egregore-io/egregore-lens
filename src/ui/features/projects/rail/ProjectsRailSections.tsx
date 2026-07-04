@@ -139,7 +139,11 @@ export function ProjectsRailSections({
   }
 
   return (
-    <ScrollArea className="u-min-h-0 u-flex-1" viewportClassName="u-min-h-0">
+    // The column scrolls as a whole (safety net, nothing clips), and each
+    // section body caps its own height + scrolls internally so a long section
+    // (Projects/Sessions) never buries the others — Running/Pinned stay in view
+    // (Earl). Two-level: section scroll first, outer scroll for the rest.
+    <ScrollArea className="lens-rail-sections u-min-h-0 u-flex-1" viewportClassName="u-min-h-0">
       <SectionHeader
         label="Running sessions"
         open={runningOpen}

@@ -13,6 +13,8 @@ import {
 import type { ChatInput } from "@/ports/chat/ChatPort";
 import type { ChatMessage, ChatStreamRow } from "@/lib/types";
 import type { ConversationMode } from "./runtime";
+import { NEXUS_CHANNEL_MESSAGE_KIND } from "./channelMessage";
+import { NEXUS_CHANNEL_INTRO_KIND } from "./channelIntro";
 
 export type NexusConversationRow = {
   key: string;
@@ -25,22 +27,22 @@ export type NexusConversationRow = {
 };
 
 /** liv's blessed shape (chat-plane ruling): metadata.author = WHO;
- * role stays layout-only. THREAD rows render as `channel_message` — the
- * Slack-style single-flow kind (Earl's direction: channels flow in one
- * thread, no user/assistant sides). SESSION rows keep the 1:1 bubbles. */
+ * role stays layout-only. SESSION rows keep the 1:1 bubbles. */
 export function toChatMessage(row: NexusConversationRow): ChatMessage {
   return {
     id: row.key,
     role: row.mine ? "user" : "assistant",
     content: row.body,
     timestamp: row.when,
-    // renderKind is DERIVED by the kernel from identity.presentation —
-    // plugins declare the mode once (liv's field), never hand-tag rows.
     metadata: {
       author: {
         id: row.sessionId ?? row.author,
         name: row.author,
         kind: row.authorKind === "human" ? "human" : "agent",
+        // The RAW harness (claude/codex/opencode/egregore/human/other) —
+        // authorKind verbatim. The avatar renders the harness mark from this;
+        // `kind` above stays the core two-value taxonomy.
+        harness: row.authorKind,
         sessionChip: row.mine
           ? "operator"
           : [
@@ -67,7 +69,24 @@ export function buildNexusChatContract(options: {
   const rows: ChatStreamRow[] = messages.map((message) => ({
     ...message,
     kind: "message" as const,
+    ...(options.mode === "thread"
+      ? { renderKind: NEXUS_CHANNEL_MESSAGE_KIND }
+      : {}),
   }));
+  // Thread transcripts open with the channel intro hero (#39) — a plugin
+  // render kind, sorted strictly before the earliest real message.
+  if (options.mode === "thread") {
+    const firstWhen = options.rows[0]?.when ?? 1;
+    rows.unshift({
+      id: `nexus-intro:${options.target}`,
+      role: "assistant",
+      content: "",
+      timestamp: firstWhen - 1,
+      kind: "message" as const,
+      renderKind: NEXUS_CHANNEL_INTRO_KIND,
+      metadata: { channel: options.target, source: "nexus" },
+    });
+  }
   return buildChatContract({
     core: {
       identity: {

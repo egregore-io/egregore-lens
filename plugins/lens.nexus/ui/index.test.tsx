@@ -164,7 +164,8 @@ describe("conversation", () => {
       />,
     );
     await screen.findByText("deploying");
-    expect(screen.getByText("good")).toBeTruthy(); // operator bubble
+    expect(screen.getByText("good")).toBeTruthy();
+    expect(document.querySelectorAll('[data-testid="channel-message"]')).toHaveLength(2);
     fireEvent.change(screen.getByPlaceholderText("Message # core-leads…"), {
       target: { value: "onward" },
     });

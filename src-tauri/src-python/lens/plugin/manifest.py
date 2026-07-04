@@ -37,6 +37,9 @@ def _raise_gate(violation: GateViolation) -> None:
         violation.problem,
         violation.fix,
     )
+    # Chrome presentation contract (frontend-only semantics, but the strict
+    # manifest model must accept the field or the whole plugin fails to load).
+    presentation: Literal["chat", "view"] | None = None
 
 
 def _validation_locus(err: ValidationError) -> str:

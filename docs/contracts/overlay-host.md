@@ -1,0 +1,113 @@
+# Overlay Host Contract — standard-contract spec
+
+Status: RATIFIED (liv, 2026-07-04) · authored oscar · cara cross-review standing
+Tracker row: L7 in `internal/trackers/missing-contracts-hunt.md`
+Reference implementation of the pattern: `internal/design/header-contract.md`
+Evidence: `internal/msg/liv/contract-enforcement-audit.md` row 6
+
+## 0. Decision — what owns this seam
+
+Promote the EXISTING overlay host from "one way to mount overlays" to "the ONLY
+authority for app-global overlays." `OverlayHost` (`OverlayHost.tsx:14`),
+`overlayRegistry` (`overlayRegistry.ts:32`), `OverlayRef` (`overlayRef.ts:5`),
+and the Escape coordinator (`OverlayHost.tsx:42`) stay as-is and become the
+single mount. `ToastHost` + the toast store (`toasts.ts:7`) stay as the parallel
+authority for ephemeral toasts (single mount, single dismissal discipline). The
+contract adds the AUTHORITY GATE that is missing today: a feature may not
+`createPortal` its own modal/dialog at the app-root z-layer; every app-global
+overlay mounts through `openOverlay(OverlayRef)` → `OverlayHost`, or through the
+toast store → `ToastHost`.
+
+## 1. The derived record
+
+```ts
+/** Authority decision the host makes per open attempt. */
+export type OverlayAuthority =
+  | { kind: "host"; ref: OverlayRef }                 // registered OverlayRef -> OverlayHost
+  | { kind: "toast"; entry: ToastEntry }              // -> ToastHost
+  | { kind: "rejected"; reason: "unregistered-kind" | "direct-portal-at-root" };
+```
+
+The derived artifact consumers render from is unchanged (`OverlayRef` +
+`overlayBand`/`overlayRefKey`). The NEW artifact is the gate's decision: a
+direct `createPortal(<ModalDialog>)` at `document.body` resolves to `rejected`
+rather than silently rendering.
+
+## 2. Derivation rules
+
+Inputs: the call site (which API opened the overlay) + the target mount node +
+the kind.
+
+- `openOverlay(ref)` where `getOverlay(ref.kind) != null` → `host` (ALLOW; the
+  registered path).
+- Toast push → `toast` (ALLOW; the toast authority).
+- Any `createPortal(... , document.body, ...)` (or any node outside a feature's
+  own surface tree) rendering a `role="dialog"` / `[data-overlay]` /
+  `ModalDialog`/`ConfirmDialog` shell from a feature module → `rejected
+  (direct-portal-at-root)`. Feature-local inline popovers inside the feature's
+  own subtree are NOT app-global overlays (out of scope).
+- `openOverlay(ref)` for an UNREGISTERED kind → `rejected (unregistered-kind)`
+  (today OverlayHost only `console.warn`s — `OverlayHost.tsx:88-92`).
+
+### The host-vs-direct split (pinned, not implicit)
+
+- **Host-managed overlays are REGISTERED**: `OverlayRef.kind` → component +
+  dismissal, registered once at module init (`register.ts:11-14`,
+  `overlayRegistry.ts:32`). The host owns singleton de-dupe (`overlayRefKey`),
+  Escape precedence, and backdrop dismissal. Four kinds today.
+- **Direct-mount modals are BYPASSES** (today: `TaskListSurface.tsx:304`
+  `createPortal(<ModalDialog>)`, `ArchivedChatsPage.tsx:490` `ConfirmDialog`
+  rendered inline at root): each renders its own portal, so singleton de-dupe,
+  Escape precedence over takeover exits, and backdrop dismissal are each
+  re-implemented or dropped. The contract makes app-global modals
+  impossible-to-EXPRESS except through the host.
+
+## 3. Invariants (testable statements — each becomes a conformance test)
+
+- **I1 single-mount**: at most one `OverlayHost` and one `ToastHost` exist at the
+  app root; a second mount throws at registration (sibling of the surface
+  single-renderer invariant #6).
+- **I2 host-owns-escape**: Escape dismisses the top overlay first, then takeover
+  exit, then non-takeover exclusive exit (`OverlayHost.tsx:42-76`). A direct-mount
+  modal cannot install its own Escape listener that pre-empts the coordinator.
+- **I3 host-owns-backdrop**: backdrop dismissal is owned centrally
+  (`OverlayHost.tsx:104-110`); no overlay component adds its own backdrop
+  handler (already a stated invariant in `OverlayHost.tsx:22-24`; this contract
+  makes it a gate).
+- **I4 registered-before-open**: `openOverlay(ref)` for a kind with no
+  registration is a hard rejection, not a `console.warn` + null render
+  (`OverlayHost.tsx:88-92`).
+- **I5 no-direct-root-portal**: a feature module rendering a `role="dialog"` /
+  `ModalDialog` / `ConfirmDialog` into `document.body` outside `OverlayHost` is
+  flagged by the gate (test: scan the portal tree / a lint-style
+  `no-direct-overlay-portal` rule).
+- **I6 toast-singleton**: toasts route only through `ToastHost`; no feature
+  mounts a parallel toast layer.
+
+Hard-error gate location: (a) a `registerOverlay` uniqueness assert + an
+"OverlayHost already mounted" assert (registration-time, `conformanceGate.ts`
+family); (b) a build/lint guard (`no-direct-overlay-portal`) catching
+`createPortal(<*Dialog*>, document.body)` from feature code, with the fix
+("register a kind in `overlayRegistry` + `openOverlay`") in the message — same
+shape as the gate errors in §6 of the plugin contract.
+
+## 4. Silent-violation mode this kills
+
+The class: **rogue app-global overlays.** A feature renders its own modal portal
+at `document.body`; two modals open and their Escape handlers race (or one
+swallows Escape so a takeover exit never fires); singleton de-dupe is lost (two
+"add task" modals); backdrop dismissal behaves inconsistently; a z-fight layers
+one dialog over another's backdrop. The host + registry already exist and
+already encode the right behavior — the gap is purely that nothing FORCES
+features through them. Today's bypasses: `TaskListSurface.tsx:304`,
+`ArchivedChatsPage.tsx:490` (both pre-date the host / were not folded during the
+ModalDialog extraction A4).
+
+## 5. Out of scope
+
+- Inline feature-local popovers/menus rendered inside the feature's own subtree
+  (not app-global; no z-fight with the root layer).
+- Overlay CONTENT/props contract (component props ride `OverlayRenderProps`).
+- Toast CONTENT/duration policy (`toasts.ts` keeps its semantics).
+- Control-request host (`ControlRequestsHost`, separate authority for
+  approval flows — sibling, not folded here).

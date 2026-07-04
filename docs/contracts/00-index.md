@@ -67,12 +67,12 @@ Reference implementation of the pattern: the **header contract**
 | C11 | Composer attachment core | ellie | 🔴 | `docs/contracts/composer-attachments.md` |
 | C12 | Wire snapshot fixture schema | percy | 🔴 | `docs/contracts/wire-snapshot-fixture.md` |
 | L1 | Titlebar chip | beatrice | 🟦 DEFINED (ratified liv 2026-07-04); build: buildTitlebarContract + TitleBar prop-shape gate | `docs/contracts/titlebar-chip.md` |
-| L2 | Navigation door provenance | oscar | 🔴 | `docs/contracts/navigation-door.md` |
+| L2 | Navigation door provenance | oscar | 🟦 DEFINED (ratified liv 2026-07-04) — nav-door gate; bypass fixtures ActionBoardRail:309/ProjectWiki:541 | `docs/contracts/navigation-door.md` |
 | L3 | Footer/status-bar seating | beatrice | 🟦 DEFINED (ratified liv 2026-07-04); build: buildFooterStatusContract + ChatPanel slot removal | `docs/contracts/footer-seating.md` |
-| L5 | Session lifecycle verbs (reserve/branch/rewind/fork) | wren | 🔴 spec drafted; liv ratify pending | `docs/contracts/session-lifecycle.md` |
+| L5 | Session lifecycle verbs (reserve/branch/rewind/fork) | wren | 🟦 DEFINED (ratified liv 2026-07-04) — reserved≠forked pinned; first_seen forbidden as target source | `docs/contracts/session-lifecycle.md` |
 | L6 | Rail composition (band order + seating) | cara | 🔴 | `docs/contracts/rail-composition.md` |
-| L7 | Overlay host (modal/toast layering) | oscar | 🔴 | `docs/contracts/overlay-host.md` |
-| L8 | Extension-host door symmetry (native vs plugin) | oscar | 🔴 | `docs/contracts/door-symmetry.md` |
+| L7 | Overlay host (modal/toast layering) | oscar | 🟦 DEFINED (ratified liv 2026-07-04) — single-mount authority; direct createPortal bypasses killed | `docs/contracts/overlay-host.md` |
+| L8 | Extension-host door symmetry (native vs plugin) | oscar | 🟦 DEFINED (ratified liv 2026-07-04) — native honors plugin-plane rules or enumerated exemption; adds ctx.nav declared-id gate | `docs/contracts/door-symmetry.md` |
 
 ## Update log
 

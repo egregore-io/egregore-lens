@@ -6,6 +6,9 @@ Origin: the headerInset fail-open family (a contribution-truth value threaded
 through open-input, dropped in one path, surface rendered under the header) —
 generalized to every `SurfaceOpenInput` field. Family sibling of C1
 (rehydration) and C9 (adapter): same disease, the OPEN axis.
+> **Tracker** · row C8 · stage: **🟦 QUEUED** · spec: cara · build: cara
+> 🟦 gate queued — exhaustiveness family with C1/C9
+> Hub: [00-index.md](./00-index.md) · Burn-down: [PROD-READINESS.md](./PROD-READINESS.md)
 
 ## 0. Decision — what owns this seam
 

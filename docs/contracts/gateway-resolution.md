@@ -5,6 +5,9 @@ Tracker row: C6 in `/home/user/Projects/egregore-lens/internal/trackers/missing-
 Origin: the 4104 incident + hugo's 3-way ruling (Egregore LEADS, 2026-07-05).
 Gate implementation: IN BUILD on branch `cara/gateway-resolution`
 (red tests first: `src-tauri/src-python/lens/plugin/tests/test_nexus_gateway_resolution.py`).
+> **Tracker** · row C6 · stage: **🟩 DONE** · spec: cara · build: cara
+> 🟩 ENFORCED — merged + liv kill-test (real SIGKILL, dead-pid skip, zero-restart re-resolution). Reference pattern for discovered services.
+> Hub: [00-index.md](./00-index.md) · Burn-down: [PROD-READINESS.md](./PROD-READINESS.md)
 
 ## 0. Decision — what owns this seam
 

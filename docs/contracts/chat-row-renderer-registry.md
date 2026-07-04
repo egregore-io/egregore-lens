@@ -4,6 +4,9 @@ Status: RATIFIED (liv, 2026-07-04) · authored cara
 Tracker row: C3 in /home/user/Projects/egregore-lens/internal/trackers/missing-contracts-hunt.md
 Origin: the #33 extension point (channel renderer evicted from core) + the
 height-estimation boundary flagged in percy's #33 report and never pinned.
+> **Tracker** · row C3 · stage: **🟦 QUEUED** · spec: cara · build: cara
+> 🟦 gate queued
+> Hub: [00-index.md](./00-index.md) · Burn-down: [PROD-READINESS.md](./PROD-READINESS.md)
 
 ## 0. Decision — what owns this seam
 

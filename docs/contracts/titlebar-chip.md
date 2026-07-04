@@ -3,6 +3,9 @@
 Status: RATIFIED (liv, 2026-07-04) · authored beatrice
 Tracker row: L1 in `internal/trackers/missing-contracts-hunt.md`
 Reference implementation of the pattern: `internal/design/header-contract.md`
+> **Tracker** · row L1 · stage: **🟩 DONE** · spec: beatrice · build: beatrice
+> 🟩 ENFORCED — `buildTitlebarContract` + prop-shape gate; pixel-identical (fa68367)
+> Hub: [00-index.md](./00-index.md) · Burn-down: [PROD-READINESS.md](./PROD-READINESS.md)
 
 ## 0. Decision — new builder, not an extension of the header contract
 

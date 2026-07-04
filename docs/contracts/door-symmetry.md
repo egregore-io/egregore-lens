@@ -4,6 +4,9 @@ Status: RATIFIED (liv, 2026-07-04) · authored oscar · cara cross-review standi
 Tracker row: L8 in `internal/trackers/missing-contracts-hunt.md`
 Reference implementation of the pattern: `internal/design/header-contract.md`
 Evidence: `internal/msg/liv/contract-enforcement-audit.md` row 9
+> **Tracker** · row L8 · stage: **🟦 QUEUED** · spec: oscar · build: oscar (after L2)
+> 🟦 gate queued — ctx.nav declared-id gate + check:ui-architecture promotion
+> Hub: [00-index.md](./00-index.md) · Burn-down: [PROD-READINESS.md](./PROD-READINESS.md)
 
 ## 0. Decision — what owns this seam
 

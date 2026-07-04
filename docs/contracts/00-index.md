@@ -76,28 +76,33 @@ Reference implementation of the pattern: the **header contract**
 | Projection/stream schema | `pact.projection.v1` / `pact.stream.v1` | versioned + engine-pinned (piper's lane) |
 | Tiling / slot locks / regionClaim (was L4) | tiling protocol + views | FLIPPED 🟢 by liv's enforcement audit 2026-07-05 (`/home/user/Projects/egregore-lens/internal/msg/liv/contract-enforcement-audit.md` row 7): typed source `src/ui/workbench/protocol/tiling.ts` + registry/resolver + gates `conformanceGate.ts:84`, `layoutReducer.ts:397`, `viewSlotLocks.ts:65` + tests |
 
-## In definition / in build (the 2026-07-05 push — ALL defined this pass)
+## The pipeline — every contract, owner, stage (interlinked)
 
-| Row | Contract | Owner | Status | Target file |
-|---|---|---|---|---|
-| C1 | SurfaceInstance rehydration/backfill schema | percy | 🟩 ENFORCED — `/home/user/Projects/egregore-lens/src/stores/workbench/layout/surfaceRehydrationSchema.ts` + drift/backfill gates | `/home/user/Projects/egregore-lens/docs/contracts/surface-rehydration.md` |
-| C2 | Silent-failure surfacing (catch-site gate) | ellie | 🟦 DEFINED (ratified liv + countersigned cara 2026-07-04) — exemption-record design; toast-alone insufficient for visible content (#34 law) | `docs/contracts/failure-surfacing.md` |
-| C3 | Chat row-renderer registry boundary (incl. height estimation) | cara | 🟦 DEFINED (ratified liv 2026-07-04) — height-estimation boundary pinned | `docs/contracts/chat-row-renderer-registry.md` |
-| C4 | Wire command naming `<domain>.*` hard gate | liv+cara | 🟦 DEFINED (ratified liv + countersigned cara 2026-07-04); gate build: liv — landing note: the one live bare FE call (tauriCommands.ts:394) fixes WITH the gate, same commit | `docs/contracts/wire-naming.md` |
-| C5 | Design-token binding (DS ↔ app) | ellie | 🟦 DEFINED (ratified liv + countersigned cara 2026-07-04) — one typed token registry; audit script can no longer diverge | `docs/contracts/design-token-binding.md` |
-| C6 | Gateway/sidecar resolution | cara | 🟦 DEFINED (ratified liv 2026-07-04) · gate 🟠 IN BUILD on cara/gateway-resolution — reference pattern for discovered-service seams | `docs/contracts/gateway-resolution.md` |
-| C8 | Open-input vs contribution-truth audit | cara | 🟦 DEFINED (ratified liv 2026-07-04) — exhaustiveness family with C1/C9 | `docs/contracts/surface-open-input.md` |
-| C9 | Extension→pane adapter completeness | percy | 🟩 ENFORCED — `/home/user/Projects/egregore-lens/src/stores/extensions/extensionPaneAdapterContract.ts` + forwarding fixtures | `/home/user/Projects/egregore-lens/docs/contracts/extension-pane-adapter.md` |
-| C10 | Session-lane purity | cara | 🟦 DEFINED (ratified liv 2026-07-04) — prime-law generic: built-in-set membership | `docs/contracts/session-lane-purity.md` |
-| C11 | Composer attachment core | ellie | 🟦 DEFINED (ratified liv + countersigned cara 2026-07-04) — B/E/F bug-family turned law: onSubmit second-arg, restore-on-failure, revoke-once | `docs/contracts/composer-attachments.md` |
-| C12 | Wire snapshot fixture schema | percy | 🟩 ENFORCED — shared schema consumed by producer/resolver + fixture validation gate | `/home/user/Projects/egregore-lens/docs/contracts/wire-snapshot-fixture.md` |
-| L1 | Titlebar chip | beatrice | 🟦 DEFINED (ratified liv 2026-07-04); build: buildTitlebarContract + TitleBar prop-shape gate | `docs/contracts/titlebar-chip.md` |
-| L2 | Navigation door provenance | oscar | 🟦 DEFINED (ratified liv 2026-07-04) — nav-door gate; bypass fixtures ActionBoardRail:309/ProjectWiki:541 | `docs/contracts/navigation-door.md` |
-| L3 | Footer/status-bar seating | beatrice | 🟦 DEFINED (ratified liv 2026-07-04); build: buildFooterStatusContract + ChatPanel slot removal | `docs/contracts/footer-seating.md` |
-| L5 | Session lifecycle verbs (reserve/branch/rewind/fork) | wren | 🟦 DEFINED + resolver LANDED (I4/I5 implemented: RH4 rewind_targets-first with traces fallback, integer at/before targets, loud null reasons, first_seen forbidden-and-absent; liv ground-truth gate: user 0→1, assistant 1→2 exact) | `docs/contracts/session-lifecycle.md` |
-| L6 | Rail composition (band order + seating) | cara | 🟦 DEFINED (ratified liv 2026-07-04) — ordered band record; header-I1 analog for the rail | `docs/contracts/rail-composition.md` |
-| L7 | Overlay host (modal/toast layering) | oscar | 🟦 DEFINED (ratified liv 2026-07-04) — single-mount authority; direct createPortal bypasses killed | `docs/contracts/overlay-host.md` |
-| L8 | Extension-host door symmetry (native vs plugin) | oscar | 🟦 DEFINED (ratified liv 2026-07-04) — native honors plugin-plane rules or enumerated exemption; adds ctx.nav declared-id gate | `docs/contracts/door-symmetry.md` |
+| Row | Contract | Spec (click) | Spec author | Build owner | Stage | Detail |
+|---|---|---|---|---|---|---|
+| H0 | Header seating/title/side-strip | [header-seating.md](./header-seating.md) | cara | beatrice | 🟩 DONE | 🟩 ENFORCED — `buildHeaderContract` + both-door gate + I-tests; pixel-identical live gate. The reference implementation. |
+| C1 | SurfaceInstance rehydration/backfill | [surface-rehydration.md](./surface-rehydration.md) | percy | percy | 🧪 TESTING | 🧪 TESTING — gate merged to main (schema + drift test); liv verification: 26 tests + tsc green; final mutation probe pending |
+| C2 | Silent-failure surfacing | [failure-surfacing.md](./failure-surfacing.md) | ellie | ⏸ paused (ellie on loan; percy overflow next) | 🟦 QUEUED | 🟦 gate queued — catch-site audit per I7/I8 |
+| C3 | Chat row-renderer registry / height boundary | [chat-row-renderer-registry.md](./chat-row-renderer-registry.md) | cara | cara | 🟦 QUEUED | 🟦 gate queued |
+| C4 | Wire command naming `<domain>.*` | [wire-naming.md](./wire-naming.md) | liv (cara countersign) | liv | 🟦 QUEUED | 🟦 gate queued — py registration door + ts transport type + the 1 bare call fix |
+| C5 | Design-token binding | [design-token-binding.md](./design-token-binding.md) | ellie | ⏸ paused (percy overflow) | 🟦 QUEUED | 🟦 gate queued — typed token registry + audit-in-CI |
+| C6 | Gateway/sidecar resolution | [gateway-resolution.md](./gateway-resolution.md) | cara | cara | 🟩 DONE | 🟩 ENFORCED — merged + liv kill-test (real SIGKILL, dead-pid skip, zero-restart re-resolution). Reference pattern for discovered services. |
+| C8 | SurfaceOpenInput smuggling audit | [surface-open-input.md](./surface-open-input.md) | cara | cara | 🟦 QUEUED | 🟦 gate queued — exhaustiveness family with C1/C9 |
+| C9 | Extension→pane adapter completeness | [extension-pane-adapter.md](./extension-pane-adapter.md) | percy | percy | 🧪 TESTING | 🧪 TESTING — gate merged (exhaustive key policy); liv verification green; probe batch with C1 |
+| C10 | Session lanes = plain 1:1 chat | [session-lane-purity.md](./session-lane-purity.md) | cara | cara | 🟦 QUEUED | 🟦 gate queued — prime-law generic derivation invariant |
+| C11 | Composer attachment core | [composer-attachments.md](./composer-attachments.md) | ellie | ⏸ paused (percy overflow) | 🟦 QUEUED | 🟦 gate queued |
+| C12 | Wire snapshot fixture schema | [wire-snapshot-fixture.md](./wire-snapshot-fixture.md) | percy | percy | 🧪 TESTING | 🧪 TESTING — producer+resolver share schema, identity hard-required; liv verification green; probe batch |
+| L1 | Titlebar chip identity | [titlebar-chip.md](./titlebar-chip.md) | beatrice | beatrice | 🟩 DONE | 🟩 ENFORCED — `buildTitlebarContract` + prop-shape gate; pixel-identical (fa68367) |
+| L2 | Navigation door (main-view provenance) | [navigation-door.md](./navigation-door.md) | oscar | oscar | 🟠 BUILDING | 🟠 BUILDING — branded NavProvenance + closed exemption set; REBUILD after data loss (test file survived) |
+| L3 | Footer/status seating | [footer-seating.md](./footer-seating.md) | beatrice | beatrice | 🟠 BUILDING | 🟠 BUILDING — buildFooterStatusContract + ChatPanel slot removal (started this hour) |
+| L5 | Session lifecycle (reserve/rewind/fork) | [session-lifecycle.md](./session-lifecycle.md) | wren | resolver DONE (wren, d127a5b); door gates unowned — wren recallable | 🟦 QUEUED | 🟨 SPLIT — I4/I5 live (target discovery on main); lifecycle door gates (I1-I3,I6-I9) queued |
+| L6 | Rail composition/order | [rail-composition.md](./rail-composition.md) | cara | cara | 🟦 QUEUED | 🟦 gate queued — ordered band record; header-I1 analog |
+| L7 | Overlay/toast host authority | [overlay-host.md](./overlay-host.md) | oscar | oscar (after L2) | 🟦 QUEUED | 🟦 gate queued — single-mount authority, hard reject |
+| L8 | Native↔plugin door symmetry | [door-symmetry.md](./door-symmetry.md) | oscar | oscar (after L2) | 🟦 QUEUED | 🟦 gate queued — ctx.nav declared-id gate + check:ui-architecture promotion |
+
+| — | Tiling/claims (L4) | code-as-spec — `src/ui/workbench/protocol/tiling.ts` + `conformanceGate.ts` | — | — | 🟩 DONE | flipped on audit evidence |
+
+Supporting gates: CI-ization of the conformance suite (liv, queued) · `check:ui-architecture` burn-down → hard gate (prime-law, unassigned) · style-audit→CI (rides C5).
 
 ## Update log
 

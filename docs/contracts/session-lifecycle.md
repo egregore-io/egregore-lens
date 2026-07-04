@@ -4,6 +4,9 @@ Status: RATIFIED (liv, 2026-07-04) · authored wren
 Tracker row: L5 in `internal/trackers/missing-contracts-hunt.md`
 Reference implementation of the pattern: `internal/design/header-contract.md`
 Evidence: `internal/design/rewind-target-discovery.md`
+> **Tracker** · row L5 · stage: **🟦 QUEUED** · spec: wren · build: resolver DONE (wren, d127a5b); door gates unowned — wren recallable
+> 🟨 SPLIT — I4/I5 live (target discovery on main); lifecycle door gates (I1-I3,I6-I9) queued
+> Hub: [00-index.md](./00-index.md) · Burn-down: [PROD-READINESS.md](./PROD-READINESS.md)
 
 ## 0. Decision — what owns this seam
 

@@ -3,6 +3,9 @@
 Status: RATIFIED (liv, 2026-07-04) - authored ellie - countersigned cara
 Tracker row: C2 in /home/user/Projects/egregore-lens/internal/trackers/missing-contracts-hunt.md
 Reference implementation of the pattern: /home/user/Projects/egregore-lens/internal/design/header-contract.md
+> **Tracker** · row C2 · stage: **🟦 QUEUED** · spec: ellie · build: ⏸ paused (ellie on loan; percy overflow next)
+> 🟦 gate queued — catch-site audit per I7/I8
+> Hub: [00-index.md](./00-index.md) · Burn-down: [PROD-READINESS.md](./PROD-READINESS.md)
 
 ## 0. Decision - what owns this seam
 

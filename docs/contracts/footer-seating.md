@@ -3,6 +3,9 @@
 Status: RATIFIED (liv, 2026-07-04) · authored beatrice
 Tracker row: L3 in `internal/trackers/missing-contracts-hunt.md`
 Reference implementation of the pattern: `internal/design/header-contract.md`
+> **Tracker** · row L3 · stage: **🟠 BUILDING** · spec: beatrice · build: beatrice
+> 🟠 BUILDING — buildFooterStatusContract + ChatPanel slot removal (started this hour)
+> Hub: [00-index.md](./00-index.md) · Burn-down: [PROD-READINESS.md](./PROD-READINESS.md)
 
 ## 0. Decision — new builder for the ChatPanel footer/status seam
 

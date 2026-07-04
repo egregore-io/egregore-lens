@@ -5,6 +5,9 @@ Tracker row: L6 in /home/user/Projects/egregore-lens/internal/trackers/missing-c
 (merged with C7 — same seam). Origin: the band order lives hardcoded in
 /home/user/Projects/egregore-lens/src/ui/features/projects/ProjectsRail.tsx:82-268;
 a band can move or vanish and nothing fails.
+> **Tracker** · row L6 · stage: **🟦 QUEUED** · spec: cara · build: cara
+> 🟦 gate queued — ordered band record; header-I1 analog
+> Hub: [00-index.md](./00-index.md) · Burn-down: [PROD-READINESS.md](./PROD-READINESS.md)
 
 ## 0. Decision — what owns this seam
 

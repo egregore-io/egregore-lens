@@ -1,0 +1,145 @@
+# Header Contract — standard-contract spec
+
+Status: SPEC v1 for beatrice to implement verbatim · 2026-07-04 · cara (consumer:
+threads-redesign #38) · liv ratifies · Earl-directed
+Companion brief: `internal/msg/beatrice/header-contract-brief.md` (constraints
+there stand; this doc pins the SHAPE).
+> **Tracker** · row H0 · stage: **🟩 DONE** · spec: cara · build: beatrice
+> 🟩 ENFORCED — `buildHeaderContract` + both-door gate + I-tests; pixel-identical live gate. The reference implementation.
+> Hub: [00-index.md](./00-index.md) · Burn-down: [PROD-READINESS.md](./PROD-READINESS.md)
+
+## 0. Decision: new builder, not an extension
+
+`buildHeaderContract` is a NEW module in `src/ui/workbench/contracts/`.
+`buildChromeContract` stays untouched — it is pure GEOMETRY (insets, region
+widths, safe-area classes). The header contract is CONTENT SEATING. It takes
+the chrome contract + layout state as inputs; it does not replace them.
+Precedent discipline: headerInset — "resolves from the surface's REGISTERED
+CONTRIBUTION (single source of truth), never from threaded open-input state."
+
+## 1. The derived record
+
+```ts
+export type HeaderTitleSource =
+  | { kind: "contribution"; contributionId: string }        // HeaderControls overrides the pill
+  | { kind: "chat"; sessionTitle: string; cycle: number | null } // chat fallback (menu included)
+  | { kind: "plain"; text: string };                        // surface.title ?? contribution.title ?? ""
+
+export type HeaderSideStrip =
+  | { kind: "suppressed"; reason: "slot-locked-closed" }    // view locks right closed
+  | { kind: "exclusive-chrome"; surfaceId: string }         // claim: window chrome — no tabs, no "+"
+  | { kind: "tabs"; paneIds: string[]; activePaneId: string | null };
+
+export type HeaderContract = {
+  /** The three AppHeader render branches, as contract state — not code paths. */
+  branch: "app-page" | "rail-only" | "workbench";
+  /** branch === "app-page" payload (marketplace strip replaces the title layer). */
+  appPage: { page: AppPageId } | null;
+  /** Maximize behavior: chrome present but visually muted/hidden. */
+  hidden: { conversationChrome: boolean };
+  title: HeaderTitleSource;
+  rightZone: {
+    /** House items in FIXED order before any seat: spacer, then dev-lane (if set). */
+    house: readonly ["spacer", ...("dev-lane" | never)[]];
+    /** The contribution seat (HeaderRightControls) or null. */
+    contribution: { contributionId: string } | null;
+  };
+  sideStrip: HeaderSideStrip;
+};
+```
+
+`AppHeader` derives this record ONCE (per render) via `buildHeaderContract` and
+renders ONLY from it. No feature reads layout/session state inside AppHeader
+outside the builder.
+
+## 2. Derivation rules
+
+Inputs: `layout.state` (regions, surfaces, maximized), the resolved MAIN-region
+surface + its contribution, slot locks, sessionChrome (title/cycle), DEV lane
+env.
+
+- `branch`: `app-page` when the main contribution maps to an AppPageId
+  (`appPageFromContributionId`); `rail-only` when `sideIsMaximized`; else
+  `workbench`.
+- `title` fallback ORDER (first match wins):
+  1. contribution.HeaderControls declared → `{kind:"contribution"}`
+  2. main contribution is chat → `{kind:"chat", sessionTitle, cycle}`
+  3. else `{kind:"plain", text: surface.title ?? contribution.title ?? ""}`
+- `rightZone.contribution`: main contribution.HeaderRightControls declared →
+  seat; else null. House items always precede the seat.
+- `sideStrip`: slot lock `locked-closed` on right → `suppressed`; any right
+  surface with `regionClaim === "exclusive"` → `exclusive-chrome` (panes list
+  filtered to the exclusive surface); else `tabs`.
+- `hidden.conversationChrome`: `layout.state.maximized != null`.
+
+### The instance-vs-contribution split (pinned, not implicit)
+
+- **Title TEXT is INSTANCE state**: `surface.title` / session title / params-
+  driven updates flow through the layout/session stores and change the title
+  WITHOUT touching seats. (RP-4 dynamic titles keep working.)
+- **Seats are CONTRIBUTION statics**: which components sit in the title pill /
+  right zone comes ONLY from the registered contribution
+  (`resolvePaneContribution`), never from open-input state, never from
+  instance params. A surface cannot smuggle a seat at open time.
+
+## 3. Invariants (testable statements — implement as conformance tests)
+
+- **I1 seats-exclusive**: nothing renders inside the title pill or right zone
+  except what the contract record names. (Structural: AppHeader consumes the
+  record; test renders AppHeader with a stub contract and asserts DOM.)
+- **I2 instance/contribution split**: mutating `surface.title` changes the
+  rendered title with the SAME contract seats; registering a contribution with
+  seats never reads instance params to decide seating.
+- **I3 exclusive-no-tabs**: `regionClaim: "exclusive"` in right ⇒ sideStrip is
+  `exclusive-chrome` ⇒ NO `role="tablist"`, NO add-pane button.
+- **I4 slot-lock suppression**: right slot `locked-closed` ⇒ sideStrip
+  `suppressed` ⇒ the side cluster does not render at all.
+- **I5 maximize hides chrome**: `maximized != null` ⇒ title layer + right zone
+  carry `data-hidden="true"` (and rail-only branch when right is maximized).
+- **I6 app-page is contract state**: marketplace/app-page header renders IFF
+  `branch === "app-page"` — the marketplace strip is not reachable from the
+  workbench branch.
+- **I7 documented fallback**: a main surface with no contribution renders the
+  chat fallback iff main is chat, else the plain title (never an empty pill
+  with seats).
+- **I8 house order**: right zone renders spacer → dev-lane → contribution seat,
+  in that order, always.
+
+Hard-error gate (registration time, conformanceGate.ts): a contribution
+declaring `HeaderRightControls` whose `defaultPane.slot`/preferredSlot is not
+"main" is rejected — right-zone seats belong to main-surface contributions
+only.
+
+## 4. Task 2 — ExtensionSurfaceContribution pass-through
+
+- `ExtensionSurfaceContribution` gains
+  `HeaderRightControls?: ComponentType<ExtensionHeaderControlsProps>`
+  (same props type as its HeaderControls — do NOT invent a new props shape).
+- The adapter (`extensionPaneContributions.tsx`) forwards it exactly like
+  HeaderControls (incl. the headerInset-style provenance comment).
+- Negative test: extension surface WITHOUT HeaderRightControls seats nothing
+  (right zone = house items only).
+- Immediate verifiable consumers: native chat (ChatHeaderRightControls — must
+  keep rendering byte-identically) and any lens.projects surface (pick one for
+  the positive test).
+
+## 5. Reference consumer (#38) — designed-for, consumed post-Task-3
+
+The nexus channel meta (topic line + `◇ N members` + `● active` pills) is the
+reference right-zone consumer. It CANNOT consume yet: manifest plugins have no
+component path (ctx binds Render only) — that is Task 3 (plugin-api bind seam,
+P1-8-adjacent, stalled on the felix decision; liv+cara spec jointly later).
+
+Contract obligations THIS spec must satisfy so #38 lands with zero rework:
+- The seat component receives the STANDARD props (`PaneContributionHeaderProps`
+  / `ExtensionHeaderControlsProps`) — surface params (channel target) arrive
+  via `pane`, plugin data (members/topic) via the plugin's own store. The
+  contract must NOT require extra props plumbing.
+- Seating stays contribution-static: when Task 3 lands, the bound component
+  becomes the contribution's HeaderRightControls at registration — the
+  CONTRACT RECORD SHAPE DOES NOT CHANGE.
+
+## 6. Out of scope
+
+Task 3 bind seam; any AppHeader visual redesign; the wire (wire v2 renders the
+real AppHeader and inherits this contract for free).

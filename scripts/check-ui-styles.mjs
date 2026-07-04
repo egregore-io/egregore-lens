@@ -3,43 +3,32 @@ import { join, relative } from "node:path";
 
 const ROOT = process.cwd();
 const SOURCE_EXTENSIONS = new Set([".css", ".ts", ".tsx"]);
+const TOKEN_REGISTRY_PATH = join(
+  ROOT,
+  "src",
+  "ui",
+  "design",
+  "tokens",
+  "designTokenRegistry.json",
+);
+const designTokenRegistry = JSON.parse(readFileSync(TOKEN_REGISTRY_PATH, "utf8"));
 
-const auditedRoots = [
-  "src/app",
-  "src/ui/design",
-  "src/ui/extensions/action-board",
-  "src/ui/features/projects",
-];
-
-const foundationRoots = ["src/ui/design/foundations"];
-const legacySemanticAliasRoots = ["src"];
-const legacySemanticAliases = [
-  "background",
-  "foreground",
-  "card",
-  "card-foreground",
-  "popover",
-  "popover-foreground",
-  "primary",
-  "primary-foreground",
-  "secondary",
-  "secondary-foreground",
-  "muted",
-  "muted-foreground",
-  "accent",
-  "accent-foreground",
-  "destructive",
-  "destructive-foreground",
-  "border",
-  "input",
-  "ring",
-  "panel",
-  "panel-foreground",
-  "radius",
-];
+const auditedRoots = designTokenRegistry.auditRoots;
+const foundationRoots = designTokenRegistry.foundationRoots;
+const legacySemanticAliasRoots = designTokenRegistry.legacySemanticAliasRoots;
+const legacySemanticAliases = designTokenRegistry.legacySemanticAliases;
+const styleAllowNote = designTokenRegistry.literalStyleAllowNote;
+const registeredTokens = new Map(
+  designTokenRegistry.tokens.map((token) => [token.name, token]),
+);
 const legacySemanticAliasPattern = new RegExp(
   `(?:var\\(--(?:${legacySemanticAliases.join("|")})\\)|["']--(?:${legacySemanticAliases.join("|")})["']\\s*:|--(?:${legacySemanticAliases.join("|")})\\s*:)`,
 );
+const designTokenName =
+  String.raw`--(?:lens|app|font)-[a-zA-Z0-9-]*[a-zA-Z0-9]|--default-(?:font-family|mono-font-family)`;
+const registeredTokenPattern = new RegExp(`(${designTokenName})`, "g");
+const tokenDefinitionPattern = new RegExp(`(${designTokenName})\\s*:`, "g");
+const tokenWritePattern = new RegExp(`["'](${designTokenName})["']\\s*:`, "g");
 
 const literalStylePatterns = [
   {
@@ -75,7 +64,7 @@ for (const root of auditedRoots) {
     for (let index = 0; index < lines.length; index += 1) {
       const line = lines[index];
       const previous = lines[index - 1] ?? "";
-      if (line.includes("lens-style-allow") || previous.includes("lens-style-allow")) {
+      if (line.includes(styleAllowNote) || previous.includes(styleAllowNote)) {
         continue;
       }
       for (const { label, pattern } of literalStylePatterns) {
@@ -93,12 +82,56 @@ for (const root of legacySemanticAliasRoots) {
     for (let index = 0; index < lines.length; index += 1) {
       const line = lines[index];
       const previous = lines[index - 1] ?? "";
-      if (line.includes("lens-style-allow") || previous.includes("lens-style-allow")) {
+      if (line.includes(styleAllowNote) || previous.includes(styleAllowNote)) {
         continue;
       }
       if (!legacySemanticAliasPattern.test(line)) continue;
       failures.push(`${relativeFile}:${index + 1} legacy semantic alias: ${line.trim()}`);
     }
+  }
+}
+
+for (const file of walk(join(ROOT, "src"))) {
+  const relativeFile = normalize(relative(ROOT, file));
+  if (relativeFile === "ui/design/tokens/designTokenRegistry.ts") continue;
+  const source = readFileSync(file, "utf8");
+  for (const token of source.matchAll(registeredTokenPattern)) {
+    if (!registeredTokens.has(token[1])) {
+      failures.push(`${relativeFile} unregistered design token: ${token[1]}`);
+    }
+  }
+}
+
+for (const root of foundationRoots) {
+  for (const file of walk(join(ROOT, root))) {
+    const relativeFile = normalize(relative(ROOT, file));
+    const source = readFileSync(file, "utf8");
+    for (const match of source.matchAll(tokenDefinitionPattern)) {
+      const token = registeredTokens.get(match[1]);
+      if (!token) {
+        failures.push(`${relativeFile} unregistered foundation token: ${match[1]}`);
+        continue;
+      }
+      if (
+        token.source !== "foundation" &&
+        token.source !== "foundation-and-runtime" &&
+        token.source !== "alias"
+      ) {
+        failures.push(`${relativeFile} token ${match[1]} is not foundation-owned`);
+      }
+    }
+  }
+}
+
+const appearanceSource = readFileSync(join(ROOT, "src", "lib", "appearance.ts"), "utf8");
+for (const match of appearanceSource.matchAll(tokenWritePattern)) {
+  const token = registeredTokens.get(match[1]);
+  if (!token) {
+    failures.push(`src/lib/appearance.ts unregistered runtime token: ${match[1]}`);
+    continue;
+  }
+  if (!token.runtimeWriter) {
+    failures.push(`src/lib/appearance.ts token ${match[1]} lacks runtimeWriter binding`);
   }
 }
 

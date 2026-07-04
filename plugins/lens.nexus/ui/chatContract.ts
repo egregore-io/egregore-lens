@@ -112,9 +112,14 @@ export function buildNexusChatContract(options: {
           options.mode === "session"
             ? `Prompt session — injects a turn into ${options.target}'s session…`
             : `Message # ${options.target}…`,
-        submit: (input: ChatInput) => {
+        submit: async (input: ChatInput) => {
           const text = input.text.trim();
-          if (text) void options.onSubmit(text);
+          if (input.attachments?.length) {
+            throw new Error(
+              "Nexus conversations do not support attachments yet.",
+            );
+          }
+          if (text) await options.onSubmit(text);
         },
         stop() {},
       },

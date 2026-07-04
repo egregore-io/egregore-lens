@@ -9,12 +9,12 @@
 
 | Bucket | Count | Rows |
 |---|---|---|
-| 🟩 ENFORCED (done) | **14 of 18** | C1 rehydration · C2 failure-surfacing · C4 wire-naming · C5 design-tokens · C6 gateway-resolution · C9 adapter · C10 lane-purity · C11 composer-attachments · C12 wire-fixture · L1 titlebar · L3 footer · L4 tiling/claims · L5 lifecycle |
-| 🟠 gate IN BUILD (owner active now) | **4** | L2 nav-door (oscar, rebuild) · C3 renderer-registry then C8 open-input (percy) · L6 rail-composition (beatrice) |
+| 🟩 ENFORCED (done) | **16 of 18** | C1 rehydration · C2 failure-surfacing · C3 render-registry · C4 wire-naming · C5 design-tokens · C6 gateway-resolution · C8 open-input · C9 adapter · C10 lane-purity · C11 composer-attachments · C12 wire-fixture · L1 titlebar · L3 footer · L4 tiling/claims · L5 lifecycle · (+header H0) |
+| 🟠 gate IN BUILD (owner active now) | **2** | L2 nav-door (oscar, rebuild) · L6 rail-composition (beatrice) |
 | 🟦 DEFINED, gate build QUEUED | **2** | L7 overlay-host + L8 door-symmetry (oscar, after L2) |
 | Pre-existing enforced inventory | 19 seams | see `00-index.md` §Enforced |
 
-**% toward prod-ready (hunt rows): 14/18 enforced · 18/18 enforced-or-in-build
+**% toward prod-ready (hunt rows): 16/18 enforced · 18/18 enforced-or-in-build
 · 18/18 defined (definitions are BINDING — violations are bugs even before
 gates land). All 12 liv-gated on main: full suite 219 files / 1140 tests
 green, tsc clean, style audit in test:ci, sessions pytest 68/68 (uv);

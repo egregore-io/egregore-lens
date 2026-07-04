@@ -423,4 +423,79 @@ describe("useNavigation", () => {
       await extension.dispose();
     }
   });
+
+  it("round-trips main extension surfaces through Back and Forward", async () => {
+    const extension = registerBundledExtension(
+      {
+        id: "lens.test.nav-roundtrip",
+        name: "Nav Roundtrip",
+        description: "Navigation roundtrip test",
+        status: "installed",
+        Icon: () => null,
+      },
+      (host) => {
+        host.surfaces.register({
+          id: "dashboard",
+          label: "Dashboard",
+          description: "Dashboard",
+          preferredChrome: "main",
+          preferredSlot: "main",
+          headerInset: "offset",
+          Render: () => null,
+        });
+      },
+      { source: "manifest" },
+    );
+
+    try {
+      const { result } = renderHook(
+        () => ({ layout: useLayoutPort(), navigation: useNavigation() }),
+        { wrapper: FullProviderWrapper },
+      );
+
+      act(() => {
+        result.current.navigation.to({
+          kind: "extension-surface",
+          extensionId: "lens.test.nav-roundtrip",
+          extensionSurfaceId: "dashboard",
+          params: { view: "one" },
+        });
+      });
+      act(() => {
+        result.current.navigation.to({
+          kind: "extension-surface",
+          extensionId: "lens.test.nav-roundtrip",
+          extensionSurfaceId: "dashboard",
+          params: { view: "two" },
+        });
+      });
+
+      expect(activeMainParams(result.current.layout.state)).toEqual({
+        view: "two",
+      });
+
+      act(() => {
+        result.current.navigation.back();
+      });
+      expect(activeMainParams(result.current.layout.state)).toEqual({
+        view: "one",
+      });
+
+      act(() => {
+        result.current.navigation.forward();
+      });
+      expect(activeMainParams(result.current.layout.state)).toEqual({
+        view: "two",
+      });
+    } finally {
+      await extension.dispose();
+    }
+  });
 });
+
+function activeMainParams(
+  layout: ReturnType<typeof useLayoutPort>["state"],
+): Record<string, unknown> | undefined {
+  const activeId = layout.regions.main.activeSurfaceId;
+  return activeId ? layout.surfaces[activeId]?.params : undefined;
+}

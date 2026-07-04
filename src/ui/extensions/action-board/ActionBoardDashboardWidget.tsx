@@ -3,6 +3,7 @@ import { ListTodo } from "lucide-react";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
 import { updateActionItem, useOpenExtensionSurface } from "@/ui/extensions/host";
 import { useNavigation } from "@/stores/workbench/navigation/NavigationProvider";
+import { markNavDriven } from "@/ui/workbench/contracts/conformanceGate";
 import type {
   ExtensionHost,
   PersistedActionItem,
@@ -53,7 +54,9 @@ function ActionsWidget({
   // appears over the dashboard.
   const openDetail = (item: PersistedActionItem) => {
     writeSelectedActionId(item.id);
-    openExtensionSurface("lens.action-board", "action-board", { detail: "1" });
+    openExtensionSurface("lens.action-board", "action-board", { detail: "1" }, {
+      navProvenance: markNavDriven("record"),
+    });
     // record-only: self-realizes above. "detail" is a transient command param
     // (not in restorableParams), so params is {} after filtering.
     navigation.record({

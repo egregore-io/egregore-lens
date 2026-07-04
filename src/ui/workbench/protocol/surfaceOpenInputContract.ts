@@ -21,6 +21,7 @@ export const OPEN_INPUT_FIELD_POLICY = {
   extensionSurfaceId: { class: "per-open" },
   headerInset: { class: "registered-carried" },
   kind: { class: "per-open" },
+  navProvenance: { class: "per-open" },
   ownsHeader: { class: "registered-carried" },
   params: { class: "per-open" },
   placement: { class: "per-open" },

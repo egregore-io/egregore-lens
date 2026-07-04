@@ -17,6 +17,7 @@ import {
   TILING_LAYOUT_STORAGE_KEY,
 } from "../persistence";
 import { SURFACE_REHYDRATION_SCHEMA } from "../surfaceRehydrationSchema";
+import { markNavDriven } from "@/ui/workbench/contracts/conformanceGate";
 
 function defaultState(): WorkbenchLayoutState {
   return createDefaultLayout(createIdFactory());
@@ -77,6 +78,7 @@ test("deserialize preserves a takeover Settings surface in main", () => {
     "main",
     {
       kind: "settings",
+      navProvenance: markNavDriven("to"),
       surfaceId: "settings",
       title: "Settings",
       closePolicy: "close-leaf",

@@ -17,6 +17,7 @@ import {
   unregisterWorkbenchView,
 } from "./views";
 import { defaultExit } from "../contracts/regionExit";
+import { markNavDriven } from "../contracts/conformanceGate";
 import "@/ui/workbench/views/register";
 
 describe("workbench view pane contracts", () => {
@@ -216,7 +217,7 @@ describe("workbench view pane contracts", () => {
     for (const surface of composition.surfaces
       .filter((seed) => seed.regionAffinity !== "left")
       .sort((left, right) => activationRank(left) - activationRank(right))) {
-      const opened = openSurface(state, surfaceOpenInputForViewSeed(surface), ids);
+      const opened = openSurface(state, navInputForViewSeed(surface), ids);
       state = opened.state;
       openedBySeed.set(surface.surfaceId, opened.surfaceId || surface.surfaceId);
     }
@@ -239,7 +240,11 @@ describe("workbench view pane contracts", () => {
     state = replaceRegionSurface(
       state,
       "main",
-      { kind: "chat", title: "Conversation" },
+      {
+        kind: "chat",
+        navProvenance: markNavDriven("reconcile"),
+        title: "Conversation",
+      },
       ids,
     ).state;
     state = enforceCompanionSurfaces(state, ids);
@@ -280,6 +285,15 @@ function activationRank(surface: { regionAffinity: string; companionOf?: unknown
   return 3;
 }
 
+function navInputForViewSeed(
+  surface: Parameters<typeof surfaceOpenInputForViewSeed>[0],
+) {
+  const input = surfaceOpenInputForViewSeed(surface);
+  return input.regionAffinity === "main"
+    ? { ...input, navProvenance: markNavDriven("to") }
+    : input;
+}
+
 function openCodingComposition(
   composition: ReturnType<typeof viewCompositionForView>,
   ids: ReturnType<typeof createIdFactory>,
@@ -289,7 +303,7 @@ function openCodingComposition(
   for (const surface of composition.surfaces
     .filter((seed) => seed.regionAffinity !== "left")
     .sort((left, right) => activationRank(left) - activationRank(right))) {
-    const opened = openSurface(state, surfaceOpenInputForViewSeed(surface), ids);
+    const opened = openSurface(state, navInputForViewSeed(surface), ids);
     state = opened.state;
     openedBySeed.set(surface.surfaceId, opened.surfaceId || surface.surfaceId);
   }

@@ -96,7 +96,7 @@ Reference implementation of the pattern: the **header contract**
 | C11 | Composer attachment core | [composer-attachments.md](./composer-attachments.md) | ellie | percy gate | 🟩 ENFORCED | `/home/user/Projects/egregore-lens/src/ui/features/chat/composer/composerAttachmentContract.ts` + composer surface audit |
 | C12 | Wire snapshot fixture schema | [wire-snapshot-fixture.md](./wire-snapshot-fixture.md) | percy | percy | 🟩 DONE | 🟩 ENFORCED — identity hard-required, fixture validated at boot |
 | L1 | Titlebar chip identity | [titlebar-chip.md](./titlebar-chip.md) | beatrice | beatrice | 🟩 DONE | 🟩 ENFORCED — `buildTitlebarContract` + prop-shape gate; pixel-identical (fa68367) |
-| L2 | Navigation door (main-view provenance) | [navigation-door.md](./navigation-door.md) | oscar | oscar | 🟠 BUILDING | 🟠 BUILDING — branded NavProvenance + closed exemption set; REBUILD after data loss (test file survived) |
+| L2 | Navigation door (main-view provenance) | [navigation-door.md](./navigation-door.md) | oscar | percy | 🟩 ENFORCED | 🟩 ENFORCED — branded `NavProvenance` in `/home/user/Projects/egregore-lens/src/ui/workbench/contracts/conformanceGate.ts`; main-region `layout.openSurface` door + bypass/roundtrip tests |
 | L3 | Footer/status seating | [footer-seating.md](./footer-seating.md) | beatrice | beatrice | 🟩 DONE | 🟩 ENFORCED — buildFooterStatusContract + FooterStatusBar; ChatPanel raw slots removed (I1/I8); no port reads in footer render (I2); pixel-identical live gate |
 | L5 | Session lifecycle (reserve/rewind/fork) | [session-lifecycle.md](./session-lifecycle.md) | wren | beatrice | 🟩 DONE | 🟩 ENFORCED — I4/I5 target resolver live; lifecycle door gates I1-I3/I6-I9 enforced in session admin + FE guard preservation tests |
 | L6 | Rail composition/order | [rail-composition.md](./rail-composition.md) | cara | beatrice | 🟩 DONE | 🟩 ENFORCED — `buildRailComposition` + ProjectsRail standard/takeover band-order gates |
@@ -122,6 +122,9 @@ Supporting gates: CI-ization of the conformance suite (liv, queued) · `check:ui
 - 2026-07-05 — L6 rail composition enforced (beatrice): ordered
   `buildRailComposition` record, ProjectsRail standard/takeover band seating,
   and bounded inline-section placement gates.
+- 2026-07-04 — L2 navigation door enforced (percy): branded `NavProvenance`,
+  closed exemption constants, main-region materialization gate, and
+  Action Board / Project Wiki bypasses routed through canonical navigation.
 - 2026-07-05 — C4 wire-naming RATIFIED (first of the push): spec at
   `/home/user/Projects/egregore-lens/docs/contracts/wire-naming.md`.
 - 2026-07-05 — C1/C9/C12 DRAFT definitions posted by percy at

@@ -12,6 +12,7 @@ import type {
 } from "@/ui/workbench/protocol";
 import { useWindowPort } from "@/stores/workbench/windows";
 import { useLayoutPort } from "@/stores/workbench/layout";
+import type { NavProvenance } from "@/ui/workbench/contracts/conformanceGate";
 import {
   getRegisteredExtensionSurface,
   listRegisteredProjectDashboardWidgets,
@@ -68,6 +69,12 @@ export type ExtensionSurfaceOpenInputsArgs = Omit<
   ExtensionSurfaceOpenInputArgs,
   "paneId"
 >;
+
+export type ExtensionSurfacePlacement = Partial<
+  Pick<WorkbenchPane, "slot" | "chrome" | "title">
+> & {
+  navProvenance?: NavProvenance;
+};
 
 /**
  * Pure factory: builds the `SurfaceOpenInput` for a tiled extension surface.
@@ -176,7 +183,7 @@ export function useOpenExtensionSurface() {
       extensionId: string,
       surfaceId: string,
       params: PaneParams = {},
-      placement?: Partial<Pick<WorkbenchPane, "slot" | "chrome" | "title">>,
+      placement?: ExtensionSurfacePlacement,
     ) => {
       const match = getExtensionSurface(extensionId, surfaceId);
       if (!match) return null;
@@ -192,11 +199,19 @@ export function useOpenExtensionSurface() {
           regionAffinity: slot,
         });
         if (inputs.length === 0) return null;
-        const openedId = layout.openSurface(inputs[0]!);
-        for (const input of inputs.slice(1)) {
+        const openInputs =
+          placement?.navProvenance === undefined
+            ? inputs
+            : inputs.map((input) =>
+                input.regionAffinity === "main"
+                  ? { ...input, navProvenance: placement.navProvenance }
+                  : input,
+              );
+        const openedId = layout.openSurface(openInputs[0]!);
+        for (const input of openInputs.slice(1)) {
           layout.openSurface(input);
         }
-        if (inputs.length > 1) layout.focusSurface(openedId);
+        if (openInputs.length > 1) layout.focusSurface(openedId);
         return openedId || paneId;
       }
       windows.openPane({

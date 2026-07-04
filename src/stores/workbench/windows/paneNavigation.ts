@@ -12,10 +12,12 @@ import {
 import { surfaceKindForContribution } from "@/ui/workbench/surfaces/surfacePaneIds";
 import { useLayoutPort } from "@/stores/workbench/layout";
 import { useWindowPort } from "./windowStore";
+import type { NavProvenance } from "@/ui/workbench/contracts/conformanceGate";
 
 export type OpenPaneContributionOptions = {
   closable?: boolean;
   focus?: boolean;
+  navProvenance?: NavProvenance;
   params?: PaneParams;
 };
 
@@ -93,6 +95,9 @@ export function usePaneNavigation(): PaneNavigation {
         layout.replaceRegionSurface("main", {
           closePolicy: "close-leaf",
           kind,
+          ...(options.navProvenance !== undefined
+            ? { navProvenance: options.navProvenance }
+            : {}),
           title: input.title,
           ...(headerInset !== undefined ? { headerInset } : {}),
           ...(detachable !== undefined ? { detachable } : {}),

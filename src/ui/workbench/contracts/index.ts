@@ -6,6 +6,7 @@ export * from "./buildRailNestingContract";
 export * from "./buildChatContract";
 export * from "./buildChromeContract";
 export * from "./buildHeaderContract";
+export * from "./buildTitlebarContract";
 export * from "./buildCommandContract";
 export * from "./buildContainerContract";
 export * from "./buildControlRequestContract";

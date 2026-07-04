@@ -96,6 +96,7 @@ vi.mock("@/ui/design/primitives", () => ({
 }));
 
 import { TitleBar } from "./TitleBar";
+import { buildTitlebarContract } from "@/ui/workbench/contracts/buildTitlebarContract";
 
 describe("TitleBar File menu", () => {
   beforeEach(() => {
@@ -107,7 +108,7 @@ describe("TitleBar File menu", () => {
   });
 
   it("opens Logs in the bottom dock", () => {
-    render(<TitleBar />);
+    render(<TitleBar contract={defaultTitlebarContract()} />);
 
     fireEvent.click(screen.getByRole("button", { name: /logs/i }));
 
@@ -119,10 +120,51 @@ describe("TitleBar File menu", () => {
     });
   });
 
+  it("renders the primary chip from the titlebar contract", () => {
+    const contract = buildTitlebarContract({
+      activeContribution: null,
+      activeProfileName: "Haiku test",
+      activeSurface: {
+        id: "action-board",
+        kind: "extension",
+        title: "Action Board",
+        closePolicy: "close-leaf",
+        regionAffinity: "main",
+      },
+      cwd: "/home/user/Projects/egregore-lens",
+      leftOpen: true,
+      rightOpen: true,
+      session: {
+        cycle: 42,
+        title: "Stale chat title",
+      },
+    });
+
+    render(<TitleBar contract={contract} />);
+
+    expect(screen.getByRole("button", { name: /action board/i })).toBeTruthy();
+    expect(screen.queryByText("Stale chat title")).toBeNull();
+    expect(screen.getByText("Haiku test")).toBeTruthy();
+    expect(screen.getByText("~/Projects/egregore-lens")).toBeTruthy();
+  });
+
+  it("keeps the menu separator before the rail toggle item", () => {
+    const { container } = render(
+      <TitleBar contract={defaultTitlebarContract()} />,
+    );
+
+    const separator = container.querySelector("hr");
+    const railToggle = screen.getByRole("button", { name: /hide sidebar/i });
+
+    expect(separator?.compareDocumentPosition(railToggle)).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
+  });
+
   it("surfaces rejected native window commands", async () => {
     mockRunNativeWindowCommand.mockRejectedValueOnce(new Error("transport down"));
 
-    render(<TitleBar />);
+    render(<TitleBar contract={defaultTitlebarContract()} />);
 
     fireEvent.click(screen.getByRole("button", { name: /minimize/i }));
 
@@ -145,7 +187,7 @@ describe("TitleBar File menu", () => {
   it("surfaces rejected native pane opens", async () => {
     mockOpenNativePaneWindow.mockRejectedValueOnce(new Error("bridge closed"));
 
-    render(<TitleBar />);
+    render(<TitleBar contract={defaultTitlebarContract()} />);
 
     fireEvent.click(
       screen.getByRole("button", { name: /context explorer window/i }),
@@ -167,3 +209,18 @@ describe("TitleBar File menu", () => {
     );
   });
 });
+
+function defaultTitlebarContract() {
+  return buildTitlebarContract({
+    activeContribution: null,
+    activeProfileName: null,
+    activeSurface: null,
+    cwd: null,
+    leftOpen: true,
+    rightOpen: true,
+    session: {
+      cycle: null,
+      title: "New conversation",
+    },
+  });
+}

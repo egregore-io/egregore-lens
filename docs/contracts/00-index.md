@@ -64,6 +64,7 @@ Reference implementation of the pattern: the **header contract**
 | ViewRef address space + restorableParams | `viewRef.ts` (typed, fail-closed) | type-level + `restorableParams.ts` tests |
 | Nav head invariant | record-at-navigation | `navHeadInvariant` (DEV assert, test-mode throw) |
 | ChatContract | `buildChatContract` | contract type + adapter tests |
+| Titlebar chip | `docs/contracts/titlebar-chip.md` (I1–I7) | `buildTitlebarContract.ts` + tests; `TitleBar` consumes `TitlebarContract` only |
 | Presentation (conversation/thread) | workbench contracts types | typed + invariant tests |
 | Row-renderer registration | #33 registry | `registerChatRowRenderer` + declared↔bound gate |
 | Plugin manifest schema | `internal/design/plugin-contracts-v1.md` | generated shared schema, extra=forbid BOTH sides (P1-6/P1-9) |

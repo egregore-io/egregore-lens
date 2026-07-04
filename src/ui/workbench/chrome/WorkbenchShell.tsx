@@ -1,5 +1,5 @@
 import { PluginNavBridge } from "@/plugin/registerManifestPlugins";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AppHeader } from "./AppHeader";
 import { useCommandPaletteHotkey } from "./useCommandPaletteHotkey";
 import {
@@ -7,8 +7,8 @@ import {
   LayoutStoreProvider,
   useLayoutPort,
 } from "@/stores/workbench/layout";
+import { buildTitlebarContract } from "@/ui/workbench/contracts";
 import { TitleBar } from "./TitleBar";
-import { titleBarChipLabel } from "./titleBarChip";
 import { useAppChromePort } from "@/stores/workbench/appChrome";
 import { DevInspector } from "@/ui/dev/DevInspector";
 import { SettingsProvider } from "@/stores/workbench/appChrome";
@@ -33,8 +33,10 @@ import {
   defaultPaneIdForContribution,
   hasWorkbenchPane,
   listWorkbenchPanes,
+  resolvePaneContribution,
   type SurfaceInstance,
 } from "@/ui/workbench/protocol";
+import { surfaceToPane } from "@/ui/workbench/surfaces/surfacePaneBridge";
 
 const CHAT_PANE_ID = defaultPaneIdForContribution("chat");
 
@@ -125,6 +127,25 @@ function WorkbenchShellFrame({
   const [floatingChatTarget, setFloatingChatTarget] =
     useState<FleetChatSessionTarget | null>(null);
   const activeSurface = layout.state.surfaces[layout.state.activeSurfaceId];
+  const activeContribution = activeSurface
+    ? resolvePaneContribution(surfaceToPane(activeSurface, true))
+    : null;
+  const titlebarContract = useMemo(
+    () =>
+      buildTitlebarContract({
+        activeContribution,
+        activeProfileName,
+        activeSurface: activeSurface ?? null,
+        cwd: null,
+        leftOpen: layout.state.regions.left.mode === "open",
+        rightOpen: layout.state.regions.right.mode === "open",
+        session: {
+          cycle: episode,
+          title: sessionTitle,
+        },
+      }),
+    [activeContribution, activeProfileName, activeSurface, episode, layout.state, sessionTitle],
+  );
   const chatIsActive = !activeSurface || activeSurface.kind === "chat";
   const activeProjectId = activeSurfaceProjectId(activeSurface ?? null);
   // Bring the workbench-view contract to life: activation/deactivation
@@ -177,12 +198,7 @@ function WorkbenchShellFrame({
 
   return (
     <div className="lens-app-shell">
-      <TitleBar
-        profileName={activeProfileName}
-        sessionTitle={titleBarChipLabel(activeSurface ?? null, sessionTitle)}
-        sessionCycle={episode}
-        cwd={null}
-      />
+      <TitleBar contract={titlebarContract} />
       <div className="u-relative u-stack u-min-h-0 u-flex-1">
         <TiledWorkbench />
         {/* AppHeader is an absolute-positioned, transparent overlay inside

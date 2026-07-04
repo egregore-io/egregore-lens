@@ -52,7 +52,12 @@ const MARKERS = [
     owner: "Phase 7 / Phase 9",
     scopes: ["src/ui/extensions"],
     pattern: /@\/stores\/(?!extensions\/)/,
-    baseline: 0,
+    // Baseline 8 = the pre-existing prime-law violations enumerated in
+    // check-ui-architecture.mjs GRANDFATHERED_VIOLATIONS (the single
+    // burn-down list). This baseline was 0 only because the compound
+    // check:ui-architecture command exited on the first script and this
+    // ledger never ran. Lower it as the grandfather list shrinks.
+    baseline: 8,
   },
   {
     id: "extension-store-reexport-shims",

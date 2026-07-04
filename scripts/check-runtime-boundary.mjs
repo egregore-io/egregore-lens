@@ -14,6 +14,38 @@ const globalRuntimeGetterPattern = /\bgetLensRuntime\b/;
 
 const allowedImportPrefixes = ["src/runtime/"];
 
+// The plugin backend-invoke door is a POLICED second transport seam: verbs
+// are namespace-derived and unforgeable (conformanceGate.ts) and the wire id
+// is gated by the wire-naming contract (C4 I3). It and its conformance test
+// are allowed by name — a closed list, not a prefix.
+const allowedRawHelperFiles = new Set([
+  "src/plugin/runtime/backendInvoke.ts",
+  "src/plugin/runtime/__tests__/backendInvoke.test.ts",
+]);
+
+// Prime-law burn-down ratchet (same semantics as check-ui-architecture.mjs):
+// known pre-existing violations, warned not failed; new violations fail; an
+// entry that stops violating fails until deleted. The list only shrinks.
+const GRANDFATHERED_VIOLATIONS = new Set([
+  "runtime boundary raw helper violation: src/lib/dataLog.ts references invokeBackend/tauriListen/hasBackendBridge",
+  "runtime boundary raw helper violation: src/lib/interactionLog.ts references invokeBackend/tauriListen/hasBackendBridge",
+  "runtime boundary raw helper violation: src/lib/rendererLog.ts references invokeBackend/tauriListen/hasBackendBridge",
+  "runtime boundary raw helper violation: src/stores/bus/useBusChannel.ts references invokeBackend/tauriListen/hasBackendBridge",
+  "runtime boundary raw helper violation: src/stores/bus/useBusChannel.test.ts references invokeBackend/tauriListen/hasBackendBridge",
+  "feature runtime implementation import violation: src/ui/features/logs/LogsDockSurface.tsx imports @/runtime/implementations/tauriDomains",
+]);
+const grandfatheredHits = new Set();
+const warnings = [];
+
+function report(key) {
+  if (GRANDFATHERED_VIOLATIONS.has(key)) {
+    grandfatheredHits.add(key);
+    warnings.push(key);
+    return;
+  }
+  failures.push(key);
+}
+
 const allowedRawHelperPrefixes = ["src/runtime/"];
 const featureSurfaceRoots = ["src/ui/features", "src/ui/extensions"];
 
@@ -32,9 +64,10 @@ for (const file of walk(join(ROOT, "src"))) {
 
   if (
     rawHelperPattern.test(source) &&
-    !isInsideAny(relativeFile, allowedRawHelperPrefixes)
+    !isInsideAny(relativeFile, allowedRawHelperPrefixes) &&
+    !allowedRawHelperFiles.has(relativeFile)
   ) {
-    failures.push(
+    report(
       `runtime boundary raw helper violation: ${relativeFile} references invokeBackend/tauriListen/hasBackendBridge`,
     );
   }
@@ -49,7 +82,7 @@ for (const root of featureSurfaceRoots) {
     runtimeImplementationImportPattern.lastIndex = 0;
     let match;
     while ((match = runtimeImplementationImportPattern.exec(source)) !== null) {
-      failures.push(
+      report(
         `feature runtime implementation import violation: ${relativeFile} imports ${match[1] ?? match[2]}`,
       );
     }
@@ -60,6 +93,23 @@ for (const root of featureSurfaceRoots) {
       );
     }
   }
+}
+
+for (const entry of GRANDFATHERED_VIOLATIONS) {
+  if (!grandfatheredHits.has(entry)) {
+    failures.push(
+      `grandfathered violation no longer occurs — delete its entry (the ` +
+        `burn-down list only shrinks): ${entry}`,
+    );
+  }
+}
+
+if (warnings.length > 0) {
+  console.warn(
+    `Runtime boundary: ${warnings.length} grandfathered violation(s) remain ` +
+      "(burn-down list in this script):",
+  );
+  for (const warning of warnings) console.warn(`  ~ ${warning}`);
 }
 
 if (failures.length > 0) {

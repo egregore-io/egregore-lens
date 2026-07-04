@@ -116,14 +116,10 @@ const failures = [];
 //   - an entry whose violation no longer occurs fails the check until the
 //     entry is deleted — the list only shrinks, never silently grows stale.
 const GRANDFATHERED_VIOLATIONS = new Set([
-  "extension UI must use the extension host boundary: src/ui/extensions/action-board/ActionBoardDashboardWidget.tsx matches /@\\/stores/",
-  "extension UI must use the extension host boundary: src/ui/extensions/action-board/ActionBoardSurface.tsx matches /@\\/stores/",
-  "extension UI must use the extension host boundary: src/ui/extensions/chat.tsx matches /@\\/stores/",
   "extension UI must use the extension host boundary: src/ui/extensions/project-wiki/ProjectWikiSurface.test.tsx matches /@\\/stores/",
   "extension UI must use the extension host boundary: src/ui/extensions/project-wiki/ProjectWikiSurface.tsx matches /@\\/stores/",
   "extension UI must use the extension host boundary: src/ui/extensions/projects-dashboard/ProjectCodingSurface.test.tsx matches /@\\/stores/",
   "extension UI must use the extension host boundary: src/ui/extensions/projects-dashboard/ProjectCodingSurface.tsx matches /@\\/stores/",
-  "extension UI must use the extension host boundary: src/ui/extensions/projects-dashboard/ProjectDashboardWidgets.tsx matches /@\\/ui\\/features/",
   "extension UI must use the extension host boundary: src/ui/extensions/projects-dashboard/ProjectsDashboardSurface.navigation.test.tsx matches /@\\/stores/",
   "extension UI must use the extension host boundary: src/ui/extensions/projects-dashboard/ProjectsDashboardSurface.tsx matches /@\\/stores/",
   "extension UI must use the extension host boundary: src/ui/extensions/projects-dashboard/projectsDashboardNavigation.ts matches /@\\/stores/",

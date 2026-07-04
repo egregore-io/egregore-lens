@@ -91,7 +91,7 @@ Reference implementation of the pattern: the **header contract**
 | C6 | Gateway/sidecar resolution | [gateway-resolution.md](./gateway-resolution.md) | cara | cara | 🟩 DONE | 🟩 ENFORCED — merged + liv kill-test (real SIGKILL, dead-pid skip, zero-restart re-resolution). Reference pattern for discovered services. |
 | C8 | SurfaceOpenInput smuggling audit | [surface-open-input.md](./surface-open-input.md) | cara | cara | 🟦 QUEUED | 🟦 gate queued — exhaustiveness family with C1/C9 |
 | C9 | Extension→pane adapter completeness | [extension-pane-adapter.md](./extension-pane-adapter.md) | percy | percy | 🟩 DONE | 🟩 ENFORCED — exhaustive key policy live |
-| C10 | Session lanes = plain 1:1 chat | [session-lane-purity.md](./session-lane-purity.md) | cara | cara | 🟦 QUEUED | 🟦 gate queued — prime-law generic derivation invariant |
+| C10 | Session lanes = plain 1:1 chat | [session-lane-purity.md](./session-lane-purity.md) | cara | cara | 🟩 ENFORCED | DEV hard-error in `buildChatContract` via `src/ui/workbench/contracts/chatLanePurity.ts` (exhaustive built-in-kind record); gates `chatLanePurity.test.ts` I1–I3 |
 | C11 | Composer attachment core | [composer-attachments.md](./composer-attachments.md) | ellie | percy gate | 🟩 ENFORCED | `/home/user/Projects/egregore-lens/src/ui/features/chat/composer/composerAttachmentContract.ts` + composer surface audit |
 | C12 | Wire snapshot fixture schema | [wire-snapshot-fixture.md](./wire-snapshot-fixture.md) | percy | percy | 🟩 DONE | 🟩 ENFORCED — identity hard-required, fixture validated at boot |
 | L1 | Titlebar chip identity | [titlebar-chip.md](./titlebar-chip.md) | beatrice | beatrice | 🟩 DONE | 🟩 ENFORCED — `buildTitlebarContract` + prop-shape gate; pixel-identical (fa68367) |

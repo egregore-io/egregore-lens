@@ -268,6 +268,39 @@ def test_nexus_post_uses_the_messages_route(monkeypatch, tmp_path):
     }
 
 
+def test_nexus_rename_thread_patches_the_thread_route(monkeypatch, tmp_path):
+    """CH-1 regression: _patch_json once called self._client() without await
+    ('cannot unpack non-iterable coroutine object'), killing rename_thread
+    AND set_thread_description. This drives the PATCH path end-to-end."""
+    backend_module = _nexus_env(monkeypatch, tmp_path)
+    seen = {}
+
+    def handler(request):
+        seen["method"] = request.method
+        seen["path"] = request.url.path
+        seen["body"] = json.loads(request.content)
+        return httpx.Response(200, json={"ok": True})
+
+    real_client = httpx.AsyncClient
+
+    def factory(**kwargs):
+        kwargs["transport"] = httpx.MockTransport(handler)
+        return real_client(**kwargs)
+
+    monkeypatch.setattr(backend_module.httpx, "AsyncClient", factory)
+    result = asyncio.new_event_loop().run_until_complete(
+        dispatch(
+            "nexus.rename_thread",
+            {"name": "smoke_thread", "newName": "smoke-renamed"},
+            object(),
+        )
+    )
+    assert result.model_dump()["ok"] is True
+    assert seen["method"] == "PATCH"
+    assert seen["path"] == "/api/v1/threads/smoke_thread"
+    assert seen["body"] == {"name": "smoke-renamed"}
+
+
 def test_nexus_register_posts_identity(monkeypatch, tmp_path):
     backend_module = _nexus_env(monkeypatch, tmp_path)
     seen = {}

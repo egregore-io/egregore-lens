@@ -130,6 +130,7 @@ export function makeConversation(ui: NexusUi) {
           target,
           operatorName: operator,
           rows: rows ?? [],
+          membersCount: thread?.members.length,
           inFlight: sending,
           replyTarget,
           activeModel,
@@ -156,6 +157,7 @@ export function makeConversation(ui: NexusUi) {
         target,
         operator,
         rows,
+        thread,
         sending,
         replyTarget,
         activeModel,
@@ -164,8 +166,9 @@ export function makeConversation(ui: NexusUi) {
       ],
     );
 
-    // ONE chrome header layer: the app-header carries the title. The optional
-    // ThreadHero is transcript content, matching the wire's channel intro.
+    // ONE chrome header layer: the app-header carries the title. The channel
+    // hero is TRANSCRIPT content (the channel_intro row) — never a pinned
+    // overlay, so it scrolls away with history exactly like the wire.
     return (
       <div className="nx-main" data-testid="nexus-conversation">
         {loadError ? (
@@ -182,11 +185,6 @@ export function makeConversation(ui: NexusUi) {
           contract={contract}
           surfaceId={`nexus-conversation:${target}`}
           className="nx-chat-plane"
-          header={
-            mode === "thread" ? (
-              <ThreadHero ui={ui} target={target} thread={thread} />
-            ) : undefined
-          }
           // Synthetic DM threads are a READ view of an agent<->agent lane —
           // no composer (Earl, 2026-07-05): input there would impersonate.
           composer={mode === "dm" ? undefined : <Composer />}
@@ -194,113 +192,6 @@ export function makeConversation(ui: NexusUi) {
       </div>
     );
   };
-}
-
-function ThreadHero({
-  ui,
-  target,
-  thread,
-}: {
-  ui: NexusUi;
-  target: string;
-  thread: NexusThread | null;
-}) {
-  const [description, setDescription] = useState("");
-  const [draft, setDraft] = useState("");
-  const [editing, setEditing] = useState(false);
-  const [saving, setSaving] = useState(false);
-
-  useEffect(() => {
-    let cancelled = false;
-    setEditing(false);
-    setDescription("");
-    setDraft("");
-    void ui.threadDescription(target).then((next) => {
-      if (!cancelled) {
-        setDescription(next);
-        setDraft(next);
-      }
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [target, ui]);
-
-  const save = async () => {
-    if (saving) return;
-    setSaving(true);
-    try {
-      const next = draft.trim();
-      await ui.setThreadDescription(target, next);
-      setDescription(next);
-      setDraft(next);
-      setEditing(false);
-    } catch {
-      setDraft(description);
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const cancel = () => {
-    setDraft(description);
-    setEditing(false);
-  };
-
-  return (
-    <div className="nxw-hero">
-      <div className="nxw-hero-glyph">#</div>
-      <div className="nxw-hero-name">#{target}</div>
-      <div className="nxw-hero-subrow">
-        {editing ? (
-          <textarea
-            autoFocus
-            className="nxw-hero-descedit"
-            placeholder={`Add a description for #${target}… (Enter to save, Esc to cancel)`}
-            value={draft}
-            disabled={saving}
-            onChange={(event) => setDraft(event.target.value)}
-            onBlur={() => void save()}
-            onKeyDown={(event) => {
-              if (event.key === "Enter" && !event.shiftKey) {
-                event.preventDefault();
-                void save();
-              } else if (event.key === "Escape") {
-                event.preventDefault();
-                cancel();
-              }
-            }}
-          />
-        ) : (
-          <>
-            <div className="nxw-hero-sub">
-              {description || defaultThreadDescription(target, thread)}
-            </div>
-            <button
-              type="button"
-              className="nxw-hero-edit"
-              title="Edit description"
-              onClick={() => {
-                setDraft(description);
-                setEditing(true);
-              }}
-            >
-              Edit
-            </button>
-          </>
-        )}
-      </div>
-    </div>
-  );
-}
-
-function defaultThreadDescription(
-  name: string,
-  thread: NexusThread | null,
-): string {
-  return `The start of #${name} — ${
-    thread ? `${thread.members.length} members.` : ""
-  }`;
 }
 
 function useThreadHeaderExtras(thread: NexusThread | null, target: string): void {
@@ -367,17 +258,28 @@ export function makeSideChat(ui: NexusUi) {
     // Re-clicking the pane's own ACTIVE tab chip (kernel "inspect" gesture)
     // opens the AGENT BRIEF for this lane's agent, in place (Earl's access
     // point for AB — the ⬡✉agent tab). "← Chat" returns to the transcript.
-    const [brief, setBrief] = useState<string | null>(null);
     const params = override ?? props.params;
     const mode = params.mode === "session" || params.mode === "dm"
       ? params.mode
       : "thread";
     const target = typeof params.target === "string" ? params.target : "";
+    // view:"brief" in the surface params opens straight onto the agent brief
+    // (the header ⓘ path) — works for a fresh mount and a live retarget.
+    const [brief, setBrief] = useState<string | null>(() =>
+      params.view === "brief" && (mode === "dm" || mode === "session") && target
+        ? target
+        : null,
+    );
     useEffect(() => {
       const onParams = (event: Event) => {
         if (event instanceof CustomEvent && event.detail) {
-          setOverride(event.detail as SurfaceRenderProps["params"]);
-          setBrief(null);
+          const next = event.detail as SurfaceRenderProps["params"];
+          setOverride(next);
+          setBrief(
+            next.view === "brief" && typeof next.target === "string"
+              ? next.target
+              : null,
+          );
         }
       };
       window.addEventListener("lens:nexus-side-chat-params", onParams);
@@ -401,6 +303,22 @@ export function makeSideChat(ui: NexusUi) {
       window.addEventListener("lens:pane-tab-inspect", onInspect);
       return () =>
         window.removeEventListener("lens:pane-tab-inspect", onInspect);
+    }, [mode, target]);
+    useEffect(() => {
+      // The header ⓘ (kernel "session inspect" gesture): when this side chat
+      // shows an agent lane, claim the event and FORCE the brief open (no
+      // toggle — ⓘ means "show me the brief"). Unclaimed events fall back to
+      // the kernel session-details modal.
+      const onSessionInspect = (event: Event) => {
+        if (event.defaultPrevented) return;
+        if ((mode === "dm" || mode === "session") && target) {
+          event.preventDefault();
+          setBrief(target);
+        }
+      };
+      window.addEventListener("lens:session-inspect", onSessionInspect);
+      return () =>
+        window.removeEventListener("lens:session-inspect", onSessionInspect);
     }, [mode, target]);
     if (brief) {
       return (

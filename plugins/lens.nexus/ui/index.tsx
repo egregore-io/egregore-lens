@@ -8,7 +8,7 @@ import {
   ChannelMessageTurn,
   NEXUS_CHANNEL_MESSAGE_KIND,
 } from "./channelMessage";
-import { ChannelIntroTurn, NEXUS_CHANNEL_INTRO_KIND } from "./channelIntro";
+import { makeChannelIntroTurn, NEXUS_CHANNEL_INTRO_KIND } from "./channelIntro";
 import { makeNexusSignalTurn, NEXUS_SIGNAL_KIND } from "./signalTile";
 import { makeConversation, makeSideChat } from "./components/Conversation";
 import { makeDashboard } from "./components/Dashboard";
@@ -33,12 +33,12 @@ const plugin: LensPlugin = {
       NEXUS_CHANNEL_MESSAGE_KIND,
       ChannelMessageTurn,
     );
+    const ui = new NexusUi(ctx);
     unregisterChannelIntro?.();
     unregisterChannelIntro = registerChatRowRenderer(
       NEXUS_CHANNEL_INTRO_KIND,
-      ChannelIntroTurn,
+      makeChannelIntroTurn(ui),
     );
-    const ui = new NexusUi(ctx);
     unregisterSignalTile?.();
     unregisterSignalTile = registerChatRowRenderer(
       NEXUS_SIGNAL_KIND,
@@ -56,8 +56,25 @@ const plugin: LensPlugin = {
       if (typeof target === "string" && target) ui.openSideChat(mode, target, me);
     };
     window.addEventListener("lens:nexus-open-lane", onOpenLane);
-    unlistenOpenLane = () =>
+    // Header ⓘ (kernel "session inspect"): when the MAIN conversation is an
+    // agent lane, claim the gesture — open the side chat on that lane and
+    // flip it to the agent brief. The side-chat wrapper claims first when it
+    // is already showing an agent lane; unclaimed events fall back to the
+    // kernel session-details modal.
+    const onSessionInspect = (event: Event) => {
+      if (event.defaultPrevented) return;
+      const lane = ui.activeLane();
+      if (!lane || (lane.mode !== "session" && lane.mode !== "dm")) return;
+      event.preventDefault();
+      // view:"brief" rides the surface params, so the brief shows whether
+      // the side chat is already mounted (params broadcast) or opens fresh.
+      ui.openSideChat(lane.mode, lane.target, undefined, "brief");
+    };
+    window.addEventListener("lens:session-inspect", onSessionInspect);
+    unlistenOpenLane = () => {
       window.removeEventListener("lens:nexus-open-lane", onOpenLane);
+      window.removeEventListener("lens:session-inspect", onSessionInspect);
+    };
     ctx.surfaces.bind("nexus", makeDashboard(ui));
     ctx.surfaces.bind("nexus-conversation", makeConversation(ui));
     ctx.surfaces.bind("nexus-side-chat", makeSideChat(ui));

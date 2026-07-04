@@ -232,6 +232,7 @@ export function buildNexusChatContract(options: {
   target: string;
   operatorName: string;
   rows: readonly NexusConversationRow[];
+  membersCount?: number;
   inFlight: boolean;
   replyTarget?: NexusReplyTarget | null;
   activeModel: ModelSelection;
@@ -287,7 +288,11 @@ export function buildNexusChatContract(options: {
       timestamp: firstWhen - 1,
       kind: "message" as const,
       renderKind: NEXUS_CHANNEL_INTRO_KIND,
-      metadata: { channel: options.target, source: "nexus" },
+      metadata: {
+        channel: options.target,
+        source: "nexus",
+        ...(options.membersCount ? { membersCount: options.membersCount } : {}),
+      },
     });
   }
   return options.chatPlane.buildConversation({

@@ -7,7 +7,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { RuntimeLogSemanticSearchHit } from "@/runtime/implementations/tauriDomains";
+import type { RuntimeLogSemanticSearchHit } from "@/runtime/types/logs";
 
 const mockSources = vi.fn();
 const mockIngest = vi.fn();

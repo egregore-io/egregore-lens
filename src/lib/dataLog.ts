@@ -16,7 +16,10 @@
 
 import { loggingEnabled } from "./devLogging";
 import { devLogStreamBuildEnabled, type DevLogEnv } from "./devLogFlags";
-import { hasBackendBridge, invokeBackend } from "../runtime/transports/nativeBackend";
+import {
+  appendRuntimeLogData,
+  runtimeLogPersistenceAvailable,
+} from "../runtime/logPersistence";
 
 export type DataDirection =
   | "send" // frontend → backend (a request / user action leaving)
@@ -120,7 +123,11 @@ export function traceData(corr: string): DataLogEntry[] {
 }
 
 function schedulePersist(entry: DataLogEntry): void {
-  if (!dataLoggingBuildEnabled() || !hasBackendBridge() || persistDisabledAfterFailures) {
+  if (
+    !dataLoggingBuildEnabled() ||
+    !runtimeLogPersistenceAvailable() ||
+    persistDisabledAfterFailures
+  ) {
     return;
   }
   persistQueue.push(toPersistedEntry(entry));
@@ -139,9 +146,7 @@ function flushPersistQueue(): void {
   if (persistInFlight || persistQueue.length === 0 || persistDisabledAfterFailures) return;
   const batch = persistQueue.splice(0, PERSIST_BATCH_LIMIT);
   persistInFlight = true;
-  void invokeBackend<{ appended: number; path: string }>("logs.append_data", {
-    entries: batch,
-  })
+  void appendRuntimeLogData(batch)
     .catch(() => {
       persistDisabledAfterFailures = true;
     })

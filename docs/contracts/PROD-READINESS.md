@@ -39,8 +39,8 @@ bootstrap.**
    boundary violations, a never-run ledger). Pre-existing prime-law
    violations live in closed ratcheted burn-down lists (new violations
    fail; fixed entries must be deleted; lists only shrink): 0 in
-   check-ui-architecture.mjs, 6 in check-runtime-boundary.mjs, ledger
-   baseline 0. Burn-down of those 6 lines = Wave-2-flavored extension
+   check-ui-architecture.mjs, 2 in check-runtime-boundary.mjs, ledger
+   baseline 0. Burn-down of those 2 lines = Wave-2-flavored extension
    porting work, tracked but NOT blocking prod-ready.
 3. **All load-bearing rows are now all-🟩**. L7 (in build, oscar) and L8
    (queued) remain defined hardening rows, but they are no longer on the
@@ -51,8 +51,9 @@ bootstrap.**
 
 ## Risks to the estimate
 
-- check:ui-architecture has PRE-EXISTING failures that must be burned down
-  before it can hard-gate (prime-law work, size unknown until triaged).
+- check:ui-architecture is empty. check-runtime-boundary has 2 known
+  bus-channel entries left for the RB2 facade; there is no untriaged
+  runtime-boundary porting bucket.
 
 ## Known red: Playwright app suite (pre-existing, owner needed)
 

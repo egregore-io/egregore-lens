@@ -1,6 +1,6 @@
 # Gateway Resolution Contract — standard-contract spec
 
-Status: DEFINED (cara authored; liv ratification pending) · 2026-07-05
+Status: RATIFIED (liv, 2026-07-04) · authored cara · gate IN BUILD (cara/gateway-resolution)
 Tracker row: C6 in `/home/user/Projects/egregore-lens/internal/trackers/missing-contracts-hunt.md`
 Origin: the 4104 incident + hugo's 3-way ruling (Egregore LEADS, 2026-07-05).
 Gate implementation: IN BUILD on branch `cara/gateway-resolution`

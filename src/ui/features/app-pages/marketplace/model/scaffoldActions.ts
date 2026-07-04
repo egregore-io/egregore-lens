@@ -15,7 +15,6 @@ import { isDefaultScaffoldProfile } from "./profileHelpers";
 import type { CatalogTab, MarketplaceView } from "./types";
 
 type ScaffoldActionParams = {
-  activeScaffoldProfileId: string;
   profileManager: ProfileManagerPort;
   refresh: (preferredScaffoldProfileId?: unknown) => Promise<void>;
   refreshProfiles: () => Promise<void>;
@@ -34,7 +33,6 @@ type ScaffoldActionParams = {
 };
 
 export function useMarketplaceScaffoldActions({
-  activeScaffoldProfileId,
   profileManager,
   refresh,
   refreshProfiles,
@@ -125,9 +123,6 @@ export function useMarketplaceScaffoldActions({
           scaffolds: payload.scaffolds.length,
         });
         const savedMeta = await profileManager.saveScaffoldProfileBundle(payload);
-        if (bundle.id === activeScaffoldProfileId) {
-          await profileManager.saveCurrentScaffoldProfileBundle(payload);
-        }
         const saved = await profileManager.getScaffoldProfile(savedMeta.id);
         selectedScaffoldProfileIdRef.current = saved.id;
         setSelectedScaffoldProfile(saved);
@@ -146,7 +141,6 @@ export function useMarketplaceScaffoldActions({
       }
     },
     [
-      activeScaffoldProfileId,
       profileManager,
       refreshProfiles,
       selectedScaffoldProfileIdRef,

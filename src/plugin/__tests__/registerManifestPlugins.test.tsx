@@ -24,12 +24,14 @@ import { createTestRuntime, LensRuntimeProvider } from "@/runtime";
 import type { ExtensionSurfaceRenderProps } from "@/ports/extensions/ExtensionPort";
 import type { WorkbenchPane } from "@/ui/workbench/protocol/panes";
 import { loadManifests, promoteManifest } from "../loadManifests";
+import type { PluginManifest } from "../manifest";
 import {
   __resetPluginActivations,
   PluginNavBridge,
   registerManifestPlugins,
   type PluginEntries,
 } from "../registerManifestPlugins";
+import type { PluginContext } from "../context";
 import type { LensPlugin } from "../plugin";
 
 const NEXUS_LIKE = {
@@ -53,6 +55,68 @@ const NEXUS_LIKE = {
   capabilities: ["storage"],
   activation: ["onSurface:home"],
 };
+
+async function realNexusManifestRaw() {
+  return (await import("../../../plugins/lens.nexus/lens-plugin.json")).default;
+}
+
+function expectRealNexusBornNativeShape(manifest: PluginManifest) {
+  const surfaces = manifest.contributes.surfaces ?? [];
+  expect(surfaces.map((surface) => surface.id)).toEqual([
+    "nexus",
+    "nexus-conversation",
+    "nexus-pane",
+    "nexus-side-chat",
+  ]);
+
+  const byId = new Map(surfaces.map((surface) => [surface.id, surface]));
+  expect(byId.get("nexus")).toMatchObject({
+    slot: "main",
+    chrome: "main",
+    headerInset: "offset",
+    restorableParams: ["view"],
+  });
+  expect(byId.get("nexus-conversation")).toMatchObject({
+    slot: "main",
+    chrome: "main",
+    headerInset: "under",
+    presentation: "chat",
+    listed: false,
+    restorableParams: ["mode", "target", "me"],
+  });
+  expect(byId.get("nexus-pane")).toMatchObject({
+    slot: "right",
+    chrome: "inspector",
+    listed: false,
+    regionClaim: "exclusive",
+    companionOf: "nexus",
+  });
+  expect(byId.get("nexus-side-chat")).toMatchObject({
+    slot: "right",
+    chrome: "inspector",
+    listed: false,
+    restorableParams: ["mode", "target", "me"],
+  });
+  expect([...manifest.capabilities].sort()).toEqual([
+    "kernel:chat-plane",
+    "network:localhost",
+    "sidecar",
+    "storage",
+  ]);
+  expect(manifest.backend).toEqual({
+    kind: "python",
+    module: "lens_nexus.backend",
+  });
+  expect(manifest.sidecars).toEqual([
+    {
+      id: "gateway",
+      command: ["nexus", "daemon"],
+      health: { kind: "http", url: "/api/v1/capabilities" },
+      restart: "backoff",
+    },
+  ]);
+  expect(manifest.activation).toEqual(["onSurface:nexus"]);
+}
 
 function entriesWith(plugin: LensPlugin): PluginEntries {
   return { "lens.testnexus": async () => ({ default: plugin }) };
@@ -123,7 +187,7 @@ afterEach(cleanup);
 beforeEach(() => {
   __resetPluginActivations();
   for (const registered of listRegisteredExtensions()) {
-    if (registered.id.startsWith("lens.test")) {
+    if (registered.id === "lens.nexus" || registered.id.startsWith("lens.test")) {
       unregisterExtension(registered.id);
     }
   }
@@ -162,13 +226,10 @@ describe("promoteManifest", () => {
   });
 
   it("promotes the real bundled nexus manifest clean", async () => {
-    const raw = (
-      await import("../../../plugins/lens.nexus/lens-plugin.json")
-    ).default;
+    const raw = await realNexusManifestRaw();
     const result = promoteManifest("lens.nexus", raw);
     expect(result.error).toBeNull();
-    // main + conversation + right pane + side-chat (thread side panel)
-    expect(result.manifest?.contributes?.surfaces?.length).toBe(4);
+    expectRealNexusBornNativeShape(result.manifest!);
   });
 });
 
@@ -194,6 +255,41 @@ describe("registerManifestPlugins", () => {
     ]);
     expect(registered!.surfaces.find((s) => s.id === "home")!.headerInset).toBe("offset");
     expect(loader).not.toHaveBeenCalled(); // laziness: no code loaded yet
+  });
+
+  it("registers the bundled nexus statically-declared shell before any plugin code loads", async () => {
+    const raw = await realNexusManifestRaw();
+    const loader = vi.fn(async () => ({ default: GOOD_PLUGIN }));
+    const result = registerManifestPlugins({
+      manifests: loadManifests(() => [{ folder: "lens.nexus", raw }]),
+      entries: { "lens.nexus": loader },
+    });
+
+    expect(result.registered).toEqual(["lens.nexus"]);
+    expect(result.failed).toEqual([]);
+    const registered = listRegisteredExtensions().find(
+      (extension) => extension.id === "lens.nexus",
+    );
+    expect(registered).toBeTruthy();
+    expect(registered!.surfaces.map((surface) => surface.id)).toEqual([
+      "nexus",
+      "nexus-conversation",
+      "nexus-pane",
+      "nexus-side-chat",
+    ]);
+    expect(
+      registered!.surfaces.find((surface) => surface.id === "nexus")!
+        .headerInset,
+    ).toBe("offset");
+    expect(
+      registered!.surfaces.find(
+        (surface) => surface.id === "nexus-conversation",
+      )!.headerInset,
+    ).toBe("under");
+    expect(registered!.commands.map((command) => command.id)).toEqual([
+      "lens.nexus:open-dashboard",
+    ]);
+    expect(loader).not.toHaveBeenCalled();
   });
 
   it("lazy-activates on first surface render and renders the bound component", async () => {
@@ -328,6 +424,93 @@ describe("registerManifestPlugins", () => {
     expect(result.failed[0].error).toContain(
       "headerInset is only valid for main surfaces",
     );
+  });
+
+  it("exposes ctx.chatPlane only when the kernel:chat-plane capability is declared", async () => {
+    const seen: Array<PluginContext["chatPlane"]> = [];
+    const probe: LensPlugin = {
+      activate(ctx) {
+        seen.push(ctx.chatPlane);
+        ctx.surfaces.bind("home", () => <div>home</div>);
+        ctx.surfaces.bind("pane", () => <div />);
+        ctx.rail.bind("home-section", () => <div />);
+      },
+    };
+    const raw = structuredClone(NEXUS_LIKE) as Record<string, unknown>;
+    raw.capabilities = ["storage", "kernel:chat-plane"];
+    registerManifestPlugins({
+      manifests: loadManifests(() => [
+        { folder: "lens.testnexus", raw },
+      ]),
+      entries: entriesWith(probe),
+    });
+    const registered = listRegisteredExtensions().find(
+      (extension) => extension.id === "lens.testnexus",
+    )!;
+    const Render = registered.surfaces.find((surface) => surface.id === "home")!
+      .Render;
+    render(<Render {...paneProps()} />);
+    await screen.findByText("home");
+
+    expect(seen[0]?.buildConversation).toEqual(expect.any(Function));
+    const contract = seen[0]!.buildConversation({
+      identity: {
+        chatId: "plugin:test",
+        scope: "primary",
+        presentation: "conversation",
+      },
+      transcript: { messages: [], rows: [] },
+      composer: { submit: async () => {} },
+    });
+    expect(contract.core.identity.chatId).toBe("plugin:test");
+  });
+
+  it("withholds ctx.chatPlane from plugins without the capability", async () => {
+    let seen: PluginContext["chatPlane"] | "unset" = "unset";
+    const probe: LensPlugin = {
+      activate(ctx) {
+        seen = ctx.chatPlane;
+        ctx.surfaces.bind("home", () => <div>home</div>);
+        ctx.surfaces.bind("pane", () => <div />);
+        ctx.rail.bind("home-section", () => <div />);
+      },
+    };
+    registerManifestPlugins({
+      manifests: loadManifests(() => [
+        { folder: "lens.testnexus", raw: NEXUS_LIKE },
+      ]),
+      entries: entriesWith(probe),
+    });
+    const registered = listRegisteredExtensions().find(
+      (extension) => extension.id === "lens.testnexus",
+    )!;
+    const Render = registered.surfaces.find((surface) => surface.id === "home")!
+      .Render;
+    render(<Render {...paneProps()} />);
+    await screen.findByText("home");
+    expect(seen).toBeUndefined();
+  });
+
+  it("real nexus fails loudly when the chat-plane capability is missing", async () => {
+    const raw = structuredClone(await realNexusManifestRaw()) as Record<string, unknown>;
+    raw.capabilities = (raw.capabilities as string[]).filter(
+      (capability) => capability !== "kernel:chat-plane",
+    );
+    const nexus = (await import("../../../plugins/lens.nexus/ui/index")).default;
+    registerManifestPlugins({
+      manifests: loadManifests(() => [{ folder: "lens.nexus", raw }]),
+      entries: {
+        "lens.nexus": async () => ({ default: nexus as unknown as LensPlugin }),
+      },
+    });
+    const registered = listRegisteredExtensions().find(
+      (extension) => extension.id === "lens.nexus",
+    )!;
+    const Render = registered.surfaces.find((surface) => surface.id === "nexus")!
+      .Render;
+    render(<Render {...paneProps()} />);
+    const panel = await screen.findByTestId("plugin-gate-error");
+    expect(panel.textContent).toContain('Declare capability "kernel:chat-plane"');
   });
 });
 

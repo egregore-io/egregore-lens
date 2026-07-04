@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
+import fs from "node:fs";
+import { createChatPlaneContract } from "@/plugin/chat-plane";
 import { buildNexusChatContract } from "./chatContract";
 import { NEXUS_CHANNEL_MESSAGE_KIND } from "./channelMessage";
+import { NEXUS_CHANNEL_INTRO_KIND } from "./channelIntro";
 
 const ROWS = [
   {
@@ -14,9 +17,18 @@ const ROWS = [
   },
 ] as const;
 
+const chatPlane = createChatPlaneContract();
+
 describe("buildNexusChatContract", () => {
+  it("builds through ctx.chatPlane instead of importing the core contract builder", () => {
+    const source = fs.readFileSync(new URL("./chatContract.ts", import.meta.url), "utf8");
+    expect(source).not.toContain("@/ui/workbench/contracts");
+    expect(source).toContain("chatPlane.buildConversation");
+  });
+
   it("thread mode stamps the nexus-owned channel row kind", () => {
     const contract = buildNexusChatContract({
+      chatPlane,
       mode: "thread",
       target: "core-leads",
       operatorName: "Earl Tan",
@@ -26,14 +38,89 @@ describe("buildNexusChatContract", () => {
     });
 
     expect(contract.core.identity.presentation).toBe("thread");
-    expect(contract.core.transcript.rows[0]).toMatchObject({
+    // rows[0] is the channel intro (#39); real messages start at [1]
+    expect(contract.core.transcript.rows[1]).toMatchObject({
       kind: "message",
       renderKind: NEXUS_CHANNEL_MESSAGE_KIND,
     });
   });
 
+  it("author metadata carries the RAW harness for avatar rendering", () => {
+    const contract = buildNexusChatContract({
+      chatPlane,
+      mode: "thread",
+      target: "core-leads",
+      operatorName: "Earl Tan",
+      rows: [
+        { ...ROWS[0], authorKind: "claude" },
+        {
+          key: "2",
+          author: "Earl Tan",
+          authorKind: "human",
+          sessionId: null,
+          mine: true,
+          when: 2000,
+          body: "ok",
+        },
+      ],
+      inFlight: false,
+      onSubmit: async () => {},
+    });
+
+    const [, agentRow, humanRow] = contract.core.transcript.rows; // [0] = intro
+    expect(agentRow).toMatchObject({
+      kind: "message",
+      metadata: { author: { kind: "agent", harness: "claude" } },
+    });
+    expect(humanRow).toMatchObject({
+      kind: "message",
+      metadata: { author: { kind: "human", harness: "human" } },
+    });
+  });
+
+  it("thread mode opens with the channel intro row (plugin render kind)", () => {
+    const contract = buildNexusChatContract({
+      chatPlane,
+      mode: "thread",
+      target: "core-leads",
+      operatorName: "Earl Tan",
+      rows: ROWS,
+      inFlight: false,
+      onSubmit: async () => {},
+    });
+
+    const [intro, first] = contract.core.transcript.rows;
+    expect(intro).toMatchObject({
+      kind: "message",
+      renderKind: NEXUS_CHANNEL_INTRO_KIND,
+      metadata: { channel: "core-leads", source: "nexus" },
+    });
+    // the intro sorts strictly before the first real message
+    if (intro?.kind === "message" && first?.kind === "message") {
+      expect(intro.timestamp).toBeLessThan(first.timestamp);
+    }
+    expect(first).toMatchObject({ renderKind: NEXUS_CHANNEL_MESSAGE_KIND });
+  });
+
+  it("empty thread still gets the intro row", () => {
+    const contract = buildNexusChatContract({
+      chatPlane,
+      mode: "thread",
+      target: "fresh",
+      operatorName: "Earl Tan",
+      rows: [],
+      inFlight: false,
+      onSubmit: async () => {},
+    });
+    expect(contract.core.transcript.rows).toHaveLength(1);
+    expect(contract.core.transcript.rows[0]).toMatchObject({
+      renderKind: NEXUS_CHANNEL_INTRO_KIND,
+    });
+  });
+
   it("session mode leaves rows on the core conversation path", () => {
     const contract = buildNexusChatContract({
+      chatPlane,
       mode: "session",
       target: "hugo",
       operatorName: "Earl Tan",
@@ -47,6 +134,74 @@ describe("buildNexusChatContract", () => {
     expect(row?.kind).toBe("message");
     if (row?.kind === "message") {
       expect(row.renderKind).toBeUndefined();
+    }
+  });
+});
+
+// --- union coverage: cara's session-lane suite over the chatPlane path -------
+import { NEXUS_SIGNAL_KIND } from "./signalTile";
+
+describe("buildNexusChatContract (session-lane suite)", () => {
+  const chatPlane2 = createChatPlaneContract();
+
+  it("dm mode renders as a thread (synthetic DM thread) with the channel row kind", () => {
+    const contract = buildNexusChatContract({
+      chatPlane: chatPlane2,
+      mode: "dm",
+      target: "hugo",
+      operatorName: "cara",
+      rows: ROWS,
+      inFlight: false,
+      onSubmit: async () => {},
+    });
+    expect(contract.core.identity.presentation).toBe("thread");
+    // no intro row for DM lanes — that's channel-only chrome
+    expect(contract.core.transcript.rows[0]).toMatchObject({
+      kind: "message",
+      renderKind: NEXUS_CHANNEL_MESSAGE_KIND,
+    });
+  });
+
+  it("session rows with <nexus> blocks upgrade to the D5 signal tile", () => {
+    const contract = buildNexusChatContract({
+      chatPlane: chatPlane2,
+      mode: "session",
+      target: "hugo",
+      operatorName: "cara",
+      rows: [
+        {
+          ...ROWS[0],
+          body: '<nexus from="liv" kind="agent">status?</nexus>',
+        },
+      ],
+      inFlight: false,
+      onSubmit: async () => {},
+    });
+    const row = contract.core.transcript.rows[0];
+    expect(row).toMatchObject({ kind: "message", renderKind: NEXUS_SIGNAL_KIND });
+  });
+
+  it("consecutive session tool rows collapse into ONE tool_call_group", () => {
+    const toolRow = (id: string) => ({
+      ...ROWS[0],
+      key: id,
+      body: "",
+      tool: { id, name: "tool", status: "done", args: "", result: "" },
+    });
+    const contract = buildNexusChatContract({
+      chatPlane: chatPlane2,
+      mode: "session",
+      target: "hugo",
+      operatorName: "cara",
+      rows: [toolRow("t1"), toolRow("t2")],
+      inFlight: false,
+      onSubmit: async () => {},
+    });
+    expect(contract.core.transcript.rows).toHaveLength(1);
+    const group = contract.core.transcript.rows[0];
+    expect(group).toMatchObject({ kind: "tool_call_group" });
+    if (group?.kind === "tool_call_group") {
+      expect(group.calls.map((c) => c.toolCallId)).toEqual(["t1", "t2"]);
     }
   });
 });

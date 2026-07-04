@@ -276,6 +276,146 @@ def test_list_sessions_with_session(
     assert result.sessions[0].last_total_tokens == 18
 
 
+def test_batch_pact_current_cycles_join_by_index_for_duplicate_paths(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """batch_open_head_fast echoes expanded paths, so consumers join by index."""
+    from lens.domains.sessions import session_admin
+    from pactree import file as pact_file
+
+    shared_path = tmp_path / "same-session.pact"
+    calls: list[list[Path]] = []
+
+    def _batch_open_head_fast(paths: list[Path]) -> list[dict[str, Any]]:
+        calls.append([Path(path) for path in paths])
+        expanded = str(Path(paths[0]).expanduser())
+        return [
+            {
+                "ok": True,
+                "path": expanded,
+                "head": {"schema": "pact.fast_head.v1", "revision": 7},
+            },
+            {
+                "ok": True,
+                "path": expanded,
+                "head": {"schema": "pact.fast_head.v1", "revision": 8},
+            },
+        ]
+
+    monkeypatch.setattr(pact_file, "batch_open_head_fast", _batch_open_head_fast)
+    monkeypatch.setattr(
+        pact_file,
+        "open_head_fast",
+        lambda path: pytest.fail("single open_head_fast must not be called"),
+    )
+    monkeypatch.setattr(
+        pact_file,
+        "open",
+        lambda path: pytest.fail("single open fallback must not be called"),
+    )
+
+    cycles = session_admin._pact_current_cycles_for_session_paths(
+        [("first", shared_path), ("second", shared_path)],
+    )
+
+    assert calls == [[shared_path, shared_path]]
+    assert cycles == {"first": 7, "second": 8}
+
+
+def test_list_sessions_uses_batch_open_head_fast_for_current_cycles(
+    svc: SessionsService,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Session-list boot gets PACT cycles in one order-preserving engine call."""
+    from lens.domains.sessions import session_admin
+    from pactree import file as pact_file
+
+    sessions_root = tmp_path / "sessions"
+    sessions_root.mkdir()
+    meta_cycle_by_session: dict[str, int] = {}
+    for index, session_id in enumerate(["batch-a", "batch-b", "batch-c"], start=1):
+        session_dir = sessions_root / session_id
+        pact_dir = session_dir / "pact"
+        pact_dir.mkdir(parents=True)
+        (pact_dir / "session.pact").write_text("placeholder")
+        meta_cycle_by_session[session_id] = 90 + index
+        (session_dir / "meta.json").write_text(
+            json.dumps(
+                {
+                    "title": session_id,
+                    "provider": "anthropic",
+                    "scaffolds": [],
+                    "created_at": index,
+                    "updated_at": index,
+                    "current_cycle": 90 + index,
+                }
+            )
+        )
+
+    monkeypatch.setattr(session_admin, "SESSIONS_ROOT", sessions_root)
+    monkeypatch.setattr(session_admin, "_read_session_ui", lambda sid: None)
+    monkeypatch.setattr(session_admin, "_read_session_ui_map", lambda: {})
+    monkeypatch.setattr(
+        session_admin,
+        "pact_stream_from_artifacts",
+        lambda *a, **kw: {"rows": []},
+    )
+    calls: list[list[Path]] = []
+    returned_by_session: dict[str, int] = {}
+
+    def _batch_open_head_fast(paths: list[Path]) -> list[dict[str, Any]]:
+        path_list = [Path(path) for path in paths]
+        calls.append(path_list)
+        out: list[dict[str, Any]] = []
+        for idx, path in enumerate(path_list):
+            session_id = path.parent.parent.name
+            if idx == 1:
+                out.append(
+                    {"ok": False, "path": str(path.expanduser()), "error": "boom"}
+                )
+                continue
+            cycle = 10 + idx
+            returned_by_session[session_id] = cycle
+            out.append(
+                {
+                    "ok": True,
+                    "path": str(path.expanduser()),
+                    "head": {
+                        "schema": "pact.fast_head.v1",
+                        "head": {"head_cycle": cycle},
+                    },
+                }
+            )
+        return out
+
+    monkeypatch.setattr(pact_file, "batch_open_head_fast", _batch_open_head_fast)
+    monkeypatch.setattr(
+        pact_file,
+        "open_head_fast",
+        lambda path: pytest.fail("single open_head_fast must not be called"),
+    )
+    monkeypatch.setattr(
+        pact_file,
+        "open",
+        lambda path: pytest.fail("single open fallback must not be called"),
+    )
+
+    result = _run(svc.list_sessions(_AppHandle()))
+
+    assert len(calls) == 1
+    assert len(calls[0]) == 3
+    by_id = {session.id: session for session in result.sessions}
+    errored_session_id = calls[0][1].parent.parent.name
+    assert (
+        by_id[errored_session_id].current_cycle
+        == meta_cycle_by_session[errored_session_id]
+    )
+    for session_id, cycle in returned_by_session.items():
+        assert by_id[session_id].current_cycle == cycle
+
+
 def test_pact_current_cycle_uses_open_projection_when_fast_head_is_missing(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -545,8 +685,123 @@ def test_auxiliary_branch_transcript_reads_peer_pact(
 
 
 # ---------------------------------------------------------------------------
-# rewind_session — refuses headless; drives egregore's rewind when live
+# session lifecycle doors — reserve/rewind gates
 # ---------------------------------------------------------------------------
+
+def test_reserve_branch_session_requires_parent_session(
+    svc: SessionsService, tmp_path: Path, monkeypatch
+) -> None:
+    """L5 I1: branch reservation is scoped to an explicit parent session."""
+    handle = _AppHandle()
+    from lens.schemas import ReserveBranchSessionArgs
+
+    sessions_root = tmp_path / "sessions"
+    sessions_root.mkdir()
+    monkeypatch.setattr("lens.domains.sessions.session_admin.SESSIONS_ROOT", sessions_root)
+
+    with pytest.raises(RuntimeError, match="parent_session_id is required"):
+        _run(
+            svc.reserve_branch_session(
+                ReserveBranchSessionArgs(branch_session_id="branch-no-parent"),
+                handle,
+            )
+        )
+
+
+def test_reserve_branch_session_rejects_running_parent(
+    svc: SessionsService, tmp_path: Path, monkeypatch
+) -> None:
+    """L5 I2: backend mirrors the frontend branch guard when runtime state exists."""
+    handle = _AppHandle()
+    from lens.schemas import ReserveBranchSessionArgs
+
+    sessions_root = tmp_path / "sessions"
+    parent_dir = sessions_root / "parent-running"
+    parent_dir.mkdir(parents=True)
+    (parent_dir / "meta.json").write_text(json.dumps({"provider": "anthropic", "scaffolds": []}))
+    monkeypatch.setattr("lens.domains.sessions.session_admin.SESSIONS_ROOT", sessions_root)
+    monkeypatch.setattr("lens.runtime.egregore_adapter.runtime_registry.active_task", lambda sid: object())
+
+    with pytest.raises(RuntimeError, match="cannot reserve a branch while a turn is running"):
+        _run(
+            svc.reserve_branch_session(
+                ReserveBranchSessionArgs(
+                    branch_session_id="branch-running",
+                    parent_session_id="parent-running",
+                ),
+                handle,
+            )
+        )
+
+
+def test_reserve_branch_session_stamps_lifecycle_record(
+    svc: SessionsService, tmp_path: Path, monkeypatch
+) -> None:
+    """L5 I3: reservation metadata records the visible reserved-not-forked state."""
+    handle = _AppHandle()
+    from lens.schemas import ReserveBranchSessionArgs
+
+    sessions_root = tmp_path / "sessions"
+    parent_dir = sessions_root / "parent-reserve"
+    parent_dir.mkdir(parents=True)
+    (parent_dir / "meta.json").write_text(
+        json.dumps(
+            {
+                "provider": "anthropic",
+                "scaffolds": ["shell"],
+                "branch_id": "parent-branch",
+            }
+        )
+    )
+    monkeypatch.setattr("lens.domains.sessions.session_admin.SESSIONS_ROOT", sessions_root)
+    monkeypatch.setattr(
+        "lens.domains.sessions.session_admin._read_session_ui",
+        lambda sid: {"project_id": "proj-1", "title": "Parent"},
+    )
+    monkeypatch.setattr("lens.domains.sessions.session_admin._write_session_ui_title", lambda *a, **k: None)
+    project_links: list[tuple[str, str, str]] = []
+    monkeypatch.setattr(
+        "lens.domains.sessions.session_admin._set_session_project",
+        lambda session_id, project_id, title: project_links.append((session_id, project_id, title)),
+    )
+    monkeypatch.setattr("lens.runtime.egregore_adapter.runtime_registry.active_task", lambda sid: None)
+
+    _run(
+        svc.reserve_branch_session(
+            ReserveBranchSessionArgs(
+                branch_session_id="branch-reserve",
+                parent_session_id="parent-reserve",
+                branch_kind="manual_fork",
+                fork_ref={"kind": "manual_fork", "target": 3, "mode": "at"},
+            ),
+            handle,
+        )
+    )
+
+    meta = json.loads((sessions_root / "branch-reserve" / "meta.json").read_text())
+    assert meta["parent_id"] == "parent-reserve"
+    assert meta["branch_id"] == "branch-reserve"
+    assert meta["parent_branch_id"] == "parent-reserve"
+    assert meta["branch_kind"] == "manual_fork"
+    assert meta["history_path"] == "history.jsonl"
+    assert (sessions_root / "branch-reserve" / "history.jsonl").exists()
+    assert project_links == [("branch-reserve", "proj-1", "Branch of Parent")]
+    assert meta["session_lifecycle"] == {
+        "schema": "lens.session_lifecycle.v1",
+        "parent_session_id": "parent-reserve",
+        "session_id": "branch-reserve",
+        "fork_session_id": "branch-reserve",
+        "verb": "reserve_branch",
+        "state": "reserved",
+        "target": 3,
+        "target_mode": "at",
+        "fork_ref": {"kind": "manual_fork", "target": 3, "mode": "at"},
+        "runtime_required": False,
+        "runtime_record": None,
+        "snapshot_ready": False,
+        "failure": None,
+    }
+
 
 def test_rewind_session_refuses_without_live_runtime(
     svc: SessionsService, tmp_path: Path, monkeypatch
@@ -568,7 +823,114 @@ def test_rewind_session_refuses_without_live_runtime(
     monkeypatch.setattr("lens.runtime.egregore_adapter.runtime_registry.agent_for", lambda sid: None)
 
     with pytest.raises(RuntimeError, match="needs a live runtime"):
-        _run(svc.rewind_session(RewindSessionArgs(session_id="parent-1", target="u3"), handle))
+        _run(
+            svc.rewind_session(
+                RewindSessionArgs(
+                    session_id="parent-1",
+                    target="u3",
+                    fork_session_id="fork-headless",
+                ),
+                handle,
+            )
+        )
+
+    fork_meta = json.loads((sessions_root / "fork-headless" / "meta.json").read_text())
+    lifecycle = fork_meta["session_lifecycle"]
+    assert lifecycle["schema"] == "lens.session_lifecycle.v1"
+    assert lifecycle["state"] == "failed"
+    assert lifecycle["runtime_required"] is True
+    assert lifecycle["snapshot_ready"] is False
+    assert lifecycle["failure"]["cleanup"] == "reserved_branch_retained"
+    assert "reserved but not forked" in lifecycle["failure"]["reason"]
+
+
+def test_rewind_session_rejects_runtime_record_for_wrong_fork(
+    svc: SessionsService, tmp_path: Path, monkeypatch
+) -> None:
+    """L5 I6/I9: materialized requires a runtime record for the reserved fork."""
+    handle = _AppHandle()
+    from lens.schemas import RewindSessionArgs
+
+    sessions_root = tmp_path / "sessions"
+    parent_dir = sessions_root / "parent-bad-record"
+    parent_dir.mkdir(parents=True)
+    (parent_dir / "meta.json").write_text(json.dumps({"provider": "anthropic", "scaffolds": []}))
+
+    monkeypatch.setattr("lens.domains.sessions.session_admin.SESSIONS_ROOT", sessions_root)
+    monkeypatch.setattr("lens.domains.sessions.session_admin._read_session_ui", lambda sid: None)
+    monkeypatch.setattr("lens.domains.sessions.session_admin._write_session_ui_title", lambda *a, **k: None)
+    monkeypatch.setattr("lens.domains.sessions.session_admin._set_session_project", lambda *a, **k: None)
+    monkeypatch.setattr("lens.runtime.egregore_adapter.runtime_registry.active_task", lambda sid: None)
+    monkeypatch.setattr("lens.runtime.egregore_adapter.runtime_registry.agent_for", lambda sid: object())
+    monkeypatch.setattr(
+        "lens.runtime.egregore_adapter.agent_factory.rewind_session",
+        lambda *a, **k: {"fork_session_id": "different-fork"},
+    )
+
+    with pytest.raises(RuntimeError, match="runtime rewind returned a fork mismatch"):
+        _run(
+            svc.rewind_session(
+                RewindSessionArgs(
+                    session_id="parent-bad-record",
+                    target=2,
+                    fork_session_id="fork-bad-record",
+                ),
+                handle,
+            )
+        )
+
+    fork_meta = json.loads((sessions_root / "fork-bad-record" / "meta.json").read_text())
+    assert fork_meta["session_lifecycle"]["state"] == "failed"
+    assert fork_meta["session_lifecycle"]["failure"]["cleanup"] == "reserved_branch_retained"
+
+
+def test_rewind_session_stamps_failed_lifecycle_when_runtime_rewind_fails(
+    svc: SessionsService, tmp_path: Path, monkeypatch
+) -> None:
+    """L5 I7: runtime materialization exceptions leave loud failure metadata."""
+    handle = _AppHandle()
+    from lens.schemas import RewindSessionArgs
+
+    sessions_root = tmp_path / "sessions"
+    parent_dir = sessions_root / "parent-runtime-error"
+    parent_dir.mkdir(parents=True)
+    (parent_dir / "meta.json").write_text(json.dumps({"provider": "anthropic", "scaffolds": []}))
+
+    monkeypatch.setattr("lens.domains.sessions.session_admin.SESSIONS_ROOT", sessions_root)
+    monkeypatch.setattr("lens.domains.sessions.session_admin._read_session_ui", lambda sid: None)
+    monkeypatch.setattr("lens.domains.sessions.session_admin._write_session_ui_title", lambda *a, **k: None)
+    monkeypatch.setattr("lens.domains.sessions.session_admin._set_session_project", lambda *a, **k: None)
+    monkeypatch.setattr("lens.runtime.egregore_adapter.runtime_registry.active_task", lambda sid: None)
+    monkeypatch.setattr("lens.runtime.egregore_adapter.runtime_registry.agent_for", lambda sid: object())
+
+    def _raise_rewind(*args, **kwargs):
+        raise RuntimeError("engine boom")
+
+    monkeypatch.setattr(
+        "lens.runtime.egregore_adapter.agent_factory.rewind_session",
+        _raise_rewind,
+    )
+
+    with pytest.raises(RuntimeError, match="engine boom"):
+        _run(
+            svc.rewind_session(
+                RewindSessionArgs(
+                    session_id="parent-runtime-error",
+                    target=2,
+                    fork_session_id="fork-runtime-error",
+                ),
+                handle,
+            )
+        )
+
+    fork_meta = json.loads((sessions_root / "fork-runtime-error" / "meta.json").read_text())
+    lifecycle = fork_meta["session_lifecycle"]
+    assert lifecycle["state"] == "failed"
+    assert lifecycle["runtime_required"] is True
+    assert lifecycle["runtime_record"] is None
+    assert lifecycle["snapshot_ready"] is False
+    assert lifecycle["failure"]["cleanup"] == "reserved_branch_retained"
+    assert "engine boom" in lifecycle["failure"]["reason"]
 
 
 def test_rewind_session_drives_egregore_rewind_when_live(
@@ -611,6 +973,13 @@ def test_rewind_session_drives_egregore_rewind_when_live(
     assert result.parent_session_id == "parent-2"
     assert captured["mode"] == "context_only"
     assert captured["target"] == "u3"
+    fork_meta = json.loads((sessions_root / "fork-2" / "meta.json").read_text())
+    lifecycle = fork_meta["session_lifecycle"]
+    assert lifecycle["state"] == "materialized"
+    assert lifecycle["runtime_required"] is True
+    assert lifecycle["runtime_record"]["fork_session_id"] == "fork-2"
+    assert lifecycle["snapshot_ready"] is True
+    assert lifecycle["failure"] is None
     # current session moved to the fork
     assert svc._test_store["current_session_id"] == "fork-2"
 

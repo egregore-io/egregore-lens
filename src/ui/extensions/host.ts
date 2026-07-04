@@ -55,14 +55,21 @@ export {
 } from "@/stores/extensions/extensionRuntime";
 export {
   listProjectDashboardWidgets,
-  useOpenWorkbenchChat,
   useOpenExtensionSurface,
 } from "@/stores/extensions/extensionStore";
+// The navigation door (L2): extensions route main-region opens through
+// navigation.to/record/reconcile — this is the sanctioned seam, exposed here
+// so extension UI never imports @/stores directly.
+export { useNavigation } from "@/stores/workbench/navigation/NavigationProvider";
+export type { ViewRef } from "@/stores/workbench/navigation/viewRef";
+export { useLayoutMax } from "@/stores/workbench/layout";
+export { surfaceUserActionError } from "@/stores/userActions";
 export { AssistantMarkdown } from "@/ui/features/chat/rendering/xmlRenderers";
 export { FileTreePane } from "@/ui/features/explorer/FileTreePane";
 import "@/ui/features/explorer/ExplorerSurface.css";
 export { requestFleetChatWindow } from "@/ui/features/chat/fleetChatEvents";
 export { pickFolderPath } from "@/ui/features/projects/projectRailFolders";
+export { useProjectProfileNavigation } from "@/ui/features/projects/projectProfileNavigation";
 export {
   enterProjectCodingMode,
   exitProjectCodingMode,

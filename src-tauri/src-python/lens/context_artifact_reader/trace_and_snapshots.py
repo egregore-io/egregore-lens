@@ -890,10 +890,6 @@ def tool_calls_from_pact(
     if not isinstance(pact_tree, dict):
         return []
 
-    rust_rows = _rust_tool_rows_from_pact_json(pact_tree, row_source=row_source)
-    if rust_rows is not None:
-        return rust_rows
-
     now = int(time.time() * 1000)
     results_by_tool_call_id: dict[str, dict[str, Any]] = {}
     results_by_parent_id: dict[str, dict[str, Any]] = {}
@@ -1398,6 +1394,5 @@ from .pact_projection import (  # noqa: E402
     _read_trace_head,
     _read_trace_index,
     _resolve_sidecar_path,
-    _rust_tool_rows_from_pact_json,
     _show_auxiliary_debug_surfaces,
 )

@@ -52,6 +52,17 @@ const MARKERS = [
     owner: "Phase 7 / Phase 9",
     scopes: ["src/ui/extensions"],
     pattern: /@\/stores\/(?!extensions\/)/,
+    // Baseline 0 = no remaining extension render imports of non-extension
+    // stores. The historic entries now live only in git history; any new one
+    // fails the ratchet and must route through src/ui/extensions/host.ts.
+    // host.ts is exempt BY NAME (closed set, exact path): it is the boundary
+    // module, not render code — its function is importing core seams to
+    // re-export them as the extension-facing API (the L2 navigation door
+    // lives there). Render files are still forced through it by
+    // check-ui-architecture; any new host re-export is a visible host.ts
+    // diff. Same reasoning as the by-name backendInvoke door allowlist in
+    // check-runtime-boundary.mjs.
+    exemptFiles: new Set(["src/ui/extensions/host.ts"]),
     baseline: 0,
   },
   {
@@ -91,6 +102,7 @@ for (const marker of MARKERS) {
     for (const file of walk(join(ROOT, scope))) {
       const rel = normalize(relative(ROOT, file));
       if (isTest(rel)) continue;
+      if (marker.exemptFiles?.has(rel)) continue;
       const source = readFileSync(file, "utf8");
       let fileHits = 0;
       for (const line of source.split("\n")) {

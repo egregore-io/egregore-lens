@@ -17,9 +17,15 @@ import {
   type WorkbenchLayoutState,
 } from "./tiling";
 import type { SurfaceAssociation, WindowBounds } from "./panes";
-import { assertExclusiveInputHasExit } from "../contracts/conformanceGate";
+import {
+  assertExclusiveInputHasExit,
+  assertNavProvenance,
+  EXEMPT_LAYOUT_BOOTSTRAP,
+  EXEMPT_REDUCER_STRUCTURAL,
+} from "../contracts/conformanceGate";
 import { buildRegionVacancyContract } from "../contracts/buildRegionVacancyContract";
 import { defaultDetachableForKind } from "../surfaces/surfacePaneIds";
+import { enforceSurfaceOpenInputPolicy } from "./surfaceOpenInputContract";
 
 // ---------------------------------------------------------------------------
 // Pure, React-free reducer for the surface tiling multiplexer.
@@ -394,32 +400,51 @@ function materializeSurface(
   ids: IdFactory,
   isRootMain: boolean,
 ): SurfaceInstance {
+  const checkedInput = enforceSurfaceOpenInputPolicy(input);
+  assertNavProvenance(region, checkedInput.navProvenance ?? { kind: "direct" });
   // Gate: exclusive claims must carry an exit. Throws with a precise message
   // so dynamic paths (e.g. layout.openSurface called at runtime) are caught.
-  assertExclusiveInputHasExit(input);
-  const id = input.surfaceId ?? ids("surface");
+  assertExclusiveInputHasExit(checkedInput);
+  const id = checkedInput.surfaceId ?? ids("surface");
   const associations =
-    input.associations ?? defaultScaffoldAssociationsForKind(input.kind);
+    checkedInput.associations ??
+    defaultScaffoldAssociationsForKind(checkedInput.kind);
   return {
     id,
-    kind: input.kind,
-    title: input.title ?? DEFAULT_TITLES[input.kind],
-    closePolicy: input.closePolicy ?? defaultClosePolicy(region, isRootMain),
-    regionAffinity: input.regionAffinity ?? region,
-    ...(input.regionClaim === "exclusive" ? { regionClaim: "exclusive" as const } : {}),
-    ...(input.companionOf !== undefined ? { companionOf: input.companionOf } : {}),
-    ...(input.sessionId !== undefined ? { sessionId: input.sessionId } : {}),
-    ...(associations.length > 0 ? { associations } : {}),
-    ...(input.extensionId !== undefined ? { extensionId: input.extensionId } : {}),
-    ...(input.extensionSurfaceId !== undefined
-      ? { extensionSurfaceId: input.extensionSurfaceId }
+    kind: checkedInput.kind,
+    title: checkedInput.title ?? DEFAULT_TITLES[checkedInput.kind],
+    closePolicy:
+      checkedInput.closePolicy ?? defaultClosePolicy(region, isRootMain),
+    regionAffinity: checkedInput.regionAffinity ?? region,
+    ...(checkedInput.regionClaim !== undefined
+      ? { regionClaim: checkedInput.regionClaim }
       : {}),
-    ...(input.params !== undefined ? { params: input.params } : {}),
-    ...(input.exit !== undefined ? { exit: input.exit } : {}),
-    ...(input.headerInset !== undefined ? { headerInset: input.headerInset } : {}),
-    ...(input.ownsHeader !== undefined ? { ownsHeader: input.ownsHeader } : {}),
-    ...(input.presentation !== undefined ? { presentation: input.presentation } : {}),
-    detachable: input.detachable ?? defaultDetachableForKind(input.kind),
+    ...(checkedInput.companionOf !== undefined
+      ? { companionOf: checkedInput.companionOf }
+      : {}),
+    ...(checkedInput.sessionId !== undefined
+      ? { sessionId: checkedInput.sessionId }
+      : {}),
+    ...(associations.length > 0 ? { associations } : {}),
+    ...(checkedInput.extensionId !== undefined
+      ? { extensionId: checkedInput.extensionId }
+      : {}),
+    ...(checkedInput.extensionSurfaceId !== undefined
+      ? { extensionSurfaceId: checkedInput.extensionSurfaceId }
+      : {}),
+    ...(checkedInput.params !== undefined ? { params: checkedInput.params } : {}),
+    ...(checkedInput.exit !== undefined ? { exit: checkedInput.exit } : {}),
+    ...(checkedInput.headerInset !== undefined
+      ? { headerInset: checkedInput.headerInset }
+      : {}),
+    ...(checkedInput.ownsHeader !== undefined
+      ? { ownsHeader: checkedInput.ownsHeader }
+      : {}),
+    ...(checkedInput.presentation !== undefined
+      ? { presentation: checkedInput.presentation }
+      : {}),
+    detachable:
+      checkedInput.detachable ?? defaultDetachableForKind(checkedInput.kind),
   };
 }
 
@@ -667,7 +692,16 @@ export function defaultRegionTree(
 }
 
 export function createDefaultLayout(ids: IdFactory): WorkbenchLayoutState {
-  const rootChat = materializeSurface({ kind: "chat", title: "New conversation" }, "main", ids, true);
+  const rootChat = materializeSurface(
+    {
+      kind: "chat",
+      navProvenance: EXEMPT_LAYOUT_BOOTSTRAP,
+      title: "New conversation",
+    },
+    "main",
+    ids,
+    true,
+  );
   const rootLeaf: TileLeaf = { id: ids("leaf"), type: "leaf", surfaceId: rootChat.id };
 
   const surfaces: Record<string, SurfaceInstance> = { [rootChat.id]: rootChat };
@@ -702,6 +736,7 @@ export function openSurface(
   input: SurfaceOpenInput,
   ids: IdFactory,
 ): OpenResult {
+  input = enforceSurfaceOpenInputPolicy(input);
   // Companion contract: a companion surface never opens without its owner
   // in the main region — the request is dropped, not deferred.
   if (
@@ -712,6 +747,7 @@ export function openSurface(
   }
 
   const regionId = input.regionAffinity ?? defaultRegionForKind(input.kind);
+  assertNavProvenance(regionId, input.navProvenance ?? { kind: "direct" });
   let region = cloneRegion(state.regions[regionId]);
   let next = state;
 
@@ -791,6 +827,7 @@ function refreshOpenedSurface(
   surfaceId: string,
   input: SurfaceOpenInput,
 ): WorkbenchLayoutState {
+  input = enforceSurfaceOpenInputPolicy(input);
   const surface = state.surfaces[surfaceId];
   if (!surface) return state;
   return {
@@ -817,6 +854,18 @@ function refreshOpenedSurface(
           ? { associations: input.associations }
           : {}),
         ...(input.params !== undefined ? { params: input.params } : {}),
+        ...(input.headerInset !== undefined
+          ? { headerInset: input.headerInset }
+          : {}),
+        ...(input.ownsHeader !== undefined
+          ? { ownsHeader: input.ownsHeader }
+          : {}),
+        ...(input.presentation !== undefined
+          ? { presentation: input.presentation }
+          : {}),
+        ...(input.detachable !== undefined
+          ? { detachable: input.detachable }
+          : {}),
       },
     },
   };
@@ -830,7 +879,10 @@ export function replaceRegionSurface(
 ): OpenResult {
   const region = cloneRegion(state.regions[regionId]);
   const surface = materializeSurface(
-    { ...input, regionAffinity: regionId },
+    {
+      ...input,
+      regionAffinity: regionId,
+    },
     regionId,
     ids,
     regionId === "main" && input.kind === "chat",
@@ -873,7 +925,13 @@ export function convertSurface(
   const regionId = current.regionAffinity;
   const region = cloneRegion(state.regions[regionId]);
   const surface = materializeSurface(
-    { ...input, regionAffinity: regionId },
+    {
+      ...input,
+      regionAffinity: regionId,
+      ...(regionId === "main" && input.navProvenance === undefined
+        ? { navProvenance: EXEMPT_REDUCER_STRUCTURAL }
+        : {}),
+    },
     regionId,
     ids,
     false,
@@ -929,7 +987,17 @@ export function splitSurface(
   const region = cloneRegion(state.regions[regionId]);
   if (!region.tree) return { state, surfaceId: "" };
 
-  const surface = materializeSurface(input, regionId, ids, false);
+  const surface = materializeSurface(
+    {
+      ...input,
+      ...(regionId === "main" && input.navProvenance === undefined
+        ? { navProvenance: EXEMPT_REDUCER_STRUCTURAL }
+        : {}),
+    },
+    regionId,
+    ids,
+    false,
+  );
   const leaf: TileLeaf = { id: ids("leaf"), type: "leaf", surfaceId: surface.id };
   const sourceTree = activateSurfaceInTree(region.tree, sourceSurfaceId);
   const tree = splitLeaf(
@@ -972,7 +1040,17 @@ export function closeSurface(
 
   // Replace-with-empty-chat: swap the leaf for a fresh empty chat in place.
   if (surface.closePolicy === "replace-with-empty-chat") {
-    const replacement = materializeSurface({ kind: "chat" }, regionId, ids, false);
+    const replacement = materializeSurface(
+      {
+        kind: "chat",
+        ...(regionId === "main"
+          ? { navProvenance: EXEMPT_REDUCER_STRUCTURAL }
+          : {}),
+      },
+      regionId,
+      ids,
+      false,
+    );
     const replacementLeaf: TileLeaf = {
       id: ids("leaf"),
       type: "leaf",

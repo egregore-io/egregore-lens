@@ -3,12 +3,12 @@ import { Filter, RefreshCw, Search, X } from "lucide-react";
 import { useLensRuntime } from "@/runtime";
 import type {
   LogIndexCapabilities,
+  LogSourceInfo,
   RuntimeLogColumnFilters,
   RuntimeLogFacetResult,
-  LogSourceInfo,
   RuntimeLogLine,
   RuntimeLogSemanticSearchHit,
-} from "@/runtime/implementations/tauriDomains";
+} from "@/runtime/types/logs";
 import { useChatPort } from "@/stores/session/sessions";
 import { Button, Input, Select } from "@/ui/design/primitives";
 import type { PaneContributionRenderProps } from "@/ui/workbench/protocol";

@@ -30,6 +30,7 @@ const INSTALLED = [
   "lens.direct-main",
   "lens.direct-command",
   "lens.direct-command-ok",
+  "lens.header-right-side",
   "lens.fake-legacy",
 ];
 
@@ -116,5 +117,24 @@ describe("P1-9 — direct extension registration gate", () => {
     expect(extension.commands.map((command) => command.id)).toEqual([
       "lens.direct-command-ok:open-main",
     ]);
+  });
+
+  it("rejects HeaderRightControls on non-main extension surfaces at registration", () => {
+    const install = (host: ExtensionHost) => {
+      host.surfaces.register({
+        id: "side-seat",
+        label: "Side Seat",
+        description: "right-zone seat in the wrong region",
+        preferredChrome: "inspector",
+        preferredSlot: "right",
+        HeaderRightControls: () => null,
+        Render: () => null,
+      });
+    };
+
+    expect(() => registerBundledExtension(meta("lens.header-right-side"), install))
+      .toThrow(
+        /surface "side-seat" declares HeaderRightControls but does not occupy main/,
+      );
   });
 });

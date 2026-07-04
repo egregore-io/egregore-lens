@@ -4,7 +4,8 @@ One generic supervisor per plugin: spawn per activation, poll health, apply
 restart policy, tie lifecycle to plugin enablement, FAIL LOUD (state machine
 is a first-class read — surfaces render it; nothing dies silently).
 
-State machine: starting → healthy | unhealthy → stopped.
+State machine: starting → healthy | unhealthy | adopted → stopped.
+(adopted = clean-exit single-instance join, contract C6 §4 — no relaunch.)
 """
 
 from __future__ import annotations
@@ -116,6 +117,19 @@ class SidecarSupervisor:
                 return
             exited = process.poll() is not None
             if exited:
+                if process.returncode == 0:
+                    # Contract C6 §4 (gateway-resolution): a clean exit is the
+                    # single-instance JOIN — the daemon found an existing
+                    # owner and refused politely. Adopt it; do NOT enter the
+                    # backoff-relaunch loop (that loop against a lock-refusing
+                    # daemon spins forever).
+                    self._status[sidecar_id] = "adopted"
+                    logger.info(
+                        "[sidecar] %s/%s exited cleanly — existing instance"
+                        " owns the service (single-instance join)",
+                        self._manifest.id, sidecar_id,
+                    )
+                    return
                 self._status[sidecar_id] = "stopped"
                 logger.error(
                     "[sidecar] %s/%s exited with %s",

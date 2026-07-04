@@ -840,13 +840,6 @@ export type DockContract = {
   entries: DockEntryContract[];
 };
 
-export type HeaderContract = {
-  title: string;
-  breadcrumbs: string[];
-  centerControls: SurfaceContractRegistry;
-  rightControls: SurfaceContractRegistry;
-};
-
 export type WorkbenchCompositionMode = "takeover" | "augment";
 
 export type WorkbenchViewComposition = {

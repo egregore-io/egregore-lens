@@ -15,6 +15,7 @@ import {
   openSurface,
   restoreRegion,
 } from "./layoutReducer";
+import { markNavDriven } from "../contracts/conformanceGate";
 import { defaultDetachableForKind } from "@/ui/workbench/surfaces/surfacePaneIds";
 import type { SurfaceKind } from "@/ui/workbench/protocol";
 
@@ -188,7 +189,12 @@ describe("surfaceDetachable: instance-level detachable via kind default", () => 
     const base = createDefaultLayout(ids);
     const { state } = openSurface(
       base,
-      { kind: "page", regionAffinity: "main", params: { contributionId: "agents" } },
+      {
+        kind: "page",
+        navProvenance: markNavDriven("to"),
+        regionAffinity: "main",
+        params: { contributionId: "agents" },
+      },
       ids,
     );
     const pageSurface = Object.values(state.surfaces).find(

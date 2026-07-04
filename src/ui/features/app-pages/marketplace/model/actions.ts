@@ -99,7 +99,6 @@ export function useMarketplaceActions({
     removeScaffoldProfile,
     updateScaffoldConfig,
   } = useMarketplaceScaffoldActions({
-    activeScaffoldProfileId,
     profileManager,
     refresh,
     refreshProfiles,

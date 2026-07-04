@@ -3,6 +3,7 @@ import type {
   SurfaceAssociation,
   WindowBounds,
 } from "./panes";
+import type { NavProvenance } from "../contracts/conformanceGate";
 
 // ---------------------------------------------------------------------------
 // Surface tiling multiplexer - core domain types.
@@ -238,6 +239,9 @@ export type SurfaceOpenInput = {
   presentation?: "chat" | "view";
   /** Whether this surface may open in a detached OS window (gate-checked). */
   detachable?: boolean;
+  /** Navigation-door provenance for main-region writes. Derived by the
+   * NavigationProvider or by one of the closed exemption constants. */
+  navProvenance?: NavProvenance;
 };
 
 /**
@@ -277,6 +281,15 @@ export function surfaceOpenInputFromInstance(
       ? { extensionSurfaceId: surface.extensionSurfaceId }
       : {}),
     ...(surface.params !== undefined ? { params: surface.params } : {}),
+    ...(surface.headerInset !== undefined
+      ? { headerInset: surface.headerInset }
+      : {}),
+    ...(surface.ownsHeader !== undefined
+      ? { ownsHeader: surface.ownsHeader }
+      : {}),
+    ...(surface.presentation !== undefined
+      ? { presentation: surface.presentation }
+      : {}),
     ...(surface.detachable !== undefined ? { detachable: surface.detachable } : {}),
   };
 }

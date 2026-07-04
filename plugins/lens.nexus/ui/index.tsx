@@ -8,6 +8,7 @@ import {
   ChannelMessageTurn,
   NEXUS_CHANNEL_MESSAGE_KIND,
 } from "./channelMessage";
+import { ChannelIntroTurn, NEXUS_CHANNEL_INTRO_KIND } from "./channelIntro";
 import { makeNexusSignalTurn, NEXUS_SIGNAL_KIND } from "./signalTile";
 import { makeConversation, makeSideChat } from "./components/Conversation";
 import { makeDashboard } from "./components/Dashboard";
@@ -16,15 +17,26 @@ import { makeRailSection } from "./components/RailSection";
 import { NexusUi } from "./runtime";
 
 let unregisterChannelMessage: (() => void) | null = null;
+let unregisterChannelIntro: (() => void) | null = null;
 let unregisterSignalTile: (() => void) | null = null;
 let unlistenOpenLane: (() => void) | null = null;
 
 const plugin: LensPlugin = {
   activate(ctx) {
+    if (!ctx.chatPlane) {
+      throw new Error(
+        '[plugin-gate] lens.nexus: ctx.chatPlane unavailable. Declare capability "kernel:chat-plane".',
+      );
+    }
     unregisterChannelMessage?.();
     unregisterChannelMessage = registerChatRowRenderer(
       NEXUS_CHANNEL_MESSAGE_KIND,
       ChannelMessageTurn,
+    );
+    unregisterChannelIntro?.();
+    unregisterChannelIntro = registerChatRowRenderer(
+      NEXUS_CHANNEL_INTRO_KIND,
+      ChannelIntroTurn,
     );
     const ui = new NexusUi(ctx);
     unregisterSignalTile?.();
@@ -56,6 +68,8 @@ const plugin: LensPlugin = {
   deactivate() {
     unregisterChannelMessage?.();
     unregisterChannelMessage = null;
+    unregisterChannelIntro?.();
+    unregisterChannelIntro = null;
     unregisterSignalTile?.();
     unregisterSignalTile = null;
     unlistenOpenLane?.();

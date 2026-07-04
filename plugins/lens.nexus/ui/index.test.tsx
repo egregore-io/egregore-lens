@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, describe, expect, it, vi } from "vitest";
 import plugin from "./index";
 import type { PluginContext, SurfaceRender } from "./plugin-api";
+import { createChatPlaneContract } from "@/plugin/chat-plane";
 
 afterEach(cleanup);
 
@@ -18,6 +19,7 @@ class ResizeObserverStub {
 function fakeCtx(overrides: {
   responses?: Record<string, unknown>;
   identity?: { name: string } | null;
+  chatPlane?: PluginContext["chatPlane"] | null;
 } = {}) {
   const bound = {
     surfaces: new Map<string, SurfaceRender>(),
@@ -52,6 +54,10 @@ function fakeCtx(overrides: {
     },
     events: { on: () => () => {} },
     fail: vi.fn(),
+    chatPlane:
+      overrides.chatPlane === null
+        ? undefined
+        : overrides.chatPlane ?? createChatPlaneContract(),
   } as unknown as PluginContext;
   return { ctx, bound, invoke, kv };
 }
@@ -72,6 +78,14 @@ const CONNECTED = {
 };
 
 describe("activate", () => {
+  it("requires the kernel:chat-plane capability before binding surfaces", () => {
+    const { ctx, bound } = fakeCtx({ chatPlane: null });
+    expect(() => plugin.activate(ctx)).toThrow(
+      'Declare capability "kernel:chat-plane"',
+    );
+    expect(bound.surfaces.size).toBe(0);
+  });
+
   it("binds every manifest-declared contribution", () => {
     const { ctx, bound } = fakeCtx();
     plugin.activate(ctx);

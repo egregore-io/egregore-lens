@@ -6,9 +6,14 @@
  * Non-main surfaces may omit it.
  */
 import { describe, expect, it } from "vitest";
-import { assertSurfaceDeclaresHeaderInset } from "./conformanceGate";
+import {
+  assertHeaderRightControlsMainSurface,
+  assertSurfaceDeclaresHeaderInset,
+} from "./conformanceGate";
 import type { ExtensionSurfaceContribution } from "@/ports/extensions/ExtensionPort";
 import type { PaneContribution } from "@/ui/workbench/protocol";
+
+const HeaderRightControls = () => null;
 
 describe("assertSurfaceDeclaresHeaderInset — extension surface", () => {
   it("throws when preferredSlot is main and headerInset is missing", () => {
@@ -122,5 +127,81 @@ describe("assertSurfaceDeclaresHeaderInset — native PaneContribution", () => {
       Render: () => null,
     };
     expect(() => assertSurfaceDeclaresHeaderInset(contribution)).not.toThrow();
+  });
+});
+
+describe("assertHeaderRightControlsMainSurface — extension surface", () => {
+  it("throws when a non-main extension surface declares HeaderRightControls", () => {
+    const surface: ExtensionSurfaceContribution = {
+      id: "right-seat",
+      label: "Right Seat",
+      description: "Invalid right-zone seat",
+      preferredChrome: "inspector",
+      preferredSlot: "right",
+      HeaderRightControls,
+      Render: () => null,
+    };
+
+    expect(() => assertHeaderRightControlsMainSurface(surface)).toThrow(
+      /surface "right-seat" declares HeaderRightControls but does not occupy main/,
+    );
+  });
+
+  it("allows HeaderRightControls on a main extension surface", () => {
+    const surface: ExtensionSurfaceContribution = {
+      id: "main-seat",
+      label: "Main Seat",
+      description: "Valid right-zone seat",
+      preferredChrome: "main",
+      preferredSlot: "main",
+      headerInset: "offset",
+      HeaderRightControls,
+      Render: () => null,
+    };
+
+    expect(() => assertHeaderRightControlsMainSurface(surface)).not.toThrow();
+  });
+});
+
+describe("assertHeaderRightControlsMainSurface — native PaneContribution", () => {
+  it("throws when a non-main native pane declares HeaderRightControls", () => {
+    const contribution: PaneContribution = {
+      id: "right-native-seat",
+      kind: "native",
+      title: "Right Seat",
+      defaultPane: { slot: "right" },
+      HeaderRightControls,
+      Render: () => null,
+    };
+
+    expect(() => assertHeaderRightControlsMainSurface(contribution)).toThrow(
+      /surface "right-native-seat" declares HeaderRightControls but does not occupy main/,
+    );
+  });
+
+  it("allows HeaderRightControls on a main native pane", () => {
+    const contribution: PaneContribution = {
+      id: "main-native-seat",
+      kind: "native",
+      title: "Main Seat",
+      defaultPane: { slot: "main" },
+      headerInset: "offset",
+      HeaderRightControls,
+      Render: () => null,
+    };
+
+    expect(() => assertHeaderRightControlsMainSurface(contribution)).not.toThrow();
+  });
+
+  it("allows non-main panes that do not declare HeaderRightControls", () => {
+    const contribution: PaneContribution = {
+      id: "right-native",
+      kind: "native",
+      title: "Right",
+      defaultPane: { slot: "right" },
+      Render: () => null,
+    };
+
+    expect(() => assertHeaderRightControlsMainSurface(contribution)).not.toThrow();
   });
 });

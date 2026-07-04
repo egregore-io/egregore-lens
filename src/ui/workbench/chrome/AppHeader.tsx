@@ -23,13 +23,13 @@ import {
   Button,
   IconButton,
 } from "@/ui/design/primitives";
-import { usePaneNavigation } from "@/stores/workbench/windows";
 import { useProfilePort } from "@/stores/ai/profiles";
 import { useSessionChromePort } from "@/stores/session/sessionChrome";
 import { useLayoutMax, useLayoutPort } from "@/stores/workbench/layout";
 import {
   appHeaderStyleVars,
   buildChromeContract,
+  buildHeaderContract,
   surfaceContractFor,
   useLayoutCommands,
 } from "@/ui/workbench/contracts";
@@ -47,7 +47,7 @@ import { HeaderNavigationControls } from "./header/HeaderNavigationControls";
 import { HeaderSideControls } from "./header/HeaderSideControls";
 import { MarketplaceHeaderControls } from "./header/MarketplaceHeaderControls";
 import { useNavigation } from "@/stores/workbench/navigation/NavigationProvider";
-import { appPageFromContributionId, type AppPage } from "./header/appPage";
+import type { AppPage } from "./header/appPage";
 import { appPageViewRef } from "@/stores/workbench/navigation/appPageViewRef";
 import { useSessionDetailsModal } from "./header/useSessionDetailsModal";
 import "./chrome.css";
@@ -68,9 +68,6 @@ export function AppHeader() {
   } = sessionChrome;
   const profilePort = useProfilePort();
   const { activeProfile, profiles } = profilePort;
-  const {
-    activePane: activeWorkbenchPane,
-  } = usePaneNavigation();
   const layout = useLayoutPort();
   const layoutCommands = useLayoutCommands(layout);
   const { setSlotOpen } = useLayoutMax();
@@ -84,7 +81,6 @@ export function AppHeader() {
   const railOpen = leftRegion.mode === "open";
   const sideOpen = rightRegion.mode === "open" && rightRegion.tree != null;
   const sideIsMaximized = layout.state.maximized?.regionId === "right";
-  const hideConversationChrome = layout.state.maximized != null;
   // setSlotOpen drives the tiled region and keeps the legacy boolean mirror
   // in sync (and consults the active view's slot locks).
   const onToggleSide = () => setSlotOpen("right", !sideOpen);
@@ -95,45 +91,10 @@ export function AppHeader() {
   };
   const onToggleRail = () => setSlotOpen("left", !railOpen);
 
-  const activeSurface = layout.state.surfaces[layout.state.activeSurfaceId];
-  const activeSurfaceContract = activeSurface
-    ? surfaceContractFor({
-        surface: activeSurface,
-        ["active"]: true,
-        frame: "tile",
-        header: chrome.header,
-        layoutActions: layoutCommands,
-        regionId: activeSurface.regionAffinity,
-      })
-    : null;
-  const activeSurfacePane = activeSurface
-    ? surfaceToPane(activeSurface, true)
-    : null;
-  const activeSurfaceContribution = activeSurfacePane
-    ? resolvePaneContribution(activeSurfacePane)
-    : null;
-
-  const activePaneContribution = activeWorkbenchPane
-    ? resolvePaneContribution(activeWorkbenchPane)
-    : null;
-  const ActivePaneHeaderControls = activeSurfaceContribution?.HeaderControls;
-  const activePaneForHeader = activeSurfacePane;
-  const activePaneIdForHeader = activeSurfaceContribution?.id ?? "";
-  const activePaneSlotForHeader = activeSurfacePane?.slot;
   // THE header contract: title + right-zone items follow the active MAIN
   // surface's contribution. Settings/picker/etc. declare nothing, so the
   // session controls only appear when chat owns the main region.
   const mainRegion = layout.state.regions.main;
-  // activePage: derived from the MAIN REGION's surface, not the globally-focused
-  // surface (which may be in right/bottom and would give the wrong page).
-  const mainPageSurface = mainRegion.activeSurfaceId
-    ? layout.state.surfaces[mainRegion.activeSurfaceId]
-    : null;
-  const mainPagePane = mainPageSurface ? surfaceToPane(mainPageSurface, true) : null;
-  const mainPageContribution = mainPagePane ? resolvePaneContribution(mainPagePane) : null;
-  const activePage = appPageFromContributionId(
-    mainPageContribution?.id ?? activePaneContribution?.id,
-  );
   const mainSurface = mainRegion.activeSurfaceId
     ? layout.state.surfaces[mainRegion.activeSurfaceId]
     : null;
@@ -149,16 +110,28 @@ export function AppHeader() {
     : null;
   const mainPane = mainSurface ? surfaceToPane(mainSurface, true) : null;
   const mainContribution = mainPane ? resolvePaneContribution(mainPane) : null;
+  const MainHeaderControls = mainContribution?.HeaderControls;
   const MainHeaderRightControls = mainContribution?.HeaderRightControls;
-  const mainIsChat = mainContribution?.id === "chat";
   const slotLocks = useWorkbenchViewSlotLocks();
-  const rightLockedClosed = slotLocks.right?.mode === "locked-closed";
   const cycleNumber = preferredNumber(
     activeSessionMeta?.current_cycle,
     sessionEpisode,
   );
   const sessionTitle =
     activeSessionMeta?.title?.trim() || "New conversation";
+  const headerContract = useMemo(
+    () =>
+      buildHeaderContract({
+        devLaneLabel: DEV_LANE_LABEL,
+        layout: layout.state,
+        mainContribution,
+        mainSurface,
+        session: { cycle: cycleNumber, title: sessionTitle },
+        slotLocks,
+      }),
+    [cycleNumber, layout.state, mainContribution, mainSurface, sessionTitle, slotLocks],
+  );
+  const activePage = headerContract.appPage?.page ?? null;
   const { openSessionDetails } = useSessionDetailsModal();
   const {
     to: navigationTo,
@@ -206,13 +179,24 @@ export function AppHeader() {
   // Region-claim contract, chrome side: while an exclusive surface holds the
   // right region, the strip is that panel's window chrome, not a tab UI —
   // no add-pane "+", no sibling tabs to imply a stack.
-  const rightHeldExclusive = rightSurfaces.some(
-    (surface) => surface.regionClaim === "exclusive",
-  );
+  const rightHeldExclusive =
+    headerContract.sideStrip.kind === "exclusive-chrome";
+  const rightPaneSurfaces = rightHeldExclusive
+    ? rightSurfaces.filter(
+        (surface) =>
+          headerContract.sideStrip.kind === "exclusive-chrome" &&
+          surface.id === headerContract.sideStrip.surfaceId,
+      )
+    : rightSurfaces;
   const rightPaneTabs =
-    rightSurfaces.length > 0 ? (
+    headerContract.sideStrip.kind !== "suppressed" &&
+    rightPaneSurfaces.length > 0 ? (
       <HeaderEditorTabs
-        activeId={rightRegion.activeSurfaceId}
+        activeId={
+          headerContract.sideStrip.kind === "tabs"
+            ? headerContract.sideStrip.activePaneId
+            : rightRegion.activeSurfaceId
+        }
         exclusive={rightHeldExclusive}
         onAddPane={() =>
           layout.openSurface({
@@ -225,18 +209,13 @@ export function AppHeader() {
         onClosePane={(pane) => layout.closeSurface(pane.surfaceId ?? pane.id)}
         onOpenSession={openSessionDetails}
         onSelect={(id) => layout.focusSurface(id)}
-        panes={(rightHeldExclusive
-          ? rightSurfaces.filter(
-              (surface) => surface.regionClaim === "exclusive",
-            )
-          : rightSurfaces
-        ).map((surface) =>
+        panes={rightPaneSurfaces.map((surface) =>
           surfaceToPane(surface, surface.id === rightRegion.activeSurfaceId),
         )}
       />
     ) : null;
 
-  if (activePage) {
+  if (headerContract.branch === "app-page" && activePage) {
     // The header page chip reflects the ACTUAL current app-page (derived from
     // the main surface). We used to fall back to marketplaceNav.activePage, but
     // that mirror only resets on a null page — so it goes stale when you leave
@@ -288,7 +267,7 @@ export function AppHeader() {
     );
   }
 
-  if (sideIsMaximized) {
+  if (headerContract.branch === "rail-only") {
     return (
       <>
         {railOpen ? (
@@ -351,32 +330,34 @@ export function AppHeader() {
         <div className="lens-header-main-strip">
           <div
             className="lens-header-title-layer"
-            data-hidden={hideConversationChrome ? "true" : "false"}
+            data-hidden={headerContract.hidden.conversationChrome ? "true" : "false"}
           >
             <div className="lens-header-title-pill">
-              {activePaneForHeader && ActivePaneHeaderControls ? (
-                <ActivePaneHeaderControls
-                  active={activePaneForHeader.active}
-                  contract={activeSurfaceContract ?? undefined}
-                  pane={activePaneForHeader}
-                  paneId={activePaneIdForHeader}
-                  slot={activePaneSlotForHeader ?? activePaneForHeader.slot}
+              {headerContract.title.kind === "contribution" &&
+              mainPane &&
+              MainHeaderControls ? (
+                <MainHeaderControls
+                  active={mainPane.active}
+                  contract={mainSurfaceContract ?? undefined}
+                  pane={mainPane}
+                  paneId={mainPane.id}
+                  slot={mainPane.slot}
                   // These controls belong to a TILED surface (pane.id is the
                   // surface id); params must flow through the layout store,
                   // not the legacy window-pane state.
                   updatePaneParams={requestSurfaceParamsUpdate}
                 />
-              ) : mainIsChat ? (
+              ) : headerContract.title.kind === "chat" ? (
                 <>
                   <span
                     className="lens-header-title-text u-truncate"
                     title={
-                      cycleNumber != null
-                        ? `${sessionTitle} · cycle ${cycleNumber}`
-                        : sessionTitle
+                      headerContract.title.cycle != null
+                        ? `${headerContract.title.sessionTitle} · cycle ${headerContract.title.cycle}`
+                        : headerContract.title.sessionTitle
                     }
                   >
-                    {sessionTitle}
+                    {headerContract.title.sessionTitle}
                   </span>
                   <DropdownMenu>
                     <DropdownMenuTrigger asChild>
@@ -405,32 +386,42 @@ export function AppHeader() {
                     </DropdownMenuContent>
                   </DropdownMenu>
                 </>
-              ) : (
+              ) : headerContract.title.kind === "plain" ? (
                 <span className="lens-header-title-text u-truncate">
-                  {mainSurface?.title ?? mainContribution?.title ?? ""}
+                  {headerContract.title.text}
                 </span>
-              )}
+              ) : null}
             </div>
           </div>
 
-          <div className="lens-header-right-zone">
-            <div className="u-flex-1" />
-            {DEV_LANE_LABEL ? (
-              <div
-                className="lens-header-dev-lane"
-                data-hidden={hideConversationChrome ? "true" : "false"}
-                title="Isolated UI test lane"
-              >
-                {DEV_LANE_LABEL}
-              </div>
-            ) : null}
+          <div
+            className="lens-header-right-zone"
+            data-hidden={headerContract.hidden.conversationChrome ? "true" : "false"}
+          >
+            {headerContract.rightZone.house.map((item) =>
+              item === "spacer" ? (
+                <div className="u-flex-1" data-header-house="spacer" key={item} />
+              ) : (
+                <div
+                  className="lens-header-dev-lane"
+                  data-header-house="dev-lane"
+                  data-hidden={headerContract.hidden.conversationChrome ? "true" : "false"}
+                  key={item}
+                  title="Isolated UI test lane"
+                >
+                  {DEV_LANE_LABEL}
+                </div>
+              ),
+            )}
 
-            {MainHeaderRightControls && mainPane ? (
+            {headerContract.rightZone.contribution &&
+            MainHeaderRightControls &&
+            mainPane ? (
               <MainHeaderRightControls
-                active={!hideConversationChrome}
+                active={!headerContract.hidden.conversationChrome}
                 contract={mainSurfaceContract ?? undefined}
                 pane={mainPane}
-                paneId={mainContribution?.id ?? ""}
+                paneId={mainPane.id}
                 slot="main"
                 // mainPane mirrors the main-region tiled surface; route param
                 // writes through the layout store.
@@ -443,7 +434,7 @@ export function AppHeader() {
         {/* The active view's slot locks govern the side cluster: while a
             view locks the right slot closed (settings), the toggle/tabs/+
             would be one click from violating it — so they don't render. */}
-        {rightLockedClosed ? null : (
+        {headerContract.sideStrip.kind === "suppressed" ? null : (
           <HeaderSideControls
             freezeSideHeader={false}
             isSideHeaderClosing={false}

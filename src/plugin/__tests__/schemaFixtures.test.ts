@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promoteManifest } from "../loadManifests";
+import type { PluginManifest } from "../manifest";
 
 type ManifestFixture = {
   name: string;
@@ -28,6 +29,47 @@ function readFixtures(): ManifestFixture[] {
     });
 }
 
+function expectNexusBornNativeShape(manifest: PluginManifest) {
+  const surfaces = manifest.contributes.surfaces ?? [];
+  expect(surfaces.map((surface) => surface.id)).toEqual([
+    "nexus",
+    "nexus-conversation",
+    "nexus-pane",
+  ]);
+
+  const byId = new Map(surfaces.map((surface) => [surface.id, surface]));
+  expect(byId.get("nexus")).toMatchObject({
+    slot: "main",
+    chrome: "main",
+    headerInset: "offset",
+    presentation: "view",
+    restorableParams: ["view"],
+  });
+  expect(byId.get("nexus-conversation")).toMatchObject({
+    slot: "main",
+    chrome: "main",
+    headerInset: "under",
+    presentation: "chat",
+    listed: false,
+    restorableParams: ["mode", "target"],
+  });
+  expect(byId.get("nexus-pane")).toMatchObject({
+    slot: "right",
+    chrome: "inspector",
+    listed: false,
+    regionClaim: "exclusive",
+    companionOf: "nexus",
+  });
+  expect(manifest.sidecars).toEqual([
+    {
+      id: "gateway",
+      command: ["nexus", "daemon"],
+      health: { kind: "http", url: "/api/v1/capabilities" },
+      restart: "backoff",
+    },
+  ]);
+}
+
 describe("shared plugin manifest fixture corpus (TS)", () => {
   for (const fixture of readFixtures()) {
     it(`${fixture.valid ? "accepts" : "rejects"} ${fixture.name}`, () => {
@@ -46,4 +88,12 @@ describe("shared plugin manifest fixture corpus (TS)", () => {
       }
     });
   }
+
+  it("pins the nexus born-native fixture to three declared surfaces plus gateway sidecar", () => {
+    const fixture = readFixtures().find((item) => item.name === "valid-nexus");
+    expect(fixture).toBeTruthy();
+    const result = promoteManifest(fixture!.folder, fixture!.raw);
+    expect(result.error).toBeNull();
+    expectNexusBornNativeShape(result.manifest!);
+  });
 });

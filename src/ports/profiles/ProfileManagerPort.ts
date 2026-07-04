@@ -7,7 +7,6 @@ import type {
   ProfileMeta,
 } from "@/runtime/types/profiles";
 import type {
-  ActiveScaffoldProfileResult,
   ScaffoldProfileBundle,
   ScaffoldProfileBundleInput,
   ScaffoldProfileMeta,
@@ -20,7 +19,6 @@ import type { ProviderListResult } from "@/runtime/types/providers";
 
 export type {
   ActiveProfileResult,
-  ActiveScaffoldProfileResult,
   AgentMeta,
   ProfileBundle,
   ProfileBundleInput,
@@ -48,9 +46,6 @@ export type ProfileManagerPort = {
   saveCurrentProfileBundle(
     bundle: ProfileBundleInput,
   ): Promise<ActiveProfileResult>;
-  saveCurrentScaffoldProfileBundle(
-    bundle: ScaffoldProfileBundleInput,
-  ): Promise<ActiveScaffoldProfileResult>;
   saveProfileBundle(bundle: ProfileBundleInput): Promise<ProfileMeta>;
   saveScaffoldProfileBundle(
     bundle: ScaffoldProfileBundleInput,

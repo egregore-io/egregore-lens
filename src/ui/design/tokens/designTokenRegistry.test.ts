@@ -1,0 +1,121 @@
+import { describe, expect, it } from "vitest";
+import { readFileSync, readdirSync, statSync } from "node:fs";
+import path from "node:path";
+import {
+  DESIGN_TOKEN_AUDIT_ROOTS,
+  DESIGN_TOKEN_FOUNDATION_ROOTS,
+  DESIGN_TOKEN_LEGACY_SEMANTIC_ALIASES,
+  DESIGN_TOKEN_REGISTRY,
+  DESIGN_TOKEN_REGISTRY_DATA,
+} from "./designTokenRegistry";
+
+const repoRoot = process.cwd();
+const tokenByName: Map<string, (typeof DESIGN_TOKEN_REGISTRY)[number]> = new Map(
+  DESIGN_TOKEN_REGISTRY.map((token) => [token.name, token]),
+);
+
+function readRepoFile(relativePath: string): string {
+  return readFileSync(path.join(repoRoot, relativePath), "utf8");
+}
+
+function listFiles(dir: string): string[] {
+  return readdirSync(dir).flatMap((entry) => {
+    const full = path.join(dir, entry);
+    const stat = statSync(full);
+    if (stat.isDirectory()) return listFiles(full);
+    return full;
+  });
+}
+
+function normalize(file: string): string {
+  return path.relative(repoRoot, file).split(path.sep).join("/");
+}
+
+function cssTokenDefinitions(source: string): string[] {
+  return Array.from(source.matchAll(/(--[a-zA-Z0-9-]+)\s*:/g), (match) => match[1]);
+}
+
+function appearanceTokenWrites(source: string): string[] {
+  return Array.from(
+    source.matchAll(/["'](--[a-zA-Z0-9-]+)["']\s*:/g),
+    (match) => match[1],
+  );
+}
+
+describe("design token registry", () => {
+  it("has unique token names and exposes audit roots from the registry", () => {
+    expect(new Set(DESIGN_TOKEN_REGISTRY.map((token) => token.name)).size).toBe(
+      DESIGN_TOKEN_REGISTRY.length,
+    );
+    expect(DESIGN_TOKEN_AUDIT_ROOTS).toEqual([
+      "src/app",
+      "src/ui/design",
+      "src/ui/extensions/action-board",
+      "src/ui/features/projects",
+    ]);
+    expect(DESIGN_TOKEN_FOUNDATION_ROOTS).toEqual([
+      "src/ui/design/foundations",
+    ]);
+    expect(DESIGN_TOKEN_LEGACY_SEMANTIC_ALIASES).toContain("background");
+  });
+
+  it("is exhaustive over foundation CSS token definitions", () => {
+    const definitions = DESIGN_TOKEN_FOUNDATION_ROOTS.flatMap((root) =>
+      listFiles(path.join(repoRoot, root))
+        .filter((file) => file.endsWith(".css"))
+        .flatMap((file) =>
+          cssTokenDefinitions(readFileSync(file, "utf8")).map((name) => ({
+            name,
+            file: normalize(file),
+          })),
+        ),
+    );
+
+    const missing = definitions.filter(({ name }) => !tokenByName.has(name));
+    expect(missing).toEqual([]);
+    for (const { name, file } of definitions) {
+      expect(tokenByName.get(name)?.foundationFiles).toContain(file);
+    }
+  });
+
+  it("is exhaustive over applyAppearanceSettings runtime writes", () => {
+    const writes = appearanceTokenWrites(readRepoFile("src/lib/appearance.ts"));
+    const missing = writes.filter((name) => !tokenByName.has(name));
+    expect(missing).toEqual([]);
+
+    for (const name of writes) {
+      expect(tokenByName.get(name)?.runtimeWriter).toEqual({
+        file: "/home/user/Projects/egregore-lens/src/lib/appearance.ts",
+        function: "applyAppearanceSettings",
+      });
+    }
+  });
+
+  it("keeps alias tokens pointed at registered token names", () => {
+    for (const token of DESIGN_TOKEN_REGISTRY) {
+      for (const alias of token.aliases) {
+        expect(tokenByName.has(alias), `${token.name} -> ${alias}`).toBe(true);
+      }
+      if (token.source === "alias") {
+        expect(token.aliases.length, token.name).toBeGreaterThan(0);
+      }
+    }
+  });
+
+  it("makes the style audit consume the registry instead of parallel lists", () => {
+    const script = readRepoFile("scripts/check-ui-styles.mjs");
+    const workflow = readRepoFile(".github/workflows/test.yaml");
+    const packageJson = JSON.parse(readRepoFile("package.json")) as {
+      scripts: Record<string, string>;
+    };
+
+    expect(script).toContain("designTokenRegistry.json");
+    expect(script).not.toContain("const auditedRoots = [");
+    expect(script).not.toContain("const legacySemanticAliases = [");
+    expect(packageJson.scripts["test:ci"]).toContain("npm run check:ui-styles");
+    expect(workflow).toContain("npm run test:ci");
+    expect(DESIGN_TOKEN_REGISTRY_DATA.literalStyleAllowNote).toBe(
+      "lens-style-allow",
+    );
+  });
+});

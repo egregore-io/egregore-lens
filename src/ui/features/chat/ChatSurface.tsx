@@ -2,15 +2,15 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { Button, Spinner } from "@/ui/design/primitives";
 import { useChatPort } from "@/stores/session/sessions";
 import type { PaneContributionRenderProps } from "@/ui/workbench/protocol";
+import { buildFooterStatusContract } from "@/ui/workbench/contracts";
 import { chatPortToContract } from "./lens-copilot";
 import { ChatPanel } from "./ChatPanel";
 import { useTurnStalled } from "@/stores/session/sessions/runtime/turnStallStore";
-import { ChatStatusPill, computeChatStatus } from "./ChatStatusPill";
 import { useConciergeWikiMarkdown } from "./conciergeWikiLinks";
 import { Composer } from "./composer/Composer";
-import { ArrowDown, ArrowUp, Bot, Eye } from "lucide-react";
+import { Eye } from "lucide-react";
 import { requestPaneActivation } from "@/ui/workbench/routing";
-import { scaffoldDisplayName, visibleScaffoldNames } from "./scaffoldNames";
+import { visibleScaffoldNames } from "./scaffoldNames";
 import { useNavigation } from "@/stores/workbench/navigation/NavigationProvider";
 import "./chat-shell.css";
 import {
@@ -70,6 +70,14 @@ export function ChatSurface({
     chatId: paneId ?? paneSessionId ?? "chat",
     scope: "primary",
     surfaceId: paneId,
+  });
+  const stalled = useTurnStalled(lensChatContract.core.identity.sessionId ?? null);
+  const [tokenMode, setTokenMode] = useState<"current" | "total">("current");
+  const footerStatusContract = buildFooterStatusContract({
+    chat: lensChatContract,
+    emptyDraft: isEmptyDraft,
+    stalled,
+    tokenMode,
   });
   // The global ChatPort may still point at another session until this pane's
   // selectSession catches up. Gate BOTH the transcript and the composer on the
@@ -149,14 +157,15 @@ export function ChatSurface({
           <Composer />
         ) : null
       }
-      belowComposer={!isEmptyDraft ? <BottomStatusBar /> : null}
-      statusDock={
-        isEmptyDraft ? (
-          <div className="lens-chat-shell-status-dock">
-            <BottomStatusBar />
-          </div>
-        ) : null
-      }
+      footerStatus={{
+        contract: footerStatusContract,
+        onPagerAction: (action) => {
+          if (action.kind !== "activate-pane") return;
+          requestPaneActivation(action.paneId, { slot: action.slot });
+        },
+        onTokenModeToggle: () =>
+          setTokenMode((mode) => (mode === "current" ? "total" : "current")),
+      }}
     />
   );
 }
@@ -204,259 +213,4 @@ function isConciergeSession(
     session?.terminal_chat_role === "concierge" ||
     Boolean(session?.profile_id?.startsWith("project-concierge:"))
   );
-}
-
-
-function BottomStatusBar() {
-  const {
-    activeModel,
-    activeProfile,
-    activeSessionMeta,
-    auxLaneState,
-    bootError,
-    inFlight,
-    overseerStatus,
-    ready,
-    sessionId,
-    snapshot,
-  } = useChatPort();
-  const stalled = useTurnStalled(sessionId);
-  const [tokenMode, setTokenMode] = useState<"current" | "total">("current");
-  const snapshotCurrentTokens = snapshot?.usage?.loaded ?? null;
-  const scaffoldTokens = sumScaffoldTokens(snapshot?.scaffolds);
-  const sessionInputTokens = activeSessionMeta?.total_input_tokens ?? null;
-  const sessionOutputTokens = activeSessionMeta?.total_output_tokens ?? null;
-  const sessionTotalTokens =
-    activeSessionMeta?.total_tokens ??
-    sumIfKnown(sessionInputTokens, sessionOutputTokens);
-  const lifetimeTokens = sessionTotalTokens ?? snapshot?.usage?.total ?? null;
-  const currentTokens = snapshotCurrentTokens ?? lifetimeTokens;
-  const currentTokensAreLifetimeFallback =
-    snapshotCurrentTokens == null && lifetimeTokens != null;
-  const profileName =
-    activeProfile?.bundle.name ?? activeSessionMeta?.profile_name ?? "profile";
-  const provider = activeModel?.provider ?? activeSessionMeta?.provider ?? "provider";
-  const scaffoldTypes =
-    snapshot?.scaffolds?.map((scaffold) => scaffold.type) ??
-    activeProfile?.bundle.scaffolds ??
-    [];
-  const scaffoldNames = scaffoldTypes
-    .map((type) => scaffoldDisplayName(type))
-    .filter(Boolean)
-    .slice(0, 4);
-  const workspaceSummary =
-    scaffoldNames.length > 0
-      ? `${profileName} · ${provider} · ${scaffoldNames.join(" / ")}`
-      : `${profileName} · ${provider}`;
-  const { status, tone } = computeChatStatus({ bootError, stalled, inFlight, ready });
-  const overseerEnabled = isOverseerEnabled(activeProfile?.bundle.agent_settings);
-  const contextPagerEnabled = isContextPagerEnabled(activeProfile?.bundle.agent_settings);
-  const auxLaneCount = Object.keys(auxLaneState).length;
-  const visibleOverseerStatus =
-    overseerStatus ??
-    (overseerEnabled
-      ? {
-          active: false,
-          detail: "Enabled for this chat profile; waiting for wake cadence.",
-          error: null,
-          label: "Overseer idle",
-          taskId: null,
-        }
-      : null);
-  return (
-    <div className="lens-bottom-status-bar lens-chat-shell-status-bar">
-      <span className="u-row u-gap-2" title={bootError ?? status}>
-        <ChatStatusPill status={status} tone={tone} inFlight={inFlight} stalled={stalled} />
-        {visibleOverseerStatus ? (
-          <span
-            className="lens-chat-shell-overseer-badge u-center"
-            data-state={
-              visibleOverseerStatus.error
-                ? "error"
-                : visibleOverseerStatus.active
-                ? "active"
-                : "idle"
-            }
-            aria-label={visibleOverseerStatus.label}
-            title={[
-              visibleOverseerStatus.label,
-              visibleOverseerStatus.detail,
-              visibleOverseerStatus.taskId
-                ? `task ${visibleOverseerStatus.taskId}`
-                : null,
-            ]
-              .filter(Boolean)
-              .join("\n")}
-          >
-            <Eye className="lens-chat-shell-icon-sm" />
-          </span>
-        ) : null}
-        {contextPagerEnabled || auxLaneCount > 0 ? (
-          <Button
-            type="button"
-            variant="ghost"
-            size="xs"
-            className="lens-chat-shell-token-button lens-chat-shell-aux-chip"
-            data-state={auxLaneActivity(auxLaneState)}
-            onClick={() => requestPaneActivation("aux_lane", { slot: "right" })}
-            title={auxLaneTitle(auxLaneState, contextPagerEnabled)}
-          >
-            <Bot className="lens-chat-shell-icon-sm" />
-            Pager
-            {auxLaneWakeCount(auxLaneState) > 0 ? (
-              <span className="lens-chat-shell-aux-count">
-                {auxLaneWakeCount(auxLaneState)}
-              </span>
-            ) : null}
-          </Button>
-        ) : null}
-      </span>
-      <span
-        className="lens-chat-shell-status-summary"
-        title={workspaceSummary}
-      >
-        {workspaceSummary}
-      </span>
-      <span className="lens-chat-shell-status-end u-row u-gap-2">
-        <Button
-          type="button"
-          variant="ghost"
-          size="xs"
-          className="lens-chat-shell-token-button"
-          onClick={() =>
-            setTokenMode((mode) => (mode === "current" ? "total" : "current"))
-          }
-          title={
-            currentTokens == null && lifetimeTokens == null
-              ? "No token estimate loaded yet"
-              : `Showing ${
-                  tokenMode === "current" && currentTokensAreLifetimeFallback
-                    ? "lifetime session fallback"
-                    : tokenMode === "current"
-                    ? "current context"
-                    : "lifetime session"
-                } tokens\nLifetime total: ${formatTokenTitle(lifetimeTokens)} tokens\nInput: ${formatTokenTitle(sessionInputTokens)} tokens\nOutput: ${formatTokenTitle(sessionOutputTokens)} tokens\nCurrent context: ${formatCurrentContextTokenTitle(
-                  snapshotCurrentTokens,
-                  lifetimeTokens,
-                )}\nScaffold render estimate: ${scaffoldTokens.toLocaleString()} tokens`
-          }
-        >
-          {tokenMode === "total" ? (
-            <>
-              <span>tokens</span>
-              <span>{formatOptionalTokens(sessionInputTokens)}</span>
-              <ArrowUp className="lens-chat-shell-token-up" strokeWidth={2.2} />
-              <span className="lens-chat-shell-token-divider">/</span>
-              <span>{formatOptionalTokens(sessionOutputTokens)}</span>
-              <ArrowDown className="lens-chat-shell-token-down" strokeWidth={2.2} />
-            </>
-          ) : (
-            <>tokens {currentTokens != null ? formatTokens(currentTokens) : "—"}</>
-          )}
-        </Button>
-      </span>
-    </div>
-  );
-}
-
-function auxLaneActivity(
-  lanes: Record<string, { status: string }>,
-): "active" | "idle" {
-  return Object.values(lanes).some(
-    (lane) => lane.status === "queued" || lane.status === "running",
-  )
-    ? "active"
-    : "idle";
-}
-
-function auxLaneWakeCount(
-  lanes: Record<string, { turns: { turnId?: string | null; id: string }[] }>,
-): number {
-  let count = 0;
-  for (const lane of Object.values(lanes)) {
-    count += new Set(lane.turns.map((turn) => turn.turnId ?? turn.id)).size;
-  }
-  return count;
-}
-
-function auxLaneTitle(
-  lanes: Record<string, { laneId: string; status: string }>,
-  enabledByProfile: boolean,
-): string {
-  const entries = Object.values(lanes);
-  if (entries.length === 0) {
-    return enabledByProfile
-      ? "Pager auxiliary enabled for this profile; no wakes yet. Open the lane surface."
-      : "Open auxiliary lane";
-  }
-  const summary = entries
-    .map((lane) => `${lane.laneId}: ${lane.status}`)
-    .join("\n");
-  return `Open auxiliary lane\n${summary}`;
-}
-
-function isOverseerEnabled(settings: Record<string, unknown> | undefined): boolean {
-  return Boolean(auxiliaryRefs(settings).overseer);
-}
-
-function isContextPagerEnabled(settings: Record<string, unknown> | undefined): boolean {
-  return Boolean(auxiliaryRefs(settings).pager);
-}
-
-function auxiliaryRefs(settings: Record<string, unknown> | undefined): Record<string, string> {
-  const auxiliaries = settings?.auxiliaries;
-  if (Array.isArray(auxiliaries)) {
-    return Object.fromEntries(
-      auxiliaries
-        .filter((item): item is string => typeof item === "string" && item.length > 0)
-        .map((item) => [item, item]),
-    );
-  }
-  if (!auxiliaries || typeof auxiliaries !== "object") return {};
-  return Object.fromEntries(
-    Object.entries(auxiliaries as Record<string, unknown>).filter(
-      ([, item]) => typeof item === "string" && item,
-    ),
-  ) as Record<string, string>;
-}
-
-function sumScaffoldTokens(
-  scaffolds: { state?: Record<string, unknown> }[] | undefined,
-): number {
-  if (!scaffolds) return 0;
-  return scaffolds.reduce((total, scaffold) => {
-    const tokens = scaffold.state?.tokens;
-    return total + (typeof tokens === "number" && Number.isFinite(tokens) ? tokens : 0);
-  }, 0);
-}
-
-function formatTokens(n: number): string {
-  if (n < 1000) return String(n);
-  if (n < 10_000) return `${(n / 1000).toFixed(2)}k`;
-  if (n < 1_000_000) return `${(n / 1000).toFixed(1)}k`;
-  return `${(n / 1_000_000).toFixed(2)}M`;
-}
-
-function formatOptionalTokens(n: number | null): string {
-  return n == null ? "—" : formatTokens(n);
-}
-
-function formatTokenTitle(n: number | null): string {
-  return n == null ? "unknown" : n.toLocaleString();
-}
-
-function formatCurrentContextTokenTitle(
-  currentTokens: number | null,
-  lifetimeFallback: number | null,
-): string {
-  if (currentTokens != null) return `${formatTokenTitle(currentTokens)} tokens`;
-  if (lifetimeFallback != null) {
-    return `not loaded; showing lifetime session total (${formatTokenTitle(lifetimeFallback)} tokens)`;
-  }
-  return "unknown tokens";
-}
-
-function sumIfKnown(a: number | null, b: number | null): number | null {
-  if (a == null && b == null) return null;
-  return (a ?? 0) + (b ?? 0);
 }

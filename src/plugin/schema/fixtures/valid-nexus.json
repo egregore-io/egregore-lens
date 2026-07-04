@@ -20,6 +20,16 @@
           "restorableParams": ["view"]
         },
         {
+          "id": "nexus-conversation",
+          "label": "Nexus",
+          "slot": "main",
+          "chrome": "main",
+          "headerInset": "under",
+          "presentation": "chat",
+          "listed": false,
+          "restorableParams": ["mode", "target"]
+        },
+        {
           "id": "nexus-pane",
           "label": "Nexus pane",
           "slot": "right",

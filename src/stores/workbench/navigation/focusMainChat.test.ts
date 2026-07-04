@@ -23,6 +23,7 @@ import {
 import type { WorkbenchLayoutState } from "@/ui/workbench/protocol/tiling";
 import type { LayoutPort } from "@/ports";
 import { focusMainChatForLayout } from "./NavigationProvider";
+import { markNavDriven } from "@/ui/workbench/contracts/conformanceGate";
 
 // ---------------------------------------------------------------------------
 // Thin LayoutPort shim backed by the real reducer.
@@ -92,6 +93,7 @@ function makeLayoutWithPageInMain(): WorkbenchLayoutState {
     "main",
     {
       kind: "page",
+      navProvenance: markNavDriven("to"),
       title: "Extensions",
       params: { contributionId: "extensions" },
       // No regionClaim: "exclusive" — this is the non-exclusive page case
@@ -157,6 +159,7 @@ describe("focusMainChatForLayout page-eviction guard", () => {
       "main",
       {
         kind: "page",
+        navProvenance: markNavDriven("to"),
         title: "Settings",
         params: { contributionId: "settings" },
         regionClaim: "exclusive",

@@ -9,7 +9,10 @@
 
 import { loggingEnabled } from "./devLogging";
 import { devLogStreamBuildEnabled, type DevLogEnv } from "./devLogFlags";
-import { hasBackendBridge, invokeBackend } from "../runtime/transports/nativeBackend";
+import {
+  appendRuntimeLogInteractions,
+  runtimeLogPersistenceAvailable,
+} from "../runtime/logPersistence";
 
 export interface InteractionEntry {
   t: number;
@@ -82,7 +85,11 @@ function safeJson(value: unknown): string {
 }
 
 function schedulePersist(entry: InteractionEntry): void {
-  if (!interactionLoggingBuildEnabled() || !hasBackendBridge() || persistDisabledAfterFailures) {
+  if (
+    !interactionLoggingBuildEnabled() ||
+    !runtimeLogPersistenceAvailable() ||
+    persistDisabledAfterFailures
+  ) {
     return;
   }
   const persisted = toPersistedEntry(entry);
@@ -102,9 +109,7 @@ function flushPersistQueue(): void {
   if (persistInFlight || persistQueue.length === 0 || persistDisabledAfterFailures) return;
   const batch = persistQueue.splice(0, PERSIST_BATCH_LIMIT);
   persistInFlight = true;
-  void invokeBackend<{ appended: number; path: string }>("logs.append_interactions", {
-    entries: batch,
-  })
+  void appendRuntimeLogInteractions(batch)
     .catch(() => {
       persistDisabledAfterFailures = true;
     })

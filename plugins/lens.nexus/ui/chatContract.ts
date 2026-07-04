@@ -2,27 +2,22 @@
 // conversation surface renders through LensChatHistory (the real Lens chat
 // plane) — no custom presenter exists in this plugin.
 //
-// This adapter is also the working prototype of the P1-8 `ctx.chatPlane`
-// member shape: a plugin hands the kernel a transcript + a submit handler
-// and the kernel renders it with the house chat surface.
-import {
-  buildChatContract,
-  createUnavailableChatAddOns,
-  type ChatContract,
-} from "@/ui/workbench/contracts";
-import type { ChatInput } from "@/ports/chat/ChatPort";
+// This adapter consumes the P1-8 `ctx.chatPlane` member: the plugin hands the
+// kernel a transcript + submit handler and the kernel returns the house chat
+// contract. Nexus owns only row metadata and plugin render kinds.
 import type {
-  ChatMessage,
-  ChatStreamRow,
-  ToolCallChip,
-  ToolCallGroup,
-} from "@/lib/types";
+  ChatPlaneContract,
+  ChatPlaneMessage,
+  ChatPlaneStreamRow,
+} from "./plugin-api";
+import type { ToolCallChip, ToolCallGroup } from "@/lib/types";
 import type {
   ConversationMode,
   NexusObserveToolCall,
   NexusResolvedMessage,
 } from "./runtime";
 import { NEXUS_CHANNEL_MESSAGE_KIND } from "./channelMessage";
+import { NEXUS_CHANNEL_INTRO_KIND } from "./channelIntro";
 import { hasNexusTag, NEXUS_SIGNAL_KIND } from "./signalTile";
 
 export type NexusConversationRow = {
@@ -133,12 +128,13 @@ function parseToolArgs(raw: string): unknown {
 /** liv's blessed shape (chat-plane ruling): metadata.author = WHO;
  * role stays layout-only. SESSION rows keep the 1:1 bubbles — and carry NO
  * author metadata at all: a 1:1 lane repeating "faye AGENT claude · s_…"
- * on every turn is noise (Earl, 2026-07-05). Threads keep the byline. */
+ * on every turn is noise (Earl, 2026-07-05). Threads and synthetic DM
+ * threads keep the byline, including the RAW harness for the avatar mark. */
 export function toChatMessage(
   row: NexusConversationRow,
   mode: ConversationMode = "thread",
   laneOwner?: string,
-): ChatMessage {
+): ChatPlaneMessage {
   return {
     id: row.key,
     role: row.mine ? "user" : "assistant",
@@ -152,6 +148,10 @@ export function toChatMessage(
               id: row.sessionId ?? row.author,
               name: row.author,
               kind: row.authorKind === "human" ? "human" : "agent",
+              // The RAW harness (claude/codex/opencode/egregore/human/other) —
+              // authorKind verbatim. The avatar renders the harness mark from
+              // this; `kind` above stays the core two-value taxonomy.
+              harness: row.authorKind,
               sessionChip: row.mine
                 ? "operator"
                 : [
@@ -167,6 +167,7 @@ export function toChatMessage(
 }
 
 export function buildNexusChatContract(options: {
+  chatPlane: ChatPlaneContract;
   mode: ConversationMode;
   target: string;
   operatorName: string;
@@ -174,11 +175,11 @@ export function buildNexusChatContract(options: {
   inFlight: boolean;
   onSubmit: (text: string) => Promise<void>;
   resolveMessage?: (id: string) => NexusResolvedMessage | null;
-}): ChatContract {
+}) {
   // Message rows keep the 1:1 bubbles; consecutive tool rows collapse into
   // one tool_call_group so the house turn builder renders them as chips.
-  const messages: ChatMessage[] = [];
-  const rows: ChatStreamRow[] = [];
+  const messages: ChatPlaneMessage[] = [];
+  const rows: ChatPlaneStreamRow[] = [];
   let openGroup: ToolCallGroup | null = null;
   for (const row of options.rows) {
     if (row.tool) {
@@ -198,8 +199,8 @@ export function buildNexusChatContract(options: {
     openGroup = null;
     const message = toChatMessage(row, options.mode, options.target);
     messages.push(message);
-    // Threads keep the channel renderer as-is; SESSION lanes upgrade only
-    // the turns that carry <nexus …> bus blocks to the D5 signal tile.
+    // Threads and DM threads keep the channel renderer; SESSION lanes upgrade
+    // only the turns that carry <nexus …> bus blocks to the D5 signal tile.
     const renderKind =
       options.mode === "thread" || options.mode === "dm"
         ? NEXUS_CHANNEL_MESSAGE_KIND
@@ -212,52 +213,53 @@ export function buildNexusChatContract(options: {
       ...(renderKind ? { renderKind } : {}),
     });
   }
-  return buildChatContract({
-    core: {
-      identity: {
-        chatId: `nexus:${options.mode}:${options.target}`,
-        scope: "primary",
-        presentation: options.mode === "session" ? "conversation" : "thread",
-        sessionId: `nexus:${options.target}`,
-        surfaceId: `nexus-conversation:${options.target}`,
-      },
-      transcript: {
-        hydrationStatus: "idle",
-        projectionMode: "current_surface",
-        viewport: null,
-        messages,
-        rows,
-        toolCalls: [],
-        snapshot: null,
-      },
-      composer: {
-        mode: "stream",
-        readonly: false,
-        placeholder:
-          options.mode === "session"
-            ? `Prompt session — injects a turn into ${options.target}'s session…`
-            : options.mode === "dm"
-              ? `DM ${options.target}…`
-              : `Message # ${options.target}…`,
-        submit: (input: ChatInput) => {
-          const text = input.text.trim();
-          if (text) void options.onSubmit(text);
-        },
-        stop() {},
-      },
-      lifecycle: {
-        status: "ready",
-        ready: true,
-        inFlight: options.inFlight,
-        bootError: null,
-        activeSessionMeta: null,
+  // Thread transcripts open with the channel intro hero (#39) — a plugin
+  // render kind, sorted strictly before the earliest real message.
+  if (options.mode === "thread") {
+    const firstWhen = options.rows[0]?.when ?? 1;
+    rows.unshift({
+      id: `nexus-intro:${options.target}`,
+      role: "assistant",
+      content: "",
+      timestamp: firstWhen - 1,
+      kind: "message" as const,
+      renderKind: NEXUS_CHANNEL_INTRO_KIND,
+      metadata: { channel: options.target, source: "nexus" },
+    });
+  }
+  return options.chatPlane.buildConversation({
+    identity: {
+      chatId: `nexus:${options.mode}:${options.target}`,
+      scope: "primary",
+      presentation: options.mode === "session" ? "conversation" : "thread",
+      sessionId: `nexus:${options.target}`,
+      surfaceId: `nexus-conversation:${options.target}`,
+    },
+    transcript: {
+      messages,
+      rows,
+    },
+    composer: {
+      placeholder:
+        options.mode === "session"
+          ? `Prompt session — injects a turn into ${options.target}'s session…`
+          : options.mode === "dm"
+            ? `DM ${options.target}…`
+            : `Message # ${options.target}…`,
+      inFlight: options.inFlight,
+      submit: async (input) => {
+        const text = input.text.trim();
+        if (input.attachments?.length) {
+          throw new Error(
+            "Nexus conversations do not support attachments yet.",
+          );
+        }
+        if (text) await options.onSubmit(text);
       },
     },
     addOns: {
-      ...createUnavailableChatAddOns(
-        "nexus conversations carry no session add-ons",
-      ),
-      // Thread mode only: the posting-identity chip in the house composer
+      unavailableReason: "nexus conversations carry no session add-ons",
+      // Thread + DM modes: the posting-identity chip in the house composer
       // (liv's addOns.custom ruling). SESSION lanes are regular chats —
       // no nexus chrome, no identity chip (Earl's ruling).
       custom:

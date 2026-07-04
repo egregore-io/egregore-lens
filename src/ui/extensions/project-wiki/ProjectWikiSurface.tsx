@@ -16,7 +16,6 @@ import {
 } from "lucide-react";
 import { Button } from "@/ui/design/primitives";
 import { LoadingPlaceholder } from "@/ui/design/patterns";
-import { surfaceUserActionError } from "@/stores/userActions";
 import {
   AssistantMarkdown,
   addProjectPlanComment,
@@ -38,9 +37,9 @@ import {
   type ProjectPlanComment,
   type ProjectPlanCommentsResult,
   type PersistedActionItem,
-  useOpenExtensionSurface,
+  surfaceUserActionError,
+  useNavigation,
 } from "@/ui/extensions/host";
-import { useNavigation } from "@/stores/workbench/navigation/NavigationProvider";
 import {
   PROJECT_WIKI_CLOSED_EVENT,
   projectWikiCompositionId,
@@ -200,7 +199,6 @@ export function ProjectWikiSurface({
   const initialKind = wikiKindValue(surfaceKindParam) ?? "plans";
   const initialSlug =
     typeof surfaceSlugParam === "string" ? surfaceSlugParam : "";
-  const openExtensionSurface = useOpenExtensionSurface();
   const navigation = useNavigation();
   const navigationRef = useRef(navigation);
   navigationRef.current = navigation;
@@ -538,22 +536,14 @@ export function ProjectWikiSurface({
 
   const expandDoc = useCallback(() => {
     if (activeView.mode !== "doc") return;
-    openExtensionSurface(
-      "lens.projects",
-      "project-wiki",
-      { projectId, kind: activeKind, slug: activeView.slug },
-      { slot: "main", chrome: "main", title: doc?.title ?? "Project wiki" },
-    );
-    // record-only: self-realizes above. project-wiki has no restorableParams
-    // declared, so all params filter to {}. The record dedupes against the
-    // observer's read during migration.
-    navigationRef.current.record({
+    navigationRef.current.to({
       kind: "extension-surface",
       extensionId: "lens.projects",
       extensionSurfaceId: "project-wiki",
-      params: {},
+      params: { projectId, kind: activeKind, slug: activeView.slug },
+      title: doc?.title ?? "Project wiki",
     });
-  }, [activeKind, activeView, doc?.title, openExtensionSurface, projectId]);
+  }, [activeKind, activeView, doc?.title, projectId]);
 
   const promoteInboxDoc = useCallback(
     (slug: string) => {

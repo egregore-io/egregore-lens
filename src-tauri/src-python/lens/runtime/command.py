@@ -15,6 +15,7 @@ wrappers. ``self.store`` is *access*, not a substitute for coordination logic
 from __future__ import annotations
 
 import inspect
+import re
 from abc import ABC
 from functools import wraps
 from typing import Any, Callable
@@ -25,6 +26,47 @@ from lens.json_safety import to_jsonable
 
 #: wire-name (``<namespace>.<method>``) -> bound, ipc-wrapped command.
 _REGISTRY: dict[str, Callable[..., Any]] = {}
+
+# --- wire-naming contract (C4, docs/contracts/wire-naming.md) ---------------
+# A wire name exists only as ``<registered-domain>.<method>``. Domains are a
+# closed set: the kernel services below, plus domains admitted through
+# :func:`register_wire_domain` (plugins via their manifest namespace, tests
+# explicitly). An unknown or malformed domain is a hard error at class
+# definition — a bare name can never be REGISTERED.
+
+_WIRE_SEGMENT_RE = re.compile(r"^[a-z][a-z0-9_]*$")
+
+KERNEL_DOMAINS: frozenset[str] = frozenset({
+    "agents", "bus", "context", "display_shape", "health", "logs",
+    "profile", "projects", "scaffolds", "sessions", "themes", "usage",
+    "workspace",
+})
+
+#: domains admitted beyond the kernel set (plugin namespaces, test fixtures).
+_EXTRA_DOMAINS: set[str] = set()
+
+
+def register_wire_domain(domain: str, *, owner: str) -> None:
+    """Admit ``domain`` to the wire-name space (C4 I4 door).
+
+    Kernel collisions and malformed segments are hard errors — a plugin or
+    test may never shadow a kernel service domain.
+    """
+    if not _WIRE_SEGMENT_RE.match(domain or ""):
+        raise ValueError(
+            f'wire-naming contract: domain "{domain}" (owner: {owner}) is '
+            f"malformed — must match {_WIRE_SEGMENT_RE.pattern}"
+        )
+    if domain in KERNEL_DOMAINS:
+        raise ValueError(
+            f'wire-naming contract: domain "{domain}" (owner: {owner}) '
+            f"collides with a kernel service domain"
+        )
+    _EXTRA_DOMAINS.add(domain)
+
+
+def _registered_domains() -> frozenset[str]:
+    return KERNEL_DOMAINS | _EXTRA_DOMAINS
 
 
 def register_command(fn: Callable) -> Callable:
@@ -57,6 +99,19 @@ class CommandService(ABC):
         super().__init_subclass__(**kwargs)
         if not getattr(cls, "name", None):
             raise TypeError(f"{cls.__name__} must set a `name` (its command namespace)")
+        # C4 I1: the registration door. Unknown/malformed domains never register.
+        if not _WIRE_SEGMENT_RE.match(cls.name):
+            raise TypeError(
+                f'wire-naming contract: {cls.__module__}.{cls.__name__} domain '
+                f'"{cls.name}" is malformed — must match {_WIRE_SEGMENT_RE.pattern}'
+            )
+        if cls.name not in _registered_domains():
+            raise TypeError(
+                f'wire-naming contract: {cls.__module__}.{cls.__name__} domain '
+                f'"{cls.name}" is not a registered wire domain — add it to '
+                f"KERNEL_DOMAINS if it is a kernel service, or admit it with "
+                f'register_wire_domain("{cls.name}", owner=...) if not'
+            )
 
     def __new__(cls, *args: Any, **kwargs: Any) -> "CommandService":
         self = super().__new__(cls)

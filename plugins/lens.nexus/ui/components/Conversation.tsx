@@ -1,4 +1,4 @@
-// The conversation surface — thread + session modes (there are no DMs).
+// The conversation surface — thread + session + dm (synthetic DM thread) modes.
 // BOTH modes render the BARE Lens ChatPanel: one header layer (the app-header
 // with the RP-4 dynamic title), identical to every regular chat (Earl's "one
 // contract" + beatrice's one-header DS rule). No nexus-specific header. Thread
@@ -67,6 +67,7 @@ export function makeConversation(ui: NexusUi) {
     const contract = useMemo(
       () =>
         buildNexusChatContract({
+          chatPlane: ui.ctx.chatPlane!,
           mode,
           target,
           operatorName: operator,

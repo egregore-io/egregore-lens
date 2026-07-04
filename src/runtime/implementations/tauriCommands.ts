@@ -391,7 +391,7 @@ export async function getScaffoldState<T = Record<string, unknown>>(
   session_id: string,
   scaffold_key: string,
 ): Promise<ScaffoldStateResult<T>> {
-  return invokeBackend<ScaffoldStateResult<T>>("get_scaffold_state", {
+  return invokeBackend<ScaffoldStateResult<T>>("scaffolds.get_scaffold_state", {
     session_id,
     scaffold_key,
   });

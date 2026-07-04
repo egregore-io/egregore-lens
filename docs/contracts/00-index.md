@@ -1,0 +1,143 @@
+# Lens Contracts — the registry
+
+**This document is the basis for all of Lens's contracts** (Earl's mandate,
+egregore-lens-contgracts, 2026-07-05). The operator and every lead OPERATE on
+the assumption that main behaves according to the contracts listed here.
+
+**THE PRIME LAW (Earl, 2026-07-05):** extensions NEVER touch core code and
+must operate independently. An extension may manipulate core behavior ONLY
+through its own declared contracts (manifest contributions + the ctx door +
+registered renderers/seats). The inverse binds core equally: core code never
+names a specific extension — it exposes contract seats extensions fill.
+Both directions are enforced, not conventional:
+- extension→core: the plugin gate (declared↔bound, capability-gated ctx,
+  auto-namespaced backend) + `npm run check:ui-architecture` import-boundary
+  audit (currently failing = open violations; fixing + promoting it to a
+  hard gate is row E3/L8 work).
+- core→extension: no extension id, render kind, or behavior branch in
+  `src/` outside registries (the #33 `channel_message` precedent: found in
+  core, evicted to `plugins/lens.nexus/`).
+- failure isolation: an extension failure is ISOLATED and LOUD — it can
+  never take the kernel or a sibling down (per-plugin failure isolation,
+  plugin-system plan).
+- door symmetry: core honors the same doors it imposes on extensions —
+  `docs/contracts/door-symmetry.md` (L8, ratified).
+Every contract row below is subordinate to this law.
+
+**Operating rules:**
+1. Any observed behavior that violates a listed contract is a BUG, filed
+   against the contract row — never "just how it works".
+2. Any commit that lands, changes, or implements a contract **updates this
+   index in the SAME commit**. A stale index is itself a contract violation.
+3. New load-bearing seams get a contract BEFORE they ship (definition first;
+   gate per the plugin-system plan's enforcement law: at registration,
+   fail-safe, never at render).
+4. Curators: liv (surface plane + gate) and cara (backend/sidecar/manifest
+   planes + port line). Cross-review: cara ratifies L-rows, liv ratifies
+   C-rows. Parent plan: `internal/plans/lens-plugin-system.md` (kernel bet,
+   six gate invariants, waves). Evidence tracker:
+   `internal/trackers/missing-contracts-hunt.md`.
+
+
+**Prod-readiness burn-down:** `PROD-READINESS.md` (same dir) — the
+distance-to-all-🟩 view, same maintenance law.
+
+**Status legend:**
+🟩 ENFORCED on main (definition + gate/tests live) ·
+🟦 DEFINED (spec ratified; gate pending — the definition is still binding:
+violations are bugs) · 🟠 IN BUILD · 🔴 SPEC IN PROGRESS
+
+Reference implementation of the pattern: the **header contract**
+(spec → cross-review → ratify → build → conformance tests + pixel gate).
+
+## Enforced on main 🟩
+
+| Contract | Definition | Enforcement (code + tests) |
+|---|---|---|
+| Header seating/title/side-strip | `internal/design/header-contract.md` (I1–I8) | `buildHeaderContract.ts` + tests; both-door gate `assertHeaderRightControlsMainSurface` |
+| Chrome geometry (insets/widths) | code-as-spec | `buildChromeContract.ts` |
+| Rail region/nesting/placement | superpowers specs 2026-06-23 | `buildRailContract` / `buildRailNestingContract` / `buildRailPlacementContract` + tests |
+| Region claims (exclusive/shared) | tiling protocol | `SurfaceRegionClaim` + conformance gates |
+| Region exits | plan §escapability | `assertWorkbenchViewHasExit` (registration hard-error) |
+| headerInset resolve-from-source | superpowers 2026-06-22 | `assertSurfaceDeclaresHeaderInset` |
+| Window placement/composition | superpowers 2026-06-23 | `buildWindowPlacementContract` / `buildWindowCompositionContract` + tests |
+| Takeover rail + Back-to-chat suppression | presentation:chat | invariant tests (instance + contribution paths) |
+| Detachable surfaces | contribution flag | gate-checked |
+| View slot locks | views protocol | `viewSlotPolicies` + header I4 |
+| ViewRef address space + restorableParams | `viewRef.ts` (typed, fail-closed) | type-level + `restorableParams.ts` tests |
+| Nav head invariant | record-at-navigation | `navHeadInvariant` (DEV assert, test-mode throw) |
+| ChatContract | `buildChatContract` | contract type + adapter tests |
+| Titlebar chip | `docs/contracts/titlebar-chip.md` (I1–I7) | `buildTitlebarContract.ts` + tests; `TitleBar` consumes `TitlebarContract` only |
+| Footer/status-bar seating | `docs/contracts/footer-seating.md` (I1–I8) | `buildFooterStatusContract.ts` + tests; `ChatPanel` consumes `FooterStatusContract`, no arbitrary footer slots |
+| Session lifecycle (reserve/rewind/fork) | `docs/contracts/session-lifecycle.md` (I1–I9) | `session_admin.py` lifecycle records + `test_sessions.py`; FE in-flight guard preservation tests |
+| Rail composition/order | `docs/contracts/rail-composition.md` (I1–I5) | `buildRailComposition.ts` + tests; `ProjectsRail` renders standard bands from the composition record |
+| Presentation (conversation/thread) | workbench contracts types | typed + invariant tests |
+| Row-renderer registration | #33 registry | `registerChatRowRenderer` + declared↔bound gate |
+| Plugin manifest schema | `internal/design/plugin-contracts-v1.md` | generated shared schema, extra=forbid BOTH sides (P1-6/P1-9) |
+| Plugin activation cross-check | plugin gate | per-plugin fail-loud, declared↔bound both directions |
+| Sidecar lifecycle state machine | contract §4 | `sidecar.py` supervisor (single-instance adoption: 🟠 see below) |
+| Projection/stream schema | `pact.projection.v1` / `pact.stream.v1` | versioned + engine-pinned (piper's lane) |
+| Tiling / slot locks / regionClaim (was L4) | tiling protocol + views | FLIPPED 🟢 by liv's enforcement audit 2026-07-05 (`/home/user/Projects/egregore-lens/internal/msg/liv/contract-enforcement-audit.md` row 7): typed source `src/ui/workbench/protocol/tiling.ts` + registry/resolver + gates `conformanceGate.ts:84`, `layoutReducer.ts:397`, `viewSlotLocks.ts:65` + tests |
+
+## The pipeline — every contract, owner, stage (interlinked)
+
+| Row | Contract | Spec (click) | Spec author | Build owner | Stage | Detail |
+|---|---|---|---|---|---|---|
+| H0 | Header seating/title/side-strip | [header-seating.md](./header-seating.md) | cara | beatrice | 🟩 DONE | 🟩 ENFORCED — `buildHeaderContract` + both-door gate + I-tests; pixel-identical live gate. The reference implementation. |
+| C1 | SurfaceInstance rehydration/backfill | [surface-rehydration.md](./surface-rehydration.md) | percy | percy | 🟩 DONE | 🟩 ENFORCED — mutation-probed: unpoliced field fails tsc naming itself |
+| C2 | Silent-failure surfacing | [failure-surfacing.md](./failure-surfacing.md) | ellie | percy gate | 🟩 ENFORCED | `/home/user/Projects/egregore-lens/src/stores/userActions/failureSurfacingContract.ts` + catch-site audit |
+| C3 | Chat row-renderer registry / height boundary | [chat-row-renderer-registry.md](./chat-row-renderer-registry.md) | cara | percy gate | 🟩 ENFORCED | `/home/user/Projects/egregore-lens/src/ui/features/chat/rendering/chatRenderRegistry.ts` + plugin fallback/height/prime-law gate |
+| C4 | Wire command naming `<domain>.*` | [wire-naming.md](./wire-naming.md) | liv (cara countersign) | liv | 🟩 ENFORCED | registration door (command.py KERNEL_DOMAINS + register_wire_domain) · plugin-namespace door (host.py assert_plugin_namespace) · ts transport `WireCommandId` template type + runtime guard · 2 bare calls canonicalized |
+| C5 | Design-token binding | [design-token-binding.md](./design-token-binding.md) | ellie | percy gate | 🟩 ENFORCED | `/home/user/Projects/egregore-lens/src/ui/design/tokens/designTokenRegistry.ts` + style audit in CI |
+| C6 | Gateway/sidecar resolution | [gateway-resolution.md](./gateway-resolution.md) | cara | cara | 🟩 DONE | 🟩 ENFORCED — merged + liv kill-test (real SIGKILL, dead-pid skip, zero-restart re-resolution). Reference pattern for discovered services. |
+| C8 | SurfaceOpenInput smuggling audit | [surface-open-input.md](./surface-open-input.md) | cara | percy gate | 🟩 ENFORCED | `/home/user/Projects/egregore-lens/src/ui/workbench/protocol/surfaceOpenInputContract.ts` + openSurface door |
+| C9 | Extension→pane adapter completeness | [extension-pane-adapter.md](./extension-pane-adapter.md) | percy | percy | 🟩 DONE | 🟩 ENFORCED — exhaustive key policy live |
+| C10 | Session lanes = plain 1:1 chat | [session-lane-purity.md](./session-lane-purity.md) | cara | cara | 🟩 ENFORCED | DEV hard-error in `buildChatContract` via `src/ui/workbench/contracts/chatLanePurity.ts` (exhaustive built-in-kind record); gates `chatLanePurity.test.ts` I1–I3 |
+| C11 | Composer attachment core | [composer-attachments.md](./composer-attachments.md) | ellie | percy gate | 🟩 ENFORCED | `/home/user/Projects/egregore-lens/src/ui/features/chat/composer/composerAttachmentContract.ts` + composer surface audit |
+| C12 | Wire snapshot fixture schema | [wire-snapshot-fixture.md](./wire-snapshot-fixture.md) | percy | percy | 🟩 DONE | 🟩 ENFORCED — identity hard-required, fixture validated at boot |
+| L1 | Titlebar chip identity | [titlebar-chip.md](./titlebar-chip.md) | beatrice | beatrice | 🟩 DONE | 🟩 ENFORCED — `buildTitlebarContract` + prop-shape gate; pixel-identical (fa68367) |
+| L2 | Navigation door (main-view provenance) | [navigation-door.md](./navigation-door.md) | oscar | percy | 🟩 ENFORCED | 🟩 ENFORCED — branded `NavProvenance` in `/home/user/Projects/egregore-lens/src/ui/workbench/contracts/conformanceGate.ts`; main-region `layout.openSurface` door + bypass/roundtrip tests |
+| L3 | Footer/status seating | [footer-seating.md](./footer-seating.md) | beatrice | beatrice | 🟩 DONE | 🟩 ENFORCED — buildFooterStatusContract + FooterStatusBar; ChatPanel raw slots removed (I1/I8); no port reads in footer render (I2); pixel-identical live gate |
+| L5 | Session lifecycle (reserve/rewind/fork) | [session-lifecycle.md](./session-lifecycle.md) | wren | beatrice | 🟩 DONE | 🟩 ENFORCED — I4/I5 target resolver live; lifecycle door gates I1-I3/I6-I9 enforced in session admin + FE guard preservation tests |
+| L6 | Rail composition/order | [rail-composition.md](./rail-composition.md) | cara | beatrice | 🟩 DONE | 🟩 ENFORCED — `buildRailComposition` + ProjectsRail standard/takeover band-order gates |
+| L7 | Overlay/toast host authority | [overlay-host.md](./overlay-host.md) | oscar | oscar | 🟠 IN BUILD | 🟠 gate in build (oscar, active WIP) — single-mount authority, hard reject |
+| L8 | Native↔plugin door symmetry | [door-symmetry.md](./door-symmetry.md) | oscar | oscar (after L7) | 🟦 QUEUED | 🟦 gate queued behind L7 — ctx.nav declared-id gate + check:ui-architecture promotion |
+
+| — | Tiling/claims (L4) | code-as-spec — `src/ui/workbench/protocol/tiling.ts` + `conformanceGate.ts` | — | — | 🟩 DONE | flipped on audit evidence |
+
+Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:ci` runs the full compound, see PROD-READINESS.md) · prime-law ratchet burn-down — ✅ EMPTY (percy, 5 gated batches 2026-07-05: 17 ui-arch + 6 runtime-boundary entries and ledger baseline 8 → all zero; new violations hard-fail) · RB3 detector-gap widening — ✅ DONE (percy: `@/runtime/transports/*` imports now hard-fail outside the runtime layer, `nativeListen` in the raw-helper set, all 3 blind-spot occupants rerouted through runtime facades) · style-audit→CI (rides C5).
+
+## Update log
+
+- 2026-07-05 — index created (cara); definitions push mobilized, both lanes.
+- 2026-07-05 — L4 tiling/claims FLIPPED to enforced (liv's audit, row 7);
+  removed from the definitions push.
+- 2026-07-04 — L5 session lifecycle DRAFT added (wren): reserve/resolve/rewind
+  states, target provenance, and half-created fork failure invariant.
+- 2026-07-04 — L5 build started (wren): native PACT target resolver implements
+  I4/I5 via `pact.rewind_targets.v1` feature-detect + trace fallback.
+- 2026-07-05 — L5 lifecycle door gates enforced (beatrice): explicit parent +
+  in-flight backend gates, lifecycle metadata for reserve/materialize/fail, fork
+  runtime-record validation, and FE in-flight guard preservation tests.
+- 2026-07-05 — L6 rail composition enforced (beatrice): ordered
+  `buildRailComposition` record, ProjectsRail standard/takeover band seating,
+  and bounded inline-section placement gates.
+- 2026-07-04 — L2 navigation door enforced (percy): branded `NavProvenance`,
+  closed exemption constants, main-region materialization gate, and
+  Action Board / Project Wiki bypasses routed through canonical navigation.
+- 2026-07-05 — C4 wire-naming RATIFIED (first of the push): spec at
+  `/home/user/Projects/egregore-lens/docs/contracts/wire-naming.md`.
+- 2026-07-05 — C1/C9/C12 DRAFT definitions posted by percy at
+  `/home/user/Projects/egregore-lens/docs/contracts/surface-rehydration.md`,
+  `/home/user/Projects/egregore-lens/docs/contracts/extension-pane-adapter.md`,
+  and `/home/user/Projects/egregore-lens/docs/contracts/wire-snapshot-fixture.md`.
+- 2026-07-05 — C12 tightened per cara: `/home/user/Projects/egregore-lens/docs/contracts/wire-snapshot-fixture.md`
+  now requires `identity` in every fixture and forbids consumer fallback shims.
+- 2026-07-04 — C1 gate enforced by `/home/user/Projects/egregore-lens/src/stores/workbench/layout/surfaceRehydrationSchema.ts`
+  and `/home/user/Projects/egregore-lens/src/stores/workbench/layout/__tests__/layoutPersistence.test.ts`.
+- 2026-07-04 — C9 gate enforced by `/home/user/Projects/egregore-lens/src/stores/extensions/extensionPaneAdapterContract.ts`
+  and `/home/user/Projects/egregore-lens/src/stores/extensions/extensionPaneContributions.test.tsx`.
+- 2026-07-04 — C12 gate enforced by `/home/user/Projects/egregore-lens/src/testing/wire/wireSnapshotSchema.ts`,
+  `/home/user/Projects/egregore-lens/src/testing/wire/wireSnapshot.schema.json`,
+  `/home/user/Projects/egregore-lens/src/testing/wire/snapshot.test.ts`,
+  and `/home/user/Projects/egregore-lens/scripts/nexus-wire-snapshot.mjs`.

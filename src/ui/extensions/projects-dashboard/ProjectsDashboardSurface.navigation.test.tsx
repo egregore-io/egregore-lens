@@ -17,19 +17,6 @@ const {
   storageState: new Map<string, unknown>(),
 }));
 
-vi.mock("@/stores/workbench/navigation/NavigationProvider", () => ({
-  useNavigation: () => ({
-    to: mockTo,
-    record: vi.fn(),
-    back: vi.fn(),
-    forward: vi.fn(),
-    reconcile: vi.fn(),
-    canGoBack: false,
-    canGoForward: false,
-    marketplaceNav: { activePage: null, canGoBack: false, canGoForward: false },
-  }),
-}));
-
 vi.mock("@/runtime", () => ({
   useLensRuntime: () => ({
     projects: {
@@ -107,8 +94,17 @@ vi.mock("@/ui/extensions/host", async () => {
     readProjectDashboardLayout: vi.fn(async () => ({ content: null, path: "" })),
     requestFleetChatWindow: vi.fn(async () => null),
     updateProject: vi.fn(async () => null),
+    useNavigation: () => ({
+      to: mockTo,
+      record: vi.fn(),
+      back: vi.fn(),
+      forward: vi.fn(),
+      reconcile: vi.fn(),
+      canGoBack: false,
+      canGoForward: false,
+      marketplaceNav: { activePage: null, canGoBack: false, canGoForward: false },
+    }),
     useOpenExtensionSurface: () => vi.fn(),
-    useOpenWorkbenchChat: () => vi.fn(),
     writeProjectDashboardLayout: vi.fn(async () => null),
   };
 });

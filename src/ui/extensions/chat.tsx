@@ -10,6 +10,7 @@ import {
 } from "@/ui/design/primitives";
 import type { ExtensionAssistantMessage } from "@/ports";
 import type { ChatContract } from "@/ui/workbench/contracts";
+import { surfaceUserActionError } from "@/ui/extensions/host";
 
 export interface ExtensionAssistantComposerProps {
   chat?: ChatContract | null;
@@ -54,15 +55,23 @@ export function ExtensionAssistantComposer({
   const submit = async () => {
     const text = draft.trim();
     if (!text || resolvedDisabled) return;
-    setDraft("");
-    if (onSubmit) {
-      await onSubmit(text);
-      return;
+    try {
+      if (onSubmit) {
+        await onSubmit(text);
+      } else {
+        await chat?.core.composer.submit({
+          mode: chat.core.composer.mode,
+          text,
+        });
+      }
+      setDraft("");
+    } catch (submitError) {
+      surfaceUserActionError(submitError, {
+        action: "extension.composer.submit",
+        area: "extension-assistant",
+        message: "Could not send assistant prompt.",
+      });
     }
-    await chat?.core.composer.submit({
-      mode: chat.core.composer.mode,
-      text,
-    });
   };
 
   return (

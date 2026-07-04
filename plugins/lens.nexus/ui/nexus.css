@@ -424,6 +424,49 @@
    payloads only, and the msg cell here holds rich markdown. */
 .nx-signal-body .lens-tool-envelope-msg { white-space: normal; }
 
+/* Harness-mark avatars (Earl's wire crit): the mark sits dimmed behind a
+ * MUTED first letter — "just enough to be seen". Tint per harness; humans and
+ * unknown harnesses carry the letter alone on the neutral ground. */
+.nx-channel-avatar-mark {
+  position: relative;
+  background: var(--lens-bg-hover, #1c1c1c);
+  border: 1px solid var(--lens-border-subtle, rgba(255,255,255,0.08));
+}
+.nx-channel-avatar-mark .nx-logo {
+  position: absolute;
+  width: 22px;
+  height: 22px;
+  opacity: 0.38;
+}
+.nx-channel-avatar-letter {
+  position: relative;
+  z-index: 1;
+  font-family: var(--lens-font-mono, ui-monospace, monospace);
+  font-size: calc(var(--lens-text-xs, 14px) * 0.95);
+  font-weight: 600;
+  color: rgba(226, 226, 232, 0.55);
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.5);
+}
+.nx-channel-avatar-mark[data-harness="claude"] {
+  background: rgba(217, 119, 87, 0.14);
+  border-color: rgba(217, 119, 87, 0.32);
+}
+.nx-channel-avatar-mark[data-harness="codex"] {
+  background: #1f1f24;
+  border-color: rgba(255, 255, 255, 0.12);
+}
+.nx-channel-avatar-mark[data-harness="opencode"] {
+  background: rgba(241, 236, 236, 0.09);
+  border-color: rgba(241, 236, 236, 0.2);
+}
+.nx-channel-avatar-mark[data-harness="egregore"] {
+  background: rgba(45, 212, 191, 0.1);
+  border-color: rgba(45, 212, 191, 0.28);
+}
+.nx-channel-avatar-mark[data-harness="human"] {
+  background: var(--lens-bg-hover, #26262c);
+}
+
 /* Keyboard focus — muted white halo (DESIGN focus-halo), never a saturated ring. */
 .nx-person-row:focus-visible,
 .nx-search-btn:focus-visible,
@@ -437,3 +480,14 @@
   .nx-person-row, .nx-person-check, .nx-search-btn, .nx-input,
   .nx-modal-panel button.nx-btn { transition: none !important; }
 }
+
+/* -- channel intro hero (#39) ------------------------------------------------ */
+.nx-channel-intro { display: flex; flex-direction: column; gap: 10px; padding: 26px 4px 22px; }
+.nx-channel-intro-glyph {
+  width: 56px; height: 56px; border-radius: var(--lens-radius-lg, 12px);
+  background: var(--lens-bg-hover, rgba(255,255,255,0.06));
+  display: flex; align-items: center; justify-content: center;
+  font-size: 26px; font-weight: 600; color: var(--lens-text-primary, #e8e8ec);
+}
+.nx-channel-intro-name { font-size: calc(var(--lens-font-ui-size, 15px) * 1.4); font-weight: 750; color: var(--lens-text-primary, #fff); }
+.nx-channel-intro-sub { font-size: calc(var(--lens-font-ui-size, 15px) * 0.9); color: var(--lens-text-muted, #9a9aa3); max-width: 46rem; line-height: 1.5; }

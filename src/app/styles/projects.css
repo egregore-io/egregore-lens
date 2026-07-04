@@ -251,6 +251,7 @@
     border-color: var(--lens-border-strong) !important;
     border-radius: var(--lens-radius-xl) !important;
     /* Obsidian Void — modals sit on pure black, not a raised grey (Earl). */
+    /* lens-style-allow: pre-hydration fallback for the registered pure-black modal token. */
     background: var(--lens-bg-primary, #000) !important;
     color: var(--lens-text-secondary);
     box-shadow:

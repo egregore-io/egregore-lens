@@ -1,6 +1,10 @@
 import "./rendering.css";
 
-import type { ChatRenderKind, ChatXmlKind } from "@/lib/types";
+import type {
+  BuiltInChatRenderKind,
+  ChatRenderKind,
+  ChatXmlKind,
+} from "@/lib/types";
 import { UnknownXmlTurn } from "./toolRenderers";
 import {
   OverseerIngressXmlTurn,
@@ -23,6 +27,22 @@ import type {
 
 const registeredRenderers = new Map<string, SpecialChatRowRenderer>();
 
+export const BUILT_IN_CHAT_RENDER_KIND_SET = {
+  assistant_message: true,
+  internal_thought: true,
+  notification: true,
+  peer_ingress: true,
+  peer_thought: true,
+  provider_reasoning: true,
+  provider_reasoning_opaque: true,
+  tool_request: true,
+  tool_response: true,
+  tool_summary: true,
+  unknown_xml: true,
+  user_message: true,
+  worker_context_copy: true,
+} satisfies Record<BuiltInChatRenderKind, true>;
+
 const XML_ROUTES: Array<[RegExp, ChatXmlKind]> = [
   [/<introspective-thoughts?(?:\s[^>]*)?>/i, "introspective_thoughts"],
   [/<internal_thoughts?(?:\s[^>]*)?>/i, "internal_thoughts"],
@@ -36,12 +56,23 @@ export function registerChatRowRenderer(
   kind: string,
   Component: SpecialChatRowRenderer,
 ): () => void {
+  if (isBuiltInChatRenderKind(kind)) {
+    throw new Error(
+      `Chat render kind "${kind}" is built-in and cannot be registered by a plugin.`,
+    );
+  }
   registeredRenderers.set(kind, Component);
   return () => {
     if (registeredRenderers.get(kind) === Component) {
       registeredRenderers.delete(kind);
     }
   };
+}
+
+export function isBuiltInChatRenderKind(
+  kind: string,
+): kind is BuiltInChatRenderKind {
+  return Object.hasOwn(BUILT_IN_CHAT_RENDER_KIND_SET, kind);
 }
 
 export function resolveChatRenderRoute(
@@ -104,6 +135,13 @@ export function detectChatXmlKind(content: string): ChatXmlKind {
 
 export function isSpecialChatRenderKind(renderKind: ChatRenderKind): boolean {
   return (
+    isSpecialBuiltInChatRenderKind(renderKind) ||
+    registeredRenderers.has(renderKind)
+  );
+}
+
+function isSpecialBuiltInChatRenderKind(renderKind: ChatRenderKind): boolean {
+  return (
     renderKind === "worker_context_copy" ||
     renderKind === "peer_ingress" ||
     renderKind === "peer_thought" ||
@@ -111,8 +149,7 @@ export function isSpecialChatRenderKind(renderKind: ChatRenderKind): boolean {
     renderKind === "provider_reasoning" ||
     renderKind === "provider_reasoning_opaque" ||
     renderKind === "notification" ||
-    renderKind === "unknown_xml" ||
-    registeredRenderers.has(renderKind)
+    renderKind === "unknown_xml"
   );
 }
 

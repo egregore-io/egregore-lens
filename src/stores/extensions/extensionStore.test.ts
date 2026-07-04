@@ -139,7 +139,7 @@ describe("buildExtensionSurfaceOpenInput — exclusive surfaces", () => {
     });
 
     expect(input).not.toBeNull();
-    expect(input?.regionClaim).toBeUndefined();
+    expect(input?.regionClaim).toBe("shared");
     expect(input?.exit).toBeUndefined();
   });
 

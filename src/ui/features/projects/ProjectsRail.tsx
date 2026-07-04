@@ -1,16 +1,22 @@
-import { listInlineRailSections } from "./projectRailSlots";
+import {
+  listInlineRailSections,
+  type ProjectRailSurfaceEntry,
+} from "./projectRailSlots";
 import { Button, Separator } from "@/ui/design/primitives";
 import { Settings } from "lucide-react";
 import { PromptDialog } from "@/ui/design/patterns";
 import { useLayoutPort } from "@/stores/workbench/layout";
 import {
+  buildRailComposition,
   resolveRegionExit,
+  type RailBand,
   type RegionExitPorts,
 } from "@/ui/workbench/contracts";
 import { requestWorkbenchViewDeactivation } from "@/ui/workbench/routing";
 import { getExtensionSurface } from "@/stores/extensions";
 import type { SurfaceInstance } from "@/ui/workbench/protocol/tiling";
 import { ProjectsRailSections } from "./rail/ProjectsRailSections";
+import type { ProjectsRailSectionBandKind } from "./rail/ProjectsRailSections";
 import { useProjectsRailModel } from "./rail/useProjectsRailModel";
 import {
   AgentsNavGroup,
@@ -27,6 +33,7 @@ type RailExitLayoutPort = Pick<
   LayoutPort,
   "state" | "closeSurface" | "openSurface" | "replaceRegionSurface"
 >;
+type InlineRailSectionEntry = ReturnType<typeof listInlineRailSections>[number];
 
 /** Returns true when the base rail nav (New chat, Extensions, Agents) should
  *  be visible — i.e. when neither a rail slot nor a project scope is active. */
@@ -102,40 +109,68 @@ export function ProjectsRail({
   const ActiveRailRender = rail.activeRailRender;
   const inlineRailSections = listInlineRailSections();
   const railExitAction = resolveRailExitAction(railContract, layout);
+  const surfaceIds = uniqueStrings(
+    (rail.surfaces.length > 0
+      ? rail.surfaces
+      : [...rail.pinnedSurfaces, ...rail.groupedSurfaces]
+    ).map((surface) => surface.id),
+  );
+  const composition = buildRailComposition({
+    activeProjectId: rail.activeProjectRailScope?.project.id ?? null,
+    activeRailSlotId: rail.activeRailSlot?.id ?? null,
+    inlineSectionIds: inlineRailSections.map(inlineRailSectionId),
+    pinnedSurfaceIds: rail.pinnedSurfaces.map((surface) => surface.id),
+    surfaceIds,
+  });
+  const pinnedSurfaceById = new Map(
+    rail.pinnedSurfaces.map((surface) => [surface.id, surface]),
+  );
+  const groupedSurfaceById = new Map(
+    rail.groupedSurfaces.map((surface) => [surface.id, surface]),
+  );
+  const inlineSectionById = new Map(
+    inlineRailSections.map((entry) => [inlineRailSectionId(entry), entry]),
+  );
 
-  return (
-    <div className="lens-projects-rail lens-rail-root">
-      {/* New chat is always one click away regardless of rail state. */}
-      {!shouldShowBaseRailNav(rail.activeRailSlot, rail.activeProjectRailScope) && (
-        <div className="lens-rail-nav u-shrink-0 lens-rail-persistent-new-chat">
-          <PrimaryRailNav
-            ready={rail.ready}
-            onNewChat={() => rail.startNewChat(null)}
-            onSearch={rail.openSessionSearch}
-            onExit={railExitAction}
-          />
-        </div>
-      )}
+  const renderPrimaryNavBand = (persistent = false) => (
+    <div
+      key="primary-nav"
+      className={
+        persistent
+          ? "lens-rail-nav u-shrink-0 lens-rail-persistent-new-chat"
+          : undefined
+      }
+      data-rail-band="primary-nav"
+    >
+      <PrimaryRailNav
+        ready={rail.ready}
+        onNewChat={() => rail.startNewChat(null)}
+        onSearch={rail.openSessionSearch}
+        onExit={railExitAction}
+      />
+    </div>
+  );
 
-      {/* Inside a project the rail morphs: the scoped sections own the column
-          (prototype keeps just the home affordance + project sections). */}
-      {shouldShowBaseRailNav(rail.activeRailSlot, rail.activeProjectRailScope) && (
-        <>
-          <div className="lens-rail-nav u-shrink-0">
-            <PrimaryRailNav
-              ready={rail.ready}
-              onNewChat={() => rail.startNewChat(null)}
-              onSearch={rail.openSessionSearch}
-              onExit={railExitAction}
-            />
+  const renderNavBand = (band: RailBand) => {
+    switch (band.kind) {
+      case "primary-nav":
+        return renderPrimaryNavBand();
+      case "pinned-surfaces":
+        return (
+          <div key={band.kind} data-rail-band={band.kind}>
             <PinnedSurfacesNav
-              surfaces={rail.pinnedSurfaces}
+              surfaces={surfacesForIds(band.surfaceIds, pinnedSurfaceById)}
               activeSurfaceKey={rail.activeSurfaceKey}
               onOpenSurface={(ownerId, surfaceId) =>
                 rail.openRailSurface(ownerId, surfaceId)
               }
               onTogglePin={rail.toggleExtensionPin}
             />
+          </div>
+        );
+      case "extensions-group":
+        return (
+          <div key={band.kind} data-rail-band={band.kind}>
             <div className="lens-rail-divider" />
             <ContributedSurfacesNavGroup
               groupLabel="Extensions"
@@ -145,7 +180,7 @@ export function ProjectsRail({
                 Boolean(rail.activeRailSlot)
               }
               activeSurfaceKey={rail.activeSurfaceKey}
-              surfaces={rail.groupedSurfaces}
+              surfaces={surfacesForIds(band.surfaceIds, groupedSurfaceById)}
               isPinned={rail.isExtensionPinned}
               onTogglePin={rail.toggleExtensionPin}
               onToggle={() => rail.setContributedSurfacesOpen((value) => !value)}
@@ -154,6 +189,11 @@ export function ProjectsRail({
                 rail.openRailSurface(ownerId, surfaceId);
               }}
             />
+          </div>
+        );
+      case "app-pages-group":
+        return (
+          <div key={band.kind} data-rail-band={band.kind}>
             <div className="lens-rail-divider" />
             <AgentsNavGroup
               open={rail.agentsOpen}
@@ -170,126 +210,175 @@ export function ProjectsRail({
               onOpenScaffolds={() => rail.openAppPane("scaffolds")}
             />
           </div>
+        );
+      default:
+        return null;
+    }
+  };
+
+  const renderInlineRailBand = (band: Extract<RailBand, { kind: "inline-extension-sections" }>) => {
+    const sections = band.sectionIds
+      .map((id) => inlineSectionById.get(id))
+      .filter((entry): entry is InlineRailSectionEntry => Boolean(entry));
+    return (
+      <div key={band.kind} data-rail-band={band.kind}>
+        {/* Inline extension rail sections (e.g. nexus channels + agents) get
+            their OWN bounded region, independent from the project sections
+            below — so a long channel list never shoves the projects/sessions
+            column around. The host bounds the height; the extension owns its
+            internal scroll(s) (nexus scrolls threads + agents separately). */}
+        {sections.length > 0 ? (
+          <div className="lens-rail-inline-region">
+            {sections.map(({ extension, rail: contribution }) => {
+              const SectionRender = contribution.Render;
+              return (
+                <div
+                  key={`inline:${extension.id}:${contribution.id}`}
+                  className="lens-rail-inline-host"
+                  data-rail-inline-section={contribution.id}
+                >
+                  <SectionRender
+                    activePane={null as never}
+                    contribution={contribution}
+                    contract={null as never}
+                    extension={extension}
+                  />
+                </div>
+              );
+            })}
+          </div>
+        ) : null}
+      </div>
+    );
+  };
+
+  const renderProjectsSections = (
+    bands?: readonly ProjectsRailSectionBandKind[],
+  ) => (
+    <ProjectsRailSections
+      activeAncestorIds={rail.activeAncestorIds}
+      bands={bands}
+      deletingSessionIds={rail.deletingSessionIds}
+      generatingNameIds={rail.generatingNameIds}
+      isPinned={rail.isPinned}
+      onAddProjectFolder={rail.handleAddProjectFolder}
+      onAddSessionToProject={rail.handleAddSessionToProject}
+      onArchiveSession={rail.handleSetSessionArchived}
+      onCreateProject={rail.handleOpenCreateProject}
+      onDeleteSession={rail.handleDeleteSession}
+      onGenerateSessionName={rail.handleGenerateSessionName}
+      onMoveSessionToProject={rail.handleMoveSessionToProject}
+      onOpenSession={rail.openSession}
+      onOpenProjectDashboard={(projectId) => {
+        rail.openRailSurface(
+          "lens.projects",
+          "projects-dashboard",
+          projectId ? { projectId } : {},
+          { chrome: "main", slot: "main", title: "Projects" },
+        );
+      }}
+      onRemoveSessionFromProject={rail.handleRemoveSessionFromProject}
+      onRenameSession={rail.handleRenameSession}
+      onStartNewChat={rail.startNewChat}
+      onTogglePin={rail.togglePin}
+      pinnedOpen={rail.pinnedOpen}
+      pinnedSessions={rail.pinnedSessions}
+      projectRailScope={rail.activeProjectRailScope}
+      profileGroups={rail.profileGroups}
+      projectGroups={rail.projectGroups}
+      projectNameById={rail.projectNameById}
+      projects={rail.projects}
+      projectsError={rail.projectsError}
+      projectsOpen={rail.projectsOpen}
+      runningOpen={rail.runningOpen}
+      runningSessions={rail.runningSessions}
+      sessionSectionSessions={rail.sessionSectionSessions}
+      sessionTree={rail.sessionTree}
+      sessionsError={rail.sessionsError}
+      sessionsLoading={rail.sessionsLoading}
+      sessionsOpen={rail.sessionsOpen}
+      setPinnedOpen={rail.setPinnedOpen}
+      setProjectsOpen={rail.setProjectsOpen}
+      setRunningOpen={rail.setRunningOpen}
+      setSessionsOpen={rail.setSessionsOpen}
+      setView={rail.setView}
+      shouldHighlightSession={rail.shouldHighlightSession}
+      view={rail.view}
+    />
+  );
+
+  const renderSettingsFoot = (banded = false) => (
+    <div
+      className="u-shrink-0 u-p-2"
+      {...(banded ? { "data-rail-band": "settings-foot" } : {})}
+    >
+      <Button
+        variant="ghost"
+        size="sm"
+        className="lens-rail-settings"
+        onClick={
+          rail.activeProjectRailScope
+            ? () => {
+                const projectId = rail.activeProjectRailScope!.project.id;
+                rail.openRailSurface(
+                  "lens.projects",
+                  "projects-dashboard",
+                  { projectId, edit: "1" },
+                  { chrome: "main", slot: "main", title: "Projects" },
+                );
+              }
+            : rail.openSettingsPage
+        }
+      >
+        <Settings className="lens-rail-icon" />
+        {rail.activeProjectRailScope ? "Project settings" : "Settings"}
+      </Button>
+    </div>
+  );
+
+  return (
+    <div className="lens-projects-rail lens-rail-root">
+      {composition.mode === "standard" ? (
+        <>
+          <div className="lens-rail-nav u-shrink-0">
+            {composition.bands.map(renderNavBand)}
+          </div>
 
           <Separator />
-
+          {composition.bands.map((band) =>
+            band.kind === "inline-extension-sections"
+              ? renderInlineRailBand(band)
+              : null,
+          )}
+          <Separator />
+          {renderProjectsSections(projectSectionBands(composition.bands))}
+          <Separator />
+          {renderSettingsFoot(true)}
         </>
-      )}
-
-      {rail.activeRailSlot && ActiveRailRender ? (
-        <ActiveRailRender
-          addProjectFolder={rail.addRailProjectFolder}
-          contract={railContract}
-          createProject={rail.handleOpenCreateProject}
-          newChatInProject={rail.startNewRailProjectChat}
-          openSurface={rail.openRailSurface}
-          projects={rail.projects}
-        />
-      ) : (
+      ) : composition.mode === "takeover" ? (
         <>
-          {/* Inline extension rail sections (e.g. nexus channels + agents) get
-              their OWN bounded region, independent from the project sections
-              below — so a long channel list never shoves the projects/sessions
-              column around. The host bounds the height; the extension owns its
-              internal scroll(s) (nexus scrolls threads + agents separately). */}
-          {inlineRailSections.length > 0 ? (
-            <div className="lens-rail-inline-region">
-              {inlineRailSections.map(({ extension, rail: contribution }) => {
-                const SectionRender = contribution.Render;
-                return (
-                  <div
-                    key={`inline:${extension.id}:${contribution.id}`}
-                    className="lens-rail-inline-host"
-                    data-rail-inline-section={contribution.id}
-                  >
-                    <SectionRender
-                      activePane={null as never}
-                      contribution={contribution}
-                      contract={null as never}
-                      extension={extension}
-                    />
-                  </div>
-                );
-              })}
+          {renderPrimaryNavBand(true)}
+          {ActiveRailRender ? (
+            <div data-rail-takeover-slot={composition.slot}>
+              <ActiveRailRender
+                addProjectFolder={rail.addRailProjectFolder}
+                contract={railContract}
+                createProject={rail.handleOpenCreateProject}
+                newChatInProject={rail.startNewRailProjectChat}
+                openSurface={rail.openRailSurface}
+                projects={rail.projects}
+              />
             </div>
           ) : null}
+        </>
+      ) : (
+        <>
+          {renderPrimaryNavBand(true)}
+          {renderProjectsSections()}
           <Separator />
-          <ProjectsRailSections
-          activeAncestorIds={rail.activeAncestorIds}
-          deletingSessionIds={rail.deletingSessionIds}
-          generatingNameIds={rail.generatingNameIds}
-          isPinned={rail.isPinned}
-          onAddProjectFolder={rail.handleAddProjectFolder}
-          onAddSessionToProject={rail.handleAddSessionToProject}
-          onArchiveSession={rail.handleSetSessionArchived}
-          onCreateProject={rail.handleOpenCreateProject}
-          onDeleteSession={rail.handleDeleteSession}
-          onGenerateSessionName={rail.handleGenerateSessionName}
-          onMoveSessionToProject={rail.handleMoveSessionToProject}
-          onOpenSession={rail.openSession}
-          onOpenProjectDashboard={(projectId) => {
-            rail.openRailSurface(
-              "lens.projects",
-              "projects-dashboard",
-              projectId ? { projectId } : {},
-              { chrome: "main", slot: "main", title: "Projects" },
-            );
-          }}
-          onRemoveSessionFromProject={rail.handleRemoveSessionFromProject}
-          onRenameSession={rail.handleRenameSession}
-          onStartNewChat={rail.startNewChat}
-          onTogglePin={rail.togglePin}
-          pinnedOpen={rail.pinnedOpen}
-          pinnedSessions={rail.pinnedSessions}
-          projectRailScope={rail.activeProjectRailScope}
-          profileGroups={rail.profileGroups}
-          projectGroups={rail.projectGroups}
-          projectNameById={rail.projectNameById}
-          projects={rail.projects}
-          projectsError={rail.projectsError}
-          projectsOpen={rail.projectsOpen}
-          runningOpen={rail.runningOpen}
-          runningSessions={rail.runningSessions}
-          sessionSectionSessions={rail.sessionSectionSessions}
-          sessionTree={rail.sessionTree}
-          sessionsError={rail.sessionsError}
-          sessionsLoading={rail.sessionsLoading}
-          sessionsOpen={rail.sessionsOpen}
-          setPinnedOpen={rail.setPinnedOpen}
-          setProjectsOpen={rail.setProjectsOpen}
-          setRunningOpen={rail.setRunningOpen}
-          setSessionsOpen={rail.setSessionsOpen}
-          setView={rail.setView}
-          shouldHighlightSession={rail.shouldHighlightSession}
-          view={rail.view}
-        />
+          {renderSettingsFoot()}
         </>
       )}
-
-      <Separator />
-      <div className="u-shrink-0 u-p-2">
-        <Button
-          variant="ghost"
-          size="sm"
-          className="lens-rail-settings"
-          onClick={
-            rail.activeProjectRailScope
-              ? () => {
-                  const projectId = rail.activeProjectRailScope!.project.id;
-                  rail.openRailSurface(
-                    "lens.projects",
-                    "projects-dashboard",
-                    { projectId, edit: "1" },
-                    { chrome: "main", slot: "main", title: "Projects" },
-                  );
-                }
-              : rail.openSettingsPage
-          }
-        >
-          <Settings className="lens-rail-icon" />
-          {rail.activeProjectRailScope ? "Project settings" : "Settings"}
-        </Button>
-      </div>
       <PromptDialog
         open={rail.sessionPrompt !== null}
         title={
@@ -319,4 +408,35 @@ export function ProjectsRail({
       />
     </div>
   );
+}
+
+function inlineRailSectionId({ extension, rail }: InlineRailSectionEntry): string {
+  return `${extension.id}:${rail.id}`;
+}
+
+function projectSectionBands(
+  bands: readonly RailBand[],
+): ProjectsRailSectionBandKind[] {
+  return bands
+    .map((band) => band.kind)
+    .filter(
+      (kind): kind is ProjectsRailSectionBandKind =>
+        kind === "running-sessions" ||
+        kind === "pinned-sessions" ||
+        kind === "projects" ||
+        kind === "sessions",
+    );
+}
+
+function surfacesForIds(
+  ids: readonly string[],
+  surfacesById: ReadonlyMap<string, ProjectRailSurfaceEntry>,
+): ProjectRailSurfaceEntry[] {
+  return ids
+    .map((id) => surfacesById.get(id))
+    .filter((surface): surface is ProjectRailSurfaceEntry => Boolean(surface));
+}
+
+function uniqueStrings(values: readonly string[]): string[] {
+  return [...new Set(values)];
 }

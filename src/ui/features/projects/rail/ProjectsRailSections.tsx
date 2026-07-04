@@ -16,14 +16,28 @@ import { ProjectGroup, SessionGroup } from "./projectGroups";
 import { RunningCount, SectionHeader, SessionViewToggle } from "./sectionChrome";
 import { SessionRow, SessionTreeList } from "./sessionTree";
 import { useProjectProfileNavigation } from "../projectProfileNavigation";
+import type { RailBandKind } from "@/ui/workbench/contracts";
 
 type ProjectSessionGroup = {
   project: ProjectMeta;
   sessions: SessionMeta[];
 };
 
+export type ProjectsRailSectionBandKind = Extract<
+  RailBandKind,
+  "running-sessions" | "pinned-sessions" | "projects" | "sessions"
+>;
+
+export const PROJECTS_RAIL_SECTION_BANDS: readonly ProjectsRailSectionBandKind[] = [
+  "running-sessions",
+  "pinned-sessions",
+  "projects",
+  "sessions",
+];
+
 type ProjectsRailSectionsProps = {
   activeAncestorIds: Set<string>;
+  bands?: readonly ProjectsRailSectionBandKind[];
   deletingSessionIds: Set<string>;
   generatingNameIds: Set<string>;
   isPinned: (sessionId: string) => boolean;
@@ -70,6 +84,7 @@ type ProjectsRailSectionsProps = {
 
 export function ProjectsRailSections({
   activeAncestorIds,
+  bands = PROJECTS_RAIL_SECTION_BANDS,
   deletingSessionIds,
   generatingNameIds,
   isPinned,
@@ -110,6 +125,8 @@ export function ProjectsRailSections({
   shouldHighlightSession,
   view,
 }: ProjectsRailSectionsProps) {
+  const bandSet = new Set(bands);
+
   if (projectRailScope) {
     return (
       <ProjectScopedRail
@@ -144,160 +161,251 @@ export function ProjectsRailSections({
     // (Projects/Sessions) never buries the others — Running/Pinned stay in view
     // (Earl). Two-level: section scroll first, outer scroll for the rest.
     <ScrollArea className="lens-rail-sections u-min-h-0 u-flex-1" viewportClassName="u-min-h-0">
-      <SectionHeader
-        label="Running sessions"
-        open={runningOpen}
-        onToggle={() => setRunningOpen(!runningOpen)}
-        right={<RunningCount count={runningSessions.length} />}
-      />
-      {runningOpen && (
-        <div className="lens-rail-section-body u-stack">
-          {runningSessions.length === 0 ? (
-            <div className="lens-rail-meta lens-rail-note lens-rail-muted">
-              No running sessions.
-            </div>
-          ) : (
-            runningSessions.map((session) => (
-              <SessionRow
-                key={session.id}
-                session={session}
-                pinned={isPinned(session.id)}
-                running
-                highlightActive={shouldHighlightSession(session, "running")}
-                projectName={
-                  session.project_id
-                    ? projectNameById.get(session.project_id)
-                    : undefined
-                }
-                onTogglePin={() => onTogglePin(session.id)}
-                onRename={() => onRenameSession(session)}
-                projectOptions={projects}
-                onAddToProject={() => onAddSessionToProject(session)}
-                onMoveToProject={(project) =>
-                  onMoveSessionToProject(session, project)
-                }
-                onRemoveFromProject={
-                  session.project_id
-                    ? () => onRemoveSessionFromProject(session)
-                    : undefined
-                }
-                onGenerateName={() => onGenerateSessionName(session)}
-                generatingName={generatingNameIds.has(session.id)}
-                onArchive={() => onArchiveSession(session, true)}
-                onDelete={() => onDeleteSession(session)}
-                deleting={deletingSessionIds.has(session.id)}
-                onOpen={() => onOpenSession(session.id)}
-              />
-            ))
-          )}
-        </div>
-      )}
-
-      <SectionHeader
-        label="Pinned"
-        open={pinnedOpen}
-        onToggle={() => setPinnedOpen(!pinnedOpen)}
-      />
-      {pinnedOpen && (
-        <div className="lens-rail-section-body u-stack">
-          {pinnedSessions.length === 0 ? (
-            <div className="lens-rail-meta lens-rail-note lens-rail-muted">
-              Nothing pinned. Hover a session to pin it.
-            </div>
-          ) : (
-            pinnedSessions.map((session) => (
-              <SessionRow
-                key={session.id}
-                session={session}
-                pinned
-                highlightActive={shouldHighlightSession(session, "pinned")}
-                projectName={
-                  session.project_id
-                    ? projectNameById.get(session.project_id)
-                    : undefined
-                }
-                onTogglePin={() => onTogglePin(session.id)}
-                onRename={() => onRenameSession(session)}
-                projectOptions={projects}
-                onAddToProject={() => onAddSessionToProject(session)}
-                onMoveToProject={(project) =>
-                  onMoveSessionToProject(session, project)
-                }
-                onRemoveFromProject={
-                  session.project_id
-                    ? () => onRemoveSessionFromProject(session)
-                    : undefined
-                }
-                onGenerateName={() => onGenerateSessionName(session)}
-                generatingName={generatingNameIds.has(session.id)}
-                onArchive={() => onArchiveSession(session, true)}
-                onDelete={() => onDeleteSession(session)}
-                deleting={deletingSessionIds.has(session.id)}
-                onOpen={() => onOpenSession(session.id)}
-              />
-            ))
-          )}
-        </div>
-      )}
-
-      <SectionHeader
-        label="Projects"
-        open={projectsOpen}
-        onToggle={() => setProjectsOpen(!projectsOpen)}
-        right={
-          <IconButton
-            variant="ghost"
-            size="icon-xs"
-            title="Create project"
-            aria-label="Create project"
-            onClick={onCreateProject}
-            className="lens-rail-add-project lens-rail-muted"
-          >
-            <FolderPlus className="lens-rail-icon-sm" />
-          </IconButton>
-        }
-      />
-      {projectsOpen && (
-        <div className="lens-rail-section-body u-stack">
-          {projectsError && projectGroups.length === 0 ? (
-            <div className="lens-rail-meta lens-rail-error">
-              {projectsError}
-            </div>
-          ) : (
-            <>
-              {projectsError && (
-                <div className="lens-rail-meta lens-rail-error lens-rail-error-inline">
-                  {projectsError}
-                </div>
-              )}
-              {projectGroups.length === 0 ? (
+      {bandSet.has("running-sessions") && (
+        <div data-rail-band="running-sessions">
+          <SectionHeader
+            label="Running sessions"
+            open={runningOpen}
+            onToggle={() => setRunningOpen(!runningOpen)}
+            right={<RunningCount count={runningSessions.length} />}
+          />
+          {runningOpen && (
+            <div className="lens-rail-section-body u-stack">
+              {runningSessions.length === 0 ? (
                 <div className="lens-rail-meta lens-rail-note lens-rail-muted">
-                  No projects yet.
+                  No running sessions.
                 </div>
               ) : (
-                projectGroups.map(({ project, sessions }) => (
-                  <ProjectGroup
-                    key={project.id}
-                    project={project}
-                    sessions={sessions}
-                    projectNameById={projectNameById}
+                runningSessions.map((session) => (
+                  <SessionRow
+                    key={session.id}
+                    session={session}
+                    pinned={isPinned(session.id)}
+                    running
+                    highlightActive={shouldHighlightSession(session, "running")}
+                    projectName={
+                      session.project_id
+                        ? projectNameById.get(session.project_id)
+                        : undefined
+                    }
+                    onTogglePin={() => onTogglePin(session.id)}
+                    onRename={() => onRenameSession(session)}
+                    projectOptions={projects}
+                    onAddToProject={() => onAddSessionToProject(session)}
+                    onMoveToProject={(project) =>
+                      onMoveSessionToProject(session, project)
+                    }
+                    onRemoveFromProject={
+                      session.project_id
+                        ? () => onRemoveSessionFromProject(session)
+                        : undefined
+                    }
+                    onGenerateName={() => onGenerateSessionName(session)}
+                    generatingName={generatingNameIds.has(session.id)}
+                    onArchive={() => onArchiveSession(session, true)}
+                    onDelete={() => onDeleteSession(session)}
+                    deleting={deletingSessionIds.has(session.id)}
+                    onOpen={() => onOpenSession(session.id)}
+                  />
+                ))
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {bandSet.has("pinned-sessions") && (
+        <div data-rail-band="pinned-sessions">
+          <SectionHeader
+            label="Pinned"
+            open={pinnedOpen}
+            onToggle={() => setPinnedOpen(!pinnedOpen)}
+          />
+          {pinnedOpen && (
+            <div className="lens-rail-section-body u-stack">
+              {pinnedSessions.length === 0 ? (
+                <div className="lens-rail-meta lens-rail-note lens-rail-muted">
+                  Nothing pinned. Hover a session to pin it.
+                </div>
+              ) : (
+                pinnedSessions.map((session) => (
+                  <SessionRow
+                    key={session.id}
+                    session={session}
+                    pinned
+                    highlightActive={shouldHighlightSession(session, "pinned")}
+                    projectName={
+                      session.project_id
+                        ? projectNameById.get(session.project_id)
+                        : undefined
+                    }
+                    onTogglePin={() => onTogglePin(session.id)}
+                    onRename={() => onRenameSession(session)}
+                    projectOptions={projects}
+                    onAddToProject={() => onAddSessionToProject(session)}
+                    onMoveToProject={(project) =>
+                      onMoveSessionToProject(session, project)
+                    }
+                    onRemoveFromProject={
+                      session.project_id
+                        ? () => onRemoveSessionFromProject(session)
+                        : undefined
+                    }
+                    onGenerateName={() => onGenerateSessionName(session)}
+                    generatingName={generatingNameIds.has(session.id)}
+                    onArchive={() => onArchiveSession(session, true)}
+                    onDelete={() => onDeleteSession(session)}
+                    deleting={deletingSessionIds.has(session.id)}
+                    onOpen={() => onOpenSession(session.id)}
+                  />
+                ))
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {bandSet.has("projects") && (
+        <div data-rail-band="projects">
+          <SectionHeader
+            label="Projects"
+            open={projectsOpen}
+            onToggle={() => setProjectsOpen(!projectsOpen)}
+            right={
+              <IconButton
+                variant="ghost"
+                size="icon-xs"
+                title="Create project"
+                aria-label="Create project"
+                onClick={onCreateProject}
+                className="lens-rail-add-project lens-rail-muted"
+              >
+                <FolderPlus className="lens-rail-icon-sm" />
+              </IconButton>
+            }
+          />
+          {projectsOpen && (
+            <div className="lens-rail-section-body u-stack">
+              {projectsError && projectGroups.length === 0 ? (
+                <div className="lens-rail-meta lens-rail-error">
+                  {projectsError}
+                </div>
+              ) : (
+                <>
+                  {projectsError && (
+                    <div className="lens-rail-meta lens-rail-error lens-rail-error-inline">
+                      {projectsError}
+                    </div>
+                  )}
+                  {projectGroups.length === 0 ? (
+                    <div className="lens-rail-meta lens-rail-note lens-rail-muted">
+                      No projects yet.
+                    </div>
+                  ) : (
+                    projectGroups.map(({ project, sessions }) => (
+                      <ProjectGroup
+                        key={project.id}
+                        project={project}
+                        sessions={sessions}
+                        projectNameById={projectNameById}
+                        isPinned={isPinned}
+                        onTogglePin={onTogglePin}
+                        onRenameSession={onRenameSession}
+                        projectOptions={projects}
+                        shouldHighlightSession={(session) =>
+                          shouldHighlightSession(session, "project")
+                        }
+                        onAddSessionToProject={onAddSessionToProject}
+                        onMoveSessionToProject={onMoveSessionToProject}
+                        onRemoveSessionFromProject={onRemoveSessionFromProject}
+                        onGenerateSessionName={onGenerateSessionName}
+                        onAddProjectFolder={onAddProjectFolder}
+                        onNewChatInProject={onStartNewChat}
+                        generatingNameIds={generatingNameIds}
+                        onArchiveSession={(session) =>
+                          onArchiveSession(session, true)
+                        }
+                        onDeleteSession={onDeleteSession}
+                        deletingSessionIds={deletingSessionIds}
+                        activeAncestorIds={activeAncestorIds}
+                        onOpenSession={onOpenSession}
+                      />
+                    ))
+                  )}
+                </>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {bandSet.has("sessions") && (
+        <div data-rail-band="sessions">
+          <SectionHeader
+            label="Sessions"
+            open={sessionsOpen}
+            onToggle={() => setSessionsOpen(!sessionsOpen)}
+            right={
+              <div className="lens-rail-section-tools u-row">
+                <span className="lens-rail-tiny lens-rail-plain lens-rail-muted">
+                  {sessionsLoading ? "loading" : sessionSectionSessions.length}
+                </span>
+                <SessionViewToggle view={view} onChange={setView} />
+              </div>
+            }
+          />
+          {sessionsOpen && (
+            <div className="lens-rail-section-body u-stack">
+              {sessionsError ? (
+                <div className="lens-rail-meta lens-rail-error">
+                  {sessionsError}
+                </div>
+              ) : sessionSectionSessions.length === 0 ? (
+                <div className="lens-rail-meta lens-rail-muted u-p-2">
+                  {sessionsLoading ? "Loading sessions..." : "No sessions yet."}
+                </div>
+              ) : view === "recent" ? (
+                <SessionTreeList
+                  nodes={sessionTree}
+                  comfortable
+                  isPinned={isPinned}
+                  onTogglePin={onTogglePin}
+                  onRenameSession={onRenameSession}
+                  projectNameById={projectNameById}
+                  projectOptions={projects}
+                  shouldHighlightSession={(session) =>
+                    shouldHighlightSession(session, "sessions")
+                  }
+                  onAddSessionToProject={onAddSessionToProject}
+                  onMoveSessionToProject={onMoveSessionToProject}
+                  onRemoveSessionFromProject={onRemoveSessionFromProject}
+                  onGenerateSessionName={onGenerateSessionName}
+                  generatingNameIds={generatingNameIds}
+                  onArchiveSession={(session) => onArchiveSession(session, true)}
+                  onDeleteSession={onDeleteSession}
+                  deletingSessionIds={deletingSessionIds}
+                  activeAncestorIds={activeAncestorIds}
+                  onOpenSession={onOpenSession}
+                />
+              ) : (
+                profileGroups.map((group) => (
+                  <SessionGroup
+                    key={group.id}
+                    group={group}
                     isPinned={isPinned}
                     onTogglePin={onTogglePin}
                     onRenameSession={onRenameSession}
+                    projectNameById={projectNameById}
                     projectOptions={projects}
                     shouldHighlightSession={(session) =>
-                      shouldHighlightSession(session, "project")
+                      shouldHighlightSession(session, "sessions")
                     }
                     onAddSessionToProject={onAddSessionToProject}
                     onMoveSessionToProject={onMoveSessionToProject}
                     onRemoveSessionFromProject={onRemoveSessionFromProject}
                     onGenerateSessionName={onGenerateSessionName}
-                    onAddProjectFolder={onAddProjectFolder}
-                    onNewChatInProject={onStartNewChat}
                     generatingNameIds={generatingNameIds}
-                    onArchiveSession={(session) =>
-                      onArchiveSession(session, true)
-                    }
+                    onArchiveSession={(session) => onArchiveSession(session, true)}
                     onDeleteSession={onDeleteSession}
                     deletingSessionIds={deletingSessionIds}
                     activeAncestorIds={activeAncestorIds}
@@ -305,82 +413,7 @@ export function ProjectsRailSections({
                   />
                 ))
               )}
-            </>
-          )}
-        </div>
-      )}
-
-      <SectionHeader
-        label="Sessions"
-        open={sessionsOpen}
-        onToggle={() => setSessionsOpen(!sessionsOpen)}
-        right={
-          <div className="lens-rail-section-tools u-row">
-            <span className="lens-rail-tiny lens-rail-plain lens-rail-muted">
-              {sessionsLoading ? "loading" : sessionSectionSessions.length}
-            </span>
-            <SessionViewToggle view={view} onChange={setView} />
-          </div>
-        }
-      />
-      {sessionsOpen && (
-        <div className="lens-rail-section-body u-stack">
-          {sessionsError ? (
-            <div className="lens-rail-meta lens-rail-error">
-              {sessionsError}
             </div>
-          ) : sessionSectionSessions.length === 0 ? (
-            <div className="lens-rail-meta lens-rail-muted u-p-2">
-              {sessionsLoading ? "Loading sessions..." : "No sessions yet."}
-            </div>
-          ) : view === "recent" ? (
-            <SessionTreeList
-              nodes={sessionTree}
-              comfortable
-              isPinned={isPinned}
-              onTogglePin={onTogglePin}
-              onRenameSession={onRenameSession}
-              projectNameById={projectNameById}
-              projectOptions={projects}
-              shouldHighlightSession={(session) =>
-                shouldHighlightSession(session, "sessions")
-              }
-              onAddSessionToProject={onAddSessionToProject}
-              onMoveSessionToProject={onMoveSessionToProject}
-              onRemoveSessionFromProject={onRemoveSessionFromProject}
-              onGenerateSessionName={onGenerateSessionName}
-              generatingNameIds={generatingNameIds}
-              onArchiveSession={(session) => onArchiveSession(session, true)}
-              onDeleteSession={onDeleteSession}
-              deletingSessionIds={deletingSessionIds}
-              activeAncestorIds={activeAncestorIds}
-              onOpenSession={onOpenSession}
-            />
-          ) : (
-            profileGroups.map((group) => (
-              <SessionGroup
-                key={group.id}
-                group={group}
-                isPinned={isPinned}
-                onTogglePin={onTogglePin}
-                onRenameSession={onRenameSession}
-                projectNameById={projectNameById}
-                projectOptions={projects}
-                shouldHighlightSession={(session) =>
-                  shouldHighlightSession(session, "sessions")
-                }
-                onAddSessionToProject={onAddSessionToProject}
-                onMoveSessionToProject={onMoveSessionToProject}
-                onRemoveSessionFromProject={onRemoveSessionFromProject}
-                onGenerateSessionName={onGenerateSessionName}
-                generatingNameIds={generatingNameIds}
-                onArchiveSession={(session) => onArchiveSession(session, true)}
-                onDeleteSession={onDeleteSession}
-                deletingSessionIds={deletingSessionIds}
-                activeAncestorIds={activeAncestorIds}
-                onOpenSession={onOpenSession}
-              />
-            ))
           )}
         </div>
       )}

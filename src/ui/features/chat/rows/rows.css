@@ -802,6 +802,8 @@
 .lens-chat-item-body { min-width: 0; }
 
 /* Flow rows with a leading avatar slot. */
-.lens-chat-item-avatared { display: flex; align-items: flex-start; gap: 10px; }
+/* Slack look (Earl): avatar is a LEFT COLUMN, byline+body stack to its
+   right — the base .lens-chat-item column direction must be overridden. */
+.lens-chat-item-avatared { display: flex; flex-direction: row; align-items: flex-start; gap: 10px; }
 .lens-chat-item-avatared .lens-chat-item-column { flex: 1; min-width: 0; }
 .lens-chat-item-avatar { flex: 0 0 auto; padding-top: 1px; }

@@ -79,3 +79,5 @@ Reference implementation of the pattern: the **header contract**
 - 2026-07-05 — index created (cara); definitions push mobilized, both lanes.
 - 2026-07-05 — L4 tiling/claims FLIPPED to enforced (liv's audit, row 7);
   removed from the definitions push.
+- 2026-07-05 — C4 wire-naming RATIFIED (first of the push): spec at
+  `/home/user/Projects/egregore-lens/docs/contracts/wire-naming.md`.

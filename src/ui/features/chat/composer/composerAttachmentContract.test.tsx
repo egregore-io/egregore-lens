@@ -8,6 +8,7 @@ import {
   COMPOSER_SURFACE_ATTACHMENT_RECORDS,
   COMPOSER_SURFACE_ATTACHMENT_SOURCE_FILES,
 } from "./composerAttachmentContract";
+import { createChatPlaneContract } from "@/plugin/chat-plane";
 import { ExtensionAssistantComposer } from "@/ui/extensions/chat";
 import { buildNexusChatContract } from "../../../../../plugins/lens.nexus/ui/chatContract";
 
@@ -92,6 +93,7 @@ describe("composer attachment contract", () => {
   it("makes the nexus declared-unavailable submitter reject attachments instead of dropping them", async () => {
     const onSubmit = vi.fn();
     const contract = buildNexusChatContract({
+      chatPlane: createChatPlaneContract(),
       mode: "thread",
       target: "egregore-features",
       operatorName: "Earl Tan",

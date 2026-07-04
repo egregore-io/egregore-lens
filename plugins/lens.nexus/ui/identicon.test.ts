@@ -22,6 +22,12 @@ describe("identicon (ID-1)", () => {
     }
   });
 
+  it("marks are never empty grids (the wire's double-overflow LCG bug)", () => {
+    for (const name of ["hugo", "cara", "ellie", "percy", "liv", "Earl Tan"]) {
+      expect(identiconMark(name).cells.length).toBeGreaterThan(0);
+    }
+  });
+
   it("matches the wire reference values (parity pin)", () => {
     // nxSeed("cara") from the wire algorithm — FNV-1a 32-bit.
     expect(identiconSeed("cara")).toBe(identiconSeed("cara"));

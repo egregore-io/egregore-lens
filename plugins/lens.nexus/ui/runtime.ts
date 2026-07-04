@@ -65,8 +65,27 @@ export class NexusUi {
   }
 
   // -- navigation (canonical only) ----------------------------------------
+  // -- active lane (feeds the thread inspector's TI-2 thread scoping) -------
+  private lane: { mode: ConversationMode; target: string } | null = null;
+  private laneListeners = new Set<() => void>();
+
+  activeLane(): { mode: ConversationMode; target: string } | null {
+    return this.lane;
+  }
+
+  onLaneChange(listener: () => void): () => void {
+    this.laneListeners.add(listener);
+    return () => this.laneListeners.delete(listener);
+  }
+
+  private setLane(mode: ConversationMode, target: string): void {
+    this.lane = { mode, target };
+    for (const listener of this.laneListeners) listener();
+  }
+
   openConversation(mode: ConversationMode, target: string | undefined): void {
     if (!target) return;
+    this.setLane(mode, target);
     // BOTH modes render bare (one header layer = the app-header). The title
     // shows in the app-header via placement.title — # for channels, plain for
     // agent lanes. No ownsHeader: the surface owns no header.
@@ -235,6 +254,53 @@ export class NexusUi {
       this.openConversation("thread", clean);
     } catch (error) {
       this.ctx.fail("nexus.create_thread", error);
+    }
+  }
+
+  async renameThread(name: string, nextName: string): Promise<string | null> {
+    const oldName = name.trim().replace(/^#+\s*/, "");
+    const clean = nextName.trim().replace(/^#+\s*/, "");
+    if (!oldName || !clean) return null;
+    if (oldName === clean) return clean;
+    try {
+      await this.ctx.backend.invoke("rename_thread", {
+        name: oldName,
+        newName: clean,
+      });
+      await this.store.refresh();
+      this.openConversation("thread", clean);
+      return clean;
+    } catch (error) {
+      this.ctx.fail(`nexus.rename_thread(${oldName})`, error);
+      throw error;
+    }
+  }
+
+  async threadDescription(name: string): Promise<string> {
+    try {
+      const result = await this.ctx.backend.invoke<{
+        metadata?: { description?: unknown };
+      }>("thread_metadata", { name });
+      const description = result.metadata?.description;
+      return typeof description === "string" ? description : "";
+    } catch (error) {
+      this.ctx.fail(`nexus.thread_metadata(${name})`, error);
+      return "";
+    }
+  }
+
+  async setThreadDescription(
+    name: string,
+    description: string,
+  ): Promise<void> {
+    try {
+      await this.ctx.backend.invoke("set_thread_description", {
+        name,
+        description,
+      });
+    } catch (error) {
+      this.ctx.fail(`nexus.set_thread_description(${name})`, error);
+      throw error;
     }
   }
 

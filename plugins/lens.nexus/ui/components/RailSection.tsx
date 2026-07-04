@@ -4,26 +4,86 @@
 // grouped by project and searchable; each Agent row opens the agent's SESSION
 // (the operator's direct line; there are no DMs). Fold state persists per
 // section via ctx.storage.
-import { useEffect, useState, type ReactNode } from "react";
-import { ChevronRight } from "lucide-react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type KeyboardEventHandler,
+  type MouseEventHandler,
+  type ReactNode,
+} from "react";
+import { ChevronRight, Funnel } from "lucide-react";
 import { NewChannelModal } from "./NewChannelModal";
 import { useNexusSnapshot } from "../hooks";
 import type { NexusUi } from "../runtime";
-import { groupThreadsByProject, shortSession, visibleMembers } from "../model";
-import { HarnessMark, Presence } from "../shared";
+import {
+  DEFAULT_AGENT_RAIL_FILTER,
+  agentActivityLine,
+  filterAndSortMembers,
+  groupThreadsByProject,
+  shortSession,
+  visibleMembers,
+  type AgentRailFilter,
+} from "../model";
+import { Identicon } from "../identicon";
+import { Presence } from "../shared";
 
 const FOLD_KEY = "rail.folds";
+const FILTER_KEY = "rail.agentFilter";
 type Folds = Record<string, boolean>;
+type ChannelMenu = { name: string; x: number; y: number } | null;
+type FilterMenu = { x: number; y: number } | null;
+type RenameState = {
+  name: string;
+  value: string;
+  busy: boolean;
+  error: string | null;
+} | null;
 
 export function makeRailSection(ui: NexusUi) {
   return function NexusRailSection() {
     const snapshot = useNexusSnapshot(ui.store);
     const [modalOpen, setModalOpen] = useState(false);
+    const [filterMenu, setFilterMenu] = useState<FilterMenu>(null);
+    const [channelMenu, setChannelMenu] = useState<ChannelMenu>(null);
+    const [editingChannel, setEditingChannel] = useState<string | null>(null);
+    const [renaming, setRenaming] = useState<RenameState>(null);
+    const renameDone = useRef(false);
+    const [filter, setFilter] = useState<AgentRailFilter>(() => ({
+      ...DEFAULT_AGENT_RAIL_FILTER,
+      ...ui.ctx.storage.get<Partial<AgentRailFilter>>(FILTER_KEY, {}),
+    }));
     const [folds, setFolds] = useState<Folds>(
       () => ui.ctx.storage.get<Folds>(FOLD_KEY, {}),
     );
     useEffect(() => {
       if (!snapshot.status) void ui.store.refresh();
+    }, []);
+
+    useEffect(() => {
+      const closeMenus = (event: MouseEvent) => {
+        const target = event.target;
+        if (
+          target instanceof Element &&
+          target.closest(".nx-menu, .nx-agentfilter-btn, .nx-chan-row")
+        ) {
+          return;
+        }
+        setChannelMenu(null);
+        setFilterMenu(null);
+      };
+      const closeOnEscape = (event: KeyboardEvent) => {
+        if (event.key === "Escape") {
+          setChannelMenu(null);
+          setFilterMenu(null);
+        }
+      };
+      document.addEventListener("mousedown", closeMenus);
+      document.addEventListener("keydown", closeOnEscape);
+      return () => {
+        document.removeEventListener("mousedown", closeMenus);
+        document.removeEventListener("keydown", closeOnEscape);
+      };
     }, []);
 
     const isOpen = (key: string) => folds[key] !== false; // default open
@@ -34,8 +94,39 @@ export function makeRailSection(ui: NexusUi) {
         return next;
       });
     };
+    const updateFilter = (patch: Partial<AgentRailFilter>) => {
+      setFilter((prev) => {
+        const next = { ...prev, ...patch };
+        void ui.ctx.storage.set(FILTER_KEY, next);
+        return next;
+      });
+    };
+    const commitRename = async () => {
+      if (!renaming || renaming.busy || renameDone.current) return;
+      renameDone.current = true;
+      const next =
+        renaming.value.trim().replace(/^#+\s*/, "") || renaming.name;
+      if (next === renaming.name) {
+        setRenaming(null);
+        return;
+      }
+      setRenaming({ ...renaming, value: next, busy: true, error: null });
+      try {
+        const renamed = await ui.renameThread(renaming.name, next);
+        if (renamed) setRenaming(null);
+      } catch (error) {
+        renameDone.current = false;
+        setRenaming({
+          ...renaming,
+          value: next,
+          busy: false,
+          error: errorMessage(error),
+        });
+      }
+    };
 
     const members = visibleMembers(snapshot.members);
+    const filteredMembers = filterAndSortMembers(snapshot.members, filter);
     const channelsOpen = isOpen("channels");
     const agentsOpen = isOpen("agents");
     const groups = groupThreadsByProject(snapshot.threads, (name) =>
@@ -79,18 +170,40 @@ export function makeRailSection(ui: NexusUi) {
                     <span className="nx-count">{threads.length}</span>
                   </div>
                   {threads.map((thread) => (
-                    <button
+                    <ChannelRow
                       key={thread.name}
-                      type="button"
-                      className="nx-chan-row"
-                      onClick={() => ui.openConversation("thread", thread.name)}
-                    >
-                      <span className="nx-hash">#</span>
-                      <span className="nx-name">{thread.name}</span>
-                      <span className="nx-rail-count">
-                        {thread.members.length}
-                      </span>
-                    </button>
+                      name={thread.name}
+                      memberCount={thread.members.length}
+                      renaming={renaming}
+                      onOpen={() => ui.openConversation("thread", thread.name)}
+                      onContextMenu={(event) => {
+                        event.preventDefault();
+                        setFilterMenu(null);
+                        setChannelMenu({
+                          name: thread.name,
+                          x: event.clientX,
+                          y: event.clientY,
+                        });
+                      }}
+                      onRenameValue={(value) => {
+                        if (renaming?.name === thread.name) {
+                          setRenaming({ ...renaming, value });
+                        }
+                      }}
+                      onRenameKeyDown={(event) => {
+                        if (event.key === "Enter") {
+                          event.preventDefault();
+                          void commitRename();
+                        } else if (event.key === "Escape") {
+                          event.preventDefault();
+                          renameDone.current = true;
+                          setRenaming(null);
+                        }
+                      }}
+                      onRenameBlur={() => {
+                        void commitRename();
+                      }}
+                    />
                   ))}
                 </div>
               ))}
@@ -105,38 +218,431 @@ export function makeRailSection(ui: NexusUi) {
           open={agentsOpen}
           onToggle={() => toggle("agents")}
           label="Agents"
-          action={<span className="nx-count">{members.length}</span>}
+          action={
+            <>
+              <span className="nx-count">
+                {filteredMembers.length}/{members.length}
+              </span>
+              <span className="nx-rail-filter-wrap">
+                <button
+                  type="button"
+                  className="nx-agentfilter-btn"
+                  title="Filter agents"
+                  aria-label="Filter agents"
+                  aria-expanded={filterMenu !== null}
+                  data-on={
+                    filter.harness !== "all" ||
+                    filter.presence !== "all" ||
+                    filter.sort !== "az"
+                  }
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    setChannelMenu(null);
+                    const rect = event.currentTarget.getBoundingClientRect();
+                    setFilterMenu((open) =>
+                      open
+                        ? null
+                        : { x: rect.left, y: rect.bottom + 6 },
+                    );
+                  }}
+                >
+                  <Funnel size={13} aria-hidden="true" />
+                </button>
+                {filterMenu ? (
+                  <AgentFilterMenu
+                    filter={filter}
+                    menu={filterMenu}
+                    onChange={updateFilter}
+                  />
+                ) : null}
+              </span>
+            </>
+          }
         />
         {agentsOpen ? (
           <div className="nx-rail-section-body">
             <div className="nx-rail-scroll">
-              {members.map((member) => (
+              {filteredMembers.map((member) => (
                 <div className="nx-sess-row" key={member.agentId}>
                   <button
                     type="button"
-                    className="nx-sess-open"
+                    className="nx-sess-open nx-agent-card-row"
                     title={`${member.name} · ${member.agent} · ${member.sessionId}`}
                     onClick={() => ui.openConversation("session", member.name)}
                   >
-                    <HarnessMark kind={member.agent} />
+                    <span className="nx-agent-ident">
+                      <Identicon name={member.name} />
+                    </span>
                     <span className="nx-sess-stack">
                       <span className="nx-sess-title">
                         {member.name}{" "}
                         <Presence on={member.presence === "online"} />
                       </span>
                       <span className="nx-sess-sub">
-                        {member.agent} · {shortSession(member.sessionId)}
+                        {member.agent} / {shortSession(member.sessionId)}
                       </span>
+                      {member.currentWork?.trim() ? (
+                        <span className="nx-sess-activity">
+                          {agentActivityLine(member)}
+                        </span>
+                      ) : null}
                     </span>
                   </button>
                 </div>
               ))}
+              {filteredMembers.length === 0 ? (
+                <div className="nx-rail-empty">No agents match this filter.</div>
+              ) : null}
             </div>
           </div>
+        ) : null}
+        {channelMenu ? (
+          <ChannelContextMenu
+            menu={channelMenu}
+            onRename={() => {
+              renameDone.current = false;
+              setRenaming({
+                name: channelMenu.name,
+                value: channelMenu.name,
+                busy: false,
+                error: null,
+              });
+              setChannelMenu(null);
+            }}
+            onEdit={() => {
+              setEditingChannel(channelMenu.name);
+              setChannelMenu(null);
+            }}
+          />
+        ) : null}
+        {editingChannel ? (
+          <EditChannelModal
+            ui={ui}
+            name={editingChannel}
+            members={
+              snapshot.threads.find((thread) => thread.name === editingChannel)
+                ?.members ?? []
+            }
+            onClose={() => setEditingChannel(null)}
+          />
         ) : null}
       </div>
     );
   };
+}
+
+function EditChannelModal({
+  ui,
+  name,
+  members,
+  onClose,
+}: {
+  ui: NexusUi;
+  name: string;
+  members: readonly string[];
+  onClose: () => void;
+}) {
+  const [channelName, setChannelName] = useState(name);
+  const [topic, setTopic] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    void ui.threadDescription(name).then((description) => {
+      if (!cancelled) setTopic(description);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [name, ui]);
+
+  const save = async () => {
+    if (saving) return;
+    const nextName = channelName.trim().replace(/^#+\s*/, "") || name;
+    setSaving(true);
+    setError(null);
+    try {
+      const renamed = nextName !== name
+        ? await ui.renameThread(name, nextName)
+        : nextName;
+      await ui.setThreadDescription(renamed ?? nextName, topic);
+      onClose();
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="nx-modal-overlay">
+      <div className="nx-modal-panel lens-modal-panel">
+        <div className="nx-modal-titlebar">
+          <h2>Edit channel</h2>
+          <button
+            type="button"
+            className="nx-modal-x"
+            aria-label="Close"
+            onClick={onClose}
+          >
+            ✕
+          </button>
+        </div>
+        <div>
+          <label className="nx-field-label" htmlFor="nx-edit-channel-name">
+            Name
+          </label>
+          <div className="nx-input">
+            <span className="nx-input-prefix">#</span>
+            <input
+              id="nx-edit-channel-name"
+              className="nx-input-field"
+              value={channelName}
+              onChange={(event) => setChannelName(event.target.value)}
+            />
+          </div>
+        </div>
+        <div>
+          <label className="nx-field-label" htmlFor="nx-edit-channel-topic">
+            Topic <span className="nx-field-optional">optional</span>
+          </label>
+          <div className="nx-input">
+            <input
+              id="nx-edit-channel-topic"
+              className="nx-input-field"
+              placeholder="What is this channel about?"
+              value={topic}
+              onChange={(event) => setTopic(event.target.value)}
+            />
+          </div>
+        </div>
+        <div>
+          <div className="nx-field-label">
+            Members <span className="nx-field-optional">{members.length}</span>
+          </div>
+          <div className="nx-edit-members">
+            {members.map((member) => (
+              <span className="nx-chip" key={member}>
+                <code>{member}</code>
+              </span>
+            ))}
+          </div>
+        </div>
+        {error ? <div className="nx-modal-error">{error}</div> : null}
+        <div className="nx-modal-actions">
+          <button
+            type="button"
+            className="nx-hc-btn nx-hc-btn-ghost"
+            onClick={onClose}
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            className="nx-hc-btn nx-hc-btn-primary"
+            disabled={saving}
+            onClick={() => void save()}
+          >
+            Save changes
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function ChannelRow({
+  name,
+  memberCount,
+  renaming,
+  onOpen,
+  onContextMenu,
+  onRenameValue,
+  onRenameKeyDown,
+  onRenameBlur,
+}: {
+  name: string;
+  memberCount: number;
+  renaming: RenameState;
+  onOpen: () => void;
+  onContextMenu: MouseEventHandler;
+  onRenameValue: (value: string) => void;
+  onRenameKeyDown: KeyboardEventHandler<HTMLInputElement>;
+  onRenameBlur: () => void;
+}) {
+  if (renaming?.name === name) {
+    return (
+      <div className="nx-chan-row nx-chan-row-edit" data-nxv-ch={name}>
+        <span className="nx-hash">#</span>
+        <input
+          autoFocus
+          className="nx-rename-input"
+          aria-label={`Rename ${name}`}
+          value={renaming.value}
+          disabled={renaming.busy}
+          onChange={(event) => onRenameValue(event.target.value)}
+          onKeyDown={onRenameKeyDown}
+          onBlur={onRenameBlur}
+        />
+        {renaming.error ? (
+          <span className="nx-rename-error" role="alert">
+            {renaming.error}
+          </span>
+        ) : null}
+      </div>
+    );
+  }
+  return (
+    <button
+      type="button"
+      className="nx-chan-row"
+      data-nxv-ch={name}
+      onClick={onOpen}
+      onContextMenu={onContextMenu}
+    >
+      <span className="nx-hash">#</span>
+      <span className="nx-name">{name}</span>
+      <span className="nx-rail-count">{memberCount}</span>
+    </button>
+  );
+}
+
+function ChannelContextMenu({
+  menu,
+  onRename,
+  onEdit,
+}: {
+  menu: Exclude<ChannelMenu, null>;
+  onRename: () => void;
+  onEdit: () => void;
+}) {
+  const width = globalThis.window?.innerWidth ?? 1000;
+  const height = globalThis.window?.innerHeight ?? 700;
+  const left = Math.max(
+    8,
+    Math.min(menu.x, width - 188),
+  );
+  const top = Math.max(
+    8,
+    Math.min(menu.y, height - 88),
+  );
+  return (
+    <div
+      className="nx-menu"
+      role="menu"
+      style={{ left, top }}
+      onClick={(event) => event.stopPropagation()}
+    >
+      <button
+        type="button"
+        className="nx-menu-item nx-menu-item-l"
+        role="menuitem"
+        onClick={onRename}
+      >
+        Rename channel
+      </button>
+      <button
+        type="button"
+        className="nx-menu-item nx-menu-item-l"
+        role="menuitem"
+        onClick={onEdit}
+      >
+        Edit channel…
+      </button>
+    </div>
+  );
+}
+
+function AgentFilterMenu({
+  filter,
+  menu,
+  onChange,
+}: {
+  filter: AgentRailFilter;
+  menu: Exclude<FilterMenu, null>;
+  onChange: (patch: Partial<AgentRailFilter>) => void;
+}) {
+  const width = globalThis.window?.innerWidth ?? 1000;
+  const left = Math.max(8, Math.min(menu.x, width - 194));
+  const top = Math.max(8, menu.y);
+  return (
+    <div
+      className="nx-menu nx-filtermenu"
+      role="menu"
+      style={{ left, top }}
+      onClick={(event) => event.stopPropagation()}
+    >
+      <FilterSegment label="Harness">
+        {(["all", "codex", "claude", "opencode"] as const).map((value) => (
+          <FilterOption
+            key={value}
+            label={value === "all" ? "All" : value}
+            selected={filter.harness === value}
+            onClick={() => onChange({ harness: value })}
+          />
+        ))}
+      </FilterSegment>
+      <FilterSegment label="Presence">
+        {(["all", "online"] as const).map((value) => (
+          <FilterOption
+            key={value}
+            label={value === "all" ? "All" : "Online"}
+            selected={filter.presence === value}
+            onClick={() => onChange({ presence: value })}
+          />
+        ))}
+      </FilterSegment>
+      <FilterSegment label="Sort">
+        {(["az", "za"] as const).map((value) => (
+          <FilterOption
+            key={value}
+            label={value === "az" ? "A–Z" : "Z–A"}
+            selected={filter.sort === value}
+            onClick={() => onChange({ sort: value })}
+          />
+        ))}
+      </FilterSegment>
+    </div>
+  );
+}
+
+function FilterSegment({
+  label,
+  children,
+}: {
+  label: string;
+  children: ReactNode;
+}) {
+  return (
+    <>
+      <div className="nx-menu-head">{label}</div>
+      <div className="nx-fm-seg">{children}</div>
+    </>
+  );
+}
+
+function FilterOption({
+  label,
+  selected,
+  onClick,
+}: {
+  label: string;
+  selected: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      className="nx-fm-opt"
+      role="menuitemradio"
+      aria-checked={selected}
+      data-on={selected}
+      onClick={onClick}
+    >
+      {label}
+    </button>
+  );
 }
 
 function SectionHead({
@@ -164,4 +670,10 @@ function SectionHead({
       <span className="nx-rail-glabel-actions">{action}</span>
     </div>
   );
+}
+
+function errorMessage(error: unknown): string {
+  if (error instanceof Error) return error.message;
+  if (typeof error === "string") return error;
+  return "Rename failed";
 }

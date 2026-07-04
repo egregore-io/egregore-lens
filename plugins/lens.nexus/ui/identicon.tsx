@@ -29,8 +29,12 @@ export function identiconMark(name: string): IdenticonMark {
   const h = identiconSeed(name);
   const hue = h % 360;
   let x = h >>> 0;
+  // The wire's literal `x * 1103515245` overflows the double mantissa (the
+  // product tops 2^61), rounding the low bits to zero — bit 5 came out 0 for
+  // EVERY seed, so every wire mark was an empty grid. Math.imul is the
+  // correct 32-bit LCG the wire intended.
   const nextBit = () => {
-    x = (x * 1103515245 + 12345) >>> 0;
+    x = (Math.imul(x, 1103515245) + 12345) >>> 0;
     return (x >>> 5) & 1;
   };
   const cells: (readonly [number, number])[] = [];

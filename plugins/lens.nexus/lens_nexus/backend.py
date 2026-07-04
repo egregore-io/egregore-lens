@@ -41,6 +41,7 @@ from lens_nexus.schemas import (
     NexusPostArgs,
     NexusPromptArgs,
     NexusRegisterArgs,
+    NexusRenameThreadArgs,
     NexusHistoryEntry,
     NexusHistoryResult,
     NexusMember,
@@ -51,6 +52,9 @@ from lens_nexus.schemas import (
     NexusSearchResult,
     NexusStatusResult,
     NexusThread,
+    NexusThreadDescriptionArgs,
+    NexusThreadMetadataArgs,
+    NexusThreadMetadataResult,
     NexusThreadsResult,
 )
 
@@ -453,6 +457,23 @@ class NexusBackend:
             )
         return response.json() if response.content else {}
 
+    async def _patch_json(self, path: str, payload: dict[str, Any]) -> Any:
+        client, url = self._client()
+        try:
+            async with client:
+                response = await client.patch(path, json=payload)
+        except httpx.HTTPError as err:
+            raise PluginCommandError(
+                f"nexus gateway unreachable at {url}: {err}", kind="upstream"
+            ) from err
+        if response.status_code >= 400:
+            raise PluginCommandError(
+                f"nexus gateway {response.status_code} on {path}:"
+                f" {response.text[:200]}",
+                kind="upstream",
+            )
+        return response.json() if response.content else {}
+
     async def _mcp_call(self, tool: str, arguments: dict[str, Any]) -> Any:
         """Write path (hugo's seam): the authed gateway network MCP —
         POST /api/mcp, JSON-RPC tools/call. Exact framing re-verified against
@@ -524,6 +545,47 @@ class NexusBackend:
         if body.members:
             payload["members"] = body.members
         await self._post_json("/api/v1/threads", payload)
+        return NexusOkResult()
+
+    async def rename_thread(
+        self, body: NexusRenameThreadArgs, app_handle: "AppHandle"
+    ) -> NexusOkResult:
+        """Rename a channel through the live gateway command route.
+        wire: nexus.rename_thread -> PATCH /api/v1/threads/:name"""
+        await self._patch_json(
+            f"/api/v1/threads/{body.name}",
+            {"name": body.new_name},
+        )
+        return NexusOkResult()
+
+    async def thread_metadata(
+        self, body: NexusThreadMetadataArgs, app_handle: "AppHandle"
+    ) -> NexusThreadMetadataResult:
+        payload = await self._get(f"/api/v1/threads/{body.name}/metadata")
+        metadata = payload.get("metadata", {}) if isinstance(payload, dict) else {}
+        return NexusThreadMetadataResult(
+            metadata=metadata if isinstance(metadata, dict) else {}
+        )
+
+    async def set_thread_description(
+        self, body: NexusThreadDescriptionArgs, app_handle: "AppHandle"
+    ) -> NexusOkResult:
+        """Update only the UI channel description key in the thread metadata
+        bag. Other metadata is preserved by reading then patching."""
+        current = await self.thread_metadata(
+            NexusThreadMetadataArgs(name=body.name),
+            app_handle,
+        )
+        metadata = dict(current.metadata)
+        description = body.description.strip()
+        if description:
+            metadata["description"] = description
+        else:
+            metadata.pop("description", None)
+        await self._patch_json(
+            f"/api/v1/threads/{body.name}/metadata",
+            {"metadata": metadata},
+        )
         return NexusOkResult()
 
     async def post(
@@ -646,6 +708,9 @@ def register(host: BackendHost) -> None:
     host.command(backend.register)
     host.command(backend.login)
     host.command(backend.create_thread)
+    host.command(backend.rename_thread)
+    host.command(backend.thread_metadata)
+    host.command(backend.set_thread_description)
     host.command(backend.post)
     host.command(backend.prompt)
     host.command(backend.observe_tail)

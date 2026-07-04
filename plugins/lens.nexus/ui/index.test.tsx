@@ -1,11 +1,20 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import plugin from "./index";
-import type { PluginContext, SurfaceRender } from "./plugin-api";
+import type { PluginContext, RailRender, SurfaceRender } from "./plugin-api";
 import { createChatPlaneContract } from "@/plugin/chat-plane";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  document.body.innerHTML = "";
+});
 
 // jsdom lacks ResizeObserver; the REAL Lens chat view (which conversation now
 // renders through) observes content size.
@@ -34,6 +43,10 @@ function fakeCtx(overrides: {
     const canned = overrides.responses?.[verb];
     if (canned instanceof Error) throw canned;
     if (canned !== undefined) return canned;
+    if (verb === "thread_metadata") return { metadata: {} };
+    if (verb === "set_thread_description" || verb === "rename_thread") {
+      return { ok: true };
+    }
     throw new Error(`unexpected verb ${verb}`);
   });
   const ctx = {
@@ -94,6 +107,72 @@ describe("activate", () => {
     );
     expect([...bound.rail.keys()]).toEqual(["nexus-section"]);
     expect([...bound.commands.keys()]).toEqual(["open-dashboard"]);
+  });
+});
+
+describe("rail", () => {
+  it("filters the agents rail live from the funnel menu", async () => {
+    const withAgents = {
+      ...CONNECTED,
+      members: {
+        members: [
+          ...CONNECTED.members.members,
+          { agentId: "a3", name: "wren", sessionId: "s_wren12345",
+            agent: "codex", role: null, presence: "online",
+            currentWork: "archive review" },
+          { agentId: "a4", name: "dean", sessionId: "s_dean12345",
+            agent: "opencode", role: null, presence: "offline",
+            currentWork: null },
+        ],
+      },
+    };
+    const { ctx, bound } = fakeCtx({
+      responses: withAgents,
+      identity: { name: "Earl Tan" },
+    });
+    plugin.activate(ctx);
+    const Rail = bound.rail.get("nexus-section") as RailRender;
+    render(<Rail />);
+
+    await screen.findByText("hugo");
+    expect(screen.getByText("wren")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Filter agents" }));
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "codex" }));
+
+    expect(screen.queryByText("hugo")).toBeNull();
+    expect(screen.getByText("wren")).toBeTruthy();
+    expect(screen.getByText("archive review")).toBeTruthy();
+  });
+
+  it("renames a channel from the context menu inline input", async () => {
+    const { ctx, bound, invoke } = fakeCtx({
+      responses: CONNECTED,
+      identity: { name: "Earl Tan" },
+    });
+    plugin.activate(ctx);
+    const Rail = bound.rail.get("nexus-section") as RailRender;
+    render(<Rail />);
+
+    await screen.findByText("core-leads");
+    const row = screen.getByText("core-leads").closest("button");
+    expect(row).toBeTruthy();
+    fireEvent.contextMenu(row!, { clientX: 80, clientY: 120 });
+    fireEvent.click(screen.getByRole("menuitem", { name: "Rename channel" }));
+    const input = screen.getByLabelText("Rename core-leads");
+    fireEvent.change(input, { target: { value: "ops-room" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("rename_thread", {
+        name: "core-leads",
+        newName: "ops-room",
+      }),
+    );
+    expect(ctx.nav.openSurface).toHaveBeenCalledWith(
+      "nexus-conversation",
+      { mode: "thread", target: "ops-room" },
+      { title: "# ops-room" },
+    );
   });
 });
 
@@ -189,6 +268,73 @@ describe("conversation", () => {
         thread: "core-leads", message: "onward",
       }),
     );
+  });
+
+  it("edits only the thread description from the hero", async () => {
+    const { ctx, bound, invoke } = fakeCtx({
+      responses: {
+        ...CONNECTED,
+        thread_history: { entries: [] },
+        thread_metadata: { metadata: { description: "Launch room" } },
+        set_thread_description: { ok: true },
+      },
+      identity: { name: "Earl Tan" },
+    });
+    plugin.activate(ctx);
+    const Conversation = bound.surfaces.get("nexus-conversation")!;
+    render(
+      <Conversation
+        params={{ mode: "thread", target: "core-leads" }}
+        updateParams={() => {}}
+        active
+      />,
+    );
+
+    await screen.findByText("Launch room");
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    const textarea = screen.getByPlaceholderText(
+      "Add a description for #core-leads… (Enter to save, Esc to cancel)",
+    );
+    fireEvent.change(textarea, { target: { value: "Night ops" } });
+    fireEvent.keyDown(textarea, { key: "Enter" });
+
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("set_thread_description", {
+        name: "core-leads",
+        description: "Night ops",
+      }),
+    );
+    expect(screen.getByText("Night ops")).toBeTruthy();
+  });
+
+  it("centers channel extras inside the app header right zone", async () => {
+    const header = document.createElement("div");
+    header.className = "lens-app-header";
+    header.innerHTML = '<div class="lens-header-right-zone"></div>';
+    document.body.appendChild(header);
+    const { ctx, bound } = fakeCtx({
+      responses: {
+        ...CONNECTED,
+        thread_history: { entries: [] },
+      },
+      identity: { name: "Earl Tan" },
+    });
+    plugin.activate(ctx);
+    const Conversation = bound.surfaces.get("nexus-conversation")!;
+    render(
+      <Conversation
+        params={{ mode: "thread", target: "core-leads" }}
+        updateParams={() => {}}
+        active
+      />,
+    );
+
+    await waitFor(() =>
+      expect(
+        header.querySelector<HTMLElement>("[data-nxw-members]")?.textContent,
+      ).toBe("◇ 2 members"),
+    );
+    expect(header.querySelector("[data-nxw-extras]")).toBeTruthy();
   });
 
   it("thread history failures surface visibly instead of rendering a silent empty transcript", async () => {

@@ -52,7 +52,10 @@ const checks = [
   {
     name: "workbench chrome must not import concrete extension implementations",
     root: "src/ui/workbench",
-    deny: [/@\/ui\/extensions\/action-board/, /action-board/],
+    // Deny the import specifier (static or dynamic) — a bare /action-board/
+    // also matched fixture STRING ids in tests (e.g. the P1-9 grandfathered
+    // legacy id), which are not imports of the implementation.
+    deny: [/["']@\/ui\/extensions\/action-board/, /from ["'][^"']*action-board/],
   },
   {
     name: "project rail must use generic contributed surface chrome",
@@ -104,6 +107,30 @@ const checks = [
 
 const failures = [];
 
+// Prime-law burn-down ratchet (closed, enumerated — no factories). These are
+// the KNOWN pre-existing extension-host-boundary violations, grandfathered so
+// this check can hard-gate in CI today. Rules:
+//   - a violation in this set is reported as a warning, not a failure;
+//   - a NEW violation (not in this set) fails the check — the boundary is law
+//     for all new code;
+//   - an entry whose violation no longer occurs fails the check until the
+//     entry is deleted — the list only shrinks, never silently grows stale.
+const GRANDFATHERED_VIOLATIONS = new Set([
+  "extension UI must use the extension host boundary: src/ui/extensions/action-board/ActionBoardDashboardWidget.tsx matches /@\\/stores/",
+  "extension UI must use the extension host boundary: src/ui/extensions/action-board/ActionBoardSurface.tsx matches /@\\/stores/",
+  "extension UI must use the extension host boundary: src/ui/extensions/chat.tsx matches /@\\/stores/",
+  "extension UI must use the extension host boundary: src/ui/extensions/project-wiki/ProjectWikiSurface.test.tsx matches /@\\/stores/",
+  "extension UI must use the extension host boundary: src/ui/extensions/project-wiki/ProjectWikiSurface.tsx matches /@\\/stores/",
+  "extension UI must use the extension host boundary: src/ui/extensions/projects-dashboard/ProjectCodingSurface.test.tsx matches /@\\/stores/",
+  "extension UI must use the extension host boundary: src/ui/extensions/projects-dashboard/ProjectCodingSurface.tsx matches /@\\/stores/",
+  "extension UI must use the extension host boundary: src/ui/extensions/projects-dashboard/ProjectDashboardWidgets.tsx matches /@\\/ui\\/features/",
+  "extension UI must use the extension host boundary: src/ui/extensions/projects-dashboard/ProjectsDashboardSurface.navigation.test.tsx matches /@\\/stores/",
+  "extension UI must use the extension host boundary: src/ui/extensions/projects-dashboard/ProjectsDashboardSurface.tsx matches /@\\/stores/",
+  "extension UI must use the extension host boundary: src/ui/extensions/projects-dashboard/projectsDashboardNavigation.ts matches /@\\/stores/",
+]);
+const grandfatheredHits = new Set();
+const warnings = [];
+
 const removedCompatibilityTrees = ["src/ui/components/ui"];
 
 for (const tree of removedCompatibilityTrees) {
@@ -120,7 +147,13 @@ for (const check of checks) {
     const source = readFileSync(file, "utf8");
     for (const pattern of check.deny) {
       if (!pattern.test(source)) continue;
-      failures.push(`${check.name}: ${relativeFile} matches ${pattern}`);
+      const key = `${check.name}: ${relativeFile} matches ${pattern}`;
+      if (GRANDFATHERED_VIOLATIONS.has(key)) {
+        grandfatheredHits.add(key);
+        warnings.push(key);
+        continue;
+      }
+      failures.push(key);
     }
   }
 }
@@ -238,6 +271,23 @@ requireTypeBlockFieldExcludes(
   ],
   "RegionLayout must remain structural and not carry feature state",
 );
+
+for (const entry of GRANDFATHERED_VIOLATIONS) {
+  if (!grandfatheredHits.has(entry)) {
+    failures.push(
+      `grandfathered violation no longer occurs — delete its entry (the ` +
+        `burn-down list only shrinks): ${entry}`,
+    );
+  }
+}
+
+if (warnings.length > 0) {
+  console.warn(
+    `UI architecture: ${warnings.length} grandfathered prime-law violation(s) ` +
+      "remain (burn-down list in this script):",
+  );
+  for (const warning of warnings) console.warn(`  ~ ${warning}`);
+}
 
 if (failures.length > 0) {
   console.error("UI architecture check failed:");

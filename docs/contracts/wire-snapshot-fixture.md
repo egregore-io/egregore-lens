@@ -3,8 +3,8 @@
 Status: RATIFIED (liv, 2026-07-04) - authored percy - countersigned cara
 Tracker row: C12 in /home/user/Projects/egregore-lens/internal/trackers/missing-contracts-hunt.md
 Reference implementation of the pattern: /home/user/Projects/egregore-lens/internal/design/header-contract.md
-> **Tracker** · row C12 · stage: **🧪 TESTING** · spec: percy · build: percy
-> 🧪 TESTING — producer+resolver share schema, identity hard-required; liv verification green; probe batch
+> **Tracker** · row C12 · stage: **🟩 DONE** · spec: percy · build: percy
+> 🟩 ENFORCED — merged; producer+resolver share the schema, identity hard-required, fixture validated at boot
 > Hub: [00-index.md](./00-index.md) · Burn-down: [PROD-READINESS.md](./PROD-READINESS.md)
 
 ## 0. Decision - what owns this seam

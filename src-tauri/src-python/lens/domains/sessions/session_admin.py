@@ -53,6 +53,9 @@ from lens.stores.ui_cache import SessionUiCache
 logger = logging.getLogger(__name__)
 
 
+SESSION_LIFECYCLE_SCHEMA = "lens.session_lifecycle.v1"
+
+
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
@@ -166,6 +169,62 @@ def _session_display_title(
         if title:
             return title
     return str(meta.get("title") or session_id[:8])
+
+
+def _fork_ref_target(fork_ref: dict[str, Any] | None) -> int | str | None:
+    if not isinstance(fork_ref, dict):
+        return None
+    return fork_ref.get("target")
+
+
+def _fork_ref_mode(fork_ref: dict[str, Any] | None) -> str | None:
+    if not isinstance(fork_ref, dict):
+        return None
+    mode = fork_ref.get("mode")
+    return str(mode) if mode is not None else None
+
+
+def _session_lifecycle_record(
+    *,
+    parent_session_id: str | None,
+    session_id: str,
+    fork_session_id: str | None,
+    verb: str,
+    state: str,
+    target: int | str | None = None,
+    target_mode: str | None = None,
+    fork_ref: dict[str, Any] | None = None,
+    runtime_required: bool = False,
+    runtime_record: dict[str, Any] | None = None,
+    snapshot_ready: bool = False,
+    failure: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    return {
+        "schema": SESSION_LIFECYCLE_SCHEMA,
+        "parent_session_id": parent_session_id,
+        "session_id": session_id,
+        "fork_session_id": fork_session_id,
+        "verb": verb,
+        "state": state,
+        "target": target,
+        "target_mode": target_mode,
+        "fork_ref": fork_ref,
+        "runtime_required": runtime_required,
+        "runtime_record": runtime_record,
+        "snapshot_ready": snapshot_ready,
+        "failure": failure,
+    }
+
+
+def _stamp_session_lifecycle(
+    session_id: str,
+    meta: dict[str, Any],
+    record: dict[str, Any],
+) -> dict[str, Any]:
+    stamped = dict(meta)
+    stamped["session_lifecycle"] = record
+    stamped["updated_at"] = int(time.time() * 1000)
+    return SessionMetaStore(SESSIONS_ROOT).write(session_id, stamped)
 
 
 # ---------------------------------------------------------------------------
@@ -1071,30 +1130,29 @@ def reserve_branch_session(
     branch_session_id = body.branch_session_id.strip()
     if not branch_session_id:
         raise RuntimeError("branch_session_id cannot be empty")
+    parent_session_id = str(body.parent_session_id or "").strip()
+    if not parent_session_id:
+        raise RuntimeError("parent_session_id is required to reserve a branch session")
 
     parent_meta: dict[str, Any] = {}
     parent_ui: dict[str, Any] | None = None
     parent_project_id: str | None = None
-    if body.parent_session_id:
-        parent_dir = SESSIONS_ROOT / body.parent_session_id
-        parent_meta = _read_session_meta(parent_dir) or {}
-        if not parent_meta:
-            raise RuntimeError(f"parent session not found: {body.parent_session_id}")
-        parent_ui = _read_session_ui(body.parent_session_id)
-        parent_project_id = parent_ui.get("project_id") if parent_ui else None
+    parent_dir = SESSIONS_ROOT / parent_session_id
+    parent_meta = _read_session_meta(parent_dir) or {}
+    if not parent_meta:
+        raise RuntimeError(f"parent session not found: {parent_session_id}")
+    parent_ui = _read_session_ui(parent_session_id)
+    parent_project_id = parent_ui.get("project_id") if parent_ui else None
 
     session_dir = SESSIONS_ROOT / branch_session_id
     session_dir.mkdir(parents=True, exist_ok=True)
     existing_meta = _read_session_meta(session_dir) or {}
     now = int(time.time() * 1000)
-    parent_title = (
-        _session_display_title(body.parent_session_id, parent_meta, parent_ui)
-        if body.parent_session_id and parent_meta
-        else "session"
-    )
+    parent_title = _session_display_title(parent_session_id, parent_meta, parent_ui)
     title = (body.title or "").strip() or f"Branch of {parent_title}"
     provider = body.provider or parent_meta.get("provider", "")
     scaffolds = list(body.scaffolds or parent_meta.get("scaffolds") or [])
+    fork_ref = body.fork_ref or existing_meta.get("fork_ref")
     stub_meta: dict[str, Any] = {
         **existing_meta,
         "title": title,
@@ -1104,13 +1162,27 @@ def reserve_branch_session(
         "history_path": existing_meta.get("history_path", "history.jsonl"),
         "created_at": existing_meta.get("created_at", now),
         "updated_at": now,
-        "parent_id": body.parent_session_id,
+        "parent_id": parent_session_id,
         "branch_id": existing_meta.get("branch_id") or branch_session_id,
-        "parent_branch_id": existing_meta.get("parent_branch_id") or body.parent_session_id,
+        "parent_branch_id": existing_meta.get("parent_branch_id") or parent_session_id,
         "branch_kind": body.branch_kind or existing_meta.get("branch_kind") or "worker",
         "auxiliary_kind": body.auxiliary_kind or existing_meta.get("auxiliary_kind"),
         "target_branch_id": body.target_branch_id or existing_meta.get("target_branch_id"),
-        "fork_ref": body.fork_ref or existing_meta.get("fork_ref"),
+        "fork_ref": fork_ref,
+        "session_lifecycle": _session_lifecycle_record(
+            parent_session_id=parent_session_id,
+            session_id=branch_session_id,
+            fork_session_id=branch_session_id,
+            verb="reserve_branch",
+            state="reserved",
+            target=_fork_ref_target(fork_ref),
+            target_mode=_fork_ref_mode(fork_ref),
+            fork_ref=fork_ref,
+            runtime_required=False,
+            runtime_record=None,
+            snapshot_ready=False,
+            failure=None,
+        ),
         "total_input_tokens": existing_meta.get("total_input_tokens", 0),
         "total_output_tokens": existing_meta.get("total_output_tokens", 0),
         "total_tokens": existing_meta.get("total_tokens", 0),
@@ -1196,6 +1268,19 @@ def rewind_session(
     parent_ui = _read_session_ui(parent_session_id)
     parent_title = _session_display_title(parent_session_id, parent_meta, parent_ui)
     title = f"Branch of {parent_title}"
+    reason = str(body.reason or "")
+    lowered_reason = reason.lower()
+    if "edit rerun" in lowered_reason:
+        ref_kind = "edit_rerun"
+    elif "undo" in lowered_reason:
+        ref_kind = "undo"
+    else:
+        ref_kind = "manual_fork"
+    fork_ref = {
+        "kind": ref_kind,
+        "reason": body.reason,
+        "target": body.target,
+    }
 
     # Reserve + stamp the fork branch meta (parent_id / provider / scaffolds / project).
     reserve_branch_session(
@@ -1206,29 +1291,35 @@ def rewind_session(
             provider=str(parent_meta.get("provider") or ""),
             scaffolds=list(parent_meta.get("scaffolds") or []),
             branch_kind="worker",
+            fork_ref=fork_ref,
         ),
         cache,
         current_session_id,
     )
     fork_dir = SESSIONS_ROOT / fork_session_id
     fork_meta = _read_session_meta(fork_dir) or {}
-    reason = str(body.reason or "")
-    lowered_reason = reason.lower()
-    if "edit rerun" in lowered_reason:
-        ref_kind = "edit_rerun"
-    elif "undo" in lowered_reason:
-        ref_kind = "undo"
-    else:
-        ref_kind = "manual_fork"
     fork_meta["parent_id"] = parent_session_id
-    fork_meta["fork_ref"] = {
-        "kind": ref_kind,
-        "reason": body.reason,
-        "target": body.target,
-    }
+    fork_meta["fork_ref"] = fork_ref
     fork_meta["updated_at"] = int(time.time() * 1000)
     try:
-        SessionMetaStore(SESSIONS_ROOT).write(fork_session_id, fork_meta)
+        fork_meta = _stamp_session_lifecycle(
+            fork_session_id,
+            fork_meta,
+            _session_lifecycle_record(
+                parent_session_id=parent_session_id,
+                session_id=fork_session_id,
+                fork_session_id=fork_session_id,
+                verb="rewind_context",
+                state="materializing",
+                target=target,
+                target_mode=None,
+                fork_ref=fork_ref,
+                runtime_required=True,
+                runtime_record=None,
+                snapshot_ready=False,
+                failure=None,
+            ),
+        )
     except Exception:
         logger.exception("[rewind] failed to stamp fork meta for %s", fork_session_id)
 
@@ -1241,22 +1332,97 @@ def rewind_session(
         # unreachable (it needs a running session to fork-at-revision). The fork
         # branch meta is reserved above; we refuse rather than silently no-op'ing a
         # fork the pact never performed.
-        raise RuntimeError(
+        message = (
             "rewind_session needs a live runtime for the session to drive egregore's "
             f"RuntimeSession.rewind (none active for {parent_session_id}); the fork "
             f"branch {fork_session_id} was reserved but not forked"
         )
+        _stamp_session_lifecycle(
+            fork_session_id,
+            fork_meta,
+            _session_lifecycle_record(
+                parent_session_id=parent_session_id,
+                session_id=fork_session_id,
+                fork_session_id=fork_session_id,
+                verb="rewind_context",
+                state="failed",
+                target=target,
+                target_mode=None,
+                fork_ref=fork_ref,
+                runtime_required=True,
+                runtime_record=None,
+                snapshot_ready=False,
+                failure={
+                    "reason": message,
+                    "cleanup": "reserved_branch_retained",
+                },
+            ),
+        )
+        raise RuntimeError(message)
 
     # Consume egregore: fork-at-revision the live RuntimeSession into the reserved
     # fork session's own pact line. ``mode`` maps context_only -> "context_only".
-    record = agent_factory.rewind_session(
-        str(parent_session_id),
-        target,
-        mode=mode,
-        fork_session_id=fork_session_id,
-    )
-    record["parent_session_id"] = parent_session_id
-    record["reason"] = body.reason
+    try:
+        record = agent_factory.rewind_session(
+            str(parent_session_id),
+            target,
+            mode=mode,
+            fork_session_id=fork_session_id,
+        )
+    except Exception as exc:
+        message = str(exc) or "runtime rewind failed"
+        _stamp_session_lifecycle(
+            fork_session_id,
+            fork_meta,
+            _session_lifecycle_record(
+                parent_session_id=parent_session_id,
+                session_id=fork_session_id,
+                fork_session_id=fork_session_id,
+                verb="rewind_context",
+                state="failed",
+                target=target,
+                target_mode=None,
+                fork_ref=fork_ref,
+                runtime_required=True,
+                runtime_record=None,
+                snapshot_ready=False,
+                failure={
+                    "reason": message,
+                    "cleanup": "reserved_branch_retained",
+                },
+            ),
+        )
+        raise
+    runtime_record = dict(record) if isinstance(record, dict) else {"value": record}
+    runtime_record["parent_session_id"] = parent_session_id
+    runtime_record["reason"] = body.reason
+    if runtime_record.get("fork_session_id") != fork_session_id:
+        message = (
+            "runtime rewind returned a fork mismatch "
+            f"for {fork_session_id}: {runtime_record.get('fork_session_id')}"
+        )
+        _stamp_session_lifecycle(
+            fork_session_id,
+            fork_meta,
+            _session_lifecycle_record(
+                parent_session_id=parent_session_id,
+                session_id=fork_session_id,
+                fork_session_id=fork_session_id,
+                verb="rewind_context",
+                state="failed",
+                target=target,
+                target_mode=None,
+                fork_ref=fork_ref,
+                runtime_required=True,
+                runtime_record=runtime_record,
+                snapshot_ready=False,
+                failure={
+                    "reason": message,
+                    "cleanup": "reserved_branch_retained",
+                },
+            ),
+        )
+        raise RuntimeError(message)
 
     # The rewound line is now a standalone pact bound to fork_session_id. The live
     # agent stays on the parent line; the fork's snapshot reads from its fresh pact
@@ -1267,10 +1433,51 @@ def rewind_session(
         )
     except Exception:
         logger.exception("[rewind] failed to project fork snapshot for %s", fork_session_id)
-        snapshot = {}
+        message = f"rewind_session failed to read fork snapshot for {fork_session_id}"
+        _stamp_session_lifecycle(
+            fork_session_id,
+            fork_meta,
+            _session_lifecycle_record(
+                parent_session_id=parent_session_id,
+                session_id=fork_session_id,
+                fork_session_id=fork_session_id,
+                verb="rewind_context",
+                state="failed",
+                target=target,
+                target_mode=None,
+                fork_ref=fork_ref,
+                runtime_required=True,
+                runtime_record=runtime_record,
+                snapshot_ready=False,
+                failure={
+                    "reason": message,
+                    "cleanup": "reserved_branch_retained",
+                },
+            ),
+        )
+        raise RuntimeError(message)
+
+    _stamp_session_lifecycle(
+        fork_session_id,
+        fork_meta,
+        _session_lifecycle_record(
+            parent_session_id=parent_session_id,
+            session_id=fork_session_id,
+            fork_session_id=fork_session_id,
+            verb="rewind_context",
+            state="materialized",
+            target=target,
+            target_mode=None,
+            fork_ref=fork_ref,
+            runtime_required=True,
+            runtime_record=runtime_record,
+            snapshot_ready=True,
+            failure=None,
+        ),
+    )
 
     return RewindSessionResult(
-        record=record,
+        record=runtime_record,
         snapshot=snapshot,
         session_id=fork_session_id,
         parent_session_id=parent_session_id,

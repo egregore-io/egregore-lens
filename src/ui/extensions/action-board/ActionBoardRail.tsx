@@ -33,7 +33,9 @@ import {
 } from "@/ui/design/primitives";
 import type { ExtensionRailProject, ExtensionRailRenderProps } from "@/ports";
 import type { RailContract } from "@/ui/workbench/contracts";
-import type { PaneParams, SurfaceOpenInput } from "@/ui/workbench/protocol";
+import type { PaneParams } from "@/ui/workbench/protocol";
+import { useNavigation } from "@/stores/workbench/navigation/NavigationProvider";
+import type { ViewRef } from "@/stores/workbench/navigation/viewRef";
 import {
   readActionBoardItems,
   subscribeActionBoardItems,
@@ -81,6 +83,7 @@ export function ActionBoardRail({
   extension,
 }: ExtensionRailRenderProps) {
   const counts = useActionBoardCounts();
+  const navigation = useNavigation();
   const activeParams = activeRailPaneParams(contract) ?? activePane.params ?? {};
   const projectCapability = contract.capabilities.project.available
     ? contract.capabilities.project
@@ -107,8 +110,8 @@ export function ActionBoardRail({
   const openFilter = useCallback(
     (filter: ActionBoardFilter) => {
       openActionBoardRailSurface({
-        contract,
         extensionId: extension.id,
+        navigate: (ref) => navigation.to(ref),
         params: {
           filter,
           project: "",
@@ -118,13 +121,13 @@ export function ActionBoardRail({
         },
       });
     },
-    [contract, extension.id],
+    [extension.id, navigation],
   );
   const openProject = useCallback(
     (project: ExtensionRailProject) => {
       openActionBoardRailSurface({
-        contract,
         extensionId: extension.id,
+        navigate: (ref) => navigation.to(ref),
         params: {
           filter: "all",
           project: project.name,
@@ -134,7 +137,7 @@ export function ActionBoardRail({
         },
       });
     },
-    [contract, extension.id],
+    [extension.id, navigation],
   );
 
   return (
@@ -286,29 +289,42 @@ export function ActionBoardRail({
 }
 
 export function openActionBoardRailSurface({
-  contract,
   extensionId,
+  navigate,
   params,
   surfaceId = "action-board",
 }: {
-  contract: RailContract;
   extensionId: string;
+  navigate?: (ref: ViewRef) => void;
   params: PaneParams;
   surfaceId?: string;
 }): string | null {
-  const input: SurfaceOpenInput = {
-    kind: "extension",
-    extensionId,
-    extensionSurfaceId: surfaceId,
-    params,
-    placement: "tab",
-    regionAffinity: "main",
-    title: "Action Board",
-  };
-  if (contract.capabilities.layout.available) {
-    return contract.capabilities.layout.openSurface(input);
+  if (navigate) {
+    navigate({
+      kind: "extension-surface",
+      extensionId,
+      extensionSurfaceId: surfaceId,
+      params: primitiveNavParams(params),
+      title: "Action Board",
+    });
   }
   return null;
+}
+
+function primitiveNavParams(
+  params: PaneParams,
+): Record<string, string | number | boolean> {
+  const out: Record<string, string | number | boolean> = {};
+  for (const [key, value] of Object.entries(params)) {
+    if (
+      typeof value === "string" ||
+      typeof value === "number" ||
+      typeof value === "boolean"
+    ) {
+      out[key] = value;
+    }
+  }
+  return out;
 }
 
 function activeRailPaneParams(

@@ -12,7 +12,10 @@ import { TitleBar } from "./TitleBar";
 import { useAppChromePort } from "@/stores/workbench/appChrome";
 import { DevInspector } from "@/ui/dev/DevInspector";
 import { SettingsProvider } from "@/stores/workbench/appChrome";
-import { NavigationProvider } from "@/stores/workbench/navigation/NavigationProvider";
+import {
+  NavigationProvider,
+  useNavigation,
+} from "@/stores/workbench/navigation/NavigationProvider";
 import { WireDevHook } from "@/testing/wire/WireDevHook";
 import { TiledWorkbench } from "@/ui/workbench";
 import {
@@ -124,6 +127,7 @@ function WorkbenchShellFrame({
 }) {
   const layout = useLayoutPort();
   const chat = useChatPort();
+  const navigation = useNavigation();
   const [floatingChatTarget, setFloatingChatTarget] =
     useState<FleetChatSessionTarget | null>(null);
   const activeSurface = layout.state.surfaces[layout.state.activeSurfaceId];
@@ -166,18 +170,10 @@ function WorkbenchShellFrame({
 
   const promoteFloatingChat = useCallback(
     (target: FleetChatSessionTarget) => {
-      layout.openSurface({
-        kind: "chat",
-        placement: "split",
-        regionAffinity: "main",
-        sessionId: target.id,
-        title: target.title || "Chat",
-      });
-      // secondary surface open — not main history
-      void chat.selectSession(target.id);
+      navigation.to({ kind: "session", sessionId: target.id });
       setFloatingChatTarget(null);
     },
-    [chat, layout],
+    [navigation],
   );
 
   const dockFloatingChatRight = useCallback(

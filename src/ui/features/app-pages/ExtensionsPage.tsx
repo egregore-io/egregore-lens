@@ -1,13 +1,10 @@
 import "./app-pages.css";
 import { KanbanSquare, Puzzle } from "lucide-react";
 import { Button } from "@/ui/design/primitives";
-import { listBundledExtensions, useOpenExtensionSurface } from "@/stores/extensions";
-import { useAppPageNavigation } from "./appPageNavigation";
+import { listBundledExtensions } from "@/stores/extensions";
 import { useNavigation } from "@/stores/workbench/navigation/NavigationProvider";
 
 export function ExtensionsPage() {
-  const { closePage } = useAppPageNavigation();
-  const openExtensionSurface = useOpenExtensionSurface();
   const navigation = useNavigation();
   const extensions = listBundledExtensions();
 
@@ -78,14 +75,12 @@ export function ExtensionsPage() {
                           <Button
                             size="sm"
                             onClick={() => {
-                              openExtensionSurface(extension.id, primarySurface.id);
-                              navigation.record({
+                              navigation.to({
                                 kind: "extension-surface",
                                 extensionId: extension.id,
                                 extensionSurfaceId: primarySurface.id,
                                 params: {},
                               });
-                              closePage();
                             }}
                           >
                             Open {primarySurface.label}

@@ -108,7 +108,6 @@ vi.mock("@/ui/extensions/host", async () => {
     requestFleetChatWindow: vi.fn(async () => null),
     updateProject: vi.fn(async () => null),
     useOpenExtensionSurface: () => vi.fn(),
-    useOpenWorkbenchChat: () => vi.fn(),
     writeProjectDashboardLayout: vi.fn(async () => null),
   };
 });

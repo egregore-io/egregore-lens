@@ -55,7 +55,6 @@ export {
 } from "@/stores/extensions/extensionRuntime";
 export {
   listProjectDashboardWidgets,
-  useOpenWorkbenchChat,
   useOpenExtensionSurface,
 } from "@/stores/extensions/extensionStore";
 export { AssistantMarkdown } from "@/ui/features/chat/rendering/xmlRenderers";

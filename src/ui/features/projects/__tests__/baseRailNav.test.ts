@@ -9,6 +9,7 @@ import {
   createIdFactory,
   openSurface,
 } from "@/ui/workbench/protocol/layoutReducer";
+import { markNavDriven } from "@/ui/workbench/contracts/conformanceGate";
 
 describe("shouldShowBaseRailNav", () => {
   it("shows the base nav (New chat) when neither slot nor scope is active", () => {
@@ -40,6 +41,7 @@ describe("resolveRailExitAction", () => {
       state,
       {
         kind: "extension",
+        navProvenance: markNavDriven("to"),
         placement: "tab",
         regionAffinity: "main",
         extensionId: "lens.action-board",
@@ -116,6 +118,7 @@ describe("resolveRailExitAction", () => {
       createDefaultLayout(ids),
       {
         kind: "extension",
+        navProvenance: markNavDriven("to"),
         placement: "tab",
         regionAffinity: "main",
         extensionId: "lens.nexus",
@@ -162,6 +165,7 @@ describe("resolveRailExitAction", () => {
         createDefaultLayout(ids),
         {
           kind: "extension",
+          navProvenance: markNavDriven("to"),
           placement: "tab",
           regionAffinity: "main",
           extensionId: "lens.nexus.presentationtest",

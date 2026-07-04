@@ -37,6 +37,7 @@ import {
 } from "./projectRailScope";
 import { useNavigation } from "@/stores/workbench/navigation/NavigationProvider";
 import { appPageViewRef } from "@/stores/workbench/navigation/appPageViewRef";
+import { markNavDriven } from "@/ui/workbench/contracts/conformanceGate";
 import type { WorkbenchPane } from "@/ui/workbench/protocol";
 
 const DELETE_UNDO_WINDOW_MS = 5000;
@@ -529,6 +530,7 @@ export function useProjectsRailModel() {
     if (surface?.kind === "page") {
       layout.replaceRegionSurface("main", {
         kind: "chat",
+        navProvenance: markNavDriven("reconcile"),
         title: "New conversation",
       });
     }
@@ -598,7 +600,10 @@ export function useProjectsRailModel() {
           const paneId = runRailSurfaceOpen({
             isExclusive: surfaceContributionIsExclusive(surface),
             openExtensionSurface: () =>
-              openExtensionSurface(ownerId, surfaceId, params, placement),
+              openExtensionSurface(ownerId, surfaceId, params, {
+                ...placement,
+                navProvenance: markNavDriven("record"),
+              }),
             closePage,
           });
           if (paneId) navigation.record(ref);

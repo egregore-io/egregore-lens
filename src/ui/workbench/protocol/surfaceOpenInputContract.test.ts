@@ -11,6 +11,7 @@ import {
   type SurfaceOpenInput,
 } from "@/ui/workbench/protocol";
 import { extensionPaneId } from "@/stores/extensions";
+import { markNavDriven } from "@/ui/workbench/contracts/conformanceGate";
 import { OPEN_INPUT_FIELD_POLICY } from "./surfaceOpenInputContract";
 
 const Icon: ComponentType<{ className?: string }> = () => null;
@@ -38,6 +39,7 @@ describe("SurfaceOpenInput contract", () => {
     expect(policy.regionClaim).toMatchObject({ class: "registered-carried" });
     expect(policy.companionOf).toMatchObject({ class: "registered-carried" });
     expect(policy.detachable).toMatchObject({ class: "registered-carried" });
+    expect(policy.navProvenance).toMatchObject({ class: "per-open" });
     expect(policy.presentation).toMatchObject({ class: "registered-carried" });
   });
 
@@ -68,6 +70,7 @@ describe("SurfaceOpenInput contract", () => {
         extensionId: baseMeta.id,
         extensionSurfaceId: "chat-thread",
         kind: "extension",
+        navProvenance: markNavDriven("to"),
         params: {},
         regionAffinity: "main",
         surfaceId: "extension:lens.c8:chat-thread:main",
@@ -89,6 +92,7 @@ describe("SurfaceOpenInput contract", () => {
           extensionSurfaceId: "chat-thread",
           headerInset: "under",
           kind: "extension",
+          navProvenance: markNavDriven("to"),
           params: {},
           regionAffinity: "main",
           surfaceId: "extension:lens.c8:chat-thread:main",
@@ -135,6 +139,7 @@ describe("SurfaceOpenInput contract", () => {
         extensionId: "lens.c8.companion",
         extensionSurfaceId: "owner",
         kind: "extension",
+        navProvenance: markNavDriven("to"),
         params: {},
         regionAffinity: "main",
         surfaceId: "extension:lens.c8.companion:owner:main",
@@ -181,6 +186,7 @@ describe("SurfaceOpenInput contract", () => {
     const ids = createIdFactory();
     const input: SurfaceOpenInput = {
       kind: "page",
+      navProvenance: markNavDriven("to"),
       params: { contributionId: contribution.id },
       regionAffinity: "main",
       title: "C8 Native Page",

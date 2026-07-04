@@ -17,11 +17,59 @@ import type { WorkbenchViewDefinition } from "../protocol/views";
 import { MAX_RAIL_DEPTH } from "./railNestingConstants";
 
 type MainSurfaceContribution = ExtensionSurfaceContribution | PaneContribution;
+type NavDrivenOperation = "to" | "record" | "reconcile";
+type NavExemptionReason = "layout-bootstrap" | "marketplace-self-materialize";
+const NAV_BRAND: unique symbol = Symbol("NavProvenance");
+
+type BrandedNavProvenance = { readonly [NAV_BRAND]: true };
+
+export type NavProvenance =
+  | { kind: "direct" }
+  | ({ kind: "nav-driven"; op: NavDrivenOperation } & BrandedNavProvenance)
+  | ({ kind: "exempt"; reason: NavExemptionReason } & BrandedNavProvenance);
+
+export function markNavDriven(op: NavDrivenOperation): NavProvenance {
+  return { kind: "nav-driven", op, [NAV_BRAND]: true };
+}
+
+export const EXEMPT_LAYOUT_BOOTSTRAP: NavProvenance = {
+  kind: "exempt",
+  reason: "layout-bootstrap",
+  [NAV_BRAND]: true,
+};
+
+export const EXEMPT_MARKETPLACE_SELF_MATERIALIZE: NavProvenance = {
+  kind: "exempt",
+  reason: "marketplace-self-materialize",
+  [NAV_BRAND]: true,
+};
 
 function isExtensionSurface(
   c: MainSurfaceContribution,
 ): c is ExtensionSurfaceContribution {
   return "preferredSlot" in c;
+}
+
+export function assertNavProvenance(
+  regionId: RegionId,
+  provenance: NavProvenance,
+): void {
+  if (regionId !== "main") return;
+
+  if (provenance.kind === "direct") {
+    throw new Error(
+      `conformanceGate: direct layout.openSurface for the main region bypassed navigation history.` +
+        ` Route this write through NavigationProvider via navigation.to, navigation.record, or navigation.reconcile,` +
+        ` or use one of the enumerated navigation-door exemptions.`,
+    );
+  }
+
+  if (!Object.hasOwn(provenance, NAV_BRAND)) {
+    throw new Error(
+      `conformanceGate: ${provenance.kind} navigation provenance carries no brand;` +
+        ` it was not minted by markNavDriven or the enumerated exemption constants.`,
+    );
+  }
 }
 
 /**

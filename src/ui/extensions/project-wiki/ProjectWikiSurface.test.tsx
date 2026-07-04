@@ -24,6 +24,7 @@ const {
   resolveProjectPlanCommentMock,
   storageMock,
   toastMock,
+  toMock,
   updateActionItemMock,
 } = vi.hoisted(() => ({
   addProjectPlanCommentMock: vi.fn(),
@@ -43,6 +44,7 @@ const {
     writeJson: vi.fn(),
   },
   toastMock: vi.fn(),
+  toMock: vi.fn(),
   updateActionItemMock: vi.fn(),
 }));
 
@@ -56,6 +58,7 @@ vi.mock("@/lib/interactionLog", () => ({
 
 vi.mock("@/stores/workbench/navigation/NavigationProvider", () => ({
   useNavigation: () => ({
+    to: toMock,
     record: vi.fn(),
   }),
 }));
@@ -191,6 +194,7 @@ describe("ProjectWikiSurface silent-failure surfacing", () => {
     getProjectPlanCommentsMock.mockResolvedValue(commentsResult());
     listActionItemsMock.mockResolvedValue({ items: [] });
     createActionItemMock.mockResolvedValue(undefined);
+    toMock.mockReset();
     updateActionItemMock.mockResolvedValue(undefined);
     replyProjectPlanCommentMock.mockResolvedValue(
       commentsResult({ comments: [{ ...openComment, replies: [] }] }),
@@ -245,6 +249,24 @@ describe("ProjectWikiSurface silent-failure surfacing", () => {
     await screen.findByRole("heading", { name: "Roadmap" });
     await screen.findByPlaceholderText("Reply");
     expect(screen.queryByText("No plans written yet.")).toBeNull();
+  });
+
+  it("routes Expand through canonical navigation instead of direct open plus record", async () => {
+    renderWiki();
+
+    await screen.findByRole("heading", { name: "Roadmap" });
+    await waitFor(() => {
+      expect(screen.queryByText("Loading document...")).toBeNull();
+    });
+    fireEvent.click(screen.getByRole("button", { name: /expand/i }));
+
+    expect(toMock).toHaveBeenCalledWith({
+      kind: "extension-surface",
+      extensionId: "lens.projects",
+      extensionSurfaceId: "project-wiki",
+      params: { projectId: "project-1", kind: "plans", slug: "roadmap" },
+      title: "Roadmap",
+    });
   });
 
   it("surfaces Action Board sync failures instead of logging only to debug", async () => {

@@ -4,8 +4,8 @@ Status: RATIFIED (liv, 2026-07-04) · authored oscar · cara cross-review standi
 Tracker row: L2 in `internal/trackers/missing-contracts-hunt.md`
 Reference implementation of the pattern: `internal/design/header-contract.md`
 Evidence: `internal/msg/liv/contract-enforcement-audit.md` row 4
-> **Tracker** · row L2 · stage: **🟠 BUILDING** · spec: oscar · build: oscar
-> 🟠 BUILDING — branded NavProvenance + closed exemption set; REBUILD after data loss (test file survived)
+> **Tracker** · row L2 · stage: **🟩 ENFORCED** · spec: oscar · build: percy
+> 🟩 ENFORCED — branded NavProvenance + closed exemption set; main-region materialization door wired
 > Hub: [00-index.md](./00-index.md) · Burn-down: [PROD-READINESS.md](./PROD-READINESS.md)
 
 ## 0. Decision — what owns this seam
@@ -17,23 +17,34 @@ navigation system. `Navigation` (`NavigationProvider.tsx:47`: `to` / `record` /
 address type. The gate closes the bypass: every main-view-mutating surface open
 MUST carry nav provenance — it routes through `navigation.to`/`record`/`reconcile`
 OR declares itself nav-exempt (the marketplace `record`-without-`to` pattern). The
-layout port (`layout.openSurface`) becomes nav-provenance-gated for main-region
-writes; non-main region writes (companion panes, docks) are out of scope here
-(claimed by L4).
+layout port main-region materialization paths (`layout.openSurface`,
+`layout.replaceRegionSurface`, and reducer-owned derived materializations) are
+nav-provenance-gated; non-main region writes (companion panes, docks) are out
+of scope here (claimed by L4).
 
 ## 1. The derived record
 
 ```ts
-/** Provenance stamp a main-writing open carries. Derived, never hand-set by callers. */
+declare const NAV_BRAND: unique symbol;
+type BrandedNavProvenance = { readonly [NAV_BRAND]: true };
+
+/** Provenance stamp a main-writing open carries. Minted, never hand-set by callers. */
 export type NavProvenance =
-  | { kind: "canonical"; op: "to" | "record" | "reconcile"; head: ViewRef }
-  | { kind: "exempt"; reason: "marketplace-self-materialize" | "layout-bootstrap" };
+  | { kind: "direct" }
+  | ({ kind: "nav-driven"; op: "to" | "record" | "reconcile" } & BrandedNavProvenance)
+  | ({ kind: "exempt"; reason: "marketplace-self-materialize" | "layout-bootstrap" } & BrandedNavProvenance);
+
+export function markNavDriven(op: "to" | "record" | "reconcile"): NavProvenance;
+export const EXEMPT_LAYOUT_BOOTSTRAP: NavProvenance;
+export const EXEMPT_MARKETPLACE_SELF_MATERIALIZE: NavProvenance;
 ```
 
 The gate is not a render record (unlike the header contract); it is a
-**registration + call-site guard**. The derived artifact is the decision the
-door makes: ALLOW (records nav head) or REJECT (hard error naming the offending
-call site).
+**registration + call-site guard**. `NAV_BRAND` is module-private; external
+callers cannot mint accepted `nav-driven` or `exempt` values by structural
+typing. The derived artifact is the decision the door makes: ALLOW (branded
+nav-driven or one of the two branded exemptions) or REJECT (direct/forged
+provenance, with a hard error naming the required fix).
 
 ## 2. Derivation rules
 
@@ -41,11 +52,14 @@ Inputs: the calling context (which API is being invoked) + the target region +
 the active `ViewRef`.
 
 - `navigation.to(ref)` / `navigation.record(ref)` / `navigation.reconcile()` →
-  `canonical` (ALLOW; these ARE the door).
-- `layout.openSurface(input)` writing the **main** region from anywhere except
-  the NavigationProvider internals → the door checks for a nav-provenance
-  capability on the call: present → ALLOW (rewritten internally to a
-  `navigation.to`-equivalent record); absent → REJECT with the exact fix.
+  `markNavDriven("to" | "record" | "reconcile")` (ALLOW; these ARE the door).
+- `layout.openSurface(input)` / `layout.replaceRegionSurface("main", input)`
+  writing the **main** region from anywhere except the NavigationProvider
+  internals or reducer-owned structural restore paths → the door checks for a
+  nav-provenance capability on the call: branded nav-driven/exempt present →
+  ALLOW; absent or forged → REJECT with the exact fix. `openSurface` also
+  asserts before dedupe/refresh so an existing main surface cannot be silently
+  refreshed without provenance.
 - Non-main region writes (`right`/`left`/`bottom` companion panes, docks) →
   ALLOW without provenance (out of scope; L4).
 - Marketplace self-materialize (manages its own tab state, calls `record` not
@@ -69,8 +83,9 @@ the active `ViewRef`.
 - **I1 canonical-carries-head**: after `navigation.to(ref)`, the nav history
   head equals `ref` (`viewRefEquals`) and `assertNavHeadMatchesView` is silent.
 - **I2 bypass-rejected**: a direct `layout.openSurface({ region:"main", ... })`
-  without nav provenance throws at the door (TEST mode) / logs a hard violation
-  (DEV) — it never produces a main view. Regression fixtures:
+  or `layout.replaceRegionSurface("main", ...)` without nav provenance throws
+  at the door (TEST mode) / logs a hard violation (DEV) — it never produces a
+  main view. Regression fixtures:
   `ActionBoardRail.tsx:309` + `ProjectWikiSurface.tsx:541` patterns.
 - **I3 exempt-enumerated**: the only ALLOWED non-`navigation` main writes are the
   two enumerated exemptions; any other source is a gate error.
@@ -80,9 +95,9 @@ the active `ViewRef`.
   (`navHeadInvariant.ts:14-16`). With the door in place the equivalent check is a
   REGISTRATION/call-site gate (fail-loud at the door, not a render-time assert).
 
-Hard-error gate location: a nav-door assert in the layout port's `openSurface`
-path (registration-time for declared open-input consumers; call-time for the raw
-port), shaped like `assertNavProvenance(target, callContext)` in
+Hard-error gate location: a nav-door assert in the layout port's main
+materialization path (registration-time for declared open-input consumers;
+call-time for the raw port), shaped like `assertNavProvenance(target, callContext)` in
 `conformanceGate.ts` (sibling of `assertSurfaceDeclaresHeaderInset`).
 
 ## 4. Silent-violation mode this kills
@@ -102,3 +117,28 @@ smuggled truth is "this open belongs in history."
 - The takeover/exit lifecycle (already contracted: `assertWorkbenchViewHasExit`).
 - Market internals beyond the `record`-without-`to` exemption.
 - Wire/backend nav doors (→ L8 door-symmetry).
+
+## 6. Post-ratification rulings (recorded at merge, liv 2026-07-04)
+
+- **Structural-path exemption reading — RATIFIED (cara).** The reducer stamps
+  `EXEMPT_LAYOUT_BOOTSTRAP` on three reducer-owned structural paths when the
+  caller passes no provenance: `convertSurface` (in-place kind conversion),
+  `splitSurface`, and `closeSurface`'s replace-with-empty-chat. Deciding
+  evidence: the extension-facing `LayoutCapability`
+  (`src/ui/workbench/contracts/types.ts`) exposes ONLY
+  `openSurface`/`updateSurfaceParams`/`focusSurface` — the exempted paths are
+  not expressible from extension code at the type level, so the widened
+  reading cannot become an extension escape. These paths transform an
+  already-authorized main layout; navigation enters only through the doors
+  that assert.
+- **Tracked follow-up (non-blocking):** the reused constant is semantically
+  "reducer-structural", not "bootstrap" — if diagnostics ever care, introduce
+  a named `EXEMPT_REDUCER_STRUCTURAL` third constant.
+- **Gate record:** liv probes 3/3 decisive on merge head `c7dbc3a`
+  (forge-resistance brand knockout → exactly the 2 forged tests red;
+  closed-set `markExempt` injection → exactly the structural test red;
+  door-disable at both reducer call sites → exactly the 2 I2 wiring tests
+  red). The door-disable probe FAILED on the first head (zero wiring
+  conformance coverage — the door could be silently unwired); closed by the
+  I2 wiring-conformance tests in
+  `src/ui/workbench/protocol/__tests__/layoutReducer.test.ts`.

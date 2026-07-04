@@ -966,24 +966,6 @@ export async function deleteScaffoldProfile(profile_id: string): Promise<boolean
   return invokeBackend<boolean>("scaffolds.delete_scaffold_profile", { profile_id });
 }
 
-export async function saveCurrentScaffoldProfileBundle(
-  bundle: ScaffoldProfileBundleInput,
-): Promise<ActiveScaffoldProfileResult> {
-  // Backend command deferred (P6a egregore seam, scaffolds/profiles.py) —
-  // this wire is not registered yet and fails loud at dispatch.
-  return invokeBackend<ActiveScaffoldProfileResult>(
-    "scaffolds.save_current_scaffold_profile_bundle",
-    {
-      name: bundle.name,
-      scaffolds: bundle.scaffolds,
-      scaffold_configs: bundle.scaffold_configs,
-      instruction_profile_name: bundle.instruction_profile_name ?? null,
-      instructions: bundle.instructions ?? "",
-      profile_id: bundle.profile_id ?? null,
-    },
-  );
-}
-
 export async function applyScaffoldProfile(profile_id: string): Promise<InitResult> {
   return invokeBackend<InitResult>("scaffolds.apply_scaffold_profile", { profile_id });
 }

@@ -138,8 +138,6 @@ export function createTauriPythonRuntime(): LensRuntimeContract {
       getActiveScaffoldProfile: domain.getActiveScaffoldProfile,
       getScaffoldProfile: domain.getScaffoldProfile,
       saveScaffoldProfileBundle: domain.saveScaffoldProfileBundle,
-      saveCurrentScaffoldProfileBundle:
-        domain.saveCurrentScaffoldProfileBundle,
       applyScaffoldProfile: domain.applyScaffoldProfile,
       deleteScaffoldProfile: domain.deleteScaffoldProfile,
     },

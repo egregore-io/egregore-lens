@@ -110,7 +110,7 @@ export function chatContractToViewModel(
           messageOrdinal,
         );
         if (target == null) {
-          throw new Error("No rewind snapshot is available for this turn yet.");
+          throw new Error("No rewind target is available for this turn yet.");
         }
         await history.rewindTo(target, {
           context_only: true,

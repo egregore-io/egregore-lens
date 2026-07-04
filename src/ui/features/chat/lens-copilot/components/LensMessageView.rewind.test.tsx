@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChatMessage } from "@/lib/types";
 import type { LensChatViewModel } from "../adapters/chatContractAdapter";
@@ -50,9 +50,7 @@ function viewModel(overrides: Partial<LensChatViewModel> = {}): LensChatViewMode
 }
 
 function findUndoButton(): HTMLButtonElement {
-  const button = Array.from(document.querySelectorAll("button")).find((node) =>
-    /undo|rewind snapshot/i.test(node.getAttribute("title") ?? ""),
-  );
+  const button = screen.getByLabelText("Undo this turn");
   if (!(button instanceof HTMLButtonElement)) {
     throw new Error("undo button not found");
   }
@@ -82,13 +80,15 @@ describe("LensMessageView rewind controls", () => {
     vi.stubGlobal("ResizeObserver", ResizeObserverStub);
   });
 
-  it("disables undo when no rewind snapshots are available", async () => {
+  it("disables undo when no rewind target is available", async () => {
     render(<LensMessageView viewModel={viewModel()} />);
 
     await waitFor(() => {
       expect(findUndoButton().disabled).toBe(true);
     });
-    expect(findUndoButton().getAttribute("title")).toMatch(/rewind snapshot/i);
+    expect(findUndoButton().getAttribute("title")).toBe(
+      "No rewind target is available for this turn yet",
+    );
     expect(findBranchButton().disabled).toBe(false);
   });
 
@@ -117,6 +117,9 @@ describe("LensMessageView rewind controls", () => {
     await waitFor(() => {
       expect(findUndoButton().disabled).toBe(false);
     });
+    expect(findUndoButton().getAttribute("title")).toBe(
+      "Rewind to the state before this turn ran",
+    );
     fireEvent.click(findUndoButton());
 
     await waitFor(() => {

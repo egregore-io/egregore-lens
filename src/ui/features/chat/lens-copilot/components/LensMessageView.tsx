@@ -140,7 +140,7 @@ export function LensMessageView({
         surfaceUserActionError(error, {
           action: "rewind.snapshots",
           area: "chat",
-          message: "Could not check rewind snapshots.",
+          message: "Could not check rewind targets.",
         });
       });
     return () => {
@@ -189,9 +189,9 @@ export function LensMessageView({
     : !viewModel.canRewind
       ? "Rewind is unavailable for this chat"
       : rewindSnapshotStatus === "checking"
-        ? "Checking rewind snapshots"
+        ? "Checking rewind target"
         : rewindSnapshotStatus === "unavailable"
-          ? "No rewind snapshot is available for this turn yet"
+          ? "No rewind target is available for this turn yet"
           : undefined;
 
   const undoFromMessage = useCallback(

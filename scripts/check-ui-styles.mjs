@@ -147,7 +147,10 @@ const TAILWIND_UTILITY_PATTERN = new RegExp(
   [
     String.raw`(?:^|[\s"'\`])(?:`,
     [
-      String.raw`(?:hover|focus|active|disabled|group-hover|focus-within|focus-visible|first|last|odd|even|sm|md|lg|xl|2xl|dark)(?::[a-z-]+)*:`,
+      // Lookahead requires a utility token after the final colon — a bare
+      // variant word followed by whitespace is a JS object key ("active:
+      // true"), not a tailwind class.
+      String.raw`(?:hover|focus|active|disabled|group-hover|focus-within|focus-visible|first|last|odd|even|sm|md|lg|xl|2xl|dark)(?::[a-z-]+)*:(?=\S)`,
       String.raw`(?:bg|text|border|ring|fill|stroke|shadow|from|via|to|divide|outline|decoration|accent|caret|placeholder)-[a-z0-9[]`,
       String.raw`(?:p|px|py|pt|pr|pb|pl|m|mx|my|mt|mr|mb|ml|gap|gap-x|gap-y|space-x|space-y)-(?:\d|\[|px)`,
       String.raw`(?:w|h|size|min-w|min-h|max-w|max-h|basis|inset|top|right|bottom|left|z|leading|tracking|indent)-(?:\d|\[|px|full|auto|screen|fit|min|max)`,

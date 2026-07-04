@@ -30,11 +30,7 @@ const allowedRuntimeTransportImportFiles = allowedRawHelperFiles;
 // Prime-law burn-down ratchet (same semantics as check-ui-architecture.mjs):
 // known pre-existing violations, warned not failed; new violations fail; an
 // entry that stops violating fails until deleted. The list only shrinks.
-const GRANDFATHERED_VIOLATIONS = new Set([
-  "runtime boundary transport import violation: src/stores/session/sessions/runtime/useGlobalAguiBridge.ts imports @/runtime/transports/nativeEvents",
-  "runtime boundary transport import violation: src/stores/session/sessions/runtime/useSessionRuntimeEventSubscriptions.ts imports @/runtime/transports/nativeEvents",
-  "runtime boundary transport import violation: src/stores/workbench/windows/nativeDesktop.ts imports @/runtime/transports/nativeDesktop",
-]);
+const GRANDFATHERED_VIOLATIONS = new Set([]);
 const grandfatheredHits = new Set();
 const warnings = [];
 

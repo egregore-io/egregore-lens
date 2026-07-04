@@ -40,9 +40,8 @@ bootstrap.**
    violations live in closed ratcheted burn-down lists (new violations
    fail; fixed entries must be deleted; lists only shrink): 0 in
    check-ui-architecture.mjs, 0 in check-runtime-boundary.mjs, ledger
-   baseline 0. The prime-law ratchets are empty — as measured by the
-   CURRENT detectors (see the detector-gap item below before calling the
-   boundary airtight).
+   baseline 0. The prime-law ratchets are empty, including the widened
+   runtime-transport import detector.
 3. **All load-bearing rows are now all-🟩**. L7 (in build, oscar) and L8
    (queued) remain defined hardening rows, but they are no longer on the
    18-row prod-readiness critical path.
@@ -54,19 +53,11 @@ bootstrap.**
 
 - check-ui-architecture, check-runtime-boundary, and the fallback ledger are
   empty; there is no untriaged runtime-boundary porting bucket.
-- **Detector gap (found by liv's RB2 gate probe, 2026-07-05 — owner percy,
-  RB3):** check-runtime-boundary.mjs polices the raw-helper identifiers
-  (invokeBackend/tauriListen/hasBackendBridge) and legacy paths, but NOT
-  direct `@/runtime/transports/*` imports — `nativeListen` is invisible to
-  it. Three pre-existing occupants of the blind spot:
-  `src/stores/session/sessions/runtime/useGlobalAguiBridge.ts`,
-  `src/stores/session/sessions/runtime/useSessionRuntimeEventSubscriptions.ts`,
-  `src/stores/workbench/windows/nativeDesktop.ts`. RB3 = widen the detector
-  (transports-import pattern + nativeListen in the raw-helper set), seed the
-  newly-visible pre-existing entries into the ratchet (the CI-ization
-  precedent: widening a detector legitimately re-seeds newly-VISIBLE old
-  debt; burn-down-only law still applies from there), then burn them down.
-  RB2's per-file test guard on useBusChannel is unaffected and live.
+- **Detector gap (found by liv's RB2 gate probe, 2026-07-05): CLOSED by RB3.**
+  check-runtime-boundary.mjs now fails direct `@/runtime/transports/*`
+  imports outside the runtime layer and includes `nativeListen` in the
+  raw-helper set. The three pre-existing occupants were rerouted through
+  runtime facades, and the seeded ratchet list is empty again.
 
 ## Known red: Playwright app suite (pre-existing, owner needed)
 

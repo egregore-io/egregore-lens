@@ -276,6 +276,146 @@ def test_list_sessions_with_session(
     assert result.sessions[0].last_total_tokens == 18
 
 
+def test_batch_pact_current_cycles_join_by_index_for_duplicate_paths(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """batch_open_head_fast echoes expanded paths, so consumers join by index."""
+    from lens.domains.sessions import session_admin
+    from pactree import file as pact_file
+
+    shared_path = tmp_path / "same-session.pact"
+    calls: list[list[Path]] = []
+
+    def _batch_open_head_fast(paths: list[Path]) -> list[dict[str, Any]]:
+        calls.append([Path(path) for path in paths])
+        expanded = str(Path(paths[0]).expanduser())
+        return [
+            {
+                "ok": True,
+                "path": expanded,
+                "head": {"schema": "pact.fast_head.v1", "revision": 7},
+            },
+            {
+                "ok": True,
+                "path": expanded,
+                "head": {"schema": "pact.fast_head.v1", "revision": 8},
+            },
+        ]
+
+    monkeypatch.setattr(pact_file, "batch_open_head_fast", _batch_open_head_fast)
+    monkeypatch.setattr(
+        pact_file,
+        "open_head_fast",
+        lambda path: pytest.fail("single open_head_fast must not be called"),
+    )
+    monkeypatch.setattr(
+        pact_file,
+        "open",
+        lambda path: pytest.fail("single open fallback must not be called"),
+    )
+
+    cycles = session_admin._pact_current_cycles_for_session_paths(
+        [("first", shared_path), ("second", shared_path)],
+    )
+
+    assert calls == [[shared_path, shared_path]]
+    assert cycles == {"first": 7, "second": 8}
+
+
+def test_list_sessions_uses_batch_open_head_fast_for_current_cycles(
+    svc: SessionsService,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Session-list boot gets PACT cycles in one order-preserving engine call."""
+    from lens.domains.sessions import session_admin
+    from pactree import file as pact_file
+
+    sessions_root = tmp_path / "sessions"
+    sessions_root.mkdir()
+    meta_cycle_by_session: dict[str, int] = {}
+    for index, session_id in enumerate(["batch-a", "batch-b", "batch-c"], start=1):
+        session_dir = sessions_root / session_id
+        pact_dir = session_dir / "pact"
+        pact_dir.mkdir(parents=True)
+        (pact_dir / "session.pact").write_text("placeholder")
+        meta_cycle_by_session[session_id] = 90 + index
+        (session_dir / "meta.json").write_text(
+            json.dumps(
+                {
+                    "title": session_id,
+                    "provider": "anthropic",
+                    "scaffolds": [],
+                    "created_at": index,
+                    "updated_at": index,
+                    "current_cycle": 90 + index,
+                }
+            )
+        )
+
+    monkeypatch.setattr(session_admin, "SESSIONS_ROOT", sessions_root)
+    monkeypatch.setattr(session_admin, "_read_session_ui", lambda sid: None)
+    monkeypatch.setattr(session_admin, "_read_session_ui_map", lambda: {})
+    monkeypatch.setattr(
+        session_admin,
+        "pact_stream_from_artifacts",
+        lambda *a, **kw: {"rows": []},
+    )
+    calls: list[list[Path]] = []
+    returned_by_session: dict[str, int] = {}
+
+    def _batch_open_head_fast(paths: list[Path]) -> list[dict[str, Any]]:
+        path_list = [Path(path) for path in paths]
+        calls.append(path_list)
+        out: list[dict[str, Any]] = []
+        for idx, path in enumerate(path_list):
+            session_id = path.parent.parent.name
+            if idx == 1:
+                out.append(
+                    {"ok": False, "path": str(path.expanduser()), "error": "boom"}
+                )
+                continue
+            cycle = 10 + idx
+            returned_by_session[session_id] = cycle
+            out.append(
+                {
+                    "ok": True,
+                    "path": str(path.expanduser()),
+                    "head": {
+                        "schema": "pact.fast_head.v1",
+                        "head": {"head_cycle": cycle},
+                    },
+                }
+            )
+        return out
+
+    monkeypatch.setattr(pact_file, "batch_open_head_fast", _batch_open_head_fast)
+    monkeypatch.setattr(
+        pact_file,
+        "open_head_fast",
+        lambda path: pytest.fail("single open_head_fast must not be called"),
+    )
+    monkeypatch.setattr(
+        pact_file,
+        "open",
+        lambda path: pytest.fail("single open fallback must not be called"),
+    )
+
+    result = _run(svc.list_sessions(_AppHandle()))
+
+    assert len(calls) == 1
+    assert len(calls[0]) == 3
+    by_id = {session.id: session for session in result.sessions}
+    errored_session_id = calls[0][1].parent.parent.name
+    assert (
+        by_id[errored_session_id].current_cycle
+        == meta_cycle_by_session[errored_session_id]
+    )
+    for session_id, cycle in returned_by_session.items():
+        assert by_id[session_id].current_cycle == cycle
+
+
 def test_pact_current_cycle_uses_open_projection_when_fast_head_is_missing(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

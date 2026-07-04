@@ -57,6 +57,14 @@ const MARKERS = [
     // burn-down list). This baseline was 0 only because the compound
     // check:ui-architecture command exited on the first script and this
     // ledger never ran. Lower it as the grandfather list shrinks.
+    // host.ts is exempt BY NAME (closed set, exact path): it is the boundary
+    // module, not render code — its function is importing core seams to
+    // re-export them as the extension-facing API (the L2 navigation door
+    // lives there). Render files are still forced through it by
+    // check-ui-architecture; any new host re-export is a visible host.ts
+    // diff. Same reasoning as the by-name backendInvoke door allowlist in
+    // check-runtime-boundary.mjs.
+    exemptFiles: new Set(["src/ui/extensions/host.ts"]),
     baseline: 8,
   },
   {
@@ -96,6 +104,7 @@ for (const marker of MARKERS) {
     for (const file of walk(join(ROOT, scope))) {
       const rel = normalize(relative(ROOT, file));
       if (isTest(rel)) continue;
+      if (marker.exemptFiles?.has(rel)) continue;
       const source = readFileSync(file, "utf8");
       let fileHits = 0;
       for (const line of source.split("\n")) {

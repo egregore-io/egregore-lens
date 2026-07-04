@@ -228,6 +228,99 @@ describe("extension pane contributions", () => {
     expect(markup).toContain("# Team Leaders");
     expect(markup).not.toContain(">Nexus<");
   });
+
+  it("forwards extension HeaderRightControls with the standard header props", () => {
+    const extension = registerBundledExtension(
+      {
+        id: "lens.phase7.header-right",
+        name: "Phase 7 Header Right",
+        description: "Test extension",
+        status: "installed",
+        Icon,
+      },
+      (host) => {
+        host.surfaces.register({
+          id: "conversation",
+          label: "Nexus",
+          description: "Conversation surface",
+          preferredChrome: "main",
+          preferredSlot: "main",
+          headerInset: "offset",
+          HeaderRightControls: ({ pane, paneId, slot, updateParams }) => (
+            <div
+              data-can-update={typeof updateParams === "function" ? "yes" : "no"}
+              data-pane={pane.id}
+              data-pane-id={paneId}
+              data-slot={slot}
+            />
+          ),
+          Render: () => <div />,
+        });
+      },
+      { source: "manifest" },
+    );
+    registered.push(extension);
+
+    const pane = extensionPane({
+      extensionId: extension.id,
+      extensionSurfaceId: "conversation",
+      id: "pane-conversation",
+      surfaceId: "conversation-surface",
+    });
+    const contribution = resolvePaneContribution(pane);
+    const HeaderRightControls = contribution?.HeaderRightControls;
+
+    const markup = HeaderRightControls
+      ? renderToStaticMarkup(
+          <HeaderRightControls
+            pane={pane}
+            paneId={pane.id}
+            slot={pane.slot}
+            updatePaneParams={() => {}}
+          />,
+        )
+      : "";
+
+    expect(markup).toContain('data-pane="pane-conversation"');
+    expect(markup).toContain('data-pane-id="pane-conversation"');
+    expect(markup).toContain('data-slot="main"');
+    expect(markup).toContain('data-can-update="yes"');
+  });
+
+  it("does not seat right-zone controls for an extension surface that declares none", () => {
+    const extension = registerBundledExtension(
+      {
+        id: "lens.phase7.no-header-right",
+        name: "Phase 7 No Header Right",
+        description: "Test extension",
+        status: "installed",
+        Icon,
+      },
+      (host) => {
+        host.surfaces.register({
+          id: "plain",
+          label: "Plain",
+          description: "Plain surface",
+          preferredChrome: "main",
+          preferredSlot: "main",
+          headerInset: "offset",
+          Render: () => <div />,
+        });
+      },
+      { source: "manifest" },
+    );
+    registered.push(extension);
+
+    const pane = extensionPane({
+      extensionId: extension.id,
+      extensionSurfaceId: "plain",
+      id: "pane-plain",
+      surfaceId: "plain-surface",
+    });
+    const contribution = resolvePaneContribution(pane);
+
+    expect(contribution?.HeaderRightControls).toBeUndefined();
+  });
 });
 
 function extensionPane(

@@ -51,8 +51,11 @@ export type ExtensionMeta = {
 };
 
 export type ExtensionHeaderControlsProps = {
+  active?: boolean;
   contract?: SurfaceContract;
   pane: WorkbenchPane;
+  paneId?: string;
+  slot?: WorkbenchSlotId;
   updateParams: (params: PaneParams) => void;
 };
 
@@ -84,6 +87,7 @@ export type ExtensionSurfaceContribution = {
   label: string;
   description: string;
   HeaderControls?: ComponentType<ExtensionHeaderControlsProps>;
+  HeaderRightControls?: ComponentType<ExtensionHeaderControlsProps>;
   /** Companion surfaces (opened programmatically with params, e.g. the
    * project wiki) set this false to stay out of user-facing launchers. */
   listed?: boolean;

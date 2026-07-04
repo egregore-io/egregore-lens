@@ -50,6 +50,30 @@ export function assertSurfaceDeclaresHeaderInset(
 }
 
 /**
+ * Assert that app-header right-zone seats can only be declared by main-surface
+ * contributions. Right-zone controls describe the active MAIN surface; a left,
+ * right, or bottom contribution declaring one would be unreachable or would
+ * smuggle controls into another surface's header.
+ */
+export function assertHeaderRightControlsMainSurface(
+  contribution: MainSurfaceContribution,
+): void {
+  if (!contribution.HeaderRightControls) return;
+
+  const id = contribution.id;
+  const occupiesMain = isExtensionSurface(contribution)
+    ? contribution.preferredSlot === "main"
+    : contribution.defaultPane?.slot === "main";
+
+  if (occupiesMain) return;
+
+  throw new Error(
+    `conformanceGate: surface "${id}" declares HeaderRightControls but does not occupy main.` +
+      ` Move HeaderRightControls to a main-surface contribution or remove it.`,
+  );
+}
+
+/**
  * Assert that a SurfaceOpenInput carrying regionClaim:"exclusive" also carries
  * a valid RegionExit. Also rejects a "home" exit on a takeover-owned region
  * (companion surfaces are takeover-unsafe — they must use deactivate-view).

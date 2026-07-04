@@ -3,7 +3,10 @@ import type {
   RailContract,
   SurfaceContract,
 } from "@/ui/workbench/contracts";
-import { assertSurfaceDeclaresHeaderInset } from "@/ui/workbench/contracts/conformanceGate";
+import {
+  assertHeaderRightControlsMainSurface,
+  assertSurfaceDeclaresHeaderInset,
+} from "@/ui/workbench/contracts/conformanceGate";
 import { mergeSurfaceAssociations } from "@/ui/workbench/contracts/scaffoldAssociations";
 import type {
   OpenPaneInput,
@@ -74,6 +77,7 @@ const resolvers: Array<(pane: WorkbenchPane) => PaneContribution | null> = [];
 
 export function registerPaneContribution(contribution: PaneContribution): void {
   assertSurfaceDeclaresHeaderInset(contribution);
+  assertHeaderRightControlsMainSurface(contribution);
   registry.set(contribution.id, contribution);
 }
 

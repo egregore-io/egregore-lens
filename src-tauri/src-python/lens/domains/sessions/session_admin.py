@@ -522,8 +522,33 @@ def _auxiliary_title(auxiliary_kind: str) -> str:
     return f"{auxiliary_kind.replace('_', ' ').title()} activity"
 
 
-def _pact_current_cycle_for_session(session_id: str) -> int | None:
-    pact_path = SESSIONS_ROOT / session_id / "pact" / "session.pact"
+def _pact_cycle_from_head_info(info: Any) -> int | None:
+    if not isinstance(info, dict):
+        return None
+    manifest = info.get("manifest") if isinstance(info.get("manifest"), dict) else {}
+    head = info.get("head") if isinstance(info.get("head"), dict) else {}
+    branch = info.get("branch") if isinstance(info.get("branch"), dict) else {}
+    branch_head = (
+        info.get("branch_head") if isinstance(info.get("branch_head"), dict) else {}
+    )
+    for value in (
+        head.get("head_cycle"),
+        manifest.get("head_count"),
+        manifest.get("commit_count"),
+        branch.get("head_revision"),
+        branch_head.get("head_revision"),
+        info.get("head_revision"),
+        info.get("revision"),
+    ):
+        try:
+            if value is not None:
+                return max(0, int(value))
+        except (TypeError, ValueError):
+            continue
+    return None
+
+
+def _pact_current_cycle_for_path(pact_path: Path, session_id: str) -> int | None:
     if not pact_path.exists():
         return None
     try:
@@ -551,28 +576,81 @@ def _pact_current_cycle_for_session(session_id: str) -> int | None:
                 "[sessions] failed to read Pact cycle for %s", session_id, exc_info=True
             )
         return None
-    if not isinstance(info, dict):
-        return None
-    manifest = info.get("manifest") if isinstance(info.get("manifest"), dict) else {}
-    head = info.get("head") if isinstance(info.get("head"), dict) else {}
-    branch = info.get("branch") if isinstance(info.get("branch"), dict) else {}
-    for value in (
-        head.get("head_cycle"),
-        manifest.get("head_count"),
-        manifest.get("commit_count"),
-        branch.get("head_revision"),
-        info.get("head_revision"),
-        info.get("revision"),
-    ):
-        try:
-            if value is not None:
-                return max(0, int(value))
-        except (TypeError, ValueError):
+    return _pact_cycle_from_head_info(info)
+
+
+def _pact_current_cycle_for_session(session_id: str) -> int | None:
+    pact_path = SESSIONS_ROOT / session_id / "pact" / "session.pact"
+    return _pact_current_cycle_for_path(pact_path, session_id)
+
+
+def _pact_current_cycles_for_session_paths(
+    session_paths: list[tuple[str, Path]],
+) -> dict[str, int]:
+    if not session_paths:
+        return {}
+    try:
+        from pactree import file as pact_file
+    except Exception:
+        logger.debug("[sessions] pactree unavailable for batch fast-head", exc_info=True)
+        return {}
+
+    batch_open_head_fast = getattr(pact_file, "batch_open_head_fast", None)
+    if not callable(batch_open_head_fast):
+        return {
+            session_id: cycle
+            for session_id, path in session_paths
+            if (cycle := _pact_current_cycle_for_path(path, session_id)) is not None
+        }
+
+    paths = [path for _, path in session_paths]
+    try:
+        results = batch_open_head_fast(paths)
+    except Exception:
+        logger.debug("[sessions] batch Pact cycle read failed", exc_info=True)
+        return {
+            session_id: cycle
+            for session_id, path in session_paths
+            if (cycle := _pact_current_cycle_for_path(path, session_id)) is not None
+        }
+    if not isinstance(results, list):
+        logger.debug("[sessions] batch Pact cycle read returned non-list: %r", results)
+        return {}
+
+    cycles: dict[str, int] = {}
+    for index, (session_id, path) in enumerate(session_paths):
+        if index >= len(results):
+            logger.debug("[sessions] batch Pact cycle missing entry for %s", session_id)
             continue
-    return None
+        entry = results[index]
+        if not isinstance(entry, dict):
+            logger.debug(
+                "[sessions] batch Pact cycle entry for %s is not a dict: %r",
+                session_id,
+                entry,
+            )
+            continue
+        if entry.get("ok") is not True:
+            logger.debug(
+                "[sessions] batch Pact cycle unavailable for %s (%s): %s",
+                session_id,
+                path,
+                entry.get("error"),
+            )
+            continue
+        cycle = _pact_cycle_from_head_info(entry.get("head"))
+        if cycle is not None:
+            cycles[session_id] = cycle
+    return cycles
 
 
-def _session_current_cycle(meta: dict[str, Any], session_id: str | None = None) -> int | None:
+def _session_current_cycle(
+    meta: dict[str, Any],
+    session_id: str | None = None,
+    pact_current_cycle: int | None = None,
+) -> int | None:
+    if pact_current_cycle is not None:
+        return pact_current_cycle
     if session_id:
         pact_cycle = _pact_current_cycle_for_session(session_id)
         if pact_cycle is not None:
@@ -690,6 +768,7 @@ def _meta_to_model(
     *,
     current_session_id: str | None = None,
     lightweight: bool = False,
+    pact_current_cycle: int | None = None,
 ) -> SessionMeta:
     terminal = (
         _session_chat_head_state(meta)
@@ -720,7 +799,11 @@ def _meta_to_model(
         scaffolds=meta.get("scaffolds", []),
         created_at=_timestamp_ms(meta.get("created_at")),
         updated_at=_timestamp_ms(meta.get("updated_at")),
-        current_cycle=_session_current_cycle(meta, None if lightweight else session_id),
+        current_cycle=_session_current_cycle(
+            meta,
+            None if lightweight else session_id,
+            pact_current_cycle,
+        ),
         parent_id=str(meta.get("parent_id")) if meta.get("parent_id") else None,
         branch_id=str(meta.get("branch_id")) if meta.get("branch_id") else None,
         parent_branch_id=(
@@ -818,6 +901,7 @@ def list_sessions(
     sessions: list[SessionMeta] = []
     auxiliary_by_key: dict[tuple[str, str, str], SessionMeta] = {}
     session_ui_by_id = _read_session_ui_map()
+    records: list[tuple[str, dict[str, Any]]] = []
     if SESSIONS_ROOT.exists():
         for child in SESSIONS_ROOT.iterdir():
             if not child.is_dir():
@@ -828,23 +912,33 @@ def list_sessions(
             if not meta.get("provider"):
                 logger.debug("[session] skipping stub meta in %s", child.name)
                 continue
-            session = _meta_to_model(
-                child.name,
-                meta,
-                session_ui_by_id,
-                current_session_id=current_session_id,
-                lightweight=True,
-            )
-            if session.branch_kind == "auxiliary":
-                parent = session.parent_id or ""
-                target = session.target_branch_id or parent
-                aux = session.auxiliary_kind or "auxiliary"
-                key = (parent, target, aux)
-                previous = auxiliary_by_key.get(key)
-                if previous is None or session.updated_at >= previous.updated_at:
-                    auxiliary_by_key[key] = session
-                continue
-            sessions.append(session)
+            records.append((child.name, meta))
+
+    pact_cycles = _pact_current_cycles_for_session_paths(
+        [
+            (session_id, SESSIONS_ROOT / session_id / "pact" / "session.pact")
+            for session_id, _meta in records
+        ]
+    )
+    for session_id, meta in records:
+        session = _meta_to_model(
+            session_id,
+            meta,
+            session_ui_by_id,
+            current_session_id=current_session_id,
+            lightweight=True,
+            pact_current_cycle=pact_cycles.get(session_id),
+        )
+        if session.branch_kind == "auxiliary":
+            parent = session.parent_id or ""
+            target = session.target_branch_id or parent
+            aux = session.auxiliary_kind or "auxiliary"
+            key = (parent, target, aux)
+            previous = auxiliary_by_key.get(key)
+            if previous is None or session.updated_at >= previous.updated_at:
+                auxiliary_by_key[key] = session
+            continue
+        sessions.append(session)
     sessions.extend(auxiliary_by_key.values())
     sessions.sort(key=lambda s: s.updated_at, reverse=True)
     return SessionListResult(

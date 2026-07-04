@@ -91,7 +91,7 @@ Reference implementation of the pattern: the **header contract**
 | C8 | SurfaceOpenInput smuggling audit | [surface-open-input.md](./surface-open-input.md) | cara | cara | 🟦 QUEUED | 🟦 gate queued — exhaustiveness family with C1/C9 |
 | C9 | Extension→pane adapter completeness | [extension-pane-adapter.md](./extension-pane-adapter.md) | percy | percy | 🟩 DONE | 🟩 ENFORCED — exhaustive key policy live |
 | C10 | Session lanes = plain 1:1 chat | [session-lane-purity.md](./session-lane-purity.md) | cara | cara | 🟦 QUEUED | 🟦 gate queued — prime-law generic derivation invariant |
-| C11 | Composer attachment core | [composer-attachments.md](./composer-attachments.md) | ellie | ⏸ paused (percy overflow) | 🟦 QUEUED | 🟦 gate queued |
+| C11 | Composer attachment core | [composer-attachments.md](./composer-attachments.md) | ellie | percy gate | 🟩 ENFORCED | `/home/user/Projects/egregore-lens/src/ui/features/chat/composer/composerAttachmentContract.ts` + composer surface audit |
 | C12 | Wire snapshot fixture schema | [wire-snapshot-fixture.md](./wire-snapshot-fixture.md) | percy | percy | 🟩 DONE | 🟩 ENFORCED — identity hard-required, fixture validated at boot |
 | L1 | Titlebar chip identity | [titlebar-chip.md](./titlebar-chip.md) | beatrice | beatrice | 🟩 DONE | 🟩 ENFORCED — `buildTitlebarContract` + prop-shape gate; pixel-identical (fa68367) |
 | L2 | Navigation door (main-view provenance) | [navigation-door.md](./navigation-door.md) | oscar | oscar | 🟠 BUILDING | 🟠 BUILDING — branded NavProvenance + closed exemption set; REBUILD after data loss (test file survived) |

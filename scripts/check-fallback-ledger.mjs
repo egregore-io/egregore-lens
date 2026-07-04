@@ -52,9 +52,9 @@ const MARKERS = [
     owner: "Phase 7 / Phase 9",
     scopes: ["src/ui/extensions"],
     pattern: /@\/stores\/(?!extensions\/)/,
-    // Baseline 8 = the pre-existing prime-law violations enumerated in
-    // check-ui-architecture.mjs GRANDFATHERED_VIOLATIONS (the single
-    // burn-down list). This baseline was 0 only because the compound
+    // Baseline 5 = the remaining pre-existing non-test store imports
+    // enumerated in check-ui-architecture.mjs GRANDFATHERED_VIOLATIONS (the
+    // single burn-down list). This baseline was 0 only because the compound
     // check:ui-architecture command exited on the first script and this
     // ledger never ran. Lower it as the grandfather list shrinks.
     // host.ts is exempt BY NAME (closed set, exact path): it is the boundary
@@ -65,7 +65,7 @@ const MARKERS = [
     // diff. Same reasoning as the by-name backendInvoke door allowlist in
     // check-runtime-boundary.mjs.
     exemptFiles: new Set(["src/ui/extensions/host.ts"]),
-    baseline: 8,
+    baseline: 5,
   },
   {
     id: "extension-store-reexport-shims",

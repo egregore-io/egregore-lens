@@ -1,8 +1,11 @@
 import { useState } from "react";
 import { ListTodo } from "lucide-react";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
-import { updateActionItem, useOpenExtensionSurface } from "@/ui/extensions/host";
-import { useNavigation } from "@/stores/workbench/navigation/NavigationProvider";
+import {
+  updateActionItem,
+  useNavigation,
+  useOpenExtensionSurface,
+} from "@/ui/extensions/host";
 import { markNavDriven } from "@/ui/workbench/contracts/conformanceGate";
 import type {
   ExtensionHost,

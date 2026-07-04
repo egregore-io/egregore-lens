@@ -5,9 +5,9 @@ import {
   MessageSquarePlus,
   Users,
 } from "lucide-react";
-import { useProjectProfileNavigation } from "@/ui/features/projects/projectProfileNavigation";
 import { LoadingPlaceholder } from "@/ui/design/patterns";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
+import { useProjectProfileNavigation } from "@/ui/extensions/host";
 import type {
   ExtensionHost,
   ProjectDashboardWidgetRenderProps,

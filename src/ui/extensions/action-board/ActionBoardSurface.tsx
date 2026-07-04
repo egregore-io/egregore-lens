@@ -4,7 +4,6 @@ import { Columns3, CalendarDays, List, Search } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Input } from "@/ui/design/primitives";
 import { SectionHeaderCount } from "@/ui/design/patterns";
-import { useLayoutMax } from "@/stores/workbench/layout";
 import type {
   ExtensionHeaderControlsProps,
   ExtensionSurfaceRenderProps,
@@ -12,6 +11,7 @@ import type {
 import {
   getMessages,
   listProjects,
+  useLayoutMax,
   type ProjectMeta,
   type RestoredMessage,
 } from "@/ui/extensions/host";

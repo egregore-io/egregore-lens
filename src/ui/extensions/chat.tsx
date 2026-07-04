@@ -10,7 +10,7 @@ import {
 } from "@/ui/design/primitives";
 import type { ExtensionAssistantMessage } from "@/ports";
 import type { ChatContract } from "@/ui/workbench/contracts";
-import { surfaceUserActionError } from "@/stores/userActions";
+import { surfaceUserActionError } from "@/ui/extensions/host";
 
 export interface ExtensionAssistantComposerProps {
   chat?: ChatContract | null;

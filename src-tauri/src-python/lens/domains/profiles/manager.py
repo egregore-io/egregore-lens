@@ -29,7 +29,6 @@ from lens.domains.profiles.normalize import (
     resolve_profile_origin,
 )
 from lens.domains.profiles.store import ProfileStore
-from lens.log_bridge import install_frontend_log_handler
 from lens.schemas.profiles import ProfileProvenance
 from lens.runtime.command import CommandService, register_command
 from lens.schemas import (
@@ -105,7 +104,6 @@ class ProfileManager(CommandService):
     @register_command
     async def list(self, app_handle: "AppHandle") -> ProfileListResult:  # noqa: A003 — wire: profile.list
         """Browse saved profiles for the sidebar without loading markdown bodies."""
-        install_frontend_log_handler(app_handle)
         profiles: list[ProfileMeta] = []
         for profile_id in self._store.profile_ids():
             data = self._store.read_profile_metadata(profile_id)
@@ -161,7 +159,6 @@ class ProfileManager(CommandService):
         here; a profile's scaffold set takes effect when a fresh agent is built
         (new chat / new session).  wire: profile.apply_profile
         """
-        install_frontend_log_handler(app_handle)
         from lens.runtime.egregore_adapter import runtime_registry
 
         profile_id = str(body.profile_id or "").strip()
@@ -221,7 +218,6 @@ class ProfileManager(CommandService):
         active new-chat default falls back to default; a live agent that already
         applied it keeps running unaffected.  wire: profile.delete_profile
         """
-        install_frontend_log_handler(app_handle)
         profile_id = str(body.profile_id or "").strip()
         if not profile_id:
             raise RuntimeError("delete_profile requires a profile_id")
@@ -248,7 +244,6 @@ class ProfileManager(CommandService):
         mint a new id. ``current:`` refs resolve through the Phase 6 execution
         seam and are refused here until it exists.  wire: profile.save_profile_bundle
         """
-        install_frontend_log_handler(app_handle)
         requested = str(body.profile_id or "").strip()
         if requested.startswith("current:"):
             raise NotImplementedError(
@@ -302,7 +297,6 @@ class ProfileManager(CommandService):
         ``current:`` refs resolve through the Phase 6 execution seam and are
         refused here until it exists.  wire: profile.save_profile
         """
-        install_frontend_log_handler(app_handle)
         requested = str(body.profile_id or "").strip()
         if requested.startswith("current:"):
             raise NotImplementedError(
@@ -338,7 +332,6 @@ class ProfileManager(CommandService):
         under ``profiles/<id>/`` are untouched (use ``save_profile_bundle`` for
         those).  wire: profile.save_current_profile_bundle
         """
-        install_frontend_log_handler(app_handle)
         from lens.runtime.egregore_adapter import runtime_registry
 
         # Apply to the running agent — consume; egregore persists its config.
@@ -395,7 +388,6 @@ class ProfileManager(CommandService):
         then resolves whether that effective bundle still matches a saved preset.
         wire: profile.get_active_profile
         """
-        install_frontend_log_handler(app_handle)
         active_id = self.resolve_active_profile_id()
         saved = self._store.read_profile(active_id) or {}
         bundle = normalise_profile_bundle(active_id, dict(saved), self._store.read_scaffold_profile)
@@ -429,8 +421,6 @@ class ProfileManager(CommandService):
         """
         from lens.domains.agents.service import AgentsService
         from lens.domains.scaffolds.service import ScaffoldsService
-
-        install_frontend_log_handler(app_handle)
         scaffolds_service = ScaffoldsService()
         agents_service = AgentsService()
 

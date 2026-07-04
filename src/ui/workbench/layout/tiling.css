@@ -349,6 +349,12 @@
   font-weight: 600;
 }
 
+.lens-rail-tile-frame-actions {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+}
+
 .lens-rail-tile-frame-action {
   display: inline-flex;
   align-items: center;

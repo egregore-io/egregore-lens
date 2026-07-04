@@ -123,15 +123,13 @@ def resume_session_agent(session_id: str) -> "LensAgent":
     """Rebuild a saved session's agent from ITS OWN meta (provider/scaffolds) and let
     egregore reopen the pact + restore config. Use for reopening an existing session —
     never the new-chat default."""
-    import json
-
     from lens.appspace import SESSIONS_ROOT
     from lens.domains.profiles.store import ProfileStore
     from lens.domains.scaffolds.registry import _instantiate_scaffolds
     from lens.runtime.egregore_adapter import agent_factory, runtime_registry
+    from lens.session_meta import SessionMetaStore
 
-    meta_path = SESSIONS_ROOT / str(session_id) / "meta.json"
-    meta = json.loads(meta_path.read_text())
+    meta = SessionMetaStore(SESSIONS_ROOT).read_strict(str(session_id))
     provider = meta.get("provider")
     if not provider or provider == "?":
         raise RuntimeError(f"session {session_id!r} has no provider to rebuild from")
@@ -165,10 +163,11 @@ def ensure_session_agent(session_id: str | None, store: dict[str, Any]) -> "Lens
     """
     from lens.appspace import SESSIONS_ROOT
     from lens.runtime.egregore_adapter import runtime_registry
+    from lens.session_meta import SessionMetaStore
 
     agent = runtime_registry.agent_for(session_id)
     if agent is not None:
         return agent
-    if session_id and (SESSIONS_ROOT / str(session_id) / "meta.json").exists():
+    if session_id and SessionMetaStore(SESSIONS_ROOT).path(str(session_id)).exists():
         return resume_session_agent(str(session_id))
     return build_session_agent(session_id, store)

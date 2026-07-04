@@ -7,7 +7,6 @@ command services keep higher-level runtime policy.
 
 from __future__ import annotations
 
-import json
 import logging
 import shutil
 from copy import deepcopy
@@ -21,6 +20,7 @@ from lens.domains.profiles.projection import (
     project_scaffold_profile_to_egregore,
 )
 from lens.domains.profiles.trace import profile_trace as _profile_trace
+from lens.json_document_store import read_object, write_object
 
 logger = logging.getLogger(__name__)
 
@@ -244,13 +244,8 @@ class ProfileStore:
         if not path.exists():
             _profile_trace("store.read_profile_metadata.missing", profile_id=profile_id, path=str(path))
             return None
-        try:
-            data = json.loads(path.read_text())
-        except Exception:
-            logger.exception("Failed to read profile metadata %s", path)
-            return None
-        if not isinstance(data, dict):
-            logger.warning("Profile metadata %s was not an object", path)
+        data = read_object(path, malformed_policy="none", log_context="profiles.metadata")
+        if data is None:
             return None
         data["id"] = profile_id
         data.setdefault("instructions", "")
@@ -374,13 +369,8 @@ class ProfileStore:
         if not json_path.exists():
             _profile_trace("store.read_profile_from_paths.missing", json_path=str(json_path), instructions_path=str(md_path))
             return None
-        try:
-            data = json.loads(json_path.read_text())
-        except Exception:
-            logger.exception("Failed to read profile json %s", json_path)
-            return None
-        if not isinstance(data, dict):
-            logger.warning("Profile json %s was not an object", json_path)
+        data = read_object(json_path, malformed_policy="none", log_context="profiles.profile")
+        if data is None:
             return None
         if md_path.exists():
             try:
@@ -417,7 +407,7 @@ class ProfileStore:
             split_instruction_chars=len(instructions or ""),
             **_bundle_summary(data),
         )
-        json_path.write_text(json.dumps(payload, indent=2))
+        write_object(json_path, payload, sort_keys=False, newline=False)
         md_path.write_text(instructions or "")
         _profile_trace(
             "store.write_profile_to_paths.done",
@@ -438,13 +428,8 @@ class ProfileStore:
         if not path.exists():
             _profile_trace("store.read_scaffold_profile.missing", profile_id=profile_id, path=str(path))
             return None
-        try:
-            data = json.loads(path.read_text())
-        except Exception:
-            logger.exception("Failed to read scaffold profile %s", path)
-            return None
-        if not isinstance(data, dict):
-            logger.warning("Scaffold profile %s was not an object", path)
+        data = read_object(path, malformed_policy="none", log_context="profiles.scaffold")
+        if data is None:
             return None
         data["id"] = profile_id
         configs = data.get("scaffold_configs")
@@ -484,7 +469,7 @@ class ProfileStore:
             config_keys=sorted(configs.keys()) if isinstance(configs, dict) else [],
         )
         self.scaffold_profiles_root.mkdir(parents=True, exist_ok=True)
-        self.scaffold_profile_path(profile_id).write_text(json.dumps(payload, indent=2))
+        write_object(self.scaffold_profile_path(profile_id), payload, sort_keys=False, newline=False)
         if self._should_sync(sync_to_egregore):
             self.sync_scaffold_profile(profile_id, payload)
         _profile_trace("store.write_scaffold_profile.done", profile_id=profile_id, sync=self._should_sync(sync_to_egregore))
@@ -508,12 +493,7 @@ class ProfileStore:
         if not self.state_path.exists():
             _profile_trace("store.read_state.missing", path=str(self.state_path))
             return {}
-        try:
-            loaded = json.loads(self.state_path.read_text())
-        except Exception:
-            logger.exception("Failed to read lens state %s", self.state_path)
-            return {}
-        state = loaded if isinstance(loaded, dict) else {}
+        state = read_object(self.state_path, default={}, malformed_policy="default", log_context="profiles.state")
         _profile_trace(
             "store.read_state",
             path=str(self.state_path),
@@ -532,7 +512,7 @@ class ProfileStore:
             active_scaffold_profile_id=state.get("active_scaffold_profile_id"),
         )
         self.state_path.parent.mkdir(parents=True, exist_ok=True)
-        self.state_path.write_text(json.dumps(state, indent=2))
+        write_object(self.state_path, state, sort_keys=False, newline=False)
         _profile_trace("store.write_state.done", path=str(self.state_path))
 
     def sync_agent_profile(self, profile_id: str, data: dict) -> None:

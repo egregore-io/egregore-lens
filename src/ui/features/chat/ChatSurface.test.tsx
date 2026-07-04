@@ -62,7 +62,81 @@ vi.mock("./lens-copilot", () => ({
   LensChatHistory: ({ className }: { className?: string }) => (
     <section className={className} data-testid="mock-history" />
   ),
-  chatPortToContract: () => ({ chatId: "chat" }),
+  chatPortToContract: (chat: {
+    activeModel: unknown;
+    activeProfile: unknown;
+    activeSessionMeta: typeof chatPortState.activeSessionMeta;
+    auxLaneState: Record<string, unknown>;
+    bootError: string | null;
+    chatHydrationStatus: string;
+    inFlight: boolean;
+    overseerStatus: unknown;
+    ready: boolean;
+    sessionId: string | null;
+    snapshot: typeof chatPortState.snapshot;
+  }) => ({
+    core: {
+      identity: {
+        chatId: "chat",
+        scope: "primary",
+        sessionId: chat.sessionId,
+      },
+      transcript: {
+        hydrationStatus: chat.chatHydrationStatus,
+        messages: [],
+        projectionMode: "current_surface",
+        rememberViewport: vi.fn(),
+        rows: [],
+        snapshot: chat.snapshot,
+        toolCalls: [],
+        viewport: null,
+      },
+      composer: {
+        mode: "stream",
+        readonly: false,
+        submit: vi.fn(),
+      },
+      lifecycle: {
+        activeSessionMeta: chat.activeSessionMeta,
+        bootError: chat.bootError,
+        inFlight: chat.inFlight,
+        ready: chat.ready,
+        status: chat.ready ? "ready" : "booting",
+      },
+    },
+    addOns: {
+      attachments: { available: false },
+      auxiliaries: {
+        available: true,
+        auxLaneState: chat.auxLaneState,
+        overseerStatus: chat.overseerStatus,
+        readonlyBranchView: null,
+      },
+      context: {
+        available: true,
+        refreshContext: vi.fn(),
+        snapshot: chat.snapshot,
+      },
+      controlRequests: { available: false },
+      custom: [],
+      history: { available: false },
+      profile: {
+        available: true,
+        activeModel: chat.activeModel,
+        activeProfile: chat.activeProfile,
+        apiMode: "stream",
+        refreshProfiles: vi.fn(),
+        setApiMode: vi.fn(),
+        setModel: vi.fn(),
+        switchProfile: vi.fn(),
+      },
+      queue: { available: false },
+      reasoning: { available: false },
+      scaffolds: { available: false },
+      tools: { available: false },
+      voice: { available: false },
+    },
+  }),
 }));
 
 vi.mock("./conciergeWikiLinks", () => ({
@@ -146,5 +220,26 @@ describe("ChatSurface", () => {
       "Current context: not loaded; showing lifetime session total (1,500 tokens)",
     );
     expect(html).not.toContain("tokens —");
+  });
+
+  it("routes the standard footer through the footer contract instead of arbitrary slots", () => {
+    const panelSource = readFileSync(
+      new URL("./ChatPanel.tsx", import.meta.url),
+      "utf8",
+    );
+    const surfaceSource = readFileSync(
+      new URL("./ChatSurface.tsx", import.meta.url),
+      "utf8",
+    );
+    const footerSource = readFileSync(
+      new URL("./FooterStatusBar.tsx", import.meta.url),
+      "utf8",
+    );
+
+    expect(panelSource).not.toContain("belowComposer");
+    expect(panelSource).not.toContain("statusDock");
+    expect(surfaceSource).not.toContain("BottomStatusBar");
+    expect(panelSource).not.toContain("useChatPort");
+    expect(footerSource).not.toContain("useChatPort");
   });
 });

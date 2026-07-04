@@ -33,6 +33,7 @@ import {
   type TileSplit,
   type WorkbenchLayoutState,
 } from "../tiling";
+import { markNavDriven } from "../../contracts/conformanceGate";
 
 function mkState(): { state: WorkbenchLayoutState; ids: IdFactory } {
   const ids = createIdFactory();
@@ -243,7 +244,7 @@ test("replaceRegionSurface can make settings the active main surface", () => {
   const replaced = replaceRegionSurface(
     state,
     "main",
-    { kind: "settings", title: "Settings" },
+    { kind: "settings", navProvenance: markNavDriven("to"), title: "Settings" },
     ids,
   ).state;
 
@@ -656,6 +657,7 @@ function openCompanionOwnerInMain(
     {
       ...COMPANION_OWNER,
       kind: "extension",
+      navProvenance: markNavDriven("to"),
       placement: "tab",
       regionAffinity: "main",
       title: "Board",
@@ -724,7 +726,13 @@ test("a companion closes when another tab covers its owner", () => {
   // The owner stays in main's tab stack but a chat tab now shows instead.
   const covered = openSurface(
     withDetail.state,
-    { kind: "chat", placement: "tab", regionAffinity: "main", title: "Chat" },
+    {
+      kind: "chat",
+      navProvenance: markNavDriven("to"),
+      placement: "tab",
+      regionAffinity: "main",
+      title: "Chat",
+    },
     ids,
   );
   const focused = focusSurface(covered.state, covered.surfaceId);
@@ -757,7 +765,11 @@ test("a floating companion closes with its owner too", () => {
 
 test("openSurface on a fresh chat session adds a tile to main", () => {
   const { state, ids } = mkState();
-  const result = openSurface(state, { kind: "chat", sessionId: "s9" }, ids);
+  const result = openSurface(
+    state,
+    { kind: "chat", navProvenance: markNavDriven("to"), sessionId: "s9" },
+    ids,
+  );
   assert.equal(leaves(result.state.regions.main.tree).length, 2);
   assert.equal(result.state.activeSurfaceId, result.surfaceId);
   assertMainInvariant(result.state);
@@ -801,4 +813,48 @@ test("main invariant holds under a long mixed operation sequence", () => {
     assertSizesNormalized(state.regions.right.tree);
     assertSizesNormalized(state.regions.bottom.tree);
   }
+});
+
+// --- Navigation door: I2 wiring conformance ---------------------------------
+// These assert the door FIRES through the reducer entry points, not just that
+// assertNavProvenance works in isolation — unwiring either call site must turn
+// at least one of these red.
+
+test("openSurface into main without nav provenance is rejected at the door", () => {
+  const { state, ids } = mkState();
+  assert.throws(
+    () =>
+      openSurface(
+        state,
+        { kind: "settings", placement: "tab", regionAffinity: "main", title: "Settings" },
+        ids,
+      ),
+    /bypassed navigation history/,
+  );
+});
+
+test("replaceRegionSurface on main without nav provenance is rejected at materialization", () => {
+  const { state, ids } = mkState();
+  assert.throws(
+    () =>
+      replaceRegionSurface(
+        state,
+        "main",
+        { kind: "settings", title: "Settings" },
+        ids,
+      ),
+    /bypassed navigation history/,
+  );
+});
+
+test("a non-main open without nav provenance stays allowed (no over-gating)", () => {
+  const { state, ids } = mkState();
+  const restored = restoreRegion(state, "right", ids);
+  const result = openSurface(
+    restored,
+    { kind: "context", placement: "tab", regionAffinity: "right", title: "Context" },
+    ids,
+  );
+  assert.notEqual(result.surfaceId, "");
+  assert.ok(result.state.surfaces[result.surfaceId]);
 });

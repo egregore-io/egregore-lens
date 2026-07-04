@@ -10,6 +10,7 @@
 import { vi, describe, it, expect, beforeEach, afterEach } from "vitest";
 import { renderHook, act } from "@testing-library/react";
 import type { ProjectMeta, SessionMeta } from "@/ports";
+import { markNavDriven } from "@/ui/workbench/contracts/conformanceGate";
 
 // Hoisted spies so tests can assert the backend persistence calls the rail
 // model makes through archivePort (archive + archive-then-delete).
@@ -388,7 +389,12 @@ describe("useProjectsRailModel extension-surface navigation", () => {
       "lens.projects",
       "projects-dashboard",
       { edit: "1", projectId: "p1" },
-      { chrome: "main", slot: "main", title: "Projects" },
+      {
+        chrome: "main",
+        navProvenance: markNavDriven("record"),
+        slot: "main",
+        title: "Projects",
+      },
     );
     expect(mockRecord).toHaveBeenCalledWith({
       kind: "extension-surface",

@@ -6,6 +6,10 @@ import pytest
 
 from lens.runtime import command as cmd
 
+# C4 wire-naming contract: fixture domains must be admitted explicitly.
+for _fixture_domain in ("foo", "s", "q", "t", "p", "l"):
+    cmd.register_wire_domain(_fixture_domain, owner="test_command_registry fixtures")
+
 
 def test_construction_registers_namespaced(monkeypatch):
     monkeypatch.setattr(cmd, "_REGISTRY", {})
@@ -114,6 +118,35 @@ def test_wrapper_jsonables_plain_results(monkeypatch):
     finally:
         loop.close()
     assert out == {"ok": True}
+
+
+def test_wrapper_attaches_frontend_log_handler(monkeypatch):
+    monkeypatch.setattr(cmd, "_REGISTRY", {})
+    from lens import log_bridge
+
+    calls = []
+    monkeypatch.setattr(log_bridge, "install_frontend_log_handler", calls.append)
+
+    class L(cmd.CommandService):
+        name = "l"
+
+        @cmd.register_command
+        async def ping(self, app_handle):
+            return {"ok": True}
+
+    L()
+    app_handle = object()
+
+    import asyncio
+
+    loop = asyncio.new_event_loop()
+    try:
+        out = loop.run_until_complete(cmd._REGISTRY["l.ping"](app_handle=app_handle))
+    finally:
+        loop.close()
+
+    assert out == {"ok": True}
+    assert calls == [app_handle]
 
 
 def test_to_pytauri_registers_bare_aliases_with_ipc_signature(monkeypatch):

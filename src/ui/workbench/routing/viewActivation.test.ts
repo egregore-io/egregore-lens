@@ -28,6 +28,7 @@ import type { WorkbenchViewComposition } from "@/ui/workbench/contracts/types";
 import type { SurfaceInstance } from "@/ui/workbench/protocol/tiling";
 import type { ViewSlotLocks } from "@/stores/workbench/layout";
 import { defaultExit } from "@/ui/workbench/contracts/regionExit";
+import { markNavDriven } from "@/ui/workbench/contracts/conformanceGate";
 
 function comp(overrides: Partial<WorkbenchViewComposition> = {}): WorkbenchViewComposition {
   return {
@@ -373,6 +374,7 @@ describe("view activation composition helpers", () => {
       "main",
       {
         kind: "settings",
+        navProvenance: markNavDriven("to"),
         surfaceId: "settings",
         title: "Settings",
       },

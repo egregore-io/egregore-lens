@@ -45,7 +45,6 @@ class _Handle:
 def svc(tmp_path, monkeypatch):
     mod = "lens.domains.display_shape.service"
     monkeypatch.setattr(f"{mod}.lens_ui_projection_from_artifacts", lambda sid, **_: fake_projection(sid))
-    monkeypatch.setattr(f"{mod}.install_frontend_log_handler", lambda *a, **k: None)
     monkeypatch.setattr(f"{mod}.emit_change", lambda *a, **k: None)
     return DisplayShapeService(store=DisplayShapeStore(Path(tmp_path) / "ds.sqlite3"))
 

@@ -21,6 +21,7 @@ import { LayoutMaxProvider, LayoutStoreProvider } from "@/stores/workbench/layou
 import { SettingsProvider } from "@/stores/workbench/appChrome";
 import { NavigationProvider } from "@/stores/workbench/navigation/NavigationProvider";
 import { fireUserAction } from "@/stores/userActions";
+import { SurfaceTitleBar } from "@/ui/workbench/layout/SurfaceTitleBar";
 
 export function NativePaneWindow() {
   const search = new URLSearchParams(window.location.search);
@@ -57,25 +58,30 @@ export function NativePaneWindow() {
 
   const shell = (
     <div className="lens-app-shell">
-      <div className="lens-shell-pane-titlebar" data-tauri-drag-region>
-        <div
-          className="lens-shell-pane-title u-min-w-0 u-flex-1 u-truncate"
-          data-tauri-drag-region
-        >
-          {title}
-        </div>
-        <div className="u-row u-shrink-0">
-          <WindowButton command="minimize" title="Minimize">
-            <Minus className="lens-shell-glyph-sm" />
-          </WindowButton>
-          <WindowButton command="maximize" title="Maximize">
-            <Square className="lens-shell-glyph-xs" />
-          </WindowButton>
-          <WindowButton command="close" title="Close">
-            <X className="lens-shell-glyph-sm" />
-          </WindowButton>
-        </div>
-      </div>
+      <SurfaceTitleBar
+        as="div"
+        className="lens-shell-pane-titlebar"
+        data-tauri-drag-region
+        titleAs="div"
+        titleClassName="lens-shell-pane-title u-min-w-0 u-flex-1 u-truncate"
+        titleContent={title}
+        titleText={title}
+        titleProps={{ "data-tauri-drag-region": true }}
+        actionsClassName="u-row u-shrink-0"
+        actions={
+          <>
+            <WindowButton command="minimize" title="Minimize">
+              <Minus className="lens-shell-glyph-sm" />
+            </WindowButton>
+            <WindowButton command="maximize" title="Maximize">
+              <Square className="lens-shell-glyph-xs" />
+            </WindowButton>
+            <WindowButton command="close" title="Close">
+              <X className="lens-shell-glyph-sm" />
+            </WindowButton>
+          </>
+        }
+      />
       <main className="lens-shell-pane-main u-min-h-0 u-flex-1">
         {resolvePane(pane, undefined, contract)}
       </main>

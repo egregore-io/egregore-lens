@@ -17,7 +17,6 @@ def _run(coro):
 
 
 def test_load_session_missing_raises(monkeypatch, tmp_path):
-    monkeypatch.setattr("lens.domains.sessions.service.install_frontend_log_handler", lambda *a, **k: None)
     monkeypatch.setattr("lens.appspace.SESSIONS_ROOT", tmp_path)
     runtime_registry.reset()
     svc = SessionsService()
@@ -27,8 +26,6 @@ def test_load_session_missing_raises(monkeypatch, tmp_path):
 
 def test_load_session_no_provider_raises(monkeypatch, tmp_path):
     import json
-
-    monkeypatch.setattr("lens.domains.sessions.service.install_frontend_log_handler", lambda *a, **k: None)
     monkeypatch.setattr("lens.appspace.SESSIONS_ROOT", tmp_path)
     runtime_registry.reset()
     sdir = tmp_path / "s1"

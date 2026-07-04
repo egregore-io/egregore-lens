@@ -20,6 +20,7 @@ export default defineConfig({
       "plugins/**/*.test.tsx",
     ],
     environment: "node",
+    fileParallelism: false,
     globals: false,
   },
 });

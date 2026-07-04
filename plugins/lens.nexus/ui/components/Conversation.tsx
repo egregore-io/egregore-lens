@@ -18,21 +18,34 @@ export function makeConversation(ui: NexusUi) {
     const [rows, setRows] = useState<readonly NexusConversationRow[] | null>(
       null,
     );
+    const [loadError, setLoadError] = useState<{
+      message: string;
+      detail: string;
+    } | null>(null);
     const [sending, setSending] = useState(false);
     const operator = ui.identityName();
 
     const load = useCallback(async () => {
       if (!target) return;
       try {
-        setRows(await ui.conversationRows(mode, target));
+        const nextRows = await ui.conversationRows(mode, target);
+        setRows(nextRows);
+        setLoadError(null);
       } catch (error) {
         ui.ctx.fail(`nexus.history(${target})`, error);
+        setLoadError({
+          message: mode === "thread"
+            ? `Could not load #${target}`
+            : `Could not load ${target}`,
+          detail: errorMessage(error),
+        });
         setRows([]);
       }
     }, [mode, target]);
 
     useEffect(() => {
       setRows(null);
+      setLoadError(null);
       void load();
     }, [load]);
 
@@ -72,6 +85,16 @@ export function makeConversation(ui: NexusUi) {
     // (# channel / agent), same as any regular Lens chat.
     return (
       <div className="nx-main" data-testid="nexus-conversation">
+        {loadError ? (
+          <div className="nx-conversation-error" role="alert">
+            <span>{loadError.message}</span>
+            {loadError.detail ? (
+              <span className="nx-conversation-error-detail">
+                {loadError.detail}
+              </span>
+            ) : null}
+          </div>
+        ) : null}
         <ChatPanel
           contract={contract}
           surfaceId={`nexus-conversation:${target}`}
@@ -81,4 +104,11 @@ export function makeConversation(ui: NexusUi) {
       </div>
     );
   };
+}
+
+function errorMessage(error: unknown): string {
+  if (error instanceof Error) return error.message;
+  if (typeof error === "string") return error;
+  if (error == null) return "";
+  return String(error);
 }

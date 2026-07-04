@@ -8,6 +8,7 @@ import { NativePaneWindow } from "@/ui/workbench/chrome/NativePaneWindow";
 import { AuxLaneSmokeHarness } from "@/ui/workbench/AuxLaneSmokeHarness";
 import { TilingSmokeHarness } from "@/ui/workbench/TilingSmokeHarness";
 import { ChatSimHarness } from "@/app/ChatSimHarness";
+import { WireApp } from "@/testing/wire/WireApp";
 import { SessionStoreProvider } from "@/stores/session/sessions";
 import { WindowStoreProvider } from "@/stores/workbench/windows";
 import { WorkbenchEngineProvider } from "@/stores/workbench/engine";
@@ -48,6 +49,10 @@ export default function App() {
   // Backend-free chat simulator: replays a PACT fixture into LensChatHistory.
   if (search?.get("chat-sim") === "1") {
     return <ChatSimHarness />;
+  }
+
+  if (import.meta.env.DEV && search?.get("wire") === "1") {
+    return <WireApp />;
   }
 
   if (search?.get("app-test") === "1") {

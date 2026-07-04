@@ -6,7 +6,6 @@ The service delegates here; the store instances are passed in.
 
 from __future__ import annotations
 
-import json
 import logging
 from pathlib import Path
 from typing import Any, TYPE_CHECKING
@@ -32,6 +31,7 @@ from lens.schemas import (
     UpsertSurfaceStateArgs,
     UpsertUiRowArgs,
 )
+from lens.session_meta import SessionMetaStore
 from lens.stores.event_store import SessionEventStore
 from lens.stores.ui_cache import SessionUiCache
 
@@ -429,15 +429,10 @@ def auxiliary_branch_transcript(
 
 
 def _read_session_meta_safe(session_dir: Path) -> dict[str, Any]:
-    meta_path = session_dir / "meta.json"
-    if not meta_path.exists():
-        return {}
-    try:
-        loaded = json.loads(meta_path.read_text())
-        return loaded if isinstance(loaded, dict) else {}
-    except Exception:
-        logger.debug("[aux-branch] unreadable meta at %s", meta_path, exc_info=True)
-        return {}
+    return SessionMetaStore(session_dir.parent).read_safe_dir(
+        session_dir,
+        log_context="aux-branch",
+    )
 
 
 def latest_replayable_user_turn(

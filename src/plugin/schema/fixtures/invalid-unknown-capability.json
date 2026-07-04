@@ -1,0 +1,17 @@
+{
+  "name": "invalid-unknown-capability",
+  "folder": "lens.badcapability",
+  "valid": false,
+  "errorContains": [
+    "[plugin-gate] lens.badcapability",
+    "capabilities",
+    "unknown capability \"telepathy\"",
+    "Use a capability from the contract"
+  ],
+  "raw": {
+    "id": "lens.badcapability",
+    "name": "Bad capability",
+    "version": "0.1.0",
+    "capabilities": ["telepathy"]
+  }
+}

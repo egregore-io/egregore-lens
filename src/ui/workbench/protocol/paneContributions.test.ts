@@ -41,4 +41,22 @@ describe("pane contribution scaffold associations", () => {
     ]);
     expect(input?.associations).toEqual(pane?.associations);
   });
+
+  it("rejects HeaderRightControls on non-main native pane contributions", () => {
+    const contribution: PaneContribution = {
+      id: "phase6-side-header-right",
+      kind: "native",
+      title: "Side Header Right",
+      defaultPane: {
+        kind: "tool-detail",
+        slot: "right",
+      },
+      HeaderRightControls: () => null,
+      Render: () => null,
+    };
+
+    expect(() => registerPaneContribution(contribution)).toThrow(
+      /surface "phase6-side-header-right" declares HeaderRightControls but does not occupy main/,
+    );
+  });
 });

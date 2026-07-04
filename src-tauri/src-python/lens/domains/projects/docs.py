@@ -20,7 +20,6 @@ from lens.domains.projects._helpers import (
     _read_project,
     _validate_project_id,
 )
-from lens.log_bridge import install_frontend_log_handler
 from lens.schemas import (
     Project,
     ProjectDoc,
@@ -574,7 +573,6 @@ async def project_docs_list_impl(
     body: ProjectDocsListArgs,
     app_handle: "AppHandle",
 ) -> ProjectDocsListResult:
-    install_frontend_log_handler(app_handle)
     kind = _validate_project_doc_kind(body.kind)
     if kind == "plans":
         _write_project_doc_indexes(body.project_id)
@@ -589,7 +587,6 @@ async def project_doc_read_impl(
     body: ProjectDocReadArgs,
     app_handle: "AppHandle",
 ) -> ProjectDoc:
-    install_frontend_log_handler(app_handle)
     kind = _validate_project_doc_kind(body.kind)
     if kind == "reports":
         critique_path = _impeccable_critique_path_for_slug(body.project_id, body.slug)
@@ -605,7 +602,6 @@ async def project_doc_write_impl(
     body: ProjectDocWriteArgs,
     app_handle: "AppHandle",
 ) -> ProjectDoc:
-    install_frontend_log_handler(app_handle)
     project_id = _validate_project_id(body.project_id)
     kind = _validate_project_doc_kind(body.kind)
     slug = _slugify_project_doc_slug(body.slug)
@@ -668,7 +664,6 @@ async def project_doc_promote_impl(
     body: ProjectDocPromoteArgs,
     app_handle: "AppHandle",
 ) -> ProjectDoc:
-    install_frontend_log_handler(app_handle)
     project_id = _validate_project_id(body.project_id)
     target_kind = _validate_project_doc_kind(body.target_kind)
     if target_kind not in {"reports", "artifacts"}:
@@ -704,5 +699,4 @@ async def project_doc_index_impl(
     body: Any,
     app_handle: "AppHandle",
 ) -> ProjectDocIndexResult:
-    install_frontend_log_handler(app_handle)
     return _write_project_doc_indexes(body.project_id)

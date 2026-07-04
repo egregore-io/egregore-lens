@@ -31,10 +31,6 @@ def _run(coro: Any) -> Any:
 
 @pytest.fixture
 def svc(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SessionsService:
-    monkeypatch.setattr(
-        "lens.domains.sessions.service.install_frontend_log_handler",
-        lambda *a, **k: None,
-    )
     _store: dict[str, Any] = {}
     monkeypatch.setattr(CommandService, "store", property(lambda self: _store))
     return SessionsService(

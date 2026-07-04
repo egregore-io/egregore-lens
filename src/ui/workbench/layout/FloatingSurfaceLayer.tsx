@@ -1,4 +1,5 @@
 import { ChromeActionButton } from "./ChromeActionButton";
+import { SurfaceTitleBar } from "./SurfaceTitleBar";
 import {
   useRef,
   type CSSProperties,
@@ -131,36 +132,40 @@ function FloatingWindow({
       }}
       onMouseDownCapture={() => port.focusFloatingSurface(overlay.id)}
     >
-      <header
+      <SurfaceTitleBar
         className="lens-floating-surface-bar"
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={endDrag}
         onPointerCancel={endDrag}
-      >
-        <span className="lens-floating-surface-title">{surface.title}</span>
-        <div className="lens-floating-surface-actions">
-          <ChromeActionButton
-            icon={PanelTop}
-            label={`Dock ${surface.title} back to main`}
-            title="Dock back to main"
-            onClick={() => port.dockFloatingSurface(overlay.id, "main")}
-          />
-          <ChromeActionButton
-            icon={PanelRight}
-            label={`Dock ${surface.title} to right`}
-            title="Dock to right"
-            onClick={() => port.dockFloatingSurface(overlay.id, "right")}
-          />
-          <ChromeActionButton
-            icon={X}
-            label={`Close ${surface.title}`}
-            title="Close floating surface"
-            close
-            onClick={() => port.closeFloatingSurface(overlay.id)}
-          />
-        </div>
-      </header>
+        titleClassName="lens-floating-surface-title"
+        titleContent={surface.title}
+        titleText={surface.title}
+        actionsClassName="lens-floating-surface-actions"
+        actions={
+          <>
+            <ChromeActionButton
+              icon={PanelTop}
+              label={`Dock ${surface.title} back to main`}
+              title="Dock back to main"
+              onClick={() => port.dockFloatingSurface(overlay.id, "main")}
+            />
+            <ChromeActionButton
+              icon={PanelRight}
+              label={`Dock ${surface.title} to right`}
+              title="Dock to right"
+              onClick={() => port.dockFloatingSurface(overlay.id, "right")}
+            />
+            <ChromeActionButton
+              icon={X}
+              label={`Close ${surface.title}`}
+              title="Close floating surface"
+              close
+              onClick={() => port.closeFloatingSurface(overlay.id)}
+            />
+          </>
+        }
+      />
       <div className="lens-floating-surface-body">
         {renderSurface(surface, {
           frame: "floating",

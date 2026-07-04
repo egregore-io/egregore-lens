@@ -37,6 +37,7 @@ import {
 } from "./projectRailScope";
 import { useNavigation } from "@/stores/workbench/navigation/NavigationProvider";
 import { appPageViewRef } from "@/stores/workbench/navigation/appPageViewRef";
+import { markNavDriven } from "@/ui/workbench/contracts/conformanceGate";
 import type { WorkbenchPane } from "@/ui/workbench/protocol";
 
 const DELETE_UNDO_WINDOW_MS = 5000;
@@ -92,8 +93,10 @@ function isMainHistorySurface(
 
 export function useProjectsRailModel() {
   const [view, setView] = useState<SessionView>("recent");
-  const [contributedSurfacesOpen, setContributedSurfacesOpen] = useState(true);
-  const [agentsOpen, setAgentsOpen] = useState(true);
+  // Extensions + Agents groups start COLLAPSED (Owner) — the rail opens on the
+  // operational sections (projects/sessions), not the nav catalog.
+  const [contributedSurfacesOpen, setContributedSurfacesOpen] = useState(false);
+  const [agentsOpen, setAgentsOpen] = useState(false);
   const [sessionsOpen, setSessionsOpen] = useState(true);
   const [projectsOpen, setProjectsOpen] = useState(true);
   const [pinnedOpen, setPinnedOpen] = useState(true);
@@ -527,6 +530,7 @@ export function useProjectsRailModel() {
     if (surface?.kind === "page") {
       layout.replaceRegionSurface("main", {
         kind: "chat",
+        navProvenance: markNavDriven("reconcile"),
         title: "New conversation",
       });
     }
@@ -596,7 +600,10 @@ export function useProjectsRailModel() {
           const paneId = runRailSurfaceOpen({
             isExclusive: surfaceContributionIsExclusive(surface),
             openExtensionSurface: () =>
-              openExtensionSurface(ownerId, surfaceId, params, placement),
+              openExtensionSurface(ownerId, surfaceId, params, {
+                ...placement,
+                navProvenance: markNavDriven("record"),
+              }),
             closePage,
           });
           if (paneId) navigation.record(ref);

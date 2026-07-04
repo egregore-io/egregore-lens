@@ -22,6 +22,7 @@ import {
   createIdFactory,
   replaceRegionSurface as replaceRegionSurfaceReducer,
 } from "@/ui/workbench/protocol";
+import { markNavDriven } from "@/ui/workbench/contracts/conformanceGate";
 import type { LayoutPort } from "@/ports";
 import type { WorkbenchLayoutState } from "@/ui/workbench/protocol";
 
@@ -84,6 +85,7 @@ function openPageSurface(port: LayoutPort, contributionId: string): string {
   return port.replaceRegionSurface("main", {
     kind: "page",
     closePolicy: "close-leaf",
+    navProvenance: markNavDriven("to"),
     title: contributionId,
     params: { contributionId },
   });

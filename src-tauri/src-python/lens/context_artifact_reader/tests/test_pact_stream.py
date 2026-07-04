@@ -10,38 +10,71 @@ def _make_session_pact(root: Path, session_id: str) -> None:
     (pact_dir / "session.pact").write_bytes(b"PACT-FAKE-BYTES")
 
 
-def test_activity_surface_stream_skips_native_transaction_stream(tmp_path, monkeypatch):
+def test_stream_uses_read_handle_instead_of_native_ext_for_current_surface(
+    tmp_path,
+    monkeypatch,
+):
+    session_id = "sess-current"
+    _make_session_pact(tmp_path, session_id)
+    stream_calls: list[dict] = []
+
+    class Handle:
+        def stream(self, **kwargs):
+            stream_calls.append(kwargs)
+            return {
+                "schema": "pact.stream.v1",
+                "mode": "current_surface",
+                "source": "held_tree",
+                "rows": [{"row_id": "row-1", "seq": 0}],
+                "head": {"pact_path": str(tmp_path / session_id / "pact" / "session.pact")},
+                "position": {"total_rows": 1},
+            }
+
+    monkeypatch.setattr(pp, "_open_pact_read_handle", lambda _path: Handle())
+
+    stream = pp.pact_stream_from_artifacts(
+        session_id,
+        sessions_root=tmp_path,
+        mode="current_surface",
+        anchor_row_id="row-0",
+        anchor_seq=0,
+        direction="after",
+        limit=42,
+    )
+
+    assert stream["schema"] == "pact.stream.v1"
+    assert stream["session_id"] == session_id
+    assert stream["source"] == "held_tree"
+    assert stream["rows"][0]["row_id"] == "row-1"
+    assert stream_calls == [
+        {
+            "mode": "current_surface",
+            "anchor_row_id": "row-0",
+            "anchor_seq": 0,
+            "direction": "after",
+            "limit": 42,
+        }
+    ]
+
+
+def test_activity_surface_stream_uses_read_handle_not_native_transaction_stream(
+    tmp_path,
+    monkeypatch,
+):
     session_id = "sess-activity"
     _make_session_pact(tmp_path, session_id)
-    native_calls: list[str] = []
 
-    class NativeExt:
-        def pact_stream_from_file(self, *_args, **_kwargs):
-            native_calls.append("pact_stream_from_file")
-            return "{}"
-
-    monkeypatch.setattr(pp, "_load_ext_mod", lambda: NativeExt())
-    monkeypatch.setattr(
-        pp,
-        "lens_ui_projection_from_artifacts",
-        lambda *_args, **_kwargs: {
-            "cycle": 1,
-            "revision": 2,
-            "chat_rows": [{"id": "m1", "role": "user", "text": "hello"}],
-            "tool_rows": [],
-        },
-    )
-    monkeypatch.setattr(
-        pp,
-        "project_chat_rows_from_projection",
-        lambda **_kwargs: [
-            {
-                "row_id": "message:m1",
-                "kind": "message",
-                "payload": {"id": "m1", "role": "user", "content": "hello"},
+    class Handle:
+        def stream(self, **_kwargs):
+            return {
+                "schema": "pact.stream.v1",
+                "mode": "activity_surface",
+                "source": "held_tree",
+                "rows": [{"row_id": "message:m1", "seq": 0}],
+                "position": {"total_rows": 1},
             }
-        ],
-    )
+
+    monkeypatch.setattr(pp, "_open_pact_read_handle", lambda _path: Handle())
 
     stream = pp.pact_stream_from_artifacts(
         session_id,
@@ -51,7 +84,7 @@ def test_activity_surface_stream_skips_native_transaction_stream(tmp_path, monke
         limit=80,
     )
 
-    assert native_calls == []
+    assert stream["session_id"] == session_id
     assert stream["rows"][0]["row_id"] == "message:m1"
     assert stream["position"]["total_rows"] == 1
 

@@ -1,6 +1,9 @@
 import { loggingEnabled } from "./devLogging";
 import { devLogStreamBuildEnabled, type DevLogEnv } from "./devLogFlags";
-import { hasBackendBridge, invokeBackend } from "../runtime/transports/nativeBackend";
+import {
+  appendRuntimeLogRendererEvents,
+  runtimeLogPersistenceAvailable,
+} from "../runtime/logPersistence";
 
 type ConsoleMethod = "debug" | "error" | "info" | "log" | "warn";
 
@@ -107,7 +110,11 @@ export function installRendererLogging(): void {
 }
 
 function schedulePersist(entry: RendererLogEntry): void {
-  if (!rendererLoggingBuildEnabled() || !hasBackendBridge() || persistDisabledAfterFailures) {
+  if (
+    !rendererLoggingBuildEnabled() ||
+    !runtimeLogPersistenceAvailable() ||
+    persistDisabledAfterFailures
+  ) {
     return;
   }
   persistQueue.push(entry);
@@ -126,9 +133,7 @@ function flushPersistQueue(): void {
   if (persistInFlight || persistQueue.length === 0 || persistDisabledAfterFailures) return;
   const batch = persistQueue.splice(0, PERSIST_BATCH_LIMIT);
   persistInFlight = true;
-  void invokeBackend<{ appended: number; path: string }>("logs.append_renderer_events", {
-    entries: batch,
-  })
+  void appendRuntimeLogRendererEvents(batch)
     .catch(() => {
       persistDisabledAfterFailures = true;
     })

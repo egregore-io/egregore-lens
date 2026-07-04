@@ -41,10 +41,6 @@ class _Snapshot:
 
 @pytest.fixture
 def svc(monkeypatch: pytest.MonkeyPatch) -> UsageService:
-    monkeypatch.setattr(
-        "lens.domains.usage.service.install_frontend_log_handler",
-        lambda *a, **k: None,
-    )
     _store: dict[str, Any] = {}
     monkeypatch.setattr(CommandService, "store", property(lambda self: _store))
     service = UsageService()

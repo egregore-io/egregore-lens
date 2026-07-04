@@ -70,7 +70,6 @@ def test_latest_replayable_skips_blank_user_content():
 # --- command ---------------------------------------------------------------
 
 def test_continue_session_no_turn_raises(monkeypatch):
-    monkeypatch.setattr("lens.domains.sessions.service.install_frontend_log_handler", lambda *a, **k: None)
     monkeypatch.setattr(
         "lens.domains.sessions.ui_hydration.latest_replayable_user_turn",
         lambda *a, **k: None,
@@ -81,7 +80,6 @@ def test_continue_session_no_turn_raises(monkeypatch):
 
 
 def test_continue_session_replays_via_send_message(monkeypatch):
-    monkeypatch.setattr("lens.domains.sessions.service.install_frontend_log_handler", lambda *a, **k: None)
     monkeypatch.setattr(
         "lens.domains.sessions.ui_hydration.latest_replayable_user_turn",
         lambda *a, **k: ("turn-9", "hello again"),

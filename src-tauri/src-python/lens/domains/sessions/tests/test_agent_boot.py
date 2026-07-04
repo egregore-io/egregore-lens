@@ -66,6 +66,12 @@ class _CapAgent:
     def __init__(self):
         self.settings = _CapSettings()
 
+    def restore_provider_request_counters(self, meta):
+        self.restored_provider_meta = meta
+
+    def restore_token_usage_counters(self, meta):
+        self.restored_usage_meta = meta
+
 
 def test_apply_agent_settings_pushes_tunables():
     agent = _CapAgent()
@@ -161,7 +167,6 @@ def test_resume_session_agent_preserves_explicit_session_scaffold_configs(
 
 
 def test_init_agent_returns_init_result(monkeypatch):
-    monkeypatch.setattr("lens.domains.sessions.service.install_frontend_log_handler", lambda *a, **k: None)
     monkeypatch.setattr("lens.domains.sessions.agent_boot.ensure_session_agent", lambda sid, store: _FakeAgent())
     monkeypatch.setattr("lens.runtime.egregore_adapter.runtime_registry.active_task", lambda sid: None)
     svc = SessionsService()

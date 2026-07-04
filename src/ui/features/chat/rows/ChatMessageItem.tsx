@@ -4,12 +4,11 @@
 //
 // A chat item = optional author header (blessed metadata.author shape) +
 // body + optional trailing actions, in one of three layouts:
-//   "flow"         — full-width single-column (Slack-style threads)
+//   "flow"         — full-width single-column rows
 //   "bubble-start" — assistant-side turn (default 1:1 conversation)
 //   "bubble-end"   — user-side turn
 //
-// Row kinds (channel_message, assistant/user turns, future plugin kinds)
-// COMPOSE this; none of them re-own message chrome.
+// Row kinds compose this; none of them re-own message chrome.
 import type { ReactNode } from "react";
 import "./rows.css";
 
@@ -89,6 +88,7 @@ export function ChatMessageItem({
   layout,
   author = null,
   timestamp,
+  avatar,
   actions,
   className = "",
   children,
@@ -97,12 +97,33 @@ export function ChatMessageItem({
   layout: ChatMessageItemLayout;
   author?: ChatItemAuthor | null;
   timestamp?: number;
+  /** Leading avatar for the flow layout. Ignored for bubbles — a slot, the
+   * primitive doesn't own who/what it draws. */
+  avatar?: ReactNode;
   /** Trailing action row (copy/branch/rewind …) — slot, not re-owned. */
   actions?: ReactNode;
   className?: string;
   children: ReactNode;
   dataTestId?: string;
 }) {
+  // Flow rows with an avatar lay out as [avatar | byline+body]. Everything
+  // else keeps the vertical stack.
+  if (layout === "flow" && avatar) {
+    return (
+      <div
+        className={`lens-chat-item lens-chat-item-flow lens-chat-item-avatared ${className}`.trim()}
+        data-align={LAYOUT_ALIGN[layout]}
+        data-testid={dataTestId}
+      >
+        <div className="lens-chat-item-avatar">{avatar}</div>
+        <div className="lens-chat-item-column">
+          <ChatItemAuthorLine author={author} timestamp={timestamp} />
+          <div className="lens-chat-item-body">{children}</div>
+          {actions ?? null}
+        </div>
+      </div>
+    );
+  }
   return (
     <div
       className={`lens-chat-item lens-chat-item-${layout} ${className}`.trim()}

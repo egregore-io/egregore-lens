@@ -1,0 +1,28 @@
+{
+  "name": "invalid-non-main-header-inset",
+  "folder": "lens.badpane",
+  "valid": false,
+  "errorContains": [
+    "[plugin-gate] lens.badpane",
+    "contributes.surfaces[0]",
+    "headerInset is only valid for main surfaces",
+    "Remove \"headerInset\""
+  ],
+  "raw": {
+    "id": "lens.badpane",
+    "name": "Bad pane",
+    "version": "0.1.0",
+    "contributes": {
+      "surfaces": [
+        {
+          "id": "pane",
+          "label": "Pane",
+          "slot": "right",
+          "chrome": "inspector",
+          "headerInset": "offset"
+        }
+      ]
+    },
+    "capabilities": []
+  }
+}

@@ -10,6 +10,7 @@ export {
 } from "./RailRegion";
 export { TiledLayout } from "./TiledLayout";
 export { TileFrame } from "./TileFrame";
+export { SurfaceTitleBar, type SurfaceTitleBarProps } from "./SurfaceTitleBar";
 export { SplitHandle } from "./SplitHandle";
 export { RegionFrame } from "./RegionFrame";
 export { RailFrame } from "./RailFrame";

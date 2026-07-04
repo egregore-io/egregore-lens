@@ -41,6 +41,7 @@ import { appPageFromContributionId } from "@/ui/workbench/chrome/header/appPage"
 import { surfaceToPane } from "@/ui/workbench/surfaces/surfacePaneBridge";
 import { resolvePaneContribution } from "@/ui/workbench/protocol";
 import { assertNavHeadMatchesView } from "./navHeadInvariant";
+import { markNavDriven } from "@/ui/workbench/contracts/conformanceGate";
 
 export type { MarketplaceNavigationState };
 
@@ -99,6 +100,7 @@ export function focusMainChatForLayout(layout: ReturnType<typeof useLayoutPort>)
       // Non-exclusive page: evict it by replacing with a fresh empty chat.
       layout.replaceRegionSurface("main", {
         kind: "chat",
+        navProvenance: markNavDriven("to"),
         title: "New conversation",
       });
       // After replacement, main now holds the new chat — done.
@@ -119,6 +121,7 @@ export function focusMainChatForLayout(layout: ReturnType<typeof useLayoutPort>)
   }
   layout.openSurface({
     kind: "chat",
+    navProvenance: markNavDriven("to"),
     placement: "tab",
     regionAffinity: "main",
     title: "Chat",
@@ -167,14 +170,21 @@ export function NavigationProvider({ children }: { children: ReactNode }) {
           });
           if (inputs.length === 0) return;
 
-          const openedId = layout.openSurface(inputs[0]!);
-          for (const input of inputs.slice(1)) {
+          const navInputs = inputs.map((input) => ({
+            ...input,
+            navProvenance: markNavDriven("to"),
+          }));
+          const openedId = layout.openSurface(navInputs[0]!);
+          for (const input of navInputs.slice(1)) {
             layout.openSurface(input);
           }
-          if (inputs.length > 1) layout.focusSurface(openedId);
+          if (navInputs.length > 1) layout.focusSurface(openedId);
         },
         openAppPage: (page) => {
-          panes.openContributionPane(page, { closable: true });
+          panes.openContributionPane(page, {
+            closable: true,
+            navProvenance: markNavDriven("to"),
+          });
         },
         closePane: () => {
           panes.closeActivePane();

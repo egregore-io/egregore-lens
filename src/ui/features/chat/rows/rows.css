@@ -600,7 +600,7 @@
 }
 .lens-chat-authored-user { align-items: flex-end; }
 
-/* ChatMessageItem — THE chat item primitive. Layouts: flow (thread),
+/* ChatMessageItem — THE chat item primitive. Layouts: flow,
    bubble-start (assistant side), bubble-end (user side). */
 .lens-chat-item { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
 .lens-chat-item-flow { padding: 6px 2px; border-radius: 8px; }
@@ -609,3 +609,8 @@
 .lens-chat-item-head { display: flex; align-items: baseline; gap: 8px; }
 .lens-chat-item-when { font-size: calc(var(--lens-text-xs) * 0.85); color: var(--lens-text-muted, var(--lens-text-muted)); }
 .lens-chat-item-body { min-width: 0; }
+
+/* Flow rows with a leading avatar slot. */
+.lens-chat-item-avatared { display: flex; align-items: flex-start; gap: 10px; }
+.lens-chat-item-avatared .lens-chat-item-column { flex: 1; min-width: 0; }
+.lens-chat-item-avatar { flex: 0 0 auto; padding-top: 1px; }

@@ -28,7 +28,6 @@ from lens.display_shape_projection import (
     select_window,
     window_id_for,
 )
-from lens.log_bridge import install_frontend_log_handler
 from lens.runtime.command import CommandService, register_command
 from lens.schemas import (
     DisplayShapeRevisionResult,
@@ -80,7 +79,6 @@ class DisplayShapeService(CommandService):
     @register_command
     async def index(self, body: IndexDisplayShapeArgs, app_handle: "AppHandle") -> DisplayShapeRevisionResult:
         """Project the current PACT head into display shape and persist it.  wire: display_shape.index"""
-        install_frontend_log_handler(app_handle)
         session_id = self._session_id(body.session_id)
         summary = self._index_for_session(session_id, force=body.force)
         if not summary["reused"] or body.force:
@@ -108,7 +106,6 @@ class DisplayShapeService(CommandService):
     @register_command
     async def window(self, body: GetDisplayWindowArgs, app_handle: "AppHandle") -> DisplayWindowResult:
         """Return the visible + padded window and one viewport selector.  wire: display_shape.window"""
-        install_frontend_log_handler(app_handle)
         session_id = self._session_id(body.session_id)
         revision = self._store.latest_revision(session_id)
         if revision is None:  # lazy index — usable standalone without a prior index call
@@ -181,7 +178,6 @@ class DisplayShapeService(CommandService):
     @register_command
     async def hydrate(self, body: HydratePactViewportArgs, app_handle: "AppHandle") -> HydratePactViewportResult:
         """Hydrate PACT content for one padded viewport selector.  wire: display_shape.hydrate"""
-        install_frontend_log_handler(app_handle)
         parsed = parse_viewport_selector(body.selector)
         session_id = self._session_id(body.session_id or parsed.get("session_id"))
         projection = lens_ui_projection_from_artifacts(session_id, sessions_root=SESSIONS_ROOT)
@@ -200,7 +196,6 @@ class DisplayShapeService(CommandService):
     @register_command
     async def measure(self, body: RecordLayoutMeasurementsArgs, app_handle: "AppHandle") -> RecordLayoutResult:
         """Persist DOM-measured layout facts keyed by layout context.  wire: display_shape.measure"""
-        install_frontend_log_handler(app_handle)
         session_id = self._session_id(body.session_id)
         recorded = self._store.record_layout_measurements(
             session_id=session_id,

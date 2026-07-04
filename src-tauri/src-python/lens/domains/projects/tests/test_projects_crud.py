@@ -42,17 +42,8 @@ def _wire_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 
     import lens.domains.projects._helpers as helpers_mod
     monkeypatch.setattr(helpers_mod, "LENS_DATA_HOME", tmp_path)
-
-    monkeypatch.setattr(
-        "lens.domains.projects.crud.install_frontend_log_handler",
-        lambda *a, **k: None,
-    )
     monkeypatch.setattr(
         "lens.domains.projects.crud.emit_change",
-        lambda *a, **k: None,
-    )
-    monkeypatch.setattr(
-        "lens.domains.projects.action_items.install_frontend_log_handler",
         lambda *a, **k: None,
     )
     monkeypatch.setattr(

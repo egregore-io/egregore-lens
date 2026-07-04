@@ -103,6 +103,25 @@ class KernelReads:
         return appspace.current
 
 
+def assert_plugin_namespace(namespace: str, plugin_id: str) -> None:
+    """C4 I4 door: a plugin namespace enters the wire-name space through
+    :func:`lens.runtime.command.register_wire_domain` — kernel collisions and
+    malformed segments are gate errors, never silent shadowing."""
+    from lens.runtime.command import _EXTRA_DOMAINS, register_wire_domain
+
+    if namespace in _EXTRA_DOMAINS:
+        return  # re-registration of the same plugin namespace is idempotent
+    try:
+        register_wire_domain(namespace, owner=f"plugin {plugin_id}")
+    except ValueError as err:
+        raise PluginGateError(
+            plugin_id, "namespace",
+            str(err),
+            "Pick a namespace that is a valid lowercase segment and does not "
+            "collide with a kernel service domain",
+        ) from err
+
+
 class BackendHost:
     def __init__(
         self,
@@ -111,6 +130,7 @@ class BackendHost:
     ):
         self.manifest = manifest
         self.plugin_id = manifest.id
+        assert_plugin_namespace(manifest.namespace, manifest.id)
         self.namespace = manifest.namespace
         self.capabilities: frozenset[str] = frozenset(manifest.capabilities)
         self._supervisor = supervisor

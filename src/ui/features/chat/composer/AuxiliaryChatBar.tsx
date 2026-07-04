@@ -51,7 +51,7 @@ interface AuxiliaryChatBarProps {
 export function AuxiliaryChatBar(props: AuxiliaryChatBarProps) {
   // The strips are SESSION-runtime affordances. The contract decides whether
   // this conversation has them (queue addOn available = session-backed).
-  // Non-session panels (nexus threads) get the frame + children only, and
+  // Non-session panels get the frame + children only, and
   // the session hooks are NEVER CALLED for a conversation the session store
   // does not own (the inner component holds every session hook).
   const contract = useChatContract();

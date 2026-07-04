@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import hashlib
-import json
 import logging
 import subprocess
 import time
@@ -10,7 +9,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from lens.appspace import SESSIONS_ROOT
-from lens.log_bridge import install_frontend_log_handler
+from lens.json_document_store import read_object, write_object
 from lens.schemas import (
     ProjectGitChange,
     ProjectGitChangesArgs,
@@ -236,13 +235,12 @@ def _session_git_baseline(
         return None
     refs_path = session_dir / _PROJECT_GIT_SESSION_REFS_FILE
     key = str(root)
-    refs: dict[str, Any] = {}
-    try:
-        loaded = json.loads(refs_path.read_text(encoding="utf-8"))
-        if isinstance(loaded, dict):
-            refs = loaded
-    except Exception:
-        refs = {}
+    refs = read_object(
+        refs_path,
+        default={},
+        malformed_policy="default",
+        log_context="projects.git",
+    )
     ref = refs.get(key)
     if isinstance(ref, str) and ref:
         return {"version": 1, "head": ref, "dirty": {}}
@@ -281,7 +279,7 @@ def _session_git_baseline(
     ref = {"version": 2, "head": head, "dirty": dirty}
     refs[key] = ref
     try:
-        refs_path.write_text(json.dumps(refs), encoding="utf-8")
+        write_object(refs_path, refs, indent=None, sort_keys=False, newline=False)
     except OSError:
         logger.debug("[projects] could not persist session git baseline", exc_info=True)
     return ref
@@ -542,7 +540,6 @@ async def project_git_changes_impl(
     body: ProjectGitChangesArgs,
     app_handle: "AppHandle",
 ) -> ProjectGitChangesResult:
-    install_frontend_log_handler(app_handle)
     try:
         return _project_git_changes_payload(
             body.repo_path,

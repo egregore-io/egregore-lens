@@ -39,9 +39,6 @@ APP = object()
 
 @pytest.fixture(autouse=True)
 def _quiet(monkeypatch):
-    monkeypatch.setattr(
-        "lens.domains.scaffolds.profiles.install_frontend_log_handler", lambda *a, **k: None
-    )
     monkeypatch.setattr("lens.domains.scaffolds.service.emit_change", lambda *a, **k: None)
 
 

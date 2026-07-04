@@ -16,7 +16,6 @@ import logging
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING
 
-from lens.log_bridge import install_frontend_log_handler
 from lens.runtime.command import CommandService, register_command
 from lens.schemas import UsageArgs, UsageBucket, UsageExtra, UsageResult
 
@@ -94,7 +93,6 @@ class UsageService(CommandService):
         the extension or its credentials are missing, returns a populated
         ``available=False`` result.  wire: usage.get_subscription_usage
         """
-        install_frontend_log_handler(app_handle)
         from lens import provider_catalog
 
         provider_id = body.provider_id or self._active_provider_id()

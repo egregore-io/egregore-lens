@@ -417,10 +417,6 @@ def _make_comment_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[
     from lens.domains.projects import plan_comments as pc_mod
     monkeypatch.setattr(pc_mod, "_project_doc_dir", lambda pid, kind: plans_dir)
     monkeypatch.setattr(
-        "lens.domains.projects.plan_comments.install_frontend_log_handler",
-        lambda *a, **k: None,
-    )
-    monkeypatch.setattr(
         "lens.domains.projects.plan_comments.emit_change",
         lambda *a, **k: None,
     )

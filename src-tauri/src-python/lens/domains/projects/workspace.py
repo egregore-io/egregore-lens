@@ -13,7 +13,6 @@ from lens.domains.projects._helpers import (
     _read_project,
     _validate_project_id,
 )
-from lens.log_bridge import install_frontend_log_handler
 from lens.schemas import ProjectWorkspaceArgs, ProjectWorkspaceResult
 
 if TYPE_CHECKING:
@@ -26,7 +25,6 @@ async def open_project_workspace_impl(
     body: ProjectWorkspaceArgs,
     app_handle: "AppHandle",
 ) -> ProjectWorkspaceResult:
-    install_frontend_log_handler(app_handle)
     project_id = _validate_project_id(body.project_id)
     project = _read_project(project_id)
     if project is None:

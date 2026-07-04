@@ -42,15 +42,14 @@ import {
   type ProjectStatusDigestResult,
   type RegisteredExtension,
   updateProject,
+  useNavigation,
   useOpenExtensionSurface,
-  useOpenWorkbenchChat,
   writeProjectDashboardLayout,
 } from "@/ui/extensions/host";
 import type {
   PaneParams,
   SurfaceOpenInput,
 } from "@/ui/workbench/protocol";
-import { useNavigation } from "@/stores/workbench/navigation/NavigationProvider";
 import { useLensRuntime } from "@/runtime";
 import {
   PROJECT_WIKI_CLOSED_EVENT,
@@ -136,7 +135,6 @@ export function ProjectsDashboardSurface({
   const autoOpenedWikiProjects = useRef<Set<string>>(new Set());
   const sessionId = sessionCapability?.sessionId ?? null;
   const openExtensionSurface = useOpenExtensionSurface();
-  const openWorkbenchChat = useOpenWorkbenchChat();
   const defaultLayout = scope.kind === "home" ? HOME_LAYOUT : PROJECT_LAYOUT;
   const dashboardWidgets = useMemo(() => listProjectDashboardWidgets(), []);
 
@@ -304,11 +302,11 @@ export function ProjectsDashboardSurface({
     return actions.filter((item) => item.egregoreProjectId === scope.projectId);
   }, [actions, scope]);
   const openSession = useCallback(
-    (nextSessionId: string, title?: string) => {
-      openWorkbenchChat(nextSessionId, title);
+    (nextSessionId: string) => {
+      navigation.to({ kind: "session", sessionId: nextSessionId });
       void sessionCapability?.focusSession?.(nextSessionId);
     },
-    [openWorkbenchChat, sessionCapability],
+    [navigation, sessionCapability],
   );
   const openConcierge = useCallback(() => {
     if (scope.kind !== "project") return;
@@ -444,7 +442,7 @@ export function ProjectsDashboardSurface({
         return;
       }
       Promise.resolve(sessionCapability.newChat({ projectId: null }))
-        .then(() => openWorkbenchChat(undefined, "New conversation"))
+        .then(() => navigation.focusMainChat())
         .catch((err: unknown) =>
           setError(errorMessage(err, "Could not start a session.")),
         );
@@ -460,13 +458,13 @@ export function ProjectsDashboardSurface({
       .newProjectSession(scope.projectId)
       .then((newSessionId) => {
         if (!newSessionId) return;
-        openWorkbenchChat(newSessionId, "New session");
+        navigation.to({ kind: "session", sessionId: newSessionId });
         getProject(scope.projectId)
           .then((refreshed) => setProjectDetail(refreshed))
           .catch(() => {});
       })
       .catch((err) => setError(errorMessage(err, "Could not start a session.")));
-  }, [openWorkbenchChat, scope, sessionCapability]);
+  }, [navigation, scope, sessionCapability]);
 
   return (
     <div className="lens-projects-dashboard">

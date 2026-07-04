@@ -3,6 +3,7 @@ import type {
   SurfaceAssociation,
   WindowBounds,
 } from "./panes";
+import type { NavProvenance } from "../contracts/conformanceGate";
 
 // ---------------------------------------------------------------------------
 // Surface tiling multiplexer - core domain types.
@@ -100,6 +101,10 @@ export type SurfaceInstance = {
    * so the tile frame suppresses its redundant title (→ spacer) while keeping
    * window-control actions. Generic: any self-headered main surface sets it. */
   ownsHeader?: boolean;
+  /** Chrome presentation, threaded from the surface contribution. "chat" =
+   * a primary chat projection: the rail suppresses its "Back to chat" exit
+   * (you're already in a conversation). Default/absent = a distinct view. */
+  presentation?: "chat" | "view";
   /** Whether this surface may open in a detached OS window (gate-checked). */
   detachable?: boolean;
 };
@@ -229,8 +234,14 @@ export type SurfaceOpenInput = {
    * so the tile frame suppresses its redundant title (→ spacer) while keeping
    * window-control actions. Generic: any self-headered main surface sets it. */
   ownsHeader?: boolean;
+  /** Chrome presentation from the contribution. "chat" = a primary chat
+   * projection; the rail suppresses its "Back to chat" exit. */
+  presentation?: "chat" | "view";
   /** Whether this surface may open in a detached OS window (gate-checked). */
   detachable?: boolean;
+  /** Navigation-door provenance for main-region writes. Derived by the
+   * NavigationProvider or by one of the closed exemption constants. */
+  navProvenance?: NavProvenance;
 };
 
 /**
@@ -270,6 +281,15 @@ export function surfaceOpenInputFromInstance(
       ? { extensionSurfaceId: surface.extensionSurfaceId }
       : {}),
     ...(surface.params !== undefined ? { params: surface.params } : {}),
+    ...(surface.headerInset !== undefined
+      ? { headerInset: surface.headerInset }
+      : {}),
+    ...(surface.ownsHeader !== undefined
+      ? { ownsHeader: surface.ownsHeader }
+      : {}),
+    ...(surface.presentation !== undefined
+      ? { presentation: surface.presentation }
+      : {}),
     ...(surface.detachable !== undefined ? { detachable: surface.detachable } : {}),
   };
 }

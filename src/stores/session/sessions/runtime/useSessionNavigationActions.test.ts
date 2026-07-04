@@ -264,6 +264,54 @@ describe("useSessionNavigationActions.switchProfile", () => {
   });
 });
 
+describe("useSessionNavigationActions lifecycle guards", () => {
+  it("does not reserve a branch while a turn is in flight", async () => {
+    const reserveBranch = vi.fn().mockResolvedValue({});
+    const deps = makeDeps({
+      inFlightRef: { current: true },
+      runtime: {
+        sessions: {
+          create: vi.fn(),
+          reserveBranch,
+        },
+        profiles: {
+          getActive: vi.fn(),
+        },
+      },
+    });
+    const { result } = renderHook(() => useSessionNavigationActions(deps));
+
+    await expect(result.current.branchFromMessageAction(1)).rejects.toThrow(
+      "Stop the running turn before branching this session.",
+    );
+
+    expect(reserveBranch).not.toHaveBeenCalled();
+  });
+
+  it("does not rewind while a turn is in flight", async () => {
+    const rewind = vi.fn().mockResolvedValue({ session_id: "fork-1", snapshot: {} });
+    const deps = makeDeps({
+      inFlightRef: { current: true },
+      runtime: {
+        sessions: {
+          create: vi.fn(),
+          rewind,
+        },
+        profiles: {
+          getActive: vi.fn(),
+        },
+      },
+    });
+    const { result } = renderHook(() => useSessionNavigationActions(deps));
+
+    await expect(result.current.rewindToAction(3)).rejects.toThrow(
+      "Stop the running turn before rewinding this session.",
+    );
+
+    expect(rewind).not.toHaveBeenCalled();
+  });
+});
+
 describe("restoreRememberedActiveSessionOnBoot", () => {
   it("loads the remembered active session on a normal app boot", async () => {
     const loadSession = vi.fn().mockResolvedValue(undefined);

@@ -1,5 +1,5 @@
 import type { ChatStreamRow, ToolCallChip } from "@/lib/types";
-import type { ChatContract, ChatPresentation } from "@/ui/workbench/contracts";
+import type { ChatContract } from "@/ui/workbench/contracts";
 import type { ChatInput, ChatRewindSnapshotMeta, ReadonlyBranchView } from "@/ports";
 import { nearestSnapshotForMessage } from "@/ui/features/chat/history/turnBuilder";
 import { requestPaneActivation } from "@/ui/workbench/routing";
@@ -73,10 +73,7 @@ export function chatContractToViewModel(
     readonlyBranchView: contract.addOns.auxiliaries.available
       ? contract.addOns.auxiliaries.readonlyBranchView
       : null,
-    rows: deriveRowsForPresentation(
-      contract.core.transcript.rows,
-      contract.core.identity.presentation,
-    ),
+    rows: contract.core.transcript.rows,
     sessionId: contract.core.identity.sessionId ?? null,
     suggestions: options.suggestions ?? [],
     surfaceId: options.surfaceId ?? contract.core.identity.surfaceId,
@@ -123,20 +120,4 @@ export function chatContractToViewModel(
     },
     stop: () => contract.core.composer.stop?.(),
   };
-}
-
-/** presentation:"thread" (declared, gate-bounded) derives the flat
- * channel_message kind for PLAIN message rows — plugins declare the mode
- * once instead of hand-tagging every row. Explicit renderKinds always win;
- * absent presentation = conversation = untouched (zero 1:1 regression). */
-function deriveRowsForPresentation(
-  rows: ChatStreamRow[],
-  presentation: ChatPresentation | undefined,
-): ChatStreamRow[] {
-  if (presentation !== "thread") return rows;
-  return rows.map((row) =>
-    row.kind === "message" && !row.renderKind
-      ? { ...row, renderKind: "channel_message" as const }
-      : row,
-  );
 }

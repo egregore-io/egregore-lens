@@ -1,0 +1,25 @@
+{
+  "name": "invalid-sidecar-bad-restart",
+  "folder": "lens.badrestart",
+  "valid": false,
+  "errorContains": [
+    "[plugin-gate] lens.badrestart",
+    "sidecars[0].restart",
+    "must be \"backoff\" or \"never\"",
+    "Use \"restart\": \"backoff\" or \"never\""
+  ],
+  "raw": {
+    "id": "lens.badrestart",
+    "name": "Bad restart",
+    "version": "0.1.0",
+    "capabilities": ["sidecar"],
+    "sidecars": [
+      {
+        "id": "gateway",
+        "command": ["nexus", "daemon"],
+        "health": { "kind": "http", "url": "/api/v1/capabilities" },
+        "restart": "no"
+      }
+    ]
+  }
+}

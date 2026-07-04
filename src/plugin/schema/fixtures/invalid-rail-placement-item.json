@@ -1,0 +1,20 @@
+{
+  "name": "invalid-rail-placement-item",
+  "folder": "lens.badrail",
+  "valid": false,
+  "errorContains": [
+    "[plugin-gate] lens.badrail",
+    "contributes.rail[0].placement",
+    "must be \"section\"",
+    "Use \"placement\": \"section\""
+  ],
+  "raw": {
+    "id": "lens.badrail",
+    "name": "Bad rail",
+    "version": "0.1.0",
+    "contributes": {
+      "rail": [{ "id": "home", "placement": "item", "label": "Home" }]
+    },
+    "capabilities": []
+  }
+}

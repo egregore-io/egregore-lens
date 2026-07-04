@@ -24,6 +24,7 @@ const {
   resolveProjectPlanCommentMock,
   storageMock,
   toastMock,
+  toMock,
   updateActionItemMock,
 } = vi.hoisted(() => ({
   addProjectPlanCommentMock: vi.fn(),
@@ -43,21 +44,8 @@ const {
     writeJson: vi.fn(),
   },
   toastMock: vi.fn(),
+  toMock: vi.fn(),
   updateActionItemMock: vi.fn(),
-}));
-
-vi.mock("@/stores/toasts", () => ({
-  toast: toastMock,
-}));
-
-vi.mock("@/lib/interactionLog", () => ({
-  logInteraction: logInteractionMock,
-}));
-
-vi.mock("@/stores/workbench/navigation/NavigationProvider", () => ({
-  useNavigation: () => ({
-    record: vi.fn(),
-  }),
 }));
 
 vi.mock("@/ui/extensions/host", () => ({
@@ -74,7 +62,38 @@ vi.mock("@/ui/extensions/host", () => ({
   readProjectDoc: readProjectDocMock,
   replyProjectPlanComment: replyProjectPlanCommentMock,
   resolveProjectPlanComment: resolveProjectPlanCommentMock,
+  surfaceUserActionError: (
+    error: unknown,
+    options: {
+      action: string;
+      area: string;
+      details?: Record<string, unknown>;
+      message: string | ((error: unknown) => string);
+      setError?: (message: string) => void;
+      toast?: boolean;
+    },
+  ) => {
+    const base =
+      typeof options.message === "function"
+        ? options.message(error)
+        : options.message;
+    const reason = error instanceof Error ? error.message : String(error ?? "");
+    const message = reason ? `${base} ${reason}` : base;
+    logInteractionMock(options.area, `${options.action}:error`, {
+      ...options.details,
+      error: String(error),
+    });
+    options.setError?.(message);
+    if (options.toast !== false) {
+      toastMock({ kind: "error", message });
+    }
+    return message;
+  },
   updateActionItem: updateActionItemMock,
+  useNavigation: () => ({
+    to: toMock,
+    record: vi.fn(),
+  }),
   useOpenExtensionSurface: () => vi.fn(),
 }));
 
@@ -191,6 +210,7 @@ describe("ProjectWikiSurface silent-failure surfacing", () => {
     getProjectPlanCommentsMock.mockResolvedValue(commentsResult());
     listActionItemsMock.mockResolvedValue({ items: [] });
     createActionItemMock.mockResolvedValue(undefined);
+    toMock.mockReset();
     updateActionItemMock.mockResolvedValue(undefined);
     replyProjectPlanCommentMock.mockResolvedValue(
       commentsResult({ comments: [{ ...openComment, replies: [] }] }),
@@ -245,6 +265,24 @@ describe("ProjectWikiSurface silent-failure surfacing", () => {
     await screen.findByRole("heading", { name: "Roadmap" });
     await screen.findByPlaceholderText("Reply");
     expect(screen.queryByText("No plans written yet.")).toBeNull();
+  });
+
+  it("routes Expand through canonical navigation instead of direct open plus record", async () => {
+    renderWiki();
+
+    await screen.findByRole("heading", { name: "Roadmap" });
+    await waitFor(() => {
+      expect(screen.queryByText("Loading document...")).toBeNull();
+    });
+    fireEvent.click(screen.getByRole("button", { name: /expand/i }));
+
+    expect(toMock).toHaveBeenCalledWith({
+      kind: "extension-surface",
+      extensionId: "lens.projects",
+      extensionSurfaceId: "project-wiki",
+      params: { projectId: "project-1", kind: "plans", slug: "roadmap" },
+      title: "Roadmap",
+    });
   });
 
   it("surfaces Action Board sync failures instead of logging only to debug", async () => {

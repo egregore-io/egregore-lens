@@ -22,7 +22,6 @@ class _Handle:
 @pytest.fixture
 def svc(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AgentsService:
     mod = "lens.domains.agents.service"
-    monkeypatch.setattr(f"{mod}.install_frontend_log_handler", lambda *a, **k: None)
     monkeypatch.setattr(f"{mod}.emit_change", lambda *a, **k: None)
     store = ProfileStore.for_root(tmp_path / "lens")
     return AgentsService(agents_root=tmp_path / "agents", profile_store=store)

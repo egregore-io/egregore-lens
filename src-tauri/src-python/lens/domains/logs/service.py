@@ -24,7 +24,6 @@ from lens.domains.logs.lens_renderer.source import (
 )
 from lens.domains.logs.pact.parser import session_pact_projection_lines
 from lens.domains.logs.pact.source import pact_source
-from lens.log_bridge import install_frontend_log_handler
 from lens.runtime.command import CommandService, register_command
 from lens.schemas import (
     LogAppendDataArgs,
@@ -149,7 +148,6 @@ class LogsService(CommandService):
 
     @register_command
     async def sources(self, app_handle: "AppHandle") -> LogSourcesResult:
-        install_frontend_log_handler(app_handle)
         return LogSourcesResult(
             sources=self._sources(),
             capabilities=self._store.capabilities_dto(),
@@ -161,7 +159,6 @@ class LogsService(CommandService):
         body: LogIngestArgs,
         app_handle: "AppHandle",
     ) -> LogIngestResult:
-        install_frontend_log_handler(app_handle)
         total_lines = 0
         total_chunks = 0
         errors: list[str] = []
@@ -220,7 +217,6 @@ class LogsService(CommandService):
         body: LogAppendInteractionsArgs,
         app_handle: "AppHandle",
     ) -> LogAppendInteractionsResult:
-        install_frontend_log_handler(app_handle)
         path = self.logs_root / INTERACTION_LOG_FILE
         appended = _append_ndjson(path, body.entries, "INTERACTION")
         return LogAppendInteractionsResult(appended=appended, path=str(path))
@@ -231,7 +227,6 @@ class LogsService(CommandService):
         body: LogAppendDataArgs,
         app_handle: "AppHandle",
     ) -> LogAppendDataResult:
-        install_frontend_log_handler(app_handle)
         path = self.logs_root / DATA_LOG_FILE
         appended = _append_ndjson(path, body.entries, "DATA")
         return LogAppendDataResult(appended=appended, path=str(path))
@@ -242,7 +237,6 @@ class LogsService(CommandService):
         body: LogAppendRendererEventsArgs,
         app_handle: "AppHandle",
     ) -> LogAppendRendererEventsResult:
-        install_frontend_log_handler(app_handle)
         path = self.logs_root / RENDERER_LOG_FILE
         appended = _append_ndjson(path, body.entries, "RENDERER")
         return LogAppendRendererEventsResult(appended=appended, path=str(path))
@@ -253,7 +247,6 @@ class LogsService(CommandService):
         body: LogSearchArgs,
         app_handle: "AppHandle",
     ) -> LogSearchResult:
-        install_frontend_log_handler(app_handle)
         return self._store.search(
             pattern=body.pattern,
             flags=body.flags,
@@ -270,7 +263,6 @@ class LogsService(CommandService):
         body: LogSemanticSearchArgs,
         app_handle: "AppHandle",
     ) -> LogSemanticSearchResult:
-        install_frontend_log_handler(app_handle)
         return self._store.semantic_search(
             query=body.query,
             scope=body.scope,
@@ -286,7 +278,6 @@ class LogsService(CommandService):
         body: LogFacetArgs,
         app_handle: "AppHandle",
     ) -> LogFacetResult:
-        install_frontend_log_handler(app_handle)
         return self._store.facets(
             scope=body.scope,
             session_id=body.session_id,
@@ -299,7 +290,6 @@ class LogsService(CommandService):
         body: LogWindowArgs,
         app_handle: "AppHandle",
     ) -> LogWindowResult:
-        install_frontend_log_handler(app_handle)
         return self._store.window(
             source_id=_canonical_source_id(body.source_id),
             line_number=body.line_number,

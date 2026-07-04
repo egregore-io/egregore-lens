@@ -11,7 +11,6 @@ import uuid
 from typing import Any, TYPE_CHECKING
 
 from lens.bridge_events import emit_change
-from lens.log_bridge import install_frontend_log_handler
 from lens.schemas import (
     ActionItem,
     ActionItemCreateArgs,
@@ -193,7 +192,6 @@ def _upsert_action_item(conn: Any, item: dict[str, Any]) -> None:
 # ---------------------------------------------------------------------------
 
 async def action_items_list_impl(app_handle: "AppHandle") -> ActionItemsListResult:
-    install_frontend_log_handler(app_handle)
     with _connect_ui_cache_db() as conn:
         rows = conn.execute(
             "SELECT item_json FROM action_items ORDER BY updated_at DESC, created_at DESC"
@@ -205,7 +203,6 @@ async def action_item_create_impl(
     body: ActionItemCreateArgs,
     app_handle: "AppHandle",
 ) -> ActionItem:
-    install_frontend_log_handler(app_handle)
     item = _action_item_json(body.item)
     with _connect_ui_cache_db() as conn:
         _upsert_action_item(conn, item)
@@ -217,7 +214,6 @@ async def action_item_update_impl(
     body: ActionItemUpdateArgs,
     app_handle: "AppHandle",
 ) -> ActionItem:
-    install_frontend_log_handler(app_handle)
     action_id = str(body.id or "").strip()
     if not action_id:
         raise RuntimeError("action item id cannot be empty")
@@ -246,7 +242,6 @@ async def action_item_delete_impl(
     body: ActionItemDeleteArgs,
     app_handle: "AppHandle",
 ) -> bool:
-    install_frontend_log_handler(app_handle)
     action_id = str(body.id or "").strip()
     if not action_id:
         raise RuntimeError("action item id cannot be empty")

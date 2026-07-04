@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { createIdFactory, createDefaultLayout, openSurface } from "./layoutReducer";
 import { activeRegionExit } from "./layoutSelectors";
 import type { RegionExit, SurfaceOpenInput, WorkbenchLayoutState } from "./tiling";
+import { markNavDriven } from "../contracts/conformanceGate";
 
 const ids = createIdFactory();
 
@@ -9,6 +10,7 @@ function makeLayoutWithExclusiveMain(exit: RegionExit): WorkbenchLayoutState {
   const base = createDefaultLayout(ids);
   const input: SurfaceOpenInput = {
     kind: "settings",
+    navProvenance: markNavDriven("to"),
     title: "Settings",
     regionAffinity: "main",
     regionClaim: "exclusive",

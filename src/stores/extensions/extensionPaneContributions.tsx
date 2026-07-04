@@ -53,6 +53,7 @@ function resolveExtensionPaneContribution(
   }
   const SurfaceRender = match.surface.Render;
   const SurfaceHeaderControls = match.surface.HeaderControls;
+  const SurfaceHeaderRightControls = match.surface.HeaderRightControls;
   const Icon = match.extension.Icon ?? Blocks;
   const label = match.surface.label ?? match.extension.name ?? "Extension";
 
@@ -67,12 +68,49 @@ function resolveExtensionPaneContribution(
     ...(match.surface.headerInset !== undefined
       ? { headerInset: match.surface.headerInset }
       : {}),
-    HeaderControls({ contract, pane: activePane, updatePaneParams }) {
+    // Header right-zone seating resolves from contributions, just like
+    // headerInset. The synthesized extension contribution must carry the
+    // registered surface's declaration so AppHeader never reads open params to
+    // decide which controls are allowed to render.
+    ...(SurfaceHeaderRightControls
+      ? {
+          HeaderRightControls({
+            contract,
+            pane: activePane,
+            paneId,
+            slot,
+            updatePaneParams,
+          }) {
+            return (
+              <SurfaceHeaderRightControls
+                active={activePane.active}
+                contract={contract}
+                pane={activePane}
+                paneId={paneId}
+                slot={slot}
+                updateParams={(params) =>
+                  updatePaneParams?.(activePane.id, params)
+                }
+              />
+            );
+          },
+        }
+      : {}),
+    HeaderControls({
+      contract,
+      pane: activePane,
+      paneId,
+      slot,
+      updatePaneParams,
+    }) {
       if (SurfaceHeaderControls) {
         return (
           <SurfaceHeaderControls
+            active={activePane.active}
             contract={contract}
             pane={activePane}
+            paneId={paneId}
+            slot={slot}
             updateParams={(params) => updatePaneParams?.(activePane.id, params)}
           />
         );

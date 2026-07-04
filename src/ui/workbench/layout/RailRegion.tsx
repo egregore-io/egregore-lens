@@ -8,6 +8,7 @@ import type {
 import { isTileLeaf } from "@/ui/workbench/protocol";
 import { SplitHandle } from "./SplitHandle";
 import { RailFrame } from "./RailFrame";
+import { SurfaceTitleBar } from "./SurfaceTitleBar";
 
 export type RailPaneRenderContext = {
   isActive: boolean;
@@ -150,28 +151,37 @@ function RailTileNode({
     const pane = panes.find((item) => railPaneId(item) === node.surfaceId);
     if (!pane) return null;
     const showFrame = contract.chrome.controls === "tile-frame";
+    const id = railPaneId(pane);
+    const title = pane.title ?? id;
     return (
       <div
         className={showFrame ? "lens-rail-tile-frame" : "lens-rail-pane"}
-        data-rail-pane-id={railPaneId(pane)}
+        data-rail-pane-id={id}
       >
         {showFrame ? (
-          <div className="lens-rail-tile-frame-chrome">
-            <span className="lens-rail-tile-frame-title">
-              {pane.title ?? railPaneId(pane)}
-            </span>
-            {pane.closable !== false && !pane.pinned && contract.actions.closePane ? (
-              <button
-                aria-label={`Close ${pane.title ?? railPaneId(pane)}`}
-                className="lens-rail-tile-frame-action"
-                onClick={() => contract.actions.closePane?.(railPaneId(pane))}
-                title={`Close ${pane.title ?? railPaneId(pane)}`}
-                type="button"
-              >
-                <X className="lens-rail-control-icon" />
-              </button>
-            ) : null}
-          </div>
+          <SurfaceTitleBar
+            as="div"
+            className="lens-rail-tile-frame-chrome"
+            titleClassName="lens-rail-tile-frame-title"
+            titleContent={title}
+            titleText={title}
+            actionsClassName="lens-rail-tile-frame-actions"
+            actions={
+              pane.closable !== false &&
+              !pane.pinned &&
+              contract.actions.closePane ? (
+                <button
+                  aria-label={`Close ${title}`}
+                  className="lens-rail-tile-frame-action"
+                  onClick={() => contract.actions.closePane?.(id)}
+                  title={`Close ${title}`}
+                  type="button"
+                >
+                  <X className="lens-rail-control-icon" />
+                </button>
+              ) : null
+            }
+          />
         ) : null}
         <div className="lens-rail-tile-frame-body">
           {renderPane(pane, {

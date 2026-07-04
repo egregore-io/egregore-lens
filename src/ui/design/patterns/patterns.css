@@ -162,6 +162,21 @@
     vertical-align: -0.15em;
   }
 
+  .lens-form-field {
+    display: block;
+    min-width: 0;
+  }
+
+  .lens-form-field-label {
+    display: block;
+  }
+
+  .lens-form-field-error {
+    color: var(--lens-danger);
+    font-size: var(--lens-text-xs);
+    line-height: 1.35;
+  }
+
   .lens-resize-handle {
     position: relative;
     border: 0;

@@ -3,13 +3,14 @@ import type {
   ChatContract,
 } from "./types";
 import { unavailableCapability } from "./types";
+import { assertChatLanePurity } from "./chatLanePurity";
 
 export type BuildChatContractInput = ChatContract;
 
 export function buildChatContract(
   input: BuildChatContractInput,
 ): ChatContract {
-  return input;
+  return assertChatLanePurity(input);
 }
 
 export function createUnavailableChatAddOns(

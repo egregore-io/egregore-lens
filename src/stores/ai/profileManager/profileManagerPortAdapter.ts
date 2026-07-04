@@ -17,8 +17,6 @@ export function useProfileManagerPort(): ProfileManagerPort {
       listProfiles: runtime.profiles.list,
       listProviders: runtime.providers.list,
       saveCurrentProfileBundle: runtime.profiles.saveCurrentBundle,
-      saveCurrentScaffoldProfileBundle:
-        runtime.profiles.saveCurrentScaffoldProfileBundle,
       saveProfileBundle: runtime.profiles.saveBundle,
       saveScaffoldProfileBundle: runtime.profiles.saveScaffoldProfileBundle,
     }),

@@ -1,0 +1,20 @@
+{
+  "name": "invalid-sidecar-missing-health",
+  "folder": "lens.badsidecarhealth",
+  "valid": false,
+  "errorContains": [
+    "[plugin-gate] lens.badsidecarhealth",
+    "sidecars[0].health",
+    "missing health",
+    "Add \"health\""
+  ],
+  "raw": {
+    "id": "lens.badsidecarhealth",
+    "name": "Bad sidecar health",
+    "version": "0.1.0",
+    "capabilities": ["sidecar"],
+    "sidecars": [
+      { "id": "gateway", "command": ["nexus", "daemon"], "restart": "backoff" }
+    ]
+  }
+}

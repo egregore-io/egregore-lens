@@ -160,7 +160,6 @@ export interface LensProfilesRuntime {
   getActiveScaffoldProfile: typeof Domain.getActiveScaffoldProfile;
   getScaffoldProfile: typeof Domain.getScaffoldProfile;
   saveScaffoldProfileBundle: typeof Domain.saveScaffoldProfileBundle;
-  saveCurrentScaffoldProfileBundle: typeof Domain.saveCurrentScaffoldProfileBundle;
   applyScaffoldProfile: typeof Domain.applyScaffoldProfile;
   deleteScaffoldProfile: typeof Domain.deleteScaffoldProfile;
 }

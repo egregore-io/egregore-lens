@@ -4,7 +4,10 @@ import type {
   PluginManifest,
 } from "@lens/plugin";
 import { pluginNamespace } from "@lens/plugin";
-import { invokeBackend } from "@/runtime/transports/nativeBackend";
+import {
+  invokeBackend,
+  type WireCommandId,
+} from "@/runtime/transports/nativeBackend";
 
 export const BACKEND_VERB_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
@@ -24,7 +27,7 @@ function invalidBackendVerbError(verb: string): Error {
 function derivePluginBackendWire(
   manifest: Readonly<PluginManifest>,
   verb: string,
-): string {
+): WireCommandId {
   return `${pluginNamespace(manifest.id)}.${verb}`;
 }
 

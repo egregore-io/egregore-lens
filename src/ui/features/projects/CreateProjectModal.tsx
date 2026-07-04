@@ -1,7 +1,7 @@
 import { useMemo, useRef, useState } from "react";
 import { Folder, FolderPlus, Plus, Trash2 } from "lucide-react";
 import { Button, IconButton, Input, Spinner, Textarea } from "@/ui/design/primitives";
-import { ModalDialog } from "@/ui/design/patterns";
+import { FormField, ModalDialog } from "@/ui/design/patterns";
 import { useSessionArchivePort } from "@/stores/session/sessionArchive";
 import { useWindowPort } from "@/stores/workbench/windows";
 import type { OverlayRenderProps } from "@/ui/workbench/overlays/overlayRegistry";
@@ -139,8 +139,11 @@ export function CreateProjectModal({ close }: OverlayRenderProps<"create-project
     >
           <div className="lens-create-project-stack">
             <section className="lens-create-project-section">
-              <label className="lens-create-project-field">
-                <span className="lens-create-project-label">Name</span>
+              <FormField
+                className="lens-create-project-field"
+                label="Name"
+                labelClassName="lens-create-project-label"
+              >
                 <Input
                   autoFocus
                   className="lens-create-project-input"
@@ -148,7 +151,7 @@ export function CreateProjectModal({ close }: OverlayRenderProps<"create-project
                   onChange={(event) => setName(event.target.value)}
                   placeholder="Egregore Lens"
                 />
-              </label>
+              </FormField>
             </section>
 
             <section className="lens-create-project-section">

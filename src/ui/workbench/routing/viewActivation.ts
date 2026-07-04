@@ -32,6 +32,7 @@ import {
 import type { SurfaceInstance } from "@/ui/workbench/protocol/tiling";
 import type { LayoutPort } from "@/ports";
 import { regionHoldsExclusiveSurface } from "@/ui/workbench/protocol/layoutReducer";
+import { markNavDriven } from "@/ui/workbench/contracts/conformanceGate";
 
 // ---------------------------------------------------------------------------
 // Workbench view activation — THE contract for full-workspace takeovers
@@ -180,7 +181,7 @@ export function applyAugmentActivation(
       );
       continue;
     }
-    const opened = layout.openSurface(surfaceOpenInputForViewSeed(seed));
+    const opened = layout.openSurface(surfaceOpenInputForNavDrivenViewSeed(seed));
     if (opened) openedBySeed.set(seed.surfaceId, opened);
   }
 
@@ -224,6 +225,15 @@ export function applyAugmentDeactivation(layout: AugmentLayout, viewId: string):
   }
   // Close only the surfaces that were freshly created (not the pre-existing ones).
   for (const id of recorded.newlyCreatedIds) layout.closeSurface(id);
+}
+
+function surfaceOpenInputForNavDrivenViewSeed(
+  seed: Parameters<typeof surfaceOpenInputForViewSeed>[0],
+) {
+  const input = surfaceOpenInputForViewSeed(seed);
+  return input.regionAffinity === "main"
+    ? { ...input, navProvenance: markNavDriven("to") }
+    : input;
 }
 
 /** Dependencies injected into the augment handler branch so effects are testable. */
@@ -468,7 +478,9 @@ export function useWorkbenchViewActivationEvents(): void {
 
       const openedSurfaceIds = new Map<string, string>();
       for (const surface of activationSurfaceSeeds(composition)) {
-        const opened = layout.openSurface(surfaceOpenInputForViewSeed(surface));
+        const opened = layout.openSurface(
+          surfaceOpenInputForNavDrivenViewSeed(surface),
+        );
         if (opened) openedSurfaceIds.set(surface.surfaceId, opened);
       }
       const focusSurfaceId = composition.focusSurfaceId
@@ -556,7 +568,10 @@ export function useWorkbenchViewActivationEvents(): void {
         layout.restoreLayout(deactivation.restoredLayout);
       } else {
         const fallback = deactivation.fallback;
-        layout.replaceRegionSurface("main", fallback.mainSurface);
+        layout.replaceRegionSurface("main", {
+          ...fallback.mainSurface,
+          navProvenance: markNavDriven("reconcile"),
+        });
         for (const region of fallback.closeRegions) layout.closeRegion(region);
       }
       window.dispatchEvent(

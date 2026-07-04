@@ -18,7 +18,12 @@ import {
   Textarea,
   Spinner,
 } from "@/ui/design/primitives";
-import { AsyncListBoundary, ConfirmDialog, EmptyState } from "@/ui/design/patterns";
+import {
+  AsyncListBoundary,
+  ConfirmDialog,
+  EmptyState,
+  FormField,
+} from "@/ui/design/patterns";
 import { useSubscribe } from "@/lib/useSubscribe";
 import { useAppPageNavigation } from "./appPageNavigation";
 import type {
@@ -514,14 +519,22 @@ function AgentBuilder({
           <div className="lens-agents-sections-stack">
             <Section title="Identity">
               <div className="lens-agents-identity-grid">
-                <Field label="Name">
+                <FormField
+                  className="lens-agents-field-label"
+                  label="Name"
+                  labelClassName="lens-agents-field-labeltext"
+                >
                   <Input
                     value={draft.name}
                     onChange={(event) => patchDraft({ name: event.target.value })}
                     placeholder="Builder"
                   />
-                </Field>
-                <Field label="Short code">
+                </FormField>
+                <FormField
+                  className="lens-agents-field-label"
+                  label="Short code"
+                  labelClassName="lens-agents-field-labeltext"
+                >
                   <Input
                     value={draft.short_code}
                     onChange={(event) =>
@@ -529,16 +542,20 @@ function AgentBuilder({
                     }
                     placeholder="BLD"
                   />
-                </Field>
+                </FormField>
               </div>
-              <Field label="Description">
+              <FormField
+                className="lens-agents-field-label"
+                label="Description"
+                labelClassName="lens-agents-field-labeltext"
+              >
                 <Textarea
                   value={draft.description}
                   onChange={(event) => patchDraft({ description: event.target.value })}
                   className="lens-agents-textarea"
                   placeholder="What this agent is good at."
                 />
-              </Field>
+              </FormField>
             </Section>
 
             <Section title="Runtime profile">
@@ -592,14 +609,18 @@ function AgentBuilder({
             </Section>
 
             <Section title="Instructions">
-              <Field label="Agent-specific instructions">
+              <FormField
+                className="lens-agents-field-label"
+                label="Agent-specific instructions"
+                labelClassName="lens-agents-field-labeltext"
+              >
                 <Textarea
                   value={draft.instructions}
                   onChange={(event) => patchDraft({ instructions: event.target.value })}
                   className="lens-agents-textarea lens-agents-textarea--instructions"
                   placeholder="Extra behavior appended after the selected profile instructions."
                 />
-              </Field>
+              </FormField>
               <DirectiveEditor
                 directives={draft.directives}
                 onChange={(directives) => patchDraft({ directives })}
@@ -676,15 +697,6 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
       <h2 className="lens-agents-section-title">{title}</h2>
       <div className="lens-agents-form-stack">{children}</div>
     </section>
-  );
-}
-
-function Field({ label, children }: { label: string; children: ReactNode }) {
-  return (
-    <label className="lens-agents-field-label">
-      <span className="lens-agents-field-labeltext">{label}</span>
-      {children}
-    </label>
   );
 }
 

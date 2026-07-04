@@ -14,8 +14,10 @@
 | 🟦 DEFINED, gate build QUEUED | **1** | L8 door-symmetry (oscar, after L7) |
 · 18/18 defined (definitions are BINDING — violations are bugs even before
 gates land). L2 gate record: built by percy (rebuild from the salvaged spec),
-dead-bypass + I2 wiring-test commits landed by cara as taker (percy cold —
-second cold-session context loss, see nexus #68); liv probes 3/3 DECISIVE
+dead-bypass + I2 wiring-test commits landed by cara as taker (percy went
+dark through a delivery blackout — a stale duplicate transport after the
+18:52 daemon restart swallowed his messages, nexus #70, NOT the #68
+cold-boot class; percy did nothing wrong); liv probes 3/3 DECISIVE
 (forge-resistance, closed-set, door-disable — door-disable FAILED on the first
 head, caught zero wiring conformance coverage, fixed by test-only commit
 c7dbc3a before merge). Structural-path exemption reading RATIFIED by cara:

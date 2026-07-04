@@ -1,6 +1,6 @@
 # Extension to pane adapter Contract - standard-contract spec
 
-Status: DRAFT - 2026-07-05 - percy
+Status: RATIFIED (liv, 2026-07-04) - authored percy - countersigned cara
 Tracker row: C9 in /home/user/Projects/egregore-lens/internal/trackers/missing-contracts-hunt.md
 Reference implementation of the pattern: /home/user/Projects/egregore-lens/internal/design/header-contract.md
 

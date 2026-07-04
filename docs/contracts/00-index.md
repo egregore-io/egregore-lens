@@ -68,6 +68,7 @@ Reference implementation of the pattern: the **header contract**
 | Nav head invariant | record-at-navigation | `navHeadInvariant` (DEV assert, test-mode throw) |
 | ChatContract | `buildChatContract` | contract type + adapter tests |
 | Titlebar chip | `docs/contracts/titlebar-chip.md` (I1–I7) | `buildTitlebarContract.ts` + tests; `TitleBar` consumes `TitlebarContract` only |
+| Footer/status-bar seating | `docs/contracts/footer-seating.md` (I1–I8) | `buildFooterStatusContract.ts` + tests; `ChatPanel` consumes `FooterStatusContract`, no arbitrary footer slots |
 | Presentation (conversation/thread) | workbench contracts types | typed + invariant tests |
 | Row-renderer registration | #33 registry | `registerChatRowRenderer` + declared↔bound gate |
 | Plugin manifest schema | `internal/design/plugin-contracts-v1.md` | generated shared schema, extra=forbid BOTH sides (P1-6/P1-9) |
@@ -94,7 +95,7 @@ Reference implementation of the pattern: the **header contract**
 | C12 | Wire snapshot fixture schema | [wire-snapshot-fixture.md](./wire-snapshot-fixture.md) | percy | percy | 🟩 DONE | 🟩 ENFORCED — identity hard-required, fixture validated at boot |
 | L1 | Titlebar chip identity | [titlebar-chip.md](./titlebar-chip.md) | beatrice | beatrice | 🟩 DONE | 🟩 ENFORCED — `buildTitlebarContract` + prop-shape gate; pixel-identical (fa68367) |
 | L2 | Navigation door (main-view provenance) | [navigation-door.md](./navigation-door.md) | oscar | oscar | 🟠 BUILDING | 🟠 BUILDING — branded NavProvenance + closed exemption set; REBUILD after data loss (test file survived) |
-| L3 | Footer/status seating | [footer-seating.md](./footer-seating.md) | beatrice | beatrice | 🟠 BUILDING | 🟠 BUILDING — buildFooterStatusContract + ChatPanel slot removal (started this hour) |
+| L3 | Footer/status seating | [footer-seating.md](./footer-seating.md) | beatrice | beatrice | 🟩 DONE | 🟩 ENFORCED — buildFooterStatusContract + FooterStatusBar; ChatPanel raw slots removed (I1/I8); no port reads in footer render (I2); pixel-identical live gate |
 | L5 | Session lifecycle (reserve/rewind/fork) | [session-lifecycle.md](./session-lifecycle.md) | wren | resolver DONE (wren, d127a5b); door gates unowned — wren recallable | 🟦 QUEUED | 🟨 SPLIT — I4/I5 live (target discovery on main); lifecycle door gates (I1-I3,I6-I9) queued |
 | L6 | Rail composition/order | [rail-composition.md](./rail-composition.md) | cara | cara | 🟦 QUEUED | 🟦 gate queued — ordered band record; header-I1 analog |
 | L7 | Overlay/toast host authority | [overlay-host.md](./overlay-host.md) | oscar | oscar (after L2) | 🟦 QUEUED | 🟦 gate queued — single-mount authority, hard reject |

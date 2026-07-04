@@ -4,7 +4,7 @@
 // (LensChatHistory), and the bottom-chrome structure that docks the composer.
 //
 // It is CONTRACT-fed: everything session-specific (overseer ring, watermark,
-// hydration pill, draft hero, readonly banner, status bar, the session
+// hydration pill, draft hero, readonly banner, the session
 // Composer until step 2 makes it contract-fed) arrives through slots from the
 // caller. ChatSurface (sessions) and the nexus conversation both compose this
 // one panel — same shell, same virtualization, same classes.
@@ -16,13 +16,22 @@ import {
   type ReactNode,
 } from "react";
 import { PanelSurface } from "@/ui/design/patterns";
-import type { ChatContract } from "@/ui/workbench/contracts";
+import type { ChatContract, FooterStatusContract } from "@/ui/workbench/contracts";
 import { LENS_HEADER_HEIGHT_VAR } from "@/ui/workbench/contracts";
 import { recordPerfTrace } from "@/ui/dev/perfTrace";
 import { LensChatHistory } from "./lens-copilot";
 import { ChatContractProvider } from "./chatContractContext";
+import { FooterStatusBar } from "./FooterStatusBar";
 import type { AssistantMarkdownComponents } from "./rendering/xmlRenderers";
 import "./chat-shell.css";
+
+export type ChatPanelFooterStatus = {
+  contract: FooterStatusContract;
+  onPagerAction?(
+    action: NonNullable<FooterStatusContract["pager"]>["action"],
+  ): void;
+  onTokenModeToggle?(): void;
+};
 
 export type ChatPanelProps = {
   contract: ChatContract;
@@ -42,10 +51,8 @@ export type ChatPanelProps = {
   overlays?: ReactNode;
   /** The docked composer region content (readonly banner OR composer). */
   composer?: ReactNode;
-  /** Rides inside the bottom chrome under the composer (status strip). */
-  belowComposer?: ReactNode;
-  /** Docked to the pane bottom OUTSIDE the composer chrome (draft state). */
-  statusDock?: ReactNode;
+  /** Standard footer/status row derived by buildFooterStatusContract. */
+  footerStatus?: ChatPanelFooterStatus | null;
 };
 
 export function ChatPanel({
@@ -60,8 +67,7 @@ export function ChatPanel({
   assistantMarkdownTransform,
   overlays,
   composer,
-  belowComposer,
-  statusDock,
+  footerStatus,
   ...rest
 }: ChatPanelProps) {
   const bottomChromeRef = useRef<HTMLDivElement>(null);
@@ -72,6 +78,13 @@ export function ChatPanel({
   // The transcript is occluded by the app header plus any panel header slot;
   // both are measured, never assumed.
   const topOcclusionPx = chromeTopPx + headerHeightPx;
+  const footerStatusNode = footerStatus ? (
+    <FooterStatusBar
+      contract={footerStatus.contract}
+      onPagerAction={footerStatus.onPagerAction}
+      onTokenModeToggle={footerStatus.onTokenModeToggle}
+    />
+  ) : null;
 
   useLayoutEffect(() => {
     const update = () => {
@@ -178,10 +191,14 @@ export function ChatPanel({
       >
         <div className="lens-chat-shell-bottom-chrome-inner">
           {composer}
-          {belowComposer}
+          {footerStatus?.contract.placement === "below-composer"
+            ? footerStatusNode
+            : null}
         </div>
       </div>
-      {statusDock}
+      {footerStatus?.contract.placement === "status-dock" ? (
+        <div className="lens-chat-shell-status-dock">{footerStatusNode}</div>
+      ) : null}
     </PanelSurface>
     </ChatContractProvider>
   );

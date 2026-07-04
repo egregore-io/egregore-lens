@@ -70,6 +70,7 @@ Reference implementation of the pattern: the **header contract**
 | Titlebar chip | `docs/contracts/titlebar-chip.md` (I1–I7) | `buildTitlebarContract.ts` + tests; `TitleBar` consumes `TitlebarContract` only |
 | Footer/status-bar seating | `docs/contracts/footer-seating.md` (I1–I8) | `buildFooterStatusContract.ts` + tests; `ChatPanel` consumes `FooterStatusContract`, no arbitrary footer slots |
 | Session lifecycle (reserve/rewind/fork) | `docs/contracts/session-lifecycle.md` (I1–I9) | `session_admin.py` lifecycle records + `test_sessions.py`; FE in-flight guard preservation tests |
+| Rail composition/order | `docs/contracts/rail-composition.md` (I1–I5) | `buildRailComposition.ts` + tests; `ProjectsRail` renders standard bands from the composition record |
 | Presentation (conversation/thread) | workbench contracts types | typed + invariant tests |
 | Row-renderer registration | #33 registry | `registerChatRowRenderer` + declared↔bound gate |
 | Plugin manifest schema | `internal/design/plugin-contracts-v1.md` | generated shared schema, extra=forbid BOTH sides (P1-6/P1-9) |
@@ -98,7 +99,7 @@ Reference implementation of the pattern: the **header contract**
 | L2 | Navigation door (main-view provenance) | [navigation-door.md](./navigation-door.md) | oscar | oscar | 🟠 BUILDING | 🟠 BUILDING — branded NavProvenance + closed exemption set; REBUILD after data loss (test file survived) |
 | L3 | Footer/status seating | [footer-seating.md](./footer-seating.md) | beatrice | beatrice | 🟩 DONE | 🟩 ENFORCED — buildFooterStatusContract + FooterStatusBar; ChatPanel raw slots removed (I1/I8); no port reads in footer render (I2); pixel-identical live gate |
 | L5 | Session lifecycle (reserve/rewind/fork) | [session-lifecycle.md](./session-lifecycle.md) | wren | beatrice | 🟩 DONE | 🟩 ENFORCED — I4/I5 target resolver live; lifecycle door gates I1-I3/I6-I9 enforced in session admin + FE guard preservation tests |
-| L6 | Rail composition/order | [rail-composition.md](./rail-composition.md) | cara | cara | 🟦 QUEUED | 🟦 gate queued — ordered band record; header-I1 analog |
+| L6 | Rail composition/order | [rail-composition.md](./rail-composition.md) | cara | beatrice | 🟩 DONE | 🟩 ENFORCED — `buildRailComposition` + ProjectsRail standard/takeover band-order gates |
 | L7 | Overlay/toast host authority | [overlay-host.md](./overlay-host.md) | oscar | oscar (after L2) | 🟦 QUEUED | 🟦 gate queued — single-mount authority, hard reject |
 | L8 | Native↔plugin door symmetry | [door-symmetry.md](./door-symmetry.md) | oscar | oscar (after L2) | 🟦 QUEUED | 🟦 gate queued — ctx.nav declared-id gate + check:ui-architecture promotion |
 
@@ -118,6 +119,9 @@ Supporting gates: CI-ization of the conformance suite (liv, queued) · `check:ui
 - 2026-07-05 — L5 lifecycle door gates enforced (beatrice): explicit parent +
   in-flight backend gates, lifecycle metadata for reserve/materialize/fail, fork
   runtime-record validation, and FE in-flight guard preservation tests.
+- 2026-07-05 — L6 rail composition enforced (beatrice): ordered
+  `buildRailComposition` record, ProjectsRail standard/takeover band seating,
+  and bounded inline-section placement gates.
 - 2026-07-05 — C4 wire-naming RATIFIED (first of the push): spec at
   `/home/user/Projects/egregore-lens/docs/contracts/wire-naming.md`.
 - 2026-07-05 — C1/C9/C12 DRAFT definitions posted by percy at

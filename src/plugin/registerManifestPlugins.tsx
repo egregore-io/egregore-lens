@@ -29,8 +29,12 @@ import type {
   ExtensionSurfaceRenderProps,
 } from "@/ports/extensions/ExtensionPort";
 import type { PluginStorage } from "./storage";
-import { createPluginBackendInvoke } from "./runtime/backendInvoke";
+import {
+  createPluginBackendInvoke,
+  type PluginFailureReporter,
+} from "./runtime/backendInvoke";
 import { surfaceUserActionError } from "@/stores/userActions/userActionErrors";
+import { wrapInvokeForWireSnapshot } from "@/testing/wire/snapshot";
 import type {
   CommandRun,
   Params,
@@ -222,6 +226,13 @@ function wrapInvokeForDevProof(
 // don't change.
 function buildCtx(manifest: PluginManifest, binds: Binds): PluginContext {
   const namespace = pluginNamespace(manifest.id);
+  const reportBackendFailure: PluginFailureReporter = (action, error) =>
+    surfaceUserActionError(error, {
+      area: "plugins",
+      action: `${manifest.id}:${action}`,
+      message: `${manifest.name}: ${action} failed`,
+      toast: false,
+    });
   const declaredSurfaces = new Set(
     (manifest.contributes?.surfaces ?? []).map((surface) => surface.id),
   );
@@ -287,16 +298,14 @@ function buildCtx(manifest: PluginManifest, binds: Binds): PluginContext {
     // it (DEV-only) so forced failures stay drivable by the harness.
     backend: wrapInvokeForDevProof(
       namespace,
-      createPluginBackendInvoke({
-        manifest,
-        fail: (action, error) =>
-          surfaceUserActionError(error, {
-            area: "plugins",
-            action: `${manifest.id}:${action}`,
-            message: `${manifest.name}: ${action} failed`,
-            toast: false,
-          }),
-      }),
+      wrapInvokeForWireSnapshot(
+        namespace,
+        createPluginBackendInvoke({
+          manifest,
+          fail: reportBackendFailure,
+        }),
+        reportBackendFailure,
+      ),
     ),
     storage: manifest.capabilities?.includes("storage")
       ? createPluginStorage(manifest.id)

@@ -76,7 +76,7 @@ Reference implementation of the pattern: the **header contract**
 
 | Row | Contract | Owner | Status | Target file |
 |---|---|---|---|---|
-| C1 | SurfaceInstance rehydration/backfill schema | percy | 🟦 DEFINED (ratified liv + countersigned cara 2026-07-04) — exhaustive keyof policy + fail-closed + denylist | `/home/user/Projects/egregore-lens/docs/contracts/surface-rehydration.md` |
+| C1 | SurfaceInstance rehydration/backfill schema | percy | 🟩 ENFORCED — `/home/user/Projects/egregore-lens/src/stores/workbench/layout/surfaceRehydrationSchema.ts` + drift/backfill gates | `/home/user/Projects/egregore-lens/docs/contracts/surface-rehydration.md` |
 | C2 | Silent-failure surfacing (catch-site gate) | ellie | 🟦 DEFINED (ratified liv + countersigned cara 2026-07-04) — exemption-record design; toast-alone insufficient for visible content (#34 law) | `docs/contracts/failure-surfacing.md` |
 | C3 | Chat row-renderer registry boundary (incl. height estimation) | cara | 🟦 DEFINED (ratified liv 2026-07-04) — height-estimation boundary pinned | `docs/contracts/chat-row-renderer-registry.md` |
 | C4 | Wire command naming `<domain>.*` hard gate | liv+cara | 🟦 DEFINED (ratified liv + countersigned cara 2026-07-04); gate build: liv — landing note: the one live bare FE call (tauriCommands.ts:394) fixes WITH the gate, same commit | `docs/contracts/wire-naming.md` |
@@ -112,3 +112,5 @@ Reference implementation of the pattern: the **header contract**
   and `/home/user/Projects/egregore-lens/docs/contracts/wire-snapshot-fixture.md`.
 - 2026-07-05 — C12 tightened per cara: `/home/user/Projects/egregore-lens/docs/contracts/wire-snapshot-fixture.md`
   now requires `identity` in every fixture and forbids consumer fallback shims.
+- 2026-07-04 — C1 gate enforced by `/home/user/Projects/egregore-lens/src/stores/workbench/layout/surfaceRehydrationSchema.ts`
+  and `/home/user/Projects/egregore-lens/src/stores/workbench/layout/__tests__/layoutPersistence.test.ts`.

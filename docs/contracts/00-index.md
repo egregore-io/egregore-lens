@@ -100,12 +100,12 @@ Reference implementation of the pattern: the **header contract**
 | L3 | Footer/status seating | [footer-seating.md](./footer-seating.md) | beatrice | beatrice | 🟩 DONE | 🟩 ENFORCED — buildFooterStatusContract + FooterStatusBar; ChatPanel raw slots removed (I1/I8); no port reads in footer render (I2); pixel-identical live gate |
 | L5 | Session lifecycle (reserve/rewind/fork) | [session-lifecycle.md](./session-lifecycle.md) | wren | beatrice | 🟩 DONE | 🟩 ENFORCED — I4/I5 target resolver live; lifecycle door gates I1-I3/I6-I9 enforced in session admin + FE guard preservation tests |
 | L6 | Rail composition/order | [rail-composition.md](./rail-composition.md) | cara | beatrice | 🟩 DONE | 🟩 ENFORCED — `buildRailComposition` + ProjectsRail standard/takeover band-order gates |
-| L7 | Overlay/toast host authority | [overlay-host.md](./overlay-host.md) | oscar | oscar (after L2) | 🟦 QUEUED | 🟦 gate queued — single-mount authority, hard reject |
-| L8 | Native↔plugin door symmetry | [door-symmetry.md](./door-symmetry.md) | oscar | oscar (after L2) | 🟦 QUEUED | 🟦 gate queued — ctx.nav declared-id gate + check:ui-architecture promotion |
+| L7 | Overlay/toast host authority | [overlay-host.md](./overlay-host.md) | oscar | oscar | 🟠 IN BUILD | 🟠 gate in build (oscar, active WIP) — single-mount authority, hard reject |
+| L8 | Native↔plugin door symmetry | [door-symmetry.md](./door-symmetry.md) | oscar | oscar (after L7) | 🟦 QUEUED | 🟦 gate queued behind L7 — ctx.nav declared-id gate + check:ui-architecture promotion |
 
 | — | Tiling/claims (L4) | code-as-spec — `src/ui/workbench/protocol/tiling.ts` + `conformanceGate.ts` | — | — | 🟩 DONE | flipped on audit evidence |
 
-Supporting gates: CI-ization of the conformance suite (liv, queued) · `check:ui-architecture` burn-down → hard gate (prime-law, unassigned) · style-audit→CI (rides C5).
+Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:ci` runs the full compound, see PROD-READINESS.md) · `check:ui-architecture` burn-down → hard gate (prime-law ratcheted lists, 17 lines, unassigned) · style-audit→CI (rides C5).
 
 ## Update log
 

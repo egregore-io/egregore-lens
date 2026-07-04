@@ -1,0 +1,79 @@
+# Lens Contracts — the registry
+
+**This document is the basis for all of Lens's contracts** (Earl's mandate,
+egregore-lens-contgracts, 2026-07-05). The operator and every lead OPERATE on
+the assumption that main behaves according to the contracts listed here.
+
+**Operating rules:**
+1. Any observed behavior that violates a listed contract is a BUG, filed
+   against the contract row — never "just how it works".
+2. Any commit that lands, changes, or implements a contract **updates this
+   index in the SAME commit**. A stale index is itself a contract violation.
+3. New load-bearing seams get a contract BEFORE they ship (definition first;
+   gate per the plugin-system plan's enforcement law: at registration,
+   fail-safe, never at render).
+4. Curators: liv (surface plane + gate) and cara (backend/sidecar/manifest
+   planes + port line). Cross-review: cara ratifies L-rows, liv ratifies
+   C-rows. Parent plan: `internal/plans/lens-plugin-system.md` (kernel bet,
+   six gate invariants, waves). Evidence tracker:
+   `internal/trackers/missing-contracts-hunt.md`.
+
+**Status legend:**
+🟩 ENFORCED on main (definition + gate/tests live) ·
+🟦 DEFINED (spec ratified; gate pending — the definition is still binding:
+violations are bugs) · 🟠 IN BUILD · 🔴 SPEC IN PROGRESS
+
+Reference implementation of the pattern: the **header contract**
+(spec → cross-review → ratify → build → conformance tests + pixel gate).
+
+## Enforced on main 🟩
+
+| Contract | Definition | Enforcement (code + tests) |
+|---|---|---|
+| Header seating/title/side-strip | `internal/design/header-contract.md` (I1–I8) | `buildHeaderContract.ts` + tests; both-door gate `assertHeaderRightControlsMainSurface` |
+| Chrome geometry (insets/widths) | code-as-spec | `buildChromeContract.ts` |
+| Rail region/nesting/placement | superpowers specs 2026-06-23 | `buildRailContract` / `buildRailNestingContract` / `buildRailPlacementContract` + tests |
+| Region claims (exclusive/shared) | tiling protocol | `SurfaceRegionClaim` + conformance gates |
+| Region exits | plan §escapability | `assertWorkbenchViewHasExit` (registration hard-error) |
+| headerInset resolve-from-source | superpowers 2026-06-22 | `assertSurfaceDeclaresHeaderInset` |
+| Window placement/composition | superpowers 2026-06-23 | `buildWindowPlacementContract` / `buildWindowCompositionContract` + tests |
+| Takeover rail + Back-to-chat suppression | presentation:chat | invariant tests (instance + contribution paths) |
+| Detachable surfaces | contribution flag | gate-checked |
+| View slot locks | views protocol | `viewSlotPolicies` + header I4 |
+| ViewRef address space + restorableParams | `viewRef.ts` (typed, fail-closed) | type-level + `restorableParams.ts` tests |
+| Nav head invariant | record-at-navigation | `navHeadInvariant` (DEV assert, test-mode throw) |
+| ChatContract | `buildChatContract` | contract type + adapter tests |
+| Presentation (conversation/thread) | workbench contracts types | typed + invariant tests |
+| Row-renderer registration | #33 registry | `registerChatRowRenderer` + declared↔bound gate |
+| Plugin manifest schema | `internal/design/plugin-contracts-v1.md` | generated shared schema, extra=forbid BOTH sides (P1-6/P1-9) |
+| Plugin activation cross-check | plugin gate | per-plugin fail-loud, declared↔bound both directions |
+| Sidecar lifecycle state machine | contract §4 | `sidecar.py` supervisor (single-instance adoption: 🟠 see below) |
+| Projection/stream schema | `pact.projection.v1` / `pact.stream.v1` | versioned + engine-pinned (piper's lane) |
+
+## In definition / in build (the 2026-07-05 push — ALL defined this pass)
+
+| Row | Contract | Owner | Status | Target file |
+|---|---|---|---|---|
+| C1 | SurfaceInstance rehydration/backfill schema | percy | 🔴 | `docs/contracts/surface-rehydration.md` |
+| C2 | Silent-failure surfacing (catch-site gate) | ellie | 🔴 | `docs/contracts/failure-surfacing.md` |
+| C3 | Chat row-renderer registry boundary (incl. height estimation) | cara | 🔴 | `docs/contracts/chat-row-renderer-registry.md` |
+| C4 | Wire command naming `<domain>.*` hard gate | liv+cara | 🔴 | `docs/contracts/wire-naming.md` |
+| C5 | Design-token binding (DS ↔ app) | ellie | 🔴 | `docs/contracts/design-token-binding.md` |
+| C6 | Gateway/sidecar resolution | cara | 🟠 in build (tests first; branch `cara/gateway-resolution`) | `docs/contracts/gateway-resolution.md` |
+| C8 | Open-input vs contribution-truth audit | cara | 🔴 | `docs/contracts/surface-open-input.md` |
+| C9 | Extension→pane adapter completeness | percy | 🔴 | `docs/contracts/extension-pane-adapter.md` |
+| C10 | Session-lane purity | cara | 🔴 | `docs/contracts/session-lane-purity.md` |
+| C11 | Composer attachment core | ellie | 🔴 | `docs/contracts/composer-attachments.md` |
+| C12 | Wire snapshot fixture schema | percy | 🔴 | `docs/contracts/wire-snapshot-fixture.md` |
+| L1 | Titlebar chip | beatrice | 🔴 | `docs/contracts/titlebar-chip.md` |
+| L2 | Navigation door provenance | oscar | 🔴 | `docs/contracts/navigation-door.md` |
+| L3 | Footer/status-bar seating | beatrice | 🔴 | `docs/contracts/footer-seating.md` |
+| L4 | Tiling/claims beyond header | liv | 🔴 | `docs/contracts/tiling-claims.md` |
+| L5 | Session lifecycle verbs (reserve/branch/rewind/fork) | wren | 🔴 | `docs/contracts/session-lifecycle.md` |
+| L6 | Rail composition (band order + seating) | cara | 🔴 | `docs/contracts/rail-composition.md` |
+| L7 | Overlay host (modal/toast layering) | oscar | 🔴 | `docs/contracts/overlay-host.md` |
+| L8 | Extension-host door symmetry (native vs plugin) | oscar | 🔴 | `docs/contracts/door-symmetry.md` |
+
+## Update log
+
+- 2026-07-05 — index created (cara); definitions push mobilized, both lanes.

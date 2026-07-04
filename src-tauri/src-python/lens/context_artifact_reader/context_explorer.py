@@ -289,7 +289,7 @@ def context_explorer_snapshot_from_artifacts(
         else _messages_from_pact(pact_tree),
         "tool_calls": lens_projection.get("tool_rows")
         if isinstance(lens_projection, dict)
-        else rust_tool_rows_from_pact_file(pact_path) or tool_calls_from_pact(pact_tree),
+        else tool_calls_from_pact(pact_tree),
         "message_turn_first_seen": (
             (lens_projection.get("context") or {}).get("message_turn_first_seen")
             if isinstance(lens_projection, dict) and isinstance(lens_projection.get("context"), dict)
@@ -444,7 +444,6 @@ from .pact_projection import (  # noqa: E402
     _scaffolds_from_component_projection,
     _scaffolds_from_lens_surfaces,
     lens_ui_projection_from_artifacts,
-    rust_tool_rows_from_pact_file,
 )
 from .trace_and_snapshots import (  # noqa: E402
     _materialize_pact_store,

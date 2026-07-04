@@ -1,6 +1,4 @@
 from __future__ import annotations
-
-import json
 from pathlib import Path
 
 from lens.chat_event_projection import project_chat_rows_from_projection
@@ -93,7 +91,7 @@ def test_pact_message_projection_preserves_user_image_refs() -> None:
     )
 
 
-def test_native_lens_projection_is_augmented_with_pact_media_refs(
+def test_python_lens_projection_is_augmented_with_pact_media_refs(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
@@ -102,44 +100,11 @@ def test_native_lens_projection_is_augmented_with_pact_media_refs(
     pact_path.parent.mkdir(parents=True)
     pact_path.write_bytes(b"PACT-FAKE-BYTES")
 
-    class NativeExt:
-        def lens_ui_projection_from_file(self, *_args):
-            return json.dumps(
-                {
-                    "schema": "lens.ui_projection.v1",
-                    "session_id": session_id,
-                    "branch_id": session_id,
-                    "cycle": 1,
-                    "revision": 1,
-                    "base": None,
-                    "head": {"pact_path": str(pact_path), "created_at_ms": None},
-                    "chat_rows": [
-                        {
-                            "id": "msg-user-1",
-                            "role": "user",
-                            "content": "Describe the attached image.",
-                            "timestamp": 1_000,
-                            "metadata": {"stream_refs": ["text-1"]},
-                        }
-                    ],
-                    "tool_rows": [],
-                    "surfaces": [],
-                    "context": {
-                        "message_turn_first_seen": {},
-                        "indexes": {},
-                        "warnings": [],
-                    },
-                    "related_branches": [],
-                }
-            )
-
-    monkeypatch.setattr(pp, "_load_ext_mod", lambda: NativeExt())
     monkeypatch.setattr(pp, "_read_pact_artifact", lambda _path: _media_pact_tree())
     monkeypatch.setattr(pp, "trace_tool_rows_from_pact_file", lambda *_args, **_kw: [])
 
     projection = pp.lens_ui_projection_from_artifacts(session_id, sessions_root=tmp_path)
 
     metadata = projection["chat_rows"][0]["metadata"]
-    assert metadata["stream_refs"] == ["text-1"]
     assert metadata["attachments"][0]["id"] == "media-1"
     assert metadata["media_refs"][0]["url"] == "file:///tmp/session/media/blobs/abc123"

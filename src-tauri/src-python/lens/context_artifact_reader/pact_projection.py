@@ -1,43 +1,17 @@
 from __future__ import annotations
 
 import html
-import importlib
 import json
 import logging
-import os
 import re
 import time
 from pathlib import Path
 from typing import Any
 
 from lens.appspace import egregore_session_roots
-from lens.chat_event_projection import project_chat_rows_from_projection
 from lens.session_meta import SessionMetaStore
 
 logger = logging.getLogger(__name__)
-_RUST_TOOL_PROJECTION_AVAILABLE: bool | None = None
-
-
-def _allow_python_pact_projection_fallback() -> bool:
-    return os.environ.get("LENS_ALLOW_PYTHON_PACT_PROJECTION_FALLBACK", "").lower() in {
-        "1",
-        "true",
-        "yes",
-        "on",
-    }
-
-
-def _missing_lens_ext_mod(exc: BaseException) -> bool:
-    current: BaseException | None = exc
-    while current is not None:
-        if isinstance(current, ModuleNotFoundError) and getattr(current, "name", None) == "lens.ext_mod":
-            return True
-        current = current.__cause__ or current.__context__
-    return False
-
-
-def _use_python_pact_projection_fallback(exc: BaseException) -> bool:
-    return _missing_lens_ext_mod(exc) or _allow_python_pact_projection_fallback()
 
 
 def is_pact_integrity_error(exc: BaseException) -> bool:
@@ -99,101 +73,104 @@ def _show_auxiliary_debug_surfaces() -> bool:
     }
 
 
-def _load_ext_mod() -> Any:
-    """Load the pytauri Rust extension as a real submodule.
+def _open_pact_read_handle(path: Path | str) -> Any | None:
+    from pactree import file as pact_file
 
-    `from lens import ext_mod` routes through lens.__getattr__, which lazily
-    loads lens.bridge and asks it for an attribute named ext_mod. The pytauri
-    extension is registered as the `lens.ext_mod` submodule instead, so import
-    it through importlib to avoid the package-attribute trap.
-    """
+    open_handle = getattr(pact_file, "open_handle", None)
+    if not callable(open_handle):
+        return None
+    return open_handle(Path(path))
 
-    return importlib.import_module("lens.ext_mod")
+
+def _close_pact_read_handle(handle: Any) -> None:
+    close = getattr(handle, "close", None)
+    if not callable(close):
+        return
+    try:
+        close()
+    except Exception:
+        logger.debug("[context-artifact] failed to close Pact read handle", exc_info=True)
+
+
+def _read_handle_capabilities(handle: Any) -> set[str]:
+    info = getattr(handle, "info", None)
+    if not callable(info):
+        return set()
+    try:
+        raw = info()
+    except Exception:
+        logger.debug("[context-artifact] failed to read Pact handle capabilities", exc_info=True)
+        return set()
+    capabilities = raw.get("capabilities") if isinstance(raw, dict) else None
+    if not isinstance(capabilities, list):
+        return set()
+    return {str(capability) for capability in capabilities if isinstance(capability, str)}
+
+
+def _open_read_handle(path: Path | str, *, require: str | None = None) -> Any | None:
+    try:
+        handle = _open_pact_read_handle(path)
+    except Exception:
+        logger.debug("[context-artifact] failed to open Pact read handle: %s", path, exc_info=True)
+        return None
+    if handle is None:
+        return None
+    if require and not callable(getattr(handle, require, None)):
+        _close_pact_read_handle(handle)
+        return None
+    capabilities = _read_handle_capabilities(handle)
+    if require and capabilities and require not in capabilities:
+        _close_pact_read_handle(handle)
+        return None
+    return handle
 
 
 def _read_json(path: Path) -> Any:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def _rust_tool_rows_from_pact_json(
-    pact_tree: Any,
-    *,
-    row_source: str,
-) -> list[dict[str, Any]] | None:
-    """Use the Rust projector when the compiled Lens extension is available."""
-
-    global _RUST_TOOL_PROJECTION_AVAILABLE
-    if _RUST_TOOL_PROJECTION_AVAILABLE is False:
-        return None
-    try:
-        ext_mod = _load_ext_mod()
-
-        raw = ext_mod.lens_ui_projection_from_json(
-            json.dumps(pact_tree),
-            None,
-            row_source,
-        )
-        loaded = json.loads(raw)
-        rows = loaded.get("tool_rows") if isinstance(loaded, dict) else None
-        if isinstance(rows, list):
-            _RUST_TOOL_PROJECTION_AVAILABLE = True
-            return [row for row in rows if isinstance(row, dict)]
-    except Exception:
-        if _RUST_TOOL_PROJECTION_AVAILABLE is not False:
-            logger.debug("[context-artifact] Rust PACT tool projection unavailable", exc_info=True)
-        _RUST_TOOL_PROJECTION_AVAILABLE = False
-    return None
-
-
-def rust_tool_rows_from_pact_file(
+def _trace_rows_from_pact_file(
     path: Path | str,
     *,
-    row_source: str = "pact",
-) -> list[dict[str, Any]] | None:
-    """Project tool rows directly from a `.pact` file through Rust."""
-
-    try:
-        ext_mod = _load_ext_mod()
-
-        raw = ext_mod.lens_ui_projection_from_file(str(path), None, row_source)
-        loaded = json.loads(raw)
-    except Exception:
-        logger.debug("[context-artifact] Rust PACT file projection failed: %s", path, exc_info=True)
-        return None
-    rows = loaded.get("tool_rows") if isinstance(loaded, dict) else None
-    return [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else None
-
-
-def _trace_rows_from_pact_file(path: Path | str) -> list[dict[str, Any]]:
-    try:
-        from pactree import file as pact_file
-
-        if not hasattr(pact_file, "query"):
+    handle: Any | None = None,
+) -> list[dict[str, Any]]:
+    opened_here = handle is None
+    if handle is None:
+        handle = _open_read_handle(path, require="traces")
+    if handle is not None:
+        try:
+            rows = handle.traces()
+        except Exception:
+            logger.debug("[context-artifact] failed to read Pact trace rows: %s", path, exc_info=True)
             return []
-        result = pact_file.query(Path(path), "trace")
-    except Exception:
-        logger.debug("[context-artifact] failed to read Pact trace rows: %s", path, exc_info=True)
-        return []
-    rows = result.get("matches") if isinstance(result, dict) else None
-    return [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
+        finally:
+            if opened_here:
+                _close_pact_read_handle(handle)
+        return [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
+    return []
 
 
-def _pact_node_by_id(path: Path | str, node_id: str) -> dict[str, Any] | None:
+def _pact_node_by_id(
+    path: Path | str,
+    node_id: str,
+    *,
+    handle: Any | None = None,
+) -> dict[str, Any] | None:
     if not node_id:
         return None
-    try:
-        from pactree import file as pact_file
-
-        result = pact_file.query(Path(path), "node", key=node_id)
-    except Exception:
-        logger.debug("[context-artifact] failed to read Pact node %s: %s", node_id, path, exc_info=True)
-        return None
-    rows = result.get("matches") if isinstance(result, dict) else None
-    if not isinstance(rows, list):
-        return None
-    for row in rows:
-        if isinstance(row, dict) and str(row.get("id") or "") == node_id:
-            return row
+    opened_here = handle is None
+    if handle is None:
+        handle = _open_read_handle(path, require="component")
+    if handle is not None:
+        try:
+            node = handle.component(node_id)
+        except Exception:
+            logger.debug("[context-artifact] failed to read Pact component %s: %s", node_id, path, exc_info=True)
+            return None
+        finally:
+            if opened_here:
+                _close_pact_read_handle(handle)
+        return node if isinstance(node, dict) else None
     return None
 
 
@@ -213,7 +190,7 @@ def _trace_produced_node_ids(trace_rows: list[dict[str, Any]]) -> list[str]:
             for ref in refs:
                 if not isinstance(ref, dict):
                     continue
-                node_id = str(ref.get("node_id") or "").strip()
+                node_id = str(ref.get("node_id") or ref.get("component_id") or "").strip()
                 if node_id and node_id not in seen:
                     seen.add(node_id)
                     node_ids.append(node_id)
@@ -230,7 +207,12 @@ def _shell_command_from_result_text(content: Any) -> str | None:
     return command or None
 
 
-def _content_from_pact_node(path: Path | str, node: dict[str, Any]) -> Any:
+def _content_from_pact_node(
+    path: Path | str,
+    node: dict[str, Any],
+    *,
+    handle: Any | None = None,
+) -> Any:
     if "content" in node:
         return node.get("content")
     content_ref = node.get("content_ref")
@@ -241,26 +223,33 @@ def _content_from_pact_node(path: Path | str, node: dict[str, Any]) -> Any:
         content_id = content_ref
     if not content_id:
         return None
-    try:
-        from pactree import file as pact_file
-
-        payload = pact_file.content_payload(Path(path), str(content_id))
-    except Exception:
-        logger.debug(
-            "[context-artifact] failed to read Pact content payload %s: %s",
-            content_id,
-            path,
-            exc_info=True,
-        )
-        return content_ref.get("preview") if isinstance(content_ref, dict) else None
-    if isinstance(payload, dict) and "text" in payload:
-        return payload.get("text")
-    return payload
+    opened_here = handle is None
+    if handle is None:
+        handle = _open_read_handle(path, require="content_payload")
+    if handle is not None:
+        try:
+            payload = handle.content_payload(str(content_id))
+        except Exception:
+            logger.debug(
+                "[context-artifact] failed to read Pact content payload %s: %s",
+                content_id,
+                path,
+                exc_info=True,
+            )
+            return content_ref.get("preview") if isinstance(content_ref, dict) else None
+        finally:
+            if opened_here:
+                _close_pact_read_handle(handle)
+        if isinstance(payload, dict) and "text" in payload:
+            return payload.get("text")
+        return payload
+    return content_ref.get("preview") if isinstance(content_ref, dict) else None
 
 
 def _tool_trace_row_from_pair(
     *,
     pact_path: Path | str,
+    handle: Any | None,
     tool_call_id: str,
     call_node: dict[str, Any] | None,
     result_node: dict[str, Any] | None,
@@ -268,7 +257,11 @@ def _tool_trace_row_from_pair(
     row_source: str,
 ) -> dict[str, Any]:
     source_node = call_node or result_node or {}
-    result_content = _content_from_pact_node(pact_path, result_node or {}) if result_node else None
+    result_content = (
+        _content_from_pact_node(pact_path, result_node or {}, handle=handle)
+        if result_node
+        else None
+    )
     raw_params = source_node.get("parameters")
     params = raw_params if isinstance(raw_params, dict) else _node_content_json(source_node)
     if not params:
@@ -326,48 +319,54 @@ def trace_tool_rows_from_pact_file(
     row identity source.
     """
 
-    trace_rows = _trace_rows_from_pact_file(path)
-    if not trace_rows:
-        return []
-    calls_by_tool_id: dict[str, dict[str, Any]] = {}
-    results_by_tool_id: dict[str, dict[str, Any]] = {}
+    handle = _open_read_handle(path)
+    try:
+        trace_rows = _trace_rows_from_pact_file(path, handle=handle)
+        if not trace_rows:
+            return []
+        calls_by_tool_id: dict[str, dict[str, Any]] = {}
+        results_by_tool_id: dict[str, dict[str, Any]] = {}
 
-    for node_id in _trace_produced_node_ids(trace_rows):
-        node = _pact_node_by_id(path, node_id)
-        if not isinstance(node, dict):
-            continue
-        node_type = _node_type(node)
-        if node_type not in {"tool_call", "scaffold_call", "tool_result", "scaffold_result"}:
-            continue
-        tool_call_id = _tool_call_id_from_node(node)
-        if not tool_call_id:
-            continue
-        if node_type in {"tool_call", "scaffold_call"}:
-            calls_by_tool_id.setdefault(tool_call_id, node)
-        else:
-            results_by_tool_id.setdefault(tool_call_id, node)
+        for node_id in _trace_produced_node_ids(trace_rows):
+            node = _pact_node_by_id(path, node_id, handle=handle)
+            if not isinstance(node, dict):
+                continue
+            node_type = _node_type(node)
+            if node_type not in {"tool_call", "scaffold_call", "tool_result", "scaffold_result"}:
+                continue
+            tool_call_id = _tool_call_id_from_node(node)
+            if not tool_call_id:
+                continue
+            if node_type in {"tool_call", "scaffold_call"}:
+                calls_by_tool_id.setdefault(tool_call_id, node)
+            else:
+                results_by_tool_id.setdefault(tool_call_id, node)
 
-    rows: list[dict[str, Any]] = []
-    for index, tool_call_id in enumerate(
-        sorted(
-            set(calls_by_tool_id) | set(results_by_tool_id),
-            key=lambda item: _node_created_ms(
-                calls_by_tool_id.get(item) or results_by_tool_id.get(item) or {},
-                0,
-            ),
-        )
-    ):
-        rows.append(
-            _tool_trace_row_from_pair(
-                pact_path=path,
-                tool_call_id=tool_call_id,
-                call_node=calls_by_tool_id.get(tool_call_id),
-                result_node=results_by_tool_id.get(tool_call_id),
-                index=index,
-                row_source=row_source,
+        rows: list[dict[str, Any]] = []
+        for index, tool_call_id in enumerate(
+            sorted(
+                set(calls_by_tool_id) | set(results_by_tool_id),
+                key=lambda item: _node_created_ms(
+                    calls_by_tool_id.get(item) or results_by_tool_id.get(item) or {},
+                    0,
+                ),
             )
-        )
-    return rows
+        ):
+            rows.append(
+                _tool_trace_row_from_pair(
+                    pact_path=path,
+                    handle=handle,
+                    tool_call_id=tool_call_id,
+                    call_node=calls_by_tool_id.get(tool_call_id),
+                    result_node=results_by_tool_id.get(tool_call_id),
+                    index=index,
+                    row_source=row_source,
+                )
+            )
+        return rows
+    finally:
+        if handle is not None:
+            _close_pact_read_handle(handle)
 
 
 def _merge_tool_rows_by_identity(*groups: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
@@ -428,36 +427,12 @@ def lens_ui_projection_from_artifacts(
             warning=f"no canonical Pact file found for session {session_id}",
         )
 
-    try:
-        ext_mod = _load_ext_mod()
-        raw = ext_mod.lens_ui_projection_from_file(str(pact_path), session_id, row_source)
-        loaded = json.loads(raw)
-        if not isinstance(loaded, dict):
-            raise RuntimeError("Rust Lens projection returned a non-object payload")
-    except Exception as exc:
-        if not _use_python_pact_projection_fallback(exc):
-            logger.warning(
-                "[lens-projection] native projection unavailable; returning empty UI projection path=%s missing_ext=%s error=%s",
-                pact_path,
-                _missing_lens_ext_mod(exc),
-                exc,
-            )
-            return _empty_lens_ui_projection(
-                session_id,
-                pact_path=pact_path,
-                warning="native Pact Lens projection unavailable",
-            )
-        logger.warning(
-            "[lens-projection] Rust Lens projection unavailable; using Python artifact fallback path=%s missing_ext=%s",
-            pact_path,
-            _missing_lens_ext_mod(exc),
-        )
-        loaded = _python_lens_ui_projection_from_file(
-            pact_path,
-            session_id=session_id,
-            row_source=row_source,
-            trace_head=trace_head,
-        )
+    loaded = _python_lens_ui_projection_from_file(
+        pact_path,
+        session_id=session_id,
+        row_source=row_source,
+        trace_head=trace_head,
+    )
     loaded = _attach_pact_media_refs_to_projection(loaded, pact_path)
     trace_tool_rows = trace_tool_rows_from_pact_file(pact_path, row_source="pact_trace")
     if trace_tool_rows:
@@ -515,6 +490,146 @@ def _attach_pact_media_refs_to_projection(
     return {**loaded, "chat_rows": augmented}
 
 
+def _component_records_from_branch(branch: Any) -> list[dict[str, Any]]:
+    if not isinstance(branch, dict):
+        return []
+    raw_components = branch.get("components")
+    records: list[dict[str, Any]] = []
+    if isinstance(raw_components, dict):
+        for component_id, component in raw_components.items():
+            if not isinstance(component, dict):
+                continue
+            record = dict(component)
+            record.setdefault("id", str(component_id))
+            record.setdefault("component_id", str(component_id))
+            records.append(record)
+    elif isinstance(raw_components, list):
+        for component in raw_components:
+            if not isinstance(component, dict):
+                continue
+            record = dict(component)
+            component_id = str(record.get("component_id") or record.get("id") or "").strip()
+            if component_id:
+                record.setdefault("component_id", component_id)
+            records.append(record)
+    return records
+
+
+def _component_projection_from_handle_project(project: Any) -> dict[str, Any] | None:
+    if not isinstance(project, dict):
+        return None
+    branch = project.get("branch")
+    if not isinstance(branch, dict):
+        return None
+    records = _component_records_from_branch(branch)
+    if not records:
+        return None
+    first_seen = branch.get("first_seen")
+    if not isinstance(first_seen, dict):
+        tree = branch.get("tree") if isinstance(branch.get("tree"), dict) else {}
+        first_seen = tree.get("first_seen") if isinstance(tree.get("first_seen"), dict) else {}
+    nodes: dict[str, dict[str, Any]] = {}
+    for record in records:
+        component_id = str(record.get("id") or record.get("component_id") or "").strip()
+        if component_id:
+            nodes[component_id] = record
+
+    def visit_tree(node: Any) -> None:
+        if not isinstance(node, dict):
+            return
+        node_id = str(node.get("id") or node.get("component_id") or "").strip()
+        if node_id:
+            nodes.setdefault(node_id, node)
+        for child in node.get("children") or []:
+            visit_tree(child)
+
+    tree = branch.get("tree") if isinstance(branch.get("tree"), dict) else {}
+    if isinstance(tree.get("root"), dict):
+        visit_tree(tree.get("root"))
+    else:
+        visit_tree(tree)
+    return {
+        "components": records,
+        "nodes": nodes,
+        "first_seen": first_seen,
+    }
+
+
+def _child_ids_for_component(
+    component: dict[str, Any],
+    *,
+    children_by_parent: dict[str, list[dict[str, Any]]],
+) -> list[str]:
+    raw_child_ids = component.get("child_ids")
+    if isinstance(raw_child_ids, list):
+        return [str(child_id) for child_id in raw_child_ids if str(child_id or "").strip()]
+    component_id = str(component.get("id") or component.get("component_id") or "")
+    children = children_by_parent.get(component_id, [])
+    children.sort(
+        key=lambda child: (
+            int(child.get("offset") or 0),
+            int(child.get("creation_index") or 0),
+            str(child.get("id") or child.get("component_id") or ""),
+        )
+    )
+    return [str(child.get("id") or child.get("component_id") or "") for child in children]
+
+
+def _pact_tree_from_handle_project(project: Any) -> dict[str, Any] | None:
+    if not isinstance(project, dict):
+        return None
+    branch = project.get("branch")
+    if not isinstance(branch, dict):
+        return None
+    records = _component_records_from_branch(branch)
+    if not records:
+        tree = branch.get("tree")
+        return tree if isinstance(tree, dict) and tree else None
+    by_id: dict[str, dict[str, Any]] = {}
+    children_by_parent: dict[str, list[dict[str, Any]]] = {}
+    for record in records:
+        component_id = str(record.get("id") or record.get("component_id") or "").strip()
+        if not component_id:
+            continue
+        by_id[component_id] = record
+        parent_id = str(record.get("parent_id") or "").strip()
+        if parent_id:
+            children_by_parent.setdefault(parent_id, []).append(record)
+    tree = branch.get("tree") if isinstance(branch.get("tree"), dict) else {}
+    if tree.get("id") and tree.get("componentType"):
+        return tree
+    root = tree.get("root") if isinstance(tree.get("root"), dict) else {}
+    root_id = str(
+        tree.get("root_id")
+        or root.get("id")
+        or next(
+            (
+                record.get("id") or record.get("component_id")
+                for record in records
+                if str(record.get("componentType") or record.get("type") or "") == "root"
+            ),
+            "",
+        )
+    ).strip()
+    if not root_id or root_id not in by_id:
+        return root if isinstance(root, dict) and root else None
+
+    def build(component_id: str, seen: set[str]) -> dict[str, Any]:
+        component = dict(by_id[component_id])
+        if component_id in seen:
+            component["children"] = []
+            return component
+        next_seen = {*seen, component_id}
+        children: list[dict[str, Any]] = []
+        for child_id in _child_ids_for_component(component, children_by_parent=children_by_parent):
+            if child_id in by_id:
+                children.append(build(child_id, next_seen))
+        component["children"] = children
+        return component
+
+    return build(root_id, set())
+
+
 def latest_assistant_text_from_artifacts(
     session_id: str,
     *,
@@ -564,17 +679,28 @@ def _python_lens_ui_projection_from_file(
 ) -> dict[str, Any]:
     """Build a Lens projection from canonical Pact when the Rust extension is absent."""
 
-    pact_tree = _read_pact_artifact(pact_path)
+    handle = _open_read_handle(pact_path, require="project")
+    handle_project = None
+    try:
+        if handle is not None:
+            handle_project = handle.project()
+    finally:
+        if handle is not None:
+            _close_pact_read_handle(handle)
+    pact_projection = _component_projection_from_handle_project(handle_project)
+    pact_tree = _pact_tree_from_handle_project(handle_project)
+    if not isinstance(pact_tree, dict):
+        pact_tree = _read_pact_artifact(pact_path)
     if not isinstance(pact_tree, dict):
         raise RuntimeError(f"failed to materialize canonical PACT file: {pact_path}")
-    pact_projection = None
     pact_ref = trace_head.get("pact_ref") if isinstance(trace_head.get("pact_ref"), dict) else {}
     branch_id = str(
-        pact_ref.get("branch_id")
+        (handle_project or {}).get("branch_id")
+        or pact_ref.get("branch_id")
         or trace_head.get("branch_id")
         or session_id
     )
-    revision = pact_ref.get("revision")
+    revision = (handle_project or {}).get("revision") or pact_ref.get("revision")
     cycle = (
         trace_head.get("cycle")
         or trace_head.get("turn_index")
@@ -653,44 +779,21 @@ def pact_stream_from_artifacts(
             direction=direction,
             limit=limit,
         )
-    if str(mode or "activity_surface").strip().lower() == "activity_surface":
-        projection = lens_ui_projection_from_artifacts(
-            session_id,
-            sessions_root=sessions_root,
-            row_source=row_source,
-        )
-        rows = project_chat_rows_from_projection(
-            session_id=session_id,
-            messages=projection.get("chat_rows") if isinstance(projection, dict) else None,
-            tool_calls=projection.get("tool_rows") if isinstance(projection, dict) else None,
-        )
-        return _pact_stream_window_from_rows(
-            rows,
-            session_id=session_id,
-            pact_path=pact_path,
+    try:
+        handle = _open_read_handle(pact_path, require="stream")
+        if handle is None:
+            raise RuntimeError("Pact read handle stream capability unavailable")
+        raw = handle.stream(
             mode=mode,
-            projection=projection,
             anchor_row_id=anchor_row_id,
             anchor_seq=anchor_seq,
             direction=direction,
-            limit=limit,
+            limit=max(1, min(int(limit or 80), 500)),
         )
-    try:
-        ext_mod = _load_ext_mod()
-
-        raw = ext_mod.pact_stream_from_file(
-            str(pact_path),
-            session_id,
-            mode,
-            None,
-            None,
-            anchor_row_id,
-            anchor_seq,
-            direction,
-            max(1, min(int(limit or 80), 500)),
-        )
-        loaded = json.loads(raw)
+        loaded = json.loads(raw) if isinstance(raw, str) else raw
         if isinstance(loaded, dict):
+            if not loaded.get("session_id"):
+                loaded = {**loaded, "session_id": session_id}
             logger.info(
                 "[pact-stream] session=%s mode=%s revision=%s direction=%s rows=%d elapsed_ms=%d",
                 session_id,
@@ -700,71 +803,24 @@ def pact_stream_from_artifacts(
                 len(loaded.get("rows") or []),
                 int((time.perf_counter() - started) * 1000),
             )
-            if str(loaded.get("mode") or mode) == "activity_surface":
-                projection = lens_ui_projection_from_artifacts(
-                    session_id,
-                    sessions_root=sessions_root,
-                    row_source=row_source,
-                )
-                rows = project_chat_rows_from_projection(
-                    session_id=session_id,
-                    messages=projection.get("chat_rows") if isinstance(projection, dict) else None,
-                    tool_calls=projection.get("tool_rows") if isinstance(projection, dict) else None,
-                )
-                return _pact_stream_window_from_rows(
-                    rows,
-                    session_id=session_id,
-                    pact_path=pact_path,
-                    mode=mode,
-                    projection=projection,
-                    anchor_row_id=anchor_row_id,
-                    anchor_seq=anchor_seq,
-                    direction=direction,
-                    limit=limit,
-                )
             return loaded
+        raise RuntimeError("read-handle stream returned a non-object payload")
     except Exception as exc:
-        if not _use_python_pact_projection_fallback(exc):
-            logger.warning(
-                "[pact-stream] native stream unavailable; returning empty stream path=%s missing_ext=%s error=%s",
-                pact_path,
-                _missing_lens_ext_mod(exc),
-                exc,
-            )
-            projection = _empty_lens_ui_projection(
-                session_id,
-                pact_path=pact_path,
-                warning="native Pact stream unavailable",
-            )
-            return _pact_stream_window_from_rows(
-                [],
-                session_id=session_id,
-                pact_path=pact_path,
-                mode=mode,
-                projection=projection,
-                anchor_row_id=anchor_row_id,
-                anchor_seq=anchor_seq,
-                direction=direction,
-                limit=limit,
-            )
         logger.warning(
-            "[context-artifact] Rust Pact stream unavailable; using Python stream fallback path=%s missing_ext=%s",
+            "[pact-stream] read-handle stream unavailable; returning empty stream path=%s error=%s",
             pact_path,
-            _missing_lens_ext_mod(exc),
+            exc,
         )
-
-    projection = lens_ui_projection_from_artifacts(
+    finally:
+        if "handle" in locals() and handle is not None:
+            _close_pact_read_handle(handle)
+    projection = _empty_lens_ui_projection(
         session_id,
-        sessions_root=sessions_root,
-        row_source=row_source,
-    )
-    rows = project_chat_rows_from_projection(
-        session_id=session_id,
-        messages=projection.get("chat_rows") if isinstance(projection, dict) else None,
-        tool_calls=projection.get("tool_rows") if isinstance(projection, dict) else None,
+        pact_path=pact_path,
+        warning="Pact read-handle stream unavailable",
     )
     return _pact_stream_window_from_rows(
-        rows,
+        [],
         session_id=session_id,
         pact_path=pact_path,
         mode=mode,
@@ -1031,18 +1087,16 @@ def _read_pact_artifact(path: Path) -> dict[str, Any] | None:
     if path.suffix != ".pact":
         raise ValueError(f"expected canonical .pact artifact, got {path}")
 
+    handle = _open_read_handle(path, require="project")
     try:
-        from pactree import file as pact_file
-
-        rows = pact_file.query(path, "node").get("matches")
-        if isinstance(rows, list):
-            for row in rows:
-                if isinstance(row, dict) and _node_type(row) == "root":
-                    return row
-            if rows and isinstance(rows[0], dict):
-                return {"id": "root", "nodeType": "root", "children": rows}
-    except Exception:
-        logger.debug("[context-artifact] PACT node query failed; falling back to materialize: %s", path, exc_info=True)
+        if handle is not None:
+            projected = handle.project()
+            loaded = _pact_tree_from_handle_project(projected)
+            if isinstance(loaded, dict):
+                return loaded
+    finally:
+        if handle is not None:
+            _close_pact_read_handle(handle)
 
     try:
         # pactree removed file.materialize; the materialized tree read is
@@ -1067,26 +1121,60 @@ def _read_pact_projection_artifact(
     path: Path | None,
     head: dict[str, Any],
 ) -> dict[str, Any] | None:
-    """Read the native projection envelope for a canonical `.pact` file."""
+    """Read the projection envelope for a canonical `.pact` file."""
 
     if path is None or path.suffix != ".pact":
         return None
     pact_ref = head.get("pact_ref") if isinstance(head.get("pact_ref"), dict) else {}
     branch_id = pact_ref.get("branch_id") or head.get("branch_id")
     revision = pact_ref.get("revision")
+    if revision is None:
+        handle = _open_read_handle(path, require="project")
+        try:
+            if handle is not None:
+                loaded = handle.project()
+                return loaded if isinstance(loaded, dict) else None
+        finally:
+            if handle is not None:
+                _close_pact_read_handle(handle)
     try:
-        from pactree.file import projection
+        from pactree import file as pact_file
 
-        loaded = projection(
+        loaded = pact_file.open(
             path,
             branch_id=str(branch_id) if branch_id else None,
             revision=int(revision) if revision is not None else None,
-            blob_inline_limit=4096,
         )
     except Exception:
         logger.exception("[context-artifact] failed to read PACT projection: %s", path)
         return None
     return loaded if isinstance(loaded, dict) else None
+
+
+def _scaffold_kind_from_component(component: dict[str, Any]) -> str:
+    kind = str(component.get("kind") or "").strip()
+    if kind.startswith("scaffold:"):
+        return kind
+    tags = component.get("tags")
+    if isinstance(tags, list):
+        for tag in tags:
+            raw = str(tag or "").strip()
+            if not raw.startswith("scaffold:"):
+                continue
+            parts = raw.split(":")
+            if len(parts) >= 2 and parts[1].strip():
+                return f"scaffold:{parts[1].strip()}"
+            return "scaffold:scaffold"
+    aux = component.get("aux")
+    if isinstance(aux, dict) and str(aux.get("scaffold") or "").lower() == "true":
+        scaffold_type = str(
+            component.get("scaffold_type")
+            or component.get("componentType")
+            or component.get("type")
+            or "scaffold"
+        ).strip()
+        return f"scaffold:{scaffold_type or 'scaffold'}"
+    return ""
 
 
 def _scaffolds_from_component_projection(projection: Any) -> list[dict[str, Any]]:
@@ -1105,10 +1193,10 @@ def _scaffolds_from_component_projection(projection: Any) -> list[dict[str, Any]
     for component in components:
         if not isinstance(component, dict):
             continue
-        kind = str(component.get("kind") or "")
-        if not kind.startswith("scaffold:"):
+        kind = _scaffold_kind_from_component(component)
+        if not kind:
             continue
-        component_id = str(component.get("component_id") or "").strip()
+        component_id = str(component.get("component_id") or component.get("id") or "").strip()
         scaffold_type = kind.split(":", 1)[1].strip() or "scaffold"
         state = component.get("state")
         if not isinstance(state, dict):

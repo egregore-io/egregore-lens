@@ -38,6 +38,10 @@ export function toChatMessage(row: NexusConversationRow): ChatMessage {
         id: row.sessionId ?? row.author,
         name: row.author,
         kind: row.authorKind === "human" ? "human" : "agent",
+        // The RAW harness (claude/codex/opencode/egregore/human/other) —
+        // authorKind verbatim. The avatar renders the harness mark from this;
+        // `kind` above stays the core two-value taxonomy.
+        harness: row.authorKind,
         sessionChip: row.mine
           ? "operator"
           : [

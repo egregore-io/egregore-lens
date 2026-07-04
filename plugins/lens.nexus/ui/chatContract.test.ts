@@ -32,6 +32,38 @@ describe("buildNexusChatContract", () => {
     });
   });
 
+  it("author metadata carries the RAW harness for avatar rendering", () => {
+    const contract = buildNexusChatContract({
+      mode: "thread",
+      target: "core-leads",
+      operatorName: "Earl Tan",
+      rows: [
+        { ...ROWS[0], authorKind: "claude" },
+        {
+          key: "2",
+          author: "Earl Tan",
+          authorKind: "human",
+          sessionId: null,
+          mine: true,
+          when: 2000,
+          body: "ok",
+        },
+      ],
+      inFlight: false,
+      onSubmit: async () => {},
+    });
+
+    const [agentRow, humanRow] = contract.core.transcript.rows;
+    expect(agentRow).toMatchObject({
+      kind: "message",
+      metadata: { author: { kind: "agent", harness: "claude" } },
+    });
+    expect(humanRow).toMatchObject({
+      kind: "message",
+      metadata: { author: { kind: "human", harness: "human" } },
+    });
+  });
+
   it("session mode leaves rows on the core conversation path", () => {
     const contract = buildNexusChatContract({
       mode: "session",

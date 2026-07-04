@@ -7,7 +7,10 @@ const SOURCE_EXTENSIONS = new Set([".ts", ".tsx"]);
 const failures = [];
 const importPattern =
   /from\s+["'](@\/lib\/ipc(?:\/domain)?|@\/transport\/bridge\/[^"']+)["']|import\s*\(\s*["'](@\/lib\/ipc(?:\/domain)?|@\/transport\/bridge\/[^"']+)["']\s*\)/g;
-const rawHelperPattern = /\b(invokeBackend|tauriListen|hasBackendBridge)\b/;
+const rawHelperNames = "invokeBackend/tauriListen/nativeListen/hasBackendBridge";
+const rawHelperPattern = /\b(invokeBackend|tauriListen|nativeListen|hasBackendBridge)\b/;
+const runtimeTransportImportPattern =
+  /from\s+["'](@\/runtime\/transports\/[^"']+)["']|import\s*\(\s*["'](@\/runtime\/transports\/[^"']+)["']\s*\)/g;
 const runtimeImplementationImportPattern =
   /from\s+["'](@\/runtime\/implementations\/[^"']+)["']|import\s*\(\s*["'](@\/runtime\/implementations\/[^"']+)["']\s*\)/g;
 const globalRuntimeGetterPattern = /\bgetLensRuntime\b/;
@@ -22,6 +25,7 @@ const allowedRawHelperFiles = new Set([
   "src/plugin/runtime/backendInvoke.ts",
   "src/plugin/runtime/__tests__/backendInvoke.test.ts",
 ]);
+const allowedRuntimeTransportImportFiles = allowedRawHelperFiles;
 
 // Prime-law burn-down ratchet (same semantics as check-ui-architecture.mjs):
 // known pre-existing violations, warned not failed; new violations fail; an
@@ -55,13 +59,25 @@ for (const file of walk(join(ROOT, "src"))) {
     );
   }
 
+  runtimeTransportImportPattern.lastIndex = 0;
+  let hasRuntimeTransportImport = false;
+  while ((match = runtimeTransportImportPattern.exec(source)) !== null) {
+    if (isInsideAny(relativeFile, allowedImportPrefixes)) continue;
+    if (allowedRuntimeTransportImportFiles.has(relativeFile)) continue;
+    hasRuntimeTransportImport = true;
+    report(
+      `runtime boundary transport import violation: ${relativeFile} imports ${match[1] ?? match[2]}`,
+    );
+  }
+
   if (
     rawHelperPattern.test(source) &&
+    !hasRuntimeTransportImport &&
     !isInsideAny(relativeFile, allowedRawHelperPrefixes) &&
     !allowedRawHelperFiles.has(relativeFile)
   ) {
     report(
-      `runtime boundary raw helper violation: ${relativeFile} references invokeBackend/tauriListen/hasBackendBridge`,
+      `runtime boundary raw helper violation: ${relativeFile} references ${rawHelperNames}`,
     );
   }
 }

@@ -1,6 +1,6 @@
 import { useEffect } from "react";
-import { nativeListen } from "@/runtime/transports/nativeEvents";
-import { GLOBAL_AGUI_CHANNEL, decodeAguiFrame } from "@/runtime/agui/types";
+import { listenGlobalAguiChannel } from "@/runtime/agui/channels";
+import { decodeAguiFrame } from "@/runtime/agui/types";
 import { decodeRuntimeEvent } from "@/runtime/agui/runtimeEvents";
 import {
   ingestControlRequest,
@@ -35,7 +35,7 @@ export function useGlobalAguiBridge(): void {
   useEffect(() => {
     let cancelled = false;
     let unlisten: (() => void) | undefined;
-    void nativeListen<string>(GLOBAL_AGUI_CHANNEL, ({ payload }) => {
+    void listenGlobalAguiChannel((payload) => {
       if (cancelled) return;
       for (const event of decodeAguiFrame(payload)) {
         const runtime = decodeRuntimeEvent(event);

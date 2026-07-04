@@ -786,6 +786,11 @@ class SessionsService(CommandService):
         app_handle: "AppHandle",
     ) -> SessionMeta:
         """Reserve a branch session identity before rewind.  wire: sessions.reserve_branch_session"""
+        if body.parent_session_id:
+            from lens.runtime.egregore_adapter import runtime_registry
+
+            if runtime_registry.active_task(body.parent_session_id) is not None:
+                raise RuntimeError("cannot reserve a branch while a turn is running")
         branch_id, session_meta = session_admin.reserve_branch_session(
             body, self._ui_cache, self._current_session_id()
         )

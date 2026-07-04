@@ -32,10 +32,10 @@ import {
   type ProjectDoc,
   type ProjectDocSummary,
   type ProjectResource,
+  surfaceUserActionError,
   useOpenExtensionSurface,
   writeProjectDoc,
 } from "@/ui/extensions/host";
-import { surfaceUserActionError } from "@/stores/userActions";
 import {
   codingAgentTabLabel,
   codingFileIsPreviewOnly,

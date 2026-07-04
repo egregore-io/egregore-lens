@@ -1,4 +1,4 @@
-import type { ViewRef } from "@/stores/workbench/navigation/viewRef";
+import type { ViewRef } from "@/ui/extensions/host";
 
 export function projectsDashboardViewRef(
   projectId: string | null | undefined,

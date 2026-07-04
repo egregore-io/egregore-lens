@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { ViewRef } from "@/stores/workbench/navigation/viewRef";
+import type { ViewRef } from "@/ui/extensions/host";
 import { openActionBoardRailSurface } from "./ActionBoardRail";
 
 describe("ActionBoardRail contract helpers", () => {

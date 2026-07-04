@@ -34,8 +34,7 @@ import {
 import type { ExtensionRailProject, ExtensionRailRenderProps } from "@/ports";
 import type { RailContract } from "@/ui/workbench/contracts";
 import type { PaneParams } from "@/ui/workbench/protocol";
-import { useNavigation } from "@/stores/workbench/navigation/NavigationProvider";
-import type { ViewRef } from "@/stores/workbench/navigation/viewRef";
+import { useNavigation, type ViewRef } from "@/ui/extensions/host";
 import {
   readActionBoardItems,
   subscribeActionBoardItems,

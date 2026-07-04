@@ -57,6 +57,11 @@ export {
   listProjectDashboardWidgets,
   useOpenExtensionSurface,
 } from "@/stores/extensions/extensionStore";
+// The navigation door (L2): extensions route main-region opens through
+// navigation.to/record/reconcile — this is the sanctioned seam, exposed here
+// so extension UI never imports @/stores directly.
+export { useNavigation } from "@/stores/workbench/navigation/NavigationProvider";
+export type { ViewRef } from "@/stores/workbench/navigation/viewRef";
 export { AssistantMarkdown } from "@/ui/features/chat/rendering/xmlRenderers";
 export { FileTreePane } from "@/ui/features/explorer/FileTreePane";
 import "@/ui/features/explorer/ExplorerSurface.css";

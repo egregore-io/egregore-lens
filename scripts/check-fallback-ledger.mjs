@@ -52,11 +52,9 @@ const MARKERS = [
     owner: "Phase 7 / Phase 9",
     scopes: ["src/ui/extensions"],
     pattern: /@\/stores\/(?!extensions\/)/,
-    // Baseline 3 = the remaining pre-existing non-test store imports
-    // enumerated in check-ui-architecture.mjs GRANDFATHERED_VIOLATIONS (the
-    // single burn-down list). This baseline was 0 only because the compound
-    // check:ui-architecture command exited on the first script and this
-    // ledger never ran. Lower it as the grandfather list shrinks.
+    // Baseline 0 = no remaining extension render imports of non-extension
+    // stores. The historic entries now live only in git history; any new one
+    // fails the ratchet and must route through src/ui/extensions/host.ts.
     // host.ts is exempt BY NAME (closed set, exact path): it is the boundary
     // module, not render code — its function is importing core seams to
     // re-export them as the extension-facing API (the L2 navigation door
@@ -65,7 +63,7 @@ const MARKERS = [
     // diff. Same reasoning as the by-name backendInvoke door allowlist in
     // check-runtime-boundary.mjs.
     exemptFiles: new Set(["src/ui/extensions/host.ts"]),
-    baseline: 3,
+    baseline: 0,
   },
   {
     id: "extension-store-reexport-shims",

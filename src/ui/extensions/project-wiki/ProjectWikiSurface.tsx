@@ -16,7 +16,6 @@ import {
 } from "lucide-react";
 import { Button } from "@/ui/design/primitives";
 import { LoadingPlaceholder } from "@/ui/design/patterns";
-import { surfaceUserActionError } from "@/stores/userActions";
 import {
   AssistantMarkdown,
   addProjectPlanComment,
@@ -38,8 +37,9 @@ import {
   type ProjectPlanComment,
   type ProjectPlanCommentsResult,
   type PersistedActionItem,
+  surfaceUserActionError,
+  useNavigation,
 } from "@/ui/extensions/host";
-import { useNavigation } from "@/stores/workbench/navigation/NavigationProvider";
 import {
   PROJECT_WIKI_CLOSED_EVENT,
   projectWikiCompositionId,

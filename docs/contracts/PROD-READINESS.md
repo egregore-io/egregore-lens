@@ -38,9 +38,9 @@ bootstrap.**
    exit-1 had been masking the other three scripts (8 never-seen runtime
    boundary violations, a never-run ledger). Pre-existing prime-law
    violations live in closed ratcheted burn-down lists (new violations
-   fail; fixed entries must be deleted; lists only shrink): 4 in
+   fail; fixed entries must be deleted; lists only shrink): 0 in
    check-ui-architecture.mjs, 6 in check-runtime-boundary.mjs, ledger
-   baseline 3. Burn-down of those 10 lines = Wave-2-flavored extension
+   baseline 0. Burn-down of those 6 lines = Wave-2-flavored extension
    porting work, tracked but NOT blocking prod-ready.
 3. **All load-bearing rows are now all-🟩**. L7 (in build, oscar) and L8
    (queued) remain defined hardening rows, but they are no longer on the

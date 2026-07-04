@@ -48,21 +48,6 @@ const {
   updateActionItemMock: vi.fn(),
 }));
 
-vi.mock("@/stores/toasts", () => ({
-  toast: toastMock,
-}));
-
-vi.mock("@/lib/interactionLog", () => ({
-  logInteraction: logInteractionMock,
-}));
-
-vi.mock("@/stores/workbench/navigation/NavigationProvider", () => ({
-  useNavigation: () => ({
-    to: toMock,
-    record: vi.fn(),
-  }),
-}));
-
 vi.mock("@/ui/extensions/host", () => ({
   AssistantMarkdown: ({ content }: { content: string }) =>
     React.createElement("div", { "data-testid": "markdown" }, content),
@@ -77,7 +62,38 @@ vi.mock("@/ui/extensions/host", () => ({
   readProjectDoc: readProjectDocMock,
   replyProjectPlanComment: replyProjectPlanCommentMock,
   resolveProjectPlanComment: resolveProjectPlanCommentMock,
+  surfaceUserActionError: (
+    error: unknown,
+    options: {
+      action: string;
+      area: string;
+      details?: Record<string, unknown>;
+      message: string | ((error: unknown) => string);
+      setError?: (message: string) => void;
+      toast?: boolean;
+    },
+  ) => {
+    const base =
+      typeof options.message === "function"
+        ? options.message(error)
+        : options.message;
+    const reason = error instanceof Error ? error.message : String(error ?? "");
+    const message = reason ? `${base} ${reason}` : base;
+    logInteractionMock(options.area, `${options.action}:error`, {
+      ...options.details,
+      error: String(error),
+    });
+    options.setError?.(message);
+    if (options.toast !== false) {
+      toastMock({ kind: "error", message });
+    }
+    return message;
+  },
   updateActionItem: updateActionItemMock,
+  useNavigation: () => ({
+    to: toMock,
+    record: vi.fn(),
+  }),
   useOpenExtensionSurface: () => vi.fn(),
 }));
 

@@ -9,6 +9,8 @@ declare aliases so the bridge passes gateway payloads through unchanged.
 
 from __future__ import annotations
 
+from typing import Any
+
 from pydantic import BaseModel, ConfigDict, Field
 
 
@@ -99,8 +101,15 @@ class NexusAgent(_Camel):
 
 
 class NexusRuntime(_Camel):
-    name: str
-    transport: str
+    # Live /api/v1/runtimes rows (re-pinned 2026-07-05 against the deployed
+    # gateway) carry runtimeId/agentId/active and NO name — the old required
+    # `name` made model_validate throw on every real row, which surfaced as
+    # a silent empty runtimes list in the agent brief.
+    name: str | None = None
+    runtime_id: str | None = Field(default=None, alias="runtimeId")
+    agent_id: str | None = Field(default=None, alias="agentId")
+    active: bool | None = None
+    transport: str | None = None
     presence: str
     harness: str
     cwd: str | None = None
@@ -197,3 +206,21 @@ class NexusLoginResult(_Camel):
 class NexusCreateThreadArgs(_Camel):
     name: str
     members: list[str] | None = None
+
+
+class NexusRenameThreadArgs(_Camel):
+    name: str
+    new_name: str = Field(alias="newName")
+
+
+class NexusThreadMetadataArgs(_Camel):
+    name: str
+
+
+class NexusThreadMetadataResult(_Camel):
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class NexusThreadDescriptionArgs(_Camel):
+    name: str
+    description: str

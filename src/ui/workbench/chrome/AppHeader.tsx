@@ -208,7 +208,34 @@ export function AppHeader() {
         }
         onClosePane={(pane) => layout.closeSurface(pane.surfaceId ?? pane.id)}
         onOpenSession={openSessionDetails}
-        onSelect={(id) => layout.focusSurface(id)}
+        onSelect={(id) => {
+          // Re-clicking the ALREADY-ACTIVE tab of an extension pane is an
+          // INSPECT gesture (the side-panel tab chip drills into the pane's
+          // subject, e.g. an agent brief). Generic contract — the event
+          // names no plugin; the owning extension decides what "inspect"
+          // means for its surface, unhandled events are inert.
+          const surface = rightPaneSurfaces.find(
+            (candidate) => candidate.id === id,
+          );
+          if (
+            id === rightRegion.activeSurfaceId &&
+            surface?.kind === "extension" &&
+            surface.extensionId &&
+            surface.extensionSurfaceId
+          ) {
+            window.dispatchEvent(
+              new CustomEvent("lens:pane-tab-inspect", {
+                detail: {
+                  extensionId: surface.extensionId,
+                  extensionSurfaceId: surface.extensionSurfaceId,
+                  params: surface.params ?? {},
+                },
+              }),
+            );
+            return;
+          }
+          layout.focusSurface(id);
+        }}
         panes={rightPaneSurfaces.map((surface) =>
           surfaceToPane(surface, surface.id === rightRegion.activeSurfaceId),
         )}

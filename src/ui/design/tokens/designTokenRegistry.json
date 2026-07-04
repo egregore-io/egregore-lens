@@ -2290,6 +2290,18 @@
       "consumerScope": "app-wide"
     },
     {
+      "name": "--lens-tool-kind",
+      "kind": "color",
+      "source": "foundation",
+      "foundationFiles": [
+        "src/ui/features/chat/rows/rows.css"
+      ],
+      "appearanceKeys": [],
+      "runtimeWriter": false,
+      "aliases": [],
+      "consumerScope": "app-wide"
+    },
+    {
       "name": "--lens-warning",
       "kind": "color",
       "source": "foundation",

@@ -4,7 +4,8 @@
 import { useNexusSnapshot } from "../hooks";
 import type { NexusUi } from "../runtime";
 import { runtimeCapabilities, shortSession, visibleMembers } from "../model";
-import { HarnessBadge, HarnessMark, Presence } from "../shared";
+import { HarnessBadge, Presence } from "../shared";
+import { Identicon } from "../identicon";
 
 export function AgentsGrid({ ui }: { ui: NexusUi }) {
   const snapshot = useNexusSnapshot(ui.store);
@@ -19,7 +20,9 @@ export function AgentsGrid({ ui }: { ui: NexusUi }) {
         return (
           <div className="nx-agent-card" key={member.agentId}>
             <div className="nx-agent-head">
-              <HarnessMark kind={member.agent} />
+              <span className="nx-agent-av">
+                <Identicon name={member.name} />
+              </span>
               <b>{member.name}</b>
               <HarnessBadge kind={member.agent} />
               <Presence on={member.presence === "online"} />
@@ -27,12 +30,12 @@ export function AgentsGrid({ ui }: { ui: NexusUi }) {
                 <span className="nx-lane-tag">{member.role}</span>
               ) : null}
             </div>
-            <div className="nx-agent-work">
-              {member.currentWork ?? "idle"}
-            </div>
+            <div className="nx-agent-work">{member.currentWork ?? "idle"}</div>
             <div className="nx-agent-runtime">
               <code>{shortSession(member.sessionId)}</code>
-              {runtime ? <span className="nx-lane-tag">{runtime.transport}</span> : null}
+              {runtime ? (
+                <span className="nx-lane-tag">{runtime.transport}</span>
+              ) : null}
             </div>
             <div className="nx-agent-foot">
               <button

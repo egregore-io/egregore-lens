@@ -188,32 +188,32 @@
     line-height: 1.35;
     color: var(--lens-text-muted);
     /* Neutral fallback; each data-kind overrides below. */
-    --lens-tool-kind: var(--lens-text-muted);
+    --tool-kind-color: var(--lens-text-muted);
   }
 
   /* Per-kind chip identity: one hue drives the glyph badge, the hairline
      left edge, and the kind tag. Palette is local to tool chips (same
      pattern as the auxiliary sky tint above). */
   .lens-tool-call-row[data-kind="shell"] {
-    --lens-tool-kind: oklch(76.5% 0.177 163.223); /* lens-style-allow: emerald-400 shell tint */
+    --tool-kind-color: oklch(76.5% 0.177 163.223); /* lens-style-allow: emerald-400 shell tint */
   }
   .lens-tool-call-row[data-kind="edit"] {
-    --lens-tool-kind: oklch(79.5% 0.184 86.047); /* lens-style-allow: amber-400 edit tint */
+    --tool-kind-color: oklch(79.5% 0.184 86.047); /* lens-style-allow: amber-400 edit tint */
   }
   .lens-tool-call-row[data-kind="read"] {
-    --lens-tool-kind: oklch(70.7% 0.165 254.624); /* lens-style-allow: blue-400 read tint */
+    --tool-kind-color: oklch(70.7% 0.165 254.624); /* lens-style-allow: blue-400 read tint */
   }
   .lens-tool-call-row[data-kind="search"] {
-    --lens-tool-kind: oklch(70.9% 0.191 293.541); /* lens-style-allow: violet-400 search tint */
+    --tool-kind-color: oklch(70.9% 0.191 293.541); /* lens-style-allow: violet-400 search tint */
   }
   .lens-tool-call-row[data-kind="web"] {
-    --lens-tool-kind: oklch(78.9% 0.154 211.53); /* lens-style-allow: cyan-400 web tint */
+    --tool-kind-color: oklch(78.9% 0.154 211.53); /* lens-style-allow: cyan-400 web tint */
   }
   .lens-tool-call-row[data-kind="notes"] {
-    --lens-tool-kind: oklch(74.6% 0.16 232.661); /* lens-style-allow: sky-400 notes tint */
+    --tool-kind-color: oklch(74.6% 0.16 232.661); /* lens-style-allow: sky-400 notes tint */
   }
   .lens-tool-call-row[data-kind="nexus"] {
-    --lens-tool-kind: #7c6df2; /* lens-style-allow: nexus identity hue (D5 ruling) */
+    --tool-kind-color: #7c6df2; /* lens-style-allow: nexus identity hue (D5 ruling) */
   }
 
   /* Kind color lives in the ICONS only (glyph badge + tag) — Earl removed
@@ -251,7 +251,7 @@
     line-height: 1;
     text-transform: uppercase;
     letter-spacing: 0.07em;
-    color: color-mix(in srgb, var(--lens-tool-kind) 80%, transparent);
+    color: color-mix(in srgb, var(--tool-kind-color) 80%, transparent);
   }
 
   .lens-tool-call-row[data-kind="other"] .lens-tool-row-kind-tag {
@@ -293,7 +293,7 @@
   .lens-tool-row-glyph {
     width: calc(var(--lens-space-1) * 3.5);
     height: calc(var(--lens-space-1) * 3.5);
-    color: color-mix(in srgb, var(--lens-tool-kind) 85%, white);
+    color: color-mix(in srgb, var(--tool-kind-color) 85%, white);
   }
 
   .lens-tool-row-glyph[data-tone="error"] {
@@ -381,8 +381,8 @@
     border-radius: 50%;
     display: grid;
     place-items: center;
-    background: color-mix(in srgb, var(--lens-tool-kind) 25%, transparent);
-    color: var(--lens-tool-kind);
+    background: color-mix(in srgb, var(--tool-kind-color) 25%, transparent);
+    color: var(--tool-kind-color);
     font-size: 9px;
     font-weight: 700;
   }

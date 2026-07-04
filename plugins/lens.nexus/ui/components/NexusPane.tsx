@@ -1,83 +1,114 @@
-// The right-rail Nexus pane (companionOf the dashboard, regionClaim
-// exclusive): members of the open channel + the fired-notification log.
-// Member rows click through to the agent's SESSION (there are no DMs);
-// project chips + FLEET tag per the projects-integration ruling.
-import { useEffect } from "react";
+// The thread inspector (right pane) — TI-1/2/3 of the Threads & Agents route
+// spec: MEMBERS ONLY (the fired-notification log lives on the dashboard, not
+// here). The list is scoped to the ACTIVE THREAD's members when a thread is
+// open (whole visible roster otherwise, e.g. from the dashboard). Clicking an
+// agent row swaps this pane IN PLACE to that agent's brief (never a workspace
+// redirect); "← Members" returns. The operator row is labeled and NOT
+// navigable.
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { useNexusSnapshot } from "../hooks";
 import type { NexusUi } from "../runtime";
-import { shortSession, visibleMembers } from "../model";
-import { HarnessBadge, HarnessMark, Presence } from "../shared";
+import { harnessKind, visibleMembers } from "../model";
+import { HarnessBadge, Presence } from "../shared";
+import { Identicon } from "../identicon";
+import { AgentBrief } from "../agentBrief";
 
 export function makeNexusPane(ui: NexusUi) {
   return function NexusPane() {
     const snapshot = useNexusSnapshot(ui.store);
+    const lane = useSyncExternalStore(
+      (listener) => ui.onLaneChange(listener),
+      () => ui.activeLane(),
+      () => ui.activeLane(),
+    );
+    const [brief, setBrief] = useState<string | null>(null);
     useEffect(() => {
       if (!snapshot.status) void ui.store.refresh();
     }, []);
-    const members = visibleMembers(snapshot.members);
+    // Leaving the thread resets the drill-in — the pane always reopens on
+    // the member list (transcript and composer stay put per TI-3).
+    useEffect(() => {
+      setBrief(null);
+    }, [lane?.target]);
+
+    if (brief) {
+      return (
+        <div className="nx-side" data-testid="nexus-pane">
+          <AgentBrief
+            ui={ui}
+            name={brief}
+            backLabel="Members"
+            onBack={() => setBrief(null)}
+          />
+        </div>
+      );
+    }
+
+    const thread =
+      lane?.mode === "thread"
+        ? snapshot.threads.find((candidate) => candidate.name === lane.target) ??
+          null
+        : null;
+    const roster = visibleMembers(snapshot.members);
+    const members = thread
+      ? roster.filter((member) => thread.members.includes(member.name))
+      : roster;
+
     return (
       <div className="nx-side" data-testid="nexus-pane">
         <div className="nx-colhead">
           <span className="nx-colhead-main">Members</span>
           <span className="nx-colhead-sub">
-            agent session lane — project-linked agent activity counts toward
-            that project's fleet activity
+            People in this thread — humans and the agents posting into it
           </span>
         </div>
         <div className="nx-member-list">
           {members.map((member) => {
-            const project = ui.projectForAgent(member.name);
-            return (
+            const isOperator = harnessKind(member.agent) === "human";
+            const row = (
+              <>
+                <span className="nx-member-ico nx-member-identicon">
+                  <Identicon name={member.name} />
+                </span>
+                <span className="nx-member-body">
+                  <span className="nx-member-row1">
+                    <b>{member.name}</b>
+                    {isOperator ? (
+                      <span className="nx-badge nx-badge-operator">
+                        operator
+                      </span>
+                    ) : (
+                      <HarnessBadge kind={member.agent} />
+                    )}
+                    <Presence on={member.presence === "online"} />
+                  </span>
+                  <span className="nx-member-meta">
+                    {thread ? "in this thread" : "on the bus"}
+                  </span>
+                </span>
+              </>
+            );
+            // TI-2: operator rows are NOT navigable; agent rows drill into
+            // the brief IN PLACE (TI-3).
+            return isOperator ? (
+              <div key={member.agentId} className="nx-member">
+                {row}
+              </div>
+            ) : (
               <div
                 key={member.agentId}
                 className="nx-member nx-member-link"
                 role="button"
                 tabIndex={0}
-                onClick={() => ui.openConversation("session", member.name)}
+                onClick={() => setBrief(member.name)}
                 onKeyDown={(event) => {
-                  if (event.key === "Enter") {
-                    ui.openConversation("session", member.name);
-                  }
+                  if (event.key === "Enter") setBrief(member.name);
                 }}
               >
-                <span className="nx-member-ico">
-                  <HarnessMark kind={member.agent} />
-                </span>
-                <span className="nx-member-body">
-                  <span className="nx-member-row1">
-                    <b>{member.name}</b>
-                    <HarnessBadge kind={member.agent} />
-                    <Presence on={member.presence === "online"} />
-                  </span>
-                  {member.currentWork ? (
-                    <span className="nx-member-work">{member.currentWork}</span>
-                  ) : null}
-                  <span className="nx-member-meta">
-                    <code>{shortSession(member.sessionId)}</code>
-                    {" · "}
-                    <span
-                      className={`nx-state${member.presence === "online" ? " nx-state-active" : ""}`}
-                    >
-                      {member.presence === "online" ? "active" : member.presence}
-                    </span>
-                  </span>
-                  {project ? (
-                    <span className="nx-member-foot">
-                      <span className="nx-proj-chip">⌂ {project}</span>
-                      <span className="nx-fleet-tag">fleet</span>
-                    </span>
-                  ) : null}
-                </span>
+                {row}
               </div>
             );
           })}
-        </div>
-        <div className="nx-colhead">
-          <span className="nx-colhead-main">Notifications — fired log</span>
-        </div>
-        <div className="nx-log-list">
-          {/* Fired log fills from the observe stream (P1.5); honest empty. */}
-          <div className="nx-sys">no notifications fired yet</div>
         </div>
       </div>
     );

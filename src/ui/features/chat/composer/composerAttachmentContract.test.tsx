@@ -2,7 +2,13 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import {
   COMPOSER_SURFACE_ATTACHMENT_IDS,
   COMPOSER_SURFACE_ATTACHMENT_RECORDS,
@@ -37,7 +43,9 @@ describe("composer attachment contract", () => {
         clearsDraft: "after-success-only",
         preservesOnFailure: true,
       });
-      expect(COMPOSER_SURFACE_ATTACHMENT_SOURCE_FILES[id].length).toBeGreaterThan(0);
+      expect(
+        COMPOSER_SURFACE_ATTACHMENT_SOURCE_FILES[id].length,
+      ).toBeGreaterThan(0);
     }
   });
 
@@ -73,7 +81,9 @@ describe("composer attachment contract", () => {
     const onSubmit = vi.fn().mockRejectedValue(new Error("assistant down"));
     render(<ExtensionAssistantComposer onSubmit={onSubmit} />);
 
-    const input = screen.getByPlaceholderText("Ask assistant...") as HTMLTextAreaElement;
+    const input = screen.getByPlaceholderText(
+      "Ask assistant...",
+    ) as HTMLTextAreaElement;
     fireEvent.change(input, { target: { value: "turn this into actions" } });
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
 
@@ -99,6 +109,8 @@ describe("composer attachment contract", () => {
       operatorName: "Earl Tan",
       rows: [],
       inFlight: false,
+      activeModel: { provider: "gpt-5-codex", reasoningEffort: "auto" },
+      onModelChange: async () => {},
       onSubmit,
     });
 
@@ -137,8 +149,10 @@ function discoverComposerSurfaceFiles(): string[] {
     if (composerSurfacePattern.test(source)) discovered.add(repoPath);
   }
   if (
-    readFileSync(path.join(REPO_ROOT, "plugins/lens.nexus/ui/chatContract.ts"), "utf8")
-      .includes("Nexus conversations do not support attachments yet.")
+    readFileSync(
+      path.join(REPO_ROOT, "plugins/lens.nexus/ui/chatContract.ts"),
+      "utf8",
+    ).includes("Nexus conversations do not support attachments yet.")
   ) {
     discovered.add("plugins/lens.nexus/ui/chatContract.ts");
   }

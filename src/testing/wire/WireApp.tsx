@@ -11,8 +11,8 @@ import { WorkbenchShell } from "@/ui/workbench/chrome";
 import {
   createWireSnapshotRuntime,
   seedWirePluginIdentity,
-  type WireSnapshot,
 } from "./snapshot";
+import { validateWireSnapshot } from "./wireSnapshotSchema";
 
 export function WireApp() {
   const [runtime, setRuntime] = useState<LensRuntimeContract | null>(null);
@@ -23,7 +23,10 @@ export function WireApp() {
     async function boot() {
       try {
         const module = await import("@/testing/fixtures/wire/nexus-snapshot.json");
-        const snapshot = module.default as WireSnapshot;
+        const snapshot = validateWireSnapshot(
+          module.default,
+          "/home/user/Projects/egregore-lens/src/testing/fixtures/wire/nexus-snapshot.json",
+        );
         seedWirePluginIdentity(snapshot);
         const nextRuntime = createWireSnapshotRuntime(snapshot);
         if (!cancelled) setRuntime(nextRuntime);

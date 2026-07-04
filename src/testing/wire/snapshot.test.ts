@@ -1,10 +1,16 @@
 import { describe, expect, it, vi } from "vitest";
 import type { BackendInvokeArgs } from "@lens/plugin";
+import { readFileSync } from "node:fs";
+import fixture from "@/testing/fixtures/wire/nexus-snapshot.json";
 import {
   createWireSnapshotBackend,
   resolveWireSnapshotInvoke,
   type WireSnapshot,
 } from "./snapshot";
+import {
+  validateWireSnapshot,
+  WIRE_SNAPSHOT_SCHEMA,
+} from "./wireSnapshotSchema";
 
 function mockBackend(result?: unknown) {
   const invoke = vi.fn(async (_verb: string, _args: BackendInvokeArgs) => result);
@@ -69,6 +75,58 @@ function snapshot(): WireSnapshot {
 }
 
 describe("wire snapshot backend", () => {
+  it("validates the tracked fixture against the shared schema", () => {
+    expect(() =>
+      validateWireSnapshot(
+        fixture,
+        "/home/user/Projects/egregore-lens/src/testing/fixtures/wire/nexus-snapshot.json",
+      ),
+    ).not.toThrow();
+    expect(WIRE_SNAPSHOT_SCHEMA.requiredRootKeys).toContain("gatewayUrl");
+    expect(WIRE_SNAPSHOT_SCHEMA.requiredRootKeys).toContain("identity");
+  });
+
+  it("rejects snapshots that omit hard-required identity fields", () => {
+    const { identity: _identity, ...missingIdentity } = snapshot();
+    expect(() =>
+      validateWireSnapshot(missingIdentity, "missing identity fixture"),
+    ).toThrow("missing identity fixture.identity is required");
+
+    expect(() =>
+      validateWireSnapshot(
+        { ...snapshot(), identity: " " },
+        "blank identity fixture",
+      ),
+    ).toThrow("blank identity fixture.identity must be a non-empty string");
+  });
+
+  it("rejects snapshots with incomplete history entries", () => {
+    const broken = snapshot();
+    broken.histories["egregore-features"] = [
+      {
+        messageId: "m_1",
+        from: "percy",
+        when: 10,
+      } as never,
+    ];
+
+    expect(() => validateWireSnapshot(broken, "broken history fixture")).toThrow(
+      "broken history fixture.histories.egregore-features[0].body is required",
+    );
+  });
+
+  it("keeps the producer wired to the same snapshot schema descriptor", () => {
+    const producer = readFileSync(
+      new URL("../../../scripts/nexus-wire-snapshot.mjs", import.meta.url),
+      "utf8",
+    );
+
+    expect(producer).toContain("wireSnapshot.schema.json");
+    expect(producer).toContain(
+      "validateSnapshotAgainstSchema(snapshot, WIRE_SNAPSHOT_SCHEMA)",
+    );
+  });
+
   it("resolves nexus read verbs from the in-memory snapshot", async () => {
     const backing = snapshot();
     const { backend, invoke } = mockBackend();

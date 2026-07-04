@@ -5,69 +5,23 @@ import type {
 import type { PluginFailureReporter } from "@/plugin/runtime/backendInvoke";
 import { createAppTestRuntime } from "@/runtime/implementations/appTestRuntime";
 import type { LensRuntimeContract } from "@/runtime/LensRuntimeContract";
-
-export type WireThread = {
-  name: string;
-  members?: readonly string[];
-  lastAt?: number | null;
-};
-
-export type WireMember = {
-  agentId?: string | null;
-  kind?: string | null;
-  tier?: string | null;
-  name: string;
-  sessionId: string;
-  agent?: string | null;
-  role?: string | null;
-  presence?: string | null;
-  currentWork?: string | null;
-};
-
-export type WireHistoryEntry = {
-  messageId?: string | null;
-  from: string;
-  when: number;
-  summary?: string | null;
-  body: string;
-};
-
-export type WireRuntime = {
-  name?: string | null;
-  runtimeId?: string | null;
-  agentId?: string | null;
-  harness?: string | null;
-  transport?: string | null;
-  presence?: string | null;
-  cwd?: string | null;
-  startedAt?: number | null;
-  lastHeartbeat?: number | null;
-  capabilities?: readonly string[];
-};
-
-export type WireObserveEvent = {
-  role?: string | null;
-  from?: string | null;
-  when: number;
-  text?: string | null;
-  body?: string | null;
-};
-
-export type WireSession = {
-  agent?: unknown;
-  runtimes?: readonly WireRuntime[];
-  dm?: readonly WireObserveEvent[];
-};
-
-export type WireSnapshot = {
-  capturedAt?: number;
-  gatewayUrl?: string | null;
-  identity?: string | null;
-  threads: WireThread[];
-  members: WireMember[];
-  histories: Record<string, WireHistoryEntry[]>;
-  sessions: Record<string, WireSession>;
-};
+import {
+  cloneWireSnapshot,
+  validateWireSnapshot,
+  wireSnapshotIdentity,
+  type WireHistoryEntry,
+  type WireMember,
+  type WireSnapshot,
+} from "./wireSnapshotSchema";
+export type {
+  WireHistoryEntry,
+  WireMember,
+  WireObserveEvent,
+  WireRuntime,
+  WireSession,
+  WireSnapshot,
+  WireThread,
+} from "./wireSnapshotSchema";
 
 type WireSnapshotBackendInput = {
   namespace: string;
@@ -87,7 +41,9 @@ export function createWireSnapshotRuntime(
 }
 
 export function installWireSnapshot(snapshot: WireSnapshot): WireSnapshot {
-  activeWireSnapshot = cloneSnapshot(snapshot);
+  activeWireSnapshot = cloneWireSnapshot(
+    validateWireSnapshot(snapshot, "installed wire snapshot"),
+  );
   if (typeof window !== "undefined") {
     (window as unknown as { __wireSnapshot?: WireSnapshot }).__wireSnapshot =
       activeWireSnapshot;
@@ -120,12 +76,7 @@ export function seedWirePluginIdentity(snapshot: WireSnapshot): void {
 }
 
 export function wireIdentity(snapshot: WireSnapshot): string {
-  const configured = snapshot.identity?.trim();
-  if (configured) return configured;
-  const human = snapshot.members.find(
-    (member) => member.kind === "human" || member.agent === "human",
-  );
-  return human?.name ?? "operator";
+  return wireSnapshotIdentity(snapshot);
 }
 
 export function wrapInvokeForWireSnapshot(
@@ -189,7 +140,7 @@ export function resolveWireSnapshotInvoke(
       return {
         configured: true,
         connected: true,
-        gatewayUrl: snapshot.gatewayUrl ?? null,
+        gatewayUrl: snapshot.gatewayUrl,
         identity: wireIdentity(snapshot),
       };
     case "threads":
@@ -345,8 +296,4 @@ function stringArrayArg(args: BackendInvokeArgs, key: string): readonly string[]
   return Array.isArray(value)
     ? value.filter((item): item is string => typeof item === "string")
     : [];
-}
-
-function cloneSnapshot(snapshot: WireSnapshot): WireSnapshot {
-  return JSON.parse(JSON.stringify(snapshot)) as WireSnapshot;
 }

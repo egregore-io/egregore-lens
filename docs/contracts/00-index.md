@@ -86,7 +86,7 @@ Reference implementation of the pattern: the **header contract**
 | C9 | Extension→pane adapter completeness | percy | 🟩 ENFORCED — `/home/user/Projects/egregore-lens/src/stores/extensions/extensionPaneAdapterContract.ts` + forwarding fixtures | `/home/user/Projects/egregore-lens/docs/contracts/extension-pane-adapter.md` |
 | C10 | Session-lane purity | cara | 🟦 DEFINED (ratified liv 2026-07-04) — prime-law generic: built-in-set membership | `docs/contracts/session-lane-purity.md` |
 | C11 | Composer attachment core | ellie | 🟦 DEFINED (ratified liv + countersigned cara 2026-07-04) — B/E/F bug-family turned law: onSubmit second-arg, restore-on-failure, revoke-once | `docs/contracts/composer-attachments.md` |
-| C12 | Wire snapshot fixture schema | percy | 🟦 DEFINED (ratified liv + countersigned cara 2026-07-04) — identity hard-required, no compat shims | `/home/user/Projects/egregore-lens/docs/contracts/wire-snapshot-fixture.md` |
+| C12 | Wire snapshot fixture schema | percy | 🟩 ENFORCED — shared schema consumed by producer/resolver + fixture validation gate | `/home/user/Projects/egregore-lens/docs/contracts/wire-snapshot-fixture.md` |
 | L1 | Titlebar chip | beatrice | 🟦 DEFINED (ratified liv 2026-07-04); build: buildTitlebarContract + TitleBar prop-shape gate | `docs/contracts/titlebar-chip.md` |
 | L2 | Navigation door provenance | oscar | 🟦 DEFINED (ratified liv 2026-07-04) — nav-door gate; bypass fixtures ActionBoardRail:309/ProjectWiki:541 | `docs/contracts/navigation-door.md` |
 | L3 | Footer/status-bar seating | beatrice | 🟦 DEFINED (ratified liv 2026-07-04); build: buildFooterStatusContract + ChatPanel slot removal | `docs/contracts/footer-seating.md` |
@@ -116,3 +116,7 @@ Reference implementation of the pattern: the **header contract**
   and `/home/user/Projects/egregore-lens/src/stores/workbench/layout/__tests__/layoutPersistence.test.ts`.
 - 2026-07-04 — C9 gate enforced by `/home/user/Projects/egregore-lens/src/stores/extensions/extensionPaneAdapterContract.ts`
   and `/home/user/Projects/egregore-lens/src/stores/extensions/extensionPaneContributions.test.tsx`.
+- 2026-07-04 — C12 gate enforced by `/home/user/Projects/egregore-lens/src/testing/wire/wireSnapshotSchema.ts`,
+  `/home/user/Projects/egregore-lens/src/testing/wire/wireSnapshot.schema.json`,
+  `/home/user/Projects/egregore-lens/src/testing/wire/snapshot.test.ts`,
+  and `/home/user/Projects/egregore-lens/scripts/nexus-wire-snapshot.mjs`.

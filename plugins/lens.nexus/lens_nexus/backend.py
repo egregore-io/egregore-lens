@@ -458,11 +458,12 @@ class NexusBackend:
         return response.json() if response.content else {}
 
     async def _patch_json(self, path: str, payload: dict[str, Any]) -> Any:
-        client, url = self._client()
+        client, url = await self._client()
         try:
             async with client:
                 response = await client.patch(path, json=payload)
         except httpx.HTTPError as err:
+            _invalidate_gateway_health(url)  # contract §2: failure invalidates
             raise PluginCommandError(
                 f"nexus gateway unreachable at {url}: {err}", kind="upstream"
             ) from err

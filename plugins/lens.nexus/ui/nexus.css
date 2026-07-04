@@ -955,40 +955,8 @@
   margin-left: auto; font-size: 12px; color: var(--lens-danger, #e5484d);
   white-space: nowrap;
 }
-.nxw-hero {
-  display: flex; flex-direction: column; align-items: center; gap: 10px;
-  padding: 26px 4px 24px; text-align: center;
-}
-.nxw-hero-glyph {
-  width: 56px; height: 56px; border-radius: 12px;
-  background: rgba(255,255,255,.06);
-  display: flex; align-items: center; justify-content: center;
-  font-size: 26px; color: #e8e8ec; font-weight: 600;
-}
-.nxw-hero-name { font-size: 22px; font-weight: 750; color: #fff; }
-.nxw-hero-subrow {
-  display: inline-flex; align-items: baseline; gap: 8px; flex-wrap: wrap;
-  justify-content: center; max-width: 44rem;
-}
-.nxw-hero-sub {
-  font-size: 13.5px; color: #9a9aa3; max-width: 46rem; line-height: 1.5;
-}
-.nxw-hero-edit {
-  border: 0; background: none; color: var(--lens-text-muted); font: inherit;
-  font-size: calc(var(--lens-font-ui-size) * 0.8); font-weight: 500;
-  cursor: pointer; padding: 0; transition: color .12s;
-}
-.nxw-hero-edit:hover {
-  color: var(--lens-text-secondary); text-decoration: underline; text-underline-offset: 2px;
-}
-.nxw-hero-descedit {
-  width: min(100%, 44rem); min-height: 64px; resize: vertical;
-  background: var(--lens-surface-inset, #040404);
-  border: 1px solid var(--lens-border-focus, rgba(255,255,255,.24));
-  border-radius: 8px; padding: 9px 12px; font: inherit;
-  font-size: calc(var(--lens-font-ui-size) * 0.9);
-  color: var(--lens-text-primary, #fff); outline: none; line-height: 1.5; text-align: left;
-}
+/* nxw-hero (pinned overlay) deleted — the channel hero is the channel_intro
+   transcript row (.nx-channel-intro), per the wire's T2 shape. */
 .lens-app-header .nxw-hdr-extras {
   position: absolute; left: 50%; top: 0; height: 100%; transform: translateX(-50%);
   display: flex; align-items: center; gap: 8px; white-space: nowrap;
@@ -1946,8 +1914,43 @@
   max-width: 46rem;
   line-height: 1.5;
 }
-.nx-channel-intro-name { font-size: calc(var(--lens-font-ui-size, 15px) * 1.4); font-weight: 750; color: var(--lens-text-primary, #fff); }
-.nx-channel-intro-sub { font-size: calc(var(--lens-font-ui-size, 15px) * 0.9); color: var(--lens-text-muted, #9a9aa3); max-width: 46rem; line-height: 1.5; }
+.nx-channel-intro-subrow {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.nx-channel-intro-edit {
+  border: 0;
+  background: none;
+  color: var(--lens-text-muted);
+  font: inherit;
+  font-size: calc(var(--lens-font-ui-size) * 0.8);
+  font-weight: 500;
+  cursor: pointer;
+  padding: 0;
+  transition: color 0.12s;
+}
+.nx-channel-intro-edit:hover {
+  color: var(--lens-text-secondary);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.nx-channel-intro-descedit {
+  width: min(100%, 44rem);
+  min-height: 64px;
+  resize: vertical;
+  background: var(--lens-surface-inset, #040404);
+  border: 1px solid var(--lens-border-focus, rgba(255, 255, 255, 0.24));
+  border-radius: 8px;
+  padding: 9px 12px;
+  font: inherit;
+  font-size: calc(var(--lens-font-ui-size) * 0.9);
+  color: var(--lens-text-primary, #fff);
+  outline: none;
+  line-height: 1.5;
+  text-align: left;
+}
 
 /* ------------------------------------------------------------------ */
 /* Agent brief (AB-1..7) — ported from the wire's nx-det-* reference   */

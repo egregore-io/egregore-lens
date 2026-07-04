@@ -241,9 +241,15 @@ export class NexusUi {
     mode: ConversationMode,
     target: string | undefined,
     me?: string,
+    view?: "brief",
   ): void {
     if (!target) return;
-    const params = { mode, target, ...(me ? { me } : {}) };
+    const params = {
+      mode,
+      target,
+      ...(me ? { me } : {}),
+      ...(view ? { view } : {}),
+    };
     this.ctx.nav.openSurface("nexus-side-chat", params, {
       title: conversationTitle(mode, target),
     });

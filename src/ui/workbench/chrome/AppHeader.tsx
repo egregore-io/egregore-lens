@@ -133,6 +133,15 @@ export function AppHeader() {
   );
   const activePage = headerContract.appPage?.page ?? null;
   const { openSessionDetails } = useSessionDetailsModal();
+  // The ⓘ tab is an INSPECT gesture, not a details shortcut: a cancelable
+  // generic event lets the owning extension open its own session brief
+  // (e.g. an agent brief). Unclaimed, it falls back to the kernel session
+  // details modal so the button never goes dead. Names no plugin.
+  const inspectSession = useCallback(() => {
+    const event = new CustomEvent("lens:session-inspect", { cancelable: true });
+    window.dispatchEvent(event);
+    if (!event.defaultPrevented) openSessionDetails();
+  }, [openSessionDetails]);
   const {
     to: navigationTo,
     canGoBack,
@@ -207,7 +216,7 @@ export function AppHeader() {
           })
         }
         onClosePane={(pane) => layout.closeSurface(pane.surfaceId ?? pane.id)}
-        onOpenSession={openSessionDetails}
+        onOpenSession={inspectSession}
         onSelect={(id) => {
           // Re-clicking the ALREADY-ACTIVE tab of an extension pane is an
           // INSPECT gesture (the side-panel tab chip drills into the pane's

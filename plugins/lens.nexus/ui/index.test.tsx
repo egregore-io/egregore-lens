@@ -331,7 +331,9 @@ describe("conversation", () => {
       />,
     );
 
-    await screen.findByText("Launch room");
+    // Description renders on the intro hero row with the member count joined
+    // (#41): "Launch room · 2 members".
+    await screen.findByText(/Launch room/);
     fireEvent.click(screen.getByRole("button", { name: "Edit" }));
     const textarea = screen.getByPlaceholderText(
       "Add a description for #core-leads… (Enter to save, Esc to cancel)",
@@ -345,7 +347,7 @@ describe("conversation", () => {
         description: "Night ops",
       }),
     );
-    expect(screen.getByText("Night ops")).toBeTruthy();
+    expect(screen.getByText(/Night ops/)).toBeTruthy();
   });
 
   it("centers channel extras inside the app header right zone", async () => {

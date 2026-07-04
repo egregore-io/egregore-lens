@@ -48,6 +48,8 @@
 
 /* -- conversation ----------------------------------------------------------- */
 .nx-main { display: flex; flex-direction: column; flex: 1; min-height: 0; min-width: 0; height: 100%; font-size: var(--lens-font-ui-size); color: var(--lens-text-normal, #ddd); }
+.nx-conversation-error { display: flex; align-items: center; gap: 10px; margin: 12px 18px 0; border: 1px solid rgba(217,119,87,.4); border-radius: 10px; background: rgba(217,119,87,.07); padding: 10px 14px; font-size: calc(var(--lens-font-ui-size) * 0.85); color: #e8926f; }
+.nx-conversation-error-detail { color: var(--lens-text-secondary); font-family: var(--lens-font-mono, ui-monospace, monospace); font-size: calc(var(--lens-font-ui-size) * 0.78); overflow-wrap: anywhere; }
 .nx-thread-header { display: flex; align-items: center; gap: 10px; padding: 12px 18px; border-bottom: 1px solid rgba(255,255,255,.06); }
 .nx-thread-title { font-size: var(--lens-font-ui-size); font-weight: 600; }
 .nx-hash { color: var(--lens-text-muted); font-weight: 400; }
@@ -322,6 +324,105 @@
   border: 1px solid var(--lens-border-subtle, rgba(255,255,255,0.06));
 }
 .nx-channel-avatar-operator img { display: block; opacity: 0.92; }
+
+/* ------------------------------------------------------------------ */
+/* D5 signal tile — <nexus …> bus blocks in AGENT SESSION lanes only   */
+/* (Earl's pick, 2026-07-05; threads keep ChannelMessageTurn). Purple  */
+/* = nexus identity hue; DMs tint amber. Full body, code rendered by   */
+/* the house markdown; NO action buttons.                              */
+/* ------------------------------------------------------------------ */
+/* Chip anatomy (Earl: "make it resemble the chip") — same bones as
+   .lens-tool-call-row: hairline border + 2px tinted left edge, header row
+   of [square badge · mono name · KIND tag · time], bordered body below. */
+.nx-signal-turn { gap: var(--lens-space-2, 8px); }
+.nx-signal-tile {
+  --nx-signal: #7c6df2; /* lens-style-allow: nexus identity hue (D5 ruling) */
+  border: 1px solid color-mix(in srgb, var(--lens-border-subtle, rgba(255,255,255,0.04)) 40%, transparent);
+  border-radius: calc(var(--lens-radius-md, 7px) - 3px);
+  background: color-mix(in srgb, var(--lens-surface-raised, #161616) 20%, transparent);
+  margin-block: var(--lens-space-2, 8px);
+}
+.nx-signal-tile[data-tone="dm"] {
+  --nx-signal: var(--lens-warning, #f59e0b);
+}
+.nx-signal-head {
+  display: flex;
+  align-items: center;
+  gap: calc(var(--lens-space-1, 4px) * 2);
+  padding: calc(var(--lens-space-1, 4px) * 1.25) var(--lens-space-2, 8px);
+}
+.nx-signal-glyph {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  display: grid;
+  place-items: center;
+  border-radius: calc(var(--lens-radius-md, 7px) - 4px);
+  background: color-mix(in srgb, var(--nx-signal) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--nx-signal) 22%, transparent);
+  color: color-mix(in srgb, var(--nx-signal) 90%, white);
+  font-size: 12px;
+  user-select: none;
+}
+.nx-signal-sum {
+  display: flex;
+  align-items: baseline;
+  gap: calc(var(--lens-space-1, 4px) * 1.5);
+  min-width: 0;
+  font: 500 var(--lens-text-xs, 14px) / 1.35 var(--lens-font-code);
+  color: color-mix(in srgb, var(--lens-text-primary, #fff) 88%, transparent);
+}
+.nx-signal-chan { color: color-mix(in srgb, var(--nx-signal) 80%, transparent); }
+.nx-signal-session {
+  font-size: calc(var(--lens-text-tiny, 12px) * 0.95);
+  color: var(--lens-text-faint);
+}
+.nx-signal-tag {
+  margin-left: auto;
+  font: 500 calc(var(--lens-text-tiny, 12px) * 0.92) / 1 var(--lens-font-code);
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: color-mix(in srgb, var(--nx-signal) 80%, transparent);
+}
+.nx-signal-time {
+  flex: none;
+  font-size: var(--lens-text-tiny, 12px);
+  color: var(--lens-text-faint);
+}
+.nx-signal-head[data-clickable="true"] { cursor: pointer; }
+.nx-signal-head[data-clickable="true"]:hover {
+  background: color-mix(in srgb, var(--lens-surface-raised, #161616) 40%, transparent);
+}
+.nx-signal-caret {
+  flex: none;
+  color: var(--lens-text-faint);
+  font-size: var(--lens-text-tiny, 12px);
+  transition: transform var(--lens-duration-fast, 160ms) var(--lens-easing-standard, ease);
+}
+.nx-signal-caret[data-open="false"] { transform: rotate(-90deg); }
+.nx-signal-lane-link {
+  border: none;
+  background: none;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+.nx-signal-lane-link:hover {
+  color: var(--lens-text-primary);
+  text-decoration: underline;
+}
+.nx-signal-body {
+  border-top: 1px solid color-mix(in srgb, var(--lens-border-subtle, rgba(255,255,255,0.04)) 40%, transparent);
+  padding: var(--lens-space-2, 8px) calc(var(--lens-space-2, 8px) + 2px);
+  /* The envelope rows inside reuse the tool-chip classes; the person-chip
+     dot keys off --lens-tool-kind, so point it at the tile's hue. */
+  --lens-tool-kind: var(--nx-signal);
+}
+
+/* Markdown renders real block elements — pre-wrap belongs to plain-text
+   payloads only, and the msg cell here holds rich markdown. */
+.nx-signal-body .lens-tool-envelope-msg { white-space: normal; }
 
 /* Keyboard focus — muted white halo (DESIGN focus-halo), never a saturated ring. */
 .nx-person-row:focus-visible,

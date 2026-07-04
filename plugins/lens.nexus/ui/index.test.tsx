@@ -76,7 +76,7 @@ describe("activate", () => {
     const { ctx, bound } = fakeCtx();
     plugin.activate(ctx);
     expect([...bound.surfaces.keys()].sort()).toEqual(
-      ["nexus", "nexus-conversation", "nexus-pane"].sort(),
+      ["nexus", "nexus-conversation", "nexus-pane", "nexus-side-chat"].sort(),
     );
     expect([...bound.rail.keys()]).toEqual(["nexus-section"]);
     expect([...bound.commands.keys()]).toEqual(["open-dashboard"]);
@@ -175,6 +175,38 @@ describe("conversation", () => {
         thread: "core-leads", message: "onward",
       }),
     );
+  });
+
+  it("thread history failures surface visibly instead of rendering a silent empty transcript", async () => {
+    const { ctx, bound } = fakeCtx({
+      responses: {
+        ...CONNECTED,
+        thread_history: new Error("thread_history boom"),
+      },
+      identity: { name: "Earl Tan" },
+    });
+    plugin.activate(ctx);
+    const Conversation = bound.surfaces.get("nexus-conversation")!;
+    render(
+      <Conversation
+        params={{ mode: "thread", target: "core-leads" }}
+        updateParams={() => {}}
+        active
+      />,
+    );
+
+    await waitFor(() =>
+      expect(ctx.fail).toHaveBeenCalledWith(
+        "nexus.history(core-leads)",
+        expect.any(Error),
+      ),
+    );
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("Could not load #core-leads");
+    expect(alert.textContent).toContain("thread_history boom");
+    expect(
+      document.querySelectorAll('[data-testid="channel-message"]'),
+    ).toHaveLength(0);
   });
 
   it("session mode: observe rows + the inject-a-turn composer", async () => {

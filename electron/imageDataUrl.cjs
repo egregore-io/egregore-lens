@@ -90,9 +90,32 @@ function isSessionMediaBlobPath(filePath, sessionsRoot) {
   return parts.length === 4 && parts[1] === "media" && parts[2] === "blobs" && !!parts[3];
 }
 
+// Tool-chip thumbnails: a tool call touched an image somewhere on disk and
+// the chip shows WHAT it looked at. Unlike attachment reads this is not
+// root-scoped — deliberately: the paths come from tool calls the agent
+// already executed, and the read is image-extension-whitelisted + size
+// capped, returned as an internalized data URL (never a file:// link).
+async function readToolImageThumbnail(filePath, options = {}) {
+  if (typeof filePath !== "string" || !filePath) {
+    throw new Error("Image path is required.");
+  }
+  const mimeType = imageMimeTypeForDataUrlRead(filePath, options.mimeType);
+  const stat = await fs.promises.stat(filePath);
+  if (!stat.isFile()) {
+    throw new Error("Image path is not a file.");
+  }
+  const maxBytes = Number.isFinite(options.maxBytes) ? Number(options.maxBytes) : 25_000_000;
+  if (stat.size > maxBytes) {
+    throw new Error("Image is too large to preview.");
+  }
+  const bytes = await fs.promises.readFile(filePath);
+  return `data:${mimeType};base64,${bytes.toString("base64")}`;
+}
+
 module.exports = {
   IMAGE_MIME_BY_EXT,
   assertAllowedImageReadPath,
   imageMimeTypeForDataUrlRead,
   readImageDataUrl,
+  readToolImageThumbnail,
 };

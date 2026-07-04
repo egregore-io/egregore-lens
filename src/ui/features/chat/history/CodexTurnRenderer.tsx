@@ -2,6 +2,7 @@ import { Fragment } from "react";
 import { ChatTurn } from "../rows/ChatTurn";
 import { RegistryComponent } from "../rendering/componentRegistry";
 import { useAguiComponent } from "@/stores/session/sessions/runtime/aguiComponentStore";
+import type { ToolCallGroup } from "@/lib/types";
 import type { AssistantMarkdownComponents } from "../rendering/xmlRenderers";
 import { EmptyState } from "@/ui/design/patterns";
 import { ToolCallGroupRow } from "../rows/ToolCallGroupRow";
@@ -29,6 +30,8 @@ export function renderCodexTurn({
   onToolCallOpenChange,
   onToolCallRawChange,
   onToolGroupOpenChange,
+  onToggleAllToolGroups,
+  isToolGroupFullyOpen,
   onUndoFromMessage,
   assistantMarkdownComponents,
   assistantMarkdownTransform,
@@ -53,6 +56,9 @@ export function renderCodexTurn({
   onToolCallOpenChange: (id: string, open: boolean) => void;
   onToolCallRawChange: (id: string, raw: boolean) => void;
   onToolGroupOpenChange: (id: string, open: boolean) => void;
+  /** Expand/collapse ONE group fully (the group + every call inside it). */
+  onToggleAllToolGroups?: (group: ToolCallGroup) => void;
+  isToolGroupFullyOpen?: (group: ToolCallGroup) => boolean;
   onUndoFromMessage: (messageOrdinal: number) => Promise<void>;
   assistantMarkdownComponents?: AssistantMarkdownComponents;
   assistantMarkdownTransform?: (content: string) => string;
@@ -147,6 +153,12 @@ export function renderCodexTurn({
                 onOpenChange={(open) => onToolGroupOpenChange(item.item.id, open)}
                 onCallOpenChange={onToolCallOpenChange}
                 onCallRawChange={onToolCallRawChange}
+                onToggleAll={
+                  onToggleAllToolGroups
+                    ? () => onToggleAllToolGroups(item.item)
+                    : undefined
+                }
+                allOpen={isToolGroupFullyOpen?.(item.item) ?? false}
               />
             );
           case "auxiliary":

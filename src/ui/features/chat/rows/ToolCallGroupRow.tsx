@@ -20,6 +20,10 @@ interface Props {
   onOpenChange?: (open: boolean) => void;
   onCallOpenChange?: (id: string, open: boolean) => void;
   onCallRawChange?: (id: string, raw: boolean) => void;
+  /** Expand/collapse EVERY group in the transcript — rendered as a small
+   * control on the group header row itself (not a floating pill). */
+  onToggleAll?: () => void;
+  allOpen?: boolean;
 }
 
 function ToolCallGroupRowImpl({
@@ -28,6 +32,8 @@ function ToolCallGroupRowImpl({
   onCallOpenChange,
   onCallRawChange,
   onOpenChange,
+  onToggleAll,
+  allOpen,
   open,
   openCalls,
   rawCalls,
@@ -38,7 +44,11 @@ function ToolCallGroupRowImpl({
   const hasRunning = calls.some((call) => call.status === "running");
   const canOpen = !hasRunning;
   const isOpen = canOpen && (open ?? uncontrolledOpen);
-  const hasError = calls.some((call) => call.status === "error");
+  // Only the CALL that errored goes red (its own row / prompt line); the
+  // group chrome stays neutral unless EVERY call failed — the "N errors"
+  // text in the label carries the signal (Earl, 2026-07-05).
+  const allErrored =
+    calls.length > 0 && calls.every((call) => call.status === "error");
   const isAuxiliaryGroup =
     calls.length > 0 && calls.every((call) => call.rowSource === "auxiliary_pact");
   const bodyConstrained =
@@ -52,28 +62,39 @@ function ToolCallGroupRowImpl({
   return (
     <div
       className="lens-tool-group u-stack u-gap-1"
-      data-status={hasError ? "error" : hasRunning ? "running" : "done"}
+      data-status={allErrored ? "error" : hasRunning ? "running" : "done"}
       data-auxiliary={isAuxiliaryGroup ? "true" : "false"}
     >
-      <Button
-        type="button"
-        variant="ghost"
-        size="xs"
-        onClick={() => setOpen(!isOpen)}
-        disabled={!canOpen}
-        className="lens-tool-group-toggle"
-        title={canOpen ? summary.detail : `${summary.detail} Complete before opening.`}
-      >
-        <StatusIcon running={hasRunning} error={hasError} auxiliary={isAuxiliaryGroup} />
-        <span className="lens-tool-group-label u-shrink-0">{summary.label}</span>
-        <span className="lens-tool-group-names u-min-w-0 u-truncate">
-          · {summary.detail}
-        </span>
-        <ChevronRight
-          className="lens-tool-group-caret u-shrink-0"
-          data-open={isOpen ? "true" : "false"}
-        />
-      </Button>
+      <div className="lens-tool-group-head u-row u-min-w-0">
+        <Button
+          type="button"
+          variant="ghost"
+          size="xs"
+          onClick={() => setOpen(!isOpen)}
+          disabled={!canOpen}
+          className="lens-tool-group-toggle u-min-w-0 u-flex-1"
+          title={canOpen ? summary.detail : `${summary.detail} Complete before opening.`}
+        >
+          <StatusIcon running={hasRunning} error={allErrored} auxiliary={isAuxiliaryGroup} />
+          <span className="lens-tool-group-label u-shrink-0">{summary.label}</span>
+          <span className="lens-tool-group-names u-min-w-0 u-truncate">
+            · {summary.detail}
+          </span>
+          <ChevronRight
+            className="lens-tool-group-caret u-shrink-0"
+            data-open={isOpen ? "true" : "false"}
+          />
+        </Button>
+        {onToggleAll ? (
+          <button
+            type="button"
+            className="lens-tool-group-expand-all u-shrink-0"
+            onClick={onToggleAll}
+          >
+            {allOpen ? "Collapse all" : "Expand all"}
+          </button>
+        ) : null}
+      </div>
       <DisclosureBody open={isOpen}>
         <div
           className="lens-tool-group-body u-stack u-gap-1"

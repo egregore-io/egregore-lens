@@ -4,7 +4,29 @@
 import type { PluginContext } from "./plugin-api";
 import { NexusStore } from "./store";
 
-export type ConversationMode = "thread" | "session";
+/** "dm" is the SYNTHETIC DM THREAD: the full two-way DM lane with one peer,
+ * rendered like a channel (Earl, 2026-07-05). */
+export type ConversationMode = "thread" | "session" | "dm";
+
+/** One bus message resolved by id (read_message verb) — the data behind the
+ * opened nexus tool chip's envelope. */
+export type NexusResolvedMessage = {
+  id: string;
+  from: string | null;
+  scope: string | null;
+  thread: string | null;
+  body: string;
+  createdAt: number | null;
+};
+
+/** Tool-call payload on a session row (AG-UI TOOL_CALL_* via observe_tail). */
+export type NexusObserveToolCall = {
+  id: string;
+  name: string;
+  status: string;
+  args: string;
+  result: string;
+};
 
 type HistoryRow = {
   key: string;
@@ -14,6 +36,7 @@ type HistoryRow = {
   mine: boolean;
   when: number;
   body: string;
+  tool?: NexusObserveToolCall | null;
 };
 
 const IDENTITY_KEY = "identity";
@@ -21,6 +44,9 @@ const IDENTITY_KEY = "identity";
 export class NexusUi {
   readonly store: NexusStore;
   private identityListeners = new Set<() => void>();
+  private messageCache = new Map<string, NexusResolvedMessage>();
+  private messageInFlight = new Set<string>();
+  private messageFailed = new Set<string>();
 
   constructor(readonly ctx: PluginContext) {
     this.store = new NexusStore(ctx);
@@ -47,7 +73,7 @@ export class NexusUi {
     this.ctx.nav.openSurface(
       "nexus-conversation",
       { mode, target },
-      { title: mode === "thread" ? `# ${target}` : target },
+      { title: conversationTitle(mode, target) },
     );
   }
 
@@ -103,10 +129,21 @@ export class NexusUi {
   async conversationRows(
     mode: ConversationMode,
     target: string,
+    viewAs?: string,
   ): Promise<readonly HistoryRow[]> {
-    const me = this.identityName();
-    if (mode === "thread") {
-      const entries = await this.store.threadHistory(target);
+    const me = mode === "dm" && viewAs ? viewAs : this.identityName();
+    if (mode === "thread" || mode === "dm") {
+      const entries =
+        mode === "thread"
+          ? await this.store.threadHistory(target)
+          : (
+              await this.ctx.backend.invoke<{
+                entries: { from: string; when: number; body: string }[];
+              }>("dm_history", {
+                name: target,
+                ...(viewAs ? { me: viewAs } : {}),
+              })
+            ).entries;
       return entries.map((entry, index) => ({
         key: `${entry.when}-${index}`,
         author: entry.from,
@@ -120,7 +157,13 @@ export class NexusUi {
     // Session mode: rows come from the observe buffer the backend maintains
     // (the AG-UI observe stream is the session's source of truth).
     const result = await this.ctx.backend.invoke<{
-      events: { role: string; from: string | null; when: number; text: string }[];
+      events: {
+        role: string;
+        from: string | null;
+        when: number;
+        text: string;
+        tool?: NexusObserveToolCall | null;
+      }[];
     }>("observe_tail", { name: target });
     return result.events.map((event, index) => ({
       key: `${event.when}-${index}`,
@@ -131,7 +174,52 @@ export class NexusUi {
       mine: event.role === "operator",
       when: event.when,
       body: event.text,
+      tool: event.tool ?? null,
     }));
+  }
+
+  /** Open a conversation as a SIDE CHAT in the right rail (Earl's "side
+   * chat" — inspect a thread/lane without leaving the current view). The
+   * nexus-side-chat surface is slot:right, so the kernel places it in the
+   * right region. */
+  openSideChat(
+    mode: ConversationMode,
+    target: string | undefined,
+    me?: string,
+  ): void {
+    if (!target) return;
+    const params = { mode, target, ...(me ? { me } : {}) };
+    this.ctx.nav.openSurface("nexus-side-chat", params, {
+      title: conversationTitle(mode, target),
+    });
+    // Retarget an already-open side chat (kernel dedupes by surface and
+    // keeps the original params — the wrapper listens for this).
+    window.dispatchEvent(
+      new CustomEvent("lens:nexus-side-chat-params", { detail: params }),
+    );
+  }
+
+  /** Sync cache lookup for a bus message; a miss kicks off the async fetch
+   * so the conversation's 2s live-follow tick picks it up next rebuild. */
+  resolvedMessage(id: string): NexusResolvedMessage | null {
+    const hit = this.messageCache.get(id);
+    if (hit) return hit;
+    if (!this.messageInFlight.has(id) && !this.messageFailed.has(id)) {
+      this.messageInFlight.add(id);
+      void this.ctx.backend
+        .invoke<NexusResolvedMessage>("read_message", { id })
+        .then((message) => {
+          if (message) this.messageCache.set(id, message);
+        })
+        .catch(() => {
+          // Routine, not an error: ids outside the operator's read scope
+          // won't resolve — the chip keeps its raw payload. Remember the
+          // failure so the 2s live-follow tick doesn't retry forever.
+          this.messageFailed.add(id);
+        })
+        .finally(() => this.messageInFlight.delete(id));
+    }
+    return null;
   }
 
   /** Create a channel then refresh + open it. */
@@ -157,6 +245,8 @@ export class NexusUi {
   ): Promise<void> {
     if (mode === "thread") {
       await this.ctx.backend.invoke("post", { thread: target, message: body });
+    } else if (mode === "dm") {
+      await this.ctx.backend.invoke("dm", { name: target, message: body });
     } else {
       await this.ctx.backend.invoke("prompt", { name: target, message: body });
     }
@@ -190,4 +280,10 @@ export class NexusUi {
   projectForAgent(_name: string): string | null {
     return null;
   }
+}
+
+function conversationTitle(mode: ConversationMode, target: string): string {
+  if (mode === "thread") return `# ${target}`;
+  if (mode === "dm") return `\u2709 ${target}`;
+  return target;
 }

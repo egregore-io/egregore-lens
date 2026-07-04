@@ -167,7 +167,8 @@ describe("promoteManifest", () => {
     ).default;
     const result = promoteManifest("lens.nexus", raw);
     expect(result.error).toBeNull();
-    expect(result.manifest?.contributes?.surfaces?.length).toBe(3);
+    // main + conversation + right pane + side-chat (thread side panel)
+    expect(result.manifest?.contributes?.surfaces?.length).toBe(4);
   });
 });
 

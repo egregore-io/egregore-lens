@@ -5,7 +5,7 @@ const os = require("node:os");
 const path = require("node:path");
 const readline = require("node:readline");
 const { writeImageAttachmentTemp } = require("./imageAttachmentTemp.cjs");
-const { readImageDataUrl } = require("./imageDataUrl.cjs");
+const { readImageDataUrl, readToolImageThumbnail } = require("./imageDataUrl.cjs");
 
 const rootDir = path.resolve(__dirname, "..");
 const devUrl = process.env.VITE_DEV_SERVER_URL || "http://localhost:1421";
@@ -251,6 +251,10 @@ ipcMain.handle("lens:read-image-data-url", async (_event, filePath, mimeType) =>
     mimeType,
     sessionsRoot: lensSessionsRoot(),
   });
+});
+
+ipcMain.handle("lens:read-tool-image-thumbnail", async (_event, filePath) => {
+  return readToolImageThumbnail(filePath, { maxBytes: maxImageDataUrlBytes });
 });
 
 ipcMain.handle("lens:write-image-attachment", async (_event, input) => {

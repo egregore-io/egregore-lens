@@ -187,6 +187,75 @@
     font-size: var(--lens-text-xs);
     line-height: 1.35;
     color: var(--lens-text-muted);
+    /* Neutral fallback; each data-kind overrides below. */
+    --lens-tool-kind: var(--lens-text-muted);
+  }
+
+  /* Per-kind chip identity: one hue drives the glyph badge, the hairline
+     left edge, and the kind tag. Palette is local to tool chips (same
+     pattern as the auxiliary sky tint above). */
+  .lens-tool-call-row[data-kind="shell"] {
+    --lens-tool-kind: oklch(76.5% 0.177 163.223); /* lens-style-allow: emerald-400 shell tint */
+  }
+  .lens-tool-call-row[data-kind="edit"] {
+    --lens-tool-kind: oklch(79.5% 0.184 86.047); /* lens-style-allow: amber-400 edit tint */
+  }
+  .lens-tool-call-row[data-kind="read"] {
+    --lens-tool-kind: oklch(70.7% 0.165 254.624); /* lens-style-allow: blue-400 read tint */
+  }
+  .lens-tool-call-row[data-kind="search"] {
+    --lens-tool-kind: oklch(70.9% 0.191 293.541); /* lens-style-allow: violet-400 search tint */
+  }
+  .lens-tool-call-row[data-kind="web"] {
+    --lens-tool-kind: oklch(78.9% 0.154 211.53); /* lens-style-allow: cyan-400 web tint */
+  }
+  .lens-tool-call-row[data-kind="notes"] {
+    --lens-tool-kind: oklch(74.6% 0.16 232.661); /* lens-style-allow: sky-400 notes tint */
+  }
+  .lens-tool-call-row[data-kind="nexus"] {
+    --lens-tool-kind: #7c6df2; /* lens-style-allow: nexus identity hue (D5 ruling) */
+  }
+
+  /* Kind color lives in the ICONS only (glyph badge + tag) — Earl removed
+     the tinted left border (2026-07-05). */
+
+  /* Expand/collapse-all lives ON the group header row (not floating).
+     Quiet by default; reads on hover. */
+  .lens-tool-group-head {
+    align-items: center;
+    gap: var(--lens-space-1);
+  }
+
+  .lens-tool-group-expand-all {
+    border: none;
+    background: none;
+    font: 500 var(--lens-text-tiny) / 1 var(--lens-font-ui);
+    color: var(--lens-text-faint);
+    padding: calc(var(--lens-space-1) * 1.25) var(--lens-space-2);
+    border-radius: calc(var(--lens-radius-md) - 3px);
+    cursor: pointer;
+    white-space: nowrap;
+  }
+
+  .lens-tool-group-expand-all:hover {
+    color: var(--lens-text-primary);
+    background: var(--lens-bg-hover);
+  }
+
+  /* Flat icon, shell-header format (no badge box) — kind hue on the glyph
+     itself, sized to match the Shell row's SquareTerminal. */
+
+  .lens-tool-row-kind-tag {
+    font-family: var(--lens-font-code);
+    font-size: calc(var(--lens-text-tiny) * 0.92);
+    line-height: 1;
+    text-transform: uppercase;
+    letter-spacing: 0.07em;
+    color: color-mix(in srgb, var(--lens-tool-kind) 80%, transparent);
+  }
+
+  .lens-tool-call-row[data-kind="other"] .lens-tool-row-kind-tag {
+    display: none;
   }
 
   .lens-tool-call-row[data-auxiliary="true"] {
@@ -222,9 +291,9 @@
   }
 
   .lens-tool-row-glyph {
-    width: var(--lens-space-3);
-    height: var(--lens-space-3);
-    color: var(--lens-text-muted);
+    width: calc(var(--lens-space-1) * 3.5);
+    height: calc(var(--lens-space-1) * 3.5);
+    color: color-mix(in srgb, var(--lens-tool-kind) 85%, white);
   }
 
   .lens-tool-row-glyph[data-tone="error"] {
@@ -254,6 +323,105 @@
     color: var(--lens-text-muted);
   }
 
+  /* Image tools show what they looked at — attachment thumbnail pipeline,
+     sized down to chip scale. */
+  .lens-tool-row-thumb {
+    padding: 0 var(--lens-space-2) var(--lens-space-2);
+  }
+
+  .lens-tool-row-thumb .lens-chat-user-media-thumb {
+    display: block;
+    max-width: min(280px, 100%);
+    max-height: 160px;
+    border-radius: calc(var(--lens-radius-md) - 3px);
+    border: 1px solid var(--lens-border-subtle);
+    object-fit: contain;
+    background: var(--lens-surface-inset);
+  }
+
+  /* O1 "envelope rows" — the opened nexus chip: FROM / MSG / SENT grid
+     (Earl's pick). Header is click-to-open when an envelope is attached. */
+  .lens-tool-row-expand[data-clickable="true"] { cursor: pointer; }
+
+  .lens-tool-envelope {
+    display: grid;
+    grid-template-columns: calc(var(--lens-space-1) * 14) 1fr;
+    gap: calc(var(--lens-space-1) * 1.25) var(--lens-space-3);
+    margin: 0;
+    padding: var(--lens-space-1) var(--lens-space-1);
+    font-size: var(--lens-text-xs);
+  }
+
+  .lens-tool-envelope dt {
+    font-family: var(--lens-font-code);
+    font-size: calc(var(--lens-text-tiny) * 0.92);
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--lens-text-faint);
+    padding-top: 2px;
+  }
+
+  .lens-tool-envelope dd { margin: 0; color: var(--lens-text-secondary); }
+
+  .lens-tool-envelope-person {
+    display: inline-flex;
+    align-items: center;
+    gap: calc(var(--lens-space-1) * 1.5);
+    background: var(--lens-bg-tertiary);
+    border: 1px solid var(--lens-border-default);
+    border-radius: 999px;
+    padding: 1px var(--lens-space-2) 1px var(--lens-space-1);
+    font-size: var(--lens-text-tiny);
+    color: var(--lens-text-secondary);
+  }
+
+  .lens-tool-envelope-dot {
+    width: calc(var(--lens-space-1) * 4);
+    height: calc(var(--lens-space-1) * 4);
+    border-radius: 50%;
+    display: grid;
+    place-items: center;
+    background: color-mix(in srgb, var(--lens-tool-kind) 25%, transparent);
+    color: var(--lens-tool-kind);
+    font-size: 9px;
+    font-weight: 700;
+  }
+
+  .lens-tool-envelope-via { color: var(--lens-text-faint); }
+
+  /* Lane reference = a link into the side chat. */
+  .lens-tool-envelope-lane-link {
+    border: none;
+    background: none;
+    padding: 0;
+    font: inherit;
+    cursor: pointer;
+  }
+
+  .lens-tool-envelope-lane-link:hover:not(:disabled) {
+    color: var(--lens-text-primary);
+    text-decoration: underline;
+  }
+
+  .lens-tool-envelope-lane-link:disabled { cursor: default; }
+
+  .lens-tool-envelope-msg {
+    background: var(--lens-surface-inset);
+    border: 1px solid var(--lens-border-subtle);
+    border-radius: calc(var(--lens-radius-md) - 1px);
+    padding: var(--lens-space-2) calc(var(--lens-space-2) + 2px);
+    /* Body is rendered markdown (AssistantMarkdown), not raw text — pre-wrap
+     * here would double every blank line the markdown already spaces. */
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .lens-tool-envelope-sent {
+    font-family: var(--lens-font-code);
+    font-size: var(--lens-text-tiny);
+    color: var(--lens-text-muted);
+  }
+
   /* Args/params render as a near-black code slab inside the row body. */
   .lens-tool-row-body pre {
     border-radius: var(--lens-radius-md);
@@ -270,7 +438,9 @@
   .lens-tool-row-expand {
     align-items: center;
     gap: calc(var(--lens-space-1) * 1.5);
-    padding: var(--lens-space-1) var(--lens-space-2);
+    /* No left padding of its own — the header already pads, and the icon
+       must sit on the same x as the Shell row's glyph. */
+    padding: var(--lens-space-1) var(--lens-space-2) var(--lens-space-1) 0;
     text-align: left;
     justify-content: flex-start;
   }
@@ -349,10 +519,39 @@
     box-shadow: inset 0 2px 4px 0 rgba(0, 0, 0, 0.05); /* lens-style-allow: tailwind shadow-inner computed value */
   }
 
+  /* The head is a BUTTON now — it toggles the scrollback closed. */
   .lens-tool-shell-head {
+    width: 100%;
+    border: none;
     border-bottom: 1px solid color-mix(in srgb, var(--lens-text-primary) 10%, transparent);
     background: color-mix(in srgb, var(--lens-text-primary) 3%, transparent);
     padding: calc(var(--lens-space-1) * 1.5) var(--lens-space-2);
+    font: inherit;
+    color: inherit;
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .lens-tool-shell-head:hover {
+    background: color-mix(in srgb, var(--lens-text-primary) 6%, transparent);
+  }
+
+  .lens-tool-shell-caret {
+    width: var(--lens-space-3);
+    height: var(--lens-space-3);
+    margin-left: auto;
+    color: var(--lens-text-faint);
+    transition: transform var(--lens-duration-fast) var(--lens-easing-standard);
+  }
+
+  .lens-tool-shell-caret[data-open="false"] {
+    transform: rotate(-90deg);
+  }
+
+  /* When a status word is present it takes the auto margin; the caret then
+     sits at a fixed gap instead of double-splitting the free space. */
+  .lens-tool-shell-status + .lens-tool-shell-caret {
+    margin-left: var(--lens-space-2);
   }
 
   .lens-tool-shell-glyph {
@@ -373,24 +572,16 @@
     color: oklch(55.2% 0.016 285.938); /* lens-style-allow: tailwind zinc-500 terminal chrome, no token yet */
   }
 
+  /* Muted text, no pill chrome — only rendered for running/error. */
   .lens-tool-shell-status {
     margin-left: auto;
-    border-radius: calc(var(--lens-radius-md) - 3px);
-    padding: calc(var(--lens-space-1) * 0.5) calc(var(--lens-space-1) * 1.5);
     font-size: var(--lens-text-tiny);
     line-height: 1.35;
-    background: color-mix(in srgb, var(--lens-good) 10%, transparent);
-    color: var(--lens-good);
+    color: var(--lens-text-muted);
   }
 
   .lens-tool-shell-status[data-status="error"] {
-    background: color-mix(in srgb, var(--lens-danger) 15%, transparent);
-    color: var(--lens-danger);
-  }
-
-  .lens-tool-shell-status[data-status="running"] {
-    background: color-mix(in srgb, oklch(82.8% 0.189 84.429) 15%, transparent); /* lens-style-allow: amber = running/supervision color, no token yet */
-    color: oklch(92.4% 0.12 95.746); /* lens-style-allow: amber = running/supervision color, no token yet */
+    color: color-mix(in srgb, var(--lens-danger) 65%, var(--lens-text-muted));
   }
 
   .lens-shell-terminal-body {

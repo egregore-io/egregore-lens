@@ -34,6 +34,8 @@ from lens_nexus.schemas import (
     NexusObserveArgs,
     NexusObserveEvent,
     NexusObserveTailResult,
+    NexusReadMessageArgs,
+    NexusReadMessageResult,
     NexusOkResult,
     NexusPostArgs,
     NexusPromptArgs,
@@ -153,8 +155,16 @@ class NexusBackend:
             url,
         )
 
-    async def _get(self, path: str, params: dict[str, Any] | None = None) -> Any:
+    async def _get(
+        self,
+        path: str,
+        params: dict[str, Any] | None = None,
+        anonymous: bool = False,
+    ) -> Any:
         client, url = self._client()
+        if anonymous:
+            client.headers.pop("Authorization", None)
+            client.headers.pop("Cookie", None)
         try:
             async with client:
                 response = await client.get(path, params=params or {})
@@ -217,6 +227,42 @@ class NexusBackend:
             entries=[NexusHistoryEntry.model_validate(row) for row in rows]
         )
 
+    async def dm_history(
+        self, body: NexusHistoryArgs, app_handle: "AppHandle"
+    ) -> NexusHistoryResult:
+        """Full two-way DM lane with one peer — feeds the SYNTHETIC DM
+        THREAD (a DM conversation renders like a channel).
+        wire: nexus.dm_history → GET /api/v1/dms/:name/history"""
+        params: dict[str, Any] = {}
+        if body.limit is not None:
+            params["limit"] = body.limit
+        if body.me:
+            params["me"] = body.me
+        # With an explicit viewpoint the read must be ANONYMOUS: an authed
+        # caller's own name overrides ?me= at the gateway, which silently
+        # turns an agent<->agent lane into the caller's (empty) lane.
+        # Local-mode gateways allow unauthenticated reads; revisit with #71.
+        payload = await self._get(
+            f"/api/v1/dms/{body.name}/history",
+            params=params,
+            anonymous=bool(body.me),
+        )
+        rows = payload.get("entries", payload) if isinstance(payload, dict) else payload
+        return NexusHistoryResult(
+            entries=[NexusHistoryEntry.model_validate(row) for row in rows]
+        )
+
+    async def dm(
+        self, body: NexusPromptArgs, app_handle: "AppHandle"
+    ) -> NexusOkResult:
+        """DM a peer as the operator.  wire: nexus.dm →
+        POST /api/v1/messages {to: {verb: "dm", name}, body}"""
+        await self._post_json(
+            "/api/v1/messages",
+            {"to": {"verb": "dm", "name": body.name}, "body": body.message},
+        )
+        return NexusOkResult()
+
     async def members(
         self, body: NexusEmptyArgs, app_handle: "AppHandle"
     ) -> NexusMembersResult:
@@ -253,6 +299,29 @@ class NexusBackend:
         rows = payload.get("runtimes", payload) if isinstance(payload, dict) else payload
         return NexusRuntimesResult(
             runtimes=[NexusRuntime.model_validate(row) for row in rows]
+        )
+
+    async def read_message(
+        self, body: NexusReadMessageArgs, app_handle: "AppHandle"
+    ) -> NexusReadMessageResult:
+        """Resolve one bus message by id — feeds the nexus tool-chip
+        envelope (who sent it, via what lane, the full body).
+        wire: nexus.read_message → GET /api/v1/messages/:id"""
+        payload = await self._get(f"/api/v1/messages/{body.id}")
+        if not isinstance(payload, dict):
+            raise PluginCommandError(
+                f"unexpected message payload for {body.id}", kind="upstream"
+            )
+        created = payload.get("createdAt")
+        return NexusReadMessageResult.model_validate(
+            {
+                "id": str(payload.get("id") or body.id),
+                "from": payload.get("from"),
+                "scope": payload.get("scope"),
+                "thread": payload.get("thread"),
+                "body": str(payload.get("body") or ""),
+                "createdAt": created if isinstance(created, int) else None,
+            }
         )
 
     async def search(
@@ -487,4 +556,7 @@ def register(host: BackendHost) -> None:
     host.command(backend.post)
     host.command(backend.prompt)
     host.command(backend.observe_tail)
+    host.command(backend.read_message)
+    host.command(backend.dm_history)
+    host.command(backend.dm)
     host.command(backend.observe_stop)

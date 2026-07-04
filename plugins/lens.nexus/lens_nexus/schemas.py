@@ -50,6 +50,9 @@ class NexusThreadsResult(_Camel):
 class NexusHistoryArgs(_Camel):
     name: str
     limit: int | None = None
+    # DM lanes only: view the lane AS this agent (agent<->agent synthetic
+    # threads); the gateway honors it when the caller allows override.
+    me: str | None = None
 
 
 class NexusHistoryEntry(_Camel):
@@ -144,11 +147,36 @@ class NexusObserveArgs(_Camel):
     name: str
 
 
+class NexusReadMessageArgs(_Camel):
+    id: str
+
+
+class NexusReadMessageResult(_Camel):
+    """One bus message resolved by id — feeds the tool-chip envelope
+    (GET /api/v1/messages/:id read view)."""
+
+    id: str
+    from_: str | None = Field(default=None, alias="from")
+    scope: str | None = None
+    thread: str | None = None
+    body: str = ""
+    created_at: int | None = Field(default=None, alias="createdAt")
+
+
+class NexusObserveToolCall(_Camel):
+    id: str
+    name: str
+    status: str                   # "running" | "done" | "error"
+    args: str = ""
+    result: str = ""
+
+
 class NexusObserveEvent(_Camel):
-    role: str                     # "operator" | "agent"
+    role: str                     # "operator" | "agent" | "tool"
     from_: str | None = Field(default=None, alias="from")
     when: int
     text: str
+    tool: NexusObserveToolCall | None = None
 
 
 class NexusObserveTailResult(_Camel):

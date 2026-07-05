@@ -28,7 +28,8 @@ describe("AgentBrief", () => {
     );
 
     fireEvent.click(screen.getByRole("tab", { name: "Session" }));
-    expect(screen.getByText("Tools available")).toBeTruthy();
+    expect(screen.getByText("Capabilities")).toBeTruthy();
+    expect(screen.getByText("shell")).toBeTruthy();
     expect(screen.getByText("#core-leads")).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: "Compact" }));
@@ -74,6 +75,7 @@ async function fakeUi() {
             presence: "online",
             harness: "claude",
             cwd: "/home/user/Projects/egregore-lens-wt-p17",
+            capabilities: ["shell", "fs.read"],
             startedAt: Date.now() - 120_000,
             lastHeartbeat: Date.now() - 30_000,
           },

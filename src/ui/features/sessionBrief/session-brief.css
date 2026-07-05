@@ -648,3 +648,178 @@
     color: var(--lens-danger, #ef6461);
   }
 }
+
+/* --- Wire-fidelity additions (session-brief-core.html, Earl 2026-07-05) --- */
+@layer lens-features {
+  /* LATEST REPLY tray — the current-artifacts card with the live turn row. */
+  .lens-session-brief-current {
+    border: 1px solid var(--lens-border-strong, var(--lens-border-subtle));
+    border-radius: 10px;
+    background: var(--lens-surface-raised);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  .lens-session-brief-current-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 10px;
+    border-bottom: 1px solid var(--lens-border-subtle);
+    font-size: calc(var(--lens-font-ui-size, 15px) * 0.68);
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--lens-text-secondary);
+  }
+
+  .lens-session-brief-current-count {
+    margin-left: auto;
+    font-family: var(--lens-font-code);
+    font-weight: 400;
+    color: var(--lens-text-muted);
+  }
+
+  .lens-session-brief-livedot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--lens-border-strong);
+    flex: none;
+  }
+
+  .lens-session-brief-livedot[data-live="true"] {
+    background: var(--lens-success, #23c483);
+    animation: lens-session-brief-pulse 1.6s infinite;
+  }
+
+  @keyframes lens-session-brief-pulse {
+    50% { opacity: 0.3; }
+  }
+
+  .lens-session-brief-current .lens-session-brief-live {
+    border-bottom: 1px solid var(--lens-border-subtle);
+    padding: 8px 10px;
+  }
+
+  .lens-session-brief-current .lens-session-brief-artifacts,
+  .lens-session-brief-current .lens-session-brief-empty {
+    padding: 8px 10px 10px;
+  }
+
+  /* "+ N more" hint under history when the lane reports a larger total. */
+  .lens-session-brief-more {
+    padding: 8px 10px;
+    text-align: center;
+    font-size: calc(var(--lens-font-ui-size, 15px) * 0.78);
+    color: var(--lens-text-muted);
+    border: 1px dashed var(--lens-border-subtle);
+    border-radius: 8px;
+  }
+
+  /* Honest context strip: no numbers → say so; never invent usage. */
+  .lens-session-brief-unreported {
+    color: var(--lens-text-muted);
+    font-style: italic;
+  }
+
+  .lens-session-brief-context[data-reported="false"]
+    .lens-session-brief-meter-track {
+    opacity: 0.35;
+  }
+
+  /* Collapsible section folds (Session + Tasks tabs). */
+  .lens-session-brief-fold {
+    border: 1px solid var(--lens-border-subtle);
+    border-radius: 8px;
+    overflow: hidden;
+  }
+
+  .lens-session-brief-fold > summary {
+    list-style: none;
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    padding: 9px 11px;
+    cursor: pointer;
+    font-size: calc(var(--lens-font-ui-size, 15px) * 0.85);
+    font-weight: 600;
+    color: var(--lens-text-normal);
+    background: var(--lens-surface-raised);
+  }
+
+  .lens-session-brief-fold > summary::-webkit-details-marker {
+    display: none;
+  }
+
+  .lens-session-brief-fold-chev {
+    color: var(--lens-text-muted);
+    font-size: 9px;
+    transition: transform 0.15s ease;
+  }
+
+  .lens-session-brief-fold[open] .lens-session-brief-fold-chev {
+    transform: rotate(90deg);
+  }
+
+  .lens-session-brief-fold-count {
+    margin-left: auto;
+    font-family: var(--lens-font-code);
+    font-size: calc(var(--lens-font-ui-size, 15px) * 0.68);
+    font-weight: 400;
+    color: var(--lens-text-muted);
+  }
+
+  .lens-session-brief-fold-body {
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    padding: 8px 11px 11px;
+  }
+
+  .lens-session-brief-note {
+    font-size: calc(var(--lens-font-ui-size, 15px) * 0.72);
+    color: var(--lens-text-muted);
+  }
+
+  /* Scaffold drill-in (design C) + shared card heads. */
+  .lens-session-brief-card-head {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    padding-bottom: 6px;
+    border-bottom: 1px solid var(--lens-border-subtle);
+  }
+
+  .lens-session-brief-card-head strong {
+    font-size: calc(var(--lens-font-ui-size, 15px) * 0.88);
+    color: var(--lens-text-normal);
+  }
+
+  .lens-session-brief-card-head span {
+    margin-left: auto;
+    font-family: var(--lens-font-code);
+    font-size: calc(var(--lens-font-ui-size, 15px) * 0.66);
+    color: var(--lens-text-muted);
+  }
+
+  .lens-session-brief-source {
+    display: block;
+    font-size: calc(var(--lens-font-ui-size, 15px) * 0.66);
+    color: var(--lens-text-muted);
+  }
+
+  .lens-session-brief-chip[data-scaffold] {
+    cursor: pointer;
+  }
+
+  .lens-session-brief-detail-card[data-tone="warn"] {
+    border-color: color-mix(in srgb, var(--lens-warning, #f5bf4f) 45%, transparent);
+  }
+
+  .lens-session-brief-row-action[data-primary="true"] {
+    color: var(--lens-text-normal);
+    border-color: var(--lens-border-strong);
+  }
+}

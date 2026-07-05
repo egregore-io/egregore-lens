@@ -1,17 +1,35 @@
 import { useEffect, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/ui/design/primitives";
 import type {
   SessionBriefAction,
   SessionBriefArtifact,
   SessionBriefArtifactGroup,
   SessionBriefContract,
   SessionBriefDetailCard,
+  SessionBriefDetailRow,
+  SessionBriefScaffold,
   SessionBriefSection,
   SessionBriefTaskRow,
 } from "./contract";
 import "./session-brief.css";
 
 type SessionBriefTab = "drilldown" | "tasks" | "session" | "details";
+
+// Shared session-brief renderer (wire: internal/design/session-brief-core.html).
+// Wire-fidelity rules this file owns:
+// - Drill down counts the LATEST tray (not all history); artifacts render as
+//   glyph cards inside a LATEST REPLY tray with the live turn row in its head.
+// - Session/Tasks sections are collapsible folds with "n live · n done" counts.
+// - Scaffold chips drill into a per-scaffold page (design C): config, context
+//   size, tools with descriptions + storage sources, live state.
+// - Context strip shows "not reported" when a lane has no real numbers —
+//   lanes must never invent usage (stub pools are wire-harness only).
 
 export function SessionBrief({
   contract,
@@ -25,25 +43,28 @@ export function SessionBrief({
   testId?: string;
 }) {
   const [tab, setTab] = useState<SessionBriefTab>("drilldown");
+  const [scaffold, setScaffold] = useState<SessionBriefScaffold | null>(null);
   const liveTaskCount =
     contract.tasks.subagents.filter((task) => task.live).length +
     contract.tasks.background.filter((task) => task.live).length;
-  const artifactCount =
-    contract.drilldown.latest.length +
-    contract.drilldown.history.initial.reduce(
-      (sum, group) => sum + group.artifacts.length,
-      0,
-    );
   const tabs: readonly {
     id: SessionBriefTab;
     label: string;
     count?: number;
   }[] = [
-    { id: "drilldown", label: "Drill down", count: artifactCount },
+    { id: "drilldown", label: "Drill down", count: contract.drilldown.latest.length },
     { id: "tasks", label: "Tasks", count: liveTaskCount },
     { id: "session", label: "Session" },
     { id: "details", label: "Details" },
   ];
+
+  if (scaffold) {
+    return (
+      <section className="lens-session-brief" data-testid={testId}>
+        <ScaffoldDrillIn scaffold={scaffold} onBack={() => setScaffold(null)} />
+      </section>
+    );
+  }
 
   return (
     <section className="lens-session-brief" data-testid={testId}>
@@ -84,7 +105,7 @@ export function SessionBrief({
         ) : tab === "tasks" ? (
           <TasksTab tasks={contract.tasks} />
         ) : tab === "session" ? (
-          <SessionTab sections={contract.session} />
+          <SessionTab sections={contract.session} onOpenScaffold={setScaffold} />
         ) : (
           <DetailsTab cards={contract.details} />
         )}
@@ -94,19 +115,9 @@ export function SessionBrief({
 }
 
 function SessionBriefHero({ contract }: { contract: SessionBriefContract }) {
-  const [modelOpen, setModelOpen] = useState(false);
-  const [model, setModel] = useState(contract.hero.model.id);
   const modelOptions = contract.hero.model.options ?? [];
-
-  useEffect(() => {
-    setModel(contract.hero.model.id);
-  }, [contract.hero.model.id]);
-
-  const switchModel = async (next: string) => {
-    setModel(next);
-    setModelOpen(false);
-    await contract.hero.model.onSwitch?.(next);
-  };
+  const canSwitch =
+    Boolean(contract.hero.model.onSwitch) && modelOptions.length > 0;
 
   const provenance = (
     <ProvenanceMark
@@ -130,32 +141,33 @@ function SessionBriefHero({ contract }: { contract: SessionBriefContract }) {
         <MetaRow
           label="Model"
           value={
-            <span className="lens-session-brief-model">
-              <button
-                type="button"
-                className="lens-session-brief-model-button"
-                disabled={!contract.hero.model.onSwitch || modelOptions.length === 0}
-                onClick={() => setModelOpen((open) => !open)}
-              >
-                <code>{model}</code>
-                {modelOptions.length > 0 ? <span aria-hidden="true">▾</span> : null}
-              </button>
-              {modelOpen && modelOptions.length > 0 ? (
-                <span className="lens-session-brief-model-menu">
+            canSwitch ? (
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <button
+                    type="button"
+                    className="lens-session-brief-model-button"
+                  >
+                    <code>{contract.hero.model.id}</code>
+                    <span aria-hidden="true">▾</span>
+                  </button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="start">
                   {modelOptions.map((option) => (
-                    <button
+                    <DropdownMenuItem
                       key={option}
-                      type="button"
-                      className="lens-session-brief-model-option"
-                      data-selected={option === model ? "true" : "false"}
-                      onClick={() => void switchModel(option)}
+                      onSelect={() =>
+                        void contract.hero.model.onSwitch?.(option)
+                      }
                     >
                       <code>{option}</code>
-                    </button>
+                    </DropdownMenuItem>
                   ))}
-                </span>
-              ) : null}
-            </span>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            ) : (
+              <code>{contract.hero.model.id}</code>
+            )
           }
         />
         <MetaRow label="Project" value={contract.hero.project ?? "—"} />
@@ -195,7 +207,10 @@ function ContextStrip({ context }: { context: SessionBriefContract["context"] })
   const [compactState, setCompactState] = useState<"idle" | "busy" | "done">(
     "idle",
   );
-  const pct = context.max > 0 ? Math.min(100, (context.used / context.max) * 100) : 0;
+  const reported = context.used != null && context.max != null && context.max > 0;
+  const pct = reported
+    ? Math.min(100, (context.used! / context.max!) * 100)
+    : 0;
   const compact = async () => {
     if (!context.compact) return;
     setCompactState("busy");
@@ -206,24 +221,31 @@ function ContextStrip({ context }: { context: SessionBriefContract["context"] })
   return (
     <div
       className="lens-session-brief-context"
-      data-warn={pct >= 80 ? "true" : "false"}
+      data-warn={reported && pct >= 80 ? "true" : "false"}
+      data-reported={reported ? "true" : "false"}
     >
       <div className="lens-session-brief-meter">
         <div className="lens-session-brief-meter-copy">
           <span>Context</span>
-          <code>
-            {formatTokens(context.used)} / {formatTokens(context.max)} ·{" "}
-            {Math.round(pct)}%
-          </code>
+          {reported ? (
+            <code>
+              {formatTokens(context.used!)} / {formatTokens(context.max!)} ·{" "}
+              {Math.round(pct)}%
+            </code>
+          ) : (
+            <code className="lens-session-brief-unreported">not reported</code>
+          )}
         </div>
         <div className="lens-session-brief-meter-track" aria-hidden="true">
           <span style={{ width: `${pct}%` }} />
         </div>
       </div>
-      <div className="lens-session-brief-total">
-        <span>Total</span>
-        <code>{formatTokens(context.total)}</code>
-      </div>
+      {context.total != null ? (
+        <div className="lens-session-brief-total">
+          <span>Total</span>
+          <code>{formatTokens(context.total)}</code>
+        </div>
+      ) : null}
       {context.compact ? (
         <button
           type="button"
@@ -279,10 +301,11 @@ function DrilldownTab({
     };
   }, [query, drilldown]);
 
-  const totalArtifacts =
-    drilldown.history.total ??
+  const shown =
     drilldown.latest.length +
-      history.reduce((sum, group) => sum + group.artifacts.length, 0);
+    history.reduce((sum, group) => sum + group.artifacts.length, 0);
+  const totalArtifacts = drilldown.history.total ?? shown;
+  const moreCount = Math.max(0, totalArtifacts - shown);
 
   return (
     <div className="lens-session-brief-panel">
@@ -296,14 +319,30 @@ function DrilldownTab({
           <span aria-hidden="true">↗</span>
         </button>
       ) : null}
-      {drilldown.live ? (
-        <div className="lens-session-brief-live">
-          <span aria-hidden="true" />
-          {drilldown.live.label} · {elapsed(drilldown.live.startedAt)}
+      <div className="lens-session-brief-current">
+        <div className="lens-session-brief-current-head">
+          <span
+            className="lens-session-brief-livedot"
+            data-live={drilldown.live ? "true" : "false"}
+            aria-hidden="true"
+          />
+          <span>Latest reply</span>
+          {drilldown.latest.length > 0 ? (
+            <span className="lens-session-brief-current-count">
+              {drilldown.latest.length}
+            </span>
+          ) : null}
         </div>
-      ) : null}
-      <SectionTitle label="Latest reply" count={drilldown.latest.length} />
-      <ArtifactList artifacts={drilldown.latest} empty="No fresh artifacts." />
+        {drilldown.live ? (
+          <div className="lens-session-brief-live">
+            {drilldown.live.label}
+            {drilldown.live.startedAt != null ? (
+              <span>{elapsed(drilldown.live.startedAt)}</span>
+            ) : null}
+          </div>
+        ) : null}
+        <ArtifactList artifacts={drilldown.latest} empty="No fresh artifacts." />
+      </div>
       <input
         className="lens-session-brief-search"
         value={query}
@@ -316,7 +355,14 @@ function DrilldownTab({
           <ArtifactList artifacts={results} empty="No matching artifacts." />
         </>
       ) : (
-        <ArtifactHistory groups={history} />
+        <>
+          <ArtifactHistory groups={history} />
+          {moreCount > 0 ? (
+            <div className="lens-session-brief-more">
+              + {moreCount} more — search to find them
+            </div>
+          ) : null}
+        </>
       )}
     </div>
   );
@@ -368,13 +414,23 @@ function ArtifactList({
                 {artifact.turn != null ? ` · turn ${artifact.turn}` : ""}
               </span>
             </span>
+            {artifact.actions.reveal ? (
+              <button
+                type="button"
+                className="lens-session-brief-row-action"
+                onClick={artifact.actions.reveal}
+              >
+                Reveal
+              </button>
+            ) : null}
             <button
               type="button"
               className="lens-session-brief-row-action"
+              data-primary="true"
               disabled={!run}
               onClick={run}
             >
-              {artifact.actions.primary}
+              {capitalize(artifact.actions.primary)}
             </button>
           </div>
         );
@@ -404,14 +460,22 @@ function TaskSection({
   rows: readonly SessionBriefTaskRow[];
 }) {
   const live = rows.filter((row) => row.live);
+  const done = rows.length - live.length;
+  const ordered = [...live, ...rows.filter((row) => !row.live)];
   return (
-    <div className="lens-session-brief-task-section">
-      <SectionTitle label={label} count={live.length} />
+    <Fold
+      label={label}
+      count={
+        rows.length === 0
+          ? undefined
+          : `${live.length} live${done > 0 ? ` · ${done} done` : ""}`
+      }
+    >
       {rows.length === 0 ? (
         <div className="lens-session-brief-empty">Nothing running.</div>
       ) : (
         <div className="lens-session-brief-task-list">
-          {rows.map((row) => (
+          {ordered.map((row) => (
             <div
               key={row.id}
               className="lens-session-brief-task-row"
@@ -439,21 +503,25 @@ function TaskSection({
           ))}
         </div>
       )}
-    </div>
+    </Fold>
   );
 }
 
 function SessionTab({
   sections,
+  onOpenScaffold,
 }: {
   sections: readonly SessionBriefSection[];
+  onOpenScaffold: (scaffold: SessionBriefScaffold) => void;
 }) {
   const visible = sections.filter((section) =>
     section.kind === "chips"
       ? section.items.length > 0 || section.id === "tools"
       : section.kind === "skills"
         ? section.items.length > 0
-        : section.ops.length > 0 || section.granted.length > 0,
+        : section.kind === "scaffolds"
+          ? section.items.length > 0
+          : section.ops.length > 0 || section.granted.length > 0,
   );
   if (visible.length === 0) {
     return (
@@ -465,17 +533,26 @@ function SessionTab({
   return (
     <div className="lens-session-brief-panel">
       {visible.map((section) => (
-        <SessionSectionView key={sectionId(section)} section={section} />
+        <SessionSectionView
+          key={sectionId(section)}
+          section={section}
+          onOpenScaffold={onOpenScaffold}
+        />
       ))}
     </div>
   );
 }
 
-function SessionSectionView({ section }: { section: SessionBriefSection }) {
+function SessionSectionView({
+  section,
+  onOpenScaffold,
+}: {
+  section: SessionBriefSection;
+  onOpenScaffold: (scaffold: SessionBriefScaffold) => void;
+}) {
   if (section.kind === "chips") {
     return (
-      <div className="lens-session-brief-section">
-        <SectionTitle label={section.label} count={section.items.length} />
+      <Fold label={section.label} count={section.items.length}>
         {section.items.length === 0 ? (
           <div className="lens-session-brief-empty">No tools reported.</div>
         ) : (
@@ -491,16 +568,12 @@ function SessionSectionView({ section }: { section: SessionBriefSection }) {
             ))}
           </div>
         )}
-      </div>
+      </Fold>
     );
   }
   if (section.kind === "skills") {
     return (
-      <div className="lens-session-brief-section">
-        <SectionTitle
-          label={section.label ?? "Skills"}
-          count={section.items.length}
-        />
+      <Fold label={section.label ?? "Skills"} count={section.items.length}>
         <div className="lens-session-brief-skill-list">
           {section.items.map((item) => (
             <div key={item.path} className="lens-session-brief-skill-row">
@@ -524,23 +597,171 @@ function SessionSectionView({ section }: { section: SessionBriefSection }) {
             </div>
           ))}
         </div>
-      </div>
+      </Fold>
+    );
+  }
+  if (section.kind === "scaffolds") {
+    return (
+      <Fold label={section.label ?? "Scaffolds"} count={section.items.length}>
+        <div className="lens-session-brief-chip-list">
+          {section.items.map((item) => (
+            <button
+              key={item.key}
+              type="button"
+              className="lens-session-brief-chip"
+              data-on={item.on === false ? "false" : "true"}
+              data-scaffold={item.key}
+              onClick={() => onOpenScaffold(item)}
+            >
+              {item.key}
+            </button>
+          ))}
+        </div>
+        <div className="lens-session-brief-note">
+          Click a scaffold for its running config, tools, and context size.
+        </div>
+      </Fold>
     );
   }
   return (
-    <div className="lens-session-brief-section">
-      <SectionTitle label={section.label ?? "System control"} />
+    <Fold
+      label={section.label ?? "System control"}
+      count={section.ops.length ? `${section.ops.length} ops` : undefined}
+    >
       <div className="lens-session-brief-chip-list">
-        {[...section.ops, ...section.granted].map((item) => (
-          <span key={item} className="lens-session-brief-chip">
+        {section.ops.map((item) => (
+          <span key={item} className="lens-session-brief-chip" data-on="true">
             {item}
           </span>
         ))}
       </div>
+      {section.granted.length > 0 ? (
+        <div className="lens-session-brief-note">
+          granted: {section.granted.join(" · ")}
+        </div>
+      ) : null}
       {section.activeRequest ? (
         <div className="lens-session-brief-request">
           <strong>{section.activeRequest.label}</strong>
           <span>{section.activeRequest.detail}</span>
+        </div>
+      ) : null}
+    </Fold>
+  );
+}
+
+/** Per-scaffold drill-in page (wire design C). */
+function ScaffoldDrillIn({
+  scaffold,
+  onBack,
+}: {
+  scaffold: SessionBriefScaffold;
+  onBack: () => void;
+}) {
+  const ctx = scaffold.context;
+  const pct =
+    ctx && ctx.limit > 0 ? Math.min(100, (ctx.used / ctx.limit) * 100) : 0;
+  return (
+    <div
+      className="lens-session-brief-panel lens-session-brief-scaffold"
+      data-testid="session-brief-scaffold"
+    >
+      <button
+        type="button"
+        className="lens-session-brief-back"
+        onClick={onBack}
+      >
+        <span aria-hidden="true">←</span>
+        Session
+      </button>
+      <div className="lens-session-brief-detail-card">
+        <div className="lens-session-brief-card-head">
+          <strong>{scaffold.key}</strong>
+          <span>{scaffold.tag}</span>
+        </div>
+        {scaffold.about ? (
+          <div className="lens-session-brief-detail-row">
+            <span>About</span>
+            <span>
+              {scaffold.about.text}
+              {scaffold.about.source ? (
+                <code className="lens-session-brief-source">
+                  {scaffold.about.source}
+                </code>
+              ) : null}
+              {scaffold.about.view ? (
+                <InlineAction
+                  action={{ label: "View", run: scaffold.about.view }}
+                />
+              ) : null}
+            </span>
+          </div>
+        ) : null}
+        <DetailRows rows={scaffold.config} />
+      </div>
+      {ctx ? (
+        <div
+          className="lens-session-brief-detail-card"
+          data-tone={pct >= 80 ? "warn" : "normal"}
+        >
+          <div className="lens-session-brief-card-head">
+            <strong>Context</strong>
+            <span>{ctx.note ?? "token_usage() · live"}</span>
+          </div>
+          <div className="lens-session-brief-meter">
+            <div className="lens-session-brief-meter-copy">
+              <code>
+                {formatTokens(ctx.used)} / {formatTokens(ctx.limit)} ·{" "}
+                {Math.round(pct)}%
+              </code>
+            </div>
+            <div className="lens-session-brief-meter-track" aria-hidden="true">
+              <span style={{ width: `${pct}%` }} />
+            </div>
+          </div>
+          <div className="lens-session-brief-note">
+            limit {formatTokens(ctx.limit)} · warns at 80%
+          </div>
+        </div>
+      ) : null}
+      <div className="lens-session-brief-detail-card">
+        <div className="lens-session-brief-card-head">
+          <strong>Tools</strong>
+          <span>{scaffold.tools.length}</span>
+        </div>
+        {scaffold.tools.length === 0 ? (
+          <div className="lens-session-brief-empty">No tools reported.</div>
+        ) : (
+          scaffold.tools.map((tool) => (
+            <div key={tool.name} className="lens-session-brief-detail-row">
+              <span>
+                <code>{tool.name}</code>
+              </span>
+              <span>
+                {tool.description}
+                <code className="lens-session-brief-source">
+                  {[
+                    tool.uses != null ? `${tool.uses}×` : null,
+                    tool.source,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </code>
+                {tool.view ? (
+                  <InlineAction action={{ label: "View", run: tool.view }} />
+                ) : null}
+              </span>
+            </div>
+          ))
+        )}
+      </div>
+      {scaffold.liveState && scaffold.liveState.length > 0 ? (
+        <div className="lens-session-brief-detail-card">
+          <div className="lens-session-brief-card-head">
+            <strong>Live state</strong>
+            <span>current</span>
+          </div>
+          <DetailRows rows={scaffold.liveState} />
         </div>
       ) : null}
     </div>
@@ -567,17 +788,7 @@ function DetailCardView({ card }: { card: SessionBriefDetailCard }) {
   return (
     <div className="lens-session-brief-detail-card" data-tone={card.tone ?? "normal"}>
       <SectionTitle label={card.title} />
-      <div className="lens-session-brief-detail-rows">
-        {card.rows.map((row) => (
-          <div key={row.label} className="lens-session-brief-detail-row">
-            <span>{row.label}</span>
-            <span>
-              <Value value={row.value} mono={row.mono} />
-              {row.action ? <InlineAction action={row.action} /> : null}
-            </span>
-          </div>
-        ))}
-      </div>
+      <DetailRows rows={card.rows} />
       {card.actions?.length ? (
         <div className="lens-session-brief-detail-actions">
           {card.actions.map((action) => (
@@ -586,6 +797,47 @@ function DetailCardView({ card }: { card: SessionBriefDetailCard }) {
         </div>
       ) : null}
     </div>
+  );
+}
+
+function DetailRows({ rows }: { rows: readonly SessionBriefDetailRow[] }) {
+  return (
+    <div className="lens-session-brief-detail-rows">
+      {rows.map((row) => (
+        <div key={row.label} className="lens-session-brief-detail-row">
+          <span>{row.label}</span>
+          <span>
+            <Value value={row.value} mono={row.mono} />
+            {row.action ? <InlineAction action={row.action} /> : null}
+          </span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function Fold({
+  label,
+  count,
+  children,
+}: {
+  label: string;
+  count?: number | string;
+  children: ReactNode;
+}) {
+  return (
+    <details className="lens-session-brief-fold" open>
+      <summary>
+        <span className="lens-session-brief-fold-chev" aria-hidden="true">
+          ▶
+        </span>
+        <span>{label}</span>
+        {count != null && count !== "" ? (
+          <span className="lens-session-brief-fold-count">{count}</span>
+        ) : null}
+      </summary>
+      <div className="lens-session-brief-fold-body">{children}</div>
+    </details>
   );
 }
 
@@ -672,7 +924,12 @@ function Value({
 function sectionId(section: SessionBriefSection): string {
   if (section.kind === "system-control") return section.id ?? "system-control";
   if (section.kind === "skills") return section.id ?? "skills";
+  if (section.kind === "scaffolds") return section.id ?? "scaffolds";
   return section.id;
+}
+
+function capitalize(value: string): string {
+  return value.length > 0 ? value[0]!.toUpperCase() + value.slice(1) : value;
 }
 
 function formatTokens(value: number): string {

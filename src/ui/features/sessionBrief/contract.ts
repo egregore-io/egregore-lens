@@ -27,15 +27,18 @@ export type SessionBriefContract = {
     worktree?: string;
     provenance: { id: "egregore" | string; logo: SessionBriefLogo; title: string };
   };
+  /** Context numbers are OPTIONAL: a lane that cannot read real usage from
+   * its harness reports nothing and the strip says so — it must never invent
+   * plausible numbers (the stub-pool approach is wire-harness only). */
   context: {
-    used: number;
-    max: number;
-    total: number;
+    used?: number;
+    max?: number;
+    total?: number;
     compact?: () => Promise<void> | void;
   };
   drilldown: {
     harnessLink?: { label: string; open(): void };
-    live?: { label: string; startedAt: number };
+    live?: { label: string; startedAt?: number };
     latest: readonly SessionBriefArtifact[];
     history: AsyncSource<readonly SessionBriefArtifactGroup[]>;
     search: (query: string) => Promise<readonly SessionBriefArtifact[]>;
@@ -79,6 +82,8 @@ export type SessionBriefArtifact = {
     open?: () => void;
     diff?: () => void;
     view?: () => void;
+    /** Reveal in the file explorer — rendered as a secondary action. */
+    reveal?: () => void;
   };
 };
 
@@ -114,7 +119,36 @@ export type SessionBriefSection =
         goTo(): void;
         setActive(on: boolean): Promise<void> | void;
       }[];
+    }
+  | {
+      kind: "scaffolds";
+      id?: string;
+      label?: string;
+      items: readonly SessionBriefScaffold[];
     };
+
+/** One scaffold's drill-in page (wire design C, Earl 2026-07-05): running
+ * config, live context size (token_usage()/get_token_limit(), warn at 80%),
+ * tools WITH their descriptions + where each description is stored
+ * (desc_path file → decorator → docstring), and current live state. */
+export type SessionBriefScaffold = {
+  key: string;
+  /** e.g. "file_manager · enabled · mount: system" */
+  tag: string;
+  on?: boolean;
+  about?: { text: string; source?: string; view?: () => void };
+  config: readonly SessionBriefDetailRow[];
+  context?: { used: number; limit: number; note?: string };
+  tools: readonly {
+    name: string;
+    description: string;
+    /** Where the description lives: "ops/….md" | "decorator" | "code (docstring)" */
+    source?: string;
+    uses?: number;
+    view?: () => void;
+  }[];
+  liveState?: readonly SessionBriefDetailRow[];
+};
 
 export type SessionBriefDetailCard = {
   id: string;

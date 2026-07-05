@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AppHeader } from "./AppHeader";
 import { useCommandPaletteHotkey } from "./useCommandPaletteHotkey";
 import { useRailShellHotkey } from "./useRailShellHotkey";
+import { useKernelBriefInspect } from "./useKernelBriefInspect";
 import {
   LayoutMaxProvider,
   LayoutStoreProvider,
@@ -158,6 +159,7 @@ function WorkbenchShellFrame({
   // inside both the layout and window providers.
   useCommandPaletteHotkey();
   useRailShellHotkey();
+  useKernelBriefInspect();
   useWorkbenchViewActivationEvents();
   usePaneActivationEvents();
   useFleetChatWindowRequests(setFloatingChatTarget);

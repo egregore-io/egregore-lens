@@ -36,6 +36,8 @@ import {
   SettingsNavPane,
   SettingsPane,
 } from "@/ui/features/app-pages";
+import { EgregoreBriefSurface } from "@/ui/features/sessionBrief";
+import { Info } from "lucide-react";
 import { FileManagerSurface } from "./file_manager/FileManagerSurface";
 import { InternalNotesSurface } from "./internal_notes/InternalNotesSurface";
 import { ShellSurface } from "./shell/ShellSurface";
@@ -153,6 +155,17 @@ registerPaneContribution({
   },
   detachable: true,
   Render: ContextExplorerSurface,
+});
+
+// Kernel session brief — the ⓘ inspector surface for plain chat sessions.
+// Opened into the RIGHT rail as a "page" surface (params.contributionId) by
+// the lens:session-inspect claimer; the modal is only the dead-end fallback.
+registerPaneContribution({
+  id: "session_brief",
+  kind: "native",
+  title: "Brief",
+  Icon: Info,
+  Render: EgregoreBriefSurface,
 });
 
 registerPaneContribution({

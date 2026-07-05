@@ -49,14 +49,19 @@ describe("SessionBrief", () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: /gpt-5-codex/ }));
-    fireEvent.click(screen.getByRole("button", { name: "gpt-5.1" }));
+    // The model switcher is the DropdownMenu primitive now — open with a real
+    // pointer gesture, then pick from the portaled menu.
+    fireEvent.pointerDown(screen.getByRole("button", { name: /gpt-5-codex/ }), {
+      pointerType: "mouse",
+      button: 0,
+    });
+    fireEvent.click(await screen.findByRole("menuitem", { name: "gpt-5.1" }));
     expect(onSwitch).toHaveBeenCalledWith("gpt-5.1");
 
     fireEvent.click(screen.getByRole("button", { name: "Compact" }));
     expect(compact).toHaveBeenCalled();
 
-    fireEvent.click(screen.getByRole("button", { name: "diff" }));
+    fireEvent.click(screen.getByRole("button", { name: "Diff" }));
     expect(openArtifact).toHaveBeenCalled();
 
     fireEvent.change(screen.getByPlaceholderText(/Search/), {

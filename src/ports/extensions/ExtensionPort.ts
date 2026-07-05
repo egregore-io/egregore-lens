@@ -124,7 +124,7 @@ export type ExtensionSurfaceContribution = {
    * it like a native chat: NO back-to-chat rail exit, since you're already in
    * a conversation. The plugin owns this declaration; the host reads it.
    */
-  presentation?: "chat" | "view";
+  presentation?: "chat" | "view" | "inspector";
   Render: ComponentType<ExtensionSurfaceRenderProps>;
 };
 

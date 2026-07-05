@@ -132,7 +132,7 @@ describe("activate", () => {
     const { ctx, bound } = fakeCtx();
     plugin.activate(ctx);
     expect([...bound.surfaces.keys()].sort()).toEqual(
-      ["nexus", "nexus-conversation", "nexus-pane", "nexus-side-chat"].sort(),
+      ["nexus", "nexus-agent-brief", "nexus-conversation", "nexus-pane", "nexus-side-chat"].sort(),
     );
     expect([...bound.rail.keys()]).toEqual(["nexus-section"]);
     expect([...bound.commands.keys()]).toEqual(["open-dashboard"]);

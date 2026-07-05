@@ -101,6 +101,15 @@ export function TiledRegion({
               }
             : undefined
         }
+        onFloat={() => {
+          const placement = buildWindowPlacementContract({
+            requested: "overlay",
+            detachable: surface.detachable ?? false,
+            regionId: renderContext.regionId as Exclude<RegionId, "left">,
+            title: surface.title,
+          });
+          applyWindowPlacement(placement, surface.id, port);
+        }}
         // Splitting inside an exclusively-claimed region would break the
         // claim; the affordance disappears with it.
         onSplit={

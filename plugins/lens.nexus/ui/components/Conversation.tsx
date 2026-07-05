@@ -378,6 +378,35 @@ export function makeSideChat(ui: NexusUi) {
   };
 }
 
+/** The ⓘ surface: an agent's session brief as a standalone right-rail
+ * inspector (presentation:"inspector" — no named tab; the header ⓘ chip
+ * represents + highlights it). Retargets live via the params broadcast. */
+export function makeAgentBriefSurface(ui: NexusUi) {
+  return function AgentBriefSurface(props: SurfaceRenderProps) {
+    const [override, setOverride] = useState<SurfaceRenderProps["params"] | null>(
+      null,
+    );
+    const params = override ?? props.params;
+    const target = typeof params.target === "string" ? params.target : "";
+    useEffect(() => {
+      const onParams = (event: Event) => {
+        if (event instanceof CustomEvent && event.detail) {
+          setOverride(event.detail as SurfaceRenderProps["params"]);
+        }
+      };
+      window.addEventListener("lens:nexus-agent-brief-params", onParams);
+      return () =>
+        window.removeEventListener("lens:nexus-agent-brief-params", onParams);
+    }, []);
+    if (!target) return null;
+    return (
+      <div className="nx-side" data-testid="nexus-agent-brief-surface">
+        <AgentBrief ui={ui} name={target} />
+      </div>
+    );
+  };
+}
+
 function errorMessage(error: unknown): string {
   if (error instanceof Error) return error.message;
   if (typeof error === "string") return error;

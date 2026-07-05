@@ -45,11 +45,21 @@
         "slot": "right",
         "chrome": "inspector",
         "listed": false,
-        "regionClaim": "exclusive",
         "restorableParams": [
           "mode",
           "target",
           "me"
+        ]
+      },
+      {
+        "id": "nexus-agent-brief",
+        "label": "Agent",
+        "slot": "right",
+        "chrome": "inspector",
+        "presentation": "inspector",
+        "listed": false,
+        "restorableParams": [
+          "target"
         ]
       }
     ],

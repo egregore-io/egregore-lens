@@ -249,7 +249,7 @@ function HarnessStatusView({
               type="button"
               className="nx-admin-row nx-admin-agent"
               key={member.agentId}
-              onClick={() => ui.openSideChat("session", member.name)}
+              onClick={() => ui.openAgentBrief(member.name)}
             >
               <span className="nx-agent-av">
                 <Identicon name={member.name} />

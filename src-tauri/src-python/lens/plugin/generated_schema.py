@@ -18,7 +18,7 @@ KNOWN_CAPABILITIES: frozenset[str] = frozenset(("storage", "events:session", "ev
 PLUGIN_SLOTS = ("main", "left", "right", "bottom")
 PLUGIN_CHROMES = ("main", "inspector", "rail")
 SURFACE_HEADER_INSETS = ("offset", "under")
-SURFACE_PRESENTATIONS = ("chat", "view")
+SURFACE_PRESENTATIONS = ("chat", "view", "inspector")
 REGION_CLAIMS = ("shared", "exclusive")
 SIDECAR_RESTART_POLICIES = ("backoff", "never")
 
@@ -245,7 +245,7 @@ class SurfaceContribution(_Model):
     header_inset: Literal["offset", "under"] | None = Field(
         default=None, alias="headerInset"
     )
-    presentation: Literal["chat", "view"] | None = None
+    presentation: Literal["chat", "view", "inspector"] | None = None
     region_claim: Literal["shared", "exclusive"] | None = Field(
         default=None, alias="regionClaim"
     )

@@ -10,7 +10,7 @@ import {
 } from "./channelMessage";
 import { makeChannelIntroTurn, NEXUS_CHANNEL_INTRO_KIND } from "./channelIntro";
 import { makeNexusSignalTurn, NEXUS_SIGNAL_KIND } from "./signalTile";
-import { makeConversation, makeSideChat } from "./components/Conversation";
+import { makeAgentBriefSurface, makeConversation, makeSideChat } from "./components/Conversation";
 import { makeDashboard } from "./components/Dashboard";
 import { makeNexusPane } from "./components/NexusPane";
 import { makeRailSection } from "./components/RailSection";
@@ -66,9 +66,9 @@ const plugin: LensPlugin = {
       const lane = ui.activeLane();
       if (!lane || (lane.mode !== "session" && lane.mode !== "dm")) return;
       event.preventDefault();
-      // view:"brief" rides the surface params, so the brief shows whether
-      // the side chat is already mounted (params broadcast) or opens fresh.
-      ui.openSideChat(lane.mode, lane.target, undefined, "brief");
+      // ⓘ = the session brief (Earl 2026-07-05): a dedicated inspector
+      // surface in the right rail, not a view of the side chat.
+      ui.openAgentBrief(lane.target);
     };
     window.addEventListener("lens:session-inspect", onSessionInspect);
     unlistenOpenLane = () => {
@@ -78,6 +78,7 @@ const plugin: LensPlugin = {
     ctx.surfaces.bind("nexus", makeDashboard(ui));
     ctx.surfaces.bind("nexus-conversation", makeConversation(ui));
     ctx.surfaces.bind("nexus-side-chat", makeSideChat(ui));
+    ctx.surfaces.bind("nexus-agent-brief", makeAgentBriefSurface(ui));
     ctx.surfaces.bind("nexus-pane", makeNexusPane(ui));
     ctx.rail.bind("nexus-section", makeRailSection(ui));
     ctx.commands.bind("open-dashboard", () => ctx.nav.openSurface("nexus"));

@@ -83,7 +83,21 @@ export function AppHeader() {
   const sideIsMaximized = layout.state.maximized?.regionId === "right";
   // setSlotOpen drives the tiled region and keeps the legacy boolean mirror
   // in sync (and consults the active view's slot locks).
-  const onToggleSide = () => setSlotOpen("right", !sideOpen);
+  const onToggleSide = () => {
+    // Opening the rail lands ON the session brief, not Explorer (Earl
+    // 2026-07-05): give the owning extension the cancelable inspect gesture
+    // first — claimed, it opens its brief into the rail. Unclaimed (no agent
+    // lane / no brief provider yet), fall back to the plain region toggle,
+    // NOT the details modal.
+    if (!sideOpen) {
+      const event = new CustomEvent("lens:session-inspect", {
+        cancelable: true,
+      });
+      window.dispatchEvent(event);
+      if (event.defaultPrevented) return;
+    }
+    setSlotOpen("right", !sideOpen);
+  };
   const onToggleSideMaximized = () => {
     if (layout.state.maximized) layout.restoreMaximizedSurface();
     else if (rightRegion.activeSurfaceId)
@@ -190,16 +204,26 @@ export function AppHeader() {
   // no add-pane "+", no sibling tabs to imply a stack.
   const rightHeldExclusive =
     headerContract.sideStrip.kind === "exclusive-chrome";
-  const rightPaneSurfaces = rightHeldExclusive
+  // presentation:"inspector" surfaces (the session/agent brief) have NO
+  // named tab — the ⓘ chip represents them (named tabs are for DM side
+  // chats; Earl 2026-07-05).
+  const inspectorSurface = rightSurfaces.find(
+    (surface) => surface.presentation === "inspector",
+  );
+  const inspectorActive =
+    inspectorSurface != null &&
+    rightRegion.activeSurfaceId === inspectorSurface.id;
+  const rightPaneSurfaces = (rightHeldExclusive
     ? rightSurfaces.filter(
         (surface) =>
           headerContract.sideStrip.kind === "exclusive-chrome" &&
           surface.id === headerContract.sideStrip.surfaceId,
       )
-    : rightSurfaces;
+    : rightSurfaces
+  ).filter((surface) => surface.presentation !== "inspector");
   const rightPaneTabs =
     headerContract.sideStrip.kind !== "suppressed" &&
-    rightPaneSurfaces.length > 0 ? (
+    (rightPaneSurfaces.length > 0 || inspectorSurface != null) ? (
       <HeaderEditorTabs
         activeId={
           headerContract.sideStrip.kind === "tabs"
@@ -216,7 +240,14 @@ export function AppHeader() {
           })
         }
         onClosePane={(pane) => layout.closeSurface(pane.surfaceId ?? pane.id)}
-        onOpenSession={inspectSession}
+        onOpenSession={() => {
+          if (inspectorSurface) {
+            layout.focusSurface(inspectorSurface.id);
+            return;
+          }
+          inspectSession();
+        }}
+        sessionActive={inspectorActive}
         onSelect={(id) => {
           // Re-clicking the ALREADY-ACTIVE tab of an extension pane is an
           // INSPECT gesture (the side-panel tab chip drills into the pane's
@@ -501,6 +532,7 @@ function HeaderEditorTabs({
   onOpenSession,
   onSelect,
   panes,
+  sessionActive = false,
 }: {
   activeId: string | null;
   /** The region is held by an exclusive surface: window chrome, not tabs. */
@@ -510,16 +542,19 @@ function HeaderEditorTabs({
   onOpenSession: () => void;
   onSelect: (id: string) => void;
   panes: WorkbenchPane[];
+  /** The ⓘ chip IS the session-brief tab: highlighted while the inspector
+   *  surface is the region's active display. */
+  sessionActive?: boolean;
 }) {
   return (
     <div className="lens-header-side-tabs" role={exclusive ? undefined : "tablist"}>
       <Button
-        aria-selected={exclusive ? undefined : "false"}
+        aria-selected={exclusive ? undefined : sessionActive}
         aria-label="Session"
         onClick={onOpenSession}
         role={exclusive ? undefined : "tab"}
-        title="Session"
-        variant="ghost"
+        title="Session brief"
+        variant={sessionActive ? "primary" : "ghost"}
       >
         <span className="lens-header-pane-tab-label">
           <Info aria-hidden="true" className="lens-shell-glyph-sm u-shrink-0" />

@@ -104,7 +104,7 @@ export type SurfaceInstance = {
   /** Chrome presentation, threaded from the surface contribution. "chat" =
    * a primary chat projection: the rail suppresses its "Back to chat" exit
    * (you're already in a conversation). Default/absent = a distinct view. */
-  presentation?: "chat" | "view";
+  presentation?: "chat" | "view" | "inspector";
   /** Whether this surface may open in a detached OS window (gate-checked). */
   detachable?: boolean;
 };
@@ -236,7 +236,7 @@ export type SurfaceOpenInput = {
   ownsHeader?: boolean;
   /** Chrome presentation from the contribution. "chat" = a primary chat
    * projection; the rail suppresses its "Back to chat" exit. */
-  presentation?: "chat" | "view";
+  presentation?: "chat" | "view" | "inspector";
   /** Whether this surface may open in a detached OS window (gate-checked). */
   detachable?: boolean;
   /** Navigation-door provenance for main-region writes. Derived by the

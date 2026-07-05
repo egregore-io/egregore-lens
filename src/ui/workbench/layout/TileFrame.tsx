@@ -13,6 +13,7 @@ import {
   Minimize2,
   Rows2,
   X,
+  PictureInPicture2,
 } from "lucide-react";
 import type { RegionChromeContract } from "@/ui/workbench/contracts";
 import type { RegionId, SurfaceInstance, TileDirection } from "@/ui/workbench/protocol";
@@ -30,6 +31,7 @@ export function TileFrame({
   onFocus,
   onClose,
   onDetach,
+  onFloat,
   onSplit,
   onMaximize,
   onRestore,
@@ -44,6 +46,7 @@ export function TileFrame({
   onClose: () => void;
   /** Detach to a real OS window. Rendered only when provided (i.e. surface.detachable). */
   onDetach?: () => void;
+  onFloat?: () => void;
   /** Float as an in-window overlay. Always available for non-locked surfaces. */
   /** Omitted when splitting would violate the surface's region claim. */
   onSplit?: (direction: TileDirection) => void;
@@ -113,6 +116,14 @@ export function TileFrame({
                 title="Maximize surface"
                 dataTestId="tile-maximize"
                 onClick={onMaximize}
+              />
+            ) : null}
+            {onFloat && canClose ? (
+              <ChromeActionButton
+                icon={PictureInPicture2}
+                label={`Float ${surface.title}`}
+                title="Float surface"
+                onClick={onFloat}
               />
             ) : null}
             {onDetach ? (

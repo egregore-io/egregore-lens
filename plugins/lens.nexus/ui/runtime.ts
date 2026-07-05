@@ -260,6 +260,19 @@ export class NexusUi {
     );
   }
 
+  /** Open an agent's SESSION BRIEF in the right rail. The brief surface has
+   * presentation:"inspector" — the header strip shows it under the ⓘ chip
+   * (highlighted while active), never as a named tab. Named side-chat tabs
+   * are for DMs (Earl 2026-07-05). */
+  openAgentBrief(target: string | undefined): void {
+    if (!target) return;
+    this.ctx.nav.openSurface("nexus-agent-brief", { target }, { title: target });
+    // Retarget an already-open brief (kernel dedupes by surface identity).
+    window.dispatchEvent(
+      new CustomEvent("lens:nexus-agent-brief-params", { detail: { target } }),
+    );
+  }
+
   /** Sync cache lookup for a bus message; a miss kicks off the async fetch
    * so the conversation's 2s live-follow tick picks it up next rebuild. */
   resolvedMessage(id: string): NexusResolvedMessage | null {

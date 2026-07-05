@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 /**
- * TileFrame wiring — Detach opens a native window sized to the surface.
- * The Float affordance is GONE (Earl 2026-07-05: floats replaced by detached
- * windows that retain the surface's w x h).
+ * TileFrame wiring — Detach opens a native window sized to the surface;
+ * Float keeps the in-window overlay (Earl 2026-07-05: both coexist — detach
+ * retains the surface's w x h, float stays for quick in-window cases).
  */
 
 import { describe, it, expect, vi } from "vitest";
@@ -21,9 +21,10 @@ function makeSurface(overrides: Partial<SurfaceInstance> = {}): SurfaceInstance 
   } as SurfaceInstance;
 }
 
-describe("TileFrame wiring: Detach→window, no Float affordance", () => {
-  it("Detach button is shown and calls onDetach; Float button no longer exists", () => {
+describe("TileFrame wiring: Detach→window, Float→overlay", () => {
+  it("Detach and Float buttons are both shown and call their handlers", () => {
     const onDetach = vi.fn();
+    const onFloat = vi.fn();
     const surface = makeSurface({ title: "Chat" });
 
     const { getByLabelText, queryByLabelText } = render(
@@ -34,6 +35,7 @@ describe("TileFrame wiring: Detach→window, no Float affordance", () => {
         onFocus={() => {}}
         onClose={() => {}}
         onDetach={onDetach}
+        onFloat={onFloat}
       >
         <div />
       </TileFrame>,
@@ -43,9 +45,10 @@ describe("TileFrame wiring: Detach→window, no Float affordance", () => {
     fireEvent.click(detachBtn);
     expect(onDetach).toHaveBeenCalledOnce();
 
-    // The Float affordance is dropped — detached windows replaced overlays.
-    expect(queryByLabelText(/Float Chat/i)).toBeNull();
-    // Old "Open in new window" affordance must also stay gone
+    fireEvent.click(getByLabelText(/Float Chat/));
+    expect(onFloat).toHaveBeenCalledOnce();
+
+    // Old "Open in new window" affordance must stay gone
     expect(queryByLabelText(/Open .* in new window/i)).toBeNull();
   });
 
@@ -65,6 +68,5 @@ describe("TileFrame wiring: Detach→window, no Float affordance", () => {
     );
 
     expect(queryByLabelText(/Detach Notes to a window/i)).toBeNull();
-    expect(queryByLabelText(/Float Notes/i)).toBeNull();
   });
 });

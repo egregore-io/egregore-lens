@@ -780,63 +780,37 @@
   flex-direction: column;
   padding: 2px 6px 4px;
 }
-/* Match the OFFICIAL rail type: section headers are 14px/600 sentence case
-   (not an uppercase eyebrow), so nexus reads native. */
+/* Spine-panel idiom (Earl 2026-07-05): section labels are the rail's
+   micro-caps eyebrow (matches .lens-rail-panel-section) — the ⬡ spine icon
+   already says "Nexus", so headers stay quiet. */
 .nx-rail-glabel {
-  padding: 7px 10px 3px 12px;
-  font-size: 14px;
+  flex: 0 0 auto;
+  padding: 10px 10px 3px 12px;
+  font-size: 10.5px;
   font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
   line-height: 1.25;
-  color: var(--lens-text-secondary);
+  color: var(--lens-text-muted);
   display: flex;
   align-items: center;
   gap: 6px;
 }
 .nx-rail-glabel .nx-count {
-  font-size: 13px;
+  font-size: 10.5px;
   font-weight: 400;
   color: var(--lens-text-muted);
 }
 .nx-rail-sublabel {
-  font-size: 13px;
+  font-size: 12px;
   font-weight: 500;
+  text-transform: none;
+  letter-spacing: 0;
   color: var(--lens-text-muted);
   padding-top: 5px;
 }
 .nx-rail-sublabel .nx-count {
   margin-left: auto;
-}
-/* Foldable section header — chevron rotates, whole label toggles. */
-.nx-rail-fold {
-  flex: 0 0 auto;
-  padding-right: 8px;
-}
-.nx-fold-btn {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  border: 0;
-  background: none;
-  color: inherit;
-  font: inherit;
-  letter-spacing: inherit;
-  text-transform: inherit;
-  cursor: pointer;
-  padding: 0;
-}
-.nx-fold-btn:hover {
-  color: var(--lens-text-secondary);
-}
-.nx-fold-chevron {
-  width: 12px;
-  height: 12px;
-  flex: 0 0 auto;
-  transition: transform 0.15s ease;
-}
-.nx-rail-fold[data-open="true"] .nx-fold-chevron {
-  transform: rotate(90deg);
 }
 .nx-fold-label {
   white-space: nowrap;
@@ -849,8 +823,9 @@
   gap: 2px;
   margin-left: auto;
 }
-/* Each open section sizes to its content but can shrink + scroll when the
-   region is tight — no forced 50/50, no fade (reads natural, not cut off). */
+/* Sections split the FULL panel height (the ⬡ domain panel is theirs alone):
+   each sizes to its content, shrinks fairly when both overflow, and scrolls
+   independently — no fixed cap, no fade. */
 .nx-rail-section-body {
   flex: 0 1 auto;
   min-height: 0;
@@ -860,7 +835,6 @@
 .nx-rail-scroll {
   flex: 1 1 auto;
   min-height: 0;
-  max-height: 300px;
   overflow-y: auto;
   overflow-x: hidden;
   padding-bottom: 2px;

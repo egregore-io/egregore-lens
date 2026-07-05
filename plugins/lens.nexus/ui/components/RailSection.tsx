@@ -1,9 +1,10 @@
-// The Nexus rail section — foldable sections (Channels · Agents), themed with
-// nexus. Each open section scrolls INDEPENDENTLY (threads and agents get their
-// own scrollbar) inside the bounded region the host hands us. Channels are
-// grouped by project and searchable; each Agent row opens the agent's SESSION
-// (the operator's direct line; there are no DMs). Fold state persists per
-// section via ctx.storage.
+// The Nexus rail section — flat sections (Channels · Agents) filling the ⬡
+// domain panel of the collapsible-spine rail (Earl 2026-07-05). The spine icon
+// IS the "Nexus" grouping, so the old chevron folds are gone: both sections
+// are always open and scroll INDEPENDENTLY (threads and agents get their own
+// scrollbar), splitting the full panel height. Channels are grouped by project
+// and searchable; each Agent row opens the agent's SESSION (the operator's
+// direct line; there are no DMs).
 import {
   useEffect,
   useRef,
@@ -12,7 +13,7 @@ import {
   type MouseEventHandler,
   type ReactNode,
 } from "react";
-import { ChevronRight, Funnel } from "lucide-react";
+import { Funnel } from "lucide-react";
 import { NewChannelModal } from "./NewChannelModal";
 import { useNexusSnapshot } from "../hooks";
 import type { NexusUi } from "../runtime";
@@ -28,9 +29,7 @@ import {
 import { Identicon } from "../identicon";
 import { Presence } from "../shared";
 
-const FOLD_KEY = "rail.folds";
 const FILTER_KEY = "rail.agentFilter";
-type Folds = Record<string, boolean>;
 type ChannelMenu = { name: string; x: number; y: number } | null;
 type FilterMenu = { x: number; y: number } | null;
 type RenameState = {
@@ -53,9 +52,6 @@ export function makeRailSection(ui: NexusUi) {
       ...DEFAULT_AGENT_RAIL_FILTER,
       ...ui.ctx.storage.get<Partial<AgentRailFilter>>(FILTER_KEY, {}),
     }));
-    const [folds, setFolds] = useState<Folds>(
-      () => ui.ctx.storage.get<Folds>(FOLD_KEY, {}),
-    );
     useEffect(() => {
       if (!snapshot.status) void ui.store.refresh();
     }, []);
@@ -86,14 +82,6 @@ export function makeRailSection(ui: NexusUi) {
       };
     }, []);
 
-    const isOpen = (key: string) => folds[key] !== false; // default open
-    const toggle = (key: string) => {
-      setFolds((prev) => {
-        const next = { ...prev, [key]: prev[key] === false };
-        void ui.ctx.storage.set(FOLD_KEY, next);
-        return next;
-      });
-    };
     const updateFilter = (patch: Partial<AgentRailFilter>) => {
       setFilter((prev) => {
         const next = { ...prev, ...patch };
@@ -127,8 +115,6 @@ export function makeRailSection(ui: NexusUi) {
 
     const members = visibleMembers(snapshot.members);
     const filteredMembers = filterAndSortMembers(snapshot.members, filter);
-    const channelsOpen = isOpen("channels");
-    const agentsOpen = isOpen("agents");
     const groups = groupThreadsByProject(snapshot.threads, (name) =>
       ui.projectForThread(name),
     );
@@ -136,9 +122,8 @@ export function makeRailSection(ui: NexusUi) {
     return (
       <div className="nx-rail-block" data-testid="nexus-rail">
         <SectionHead
-          open={channelsOpen}
-          onToggle={() => toggle("channels")}
           label="Channels"
+          count={snapshot.threads.length}
           action={
             <button
               type="button"
@@ -160,8 +145,7 @@ export function makeRailSection(ui: NexusUi) {
           onClose={() => setModalOpen(false)}
           members={members}
         />
-        {channelsOpen ? (
-          <div className="nx-rail-section-body">
+        <div className="nx-rail-section-body">
             <div className="nx-rail-scroll">
               {[...groups.entries()].map(([project, threads]) => (
                 <div key={project}>
@@ -211,12 +195,9 @@ export function makeRailSection(ui: NexusUi) {
                 <div className="nx-rail-empty">No channels yet.</div>
               ) : null}
             </div>
-          </div>
-        ) : null}
+        </div>
 
         <SectionHead
-          open={agentsOpen}
-          onToggle={() => toggle("agents")}
           label="Agents"
           action={
             <>
@@ -259,8 +240,7 @@ export function makeRailSection(ui: NexusUi) {
             </>
           }
         />
-        {agentsOpen ? (
-          <div className="nx-rail-section-body">
+        <div className="nx-rail-section-body">
             <div className="nx-rail-scroll">
               {filteredMembers.map((member) => (
                 <div className="nx-sess-row" key={member.agentId}>
@@ -294,8 +274,7 @@ export function makeRailSection(ui: NexusUi) {
                 <div className="nx-rail-empty">No agents match this filter.</div>
               ) : null}
             </div>
-          </div>
-        ) : null}
+        </div>
         {channelMenu ? (
           <ChannelContextMenu
             menu={channelMenu}
@@ -646,27 +625,18 @@ function FilterOption({
 }
 
 function SectionHead({
-  open,
-  onToggle,
   label,
+  count,
   action,
 }: {
-  open: boolean;
-  onToggle: () => void;
   label: string;
+  count?: number;
   action?: ReactNode;
 }) {
   return (
-    <div className="nx-rail-glabel nx-rail-fold" data-open={open}>
-      <button
-        type="button"
-        className="nx-fold-btn"
-        aria-expanded={open}
-        onClick={onToggle}
-      >
-        <ChevronRight className="nx-fold-chevron" aria-hidden="true" />
-        <span className="nx-fold-label">{label}</span>
-      </button>
+    <div className="nx-rail-glabel">
+      <span className="nx-fold-label">{label}</span>
+      {count !== undefined ? <span className="nx-count">{count}</span> : null}
       <span className="nx-rail-glabel-actions">{action}</span>
     </div>
   );

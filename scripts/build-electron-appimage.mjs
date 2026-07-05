@@ -1,0 +1,196 @@
+import { spawn } from "node:child_process";
+import fs from "node:fs/promises";
+import path from "node:path";
+import process from "node:process";
+import { fileURLToPath } from "node:url";
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const packageJson = JSON.parse(
+  await fs.readFile(path.join(root, "package.json"), "utf8"),
+);
+
+if (process.platform !== "linux") {
+  throw new Error(`AppImage packaging requires linux; got ${process.platform}.`);
+}
+
+const appImageArch = archFor(process.arch);
+const outRoot = path.join(root, "dist-electron");
+const prealphaDir = path.join(
+  outRoot,
+  `egregore-lens-electron-prealpha-linux-${process.arch}`,
+);
+const appImageWorkRoot = path.join(outRoot, "appimage");
+const appDir = path.join(appImageWorkRoot, "AppDir");
+const payloadDir = path.join(appDir, "usr", "lib", "egregore-lens");
+const desktopPath = path.join(appDir, "egregore-lens.desktop");
+const runtimePath = path.join(appImageWorkRoot, `runtime-${appImageArch}`);
+const squashfsPath = path.join(appImageWorkRoot, "egregore-lens.squashfs");
+const outputPath = path.join(
+  outRoot,
+  `Egregore_Lens-${packageJson.version}-prealpha-linux-${appImageArch}.AppImage`,
+);
+
+const skipPrealpha =
+  process.argv.includes("--skip-prealpha") ||
+  process.env.LENS_ELECTRON_APPIMAGE_SKIP_PREALPHA === "1";
+
+if (!skipPrealpha) {
+  await run(process.platform === "win32" ? "npm.cmd" : "npm", [
+    "run",
+    "electron:prealpha",
+  ]);
+}
+
+await assertDirectory(prealphaDir, "Electron prealpha bundle");
+await prepareAppDir();
+await ensureRuntime();
+await buildAppImage();
+
+console.log(`Electron AppImage: ${path.relative(root, outputPath)}`);
+
+async function prepareAppDir() {
+  await fs.rm(appDir, { recursive: true, force: true });
+  await fs.mkdir(payloadDir, { recursive: true });
+  await fs.cp(prealphaDir, payloadDir, {
+    recursive: true,
+    dereference: true,
+    filter: shouldCopyPayloadFile,
+  });
+
+  await fs.mkdir(path.join(appDir, "usr", "bin"), { recursive: true });
+  await fs.symlink("../lib/egregore-lens/egregore-lens", path.join(appDir, "usr", "bin", "egregore-lens"));
+
+  const iconSource = path.join(root, "public", "black-sigil.png");
+  await fs.copyFile(iconSource, path.join(appDir, "egregore-lens.png"));
+  await fs.copyFile(iconSource, path.join(appDir, ".DirIcon"));
+  const iconDir = path.join(appDir, "usr", "share", "icons", "hicolor", "512x512", "apps");
+  await fs.mkdir(iconDir, { recursive: true });
+  await fs.copyFile(iconSource, path.join(iconDir, "egregore-lens.png"));
+
+  await fs.writeFile(
+    desktopPath,
+    `[Desktop Entry]
+Type=Application
+Name=Egregore Lens
+Comment=Agentic workspace suite
+Exec=egregore-lens
+Icon=egregore-lens
+Categories=Development;Utility;
+Terminal=false
+StartupWMClass=Egregore Lens
+`,
+  );
+
+  await fs.writeFile(
+    path.join(appDir, "AppRun"),
+    `#!/usr/bin/env bash
+set -euo pipefail
+
+HERE="$(cd "$(dirname "$0")" && pwd)"
+APPIMAGE_PATH="\${APPIMAGE:-\${ARGV0:-}}"
+
+if [[ -z "\${LENS_PYTHON:-}" && -z "\${VIRTUAL_ENV:-}" ]]; then
+  candidates=()
+  if [[ -n "$APPIMAGE_PATH" ]]; then
+    image_dir="$(cd "$(dirname "$APPIMAGE_PATH")" 2>/dev/null && pwd || true)"
+    if [[ -n "$image_dir" ]]; then
+      candidates+=("$image_dir/../.venv" "$image_dir/../../.venv")
+    fi
+  fi
+  candidates+=("${root}/.venv")
+  for candidate in "\${candidates[@]}"; do
+    if [[ -x "$candidate/bin/python" ]]; then
+      export VIRTUAL_ENV="$candidate"
+      break
+    fi
+  done
+fi
+
+export NODE_ENV=production
+export LENS_BUILD_FLAVOR="\${LENS_BUILD_FLAVOR:-prealpha-dev}"
+export LENS_DEV_LOGS="\${LENS_DEV_LOGS:-1}"
+export LENS_PRESERVE_LOGGING="\${LENS_PRESERVE_LOGGING:-1}"
+export PYTHONUNBUFFERED="\${PYTHONUNBUFFERED:-1}"
+export RUST_BACKTRACE="\${RUST_BACKTRACE:-1}"
+export ELECTRON_ENABLE_LOGGING="\${ELECTRON_ENABLE_LOGGING:-1}"
+export ELECTRON_ENABLE_STACK_DUMPING="\${ELECTRON_ENABLE_STACK_DUMPING:-1}"
+if [[ "\${LENS_ELECTRON_ENABLE_CHROME_SANDBOX:-}" == "1" ]]; then
+  exec "$HERE/usr/lib/egregore-lens/egregore-lens" "$@"
+fi
+exec "$HERE/usr/lib/egregore-lens/egregore-lens" --no-sandbox "$@"
+`,
+    { mode: 0o755 },
+  );
+}
+
+async function ensureRuntime() {
+  if (process.env.APPIMAGE_RUNTIME) {
+    await fs.copyFile(process.env.APPIMAGE_RUNTIME, runtimePath);
+    await fs.chmod(runtimePath, 0o755);
+    return;
+  }
+  try {
+    const stat = await fs.stat(runtimePath);
+    if (stat.isFile() && stat.size > 0) return;
+  } catch {
+    // download below
+  }
+  await fs.mkdir(appImageWorkRoot, { recursive: true });
+  const runtimeUrl =
+    `https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-${appImageArch}`;
+  await run("curl", ["-L", "--fail", "-o", runtimePath, runtimeUrl]);
+  await fs.chmod(runtimePath, 0o755);
+}
+
+async function buildAppImage() {
+  await fs.rm(squashfsPath, { force: true });
+  await run("mksquashfs", [
+    appDir,
+    squashfsPath,
+    "-root-owned",
+    "-noappend",
+    "-comp",
+    "gzip",
+  ]);
+  await fs.writeFile(outputPath, await fs.readFile(runtimePath));
+  await fs.appendFile(outputPath, await fs.readFile(squashfsPath));
+  await fs.chmod(outputPath, 0o755);
+}
+
+async function run(command, args) {
+  const child = spawn(command, args, {
+    cwd: root,
+    stdio: "inherit",
+    shell: false,
+  });
+  const code = await new Promise((resolve, reject) => {
+    child.on("error", reject);
+    child.on("exit", resolve);
+  });
+  if (code !== 0) {
+    throw new Error(`${command} ${args.join(" ")} exited with ${code}`);
+  }
+}
+
+async function assertDirectory(dir, label) {
+  try {
+    const stat = await fs.stat(dir);
+    if (stat.isDirectory()) return;
+  } catch {
+    // handled below
+  }
+  throw new Error(`${label} not found at ${path.relative(root, dir)}`);
+}
+
+function shouldCopyPayloadFile(source) {
+  const parts = path.relative(prealphaDir, source).split(path.sep);
+  if (parts.includes("__pycache__") || parts.includes(".pytest_cache")) return false;
+  if (source.endsWith(".pyc") || source.endsWith(".pyo")) return false;
+  return true;
+}
+
+function archFor(nodeArch) {
+  if (nodeArch === "x64") return "x86_64";
+  if (nodeArch === "arm64") return "aarch64";
+  throw new Error(`Unsupported AppImage architecture: ${nodeArch}`);
+}

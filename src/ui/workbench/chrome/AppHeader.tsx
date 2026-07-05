@@ -35,6 +35,7 @@ import {
 } from "@/ui/workbench/contracts";
 import {
   type WorkbenchPane,
+  paneContributionIdForPane,
   resolvePaneContribution,
   surfaceIdsInTree,
 } from "@/ui/workbench/protocol";
@@ -91,6 +92,12 @@ export function AppHeader() {
     if (!sideOpen) {
       const event = new CustomEvent("lens:session-inspect", {
         cancelable: true,
+        // Claimants must verify the ACTIVE main surface is theirs — a stale
+        // "last visited lane" claim hijacked egregore sessions to the nexus
+        // agent brief (Earl, 2026-07-05).
+        detail: {
+          mainContributionId: mainPane ? paneContributionIdForPane(mainPane) : null,
+        },
       });
       window.dispatchEvent(event);
       if (event.defaultPrevented) return;
@@ -151,7 +158,12 @@ export function AppHeader() {
   // lanes); unclaimed, the kernel brief opens there. There is NO modal and no
   // other fallback — the inspector surface is the only destination.
   const inspectSession = useCallback(() => {
-    const event = new CustomEvent("lens:session-inspect", { cancelable: true });
+    const event = new CustomEvent("lens:session-inspect", {
+      cancelable: true,
+      detail: {
+        mainContributionId: mainPane ? paneContributionIdForPane(mainPane) : null,
+      },
+    });
     window.dispatchEvent(event);
     if (event.defaultPrevented) return;
     layout.openSurface({
@@ -163,7 +175,7 @@ export function AppHeader() {
       detachable: false,
       params: { contributionId: "session_brief" },
     });
-  }, [layout]);
+  }, [layout, mainPane]);
   const {
     to: navigationTo,
     canGoBack,

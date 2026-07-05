@@ -1,9 +1,15 @@
 import { useEffect, useState } from "react";
 import type { SessionDetailsResult } from "@/ports";
 import { useSessionChromePort } from "@/stores/session/sessionChrome";
+import type { ScaffoldStateRecord } from "@/stores/ai/scaffolds";
+import type { SessionToolInfo } from "@/runtime";
+import type { AgentLaneEntry } from "@/stores/session/agentLanes";
 import type {
   SessionBriefContract,
   SessionBriefDetailCard,
+  SessionBriefScaffold,
+  SessionBriefSection,
+  SessionBriefTaskRow,
 } from "./contract";
 
 // Kernel (egregore) lane filler for the shared session brief — REAL fields
@@ -54,8 +60,7 @@ export function useEgregoreSessionDetails(sessionId: string | null | undefined):
     return () => {
       cancelled = true;
     };
-    // Fallback meta refreshes with the session id — mirroring the previous
-    // SessionDetailsModal effect binding.
+    // Fallback meta refreshes with the session id.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sessionId]);
 
@@ -74,29 +79,52 @@ export function buildEgregoreBriefContract({
   directory,
   meta,
   rawRequestCount,
+  scaffolds = [],
   sessionId,
+  tools = null,
+  lanes = [],
 }: {
   directory: string | null;
   meta: Record<string, unknown> | null;
   rawRequestCount: number | null | undefined;
+  /** Live scaffold-state records for THIS session (real data, never stubs). */
+  scaffolds?: readonly ScaffoldStateRecord[];
   sessionId: string | null | undefined;
+  /** Live tool registry via sessions.list_session_tools; null = not loaded. */
+  tools?: readonly SessionToolInfo[] | null;
+  /** Live agent lanes (main + auxiliaries) from the session.agent.lane facts. */
+  lanes?: readonly AgentLaneEntry[];
 }): SessionBriefContract {
   const currentCycle = numberFromMeta(meta, "current_cycle", "cycle");
+  // Every hero field is REAL or ABSENT — never a plausible literal. The old
+  // `?? "default"` / `?? "Lens"` / `?? "current"` fallbacks rendered fiction
+  // for fresh sessions (Earl caught it live).
+  // Session meta records the provider as "<runtime>:<model>" (e.g.
+  // "opencode-go:deepseek-v4-flash"); the model segment is the hero value and
+  // the runtime prefix lands in the Details Profile card.
+  const provider = stringFromSessionMeta(meta, "provider");
+  const providerRuntime =
+    provider && provider.includes(":") ? provider.split(":", 1)[0]! : null;
   const model =
     stringFromSessionMeta(meta, "model") ??
     stringFromSessionMeta(meta, "provider_model") ??
-    "default";
+    (provider
+      ? provider.includes(":")
+        ? provider.slice(provider.indexOf(":") + 1)
+        : provider
+      : "—");
+  // last_total_tokens is the most recent provider call's total — the closest
+  // real measure of the live context window occupancy the meta records.
   const used = numberFromMeta(
     meta,
     "context_tokens",
     "current_context_tokens",
-    "token_count",
+    "last_total_tokens",
   );
   const max = numberFromMeta(
     meta,
     "context_window",
     "max_context_tokens",
-    "token_budget",
   );
   const total = numberFromMeta(meta, "total_tokens", "cumulative_tokens");
   const requests = numberFromMeta(
@@ -114,14 +142,66 @@ export function buildEgregoreBriefContract({
         .sort(([left], [right]) => left.localeCompare(right))
         .slice(0, 18)
     : [];
+  const scaffoldItems: SessionBriefScaffold[] = scaffolds.map((record) => ({
+    key: record.scaffoldKey,
+    tag: [record.scaffoldKey, record.status, record.appspace]
+      .filter(Boolean)
+      .join(" · "),
+    on: record.status !== "error",
+    config: [
+      { label: "Status", value: record.status },
+      ...(record.appspace ? [{ label: "Appspace", value: record.appspace, mono: true }] : []),
+      ...(record.revision != null
+        ? [{ label: "Revision", value: record.revision }]
+        : []),
+      ...(record.error ? [{ label: "Error", value: record.error }] : []),
+    ],
+    // Per-scaffold tool attribution rides list_session_tools (source = the
+    // scaffold key); token_usage() isn't surfaced to the frontend yet.
+    tools: (tools ?? [])
+      .filter((tool) => tool.source === record.scaffoldKey)
+      .map((tool) => ({ name: tool.name, description: tool.description })),
+    ...(record.updatedAt != null
+      ? {
+          liveState: [
+            {
+              label: "Updated",
+              value: new Date(record.updatedAt).toLocaleTimeString(),
+            },
+          ],
+        }
+      : {}),
+  }));
+  // The session meta records the mounted scaffold KEYS even when no live
+  // state row has arrived yet — surface those as quiet (config-only) entries.
+  const liveScaffoldKeys = new Set(scaffoldItems.map((item) => item.key));
+  for (const key of stringListFromMeta(meta, "scaffolds")) {
+    if (liveScaffoldKeys.has(key)) continue;
+    scaffoldItems.push({
+      key,
+      tag: `${key} · mounted`,
+      config: [{ label: "Status", value: "mounted" }],
+      tools: (tools ?? [])
+        .filter((tool) => tool.source === key)
+        .map((tool) => ({ name: tool.name, description: tool.description })),
+    });
+  }
+  const createdAt = numberFromMeta(meta, "created_at");
   const details: SessionBriefDetailCard[] = [
     {
       id: "profile",
       title: "Profile",
+      tag: sessionId ? "egregore session" : "no session",
       rows: [
         { label: "Session", value: sessionId ?? "No active session", mono: true },
+        ...(providerRuntime
+          ? [{ label: "Provider", value: providerRuntime, mono: true }]
+          : []),
         { label: "Model", value: model, mono: true },
         { label: "Cycle", value: currentCycle ?? "—" },
+        ...(createdAt != null
+          ? [{ label: "Started", value: new Date(createdAt).toLocaleString() }]
+          : []),
         { label: "Stored at", value: directory ?? "—", mono: true },
       ],
       actions: sessionId
@@ -133,28 +213,76 @@ export function buildEgregoreBriefContract({
           ]
         : undefined,
     },
-    {
-      id: "runtime",
-      title: "Runtime",
-      rows: [
-        { label: "Provider calls", value: requests ?? 0 },
-        { label: "Raw rows", value: rawRequestCount ?? "—" },
-        {
-          label: "Raw log",
-          value:
-            stringFromSessionMeta(meta, "raw_requests_path") ??
-            stringFromSessionMeta(meta, "provider_requests_path") ??
-            "—",
-          mono: true,
-        },
-      ],
-    },
   ];
+
+  // Parameters — the agent_settings the session was minted with (the CURRENT
+  // effective AgentProfile knobs aren't surfaced by the backend yet; render
+  // only what the meta really records, nothing invented).
+  const agentSettings = recordFromMeta(meta, "agent_settings");
+  const parameterRows = Object.entries(agentSettings ?? {})
+    .filter(([key]) => key !== "auxiliaries")
+    .map(([key, value]) => ({
+      label: key,
+      value: formatSessionMetaValue(value),
+      mono: true,
+    }));
+  if (parameterRows.length > 0) {
+    details.push({
+      id: "parameters",
+      title: "Parameters",
+      tag: "agent settings",
+      rows: parameterRows,
+    });
+  }
+
+  // Auxiliaries — declared map from agent_settings.auxiliaries plus the LIVE
+  // lane rows the session.agent.lane facts reported (main lane excluded).
+  const declaredAuxiliaries = recordFromMeta(agentSettings, "auxiliaries");
+  const auxLanes = lanes.filter((lane) => !lane.isMain);
+  if (declaredAuxiliaries && Object.keys(declaredAuxiliaries).length > 0) {
+    const laneByAgent = new Map(auxLanes.map((lane) => [lane.agentId, lane]));
+    details.push({
+      id: "auxiliaries",
+      title: "Auxiliaries",
+      tag: auxLanes.length > 0 ? `${auxLanes.length} lane(s) live` : "declared",
+      rows: [
+        ...Object.entries(declaredAuxiliaries).map(([kind, ref]) => ({
+          label: kind,
+          value: formatSessionMetaValue(ref),
+          mono: true,
+        })),
+        ...auxLanes.map((lane) => ({
+          label: laneByAgent.get(lane.agentId)?.role || "lane",
+          value: `${lane.agentId} · ${lane.status}`,
+          mono: true,
+        })),
+      ],
+    });
+  }
+
+  details.push({
+    id: "runtime",
+    title: "Runtime",
+    tag: "live",
+    rows: [
+      { label: "Provider calls", value: requests ?? 0 },
+      { label: "Raw rows", value: rawRequestCount ?? "—" },
+      {
+        label: "Raw log",
+        value:
+          stringFromSessionMeta(meta, "raw_requests_path") ??
+          stringFromSessionMeta(meta, "provider_requests_path") ??
+          "—",
+        mono: true,
+      },
+    ],
+  });
 
   if (visibleMetaRows.length > 0) {
     details.push({
       id: "meta",
       title: "Metadata",
+      tag: "session meta",
       rows: visibleMetaRows.map(([key, value]) => ({
         label: key,
         value: formatSessionMetaValue(value),
@@ -163,30 +291,36 @@ export function buildEgregoreBriefContract({
     });
   }
 
+  // "running" comes ONLY from a reported running flag — a session that once
+  // recorded a cycle is not "running" forever (cycle count lives in Details).
+  const running =
+    booleanFromMeta(meta, "is_running", "running", "in_flight") === true;
   return {
     hero: {
       name: sessionTitle,
       avatar: { kind: "profile-glyph", seed: sessionTitle },
       status: {
-        state: currentCycle == null ? "idle" : "running",
-        label:
-          currentCycle == null ? "idle" : `running · cycle ${currentCycle}`,
+        state: running ? "running" : "idle",
+        label: running ? "running" : "idle",
       },
       model: { id: model },
-      project: stringFromSessionMeta(meta, "project") ?? "Lens",
+      project: stringFromSessionMeta(meta, "project") ?? undefined,
       worktree:
         stringFromSessionMeta(meta, "worktree") ??
         stringFromSessionMeta(meta, "cwd") ??
-        "current",
+        undefined,
       provenance: {
         id: "egregore",
-        logo: { kind: "text", value: "EG" },
+        logo: { kind: "image", src: "/white-sigil.svg", alt: "egregore" },
         title: "Egregore",
       },
     },
-    // Honest strip: numbers only when the session meta reports them.
+    // Honest strip: numbers only when the session meta reports them. `used`
+    // stands alone when the window max is unknown (the meter stays empty and
+    // the strip shows the raw figure).
     context: {
-      ...(used != null && max != null ? { used, max } : {}),
+      ...(used != null ? { used } : {}),
+      ...(max != null ? { max } : {}),
       ...(total != null ? { total } : {}),
     },
     drilldown: {
@@ -195,19 +329,67 @@ export function buildEgregoreBriefContract({
       search: async () => [],
     },
     tasks: {
-      subagents: [],
+      // Auxiliary lanes ARE the session's other agents — the lane facts feed
+      // is the real subagent registry projection available today.
+      subagents: auxLanes.map(laneTaskRow),
       background: [],
     },
-    session: [
-      {
-        kind: "chips",
-        id: "tools",
-        label: "Tools available",
-        items: [],
-      },
-    ],
+    session: buildSessionSections({ tools, scaffoldItems }),
     details,
   };
+}
+
+function laneTaskRow(lane: AgentLaneEntry): SessionBriefTaskRow {
+  return {
+    id: lane.agentId,
+    label: lane.agentId,
+    detail: lane.role,
+    live: lane.status === "running",
+    startedAt: lane.updatedAt,
+    open: () => {
+      // The rail owns lane navigation; the brief row is informational until a
+      // dedicated open-lane gesture lands.
+    },
+  };
+}
+
+function buildSessionSections({
+  tools,
+  scaffoldItems,
+}: {
+  tools: readonly SessionToolInfo[] | null;
+  scaffoldItems: readonly SessionBriefScaffold[];
+}): SessionBriefSection[] {
+  return [
+    {
+      kind: "chips",
+      id: "tools",
+      label: "Tools available",
+      // Every tool the live registry reports is callable right now → on.
+      items: (tools ?? []).map((tool) => ({ name: tool.name, on: true })),
+    },
+    ...(scaffoldItems.length > 0
+      ? [
+          {
+            kind: "scaffolds" as const,
+            id: "scaffolds",
+            label: "Scaffolds",
+            items: scaffoldItems,
+          },
+        ]
+      : []),
+  ];
+}
+
+function booleanFromMeta(
+  meta: Record<string, unknown> | null,
+  ...keys: string[]
+): boolean | null {
+  for (const key of keys) {
+    const value = meta?.[key];
+    if (typeof value === "boolean") return value;
+  }
+  return null;
 }
 
 function numberFromMeta(
@@ -223,6 +405,27 @@ function numberFromMeta(
     }
   }
   return null;
+}
+
+function recordFromMeta(
+  meta: Record<string, unknown> | null,
+  key: string,
+): Record<string, unknown> | null {
+  const value = meta?.[key];
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+function stringListFromMeta(
+  meta: Record<string, unknown> | null,
+  key: string,
+): string[] {
+  const value = meta?.[key];
+  if (!Array.isArray(value)) return [];
+  return value.filter(
+    (item): item is string => typeof item === "string" && item.length > 0,
+  );
 }
 
 function formatSessionMetaValue(value: unknown): string {

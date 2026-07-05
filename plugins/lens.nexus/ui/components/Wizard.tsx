@@ -4,6 +4,7 @@
 // session prompt-inject require. Name prefills from the single registered
 // human on the bus so it matches existing identity.
 import { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import type { NexusUi } from "../runtime";
 import { useNexusSnapshot } from "../hooks";
 import { HarnessBadge } from "../shared";
@@ -34,7 +35,13 @@ export function Wizard({ ui }: { ui: NexusUi }) {
     }
   };
 
-  return (
+  if (typeof document === "undefined") return null;
+
+  // Portaled to <body> (same as NewChannelModal): rendered inline, the fixed
+  // backdrop is trapped inside the main tile's stacking context (the view
+  // enter animation transforms it), so the right rail paints OVER the dialog
+  // and their text visually interleaves.
+  return createPortal(
     <div className="nx-wizard-backdrop" role="dialog" aria-label="Nexus first boot">
       <div className="nx-wizard">
         <div className="nx-wizard-step">First boot · step 1 of 1</div>
@@ -81,6 +88,7 @@ export function Wizard({ ui }: { ui: NexusUi }) {
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

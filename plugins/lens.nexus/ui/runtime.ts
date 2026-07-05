@@ -97,6 +97,21 @@ export class NexusUi {
     for (const listener of this.laneListeners) listener();
   }
 
+  /** Mount-scoped lane ownership: the conversation surface claims its lane
+   * while rendered and releases it on unmount. Without this, `lane` was
+   * write-only-forever state — stale values hijacked the ⓘ gesture and
+   * scoped the members pane to threads no longer on screen. */
+  claimLane(mode: ConversationMode, target: string): void {
+    if (this.lane?.mode === mode && this.lane.target === target) return;
+    this.setLane(mode, target);
+  }
+
+  releaseLane(mode: ConversationMode, target: string): void {
+    if (this.lane?.mode !== mode || this.lane.target !== target) return;
+    this.lane = null;
+    for (const listener of this.laneListeners) listener();
+  }
+
   openConversation(mode: ConversationMode, target: string | undefined): void {
     if (!target) return;
     this.setLane(mode, target);

@@ -36,6 +36,15 @@ export function makeConversation(ui: NexusUi) {
       detail: string;
     } | null>(null);
     const [sending, setSending] = useState(false);
+    // The active lane is live only while THIS conversation is rendered:
+    // restored surfaces claim it on mount (openConversation never ran for
+    // them), navigating away releases it. Stale lanes hijacked the ⓘ gesture
+    // and scoped the members pane to threads no longer on screen.
+    useEffect(() => {
+      if (!target) return;
+      ui.claimLane(mode, target);
+      return () => ui.releaseLane(mode, target);
+    }, [mode, target]);
     // Sessions open ON THE TRANSCRIPT in the main lane — the brief rides
     // the right rail (i chip) via openAgentSession (Earl 2026-07-05:
     // clicking an agent must never hide messages/history). Brief-in-main

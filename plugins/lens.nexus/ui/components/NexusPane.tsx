@@ -63,6 +63,13 @@ export function makeNexusPane(ui: NexusUi) {
           </span>
         </div>
         <div className="nx-member-list">
+          {members.length === 0 ? (
+            <div className="nx-member nx-member-empty">
+              {thread
+                ? "No members in this thread yet."
+                : "No one visible on the bus."}
+            </div>
+          ) : null}
           {members.map((member) => {
             const isOperator = harnessKind(member.agent) === "human";
             const row = (

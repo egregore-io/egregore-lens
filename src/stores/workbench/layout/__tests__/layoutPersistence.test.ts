@@ -206,7 +206,10 @@ test("deserialize preserves bottom dock when it contains logs", () => {
 
   assert.ok(restored);
   assert.equal(restored.regions.bottom.mode, "open");
-  assert.deepEqual(regionKinds(restored, "bottom"), ["logs", "shell"]);
+  // A surface-driven region open carries ONLY the arriving surface — the
+  // default stack (shell) is seeded solely when a user opens an empty rail
+  // by hand (Earl 2026-07-05: no more Explorer/shell tagging along).
+  assert.deepEqual(regionKinds(restored, "bottom"), ["logs"]);
 });
 
 test("deserialize backfills detachable on pre-contract snapshots, preserving explicit values", () => {

@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 /**
- * Task 6 TDD: TileFrame wiring — Detach opens a window, Float keeps overlay.
- * Uses jsdom + @testing-library/react for click interaction.
+ * TileFrame wiring — Detach opens a native window sized to the surface.
+ * The Float affordance is GONE (Earl 2026-07-05: floats replaced by detached
+ * windows that retain the surface's w x h).
  */
 
 import { describe, it, expect, vi } from "vitest";
@@ -20,10 +21,9 @@ function makeSurface(overrides: Partial<SurfaceInstance> = {}): SurfaceInstance 
   } as SurfaceInstance;
 }
 
-describe("TileFrame wiring: Detach→window, Float→overlay", () => {
-  it("Detach button is shown and calls onDetach; Float button calls onFloat; no Open-in-new-window button", () => {
+describe("TileFrame wiring: Detach→window, no Float affordance", () => {
+  it("Detach button is shown and calls onDetach; Float button no longer exists", () => {
     const onDetach = vi.fn();
-    const onFloat = vi.fn();
     const surface = makeSurface({ title: "Chat" });
 
     const { getByLabelText, queryByLabelText } = render(
@@ -34,28 +34,22 @@ describe("TileFrame wiring: Detach→window, Float→overlay", () => {
         onFocus={() => {}}
         onClose={() => {}}
         onDetach={onDetach}
-        onFloat={onFloat}
       >
         <div />
       </TileFrame>,
     );
 
-    // Detach button must exist and call onDetach
     const detachBtn = getByLabelText(/Detach Chat to a window/);
     fireEvent.click(detachBtn);
     expect(onDetach).toHaveBeenCalledOnce();
 
-    // Float button must exist and call onFloat
-    const floatBtn = getByLabelText(/Float Chat/);
-    fireEvent.click(floatBtn);
-    expect(onFloat).toHaveBeenCalledOnce();
-
-    // Old "Open in new window" affordance must be gone
+    // The Float affordance is dropped — detached windows replaced overlays.
+    expect(queryByLabelText(/Float Chat/i)).toBeNull();
+    // Old "Open in new window" affordance must also stay gone
     expect(queryByLabelText(/Open .* in new window/i)).toBeNull();
   });
 
   it("Detach button is absent when onDetach is not provided", () => {
-    const onFloat = vi.fn();
     const surface = makeSurface({ title: "Notes" });
 
     const { queryByLabelText } = render(
@@ -65,14 +59,12 @@ describe("TileFrame wiring: Detach→window, Float→overlay", () => {
         regionId="main"
         onFocus={() => {}}
         onClose={() => {}}
-        onFloat={onFloat}
       >
         <div />
       </TileFrame>,
     );
 
     expect(queryByLabelText(/Detach Notes to a window/i)).toBeNull();
-    // Float is still present
-    expect(queryByLabelText(/Float Notes/i)).not.toBeNull();
+    expect(queryByLabelText(/Float Notes/i)).toBeNull();
   });
 });

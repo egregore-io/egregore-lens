@@ -32,6 +32,19 @@ export type RenderSurface = (
   context: SurfaceRenderContext,
 ) => ReactNode;
 
+/** The surface's current on-screen size, so a detached window opens at the
+ *  same w x h the tile had. DOM-measured at click time; undefined when the
+ *  frame isn't mounted (the native window then uses its default size). */
+function measureSurfaceBounds(
+  surfaceId: string,
+): { width: number; height: number } | undefined {
+  const el = document.querySelector(
+    `[data-surface-id="${CSS.escape(surfaceId)}"]`,
+  );
+  const box = el?.getBoundingClientRect();
+  return box && box.width > 0 ? { width: box.width, height: box.height } : undefined;
+}
+
 function leafSurfaceIds(node: Extract<TileNode, { type: "leaf" }>): string[] {
   if (!node.tabSurfaceIds?.length) return [node.surfaceId];
   return [...new Set([...node.tabSurfaceIds, node.surfaceId])];
@@ -82,20 +95,12 @@ export function TiledRegion({
                   detachable: surface.detachable ?? false,
                   regionId: renderContext.regionId as Exclude<RegionId, "left">,
                   title: surface.title,
+                  bounds: measureSurfaceBounds(surface.id),
                 });
                 applyWindowPlacement(placement, surface.id, port);
               }
             : undefined
         }
-        onFloat={() => {
-          const placement = buildWindowPlacementContract({
-            requested: "overlay",
-            detachable: surface.detachable ?? false,
-            regionId: renderContext.regionId as Exclude<RegionId, "left">,
-            title: surface.title,
-          });
-          applyWindowPlacement(placement, surface.id, port);
-        }}
         // Splitting inside an exclusively-claimed region would break the
         // claim; the affordance disappears with it.
         onSplit={

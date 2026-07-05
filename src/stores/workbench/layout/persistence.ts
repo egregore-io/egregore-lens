@@ -6,7 +6,10 @@ import {
   type TileNode,
   type WorkbenchLayoutState,
 } from "@/ui/workbench/protocol";
-import { defaultDetachableForKind } from "@/ui/workbench/surfaces/surfacePaneIds";
+import {
+  defaultDetachableForKind,
+  defaultDetachableForSurface,
+} from "@/ui/workbench/surfaces/surfacePaneIds";
 
 // ---------------------------------------------------------------------------
 // Persistence for the surface tiling layout. We persist ONLY structural shape:
@@ -171,6 +174,16 @@ function backfillDetachable(
     if (surface.detachable === undefined) {
       next[id] = { ...surface, detachable: defaultDetachableForKind(surface.kind) };
       changed = true;
+    } else if (
+      surface.kind === "extension" &&
+      surface.detachable === false &&
+      defaultDetachableForSurface(surface)
+    ) {
+      // Extension surfaces persisted while the old kind-level default pinned
+      // them (detachable:false was never user intent). Their identity round-
+      // trips through `extension:<extensionId>:<surfaceId>` now — recompute.
+      next[id] = { ...surface, detachable: true };
+      changed = true;
     } else {
       next[id] = surface;
     }
@@ -200,7 +213,7 @@ function normalizeLegacyRightDefaultSplit(
   const active =
     activeSurfaceId && ids.includes(activeSurfaceId)
       ? activeSurfaceId
-      : ids.find((id) => surfaces[id]?.kind === "explorer") ?? ids[0];
+      : ids.find((id) => surfaces[id]?.kind === "context") ?? ids[0];
   return {
     ...first,
     surfaceId: active,

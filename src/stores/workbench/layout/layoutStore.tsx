@@ -50,7 +50,7 @@ import {
   TILING_LAYOUT_STORAGE_KEY,
 } from "./persistence";
 import { enforceViewSlotLocks } from "./viewSlotLocks";
-import { paneContributionIdForSurfaceKind } from "@/ui/workbench/surfaces/surfacePaneIds";
+import { paneContributionIdForSurface } from "@/ui/workbench/surfaces/surfacePaneIds";
 import { uiDebug } from "@/lib/uiLog";
 
 const PERSIST_DEBOUNCE_MS = 250;
@@ -367,13 +367,22 @@ export function LayoutStoreProvider({
       if (!runtime.capabilities.supportsNativePaneWindows) return;
       const surface = stateRef.current.surfaces[input.surfaceId];
       if (!surface) return;
-      // The native window reconstructs only from `?pane=<contributionId>`; a
-      // surface whose identity that id cannot capture (page / extension) would
-      // open the wrong pane, so we refuse instead of round-tripping a lie.
+      // The native window reconstructs from `?pane=<contributionId>`; a surface
+      // whose identity no contribution id can capture would open the wrong
+      // pane, so we refuse instead of round-tripping a lie. Extension surfaces
+      // round-trip through their own `extension:<ext>:<surface>` contribution.
       if (!surface.detachable) return;
       await runtime.windows.openNativePaneWindow({
-        paneId: paneContributionIdForSurfaceKind(surface.kind),
+        paneId: paneContributionIdForSurface(surface),
         title: input.title ?? surface.title,
+        ...(input.bounds?.width && input.bounds?.height
+          ? {
+              bounds: {
+                width: Math.round(input.bounds.width),
+                height: Math.round(input.bounds.height),
+              },
+            }
+          : {}),
         ...(surface.sessionId !== undefined
           ? { sessionId: surface.sessionId }
           : {}),

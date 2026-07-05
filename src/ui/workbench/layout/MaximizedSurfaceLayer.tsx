@@ -56,15 +56,6 @@ export function MaximizedSurfaceLayer({
               }
             : undefined
         }
-        onFloat={() => {
-          const placement = buildWindowPlacementContract({
-            requested: "overlay",
-            detachable: surface.detachable ?? false,
-            regionId: maximized.regionId as Exclude<RegionId, "left">,
-            title: surface.title,
-          });
-          applyWindowPlacement(placement, surface.id, port);
-        }}
         onRestore={() => port.restoreMaximizedSurface()}
       >
         {renderSurface(surface, {

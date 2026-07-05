@@ -136,6 +136,24 @@ function WindowButton({
   );
 }
 
+/** Parse an `extension:<extensionId>:<surfaceId>` pane id. Extension panes
+ *  never live in the static contribution registry — they resolve through the
+ *  extension resolver, which matches on the pane's kind + extension fields,
+ *  so the reconstructed pane must carry them or the window renders
+ *  "Unknown pane". */
+function parseExtensionPaneId(
+  paneId: string,
+): { extensionId: string; extensionSurfaceId: string } | null {
+  if (!paneId.startsWith("extension:")) return null;
+  const rest = paneId.slice("extension:".length);
+  const sep = rest.lastIndexOf(":");
+  if (sep <= 0 || sep === rest.length - 1) return null;
+  return {
+    extensionId: rest.slice(0, sep),
+    extensionSurfaceId: rest.slice(sep + 1),
+  };
+}
+
 function createNativePane(
   paneId: string,
   title: string,
@@ -143,6 +161,25 @@ function createNativePane(
   urlParams: Record<string, unknown> | undefined,
   urlAssociations: readonly SurfaceAssociation[] | undefined,
 ): WorkbenchPane {
+  const extension = parseExtensionPaneId(paneId);
+  if (extension) {
+    return {
+      active: true,
+      chrome: "floating",
+      componentId: paneId,
+      id: defaultPaneIdForContribution(paneId),
+      kind: "extension",
+      extensionId: extension.extensionId,
+      extensionSurfaceId: extension.extensionSurfaceId,
+      ...(urlParams !== undefined ? { params: urlParams } : {}),
+      slot: "right",
+      title,
+      ...(sessionId !== undefined ? { sessionId } : {}),
+      ...(urlAssociations !== undefined
+        ? { associations: [...urlAssociations] }
+        : {}),
+    };
+  }
   const input = createPaneInputForContribution(paneId);
   const params =
     input?.params || urlParams ? { ...input?.params, ...urlParams } : undefined;
@@ -203,7 +240,7 @@ function createNativeSurface(
 ): SurfaceInstance {
   return {
     id: pane.surfaceId ?? pane.id,
-    kind: surfaceKindForContribution(contributionId) ?? "tool-detail",
+    kind: surfaceKindForContribution(contributionId) ?? pane.kind ?? "tool-detail",
     title: pane.title,
     closePolicy: pane.closable === false ? "locked" : "close-leaf",
     regionAffinity: pane.slot,

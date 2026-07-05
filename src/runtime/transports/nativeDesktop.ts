@@ -92,6 +92,7 @@ export async function openNativePaneWindow({
   sessionId,
   params,
   associations,
+  bounds,
 }: LensNativePaneWindowInput): Promise<void> {
   const windowTitle = title?.trim() || "Lens";
   if (window.lensElectron?.openPaneWindow) {
@@ -101,6 +102,7 @@ export async function openNativePaneWindow({
       ...(sessionId !== undefined ? { sessionId } : {}),
       ...(params !== undefined ? { params } : {}),
       ...(associations !== undefined ? { associations } : {}),
+      ...(bounds !== undefined ? { bounds } : {}),
     });
     return;
   }
@@ -118,8 +120,8 @@ export async function openNativePaneWindow({
     const webview = new WebviewWindow(label, {
       title: windowTitle,
       url: `/?${nativePaneWindowSearch(paneId, windowTitle, sessionId, params, associations)}`,
-      width: 980,
-      height: 720,
+      width: bounds?.width ?? 980,
+      height: bounds?.height ?? 720,
       minWidth: 560,
       minHeight: 420,
       decorations: false,

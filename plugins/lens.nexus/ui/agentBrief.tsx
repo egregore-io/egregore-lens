@@ -213,9 +213,12 @@ export function AgentBrief({
 }: {
   ui: NexusUi;
   name: string;
-  /** TI-3: "← Members" from the thread pane; the side chat uses "← Chat". */
-  backLabel: string;
-  onBack: () => void;
+  /** TI-3: "← Members" from the thread pane; "← Chat" from the transcript.
+   *  ABSENT when the brief is the arrival view (agent click opens the brief
+   *  directly — a back button there would promise a place the user never
+   *  was; Earl 2026-07-05). */
+  backLabel?: string;
+  onBack?: () => void;
 }) {
   const snapshot = ui.store.getSnapshot();
   const member =
@@ -305,9 +308,11 @@ export function AgentBrief({
 
   return (
     <div className="nx-det" data-testid="nexus-agent-brief">
-      <button type="button" className="nx-det-back" onClick={onBack}>
-        ← {backLabel}
-      </button>
+      {onBack && backLabel ? (
+        <button type="button" className="nx-det-back" onClick={onBack}>
+          ← {backLabel}
+        </button>
+      ) : null}
       <div className="nx-det-hero">
         <span className="nx-det-av">
           <Identicon name={name} />

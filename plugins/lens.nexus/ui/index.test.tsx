@@ -412,7 +412,7 @@ describe("conversation", () => {
     ).toHaveLength(0);
   });
 
-  it("session mode defaults to the agent brief, ← Chat drops to the transcript", async () => {
+  it("session mode defaults to the agent brief with NO back button (the brief is the arrival view)", async () => {
     const { ctx, bound } = fakeCtx({
       responses: {
         ...CONNECTED,
@@ -429,10 +429,11 @@ describe("conversation", () => {
         active
       />,
     );
-    // Lands on the brief (Earl 2026-07-05), not the transcript.
+    // Lands on the brief (Earl 2026-07-05), not the transcript — and since
+    // the user ARRIVED here (didn't navigate from the transcript), there is
+    // no "← Chat" back button.
     await screen.findByTestId("nexus-conversation-brief");
-    fireEvent.click(screen.getByRole("button", { name: /Chat/ }));
-    await screen.findByTestId("nexus-conversation");
+    expect(screen.queryByRole("button", { name: /← Chat/ })).toBeNull();
   });
 
   it("session mode: observe rows + the inject-a-turn composer", async () => {

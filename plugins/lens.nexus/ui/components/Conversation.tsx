@@ -37,16 +37,18 @@ export function makeConversation(ui: NexusUi) {
     } | null>(null);
     const [sending, setSending] = useState(false);
     // Opening an agent SESSION lands on the agent brief first (Earl,
-    // 2026-07-05) — "← Chat" drops into the transcript. DM read views and
-    // threads open straight on the transcript. params.view === "chat" is the
-    // explicit opt-out (used when a caller wants the transcript directly).
+    // 2026-07-05). The brief is the DESTINATION here — no "← Chat" back
+    // button on arrival (Earl: back is for navigation that CAME from the
+    // transcript). params.view === "chat" is the explicit opt-out.
     const [brief, setBrief] = useState<string | null>(() =>
       mode === "session" && target && params.view !== "chat" ? target : null,
     );
+    const [briefFromChat, setBriefFromChat] = useState(false);
     useEffect(() => {
       setBrief(
         mode === "session" && target && params.view !== "chat" ? target : null,
       );
+      setBriefFromChat(false);
     }, [mode, target, params.view]);
     const [replyTarget, setReplyTarget] = useState<NexusReplyTarget | null>(
       null,
@@ -188,8 +190,9 @@ export function makeConversation(ui: NexusUi) {
           <AgentBrief
             ui={ui}
             name={brief}
-            backLabel="Chat"
-            onBack={() => setBrief(null)}
+            {...(briefFromChat
+              ? { backLabel: "Chat", onBack: () => setBrief(null) }
+              : {})}
           />
         </div>
       );
@@ -299,6 +302,9 @@ export function makeSideChat(ui: NexusUi) {
         ? target
         : null,
     );
+    // Back button only when the brief was reached FROM the transcript (the
+    // ⓘ gestures below) — an entry brief is the destination, not a detour.
+    const [briefFromChat, setBriefFromChat] = useState(false);
     useEffect(() => {
       const onParams = (event: Event) => {
         if (event instanceof CustomEvent && event.detail) {
@@ -309,6 +315,7 @@ export function makeSideChat(ui: NexusUi) {
               ? next.target
               : null,
           );
+          setBriefFromChat(false);
         }
       };
       window.addEventListener("lens:nexus-side-chat-params", onParams);
@@ -326,7 +333,11 @@ export function makeSideChat(ui: NexusUi) {
         // dm/session lanes have a single agent subject; thread lanes drill
         // via the members pane instead — the tab gesture is a no-op there.
         if ((mode === "dm" || mode === "session") && target) {
-          setBrief((previous) => (previous ? null : target));
+          setBrief((previous) => {
+            const next = previous ? null : target;
+            setBriefFromChat(next !== null);
+            return next;
+          });
         }
       };
       window.addEventListener("lens:pane-tab-inspect", onInspect);
@@ -343,6 +354,7 @@ export function makeSideChat(ui: NexusUi) {
         if ((mode === "dm" || mode === "session") && target) {
           event.preventDefault();
           setBrief(target);
+          setBriefFromChat(true);
         }
       };
       window.addEventListener("lens:session-inspect", onSessionInspect);
@@ -355,8 +367,9 @@ export function makeSideChat(ui: NexusUi) {
           <AgentBrief
             ui={ui}
             name={brief}
-            backLabel="Chat"
-            onBack={() => setBrief(null)}
+            {...(briefFromChat
+              ? { backLabel: "Chat", onBack: () => setBrief(null) }
+              : {})}
           />
         </div>
       );

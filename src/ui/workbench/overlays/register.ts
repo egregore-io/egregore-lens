@@ -2,7 +2,6 @@ import { registerOverlay } from "./overlayRegistry";
 import { CommandPalette } from "@/ui/workbench/chrome/CommandPalette";
 import { SessionSearchOverlay } from "@/ui/workbench/chrome/SessionSearchOverlay";
 import { CreateProjectModal } from "@/ui/features/projects/CreateProjectModal";
-import { SessionDetailsModal } from "@/ui/workbench/chrome/header/SessionDetailsModal";
 
 let registered = false;
 export function registerDefaultOverlays(): void {
@@ -11,7 +10,6 @@ export function registerDefaultOverlays(): void {
   registerOverlay("command-palette", CommandPalette, { escape: true, backdrop: true });
   registerOverlay("session-search", SessionSearchOverlay, { escape: true, backdrop: true });
   registerOverlay("create-project", CreateProjectModal, { escape: true, backdrop: true });
-  registerOverlay("session-details", SessionDetailsModal, { escape: true, backdrop: true });
 }
 registerDefaultOverlays();
 

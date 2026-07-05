@@ -3,9 +3,19 @@ import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import { inspectorPlugin } from "./src/ui/dev/inspector-plugin";
 
+const preserveLoggingBuild =
+  process.env.VITE_LENS_PRESERVE_LOGGING === "1" ||
+  process.env.LENS_PRESERVE_LOGGING === "1" ||
+  process.env.LENS_BUILD_FLAVOR === "prealpha-dev";
+
 // https://vitejs.dev/config/
 export default defineConfig(async () => ({
+  base: "./",
   plugins: [react(), inspectorPlugin()],
+  build: {
+    minify: preserveLoggingBuild ? false : "esbuild",
+    sourcemap: preserveLoggingBuild,
+  },
 
   resolve: {
     dedupe: ["react", "react-dom"],

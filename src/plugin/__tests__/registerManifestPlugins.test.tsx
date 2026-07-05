@@ -67,6 +67,7 @@ function expectRealNexusBornNativeShape(manifest: PluginManifest) {
     "nexus-conversation",
     "nexus-pane",
     "nexus-side-chat",
+    "nexus-agent-brief",
   ]);
 
   const byId = new Map(surfaces.map((surface) => [surface.id, surface]));
@@ -276,6 +277,7 @@ describe("registerManifestPlugins", () => {
       "nexus-conversation",
       "nexus-pane",
       "nexus-side-chat",
+      "nexus-agent-brief",
     ]);
     expect(
       registered!.surfaces.find((surface) => surface.id === "nexus")!

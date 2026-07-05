@@ -57,24 +57,36 @@ def test_stream_uses_read_handle_instead_of_native_ext_for_current_surface(
     ]
 
 
-def test_activity_surface_stream_uses_read_handle_not_native_transaction_stream(
+def test_activity_surface_stream_returns_lens_ui_rows_not_engine_rows(
     tmp_path,
     monkeypatch,
 ):
+    """Chat consumers need kind=message/tool_call rows; the raw engine stream
+    only carries node/activity rows, so activity_surface must window the
+    projection row-builder output (regression: lens 963f6f8 hydrated 0 rows)."""
+
     session_id = "sess-activity"
     _make_session_pact(tmp_path, session_id)
 
-    class Handle:
-        def stream(self, **_kwargs):
-            return {
-                "schema": "pact.stream.v1",
-                "mode": "activity_surface",
-                "source": "held_tree",
-                "rows": [{"row_id": "message:m1", "seq": 0}],
-                "position": {"total_rows": 1},
-            }
+    def fake_projection(sid, *, sessions_root, row_source="pact"):
+        assert sid == session_id
+        return {
+            "session_id": sid,
+            "cycle": 3,
+            "revision": 7,
+            "chat_rows": [
+                {"id": "m1", "role": "user", "content": "hi", "timestamp": 1},
+                {"id": "m2", "role": "assistant", "content": "hello", "timestamp": 2},
+            ],
+            "tool_rows": [],
+        }
 
-    monkeypatch.setattr(pp, "_open_pact_read_handle", lambda _path: Handle())
+    monkeypatch.setattr(pp, "lens_ui_projection_from_artifacts", fake_projection)
+
+    def fail_open(_path):
+        raise AssertionError("activity_surface must not hit the raw engine stream")
+
+    monkeypatch.setattr(pp, "_open_pact_read_handle", fail_open)
 
     stream = pp.pact_stream_from_artifacts(
         session_id,
@@ -85,8 +97,12 @@ def test_activity_surface_stream_uses_read_handle_not_native_transaction_stream(
     )
 
     assert stream["session_id"] == session_id
-    assert stream["rows"][0]["row_id"] == "message:m1"
-    assert stream["position"]["total_rows"] == 1
+    rows = stream["rows"]
+    assert [row["kind"] for row in rows] == ["message", "message"]
+    assert rows[0]["payload"]["message"]["content"] == "hi"
+    assert rows[1]["payload"]["message"]["role"] == "assistant"
+    assert stream["position"]["total_rows"] == 2
+    assert rows[0]["cursor"]["revision"] == 7
 
 
 def test_trace_probe_without_query_is_silent(monkeypatch):

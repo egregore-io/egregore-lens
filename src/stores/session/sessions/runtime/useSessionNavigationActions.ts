@@ -79,6 +79,7 @@ export function useSessionNavigationActions(deps: Deps) {
     setReadonlyBranchView,
     setReconciledMessages,
     setSnapshot,
+    snapshotRef,
     taskIdRef,
     toolCallAnchorsRef,
     toolCallsRef,
@@ -281,6 +282,7 @@ const branchFromMessageAction = useCallback(
         });
         let resolvedTarget: number | string | null = null;
         let resolvedBoundaryFound = false;
+        let resolvedReason: string | null = null;
         if (options.messageId) {
           const resolved = await runtime.sessions.resolveRewindTargetForMessage(
             options.messageId,
@@ -288,8 +290,9 @@ const branchFromMessageAction = useCallback(
             parentSessionId,
           );
           resolvedTarget = resolved.target;
-          resolvedBoundaryFound =
-            resolved.target != null || resolved.first_snapshot_id != null;
+          resolvedBoundaryFound = resolved.target != null;
+          resolvedReason =
+            typeof resolved.reason === "string" ? resolved.reason : null;
           traceWorkspace("branch:materialize-message-target", {
             parentSessionId,
             branchSessionId,
@@ -304,18 +307,20 @@ const branchFromMessageAction = useCallback(
             snapshotCount: resolved.snapshot_count,
           });
         }
-        const result = await runtime.sessions.listRewindSnapshots(parentSessionId);
-        snapshots = result.snapshots;
-        traceWorkspace("branch:materialize-snapshots", {
-          parentSessionId,
-          branchSessionId,
-          snapshotCount: snapshots.length,
-          messageOrdinal,
-        });
-        const target =
-          resolvedBoundaryFound
-            ? resolvedTarget
-            : nearestSnapshotForMessageOrdinal(snapshots, messageOrdinal);
+        let target: number | string | null = null;
+        if (options.messageId) {
+          target = resolvedBoundaryFound ? resolvedTarget : null;
+        } else {
+          const result = await runtime.sessions.listRewindSnapshots(parentSessionId);
+          snapshots = result.snapshots;
+          traceWorkspace("branch:materialize-snapshots", {
+            parentSessionId,
+            branchSessionId,
+            snapshotCount: snapshots.length,
+            messageOrdinal,
+          });
+          target = nearestSnapshotForMessageOrdinal(snapshots, messageOrdinal);
+        }
         if (target == null) {
           traceWorkspace("branch:materialize-no-target", {
             parentSessionId,
@@ -323,7 +328,16 @@ const branchFromMessageAction = useCallback(
             snapshotCount: snapshots.length,
             messageOrdinal,
             messageId: options.messageId ?? null,
+            reason: resolvedReason,
           });
+          if (options.messageId) {
+            toast({
+              kind: "error",
+              message: resolvedReason
+                ? `No rewind target is available for this turn yet: ${resolvedReason}`
+                : "No rewind target is available for this turn yet.",
+            });
+          }
           if (sessionIdRef.current === branchSessionId) {
             mountedRef.current = false;
             setSnapshot(branchSnapshot);

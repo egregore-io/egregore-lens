@@ -443,11 +443,12 @@ function TurnActionRow({
     <div className="lens-chat-action-row u-row" data-align={align}>
       {onUndo && (
         <TurnActionButton
+          ariaLabel="Undo this turn"
           disabled={disabled || busyAction !== null}
           title={
             disabled
               ? disabledReason ?? "Stop the running turn before undoing"
-              : "Undo to the snapshot before this message"
+              : "Rewind to the state before this turn ran"
           }
           onClick={() => run("undo", onUndo)}
         >
@@ -528,11 +529,13 @@ function formatMessageTimestamp(timestamp?: number | null): string | null {
 }
 
 function TurnActionButton({
+  ariaLabel,
   children,
   disabled,
   onClick,
   title,
 }: {
+  ariaLabel?: string;
   children: ReactNode;
   disabled: boolean;
   onClick: () => void;
@@ -547,7 +550,7 @@ function TurnActionButton({
       size="icon-xs"
       className="lens-chat-action-button"
       title={title}
-      aria-label={title}
+      aria-label={ariaLabel ?? title}
     >
       {children}
     </IconButton>

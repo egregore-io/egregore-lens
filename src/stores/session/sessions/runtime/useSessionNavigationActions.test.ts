@@ -19,7 +19,7 @@ import { useSessionStore } from "@/stores/session/store/sessionStore";
 
 // Since useSessionNavigationActions uses useCallback internally, we call it
 // inside a React render via renderHook.
-import { renderHook, act } from "@testing-library/react";
+import { renderHook, act, waitFor } from "@testing-library/react";
 
 beforeEach(() => {
   toastSpy.mockClear();
@@ -112,6 +112,7 @@ function makeDeps(overrides: Record<string, unknown> = {}) {
     setReconciledMessages: vi.fn(),
     setSessionId: vi.fn(),
     setSnapshot: vi.fn(),
+    snapshotRef: { current: null },
     taskIdRef: { current: null },
     toolCallAnchorsRef: { current: new Map() },
     toolCallsRef: { current: [] as unknown[] },
@@ -286,6 +287,156 @@ describe("useSessionNavigationActions lifecycle guards", () => {
     );
 
     expect(reserveBranch).not.toHaveBeenCalled();
+  });
+
+  it("does not fall back to snapshots when a message row has no resolver target", async () => {
+    const rewind = vi.fn().mockResolvedValue({
+      session_id: "fork-1",
+      snapshot: { messages: [] },
+    });
+    const resolveRewindTargetForMessage = vi.fn().mockResolvedValue({
+      target: null,
+      mode: "at",
+      message_id: "msg-1",
+      reason: "message_turn_has_no_rewind_revision",
+      message_turn_ids: ["msg-1"],
+      snapshot_count: 1,
+    });
+    const listRewindSnapshots = vi.fn().mockResolvedValue({
+      snapshots: [
+        {
+          id: "snapshot-1",
+          index: 0,
+          message_cycle: 1,
+          trigger: "turn",
+          turn_id: "turn-1",
+        },
+      ],
+    });
+    const deps = makeDeps({
+      messagesRef: {
+        current: [
+          {
+            id: "msg-1",
+            kind: "message",
+            role: "assistant",
+            content: "done",
+            timestamp: 1,
+          },
+        ],
+      },
+      runtime: {
+        sessions: {
+          create: vi.fn(),
+          reserveBranch: vi.fn().mockResolvedValue({}),
+          resolveRewindTargetForMessage,
+          listRewindSnapshots,
+          rewind,
+        },
+        profiles: {
+          getActive: vi.fn(),
+        },
+      },
+    });
+    const { result } = renderHook(() => useSessionNavigationActions(deps));
+
+    await act(async () => {
+      await result.current.branchFromMessageAction(1, {
+        messageId: "msg-1",
+        mode: "at",
+      });
+    });
+
+    await waitFor(() => {
+      expect(resolveRewindTargetForMessage).toHaveBeenCalledWith(
+        "msg-1",
+        "at",
+        "old-session-id",
+      );
+      expect(listRewindSnapshots).not.toHaveBeenCalled();
+      expect(rewind).not.toHaveBeenCalled();
+      expect(toastSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          kind: "error",
+          message: expect.stringContaining("message_turn_has_no_rewind_revision"),
+        }),
+      );
+    });
+  });
+
+  it("uses a resolver target directly without listing snapshots", async () => {
+    const rewind = vi.fn().mockResolvedValue({
+      session_id: "fork-1",
+      snapshot: { messages: [] },
+    });
+    const resolveRewindTargetForMessage = vi.fn().mockResolvedValue({
+      target: 7,
+      mode: "at",
+      message_id: "msg-1",
+      reason: "message_turn_revision_found",
+      message_turn_ids: ["msg-1"],
+      snapshot_count: 1,
+    });
+    const listRewindSnapshots = vi.fn().mockResolvedValue({
+      snapshots: [
+        {
+          id: "snapshot-1",
+          index: 0,
+          message_cycle: 1,
+          trigger: "turn",
+          turn_id: "turn-1",
+        },
+      ],
+    });
+    const deps = makeDeps({
+      messagesRef: {
+        current: [
+          {
+            id: "msg-1",
+            kind: "message",
+            role: "assistant",
+            content: "done",
+            timestamp: 1,
+          },
+        ],
+      },
+      runtime: {
+        sessions: {
+          create: vi.fn(),
+          reserveBranch: vi.fn().mockResolvedValue({}),
+          resolveRewindTargetForMessage,
+          listRewindSnapshots,
+          rewind,
+        },
+        profiles: {
+          getActive: vi.fn(),
+        },
+      },
+    });
+    const { result } = renderHook(() => useSessionNavigationActions(deps));
+
+    await act(async () => {
+      await result.current.branchFromMessageAction(1, {
+        messageId: "msg-1",
+        mode: "at",
+      });
+    });
+
+    await waitFor(() => {
+      expect(resolveRewindTargetForMessage).toHaveBeenCalledWith(
+        "msg-1",
+        "at",
+        "old-session-id",
+      );
+      expect(listRewindSnapshots).not.toHaveBeenCalled();
+      expect(rewind).toHaveBeenCalledWith(
+        7,
+        expect.objectContaining({
+          context_only: true,
+          session_id: "old-session-id",
+        }),
+      );
+    });
   });
 
   it("does not rewind while a turn is in flight", async () => {

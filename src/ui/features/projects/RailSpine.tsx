@@ -1,0 +1,165 @@
+import type { ReactNode } from "react";
+import {
+  Bot,
+  MessagesSquare,
+  PanelLeftClose,
+  Plus,
+  Puzzle,
+  Settings,
+} from "lucide-react";
+import {
+  HoverCard,
+  HoverCardContent,
+  HoverCardTrigger,
+  IconButton,
+} from "@/ui/design/primitives";
+import {
+  activateRailDomain,
+  type RailDomain,
+  type RailShellState,
+} from "@/stores/workbench/railShell";
+import type { ProjectRailSurfaceEntry } from "./projectRailSlots";
+
+// The 46px icon spine — the left rail's permanent floor (Owner 2026-07-05,
+// internal/design/left-rail-spine.html). Order per the prototype: PINNED
+// EXTENSIONS on top, then the core domains (sessions, agents libraries), then
+// new chat; bottom utility group: extension browser, settings, collapse.
+// Collapsed to spine-only, hovering a domain icon peeks that domain's panel
+// in a flyout (HoverCard primitive) — clicking pins it open.
+
+export function RailSpine({
+  shell,
+  pinned,
+  activeExtensionOwnerId,
+  ready,
+  running,
+  renderPeek,
+  onNewChat,
+  onOpenPinned,
+  onOpenSettings,
+  onCollapse,
+}: {
+  shell: RailShellState;
+  pinned: ProjectRailSurfaceEntry[];
+  /** Extension owning the active main surface (its pinned icon highlights). */
+  activeExtensionOwnerId: string | null;
+  ready: boolean;
+  /** Number of running sessions — surfaces as a live dot on ◆ Sessions. */
+  running: number;
+  /** Collapsed-state hover peek: renders `domain`'s panel in a flyout.
+   * Undefined while expanded (the real panel is already visible). */
+  renderPeek?: (domain: RailDomain) => ReactNode;
+  onNewChat: () => void;
+  onOpenPinned: (entry: ProjectRailSurfaceEntry) => void;
+  onOpenSettings: () => void;
+  onCollapse: () => void;
+}) {
+  const domainActive = (domain: RailDomain) =>
+    shell.mode === "expanded" && shell.domain === domain;
+  return (
+    <div className="lens-rail-spine" data-testid="rail-spine">
+      {pinned.map((entry) => {
+        const Icon = entry.Icon;
+        return (
+          <SpineButton
+            key={entry.id}
+            label={entry.label}
+            active={
+              domainActive(`ext:${entry.ownerId}`) ||
+              entry.ownerId === activeExtensionOwnerId
+            }
+            peek={renderPeek?.(`ext:${entry.ownerId}`)}
+            onClick={() => onOpenPinned(entry)}
+          >
+            <Icon className="lens-rail-icon" />
+          </SpineButton>
+        );
+      })}
+      {pinned.length > 0 ? <div className="lens-spine-divider" /> : null}
+      <SpineButton
+        label="Sessions"
+        active={domainActive("sessions")}
+        peek={renderPeek?.("sessions")}
+        onClick={() => activateRailDomain("sessions")}
+      >
+        <MessagesSquare className="lens-rail-icon" />
+        {running > 0 ? <span className="lens-spine-dot" aria-hidden /> : null}
+      </SpineButton>
+      <SpineButton
+        label="Agents"
+        active={domainActive("agents")}
+        peek={renderPeek?.("agents")}
+        onClick={() => activateRailDomain("agents")}
+      >
+        <Bot className="lens-rail-icon" />
+      </SpineButton>
+      <div className="lens-spine-divider" />
+      <SpineButton label="New chat" disabled={!ready} onClick={onNewChat}>
+        <Plus className="lens-rail-icon" />
+      </SpineButton>
+      <div className="lens-spine-grow" />
+      <SpineButton
+        label="Extensions"
+        active={domainActive("extensions")}
+        peek={renderPeek?.("extensions")}
+        onClick={() => activateRailDomain("extensions")}
+      >
+        <Puzzle className="lens-rail-icon" />
+      </SpineButton>
+      <SpineButton label="Settings" onClick={onOpenSettings}>
+        <Settings className="lens-rail-icon" />
+      </SpineButton>
+      <SpineButton
+        label={shell.mode === "expanded" ? "Collapse rail" : "Hide rail"}
+        onClick={onCollapse}
+      >
+        <PanelLeftClose className="lens-rail-icon" />
+      </SpineButton>
+    </div>
+  );
+}
+
+function SpineButton({
+  label,
+  active = false,
+  disabled,
+  peek,
+  onClick,
+  children,
+}: {
+  label: string;
+  active?: boolean;
+  disabled?: boolean;
+  peek?: ReactNode;
+  onClick: () => void;
+  children: React.ReactNode;
+}) {
+  const button = (
+    <IconButton
+      variant="ghost"
+      size="icon"
+      title={peek ? undefined : label}
+      aria-label={label}
+      disabled={disabled}
+      onClick={onClick}
+      className="lens-spine-btn"
+      data-rail-active={active ? "true" : "false"}
+    >
+      {children}
+    </IconButton>
+  );
+  if (!peek) return button;
+  return (
+    <HoverCard openDelay={250} closeDelay={150}>
+      <HoverCardTrigger asChild>{button}</HoverCardTrigger>
+      <HoverCardContent
+        side="right"
+        align="start"
+        className="lens-rail-peek-card"
+      >
+        <div className="lens-rail-peek-head">{label}</div>
+        <div className="lens-rail-peek-body">{peek}</div>
+      </HoverCardContent>
+    </HoverCard>
+  );
+}

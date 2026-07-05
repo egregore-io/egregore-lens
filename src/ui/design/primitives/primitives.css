@@ -285,7 +285,8 @@
   }
 
   .lens-menu-content,
-  .lens-popover-content {
+  .lens-popover-content,
+  .lens-hovercard-content {
     z-index: var(--lens-z-popover);
     min-width: 8rem;
     overflow: hidden;
@@ -307,6 +308,12 @@
   .lens-popover-content {
     width: 18rem;
     padding: var(--lens-space-4);
+  }
+
+  .lens-hovercard-content {
+    width: max-content;
+    max-width: 22rem;
+    padding: 0;
   }
 
   .lens-tooltip-content {

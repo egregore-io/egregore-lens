@@ -450,6 +450,7 @@
     align-items: center;
     justify-content: center;
     padding-inline: var(--lens-space-4);
+    pointer-events: none;
   }
 
   .lens-header-session-panel {
@@ -464,6 +465,7 @@
     font-size: var(--lens-text-sm);
     line-height: 1.45;
     color: var(--lens-text-secondary);
+    pointer-events: auto;
   }
 
   .lens-header-session-head {

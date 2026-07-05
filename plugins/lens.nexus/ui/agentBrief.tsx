@@ -1,0 +1,306 @@
+// Nexus agent-lane filler for the shared session brief renderer.
+// HONEST DATA ONLY (Owner 2026-07-05): every value here comes from the gateway
+// (roster members, /api/v1/runtimes rows, thread membership) or a real verb
+// (compact). Sections the gateway cannot answer yet — context usage,
+// artifacts, subagents/background tasks, skills — render their empty /
+// "not reported" states instead of deterministic stubs. Stub pools live in
+// the WIRE harness only; in the app they are confabulated telemetry.
+//
+// Pending gateway feeds (fill these the moment the verb lands):
+// - context usage per agent session  -> contract.context.used/max/total
+// - kill / evict lifecycle verbs     -> details Runtime card actions
+// - artifact + task feeds            -> drilldown/tasks
+import { useEffect, useMemo, useState } from "react";
+import {
+  SessionBrief,
+  type SessionBriefContract,
+} from "@/ui/features/sessionBrief";
+import type { NexusUi } from "./runtime";
+import type { NexusMember, NexusRuntime, NexusThread } from "./model";
+import { harnessKind, shortSession } from "./model";
+import {
+  defaultModelForHarness,
+  harnessDescriptor,
+  modelCatalogForHarness,
+} from "./harnesses";
+
+const MODEL_KEY = (agent: string) => `model:${agent}`;
+
+export function agentModel(
+  ui: NexusUi,
+  member: NexusMember | null,
+  runtime?: NexusRuntime | null,
+): string {
+  if (!member) return "—";
+  const live = (runtime as { model?: string | null } | null | undefined)?.model;
+  if (typeof live === "string" && live) return live;
+  const stored = ui.ctx.storage?.get<string | null>(MODEL_KEY(member.name), null);
+  return stored ?? defaultModelForHarness(member.agent);
+}
+
+export function AgentBrief({
+  ui,
+  name,
+  backLabel,
+  onBack,
+}: {
+  ui: NexusUi;
+  name: string;
+  backLabel?: string;
+  onBack?: () => void;
+}) {
+  const snapshot = ui.store.getSnapshot();
+  const member =
+    snapshot.members.find((candidate) => candidate.name === name) ?? null;
+  const [runtimes, setRuntimes] = useState<readonly NexusRuntime[] | null>(
+    null,
+  );
+  const [model, setModel] = useState(() => agentModel(ui, member, null));
+
+  useEffect(() => {
+    let cancelled = false;
+    setRuntimes(null);
+    void ui.ctx.backend
+      .invoke<{ runtimes: NexusRuntime[] }>("agent_runtimes", {
+        agentId: name,
+      })
+      .then((result) => {
+        if (!cancelled) setRuntimes(result.runtimes);
+      })
+      .catch(() => {
+        if (!cancelled) setRuntimes([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [name, ui.ctx.backend]);
+
+  const runtime =
+    runtimes?.find((candidate) => candidate.presence === "online") ??
+    runtimes?.[0] ??
+    null;
+
+  useEffect(() => {
+    const live = (runtime as { model?: string | null } | null)?.model;
+    if (typeof live === "string" && live) setModel(live);
+  }, [runtime]);
+
+  const contract = useMemo(
+    () =>
+      buildAgentBriefContract({
+        ui,
+        name,
+        member,
+        runtime,
+        runtimes,
+        model,
+        setModel,
+        threads: snapshot.threads,
+      }),
+    [member, model, name, runtime, runtimes, snapshot.threads, ui],
+  );
+
+  return (
+    <SessionBrief
+      contract={contract}
+      backLabel={backLabel}
+      onBack={onBack}
+      testId="nexus-agent-brief"
+    />
+  );
+}
+
+function buildAgentBriefContract({
+  ui,
+  name,
+  member,
+  runtime,
+  runtimes,
+  model,
+  setModel,
+  threads,
+}: {
+  ui: NexusUi;
+  name: string;
+  member: NexusMember | null;
+  runtime: NexusRuntime | null;
+  runtimes: readonly NexusRuntime[] | null;
+  model: string;
+  setModel: (model: string) => void;
+  threads: readonly NexusThread[];
+}): SessionBriefContract {
+  const harness = harnessKind(member?.agent);
+  const descriptor = harnessDescriptor(harness);
+  const online = member?.presence === "online";
+  const lastSeen = runtime?.lastHeartbeat ?? runtime?.startedAt ?? null;
+  const joinedThreads = threads.filter((thread) => thread.members.includes(name));
+  const cwd = runtime?.cwd ?? null;
+  const capabilities = runtime?.capabilities ?? [];
+
+  return {
+    hero: {
+      name,
+      avatar: { kind: "identicon", seed: name },
+      status: {
+        state: online ? "online" : "offline",
+        label: online ? "online" : `offline · ${relTime(lastSeen)}`,
+      },
+      model: {
+        id: model,
+        options: modelCatalogForHarness(harness),
+        onSwitch: async (next) => {
+          await ui.ctx.storage?.set(MODEL_KEY(name), next);
+          setModel(next);
+        },
+      },
+      project: projectFromCwd(cwd),
+      worktree: worktreeFromCwd(cwd),
+      provenance: {
+        id: harness,
+        logo: { kind: "text", value: harnessLogoText(harness) },
+        title: descriptor?.name ?? harness,
+      },
+    },
+    // The gateway has no per-session context stats yet — report nothing.
+    // Compact is a real verb (harness.compact), so the button stays.
+    context: {
+      compact: async () => {
+        try {
+          await ui.ctx.backend.invoke("compact", { name });
+        } catch (error) {
+          ui.ctx.fail(`nexus.compact(${name})`, error);
+          throw error;
+        }
+      },
+    },
+    drilldown: {
+      harnessLink: {
+        label: `${descriptor?.name ?? harness} harness · status`,
+        open: () =>
+          ui.ctx.nav.openSurface(
+            "nexus",
+            { view: "harness-status", harness },
+            { title: `${descriptor?.name ?? harness} harness` },
+          ),
+      },
+      // currentWork is the roster's real activity line; the gateway does not
+      // report when the turn started, so no elapsed clock.
+      live:
+        online && member?.currentWork
+          ? { label: member.currentWork }
+          : undefined,
+      latest: [],
+      history: { initial: [], total: 0 },
+      search: async () => [],
+    },
+    tasks: {
+      subagents: [],
+      background: [],
+    },
+    session: [
+      {
+        kind: "chips",
+        id: "tools",
+        label: "Capabilities",
+        items: capabilities.map((capability) => ({
+          name: capability,
+          on: true,
+        })),
+      },
+      {
+        kind: "chips",
+        id: "threads",
+        label: "Threads joined",
+        items: joinedThreads.map((thread) => ({
+          name: `#${thread.name}`,
+          on: true,
+        })),
+      },
+    ],
+    details: [
+      {
+        id: "profile",
+        title: "Profile",
+        rows: [
+          { label: "Model", value: model, mono: true },
+          { label: "Role", value: member?.role ?? "unassigned" },
+          { label: "Project", value: projectFromCwd(cwd) },
+          { label: "Identity", value: member?.agentId ?? name, mono: true },
+          {
+            label: "Worktrees",
+            value: cwd ? `${worktreeFromCwd(cwd)} · current` : "—",
+          },
+        ],
+      },
+      {
+        id: "runtime",
+        title: "Runtime",
+        rows: [
+          {
+            label: "Session",
+            value: shortSession(member?.sessionId ?? ""),
+            mono: true,
+          },
+          { label: "Transport", value: runtime?.transport ?? "—", mono: true },
+          { label: "Harness", value: descriptor?.name ?? harness },
+          { label: "Heartbeat", value: relTime(lastSeen) },
+          { label: "Started", value: absTime(runtime?.startedAt) },
+          { label: "Folder", value: cwd ?? "—", mono: true },
+          { label: "Runtimes", value: runtimes ? runtimes.length : "…" },
+        ],
+        // LIFECYCLE (wire: Kill warn / Evict danger) intentionally absent:
+        // the gateway exposes no kill/evict verbs yet. Wire them here as
+        // card actions the day they land — the renderer already supports
+        // toned actions.
+      },
+    ],
+  };
+}
+
+function projectFromCwd(cwd: string | null | undefined): string {
+  if (!cwd) return "—";
+  const parts = cwd.split("/").filter(Boolean);
+  const projects = parts.lastIndexOf("Projects");
+  if (projects >= 0 && parts[projects + 1]) return parts[projects + 1]!;
+  return parts.at(-1) ?? "—";
+}
+
+function worktreeFromCwd(cwd: string | null | undefined): string {
+  if (!cwd) return "—";
+  return cwd.split("/").filter(Boolean).at(-1) ?? "—";
+}
+
+function harnessLogoText(harness: string): string {
+  switch (harness) {
+    case "claude":
+      return "CL";
+    case "codex":
+      return "CX";
+    case "opencode":
+      return "OC";
+    case "hermes":
+      return "HE";
+    default:
+      return "NX";
+  }
+}
+
+function relTime(ms: number | null | undefined): string {
+  if (!ms) return "no activity yet";
+  const min = Math.round((Date.now() - ms) / 60000);
+  if (min < 1) return "just now";
+  if (min < 60) return `${min}m ago`;
+  const h = Math.round(min / 60);
+  if (h < 24) return `${h}h ago`;
+  return `${Math.round(h / 24)}d ago`;
+}
+
+function absTime(ms: number | null | undefined): string {
+  if (!ms) return "—";
+  return new Date(ms).toLocaleString(undefined, {
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}

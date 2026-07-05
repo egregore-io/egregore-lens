@@ -6,7 +6,10 @@ import {
   type TileNode,
   type WorkbenchLayoutState,
 } from "@/ui/workbench/protocol";
-import { defaultDetachableForKind } from "@/ui/workbench/surfaces/surfacePaneIds";
+import {
+  defaultDetachableForKind,
+  defaultDetachableForSurface,
+} from "@/ui/workbench/surfaces/surfacePaneIds";
 
 // ---------------------------------------------------------------------------
 // Persistence for the surface tiling layout. We persist ONLY structural shape:
@@ -122,13 +125,8 @@ function normalizePersistedLayout(
     state.regions.bottom,
     surfaces,
   );
-  const surfacesChanged = surfaces !== state.surfaces;
-  const treeChanged = tree !== right.tree;
-  const bottomChanged = bottom !== state.regions.bottom;
-  if (!surfacesChanged && !treeChanged && !bottomChanged) return state;
-
-  const nextRight =
-    treeChanged
+  const withTree =
+    tree !== right.tree
       ? {
           ...right,
           tree,
@@ -136,12 +134,32 @@ function normalizePersistedLayout(
             tree?.type === "leaf" ? tree.surfaceId : right.activeSurfaceId,
         }
       : right;
-  const activeRegionId =
-    bottomChanged && state.activeRegionId === "bottom" ? "main" : state.activeRegionId;
-  const activeSurfaceId =
-    bottomChanged && state.activeRegionId === "bottom"
-      ? state.regions.main.activeSurfaceId ?? state.activeSurfaceId
-      : state.activeSurfaceId;
+  // The right rail boots CLOSED (Owner 2026-07-05): it opens when something
+  // opens INTO it (session brief / side chat / inspector), never by restore.
+  // The stack survives as previousTree so reopening the rail by hand brings
+  // the user's tabs back.
+  const nextRight =
+    withTree.mode !== "closed"
+      ? {
+          ...withTree,
+          mode: "closed" as const,
+          previousTree: withTree.tree ?? withTree.previousTree ?? null,
+          tree: null,
+          activeSurfaceId: null,
+        }
+      : withTree;
+  const surfacesChanged = surfaces !== state.surfaces;
+  const rightChanged = nextRight !== right;
+  const bottomChanged = bottom !== state.regions.bottom;
+  if (!surfacesChanged && !rightChanged && !bottomChanged) return state;
+
+  const activeAway =
+    (bottomChanged && state.activeRegionId === "bottom") ||
+    (rightChanged && state.activeRegionId === "right");
+  const activeRegionId = activeAway ? "main" : state.activeRegionId;
+  const activeSurfaceId = activeAway
+    ? state.regions.main.activeSurfaceId ?? state.activeSurfaceId
+    : state.activeSurfaceId;
   return {
     ...state,
     activeRegionId,
@@ -170,6 +188,16 @@ function backfillDetachable(
   for (const [id, surface] of Object.entries(surfaces)) {
     if (surface.detachable === undefined) {
       next[id] = { ...surface, detachable: defaultDetachableForKind(surface.kind) };
+      changed = true;
+    } else if (
+      surface.kind === "extension" &&
+      surface.detachable === false &&
+      defaultDetachableForSurface(surface)
+    ) {
+      // Extension surfaces persisted while the old kind-level default pinned
+      // them (detachable:false was never user intent). Their identity round-
+      // trips through `extension:<extensionId>:<surfaceId>` now — recompute.
+      next[id] = { ...surface, detachable: true };
       changed = true;
     } else {
       next[id] = surface;
@@ -200,7 +228,7 @@ function normalizeLegacyRightDefaultSplit(
   const active =
     activeSurfaceId && ids.includes(activeSurfaceId)
       ? activeSurfaceId
-      : ids.find((id) => surfaces[id]?.kind === "explorer") ?? ids[0];
+      : ids.find((id) => surfaces[id]?.kind === "context") ?? ids[0];
   return {
     ...first,
     surfaceId: active,

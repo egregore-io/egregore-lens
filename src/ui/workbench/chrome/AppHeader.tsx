@@ -35,6 +35,7 @@ import {
 } from "@/ui/workbench/contracts";
 import {
   type WorkbenchPane,
+  paneContributionIdForPane,
   resolvePaneContribution,
   surfaceIdsInTree,
 } from "@/ui/workbench/protocol";
@@ -49,7 +50,6 @@ import { MarketplaceHeaderControls } from "./header/MarketplaceHeaderControls";
 import { useNavigation } from "@/stores/workbench/navigation/NavigationProvider";
 import type { AppPage } from "./header/appPage";
 import { appPageViewRef } from "@/stores/workbench/navigation/appPageViewRef";
-import { useSessionDetailsModal } from "./header/useSessionDetailsModal";
 import "./chrome.css";
 
 // Window-spanning top bar at the Shell level (above the layout tree). One
@@ -83,7 +83,40 @@ export function AppHeader() {
   const sideIsMaximized = layout.state.maximized?.regionId === "right";
   // setSlotOpen drives the tiled region and keeps the legacy boolean mirror
   // in sync (and consults the active view's slot locks).
-  const onToggleSide = () => setSlotOpen("right", !sideOpen);
+  const onToggleSide = () => {
+    // Opening the rail lands ON the session brief, not Explorer (Owner
+    // 2026-07-05): give the owning extension the cancelable inspect gesture
+    // first — claimed, it opens its brief into the rail. Unclaimed (no agent
+    // lane / no brief provider yet), fall back to the plain region toggle,
+    // NOT the details modal.
+    if (!sideOpen) {
+      const event = new CustomEvent("lens:session-inspect", {
+        cancelable: true,
+        // Claimants must verify the ACTIVE main surface is theirs — a stale
+        // "last visited lane" claim hijacked egregore sessions to the nexus
+        // agent brief (Owner, 2026-07-05).
+        detail: {
+          mainContributionId: mainPane ? paneContributionIdForPane(mainPane) : null,
+        },
+      });
+      window.dispatchEvent(event);
+      if (event.defaultPrevented) return;
+      setSlotOpen("right", true);
+      // Forcing the rail open onto an EMPTY region lands on the New-pane
+      // picker (Owner, 2026-07-05) — an open region with nothing in it reads
+      // as broken.
+      if (rightRegion.tree == null) {
+        layout.openSurface({
+          kind: "picker",
+          title: "New pane",
+          placement: "tab",
+          regionAffinity: "right",
+        });
+      }
+      return;
+    }
+    setSlotOpen("right", false);
+  };
   const onToggleSideMaximized = () => {
     if (layout.state.maximized) layout.restoreMaximizedSurface();
     else if (rightRegion.activeSurfaceId)
@@ -110,6 +143,13 @@ export function AppHeader() {
     : null;
   const mainPane = mainSurface ? surfaceToPane(mainSurface, true) : null;
   const mainContribution = mainPane ? resolvePaneContribution(mainPane) : null;
+  // The ⓘ inspects a SESSION: selectable only when one owns the main region —
+  // an egregore chat or a nexus agent lane. Everywhere else it's disabled and
+  // the inspector stays closed (Owner, 2026-07-05).
+  const inspectAvailable =
+    mainPane?.kind === "chat" ||
+    (mainPane ? paneContributionIdForPane(mainPane) : null) ===
+      "nexus-conversation";
   const MainHeaderControls = mainContribution?.HeaderControls;
   const MainHeaderRightControls = mainContribution?.HeaderRightControls;
   const slotLocks = useWorkbenchViewSlotLocks();
@@ -132,7 +172,30 @@ export function AppHeader() {
     [cycleNumber, layout.state, mainContribution, mainSurface, sessionTitle, slotLocks],
   );
   const activePage = headerContract.appPage?.page ?? null;
-  const { openSessionDetails } = useSessionDetailsModal();
+  // ⓘ has EXACTLY ONE behavior (Owner 2026-07-05): it opens the ⓘ pane — the
+  // session brief as the right-rail inspector. A cancelable event first lets
+  // the owning extension supply ITS brief for the same pane (nexus agent
+  // lanes); unclaimed, the kernel brief opens there. There is NO modal and no
+  // other fallback — the inspector surface is the only destination.
+  const inspectSession = useCallback(() => {
+    const event = new CustomEvent("lens:session-inspect", {
+      cancelable: true,
+      detail: {
+        mainContributionId: mainPane ? paneContributionIdForPane(mainPane) : null,
+      },
+    });
+    window.dispatchEvent(event);
+    if (event.defaultPrevented) return;
+    layout.openSurface({
+      kind: "page",
+      title: "Brief",
+      placement: "tab",
+      regionAffinity: "right",
+      presentation: "inspector",
+      detachable: false,
+      params: { contributionId: "session_brief" },
+    });
+  }, [layout, mainPane]);
   const {
     to: navigationTo,
     canGoBack,
@@ -181,16 +244,31 @@ export function AppHeader() {
   // no add-pane "+", no sibling tabs to imply a stack.
   const rightHeldExclusive =
     headerContract.sideStrip.kind === "exclusive-chrome";
-  const rightPaneSurfaces = rightHeldExclusive
+  // presentation:"inspector" surfaces (the session/agent brief) have NO
+  // named tab — the ⓘ chip represents them (named tabs are for DM side
+  // chats; Owner 2026-07-05).
+  const inspectorSurface = rightSurfaces.find(
+    (surface) => surface.presentation === "inspector",
+  );
+  const inspectorActive =
+    inspectorSurface != null &&
+    rightRegion.activeSurfaceId === inspectorSurface.id;
+  const rightPaneSurfaces = (rightHeldExclusive
     ? rightSurfaces.filter(
         (surface) =>
           headerContract.sideStrip.kind === "exclusive-chrome" &&
           surface.id === headerContract.sideStrip.surfaceId,
       )
-    : rightSurfaces;
+    : rightSurfaces
+  ).filter((surface) => surface.presentation !== "inspector");
+  // The strip renders with panes open OR whenever a session owns main — the
+  // ⓘ must be reachable on a session even when the right region is closed
+  // (its default state); it stays absent on non-session views with no panes.
   const rightPaneTabs =
     headerContract.sideStrip.kind !== "suppressed" &&
-    rightPaneSurfaces.length > 0 ? (
+    (rightPaneSurfaces.length > 0 ||
+      inspectorSurface != null ||
+      inspectAvailable) ? (
       <HeaderEditorTabs
         activeId={
           headerContract.sideStrip.kind === "tabs"
@@ -207,8 +285,43 @@ export function AppHeader() {
           })
         }
         onClosePane={(pane) => layout.closeSurface(pane.surfaceId ?? pane.id)}
-        onOpenSession={openSessionDetails}
-        onSelect={(id) => layout.focusSurface(id)}
+        onOpenSession={() => {
+          if (inspectorSurface) {
+            layout.focusSurface(inspectorSurface.id);
+            return;
+          }
+          inspectSession();
+        }}
+        sessionActive={inspectorActive}
+        sessionAvailable={inspectAvailable}
+        onSelect={(id) => {
+          // Re-clicking the ALREADY-ACTIVE tab of an extension pane is an
+          // INSPECT gesture (the side-panel tab chip drills into the pane's
+          // subject, e.g. an agent brief). Generic contract — the event
+          // names no plugin; the owning extension decides what "inspect"
+          // means for its surface, unhandled events are inert.
+          const surface = rightPaneSurfaces.find(
+            (candidate) => candidate.id === id,
+          );
+          if (
+            id === rightRegion.activeSurfaceId &&
+            surface?.kind === "extension" &&
+            surface.extensionId &&
+            surface.extensionSurfaceId
+          ) {
+            window.dispatchEvent(
+              new CustomEvent("lens:pane-tab-inspect", {
+                detail: {
+                  extensionId: surface.extensionId,
+                  extensionSurfaceId: surface.extensionSurfaceId,
+                  params: surface.params ?? {},
+                },
+              }),
+            );
+            return;
+          }
+          layout.focusSurface(id);
+        }}
         panes={rightPaneSurfaces.map((surface) =>
           surfaceToPane(surface, surface.id === rightRegion.activeSurfaceId),
         )}
@@ -377,9 +490,9 @@ export function AppHeader() {
                         Export conversation
                       </DropdownMenuItem>
                       <DropdownMenuSeparator />
-                      <DropdownMenuItem onSelect={openSessionDetails}>
+                      <DropdownMenuItem onSelect={inspectSession}>
                         <Info className="lens-shell-menu-glyph" />
-                        Details
+                        Session brief
                       </DropdownMenuItem>
                       <DropdownMenuItem disabled>Rename...</DropdownMenuItem>
                       <DropdownMenuItem disabled>Archive</DropdownMenuItem>
@@ -465,6 +578,8 @@ function HeaderEditorTabs({
   onOpenSession,
   onSelect,
   panes,
+  sessionActive = false,
+  sessionAvailable = false,
 }: {
   activeId: string | null;
   /** The region is held by an exclusive surface: window chrome, not tabs. */
@@ -474,16 +589,26 @@ function HeaderEditorTabs({
   onOpenSession: () => void;
   onSelect: (id: string) => void;
   panes: WorkbenchPane[];
+  /** The ⓘ chip IS the session-brief tab: highlighted while the inspector
+   *  surface is the region's active display. */
+  sessionActive?: boolean;
+  /** ⓘ is selectable only while a session owns the main region. */
+  sessionAvailable?: boolean;
 }) {
   return (
     <div className="lens-header-side-tabs" role={exclusive ? undefined : "tablist"}>
       <Button
-        aria-selected={exclusive ? undefined : "false"}
+        aria-selected={exclusive ? undefined : sessionActive}
         aria-label="Session"
+        disabled={!sessionAvailable}
         onClick={onOpenSession}
         role={exclusive ? undefined : "tab"}
-        title="Session"
-        variant="ghost"
+        title={
+          sessionAvailable
+            ? "Session brief"
+            : "Session brief — open a session first"
+        }
+        variant={sessionActive ? "primary" : "ghost"}
       >
         <span className="lens-header-pane-tab-label">
           <Info aria-hidden="true" className="lens-shell-glyph-sm u-shrink-0" />

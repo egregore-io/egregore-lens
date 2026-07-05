@@ -52,7 +52,14 @@ export type {
   BackendInvokeArgs,
   BackendVerb,
 } from "./backend";
-export type { ChatPlaneContract, SessionReads } from "./chat-plane";
+export type {
+  ChatPlaneBuildConversationInput,
+  ChatPlaneContract,
+  ChatPlaneCustomAddOn,
+  ChatPlaneMessage,
+  ChatPlaneStreamRow,
+  SessionReads,
+} from "./chat-plane";
 
 export type {
   PluginContext,

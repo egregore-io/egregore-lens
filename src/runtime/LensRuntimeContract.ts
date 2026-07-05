@@ -40,6 +40,9 @@ export type LensNativeWindowCommand = "minimize" | "maximize" | "close";
 export type LensNativePaneWindowInput = {
   paneId: string;
   title?: string;
+  /** Window size (px) — the detaching surface's on-screen w x h, so the native
+   *  window opens the same size the surface had. Omitted → platform default. */
+  bounds?: { width: number; height: number };
   /** Session the detached surface should bind to (so a detached chat shows the
    *  same conversation, not the active/default one). Threaded into the window
    *  URL as `&session=<id>`. */

@@ -8,8 +8,9 @@ import {
   ChannelMessageTurn,
   NEXUS_CHANNEL_MESSAGE_KIND,
 } from "./channelMessage";
-import { ChannelIntroTurn, NEXUS_CHANNEL_INTRO_KIND } from "./channelIntro";
-import { makeConversation } from "./components/Conversation";
+import { makeChannelIntroTurn, NEXUS_CHANNEL_INTRO_KIND } from "./channelIntro";
+import { makeNexusSignalTurn, NEXUS_SIGNAL_KIND } from "./signalTile";
+import { makeAgentBriefSurface, makeConversation, makeSideChat } from "./components/Conversation";
 import { makeDashboard } from "./components/Dashboard";
 import { makeNexusPane } from "./components/NexusPane";
 import { makeRailSection } from "./components/RailSection";
@@ -17,22 +18,78 @@ import { NexusUi } from "./runtime";
 
 let unregisterChannelMessage: (() => void) | null = null;
 let unregisterChannelIntro: (() => void) | null = null;
+let unregisterSignalTile: (() => void) | null = null;
+let unlistenOpenLane: (() => void) | null = null;
 
 const plugin: LensPlugin = {
   activate(ctx) {
+    if (!ctx.chatPlane) {
+      throw new Error(
+        '[plugin-gate] lens.nexus: ctx.chatPlane unavailable. Declare capability "kernel:chat-plane".',
+      );
+    }
     unregisterChannelMessage?.();
     unregisterChannelMessage = registerChatRowRenderer(
       NEXUS_CHANNEL_MESSAGE_KIND,
       ChannelMessageTurn,
     );
+    const ui = new NexusUi(ctx);
     unregisterChannelIntro?.();
     unregisterChannelIntro = registerChatRowRenderer(
       NEXUS_CHANNEL_INTRO_KIND,
-      ChannelIntroTurn,
+      makeChannelIntroTurn(ui),
     );
-    const ui = new NexusUi(ctx);
+    unregisterSignalTile?.();
+    unregisterSignalTile = registerChatRowRenderer(
+      NEXUS_SIGNAL_KIND,
+      makeNexusSignalTurn((mode, target, me) => ui.openSideChat(mode, target, me)),
+    );
+    // The core tool-chip envelope (send side) has no plugin access — it
+    // dispatches this event when its lane chip is clicked.
+    unlistenOpenLane?.();
+    const onOpenLane = (event: Event) => {
+      if (!(event instanceof CustomEvent)) return;
+      const raw = event.detail?.mode;
+      const mode = raw === "session" || raw === "dm" ? raw : "thread";
+      const target = event.detail?.target;
+      const me = typeof event.detail?.me === "string" ? event.detail.me : undefined;
+      if (typeof target === "string" && target) ui.openSideChat(mode, target, me);
+    };
+    window.addEventListener("lens:nexus-open-lane", onOpenLane);
+    // Header ⓘ (kernel "session inspect"): when the MAIN conversation is an
+    // agent lane, claim the gesture — open the side chat on that lane and
+    // flip it to the agent brief. The side-chat wrapper claims first when it
+    // is already showing an agent lane; unclaimed events open the kernel
+    // brief in the same right-rail inspector pane (never a modal).
+    const onSessionInspect = (event: Event) => {
+      if (event.defaultPrevented) return;
+      // Claim ONLY when a nexus conversation actually owns the main region.
+      // `activeLane()` remembers the last lane ever opened, and claiming off
+      // that stale value hijacked egregore sessions' ⓘ into the agent brief
+      // (Owner, 2026-07-05). The kernel stamps the active main contribution
+      // id on the gesture; anything else is not ours.
+      const mainId =
+        event instanceof CustomEvent
+          ? (event.detail as { mainContributionId?: string | null } | null)
+              ?.mainContributionId
+          : null;
+      if (mainId !== "nexus-conversation") return;
+      const lane = ui.activeLane();
+      if (!lane || (lane.mode !== "session" && lane.mode !== "dm")) return;
+      event.preventDefault();
+      // ⓘ = the session brief (Owner 2026-07-05): a dedicated inspector
+      // surface in the right rail, not a view of the side chat.
+      ui.openAgentBrief(lane.target);
+    };
+    window.addEventListener("lens:session-inspect", onSessionInspect);
+    unlistenOpenLane = () => {
+      window.removeEventListener("lens:nexus-open-lane", onOpenLane);
+      window.removeEventListener("lens:session-inspect", onSessionInspect);
+    };
     ctx.surfaces.bind("nexus", makeDashboard(ui));
     ctx.surfaces.bind("nexus-conversation", makeConversation(ui));
+    ctx.surfaces.bind("nexus-side-chat", makeSideChat(ui));
+    ctx.surfaces.bind("nexus-agent-brief", makeAgentBriefSurface(ui));
     ctx.surfaces.bind("nexus-pane", makeNexusPane(ui));
     ctx.rail.bind("nexus-section", makeRailSection(ui));
     ctx.commands.bind("open-dashboard", () => ctx.nav.openSurface("nexus"));
@@ -42,6 +99,10 @@ const plugin: LensPlugin = {
     unregisterChannelMessage = null;
     unregisterChannelIntro?.();
     unregisterChannelIntro = null;
+    unregisterSignalTile?.();
+    unregisterSignalTile = null;
+    unlistenOpenLane?.();
+    unlistenOpenLane = null;
   },
 };
 

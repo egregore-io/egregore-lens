@@ -3,8 +3,32 @@
 // frozen ctx.
 import type { PluginContext } from "./plugin-api";
 import { NexusStore } from "./store";
+import type { ModelSelection } from "@/ports/chat/ChatPort";
+import { COMPOSER_MODEL_DEFAULT, defaultModelForHarness } from "./harnesses";
 
-export type ConversationMode = "thread" | "session";
+/** "dm" is the SYNTHETIC DM THREAD: the full two-way DM lane with one peer,
+ * rendered like a channel (Owner, 2026-07-05). */
+export type ConversationMode = "thread" | "session" | "dm";
+
+/** One bus message resolved by id (read_message verb) — the data behind the
+ * opened nexus tool chip's envelope. */
+export type NexusResolvedMessage = {
+  id: string;
+  from: string | null;
+  scope: string | null;
+  thread: string | null;
+  body: string;
+  createdAt: number | null;
+};
+
+/** Tool-call payload on a session row (AG-UI TOOL_CALL_* via observe_tail). */
+export type NexusObserveToolCall = {
+  id: string;
+  name: string;
+  status: string;
+  args: string;
+  result: string;
+};
 
 type HistoryRow = {
   key: string;
@@ -13,14 +37,30 @@ type HistoryRow = {
   sessionId: string | null;
   mine: boolean;
   when: number;
+  summary?: string | null;
   body: string;
+  presence?: string | null;
+  currentWork?: string | null;
+  model?: string | null;
+  replies?: NexusReplyInfo | null;
+  tool?: NexusObserveToolCall | null;
+};
+
+export type NexusReplyInfo = {
+  count: number;
+  repliers: readonly string[];
+  lastAt: number | null;
 };
 
 const IDENTITY_KEY = "identity";
+const CONVERSATION_MODELS_KEY = "conversationModels";
 
 export class NexusUi {
   readonly store: NexusStore;
   private identityListeners = new Set<() => void>();
+  private messageCache = new Map<string, NexusResolvedMessage>();
+  private messageInFlight = new Set<string>();
+  private messageFailed = new Set<string>();
 
   constructor(readonly ctx: PluginContext) {
     this.store = new NexusStore(ctx);
@@ -39,15 +79,49 @@ export class NexusUi {
   }
 
   // -- navigation (canonical only) ----------------------------------------
+  // -- active lane (feeds the thread inspector's TI-2 thread scoping) -------
+  private lane: { mode: ConversationMode; target: string } | null = null;
+  private laneListeners = new Set<() => void>();
+
+  activeLane(): { mode: ConversationMode; target: string } | null {
+    return this.lane;
+  }
+
+  onLaneChange(listener: () => void): () => void {
+    this.laneListeners.add(listener);
+    return () => this.laneListeners.delete(listener);
+  }
+
+  private setLane(mode: ConversationMode, target: string): void {
+    this.lane = { mode, target };
+    for (const listener of this.laneListeners) listener();
+  }
+
+  /** Mount-scoped lane ownership: the conversation surface claims its lane
+   * while rendered and releases it on unmount. Without this, `lane` was
+   * write-only-forever state — stale values hijacked the ⓘ gesture and
+   * scoped the members pane to threads no longer on screen. */
+  claimLane(mode: ConversationMode, target: string): void {
+    if (this.lane?.mode === mode && this.lane.target === target) return;
+    this.setLane(mode, target);
+  }
+
+  releaseLane(mode: ConversationMode, target: string): void {
+    if (this.lane?.mode !== mode || this.lane.target !== target) return;
+    this.lane = null;
+    for (const listener of this.laneListeners) listener();
+  }
+
   openConversation(mode: ConversationMode, target: string | undefined): void {
     if (!target) return;
+    this.setLane(mode, target);
     // BOTH modes render bare (one header layer = the app-header). The title
     // shows in the app-header via placement.title — # for channels, plain for
     // agent lanes. No ownsHeader: the surface owns no header.
     this.ctx.nav.openSurface(
       "nexus-conversation",
       { mode, target },
-      { title: mode === "thread" ? `# ${target}` : target },
+      { title: conversationTitle(mode, target) },
     );
   }
 
@@ -60,7 +134,24 @@ export class NexusUi {
   }
 
   needsFirstBoot(): boolean {
-    return this.ctx.storage.get<{ name: string } | null>(IDENTITY_KEY, null) === null;
+    return (
+      this.ctx.storage.get<{ name: string } | null>(IDENTITY_KEY, null) === null
+    );
+  }
+
+  /** Session-scoped wizard dismissal (the [x]): nexus stays signed-out and
+   * its own surfaces keep offering sign-in, but the modal must never hold
+   * the rest of the app hostage (Owner, 2026-07-05). Not persisted — a fresh
+   * app run re-offers the wizard. */
+  private firstBootDismissedFlag = false;
+
+  dismissFirstBoot(): void {
+    this.firstBootDismissedFlag = true;
+    this.notifyIdentity();
+  }
+
+  showFirstBootWizard(): boolean {
+    return this.needsFirstBoot() && !this.firstBootDismissedFlag;
   }
 
   /** Local-mode gateways have no caller->human mapping (whoami resolves the
@@ -75,7 +166,9 @@ export class NexusUi {
   suggestedIdentityName(): string | null {
     const humans = this.store
       .getSnapshot()
-      .members.filter((member) => member.kind === "human" || member.agent === "human");
+      .members.filter(
+        (member) => member.kind === "human" || member.agent === "human",
+      );
     const unique = new Set(humans.map((member) => member.name));
     return unique.size === 1 ? [...unique][0] : null;
   }
@@ -103,10 +196,21 @@ export class NexusUi {
   async conversationRows(
     mode: ConversationMode,
     target: string,
+    viewAs?: string,
   ): Promise<readonly HistoryRow[]> {
-    const me = this.identityName();
-    if (mode === "thread") {
-      const entries = await this.store.threadHistory(target);
+    const me = mode === "dm" && viewAs ? viewAs : this.identityName();
+    if (mode === "thread" || mode === "dm") {
+      const entries =
+        mode === "thread"
+          ? await this.store.threadHistory(target)
+          : (
+              await this.ctx.backend.invoke<{
+                entries: HistoryEntry[];
+              }>("dm_history", {
+                name: target,
+                ...(viewAs ? { me: viewAs } : {}),
+              })
+            ).entries;
       return entries.map((entry, index) => ({
         key: `${entry.when}-${index}`,
         author: entry.from,
@@ -114,13 +218,24 @@ export class NexusUi {
         sessionId: this.sessionForAgent(entry.from),
         mine: entry.from === me,
         when: entry.when,
+        summary: entry.summary ?? null,
         body: entry.body,
+        presence: this.memberForAgent(entry.from)?.presence ?? null,
+        currentWork: this.memberForAgent(entry.from)?.currentWork ?? null,
+        model: this.modelForAuthor(entry.from).provider,
+        replies: normalizeReplies(entry),
       }));
     }
     // Session mode: rows come from the observe buffer the backend maintains
     // (the AG-UI observe stream is the session's source of truth).
     const result = await this.ctx.backend.invoke<{
-      events: { role: string; from: string | null; when: number; text: string }[];
+      events: {
+        role: string;
+        from: string | null;
+        when: number;
+        text: string;
+        tool?: NexusObserveToolCall | null;
+      }[];
     }>("observe_tail", { name: target });
     return result.events.map((event, index) => ({
       key: `${event.when}-${index}`,
@@ -130,8 +245,94 @@ export class NexusUi {
       sessionId: this.sessionForAgent(target),
       mine: event.role === "operator",
       when: event.when,
+      summary: null,
       body: event.text,
+      presence:
+        event.role === "operator"
+          ? null
+          : (this.memberForAgent(target)?.presence ?? null),
+      currentWork:
+        event.role === "operator"
+          ? null
+          : (this.memberForAgent(target)?.currentWork ?? null),
+      model:
+        event.role === "operator"
+          ? this.modelForConversation("session", target).provider
+          : this.modelForAuthor(target).provider,
+      tool: event.tool ?? null,
     }));
+  }
+
+  /** Open a conversation as a SIDE CHAT in the right rail (Owner's "side
+   * chat" — inspect a thread/lane without leaving the current view). The
+   * nexus-side-chat surface is slot:right, so the kernel places it in the
+   * right region. */
+  openSideChat(
+    mode: ConversationMode,
+    target: string | undefined,
+    me?: string,
+    view?: "brief",
+  ): void {
+    if (!target) return;
+    const params = {
+      mode,
+      target,
+      ...(me ? { me } : {}),
+      ...(view ? { view } : {}),
+    };
+    this.ctx.nav.openSurface("nexus-side-chat", params, {
+      title: conversationTitle(mode, target),
+    });
+    // Retarget an already-open side chat (kernel dedupes by surface and
+    // keeps the original params — the wrapper listens for this).
+    window.dispatchEvent(
+      new CustomEvent("lens:nexus-side-chat-params", { detail: params }),
+    );
+  }
+
+  /** Open an agent SESSION: the transcript in the main lane AND the brief
+   * in the right rail (the i chip). Clicking an agent must never hide the
+   * messages/history — the brief rides alongside, not instead. */
+  openAgentSession(target: string | undefined): void {
+    if (!target) return;
+    this.openConversation("session", target);
+    this.openAgentBrief(target);
+  }
+
+  /** Open an agent's SESSION BRIEF in the right rail. The brief surface has
+   * presentation:"inspector" — the header strip shows it under the ⓘ chip
+   * (highlighted while active), never as a named tab. Named side-chat tabs
+   * are for DMs (Owner 2026-07-05). */
+  openAgentBrief(target: string | undefined): void {
+    if (!target) return;
+    this.ctx.nav.openSurface("nexus-agent-brief", { target }, { title: target });
+    // Retarget an already-open brief (kernel dedupes by surface identity).
+    window.dispatchEvent(
+      new CustomEvent("lens:nexus-agent-brief-params", { detail: { target } }),
+    );
+  }
+
+  /** Sync cache lookup for a bus message; a miss kicks off the async fetch
+   * so the conversation's 2s live-follow tick picks it up next rebuild. */
+  resolvedMessage(id: string): NexusResolvedMessage | null {
+    const hit = this.messageCache.get(id);
+    if (hit) return hit;
+    if (!this.messageInFlight.has(id) && !this.messageFailed.has(id)) {
+      this.messageInFlight.add(id);
+      void this.ctx.backend
+        .invoke<NexusResolvedMessage>("read_message", { id })
+        .then((message) => {
+          if (message) this.messageCache.set(id, message);
+        })
+        .catch(() => {
+          // Routine, not an error: ids outside the operator's read scope
+          // won't resolve — the chip keeps its raw payload. Remember the
+          // failure so the 2s live-follow tick doesn't retry forever.
+          this.messageFailed.add(id);
+        })
+        .finally(() => this.messageInFlight.delete(id));
+    }
+    return null;
   }
 
   /** Create a channel then refresh + open it. */
@@ -150,6 +351,53 @@ export class NexusUi {
     }
   }
 
+  async renameThread(name: string, nextName: string): Promise<string | null> {
+    const oldName = name.trim().replace(/^#+\s*/, "");
+    const clean = nextName.trim().replace(/^#+\s*/, "");
+    if (!oldName || !clean) return null;
+    if (oldName === clean) return clean;
+    try {
+      await this.ctx.backend.invoke("rename_thread", {
+        name: oldName,
+        newName: clean,
+      });
+      await this.store.refresh();
+      this.openConversation("thread", clean);
+      return clean;
+    } catch (error) {
+      this.ctx.fail(`nexus.rename_thread(${oldName})`, error);
+      throw error;
+    }
+  }
+
+  async threadDescription(name: string): Promise<string> {
+    try {
+      const result = await this.ctx.backend.invoke<{
+        metadata?: { description?: unknown };
+      }>("thread_metadata", { name });
+      const description = result.metadata?.description;
+      return typeof description === "string" ? description : "";
+    } catch (error) {
+      this.ctx.fail(`nexus.thread_metadata(${name})`, error);
+      return "";
+    }
+  }
+
+  async setThreadDescription(
+    name: string,
+    description: string,
+  ): Promise<void> {
+    try {
+      await this.ctx.backend.invoke("set_thread_description", {
+        name,
+        description,
+      });
+    } catch (error) {
+      this.ctx.fail(`nexus.set_thread_description(${name})`, error);
+      throw error;
+    }
+  }
+
   async send(
     mode: ConversationMode,
     target: string,
@@ -157,23 +405,53 @@ export class NexusUi {
   ): Promise<void> {
     if (mode === "thread") {
       await this.ctx.backend.invoke("post", { thread: target, message: body });
+    } else if (mode === "dm") {
+      await this.ctx.backend.invoke("dm", { name: target, message: body });
     } else {
       await this.ctx.backend.invoke("prompt", { name: target, message: body });
     }
   }
 
+  modelForConversation(mode: ConversationMode, target: string): ModelSelection {
+    const stored = this.modelSelections()[conversationModelKey(mode, target)];
+    if (stored) return stored;
+    if (mode === "session" || mode === "dm") return this.modelForAuthor(target);
+    return { provider: COMPOSER_MODEL_DEFAULT, reasoningEffort: "auto" };
+  }
+
+  async setModelForConversation(
+    mode: ConversationMode,
+    target: string,
+    model: ModelSelection,
+  ): Promise<void> {
+    await this.ctx.storage.set(CONVERSATION_MODELS_KEY, {
+      ...this.modelSelections(),
+      [conversationModelKey(mode, target)]: model,
+    });
+  }
+
+  modelForAuthor(name: string): ModelSelection {
+    const stored = this.modelSelections()[`agent:${name}`];
+    if (stored) return stored;
+    return {
+      provider: defaultModelForHarness(this.kindForAgent(name)),
+      reasoningEffort: "auto",
+    };
+  }
+
   // -- lookups -------------------------------------------------------------------
-  sessionForAgent(name: string): string | null {
+  memberForAgent(name: string) {
     return (
-      this.store.getSnapshot().members.find((m) => m.name === name)
-        ?.sessionId ?? null
+      this.store.getSnapshot().members.find((m) => m.name === name) ?? null
     );
   }
 
+  sessionForAgent(name: string): string | null {
+    return this.memberForAgent(name)?.sessionId ?? null;
+  }
+
   kindForAgent(name: string): string {
-    const member = this.store
-      .getSnapshot()
-      .members.find((m) => m.name === name);
+    const member = this.memberForAgent(name);
     if (!member) return "other";
     // Live member rows carry kind ("human"/"agent") separate from the
     // harness field — humans are humans regardless of transport.
@@ -190,4 +468,86 @@ export class NexusUi {
   projectForAgent(_name: string): string | null {
     return null;
   }
+
+  private modelSelections(): Record<string, ModelSelection> {
+    const raw = this.ctx.storage.get<Record<string, ModelSelection> | null>(
+      CONVERSATION_MODELS_KEY,
+      null,
+    );
+    if (!raw || typeof raw !== "object") return {};
+    return raw;
+  }
+}
+
+function conversationTitle(mode: ConversationMode, target: string): string {
+  if (mode === "thread") return `# ${target}`;
+  if (mode === "dm") return `\u2709 ${target}`;
+  return target;
+}
+
+type HistoryEntry = {
+  from: string;
+  when: number;
+  summary?: string | null;
+  body: string;
+  replies?: unknown;
+  replyCount?: unknown;
+  reply_count?: unknown;
+  replyAuthors?: unknown;
+  reply_authors?: unknown;
+  repliers?: unknown;
+  lastReplyAt?: unknown;
+  last_reply_at?: unknown;
+  lastAt?: unknown;
+};
+
+function conversationModelKey(mode: ConversationMode, target: string): string {
+  return `${mode}:${target}`;
+}
+
+function normalizeReplies(entry: HistoryEntry): NexusReplyInfo | null {
+  const replyObject =
+    entry.replies && typeof entry.replies === "object"
+      ? (entry.replies as Record<string, unknown>)
+      : null;
+  const count = numberValue(
+    replyObject?.count ?? entry.replyCount ?? entry.reply_count,
+  );
+  if (!count || count <= 0) return null;
+  const repliers = stringArray(
+    replyObject?.repliers ??
+      replyObject?.authors ??
+      entry.replyAuthors ??
+      entry.reply_authors ??
+      entry.repliers,
+  );
+  const lastAt = numberValue(
+    replyObject?.lastAt ??
+      replyObject?.lastReplyAt ??
+      replyObject?.last_reply_at ??
+      entry.lastReplyAt ??
+      entry.last_reply_at ??
+      entry.lastAt,
+  );
+  return {
+    count,
+    repliers,
+    lastAt: lastAt ?? null,
+  };
+}
+
+function numberValue(value: unknown): number | null {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "string" && value.trim()) {
+    const parsed = Number(value);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
+}
+
+function stringArray(value: unknown): readonly string[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter(
+    (item): item is string => typeof item === "string" && item.length > 0,
+  );
 }

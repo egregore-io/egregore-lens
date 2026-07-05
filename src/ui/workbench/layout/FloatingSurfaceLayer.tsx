@@ -1,6 +1,7 @@
 import { ChromeActionButton } from "./ChromeActionButton";
 import { SurfaceTitleBar } from "./SurfaceTitleBar";
 import {
+  useEffect,
   useRef,
   type CSSProperties,
   type PointerEvent as ReactPointerEvent,
@@ -16,7 +17,7 @@ import type {
   SurfaceInstance,
   WindowBounds,
 } from "@/ui/workbench/protocol";
-import { clampFloatingOrigin } from "./floatingDrag";
+import { clampFloatingOrigin, clampFullyVisible } from "./floatingDrag";
 import type { RenderSurface } from "./TiledRegion";
 
 // Renders floating overlays that REFERENCE surfaces. Overlays are not tile
@@ -75,6 +76,29 @@ function FloatingWindow({
     startY: number;
     base: WindowBounds;
   } | null>(null);
+
+  // A float may be PARKED partially off-left mid-session (clampFloatingOrigin
+  // keeps only an 80px grab strip), and that position persists. But it must
+  // never REAPPEAR parked: on mount (layout rehydration) and whenever a new
+  // surface is opened into this overlay, snap the window fully on screen —
+  // otherwise the restored content renders clipped past the viewport edge.
+  useEffect(() => {
+    const clamped = clampFullyVisible(overlay.bounds, {
+      width: window.innerWidth,
+      height: window.innerHeight,
+    });
+    if (
+      clamped.x !== overlay.bounds.x ||
+      clamped.y !== overlay.bounds.y ||
+      clamped.width !== overlay.bounds.width ||
+      clamped.height !== overlay.bounds.height
+    ) {
+      port.moveFloatingOverlay(overlay.id, { ...overlay.bounds, ...clamped });
+    }
+    // Re-clamp only when the overlay's CONTENT changes, not on every move —
+    // dragging must stay free to park off-left.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [overlay.id, overlay.ref.surfaceId]);
 
   const onPointerDown = (event: ReactPointerEvent<HTMLElement>) => {
     if (event.button !== 0) return;

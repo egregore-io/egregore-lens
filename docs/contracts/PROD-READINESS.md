@@ -21,12 +21,12 @@ cold-boot class; percy did nothing wrong); liv probes 3/3 DECISIVE
 (forge-resistance, closed-set, door-disable — door-disable FAILED on the first
 head, caught zero wiring conformance coverage, fixed by test-only commit
 c7dbc3a before merge). Structural-path exemption reading RATIFIED by cara:
-convert/split/close-replacement reducer paths carry EXEMPT_LAYOUT_BOOTSTRAP;
+convert/split/close-replacement reducer paths carry EXEMPT_REDUCER_STRUCTURAL;
 safe because the extension-facing LayoutCapability exposes only
 openSurface/updateSurfaceParams/focusSurface, so the exempted paths are not
-expressible from extension code. Tracked follow-up (non-blocking): a
-semantically named EXEMPT_REDUCER_STRUCTURAL constant instead of reusing
-bootstrap.**
+expressible from extension code. Tracked follow-up CLOSED: the reducer paths
+use the semantically named EXEMPT_REDUCER_STRUCTURAL constant; bootstrap keeps
+EXEMPT_LAYOUT_BOOTSTRAP.**
 
 ## Critical path to "prod-ready"
 
@@ -39,9 +39,9 @@ bootstrap.**
    boundary violations, a never-run ledger). Pre-existing prime-law
    violations live in closed ratcheted burn-down lists (new violations
    fail; fixed entries must be deleted; lists only shrink): 0 in
-   check-ui-architecture.mjs, 2 in check-runtime-boundary.mjs, ledger
-   baseline 0. Burn-down of those 2 lines = Wave-2-flavored extension
-   porting work, tracked but NOT blocking prod-ready.
+   check-ui-architecture.mjs, 0 in check-runtime-boundary.mjs, ledger
+   baseline 0. The prime-law ratchets are empty, including the widened
+   runtime-transport import detector.
 3. **All load-bearing rows are now all-🟩**. L7 (in build, oscar) and L8
    (queued) remain defined hardening rows, but they are no longer on the
    18-row prod-readiness critical path.
@@ -51,9 +51,13 @@ bootstrap.**
 
 ## Risks to the estimate
 
-- check:ui-architecture is empty. check-runtime-boundary has 2 known
-  bus-channel entries left for the RB2 facade; there is no untriaged
-  runtime-boundary porting bucket.
+- check-ui-architecture, check-runtime-boundary, and the fallback ledger are
+  empty; there is no untriaged runtime-boundary porting bucket.
+- **Detector gap (found by liv's RB2 gate probe, 2026-07-05): CLOSED by RB3.**
+  check-runtime-boundary.mjs now fails direct `@/runtime/transports/*`
+  imports outside the runtime layer and includes `nativeListen` in the
+  raw-helper set. The three pre-existing occupants were rerouted through
+  runtime facades, and the seeded ratchet list is empty again.
 
 ## Known red: Playwright app suite (pre-existing, owner needed)
 

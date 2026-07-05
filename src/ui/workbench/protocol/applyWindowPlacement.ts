@@ -25,6 +25,7 @@ export function applyWindowPlacement(
       void port.openNativeSurfaceWindow({
         surfaceId,
         title: placement.title,
+        ...(placement.bounds !== undefined ? { bounds: placement.bounds } : {}),
       });
       // Detach is a MOVE, not a mirror: evict the surface from its tiled source.
       // closeSurface routes the vacated region through buildRegionVacancyContract,

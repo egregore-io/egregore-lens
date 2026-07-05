@@ -71,7 +71,7 @@
     "slot": { "type": "string", "enum": ["main", "left", "right", "bottom"] },
     "chrome": { "type": "string", "enum": ["main", "inspector", "rail"] },
     "headerInset": { "type": "string", "enum": ["offset", "under"] },
-    "surfacePresentation": { "type": "string", "enum": ["chat", "view"] },
+    "surfacePresentation": { "type": "string", "enum": ["chat", "view", "inspector"] },
     "regionClaim": { "type": "string", "enum": ["shared", "exclusive"] },
     "activationEvent": {
       "type": "string",

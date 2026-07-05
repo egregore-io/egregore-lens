@@ -28,3 +28,24 @@ export function clampFloatingOrigin(
     y: Math.max(0, Math.min(viewport.height - 40, origin.y)),
   };
 }
+
+export type Bounds = Point & { width: number; height: number };
+
+/**
+ * Clamp floating-surface bounds so the WHOLE window is visible. Parking a
+ * float partially off-left is allowed mid-drag (clampFloatingOrigin), but a
+ * float must never REAPPEAR parked: on layout rehydration and whenever a
+ * surface is programmatically opened into an overlay, the window snaps fully
+ * on screen — otherwise restored content renders clipped past the viewport
+ * edge with no drag in sight to explain it.
+ */
+export function clampFullyVisible(bounds: Bounds, viewport: Viewport): Bounds {
+  const width = Math.min(bounds.width, viewport.width);
+  const height = Math.min(bounds.height, viewport.height);
+  return {
+    width,
+    height,
+    x: Math.max(0, Math.min(viewport.width - width, bounds.x)),
+    y: Math.max(0, Math.min(viewport.height - height, bounds.y)),
+  };
+}

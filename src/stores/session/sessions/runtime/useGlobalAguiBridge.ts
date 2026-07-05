@@ -1,11 +1,13 @@
 import { useEffect } from "react";
-import { nativeListen } from "@/runtime/transports/nativeEvents";
-import { GLOBAL_AGUI_CHANNEL, decodeAguiFrame } from "@/runtime/agui/types";
+import { listenGlobalAguiChannel } from "@/runtime/agui/channels";
+import { decodeAguiFrame } from "@/runtime/agui/types";
 import { decodeRuntimeEvent } from "@/runtime/agui/runtimeEvents";
 import {
   ingestControlRequest,
   ingestControlResolved,
 } from "@/stores/controlRequests/controlRequests";
+import { ingestAgentLaneFact } from "@/stores/session/agentLanes";
+import { SESSION_AGENT_LANE_FACT_PREFIX } from "@/lib/protocol";
 import {
   getRuntimeTurnFactSessionId,
   isRuntimeTurnFact,
@@ -35,7 +37,7 @@ export function useGlobalAguiBridge(): void {
   useEffect(() => {
     let cancelled = false;
     let unlisten: (() => void) | undefined;
-    void nativeListen<string>(GLOBAL_AGUI_CHANNEL, ({ payload }) => {
+    void listenGlobalAguiChannel((payload) => {
       if (cancelled) return;
       for (const event of decodeAguiFrame(payload)) {
         const runtime = decodeRuntimeEvent(event);
@@ -53,6 +55,13 @@ export function useGlobalAguiBridge(): void {
             break;
           }
           default:
+            if (
+              runtime.kind.startsWith(SESSION_AGENT_LANE_FACT_PREFIX) &&
+              "payload" in runtime
+            ) {
+              ingestAgentLaneFact(runtime.kind, runtime.payload);
+              break;
+            }
             if (isRuntimeTurnFact(runtime) && shouldRefreshFromRuntimeTurnFact(runtime)) {
               const sessionId = getRuntimeTurnFactSessionId(runtime);
               if (sessionId) {

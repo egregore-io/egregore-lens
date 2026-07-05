@@ -58,6 +58,23 @@ describe("ChatTurn", () => {
     expect(html).toContain("provider failed");
   });
 
+  it("labels undo as a turn rewind with before-state tooltip", () => {
+    render(
+      <ChatTurn
+        role="assistant"
+        content="Done"
+        timestamp={1}
+        rewindDisabled={false}
+        onUndo={async () => {}}
+      />,
+    );
+
+    const undo = screen.getByLabelText("Undo this turn");
+    expect(undo.getAttribute("title")).toBe(
+      "Rewind to the state before this turn ran",
+    );
+  });
+
   it("passes the projected MIME type when reading extensionless local image blobs", async () => {
     const readImageDataUrl = vi.fn().mockResolvedValue("data:image/png;base64,abc123");
     Object.defineProperty(window, "lensElectron", {

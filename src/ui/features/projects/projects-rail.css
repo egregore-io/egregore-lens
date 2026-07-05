@@ -86,6 +86,13 @@
      ~58% of the rail — independent from the project/session sections below.
      The host only bounds the height; the extension owns the scrolling inside
      (nexus scrolls threads + agents separately). */
+  /* The band wrapper is purely structural (React key + band marker). It must be
+     boxless: as a block box it keeps the region's UNCAPPED intrinsic height and
+     becomes the base the region's 58% cap resolves against — the difference
+     renders as dead space under the extension section. */
+  [data-rail-band="inline-extension-sections"] {
+    display: contents;
+  }
   .lens-rail-inline-region {
     flex: 0 1 auto;
     min-height: 0;
@@ -116,6 +123,149 @@
     flex-direction: column;
     gap: calc(var(--lens-space-1) / 2);
     padding: var(--lens-space-2);
+  }
+
+  /* --- Collapsible spine shell (Owner 2026-07-05) ------------------------ */
+
+  /* Root goes ROW: spine column + one domain panel. Overrides the column
+     direction .lens-rail-root sets above (later rule, same specificity). */
+  .lens-rail-shell {
+    flex-direction: row;
+  }
+
+  .lens-rail-spine {
+    flex: 0 0 46px;
+    width: 46px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 2px;
+    padding-block: var(--lens-space-2);
+    border-right: 1px solid
+      color-mix(in srgb, var(--lens-border-subtle) 60%, transparent);
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  .lens-spine-btn {
+    position: relative;
+    width: 34px;
+    height: 34px;
+  }
+
+  .lens-spine-btn[data-rail-active="true"] {
+    background: color-mix(in srgb, var(--lens-text-primary) 8%, transparent);
+    color: var(--lens-text-primary);
+  }
+
+  .lens-spine-dot {
+    position: absolute;
+    top: 4px;
+    right: 4px;
+    width: 6px;
+    height: 6px;
+    border-radius: 999px;
+    /* lens-style-allow: matches .lens-rail-running (no token yet) */
+    background: oklch(82.8% 0.111 230.318);
+  }
+
+  .lens-spine-divider {
+    width: 22px;
+    flex: none;
+    margin-block: var(--lens-space-1);
+    /* lens-style-allow: legacy border-white/[0.04] hairline */
+    border-top: 1px solid color-mix(in srgb, white 8%, transparent);
+  }
+
+  .lens-spine-grow {
+    flex: 1 1 auto;
+  }
+
+  .lens-rail-panel {
+    flex: 1 1 auto;
+    min-width: 0;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  .lens-rail-domain-panel {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  .lens-rail-panel-title {
+    flex: none;
+    padding: var(--lens-space-2) var(--lens-space-3) 0;
+    font-size: 0.8125rem;
+    font-weight: 600;
+    color: var(--lens-text-primary);
+  }
+
+  .lens-rail-panel-section {
+    padding: var(--lens-space-2) var(--lens-space-2) 0;
+    font-size: 0.625rem;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--lens-text-muted);
+  }
+
+  .lens-rail-panel-note {
+    padding: var(--lens-space-2) var(--lens-space-3);
+    font-size: 0.6875rem;
+    line-height: 1.4;
+    color: var(--lens-text-muted);
+  }
+
+  /* Collapsed-state hover peek: a domain panel preview in a HoverCard flyout
+     beside the spine (prototype state 2 — hover peeks, click pins open). */
+  .lens-rail-peek-card {
+    width: 300px;
+    max-width: 300px;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  .lens-rail-peek-head {
+    flex: none;
+    padding: var(--lens-space-2) var(--lens-space-3);
+    font-size: 0.75rem;
+    font-weight: 600;
+    color: var(--lens-text-primary);
+    border-bottom: 1px solid
+      color-mix(in srgb, var(--lens-border-subtle) 60%, transparent);
+  }
+
+  .lens-rail-peek-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    max-height: 60vh;
+    display: flex;
+    flex-direction: column;
+    overflow-y: auto;
+    overflow-x: hidden;
+  }
+
+  .lens-rail-peek {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+  }
+
+  /* Extension domain panel: the extension's rail sections own the full panel
+     height (unlike the old inline 58% cap inside the shared column). */
+  .lens-rail-ext-sections {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
   }
 
   .lens-rail-divider {
@@ -1038,3 +1188,108 @@
     gap: var(--lens-space-2);
   }
 }
+
+  /* ---- Design C: live agent-lane rows under a session ---- */
+
+  .lens-rail-lanes {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+  }
+
+  .lens-rail-lane {
+    display: flex;
+    align-items: center;
+    width: 100%;
+    min-width: 0;
+    border: 0;
+    background: transparent;
+    border-radius: calc(var(--lens-radius-md) - 3px);
+    padding: calc(var(--lens-space-1) / 2) var(--lens-space-2);
+    color: var(--lens-text-muted);
+    font-size: 0.6875rem;
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .lens-rail-lane:hover {
+    background: var(--lens-surface-raised);
+    color: var(--lens-text-primary);
+  }
+
+  .lens-rail-lane:focus-visible {
+    outline: 1px solid var(--lens-border-focus);
+    outline-offset: -1px;
+  }
+
+  .lens-rail-lane-dot {
+    width: 6px;
+    height: 6px;
+    flex-shrink: 0;
+    /* lens-style-allow: status dot is a circle by definition */
+    border-radius: 50%;
+    background: var(--lens-text-faint);
+  }
+
+  .lens-rail-lane-dot[data-status="running"] {
+    background: var(--lens-good);
+    animation: lens-rail-lane-pulse 1.4s ease-in-out infinite;
+  }
+
+  .lens-rail-lane-dot[data-status="error"] {
+    background: var(--lens-danger);
+  }
+
+  .lens-rail-lane-name {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .lens-rail-lane-status {
+    flex-shrink: 0;
+    font-variant-numeric: tabular-nums;
+    color: var(--lens-text-faint);
+  }
+
+  .lens-rail-lane-status[data-status="running"] {
+    color: var(--lens-good);
+  }
+
+  .lens-rail-lane-status[data-status="error"] {
+    color: var(--lens-danger);
+  }
+
+  @keyframes lens-rail-lane-pulse {
+    0%,
+    100% {
+      box-shadow: 0 0 0 0 color-mix(in srgb, var(--lens-good) 45%, transparent);
+    }
+    50% {
+      box-shadow: 0 0 0 4px transparent;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .lens-rail-lane-dot[data-status="running"] {
+      animation: none;
+    }
+  }
+
+  .lens-rail-lane[data-status="running"] {
+    animation: lens-rail-lane-wake 1.1s ease-out 1;
+  }
+
+  @keyframes lens-rail-lane-wake {
+    0% {
+      background: var(--lens-surface-selected);
+    }
+    100% {
+      background: transparent;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .lens-rail-lane[data-status="running"] {
+      animation: none;
+    }
+  }

@@ -15,6 +15,41 @@ if TYPE_CHECKING:
     from lens.runtime.egregore_adapter.agent import LensAgent
 
 
+def _declared_auxiliaries(source: dict[str, Any]) -> dict[str, Any]:
+    """The profile/meta's auxiliaries declaration (``agent_settings.auxiliaries``).
+
+    Must reach ``build_agent`` AT CONSTRUCTION — auxiliaries mount from the
+    agent's declared list; pushing them into runtime settings after build
+    (``_apply_agent_settings``) updates a dict nobody re-reads.
+    """
+    settings = source.get("agent_settings") if isinstance(source, dict) else None
+    aux = settings.get("auxiliaries") if isinstance(settings, dict) else None
+    return dict(aux) if isinstance(aux, dict) else {}
+
+
+def _resume_auxiliaries(meta: dict[str, Any]) -> dict[str, Any]:
+    """Meta-authoritative auxiliaries with an active-profile fallback.
+
+    Draft/new-chat sessions persist meta WITHOUT a profile_id and with empty
+    ``agent_settings``, so a resume from such a meta would silently drop the
+    profile's declared auxiliaries (the pager). When the meta declares none,
+    fall back to the active profile's declaration.
+    """
+    declared = _declared_auxiliaries(meta)
+    if declared:
+        return declared
+    try:
+        from lens.domains.profiles.store import ProfileStore
+
+        store = ProfileStore()
+        active_id = _active_profile_id(store)
+        if active_id:
+            return _declared_auxiliaries(_normalised_profile(active_id, store))
+    except Exception:
+        pass
+    return {}
+
+
 def _apply_agent_settings(agent: "LensAgent", source: dict[str, Any]) -> None:
     """Push a profile/meta's ``agent_settings`` into a freshly built agent.
 
@@ -113,6 +148,7 @@ def build_session_agent(session_id: str | None, store: dict[str, Any]) -> "LensA
         instructions=profile.get("instructions"),
         session_id=session_id,
         session_storage_root=SESSIONS_ROOT,
+        auxiliaries=_declared_auxiliaries(profile),
     )
     runtime_registry.bind_agent(session_id, agent)
     _apply_agent_settings(agent, profile)
@@ -145,6 +181,7 @@ def resume_session_agent(session_id: str) -> "LensAgent":
         instructions=meta.get("instructions"),
         session_id=session_id,
         session_storage_root=SESSIONS_ROOT,
+        auxiliaries=_resume_auxiliaries(meta),
     )
     agent.restore_provider_request_counters(meta)
     agent.restore_token_usage_counters(meta)

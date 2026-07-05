@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from lens.appspace import egregore_session_roots
+from lens.chat_event_projection import project_chat_rows_from_projection
 from lens.session_meta import SessionMetaStore
 
 logger = logging.getLogger(__name__)
@@ -774,6 +775,38 @@ def pact_stream_from_artifacts(
             pact_path=sessions_root / session_id / "pact" / "session.pact",
             mode=mode,
             projection=projection,
+            anchor_row_id=anchor_row_id,
+            anchor_seq=anchor_seq,
+            direction=direction,
+            limit=limit,
+        )
+    if str(mode or "activity_surface").strip().lower() == "activity_surface":
+        # Chat consumers (ui_hydration, terminal chat state, get_messages) need
+        # lens UI rows (kind=message/tool_call with hydrated payloads). The raw
+        # engine stream only carries node/activity rows, so activity_surface
+        # windows are built from the projection row-builder instead.
+        projection = lens_ui_projection_from_artifacts(
+            session_id,
+            sessions_root=sessions_root,
+            row_source=row_source,
+        )
+        rows = project_chat_rows_from_projection(
+            session_id=session_id,
+            messages=projection.get("chat_rows") if isinstance(projection, dict) else None,
+            tool_calls=projection.get("tool_rows") if isinstance(projection, dict) else None,
+        )
+        logger.info(
+            "[pact-stream] session=%s mode=activity_surface source=projection rows=%d elapsed_ms=%d",
+            session_id,
+            len(rows),
+            int((time.perf_counter() - started) * 1000),
+        )
+        return _pact_stream_window_from_rows(
+            rows,
+            session_id=session_id,
+            pact_path=pact_path,
+            mode=mode,
+            projection=projection if isinstance(projection, dict) else {},
             anchor_row_id=anchor_row_id,
             anchor_seq=anchor_seq,
             direction=direction,

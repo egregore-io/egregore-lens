@@ -1,0 +1,125 @@
+// Agent-lane store: live lane presence + status per session, fed by the
+// `session.agent.lane.upserted / status.changed / removed` bus facts the
+// python bus relay forwards on the GLOBAL agui channel. `useGlobalAguiBridge`
+// decodes them via `decodeRuntimeEvent` and calls `ingestAgentLaneFact` here.
+// This module owns the store + pure reducers, not the transport.
+//
+// The rail's Design-C lane rows read `useSessionAgentLanes(sessionId)`:
+// every session that has emitted lane facts this app run shows its lanes
+// (main + auxiliaries) with live status — no polling, no per-row queries.
+
+import { useSyncExternalStore } from "react";
+import {
+  SESSION_AGENT_LANE_REMOVED_FACT,
+  SESSION_AGENT_LANE_STATUS_CHANGED_FACT,
+  SESSION_AGENT_LANE_UPSERTED_FACT,
+} from "@/lib/protocol";
+
+export interface AgentLaneEntry {
+  agentId: string;
+  taskId: string | null;
+  role: string;
+  status: string;
+  isMain: boolean;
+  parentAgentId: string | null;
+  /** Set when a wake/status flip lands so rows can flash; monotonic. */
+  updatedAt: number;
+}
+
+export type SessionLaneMap = Record<string, AgentLaneEntry>;
+
+function stringOrNull(value: unknown): string | null {
+  return typeof value === "string" && value ? value : null;
+}
+
+export function upsertLane(
+  lanes: SessionLaneMap,
+  payload: Record<string, unknown>,
+  now: number,
+): SessionLaneMap {
+  const agentId = stringOrNull(payload.agent_id);
+  if (!agentId) return lanes;
+  const previous = lanes[agentId];
+  return {
+    ...lanes,
+    [agentId]: {
+      agentId,
+      taskId: stringOrNull(payload.task_id) ?? previous?.taskId ?? null,
+      role: stringOrNull(payload.role) ?? previous?.role ?? "main",
+      status: stringOrNull(payload.status) ?? previous?.status ?? "created",
+      isMain:
+        typeof payload.is_main === "boolean"
+          ? payload.is_main
+          : (previous?.isMain ?? false),
+      parentAgentId:
+        stringOrNull(payload.parent_agent_id) ?? previous?.parentAgentId ?? null,
+      updatedAt: now,
+    },
+  };
+}
+
+export function removeLane(
+  lanes: SessionLaneMap,
+  payload: Record<string, unknown>,
+): SessionLaneMap {
+  const agentId = stringOrNull(payload.agent_id);
+  if (!agentId || !(agentId in lanes)) return lanes;
+  const next = { ...lanes };
+  delete next[agentId];
+  return next;
+}
+
+// ---- module store (thin glue over the pure reducers) ----------------------
+
+type LanesBySession = Record<string, SessionLaneMap>;
+
+let lanesBySession: LanesBySession = {};
+const listeners = new Set<() => void>();
+
+function notify(): void {
+  for (const listener of listeners) listener();
+}
+
+export function ingestAgentLaneFact(
+  kind: string,
+  payload: Record<string, unknown>,
+): void {
+  const sessionId = stringOrNull(payload.session_id);
+  if (!sessionId) return;
+  const current = lanesBySession[sessionId] ?? {};
+  let next: SessionLaneMap;
+  if (kind === SESSION_AGENT_LANE_REMOVED_FACT) {
+    next = removeLane(current, payload);
+  } else if (
+    kind === SESSION_AGENT_LANE_UPSERTED_FACT ||
+    kind === SESSION_AGENT_LANE_STATUS_CHANGED_FACT
+  ) {
+    next = upsertLane(current, payload, Date.now());
+  } else {
+    return;
+  }
+  if (next === current) return;
+  lanesBySession = { ...lanesBySession, [sessionId]: next };
+  notify();
+}
+
+function subscribe(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
+
+function getSnapshot(): LanesBySession {
+  return lanesBySession;
+}
+
+const EMPTY_LANES: SessionLaneMap = {};
+
+export function useSessionAgentLanes(sessionId: string): SessionLaneMap {
+  const all = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+  return all[sessionId] ?? EMPTY_LANES;
+}
+
+export function resetAgentLanesForTests(): void {
+  lanesBySession = {};
+  notify();
+}

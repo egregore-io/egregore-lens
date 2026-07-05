@@ -39,8 +39,8 @@ import { addAguiComponent } from "./aguiComponentStore";
 import { applyTurnStatusEvent, RUNTIME_TURN_REFRESH_EVENT } from "./turnStatusEvents";
 import { setTurnStalled } from "./turnStallStore";
 import { applyAguiEvent } from "@/runtime/agui/aguiReader";
-import { nativeListen } from "@/runtime/transports/nativeEvents";
-import { aguiChannel, decodeAguiFrame } from "@/runtime/agui/types";
+import { listenSessionAguiChannel } from "@/runtime/agui/channels";
+import { decodeAguiFrame } from "@/runtime/agui/types";
 import { logInteraction } from "@/lib/interactionLog";
 import { logData } from "@/lib/dataLog";
 
@@ -160,7 +160,7 @@ export function useSessionRuntimeEventSubscriptions(deps: Deps) {
         });
       },
     });
-    void nativeListen<string>(aguiChannel(sessionId), ({ payload }) => {
+    void listenSessionAguiChannel(sessionId, (payload) => {
       if (cancelled) return;
       // RECV boundary: log the raw frame as it lands (timestamp + full payload),
       // correlated by session, before it's decoded/applied — the ground truth of

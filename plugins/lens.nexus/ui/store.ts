@@ -60,7 +60,9 @@ export class NexusStore {
       this.commit({
         loading: false,
         status: {
-          configured: false, connected: false, error: String(error),
+          configured: false,
+          connected: false,
+          error: String(error),
         },
       });
       return;
@@ -88,9 +90,39 @@ export class NexusStore {
   async threadHistory(
     name: string,
     limit?: number,
-  ): Promise<readonly { from: string; when: number; summary: string | null; body: string }[]> {
+  ): Promise<
+    readonly {
+      from: string;
+      when: number;
+      summary: string | null;
+      body: string;
+      replies?: unknown;
+      replyCount?: unknown;
+      reply_count?: unknown;
+      replyAuthors?: unknown;
+      reply_authors?: unknown;
+      repliers?: unknown;
+      lastReplyAt?: unknown;
+      last_reply_at?: unknown;
+      lastAt?: unknown;
+    }[]
+  > {
     const result = await this.ctx.backend.invoke<{
-      entries: { from: string; when: number; summary: string | null; body: string }[];
+      entries: {
+        from: string;
+        when: number;
+        summary: string | null;
+        body: string;
+        replies?: unknown;
+        replyCount?: unknown;
+        reply_count?: unknown;
+        replyAuthors?: unknown;
+        reply_authors?: unknown;
+        repliers?: unknown;
+        lastReplyAt?: unknown;
+        last_reply_at?: unknown;
+        lastAt?: unknown;
+      }[];
     }>("thread_history", limit === undefined ? { name } : { name, limit });
     return result.entries;
   }

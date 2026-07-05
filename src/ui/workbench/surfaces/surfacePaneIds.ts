@@ -1,4 +1,5 @@
 import type { PaneKind, SurfaceKind } from "@/ui/workbench/protocol";
+import { extensionPaneContributionId } from "@/ui/workbench/protocol/paneContributions";
 
 export const SURFACE_TO_PANE_KIND: Record<SurfaceKind, PaneKind> = {
   chat: "chat",
@@ -72,4 +73,47 @@ export function defaultDetachableForKind(kind: SurfaceKind): boolean {
     kind !== "extension" &&
     surfaceKindForContribution(paneContributionIdForSurfaceKind(kind)) === kind
   );
+}
+
+type SurfacePaneIdentity = {
+  kind: SurfaceKind;
+  extensionId?: string;
+  extensionSurfaceId?: string;
+};
+
+/**
+ * The pane contribution id a native window needs to reconstruct THIS surface.
+ * Extension surfaces round-trip through their own contribution
+ * (`extension:<extensionId>:<surfaceId>`) — the kind-level map's generic
+ * "extension" entry cannot capture their identity.
+ */
+export function paneContributionIdForSurface(
+  surface: SurfacePaneIdentity,
+): string {
+  if (
+    surface.kind === "extension" &&
+    surface.extensionId &&
+    surface.extensionSurfaceId
+  ) {
+    return extensionPaneContributionId(
+      surface.extensionId,
+      surface.extensionSurfaceId,
+    );
+  }
+  return paneContributionIdForSurfaceKind(surface.kind);
+}
+
+/**
+ * Surface-aware detachability: like defaultDetachableForKind, but extension
+ * surfaces ARE detachable when they carry their (extensionId,
+ * extensionSurfaceId) identity — the native window reconstructs them from
+ * their own pane contribution. Only anonymous extension surfaces stay pinned.
+ */
+export function defaultDetachableForSurface(
+  surface: SurfacePaneIdentity,
+): boolean {
+  if (surface.kind === "extension") {
+    return Boolean(surface.extensionId && surface.extensionSurfaceId);
+  }
+  return defaultDetachableForKind(surface.kind);
 }

@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 /**
- * Task 6 TDD: TileFrame wiring — Detach opens a window, Float keeps overlay.
- * Uses jsdom + @testing-library/react for click interaction.
+ * TileFrame wiring — Detach opens a native window sized to the surface;
+ * Float keeps the in-window overlay (Owner 2026-07-05: both coexist — detach
+ * retains the surface's w x h, float stays for quick in-window cases).
  */
 
 import { describe, it, expect, vi } from "vitest";
@@ -21,7 +22,7 @@ function makeSurface(overrides: Partial<SurfaceInstance> = {}): SurfaceInstance 
 }
 
 describe("TileFrame wiring: Detach→window, Float→overlay", () => {
-  it("Detach button is shown and calls onDetach; Float button calls onFloat; no Open-in-new-window button", () => {
+  it("Detach and Float buttons are both shown and call their handlers", () => {
     const onDetach = vi.fn();
     const onFloat = vi.fn();
     const surface = makeSurface({ title: "Chat" });
@@ -40,22 +41,18 @@ describe("TileFrame wiring: Detach→window, Float→overlay", () => {
       </TileFrame>,
     );
 
-    // Detach button must exist and call onDetach
     const detachBtn = getByLabelText(/Detach Chat to a window/);
     fireEvent.click(detachBtn);
     expect(onDetach).toHaveBeenCalledOnce();
 
-    // Float button must exist and call onFloat
-    const floatBtn = getByLabelText(/Float Chat/);
-    fireEvent.click(floatBtn);
+    fireEvent.click(getByLabelText(/Float Chat/));
     expect(onFloat).toHaveBeenCalledOnce();
 
-    // Old "Open in new window" affordance must be gone
+    // Old "Open in new window" affordance must stay gone
     expect(queryByLabelText(/Open .* in new window/i)).toBeNull();
   });
 
   it("Detach button is absent when onDetach is not provided", () => {
-    const onFloat = vi.fn();
     const surface = makeSurface({ title: "Notes" });
 
     const { queryByLabelText } = render(
@@ -65,14 +62,11 @@ describe("TileFrame wiring: Detach→window, Float→overlay", () => {
         regionId="main"
         onFocus={() => {}}
         onClose={() => {}}
-        onFloat={onFloat}
       >
         <div />
       </TileFrame>,
     );
 
     expect(queryByLabelText(/Detach Notes to a window/i)).toBeNull();
-    // Float is still present
-    expect(queryByLabelText(/Float Notes/i)).not.toBeNull();
   });
 });

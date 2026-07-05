@@ -5,7 +5,7 @@ const os = require("node:os");
 const path = require("node:path");
 const readline = require("node:readline");
 const { writeImageAttachmentTemp } = require("./imageAttachmentTemp.cjs");
-const { readImageDataUrl } = require("./imageDataUrl.cjs");
+const { readImageDataUrl, readToolImageThumbnail } = require("./imageDataUrl.cjs");
 
 const rootDir = path.resolve(__dirname, "..");
 const devUrl = process.env.VITE_DEV_SERVER_URL || "http://localhost:1421";
@@ -193,13 +193,15 @@ function loadAppWindow(win, routeSearch = "") {
   }
 }
 
-function createWindow(routeSearch = "") {
+function createWindow(routeSearch = "", bounds = null) {
   const win = new BrowserWindow({
     title: "Egregore Lens",
-    width: 1200,
-    height: 800,
-    minWidth: 800,
-    minHeight: 600,
+    width: bounds?.width || 1200,
+    height: bounds?.height || 800,
+    // Sized pane windows (detached surfaces) may be narrower than the main
+    // window's floor — match the Tauri pane-window minimums for those.
+    minWidth: bounds ? 560 : 800,
+    minHeight: bounds ? 420 : 600,
     frame: false,
     backgroundColor: "#111111",
     webPreferences: {
@@ -253,6 +255,10 @@ ipcMain.handle("lens:read-image-data-url", async (_event, filePath, mimeType) =>
   });
 });
 
+ipcMain.handle("lens:read-tool-image-thumbnail", async (_event, filePath) => {
+  return readToolImageThumbnail(filePath, { maxBytes: maxImageDataUrlBytes });
+});
+
 ipcMain.handle("lens:write-image-attachment", async (_event, input) => {
   return writeImageAttachmentTemp(input, {
     allowedRoot: lensTempRoot(),
@@ -285,7 +291,13 @@ ipcMain.handle("lens:open-pane-window", (_event, args) => {
       // skip un-serializable associations
     }
   }
-  createWindow(`?${search.toString()}`);
+  const width = Number(args?.bounds?.width);
+  const height = Number(args?.bounds?.height);
+  const bounds =
+    Number.isFinite(width) && Number.isFinite(height) && width >= 400 && height >= 300
+      ? { width: Math.round(width), height: Math.round(height) }
+      : null;
+  createWindow(`?${search.toString()}`, bounds);
 });
 
 ipcMain.handle("lens:pick-folder-path", async (event) => {

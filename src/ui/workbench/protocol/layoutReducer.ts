@@ -21,9 +21,10 @@ import {
   assertExclusiveInputHasExit,
   assertNavProvenance,
   EXEMPT_LAYOUT_BOOTSTRAP,
+  EXEMPT_REDUCER_STRUCTURAL,
 } from "../contracts/conformanceGate";
 import { buildRegionVacancyContract } from "../contracts/buildRegionVacancyContract";
-import { defaultDetachableForKind } from "../surfaces/surfacePaneIds";
+import { defaultDetachableForSurface } from "../surfaces/surfacePaneIds";
 import { enforceSurfaceOpenInputPolicy } from "./surfaceOpenInputContract";
 
 // ---------------------------------------------------------------------------
@@ -443,7 +444,7 @@ function materializeSurface(
       ? { presentation: checkedInput.presentation }
       : {}),
     detachable:
-      checkedInput.detachable ?? defaultDetachableForKind(checkedInput.kind),
+      checkedInput.detachable ?? defaultDetachableForSurface(checkedInput),
   };
 }
 
@@ -751,8 +752,14 @@ export function openSurface(
   let next = state;
 
   // Reopen a closed optional region (restoring its preserved tree if any).
+  // A region opened BECAUSE a surface is arriving must not seed the default
+  // stack (Explorer) — the arriving surface is the region's content; the
+  // default tree is only for a user opening an empty rail by hand.
   if (regionId !== "main" && region.mode !== "open") {
-    next = restoreRegion(next, regionId as OptionalRegionId, ids);
+    next =
+      region.tree || region.previousTree
+        ? restoreRegion(next, regionId as OptionalRegionId, ids)
+        : withRegion(next, regionId, { ...region, mode: "open" });
     region = cloneRegion(next.regions[regionId]);
   }
 
@@ -928,7 +935,7 @@ export function convertSurface(
       ...input,
       regionAffinity: regionId,
       ...(regionId === "main" && input.navProvenance === undefined
-        ? { navProvenance: EXEMPT_LAYOUT_BOOTSTRAP }
+        ? { navProvenance: EXEMPT_REDUCER_STRUCTURAL }
         : {}),
     },
     regionId,
@@ -990,7 +997,7 @@ export function splitSurface(
     {
       ...input,
       ...(regionId === "main" && input.navProvenance === undefined
-        ? { navProvenance: EXEMPT_LAYOUT_BOOTSTRAP }
+        ? { navProvenance: EXEMPT_REDUCER_STRUCTURAL }
         : {}),
     },
     regionId,
@@ -1043,7 +1050,7 @@ export function closeSurface(
       {
         kind: "chat",
         ...(regionId === "main"
-          ? { navProvenance: EXEMPT_LAYOUT_BOOTSTRAP }
+          ? { navProvenance: EXEMPT_REDUCER_STRUCTURAL }
           : {}),
       },
       regionId,

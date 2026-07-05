@@ -25,6 +25,7 @@ declare global {
       }): Promise<string | null>;
       convertFileSrc(filePath: string): string;
       readImageDataUrl(filePath: string, mimeType?: string | null): Promise<string>;
+      readToolImageThumbnail?(filePath: string): Promise<string>;
     };
   }
 }

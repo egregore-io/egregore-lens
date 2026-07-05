@@ -169,9 +169,19 @@ test("deserialize normalizes the old default right split into tabs", () => {
 
   const restored = deserializeLayout(JSON.stringify(oldDefaultSplit));
   assert.ok(restored);
-  assert.equal(leaves(restored.regions.right.tree).length, 1);
-  assert.deepEqual(regionKinds(restored, "right"), ["context", "explorer"]);
-  assert.equal(restored.regions.right.activeSurfaceId, explorerId);
+  // The right rail boots CLOSED (Owner 2026-07-05); the normalized tab stack
+  // survives as previousTree for a hand-reopen.
+  assert.equal(restored.regions.right.mode, "closed");
+  assert.equal(restored.regions.right.tree, null);
+  const stashed = restored.regions.right.previousTree;
+  assert.ok(stashed);
+  assert.equal(leaves(stashed).length, 1);
+  assert.deepEqual(
+    surfaceIdsInTree(stashed)
+      .map((surfaceId) => restored.surfaces[surfaceId]?.kind ?? "?")
+      .sort(),
+    ["context", "explorer"],
+  );
 });
 
 test("deserialize closes legacy shell-only bottom dock", () => {
@@ -206,7 +216,10 @@ test("deserialize preserves bottom dock when it contains logs", () => {
 
   assert.ok(restored);
   assert.equal(restored.regions.bottom.mode, "open");
-  assert.deepEqual(regionKinds(restored, "bottom"), ["logs", "shell"]);
+  // A surface-driven region open carries ONLY the arriving surface — the
+  // default stack (shell) is seeded solely when a user opens an empty rail
+  // by hand (Owner 2026-07-05: no more Explorer/shell tagging along).
+  assert.deepEqual(regionKinds(restored, "bottom"), ["logs"]);
 });
 
 test("deserialize backfills detachable on pre-contract snapshots, preserving explicit values", () => {
@@ -273,6 +286,15 @@ test("deserialize preserves explicit right panes", () => {
 
   const restored = deserializeLayout(JSON.stringify(explicitSplit));
   assert.ok(restored);
-  assert.equal(leaves(restored.regions.right.tree).length, 2);
-  assert.deepEqual(regionKinds(restored, "right"), ["context", "explorer"]);
+  // Boot-closed right rail: the explicit split is preserved — as previousTree.
+  assert.equal(restored.regions.right.mode, "closed");
+  const stashed = restored.regions.right.previousTree;
+  assert.ok(stashed);
+  assert.equal(leaves(stashed).length, 2);
+  assert.deepEqual(
+    surfaceIdsInTree(stashed)
+      .map((surfaceId) => restored.surfaces[surfaceId]?.kind ?? "?")
+      .sort(),
+    ["context", "explorer"],
+  );
 });

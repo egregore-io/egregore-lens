@@ -701,7 +701,9 @@ def _session_terminal_chat_state(
         stream = pact_stream_from_artifacts(
             session_id,
             sessions_root=SESSIONS_ROOT,
-            mode="current_surface",
+            # activity_surface is the lens-UI-row lane (kind=message/tool_call);
+            # current_surface returns raw engine node rows this reader can't use.
+            mode="activity_surface",
             direction="before",
             limit=1,
         )

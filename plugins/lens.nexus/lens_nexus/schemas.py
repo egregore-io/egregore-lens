@@ -9,6 +9,8 @@ declare aliases so the bridge passes gateway payloads through unchanged.
 
 from __future__ import annotations
 
+from typing import Any
+
 from pydantic import BaseModel, ConfigDict, Field
 
 
@@ -50,6 +52,9 @@ class NexusThreadsResult(_Camel):
 class NexusHistoryArgs(_Camel):
     name: str
     limit: int | None = None
+    # DM lanes only: view the lane AS this agent (agent<->agent synthetic
+    # threads); the gateway honors it when the caller allows override.
+    me: str | None = None
 
 
 class NexusHistoryEntry(_Camel):
@@ -96,8 +101,15 @@ class NexusAgent(_Camel):
 
 
 class NexusRuntime(_Camel):
-    name: str
-    transport: str
+    # Live /api/v1/runtimes rows (re-pinned 2026-07-05 against the deployed
+    # gateway) carry runtimeId/agentId/active and NO name — the old required
+    # `name` made model_validate throw on every real row, which surfaced as
+    # a silent empty runtimes list in the agent brief.
+    name: str | None = None
+    runtime_id: str | None = Field(default=None, alias="runtimeId")
+    agent_id: str | None = Field(default=None, alias="agentId")
+    active: bool | None = None
+    transport: str | None = None
     presence: str
     harness: str
     cwd: str | None = None
@@ -136,6 +148,10 @@ class NexusPromptArgs(_Camel):
     message: str
 
 
+class NexusCompactArgs(_Camel):
+    name: str
+
+
 class NexusOkResult(_Camel):
     ok: bool = True
 
@@ -144,11 +160,36 @@ class NexusObserveArgs(_Camel):
     name: str
 
 
+class NexusReadMessageArgs(_Camel):
+    id: str
+
+
+class NexusReadMessageResult(_Camel):
+    """One bus message resolved by id — feeds the tool-chip envelope
+    (GET /api/v1/messages/:id read view)."""
+
+    id: str
+    from_: str | None = Field(default=None, alias="from")
+    scope: str | None = None
+    thread: str | None = None
+    body: str = ""
+    created_at: int | None = Field(default=None, alias="createdAt")
+
+
+class NexusObserveToolCall(_Camel):
+    id: str
+    name: str
+    status: str                   # "running" | "done" | "error"
+    args: str = ""
+    result: str = ""
+
+
 class NexusObserveEvent(_Camel):
-    role: str                     # "operator" | "agent"
+    role: str                     # "operator" | "agent" | "tool"
     from_: str | None = Field(default=None, alias="from")
     when: int
     text: str
+    tool: NexusObserveToolCall | None = None
 
 
 class NexusObserveTailResult(_Camel):
@@ -169,3 +210,21 @@ class NexusLoginResult(_Camel):
 class NexusCreateThreadArgs(_Camel):
     name: str
     members: list[str] | None = None
+
+
+class NexusRenameThreadArgs(_Camel):
+    name: str
+    new_name: str = Field(alias="newName")
+
+
+class NexusThreadMetadataArgs(_Camel):
+    name: str
+
+
+class NexusThreadMetadataResult(_Camel):
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class NexusThreadDescriptionArgs(_Camel):
+    name: str
+    description: str

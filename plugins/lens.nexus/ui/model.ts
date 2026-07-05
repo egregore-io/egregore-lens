@@ -29,8 +29,12 @@ export type NexusMember = {
 };
 
 export type NexusRuntime = {
-  name: string;
-  transport: string;
+  // Live rows carry runtimeId/agentId/active and no name (re-pinned 2026-07-05).
+  name?: string | null;
+  runtimeId?: string | null;
+  agentId?: string | null;
+  active?: boolean | null;
+  transport?: string | null;
   presence: string;
   harness: string;
   cwd?: string | null;
@@ -45,6 +49,22 @@ export type NexusStatus = {
   gatewayUrl?: string | null;
   capabilitiesVersion?: number | null;
   error?: string | null;
+};
+
+export type AgentRailHarnessFilter = "all" | "claude" | "codex" | "opencode";
+export type AgentRailPresenceFilter = "all" | "online";
+export type AgentRailSort = "az" | "za";
+
+export type AgentRailFilter = {
+  harness: AgentRailHarnessFilter;
+  presence: AgentRailPresenceFilter;
+  sort: AgentRailSort;
+};
+
+export const DEFAULT_AGENT_RAIL_FILTER: AgentRailFilter = {
+  harness: "all",
+  presence: "all",
+  sort: "az",
 };
 
 const KNOWN_HARNESSES: readonly HarnessKind[] = [
@@ -93,6 +113,38 @@ export function visibleMembers(
   members: readonly NexusMember[],
 ): NexusMember[] {
   return members.filter((member) => harnessKind(member.agent) !== "egregore");
+}
+
+export function filterAndSortMembers(
+  members: readonly NexusMember[],
+  filter: AgentRailFilter,
+): NexusMember[] {
+  const visible = visibleMembers(members).filter((member) => {
+    if (
+      filter.harness !== "all" &&
+      harnessKind(member.agent) !== filter.harness
+    ) {
+      return false;
+    }
+    if (filter.presence === "online" && member.presence !== "online") {
+      return false;
+    }
+    return true;
+  });
+  return [...visible].sort((left, right) => {
+    const result = left.name.localeCompare(right.name, undefined, {
+      sensitivity: "base",
+    });
+    return filter.sort === "az" ? result : -result;
+  });
+}
+
+export function agentActivityLine(member: NexusMember): string {
+  const work = member.currentWork?.trim();
+  if (work) return work;
+  return member.presence === "online"
+    ? "Online, no activity reported"
+    : "Offline, no activity reported";
 }
 
 export function shortSession(sessionId: string): string {

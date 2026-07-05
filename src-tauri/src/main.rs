@@ -45,6 +45,11 @@ fn main() -> Result<Infallible, Box<dyn Error>> {
             )
         })?;
         PythonInterpreterEnv::Venv(PathBuf::from(venv_dir).into())
+    } else if let Ok(venv_dir) = var("VIRTUAL_ENV") {
+        // Pre-alpha release mode: no standalone Python is provisioned in the
+        // resource dir yet, so a release binary launched with an activated
+        // venv runs against it — same contract as dev mode.
+        PythonInterpreterEnv::Venv(PathBuf::from(venv_dir).into())
     } else {
         // embedded Python, i.e., bundle mode with `tauri build`.
 

@@ -12,6 +12,7 @@ import {
   updateToolLayoutSet,
 } from "@/ui/features/chat/history/toolLayoutHelpers";
 import type { ToolLayoutState } from "@/ui/features/chat/history/types";
+import type { ToolCallGroup } from "@/lib/types";
 import type { AssistantMarkdownComponents } from "@/ui/features/chat/rendering/xmlRenderers";
 import { chatRowsToRenderableTurns } from "../adapters/chatRowsToRenderableTurns";
 import type { LensChatViewModel } from "../adapters/chatContractAdapter";
@@ -140,7 +141,7 @@ export function LensMessageView({
         surfaceUserActionError(error, {
           action: "rewind.snapshots",
           area: "chat",
-          message: "Could not check rewind snapshots.",
+          message: "Could not check rewind targets.",
         });
       });
     return () => {
@@ -189,9 +190,9 @@ export function LensMessageView({
     : !viewModel.canRewind
       ? "Rewind is unavailable for this chat"
       : rewindSnapshotStatus === "checking"
-        ? "Checking rewind snapshots"
+        ? "Checking rewind target"
         : rewindSnapshotStatus === "unavailable"
-          ? "No rewind snapshot is available for this turn yet"
+          ? "No rewind target is available for this turn yet"
           : undefined;
 
   const undoFromMessage = useCallback(
@@ -208,6 +209,32 @@ export function LensMessageView({
     },
     [viewModel],
   );
+
+  // "Expand all" is scoped to ONE group: it opens that group plus every
+  // call inside it — never the whole transcript (Owner, 2026-07-05).
+  const isToolGroupFullyOpen = useCallback(
+    (group: ToolCallGroup) =>
+      toolLayout.openGroups.has(group.id) &&
+      group.calls.every((call) => toolLayout.openCalls.has(call.id)),
+    [toolLayout],
+  );
+  const toggleAllInToolGroup = useCallback((group: ToolCallGroup) => {
+    setToolLayout((previous) => {
+      const fullyOpen =
+        previous.openGroups.has(group.id) &&
+        group.calls.every((call) => previous.openCalls.has(call.id));
+      const openGroups = new Set(previous.openGroups);
+      const openCalls = new Set(previous.openCalls);
+      if (fullyOpen) {
+        openGroups.delete(group.id);
+        for (const call of group.calls) openCalls.delete(call.id);
+      } else {
+        openGroups.add(group.id);
+        for (const call of group.calls) openCalls.add(call.id);
+      }
+      return { ...previous, openGroups, openCalls };
+    });
+  }, []);
 
   const renderTurn = useCallback(
     (turn: (typeof turns)[number]) =>
@@ -240,6 +267,8 @@ export function LensMessageView({
           setToolLayout((previous) =>
             updateToolLayoutSet(previous, "openGroups", id, open),
           ),
+        onToggleAllToolGroups: toggleAllInToolGroup,
+        isToolGroupFullyOpen,
         onUndoFromMessage: undoFromMessage,
         panelDragging: false,
         rewindDisabled,
@@ -253,6 +282,8 @@ export function LensMessageView({
       contentWidth,
       minimizedAuxiliaryRows,
       toolLayout,
+      isToolGroupFullyOpen,
+      toggleAllInToolGroup,
       viewModel.branchFromMessage,
       viewModel.editMessage,
       viewModel.inspectAuxiliary,

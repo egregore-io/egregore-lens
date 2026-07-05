@@ -18,3 +18,21 @@ describe("nexus pane scroll contract", () => {
     expect(rule).toMatch(/overflow-y:\s*auto/);
   });
 });
+
+describe("threads rail and header chrome styles", () => {
+  it("renders context menus fixed so rail overflow cannot clip them", () => {
+    const rule = cssRule(".nx-menu");
+
+    expect(css.match(/\.nx-menu\s*\{/g)).toHaveLength(1);
+    expect(rule).toMatch(/position:\s*fixed/);
+    expect(rule).toMatch(/z-index:\s*420/);
+  });
+
+  it("centers header extras while passing pointer events through", () => {
+    const rule = cssRule(".lens-app-header .nxw-hdr-extras");
+
+    expect(rule).toMatch(/position:\s*absolute/);
+    expect(rule).toMatch(/left:\s*50%/);
+    expect(rule).toMatch(/pointer-events:\s*none/);
+  });
+});

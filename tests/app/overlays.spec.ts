@@ -141,7 +141,9 @@ test("Session details overlay opens from conversation menu and closes on Escape"
   await expect(sessionModal).toBeVisible();
 
   // The panel title should be visible.
-  await expect(sessionModal.getByText("Session details")).toBeVisible();
+  await expect(
+    sessionModal.getByRole("heading", { name: "Session brief" }),
+  ).toBeVisible();
 
   // Pressing Escape closes the overlay.
   await page.keyboard.press("Escape");
@@ -173,9 +175,12 @@ test("Session details overlay closes on backdrop click", async ({ page }) => {
   const overlay = page.locator(".lens-header-session-overlay");
   await expect(overlay).toBeVisible();
 
-  // Click the backdrop (the overlay element itself, not the inner panel).
-  // Use the top-left corner of the overlay, which is outside the panel.
-  await overlay.click({ position: { x: 5, y: 5 } });
+  // Click the OverlayHost-owned backdrop, not the pointer-transparent inner
+  // modal wrapper.
+  const backdrop = page.locator(
+    '.lens-overlay-band[data-overlay-kind="session-details"]',
+  );
+  await backdrop.click({ position: { x: 5, y: 5 } });
 
   await expect(page.locator(".lens-header-session-overlay")).toHaveCount(0);
 });

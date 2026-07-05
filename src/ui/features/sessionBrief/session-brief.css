@@ -1,0 +1,615 @@
+/* Session brief — layout-only feature CSS, ONE-TO-ONE with the wire
+   (internal/design/session-brief-core.html). Interactive/visual atoms come
+   from primitives: TabStrip, Meter, Disclosure, Chip, Button, Input,
+   EmptyState. This file owns arrangement: hero grid, single-row ctxbar,
+   LATEST REPLY tray, artifact cards, krow rows (86px k column), skill list,
+   profile cards. */
+
+@layer lens-features {
+  .lens-session-brief {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    min-height: 0;
+    overflow: hidden;
+    background: var(--lens-bg-primary);
+    color: var(--lens-text-primary);
+    font-size: calc(var(--lens-font-ui-size, 15px) * 0.87);
+    line-height: 1.4;
+  }
+
+  /* --- tbar (wire .tbar) -------------------------------------------------- */
+  .lens-brief-tbar {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: var(--lens-space-2);
+    padding: var(--lens-space-2) var(--lens-space-3);
+    border-bottom: 1px solid var(--lens-border-subtle);
+  }
+  .lens-brief-tbar-sub {
+    margin-left: auto;
+    font-size: 0.7em;
+    color: var(--lens-text-muted);
+  }
+
+  .lens-brief-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    padding: var(--lens-space-3);
+    display: flex;
+    flex-direction: column;
+    gap: var(--lens-space-3);
+  }
+
+  /* --- hero (wire .hero) ---------------------------------------------------- */
+  .lens-brief-hero {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--lens-space-3);
+  }
+  .lens-brief-avatar {
+    width: 44px;
+    height: 44px;
+    flex: none;
+    border-radius: 6px;
+    border: 1px solid var(--lens-border-subtle);
+    background: var(--lens-bg-primary);
+    display: grid;
+    place-items: center;
+    font-family: var(--lens-font-code);
+    font-size: 1.05em;
+    color: var(--lens-text-secondary);
+  }
+  .lens-brief-avatar[data-kind="identicon"] {
+    grid-template-columns: repeat(3, 1fr);
+    grid-template-rows: repeat(3, 1fr);
+    overflow: hidden;
+    padding: 6px;
+    gap: 2px;
+  }
+  .lens-brief-avatar[data-kind="identicon"] > span {
+    border-radius: 1px;
+  }
+  .lens-brief-avatar[data-kind="identicon"] > span[data-on="true"] {
+    background: oklch(70% 0.09 var(--brief-avatar-hue, 200deg));
+  }
+  .lens-brief-hero-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+    flex: 1;
+  }
+  .lens-brief-hero-name {
+    font-size: 1.15em;
+    font-weight: 600;
+    color: var(--lens-text-primary);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .lens-brief-hero-meta {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    font-size: 0.82em;
+    color: var(--lens-text-muted);
+    min-width: 0;
+  }
+  .lens-brief-meta-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+  .lens-brief-meta-row code {
+    font-family: var(--lens-font-code);
+    font-size: 0.92em;
+    color: var(--lens-text-secondary);
+  }
+  /* micro k-label: fixed 58px caps column (wire .hero-meta .k) */
+  .lens-brief-k {
+    flex: none;
+    width: 58px;
+    font-family: var(--lens-font-code);
+    font-size: 0.68em;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--lens-text-muted);
+    opacity: 0.8;
+  }
+  .lens-brief-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    flex: none;
+    background: var(--lens-border-strong);
+  }
+  .lens-brief-dot[data-state="running"],
+  .lens-brief-dot[data-state="online"] {
+    background: var(--lens-good);
+  }
+  .lens-brief-model-act {
+    padding: 0;
+    height: auto;
+  }
+  /* provenance mark — quiet, top-right (wire .hero-mark) */
+  .lens-brief-hero-mark {
+    margin-left: auto;
+    flex: none;
+    width: 22px;
+    height: 22px;
+    opacity: 0.5;
+    display: grid;
+    place-items: center;
+    border: 0;
+    background: none;
+    padding: 0;
+    color: var(--lens-text-primary);
+    font-family: var(--lens-font-code);
+    font-size: 0.72em;
+  }
+  button.lens-brief-hero-mark {
+    cursor: pointer;
+  }
+  button.lens-brief-hero-mark:hover {
+    opacity: 0.9;
+  }
+  .lens-brief-hero-mark img,
+  .lens-brief-hero-mark svg {
+    width: 100%;
+    height: 100%;
+    display: block;
+  }
+
+  /* --- ctxbar (wire .ctxbar — ONE row) ---------------------------------------- */
+  .lens-brief-ctxbar {
+    display: flex;
+    align-items: center;
+    gap: var(--lens-space-2);
+    padding: 7px 10px;
+    border: 1px solid var(--lens-border-subtle);
+    border-radius: 8px;
+    background: var(--lens-bg-primary);
+    font-size: 0.78em;
+  }
+  .lens-brief-ctxbar .lens-brief-k {
+    width: auto;
+  }
+  .lens-brief-ctxbar-bare {
+    border: 0;
+    padding: 0;
+    background: none;
+  }
+  .lens-brief-nums {
+    font-family: var(--lens-font-code);
+    font-size: 0.92em;
+    color: var(--lens-text-secondary);
+    white-space: nowrap;
+  }
+  .lens-brief-nums b {
+    font-weight: 500;
+  }
+  .lens-brief-ctxbar[data-warn="true"] .lens-brief-nums b {
+    color: var(--lens-warning);
+  }
+  .lens-brief-ctxbar-btn {
+    margin-left: auto;
+    flex: none;
+  }
+
+  /* --- tabs: segmented arrangement of the TabStrip primitive (wire .tabs) ----- */
+  .lens-brief-tabs {
+    border: 1px solid var(--lens-border-subtle);
+    border-radius: 8px;
+    padding: 3px;
+    gap: 2px;
+    flex: none;
+  }
+  .lens-brief-tabs > * {
+    flex: 1;
+  }
+  .lens-brief-n {
+    font-family: var(--lens-font-code);
+    font-size: 0.78em;
+    color: var(--lens-text-muted);
+    margin-left: 5px;
+  }
+
+  .lens-brief-panel {
+    display: flex;
+    flex-direction: column;
+    gap: var(--lens-space-3);
+    min-height: 0;
+  }
+
+  /* --- harness link row (agent lane, tops Drill down) -------------------------- */
+  .lens-brief-harness-row {
+    display: flex;
+    align-items: center;
+    gap: var(--lens-space-2);
+    border: 1px solid var(--lens-border-subtle);
+    border-radius: 6px;
+    padding: 7px 10px;
+    background: none;
+    color: var(--lens-text-secondary);
+    font: inherit;
+    font-size: 0.82em;
+    cursor: pointer;
+    text-align: left;
+  }
+  .lens-brief-harness-row:hover {
+    border-color: var(--lens-border-strong);
+    color: var(--lens-text-primary);
+  }
+  .lens-brief-harness-row code {
+    font-family: var(--lens-font-code);
+  }
+  .lens-brief-harness-arrow {
+    margin-left: auto;
+  }
+
+  /* --- LATEST REPLY tray (wire .current) ----------------------------------------- */
+  .lens-brief-current {
+    border: 1px solid var(--lens-border-strong);
+    border-radius: 12px;
+    background: var(--lens-surface-raised);
+    overflow: hidden;
+  }
+  .lens-brief-current-head {
+    display: flex;
+    align-items: center;
+    gap: var(--lens-space-2);
+    padding: 9px 12px;
+    border-bottom: 1px solid var(--lens-border-subtle);
+  }
+  .lens-brief-micro {
+    font-size: 0.68em;
+    letter-spacing: 0.09em;
+    font-weight: 600;
+    text-transform: uppercase;
+    color: var(--lens-text-primary);
+    font-family: var(--lens-font-code);
+  }
+  .lens-brief-when {
+    margin-left: auto;
+    font-size: 0.72em;
+    color: var(--lens-text-muted);
+  }
+  .lens-brief-livedot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    flex: none;
+    background: var(--lens-border-strong);
+  }
+  .lens-brief-livedot[data-live="true"] {
+    background: var(--lens-good);
+    animation: lens-brief-pulse 1.6s infinite;
+  }
+  @keyframes lens-brief-pulse {
+    50% {
+      opacity: 0.3;
+    }
+  }
+  .lens-brief-current-live {
+    display: flex;
+    align-items: center;
+    gap: var(--lens-space-2);
+    padding: 9px 12px;
+    border-bottom: 1px solid var(--lens-border-subtle);
+    font-size: 0.82em;
+    color: var(--lens-text-secondary);
+  }
+  .lens-brief-meta-right {
+    margin-left: auto;
+    font-size: 0.85em;
+    color: var(--lens-text-muted);
+    font-family: var(--lens-font-code);
+  }
+  .lens-brief-current .lens-brief-cards {
+    padding: 10px 12px 12px;
+  }
+  .lens-brief-current .lens-brief-empty {
+    padding: 14px 12px;
+  }
+
+  /* --- artifact cards (wire .card) -------------------------------------------------- */
+  .lens-brief-cards {
+    display: flex;
+    flex-direction: column;
+    gap: var(--lens-space-2);
+  }
+  .lens-brief-card {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    border: 1px solid var(--lens-border-subtle);
+    border-radius: 8px;
+    background: var(--lens-bg-primary);
+    padding: 9px 10px;
+  }
+  .lens-brief-card:hover {
+    border-color: var(--lens-border-strong);
+  }
+  .lens-brief-card-glyph {
+    width: 34px;
+    height: 34px;
+    flex: none;
+    border-radius: 6px;
+    border: 1px solid var(--lens-border-subtle);
+    background: var(--lens-bg-primary);
+    display: grid;
+    place-items: center;
+    font-family: var(--lens-font-code);
+    font-size: 0.6em;
+    color: var(--lens-text-muted);
+  }
+  .lens-brief-card-stack {
+    min-width: 0;
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .lens-brief-card-name {
+    font-family: var(--lens-font-code);
+    font-size: 0.8em;
+    color: var(--lens-text-primary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .lens-brief-card-sub {
+    font-size: 0.72em;
+    color: var(--lens-text-muted);
+  }
+
+  /* --- search (wire .search): arrangement around the Input primitive ------------------ */
+  .lens-brief-search {
+    display: flex;
+    align-items: center;
+    gap: var(--lens-space-2);
+    border: 1px solid var(--lens-border-subtle);
+    border-radius: 6px;
+    background: var(--lens-bg-primary);
+    padding: 0 10px;
+  }
+  .lens-brief-search > span {
+    color: var(--lens-text-muted);
+    font-size: 0.85em;
+  }
+  .lens-brief-search input {
+    flex: 1;
+    border: 0;
+    background: none;
+  }
+
+  /* --- turn group labels (wire .artgroup-label) ----------------------------------------- */
+  .lens-brief-artgroup-label {
+    font-family: var(--lens-font-code);
+    font-size: 0.68em;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--lens-text-muted);
+    padding: 4px 2px 0;
+  }
+  .lens-brief-more {
+    border: 1px solid var(--lens-border-subtle);
+    border-radius: 8px;
+    padding: 9px 10px;
+    text-align: center;
+    color: var(--lens-text-muted);
+    font-size: 0.78em;
+  }
+
+  /* --- fold group frame (wire .folds); folds are Disclosure primitives ----------------- */
+  .lens-brief-folds {
+    display: flex;
+    flex-direction: column;
+    border: 1px solid var(--lens-border-subtle);
+    border-radius: 8px;
+    overflow: hidden;
+  }
+  .lens-brief-folds > .lens-disclosure {
+    border-top: 1px solid var(--lens-border-subtle);
+  }
+  .lens-brief-folds > .lens-disclosure:first-child {
+    border-top: 0;
+  }
+  .lens-brief-fold-note {
+    font-size: 0.7em;
+    color: var(--lens-text-muted);
+  }
+
+  .lens-brief-chipwrap {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+  }
+
+  /* --- krow (wire .krow — 86px k column) -------------------------------------------------- */
+  .lens-brief-krow {
+    display: flex;
+    align-items: baseline;
+    gap: var(--lens-space-2);
+    font-size: 0.82em;
+    color: var(--lens-text-secondary);
+    min-width: 0;
+  }
+  .lens-brief-krow .lens-brief-k {
+    width: 86px;
+    font-size: 0.78em;
+  }
+  .lens-brief-krow code {
+    font-family: var(--lens-font-code);
+    font-size: 0.92em;
+    color: var(--lens-text-secondary);
+  }
+  .lens-brief-krow [data-warn="true"] {
+    color: var(--lens-warning);
+  }
+  .lens-brief-sub {
+    margin-left: auto;
+    flex: none;
+    font-size: 0.72em;
+    color: var(--lens-text-muted);
+  }
+  .lens-brief-krow-main {
+    border: 0;
+    background: none;
+    padding: 0;
+    font: inherit;
+    color: inherit;
+    text-align: left;
+    cursor: pointer;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .lens-brief-krow-main:hover {
+    color: var(--lens-text-primary);
+  }
+
+  /* --- skill list (wire .skilllist) ---------------------------------------------------------- */
+  .lens-brief-skilllist {
+    display: flex;
+    flex-direction: column;
+    max-height: 132px;
+    overflow-y: auto;
+    border: 1px solid var(--lens-border-subtle);
+    border-radius: 6px;
+    background: var(--lens-bg-primary);
+  }
+  .lens-brief-skillrow {
+    display: flex;
+    align-items: center;
+    gap: var(--lens-space-2);
+    padding: 7px 10px;
+    border: 0;
+    border-top: 1px solid var(--lens-border-subtle);
+    background: none;
+    font: inherit;
+    color: inherit;
+    cursor: pointer;
+    text-align: left;
+    min-width: 0;
+  }
+  .lens-brief-skillrow:first-child {
+    border-top: 0;
+  }
+  .lens-brief-skillrow:hover {
+    background: color-mix(in srgb, var(--lens-text-primary) 3%, transparent);
+  }
+  .lens-brief-skill-st {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    flex: none;
+    background: var(--lens-border-strong);
+  }
+  .lens-brief-skill-st[data-active="true"] {
+    background: var(--lens-good);
+  }
+  .lens-brief-skill-nm {
+    font-size: 0.82em;
+    color: var(--lens-text-primary);
+  }
+  .lens-brief-skill-pth {
+    margin-left: auto;
+    font-family: var(--lens-font-code);
+    font-size: 0.68em;
+    color: var(--lens-text-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 55%;
+  }
+
+  /* --- profile cards (wire .profile) ------------------------------------------------------------ */
+  .lens-brief-profile {
+    border: 1px solid var(--lens-border-subtle);
+    border-radius: 8px;
+    overflow: hidden;
+  }
+  .lens-brief-profile-head {
+    display: flex;
+    align-items: center;
+    gap: var(--lens-space-2);
+    padding: 9px 12px;
+    border-bottom: 1px solid var(--lens-border-subtle);
+    background: var(--lens-surface-raised);
+  }
+  .lens-brief-profile-head b {
+    font-size: 0.85em;
+    color: var(--lens-text-primary);
+    font-weight: 600;
+  }
+  .lens-brief-tag {
+    margin-left: auto;
+    font-family: var(--lens-font-code);
+    font-size: 0.68em;
+    color: var(--lens-text-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .lens-brief-profile-body {
+    padding: 9px 12px 11px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    background: var(--lens-bg-primary);
+  }
+  .lens-brief-profile[data-tone="warn"] {
+    border-color: color-mix(in srgb, var(--lens-warning) 50%, transparent);
+  }
+  .lens-brief-profile[data-tone="danger"] {
+    border-color: color-mix(in srgb, var(--lens-danger) 50%, transparent);
+  }
+  /* action row pinned under a card (wire .storage) */
+  .lens-brief-storage {
+    display: flex;
+    align-items: center;
+    gap: var(--lens-space-2);
+    border-top: 1px solid var(--lens-border-subtle);
+    padding: 9px 12px;
+    background: var(--lens-bg-primary);
+  }
+  .lens-brief-row-action[data-tone="warn"] {
+    color: var(--lens-warning);
+    border-color: var(--lens-warning);
+  }
+
+  .lens-brief-scaffold-page {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    height: 100%;
+  }
+
+  /* Empty states stay COMPACT in the brief (the wire never stretches them):
+     override the pattern's centered/padded layout inside this surface. */
+  .lens-session-brief .lens-brief-empty {
+    font-size: 0.78em;
+    color: var(--lens-text-muted);
+    padding: 4px 2px;
+    min-height: 0;
+    flex: none;
+    align-items: flex-start;
+    justify-content: flex-start;
+    text-align: left;
+  }
+
+  /* Draft chats (no session minted yet): the brief renders a single quiet
+     line, not a populated scaffold (Owner 2026-07-05). */
+  .lens-brief-blank {
+    flex: 1 1 auto;
+    display: flex;
+    align-items: flex-start;
+    padding: var(--lens-space-4) var(--lens-space-3);
+  }
+}

@@ -1,10 +1,26 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import plugin from "./index";
-import type { PluginContext, SurfaceRender } from "./plugin-api";
+import type { PluginContext, RailRender, SurfaceRender } from "./plugin-api";
+import { createChatPlaneContract } from "@/plugin/chat-plane";
 
-afterEach(cleanup);
+vi.mock("@/stores/ai/providers", () => ({
+  useProviderPort: () => ({
+    listProviders: vi.fn(async () => ({ groups: [] })),
+  }),
+}));
+
+afterEach(() => {
+  cleanup();
+  document.body.innerHTML = "";
+});
 
 // jsdom lacks ResizeObserver; the REAL Lens chat view (which conversation now
 // renders through) observes content size.
@@ -15,10 +31,13 @@ class ResizeObserverStub {
 }
 (globalThis as Record<string, unknown>).ResizeObserver ??= ResizeObserverStub;
 
-function fakeCtx(overrides: {
-  responses?: Record<string, unknown>;
-  identity?: { name: string } | null;
-} = {}) {
+function fakeCtx(
+  overrides: {
+    responses?: Record<string, unknown>;
+    identity?: { name: string } | null;
+    chatPlane?: PluginContext["chatPlane"] | null;
+  } = {},
+) {
   const bound = {
     surfaces: new Map<string, SurfaceRender>(),
     rail: new Map<string, unknown>(),
@@ -32,11 +51,17 @@ function fakeCtx(overrides: {
     const canned = overrides.responses?.[verb];
     if (canned instanceof Error) throw canned;
     if (canned !== undefined) return canned;
+    if (verb === "thread_metadata") return { metadata: {} };
+    if (verb === "set_thread_description" || verb === "rename_thread") {
+      return { ok: true };
+    }
     throw new Error(`unexpected verb ${verb}`);
   });
   const ctx = {
     manifest: { id: "lens.nexus", name: "Nexus", version: "0.0.1" },
-    surfaces: { bind: (id: string, r: SurfaceRender) => bound.surfaces.set(id, r) },
+    surfaces: {
+      bind: (id: string, r: SurfaceRender) => bound.surfaces.set(id, r),
+    },
     rail: { bind: (id: string, r: unknown) => bound.rail.set(id, r) },
     commands: { bind: (id: string, r: unknown) => bound.commands.set(id, r) },
     nav: { openSurface: vi.fn() },
@@ -44,7 +69,7 @@ function fakeCtx(overrides: {
     storage: {
       has: (key: string) => kv.has(key),
       get: <T,>(key: string, fallback?: T): T | undefined =>
-        (kv.has(key) ? (kv.get(key) as T) : fallback),
+        kv.has(key) ? (kv.get(key) as T) : fallback,
       set: async (key: string, value: unknown) => void kv.set(key, value),
       delete: async (key: string) => void kv.delete(key),
       keys: () => [...kv.keys()],
@@ -52,41 +77,139 @@ function fakeCtx(overrides: {
     },
     events: { on: () => () => {} },
     fail: vi.fn(),
+    chatPlane:
+      overrides.chatPlane === null
+        ? undefined
+        : (overrides.chatPlane ?? createChatPlaneContract()),
   } as unknown as PluginContext;
   return { ctx, bound, invoke, kv };
 }
 
 const CONNECTED = {
   status: { configured: true, connected: true, gatewayUrl: "http://g" },
-  threads: { threads: [{ name: "core-leads", members: ["owner", "harbor"], lastAt: null }] },
+  threads: {
+    threads: [{ name: "core-leads", members: ["owner", "harbor"], lastAt: null }],
+  },
   members: {
     members: [
-      { agentId: "a1", name: "harbor", sessionId: "s_475", agent: "claude",
-        role: null, presence: "online", currentWork: "deploy" },
-      { agentId: "a2", name: "atlas", sessionId: "e_51", agent: "egregore",
-        role: null, presence: "online", currentWork: null },
+      {
+        agentId: "a1",
+        name: "harbor",
+        sessionId: "s_475",
+        agent: "claude",
+        role: null,
+        presence: "online",
+        currentWork: "deploy",
+      },
+      {
+        agentId: "a2",
+        name: "atlas",
+        sessionId: "e_51",
+        agent: "egregore",
+        role: null,
+        presence: "online",
+        currentWork: null,
+      },
     ],
   },
-  runtimes: { runtimes: [{ name: "harbor", transport: "pty", presence: "online",
-    harness: "claude" }] },
+  runtimes: {
+    runtimes: [
+      { name: "harbor", transport: "pty", presence: "online", harness: "claude" },
+    ],
+  },
 };
 
 describe("activate", () => {
+  it("requires the kernel:chat-plane capability before binding surfaces", () => {
+    const { ctx, bound } = fakeCtx({ chatPlane: null });
+    expect(() => plugin.activate(ctx)).toThrow(
+      'Declare capability "kernel:chat-plane"',
+    );
+    expect(bound.surfaces.size).toBe(0);
+  });
+
   it("binds every manifest-declared contribution", () => {
     const { ctx, bound } = fakeCtx();
     plugin.activate(ctx);
     expect([...bound.surfaces.keys()].sort()).toEqual(
-      ["nexus", "nexus-conversation", "nexus-pane"].sort(),
+      ["nexus", "nexus-agent-brief", "nexus-conversation", "nexus-pane", "nexus-side-chat"].sort(),
     );
     expect([...bound.rail.keys()]).toEqual(["nexus-section"]);
     expect([...bound.commands.keys()]).toEqual(["open-dashboard"]);
   });
 });
 
+describe("rail", () => {
+  it("filters the agents rail live from the funnel menu", async () => {
+    const withAgents = {
+      ...CONNECTED,
+      members: {
+        members: [
+          ...CONNECTED.members.members,
+          { agentId: "a3", name: "warden", sessionId: "s_warden12345",
+            agent: "codex", role: null, presence: "online",
+            currentWork: "archive review" },
+          { agentId: "a4", name: "dean", sessionId: "s_dean12345",
+            agent: "opencode", role: null, presence: "offline",
+            currentWork: null },
+        ],
+      },
+    };
+    const { ctx, bound } = fakeCtx({
+      responses: withAgents,
+      identity: { name: "Operator" },
+    });
+    plugin.activate(ctx);
+    const Rail = bound.rail.get("nexus-section") as RailRender;
+    render(<Rail />);
+
+    await screen.findByText("harbor");
+    expect(screen.getByText("warden")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Filter agents" }));
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "codex" }));
+
+    expect(screen.queryByText("harbor")).toBeNull();
+    expect(screen.getByText("warden")).toBeTruthy();
+    expect(screen.getByText("archive review")).toBeTruthy();
+  });
+
+  it("renames a channel from the context menu inline input", async () => {
+    const { ctx, bound, invoke } = fakeCtx({
+      responses: CONNECTED,
+      identity: { name: "Operator" },
+    });
+    plugin.activate(ctx);
+    const Rail = bound.rail.get("nexus-section") as RailRender;
+    render(<Rail />);
+
+    await screen.findByText("core-leads");
+    const row = screen.getByText("core-leads").closest("button");
+    expect(row).toBeTruthy();
+    fireEvent.contextMenu(row!, { clientX: 80, clientY: 120 });
+    fireEvent.click(screen.getByRole("menuitem", { name: "Rename channel" }));
+    const input = screen.getByLabelText("Rename core-leads");
+    fireEvent.change(input, { target: { value: "ops-room" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("rename_thread", {
+        name: "core-leads",
+        newName: "ops-room",
+      }),
+    );
+    expect(ctx.nav.openSurface).toHaveBeenCalledWith(
+      "nexus-conversation",
+      { mode: "thread", target: "ops-room" },
+      { title: "# ops-room" },
+    );
+  });
+});
+
 describe("dashboard", () => {
   it("renders tiles from live reads and hides internal egregore agents", async () => {
     const { ctx, bound } = fakeCtx({
-      responses: CONNECTED, identity: { name: "Operator" },
+      responses: CONNECTED,
+      identity: { name: "Operator" },
     });
     plugin.activate(ctx);
     const Dashboard = bound.surfaces.get("nexus")!;
@@ -116,7 +239,8 @@ describe("dashboard", () => {
     fireEvent.click(screen.getByText("Continue"));
     await waitFor(() =>
       expect(invoke).toHaveBeenCalledWith("login", {
-        name: "Operator", password: "hunter2",
+        name: "Operator",
+        password: "hunter2",
       }),
     );
     expect(kv.get("identity")).toEqual({ name: "Operator", registered: true });
@@ -125,8 +249,12 @@ describe("dashboard", () => {
   it("gateway down renders the loud banner, never a silent empty", async () => {
     const { ctx, bound } = fakeCtx({
       responses: {
-        status: { configured: true, connected: false, gatewayUrl: "http://g",
-          error: "unreachable" },
+        status: {
+          configured: true,
+          connected: false,
+          gatewayUrl: "http://g",
+          error: "unreachable",
+        },
       },
       identity: { name: "Operator" },
     });
@@ -165,16 +293,91 @@ describe("conversation", () => {
     );
     await screen.findByText("deploying");
     expect(screen.getByText("good")).toBeTruthy();
-    expect(document.querySelectorAll('[data-testid="channel-message"]')).toHaveLength(2);
+    expect(
+      document.querySelectorAll('[data-testid="channel-message"]'),
+    ).toHaveLength(2);
+    expect(
+      screen.getByTitle("Running gpt-5-codex. Click to switch model."),
+    ).toBeTruthy();
     fireEvent.change(screen.getByPlaceholderText("Message # core-leads…"), {
       target: { value: "onward" },
     });
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
     await waitFor(() =>
       expect(invoke).toHaveBeenCalledWith("post", {
-        thread: "core-leads", message: "onward",
+        thread: "core-leads",
+        message: "onward",
       }),
     );
+  });
+
+  it("edits only the thread description from the hero", async () => {
+    const { ctx, bound, invoke } = fakeCtx({
+      responses: {
+        ...CONNECTED,
+        thread_history: { entries: [] },
+        thread_metadata: { metadata: { description: "Launch room" } },
+        set_thread_description: { ok: true },
+      },
+      identity: { name: "Operator" },
+    });
+    plugin.activate(ctx);
+    const Conversation = bound.surfaces.get("nexus-conversation")!;
+    render(
+      <Conversation
+        params={{ mode: "thread", target: "core-leads" }}
+        updateParams={() => {}}
+        active
+      />,
+    );
+
+    // Description renders on the intro hero row with the member count joined
+    // (#41): "Launch room · 2 members".
+    await screen.findByText(/Launch room/);
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    const textarea = screen.getByPlaceholderText(
+      "Add a description for #core-leads… (Enter to save, Esc to cancel)",
+    );
+    fireEvent.change(textarea, { target: { value: "Night ops" } });
+    fireEvent.keyDown(textarea, { key: "Enter" });
+
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("set_thread_description", {
+        name: "core-leads",
+        description: "Night ops",
+      }),
+    );
+    expect(screen.getByText(/Night ops/)).toBeTruthy();
+  });
+
+  it("centers channel extras inside the app header right zone", async () => {
+    const header = document.createElement("div");
+    header.className = "lens-app-header";
+    header.innerHTML = '<div class="lens-header-right-zone"></div>';
+    document.body.appendChild(header);
+    const { ctx, bound } = fakeCtx({
+      responses: {
+        ...CONNECTED,
+        thread_history: { entries: [] },
+      },
+      identity: { name: "Operator" },
+    });
+    plugin.activate(ctx);
+    const Conversation = bound.surfaces.get("nexus-conversation")!;
+    render(
+      <Conversation
+        params={{ mode: "thread", target: "core-leads" }}
+        updateParams={() => {}}
+        active
+      />,
+    );
+
+    await waitFor(() =>
+      expect(
+        header.querySelector<HTMLElement>("[data-nxw-members]")?.textContent,
+      ).toBe("◇ 2 members"),
+    );
+    expect(header.querySelector("[data-nxw-extras]")).toBeTruthy();
   });
 
   it("thread history failures surface visibly instead of rendering a silent empty transcript", async () => {
@@ -209,6 +412,29 @@ describe("conversation", () => {
     ).toHaveLength(0);
   });
 
+  it("session mode opens ON the transcript (the brief rides the right rail, not the main lane)", async () => {
+    const { ctx, bound } = fakeCtx({
+      responses: {
+        ...CONNECTED,
+        observe_tail: { events: [], live: true },
+      },
+      identity: { name: "Operator" },
+    });
+    plugin.activate(ctx);
+    const Conversation = bound.surfaces.get("nexus-conversation")!;
+    render(
+      <Conversation
+        params={{ mode: "session", target: "harbor" }}
+        updateParams={() => {}}
+        active
+      />,
+    );
+    // Messages/history stay visible in main: no brief takeover here — the
+    // brief opens separately in the right rail (openAgentSession).
+    await screen.findByTestId("nexus-conversation");
+    expect(screen.queryByTestId("nexus-conversation-brief")).toBeNull();
+  });
+
   it("session mode: observe rows + the inject-a-turn composer", async () => {
     const { ctx, bound, invoke } = fakeCtx({
       responses: {
@@ -228,7 +454,7 @@ describe("conversation", () => {
     const Conversation = bound.surfaces.get("nexus-conversation")!;
     render(
       <Conversation
-        params={{ mode: "session", target: "harbor" }}
+        params={{ mode: "session", target: "harbor", view: "chat" }}
         updateParams={() => {}}
         active
       />,
@@ -247,7 +473,8 @@ describe("conversation", () => {
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
     await waitFor(() =>
       expect(invoke).toHaveBeenCalledWith("prompt", {
-        name: "harbor", message: "carry on",
+        name: "harbor",
+        message: "carry on",
       }),
     );
   });
@@ -260,8 +487,16 @@ describe("identity prefill", () => {
       members: {
         members: [
           ...CONNECTED.members.members,
-          { agentId: "h1", name: "Operator", sessionId: "s_h", agent: "other",
-            kind: "human", role: null, presence: "offline", currentWork: null },
+          {
+            agentId: "h1",
+            name: "Operator",
+            sessionId: "s_h",
+            agent: "other",
+            kind: "human",
+            role: null,
+            presence: "offline",
+            currentWork: null,
+          },
         ],
       },
     };
@@ -272,9 +507,61 @@ describe("identity prefill", () => {
     // wizard still shows (login needs a password); name is prefilled
     expect(await screen.findByRole("dialog")).toBeTruthy();
     await waitFor(() =>
-      expect((screen.getByLabelText("Your name") as HTMLInputElement).value).toBe(
-        "Operator",
-      ),
+      expect(
+        (screen.getByLabelText("Your name") as HTMLInputElement).value,
+      ).toBe("Operator"),
     );
+  });
+});
+
+describe("harnesses", () => {
+  it("adds the Harnesses section with harness marks only on harness cards", async () => {
+    const { ctx, bound } = fakeCtx({
+      responses: CONNECTED,
+      identity: { name: "Operator" },
+    });
+    plugin.activate(ctx);
+    const Dashboard = bound.surfaces.get("nexus")!;
+    render(
+      <Dashboard
+        params={{ view: "harnesses" }}
+        updateParams={() => {}}
+        active
+      />,
+    );
+
+    await screen.findByText("Harnesses");
+    await waitFor(() =>
+      expect(
+        document.querySelector('[data-nxh="claude"]')?.textContent,
+      ).toContain("1agents"),
+    );
+    expect(screen.getByText("Claude")).toBeTruthy();
+    expect(
+      document.querySelector(".nx-harness-card .nx-harness-mark .nx-logo"),
+    ).toBeTruthy();
+  });
+
+  it("renders harness status with agent identicons, not harness logos", async () => {
+    const { ctx, bound } = fakeCtx({
+      responses: CONNECTED,
+      identity: { name: "Operator" },
+    });
+    plugin.activate(ctx);
+    const Dashboard = bound.surfaces.get("nexus")!;
+    render(
+      <Dashboard
+        params={{ view: "harness-status", harness: "claude" }}
+        updateParams={() => {}}
+        active
+      />,
+    );
+
+    await screen.findByText("Claude status");
+    expect(await screen.findByText("harbor")).toBeTruthy();
+    expect(
+      document.querySelector(".nx-admin-agent .nx-agent-av .nx-identicon"),
+    ).toBeTruthy();
+    expect(document.querySelector(".nx-admin-agent .nx-logo")).toBeNull();
   });
 });

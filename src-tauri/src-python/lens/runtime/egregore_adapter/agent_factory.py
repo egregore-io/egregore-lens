@@ -281,11 +281,15 @@ def build_agent(
 
     if auxiliaries_dict.get(PAGER_AUXILIARY_KIND):
         try:
-            from egregore.core.auxiliaries.pager import ContextPager  # lazy
+            # Declarative spec, built AT MOUNT into the worker's session
+            # (bare-is-blessed). A live ContextPager() here is the wrong
+            # species: it constructs its own standalone session immediately
+            # and mount_auxiliary rejects it (no resolvable runtime).
+            from egregore.core.auxiliaries.context_pager.pager import context_pager  # lazy
 
-            declared_auxiliaries.append(ContextPager())
+            declared_auxiliaries.append(context_pager())
         except Exception:
-            logger.exception("[agent-factory] failed to construct ContextPager auxiliary")
+            logger.exception("[agent-factory] failed to declare context_pager auxiliary")
 
     agent_kwargs: dict[str, Any] = {
         "provider": provider,

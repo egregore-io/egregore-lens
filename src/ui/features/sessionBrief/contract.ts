@@ -1,0 +1,176 @@
+export type SessionBriefStatusState =
+  | "running"
+  | "online"
+  | "idle"
+  | "offline";
+
+export type SessionBriefLogo =
+  | { kind: "text"; value: string }
+  | { kind: "image"; src: string; alt: string };
+
+export type SessionBriefAvatar = {
+  kind: "profile-glyph" | "identicon";
+  seed: string;
+};
+
+export type SessionBriefContract = {
+  hero: {
+    name: string;
+    avatar: SessionBriefAvatar;
+    status: { state: SessionBriefStatusState; label: string };
+    model: {
+      id: string;
+      options?: readonly string[];
+      onSwitch?: (model: string) => Promise<void> | void;
+    };
+    project?: string;
+    worktree?: string;
+    provenance: { id: "egregore" | string; logo: SessionBriefLogo; title: string };
+  };
+  /** Context numbers are OPTIONAL: a lane that cannot read real usage from
+   * its harness reports nothing and the strip says so — it must never invent
+   * plausible numbers (the stub-pool approach is wire-harness only). */
+  context: {
+    used?: number;
+    max?: number;
+    total?: number;
+    compact?: () => Promise<void> | void;
+  };
+  drilldown: {
+    harnessLink?: { label: string; open(): void };
+    live?: { label: string; startedAt?: number };
+    /** When the latest reply landed — the tray head's "40s ago" stamp. */
+    latestAt?: number;
+    latest: readonly SessionBriefArtifact[];
+    history: AsyncSource<readonly SessionBriefArtifactGroup[]>;
+    search: (query: string) => Promise<readonly SessionBriefArtifact[]>;
+  };
+  tasks: {
+    subagents: readonly SessionBriefTaskRow[];
+    background: readonly SessionBriefTaskRow[];
+  };
+  session: readonly SessionBriefSection[];
+  details: readonly SessionBriefDetailCard[];
+};
+
+export type AsyncSource<T> = {
+  initial: T;
+  load?: () => Promise<T>;
+  total?: number;
+};
+
+export type SessionBriefTaskRow = {
+  id: string;
+  label: string;
+  live: boolean;
+  detail?: string;
+  turn?: number;
+  startedAt: number;
+  durationMs?: number;
+  open(): void;
+  stop?: () => Promise<void> | void;
+  restart?: () => Promise<void> | void;
+};
+
+export type SessionBriefArtifact = {
+  id: string;
+  name: string;
+  kind: "png" | "diff" | "md" | "log" | "html" | string;
+  turn?: number;
+  sub?: string;
+  actions: {
+    primary: "open" | "diff" | "view";
+    revealPath?: string;
+    open?: () => void;
+    diff?: () => void;
+    view?: () => void;
+    /** Reveal in the file explorer — rendered as a secondary action. */
+    reveal?: () => void;
+  };
+};
+
+export type SessionBriefArtifactGroup = {
+  id: string;
+  label: string;
+  artifacts: readonly SessionBriefArtifact[];
+};
+
+export type SessionBriefSection =
+  | {
+      kind: "chips";
+      id: "tools" | "mcp" | "scaffolds" | "threads" | string;
+      label: string;
+      items: readonly { name: string; on?: boolean }[];
+    }
+  | {
+      kind: "system-control";
+      id?: string;
+      label?: string;
+      ops: readonly string[];
+      granted: readonly string[];
+      activeRequest?: { label: string; detail: string };
+    }
+  | {
+      kind: "skills";
+      id?: string;
+      label?: string;
+      items: readonly {
+        name: string;
+        path: string;
+        active: boolean;
+        goTo(): void;
+        setActive(on: boolean): Promise<void> | void;
+      }[];
+    }
+  | {
+      kind: "scaffolds";
+      id?: string;
+      label?: string;
+      items: readonly SessionBriefScaffold[];
+    };
+
+/** One scaffold's drill-in page (wire design C, Owner 2026-07-05): running
+ * config, live context size (token_usage()/get_token_limit(), warn at 80%),
+ * tools WITH their descriptions + where each description is stored
+ * (desc_path file → decorator → docstring), and current live state. */
+export type SessionBriefScaffold = {
+  key: string;
+  /** e.g. "file_manager · enabled · mount: system" */
+  tag: string;
+  on?: boolean;
+  about?: { text: string; source?: string; view?: () => void };
+  config: readonly SessionBriefDetailRow[];
+  context?: { used: number; limit: number; note?: string };
+  tools: readonly {
+    name: string;
+    description: string;
+    /** Where the description lives: "ops/….md" | "decorator" | "code (docstring)" */
+    source?: string;
+    uses?: number;
+    view?: () => void;
+  }[];
+  liveState?: readonly SessionBriefDetailRow[];
+};
+
+export type SessionBriefDetailCard = {
+  id: string;
+  title: string;
+  /** Card-head tag, right-aligned mono (wire: "current effective", "live"). */
+  tag?: string;
+  rows: readonly SessionBriefDetailRow[];
+  actions?: readonly SessionBriefAction[];
+  tone?: "normal" | "warn" | "danger";
+};
+
+export type SessionBriefDetailRow = {
+  label: string;
+  value: string | number | boolean | null | undefined;
+  mono?: boolean;
+  action?: SessionBriefAction;
+};
+
+export type SessionBriefAction = {
+  label: string;
+  run(): Promise<void> | void;
+  tone?: "normal" | "warn" | "danger";
+};

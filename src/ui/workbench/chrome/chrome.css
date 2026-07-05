@@ -434,8 +434,11 @@
 }
 
 @layer lens-features {
-  /* Tab glyph swaps to a close X on hover (closable tabs only). */
-  .lens-header-side-tabs [role="tab"] .lens-tab-close {
+  /* Tab glyph swaps to a close X on hover (closable tabs only) — THE
+     contract, keyed on the label itself so it holds for EVERY pane tab:
+     side tabs, main tabs, and the exclusive variant that renders without
+     role="tab" (that one used to show glyph AND X side by side). */
+  .lens-header-pane-tab-label .lens-tab-close {
     display: none;
     width: 16px;
     height: 16px;
@@ -443,15 +446,15 @@
     color: var(--lens-text-muted);
   }
 
-  .lens-header-side-tabs [role="tab"]:hover .lens-tab-glyph[data-swap="true"] {
+  button:hover .lens-header-pane-tab-label .lens-tab-glyph[data-swap="true"] {
     display: none;
   }
 
-  .lens-header-side-tabs [role="tab"]:hover .lens-tab-close {
+  button:hover .lens-header-pane-tab-label .lens-tab-close {
     display: inline-flex;
   }
 
-  .lens-header-side-tabs [role="tab"] .lens-tab-close:hover {
+  .lens-header-pane-tab-label .lens-tab-close:hover {
     background: var(--lens-bg-hover);
     color: var(--lens-text-primary);
   }

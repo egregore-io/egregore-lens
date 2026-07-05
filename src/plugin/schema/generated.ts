@@ -39,7 +39,8 @@ export const SURFACE_HEADER_INSETS = [
 ] as const;
 export const SURFACE_PRESENTATIONS = [
   "chat",
-  "view"
+  "view",
+  "inspector"
 ] as const;
 export const REGION_CLAIMS = [
   "shared",

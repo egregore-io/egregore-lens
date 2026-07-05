@@ -35,10 +35,14 @@ from lens_nexus.schemas import (
     NexusObserveArgs,
     NexusObserveEvent,
     NexusObserveTailResult,
+    NexusReadMessageArgs,
+    NexusReadMessageResult,
     NexusOkResult,
     NexusPostArgs,
+    NexusCompactArgs,
     NexusPromptArgs,
     NexusRegisterArgs,
+    NexusRenameThreadArgs,
     NexusHistoryEntry,
     NexusHistoryResult,
     NexusMember,
@@ -49,6 +53,9 @@ from lens_nexus.schemas import (
     NexusSearchResult,
     NexusStatusResult,
     NexusThread,
+    NexusThreadDescriptionArgs,
+    NexusThreadMetadataArgs,
+    NexusThreadMetadataResult,
     NexusThreadsResult,
 )
 
@@ -249,8 +256,18 @@ class NexusBackend:
             url,
         )
 
-    async def _get(self, path: str, params: dict[str, Any] | None = None) -> Any:
+    async def _get(
+        self,
+        path: str,
+        params: dict[str, Any] | None = None,
+        anonymous: bool = False,
+    ) -> Any:
         client, url = await self._client()
+        if anonymous:
+            # ?me= override is only honored for UNAUTHED callers (the authed
+            # caller name silently wins — #78): strip identity for view-as reads.
+            client.headers.pop("Authorization", None)
+            client.headers.pop("Cookie", None)
         try:
             async with client:
                 response = await client.get(path, params=params or {})
@@ -314,6 +331,42 @@ class NexusBackend:
             entries=[NexusHistoryEntry.model_validate(row) for row in rows]
         )
 
+    async def dm_history(
+        self, body: NexusHistoryArgs, app_handle: "AppHandle"
+    ) -> NexusHistoryResult:
+        """Full two-way DM lane with one peer — feeds the SYNTHETIC DM
+        THREAD (a DM conversation renders like a channel).
+        wire: nexus.dm_history → GET /api/v1/dms/:name/history"""
+        params: dict[str, Any] = {}
+        if body.limit is not None:
+            params["limit"] = body.limit
+        if body.me:
+            params["me"] = body.me
+        # With an explicit viewpoint the read must be ANONYMOUS: an authed
+        # caller's own name overrides ?me= at the gateway, which silently
+        # turns an agent<->agent lane into the caller's (empty) lane.
+        # Local-mode gateways allow unauthenticated reads; revisit with #71.
+        payload = await self._get(
+            f"/api/v1/dms/{body.name}/history",
+            params=params,
+            anonymous=bool(body.me),
+        )
+        rows = payload.get("entries", payload) if isinstance(payload, dict) else payload
+        return NexusHistoryResult(
+            entries=[NexusHistoryEntry.model_validate(row) for row in rows]
+        )
+
+    async def dm(
+        self, body: NexusPromptArgs, app_handle: "AppHandle"
+    ) -> NexusOkResult:
+        """DM a peer as the operator.  wire: nexus.dm →
+        POST /api/v1/messages {to: {verb: "dm", name}, body}"""
+        await self._post_json(
+            "/api/v1/messages",
+            {"to": {"verb": "dm", "name": body.name}, "body": body.message},
+        )
+        return NexusOkResult()
+
     async def members(
         self, body: NexusEmptyArgs, app_handle: "AppHandle"
     ) -> NexusMembersResult:
@@ -352,6 +405,29 @@ class NexusBackend:
             runtimes=[NexusRuntime.model_validate(row) for row in rows]
         )
 
+    async def read_message(
+        self, body: NexusReadMessageArgs, app_handle: "AppHandle"
+    ) -> NexusReadMessageResult:
+        """Resolve one bus message by id — feeds the nexus tool-chip
+        envelope (who sent it, via what lane, the full body).
+        wire: nexus.read_message → GET /api/v1/messages/:id"""
+        payload = await self._get(f"/api/v1/messages/{body.id}")
+        if not isinstance(payload, dict):
+            raise PluginCommandError(
+                f"unexpected message payload for {body.id}", kind="upstream"
+            )
+        created = payload.get("createdAt")
+        return NexusReadMessageResult.model_validate(
+            {
+                "id": str(payload.get("id") or body.id),
+                "from": payload.get("from"),
+                "scope": payload.get("scope"),
+                "thread": payload.get("thread"),
+                "body": str(payload.get("body") or ""),
+                "createdAt": created if isinstance(created, int) else None,
+            }
+        )
+
     async def search(
         self, body: NexusSearchArgs, app_handle: "AppHandle"
     ) -> NexusSearchResult:
@@ -369,6 +445,24 @@ class NexusBackend:
         try:
             async with client:
                 response = await client.post(path, json=payload)
+        except httpx.HTTPError as err:
+            _invalidate_gateway_health(url)  # contract §2: failure invalidates
+            raise PluginCommandError(
+                f"nexus gateway unreachable at {url}: {err}", kind="upstream"
+            ) from err
+        if response.status_code >= 400:
+            raise PluginCommandError(
+                f"nexus gateway {response.status_code} on {path}:"
+                f" {response.text[:200]}",
+                kind="upstream",
+            )
+        return response.json() if response.content else {}
+
+    async def _patch_json(self, path: str, payload: dict[str, Any]) -> Any:
+        client, url = await self._client()
+        try:
+            async with client:
+                response = await client.patch(path, json=payload)
         except httpx.HTTPError as err:
             _invalidate_gateway_health(url)  # contract §2: failure invalidates
             raise PluginCommandError(
@@ -455,6 +549,47 @@ class NexusBackend:
         await self._post_json("/api/v1/threads", payload)
         return NexusOkResult()
 
+    async def rename_thread(
+        self, body: NexusRenameThreadArgs, app_handle: "AppHandle"
+    ) -> NexusOkResult:
+        """Rename a channel through the live gateway command route.
+        wire: nexus.rename_thread -> PATCH /api/v1/threads/:name"""
+        await self._patch_json(
+            f"/api/v1/threads/{body.name}",
+            {"name": body.new_name},
+        )
+        return NexusOkResult()
+
+    async def thread_metadata(
+        self, body: NexusThreadMetadataArgs, app_handle: "AppHandle"
+    ) -> NexusThreadMetadataResult:
+        payload = await self._get(f"/api/v1/threads/{body.name}/metadata")
+        metadata = payload.get("metadata", {}) if isinstance(payload, dict) else {}
+        return NexusThreadMetadataResult(
+            metadata=metadata if isinstance(metadata, dict) else {}
+        )
+
+    async def set_thread_description(
+        self, body: NexusThreadDescriptionArgs, app_handle: "AppHandle"
+    ) -> NexusOkResult:
+        """Update only the UI channel description key in the thread metadata
+        bag. Other metadata is preserved by reading then patching."""
+        current = await self.thread_metadata(
+            NexusThreadMetadataArgs(name=body.name),
+            app_handle,
+        )
+        metadata = dict(current.metadata)
+        description = body.description.strip()
+        if description:
+            metadata["description"] = description
+        else:
+            metadata.pop("description", None)
+        await self._patch_json(
+            f"/api/v1/threads/{body.name}/metadata",
+            {"metadata": metadata},
+        )
+        return NexusOkResult()
+
     async def post(
         self, body: NexusPostArgs, app_handle: "AppHandle"
     ) -> NexusOkResult:
@@ -503,14 +638,17 @@ class NexusBackend:
         headers["Cookie"] = f"nexus_human={cookie}"
         payload = {"name": body.name, "text": body.message}
 
-        # Send the FIRST leg synchronously with a short read window: auth /
-        # membership rejections (4xx) come back fast (before the ~30s turn), so
-        # we can surface them loudly. If the turn is genuinely running (read
-        # times out), that's success — the reply arrives on the observe tail.
+        # Send the FIRST leg synchronously with a bounded read window. It must
+        # OUTLAST the gateway's 10s command-intent timeout: a dead/unbound
+        # agent session comes back as a 504 at ~10s, and with a shorter window
+        # we'd declare success before the failure arrived (silent message
+        # loss). A read timeout at 15s therefore means the intent was accepted
+        # and the agent's turn is genuinely running — the reply arrives on the
+        # observe tail. 4xx auth/membership rejections still surface fast.
         try:
             with httpx.Client(
                 base_url=url, headers=headers,
-                timeout=httpx.Timeout(10.0, read=6.0),
+                timeout=httpx.Timeout(20.0, read=15.0),
             ) as c:
                 resp = c.post("/api/conversation/prompt", json=payload)
             if 400 <= resp.status_code < 500:
@@ -532,6 +670,62 @@ class NexusBackend:
         except httpx.HTTPError as err:
             raise PluginCommandError(
                 f"Nexus gateway unreachable delivering the message: {err}",
+                kind="upstream",
+            ) from err
+        return NexusOkResult()
+
+    async def compact(
+        self, body: NexusCompactArgs, app_handle: "AppHandle"
+    ) -> NexusOkResult:
+        """Trigger NATIVE context compaction on an agent session.  wire:
+        nexus.compact → POST /api/conversation/compact {name}.
+
+        The gateway runs the real per-harness operation (codex app-server
+        `thread/compact/start`; headed PTY sessions get the typed `/compact`)
+        and transports without a compaction verb error loudly. This replaces
+        the old text-inject of a literal "/compact" chat message, which only
+        claude-headed sessions ever interpreted."""
+        url, _source = await self._resolve_gateway()
+        headers = {"Content-Type": "application/json"}
+        bearer = self._bearer()
+        if bearer:
+            headers["Authorization"] = f"Bearer {bearer}"
+        cookie = self._host.storage.get("humanCookie")
+        if not cookie:
+            raise PluginCommandError(
+                "Sign in to manage agents — no human identity is stored. "
+                "Complete the Nexus sign-in, then try again.",
+                kind="user",
+            )
+        headers["Cookie"] = f"nexus_human={cookie}"
+        # The intent completes when the transport ACKS the compaction start
+        # (it does not wait for compaction to finish), so the response is
+        # normally fast; the 15s read window outlasts the gateway's 10s
+        # command-intent timeout so a dead/unsupported session surfaces as a
+        # real error instead of a silent maybe.
+        try:
+            with httpx.Client(
+                base_url=url, headers=headers,
+                timeout=httpx.Timeout(20.0, read=15.0),
+            ) as c:
+                resp = c.post(
+                    "/api/conversation/compact", json={"name": body.name}
+                )
+            if 400 <= resp.status_code < 500:
+                raise PluginCommandError(
+                    f"Nexus rejected the compaction ({resp.status_code}): "
+                    f"{resp.text[:160]}",
+                    kind="user",
+                )
+            if resp.status_code >= 500:
+                raise PluginCommandError(
+                    f"Nexus gateway error ({resp.status_code}) starting "
+                    f"compaction: {resp.text[:160]}",
+                    kind="upstream",
+                )
+        except httpx.HTTPError as err:
+            raise PluginCommandError(
+                f"Nexus gateway unreachable starting compaction: {err}",
                 kind="upstream",
             ) from err
         return NexusOkResult()
@@ -575,7 +769,14 @@ def register(host: BackendHost) -> None:
     host.command(backend.register)
     host.command(backend.login)
     host.command(backend.create_thread)
+    host.command(backend.rename_thread)
+    host.command(backend.thread_metadata)
+    host.command(backend.set_thread_description)
     host.command(backend.post)
     host.command(backend.prompt)
+    host.command(backend.compact)
     host.command(backend.observe_tail)
+    host.command(backend.read_message)
+    host.command(backend.dm_history)
+    host.command(backend.dm)
     host.command(backend.observe_stop)

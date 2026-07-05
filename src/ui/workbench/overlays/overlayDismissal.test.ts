@@ -45,13 +45,13 @@ describe("overlayRegistry dismissal config", () => {
   });
 
   it("registerOverlay stores dismissal.backdrop=true and retrieves it", () => {
-    const FakeComp = vi.fn((_: OverlayRenderProps<"session-details">) => null);
+    const FakeComp = vi.fn((_: OverlayRenderProps<"session-search">) => null);
     registerOverlay(
-      "session-details",
+      "session-search",
       FakeComp,
       { escape: true, backdrop: true },
     );
-    const d = getDismissal("session-details");
+    const d = getDismissal("session-search");
     expect(d?.backdrop).toBe(true);
   });
 
@@ -75,14 +75,6 @@ describe("default overlays have dismissal config set", () => {
   it("command-palette is registered with escape=true and backdrop=true", () => {
     registerDefaultOverlays();
     const d = getDismissal("command-palette");
-    expect(d).not.toBeNull();
-    expect(d?.escape).toBe(true);
-    expect(d?.backdrop).toBe(true);
-  });
-
-  it("session-details is registered with escape=true and backdrop=true", () => {
-    registerDefaultOverlays();
-    const d = getDismissal("session-details");
     expect(d).not.toBeNull();
     expect(d?.escape).toBe(true);
     expect(d?.backdrop).toBe(true);
@@ -177,7 +169,6 @@ describe("dismissal authority: host is the single source of truth", () => {
     const kinds = [
       "command-palette",
       "create-project",
-      "session-details",
       "session-search",
     ] as const;
     for (const kind of kinds) {

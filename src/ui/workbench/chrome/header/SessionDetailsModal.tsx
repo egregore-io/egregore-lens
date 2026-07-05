@@ -1,20 +1,20 @@
-import {
-  useCallback,
-  useEffect,
-  useState,
-  type ReactNode,
-} from "react";
-import { Check, Copy, X } from "lucide-react";
-import {
-  Button,
-  IconButton,
-} from "@/ui/design/primitives";
-import { EmptyState, ModalDialog } from "@/ui/design/patterns";
+import { useEffect, useState } from "react";
+import { X } from "lucide-react";
+import { Button, IconButton } from "@/ui/design/primitives";
+import { ModalDialog } from "@/ui/design/patterns";
 import type { SessionDetailsResult } from "@/ports";
 import { useSessionChromePort } from "@/stores/session/sessionChrome";
+import {
+  SessionBrief,
+  type SessionBriefContract,
+  type SessionBriefDetailCard,
+} from "@/ui/features/sessionBrief";
 import type { OverlayRenderProps } from "@/ui/workbench/overlays/overlayRegistry";
 
-export function SessionDetailsModal({ overlayRef, close }: OverlayRenderProps<"session-details">) {
+export function SessionDetailsModal({
+  overlayRef,
+  close,
+}: OverlayRenderProps<"session-details">) {
   const { activeSessionMeta, getSessionDetails } = useSessionChromePort();
   const sessionId = overlayRef.sessionId;
   const sessionDirectory = sessionId
@@ -36,7 +36,6 @@ export function SessionDetailsModal({ overlayRef, close }: OverlayRenderProps<"s
           }
         : null,
     );
-  const [copiedSessionId, setCopiedSessionId] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -75,6 +74,8 @@ export function SessionDetailsModal({ overlayRef, close }: OverlayRenderProps<"s
     return () => {
       cancelled = true;
     };
+    // The fallback meta is refreshed by sessionId changes; keeping this effect
+    // bound to sessionId matches the previous modal behavior.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sessionId]);
 
@@ -82,27 +83,8 @@ export function SessionDetailsModal({ overlayRef, close }: OverlayRenderProps<"s
     sessionDetails?.meta && Object.keys(sessionDetails.meta).length > 0
       ? sessionDetails.meta
       : fallbackSessionMeta;
-
-  const copySessionId = useCallback(() => {
-    if (!sessionId) return;
-    void copyTextToClipboard(sessionId).then(() => {
-      setCopiedSessionId(true);
-      window.setTimeout(() => setCopiedSessionId(false), 1400);
-    });
-  }, [sessionId]);
-
   const displayedSessionId = sessionDetails?.session_id ?? sessionId;
   const displayedDirectory = sessionDetails?.directory ?? sessionDirectory;
-  const rawRequestsMetaPath =
-    sessionDetails?.raw_requests_path ??
-    stringFromSessionMeta(displayedSessionMeta, "raw_requests_path") ??
-    stringFromSessionMeta(displayedSessionMeta, "provider_requests_path");
-
-  const visibleSessionMetaEntries = displayedSessionMeta
-    ? Object.entries(displayedSessionMeta)
-        .filter(([key]) => !isHiddenSessionDetailMetaKey(key))
-        .sort(([left], [right]) => left.localeCompare(right))
-    : [];
 
   return (
     <ModalDialog
@@ -112,11 +94,11 @@ export function SessionDetailsModal({ overlayRef, close }: OverlayRenderProps<"s
       header={
         <div className="u-row u-shrink-0 u-gap-3 lens-header-session-head">
           <h2 id="session-details-title" className="lens-header-session-title">
-            Session details
+            Session brief
           </h2>
           <IconButton
             type="button"
-            aria-label="Close details"
+            aria-label="Close brief"
             variant="ghost"
             size="icon-sm"
             className="lens-header-session-icon-button"
@@ -139,154 +121,170 @@ export function SessionDetailsModal({ overlayRef, close }: OverlayRenderProps<"s
         </Button>
       }
     >
-        <div className="lens-header-session-summary u-shrink-0">
-          <SessionDetailRow
-            label="Session ID"
-            value={displayedSessionId ?? "No active session"}
-            action={
-              displayedSessionId ? (
-                <IconButton
-                  type="button"
-                  aria-label="Copy session ID"
-                  title="Copy session ID"
-                  variant="outline"
-                  size="icon-sm"
-                  className="lens-header-session-icon-button lens-header-session-copy u-shrink-0"
-                  onClick={copySessionId}
-                >
-                  {copiedSessionId ? (
-                    <Check className="lens-shell-glyph-sm" />
-                  ) : (
-                    <Copy className="lens-shell-glyph-sm" />
-                  )}
-                </IconButton>
-              ) : null
-            }
-          />
-          <SessionDetailRow label="Directory" value={displayedDirectory} />
-          <SessionDetailRow
-            label="AI outbound requests"
-            value={formatSessionMetaValue(
-              displayedSessionMeta?.outbound_ai_request_count ?? 0,
-            )}
-          />
-          <SessionDetailRow
-            label="Provider method calls"
-            value={formatSessionMetaValue(
-              displayedSessionMeta?.provider_request_count ?? 0,
-            )}
-          />
-          <SessionDetailRow
-            label="Raw request rows"
-            value={sessionDetails?.raw_request_count == null ? "-" : String(sessionDetails.raw_request_count)}
-          />
-          {rawRequestsMetaPath ? (
-            <SessionDetailRow
-              label="Raw requests"
-              value={rawRequestsMetaPath}
-            />
-          ) : null}
-        </div>
-
-        <div className="lens-header-session-meta u-min-h-0 u-flex-1">
-          {visibleSessionMetaEntries.length > 0 ? (
-            <div className="lens-header-session-rows">
-              {visibleSessionMetaEntries.map(([key, value]) => (
-                <SessionDetailRow key={key} label={key} value={value} />
-              ))}
-            </div>
-          ) : (
-            <EmptyState
-              className="lens-header-session-empty"
-              body="No session meta found."
-            />
-          )}
-        </div>
-
+      <SessionBrief
+        contract={buildEgregoreBriefContract({
+          directory: displayedDirectory,
+          meta: displayedSessionMeta,
+          rawRequestCount: sessionDetails?.raw_request_count,
+          sessionId: displayedSessionId,
+        })}
+        testId="egregore-session-brief"
+      />
     </ModalDialog>
   );
 }
 
-function SessionDetailRow({
-  label,
-  value,
-  action,
+function buildEgregoreBriefContract({
+  directory,
+  meta,
+  rawRequestCount,
+  sessionId,
 }: {
-  label: string;
-  value: unknown;
-  action?: ReactNode;
-}) {
-  return (
-    <div className="lens-header-session-row">
-      <div className="lens-header-session-label u-min-w-0">{label}</div>
-      <div className="lens-header-session-value-row">
-        <div className="u-min-w-0 u-flex-1">
-          <SessionDetailValue value={value} />
-        </div>
-        {action}
-      </div>
-    </div>
+  directory: string | null;
+  meta: Record<string, unknown> | null;
+  rawRequestCount: number | null | undefined;
+  sessionId: string | null | undefined;
+}): SessionBriefContract {
+  const currentCycle = numberFromMeta(meta, "current_cycle", "cycle");
+  const model =
+    stringFromSessionMeta(meta, "model") ??
+    stringFromSessionMeta(meta, "provider_model") ??
+    "default";
+  const used = numberFromMeta(
+    meta,
+    "context_tokens",
+    "current_context_tokens",
+    "token_count",
   );
+  const max =
+    numberFromMeta(meta, "context_window", "max_context_tokens", "token_budget") ??
+    128_000;
+  const requests = numberFromMeta(
+    meta,
+    "outbound_ai_request_count",
+    "provider_request_count",
+  );
+  const sessionTitle =
+    stringFromSessionMeta(meta, "title") ??
+    stringFromSessionMeta(meta, "name") ??
+    "Egregore session";
+  const visibleMetaRows = meta
+    ? Object.entries(meta)
+        .filter(([key]) => !isHiddenSessionDetailMetaKey(key))
+        .sort(([left], [right]) => left.localeCompare(right))
+        .slice(0, 18)
+    : [];
+  const details: SessionBriefDetailCard[] = [
+    {
+      id: "profile",
+      title: "Profile",
+      rows: [
+        { label: "Session", value: sessionId ?? "No active session", mono: true },
+        { label: "Model", value: model, mono: true },
+        { label: "Cycle", value: currentCycle ?? "—" },
+        { label: "Stored at", value: directory ?? "—", mono: true },
+      ],
+      actions: sessionId
+        ? [
+            {
+              label: "Copy session id",
+              run: () => void copyTextToClipboard(sessionId),
+            },
+          ]
+        : undefined,
+    },
+    {
+      id: "runtime",
+      title: "Runtime",
+      rows: [
+        { label: "Provider calls", value: requests ?? 0 },
+        { label: "Raw rows", value: rawRequestCount ?? "—" },
+        {
+          label: "Raw log",
+          value:
+            stringFromSessionMeta(meta, "raw_requests_path") ??
+            stringFromSessionMeta(meta, "provider_requests_path") ??
+            "—",
+          mono: true,
+        },
+      ],
+    },
+  ];
+
+  if (visibleMetaRows.length > 0) {
+    details.push({
+      id: "meta",
+      title: "Metadata",
+      rows: visibleMetaRows.map(([key, value]) => ({
+        label: key,
+        value: formatSessionMetaValue(value),
+        mono: typeof value === "string" && value.includes("/"),
+      })),
+    });
+  }
+
+  return {
+    hero: {
+      name: sessionTitle,
+      avatar: { kind: "profile-glyph", seed: sessionTitle },
+      status: {
+        state: currentCycle == null ? "idle" : "running",
+        label:
+          currentCycle == null ? "idle" : `running · cycle ${currentCycle}`,
+      },
+      model: { id: model },
+      project: stringFromSessionMeta(meta, "project") ?? "Lens",
+      worktree:
+        stringFromSessionMeta(meta, "worktree") ??
+        stringFromSessionMeta(meta, "cwd") ??
+        "current",
+      provenance: {
+        id: "egregore",
+        logo: { kind: "text", value: "EG" },
+        title: "Egregore",
+      },
+    },
+    context: {
+      used: used ?? Math.min(max, Math.max(0, (requests ?? 0) * 1600)),
+      max,
+      total:
+        numberFromMeta(meta, "total_tokens", "cumulative_tokens") ??
+        Math.max(used ?? 0, (requests ?? 0) * 3200),
+    },
+    drilldown: {
+      latest: [],
+      history: { initial: [], total: 0 },
+      search: async () => [],
+    },
+    tasks: {
+      subagents: [],
+      background: [],
+    },
+    session: [
+      {
+        kind: "chips",
+        id: "tools",
+        label: "Tools available",
+        items: [],
+      },
+    ],
+    details,
+  };
 }
 
-function SessionDetailValue({ value }: { value: unknown }) {
-  const parsed = parseCollapsibleJsonValue(value);
-  if (parsed.collapsible) {
-    return (
-      <details className="lens-header-session-json">
-        <summary className="lens-header-session-json-summary">
-          {parsed.summary}
-        </summary>
-        <pre className="lens-header-session-json-body">
-          {parsed.text}
-        </pre>
-      </details>
-    );
-  }
-
-  return (
-    <div className="lens-header-session-value u-min-w-0">
-      {formatSessionMetaValue(value)}
-    </div>
-  );
-}
-
-function parseCollapsibleJsonValue(value: unknown): {
-  collapsible: boolean;
-  summary: string;
-  text: string;
-} {
-  let parsed = value;
-  if (typeof value === "string") {
-    const trimmed = value.trim();
-    if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) {
-      return { collapsible: false, summary: "", text: "" };
-    }
-    try {
-      parsed = JSON.parse(trimmed);
-    } catch {
-      return { collapsible: false, summary: "", text: "" };
+function numberFromMeta(
+  meta: Record<string, unknown> | null,
+  ...keys: string[]
+): number | null {
+  for (const key of keys) {
+    const value = meta?.[key];
+    if (typeof value === "number" && Number.isFinite(value)) return value;
+    if (typeof value === "string" && value.trim()) {
+      const parsed = Number(value);
+      if (Number.isFinite(parsed)) return parsed;
     }
   }
-
-  if (Array.isArray(parsed)) {
-    return {
-      collapsible: true,
-      summary: `Array (${parsed.length})`,
-      text: JSON.stringify(parsed, null, 2),
-    };
-  }
-
-  if (parsed != null && typeof parsed === "object") {
-    const keys = Object.keys(parsed as Record<string, unknown>);
-    return {
-      collapsible: true,
-      summary: `Object (${keys.length} ${keys.length === 1 ? "key" : "keys"})`,
-      text: JSON.stringify(parsed, null, 2),
-    };
-  }
-
-  return { collapsible: false, summary: "", text: "" };
+  return null;
 }
 
 function formatSessionMetaValue(value: unknown): string {

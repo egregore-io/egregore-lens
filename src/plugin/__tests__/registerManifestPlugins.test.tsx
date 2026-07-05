@@ -67,6 +67,7 @@ function expectRealNexusBornNativeShape(manifest: PluginManifest) {
     "nexus-conversation",
     "nexus-pane",
     "nexus-side-chat",
+    "nexus-agent-brief",
   ]);
 
   const byId = new Map(surfaces.map((surface) => [surface.id, surface]));
@@ -96,6 +97,13 @@ function expectRealNexusBornNativeShape(manifest: PluginManifest) {
     chrome: "inspector",
     listed: false,
     restorableParams: ["mode", "target", "me"],
+  });
+  expect(byId.get("nexus-agent-brief")).toMatchObject({
+    slot: "right",
+    chrome: "inspector",
+    presentation: "inspector",
+    listed: false,
+    restorableParams: ["target"],
   });
   expect([...manifest.capabilities].sort()).toEqual([
     "kernel:chat-plane",
@@ -276,6 +284,7 @@ describe("registerManifestPlugins", () => {
       "nexus-conversation",
       "nexus-pane",
       "nexus-side-chat",
+      "nexus-agent-brief",
     ]);
     expect(
       registered!.surfaces.find((surface) => surface.id === "nexus")!

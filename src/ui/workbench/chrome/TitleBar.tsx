@@ -15,6 +15,7 @@ import {
   IconButton,
 } from "@/ui/design/primitives";
 import { useLayoutMax, useLayoutPort } from "@/stores/workbench/layout";
+import { setRailShellMode } from "@/stores/workbench/railShell";
 import { useWindowPort } from "@/stores/workbench/windows";
 import { requestPaneActivation } from "@/ui/workbench/routing";
 import { fireUserAction } from "@/stores/userActions";
@@ -59,6 +60,8 @@ export function TitleBar({
       setSlotOpen("left", false);
       return;
     }
+    // Restoring the rail always lands on the full panel, not a bare spine.
+    setRailShellMode("expanded");
     layout.restoreRegion("left");
     setSlotOpen("left", true);
   };

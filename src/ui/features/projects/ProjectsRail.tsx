@@ -1,29 +1,30 @@
-import {
-  listInlineRailSections,
-  type ProjectRailSurfaceEntry,
-} from "./projectRailSlots";
+import { useEffect } from "react";
+import { listInlineRailSections } from "./projectRailSlots";
 import { Button, Separator } from "@/ui/design/primitives";
 import { Settings } from "lucide-react";
 import { PromptDialog } from "@/ui/design/patterns";
-import { useLayoutPort } from "@/stores/workbench/layout";
+import { useLayoutMax, useLayoutPort } from "@/stores/workbench/layout";
 import {
-  buildRailComposition,
   resolveRegionExit,
-  type RailBand,
   type RegionExitPorts,
 } from "@/ui/workbench/contracts";
 import { requestWorkbenchViewDeactivation } from "@/ui/workbench/routing";
 import { getExtensionSurface } from "@/stores/extensions";
 import type { SurfaceInstance } from "@/ui/workbench/protocol/tiling";
-import { ProjectsRailSections } from "./rail/ProjectsRailSections";
-import type { ProjectsRailSectionBandKind } from "./rail/ProjectsRailSections";
-import { useProjectsRailModel } from "./rail/useProjectsRailModel";
 import {
-  AgentsNavGroup,
-  ContributedSurfacesNavGroup,
-  PinnedSurfacesNav,
-  PrimaryRailNav,
-} from "./ProjectRailNav";
+  getRailShellState,
+  setRailDomain,
+  setRailShellMode,
+  useRailShell,
+} from "@/stores/workbench/railShell";
+import { ProjectsRailSections } from "./rail/ProjectsRailSections";
+import { useProjectsRailModel } from "./rail/useProjectsRailModel";
+import { PrimaryRailNav } from "./ProjectRailNav";
+import { RailSpine } from "./RailSpine";
+import {
+  AgentsDomainPanel,
+  ExtensionsDomainPanel,
+} from "./RailDomainPanels";
 import type { PaneContributionRenderProps } from "@/ui/workbench/protocol";
 import type { LayoutPort } from "@/ports";
 import "./projects-rail.css";
@@ -90,174 +91,53 @@ export function resolveRailExitAction(
   return () => layout.closeSurface(activeMainSurface.id);
 }
 
-// Lens-shell concern (not an egregore scaffold). Codex-shape rail:
-//   - head: sidebar toggle + back/forward (within-panel navigation)
-//   - top nav: New chat, Search, scaffolds/profiles controls
-//   - projects: Lens-owned operational buckets that group sessions today and
-//     are being upgraded into richer project objects with resources, links,
-//     policy, and bundled Project View dashboards.
-//   - sessions: every chat the agent has run. Default is a flat
-//     reverse-chronological list; a header-level toggle lets the user
-//     group by profile (== provider key) instead.
-//   - foot: Settings pinned at the bottom.
+// Lens-shell concern (not an egregore scaffold). Collapsible-spine rail
+// (Earl 2026-07-05, internal/design/left-rail-spine.html):
+//   - spine: 46px icon column, always present while the rail shows — core
+//     domains (Sessions, Agents libraries), pinned extensions, new chat,
+//     extension browser, settings, collapse.
+//   - panel: ONE domain at a time next to the spine; collapses to spine-only.
+//   - fully hidden = the existing left-region close (File menu / hotkey).
+// The old stacked nav-tree (New chat/Search/Extensions/Agents folds above the
+// session sections) is gone; those live behind spine icons now.
 
 export function ProjectsRail({
   railContract,
 }: Pick<PaneContributionRenderProps, "railContract"> = {}) {
   const rail = useProjectsRailModel();
   const layout = useLayoutPort();
+  const { setSlotOpen } = useLayoutMax();
+  const shell = useRailShell();
   const ActiveRailRender = rail.activeRailRender;
   const inlineRailSections = listInlineRailSections();
-  const railExitAction = resolveRailExitAction(railContract, layout);
-  const surfaceIds = uniqueStrings(
-    (rail.surfaces.length > 0
-      ? rail.surfaces
-      : [...rail.pinnedSurfaces, ...rail.groupedSurfaces]
-    ).map((surface) => surface.id),
-  );
-  const composition = buildRailComposition({
-    activeProjectId: rail.activeProjectRailScope?.project.id ?? null,
-    activeRailSlotId: rail.activeRailSlot?.id ?? null,
-    inlineSectionIds: inlineRailSections.map(inlineRailSectionId),
-    pinnedSurfaceIds: rail.pinnedSurfaces.map((surface) => surface.id),
-    surfaceIds,
-  });
-  const pinnedSurfaceById = new Map(
-    rail.pinnedSurfaces.map((surface) => [surface.id, surface]),
-  );
-  const groupedSurfaceById = new Map(
-    rail.groupedSurfaces.map((surface) => [surface.id, surface]),
-  );
-  const inlineSectionById = new Map(
-    inlineRailSections.map((entry) => [inlineRailSectionId(entry), entry]),
-  );
+  const activeOwnerId = rail.activeRailSlot?.ownerId ?? null;
 
-  const renderPrimaryNavBand = (persistent = false) => (
-    <div
-      key="primary-nav"
-      className={
-        persistent
-          ? "lens-rail-nav u-shrink-0 lens-rail-persistent-new-chat"
-          : undefined
-      }
-      data-rail-band="primary-nav"
-    >
-      <PrimaryRailNav
-        ready={rail.ready}
-        onNewChat={() => rail.startNewChat(null)}
-        onSearch={rail.openSessionSearch}
-        onExit={railExitAction}
-      />
-    </div>
-  );
-
-  const renderNavBand = (band: RailBand) => {
-    switch (band.kind) {
-      case "primary-nav":
-        return renderPrimaryNavBand();
-      case "pinned-surfaces":
-        return (
-          <div key={band.kind} data-rail-band={band.kind}>
-            <PinnedSurfacesNav
-              surfaces={surfacesForIds(band.surfaceIds, pinnedSurfaceById)}
-              activeSurfaceKey={rail.activeSurfaceKey}
-              onOpenSurface={(ownerId, surfaceId) =>
-                rail.openRailSurface(ownerId, surfaceId)
-              }
-              onTogglePin={rail.toggleExtensionPin}
-            />
-          </div>
-        );
-      case "extensions-group":
-        return (
-          <div key={band.kind} data-rail-band={band.kind}>
-            <div className="lens-rail-divider" />
-            <ContributedSurfacesNavGroup
-              groupLabel="Extensions"
-              open={rail.contributedSurfacesOpen}
-              active={
-                rail.activePaneContributionId === "extensions" ||
-                Boolean(rail.activeRailSlot)
-              }
-              activeSurfaceKey={rail.activeSurfaceKey}
-              surfaces={surfacesForIds(band.surfaceIds, groupedSurfaceById)}
-              isPinned={rail.isExtensionPinned}
-              onTogglePin={rail.toggleExtensionPin}
-              onToggle={() => rail.setContributedSurfacesOpen((value) => !value)}
-              onOpenCatalog={() => rail.openAppPane("extensions")}
-              onOpenSurface={(ownerId, surfaceId) => {
-                rail.openRailSurface(ownerId, surfaceId);
-              }}
-            />
-          </div>
-        );
-      case "app-pages-group":
-        return (
-          <div key={band.kind} data-rail-band={band.kind}>
-            <div className="lens-rail-divider" />
-            <AgentsNavGroup
-              open={rail.agentsOpen}
-              active={
-                rail.activePaneContributionId === "agents" ||
-                rail.activePaneContributionId === "profiles" ||
-                rail.activePaneContributionId === "scaffolds"
-              }
-              profilesActive={rail.activePaneContributionId === "profiles"}
-              scaffoldsActive={rail.activePaneContributionId === "scaffolds"}
-              onToggle={() => rail.setAgentsOpen((value) => !value)}
-              onOpenAgents={() => rail.openAppPane("agents")}
-              onOpenProfiles={() => rail.openAppPane("profiles")}
-              onOpenScaffolds={() => rail.openAppPane("scaffolds")}
-            />
-          </div>
-        );
-      default:
-        return null;
+  // The panel follows extension takeovers: an extension surface active in main
+  // points the panel at that extension's rail (nexus channels stay up while a
+  // conversation is open); leaving it falls back to sessions. Never a trap —
+  // every spine icon stays clickable throughout.
+  useEffect(() => {
+    if (activeOwnerId) {
+      setRailDomain(`ext:${activeOwnerId}`);
+    } else if (getRailShellState().domain.startsWith("ext:")) {
+      setRailDomain("sessions");
     }
+  }, [activeOwnerId]);
+
+  const collapseStep = () => {
+    if (shell.mode === "expanded") {
+      setRailShellMode("spine");
+      return;
+    }
+    // Spine-only → fully hidden: the plain left-region close the File menu
+    // (and Cmd/Ctrl+B) already restores from.
+    layout.closeRegion("left");
+    setSlotOpen("left", false);
   };
 
-  const renderInlineRailBand = (band: Extract<RailBand, { kind: "inline-extension-sections" }>) => {
-    const sections = band.sectionIds
-      .map((id) => inlineSectionById.get(id))
-      .filter((entry): entry is InlineRailSectionEntry => Boolean(entry));
-    return (
-      <div key={band.kind} data-rail-band={band.kind}>
-        {/* Inline extension rail sections (e.g. nexus channels + agents) get
-            their OWN bounded region, independent from the project sections
-            below — so a long channel list never shoves the projects/sessions
-            column around. The host bounds the height; the extension owns its
-            internal scroll(s) (nexus scrolls threads + agents separately). */}
-        {sections.length > 0 ? (
-          <div className="lens-rail-inline-region">
-            {sections.map(({ extension, rail: contribution }) => {
-              const SectionRender = contribution.Render;
-              return (
-                <div
-                  key={`inline:${extension.id}:${contribution.id}`}
-                  className="lens-rail-inline-host"
-                  data-rail-inline-section={contribution.id}
-                >
-                  <SectionRender
-                    activePane={null as never}
-                    contribution={contribution}
-                    contract={null as never}
-                    extension={extension}
-                  />
-                </div>
-              );
-            })}
-          </div>
-        ) : null}
-      </div>
-    );
-  };
-
-  const renderProjectsSections = (
-    bands?: readonly ProjectsRailSectionBandKind[],
-  ) => (
+  const renderProjectsSections = () => (
     <ProjectsRailSections
       activeAncestorIds={rail.activeAncestorIds}
-      bands={bands}
       deletingSessionIds={rail.deletingSessionIds}
       generatingNameIds={rail.generatingNameIds}
       isPinned={rail.isPinned}
@@ -307,78 +187,159 @@ export function ProjectsRail({
     />
   );
 
-  const renderSettingsFoot = (banded = false) => (
-    <div
-      className="u-shrink-0 u-p-2"
-      {...(banded ? { "data-rail-band": "settings-foot" } : {})}
-    >
-      <Button
-        variant="ghost"
-        size="sm"
-        className="lens-rail-settings"
-        onClick={
-          rail.activeProjectRailScope
-            ? () => {
-                const projectId = rail.activeProjectRailScope!.project.id;
-                rail.openRailSurface(
-                  "lens.projects",
-                  "projects-dashboard",
-                  { projectId, edit: "1" },
-                  { chrome: "main", slot: "main", title: "Projects" },
-                );
-              }
-            : rail.openSettingsPage
-        }
-      >
-        <Settings className="lens-rail-icon" />
-        {rail.activeProjectRailScope ? "Project settings" : "Settings"}
-      </Button>
-    </div>
-  );
+  const renderExtensionPanel = (ownerId: string) => {
+    if (
+      rail.activeRailSlot &&
+      rail.activeRailSlot.ownerId === ownerId &&
+      ActiveRailRender
+    ) {
+      return (
+        <div
+          className="lens-rail-domain-panel"
+          data-rail-takeover-slot={rail.activeRailSlot.id}
+        >
+          <ActiveRailRender
+            addProjectFolder={rail.addRailProjectFolder}
+            contract={railContract}
+            createProject={rail.handleOpenCreateProject}
+            newChatInProject={rail.startNewRailProjectChat}
+            openSurface={rail.openRailSurface}
+            projects={rail.projects}
+          />
+        </div>
+      );
+    }
+    const sections = inlineRailSections.filter(
+      (entry): entry is InlineRailSectionEntry =>
+        entry.extension.id === ownerId,
+    );
+    if (sections.length > 0) {
+      return (
+        <div
+          className="lens-rail-domain-panel lens-rail-ext-sections"
+          data-rail-domain={`ext:${ownerId}`}
+        >
+          {sections.map(({ extension, rail: contribution }) => {
+            const SectionRender = contribution.Render;
+            return (
+              <div
+                key={`inline:${extension.id}:${contribution.id}`}
+                className="lens-rail-inline-host"
+                data-rail-inline-section={contribution.id}
+              >
+                <SectionRender
+                  activePane={null as never}
+                  contribution={contribution}
+                  contract={null as never}
+                  extension={extension}
+                />
+              </div>
+            );
+          })}
+        </div>
+      );
+    }
+    return (
+      <div className="lens-rail-domain-panel" data-rail-domain={`ext:${ownerId}`}>
+        <div className="lens-rail-panel-note">
+          Open a surface from this extension to see its rail here.
+        </div>
+      </div>
+    );
+  };
+
+  const renderDomainPanel = () => {
+    const domain = shell.domain;
+    if (domain === "agents") {
+      return (
+        <AgentsDomainPanel
+          profilesActive={rail.activePaneContributionId === "profiles"}
+          scaffoldsActive={rail.activePaneContributionId === "scaffolds"}
+          onOpenAgents={() => rail.openAppPane("agents")}
+          onOpenProfiles={() => rail.openAppPane("profiles")}
+          onOpenScaffolds={() => rail.openAppPane("scaffolds")}
+        />
+      );
+    }
+    if (domain === "extensions") {
+      return (
+        <ExtensionsDomainPanel
+          pinnedSurfaces={rail.pinnedSurfaces}
+          groupedSurfaces={rail.groupedSurfaces}
+          activeSurfaceKey={rail.activeSurfaceKey}
+          onOpenSurface={(ownerId, surfaceId) =>
+            rail.openRailSurface(ownerId, surfaceId)
+          }
+          onTogglePin={rail.toggleExtensionPin}
+          onOpenCatalog={() => rail.openAppPane("extensions")}
+        />
+      );
+    }
+    if (domain.startsWith("ext:")) {
+      return renderExtensionPanel(domain.slice(4));
+    }
+    return (
+      <div className="lens-rail-domain-panel" data-rail-domain="sessions">
+        <div className="lens-rail-nav u-shrink-0" data-rail-band="primary-nav">
+          <PrimaryRailNav
+            ready={rail.ready}
+            onNewChat={() => rail.startNewChat(null)}
+            onSearch={rail.openSessionSearch}
+          />
+        </div>
+        <Separator />
+        {renderProjectsSections()}
+        {rail.activeProjectRailScope ? (
+          <>
+            <Separator />
+            <div className="u-shrink-0 u-p-2">
+              <Button
+                variant="ghost"
+                size="sm"
+                className="lens-rail-settings"
+                onClick={() => {
+                  const projectId = rail.activeProjectRailScope!.project.id;
+                  rail.openRailSurface(
+                    "lens.projects",
+                    "projects-dashboard",
+                    { projectId, edit: "1" },
+                    { chrome: "main", slot: "main", title: "Projects" },
+                  );
+                }}
+              >
+                <Settings className="lens-rail-icon" />
+                Project settings
+              </Button>
+            </div>
+          </>
+        ) : null}
+      </div>
+    );
+  };
 
   return (
-    <div className="lens-projects-rail lens-rail-root">
-      {composition.mode === "standard" ? (
-        <>
-          <div className="lens-rail-nav u-shrink-0">
-            {composition.bands.map(renderNavBand)}
-          </div>
-
-          <Separator />
-          {composition.bands.map((band) =>
-            band.kind === "inline-extension-sections"
-              ? renderInlineRailBand(band)
-              : null,
-          )}
-          <Separator />
-          {renderProjectsSections(projectSectionBands(composition.bands))}
-          <Separator />
-          {renderSettingsFoot(true)}
-        </>
-      ) : composition.mode === "takeover" ? (
-        <>
-          {renderPrimaryNavBand(true)}
-          {ActiveRailRender ? (
-            <div data-rail-takeover-slot={composition.slot}>
-              <ActiveRailRender
-                addProjectFolder={rail.addRailProjectFolder}
-                contract={railContract}
-                createProject={rail.handleOpenCreateProject}
-                newChatInProject={rail.startNewRailProjectChat}
-                openSurface={rail.openRailSurface}
-                projects={rail.projects}
-              />
-            </div>
-          ) : null}
-        </>
-      ) : (
-        <>
-          {renderPrimaryNavBand(true)}
-          {renderProjectsSections()}
-          <Separator />
-          {renderSettingsFoot()}
-        </>
-      )}
+    <div
+      className="lens-projects-rail lens-rail-root lens-rail-shell"
+      data-rail-mode={shell.mode}
+    >
+      <RailSpine
+        shell={shell}
+        pinned={rail.pinnedSurfaces}
+        activeExtensionOwnerId={activeOwnerId}
+        ready={rail.ready}
+        running={rail.runningSessions.length}
+        onNewChat={() => rail.startNewChat(null)}
+        onOpenPinned={(entry) => {
+          setRailDomain(`ext:${entry.ownerId}`);
+          setRailShellMode("expanded");
+          rail.openRailSurface(entry.ownerId, entry.surfaceId);
+        }}
+        onOpenSettings={rail.openSettingsPage}
+        onCollapse={collapseStep}
+      />
+      {shell.mode === "expanded" ? (
+        <div className="lens-rail-panel">{renderDomainPanel()}</div>
+      ) : null}
       <PromptDialog
         open={rail.sessionPrompt !== null}
         title={
@@ -408,35 +369,4 @@ export function ProjectsRail({
       />
     </div>
   );
-}
-
-function inlineRailSectionId({ extension, rail }: InlineRailSectionEntry): string {
-  return `${extension.id}:${rail.id}`;
-}
-
-function projectSectionBands(
-  bands: readonly RailBand[],
-): ProjectsRailSectionBandKind[] {
-  return bands
-    .map((band) => band.kind)
-    .filter(
-      (kind): kind is ProjectsRailSectionBandKind =>
-        kind === "running-sessions" ||
-        kind === "pinned-sessions" ||
-        kind === "projects" ||
-        kind === "sessions",
-    );
-}
-
-function surfacesForIds(
-  ids: readonly string[],
-  surfacesById: ReadonlyMap<string, ProjectRailSurfaceEntry>,
-): ProjectRailSurfaceEntry[] {
-  return ids
-    .map((id) => surfacesById.get(id))
-    .filter((surface): surface is ProjectRailSurfaceEntry => Boolean(surface));
-}
-
-function uniqueStrings(values: readonly string[]): string[] {
-  return [...new Set(values)];
 }

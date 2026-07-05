@@ -2,6 +2,7 @@ import { PluginNavBridge } from "@/plugin/registerManifestPlugins";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AppHeader } from "./AppHeader";
 import { useCommandPaletteHotkey } from "./useCommandPaletteHotkey";
+import { useRailShellHotkey } from "./useRailShellHotkey";
 import {
   LayoutMaxProvider,
   LayoutStoreProvider,
@@ -156,6 +157,7 @@ function WorkbenchShellFrame({
   // events (settings and future full-workspace views) are handled here,
   // inside both the layout and window providers.
   useCommandPaletteHotkey();
+  useRailShellHotkey();
   useWorkbenchViewActivationEvents();
   usePaneActivationEvents();
   useFleetChatWindowRequests(setFloatingChatTarget);

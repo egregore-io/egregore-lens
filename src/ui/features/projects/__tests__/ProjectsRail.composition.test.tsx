@@ -1,11 +1,11 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render } from "@testing-library/react";
+import { cleanup, fireEvent, render } from "@testing-library/react";
 import { Blocks } from "lucide-react";
-import { readFileSync } from "node:fs";
 import { ProjectsRail } from "../ProjectsRail";
 import type { ProjectRailSlotContribution } from "../projectRailSlots";
 import type { WorkbenchLayoutState } from "@/ui/workbench/protocol";
+import { resetRailShellForTests } from "@/stores/workbench/railShell";
 
 const railModel = vi.hoisted(() => ({ current: null as any }));
 const inlineSections = vi.hoisted(() => ({ current: [] as any[] }));
@@ -25,77 +25,94 @@ vi.mock("../projectRailSlots", async (importOriginal) => {
 
 vi.mock("@/stores/workbench/layout", () => ({
   useLayoutPort: () => layoutPort.current,
+  useLayoutMax: () => ({ setSlotOpen: vi.fn() }),
 }));
 
 beforeEach(() => {
   railModel.current = makeRailModel();
   inlineSections.current = [inlineSection("home")];
   layoutPort.current = makeLayoutPort();
+  resetRailShellForTests();
 });
 
 afterEach(cleanup);
 
-describe("ProjectsRail rail-composition contract", () => {
-  it("renders standard rail bands in the canonical composition order", () => {
-    const { container } = render(<ProjectsRail />);
+// Collapsible-spine rail contract (Earl 2026-07-05,
+// internal/design/left-rail-spine.html): permanent 46px icon spine + ONE
+// domain panel. The old stacked band composition (nav tree + folds above the
+// session sections) is gone.
+describe("ProjectsRail collapsible-spine contract", () => {
+  it("renders the spine plus the sessions panel by default", () => {
+    const { container, getByTestId } = render(<ProjectsRail />);
 
-    expect(railBands(container)).toEqual([
-      "primary-nav",
-      "pinned-surfaces",
-      "extensions-group",
-      "app-pages-group",
-      "inline-extension-sections",
-      "running-sessions",
-      "pinned-sessions",
-      "projects",
-      "sessions",
-      "settings-foot",
-    ]);
+    expect(getByTestId("rail-spine")).toBeTruthy();
+    const panel = container.querySelector('[data-rail-domain="sessions"]');
+    expect(panel).not.toBeNull();
+    // Session sections live in the panel; the old nav folds do not.
+    expect(container.textContent).toContain("New chat");
+    expect(container.textContent).not.toContain("Open Extensions");
+    expect(container.textContent).not.toContain("Back to chat");
+  });
+
+  it("spine icons swap the panel domain in place", () => {
+    const { container, getByLabelText } = render(<ProjectsRail />);
+
+    fireEvent.click(getByLabelText("Agents"));
+    expect(container.querySelector('[data-rail-domain="agents"]')).not.toBeNull();
+    expect(container.textContent).toContain("Profiles");
+    expect(container.textContent).toContain("Scaffolds");
+
+    fireEvent.click(getByLabelText("Extensions"));
     expect(
-      container.querySelector(".lens-rail-inline-region"),
+      container.querySelector('[data-rail-domain="extensions"]'),
     ).not.toBeNull();
-    expect(textOrder(container, "Nexus section", "No projects yet.")).toBeLessThan(0);
-    expect(textOrder(container, "No projects yet.", "No sessions yet.")).toBeLessThan(0);
+    expect(container.textContent).toContain("Open Extensions");
+    expect(container.querySelector('[data-rail-domain="agents"]')).toBeNull();
   });
 
-  it("keeps semantic rail seats inside composition band wrappers", () => {
-    const { container } = render(<ProjectsRail />);
-    const root = container.querySelector(".lens-projects-rail");
-    expect(root).not.toBeNull();
+  it("clicking the active domain icon collapses to spine-only, and back", () => {
+    const { container, getByLabelText, getByTestId } = render(<ProjectsRail />);
 
-    const unseatedControls = Array.from(
-      root!.querySelectorAll("button, [data-rail-inline-section]"),
-    )
-      .filter((node) => !node.closest("[data-rail-band]"))
-      .map((node) => node.textContent?.trim() || node.getAttribute("aria-label"));
+    fireEvent.click(getByLabelText("Sessions"));
+    expect(container.querySelector(".lens-rail-panel")).toBeNull();
+    expect(getByTestId("rail-spine")).toBeTruthy();
+    expect(
+      container.querySelector('[data-rail-mode="spine"]'),
+    ).not.toBeNull();
 
-    expect(unseatedControls).toEqual([]);
+    fireEvent.click(getByLabelText("Sessions"));
+    expect(container.querySelector('[data-rail-domain="sessions"]')).not.toBeNull();
   });
 
-  it("bounds many inline sections without displacing projects and sessions", () => {
-    inlineSections.current = Array.from({ length: 12 }, (_value, index) =>
-      inlineSection(`section-${index}`),
-    );
+  it("agents panel rows open the app panes (setting, not inspecting)", () => {
+    const { getByLabelText, getByText } = render(<ProjectsRail />);
+    fireEvent.click(getByLabelText("Agents"));
 
-    const { container } = render(<ProjectsRail />);
-    const inlineBand = railBand(container, "inline-extension-sections");
-    const inlineRegion = inlineBand?.querySelector(".lens-rail-inline-region");
+    fireEvent.click(getByText("Profiles"));
+    expect(railModel.current.openAppPane).toHaveBeenCalledWith("profiles");
+    fireEvent.click(getByText("Scaffolds"));
+    expect(railModel.current.openAppPane).toHaveBeenCalledWith("scaffolds");
+    fireEvent.click(getByText("Open Agents"));
+    expect(railModel.current.openAppPane).toHaveBeenCalledWith("agents");
+  });
 
-    expect(inlineRegion).not.toBeNull();
-    expect(inlineRegion?.querySelectorAll("[data-rail-inline-section]")).toHaveLength(12);
-    expect(inlineRegionCss()).toContain("overflow: hidden");
-    expect(inlineRegionCss()).toContain("max-height: 58%");
-    expect(railBand(container, "projects")).not.toBeNull();
-    expect(railBand(container, "sessions")).not.toBeNull();
-    expect(bandOrder(container, "inline-extension-sections")).toBeLessThan(
-      bandOrder(container, "projects"),
-    );
-    expect(bandOrder(container, "projects")).toBeLessThan(
-      bandOrder(container, "sessions"),
+  it("extensions panel lists pinned + installed surfaces with pin toggles", () => {
+    const { container, getByLabelText, getByText } = render(<ProjectsRail />);
+    fireEvent.click(getByLabelText("Extensions"));
+
+    expect(getByText("Projects Dashboard")).toBeTruthy();
+    expect(getByText("Action Board")).toBeTruthy();
+    const unpin = container.querySelector('[aria-label="Unpin extension"]');
+    const pin = container.querySelector('[aria-label="Pin extension"]');
+    expect(unpin).not.toBeNull();
+    expect(pin).not.toBeNull();
+    fireEvent.click(pin!);
+    expect(railModel.current.toggleExtensionPin).toHaveBeenCalledWith(
+      "extension:lens.action-board:action-board",
     );
   });
 
-  it("renders only persistent new-chat plus the active rail slot during takeover", () => {
+  it("follows an extension takeover into its rail panel — spine stays (no trap)", () => {
     railModel.current = makeRailModel({
       activeRailRender: () => <div data-testid="takeover-slot">Slot</div>,
       activeRailSlot: {
@@ -118,61 +135,51 @@ describe("ProjectsRail rail-composition contract", () => {
       } as ProjectRailSlotContribution,
     });
 
-    const { container, getByTestId, queryByRole, rerender } = render(
-      <ProjectsRail />,
-    );
+    const { container, getByTestId, getByLabelText } = render(<ProjectsRail />);
 
-    expect(railBands(container)).toEqual(["primary-nav"]);
     expect(getByTestId("takeover-slot")).toBeTruthy();
-    expect(queryByRole("button", { name: "Settings" })).toBeNull();
+    // The spine survives takeovers — every domain stays one click away.
+    expect(getByTestId("rail-spine")).toBeTruthy();
+    fireEvent.click(getByLabelText("Sessions"));
+    expect(container.querySelector('[data-rail-domain="sessions"]')).not.toBeNull();
+  });
 
+  it("renders an extension's inline sections as its full domain panel", () => {
     railModel.current = makeRailModel();
-    rerender(<ProjectsRail />);
+    inlineSections.current = [inlineSection("home")];
+    const { container, getByLabelText, getByText } = render(<ProjectsRail />);
 
-    expect(railBands(container)).toEqual([
-      "primary-nav",
-      "pinned-surfaces",
-      "extensions-group",
-      "app-pages-group",
-      "inline-extension-sections",
-      "running-sessions",
-      "pinned-sessions",
-      "projects",
-      "sessions",
-      "settings-foot",
-    ]);
+    // Pin entry for lens.projects exists; nexus sections come from lens.nexus.
+    // Point the domain at nexus via the extensions panel is indirect — instead
+    // assert directly through the pinned-extension spine path.
+    railModel.current = makeRailModel({
+      pinnedSurfaces: [
+        {
+          Icon: Blocks,
+          id: "extension:lens.nexus:nexus",
+          label: "Nexus",
+          ownerId: "lens.nexus",
+          ownerKind: "extension",
+          surfaceId: "nexus",
+        },
+      ],
+    });
+    cleanup();
+    const second = render(<ProjectsRail />);
+    fireEvent.click(second.getByLabelText("Nexus"));
+    expect(railModel.current.openRailSurface).toHaveBeenCalledWith(
+      "lens.nexus",
+      "nexus",
+    );
+    expect(
+      second.container.querySelector('[data-rail-domain="ext:lens.nexus"]'),
+    ).not.toBeNull();
+    expect(second.getByText("Nexus section")).toBeTruthy();
+    void container;
+    void getByLabelText;
+    void getByText;
   });
 });
-
-function railBands(container: HTMLElement): string[] {
-  return Array.from(container.querySelectorAll("[data-rail-band]")).map(
-    (node) => node.getAttribute("data-rail-band") ?? "",
-  );
-}
-
-function railBand(container: HTMLElement, kind: string): HTMLElement | null {
-  return container.querySelector(`[data-rail-band="${kind}"]`);
-}
-
-function bandOrder(container: HTMLElement, kind: string): number {
-  return railBands(container).indexOf(kind);
-}
-
-function textOrder(container: HTMLElement, a: string, b: string): number {
-  const text = container.textContent ?? "";
-  return text.indexOf(a) - text.indexOf(b);
-}
-
-function inlineRegionCss(): string {
-  const css = readFileSync(
-    "src/ui/features/projects/projects-rail.css",
-    "utf8",
-  );
-  return css.slice(
-    css.indexOf(".lens-rail-inline-region"),
-    css.indexOf(".lens-rail-inline-host"),
-  );
-}
 
 function inlineSection(id: string) {
   return {
@@ -291,6 +298,7 @@ function makeLayoutPort() {
   const state = {
     activeSurfaceId: "chat-main",
     regions: {
+      left: { mode: "open" },
       main: { activeSurfaceId: "chat-main" },
     },
     surfaces: {
@@ -306,6 +314,8 @@ function makeLayoutPort() {
 
   return {
     state,
+    closeRegion: vi.fn(),
+    restoreRegion: vi.fn(),
     closeSurface: vi.fn(),
     openSurface: vi.fn(),
     replaceRegionSurface: vi.fn(),

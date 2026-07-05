@@ -125,6 +125,112 @@
     padding: var(--lens-space-2);
   }
 
+  /* --- Collapsible spine shell (Earl 2026-07-05) ------------------------ */
+
+  /* Root goes ROW: spine column + one domain panel. Overrides the column
+     direction .lens-rail-root sets above (later rule, same specificity). */
+  .lens-rail-shell {
+    flex-direction: row;
+  }
+
+  .lens-rail-spine {
+    flex: 0 0 46px;
+    width: 46px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 2px;
+    padding-block: var(--lens-space-2);
+    border-right: 1px solid
+      color-mix(in srgb, var(--lens-border-subtle) 60%, transparent);
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  .lens-spine-btn {
+    position: relative;
+    width: 34px;
+    height: 34px;
+  }
+
+  .lens-spine-btn[data-rail-active="true"] {
+    background: color-mix(in srgb, var(--lens-text-primary) 8%, transparent);
+    color: var(--lens-text-primary);
+  }
+
+  .lens-spine-dot {
+    position: absolute;
+    top: 4px;
+    right: 4px;
+    width: 6px;
+    height: 6px;
+    border-radius: 999px;
+    /* lens-style-allow: matches .lens-rail-running (no token yet) */
+    background: oklch(82.8% 0.111 230.318);
+  }
+
+  .lens-spine-divider {
+    width: 22px;
+    flex: none;
+    margin-block: var(--lens-space-1);
+    /* lens-style-allow: legacy border-white/[0.04] hairline */
+    border-top: 1px solid color-mix(in srgb, white 8%, transparent);
+  }
+
+  .lens-spine-grow {
+    flex: 1 1 auto;
+  }
+
+  .lens-rail-panel {
+    flex: 1 1 auto;
+    min-width: 0;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  .lens-rail-domain-panel {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  .lens-rail-panel-title {
+    flex: none;
+    padding: var(--lens-space-2) var(--lens-space-3) 0;
+    font-size: 0.8125rem;
+    font-weight: 600;
+    color: var(--lens-text-primary);
+  }
+
+  .lens-rail-panel-section {
+    padding: var(--lens-space-2) var(--lens-space-2) 0;
+    font-size: 0.625rem;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--lens-text-muted);
+  }
+
+  .lens-rail-panel-note {
+    padding: var(--lens-space-2) var(--lens-space-3);
+    font-size: 0.6875rem;
+    line-height: 1.4;
+    color: var(--lens-text-muted);
+  }
+
+  /* Extension domain panel: the extension's rail sections own the full panel
+     height (unlike the old inline 58% cap inside the shared column). */
+  .lens-rail-ext-sections {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
   .lens-rail-divider {
     margin-block: var(--lens-space-1);
     /* lens-style-allow: legacy border-white/[0.04] hairline */

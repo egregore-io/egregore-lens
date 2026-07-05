@@ -6,6 +6,7 @@ import {
   regionChromeForWorkbenchChrome,
   type RailContract,
 } from "@/ui/workbench/contracts";
+import { useRailShell } from "@/stores/workbench/railShell";
 import { RegionFrame } from "./RegionFrame";
 import { RailRegion, type RenderRailPane } from "./RailRegion";
 import { SplitHandle } from "./SplitHandle";
@@ -72,6 +73,15 @@ export function TiledLayout({
 }) {
   const { left, main, right, bottom } = port.state.regions;
   const showLeft = left.mode === "open" && railContract != null && renderRailPane != null;
+  // Collapsible-spine rail: in "spine" mode the left region shrinks to the
+  // icon spine's intrinsic width (no split handle — there's nothing to size).
+  // Only applies while the projects rail is the active rail pane; takeover
+  // rails (settings nav, action board) keep the sized region.
+  const railShell = useRailShell();
+  const spineOnly =
+    showLeft &&
+    railShell.mode === "spine" &&
+    railShowsProjectsRail(railContract);
   const showRight = right.mode === "open" && right.tree != null;
   const showBottom = bottom.mode === "open" && bottom.tree != null;
 
@@ -103,8 +113,9 @@ export function TiledLayout({
             className="lens-tiled-rail"
             data-lens-slot="rail"
             data-region="left"
+            data-rail-mode={spineOnly ? "spine" : "expanded"}
             style={{
-              flex: `0 0 ${left.size * 100}%`,
+              flex: spineOnly ? "0 0 auto" : `0 0 ${left.size * 100}%`,
             }}
           >
             <RailRegion
@@ -112,7 +123,9 @@ export function TiledLayout({
               renderPane={renderRailPane}
             />
           </div>
-          <SplitHandle axis="row" onResizeRatio={(r) => port.resizeRegion("left", r)} />
+          {spineOnly ? null : (
+            <SplitHandle axis="row" onResizeRatio={(r) => port.resizeRegion("left", r)} />
+          )}
         </>
       ) : null}
 
@@ -187,4 +200,19 @@ export function TiledLayout({
       />
     </div>
   );
+}
+
+function railShowsProjectsRail(contract: RailContract): boolean {
+  const composition = contract.composition;
+  if (composition.kind === "single") {
+    return composition.pane.contributionId === "projects";
+  }
+  if (composition.kind === "tabs") {
+    const active =
+      composition.panes.find(
+        (pane) => (pane.paneId ?? pane.surfaceId) === composition.activePaneId,
+      ) ?? composition.panes[0];
+    return active?.contributionId === "projects";
+  }
+  return false;
 }

@@ -98,6 +98,13 @@ function expectRealNexusBornNativeShape(manifest: PluginManifest) {
     listed: false,
     restorableParams: ["mode", "target", "me"],
   });
+  expect(byId.get("nexus-agent-brief")).toMatchObject({
+    slot: "right",
+    chrome: "inspector",
+    presentation: "inspector",
+    listed: false,
+    restorableParams: ["target"],
+  });
   expect([...manifest.capabilities].sort()).toEqual([
     "kernel:chat-plane",
     "network:localhost",

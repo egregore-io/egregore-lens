@@ -45,6 +45,7 @@
         "slot": "right",
         "chrome": "inspector",
         "listed": false,
+        "regionClaim": "exclusive",
         "restorableParams": [
           "mode",
           "target",

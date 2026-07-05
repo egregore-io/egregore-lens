@@ -169,9 +169,19 @@ test("deserialize normalizes the old default right split into tabs", () => {
 
   const restored = deserializeLayout(JSON.stringify(oldDefaultSplit));
   assert.ok(restored);
-  assert.equal(leaves(restored.regions.right.tree).length, 1);
-  assert.deepEqual(regionKinds(restored, "right"), ["context", "explorer"]);
-  assert.equal(restored.regions.right.activeSurfaceId, explorerId);
+  // The right rail boots CLOSED (Earl 2026-07-05); the normalized tab stack
+  // survives as previousTree for a hand-reopen.
+  assert.equal(restored.regions.right.mode, "closed");
+  assert.equal(restored.regions.right.tree, null);
+  const stashed = restored.regions.right.previousTree;
+  assert.ok(stashed);
+  assert.equal(leaves(stashed).length, 1);
+  assert.deepEqual(
+    surfaceIdsInTree(stashed)
+      .map((surfaceId) => restored.surfaces[surfaceId]?.kind ?? "?")
+      .sort(),
+    ["context", "explorer"],
+  );
 });
 
 test("deserialize closes legacy shell-only bottom dock", () => {
@@ -276,6 +286,15 @@ test("deserialize preserves explicit right panes", () => {
 
   const restored = deserializeLayout(JSON.stringify(explicitSplit));
   assert.ok(restored);
-  assert.equal(leaves(restored.regions.right.tree).length, 2);
-  assert.deepEqual(regionKinds(restored, "right"), ["context", "explorer"]);
+  // Boot-closed right rail: the explicit split is preserved — as previousTree.
+  assert.equal(restored.regions.right.mode, "closed");
+  const stashed = restored.regions.right.previousTree;
+  assert.ok(stashed);
+  assert.equal(leaves(stashed).length, 2);
+  assert.deepEqual(
+    surfaceIdsInTree(stashed)
+      .map((surfaceId) => restored.surfaces[surfaceId]?.kind ?? "?")
+      .sort(),
+    ["context", "explorer"],
+  );
 });

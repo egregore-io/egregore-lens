@@ -125,13 +125,8 @@ function normalizePersistedLayout(
     state.regions.bottom,
     surfaces,
   );
-  const surfacesChanged = surfaces !== state.surfaces;
-  const treeChanged = tree !== right.tree;
-  const bottomChanged = bottom !== state.regions.bottom;
-  if (!surfacesChanged && !treeChanged && !bottomChanged) return state;
-
-  const nextRight =
-    treeChanged
+  const withTree =
+    tree !== right.tree
       ? {
           ...right,
           tree,
@@ -139,12 +134,32 @@ function normalizePersistedLayout(
             tree?.type === "leaf" ? tree.surfaceId : right.activeSurfaceId,
         }
       : right;
-  const activeRegionId =
-    bottomChanged && state.activeRegionId === "bottom" ? "main" : state.activeRegionId;
-  const activeSurfaceId =
-    bottomChanged && state.activeRegionId === "bottom"
-      ? state.regions.main.activeSurfaceId ?? state.activeSurfaceId
-      : state.activeSurfaceId;
+  // The right rail boots CLOSED (Earl 2026-07-05): it opens when something
+  // opens INTO it (session brief / side chat / inspector), never by restore.
+  // The stack survives as previousTree so reopening the rail by hand brings
+  // the user's tabs back.
+  const nextRight =
+    withTree.mode !== "closed"
+      ? {
+          ...withTree,
+          mode: "closed" as const,
+          previousTree: withTree.tree ?? withTree.previousTree ?? null,
+          tree: null,
+          activeSurfaceId: null,
+        }
+      : withTree;
+  const surfacesChanged = surfaces !== state.surfaces;
+  const rightChanged = nextRight !== right;
+  const bottomChanged = bottom !== state.regions.bottom;
+  if (!surfacesChanged && !rightChanged && !bottomChanged) return state;
+
+  const activeAway =
+    (bottomChanged && state.activeRegionId === "bottom") ||
+    (rightChanged && state.activeRegionId === "right");
+  const activeRegionId = activeAway ? "main" : state.activeRegionId;
+  const activeSurfaceId = activeAway
+    ? state.regions.main.activeSurfaceId ?? state.activeSurfaceId
+    : state.activeSurfaceId;
   return {
     ...state,
     activeRegionId,

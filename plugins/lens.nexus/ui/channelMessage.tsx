@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type MutableRefObject } from "react";
+import { useState } from "react";
 import { AssistantMarkdown } from "@/ui/features/chat/rendering/xmlRenderers";
 import {
   ChatMessageItem,
@@ -31,71 +31,17 @@ export function ChannelMessageTurn({
   const author = chatItemAuthorFromMetadata(metadata);
   const details = nexusAuthorFromMetadata(metadata, author);
   const nexus = nexusRowFromMetadata(metadata, details);
-  const shellRef = useRef<HTMLDivElement | null>(null);
-  const hoverRef = useRef<HTMLDivElement | null>(null);
-  const hideTimer = useRef<number | null>(null);
-  const [hover, setHover] = useState<{
-    left: number;
-    top: number;
-  } | null>(null);
-
-  const clearHide = () => {
-    if (hideTimer.current !== null) window.clearTimeout(hideTimer.current);
-    hideTimer.current = null;
-  };
-  const hide = () => {
-    clearHide();
-    setHover(null);
-  };
-  const scheduleHide = () => {
-    clearHide();
-    hideTimer.current = window.setTimeout(() => setHover(null), 200);
-  };
-  const showFor = (target: Element) => {
-    if (!details) return;
-    clearHide();
-    const rect = target.getBoundingClientRect();
-    setHover(positionHovercard(rect));
-  };
-
-  useEffect(() => {
-    const onScroll = () => hide();
-    window.addEventListener("scroll", onScroll, true);
-    return () => {
-      window.removeEventListener("scroll", onScroll, true);
-      clearHide();
-    };
-  }, []);
 
   return (
-    <div
-      ref={shellRef}
-      className="nx-channel-row-shell"
-      onMouseOver={(event) => {
-        const target = (event.target as Element).closest(
-          ".lens-chat-author-name",
-        );
-        if (target && shellRef.current?.contains(target)) showFor(target);
-      }}
-      onMouseOut={(event) => {
-        const next = event.relatedTarget as Element | null;
-        if (
-          next?.closest?.(".lens-chat-author-name") ||
-          (next && hoverRef.current?.contains(next))
-        ) {
-          return;
-        }
-        const from = (event.target as Element).closest(
-          ".lens-chat-author-name",
-        );
-        if (from || hoverRef.current?.contains(event.target as Node)) {
-          scheduleHide();
-        }
-      }}
-    >
+    <div className="nx-channel-row-shell">
       <ChatMessageItem
         layout="flow"
         author={author}
+        authorHover={
+          details ? (
+            <AuthorHovercard author={details} isOperator={role === "user"} />
+          ) : undefined
+        }
         timestamp={timestamp}
         avatar={<ChannelAvatar author={author} />}
         actions={<ChannelMessageSocial author={details} nexus={nexus} />}
@@ -104,17 +50,6 @@ export function ChannelMessageTurn({
       >
         <AssistantMarkdown content={content} layoutWidth={layoutWidth} />
       </ChatMessageItem>
-      {details && hover ? (
-        <AuthorHovercard
-          refEl={hoverRef}
-          author={details}
-          left={hover.left}
-          top={hover.top}
-          isOperator={role === "user"}
-          onMouseEnter={clearHide}
-          onMouseLeave={scheduleHide}
-        />
-      ) : null}
     </div>
   );
 }
@@ -208,31 +143,15 @@ function ReplyIndicator({
 }
 
 function AuthorHovercard({
-  refEl,
   author,
-  left,
-  top,
   isOperator,
-  onMouseEnter,
-  onMouseLeave,
 }: {
-  refEl: MutableRefObject<HTMLDivElement | null>;
   author: NexusAuthorDetails;
-  left: number;
-  top: number;
   isOperator: boolean;
-  onMouseEnter: () => void;
-  onMouseLeave: () => void;
 }) {
   const hasSession = Boolean(author.sessionId);
   return (
-    <div
-      ref={refEl}
-      className="nx-hovercard on"
-      style={{ left, top }}
-      onMouseEnter={onMouseEnter}
-      onMouseLeave={onMouseLeave}
-    >
+    <div className="nx-hovercard on">
       <div className="nx-hc-top">
         <span className="nx-hc-av" data-h={author.harness}>
           <Identicon name={author.name} />
@@ -385,17 +304,6 @@ function dispatchOpenAuthor(name: string) {
   window.dispatchEvent(
     new CustomEvent("lens:nexus-open-author", { detail: { name } }),
   );
-}
-
-function positionHovercard(rect: DOMRect): { left: number; top: number } {
-  const width = 264;
-  const pad = 10;
-  const viewportWidth = window.innerWidth || 1000;
-  const viewportHeight = window.innerHeight || 700;
-  const left = Math.min(Math.max(pad, rect.left), viewportWidth - width - pad);
-  let top = rect.bottom + 6;
-  if (top + 190 > viewportHeight - pad) top = Math.max(pad, rect.top - 190 - 6);
-  return { left, top };
 }
 
 function relativeTime(ms: number | null): string {

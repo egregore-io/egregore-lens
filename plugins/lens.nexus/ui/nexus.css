@@ -1598,27 +1598,15 @@
   border-radius: 999px;
   font-size: calc(var(--lens-font-ui-size) * 0.78);
 }
+/* Content-only now: positioning/z/show-hide belong to the HoverCard
+   primitive (design/primitives/overlays) — this styles the card body. */
 .nx-hovercard {
-  position: fixed;
-  z-index: 400;
   width: 264px;
   background: var(--lens-bg-tertiary, #121212);
   border: 1px solid var(--lens-border-strong, #2c2c2c);
   border-radius: 12px;
-  box-shadow: var(--lens-shadow-elevated, 0 16px 48px rgba(0, 0, 0, 0.85));
-  opacity: 0;
-  transform: translateY(4px);
-  pointer-events: none;
-  transition:
-    opacity 0.12s ease,
-    transform 0.12s ease;
   font-family: var(--lens-font-ui);
   overflow: hidden;
-}
-.nx-hovercard.on {
-  opacity: 1;
-  transform: none;
-  pointer-events: auto;
 }
 .nx-hc-top {
   display: flex;

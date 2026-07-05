@@ -68,9 +68,13 @@ describe("ChannelMessageTurn social layer", () => {
         />,
       );
 
-      fireEvent.mouseOver(screen.getByText("hugo"));
+      // The hovercard rides the HoverCard PRIMITIVE now (Radix opens on
+      // non-touch pointer entry, not the old hand-rolled mouseover machine).
+      fireEvent.pointerEnter(screen.getByText("hugo"), {
+        pointerType: "mouse",
+      });
       await waitFor(() =>
-        expect(document.querySelector(".nx-hovercard.on")).toBeTruthy(),
+        expect(document.querySelector(".nx-hovercard")).toBeTruthy(),
       );
       expect(document.querySelector(".nx-hovercard")?.textContent).toContain(
         "claude-opus-4.8",

@@ -240,7 +240,9 @@ function createNativeSurface(
 ): SurfaceInstance {
   return {
     id: pane.surfaceId ?? pane.id,
-    kind: surfaceKindForContribution(contributionId) ?? pane.kind ?? "tool-detail",
+    kind:
+      surfaceKindForContribution(contributionId) ??
+      (pane.kind === "extension" ? "extension" : "tool-detail"),
     title: pane.title,
     closePolicy: pane.closable === false ? "locked" : "close-leaf",
     regionAffinity: pane.slot,

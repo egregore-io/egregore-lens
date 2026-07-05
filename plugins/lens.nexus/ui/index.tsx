@@ -59,10 +59,21 @@ const plugin: LensPlugin = {
     // Header ⓘ (kernel "session inspect"): when the MAIN conversation is an
     // agent lane, claim the gesture — open the side chat on that lane and
     // flip it to the agent brief. The side-chat wrapper claims first when it
-    // is already showing an agent lane; unclaimed events fall back to the
-    // kernel session-details modal.
+    // is already showing an agent lane; unclaimed events open the kernel
+    // brief in the same right-rail inspector pane (never a modal).
     const onSessionInspect = (event: Event) => {
       if (event.defaultPrevented) return;
+      // Claim ONLY when a nexus conversation actually owns the main region.
+      // `activeLane()` remembers the last lane ever opened, and claiming off
+      // that stale value hijacked egregore sessions' ⓘ into the agent brief
+      // (Earl, 2026-07-05). The kernel stamps the active main contribution
+      // id on the gesture; anything else is not ours.
+      const mainId =
+        event instanceof CustomEvent
+          ? (event.detail as { mainContributionId?: string | null } | null)
+              ?.mainContributionId
+          : null;
+      if (mainId !== "nexus-conversation") return;
       const lane = ui.activeLane();
       if (!lane || (lane.mode !== "session" && lane.mode !== "dm")) return;
       event.preventDefault();

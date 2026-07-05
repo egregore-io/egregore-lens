@@ -124,6 +124,21 @@ export class NexusUi {
     );
   }
 
+  /** Session-scoped wizard dismissal (the [x]): nexus stays signed-out and
+   * its own surfaces keep offering sign-in, but the modal must never hold
+   * the rest of the app hostage (Earl, 2026-07-05). Not persisted — a fresh
+   * app run re-offers the wizard. */
+  private firstBootDismissedFlag = false;
+
+  dismissFirstBoot(): void {
+    this.firstBootDismissedFlag = true;
+    this.notifyIdentity();
+  }
+
+  showFirstBootWizard(): boolean {
+    return this.needsFirstBoot() && !this.firstBootDismissedFlag;
+  }
+
   /** Local-mode gateways have no caller->human mapping (whoami resolves the
    * literal "operator"). When EXACTLY ONE registered human is on the bus,
    * adopt that identity instead of asking — fixes operator rows rendering as

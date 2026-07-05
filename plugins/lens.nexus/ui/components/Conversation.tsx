@@ -347,8 +347,8 @@ export function makeSideChat(ui: NexusUi) {
     useEffect(() => {
       // The header ⓘ (kernel "session inspect" gesture): when this side chat
       // shows an agent lane, claim the event and FORCE the brief open (no
-      // toggle — ⓘ means "show me the brief"). Unclaimed events fall back to
-      // the kernel session-details modal.
+      // toggle — ⓘ means "show me the brief"). Unclaimed events open the
+      // kernel brief in the same right-rail inspector pane (never a modal).
       const onSessionInspect = (event: Event) => {
         if (event.defaultPrevented) return;
         if ((mode === "dm" || mode === "session") && target) {

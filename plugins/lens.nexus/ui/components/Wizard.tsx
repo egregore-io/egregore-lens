@@ -4,12 +4,11 @@
 // session prompt-inject require. Name prefills from the single registered
 // human on the bus so it matches existing identity.
 import { useEffect, useState } from "react";
-import { createPortal } from "react-dom";
 import type { NexusUi } from "../runtime";
 import { useNexusSnapshot } from "../hooks";
 import { HarnessBadge } from "../shared";
 
-export function Wizard({ ui }: { ui: NexusUi }) {
+export function Wizard({ ui, onDismiss }: { ui: NexusUi; onDismiss?: () => void }) {
   const [name, setName] = useState("");
   const [password, setPassword] = useState("");
   const [saving, setSaving] = useState(false);
@@ -35,15 +34,24 @@ export function Wizard({ ui }: { ui: NexusUi }) {
     }
   };
 
-  if (typeof document === "undefined") return null;
-
-  // Portaled to <body> (same as NewChannelModal): rendered inline, the fixed
-  // backdrop is trapped inside the main tile's stacking context (the view
-  // enter animation transforms it), so the right rail paints OVER the dialog
-  // and their text visually interleaves.
-  return createPortal(
+  // Rendered INLINE, backdrop absolute — the lock scopes to the nexus
+  // surface only. The old <body> portal with a fixed backdrop held the whole
+  // app hostage while signed out (Earl, 2026-07-05): sign-in gates NEXUS,
+  // not Lens. The [x] dismisses for this app run.
+  return (
     <div className="nx-wizard-backdrop" role="dialog" aria-label="Nexus first boot">
       <div className="nx-wizard">
+        {onDismiss ? (
+          <button
+            type="button"
+            className="nx-wizard-close"
+            aria-label="Dismiss sign-in"
+            title="Dismiss — nexus stays signed out"
+            onClick={onDismiss}
+          >
+            ×
+          </button>
+        ) : null}
         <div className="nx-wizard-step">First boot · step 1 of 1</div>
         <h2>Welcome to Nexus</h2>
         <p className="nx-wizard-sub">
@@ -88,7 +96,6 @@ export function Wizard({ ui }: { ui: NexusUi }) {
           </button>
         </div>
       </div>
-    </div>,
-    document.body,
+    </div>
   );
 }

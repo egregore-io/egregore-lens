@@ -58,7 +58,9 @@ export function makeDashboard(ui: NexusUi) {
 
     return (
       <div className="nx-dash" data-testid="nexus-dashboard">
-        {ui.needsFirstBoot() && <Wizard ui={ui} />}
+        {ui.showFirstBootWizard() && (
+          <Wizard ui={ui} onDismiss={() => ui.dismissFirstBoot()} />
+        )}
         <StatusBanner
           snapshot={snapshot}
           onRetry={() => void ui.store.refresh()}

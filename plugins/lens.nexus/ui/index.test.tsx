@@ -412,6 +412,29 @@ describe("conversation", () => {
     ).toHaveLength(0);
   });
 
+  it("session mode defaults to the agent brief, ← Chat drops to the transcript", async () => {
+    const { ctx, bound } = fakeCtx({
+      responses: {
+        ...CONNECTED,
+        observe_tail: { events: [], live: true },
+      },
+      identity: { name: "Earl Tan" },
+    });
+    plugin.activate(ctx);
+    const Conversation = bound.surfaces.get("nexus-conversation")!;
+    render(
+      <Conversation
+        params={{ mode: "session", target: "hugo" }}
+        updateParams={() => {}}
+        active
+      />,
+    );
+    // Lands on the brief (Earl 2026-07-05), not the transcript.
+    await screen.findByTestId("nexus-conversation-brief");
+    fireEvent.click(screen.getByRole("button", { name: /Chat/ }));
+    await screen.findByTestId("nexus-conversation");
+  });
+
   it("session mode: observe rows + the inject-a-turn composer", async () => {
     const { ctx, bound, invoke } = fakeCtx({
       responses: {
@@ -431,7 +454,7 @@ describe("conversation", () => {
     const Conversation = bound.surfaces.get("nexus-conversation")!;
     render(
       <Conversation
-        params={{ mode: "session", target: "hugo" }}
+        params={{ mode: "session", target: "hugo", view: "chat" }}
         updateParams={() => {}}
         active
       />,

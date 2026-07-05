@@ -301,6 +301,46 @@ def test_nexus_rename_thread_patches_the_thread_route(monkeypatch, tmp_path):
     assert seen["body"] == {"name": "smoke-renamed"}
 
 
+def test_nexus_compact_posts_the_conversation_compact_route(monkeypatch, tmp_path):
+    """AB-6: the Compact button must hit the REAL compaction verb
+    (POST /api/conversation/compact {name}) — not inject a literal
+    "/compact" chat message through the prompt lane."""
+    backend_module = _nexus_env(monkeypatch, tmp_path)
+    from lens.plugin.host import _Storage
+
+    monkeypatch.setattr(
+        _Storage,
+        "get",
+        lambda self, key, default=None: (
+            "cookie-123" if key == "humanCookie" else default
+        ),
+    )
+    seen = {}
+
+    def handler(request):
+        seen["method"] = request.method
+        seen["path"] = request.url.path
+        seen["body"] = json.loads(request.content)
+        seen["cookie"] = request.headers.get("cookie")
+        return httpx.Response(201, json={"ok": True, "result": {"started": True}})
+
+    real_sync = httpx.Client
+
+    def sync_factory(**kwargs):
+        kwargs["transport"] = httpx.MockTransport(handler)
+        return real_sync(**kwargs)
+
+    monkeypatch.setattr(backend_module.httpx, "Client", sync_factory)
+    result = asyncio.new_event_loop().run_until_complete(
+        dispatch("nexus.compact", {"name": "ellie"}, object())
+    )
+    assert result.model_dump()["ok"] is True
+    assert seen["method"] == "POST"
+    assert seen["path"] == "/api/conversation/compact"
+    assert seen["body"] == {"name": "ellie"}
+    assert seen["cookie"] == "nexus_human=cookie-123"
+
+
 def test_nexus_register_posts_identity(monkeypatch, tmp_path):
     backend_module = _nexus_env(monkeypatch, tmp_path)
     seen = {}

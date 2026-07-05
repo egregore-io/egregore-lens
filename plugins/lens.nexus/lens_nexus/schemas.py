@@ -148,6 +148,10 @@ class NexusPromptArgs(_Camel):
     message: str
 
 
+class NexusCompactArgs(_Camel):
+    name: str
+
+
 class NexusOkResult(_Camel):
     ok: bool = True
 

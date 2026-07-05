@@ -36,6 +36,18 @@ export function makeConversation(ui: NexusUi) {
       detail: string;
     } | null>(null);
     const [sending, setSending] = useState(false);
+    // Opening an agent SESSION lands on the agent brief first (Earl,
+    // 2026-07-05) — "← Chat" drops into the transcript. DM read views and
+    // threads open straight on the transcript. params.view === "chat" is the
+    // explicit opt-out (used when a caller wants the transcript directly).
+    const [brief, setBrief] = useState<string | null>(() =>
+      mode === "session" && target && params.view !== "chat" ? target : null,
+    );
+    useEffect(() => {
+      setBrief(
+        mode === "session" && target && params.view !== "chat" ? target : null,
+      );
+    }, [mode, target, params.view]);
     const [replyTarget, setReplyTarget] = useState<NexusReplyTarget | null>(
       null,
     );
@@ -147,6 +159,10 @@ export function makeConversation(ui: NexusUi) {
               void load();
             } catch (error) {
               ui.ctx.fail(`nexus.send(${target})`, error);
+              // Rethrow so the composer surfaces the failure and KEEPS the
+              // draft — swallowing here made failed sends (e.g. dead agent →
+              // gateway intent timeout) look like silent success.
+              throw error;
             } finally {
               setSending(false);
             }
@@ -165,6 +181,19 @@ export function makeConversation(ui: NexusUi) {
         ui,
       ],
     );
+
+    if (brief) {
+      return (
+        <div className="nx-main" data-testid="nexus-conversation-brief">
+          <AgentBrief
+            ui={ui}
+            name={brief}
+            backLabel="Chat"
+            onBack={() => setBrief(null)}
+          />
+        </div>
+      );
+    }
 
     // ONE chrome header layer: the app-header carries the title. The channel
     // hero is TRANSCRIPT content (the channel_intro row) — never a pinned

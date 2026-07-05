@@ -32,6 +32,11 @@ import { ProviderLogo } from "@/ui/components/ProviderLogo";
 import { PretextText } from "@/ui/components/PretextText";
 import type { ProjectMeta, SessionMeta } from "@/ports";
 import { useChatPort } from "@/stores/session/sessions";
+import {
+  useSessionAgentLanes,
+  type AgentLaneEntry,
+} from "@/stores/session/agentLanes";
+import { useLayoutPort } from "@/stores/workbench/layout";
 import { useProjectCodingSession } from "@/ui/features/projects/codingModeState";
 import { projectAccentStyle, projectIconForValue } from "../projectRailData";
 import {
@@ -153,6 +158,85 @@ export function SessionTreeList({
   );
 }
 
+// ---- Design C: live agent-lane rows under a session ----------------------
+//
+// Fed by the `session.agent.lane.*` bus facts (agentLanes store) — every
+// session that has emitted lane facts this app run shows its lanes with live
+// status. Clicking an auxiliary lane opens the AuxLaneSurface bound to that
+// laneId; the main lane opens the session itself.
+function laneOrder(a: AgentLaneEntry, b: AgentLaneEntry): number {
+  if (a.isMain !== b.isMain) return a.isMain ? -1 : 1;
+  return a.agentId.localeCompare(b.agentId);
+}
+
+function SessionLaneList({
+  sessionId,
+  onOpenSession,
+}: {
+  sessionId: string;
+  onOpenSession: (id: string) => void;
+}) {
+  const lanes = useSessionAgentLanes(sessionId);
+  const layout = useLayoutPort();
+  const entries = useMemo(
+    () => Object.values(lanes).sort(laneOrder),
+    [lanes],
+  );
+  const openLane = useCallback(
+    (lane: AgentLaneEntry) => {
+      if (lane.isMain) {
+        onOpenSession(sessionId);
+        return;
+      }
+      const existing = Object.values(layout.state.surfaces).find(
+        (surface) =>
+          surface.kind === "auxiliary" &&
+          surface.params?.laneId === lane.agentId,
+      );
+      if (existing) {
+        layout.focusSurface(existing.id);
+        return;
+      }
+      layout.openSurface({
+        kind: "auxiliary",
+        title: lane.agentId,
+        placement: "split",
+        regionAffinity: "right",
+        sessionId,
+        params: { laneId: lane.agentId },
+      });
+    },
+    [layout, onOpenSession, sessionId],
+  );
+  if (entries.length === 0) return null;
+  return (
+    <div className="lens-rail-subtree lens-rail-lanes u-stack u-relative">
+      {entries.map((lane) => (
+        <button
+          key={lane.agentId}
+          type="button"
+          className="lens-rail-lane u-row u-gap-2 u-min-w-0"
+          data-status={lane.status}
+          onClick={() => openLane(lane)}
+          title={
+            lane.isMain
+              ? "Open session"
+              : `Open ${lane.agentId} lane (${lane.role})`
+          }
+        >
+          <span className="lens-rail-lane-dot" data-status={lane.status} />
+          <span className="lens-rail-lane-name u-truncate">
+            {lane.agentId}
+          </span>
+          <span className="lens-rail-lane-status" data-status={lane.status}>
+            {lane.status}
+          </span>
+        </button>
+      ))}
+    </div>
+  );
+}
+
 function SessionTreeItem({
   node,
   comfortable = false,
@@ -266,6 +350,7 @@ function SessionTreeItem({
           onOpen={openSession}
         />
       </div>
+      <SessionLaneList sessionId={session.id} onOpenSession={onOpenSession} />
       {hasForkChildren && open && (
         <div className="lens-rail-subtree u-stack u-relative">
           <SessionTreeList

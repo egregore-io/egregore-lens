@@ -6,6 +6,8 @@ import {
   ingestControlRequest,
   ingestControlResolved,
 } from "@/stores/controlRequests/controlRequests";
+import { ingestAgentLaneFact } from "@/stores/session/agentLanes";
+import { SESSION_AGENT_LANE_FACT_PREFIX } from "@/lib/protocol";
 import {
   getRuntimeTurnFactSessionId,
   isRuntimeTurnFact,
@@ -53,6 +55,13 @@ export function useGlobalAguiBridge(): void {
             break;
           }
           default:
+            if (
+              runtime.kind.startsWith(SESSION_AGENT_LANE_FACT_PREFIX) &&
+              "payload" in runtime
+            ) {
+              ingestAgentLaneFact(runtime.kind, runtime.payload);
+              break;
+            }
             if (isRuntimeTurnFact(runtime) && shouldRefreshFromRuntimeTurnFact(runtime)) {
               const sessionId = getRuntimeTurnFactSessionId(runtime);
               if (sessionId) {

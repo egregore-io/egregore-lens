@@ -169,7 +169,7 @@ function laneOrder(a: AgentLaneEntry, b: AgentLaneEntry): number {
   return a.agentId.localeCompare(b.agentId);
 }
 
-function SessionLaneList({
+export function SessionLaneList({
   sessionId,
   onOpenSession,
 }: {
@@ -213,7 +213,11 @@ function SessionLaneList({
     <div className="lens-rail-subtree lens-rail-lanes u-stack u-relative">
       {entries.map((lane) => (
         <button
-          key={lane.agentId}
+          key={
+            lane.status === "running"
+              ? `${lane.agentId}:${lane.updatedAt}`
+              : lane.agentId
+          }
           type="button"
           className="lens-rail-lane u-row u-gap-2 u-min-w-0"
           data-status={lane.status}

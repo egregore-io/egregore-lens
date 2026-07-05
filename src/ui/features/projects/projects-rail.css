@@ -1131,3 +1131,22 @@
       animation: none;
     }
   }
+
+  .lens-rail-lane[data-status="running"] {
+    animation: lens-rail-lane-wake 1.1s ease-out 1;
+  }
+
+  @keyframes lens-rail-lane-wake {
+    0% {
+      background: var(--lens-surface-selected);
+    }
+    100% {
+      background: transparent;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .lens-rail-lane[data-status="running"] {
+      animation: none;
+    }
+  }

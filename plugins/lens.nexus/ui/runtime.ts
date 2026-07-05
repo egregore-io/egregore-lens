@@ -260,6 +260,15 @@ export class NexusUi {
     );
   }
 
+  /** Open an agent SESSION: the transcript in the main lane AND the brief
+   * in the right rail (the i chip). Clicking an agent must never hide the
+   * messages/history — the brief rides alongside, not instead. */
+  openAgentSession(target: string | undefined): void {
+    if (!target) return;
+    this.openConversation("session", target);
+    this.openAgentBrief(target);
+  }
+
   /** Open an agent's SESSION BRIEF in the right rail. The brief surface has
    * presentation:"inspector" — the header strip shows it under the ⓘ chip
    * (highlighted while active), never as a named tab. Named side-chat tabs

@@ -36,17 +36,17 @@ export function makeConversation(ui: NexusUi) {
       detail: string;
     } | null>(null);
     const [sending, setSending] = useState(false);
-    // Opening an agent SESSION lands on the agent brief first (Earl,
-    // 2026-07-05). The brief is the DESTINATION here — no "← Chat" back
-    // button on arrival (Earl: back is for navigation that CAME from the
-    // transcript). params.view === "chat" is the explicit opt-out.
+    // Sessions open ON THE TRANSCRIPT in the main lane — the brief rides
+    // the right rail (i chip) via openAgentSession (Earl 2026-07-05:
+    // clicking an agent must never hide messages/history). Brief-in-main
+    // only on an explicit view:"brief" request.
     const [brief, setBrief] = useState<string | null>(() =>
-      mode === "session" && target && params.view !== "chat" ? target : null,
+      mode === "session" && target && params.view === "brief" ? target : null,
     );
     const [briefFromChat, setBriefFromChat] = useState(false);
     useEffect(() => {
       setBrief(
-        mode === "session" && target && params.view !== "chat" ? target : null,
+        mode === "session" && target && params.view === "brief" ? target : null,
       );
       setBriefFromChat(false);
     }, [mode, target, params.view]);

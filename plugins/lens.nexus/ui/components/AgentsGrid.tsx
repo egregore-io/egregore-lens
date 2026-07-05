@@ -41,7 +41,7 @@ export function AgentsGrid({ ui }: { ui: NexusUi }) {
               <button
                 type="button"
                 className="nx-ghostbtn"
-                onClick={() => ui.openAgentBrief(member.name)}
+                onClick={() => ui.openAgentSession(member.name)}
               >
                 Open session
               </button>

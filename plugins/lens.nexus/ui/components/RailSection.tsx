@@ -268,7 +268,7 @@ export function makeRailSection(ui: NexusUi) {
                     type="button"
                     className="nx-sess-open nx-agent-card-row"
                     title={`${member.name} · ${member.agent} · ${member.sessionId}`}
-                    onClick={() => ui.openAgentBrief(member.name)}
+                    onClick={() => ui.openAgentSession(member.name)}
                   >
                     <span className="nx-agent-ident">
                       <Identicon name={member.name} />

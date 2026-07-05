@@ -86,6 +86,13 @@
      ~58% of the rail — independent from the project/session sections below.
      The host only bounds the height; the extension owns the scrolling inside
      (nexus scrolls threads + agents separately). */
+  /* The band wrapper is purely structural (React key + band marker). It must be
+     boxless: as a block box it keeps the region's UNCAPPED intrinsic height and
+     becomes the base the region's 58% cap resolves against — the difference
+     renders as dead space under the extension section. */
+  [data-rail-band="inline-extension-sections"] {
+    display: contents;
+  }
   .lens-rail-inline-region {
     flex: 0 1 auto;
     min-height: 0;

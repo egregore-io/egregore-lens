@@ -275,11 +275,14 @@ export function AgentBrief({
   const models = MODELS[harness] ?? null;
 
   const compact = async () => {
-    // AB-6 grounded in the REAL prompt-inject verb: "/compact" lands as a
-    // turn in the agent's session and the harness CLI performs compaction.
+    // AB-6: the REAL compaction verb. The gateway runs the native operation
+    // per harness (codex app-server `thread/compact/start`; headed PTY
+    // sessions get the typed `/compact`) and errors loudly on transports
+    // without one — never a literal "/compact" chat message the model just
+    // reads (only claude-headed sessions ever interpreted that).
     setCompacting("idle");
     try {
-      await ui.ctx.backend.invoke("prompt", { name, message: "/compact" });
+      await ui.ctx.backend.invoke("compact", { name });
       setCompacting("sent");
     } catch (error) {
       ui.ctx.fail(`nexus.compact(${name})`, error);
@@ -404,13 +407,13 @@ export function AgentBrief({
           onClick={() => void compact()}
         >
           {compacting === "sent"
-            ? "Compact requested"
+            ? "Compaction started"
             : compacting === "failed"
               ? "Compact failed — retry"
               : "Compact session"}
         </button>
         <div className="nx-det-hint">
-          Injects /compact into the session · {shortSession(member?.sessionId ?? "")}
+          Native compaction · {shortSession(member?.sessionId ?? "")}
         </div>
       </div>
     </div>

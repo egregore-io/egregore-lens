@@ -39,6 +39,7 @@ from lens_nexus.schemas import (
     NexusReadMessageResult,
     NexusOkResult,
     NexusPostArgs,
+    NexusCompactArgs,
     NexusPromptArgs,
     NexusRegisterArgs,
     NexusRenameThreadArgs,
@@ -637,14 +638,17 @@ class NexusBackend:
         headers["Cookie"] = f"nexus_human={cookie}"
         payload = {"name": body.name, "text": body.message}
 
-        # Send the FIRST leg synchronously with a short read window: auth /
-        # membership rejections (4xx) come back fast (before the ~30s turn), so
-        # we can surface them loudly. If the turn is genuinely running (read
-        # times out), that's success — the reply arrives on the observe tail.
+        # Send the FIRST leg synchronously with a bounded read window. It must
+        # OUTLAST the gateway's 10s command-intent timeout: a dead/unbound
+        # agent session comes back as a 504 at ~10s, and with a shorter window
+        # we'd declare success before the failure arrived (silent message
+        # loss). A read timeout at 15s therefore means the intent was accepted
+        # and the agent's turn is genuinely running — the reply arrives on the
+        # observe tail. 4xx auth/membership rejections still surface fast.
         try:
             with httpx.Client(
                 base_url=url, headers=headers,
-                timeout=httpx.Timeout(10.0, read=6.0),
+                timeout=httpx.Timeout(20.0, read=15.0),
             ) as c:
                 resp = c.post("/api/conversation/prompt", json=payload)
             if 400 <= resp.status_code < 500:
@@ -666,6 +670,62 @@ class NexusBackend:
         except httpx.HTTPError as err:
             raise PluginCommandError(
                 f"Nexus gateway unreachable delivering the message: {err}",
+                kind="upstream",
+            ) from err
+        return NexusOkResult()
+
+    async def compact(
+        self, body: NexusCompactArgs, app_handle: "AppHandle"
+    ) -> NexusOkResult:
+        """Trigger NATIVE context compaction on an agent session.  wire:
+        nexus.compact → POST /api/conversation/compact {name}.
+
+        The gateway runs the real per-harness operation (codex app-server
+        `thread/compact/start`; headed PTY sessions get the typed `/compact`)
+        and transports without a compaction verb error loudly. This replaces
+        the old text-inject of a literal "/compact" chat message, which only
+        claude-headed sessions ever interpreted."""
+        url, _source = await self._resolve_gateway()
+        headers = {"Content-Type": "application/json"}
+        bearer = self._bearer()
+        if bearer:
+            headers["Authorization"] = f"Bearer {bearer}"
+        cookie = self._host.storage.get("humanCookie")
+        if not cookie:
+            raise PluginCommandError(
+                "Sign in to manage agents — no human identity is stored. "
+                "Complete the Nexus sign-in, then try again.",
+                kind="user",
+            )
+        headers["Cookie"] = f"nexus_human={cookie}"
+        # The intent completes when the transport ACKS the compaction start
+        # (it does not wait for compaction to finish), so the response is
+        # normally fast; the 15s read window outlasts the gateway's 10s
+        # command-intent timeout so a dead/unsupported session surfaces as a
+        # real error instead of a silent maybe.
+        try:
+            with httpx.Client(
+                base_url=url, headers=headers,
+                timeout=httpx.Timeout(20.0, read=15.0),
+            ) as c:
+                resp = c.post(
+                    "/api/conversation/compact", json={"name": body.name}
+                )
+            if 400 <= resp.status_code < 500:
+                raise PluginCommandError(
+                    f"Nexus rejected the compaction ({resp.status_code}): "
+                    f"{resp.text[:160]}",
+                    kind="user",
+                )
+            if resp.status_code >= 500:
+                raise PluginCommandError(
+                    f"Nexus gateway error ({resp.status_code}) starting "
+                    f"compaction: {resp.text[:160]}",
+                    kind="upstream",
+                )
+        except httpx.HTTPError as err:
+            raise PluginCommandError(
+                f"Nexus gateway unreachable starting compaction: {err}",
                 kind="upstream",
             ) from err
         return NexusOkResult()
@@ -714,6 +774,7 @@ def register(host: BackendHost) -> None:
     host.command(backend.set_thread_description)
     host.command(backend.post)
     host.command(backend.prompt)
+    host.command(backend.compact)
     host.command(backend.observe_tail)
     host.command(backend.read_message)
     host.command(backend.dm_history)

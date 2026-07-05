@@ -49,7 +49,6 @@ import { MarketplaceHeaderControls } from "./header/MarketplaceHeaderControls";
 import { useNavigation } from "@/stores/workbench/navigation/NavigationProvider";
 import type { AppPage } from "./header/appPage";
 import { appPageViewRef } from "@/stores/workbench/navigation/appPageViewRef";
-import { useSessionDetailsModal } from "./header/useSessionDetailsModal";
 import "./chrome.css";
 
 // Window-spanning top bar at the Shell level (above the layout tree). One
@@ -146,16 +145,25 @@ export function AppHeader() {
     [cycleNumber, layout.state, mainContribution, mainSurface, sessionTitle, slotLocks],
   );
   const activePage = headerContract.appPage?.page ?? null;
-  const { openSessionDetails } = useSessionDetailsModal();
-  // The ⓘ tab is an INSPECT gesture, not a details shortcut: a cancelable
-  // generic event lets the owning extension open its own session brief
-  // (e.g. an agent brief). Unclaimed, it falls back to the kernel session
-  // details modal so the button never goes dead. Names no plugin.
+  // ⓘ has EXACTLY ONE behavior (Earl 2026-07-05): it opens the ⓘ pane — the
+  // session brief as the right-rail inspector. A cancelable event first lets
+  // the owning extension supply ITS brief for the same pane (nexus agent
+  // lanes); unclaimed, the kernel brief opens there. There is NO modal and no
+  // other fallback — the inspector surface is the only destination.
   const inspectSession = useCallback(() => {
     const event = new CustomEvent("lens:session-inspect", { cancelable: true });
     window.dispatchEvent(event);
-    if (!event.defaultPrevented) openSessionDetails();
-  }, [openSessionDetails]);
+    if (event.defaultPrevented) return;
+    layout.openSurface({
+      kind: "page",
+      title: "Brief",
+      placement: "tab",
+      regionAffinity: "right",
+      presentation: "inspector",
+      detachable: false,
+      params: { contributionId: "session_brief" },
+    });
+  }, [layout]);
   const {
     to: navigationTo,
     canGoBack,
@@ -444,9 +452,9 @@ export function AppHeader() {
                         Export conversation
                       </DropdownMenuItem>
                       <DropdownMenuSeparator />
-                      <DropdownMenuItem onSelect={openSessionDetails}>
+                      <DropdownMenuItem onSelect={inspectSession}>
                         <Info className="lens-shell-menu-glyph" />
-                        Details
+                        Session brief
                       </DropdownMenuItem>
                       <DropdownMenuItem disabled>Rename...</DropdownMenuItem>
                       <DropdownMenuItem disabled>Archive</DropdownMenuItem>

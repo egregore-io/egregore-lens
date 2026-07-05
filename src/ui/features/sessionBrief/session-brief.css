@@ -1,825 +1,615 @@
+/* Session brief — layout-only feature CSS, ONE-TO-ONE with the wire
+   (internal/design/session-brief-core.html). Interactive/visual atoms come
+   from primitives: TabStrip, Meter, Disclosure, Chip, Button, Input,
+   EmptyState. This file owns arrangement: hero grid, single-row ctxbar,
+   LATEST REPLY tray, artifact cards, krow rows (86px k column), skill list,
+   profile cards. */
+
 @layer lens-features {
   .lens-session-brief {
     display: flex;
-    min-height: 0;
-    height: 100%;
     flex-direction: column;
+    height: 100%;
+    min-height: 0;
     overflow: hidden;
-    color: var(--lens-text-primary);
     background: var(--lens-bg-primary);
-  }
-
-  .lens-session-brief-back {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    align-self: flex-start;
-    margin: 12px 14px 0;
-    border: 1px solid var(--lens-border-subtle);
-    border-radius: 8px;
-    padding: 5px 10px;
-    background: var(--lens-surface-raised);
-    color: var(--lens-text-secondary);
-    font: inherit;
-    font-size: calc(var(--lens-font-ui-size, 15px) * 0.78);
-    cursor: pointer;
-  }
-
-  .lens-session-brief-back:hover,
-  .lens-session-brief-inline-action:hover,
-  .lens-session-brief-row-action:hover:not(:disabled),
-  .lens-session-brief-compact:hover:not(:disabled),
-  .lens-session-brief-model-button:hover:not(:disabled),
-  .lens-session-brief-model-option:hover,
-  .lens-session-brief-harness-link:hover {
-    border-color: var(--lens-border-strong);
     color: var(--lens-text-primary);
-    background: color-mix(in srgb, var(--lens-text-primary) 6%, transparent);
+    font-size: calc(var(--lens-font-ui-size, 15px) * 0.87);
+    line-height: 1.4;
   }
 
-  .lens-session-brief-hero {
-    position: relative;
-    display: grid;
-    grid-template-columns: 46px minmax(0, 1fr) 28px;
-    gap: 12px;
-    align-items: start;
-    padding: 14px;
-    border-bottom: 1px solid var(--lens-border-subtle);
-  }
-
-  .lens-session-brief-avatar {
-    width: 42px;
-    height: 42px;
-    border: 1px solid var(--lens-border-subtle);
-    border-radius: 10px;
-    background: var(--lens-surface-raised);
-    color: var(--lens-text-primary);
-    overflow: hidden;
-  }
-
-  .lens-session-brief-avatar[data-kind="profile-glyph"] {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    font-family: var(--lens-font-code);
-    font-size: calc(var(--lens-font-ui-size, 15px) * 0.86);
-    font-weight: 700;
-  }
-
-  .lens-session-brief-avatar[data-kind="identicon"] {
-    display: grid;
-    grid-template-columns: repeat(3, 1fr);
-    gap: 2px;
-    padding: 8px;
-  }
-
-  .lens-session-brief-avatar[data-kind="identicon"] span {
-    border-radius: 2px;
-    background: color-mix(
-      in srgb,
-      hsl(var(--brief-avatar-hue, 180deg) 44% 66%) 62%,
-      var(--lens-surface-inset)
-    );
-    opacity: 0.2;
-  }
-
-  .lens-session-brief-avatar[data-kind="identicon"] span[data-on="true"] {
-    opacity: 0.92;
-  }
-
-  .lens-session-brief-hero-text {
-    display: flex;
-    min-width: 0;
-    flex-direction: column;
-    gap: 5px;
-  }
-
-  .lens-session-brief-name {
-    min-width: 0;
-    overflow: hidden;
-    color: var(--lens-text-primary);
-    font-size: calc(var(--lens-font-ui-size, 15px) * 1.04);
-    font-weight: 650;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .lens-session-brief-status {
-    display: flex;
-    align-items: center;
-    gap: 7px;
-    color: var(--lens-text-secondary);
-    font-size: calc(var(--lens-font-ui-size, 15px) * 0.78);
-  }
-
-  .lens-session-brief-status span {
-    width: 7px;
-    height: 7px;
-    border-radius: 999px;
-    background: var(--lens-text-muted);
-  }
-
-  .lens-session-brief-status[data-state="running"] span,
-  .lens-session-brief-status[data-state="online"] span {
-    background: var(--lens-status-good, #3ddc97);
-  }
-
-  .lens-session-brief-status[data-state="idle"] span {
-    background: var(--lens-warning, #f5bf4f);
-  }
-
-  .lens-session-brief-meta-row {
-    display: grid;
-    grid-template-columns: 58px minmax(0, 1fr);
-    gap: 9px;
-    align-items: baseline;
-    min-width: 0;
-    font-size: calc(var(--lens-font-ui-size, 15px) * 0.74);
-  }
-
-  .lens-session-brief-meta-row > span:first-child {
-    color: var(--lens-text-muted);
-    font-family: var(--lens-font-code);
-    text-transform: uppercase;
-  }
-
-  .lens-session-brief-meta-row > span:last-child {
-    min-width: 0;
-    overflow: hidden;
-    color: var(--lens-text-secondary);
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .lens-session-brief-model {
-    position: relative;
-    display: inline-flex;
-    min-width: 0;
-  }
-
-  .lens-session-brief-model-button,
-  .lens-session-brief-model-option,
-  .lens-session-brief-compact,
-  .lens-session-brief-row-action,
-  .lens-session-brief-inline-action,
-  .lens-session-brief-harness-link {
-    border: 1px solid var(--lens-border-subtle);
-    border-radius: 7px;
-    background: var(--lens-surface-inset);
-    color: var(--lens-text-secondary);
-    font: inherit;
-    cursor: pointer;
-  }
-
-  .lens-session-brief-model-button {
-    display: inline-flex;
-    max-width: 100%;
-    align-items: center;
-    gap: 6px;
-    padding: 2px 7px;
-  }
-
-  .lens-session-brief-model-button:disabled,
-  .lens-session-brief-row-action:disabled,
-  .lens-session-brief-compact:disabled {
-    cursor: default;
-    opacity: 0.62;
-  }
-
-  .lens-session-brief-model-button code,
-  .lens-session-brief-model-option code,
-  .lens-session-brief-detail-row code,
-  .lens-session-brief-total code,
-  .lens-session-brief-meter-copy code,
-  .lens-session-brief-artifact code,
-  .lens-session-brief-skill-row code {
-    font-family: var(--lens-font-code);
-    font-size: calc(var(--lens-font-ui-size, 15px) * 0.72);
-  }
-
-  .lens-session-brief-model-menu {
-    position: absolute;
-    z-index: 40;
-    top: calc(100% + 6px);
-    left: 0;
-    display: flex;
-    min-width: 190px;
-    flex-direction: column;
-    gap: 2px;
-    border: 1px solid var(--lens-border-strong);
-    border-radius: 9px;
-    padding: 5px;
-    background: var(--lens-surface-raised);
-    box-shadow: 0 16px 42px rgba(0, 0, 0, 0.42);
-  }
-
-  .lens-session-brief-model-option {
-    width: 100%;
-    padding: 6px 8px;
-    text-align: left;
-  }
-
-  .lens-session-brief-model-option[data-selected="true"] {
-    color: var(--lens-text-primary);
-    background: color-mix(in srgb, var(--lens-text-primary) 8%, transparent);
-  }
-
-  .lens-session-brief-provenance {
-    display: inline-flex;
-    width: 26px;
-    height: 26px;
-    align-items: center;
-    justify-content: center;
-    border: 0;
-    border-radius: 7px;
-    background: transparent;
-    color: var(--lens-text-secondary);
-    font: inherit;
-    opacity: 0.52;
-  }
-
-  button.lens-session-brief-provenance {
-    cursor: pointer;
-  }
-
-  .lens-session-brief-provenance img {
-    max-width: 22px;
-    max-height: 22px;
-  }
-
-  .lens-session-brief-context {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto auto;
-    gap: 10px;
-    align-items: center;
-    padding: 10px 14px;
-    border-bottom: 1px solid var(--lens-border-subtle);
-    background: var(--lens-surface-inset);
-  }
-
-  .lens-session-brief-meter {
-    display: flex;
-    min-width: 0;
-    flex-direction: column;
-    gap: 6px;
-  }
-
-  .lens-session-brief-meter-copy,
-  .lens-session-brief-total {
-    display: flex;
-    align-items: baseline;
-    justify-content: space-between;
-    gap: 8px;
-    color: var(--lens-text-muted);
-    font-size: calc(var(--lens-font-ui-size, 15px) * 0.7);
-    text-transform: uppercase;
-  }
-
-  .lens-session-brief-meter-copy code,
-  .lens-session-brief-total code {
-    color: var(--lens-text-secondary);
-    text-transform: none;
-  }
-
-  .lens-session-brief-meter-track {
-    height: 4px;
-    overflow: hidden;
-    border-radius: 999px;
-    background: color-mix(in srgb, var(--lens-text-primary) 10%, transparent);
-  }
-
-  .lens-session-brief-meter-track span {
-    display: block;
-    height: 100%;
-    border-radius: inherit;
-    background: var(--lens-text-secondary);
-  }
-
-  .lens-session-brief-context[data-warn="true"] .lens-session-brief-meter-track span {
-    background: var(--lens-warning, #f5bf4f);
-  }
-
-  .lens-session-brief-total {
-    flex-direction: column;
-    align-items: flex-start;
-    justify-content: center;
-  }
-
-  .lens-session-brief-compact {
-    padding: 6px 10px;
-    font-size: calc(var(--lens-font-ui-size, 15px) * 0.74);
-  }
-
-  .lens-session-brief-tabs {
-    display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    border-bottom: 1px solid var(--lens-border-subtle);
-  }
-
-  .lens-session-brief-tab {
-    display: flex;
-    min-width: 0;
-    align-items: center;
-    justify-content: center;
-    gap: 6px;
-    border: 0;
-    border-right: 1px solid var(--lens-border-subtle);
-    padding: 9px 4px;
-    background: transparent;
-    color: var(--lens-text-muted);
-    font: inherit;
-    font-size: calc(var(--lens-font-ui-size, 15px) * 0.74);
-    cursor: pointer;
-  }
-
-  .lens-session-brief-tab:last-child {
-    border-right: 0;
-  }
-
-  .lens-session-brief-tab[aria-selected="true"] {
-    color: var(--lens-text-primary);
-    background: color-mix(in srgb, var(--lens-text-primary) 5%, transparent);
-  }
-
-  .lens-session-brief-tab-count {
-    min-width: 18px;
-    border: 1px solid var(--lens-border-subtle);
-    border-radius: 999px;
-    padding: 1px 5px;
-    color: var(--lens-text-secondary);
-    font-family: var(--lens-font-code);
-    font-size: calc(var(--lens-font-ui-size, 15px) * 0.64);
-  }
-
-  .lens-session-brief-body {
-    min-height: 0;
-    flex: 1;
-    overflow-y: auto;
-  }
-
-  .lens-session-brief-panel {
-    display: flex;
-    flex-direction: column;
-    gap: 12px;
-    padding: 13px 14px 16px;
-  }
-
-  .lens-session-brief-section,
-  .lens-session-brief-task-section,
-  .lens-session-brief-detail-card {
-    display: flex;
-    flex-direction: column;
-    gap: 9px;
-  }
-
-  .lens-session-brief-section-title {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    color: var(--lens-text-secondary);
-    font-size: calc(var(--lens-font-ui-size, 15px) * 0.68);
-    font-weight: 650;
-    text-transform: uppercase;
-  }
-
-  .lens-session-brief-section-title span:last-child {
-    color: var(--lens-text-muted);
-    font-family: var(--lens-font-code);
-    font-weight: 500;
-  }
-
-  .lens-session-brief-harness-link,
-  .lens-session-brief-live,
-  .lens-session-brief-empty,
-  .lens-session-brief-request {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    border: 1px solid var(--lens-border-subtle);
-    border-radius: 8px;
-    padding: 8px 10px;
-    font-size: calc(var(--lens-font-ui-size, 15px) * 0.76);
-  }
-
-  .lens-session-brief-live,
-  .lens-session-brief-empty,
-  .lens-session-brief-request {
-    background: var(--lens-surface-raised);
-    color: var(--lens-text-secondary);
-  }
-
-  .lens-session-brief-live span {
-    width: 7px;
-    height: 7px;
+  /* --- tbar (wire .tbar) -------------------------------------------------- */
+  .lens-brief-tbar {
     flex: none;
-    border-radius: 999px;
-    background: var(--lens-status-good, #3ddc97);
-  }
-
-  .lens-session-brief-search {
-    width: 100%;
-    border: 1px solid var(--lens-border-subtle);
-    border-radius: 8px;
-    padding: 8px 10px;
-    background: var(--lens-surface-inset);
-    color: var(--lens-text-primary);
-    font: inherit;
-    font-size: calc(var(--lens-font-ui-size, 15px) * 0.8);
-    outline: none;
-  }
-
-  .lens-session-brief-search:focus-visible {
-    border-color: var(--lens-border-strong);
-    box-shadow: 0 0 0 2px color-mix(in srgb, var(--lens-text-primary) 12%, transparent);
-  }
-
-  .lens-session-brief-artifacts,
-  .lens-session-brief-history,
-  .lens-session-brief-task-list,
-  .lens-session-brief-detail-rows,
-  .lens-session-brief-skill-list {
     display: flex;
-    flex-direction: column;
-    gap: 6px;
-  }
-
-  .lens-session-brief-history-group {
-    display: flex;
-    flex-direction: column;
-    gap: 7px;
-  }
-
-  .lens-session-brief-artifact,
-  .lens-session-brief-task-row,
-  .lens-session-brief-skill-row,
-  .lens-session-brief-detail-row {
-    display: grid;
-    gap: 9px;
     align-items: center;
-    border: 1px solid var(--lens-border-subtle);
-    border-radius: 8px;
-    background: var(--lens-surface-raised);
+    gap: var(--lens-space-2);
+    padding: var(--lens-space-2) var(--lens-space-3);
+    border-bottom: 1px solid var(--lens-border-subtle);
+  }
+  .lens-brief-tbar-sub {
+    margin-left: auto;
+    font-size: 0.7em;
+    color: var(--lens-text-muted);
   }
 
-  .lens-session-brief-artifact {
-    grid-template-columns: 44px minmax(0, 1fr) auto;
-    padding: 8px;
-  }
-
-  .lens-session-brief-artifact-kind {
-    border: 1px solid var(--lens-border-subtle);
-    border-radius: 6px;
-    padding: 4px 5px;
-    color: var(--lens-text-secondary);
-    font-family: var(--lens-font-code);
-    font-size: calc(var(--lens-font-ui-size, 15px) * 0.62);
-    text-align: center;
-  }
-
-  .lens-session-brief-artifact-main,
-  .lens-session-brief-task-main,
-  .lens-session-brief-skill-main {
+  .lens-brief-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    padding: var(--lens-space-3);
     display: flex;
+    flex-direction: column;
+    gap: var(--lens-space-3);
+  }
+
+  /* --- hero (wire .hero) ---------------------------------------------------- */
+  .lens-brief-hero {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--lens-space-3);
+  }
+  .lens-brief-avatar {
+    width: 44px;
+    height: 44px;
+    flex: none;
+    border-radius: 6px;
+    border: 1px solid var(--lens-border-subtle);
+    background: var(--lens-bg-primary);
+    display: grid;
+    place-items: center;
+    font-family: var(--lens-font-code);
+    font-size: 1.05em;
+    color: var(--lens-text-secondary);
+  }
+  .lens-brief-avatar[data-kind="identicon"] {
+    grid-template-columns: repeat(3, 1fr);
+    grid-template-rows: repeat(3, 1fr);
+    overflow: hidden;
+    padding: 6px;
+    gap: 2px;
+  }
+  .lens-brief-avatar[data-kind="identicon"] > span {
+    border-radius: 1px;
+  }
+  .lens-brief-avatar[data-kind="identicon"] > span[data-on="true"] {
+    background: oklch(70% 0.09 var(--brief-avatar-hue, 200deg));
+  }
+  .lens-brief-hero-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
     min-width: 0;
+    flex: 1;
+  }
+  .lens-brief-hero-name {
+    font-size: 1.15em;
+    font-weight: 600;
+    color: var(--lens-text-primary);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .lens-brief-hero-meta {
+    display: flex;
     flex-direction: column;
     gap: 3px;
-  }
-
-  .lens-session-brief-artifact-main code,
-  .lens-session-brief-task-main strong,
-  .lens-session-brief-skill-main strong {
-    min-width: 0;
-    overflow: hidden;
-    color: var(--lens-text-primary);
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .lens-session-brief-artifact-main span,
-  .lens-session-brief-task-main span,
-  .lens-session-brief-skill-main code {
-    min-width: 0;
-    overflow: hidden;
+    font-size: 0.82em;
     color: var(--lens-text-muted);
-    font-size: calc(var(--lens-font-ui-size, 15px) * 0.72);
-    text-overflow: ellipsis;
+    min-width: 0;
+  }
+  .lens-brief-meta-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+  .lens-brief-meta-row code {
+    font-family: var(--lens-font-code);
+    font-size: 0.92em;
+    color: var(--lens-text-secondary);
+  }
+  /* micro k-label: fixed 58px caps column (wire .hero-meta .k) */
+  .lens-brief-k {
+    flex: none;
+    width: 58px;
+    font-family: var(--lens-font-code);
+    font-size: 0.68em;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--lens-text-muted);
+    opacity: 0.8;
+  }
+  .lens-brief-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    flex: none;
+    background: var(--lens-border-strong);
+  }
+  .lens-brief-dot[data-state="running"],
+  .lens-brief-dot[data-state="online"] {
+    background: var(--lens-good);
+  }
+  .lens-brief-model-act {
+    padding: 0;
+    height: auto;
+  }
+  /* provenance mark — quiet, top-right (wire .hero-mark) */
+  .lens-brief-hero-mark {
+    margin-left: auto;
+    flex: none;
+    width: 22px;
+    height: 22px;
+    opacity: 0.5;
+    display: grid;
+    place-items: center;
+    border: 0;
+    background: none;
+    padding: 0;
+    color: var(--lens-text-primary);
+    font-family: var(--lens-font-code);
+    font-size: 0.72em;
+  }
+  button.lens-brief-hero-mark {
+    cursor: pointer;
+  }
+  button.lens-brief-hero-mark:hover {
+    opacity: 0.9;
+  }
+  .lens-brief-hero-mark img,
+  .lens-brief-hero-mark svg {
+    width: 100%;
+    height: 100%;
+    display: block;
+  }
+
+  /* --- ctxbar (wire .ctxbar — ONE row) ---------------------------------------- */
+  .lens-brief-ctxbar {
+    display: flex;
+    align-items: center;
+    gap: var(--lens-space-2);
+    padding: 7px 10px;
+    border: 1px solid var(--lens-border-subtle);
+    border-radius: 8px;
+    background: var(--lens-bg-primary);
+    font-size: 0.78em;
+  }
+  .lens-brief-ctxbar .lens-brief-k {
+    width: auto;
+  }
+  .lens-brief-ctxbar-bare {
+    border: 0;
+    padding: 0;
+    background: none;
+  }
+  .lens-brief-nums {
+    font-family: var(--lens-font-code);
+    font-size: 0.92em;
+    color: var(--lens-text-secondary);
     white-space: nowrap;
   }
-
-  .lens-session-brief-row-action,
-  .lens-session-brief-inline-action {
-    padding: 5px 8px;
-    font-size: calc(var(--lens-font-ui-size, 15px) * 0.72);
-    text-transform: capitalize;
+  .lens-brief-nums b {
+    font-weight: 500;
+  }
+  .lens-brief-ctxbar[data-warn="true"] .lens-brief-nums b {
+    color: var(--lens-warning);
+  }
+  .lens-brief-ctxbar-btn {
+    margin-left: auto;
+    flex: none;
   }
 
-  .lens-session-brief-task-row {
-    grid-template-columns: 8px minmax(0, 1fr) auto;
-    padding: 8px;
-  }
-
-  .lens-session-brief-task-main {
-    display: flex;
-    min-width: 0;
-    flex-direction: column;
-    gap: 2px;
-    border: 0;
-    background: transparent;
-    color: inherit;
-    font: inherit;
-    text-align: left;
-    cursor: pointer;
-    padding: 0;
-  }
-
-  .lens-session-brief-task-dot,
-  .lens-session-brief-skill-dot {
-    width: 7px;
-    height: 7px;
-    border-radius: 999px;
-    background: var(--lens-text-muted);
-  }
-
-  .lens-session-brief-task-row[data-live="true"] .lens-session-brief-task-dot,
-  .lens-session-brief-skill-dot[data-active="true"] {
-    background: var(--lens-status-good, #3ddc97);
-  }
-
-  .lens-session-brief-chip-list {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-  }
-
-  .lens-session-brief-chip {
+  /* --- tabs: segmented arrangement of the TabStrip primitive (wire .tabs) ----- */
+  .lens-brief-tabs {
     border: 1px solid var(--lens-border-subtle);
-    border-radius: 999px;
-    padding: 4px 8px;
-    background: var(--lens-surface-inset);
-    color: var(--lens-text-secondary);
+    border-radius: 8px;
+    padding: 3px;
+    gap: 2px;
+    flex: none;
+  }
+  .lens-brief-tabs > * {
+    flex: 1;
+  }
+  .lens-brief-n {
     font-family: var(--lens-font-code);
-    font-size: calc(var(--lens-font-ui-size, 15px) * 0.7);
+    font-size: 0.78em;
+    color: var(--lens-text-muted);
+    margin-left: 5px;
   }
 
-  .lens-session-brief-chip[data-on="true"] {
+  .lens-brief-panel {
+    display: flex;
+    flex-direction: column;
+    gap: var(--lens-space-3);
+    min-height: 0;
+  }
+
+  /* --- harness link row (agent lane, tops Drill down) -------------------------- */
+  .lens-brief-harness-row {
+    display: flex;
+    align-items: center;
+    gap: var(--lens-space-2);
+    border: 1px solid var(--lens-border-subtle);
+    border-radius: 6px;
+    padding: 7px 10px;
+    background: none;
+    color: var(--lens-text-secondary);
+    font: inherit;
+    font-size: 0.82em;
+    cursor: pointer;
+    text-align: left;
+  }
+  .lens-brief-harness-row:hover {
     border-color: var(--lens-border-strong);
     color: var(--lens-text-primary);
   }
-
-  .lens-session-brief-skill-list {
-    max-height: 220px;
-    overflow-y: auto;
-  }
-
-  .lens-session-brief-skill-row {
-    grid-template-columns: 8px minmax(0, 1fr) auto auto;
-    padding: 8px;
-  }
-
-  .lens-session-brief-skill-row button {
-    border: 1px solid var(--lens-border-subtle);
-    border-radius: 7px;
-    background: var(--lens-surface-inset);
-    color: var(--lens-text-secondary);
-    font: inherit;
-    font-size: calc(var(--lens-font-ui-size, 15px) * 0.7);
-    cursor: pointer;
-  }
-
-  .lens-session-brief-detail-card {
-    border: 1px solid var(--lens-border-subtle);
-    border-radius: 8px;
-    padding: 10px;
-    background: var(--lens-surface-raised);
-  }
-
-  .lens-session-brief-detail-card[data-tone="warn"] {
-    border-color: color-mix(in srgb, var(--lens-warning, #f5bf4f) 44%, var(--lens-border-subtle));
-  }
-
-  .lens-session-brief-detail-card[data-tone="danger"] {
-    border-color: color-mix(in srgb, var(--lens-danger, #ef6461) 44%, var(--lens-border-subtle));
-  }
-
-  .lens-session-brief-detail-row {
-    grid-template-columns: 84px minmax(0, 1fr);
-    border: 0;
-    border-radius: 0;
-    padding: 0;
-    background: transparent;
-    font-size: calc(var(--lens-font-ui-size, 15px) * 0.76);
-  }
-
-  .lens-session-brief-detail-row > span:first-child {
-    color: var(--lens-text-muted);
-    text-transform: uppercase;
-  }
-
-  .lens-session-brief-detail-row > span:last-child {
-    display: flex;
-    min-width: 0;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    color: var(--lens-text-secondary);
-  }
-
-  .lens-session-brief-detail-row code,
-  .lens-session-brief-detail-row > span:last-child > span {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .lens-session-brief-detail-actions {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 7px;
-  }
-
-  .lens-session-brief-inline-action[data-tone="warn"] {
-    color: var(--lens-warning, #f5bf4f);
-  }
-
-  .lens-session-brief-inline-action[data-tone="danger"] {
-    color: var(--lens-danger, #ef6461);
-  }
-}
-
-/* --- Wire-fidelity additions (session-brief-core.html, Earl 2026-07-05) --- */
-@layer lens-features {
-  /* LATEST REPLY tray — the current-artifacts card with the live turn row. */
-  .lens-session-brief-current {
-    border: 1px solid var(--lens-border-strong, var(--lens-border-subtle));
-    border-radius: 10px;
-    background: var(--lens-surface-raised);
-    display: flex;
-    flex-direction: column;
-    overflow: hidden;
-  }
-
-  .lens-session-brief-current-head {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 8px 10px;
-    border-bottom: 1px solid var(--lens-border-subtle);
-    font-size: calc(var(--lens-font-ui-size, 15px) * 0.68);
-    font-weight: 600;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
-    color: var(--lens-text-secondary);
-  }
-
-  .lens-session-brief-current-count {
-    margin-left: auto;
+  .lens-brief-harness-row code {
     font-family: var(--lens-font-code);
-    font-weight: 400;
-    color: var(--lens-text-muted);
+  }
+  .lens-brief-harness-arrow {
+    margin-left: auto;
   }
 
-  .lens-session-brief-livedot {
+  /* --- LATEST REPLY tray (wire .current) ----------------------------------------- */
+  .lens-brief-current {
+    border: 1px solid var(--lens-border-strong);
+    border-radius: 12px;
+    background: var(--lens-surface-raised);
+    overflow: hidden;
+  }
+  .lens-brief-current-head {
+    display: flex;
+    align-items: center;
+    gap: var(--lens-space-2);
+    padding: 9px 12px;
+    border-bottom: 1px solid var(--lens-border-subtle);
+  }
+  .lens-brief-micro {
+    font-size: 0.68em;
+    letter-spacing: 0.09em;
+    font-weight: 600;
+    text-transform: uppercase;
+    color: var(--lens-text-primary);
+    font-family: var(--lens-font-code);
+  }
+  .lens-brief-when {
+    margin-left: auto;
+    font-size: 0.72em;
+    color: var(--lens-text-muted);
+  }
+  .lens-brief-livedot {
     width: 7px;
     height: 7px;
     border-radius: 50%;
-    background: var(--lens-border-strong);
     flex: none;
+    background: var(--lens-border-strong);
   }
-
-  .lens-session-brief-livedot[data-live="true"] {
-    background: var(--lens-success, #23c483);
-    animation: lens-session-brief-pulse 1.6s infinite;
+  .lens-brief-livedot[data-live="true"] {
+    background: var(--lens-good);
+    animation: lens-brief-pulse 1.6s infinite;
   }
-
-  @keyframes lens-session-brief-pulse {
-    50% { opacity: 0.3; }
+  @keyframes lens-brief-pulse {
+    50% {
+      opacity: 0.3;
+    }
   }
-
-  .lens-session-brief-current .lens-session-brief-live {
+  .lens-brief-current-live {
+    display: flex;
+    align-items: center;
+    gap: var(--lens-space-2);
+    padding: 9px 12px;
     border-bottom: 1px solid var(--lens-border-subtle);
-    padding: 8px 10px;
+    font-size: 0.82em;
+    color: var(--lens-text-secondary);
   }
-
-  .lens-session-brief-current .lens-session-brief-artifacts,
-  .lens-session-brief-current .lens-session-brief-empty {
-    padding: 8px 10px 10px;
-  }
-
-  /* "+ N more" hint under history when the lane reports a larger total. */
-  .lens-session-brief-more {
-    padding: 8px 10px;
-    text-align: center;
-    font-size: calc(var(--lens-font-ui-size, 15px) * 0.78);
+  .lens-brief-meta-right {
+    margin-left: auto;
+    font-size: 0.85em;
     color: var(--lens-text-muted);
-    border: 1px dashed var(--lens-border-subtle);
+    font-family: var(--lens-font-code);
+  }
+  .lens-brief-current .lens-brief-cards {
+    padding: 10px 12px 12px;
+  }
+  .lens-brief-current .lens-brief-empty {
+    padding: 14px 12px;
+  }
+
+  /* --- artifact cards (wire .card) -------------------------------------------------- */
+  .lens-brief-cards {
+    display: flex;
+    flex-direction: column;
+    gap: var(--lens-space-2);
+  }
+  .lens-brief-card {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    border: 1px solid var(--lens-border-subtle);
     border-radius: 8px;
+    background: var(--lens-bg-primary);
+    padding: 9px 10px;
   }
-
-  /* Honest context strip: no numbers → say so; never invent usage. */
-  .lens-session-brief-unreported {
+  .lens-brief-card:hover {
+    border-color: var(--lens-border-strong);
+  }
+  .lens-brief-card-glyph {
+    width: 34px;
+    height: 34px;
+    flex: none;
+    border-radius: 6px;
+    border: 1px solid var(--lens-border-subtle);
+    background: var(--lens-bg-primary);
+    display: grid;
+    place-items: center;
+    font-family: var(--lens-font-code);
+    font-size: 0.6em;
     color: var(--lens-text-muted);
-    font-style: italic;
+  }
+  .lens-brief-card-stack {
+    min-width: 0;
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .lens-brief-card-name {
+    font-family: var(--lens-font-code);
+    font-size: 0.8em;
+    color: var(--lens-text-primary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .lens-brief-card-sub {
+    font-size: 0.72em;
+    color: var(--lens-text-muted);
   }
 
-  .lens-session-brief-context[data-reported="false"]
-    .lens-session-brief-meter-track {
-    opacity: 0.35;
+  /* --- search (wire .search): arrangement around the Input primitive ------------------ */
+  .lens-brief-search {
+    display: flex;
+    align-items: center;
+    gap: var(--lens-space-2);
+    border: 1px solid var(--lens-border-subtle);
+    border-radius: 6px;
+    background: var(--lens-bg-primary);
+    padding: 0 10px;
+  }
+  .lens-brief-search > span {
+    color: var(--lens-text-muted);
+    font-size: 0.85em;
+  }
+  .lens-brief-search input {
+    flex: 1;
+    border: 0;
+    background: none;
   }
 
-  /* Collapsible section folds (Session + Tasks tabs). */
-  .lens-session-brief-fold {
+  /* --- turn group labels (wire .artgroup-label) ----------------------------------------- */
+  .lens-brief-artgroup-label {
+    font-family: var(--lens-font-code);
+    font-size: 0.68em;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--lens-text-muted);
+    padding: 4px 2px 0;
+  }
+  .lens-brief-more {
+    border: 1px solid var(--lens-border-subtle);
+    border-radius: 8px;
+    padding: 9px 10px;
+    text-align: center;
+    color: var(--lens-text-muted);
+    font-size: 0.78em;
+  }
+
+  /* --- fold group frame (wire .folds); folds are Disclosure primitives ----------------- */
+  .lens-brief-folds {
+    display: flex;
+    flex-direction: column;
     border: 1px solid var(--lens-border-subtle);
     border-radius: 8px;
     overflow: hidden;
   }
+  .lens-brief-folds > .lens-disclosure {
+    border-top: 1px solid var(--lens-border-subtle);
+  }
+  .lens-brief-folds > .lens-disclosure:first-child {
+    border-top: 0;
+  }
+  .lens-brief-fold-note {
+    font-size: 0.7em;
+    color: var(--lens-text-muted);
+  }
 
-  .lens-session-brief-fold > summary {
-    list-style: none;
+  .lens-brief-chipwrap {
     display: flex;
-    align-items: center;
-    gap: 7px;
-    padding: 9px 11px;
-    cursor: pointer;
-    font-size: calc(var(--lens-font-ui-size, 15px) * 0.85);
-    font-weight: 600;
-    color: var(--lens-text-normal);
-    background: var(--lens-surface-raised);
+    flex-wrap: wrap;
+    gap: 5px;
   }
 
-  .lens-session-brief-fold > summary::-webkit-details-marker {
-    display: none;
-  }
-
-  .lens-session-brief-fold-chev {
-    color: var(--lens-text-muted);
-    font-size: 9px;
-    transition: transform 0.15s ease;
-  }
-
-  .lens-session-brief-fold[open] .lens-session-brief-fold-chev {
-    transform: rotate(90deg);
-  }
-
-  .lens-session-brief-fold-count {
-    margin-left: auto;
-    font-family: var(--lens-font-code);
-    font-size: calc(var(--lens-font-ui-size, 15px) * 0.68);
-    font-weight: 400;
-    color: var(--lens-text-muted);
-  }
-
-  .lens-session-brief-fold-body {
-    display: flex;
-    flex-direction: column;
-    gap: 7px;
-    padding: 8px 11px 11px;
-  }
-
-  .lens-session-brief-note {
-    font-size: calc(var(--lens-font-ui-size, 15px) * 0.72);
-    color: var(--lens-text-muted);
-  }
-
-  /* Scaffold drill-in (design C) + shared card heads. */
-  .lens-session-brief-card-head {
+  /* --- krow (wire .krow — 86px k column) -------------------------------------------------- */
+  .lens-brief-krow {
     display: flex;
     align-items: baseline;
-    gap: 8px;
-    padding-bottom: 6px;
-    border-bottom: 1px solid var(--lens-border-subtle);
+    gap: var(--lens-space-2);
+    font-size: 0.82em;
+    color: var(--lens-text-secondary);
+    min-width: 0;
+  }
+  .lens-brief-krow .lens-brief-k {
+    width: 86px;
+    font-size: 0.78em;
+  }
+  .lens-brief-krow code {
+    font-family: var(--lens-font-code);
+    font-size: 0.92em;
+    color: var(--lens-text-secondary);
+  }
+  .lens-brief-krow [data-warn="true"] {
+    color: var(--lens-warning);
+  }
+  .lens-brief-sub {
+    margin-left: auto;
+    flex: none;
+    font-size: 0.72em;
+    color: var(--lens-text-muted);
+  }
+  .lens-brief-krow-main {
+    border: 0;
+    background: none;
+    padding: 0;
+    font: inherit;
+    color: inherit;
+    text-align: left;
+    cursor: pointer;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .lens-brief-krow-main:hover {
+    color: var(--lens-text-primary);
   }
 
-  .lens-session-brief-card-head strong {
-    font-size: calc(var(--lens-font-ui-size, 15px) * 0.88);
-    color: var(--lens-text-normal);
+  /* --- skill list (wire .skilllist) ---------------------------------------------------------- */
+  .lens-brief-skilllist {
+    display: flex;
+    flex-direction: column;
+    max-height: 132px;
+    overflow-y: auto;
+    border: 1px solid var(--lens-border-subtle);
+    border-radius: 6px;
+    background: var(--lens-bg-primary);
   }
-
-  .lens-session-brief-card-head span {
+  .lens-brief-skillrow {
+    display: flex;
+    align-items: center;
+    gap: var(--lens-space-2);
+    padding: 7px 10px;
+    border: 0;
+    border-top: 1px solid var(--lens-border-subtle);
+    background: none;
+    font: inherit;
+    color: inherit;
+    cursor: pointer;
+    text-align: left;
+    min-width: 0;
+  }
+  .lens-brief-skillrow:first-child {
+    border-top: 0;
+  }
+  .lens-brief-skillrow:hover {
+    background: color-mix(in srgb, var(--lens-text-primary) 3%, transparent);
+  }
+  .lens-brief-skill-st {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    flex: none;
+    background: var(--lens-border-strong);
+  }
+  .lens-brief-skill-st[data-active="true"] {
+    background: var(--lens-good);
+  }
+  .lens-brief-skill-nm {
+    font-size: 0.82em;
+    color: var(--lens-text-primary);
+  }
+  .lens-brief-skill-pth {
     margin-left: auto;
     font-family: var(--lens-font-code);
-    font-size: calc(var(--lens-font-ui-size, 15px) * 0.66);
+    font-size: 0.68em;
     color: var(--lens-text-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 55%;
   }
 
-  .lens-session-brief-source {
-    display: block;
-    font-size: calc(var(--lens-font-ui-size, 15px) * 0.66);
+  /* --- profile cards (wire .profile) ------------------------------------------------------------ */
+  .lens-brief-profile {
+    border: 1px solid var(--lens-border-subtle);
+    border-radius: 8px;
+    overflow: hidden;
+  }
+  .lens-brief-profile-head {
+    display: flex;
+    align-items: center;
+    gap: var(--lens-space-2);
+    padding: 9px 12px;
+    border-bottom: 1px solid var(--lens-border-subtle);
+    background: var(--lens-surface-raised);
+  }
+  .lens-brief-profile-head b {
+    font-size: 0.85em;
+    color: var(--lens-text-primary);
+    font-weight: 600;
+  }
+  .lens-brief-tag {
+    margin-left: auto;
+    font-family: var(--lens-font-code);
+    font-size: 0.68em;
     color: var(--lens-text-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .lens-brief-profile-body {
+    padding: 9px 12px 11px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    background: var(--lens-bg-primary);
+  }
+  .lens-brief-profile[data-tone="warn"] {
+    border-color: color-mix(in srgb, var(--lens-warning) 50%, transparent);
+  }
+  .lens-brief-profile[data-tone="danger"] {
+    border-color: color-mix(in srgb, var(--lens-danger) 50%, transparent);
+  }
+  /* action row pinned under a card (wire .storage) */
+  .lens-brief-storage {
+    display: flex;
+    align-items: center;
+    gap: var(--lens-space-2);
+    border-top: 1px solid var(--lens-border-subtle);
+    padding: 9px 12px;
+    background: var(--lens-bg-primary);
+  }
+  .lens-brief-row-action[data-tone="warn"] {
+    color: var(--lens-warning);
+    border-color: var(--lens-warning);
   }
 
-  .lens-session-brief-chip[data-scaffold] {
-    cursor: pointer;
+  .lens-brief-scaffold-page {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    height: 100%;
   }
 
-  .lens-session-brief-detail-card[data-tone="warn"] {
-    border-color: color-mix(in srgb, var(--lens-warning, #f5bf4f) 45%, transparent);
+  /* Empty states stay COMPACT in the brief (the wire never stretches them):
+     override the pattern's centered/padded layout inside this surface. */
+  .lens-session-brief .lens-brief-empty {
+    font-size: 0.78em;
+    color: var(--lens-text-muted);
+    padding: 4px 2px;
+    min-height: 0;
+    flex: none;
+    align-items: flex-start;
+    justify-content: flex-start;
+    text-align: left;
   }
 
-  .lens-session-brief-row-action[data-primary="true"] {
-    color: var(--lens-text-normal);
-    border-color: var(--lens-border-strong);
+  /* Draft chats (no session minted yet): the brief renders a single quiet
+     line, not a populated scaffold (Earl 2026-07-05). */
+  .lens-brief-blank {
+    flex: 1 1 auto;
+    display: flex;
+    align-items: flex-start;
+    padding: var(--lens-space-4) var(--lens-space-3);
   }
 }

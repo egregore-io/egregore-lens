@@ -39,6 +39,8 @@ export type SessionBriefContract = {
   drilldown: {
     harnessLink?: { label: string; open(): void };
     live?: { label: string; startedAt?: number };
+    /** When the latest reply landed — the tray head's "40s ago" stamp. */
+    latestAt?: number;
     latest: readonly SessionBriefArtifact[];
     history: AsyncSource<readonly SessionBriefArtifactGroup[]>;
     search: (query: string) => Promise<readonly SessionBriefArtifact[]>;
@@ -153,6 +155,8 @@ export type SessionBriefScaffold = {
 export type SessionBriefDetailCard = {
   id: string;
   title: string;
+  /** Card-head tag, right-aligned mono (wire: "current effective", "live"). */
+  tag?: string;
   rows: readonly SessionBriefDetailRow[];
   actions?: readonly SessionBriefAction[];
   tone?: "normal" | "warn" | "danger";

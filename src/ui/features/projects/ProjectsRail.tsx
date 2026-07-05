@@ -248,8 +248,7 @@ export function ProjectsRail({
     );
   };
 
-  const renderDomainPanel = () => {
-    const domain = shell.domain;
+  const renderDomainPanel = (domain: typeof shell.domain) => {
     if (domain === "agents") {
       return (
         <AgentsDomainPanel
@@ -328,6 +327,13 @@ export function ProjectsRail({
         activeExtensionOwnerId={activeOwnerId}
         ready={rail.ready}
         running={rail.runningSessions.length}
+        renderPeek={
+          shell.mode === "spine"
+            ? (domain) => (
+                <div className="lens-rail-peek">{renderDomainPanel(domain)}</div>
+              )
+            : undefined
+        }
         onNewChat={() => rail.startNewChat(null)}
         onOpenPinned={(entry) => {
           setRailDomain(`ext:${entry.ownerId}`);
@@ -338,7 +344,7 @@ export function ProjectsRail({
         onCollapse={collapseStep}
       />
       {shell.mode === "expanded" ? (
-        <div className="lens-rail-panel">{renderDomainPanel()}</div>
+        <div className="lens-rail-panel">{renderDomainPanel(shell.domain)}</div>
       ) : null}
       <PromptDialog
         open={rail.sessionPrompt !== null}

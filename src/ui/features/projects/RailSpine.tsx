@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import {
   Bot,
   MessagesSquare,
@@ -6,7 +7,12 @@ import {
   Puzzle,
   Settings,
 } from "lucide-react";
-import { IconButton } from "@/ui/design/primitives";
+import {
+  HoverCard,
+  HoverCardContent,
+  HoverCardTrigger,
+  IconButton,
+} from "@/ui/design/primitives";
 import {
   activateRailDomain,
   type RailDomain,
@@ -15,12 +21,11 @@ import {
 import type { ProjectRailSurfaceEntry } from "./projectRailSlots";
 
 // The 46px icon spine — the left rail's permanent floor (Earl 2026-07-05,
-// internal/design/left-rail-spine.html). Top group: core domains (sessions,
-// agents libraries) then PINNED extensions (pin = promote to a spine icon; the
-// ✚ browser demotes). Bottom group: new chat, extension browser, settings,
-// collapse. Clicking the active domain's icon while expanded collapses the
-// panel; the spine itself only disappears via the full rail hide (left-region
-// close).
+// internal/design/left-rail-spine.html). Order per the prototype: PINNED
+// EXTENSIONS on top, then the core domains (sessions, agents libraries), then
+// new chat; bottom utility group: extension browser, settings, collapse.
+// Collapsed to spine-only, hovering a domain icon peeks that domain's panel
+// in a flyout (HoverCard primitive) — clicking pins it open.
 
 export function RailSpine({
   shell,
@@ -28,6 +33,7 @@ export function RailSpine({
   activeExtensionOwnerId,
   ready,
   running,
+  renderPeek,
   onNewChat,
   onOpenPinned,
   onOpenSettings,
@@ -40,6 +46,9 @@ export function RailSpine({
   ready: boolean;
   /** Number of running sessions — surfaces as a live dot on ◆ Sessions. */
   running: number;
+  /** Collapsed-state hover peek: renders `domain`'s panel in a flyout.
+   * Undefined while expanded (the real panel is already visible). */
+  renderPeek?: (domain: RailDomain) => ReactNode;
   onNewChat: () => void;
   onOpenPinned: (entry: ProjectRailSurfaceEntry) => void;
   onOpenSettings: () => void;
@@ -49,22 +58,6 @@ export function RailSpine({
     shell.mode === "expanded" && shell.domain === domain;
   return (
     <div className="lens-rail-spine" data-testid="rail-spine">
-      <SpineButton
-        label="Sessions"
-        active={domainActive("sessions")}
-        onClick={() => activateRailDomain("sessions")}
-      >
-        <MessagesSquare className="lens-rail-icon" />
-        {running > 0 ? <span className="lens-spine-dot" aria-hidden /> : null}
-      </SpineButton>
-      <SpineButton
-        label="Agents"
-        active={domainActive("agents")}
-        onClick={() => activateRailDomain("agents")}
-      >
-        <Bot className="lens-rail-icon" />
-      </SpineButton>
-      {pinned.length > 0 ? <div className="lens-spine-divider" /> : null}
       {pinned.map((entry) => {
         const Icon = entry.Icon;
         return (
@@ -75,12 +68,31 @@ export function RailSpine({
               domainActive(`ext:${entry.ownerId}`) ||
               entry.ownerId === activeExtensionOwnerId
             }
+            peek={renderPeek?.(`ext:${entry.ownerId}`)}
             onClick={() => onOpenPinned(entry)}
           >
             <Icon className="lens-rail-icon" />
           </SpineButton>
         );
       })}
+      {pinned.length > 0 ? <div className="lens-spine-divider" /> : null}
+      <SpineButton
+        label="Sessions"
+        active={domainActive("sessions")}
+        peek={renderPeek?.("sessions")}
+        onClick={() => activateRailDomain("sessions")}
+      >
+        <MessagesSquare className="lens-rail-icon" />
+        {running > 0 ? <span className="lens-spine-dot" aria-hidden /> : null}
+      </SpineButton>
+      <SpineButton
+        label="Agents"
+        active={domainActive("agents")}
+        peek={renderPeek?.("agents")}
+        onClick={() => activateRailDomain("agents")}
+      >
+        <Bot className="lens-rail-icon" />
+      </SpineButton>
       <div className="lens-spine-divider" />
       <SpineButton label="New chat" disabled={!ready} onClick={onNewChat}>
         <Plus className="lens-rail-icon" />
@@ -89,6 +101,7 @@ export function RailSpine({
       <SpineButton
         label="Extensions"
         active={domainActive("extensions")}
+        peek={renderPeek?.("extensions")}
         onClick={() => activateRailDomain("extensions")}
       >
         <Puzzle className="lens-rail-icon" />
@@ -110,20 +123,22 @@ function SpineButton({
   label,
   active = false,
   disabled,
+  peek,
   onClick,
   children,
 }: {
   label: string;
   active?: boolean;
   disabled?: boolean;
+  peek?: ReactNode;
   onClick: () => void;
   children: React.ReactNode;
 }) {
-  return (
+  const button = (
     <IconButton
       variant="ghost"
       size="icon"
-      title={label}
+      title={peek ? undefined : label}
       aria-label={label}
       disabled={disabled}
       onClick={onClick}
@@ -132,5 +147,19 @@ function SpineButton({
     >
       {children}
     </IconButton>
+  );
+  if (!peek) return button;
+  return (
+    <HoverCard openDelay={250} closeDelay={150}>
+      <HoverCardTrigger asChild>{button}</HoverCardTrigger>
+      <HoverCardContent
+        side="right"
+        align="start"
+        className="lens-rail-peek-card"
+      >
+        <div className="lens-rail-peek-head">{label}</div>
+        <div className="lens-rail-peek-body">{peek}</div>
+      </HoverCardContent>
+    </HoverCard>
   );
 }

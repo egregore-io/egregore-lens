@@ -317,20 +317,16 @@ function useDocumentTitle(mode: string, target: string): void {
   }, [mode, target]);
 }
 
-/** The right-rail side chat is a SINGLETON surface — reopening it with a
- * different lane must retarget the existing panel. The kernel keeps the
- * original params on dedupe, so openSideChat also broadcasts the new lane
- * and this wrapper overrides params live. */
+/** The right-rail side chat is binding-scoped: different Nexus conversation
+ * targets mount as distinct panes, so this wrapper never retargets by global
+ * browser events. */
 export function makeSideChat(ui: NexusUi) {
   const Inner = makeConversation(ui);
   return function NexusSideChat(props: SurfaceRenderProps) {
-    const [override, setOverride] = useState<SurfaceRenderProps["params"] | null>(
-      null,
-    );
     // Re-clicking the pane's own ACTIVE tab chip (kernel "inspect" gesture)
     // opens the AGENT BRIEF for this lane's agent, in place (Earl's access
     // point for AB — the ⬡✉agent tab). "← Chat" returns to the transcript.
-    const params = override ?? props.params;
+    const params = props.params;
     const mode = params.mode === "session" || params.mode === "dm"
       ? params.mode
       : "thread";
@@ -346,30 +342,38 @@ export function makeSideChat(ui: NexusUi) {
     // ⓘ gestures below) — an entry brief is the destination, not a detour.
     const [briefFromChat, setBriefFromChat] = useState(false);
     useEffect(() => {
-      const onParams = (event: Event) => {
-        if (event instanceof CustomEvent && event.detail) {
-          const next = event.detail as SurfaceRenderProps["params"];
-          setOverride(next);
-          setBrief(
-            next.view === "brief" && typeof next.target === "string"
-              ? next.target
-              : null,
-          );
-          setBriefFromChat(false);
-        }
-      };
-      window.addEventListener("lens:nexus-side-chat-params", onParams);
-      return () =>
-        window.removeEventListener("lens:nexus-side-chat-params", onParams);
-    }, []);
+      setBrief(
+        params.view === "brief" && (mode === "dm" || mode === "session") && target
+          ? target
+          : null,
+      );
+      setBriefFromChat(false);
+    }, [mode, params.view, target]);
     useEffect(() => {
       const onInspect = (event: Event) => {
         if (!(event instanceof CustomEvent)) return;
         const detail = event.detail as {
           extensionId?: string;
           extensionSurfaceId?: string;
+          params?: SurfaceRenderProps["params"];
+          chatBinding?: SurfaceRenderProps["chatBinding"];
         };
         if (detail?.extensionSurfaceId !== "nexus-side-chat") return;
+        if (
+          detail.chatBinding &&
+          props.chatBinding &&
+          detail.chatBinding.resolverId !== props.chatBinding.resolverId
+        ) {
+          return;
+        }
+        if (
+          detail.params &&
+          (detail.params.mode !== params.mode ||
+            detail.params.target !== params.target ||
+            detail.params.me !== params.me)
+        ) {
+          return;
+        }
         // dm/session lanes have a single agent subject; thread lanes drill
         // via the members pane instead — the tab gesture is a no-op there.
         if ((mode === "dm" || mode === "session") && target) {
@@ -383,7 +387,7 @@ export function makeSideChat(ui: NexusUi) {
       window.addEventListener("lens:pane-tab-inspect", onInspect);
       return () =>
         window.removeEventListener("lens:pane-tab-inspect", onInspect);
-    }, [mode, target]);
+    }, [mode, params.me, params.mode, params.target, props.chatBinding, target]);
     useEffect(() => {
       // The header ⓘ (kernel "session inspect" gesture): when this side chat
       // shows an agent lane, claim the event and FORCE the brief open (no

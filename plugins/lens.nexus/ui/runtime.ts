@@ -1,7 +1,7 @@
 // NexusUi — the plugin's shared runtime: store + navigation + identity +
 // conversation data. Everything reaches the kernel exclusively through the
 // frozen ctx.
-import type { PluginContext } from "./plugin-api";
+import type { ChatPaneBinding, PluginContext } from "./plugin-api";
 import { NexusStore } from "./store";
 import type { ModelSelection } from "@/ports/chat/ChatPort";
 import { COMPOSER_MODEL_DEFAULT, defaultModelForHarness } from "./harnesses";
@@ -335,14 +335,18 @@ export class NexusUi {
       ...(me ? { me } : {}),
       ...(view ? { view } : {}),
     };
+    const chatBinding: ChatPaneBinding = {
+      resolverId: "lens.nexus.conversation",
+      target: {
+        mode,
+        target,
+        ...(me ? { me } : {}),
+      },
+    };
     this.ctx.nav.openSurface("nexus-side-chat", params, {
       title: conversationTitle(mode, target),
+      chatBinding,
     });
-    // Retarget an already-open side chat (kernel dedupes by surface and
-    // keeps the original params — the wrapper listens for this).
-    window.dispatchEvent(
-      new CustomEvent("lens:nexus-side-chat-params", { detail: params }),
-    );
   }
 
   /** Open an agent SESSION: the transcript in the main lane AND the brief
@@ -571,7 +575,7 @@ export class NexusUi {
   }
 }
 
-function conversationTitle(mode: ConversationMode, target: string): string {
+export function conversationTitle(mode: ConversationMode, target: string): string {
   if (mode === "thread") return `# ${target}`;
   if (mode === "dm") return `\u2709 ${target}`;
   return target;

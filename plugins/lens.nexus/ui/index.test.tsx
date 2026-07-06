@@ -23,6 +23,7 @@ vi.mock("@/stores/ai/providers", () => ({
 }));
 
 afterEach(() => {
+  plugin.deactivate?.();
   cleanup();
   document.body.innerHTML = "";
 });
@@ -176,6 +177,55 @@ describe("activate", () => {
     plugin.activate(ctx);
 
     boundConversationHeader(bound);
+  });
+
+  it("opens side chats with resolver-owned conversation bindings", () => {
+    const { ctx } = fakeCtx();
+    const retargets: unknown[] = [];
+    const onRetarget = (event: Event) => {
+      if (event instanceof CustomEvent) retargets.push(event.detail);
+    };
+    window.addEventListener("lens:nexus-side-chat-params", onRetarget);
+    try {
+      plugin.activate(ctx);
+
+      window.dispatchEvent(
+        new CustomEvent("lens:nexus-open-lane", {
+          detail: { mode: "thread", target: "ops" },
+        }),
+      );
+      window.dispatchEvent(
+        new CustomEvent("lens:nexus-open-lane", {
+          detail: { mode: "session", target: "hugo" },
+        }),
+      );
+
+      expect(ctx.nav.openSurface).toHaveBeenCalledWith(
+        "nexus-side-chat",
+        { mode: "thread", target: "ops" },
+        {
+          title: "# ops",
+          chatBinding: {
+            resolverId: "lens.nexus.conversation",
+            target: { mode: "thread", target: "ops" },
+          },
+        },
+      );
+      expect(ctx.nav.openSurface).toHaveBeenCalledWith(
+        "nexus-side-chat",
+        { mode: "session", target: "hugo" },
+        {
+          title: "hugo",
+          chatBinding: {
+            resolverId: "lens.nexus.conversation",
+            target: { mode: "session", target: "hugo" },
+          },
+        },
+      );
+      expect(retargets).toEqual([]);
+    } finally {
+      window.removeEventListener("lens:nexus-side-chat-params", onRetarget);
+    }
   });
 });
 

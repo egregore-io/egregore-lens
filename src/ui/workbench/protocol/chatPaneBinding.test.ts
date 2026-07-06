@@ -270,4 +270,66 @@ describe("chat pane binding", () => {
 
     disposeSecond();
   });
+
+  it("accepts durable bindingRef and metadata", () => {
+    expect(isChatPaneBinding({
+      resolverId: "lens.nexus.conversation",
+      target: { mode: "thread", target: "egregore-lens" },
+      bindingRef: {
+        scope: { kind: "lens.main", id: "main" },
+        subject: {
+          kind: "lens.plugins.nexus.thread",
+          id: "egregore-lens",
+          label: "#egregore-lens",
+        },
+        title: "#egregore-lens",
+      },
+      metadata: { mode: "thread", origin: "hovercard" },
+    })).toBe(true);
+  });
+
+  it("rejects malformed bindingRef nodes", () => {
+    expect(isChatPaneBinding({
+      resolverId: "lens.nexus.conversation",
+      target: { mode: "thread", target: "egregore-lens" },
+      bindingRef: { subject: { kind: "", id: "egregore-lens" } },
+    })).toBe(false);
+
+    expect(isChatPaneBinding({
+      resolverId: "lens.nexus.conversation",
+      target: { mode: "thread", target: "egregore-lens" },
+      bindingRef: { subject: { kind: "lens.plugins.nexus.thread", id: "" } },
+    })).toBe(false);
+  });
+
+  it("keeps identity based on resolver id and target only", () => {
+    const left: ChatPaneBinding = {
+      resolverId: "lens.nexus.conversation",
+      target: { mode: "thread", target: "egregore-lens" },
+      bindingRef: {
+        subject: { kind: "lens.plugins.nexus.thread", id: "egregore-lens" },
+        title: "#egregore-lens",
+      },
+    };
+    const right: ChatPaneBinding = {
+      resolverId: "lens.nexus.conversation",
+      target: { mode: "thread", target: "egregore-lens" },
+      bindingRef: {
+        subject: { kind: "lens.plugins.nexus.thread", id: "egregore-lens" },
+        title: "Renamed thread",
+      },
+      metadata: { staleLabel: true },
+    };
+
+    expect(chatPaneBindingEquals(left, right)).toBe(true);
+    expect(chatPaneBindingKey(left)).toBe(chatPaneBindingKey(right));
+  });
+
+  it("rejects non-durable metadata", () => {
+    expect(isChatPaneBinding({
+      resolverId: "lens.nexus.conversation",
+      target: { mode: "thread", target: "egregore-lens" },
+      metadata: { when: new Date() },
+    })).toBe(false);
+  });
 });

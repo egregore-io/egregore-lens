@@ -71,6 +71,33 @@ describe("chat pane binding", () => {
     expect(isChatPaneBinding({ resolverId: "egregore.session", target: { value: [1, "two", null] } })).toBe(true);
   });
 
+  it("rejects targets with own symbol-keyed properties", () => {
+    const symbolKey = Symbol("hidden");
+    const target = { nested: { value: "visible" } };
+    Object.defineProperty(target.nested, symbolKey, {
+      value: "dropped by json",
+      enumerable: true,
+    });
+
+    expect(isChatPaneBinding({ resolverId: "egregore.session", target })).toBe(false);
+    expect(() => chatPaneBindingKey({ resolverId: "egregore.session", target })).toThrow(/invalid/i);
+  });
+
+  it("rejects nested sparse arrays", () => {
+    const sparseArray = ["first", , "third"];
+
+    expect(isChatPaneBinding({
+      resolverId: "egregore.session",
+      target: { value: sparseArray },
+    })).toBe(false);
+    expect(() =>
+      chatPaneBindingKey({
+        resolverId: "egregore.session",
+        target: { value: sparseArray },
+      }),
+    ).toThrow(/invalid/i);
+  });
+
   it("rejects cyclic targets", () => {
     const target: Record<string, unknown> = {};
     target.self = target;

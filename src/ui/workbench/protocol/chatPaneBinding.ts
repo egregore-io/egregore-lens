@@ -121,11 +121,16 @@ function isDurableJsonValue(
       return false;
     }
     seen.add(value);
-    return value.every((item) => isDurableJsonValue(item, seen));
+    for (let index = 0; index < value.length; index += 1) {
+      if (!(index in value) || !isDurableJsonValue(value[index], seen)) {
+        return false;
+      }
+    }
+    return true;
   }
 
   if (isPlainObject(value)) {
-    if (seen.has(value)) {
+    if (seen.has(value) || Object.getOwnPropertySymbols(value).length > 0) {
       return false;
     }
     seen.add(value);

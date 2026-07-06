@@ -51,7 +51,16 @@
         { "id": "open-dashboard", "title": "Nexus: Open dashboard" }
       ],
       "agentTools": [{ "id": "summarize" }],
-      "settings": [{ "id": "settings" }]
+      "settings": [
+        {
+          "id": "settings",
+          "title": "Nexus settings",
+          "category": "plugin",
+          "surfaceId": "nexus",
+          "dataBoundary": "plugin",
+          "rail": { "label": "Nexus settings", "order": 50 }
+        }
+      ]
     },
     "capabilities": ["storage", "sidecar", "kernel:chat-plane"],
     "frontend": { "entry": "ui" },

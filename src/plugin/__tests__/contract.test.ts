@@ -24,6 +24,7 @@ import type {
   PluginManifest,
   RawPluginManifest,
   PluginPanePickerContribution,
+  PluginSettingContribution,
 } from "@lens/plugin";
 
 // ---------------------------------------------------------------------------
@@ -232,5 +233,19 @@ describe("LensPlugin", () => {
       },
     };
     expect(typeof plugin.activate).toBe("function");
+  });
+
+  it("plugin settings contributions expose route, rail, and data-boundary fields", () => {
+    const settings: PluginSettingContribution = {
+      id: "settings",
+      title: "Plugin settings",
+      category: "plugin",
+      surfaceId: "settings-pane",
+      dataBoundary: "plugin",
+      rail: { label: "Plugin settings", order: 50 },
+    };
+
+    expectTypeOf(settings).toMatchTypeOf<PluginSettingContribution>();
+    expect(settings.dataBoundary).toBe("plugin");
   });
 });

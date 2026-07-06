@@ -97,6 +97,7 @@ Reference implementation of the pattern: the **header contract**
 | C12 | Wire snapshot fixture schema | [wire-snapshot-fixture.md](./wire-snapshot-fixture.md) | percy | percy | 🟩 DONE | 🟩 ENFORCED — identity hard-required, fixture validated at boot |
 | C13 | Chat pane binding / resolver-owned identity | [chat-pane-binding.md](./chat-pane-binding.md) | felix | felix | 🔴 SPEC IN PROGRESS | Defines `ChatPaneBinding` as resolver-owned pane identity plus a generic `bindingRef` for inspection/display; closes side-chat/current-session mirroring without baking plugin targets into core. |
 | C14 | Pane picker contributions | [pane-picker.md](./pane-picker.md) | Iris | Iris | 🟠 IN BUILD | Declares openable pane entries independently from the picker UI; native and plugin panes flow through the same contribution door. |
+| C15 | Settings contributions and left rail | [settings.md](./settings.md) | Iris | Iris | 🟠 IN BUILD | Declares settings pages as registered contributions with navigation in `settings_nav` left rail and content in the main `settings` surface. |
 | L1 | Titlebar chip identity | [titlebar-chip.md](./titlebar-chip.md) | beatrice | beatrice | 🟩 DONE | 🟩 ENFORCED — `buildTitlebarContract` + prop-shape gate; pixel-identical (fa68367) |
 | L2 | Navigation door (main-view provenance) | [navigation-door.md](./navigation-door.md) | oscar | percy | 🟩 ENFORCED | 🟩 ENFORCED — branded `NavProvenance` in `/home/user/Projects/egregore-lens/src/ui/workbench/contracts/conformanceGate.ts`; main-region `layout.openSurface` door + bypass/roundtrip tests |
 | L3 | Footer/status seating | [footer-seating.md](./footer-seating.md) | beatrice | beatrice | 🟩 DONE | 🟩 ENFORCED — buildFooterStatusContract + FooterStatusBar; ChatPanel raw slots removed (I1/I8); no port reads in footer render (I2); pixel-identical live gate |
@@ -111,6 +112,7 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 ## Update log
 
+- 2026-07-07 — C15 draft added (Iris/Earl): settings becomes a contribution contract; `settings_nav` is the workbench left rail and `settings` is main content.
 - 2026-07-07 — C14 draft added (Iris/Earl): pane picker becomes a contribution contract for openable pane actions, independent of current picker UI shape.
 - 2026-07-07 — C13 refined (Iris/Earl): `ChatPaneBinding` gains generic `bindingRef` and durable `metadata`; plugin concepts stay namespaced and opaque to core.
 - 2026-07-06 — C13 draft added: chat panes bind to resolver-owned `ChatPaneBinding`; `sessionId` becomes optional resolved backing, not universal pane identity.

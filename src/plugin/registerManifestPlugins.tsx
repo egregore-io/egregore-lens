@@ -64,6 +64,7 @@ import {
   registerPanePickerContribution,
   unregisterPanePickerContributionsByOwner,
 } from "@/ui/workbench/protocol/panePickerContribution";
+import { registerSettingsContribution } from "@/ui/features/app-pages/settings/settingsContribution";
 
 // --- plugin code entries (wave-1: build-time glob; wave-2 seam mirrors
 // ManifestSource) ------------------------------------------------------------
@@ -81,6 +82,43 @@ export function bundledPluginEntries(): PluginEntries {
     if (folder) entries[folder] = loader;
   }
   return entries;
+}
+
+function validateSettingsSurfaceRefs(manifest: PluginManifest): void {
+  const surfaceIds = new Set(
+    (manifest.contributes?.surfaces ?? []).map((surface) => surface.id),
+  );
+  for (const item of manifest.contributes?.settings ?? []) {
+    if (!surfaceIds.has(item.surfaceId)) {
+      throw new Error(
+        `[plugin-gate] ${manifest.id}: settings(${JSON.stringify(item.id)}) references undeclared surface ${JSON.stringify(item.surfaceId)}.`,
+      );
+    }
+  }
+}
+
+function registerManifestSettingsContributions(manifest: PluginManifest): void {
+  for (const item of manifest.contributes?.settings ?? []) {
+    registerSettingsContribution({
+      id: `plugin:${manifest.id}:${item.id}`,
+      owner: `plugin:${manifest.id}`,
+      title: item.title,
+      ...(item.description ? { description: item.description } : {}),
+      category: item.category,
+      ...(item.keywords ? { keywords: item.keywords } : {}),
+      route: { pageId: `plugin:${manifest.id}:${item.id}` },
+      rail: {
+        label: item.rail?.label ?? item.title,
+        ...(item.rail?.icon ? { icon: item.rail.icon } : {}),
+        ...(item.rail?.group ? { group: item.rail.group } : {}),
+        ...(typeof item.rail?.order === "number"
+          ? { order: item.rail.order }
+          : {}),
+      },
+      dataBoundary: { kind: "plugin" },
+      render: { surfaceId: `extension:${manifest.id}:${item.surfaceId}` },
+    });
+  }
 }
 
 // --- activation state (module store; React reads via useSyncExternalStore) ---
@@ -745,6 +783,7 @@ export function registerManifestPlugins(options?: {
     }
     const manifest = item.manifest;
     try {
+      validateSettingsSurfaceRefs(manifest);
       registerBundledExtension(
         {
           id: manifest.id,
@@ -810,6 +849,7 @@ export function registerManifestPlugins(options?: {
         },
         { source: "manifest" },
       );
+      registerManifestSettingsContributions(manifest);
       result.registered.push(manifest.id);
       registeredManifests.set(manifest.id, { manifest, entries });
     } catch (error) {

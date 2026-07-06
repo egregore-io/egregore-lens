@@ -28,6 +28,28 @@ function deactivateViewExit(viewId: string) {
 // and each exclusive surface seed.
 // ---------------------------------------------------------------------------
 describe("settings view — exits", () => {
+  it("treats settings navigation as the left rail surface", () => {
+    const view = getWorkbenchView("settings");
+    expect(view).toBeTruthy();
+    expect(view!.composition.rails?.left?.composition).toMatchObject({
+      kind: "single",
+      pane: {
+        surfaceId: "settings_nav",
+        contributionId: "settings_nav",
+      },
+      paneChrome: "none",
+      backdrop: "full-rail",
+    });
+    expect(view!.composition.regions?.left?.tenancy?.claimedBy).toMatchObject({
+      regionClaim: "exclusive",
+      surfaceId: "settings_nav",
+    });
+    expect(view!.composition.regions?.main?.tenancy?.claimedBy).toMatchObject({
+      regionClaim: "exclusive",
+      surfaceId: "settings",
+    });
+  });
+
   it("view-level composition carries exit deactivate-view('settings')", () => {
     const view = getWorkbenchView("settings");
     expect(view).toBeTruthy();

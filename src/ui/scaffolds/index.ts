@@ -37,6 +37,7 @@ import {
   SettingsNavPane,
   SettingsPane,
 } from "@/ui/features/app-pages";
+import { registerNativeSettingsContributions } from "@/ui/features/app-pages/settings/nativeSettingsContributions";
 import { EgregoreBriefSurface } from "@/ui/features/sessionBrief";
 import { Info } from "lucide-react";
 import { FileManagerSurface } from "./file_manager/FileManagerSurface";
@@ -45,6 +46,7 @@ import { ShellSurface } from "./shell/ShellSurface";
 import { TaskListSurface } from "./task_list/TaskListSurface";
 
 registerNativePanePickerContributions();
+registerNativeSettingsContributions();
 
 // Native panes.
 registerPaneContribution({

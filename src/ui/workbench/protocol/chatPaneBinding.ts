@@ -120,6 +120,9 @@ function isDurableJsonValue(
     if (isTopLevelTarget || seen.has(value)) {
       return false;
     }
+    if (!hasOnlyDenseArrayProperties(value)) {
+      return false;
+    }
     seen.add(value);
     for (let index = 0; index < value.length; index += 1) {
       if (!(index in value) || !isDurableJsonValue(value[index], seen)) {
@@ -138,6 +141,26 @@ function isDurableJsonValue(
   }
 
   return false;
+}
+
+function hasOnlyDenseArrayProperties(value: readonly unknown[]): boolean {
+  if (Object.getOwnPropertySymbols(value).length > 0) {
+    return false;
+  }
+
+  return Object.getOwnPropertyNames(value).every((key) => {
+    if (key === "length") {
+      return true;
+    }
+
+    const index = Number(key);
+    return (
+      Number.isInteger(index) &&
+      index >= 0 &&
+      index < value.length &&
+      String(index) === key
+    );
+  });
 }
 
 function stableStringify(value: unknown): string {

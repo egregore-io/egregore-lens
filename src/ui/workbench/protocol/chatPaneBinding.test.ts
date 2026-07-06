@@ -98,6 +98,60 @@ describe("chat pane binding", () => {
     ).toThrow(/invalid/i);
   });
 
+  it("rejects nested arrays with symbol-keyed properties", () => {
+    const arrayWithSymbol = ["visible"];
+    Object.defineProperty(arrayWithSymbol, Symbol("hidden"), {
+      value: "dropped by json",
+      enumerable: true,
+    });
+
+    expect(isChatPaneBinding({
+      resolverId: "egregore.session",
+      target: { value: arrayWithSymbol },
+    })).toBe(false);
+    expect(() =>
+      chatPaneBindingKey({
+        resolverId: "egregore.session",
+        target: { value: arrayWithSymbol },
+      }),
+    ).toThrow(/invalid/i);
+  });
+
+  it("rejects nested arrays with string-keyed extra properties", () => {
+    const arrayWithExtraProperty = ["visible"] as string[] & { extra?: string };
+    arrayWithExtraProperty.extra = "dropped by json";
+
+    expect(isChatPaneBinding({
+      resolverId: "egregore.session",
+      target: { value: arrayWithExtraProperty },
+    })).toBe(false);
+    expect(() =>
+      chatPaneBindingKey({
+        resolverId: "egregore.session",
+        target: { value: arrayWithExtraProperty },
+      }),
+    ).toThrow(/invalid/i);
+  });
+
+  it("rejects nested arrays with non-enumerable extra properties", () => {
+    const arrayWithHiddenProperty = ["visible"];
+    Object.defineProperty(arrayWithHiddenProperty, "hidden", {
+      value: "dropped by json",
+      enumerable: false,
+    });
+
+    expect(isChatPaneBinding({
+      resolverId: "egregore.session",
+      target: { value: arrayWithHiddenProperty },
+    })).toBe(false);
+    expect(() =>
+      chatPaneBindingKey({
+        resolverId: "egregore.session",
+        target: { value: arrayWithHiddenProperty },
+      }),
+    ).toThrow(/invalid/i);
+  });
+
   it("rejects cyclic targets", () => {
     const target: Record<string, unknown> = {};
     target.self = target;

@@ -33,6 +33,7 @@ export type NexusTransport =
 /** Roster entry — GET /api/v1/members equivalent read (observed live). */
 export type NexusMember = {
   agentId: string;
+  identity?: string | null;
   name: string;
   sessionId: string;
   agent: NexusAgentKind;

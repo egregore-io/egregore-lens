@@ -45,6 +45,9 @@ export function surfaceToPane(
     closable: surface.closePolicy !== "locked",
     surfaceId: surface.id,
     ...(surface.sessionId !== undefined ? { sessionId: surface.sessionId } : {}),
+    ...(surface.chatBinding !== undefined
+      ? { chatBinding: surface.chatBinding }
+      : {}),
     ...(surface.associations !== undefined
       ? { associations: surface.associations }
       : {}),
@@ -53,6 +56,9 @@ export function surfaceToPane(
       ? { extensionSurfaceId: surface.extensionSurfaceId }
       : {}),
     ...(surface.params !== undefined ? { params: surface.params } : {}),
+    ...(surface.presentation !== undefined
+      ? { presentation: surface.presentation }
+      : {}),
   };
 }
 

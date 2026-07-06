@@ -7,11 +7,12 @@
 //
 // "Log everything. Kill the logs with fire during distribution." → every call
 // short-circuits on the shared dev-logging switch (`loggingEnabled()`), which is
-// gated on `import.meta.env.DEV`, so a production build folds the guard to
-// `false` and dead-code-eliminates the whole thing. In dev it is intentionally
-// LOUD: console + a 2000-entry ring buffer on `window.__lensData` you can dump
-// or trace right before/after a bug. Pause the flood at runtime with
-// `window.__lensLogging.off()`.
+// gated on `import.meta.env.DEV` or the prealpha-only
+// `VITE_LENS_PRESERVE_LOGGING`, so a normal production build folds the guard to
+// `false` and dead-code-eliminates the whole thing. In dev/prealpha it is
+// intentionally LOUD: console + a 2000-entry ring buffer on `window.__lensData`
+// you can dump or trace right before/after a bug. Pause the flood at runtime
+// with `window.__lensLogging.off()`.
 // ---------------------------------------------------------------------------
 
 import { loggingEnabled } from "./devLogging";

@@ -75,6 +75,15 @@
   .lens-brief-avatar[data-kind="identicon"] > span[data-on="true"] {
     background: oklch(70% 0.09 var(--brief-avatar-hue, 200deg));
   }
+  .lens-brief-avatar[data-kind="custom"] {
+    overflow: hidden;
+    padding: 0;
+  }
+  .lens-brief-avatar[data-kind="custom"] > * {
+    width: 100%;
+    height: 100%;
+    display: block;
+  }
   .lens-brief-hero-stack {
     display: flex;
     flex-direction: column;
@@ -194,6 +203,36 @@
   }
   .lens-brief-ctxbar[data-warn="true"] .lens-brief-nums b {
     color: var(--lens-warning);
+  }
+  .lens-brief-ctxbar[data-kind="traffic"] {
+    min-height: 34px;
+  }
+  .lens-brief-traffic-spark {
+    flex: 1;
+    min-width: 64px;
+    height: 16px;
+    display: flex;
+    align-items: flex-end;
+    gap: 2px;
+  }
+  .lens-brief-traffic-spark i {
+    flex: 1;
+    min-height: 2px;
+    border-radius: 1px;
+    background: var(--lens-border-strong);
+  }
+  .lens-brief-traffic-spark i[data-hot="true"] {
+    background: var(--lens-accent);
+  }
+  .lens-brief-unread-pill {
+    flex: none;
+    border-radius: 999px;
+    padding: 1px 7px;
+    background: var(--lens-accent);
+    color: var(--lens-bg-primary);
+    font-family: var(--lens-font-code);
+    font-size: 0.78em;
+    font-weight: 600;
   }
   .lens-brief-ctxbar-btn {
     margin-left: auto;
@@ -430,6 +469,80 @@
     gap: 5px;
   }
 
+  /* --- members roster (thread lane tab two) ------------------------------------------ */
+  .lens-brief-roster {
+    display: flex;
+    flex-direction: column;
+    border: 1px solid var(--lens-border-subtle);
+    border-radius: 8px;
+    overflow: hidden;
+    background: var(--lens-bg-primary);
+  }
+  .lens-brief-member {
+    display: flex;
+    align-items: center;
+    gap: var(--lens-space-2);
+    padding: 8px 10px;
+    border-top: 1px solid var(--lens-border-subtle);
+    min-width: 0;
+  }
+  .lens-brief-member:first-child {
+    border-top: 0;
+  }
+  .lens-brief-member:hover {
+    background: color-mix(in srgb, var(--lens-text-primary) 3%, transparent);
+  }
+  .lens-brief-member > .lens-brief-avatar {
+    width: 26px;
+    height: 26px;
+    padding: 4px;
+    font-size: 0.72em;
+  }
+  .lens-brief-member-main {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .lens-brief-member-top {
+    display: flex;
+    align-items: baseline;
+    gap: var(--lens-space-2);
+    min-width: 0;
+  }
+  .lens-brief-member-top b {
+    font-size: 0.85em;
+    color: var(--lens-text-primary);
+    font-weight: 600;
+  }
+  .lens-brief-member-top code {
+    border: 1px solid var(--lens-border-subtle);
+    border-radius: 4px;
+    padding: 0 4px;
+    font-family: var(--lens-font-code);
+    font-size: 0.65em;
+    color: var(--lens-text-muted);
+  }
+  .lens-brief-member-top span {
+    font-size: 0.72em;
+    color: var(--lens-text-muted);
+  }
+  .lens-brief-member-detail {
+    font-size: 0.74em;
+    color: var(--lens-text-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .lens-brief-addrow {
+    display: flex;
+    align-items: center;
+    gap: var(--lens-space-2);
+    padding: 9px 10px;
+    border-top: 1px dashed var(--lens-border-strong);
+  }
+
   /* --- krow (wire .krow — 86px k column) -------------------------------------------------- */
   .lens-brief-krow {
     display: flex;
@@ -578,6 +691,31 @@
     border-top: 1px solid var(--lens-border-subtle);
     padding: 9px 12px;
     background: var(--lens-bg-primary);
+    min-width: 0;
+  }
+  .lens-brief-storage > .lens-brief-k {
+    width: 86px;
+    flex: none;
+    font-size: 0.78em;
+  }
+  .lens-brief-storage > span:not(.lens-brief-k):not(.lens-brief-storage-actions),
+  .lens-brief-storage > code {
+    min-width: 0;
+    color: var(--lens-text-secondary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .lens-brief-storage > code {
+    font-family: var(--lens-font-code);
+    font-size: 0.75em;
+  }
+  .lens-brief-storage-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--lens-space-2);
+    margin-left: auto;
+    flex: none;
   }
   .lens-brief-row-action[data-tone="warn"] {
     color: var(--lens-warning);

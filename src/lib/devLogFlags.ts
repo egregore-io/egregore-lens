@@ -1,5 +1,6 @@
 export interface DevLogEnv {
   DEV?: boolean;
+  VITE_LENS_PRESERVE_LOGGING?: string | boolean;
   VITE_LENS_DEV_LOGS?: string | boolean;
   VITE_LENS_INTERACTION_LOGS?: string | boolean;
   VITE_LENS_DATA_LOGS?: string | boolean;
@@ -12,7 +13,7 @@ export function devLogStreamBuildEnabled(
   stream: "interaction" | "data" | "renderer",
   env: DevLogEnv = import.meta.env,
 ): boolean {
-  if (!env.DEV) return false;
+  if (!devLogCompileEnabled(env)) return false;
   if (isDisabled(env.VITE_LENS_DEV_LOGS)) return false;
   const specific =
     stream === "interaction"
@@ -23,8 +24,17 @@ export function devLogStreamBuildEnabled(
   return !isDisabled(specific);
 }
 
+export function devLogCompileEnabled(env: DevLogEnv = import.meta.env): boolean {
+  return Boolean(env.DEV) || isEnabled(env.VITE_LENS_PRESERVE_LOGGING);
+}
+
+function isEnabled(value: string | boolean | undefined): boolean {
+  if (value === true) return true;
+  if (value === undefined || value === null || value === "") return false;
+  return !isDisabled(value);
+}
+
 function isDisabled(value: string | boolean | undefined): boolean {
   if (value === undefined || value === null || value === "") return false;
   return DISABLED_ENV_VALUES.has(String(value).trim().toLowerCase());
 }
-

@@ -54,6 +54,7 @@ export type BuildSurfaceContractInput = {
     kind: SurfaceKind;
     extensionId?: string;
     extensionSurfaceId?: string;
+    chatBinding?: SurfaceInstance["chatBinding"];
     sessionId?: string;
   };
   title: string;
@@ -132,6 +133,9 @@ export function buildSurfaceContractFromInstance(
         : {}),
       ...(surface.extensionSurfaceId !== undefined
         ? { extensionSurfaceId: surface.extensionSurfaceId }
+        : {}),
+      ...(surface.chatBinding !== undefined
+        ? { chatBinding: surface.chatBinding }
         : {}),
       ...(surface.sessionId !== undefined ? { sessionId: surface.sessionId } : {}),
     },
@@ -239,6 +243,9 @@ export function buildChatContractForSurface(
       identity: {
         chatId: surface.id,
         scope: frame === "floating" ? "floating" : "primary",
+        ...(surface.chatBinding !== undefined
+          ? { chatBinding: surface.chatBinding }
+          : {}),
         sessionId: surface.sessionId ?? null,
         surfaceId: surface.id,
       },

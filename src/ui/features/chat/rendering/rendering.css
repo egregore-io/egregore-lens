@@ -121,6 +121,97 @@
     color: color-mix(in srgb, var(--lens-render-sky-50) 95%, transparent);
   }
 
+  .markdown-body a[data-lens-local-path-link="true"],
+  .markdown-body [data-lens-local-path-link="true"] {
+    display: inline;
+    border: var(--lens-border-width) solid
+      color-mix(in srgb, var(--lens-border-default) 84%, transparent);
+    border-radius: calc(var(--lens-radius-md) - 2px);
+    background: color-mix(in srgb, var(--lens-surface-inset) 78%, transparent);
+    box-decoration-break: clone;
+    color: var(--lens-text-primary);
+    font-family: var(--lens-font-code);
+    font-size: var(--lens-font-code-size);
+    padding: 0.05rem 0.32rem;
+    text-decoration-thickness: var(--lens-border-width);
+    text-decoration-color: color-mix(
+      in srgb,
+      var(--lens-text-primary) 30%,
+      transparent
+    );
+    text-underline-offset: 4px;
+  }
+
+  .markdown-body a[data-lens-local-path-link="true"]:hover,
+  .markdown-body [data-lens-local-path-link="true"]:hover {
+    border-color: color-mix(in srgb, var(--lens-text-primary) 16%, transparent);
+    background: color-mix(in srgb, var(--lens-text-primary) 6%, transparent);
+    text-decoration-color: color-mix(
+      in srgb,
+      var(--lens-text-primary) 70%,
+      transparent
+    );
+  }
+
+  .lens-path-link-hovercard {
+    width: min(30rem, calc(100vw - var(--lens-space-8)));
+    padding: var(--lens-space-3);
+  }
+
+  .lens-path-link-hovercard-head {
+    display: flex;
+    min-width: 0;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--lens-space-3);
+    margin-bottom: var(--lens-space-2);
+  }
+
+  .lens-path-link-hovercard-kicker {
+    color: var(--lens-text-muted);
+    font-family: var(--lens-font-code);
+    font-size: var(--lens-text-micro);
+    line-height: var(--lens-line-tight);
+    text-transform: uppercase;
+  }
+
+  .lens-path-link-hovercard-meta {
+    min-width: max-content;
+    color: var(--lens-text-secondary);
+    font-family: var(--lens-font-code);
+    font-size: var(--lens-text-xs);
+    line-height: var(--lens-line-tight);
+  }
+
+  .lens-path-link-hovercard-path {
+    overflow-wrap: anywhere;
+    border: var(--lens-border-width) solid var(--lens-border-subtle);
+    border-radius: calc(var(--lens-radius-md) - 2px);
+    background: var(--lens-surface-inset);
+    color: var(--lens-text-primary);
+    font-family: var(--lens-font-code);
+    font-size: var(--lens-text-xs);
+    line-height: 1.45;
+    padding: var(--lens-space-2);
+  }
+
+  .lens-path-link-hovercard-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--lens-space-2);
+    margin-top: var(--lens-space-3);
+  }
+
+  .lens-path-link-hovercard-action {
+    flex: 1 1 8rem;
+  }
+
+  .lens-path-link-hovercard-icon {
+    width: var(--lens-space-3);
+    height: var(--lens-space-3);
+    flex: none;
+  }
+
   /* --- Shared: thought/ingress folds ------------------------------------ */
 
   .lens-render-fold-summary {

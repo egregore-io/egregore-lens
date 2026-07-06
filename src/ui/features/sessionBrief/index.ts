@@ -17,5 +17,6 @@ export type {
   SessionBriefScaffold,
   SessionBriefSection,
   SessionBriefStatusState,
+  SessionBriefStorageRow,
   SessionBriefTaskRow,
 } from "./contract";

@@ -19,6 +19,7 @@ export type NexusThread = {
 
 export type NexusMember = {
   agentId: string;
+  identity?: string | null;
   kind?: string | null;
   name: string;
   sessionId: string;
@@ -27,6 +28,10 @@ export type NexusMember = {
   presence: string;
   currentWork: string | null;
 };
+
+export function memberIdentity(member: NexusMember): string {
+  return member.identity || member.name;
+}
 
 export type NexusRuntime = {
   // Live rows carry runtimeId/agentId/active and no name (re-pinned 2026-07-05).

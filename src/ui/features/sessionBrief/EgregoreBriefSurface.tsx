@@ -5,6 +5,7 @@ import { useSessionStore } from "@/stores/session/sessions";
 import { useScaffoldStateStore } from "@/stores/ai/scaffolds";
 import { useLensRuntime, type SessionToolInfo } from "@/runtime";
 import { useSessionAgentLanes } from "@/stores/session/agentLanes";
+import type { PaneContributionRenderProps } from "@/ui/workbench/protocol";
 import { SessionBrief } from "./SessionBrief";
 import {
   buildEgregoreBriefContract,
@@ -13,16 +14,18 @@ import {
 import "./session-brief.css";
 
 // The kernel session brief — THE ⓘ pane (right-rail inspector, never a modal,
-// never floating). Opened by AppHeader's inspect gesture; follows the active
-// session. Fills the contract from REAL sources only: get_session_details
-// meta + the live scaffold-state store for this session.
-export function EgregoreBriefSurface() {
+// never floating). Opened by AppHeader's inspect gesture with the target
+// session stamped onto the surface; legacy opens still fall back to the active
+// runtime/chrome session. Fills the contract from REAL sources only:
+// get_session_details meta + the live scaffold-state store for this session.
+export function EgregoreBriefSurface({ pane }: PaneContributionRenderProps) {
   const { activeSessionMeta } = useSessionChromePort();
   const scaffoldState = useScaffoldStateStore();
   // The runtime's sessionId is canonical (set on every open path, including
   // fleet-row opens); the chrome meta id only exists after a details refresh.
   const { sessionId: runtimeSessionId } = useSessionStore();
   const sessionId =
+    resolveBriefPaneSessionId(pane) ??
     runtimeSessionId ??
     (activeSessionMeta as { id?: string } | null)?.id ??
     null;
@@ -88,4 +91,23 @@ export function EgregoreBriefSurface() {
     );
   }
   return <SessionBrief contract={contract} testId="egregore-session-brief" />;
+}
+
+export function resolveBriefPaneSessionId(
+  pane: PaneContributionRenderProps["pane"],
+): string | null {
+  const direct = normalizeSessionId(pane.sessionId);
+  if (direct) return direct;
+  const paramSessionId = normalizeSessionId(pane.params?.sessionId);
+  if (paramSessionId) return paramSessionId;
+  for (const association of pane.associations ?? []) {
+    if (association.type !== "session") continue;
+    const associatedSessionId = normalizeSessionId(association.sessionId);
+    if (associatedSessionId) return associatedSessionId;
+  }
+  return null;
+}
+
+function normalizeSessionId(value: unknown): string | null {
+  return typeof value === "string" && value.trim().length > 0 ? value : null;
 }

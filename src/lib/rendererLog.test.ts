@@ -10,9 +10,17 @@ import {
 describe("rendererLog", () => {
   it("renderer log env gate can disable dev capture for performance tests", () => {
     expect(rendererLoggingBuildEnabled({ DEV: false })).toBe(false);
+    expect(rendererLoggingBuildEnabled({ DEV: false, VITE_LENS_PRESERVE_LOGGING: "1" })).toBe(true);
     expect(rendererLoggingBuildEnabled({ DEV: true })).toBe(true);
     expect(rendererLoggingBuildEnabled({ DEV: true, VITE_LENS_RENDERER_LOGS: "0" })).toBe(false);
     expect(rendererLoggingBuildEnabled({ DEV: true, VITE_LENS_DEV_LOGS: "off" })).toBe(false);
+    expect(
+      rendererLoggingBuildEnabled({
+        DEV: false,
+        VITE_LENS_PRESERVE_LOGGING: "1",
+        VITE_LENS_RENDERER_LOGS: "0",
+      }),
+    ).toBe(false);
   });
 
   it("skips console messages that are already persisted by structured sources", () => {
@@ -36,4 +44,3 @@ describe("rendererLog", () => {
     expect(last!.session_id).toBe("s1");
   });
 });
-

@@ -104,6 +104,11 @@ Do not work from vibes alone. Check the relevant plan first.
 - `docs/runtime-model.md` — session/profile/scaffold/event/persistence model.
 - `docs/egregore-primitives.md` — how PACT, session runners, scaffolds,
   profiles, auxiliaries, forks, and provider threads surface in Lens.
+- `docs/contracts/00-index.md` — contract registry and prime law. Start here
+  before touching workbench, plugin, chat, surface, navigation, rail, header,
+  footer, wire, or lifecycle seams.
+- `docs/contracts/*.md` — ratified contracts. Behavior that violates them is
+  a bug; new load-bearing seams need a contract before implementation.
 - `docs/action-board-extension-plan.md` — current Action Board plan. Treat
   this as canonical for the extension direction.
 - `features.md` — committed roadmap and architecture decisions.
@@ -477,6 +482,9 @@ tests plus Lens build or Lens Python tests.
 - Avoid "temporary" Lens runtime substitutes. They harden fast.
 - Prefer small adapters over new abstractions unless a real boundary demands
   one.
+- Before changing a contracted seam, read `docs/contracts/00-index.md` and the
+  specific linked contract; update the contract/index in the same commit if
+  behavior changes.
 - Add tests around runtime/projection/schema/session/profile behavior.
 - Do not commit generated caches: `__pycache__`, `.pytest_cache`, `dist`,
   `target`, local data dirs.

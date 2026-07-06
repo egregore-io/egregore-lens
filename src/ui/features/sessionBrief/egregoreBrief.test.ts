@@ -55,6 +55,10 @@ describe("buildEgregoreBriefContract (real meta keys)", () => {
 
   it("reports context used from last_total_tokens and total from total_tokens", () => {
     const contract = build();
+    expect(contract.context.kind).not.toBe("traffic");
+    if (contract.context.kind === "traffic") {
+      throw new Error("egregore brief must use token context");
+    }
     expect(contract.context.used).toBe(3938);
     expect(contract.context.total).toBe(8030);
     expect(contract.context.max).toBeUndefined();

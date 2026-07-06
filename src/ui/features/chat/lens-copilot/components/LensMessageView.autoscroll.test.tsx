@@ -1,0 +1,210 @@
+// @vitest-environment jsdom
+
+import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ChatMessage } from "@/lib/types";
+import type { LensChatViewModel } from "../adapters/chatContractAdapter";
+import { LensMessageView } from "./LensMessageView";
+
+vi.mock("@/stores/userActions", () => ({
+  surfaceUserActionError: vi.fn(),
+}));
+
+type ResizeObservation = {
+  target: Element;
+  callback: ResizeObserverCallback;
+  observer: ResizeObserver;
+};
+
+let resizeObservations: ResizeObservation[] = [];
+
+class ResizeObserverStub implements ResizeObserver {
+  constructor(private readonly callback: ResizeObserverCallback) {}
+
+  observe(target: Element) {
+    resizeObservations.push({
+      target,
+      callback: this.callback,
+      observer: this,
+    });
+  }
+
+  unobserve(target: Element) {
+    resizeObservations = resizeObservations.filter(
+      (entry) => entry.observer !== this || entry.target !== target,
+    );
+  }
+
+  disconnect() {
+    resizeObservations = resizeObservations.filter(
+      (entry) => entry.observer !== this,
+    );
+  }
+}
+
+const assistantMessage: ChatMessage & { kind: "message" } = {
+  id: "a1",
+  kind: "message",
+  role: "assistant",
+  content: "Done",
+  timestamp: 1,
+};
+
+function viewModel(overrides: Partial<LensChatViewModel> = {}): LensChatViewModel {
+  return {
+    bootError: null,
+    canRewind: false,
+    chatId: "chat-1",
+    draft: "",
+    inFlight: false,
+    listRewindSnapshots: async () => [],
+    messages: [assistantMessage],
+    ready: true,
+    readonly: false,
+    readonlyBranchView: null,
+    rows: [assistantMessage],
+    sessionId: "session-1",
+    suggestions: [],
+    toolCalls: [],
+    branchFromMessage: vi.fn(),
+    editMessage: vi.fn(),
+    inspectAuxiliary: vi.fn(),
+    submit: vi.fn(),
+    submitText: vi.fn(),
+    undoFromMessage: vi.fn(),
+    stop: vi.fn(),
+    ...overrides,
+  };
+}
+
+function messagesElement(): HTMLDivElement {
+  const node = document.querySelector("[data-lens-copilot-messages]");
+  if (!(node instanceof HTMLDivElement)) {
+    throw new Error("message scroller not found");
+  }
+  return node;
+}
+
+function scrollGeometry(
+  el: HTMLElement,
+  initial: {
+    scrollHeight: number;
+    clientHeight: number;
+    scrollTop: number;
+  },
+) {
+  let scrollHeight = initial.scrollHeight;
+  let clientHeight = initial.clientHeight;
+  let scrollTop = initial.scrollTop;
+  Object.defineProperties(el, {
+    clientHeight: {
+      configurable: true,
+      get: () => clientHeight,
+    },
+    scrollHeight: {
+      configurable: true,
+      get: () => scrollHeight,
+    },
+    scrollTop: {
+      configurable: true,
+      get: () => scrollTop,
+      set: (value) => {
+        scrollTop = Number(value);
+      },
+    },
+  });
+  return {
+    get scrollTop() {
+      return scrollTop;
+    },
+    set clientHeight(value: number) {
+      clientHeight = value;
+    },
+    set scrollHeight(value: number) {
+      scrollHeight = value;
+    },
+    set scrollTop(value: number) {
+      scrollTop = value;
+    },
+  };
+}
+
+function fireResize(target: Element) {
+  const entries = resizeObservations.filter((entry) => entry.target === target);
+  for (const entry of entries) {
+    entry.callback([{ target } as ResizeObserverEntry], entry.observer);
+  }
+}
+
+describe("LensMessageView autoscroll", () => {
+  afterEach(() => cleanup());
+
+  beforeEach(() => {
+    resizeObservations = [];
+    vi.stubGlobal("ResizeObserver", ResizeObserverStub);
+  });
+
+  it("sticks to the bottom when a pinned scroll frame resizes", async () => {
+    render(<LensMessageView viewModel={viewModel()} />);
+    const scroller = messagesElement();
+    await waitFor(() => {
+      expect(
+        resizeObservations.some((entry) => entry.target === scroller),
+      ).toBe(true);
+    });
+
+    const geometry = scrollGeometry(scroller, {
+      scrollHeight: 1000,
+      clientHeight: 400,
+      scrollTop: 580,
+    });
+    fireEvent.scroll(scroller);
+
+    geometry.scrollHeight = 1240;
+    fireResize(scroller);
+
+    expect(geometry.scrollTop).toBe(1240);
+  });
+
+  it("sticks to the bottom when bottom chrome occlusion changes", () => {
+    const { rerender } = render(
+      <LensMessageView bottomOcclusionPx={120} viewModel={viewModel()} />,
+    );
+    const scroller = messagesElement();
+    const geometry = scrollGeometry(scroller, {
+      scrollHeight: 1000,
+      clientHeight: 400,
+      scrollTop: 580,
+    });
+    fireEvent.scroll(scroller);
+
+    geometry.scrollHeight = 1160;
+    rerender(
+      <LensMessageView bottomOcclusionPx={180} viewModel={viewModel()} />,
+    );
+
+    expect(geometry.scrollTop).toBe(1160);
+  });
+
+  it("does not force the bottom when the user has scrolled away", async () => {
+    render(<LensMessageView viewModel={viewModel()} />);
+    const scroller = messagesElement();
+    await waitFor(() => {
+      expect(
+        resizeObservations.some((entry) => entry.target === scroller),
+      ).toBe(true);
+    });
+
+    const geometry = scrollGeometry(scroller, {
+      scrollHeight: 1000,
+      clientHeight: 400,
+      scrollTop: 100,
+    });
+    fireEvent.scroll(scroller);
+
+    geometry.scrollHeight = 1240;
+    fireResize(scroller);
+
+    expect(geometry.scrollTop).toBe(100);
+  });
+});

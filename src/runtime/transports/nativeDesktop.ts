@@ -90,6 +90,7 @@ export async function openNativePaneWindow({
   paneId,
   title,
   sessionId,
+  chatBinding,
   params,
   associations,
   bounds,
@@ -100,6 +101,7 @@ export async function openNativePaneWindow({
       paneId,
       title: windowTitle,
       ...(sessionId !== undefined ? { sessionId } : {}),
+      ...(chatBinding !== undefined ? { chatBinding } : {}),
       ...(params !== undefined ? { params } : {}),
       ...(associations !== undefined ? { associations } : {}),
       ...(bounds !== undefined ? { bounds } : {}),
@@ -119,7 +121,14 @@ export async function openNativePaneWindow({
   await new Promise<void>((resolve, reject) => {
     const webview = new WebviewWindow(label, {
       title: windowTitle,
-      url: `/?${nativePaneWindowSearch(paneId, windowTitle, sessionId, params, associations)}`,
+      url: `/?${nativePaneWindowSearch(
+        paneId,
+        windowTitle,
+        sessionId,
+        chatBinding,
+        params,
+        associations,
+      )}`,
       width: bounds?.width ?? 980,
       height: bounds?.height ?? 720,
       minWidth: 560,
@@ -137,11 +146,19 @@ function nativePaneWindowSearch(
   paneId: string,
   title: string,
   sessionId?: string,
+  chatBinding?: LensNativePaneWindowInput["chatBinding"],
   params?: Record<string, unknown>,
   associations?: LensNativePaneWindowInput["associations"],
 ): string {
   const search = new URLSearchParams({ window: "pane", pane: paneId, title });
   if (sessionId) search.set("session", sessionId);
+  if (chatBinding) {
+    try {
+      search.set("chatBinding", JSON.stringify(chatBinding));
+    } catch {
+      // skip un-serializable chat binding
+    }
+  }
   if (params) {
     try {
       search.set("params", JSON.stringify(params));

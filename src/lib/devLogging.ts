@@ -3,12 +3,13 @@
 //
 // Two gates, by design:
 //
-//   1. COMPILE-TIME (`import.meta.env.DEV`). In a production build this folds
-//      to `false`, so every `if (loggingEnabled())` block — and the whole
-//      logging machinery behind it — is dead-code-eliminated by the bundler.
-//      Production ships with NOTHING: no listeners, no ring buffers, no
-//      `console.*`, no per-event work. "Kill the logs with fire during
-//      distribution." This is the guarantee that logs never slow down prod.
+//   1. COMPILE-TIME (`import.meta.env.DEV` or the prealpha-only
+//      `VITE_LENS_PRESERVE_LOGGING`). In a production build this folds to
+//      `false`, so every `if (loggingEnabled())` block — and the whole logging
+//      machinery behind it — is dead-code-eliminated by the bundler. Production
+//      ships with NOTHING: no listeners, no ring buffers, no `console.*`, no
+//      per-event work. "Kill the logs with fire during distribution." This is
+//      the guarantee that logs never slow down prod.
 //
 //   2. RUNTIME (a dev-only toggle, persisted to localStorage). Even in dev the
 //      stream can be a firehose, so you can pause it without a rebuild:
@@ -18,8 +19,10 @@
 //      removed everything).
 // ---------------------------------------------------------------------------
 
+import { devLogCompileEnabled } from "./devLogFlags";
+
 /** Compile-time gate. `false` in a production build → all logging is DCE'd. */
-const COMPILE_ON: boolean = import.meta.env.DEV;
+const COMPILE_ON: boolean = devLogCompileEnabled();
 
 const STORAGE_KEY = "lens:logging";
 

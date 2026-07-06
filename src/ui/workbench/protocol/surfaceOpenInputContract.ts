@@ -13,6 +13,7 @@ export type OpenInputFieldPolicy =
 
 export const OPEN_INPUT_FIELD_POLICY = {
   associations: { class: "per-open" },
+  chatBinding: { class: "per-open" },
   closePolicy: { class: "per-open" },
   companionOf: { class: "registered-carried" },
   detachable: { class: "registered-carried" },

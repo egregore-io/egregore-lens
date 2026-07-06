@@ -38,6 +38,11 @@ type RenameState = {
   busy: boolean;
   error: string | null;
 } | null;
+type DeleteState = {
+  name: string;
+  busy: boolean;
+  error: string | null;
+} | null;
 
 export function makeRailSection(ui: NexusUi) {
   return function NexusRailSection() {
@@ -45,8 +50,10 @@ export function makeRailSection(ui: NexusUi) {
     const [modalOpen, setModalOpen] = useState(false);
     const [filterMenu, setFilterMenu] = useState<FilterMenu>(null);
     const [channelMenu, setChannelMenu] = useState<ChannelMenu>(null);
+    const [, setArchiveRevision] = useState(0);
     const [editingChannel, setEditingChannel] = useState<string | null>(null);
     const [renaming, setRenaming] = useState<RenameState>(null);
+    const [deleting, setDeleting] = useState<DeleteState>(null);
     const renameDone = useRef(false);
     const [filter, setFilter] = useState<AgentRailFilter>(() => ({
       ...DEFAULT_AGENT_RAIL_FILTER,
@@ -55,6 +62,11 @@ export function makeRailSection(ui: NexusUi) {
     useEffect(() => {
       if (!snapshot.status) void ui.store.refresh();
     }, []);
+
+    useEffect(
+      () => ui.onArchiveChange(() => setArchiveRevision((value) => value + 1)),
+      [ui],
+    );
 
     useEffect(() => {
       const closeMenus = (event: MouseEvent) => {
@@ -115,7 +127,11 @@ export function makeRailSection(ui: NexusUi) {
 
     const members = visibleMembers(snapshot.members);
     const filteredMembers = filterAndSortMembers(snapshot.members, filter);
-    const groups = groupThreadsByProject(snapshot.threads, (name) =>
+    const archivedThreadNames = ui.archivedThreadNames();
+    const visibleThreads = snapshot.threads.filter(
+      (thread) => !archivedThreadNames.has(thread.name),
+    );
+    const groups = groupThreadsByProject(visibleThreads, (name) =>
       ui.projectForThread(name),
     );
 
@@ -123,20 +139,22 @@ export function makeRailSection(ui: NexusUi) {
       <div className="nx-rail-block" data-testid="nexus-rail">
         <SectionHead
           label="Channels"
-          count={snapshot.threads.length}
+          count={visibleThreads.length}
           action={
-            <button
-              type="button"
-              className="nx-rail-add"
-              title="New channel"
-              aria-label="New channel"
-              onClick={(event) => {
-                event.stopPropagation();
-                setModalOpen(true);
-              }}
-            >
-              +
-            </button>
+            <>
+              <button
+                type="button"
+                className="nx-rail-add"
+                title="New channel"
+                aria-label="New channel"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  setModalOpen(true);
+                }}
+              >
+                +
+              </button>
+            </>
           }
         />
         <NewChannelModal
@@ -292,6 +310,27 @@ export function makeRailSection(ui: NexusUi) {
               setEditingChannel(channelMenu.name);
               setChannelMenu(null);
             }}
+            onArchive={() => {
+              const name = channelMenu.name;
+              setChannelMenu(null);
+              void ui.archiveThread(name);
+            }}
+            onDelete={() => {
+              setDeleting({
+                name: channelMenu.name,
+                busy: false,
+                error: null,
+              });
+              setChannelMenu(null);
+            }}
+          />
+        ) : null}
+        {deleting ? (
+          <DeleteChannelModal
+            ui={ui}
+            state={deleting}
+            onChange={setDeleting}
+            onClose={() => setDeleting(null)}
           />
         ) : null}
         {editingChannel ? (
@@ -308,6 +347,80 @@ export function makeRailSection(ui: NexusUi) {
       </div>
     );
   };
+}
+
+function DeleteChannelModal({
+  ui,
+  state,
+  onChange,
+  onClose,
+}: {
+  ui: NexusUi;
+  state: Exclude<DeleteState, null>;
+  onChange: (state: DeleteState) => void;
+  onClose: () => void;
+}) {
+  const confirm = async () => {
+    if (state.busy) return;
+    onChange({ ...state, busy: true, error: null });
+    try {
+      await ui.deleteThread(state.name);
+      onClose();
+    } catch (error) {
+      onChange({
+        ...state,
+        busy: false,
+        error: errorMessage(error),
+      });
+    }
+  };
+
+  return (
+    <div className="nx-modal-overlay">
+      <div
+        aria-labelledby="nx-delete-channel-title"
+        aria-modal="true"
+        className="nx-modal-panel lens-modal-panel"
+        role="dialog"
+      >
+        <div className="nx-modal-titlebar">
+          <h2 id="nx-delete-channel-title">Delete #{state.name}?</h2>
+          <button
+            type="button"
+            className="nx-modal-x"
+            aria-label="Close"
+            disabled={state.busy}
+            onClick={onClose}
+          >
+            x
+          </button>
+        </div>
+        <p className="nx-delete-copy">
+          This removes the channel through the Nexus gateway. The rail refreshes
+          from the registry after the command completes.
+        </p>
+        {state.error ? <div className="nx-modal-error">{state.error}</div> : null}
+        <div className="nx-modal-actions">
+          <button
+            type="button"
+            className="nx-btn nx-btn-ghost"
+            disabled={state.busy}
+            onClick={onClose}
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            className="nx-btn nx-btn-danger"
+            disabled={state.busy}
+            onClick={() => void confirm()}
+          >
+            {state.busy ? "Deleting..." : "Delete channel"}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
 }
 
 function EditChannelModal({
@@ -491,10 +604,14 @@ function ChannelContextMenu({
   menu,
   onRename,
   onEdit,
+  onArchive,
+  onDelete,
 }: {
   menu: Exclude<ChannelMenu, null>;
   onRename: () => void;
   onEdit: () => void;
+  onArchive: () => void;
+  onDelete: () => void;
 }) {
   const width = globalThis.window?.innerWidth ?? 1000;
   const height = globalThis.window?.innerHeight ?? 700;
@@ -528,6 +645,22 @@ function ChannelContextMenu({
         onClick={onEdit}
       >
         Edit channel…
+      </button>
+      <button
+        type="button"
+        className="nx-menu-item nx-menu-item-l"
+        role="menuitem"
+        onClick={onArchive}
+      >
+        Archive channel
+      </button>
+      <button
+        type="button"
+        className="nx-menu-item nx-menu-item-l nx-menu-item-danger"
+        role="menuitem"
+        onClick={onDelete}
+      >
+        Delete channel
       </button>
     </div>
   );
@@ -645,5 +778,5 @@ function SectionHead({
 function errorMessage(error: unknown): string {
   if (error instanceof Error) return error.message;
   if (typeof error === "string") return error;
-  return "Rename failed";
+  return "Action failed";
 }

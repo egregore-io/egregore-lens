@@ -6,16 +6,17 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { ChatPanel } from "@/ui/features/chat/ChatPanel";
 import { Composer } from "@/ui/features/chat/composer/Composer";
-import type { SurfaceRenderProps } from "../plugin-api";
+import type { SurfaceHeaderControls, SurfaceRenderProps } from "../plugin-api";
 import type { NexusUi } from "../runtime";
 import { useNexusSnapshot } from "../hooks";
-import type { NexusThread } from "../model";
+import { visibleMembers } from "../model";
 import {
   buildNexusChatContract,
   type NexusConversationRow,
   type NexusReplyTarget,
 } from "../chatContract";
 import { AgentBrief } from "../agentBrief";
+import { NewChannelModal } from "./NewChannelModal";
 
 export function makeConversation(ui: NexusUi) {
   return function NexusConversation({ params }: SurfaceRenderProps) {
@@ -74,7 +75,6 @@ export function makeConversation(ui: NexusUi) {
       if (mode === "thread" && !snapshot.status) void ui.store.refresh();
     }, [mode, snapshot.status, ui.store]);
 
-    useThreadHeaderExtras(mode === "thread" ? thread : null, target);
     useDocumentTitle(mode, target);
 
     const load = useCallback(async () => {
@@ -235,44 +235,75 @@ export function makeConversation(ui: NexusUi) {
   };
 }
 
-function useThreadHeaderExtras(thread: NexusThread | null, target: string): void {
-  useEffect(() => {
-    if (!thread || !target) {
-      removeHeaderExtras();
-      return;
-    }
-    const host = document.querySelector(".lens-header-right-zone");
-    if (!host) return;
-    let extras = host.querySelector<HTMLDivElement>("[data-nxw-extras]");
-    if (!extras) {
-      extras = document.createElement("div");
-      extras.className = "nxw-hdr-extras";
-      extras.dataset.nxwExtras = "";
-      extras.innerHTML =
-        '<span class="nxw-ch-topic" data-nxw-topic=""></span>' +
-        '<span class="nxw-pill" data-nxw-active="" hidden=""><span class="nxw-dot"></span>active</span>' +
-        '<span class="nxw-pill" data-nxw-members="">◇ -- members</span>';
-      host.appendChild(extras);
-    }
-    extras.hidden = false;
-    const topic = extras.querySelector<HTMLElement>("[data-nxw-topic]");
-    if (topic) topic.textContent = thread.members.join(" · ");
-    const members = extras.querySelector<HTMLElement>("[data-nxw-members]");
-    if (members) members.textContent = `◇ ${thread.members.length} members`;
-    const active = extras.querySelector<HTMLElement>("[data-nxw-active]");
-    if (active) {
-      active.hidden = !(thread.lastAt && Date.now() - thread.lastAt < 86_400_000);
-    }
-    return () => {
-      removeHeaderExtras();
-    };
-  }, [thread, target]);
-}
+export function makeConversationHeaderRightControls(
+  ui: NexusUi,
+): SurfaceHeaderControls {
+  return function NexusConversationHeaderRightControls({ active, pane }) {
+    const snapshot = useNexusSnapshot(ui.store);
+    const params = pane.params ?? {};
+    const mode = params.mode === "thread" ? "thread" : null;
+    const target = typeof params.target === "string" ? params.target : "";
+    const thread = mode === "thread"
+      ? snapshot.threads.find((candidate) => candidate.name === target) ?? null
+      : null;
+    const [memberModalOpen, setMemberModalOpen] = useState(false);
 
-function removeHeaderExtras(): void {
-  document.querySelectorAll("[data-nxw-extras]").forEach((node) => {
-    node.remove();
-  });
+    useEffect(() => {
+      if (mode === "thread" && !snapshot.status) void ui.store.refresh();
+    }, [mode, snapshot.status, ui.store]);
+
+    useEffect(() => {
+      if (!active || !thread) setMemberModalOpen(false);
+    }, [active, thread]);
+
+    useEffect(() => {
+      setMemberModalOpen(false);
+    }, [target]);
+
+    if (!active || !thread || !target) return null;
+
+    const recentlyActive =
+      thread.lastAt !== null && Date.now() - thread.lastAt < 86_400_000;
+
+    return (
+      <>
+        <div className="nxw-hdr-extras" data-nxw-extras>
+          <span className="nxw-ch-topic" data-nxw-topic>
+            {thread.members.join(" · ")}
+          </span>
+          {recentlyActive ? (
+            <span className="nxw-pill" data-nxw-active>
+              <span className="nxw-dot" />
+              active
+            </span>
+          ) : null}
+          <span className="nxw-pill" data-nxw-members>
+            {`◇ ${thread.members.length} members`}
+          </span>
+          <button
+            className="nxw-add-member"
+            type="button"
+            aria-label="Add member"
+            aria-haspopup="dialog"
+            aria-expanded={memberModalOpen}
+            data-nxw-add-member
+            onClick={() => setMemberModalOpen(true)}
+          >
+            + Add member
+          </button>
+        </div>
+        <NewChannelModal
+          ui={ui}
+          open={memberModalOpen}
+          onClose={() => setMemberModalOpen(false)}
+          members={visibleMembers(snapshot.members)}
+          mode="add-members"
+          threadName={target}
+          existingMembers={thread.members}
+        />
+      </>
+    );
+  };
 }
 
 function useDocumentTitle(mode: string, target: string): void {
@@ -286,20 +317,16 @@ function useDocumentTitle(mode: string, target: string): void {
   }, [mode, target]);
 }
 
-/** The right-rail side chat is a SINGLETON surface — reopening it with a
- * different lane must retarget the existing panel. The kernel keeps the
- * original params on dedupe, so openSideChat also broadcasts the new lane
- * and this wrapper overrides params live. */
+/** The right-rail side chat is binding-scoped: different Nexus conversation
+ * targets mount as distinct panes, so this wrapper never retargets by global
+ * browser events. */
 export function makeSideChat(ui: NexusUi) {
   const Inner = makeConversation(ui);
   return function NexusSideChat(props: SurfaceRenderProps) {
-    const [override, setOverride] = useState<SurfaceRenderProps["params"] | null>(
-      null,
-    );
     // Re-clicking the pane's own ACTIVE tab chip (kernel "inspect" gesture)
     // opens the AGENT BRIEF for this lane's agent, in place (Owner's access
     // point for AB — the ⬡✉agent tab). "← Chat" returns to the transcript.
-    const params = override ?? props.params;
+    const params = props.params;
     const mode = params.mode === "session" || params.mode === "dm"
       ? params.mode
       : "thread";
@@ -315,30 +342,38 @@ export function makeSideChat(ui: NexusUi) {
     // ⓘ gestures below) — an entry brief is the destination, not a detour.
     const [briefFromChat, setBriefFromChat] = useState(false);
     useEffect(() => {
-      const onParams = (event: Event) => {
-        if (event instanceof CustomEvent && event.detail) {
-          const next = event.detail as SurfaceRenderProps["params"];
-          setOverride(next);
-          setBrief(
-            next.view === "brief" && typeof next.target === "string"
-              ? next.target
-              : null,
-          );
-          setBriefFromChat(false);
-        }
-      };
-      window.addEventListener("lens:nexus-side-chat-params", onParams);
-      return () =>
-        window.removeEventListener("lens:nexus-side-chat-params", onParams);
-    }, []);
+      setBrief(
+        params.view === "brief" && (mode === "dm" || mode === "session") && target
+          ? target
+          : null,
+      );
+      setBriefFromChat(false);
+    }, [mode, params.view, target]);
     useEffect(() => {
       const onInspect = (event: Event) => {
         if (!(event instanceof CustomEvent)) return;
         const detail = event.detail as {
           extensionId?: string;
           extensionSurfaceId?: string;
+          params?: SurfaceRenderProps["params"];
+          chatBinding?: SurfaceRenderProps["chatBinding"];
         };
         if (detail?.extensionSurfaceId !== "nexus-side-chat") return;
+        if (
+          detail.chatBinding &&
+          props.chatBinding &&
+          detail.chatBinding.resolverId !== props.chatBinding.resolverId
+        ) {
+          return;
+        }
+        if (
+          detail.params &&
+          (detail.params.mode !== params.mode ||
+            detail.params.target !== params.target ||
+            detail.params.me !== params.me)
+        ) {
+          return;
+        }
         // dm/session lanes have a single agent subject; thread lanes drill
         // via the members pane instead — the tab gesture is a no-op there.
         if ((mode === "dm" || mode === "session") && target) {
@@ -352,7 +387,7 @@ export function makeSideChat(ui: NexusUi) {
       window.addEventListener("lens:pane-tab-inspect", onInspect);
       return () =>
         window.removeEventListener("lens:pane-tab-inspect", onInspect);
-    }, [mode, target]);
+    }, [mode, params.me, params.mode, params.target, props.chatBinding, target]);
     useEffect(() => {
       // The header ⓘ (kernel "session inspect" gesture): when this side chat
       // shows an agent lane, claim the event and FORCE the brief open (no

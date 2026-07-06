@@ -1,5 +1,6 @@
 export { Cluster } from "./Cluster";
 export { Divider } from "./Divider";
+export { Disclosure } from "./Disclosure";
 export { Grid } from "./Grid";
 export { ScrollArea, ScrollBar } from "./ScrollArea";
 export { Separator } from "./Separator";

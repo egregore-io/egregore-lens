@@ -1,9 +1,9 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useState } from "react";
 import { Button, Spinner } from "@/ui/design/primitives";
 import { useChatPort } from "@/stores/session/sessions";
+import { useChatPaneContract } from "@/stores/session/chatPanes/useChatPaneContract";
 import type { PaneContributionRenderProps } from "@/ui/workbench/protocol";
 import { buildFooterStatusContract } from "@/ui/workbench/contracts";
-import { chatPortToContract } from "./lens-copilot";
 import { ChatPanel } from "./ChatPanel";
 import { useTurnStalled } from "@/stores/session/sessions/runtime/turnStallStore";
 import { useConciergeWikiMarkdown } from "./conciergeWikiLinks";
@@ -23,7 +23,6 @@ import {
 // status strip.
 
 export function ChatSurface({
-  active = true,
   pane,
   paneId,
 }: Partial<PaneContributionRenderProps> = {}) {
@@ -45,32 +44,7 @@ export function ChatSurface({
   const isEmptyDraft = paneSessionId == null && !readonlyBranchView;
   const showWatermark = isEmptyDraft;
 
-  // Hydration sync: when a split-pane surface is bound to a specific session,
-  // sync the chat store to that session. This is NOT a user navigation — do NOT
-  // call navigation.to here (that would record a spurious history entry on every
-  // pane mount). navigation.reconcile() aligns the history head with the derived
-  // view state after the sync; recordTx dedupes equal refs so it is safe to call.
-  const chatRef = useRef(chat);
-  chatRef.current = chat;
-  const navigationRef = useRef(navigation);
-  navigationRef.current = navigation;
-  useLayoutEffect(() => {
-    const current = chatRef.current;
-    if (!active || !pane?.sessionId || current.sessionId === pane.sessionId) return;
-    void current.selectSession(pane.sessionId);
-    navigationRef.current.reconcile();
-  }, [active, pane?.sessionId]);
-
-  // Session-store plan Phase 4: bind the AG-UI chat to THIS pane's session, not the
-  // global current session. Panes already carry their own sessionId (the workbench opens
-  // a session into a pane); the global is just the active-pane mirror. Per-pane binding
-  // means focusing another pane can't swap a running turn out from under this one
-  // (the "stops on click-out" bug). Falls back to the global for single-pane / no-pane.
-  const lensChatContract = chatPortToContract(chat, {
-    chatId: paneId ?? paneSessionId ?? "chat",
-    scope: "primary",
-    surfaceId: paneId,
-  });
+  const lensChatContract = useChatPaneContract({ pane, paneId });
   const stalled = useTurnStalled(lensChatContract.core.identity.sessionId ?? null);
   const [tokenMode, setTokenMode] = useState<"current" | "total">("current");
   const footerStatusContract = buildFooterStatusContract({
@@ -79,12 +53,13 @@ export function ChatSurface({
     stalled,
     tokenMode,
   });
-  // The global ChatPort may still point at another session until this pane's
-  // selectSession catches up. Gate BOTH the transcript and the composer on the
-  // port being bound to this pane, so a pane can never render — or send into —
-  // another pane's session during a switch race.
+  // Legacy sessionId-only panes still read the singleton ChatPort, so keep the
+  // race guard for those. Bound panes own their contract independently and do
+  // not wait for the global selected session.
   const sessionBound =
-    paneSessionId == null || chat.sessionId === paneSessionId;
+    pane?.chatBinding != null ||
+    paneSessionId == null ||
+    chat.sessionId === paneSessionId;
 
   // Header occlusion follows the workbench chrome contract; surrounding pane
   // chrome remains owned by the generic workbench layout.

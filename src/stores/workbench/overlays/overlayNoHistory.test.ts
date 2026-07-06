@@ -19,9 +19,21 @@ import {
   __resetOverlaysForTest,
   __getStackForTest,
 } from "./overlayStore";
+import {
+  registerOverlay,
+  __resetOverlayRegistryForTest,
+} from "@/ui/workbench/overlays/overlayRegistry";
+
+function DummyOverlay() {
+  return null;
+}
 
 beforeEach(() => {
   __resetOverlaysForTest();
+  __resetOverlayRegistryForTest();
+  registerOverlay("command-palette", DummyOverlay);
+  registerOverlay("create-project", DummyOverlay);
+  registerOverlay("session-search", DummyOverlay);
 });
 
 describe("overlay open/close does not touch nav history", () => {
@@ -47,7 +59,7 @@ describe("overlay open/close does not touch nav history", () => {
 
     openOverlay({ kind: "command-palette" });
     openOverlay({ kind: "create-project" });
-    openOverlay({ kind: "session-details", sessionId: "s-1" });
+    openOverlay({ kind: "session-search" });
     expect(__getStackForTest()).toHaveLength(3);
 
     const after = navStore.getState();

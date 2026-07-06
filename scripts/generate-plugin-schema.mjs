@@ -129,6 +129,7 @@ interface PluginSurfaceContributionBase {
   id: string;
   label: string;
   chrome: PluginChrome;
+  headerRightControls?: boolean;
   presentation?: SurfacePresentation;
   restorableParams?: readonly string[];
   listed?: boolean;
@@ -191,6 +192,7 @@ export interface RawPluginManifest {
         id: string;
         slot: PluginSlot;
         headerInset?: SurfaceHeaderInset;
+        headerRightControls?: boolean;
         presentation?: SurfacePresentation;
       }
     >;
@@ -442,6 +444,19 @@ export function validateRawPluginManifest(
       }
       if (slot !== "main" && headerInset !== undefined) {
         return fail(folder, locus, "surfaceNonMainHeaderInset");
+      }
+      if (
+        surface.headerRightControls !== undefined &&
+        typeof surface.headerRightControls !== "boolean"
+      ) {
+        return fail(
+          folder,
+          \`\${locus}.headerRightControls\`,
+          "surfaceHeaderRightControlsInvalid",
+        );
+      }
+      if (slot !== "main" && surface.headerRightControls !== undefined) {
+        return fail(folder, locus, "surfaceNonMainHeaderRightControls");
       }
       if (!stringValue(surface.label)) {
         return fail(folder, locus, "surfaceLabelMissing");
@@ -699,6 +714,9 @@ class SurfaceContribution(_Model):
     header_inset: Literal${pyLiteral(c.headerInsets)} | None = Field(
         default=None, alias="headerInset"
     )
+    header_right_controls: bool | None = Field(
+        default=None, alias="headerRightControls"
+    )
     presentation: Literal${pyLiteral(c.surfacePresentations)} | None = None
     region_claim: Literal${pyLiteral(c.regionClaims)} | None = Field(
         default=None, alias="regionClaim"
@@ -926,6 +944,17 @@ def schema_violation_for_raw(folder: str, raw: object) -> GateViolation | None:
                 )
             if slot != "main" and "headerInset" in surface_record:
                 return _gate(folder, locus, "surfaceNonMainHeaderInset")
+            header_right_controls = surface_record.get("headerRightControls")
+            if header_right_controls is not None and not isinstance(
+                header_right_controls, bool
+            ):
+                return _gate(
+                    folder,
+                    f"{locus}.headerRightControls",
+                    "surfaceHeaderRightControlsInvalid",
+                )
+            if slot != "main" and "headerRightControls" in surface_record:
+                return _gate(folder, locus, "surfaceNonMainHeaderRightControls")
             if not _string(surface_record.get("label")):
                 return _gate(folder, locus, "surfaceLabelMissing")
             chrome = surface_record.get("chrome")

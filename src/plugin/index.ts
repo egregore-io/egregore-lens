@@ -53,11 +53,14 @@ export type {
   BackendVerb,
 } from "./backend";
 export type {
+  ChatPaneBinding,
+  ChatPaneBindingResolver,
   ChatPlaneBuildConversationInput,
   ChatPlaneContract,
   ChatPlaneCustomAddOn,
   ChatPlaneMessage,
   ChatPlaneStreamRow,
+  ResolvedChatPaneBinding,
   SessionReads,
 } from "./chat-plane";
 
@@ -66,6 +69,8 @@ export type {
   PluginNav,
   Params,
   SurfaceRenderProps,
+  SurfaceBindOptions,
+  SurfaceHeaderControls,
   RailRenderProps,
   SurfaceRender,
   RailRender,

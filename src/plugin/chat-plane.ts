@@ -10,10 +10,17 @@ import {
 } from "@/ui/workbench/contracts";
 import type { ChatMessage, ChatStreamRow } from "@/lib/types";
 import type { ChatInput, ChatSessionStatus } from "@/ports/chat/ChatPort";
+import { registerChatPaneBindingResolver } from "@/ui/workbench/protocol";
+import type { ChatPaneBindingResolver } from "@/ui/workbench/protocol";
 
 export type ChatPlaneMessage = ChatMessage;
 export type ChatPlaneStreamRow = ChatStreamRow;
 export type ChatPlaneCustomAddOn = ChatCustomAddOnContract;
+export type {
+  ChatPaneBinding,
+  ChatPaneBindingResolver,
+  ResolvedChatPaneBinding,
+} from "@/ui/workbench/protocol";
 
 export type ChatPlaneBuildConversationInput = {
   identity: ChatIdentityContract;
@@ -41,6 +48,7 @@ export type ChatPlaneBuildConversationInput = {
 
 export interface ChatPlaneContract {
   buildConversation(input: ChatPlaneBuildConversationInput): ChatContract;
+  registerResolver(resolver: ChatPaneBindingResolver): () => void;
 }
 
 export function createChatPlaneContract(): ChatPlaneContract {
@@ -84,6 +92,9 @@ export function createChatPlaneContract(): ChatPlaneContract {
             : {}),
         },
       });
+    },
+    registerResolver(resolver) {
+      return registerChatPaneBindingResolver(resolver);
     },
   };
 }

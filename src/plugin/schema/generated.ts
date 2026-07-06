@@ -77,6 +77,7 @@ const SURFACE_FIELDS = [
   "slot",
   "chrome",
   "headerInset",
+  "headerRightControls",
   "presentation",
   "restorableParams",
   "listed",
@@ -188,6 +189,14 @@ const GATE_FIXES = {
   "surfaceNonMainHeaderInset": {
     "violation": "headerInset is only valid for main surfaces",
     "fix": "Remove \"headerInset\""
+  },
+  "surfaceHeaderRightControlsInvalid": {
+    "violation": "headerRightControls must be a boolean",
+    "fix": "Use true or false"
+  },
+  "surfaceNonMainHeaderRightControls": {
+    "violation": "HeaderRightControls are only valid for main surfaces",
+    "fix": "Remove \"headerRightControls\" or move the surface to slot \"main\""
   },
   "surfaceRegionClaimInvalid": {
     "fix": "Use \"regionClaim\": \"shared\" or \"exclusive\""
@@ -349,6 +358,7 @@ interface PluginSurfaceContributionBase {
   id: string;
   label: string;
   chrome: PluginChrome;
+  headerRightControls?: boolean;
   presentation?: SurfacePresentation;
   restorableParams?: readonly string[];
   listed?: boolean;
@@ -411,6 +421,7 @@ export interface RawPluginManifest {
         id: string;
         slot: PluginSlot;
         headerInset?: SurfaceHeaderInset;
+        headerRightControls?: boolean;
         presentation?: SurfacePresentation;
       }
     >;
@@ -662,6 +673,19 @@ export function validateRawPluginManifest(
       }
       if (slot !== "main" && headerInset !== undefined) {
         return fail(folder, locus, "surfaceNonMainHeaderInset");
+      }
+      if (
+        surface.headerRightControls !== undefined &&
+        typeof surface.headerRightControls !== "boolean"
+      ) {
+        return fail(
+          folder,
+          `${locus}.headerRightControls`,
+          "surfaceHeaderRightControlsInvalid",
+        );
+      }
+      if (slot !== "main" && surface.headerRightControls !== undefined) {
+        return fail(folder, locus, "surfaceNonMainHeaderRightControls");
       }
       if (!stringValue(surface.label)) {
         return fail(folder, locus, "surfaceLabelMissing");

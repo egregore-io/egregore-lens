@@ -3,6 +3,7 @@ import type {
   SurfaceAssociation,
   WindowBounds,
 } from "./panes";
+import type { ChatPaneBinding } from "./chatPaneBinding";
 import type { NavProvenance } from "../contracts/conformanceGate";
 
 // ---------------------------------------------------------------------------
@@ -83,6 +84,7 @@ export type SurfaceInstance = {
   regionClaim?: SurfaceRegionClaim;
   companionOf?: SurfaceCompanionOwner;
   sessionId?: string;
+  chatBinding?: ChatPaneBinding;
   associations?: SurfaceAssociation[];
   extensionId?: string;
   extensionSurfaceId?: string;
@@ -217,6 +219,7 @@ export type SurfaceOpenInput = {
   /** Bind this surface's lifetime to an owner in main. See SurfaceCompanionOwner. */
   companionOf?: SurfaceCompanionOwner;
   sessionId?: string;
+  chatBinding?: ChatPaneBinding;
   associations?: SurfaceAssociation[];
   extensionId?: string;
   extensionSurfaceId?: string;
@@ -271,6 +274,9 @@ export function surfaceOpenInputFromInstance(
       ? { companionOf: surface.companionOf }
       : {}),
     ...(surface.sessionId !== undefined ? { sessionId: surface.sessionId } : {}),
+    ...(surface.chatBinding !== undefined
+      ? { chatBinding: surface.chatBinding }
+      : {}),
     ...(surface.associations !== undefined
       ? { associations: surface.associations }
       : {}),

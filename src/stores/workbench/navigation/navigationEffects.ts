@@ -16,7 +16,7 @@ import type { AppPageId, MarketplaceSubViewRef, ViewRef } from "./viewRef";
 export type NavigationEffectDeps = {
   activateView(viewDefId: string, params: Record<string, string | number | boolean>): void;
   deactivateView(viewDefId: string): void;
-  focusMainChat(): void;
+  focusMainChat(sessionId?: string): void;
   loadSession(sessionId: string): Promise<void>;
   resolveExtensionSurfaceTitle?(extensionId: string, extensionSurfaceId: string): string | undefined;
   openExtensionSurface(entry: {
@@ -37,7 +37,7 @@ export function createNavigationEffects(deps: NavigationEffectDeps): NavigationE
       switch (ref.kind) {
         case "session":
           deps.closePane();
-          deps.focusMainChat();
+          deps.focusMainChat(ref.sessionId);
           void deps.loadSession(ref.sessionId).catch(() => {
             // Session deleted/corrupt: roll the history index back so
             // Back/Forward don't operate from a failed entry.

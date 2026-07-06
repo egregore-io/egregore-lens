@@ -10,12 +10,20 @@ import type {
   NexusStatus,
   NexusThread,
 } from "./model";
+import { memberIdentity } from "./model";
+
+export type NexusAvatar = {
+  kind: "identicon";
+  identity: string;
+  seed: string;
+};
 
 export type NexusSnapshot = {
   status: NexusStatus | null;
   threads: readonly NexusThread[];
   members: readonly NexusMember[];
   runtimes: readonly NexusRuntime[];
+  avatars: ReadonlyMap<string, NexusAvatar>;
   /** Load/refresh failures, keyed by read — surfaces render these LOUDLY. */
   errors: Readonly<Record<string, string>>;
   loading: boolean;
@@ -26,6 +34,7 @@ const EMPTY: NexusSnapshot = {
   threads: [],
   members: [],
   runtimes: [],
+  avatars: new Map(),
   errors: {},
   loading: false,
 };
@@ -83,6 +92,7 @@ export class NexusStore {
       status,
       threads: threads?.threads ?? this.snapshot.threads,
       members: members?.members ?? this.snapshot.members,
+      avatars: buildAvatars(members?.members ?? this.snapshot.members),
       errors,
     });
   }
@@ -139,4 +149,31 @@ export class NexusStore {
       return null;
     }
   }
+}
+
+function buildAvatars(members: readonly NexusMember[]): ReadonlyMap<string, NexusAvatar> {
+  const avatars = new Map<string, NexusAvatar>();
+  for (const member of members) {
+    const identity = memberIdentity(member);
+    avatars.set(identity, {
+      kind: "identicon",
+      identity,
+      seed: identity,
+    });
+  }
+  return avatars;
+}
+
+export function avatarForMember(
+  member: NexusMember,
+  avatars: ReadonlyMap<string, NexusAvatar>,
+): NexusAvatar {
+  const identity = memberIdentity(member);
+  return (
+    avatars.get(identity) ?? {
+      kind: "identicon",
+      identity,
+      seed: identity,
+    }
+  );
 }

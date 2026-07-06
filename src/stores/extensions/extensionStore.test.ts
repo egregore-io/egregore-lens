@@ -183,4 +183,45 @@ describe("buildExtensionSurfaceOpenInput — exclusive surfaces", () => {
     });
     expect(input).toBeNull();
   });
+
+  it("derives distinct extension surface ids from chatBinding", () => {
+    const ext = registerBundledExtension(
+      { ...baseMeta, id: "lens.store-test" },
+      (host) => {
+        host.surfaces.register({
+          id: "pane",
+          label: "Pane",
+          description: "Bound pane",
+          preferredChrome: "inspector",
+          preferredSlot: "right",
+          Render: () => null,
+        });
+      },
+      { source: "manifest" },
+    );
+    registered.push(ext);
+
+    const first = buildExtensionSurfaceOpenInputs({
+      extensionId: "lens.store-test",
+      surfaceId: "pane",
+      params: {},
+      chatBinding: {
+        resolverId: "lens.store-test.conversation",
+        target: { target: "one" },
+      },
+    })[0]!;
+    const second = buildExtensionSurfaceOpenInputs({
+      extensionId: "lens.store-test",
+      surfaceId: "pane",
+      params: {},
+      chatBinding: {
+        resolverId: "lens.store-test.conversation",
+        target: { target: "two" },
+      },
+    })[0]!;
+
+    expect(first.surfaceId).not.toBe(second.surfaceId);
+    expect(first.chatBinding?.target).toEqual({ target: "one" });
+    expect(second.chatBinding?.target).toEqual({ target: "two" });
+  });
 });

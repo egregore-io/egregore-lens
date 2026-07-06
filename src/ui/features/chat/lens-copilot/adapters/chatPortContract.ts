@@ -8,6 +8,7 @@ export function chatPortToContract(
     chatId: string;
     scope: ChatContract["core"]["identity"]["scope"];
     surfaceId?: string;
+    chatBinding?: ChatContract["core"]["identity"]["chatBinding"];
   },
 ): ChatContract {
   return buildChatContract({
@@ -15,6 +16,9 @@ export function chatPortToContract(
       identity: {
         chatId: options.chatId,
         scope: options.scope,
+        ...(options.chatBinding !== undefined
+          ? { chatBinding: options.chatBinding }
+          : {}),
         sessionId: chat.sessionId,
         surfaceId: options.surfaceId,
         projectId: chat.activeSessionMeta?.project_id ?? null,

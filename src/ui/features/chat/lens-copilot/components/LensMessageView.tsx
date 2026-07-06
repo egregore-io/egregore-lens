@@ -16,11 +16,17 @@ import type { ToolCallGroup } from "@/lib/types";
 import type { AssistantMarkdownComponents } from "@/ui/features/chat/rendering/xmlRenderers";
 import { chatRowsToRenderableTurns } from "../adapters/chatRowsToRenderableTurns";
 import type { LensChatViewModel } from "../adapters/chatContractAdapter";
-import { isNearBottom, shouldVirtualizeTurns } from "./messageViewLogic";
+import {
+  chatScrollThreadKey,
+  isNearBottom,
+  shouldVirtualizeTurns,
+} from "./messageViewLogic";
 import { surfaceUserActionError } from "@/stores/userActions";
 
 export type LensMessageViewProps = {
   viewModel: LensChatViewModel;
+  bottomOcclusionPx?: number;
+  topOcclusionPx?: number;
   assistantMarkdownComponents?: AssistantMarkdownComponents;
   assistantMarkdownTransform?: (content: string) => string;
 };
@@ -32,6 +38,8 @@ type RewindSnapshotStatus = "checking" | "available" | "unavailable";
 export function LensMessageView({
   assistantMarkdownComponents,
   assistantMarkdownTransform,
+  bottomOcclusionPx = 0,
+  topOcclusionPx = 0,
   viewModel,
 }: LensMessageViewProps) {
   const [scrollEl, setScrollEl] = useState<HTMLDivElement | null>(null);
@@ -68,11 +76,13 @@ export function LensMessageView({
     measureElement: (el) => el?.getBoundingClientRect().height ?? 0,
     getItemKey: (index) => turns[index]?.key ?? index,
   });
+  const virtualizerRef = useRef(virtualizer);
+  virtualizerRef.current = virtualizer;
 
   const scrollToBottom = useCallback(() => {
     if (!scrollEl || turns.length === 0) return;
     if (virtualize) {
-      virtualizer.scrollToIndex(turns.length - 1, { align: "end" });
+      virtualizerRef.current.scrollToIndex(turns.length - 1, { align: "end" });
     } else {
       scrollEl.scrollTop = scrollEl.scrollHeight;
     }
@@ -113,7 +123,10 @@ export function LensMessageView({
   // Land at the bottom when the THREAD identity changes (new session/chat), not
   // on every row-key change — two sessions can share a first-row shape, and
   // hydration can swap rows without changing the first key.
-  const threadKey = viewModel.sessionId ?? viewModel.chatId;
+  const threadKey = chatScrollThreadKey({
+    chatId: viewModel.chatId,
+    sessionId: viewModel.sessionId,
+  });
   useEffect(() => {
     let cancelled = false;
     if (!viewModel.canRewind || !viewModel.sessionId) {
@@ -167,15 +180,20 @@ export function LensMessageView({
   // stays true). A ResizeObserver on the single content wrapper is the growth
   // signal for both the flat and virtual paths (mirrors CopilotKit's total-size
   // growth detection). It scrolls only when the user was pinned before the growth.
+  useLayoutEffect(() => {
+    if (pinnedRef.current) scrollToBottom();
+  }, [bottomOcclusionPx, scrollToBottom, topOcclusionPx]);
+
   useEffect(() => {
     const content = contentRef.current;
-    if (!content) return;
+    if (!content && !scrollEl) return;
     const observer = new ResizeObserver(() => {
       if (pinnedRef.current) scrollToBottom();
     });
-    observer.observe(content);
+    if (content) observer.observe(content);
+    if (scrollEl) observer.observe(scrollEl);
     return () => observer.disconnect();
-  }, [scrollToBottom]);
+  }, [scrollEl, scrollToBottom]);
 
   const historyActionsDisabled = !viewModel.canRewind || viewModel.inFlight;
   const historyActionsDisabledReason = viewModel.inFlight

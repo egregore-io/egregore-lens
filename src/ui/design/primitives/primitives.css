@@ -495,6 +495,68 @@
     gap: var(--lens-space-2);
   }
 
+  /* --- Meter (base capacity gauge) --------------------------------------- */
+  .lens-meter {
+    flex: 1 1 auto;
+    height: 4px;
+    min-width: 36px;
+    border-radius: 999px;
+    background: var(--lens-surface-raised);
+    overflow: hidden;
+  }
+  .lens-meter > span {
+    display: block;
+    height: 100%;
+    border-radius: 999px;
+    background: var(--lens-text-primary);
+  }
+  .lens-meter[data-warn="true"] > span {
+    background: var(--lens-warning);
+  }
+
+  /* --- Disclosure (base fold) --------------------------------------------- */
+  .lens-disclosure > summary {
+    list-style: none;
+    display: flex;
+    align-items: center;
+    gap: var(--lens-space-2);
+    padding: var(--lens-space-2) var(--lens-space-3);
+    cursor: pointer;
+    color: var(--lens-text-primary);
+  }
+  .lens-disclosure > summary::-webkit-details-marker {
+    display: none;
+  }
+  .lens-disclosure > summary:hover {
+    background: color-mix(in srgb, var(--lens-text-primary) 3%, transparent);
+  }
+  .lens-disclosure-chev {
+    color: var(--lens-text-muted);
+    font-size: 0.65em;
+    transition: transform 0.15s;
+  }
+  .lens-disclosure[open] .lens-disclosure-chev {
+    transform: rotate(90deg);
+  }
+  .lens-disclosure-label {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .lens-disclosure-meta {
+    margin-left: auto;
+    font-family: var(--lens-font-code);
+    font-size: 0.78em;
+    color: var(--lens-text-muted);
+  }
+  .lens-disclosure-body {
+    display: flex;
+    flex-direction: column;
+    gap: var(--lens-space-2);
+    padding: var(--lens-space-2) var(--lens-space-3) var(--lens-space-3);
+  }
+
   @media (prefers-reduced-motion: reduce) {
     .lens-skeleton::after {
       animation: none;

@@ -36,6 +36,8 @@ export function LensChatView({
       <LensMessageView
         assistantMarkdownComponents={assistantMarkdownComponents}
         assistantMarkdownTransform={assistantMarkdownTransform}
+        bottomOcclusionPx={bottomOcclusionPx}
+        topOcclusionPx={topOcclusionPx}
         viewModel={viewModel}
       />
       <LensSuggestionView viewModel={viewModel} />

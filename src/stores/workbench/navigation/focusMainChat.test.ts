@@ -109,6 +109,11 @@ function surfaceKindsInMain(state: WorkbenchLayoutState): string[] {
   );
 }
 
+function activeMainSurface(state: WorkbenchLayoutState) {
+  const activeSurfaceId = state.regions.main.activeSurfaceId;
+  return activeSurfaceId ? state.surfaces[activeSurfaceId] : null;
+}
+
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
@@ -148,6 +153,17 @@ describe("focusMainChatForLayout page-eviction guard", () => {
     // Still only one chat — no duplication.
     expect(kindsAfter).toEqual(["chat"]);
     expect(leaves(layout.getState().regions.main.tree).length).toBe(1);
+  });
+
+  it("binds the main chat surface to the target session before session details load", () => {
+    const ids = createIdFactory();
+    const state = createDefaultLayout(ids);
+    const layout = makeRealLayoutPort(state);
+
+    focusMainChatForLayout(layout, "s-existing");
+
+    expect(activeMainSurface(layout.getState())?.kind).toBe("chat");
+    expect(activeMainSurface(layout.getState())?.sessionId).toBe("s-existing");
   });
 
   it("navigating to a session when main holds an exclusive page does NOT evict it (takeover lifecycle owns its own exit)", () => {

@@ -36,11 +36,20 @@ describe("registerOverlay / getOverlay", () => {
     expect(getOverlay("create-project")).toBe(ProjectComp);
   });
 
-  it("a later registration for the same kind overwrites the earlier one", () => {
+  it("allows idempotent registration of the same component for the same kind", () => {
+    const Comp1 = vi.fn((_props: OverlayRenderProps<"command-palette">) => null);
+    registerOverlay("command-palette", Comp1);
+    registerOverlay("command-palette", Comp1);
+    expect(getOverlay("command-palette")).toBe(Comp1);
+  });
+
+  it("rejects a different component for an already registered kind", () => {
     const Comp1 = vi.fn((_props: OverlayRenderProps<"command-palette">) => null);
     const Comp2 = vi.fn((_props: OverlayRenderProps<"command-palette">) => null);
     registerOverlay("command-palette", Comp1);
-    registerOverlay("command-palette", Comp2);
-    expect(getOverlay("command-palette")).toBe(Comp2);
+    expect(() => registerOverlay("command-palette", Comp2)).toThrow(
+      /\[overlay-gate\].*"command-palette".*different component/s,
+    );
+    expect(getOverlay("command-palette")).toBe(Comp1);
   });
 });

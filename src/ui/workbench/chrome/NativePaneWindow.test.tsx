@@ -23,6 +23,7 @@ import { WorkbenchEngineProvider } from "@/stores/workbench/engine";
 import { WindowStoreProvider } from "@/stores/workbench/windows";
 import { SessionStoreProvider } from "@/stores/session/sessions";
 import { registerPaneContribution } from "@/ui/workbench/protocol";
+import type { PaneContributionRenderProps } from "@/ui/workbench/protocol";
 import { useNavigation } from "@/stores/workbench/navigation/NavigationProvider";
 import { useLayoutPort } from "@/stores/workbench/layout";
 import { useSettings } from "@/stores/workbench/appChrome";
@@ -41,13 +42,20 @@ vi.mock("@/lib/interactionLog", () => ({
   logInteraction: logInteractionMock,
 }));
 
-function ProviderProbe() {
+function ProviderProbe(props: PaneContributionRenderProps) {
   // All three live ONLY in the WorkbenchShell stack that NativePaneWindow now
   // mounts; any missing provider throws here.
   useNavigation();
   useLayoutPort();
   useSettings();
-  return <div data-testid="probe-rendered">ok</div>;
+  return (
+    <div
+      data-chat-binding={props.pane.chatBinding?.resolverId ?? "missing"}
+      data-testid="probe-rendered"
+    >
+      ok
+    </div>
+  );
 }
 
 registerPaneContribution({
@@ -100,6 +108,29 @@ describe("NativePaneWindow isolated provider stack", () => {
     expect(document.querySelector(".lens-shell-pane-titlebar")).not.toBeNull();
     // ... and the probe surface mounted (all three providers were present).
     expect(screen.getByTestId("probe-rendered")).toBeTruthy();
+  });
+
+  it("preserves chatBinding in a detached pane window", () => {
+    window.history.replaceState(
+      {},
+      "",
+      "/?window=pane&pane=test-detached-probe&title=Bound&chatBinding=" +
+        encodeURIComponent(
+          JSON.stringify({
+            resolverId: "lens.example.conversation",
+            target: { target: "side" },
+          }),
+        ),
+    );
+
+    render(
+      <PaneAppProviders>
+        <NativePaneWindow />
+      </PaneAppProviders>,
+    );
+
+    expect(screen.getByTestId("probe-rendered").getAttribute("data-chat-binding"))
+      .toBe("lens.example.conversation");
   });
 
   it("surfaces rejected native pane window commands", async () => {

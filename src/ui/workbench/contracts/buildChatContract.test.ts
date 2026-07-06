@@ -9,6 +9,9 @@ function chatSurface(partial: Partial<SurfaceInstance> = {}): SurfaceInstance {
     title: partial.title ?? "Chat",
     closePolicy: partial.closePolicy ?? "close-leaf",
     regionAffinity: partial.regionAffinity ?? "main",
+    ...(partial.chatBinding !== undefined
+      ? { chatBinding: partial.chatBinding }
+      : {}),
     ...(partial.sessionId !== undefined ? { sessionId: partial.sessionId } : {}),
   };
 }
@@ -33,5 +36,24 @@ describe("chat contract builder", () => {
     const chat = buildChatContractForSurface(chatSurface(), "floating");
 
     expect(chat.core.identity.scope).toBe("floating");
+  });
+
+  it("includes chatBinding in chat identity without inventing a session id", () => {
+    const chat = buildChatContractForSurface(
+      chatSurface({
+        id: "surface-bound",
+        regionAffinity: "right",
+        chatBinding: {
+          resolverId: "egregore.session",
+          target: { sessionId: "s_side" },
+        },
+      }),
+    );
+
+    expect(chat.core.identity.chatBinding).toEqual({
+      resolverId: "egregore.session",
+      target: { sessionId: "s_side" },
+    });
+    expect(chat.core.identity.sessionId).toBeNull();
   });
 });

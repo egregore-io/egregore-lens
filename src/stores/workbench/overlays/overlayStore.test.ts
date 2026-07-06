@@ -8,9 +8,21 @@ import {
   __resetOverlaysForTest,
   __getStackForTest,
 } from "./overlayStore";
+import {
+  registerOverlay,
+  __resetOverlayRegistryForTest,
+} from "@/ui/workbench/overlays/overlayRegistry";
+
+function DummyOverlay() {
+  return null;
+}
 
 beforeEach(() => {
   __resetOverlaysForTest();
+  __resetOverlayRegistryForTest();
+  registerOverlay("command-palette", DummyOverlay);
+  registerOverlay("create-project", DummyOverlay);
+  registerOverlay("session-search", DummyOverlay);
 });
 
 describe("openOverlay", () => {
@@ -28,20 +40,6 @@ describe("openOverlay", () => {
     const id2 = openOverlay({ kind: "command-palette" });
     expect(id1).toBe(id2);
     expect(__getStackForTest()).toHaveLength(1);
-  });
-
-  it("de-duplicates session-details by sessionId", () => {
-    const id1 = openOverlay({ kind: "session-details", sessionId: "s-1" });
-    const id2 = openOverlay({ kind: "session-details", sessionId: "s-1" });
-    expect(id1).toBe(id2);
-    expect(__getStackForTest()).toHaveLength(1);
-  });
-
-  it("allows two session-details with different sessionIds", () => {
-    const id1 = openOverlay({ kind: "session-details", sessionId: "s-1" });
-    const id2 = openOverlay({ kind: "session-details", sessionId: "s-2" });
-    expect(id1).not.toBe(id2);
-    expect(__getStackForTest()).toHaveLength(2);
   });
 
   it("stack order is append — most-recent last", () => {
@@ -69,10 +67,9 @@ describe("closeOverlay", () => {
 
 describe("closeOverlayKind", () => {
   it("removes all instances of the given kind", () => {
-    openOverlay({ kind: "session-details", sessionId: "s-1" });
-    openOverlay({ kind: "session-details", sessionId: "s-2" });
+    openOverlay({ kind: "create-project" });
     openOverlay({ kind: "command-palette" });
-    closeOverlayKind("session-details");
+    closeOverlayKind("create-project");
     const stack = __getStackForTest();
     expect(stack).toHaveLength(1);
     expect(stack[0]!.ref.kind).toBe("command-palette");

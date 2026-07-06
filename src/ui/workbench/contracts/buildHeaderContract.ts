@@ -57,7 +57,6 @@ export function buildHeaderContract({
   const appPage = isAppPaneContributionId(mainContribution?.id)
     ? { page: mainContribution.id }
     : null;
-  const sideIsMaximized = layout.maximized?.regionId === "right";
   const rightSurfaces = surfaceIdsInTree(layout.regions.right.tree)
     .map((surfaceId) => layout.surfaces[surfaceId])
     .filter((surface): surface is SurfaceInstance => Boolean(surface));
@@ -67,7 +66,7 @@ export function buildHeaderContract({
 
   return {
     appPage,
-    branch: appPage ? "app-page" : sideIsMaximized ? "rail-only" : "workbench",
+    branch: appPage ? "app-page" : "workbench",
     hidden: { conversationChrome: layout.maximized != null },
     rightZone: {
       house: devLaneLabel.trim() ? ["spacer", "dev-lane"] : ["spacer"],

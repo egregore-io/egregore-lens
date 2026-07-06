@@ -10,16 +10,23 @@ import {
 } from "./channelMessage";
 import { makeChannelIntroTurn, NEXUS_CHANNEL_INTRO_KIND } from "./channelIntro";
 import { makeNexusSignalTurn, NEXUS_SIGNAL_KIND } from "./signalTile";
-import { makeAgentBriefSurface, makeConversation, makeSideChat } from "./components/Conversation";
+import {
+  makeAgentBriefSurface,
+  makeConversation,
+  makeConversationHeaderRightControls,
+  makeSideChat,
+} from "./components/Conversation";
+import { makeArchivedThreadsPage } from "./components/ArchivedThreadsPage";
 import { makeDashboard } from "./components/Dashboard";
 import { makeNexusPane } from "./components/NexusPane";
 import { makeRailSection } from "./components/RailSection";
-import { NexusUi } from "./runtime";
+import { conversationTitle, NexusUi } from "./runtime";
 
 let unregisterChannelMessage: (() => void) | null = null;
 let unregisterChannelIntro: (() => void) | null = null;
 let unregisterSignalTile: (() => void) | null = null;
 let unlistenOpenLane: (() => void) | null = null;
+let unregisterConversationResolver: (() => void) | null = null;
 
 const plugin: LensPlugin = {
   activate(ctx) {
@@ -34,6 +41,27 @@ const plugin: LensPlugin = {
       ChannelMessageTurn,
     );
     const ui = new NexusUi(ctx);
+    unregisterConversationResolver?.();
+    unregisterConversationResolver = ctx.chatPlane.registerResolver({
+      id: "lens.nexus.conversation",
+      resolve(binding) {
+        const mode = binding.target.mode;
+        const target = binding.target.target;
+        if (
+          (mode !== "thread" && mode !== "session" && mode !== "dm") ||
+          typeof target !== "string" ||
+          !target
+        ) {
+          return null;
+        }
+        return {
+          binding,
+          chatId: `nexus:${mode}:${target}`,
+          sessionId: mode === "session" ? ui.sessionForAgent(target) : null,
+          title: conversationTitle(mode, target),
+        };
+      },
+    });
     unregisterChannelIntro?.();
     unregisterChannelIntro = registerChatRowRenderer(
       NEXUS_CHANNEL_INTRO_KIND,
@@ -87,7 +115,10 @@ const plugin: LensPlugin = {
       window.removeEventListener("lens:session-inspect", onSessionInspect);
     };
     ctx.surfaces.bind("nexus", makeDashboard(ui));
-    ctx.surfaces.bind("nexus-conversation", makeConversation(ui));
+    ctx.surfaces.bind("nexus-archived-threads", makeArchivedThreadsPage(ui));
+    ctx.surfaces.bind("nexus-conversation", makeConversation(ui), {
+      HeaderRightControls: makeConversationHeaderRightControls(ui),
+    });
     ctx.surfaces.bind("nexus-side-chat", makeSideChat(ui));
     ctx.surfaces.bind("nexus-agent-brief", makeAgentBriefSurface(ui));
     ctx.surfaces.bind("nexus-pane", makeNexusPane(ui));
@@ -101,6 +132,8 @@ const plugin: LensPlugin = {
     unregisterChannelIntro = null;
     unregisterSignalTile?.();
     unregisterSignalTile = null;
+    unregisterConversationResolver?.();
+    unregisterConversationResolver = null;
     unlistenOpenLane?.();
     unlistenOpenLane = null;
   },

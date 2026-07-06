@@ -3,8 +3,9 @@
 // kept at window.__lensInteractions, and dev Electron/Tauri runs batch them into the Logs domain's
 // lens-interactions source so they can be filtered beside runtime logs.
 //
-// Gated on the shared dev-logging switch plus VITE_LENS_INTERACTION_LOGS: prod folds
-// `import.meta.env.DEV` to false, and dev performance runs can set
+// Gated on the shared dev-logging switch plus VITE_LENS_INTERACTION_LOGS: prod
+// folds `import.meta.env.DEV` to false unless a prealpha build sets
+// VITE_LENS_PRESERVE_LOGGING, and dev performance runs can set
 // VITE_LENS_INTERACTION_LOGS=off/false/0 to avoid installing listeners at all.
 
 import { loggingEnabled } from "./devLogging";

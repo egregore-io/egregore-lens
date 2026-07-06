@@ -29,10 +29,19 @@ test("logInteraction records to the rolling history; recentInteractions reads it
 
 test("interaction logging env gate can disable dev listeners for performance tests", () => {
   assert.equal(interactionLoggingBuildEnabled({ DEV: false }), false);
+  assert.equal(interactionLoggingBuildEnabled({ DEV: false, VITE_LENS_PRESERVE_LOGGING: "1" }), true);
   assert.equal(interactionLoggingBuildEnabled({ DEV: true }), true);
   assert.equal(interactionLoggingBuildEnabled({ DEV: true, VITE_LENS_INTERACTION_LOGS: "" }), true);
   assert.equal(interactionLoggingBuildEnabled({ DEV: true, VITE_LENS_INTERACTION_LOGS: "0" }), false);
   assert.equal(interactionLoggingBuildEnabled({ DEV: true, VITE_LENS_INTERACTION_LOGS: "false" }), false);
   assert.equal(interactionLoggingBuildEnabled({ DEV: true, VITE_LENS_INTERACTION_LOGS: "off" }), false);
   assert.equal(interactionLoggingBuildEnabled({ DEV: true, VITE_LENS_DEV_LOGS: "off" }), false);
+  assert.equal(
+    interactionLoggingBuildEnabled({
+      DEV: false,
+      VITE_LENS_PRESERVE_LOGGING: "1",
+      VITE_LENS_DEV_LOGS: "off",
+    }),
+    false,
+  );
 });

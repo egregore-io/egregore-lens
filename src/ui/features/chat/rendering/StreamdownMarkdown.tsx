@@ -1,6 +1,10 @@
 import { type ComponentProps } from "react";
 import { Streamdown } from "streamdown";
 import { ChatCodeBlock } from "./ChatCodeBlock";
+import {
+  linkifyBareLocalFilePaths,
+  MarkdownPathLink,
+} from "./MarkdownPathLink";
 
 export type AssistantMarkdownComponents =
   ComponentProps<typeof Streamdown>["components"];
@@ -12,6 +16,7 @@ export type StreamdownMarkdownProps = {
 };
 
 const DEFAULT_MD_COMPONENTS: AssistantMarkdownComponents = {
+  a: MarkdownPathLink,
   code: ChatCodeBlock,
   inlineCode({ children, className, node, ...props }) {
     void node;
@@ -36,13 +41,14 @@ export default function StreamdownMarkdown({
   content,
   plugins,
 }: StreamdownMarkdownProps) {
+  const markdownContent = linkifyBareLocalFilePaths(content);
   return (
     <Streamdown
       components={{ ...DEFAULT_MD_COMPONENTS, ...components }}
       controls={false}
       plugins={plugins}
     >
-      {content}
+      {markdownContent}
     </Streamdown>
   );
 }

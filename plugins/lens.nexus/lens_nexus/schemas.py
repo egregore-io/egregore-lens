@@ -72,6 +72,7 @@ class NexusMember(_Camel):
     # Live gateway (re-pinned 2026-07-03) has no agentId on member rows;
     # derived from sessionId when absent. kind/tier are new live fields.
     agent_id: str | None = Field(default=None, alias="agentId")
+    identity: str | None = None
     kind: str | None = None
     tier: str | None = None
     name: str
@@ -152,6 +153,10 @@ class NexusCompactArgs(_Camel):
     name: str
 
 
+class NexusAgentLifecycleArgs(_Camel):
+    name: str
+
+
 class NexusOkResult(_Camel):
     ok: bool = True
 
@@ -215,6 +220,15 @@ class NexusCreateThreadArgs(_Camel):
 class NexusRenameThreadArgs(_Camel):
     name: str
     new_name: str = Field(alias="newName")
+
+
+class NexusDeleteThreadArgs(_Camel):
+    name: str
+
+
+class NexusThreadMemberArgs(_Camel):
+    name: str
+    member: str
 
 
 class NexusThreadMetadataArgs(_Camel):

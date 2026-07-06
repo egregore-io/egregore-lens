@@ -17,11 +17,20 @@
         ]
       },
       {
+        "id": "nexus-archived-threads",
+        "label": "Archived threads",
+        "slot": "main",
+        "chrome": "main",
+        "headerInset": "offset",
+        "listed": false
+      },
+      {
         "id": "nexus-conversation",
         "label": "Nexus",
         "slot": "main",
         "chrome": "main",
         "headerInset": "under",
+        "headerRightControls": true,
         "presentation": "chat",
         "listed": false,
         "restorableParams": [

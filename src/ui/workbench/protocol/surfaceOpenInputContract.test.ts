@@ -36,6 +36,7 @@ describe("SurfaceOpenInput contract", () => {
     const policy: Record<keyof SurfaceOpenInput, unknown> =
       OPEN_INPUT_FIELD_POLICY;
     expect(policy.headerInset).toMatchObject({ class: "registered-carried" });
+    expect(policy.chatBinding).toMatchObject({ class: "per-open" });
     expect(policy.regionClaim).toMatchObject({ class: "registered-carried" });
     expect(policy.companionOf).toMatchObject({ class: "registered-carried" });
     expect(policy.detachable).toMatchObject({ class: "registered-carried" });

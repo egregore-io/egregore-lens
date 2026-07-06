@@ -5,8 +5,7 @@
 export type OverlayRef =
   | { kind: "command-palette" }
   | { kind: "session-search" }
-  | { kind: "create-project" }
-  | { kind: "session-details"; sessionId: string };
+  | { kind: "create-project" };
 
 export type OverlayBand = "floating" | "modal";
 
@@ -15,7 +14,6 @@ export function overlayBand(ref: OverlayRef): OverlayBand {
     case "command-palette":
     case "session-search":
     case "create-project":
-    case "session-details":
       return "modal";
   }
 }
@@ -30,7 +28,5 @@ export function overlayRefKey(ref: OverlayRef): string {
       return "session-search";
     case "create-project":
       return "create-project";
-    case "session-details":
-      return `session-details:${ref.sessionId}`;
   }
 }

@@ -1,0 +1,69 @@
+# Chat Pane Binding Contract — standard-contract spec
+
+Status: SPEC IN PROGRESS (2026-07-06)
+Tracker row: C13 in /home/developer/Projects/egregore-lens/docs/contracts/00-index.md
+Origin: side-chat panes mirrored the active chat because pane identity was inferred from ambient session state or mutable params instead of an explicit chat target.
+> Hub: [00-index.md](./00-index.md)
+
+## 0. Decision — what owns this seam
+
+Chat pane identity is resolver-owned. A workbench pane may render chat without being an Egregore runtime session. `sessionId` is one possible resolved backing, not the identity of every chat pane.
+
+Core owns the carrier and resolver registry:
+
+```ts
+type ChatPaneBinding = {
+  resolverId: string;
+  target: Record<string, unknown>;
+};
+```
+
+Resolvers own target meaning. Core may route by `resolverId`, compare bindings by generic stable serialization, and ask the registered resolver for resolved backing. Core must not branch on plugin target fields.
+
+`target` is durable carrier data. It must be a plain, acyclic object whose property values are JSON-compatible: strings, finite numbers, booleans, null, arrays, and plain objects only. Functions, symbols, class instances, Dates, Maps, Sets, cyclic graphs, `undefined`, and values that would be dropped or changed by JSON serialization are invalid. Core validates this shape generically, before dedupe, hashing, persistence, or native-boundary serialization, and rejects invalid bindings fail-closed.
+
+## 1. Resolver id law
+
+- Built-in Egregore resolvers use `egregore.*`, including `egregore.session` and `egregore.agent`.
+- Plugin resolvers use their plugin namespace, such as `lens.nexus.conversation`.
+- A resolver id is globally unique.
+- Registering a duplicate resolver id fails loud.
+- Unknown resolver ids and registered resolvers that cannot resolve a binding leave the pane mounted but unresolved; neither falls back to the active global session.
+
+## 2. Surface and pane carrier law
+
+`chatBinding` is structural identity and may be carried by:
+
+- `SurfaceOpenInput`
+- `SurfaceInstance`
+- `WorkbenchPane`
+- plugin `SurfaceRenderProps`
+- `ChatContract.core.identity`
+
+When `chatBinding` is present, workbench dedupe and derived surface ids use it. When absent, core must not infer identity from `activeSession`. The singleton primary chat path, meaning the root main chat, is the only unbound native chat exception and may remain unbound and sessionless. Other native chat panes without `chatBinding` are independent drafts unless `sessionId` is explicitly present.
+
+## 3. Plugin law
+
+Core never names a plugin resolver target shape. A plugin may register a resolver through `ctx.chatPlane`, may open one of its declared surfaces with a `chatBinding`, and may read that binding from render props. The plugin remains responsible for mapping the target to its own data reads and submit handler.
+
+## 4. Invariants
+
+I1. `SurfaceOpenInput.chatBinding` is classified by the C8 open-input policy before shipping.
+
+I2. `SurfaceInstance.chatBinding` is classified by the C1 rehydration schema before shipping.
+
+I3. `surfaceOpenInputFromInstance` preserves `chatBinding`.
+
+I4. `surfaceToPane` and plugin lazy surface props preserve `chatBinding`.
+
+I5. `openSurface` focuses an existing surface only when the existing surface has the same binding. Same extension surface id with a different binding opens a distinct pane.
+
+I6. Invalid or non-durable `chatBinding.target` values are rejected before persistence, dedupe, hashing, or native-boundary serialization.
+
+I7. Unknown resolver ids and unresolved backing from registered resolvers never become `sessionId: activeSession`, including registered resolvers that return null or no backing.
+
+I8. Nexus side chat opens use `chatBinding` and do not retarget an existing mounted pane by global browser events.
+
+## 5. Out of scope
+
+This contract does not define Nexus thread target fields, auxiliary lane target fields, archived chat policy, or PACT transcript storage. Those remain owned by their provider or runtime contracts.

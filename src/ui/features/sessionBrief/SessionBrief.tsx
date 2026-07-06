@@ -18,6 +18,8 @@ import type {
   SessionBriefContract,
   SessionBriefDetailCard,
   SessionBriefDetailRow,
+  SessionBriefMemberRow,
+  SessionBriefStorageRow,
   SessionBriefScaffold,
   SessionBriefSection,
   SessionBriefTaskRow,
@@ -51,6 +53,10 @@ export function SessionBrief({
   const liveTaskCount =
     contract.tasks.subagents.filter((task) => task.live).length +
     contract.tasks.background.filter((task) => task.live).length;
+  const tabTwoLabel = contract.members ? "Members" : "Tasks";
+  const tabTwoCount = contract.members
+    ? contract.members.rows.length
+    : liveTaskCount;
   const tabItems = [
     {
       id: "drilldown",
@@ -58,7 +64,7 @@ export function SessionBrief({
         <TabLabel label="Drill down" count={contract.drilldown.latest.length} />
       ),
     },
-    { id: "tasks", label: <TabLabel label="Tasks" count={liveTaskCount} /> },
+    { id: "tasks", label: <TabLabel label={tabTwoLabel} count={tabTwoCount} /> },
     { id: "session", label: <TabLabel label="Session" /> },
     { id: "details", label: <TabLabel label="Details" /> },
   ];
@@ -92,6 +98,8 @@ export function SessionBrief({
         />
         {tab === "drilldown" ? (
           <DrilldownTab drilldown={contract.drilldown} />
+        ) : tab === "tasks" && contract.members ? (
+          <MembersTab members={contract.members} />
         ) : tab === "tasks" ? (
           <TasksTab tasks={contract.tasks} />
         ) : tab === "session" ? (
@@ -202,6 +210,42 @@ function ContextStrip({ context }: { context: SessionBriefContract["context"] })
   const [compactState, setCompactState] = useState<"idle" | "busy" | "done">(
     "idle",
   );
+  if (context.kind === "traffic") {
+    const maxBar = Math.max(1, ...context.bars);
+    return (
+      <div className="lens-brief-ctxbar" data-kind="traffic">
+        <span className="lens-brief-k">{context.label}</span>
+        <div className="lens-brief-traffic-spark" aria-hidden="true">
+          {context.bars.map((value, index) => (
+            <i
+              key={`${index}-${value}`}
+              data-hot={index >= context.bars.length - 2 ? "true" : "false"}
+              style={{
+                height: `${Math.max(
+                  12,
+                  Math.round((Math.max(0, value) / maxBar) * 100),
+                )}%`,
+              }}
+            />
+          ))}
+        </div>
+        <span className="lens-brief-nums">{context.countLabel}</span>
+        {context.unreadLabel ? (
+          <span className="lens-brief-unread-pill">{context.unreadLabel}</span>
+        ) : null}
+        {context.markRead ? (
+          <Button
+            variant="outline"
+            size="xs"
+            className="lens-brief-ctxbar-btn"
+            onClick={() => void context.markRead?.()}
+          >
+            Mark read
+          </Button>
+        ) : null}
+      </div>
+    );
+  }
   const reported = context.used != null && context.max != null && context.max > 0;
   // A lane can report live usage without knowing the model's window (egregore
   // meta records last_total_tokens but no context_window yet) — show the real
@@ -454,6 +498,54 @@ function TasksTab({ tasks }: { tasks: SessionBriefContract["tasks"] }) {
         <TaskFold label="Subagents" rows={tasks.subagents} />
         <TaskFold label="Background tasks" rows={tasks.background} />
       </div>
+    </div>
+  );
+}
+
+function MembersTab({
+  members,
+}: {
+  members: NonNullable<SessionBriefContract["members"]>;
+}) {
+  return (
+    <div className="lens-brief-panel">
+      <div className="lens-brief-roster">
+        {members.rows.length === 0 ? (
+          <EmptyState className="lens-brief-empty" body="No members reported." />
+        ) : (
+          members.rows.map((member) => (
+            <MemberRow key={member.id} member={member} />
+          ))
+        )}
+        {members.add ? (
+          <div className="lens-brief-addrow">
+            <ActionButton action={members.add} />
+          </div>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+function MemberRow({ member }: { member: SessionBriefMemberRow }) {
+  return (
+    <div className="lens-brief-member" data-presence={member.presence}>
+      <SessionBriefAvatar avatar={{ kind: "identicon", seed: member.avatarSeed }} />
+      <div className="lens-brief-member-main">
+        <div className="lens-brief-member-top">
+          <b>{member.name}</b>
+          {member.handle ? <code>{member.handle}</code> : null}
+          {member.role ? <span>{member.role}</span> : null}
+        </div>
+        {member.detail ? (
+          <div className="lens-brief-member-detail">{member.detail}</div>
+        ) : null}
+      </div>
+      {member.openBrief ? (
+        <Button variant="outline" size="xs" onClick={member.openBrief}>
+          Brief
+        </Button>
+      ) : null}
     </div>
   );
 }
@@ -825,12 +917,31 @@ function DetailCardView({ card }: { card: SessionBriefDetailCard }) {
       <div className="lens-brief-profile-body">
         <KrowRows rows={card.rows} />
       </div>
-      {card.actions?.length ? (
+      {card.storage?.map((row) => (
+        <DetailStorageRow key={row.label} row={row} />
+      ))}
+      {!card.storage?.length && card.actions?.length ? (
         <div className="lens-brief-storage">
           {card.actions.map((action) => (
             <ActionButton key={action.label} action={action} />
           ))}
         </div>
+      ) : null}
+    </div>
+  );
+}
+
+function DetailStorageRow({ row }: { row: SessionBriefStorageRow }) {
+  return (
+    <div className="lens-brief-storage">
+      <span className="lens-brief-k">{row.label}</span>
+      <Value value={row.value} mono={row.mono} />
+      {row.actions?.length ? (
+        <span className="lens-brief-storage-actions">
+          {row.actions.map((action) => (
+            <ActionButton key={action.label} action={action} />
+          ))}
+        </span>
       ) : null}
     </div>
   );
@@ -872,6 +983,17 @@ function SessionBriefAvatar({
 }: {
   avatar: SessionBriefContract["hero"]["avatar"];
 }) {
+  if (avatar.kind === "custom") {
+    return (
+      <span
+        className="lens-brief-avatar"
+        data-kind="custom"
+        data-avatar-key={avatar.key}
+      >
+        {avatar.node}
+      </span>
+    );
+  }
   if (avatar.kind === "profile-glyph") {
     return (
       <span className="lens-brief-avatar" data-kind="profile-glyph">

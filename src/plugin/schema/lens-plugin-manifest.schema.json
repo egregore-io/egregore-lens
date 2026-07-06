@@ -118,6 +118,7 @@
         "slot": { "$ref": "#/$defs/slot" },
         "chrome": { "$ref": "#/$defs/chrome" },
         "headerInset": { "$ref": "#/$defs/headerInset" },
+        "headerRightControls": { "type": "boolean" },
         "presentation": { "$ref": "#/$defs/surfacePresentation" },
         "restorableParams": {
           "type": "array",

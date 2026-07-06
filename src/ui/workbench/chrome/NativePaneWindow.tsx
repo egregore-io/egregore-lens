@@ -1,6 +1,7 @@
 import { Minus, Square, X } from "lucide-react";
 import { useEffect, useRef, type ReactNode } from "react";
 import { useLensRuntime } from "@/runtime";
+import { PluginNavBridge } from "@/plugin/registerManifestPlugins";
 import { useChatPort } from "@/stores/session/sessions";
 import { IconButton } from "@/ui/design/primitives";
 import {
@@ -11,6 +12,8 @@ import {
   createPaneInputForContribution,
   defaultPaneIdForContribution,
   getPaneContribution,
+  isChatPaneBinding,
+  type ChatPaneBinding,
   type SurfaceAssociation,
   type SurfaceInstance,
   type WorkbenchPane,
@@ -29,6 +32,7 @@ export function NativePaneWindow() {
   const title =
     search.get("title") || getPaneContribution(paneId)?.title || "Lens";
   const sessionId = search.get("session") || undefined;
+  const chatBinding = parseNativePaneChatBinding(search.get("chatBinding"));
 
   // Adopt the threaded session as THIS window's active session. Scaffold-backed
   // surfaces (explorer / shell / notes) resolve their data by the window's
@@ -46,6 +50,7 @@ export function NativePaneWindow() {
     paneId,
     title,
     sessionId,
+    chatBinding,
     parseNativePaneParams(search.get("params")),
     parseNativePaneAssociations(search.get("assoc")),
   );
@@ -97,7 +102,10 @@ export function NativePaneWindow() {
     <LayoutStoreProvider ephemeral>
       <LayoutMaxProvider ephemeral>
         <SettingsProvider>
-          <NavigationProvider>{shell}</NavigationProvider>
+          <NavigationProvider>
+            <PluginNavBridge />
+            {shell}
+          </NavigationProvider>
         </SettingsProvider>
       </LayoutMaxProvider>
     </LayoutStoreProvider>
@@ -158,6 +166,7 @@ function createNativePane(
   paneId: string,
   title: string,
   sessionId: string | undefined,
+  chatBinding: ChatPaneBinding | undefined,
   urlParams: Record<string, unknown> | undefined,
   urlAssociations: readonly SurfaceAssociation[] | undefined,
 ): WorkbenchPane {
@@ -175,6 +184,7 @@ function createNativePane(
       slot: "right",
       title,
       ...(sessionId !== undefined ? { sessionId } : {}),
+      ...(chatBinding !== undefined ? { chatBinding } : {}),
       ...(urlAssociations !== undefined
         ? { associations: [...urlAssociations] }
         : {}),
@@ -199,8 +209,21 @@ function createNativePane(
     slot: input?.slot ?? "right",
     title,
     ...(sessionId !== undefined ? { sessionId } : {}),
+    ...(chatBinding !== undefined ? { chatBinding } : {}),
     ...(associations !== undefined ? { associations: [...associations] } : {}),
   };
+}
+
+function parseNativePaneChatBinding(
+  raw: string | null,
+): ChatPaneBinding | undefined {
+  if (!raw) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return isChatPaneBinding(parsed) ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** Decode the surface params threaded through the window URL (`&params=<json>`). */
@@ -247,6 +270,7 @@ function createNativeSurface(
     closePolicy: pane.closable === false ? "locked" : "close-leaf",
     regionAffinity: pane.slot,
     ...(pane.sessionId !== undefined ? { sessionId: pane.sessionId } : {}),
+    ...(pane.chatBinding !== undefined ? { chatBinding: pane.chatBinding } : {}),
     ...(pane.associations !== undefined ? { associations: pane.associations } : {}),
     ...(pane.extensionId !== undefined ? { extensionId: pane.extensionId } : {}),
     ...(pane.extensionSurfaceId !== undefined

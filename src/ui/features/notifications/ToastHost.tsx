@@ -9,9 +9,25 @@ import {
   ToastDismiss,
   ToastViewport,
 } from "@/ui/design/patterns";
+import { useEffect } from "react";
+import { assertOverlayHostSingleton } from "@/ui/workbench/contracts/conformanceGate";
+
+// L7 I1 — single-mount counter for ToastHost (parallel authority to OverlayHost).
+let toastHostMountCount = 0;
 
 export function ToastHost() {
   const toasts = useToasts();
+
+  // L7 I1 — fail loud if a second ToastHost is mounted. ToastHost is the single
+  // mount for the toast lane; a second would render a parallel viewport.
+  useEffect(() => {
+    toastHostMountCount += 1;
+    assertOverlayHostSingleton("ToastHost", toastHostMountCount > 1);
+    return () => {
+      toastHostMountCount -= 1;
+    };
+  }, []);
+
   if (toasts.length === 0) return null;
   return (
     <ToastViewport>

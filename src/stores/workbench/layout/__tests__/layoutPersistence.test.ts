@@ -109,6 +109,7 @@ test("surface rehydration schema classifies every SurfaceInstance field", () => 
     Object.keys(SURFACE_REHYDRATION_SCHEMA.fields).sort(),
     [
       "associations",
+      "chatBinding",
       "closePolicy",
       "companionOf",
       "detachable",
@@ -141,6 +142,38 @@ test("surface rehydration schema classifies every SurfaceInstance field", () => 
     "right-default-split-tabs",
     "bottom-shell-only-dock-close",
   ]);
+});
+
+test("deserialize preserves chat pane binding on structural surfaces", () => {
+  const ids = createIdFactory();
+  const opened = openSurface(
+    createDefaultLayout(ids),
+    {
+      kind: "extension",
+      extensionId: "lens.example",
+      extensionSurfaceId: "conversation",
+      surfaceId: "extension:lens.example:conversation:right:chat-abc",
+      title: "Side chat",
+      regionAffinity: "right",
+      chatBinding: {
+        resolverId: "lens.example.conversation",
+        target: { mode: "thread", target: "ops" },
+      },
+    },
+    ids,
+  ).state;
+
+  const restored = deserializeLayout(serializeLayout(opened));
+
+  assert.ok(restored);
+  assert.deepEqual(
+    restored.surfaces["extension:lens.example:conversation:right:chat-abc"]
+      ?.chatBinding,
+    {
+      resolverId: "lens.example.conversation",
+      target: { mode: "thread", target: "ops" },
+    },
+  );
 });
 
 test("deserialize normalizes the old default right split into tabs", () => {

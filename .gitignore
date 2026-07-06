@@ -9,6 +9,7 @@ lerna-debug.log*
 
 node_modules
 dist
+dist-electron/
 !vendor/pretext/dist/
 !vendor/pretext/dist/**
 dist-ssr

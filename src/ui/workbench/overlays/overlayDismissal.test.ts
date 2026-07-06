@@ -45,22 +45,34 @@ describe("overlayRegistry dismissal config", () => {
   });
 
   it("registerOverlay stores dismissal.backdrop=true and retrieves it", () => {
-    const FakeComp = vi.fn((_: OverlayRenderProps<"session-details">) => null);
+    const FakeComp = vi.fn((_: OverlayRenderProps<"session-search">) => null);
     registerOverlay(
-      "session-details",
+      "session-search",
       FakeComp,
       { escape: true, backdrop: true },
     );
-    const d = getDismissal("session-details");
+    const d = getDismissal("session-search");
     expect(d?.backdrop).toBe(true);
   });
 
-  it("a later registration for the same kind overwrites the dismissal config", () => {
+  it("the same component can refresh the dismissal config for its kind", () => {
+    const Comp1 = vi.fn((_: OverlayRenderProps<"create-project">) => null);
+    registerOverlay("create-project", Comp1, { escape: false, backdrop: false });
+    registerOverlay("create-project", Comp1, { escape: true, backdrop: true });
+    expect(getDismissal("create-project")).toEqual({ escape: true, backdrop: true });
+  });
+
+  it("a different component for the same kind is rejected", () => {
     const Comp1 = vi.fn((_: OverlayRenderProps<"create-project">) => null);
     const Comp2 = vi.fn((_: OverlayRenderProps<"create-project">) => null);
     registerOverlay("create-project", Comp1, { escape: false, backdrop: false });
-    registerOverlay("create-project", Comp2, { escape: true, backdrop: true });
-    expect(getDismissal("create-project")).toEqual({ escape: true, backdrop: true });
+    expect(() =>
+      registerOverlay("create-project", Comp2, { escape: true, backdrop: true }),
+    ).toThrow(/\[overlay-gate\].*"create-project".*different component/s);
+    expect(getDismissal("create-project")).toEqual({
+      escape: false,
+      backdrop: false,
+    });
   });
 
   it("getDismissal returns null when registerOverlay is called without a dismissal config", () => {
@@ -75,14 +87,6 @@ describe("default overlays have dismissal config set", () => {
   it("command-palette is registered with escape=true and backdrop=true", () => {
     registerDefaultOverlays();
     const d = getDismissal("command-palette");
-    expect(d).not.toBeNull();
-    expect(d?.escape).toBe(true);
-    expect(d?.backdrop).toBe(true);
-  });
-
-  it("session-details is registered with escape=true and backdrop=true", () => {
-    registerDefaultOverlays();
-    const d = getDismissal("session-details");
     expect(d).not.toBeNull();
     expect(d?.escape).toBe(true);
     expect(d?.backdrop).toBe(true);
@@ -177,7 +181,6 @@ describe("dismissal authority: host is the single source of truth", () => {
     const kinds = [
       "command-palette",
       "create-project",
-      "session-details",
       "session-search",
     ] as const;
     for (const kind of kinds) {

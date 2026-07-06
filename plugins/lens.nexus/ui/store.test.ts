@@ -38,6 +38,39 @@ describe("NexusStore.refresh", () => {
     expect(snapshot.loading).toBe(false);
   });
 
+  it("maps avatars by the Nexus identity, not agentId", async () => {
+    const { ctx } = contextWith({
+      status: CONNECTED,
+      threads: { threads: [] },
+      members: {
+        members: [
+          {
+            agentId: "agent-id-should-not-key-avatar",
+            identity: "nexus-identity-liv",
+            name: "liv",
+            sessionId: "s_liv",
+            agent: "claude",
+            role: null,
+            presence: "online",
+            currentWork: null,
+          },
+        ],
+      },
+    });
+    const store = new NexusStore(ctx);
+
+    await store.refresh();
+
+    expect(store.getSnapshot().avatars.get("nexus-identity-liv")).toEqual({
+      kind: "identicon",
+      identity: "nexus-identity-liv",
+      seed: "nexus-identity-liv",
+    });
+    expect(
+      store.getSnapshot().avatars.has("agent-id-should-not-key-avatar"),
+    ).toBe(false);
+  });
+
   it("gateway-down short-circuits and is a first-class state", async () => {
     const { ctx } = contextWith({
       status: { configured: true, connected: false, error: "unreachable" },

@@ -72,4 +72,21 @@ describe("chatPortToContract", () => {
     await contract.core.composer.submit({ text: "hello", mode: "stream" });
     expect(sent).toEqual([{ text: "hello", mode: "stream" }]);
   });
+
+  it("carries chatBinding in contract identity when provided", () => {
+    const contract = chatPortToContract(port(), {
+      chatId: "surface-bound",
+      scope: "primary",
+      surfaceId: "surface-bound",
+      chatBinding: {
+        resolverId: "egregore.session",
+        target: { sessionId: "s_side" },
+      },
+    });
+
+    expect(contract.core.identity.chatBinding).toEqual({
+      resolverId: "egregore.session",
+      target: { sessionId: "s_side" },
+    });
+  });
 });

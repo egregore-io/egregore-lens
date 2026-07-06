@@ -69,6 +69,14 @@
       "violation": "headerInset is only valid for main surfaces",
       "fix": "Remove \"headerInset\""
     },
+    "surfaceHeaderRightControlsInvalid": {
+      "violation": "headerRightControls must be a boolean",
+      "fix": "Use true or false"
+    },
+    "surfaceNonMainHeaderRightControls": {
+      "violation": "HeaderRightControls are only valid for main surfaces",
+      "fix": "Remove \"headerRightControls\" or move the surface to slot \"main\""
+    },
     "surfaceRegionClaimInvalid": {
       "fix": "Use \"regionClaim\": \"shared\" or \"exclusive\""
     },

@@ -165,9 +165,20 @@
 
   .markdown-body a,
   .markdown-body [data-streamdown="link"] {
-    color: color-mix(in srgb, var(--lens-accent) 78%, var(--lens-text-primary));
-    text-decoration: underline;
-    text-underline-offset: 2px;
+    border-radius: calc(var(--lens-radius-sm) - 2px);
+    color: color-mix(in srgb, var(--lens-text-primary) 82%, transparent);
+    text-decoration-line: underline;
+    text-decoration-color: color-mix(
+      in srgb,
+      var(--lens-text-primary) 24%,
+      transparent
+    );
+    text-decoration-thickness: var(--lens-border-width);
+    text-underline-offset: 3px;
+    transition:
+      background-color var(--lens-duration-fast, 120ms) ease,
+      color var(--lens-duration-fast, 120ms) ease,
+      text-decoration-color var(--lens-duration-fast, 120ms) ease;
   }
 
   /* Streamdown hardens links into <button data-streamdown="link"> (Tailwind
@@ -186,7 +197,19 @@
 
   .markdown-body a:hover,
   .markdown-body [data-streamdown="link"]:hover {
-    color: var(--lens-accent);
+    background: color-mix(in srgb, var(--lens-text-primary) 4%, transparent);
+    color: var(--lens-text-primary);
+    text-decoration-color: color-mix(
+      in srgb,
+      var(--lens-text-primary) 62%,
+      transparent
+    );
+  }
+
+  .markdown-body a:focus-visible,
+  .markdown-body [data-streamdown="link"]:focus-visible {
+    outline: 0;
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--lens-text-primary) 10%, transparent);
   }
 
   .lens-chat-assistant-bounds.markdown-body {

@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Check, Copy } from "lucide-react";
 import { AssistantMarkdown } from "@/ui/features/chat/rendering/xmlRenderers";
 import {
   ChatMessageItem,
@@ -44,11 +45,19 @@ export function ChannelMessageTurn({
         }
         timestamp={timestamp}
         avatar={<ChannelAvatar author={author} />}
-        actions={<ChannelMessageSocial author={details} nexus={nexus} />}
+        actions={
+          <ChannelMessageSocial
+            author={details}
+            content={content}
+            nexus={nexus}
+          />
+        }
         className="nxw-row"
         dataTestId="channel-message"
       >
-        <AssistantMarkdown content={content} layoutWidth={layoutWidth} />
+        <div className="markdown-body u-min-w-0 nxw-markdown">
+          <AssistantMarkdown content={content} layoutWidth={layoutWidth} />
+        </div>
       </ChatMessageItem>
     </div>
   );
@@ -56,12 +65,20 @@ export function ChannelMessageTurn({
 
 function ChannelMessageSocial({
   author,
+  content,
   nexus,
 }: {
   author: NexusAuthorDetails | null;
+  content: string;
   nexus: NexusRowDetails;
 }) {
   const [reacted, setReacted] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const copyMessage = async () => {
+    await copyTextToClipboard(content);
+    setCopied(true);
+    window.setTimeout(() => setCopied(false), 1400);
+  };
   return (
     <div className="nxw-content">
       {nexus.replies ? (
@@ -94,6 +111,22 @@ function ChannelMessageSocial({
           onClick={() => dispatchReply(author, nexus)}
         >
           ↩
+        </button>
+        <button
+          type="button"
+          className="nxw-act"
+          data-nx-copy={nexus.messageId}
+          title={copied ? "Copied message" : "Copy message"}
+          aria-label={copied ? "Copied message" : "Copy message"}
+          onClick={() => {
+            void copyMessage();
+          }}
+        >
+          {copied ? (
+            <Check className="nxw-act-icon" />
+          ) : (
+            <Copy className="nxw-act-icon" />
+          )}
         </button>
         <button
           type="button"
@@ -335,4 +368,21 @@ function arrayOfStrings(value: unknown): readonly string[] {
   return value.filter(
     (item): item is string => typeof item === "string" && item.length > 0,
   );
+}
+
+async function copyTextToClipboard(text: string): Promise<void> {
+  if (navigator.clipboard?.writeText) {
+    await navigator.clipboard.writeText(text);
+    return;
+  }
+
+  const textarea = document.createElement("textarea");
+  textarea.value = text;
+  textarea.setAttribute("readonly", "true");
+  textarea.style.position = "fixed";
+  textarea.style.opacity = "0";
+  document.body.appendChild(textarea);
+  textarea.select();
+  document.execCommand("copy");
+  textarea.remove();
 }

@@ -410,6 +410,9 @@ export function LayoutStoreProvider({
         ...(surface.sessionId !== undefined
           ? { sessionId: surface.sessionId }
           : {}),
+        ...(surface.chatBinding !== undefined
+          ? { chatBinding: surface.chatBinding }
+          : {}),
         ...(surface.params !== undefined ? { params: surface.params } : {}),
         ...(surface.associations !== undefined
           ? { associations: surface.associations }

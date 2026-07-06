@@ -1,4 +1,7 @@
-import type { SurfaceAssociation } from "@/ui/workbench/protocol/panes";
+import type {
+  ChatPaneBinding,
+  SurfaceAssociation,
+} from "@/ui/workbench/protocol";
 
 export {};
 
@@ -11,6 +14,7 @@ declare global {
         paneId: string;
         title?: string;
         sessionId?: string;
+        chatBinding?: ChatPaneBinding;
         params?: Record<string, unknown>;
         associations?: readonly SurfaceAssociation[];
       }): Promise<void>;

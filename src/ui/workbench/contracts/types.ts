@@ -33,6 +33,7 @@ import type {
   SlotChrome,
   WindowBounds,
 } from "../protocol/panes";
+import type { ChatPaneBinding } from "../protocol/chatPaneBinding";
 import type {
   RegionId,
   RegionLayout,
@@ -499,6 +500,7 @@ export type ChatPresentation = "conversation" | "thread";
 export type ChatIdentityContract = {
   chatId: string;
   scope: ChatScope;
+  chatBinding?: ChatPaneBinding;
   sessionId?: string | null;
   surfaceId?: string;
   projectId?: string | null;

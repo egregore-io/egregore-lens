@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import type {
+  ChatPaneBinding,
   OpenPaneInput,
   PaneParams,
   WorkbenchPane,
@@ -12,6 +13,7 @@ export type NativeWindowCommand = "minimize" | "maximize" | "close";
 export type NativePaneWindowInput = {
   paneId: string;
   title?: string;
+  chatBinding?: ChatPaneBinding;
 };
 
 export type WindowPort = {

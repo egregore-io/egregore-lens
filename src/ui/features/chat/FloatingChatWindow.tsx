@@ -20,9 +20,9 @@ import {
 import { IconButton, Spinner } from "@/ui/design/primitives";
 import { useLensRuntime } from "@/runtime";
 import type { SessionMeta } from "@/ports";
-import { useChatPort } from "@/stores/session/sessions";
+import { useEgregoreSessionChatPane } from "@/stores/session/chatPanes/useEgregoreSessionChatPane";
 import { useConciergeWikiMarkdown } from "./conciergeWikiLinks";
-import { LensChatHistory, chatPortToContract } from "./lens-copilot";
+import { ChatPanel } from "./ChatPanel";
 import { ComposerInput } from "./composer/ComposerInput";
 import type { FleetChatSessionTarget } from "./fleetChatEvents";
 
@@ -46,7 +46,6 @@ export function FloatingChatWindow({
   onDockRight,
   onPromote,
 }: FloatingChatWindowProps) {
-  const chat = useChatPort();
   const [minimized, setMinimized] = useState(false);
   const [maximized, setMaximized] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(true);
@@ -58,6 +57,14 @@ export function FloatingChatWindow({
   const conciergeWikiMarkdown = useConciergeWikiMarkdown(
     active.kind === "concierge" ? active.projectId : null,
   );
+  const contract = useEgregoreSessionChatPane({
+    binding: {
+      resolverId: "egregore.session",
+      target: { sessionId: active.id },
+    },
+    paneId: `floating-chat:${active.id}`,
+    title: active.title,
+  });
   const dragRef = useRef<{
     origin: WindowPosition;
     pointer: WindowPosition;
@@ -85,12 +92,6 @@ export function FloatingChatWindow({
     window.addEventListener("keydown", handleKeyDown, true);
     return () => window.removeEventListener("keydown", handleKeyDown, true);
   }, [onClose]);
-
-  useEffect(() => {
-    if (chat.sessionId === active.id) return;
-    // secondary surface open — not main history
-    void chat.selectSession(active.id);
-  }, [chat, active.id]);
 
   const switchToSession = useCallback(
     (session: SessionMeta) => {
@@ -138,7 +139,7 @@ export function FloatingChatWindow({
     dragRef.current = null;
   }, []);
 
-  const status = chat.sessionId === active.id && chat.inFlight ? "running" : "ready";
+  const status = contract.core.lifecycle.inFlight ? "running" : "ready";
   const chip = active.projectName ?? active.profileName ?? active.provider ?? "session";
   const showSidebar =
     !minimized && sidebarOpen && Boolean(target.projectId) && sessions.length > 0;
@@ -195,7 +196,7 @@ export function FloatingChatWindow({
               : `Fleet · ${chip}`}
           </div>
         </div>
-        {chat.sessionId === active.id && chat.inFlight ? (
+        {contract.core.lifecycle.inFlight ? (
           <Spinner className="lens-running-indicator lens-chat-shell-icon-sm" />
         ) : null}
         <IconButton
@@ -292,24 +293,23 @@ export function FloatingChatWindow({
           ) : null}
           <div className="lens-floating-chat-main">
             <div className="lens-floating-chat-body">
-              <LensChatHistory
-                contract={chatPortToContract(chat, {
-                  chatId: `floating-window:${active.id}`,
-                  scope: "primary",
-                  surfaceId: `floating-window:${active.id}`,
-                })}
+              <ChatPanel
+                className="lens-floating-chat-panel"
+                contract={contract}
+                surfaceId={`floating-window:${active.id}`}
                 assistantMarkdownComponents={
                   conciergeWikiMarkdown.assistantMarkdownComponents
                 }
                 assistantMarkdownTransform={
                   conciergeWikiMarkdown.assistantMarkdownTransform
                 }
-                bottomOcclusionPx={0}
-                topOcclusionPx={0}
+                composer={
+                  <div className="lens-floating-chat-composer lens-floating-composer u-relative">
+                    <ComposerInput placeholder="Send to this session" slim />
+                  </div>
+                }
+                footerStatus={null}
               />
-            </div>
-            <div className="lens-floating-chat-composer lens-floating-composer u-relative">
-              <ComposerInput placeholder="Send to this session" slim />
             </div>
             {active.kind === "fleet" ? (
               <div className="lens-floating-chat-mux-hint">

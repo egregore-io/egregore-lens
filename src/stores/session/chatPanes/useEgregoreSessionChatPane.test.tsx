@@ -1,0 +1,68 @@
+// @vitest-environment jsdom
+import { act, renderHook } from "@testing-library/react";
+import type { ReactNode } from "react";
+import { describe, expect, it, vi } from "vitest";
+import {
+  LensRuntimeProvider,
+  createTestRuntime,
+  type LensRuntimeContract,
+} from "@/runtime";
+import { useEgregoreSessionChatPane } from "./useEgregoreSessionChatPane";
+
+vi.mock("@/stores/session/sessions/runtime/stream", () => ({
+  loadSessionEventChatMessages: vi.fn(async () => []),
+}));
+
+vi.mock("@/runtime/agui/channels", () => ({
+  listenSessionAguiChannel: vi.fn(async () => vi.fn()),
+}));
+
+describe("useEgregoreSessionChatPane", () => {
+  it("submits to the bound session without relying on global selection", async () => {
+    const sendMessage = vi.fn(async () => ({ task_id: "task-1" }));
+    const runtime = createTestRuntime({
+      chat: {
+        sendMessage,
+        stopSend: vi.fn(),
+      } as unknown as LensRuntimeContract["chat"],
+    });
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <LensRuntimeProvider runtime={runtime}>{children}</LensRuntimeProvider>
+    );
+
+    const { result } = renderHook(
+      () =>
+        useEgregoreSessionChatPane({
+          binding: {
+            resolverId: "egregore.session",
+            target: { sessionId: "s_side" },
+          },
+          paneId: "pane-side",
+          title: "Side",
+        }),
+      { wrapper },
+    );
+
+    expect(result.current.core.identity.chatBinding).toEqual({
+      resolverId: "egregore.session",
+      target: { sessionId: "s_side" },
+    });
+    expect(result.current.core.identity.sessionId).toBe("s_side");
+
+    await act(async () => {
+      await result.current.core.composer.submit({
+        text: "hello",
+        mode: "stream",
+      });
+    });
+
+    expect(sendMessage).toHaveBeenCalledWith(
+      "hello",
+      "stream",
+      "s_side",
+      undefined,
+      undefined,
+      [],
+    );
+  });
+});

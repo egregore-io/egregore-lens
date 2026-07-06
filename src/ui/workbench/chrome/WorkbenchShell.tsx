@@ -32,7 +32,6 @@ import {
   type FleetChatSessionTarget,
 } from "@/ui/features/chat/fleetChatEvents";
 import { useWindowPort } from "@/stores/workbench/windows";
-import { useChatPort } from "@/stores/session/sessions";
 import {
   defaultPaneIdForContribution,
   hasWorkbenchPane,
@@ -127,7 +126,6 @@ function WorkbenchShellFrame({
   sessionTitle: string | null;
 }) {
   const layout = useLayoutPort();
-  const chat = useChatPort();
   const navigation = useNavigation();
   const [floatingChatTarget, setFloatingChatTarget] =
     useState<FleetChatSessionTarget | null>(null);
@@ -184,14 +182,15 @@ function WorkbenchShellFrame({
         kind: "chat",
         placement: "tab",
         regionAffinity: "right",
-        sessionId: target.id,
+        chatBinding: {
+          resolverId: "egregore.session",
+          target: { sessionId: target.id },
+        },
         title: target.title || "Chat",
       });
-      // secondary surface open — not main history
-      void chat.selectSession(target.id);
       setFloatingChatTarget(null);
     },
-    [chat, layout],
+    [layout],
   );
 
   return (

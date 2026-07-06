@@ -1,6 +1,8 @@
+// @vitest-environment jsdom
 import { renderToStaticMarkup } from "react-dom/server";
 import { readFileSync } from "node:fs";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { cleanup, render } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const chatPortState = vi.hoisted(() => ({
   activeSessionMeta: null as {
@@ -16,6 +18,7 @@ const chatPortState = vi.hoisted(() => ({
     is_current: boolean;
   } | null,
   sessionId: null as string | null,
+  selectSession: vi.fn(),
   snapshot: null as { usage?: { loaded?: number | null; total?: number | null } } | null,
 }));
 
@@ -31,15 +34,40 @@ vi.mock("@/stores/session/sessions", () => ({
     },
     activeSessionMeta: chatPortState.activeSessionMeta,
     auxLaneState: {},
+    apiMode: "stream",
     bootError: null,
     chatHydrationStatus: "idle",
+    chatProjectionMode: "current_surface",
+    chatViewport: null,
     inFlight: false,
+    messages: [],
     overseerStatus: null,
+    pendingMessages: [],
     readonlyBranchView: null,
     ready: true,
-    selectSession: vi.fn(),
+    rows: [],
+    selectSession: chatPortState.selectSession,
     sessionId: chatPortState.sessionId,
     snapshot: chatPortState.snapshot,
+    status: "ready",
+    toolCalls: [],
+    branchFromMessage: vi.fn(),
+    continueSession: vi.fn(),
+    editMessage: vi.fn(),
+    invokeScaffold: vi.fn(),
+    listRewindSnapshots: vi.fn(),
+    newChat: vi.fn(),
+    refreshContext: vi.fn(),
+    refreshProfiles: vi.fn(),
+    rememberViewport: vi.fn(),
+    removeQueuedMessage: vi.fn(),
+    rewindTo: vi.fn(),
+    sendMessage: vi.fn(),
+    sendQueuedMessages: vi.fn(),
+    setApiMode: vi.fn(),
+    setModel: vi.fn(),
+    stop: vi.fn(),
+    switchProfile: vi.fn(),
   }),
 }));
 
@@ -150,10 +178,19 @@ import { ChatSurface } from "./ChatSurface";
 
 describe("ChatSurface", () => {
   beforeEach(() => {
+    if (!globalThis.ResizeObserver) {
+      globalThis.ResizeObserver = class ResizeObserver {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      };
+    }
     chatPortState.activeSessionMeta = null;
     chatPortState.sessionId = null;
+    chatPortState.selectSession.mockClear();
     chatPortState.snapshot = null;
   });
+  afterEach(cleanup);
 
   it("renders a decorative sigil watermark behind the chat pane", () => {
     const html = renderToStaticMarkup(<ChatSurface />);
@@ -176,7 +213,7 @@ describe("ChatSurface", () => {
 
   it("defines a slow one-shot left-to-right shimmer for the empty draft wordmark", () => {
     const css = readFileSync(
-      new URL("./chat-shell.css", import.meta.url),
+      "src/ui/features/chat/chat-shell.css",
       "utf8",
     );
 
@@ -196,6 +233,55 @@ describe("ChatSurface", () => {
 
     expect(html).not.toContain("lens-chat-shell-watermark");
     expect(html).toContain("lens-chat-shell-history");
+  });
+
+  it("does not select the global session for a pane-scoped egregore session binding", () => {
+    render(
+      <ChatSurface
+        active
+        pane={{
+          id: "bound-pane",
+          slot: "right",
+          chrome: "inspector",
+          kind: "chat",
+          title: "Bound",
+          active: true,
+          chatBinding: {
+            resolverId: "egregore.session",
+            target: { sessionId: "s_side" },
+          },
+        }}
+        paneId="bound-pane"
+      />,
+    );
+
+    expect(chatPortState.selectSession).not.toHaveBeenCalled();
+  });
+
+  it("does not fall back an unknown binding to the ambient current session", () => {
+    chatPortState.sessionId = "ambient-session";
+
+    render(
+      <ChatSurface
+        active
+        pane={{
+          id: "unknown-bound-pane",
+          slot: "right",
+          chrome: "inspector",
+          kind: "chat",
+          title: "Unknown",
+          active: true,
+          chatBinding: {
+            resolverId: "lens.unknown.target",
+            target: { id: "x" },
+          },
+        }}
+        paneId="unknown-bound-pane"
+      />,
+    );
+
+    expect(chatPortState.selectSession).not.toHaveBeenCalled();
+    expect(document.body.innerHTML).toContain("Unresolved chat binding");
   });
 
   it("falls back to lifetime tokens when the current context estimate is not loaded yet", () => {
@@ -224,15 +310,15 @@ describe("ChatSurface", () => {
 
   it("routes the standard footer through the footer contract instead of arbitrary slots", () => {
     const panelSource = readFileSync(
-      new URL("./ChatPanel.tsx", import.meta.url),
+      "src/ui/features/chat/ChatPanel.tsx",
       "utf8",
     );
     const surfaceSource = readFileSync(
-      new URL("./ChatSurface.tsx", import.meta.url),
+      "src/ui/features/chat/ChatSurface.tsx",
       "utf8",
     );
     const footerSource = readFileSync(
-      new URL("./FooterStatusBar.tsx", import.meta.url),
+      "src/ui/features/chat/FooterStatusBar.tsx",
       "utf8",
     );
 

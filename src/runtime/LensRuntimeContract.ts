@@ -1,7 +1,10 @@
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import type * as Ipc from "./implementations/tauriCommands";
 import type * as Domain from "./implementations/tauriDomains";
-import type { SurfaceAssociation } from "@/ui/workbench/protocol/panes";
+import type {
+  ChatPaneBinding,
+  SurfaceAssociation,
+} from "@/ui/workbench/protocol";
 
 export type LensRuntimeKind =
   | "tauri-python"
@@ -47,6 +50,8 @@ export type LensNativePaneWindowInput = {
    *  same conversation, not the active/default one). Threaded into the window
    *  URL as `&session=<id>`. */
   sessionId?: string;
+  /** Resolver-owned chat pane identity threaded as `&chatBinding=<json>`. */
+  chatBinding?: ChatPaneBinding;
   /** Surface params (e.g. tool-detail's target) threaded as `&params=<json>`. */
   params?: Record<string, unknown>;
   /** The detached surface's associations — notably its `{type:"scaffold",

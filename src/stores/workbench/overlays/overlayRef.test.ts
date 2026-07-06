@@ -5,6 +5,9 @@ import {
   type OverlayRef,
 } from "./overlayRef";
 
+// NOTE: there is deliberately NO session-details overlay kind. The session
+// brief is the ⓘ right-rail inspector surface, never a modal (Earl 2026-07-05).
+
 describe("overlayBand", () => {
   it('returns "modal" for command-palette', () => {
     expect(overlayBand({ kind: "command-palette" })).toBe("modal");
@@ -12,10 +15,6 @@ describe("overlayBand", () => {
 
   it('returns "modal" for create-project', () => {
     expect(overlayBand({ kind: "create-project" })).toBe("modal");
-  });
-
-  it('returns "modal" for session-details', () => {
-    expect(overlayBand({ kind: "session-details", sessionId: "s-1" })).toBe("modal");
   });
 
   it('returns "modal" for session-search', () => {
@@ -39,21 +38,9 @@ describe("overlayRefKey", () => {
     expect(overlayRefKey({ kind: "session-search" })).toBe("session-search");
   });
 
-  it("includes sessionId in the key for session-details", () => {
-    expect(overlayRefKey({ kind: "session-details", sessionId: "abc-123" })).toBe(
-      "session-details:abc-123",
-    );
-  });
-
-  it("two refs with the same kind+props produce equal keys", () => {
-    const a: OverlayRef = { kind: "session-details", sessionId: "xyz" };
-    const b: OverlayRef = { kind: "session-details", sessionId: "xyz" };
+  it("two refs with the same kind produce equal keys", () => {
+    const a: OverlayRef = { kind: "create-project" };
+    const b: OverlayRef = { kind: "create-project" };
     expect(overlayRefKey(a)).toBe(overlayRefKey(b));
-  });
-
-  it("two session-details refs with different sessionIds produce different keys", () => {
-    expect(overlayRefKey({ kind: "session-details", sessionId: "1" })).not.toBe(
-      overlayRefKey({ kind: "session-details", sessionId: "2" }),
-    );
   });
 });

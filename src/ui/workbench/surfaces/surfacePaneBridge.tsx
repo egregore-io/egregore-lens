@@ -53,6 +53,9 @@ export function surfaceToPane(
       ? { extensionSurfaceId: surface.extensionSurfaceId }
       : {}),
     ...(surface.params !== undefined ? { params: surface.params } : {}),
+    ...(surface.presentation !== undefined
+      ? { presentation: surface.presentation }
+      : {}),
   };
 }
 

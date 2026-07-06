@@ -111,6 +111,10 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 ## Update log
 
 - 2026-07-06 — C13 draft added: chat panes bind to resolver-owned `ChatPaneBinding`; `sessionId` becomes optional resolved backing, not universal pane identity.
+- 2026-07-06 — H0 manifest plugin bind seam enforced (Iris):
+  manifest surfaces may declare `headerRightControls: true`; `ctx.surfaces.bind`
+  may bind `{ HeaderRightControls }`; the bridge registers a lazy header seat
+  only for declared main surfaces and gates undeclared/missing binds.
 - 2026-07-05 — index created (cara); definitions push mobilized, both lanes.
 - 2026-07-05 — L4 tiling/claims FLIPPED to enforced (liv's audit, row 7);
   removed from the definitions push.

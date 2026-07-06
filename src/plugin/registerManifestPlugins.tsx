@@ -30,6 +30,7 @@ import {
   getExtensionSurface,
 } from "@/stores/extensions/extensionStore";
 import type {
+  ExtensionHeaderControlsProps,
   ExtensionRailRenderProps,
   ExtensionSurfaceRenderProps,
 } from "@/ports/extensions/ExtensionPort";
@@ -47,11 +48,13 @@ import type {
   PluginContext,
   PluginNavSurfacePlacement,
   RailRender,
+  SurfaceBindOptions,
   SurfaceRender,
 } from "./context";
 import type { LensPlugin } from "./plugin";
 import type { PluginManifest } from "./manifest";
 import { pluginNamespace } from "./manifest";
+import { pluginStorageLocalStorageKey } from "./storageKeys";
 import {
   bundledManifestSource,
   loadManifests,
@@ -78,7 +81,13 @@ export function bundledPluginEntries(): PluginEntries {
 
 // --- activation state (module store; React reads via useSyncExternalStore) ---
 type Binds = {
-  surfaces: Map<string, SurfaceRender>;
+  surfaces: Map<
+    string,
+    {
+      Render: SurfaceRender;
+      options: SurfaceBindOptions;
+    }
+  >;
   rail: Map<string, RailRender>;
   commands: Map<string, CommandRun>;
 };
@@ -119,7 +128,59 @@ type OpenPluginSurface = (
   params: Params,
   placement?: PluginNavSurfacePlacement,
 ) => void;
-let navBridge: OpenPluginSurface | null = null;
+
+const PLUGIN_NAV_OPEN_SURFACE_EVENT = "lens:plugin-nav-open-surface";
+
+type PluginNavOpenSurfaceEventDetail = {
+  extensionId: string;
+  handled?: boolean;
+  params?: Params;
+  placement?: PluginNavSurfacePlacement;
+  surfaceId: string;
+};
+
+function pluginNavOpenSurfaceEventDetail(
+  value: unknown,
+): PluginNavOpenSurfaceEventDetail | null {
+  if (!value || typeof value !== "object") return null;
+  const detail = value as Record<string, unknown>;
+  if (typeof detail.extensionId !== "string") return null;
+  if (typeof detail.surfaceId !== "string") return null;
+  const params =
+    detail.params && typeof detail.params === "object"
+      ? (detail.params as Params)
+      : undefined;
+  const placement =
+    detail.placement && typeof detail.placement === "object"
+      ? (detail.placement as PluginNavSurfacePlacement)
+      : undefined;
+  return {
+    extensionId: detail.extensionId,
+    surfaceId: detail.surfaceId,
+    ...(params ? { params } : {}),
+    ...(placement ? { placement } : {}),
+    handled: detail.handled === true,
+  };
+}
+
+function dispatchPluginNavOpenSurface(
+  detail: Omit<PluginNavOpenSurfaceEventDetail, "handled">,
+): boolean {
+  if (typeof window === "undefined") return false;
+  const eventDetail: PluginNavOpenSurfaceEventDetail = {
+    ...detail,
+    handled: false,
+  };
+  window.dispatchEvent(
+    new CustomEvent(PLUGIN_NAV_OPEN_SURFACE_EVENT, { detail: eventDetail }),
+  );
+  return eventDetail.handled === true;
+}
+
+function markPluginNavOpenSurfaceHandled(value: unknown): void {
+  if (!value || typeof value !== "object") return;
+  (value as { handled?: boolean }).handled = true;
+}
 
 /** Mounted ONCE by the app inside the workbench provider tree (App.tsx).
  * Detached/provider-less renders simply have no bridge; plugin nav then
@@ -156,9 +217,21 @@ export function PluginNavBridge() {
         ...(title ? { title } : {}),
       });
     };
-    navBridge = open;
+    const onOpenSurface = (event: Event) => {
+      if (!(event instanceof CustomEvent)) return;
+      const detail = pluginNavOpenSurfaceEventDetail(event.detail);
+      if (!detail) return;
+      markPluginNavOpenSurfaceHandled(event.detail);
+      open(
+        detail.extensionId,
+        detail.surfaceId,
+        detail.params ?? {},
+        detail.placement,
+      );
+    };
+    window.addEventListener(PLUGIN_NAV_OPEN_SURFACE_EVENT, onOpenSurface);
     return () => {
-      if (navBridge === open) navBridge = null;
+      window.removeEventListener(PLUGIN_NAV_OPEN_SURFACE_EVENT, onOpenSurface);
     };
   }, [navigation, layout]);
   return null;
@@ -186,10 +259,9 @@ function primitiveTitle(title: unknown): string | undefined {
 
 
 // --- storage (dean's PluginStorage over localStorage, plugin-scoped) ----------
-const PLUGIN_STORAGE_PREFIX = "lens.plugin";
-
 function createPluginStorage(pluginId: string): PluginStorage {
-  const prefix = `${PLUGIN_STORAGE_PREFIX}:${pluginId}:`;
+  const scopedKey = (key: string) => pluginStorageLocalStorageKey(pluginId, key);
+  const prefix = scopedKey("");
   const scopedKeys = (): string[] => {
     const keys: string[] = [];
     for (let index = 0; index < window.localStorage.length; index += 1) {
@@ -200,7 +272,7 @@ function createPluginStorage(pluginId: string): PluginStorage {
   };
   function get<T>(key: string, fallback?: T): T | undefined {
     try {
-      const raw = window.localStorage.getItem(prefix + key);
+      const raw = window.localStorage.getItem(scopedKey(key));
       if (raw === null) return fallback;
       return JSON.parse(raw) as T;
     } catch {
@@ -208,13 +280,13 @@ function createPluginStorage(pluginId: string): PluginStorage {
     }
   }
   return {
-    has: (key) => window.localStorage.getItem(prefix + key) !== null,
+    has: (key) => window.localStorage.getItem(scopedKey(key)) !== null,
     get,
     set: async (key, value) => {
-      window.localStorage.setItem(prefix + key, JSON.stringify(value));
+      window.localStorage.setItem(scopedKey(key), JSON.stringify(value));
     },
     delete: async (key) => {
-      window.localStorage.removeItem(prefix + key);
+      window.localStorage.removeItem(scopedKey(key));
     },
     keys: scopedKeys,
     clear: async () => {
@@ -261,6 +333,11 @@ function buildCtx(manifest: PluginManifest, binds: Binds): PluginContext {
   const declaredSurfaces = new Set(
     (manifest.contributes?.surfaces ?? []).map((surface) => surface.id),
   );
+  const declaredSurfaceHeaderRight = new Set(
+    (manifest.contributes?.surfaces ?? [])
+      .filter((surface) => surface.headerRightControls === true)
+      .map((surface) => surface.id),
+  );
   const declaredRail = new Set(
     (manifest.contributes?.rail ?? []).map((rail) => rail.id),
   );
@@ -280,9 +357,16 @@ function buildCtx(manifest: PluginManifest, binds: Binds): PluginContext {
   const ctx: PluginContext & { __bindErrors: string[] } = {
     manifest,
     surfaces: {
-      bind: (id, render) => {
+      bind: (id, render, options = {}) => {
         assertDeclared("surfaces", declaredSurfaces, id);
-        binds.surfaces.set(id, render);
+        if (options.HeaderRightControls && !declaredSurfaceHeaderRight.has(id)) {
+          bindErrors.push(
+            `[plugin-gate] ${manifest.id}: surfaces.bind(${JSON.stringify(id)})` +
+              ` binds HeaderRightControls but the manifest surface does not` +
+              ` declare "headerRightControls": true.`,
+          );
+        }
+        binds.surfaces.set(id, { Render: render, options });
       },
     },
     rail: {
@@ -299,7 +383,13 @@ function buildCtx(manifest: PluginManifest, binds: Binds): PluginContext {
     },
     nav: {
       openSurface: (id, params, placement) => {
-        if (!navBridge) {
+        const handled = dispatchPluginNavOpenSurface({
+          extensionId: manifest.id,
+          surfaceId: id,
+          params: (params ?? {}) as Record<string, unknown>,
+          placement,
+        });
+        if (!handled) {
           surfaceUserActionError(
             new Error(`nav.openSurface(${id}) before any plugin UI mounted`),
             {
@@ -310,12 +400,6 @@ function buildCtx(manifest: PluginManifest, binds: Binds): PluginContext {
           );
           return;
         }
-        navBridge(
-          manifest.id,
-          id,
-          (params ?? {}) as Record<string, unknown>,
-          placement,
-        );
       },
     },
     // ONE invoke path (beatrice's P1-8 note): wren's primitive owns wire
@@ -382,6 +466,16 @@ async function ensureActivated(
           `[plugin-gate] ${manifest.id}: surface "${surface.id}" is declared` +
             ` in the manifest but activate() never bound it.` +
             ` Call ctx.surfaces.bind(${JSON.stringify(surface.id)}, Render).`,
+        );
+      }
+      if (
+        surface.headerRightControls === true &&
+        !binds.surfaces.get(surface.id)?.options.HeaderRightControls
+      ) {
+        errors.push(
+          `[plugin-gate] ${manifest.id}: surface "${surface.id}" declares` +
+            ` headerRightControls but activate() did not bind one.` +
+            ` Pass { HeaderRightControls } to ctx.surfaces.bind(${JSON.stringify(surface.id)}, Render, options).`,
         );
       }
     }
@@ -520,16 +614,34 @@ function makeLazySurface(
       return <GateErrorPanel pluginId={manifest.id} error={activation.error} />;
     }
     if (activation.status !== "ready") return null;
-    const Render = activation.binds.surfaces.get(surfaceId);
-    if (!Render) return null; // unreachable: unbound-declared fails activation
+    const binding = activation.binds.surfaces.get(surfaceId);
+    if (!binding) return null; // unreachable: unbound-declared fails activation
     return (
-      <Render
+      <binding.Render
         params={(props.pane.params ?? {}) as Params}
+        active={Boolean(props.pane.active)}
         updateParams={(next) =>
           props.updateParams(next as Record<string, unknown>)
         }
       />
     );
+  };
+}
+
+function makeLazySurfaceHeaderRightControls(
+  manifest: PluginManifest,
+  surfaceId: string,
+  entries: PluginEntries,
+): ComponentType<ExtensionHeaderControlsProps> {
+  return function ManifestSurfaceHeaderRightControls(
+    props: ExtensionHeaderControlsProps,
+  ) {
+    const activation = useActivation(manifest, entries);
+    if (activation.status !== "ready") return null;
+    const HeaderRightControls = activation.binds.surfaces.get(surfaceId)?.options
+      .HeaderRightControls;
+    if (!HeaderRightControls) return null;
+    return <HeaderRightControls {...props} />;
   };
 }
 
@@ -613,6 +725,15 @@ export function registerManifestPlugins(options?: {
                 : {}),
               ...(surface.presentation !== undefined
                 ? { presentation: surface.presentation }
+                : {}),
+              ...(surface.headerRightControls === true
+                ? {
+                    HeaderRightControls: makeLazySurfaceHeaderRightControls(
+                      manifest,
+                      surface.id,
+                      entries,
+                    ),
+                  }
                 : {}),
               Render: makeLazySurface(manifest, surface.id, entries),
             });

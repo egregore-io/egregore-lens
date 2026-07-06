@@ -55,12 +55,24 @@ describe("overlayRegistry dismissal config", () => {
     expect(d?.backdrop).toBe(true);
   });
 
-  it("a later registration for the same kind overwrites the dismissal config", () => {
+  it("the same component can refresh the dismissal config for its kind", () => {
+    const Comp1 = vi.fn((_: OverlayRenderProps<"create-project">) => null);
+    registerOverlay("create-project", Comp1, { escape: false, backdrop: false });
+    registerOverlay("create-project", Comp1, { escape: true, backdrop: true });
+    expect(getDismissal("create-project")).toEqual({ escape: true, backdrop: true });
+  });
+
+  it("a different component for the same kind is rejected", () => {
     const Comp1 = vi.fn((_: OverlayRenderProps<"create-project">) => null);
     const Comp2 = vi.fn((_: OverlayRenderProps<"create-project">) => null);
     registerOverlay("create-project", Comp1, { escape: false, backdrop: false });
-    registerOverlay("create-project", Comp2, { escape: true, backdrop: true });
-    expect(getDismissal("create-project")).toEqual({ escape: true, backdrop: true });
+    expect(() =>
+      registerOverlay("create-project", Comp2, { escape: true, backdrop: true }),
+    ).toThrow(/\[overlay-gate\].*"create-project".*different component/s);
+    expect(getDismissal("create-project")).toEqual({
+      escape: false,
+      backdrop: false,
+    });
   });
 
   it("getDismissal returns null when registerOverlay is called without a dismissal config", () => {

@@ -44,7 +44,7 @@ export function MaximizedSurfaceLayer({
         onFocus={() => port.focusSurface(surface.id)}
         onClose={() => port.restoreMaximizedSurface()}
         onDetach={
-          surface.detachable
+          surface.detachable && surface.presentation !== "inspector"
             ? () => {
                 const placement = buildWindowPlacementContract({
                   requested: "detached-window",
@@ -56,15 +56,20 @@ export function MaximizedSurfaceLayer({
               }
             : undefined
         }
-        onFloat={() => {
-          const placement = buildWindowPlacementContract({
-            requested: "overlay",
-            detachable: surface.detachable ?? false,
-            regionId: maximized.regionId as Exclude<RegionId, "left">,
-            title: surface.title,
-          });
-          applyWindowPlacement(placement, surface.id, port);
-        }}
+        onFloat={
+          // Inspector surfaces (session/agent brief) never float (Earl).
+          surface.presentation !== "inspector"
+            ? () => {
+                const placement = buildWindowPlacementContract({
+                  requested: "overlay",
+                  detachable: surface.detachable ?? false,
+                  regionId: maximized.regionId as Exclude<RegionId, "left">,
+                  title: surface.title,
+                });
+                applyWindowPlacement(placement, surface.id, port);
+              }
+            : undefined
+        }
         onRestore={() => port.restoreMaximizedSurface()}
       >
         {renderSurface(surface, {

@@ -6,16 +6,17 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { ChatPanel } from "@/ui/features/chat/ChatPanel";
 import { Composer } from "@/ui/features/chat/composer/Composer";
-import type { SurfaceRenderProps } from "../plugin-api";
+import type { SurfaceHeaderControls, SurfaceRenderProps } from "../plugin-api";
 import type { NexusUi } from "../runtime";
 import { useNexusSnapshot } from "../hooks";
-import type { NexusThread } from "../model";
+import { visibleMembers } from "../model";
 import {
   buildNexusChatContract,
   type NexusConversationRow,
   type NexusReplyTarget,
 } from "../chatContract";
 import { AgentBrief } from "../agentBrief";
+import { NewChannelModal } from "./NewChannelModal";
 
 export function makeConversation(ui: NexusUi) {
   return function NexusConversation({ params }: SurfaceRenderProps) {
@@ -74,7 +75,6 @@ export function makeConversation(ui: NexusUi) {
       if (mode === "thread" && !snapshot.status) void ui.store.refresh();
     }, [mode, snapshot.status, ui.store]);
 
-    useThreadHeaderExtras(mode === "thread" ? thread : null, target);
     useDocumentTitle(mode, target);
 
     const load = useCallback(async () => {
@@ -235,44 +235,75 @@ export function makeConversation(ui: NexusUi) {
   };
 }
 
-function useThreadHeaderExtras(thread: NexusThread | null, target: string): void {
-  useEffect(() => {
-    if (!thread || !target) {
-      removeHeaderExtras();
-      return;
-    }
-    const host = document.querySelector(".lens-header-right-zone");
-    if (!host) return;
-    let extras = host.querySelector<HTMLDivElement>("[data-nxw-extras]");
-    if (!extras) {
-      extras = document.createElement("div");
-      extras.className = "nxw-hdr-extras";
-      extras.dataset.nxwExtras = "";
-      extras.innerHTML =
-        '<span class="nxw-ch-topic" data-nxw-topic=""></span>' +
-        '<span class="nxw-pill" data-nxw-active="" hidden=""><span class="nxw-dot"></span>active</span>' +
-        '<span class="nxw-pill" data-nxw-members="">◇ -- members</span>';
-      host.appendChild(extras);
-    }
-    extras.hidden = false;
-    const topic = extras.querySelector<HTMLElement>("[data-nxw-topic]");
-    if (topic) topic.textContent = thread.members.join(" · ");
-    const members = extras.querySelector<HTMLElement>("[data-nxw-members]");
-    if (members) members.textContent = `◇ ${thread.members.length} members`;
-    const active = extras.querySelector<HTMLElement>("[data-nxw-active]");
-    if (active) {
-      active.hidden = !(thread.lastAt && Date.now() - thread.lastAt < 86_400_000);
-    }
-    return () => {
-      removeHeaderExtras();
-    };
-  }, [thread, target]);
-}
+export function makeConversationHeaderRightControls(
+  ui: NexusUi,
+): SurfaceHeaderControls {
+  return function NexusConversationHeaderRightControls({ active, pane }) {
+    const snapshot = useNexusSnapshot(ui.store);
+    const params = pane.params ?? {};
+    const mode = params.mode === "thread" ? "thread" : null;
+    const target = typeof params.target === "string" ? params.target : "";
+    const thread = mode === "thread"
+      ? snapshot.threads.find((candidate) => candidate.name === target) ?? null
+      : null;
+    const [memberModalOpen, setMemberModalOpen] = useState(false);
 
-function removeHeaderExtras(): void {
-  document.querySelectorAll("[data-nxw-extras]").forEach((node) => {
-    node.remove();
-  });
+    useEffect(() => {
+      if (mode === "thread" && !snapshot.status) void ui.store.refresh();
+    }, [mode, snapshot.status, ui.store]);
+
+    useEffect(() => {
+      if (!active || !thread) setMemberModalOpen(false);
+    }, [active, thread]);
+
+    useEffect(() => {
+      setMemberModalOpen(false);
+    }, [target]);
+
+    if (!active || !thread || !target) return null;
+
+    const recentlyActive =
+      thread.lastAt !== null && Date.now() - thread.lastAt < 86_400_000;
+
+    return (
+      <>
+        <div className="nxw-hdr-extras" data-nxw-extras>
+          <span className="nxw-ch-topic" data-nxw-topic>
+            {thread.members.join(" · ")}
+          </span>
+          {recentlyActive ? (
+            <span className="nxw-pill" data-nxw-active>
+              <span className="nxw-dot" />
+              active
+            </span>
+          ) : null}
+          <span className="nxw-pill" data-nxw-members>
+            {`◇ ${thread.members.length} members`}
+          </span>
+          <button
+            className="nxw-add-member"
+            type="button"
+            aria-label="Add member"
+            aria-haspopup="dialog"
+            aria-expanded={memberModalOpen}
+            data-nxw-add-member
+            onClick={() => setMemberModalOpen(true)}
+          >
+            + Add member
+          </button>
+        </div>
+        <NewChannelModal
+          ui={ui}
+          open={memberModalOpen}
+          onClose={() => setMemberModalOpen(false)}
+          members={visibleMembers(snapshot.members)}
+          mode="add-members"
+          threadName={target}
+          existingMembers={thread.members}
+        />
+      </>
+    );
+  };
 }
 
 function useDocumentTitle(mode: string, target: string): void {

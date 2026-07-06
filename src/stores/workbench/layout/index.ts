@@ -1,6 +1,10 @@
 export { useLayoutStatePort } from "./layoutStatePortAdapter";
 export { LayoutMaxProvider, useLayoutMax } from "./layoutMaxStore";
-export { LayoutStoreProvider, useLayoutPort } from "./layoutStore";
+export {
+  LAYOUT_MAIN_SURFACE_FOCUSED_EVENT,
+  LayoutStoreProvider,
+  useLayoutPort,
+} from "./layoutStore";
 export {
   enforceViewSlotLocks,
   getActiveViewSlotLocks,

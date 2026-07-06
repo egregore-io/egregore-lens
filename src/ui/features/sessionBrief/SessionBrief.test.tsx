@@ -1,5 +1,11 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { SessionBrief } from "./SessionBrief";
 import type { SessionBriefContract } from "./contract";
@@ -12,7 +18,7 @@ describe("SessionBrief", () => {
   it("renders the wire-locked hero, context strip, and four tabs", () => {
     render(<SessionBrief contract={contract()} />);
 
-    expect(screen.getByText("hugo")).toBeTruthy();
+    expect(screen.getAllByText("hugo").length).toBeGreaterThanOrEqual(1);
     expect(screen.getByText("Context")).toBeTruthy();
     expect(screen.getByRole("tab", { name: /Drill down/ })).toBeTruthy();
     expect(screen.getByRole("tab", { name: /Tasks/ })).toBeTruthy();
@@ -70,20 +76,108 @@ describe("SessionBrief", () => {
     await waitFor(() => expect(search).toHaveBeenCalledWith("search"));
     expect(await screen.findByText("search-result.md")).toBeTruthy();
   });
+
+  it("renders wire storage rows under details cards", async () => {
+    const reveal = vi.fn();
+    const kill = vi.fn();
+    render(<SessionBrief contract={contract({ reveal, kill })} />);
+
+    fireEvent.click(screen.getByRole("tab", { name: "Details" }));
+
+    expect(screen.getByText("Folder")).toBeTruthy();
+    expect(screen.getByText("~/Projects/egregore")).toBeTruthy();
+    expect(screen.getByText("Lifecycle")).toBeTruthy();
+    expect(screen.getByText(/kill stops the process/)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Reveal" }));
+    expect(reveal).toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Kill" }));
+    expect(kill).toHaveBeenCalled();
+  });
+
+  it("renders a lane-provided custom avatar slot", () => {
+    render(<SessionBrief contract={contract({ customAvatar: true })} />);
+
+    expect(screen.getByTestId("custom-avatar")).toBeTruthy();
+  });
+
+  it("renders a traffic strip when the contract supplies thread traffic", () => {
+    render(
+      <SessionBrief
+        contract={contract({
+          context: {
+            kind: "traffic",
+            label: "Traffic",
+            bars: [1, 3, 2, 6, 9],
+            countLabel: "23 msgs · 24h",
+            unreadLabel: "4 new",
+            markRead: vi.fn(),
+          },
+        })}
+      />,
+    );
+
+    expect(screen.getByText("Traffic")).toBeTruthy();
+    expect(screen.getByText("23 msgs · 24h")).toBeTruthy();
+    expect(screen.getByText("4 new")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Mark read" })).toBeTruthy();
+  });
+
+  it("uses tab two as Members when member rows are supplied", () => {
+    const openBrief = vi.fn();
+    render(
+      <SessionBrief
+        contract={contract({
+          members: {
+            rows: [
+              {
+                id: "hugo",
+                name: "hugo",
+                handle: "claude",
+                role: "lead",
+                presence: "online",
+                detail: "standing by",
+                avatarSeed: "agent:hugo",
+                openBrief,
+              },
+            ],
+          },
+        })}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("tab", { name: /Members/ }));
+
+    expect(screen.getAllByText("hugo").length).toBeGreaterThan(0);
+    expect(screen.getByText("standing by")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Brief" }));
+    expect(openBrief).toHaveBeenCalled();
+  });
 });
 
 function contract(
   overrides: Partial<{
     compact: () => void;
+    context: SessionBriefContract["context"];
     onSwitch: (model: string) => void;
     openArtifact: () => void;
     search: SessionBriefContract["drilldown"]["search"];
+    reveal: () => void;
+    kill: () => void;
+    customAvatar: boolean;
+    members: SessionBriefContract["members"];
   }> = {},
 ): SessionBriefContract {
   return {
     hero: {
       name: "hugo",
-      avatar: { kind: "identicon", seed: "hugo" },
+      avatar: overrides.customAvatar
+        ? {
+            kind: "custom",
+            key: "identity:hugo",
+            node: <span data-testid="custom-avatar" />,
+          }
+        : { kind: "identicon", seed: "hugo" },
       status: { state: "online", label: "online" },
       model: {
         id: "gpt-5-codex",
@@ -98,7 +192,7 @@ function contract(
         title: "Codex",
       },
     },
-    context: {
+    context: overrides.context ?? {
       used: 84_200,
       max: 128_000,
       total: 300_000,
@@ -156,6 +250,7 @@ function contract(
         },
       ],
     },
+    ...(overrides.members ? { members: overrides.members } : {}),
     session: [
       {
         kind: "chips",
@@ -169,6 +264,26 @@ function contract(
         id: "runtime",
         title: "Runtime",
         rows: [{ label: "Session", value: "s_hugo", mono: true }],
+        storage: [
+          {
+            label: "Folder",
+            value: "~/Projects/egregore",
+            mono: true,
+            actions: [{ label: "Reveal", run: overrides.reveal ?? (() => {}) }],
+          },
+          {
+            label: "Lifecycle",
+            value:
+              "session is durable — kill stops the process, evict also drops the runtime seat",
+            actions: [
+              {
+                label: "Kill",
+                tone: "warn",
+                run: overrides.kill ?? (() => {}),
+              },
+            ],
+          },
+        ],
       },
     ],
   };

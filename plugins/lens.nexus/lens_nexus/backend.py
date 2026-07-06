@@ -19,6 +19,7 @@ import os
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from urllib.parse import quote
 
 import httpx
 
@@ -30,6 +31,7 @@ from lens_nexus.schemas import (
     NexusLoginResult,
     NexusAgent,
     NexusAgentArgs,
+    NexusAgentLifecycleArgs,
     NexusEmptyArgs,
     NexusHistoryArgs,
     NexusObserveArgs,
@@ -42,6 +44,7 @@ from lens_nexus.schemas import (
     NexusCompactArgs,
     NexusPromptArgs,
     NexusRegisterArgs,
+    NexusDeleteThreadArgs,
     NexusRenameThreadArgs,
     NexusHistoryEntry,
     NexusHistoryResult,
@@ -54,6 +57,7 @@ from lens_nexus.schemas import (
     NexusStatusResult,
     NexusThread,
     NexusThreadDescriptionArgs,
+    NexusThreadMemberArgs,
     NexusThreadMetadataArgs,
     NexusThreadMetadataResult,
     NexusThreadsResult,
@@ -476,6 +480,26 @@ class NexusBackend:
             )
         return response.json() if response.content else {}
 
+    async def _delete_json(
+        self, path: str, params: dict[str, Any] | None = None
+    ) -> Any:
+        client, url = await self._client()
+        try:
+            async with client:
+                response = await client.delete(path, params=params or {})
+        except httpx.HTTPError as err:
+            _invalidate_gateway_health(url)  # contract §2: failure invalidates
+            raise PluginCommandError(
+                f"nexus gateway unreachable at {url}: {err}", kind="upstream"
+            ) from err
+        if response.status_code >= 400:
+            raise PluginCommandError(
+                f"nexus gateway {response.status_code} on {path}:"
+                f" {response.text[:200]}",
+                kind="upstream",
+            )
+        return response.json() if response.content else {}
+
     async def _mcp_call(self, tool: str, arguments: dict[str, Any]) -> Any:
         """Write path (hugo's seam): the authed gateway network MCP —
         POST /api/mcp, JSON-RPC tools/call. Exact framing re-verified against
@@ -557,6 +581,27 @@ class NexusBackend:
         await self._patch_json(
             f"/api/v1/threads/{body.name}",
             {"name": body.new_name},
+        )
+        return NexusOkResult()
+
+    async def delete_thread(
+        self, body: NexusDeleteThreadArgs, app_handle: "AppHandle"
+    ) -> NexusOkResult:
+        """Delete a channel through the live gateway command route.
+        wire: nexus.delete_thread -> DELETE /api/v1/threads/:name"""
+        await self._delete_json(
+            f"/api/v1/threads/{quote(body.name, safe='')}"
+        )
+        return NexusOkResult()
+
+    async def add_thread_member(
+        self, body: NexusThreadMemberArgs, app_handle: "AppHandle"
+    ) -> NexusOkResult:
+        """Add a member through the live gateway command route.
+        wire: nexus.add_thread_member -> POST /api/v1/threads/:name/members"""
+        await self._post_json(
+            f"/api/v1/threads/{quote(body.name, safe='')}/members",
+            {"member": body.member},
         )
         return NexusOkResult()
 
@@ -730,6 +775,38 @@ class NexusBackend:
             ) from err
         return NexusOkResult()
 
+    async def kill_agent(
+        self, body: NexusAgentLifecycleArgs, app_handle: "AppHandle"
+    ) -> NexusOkResult:
+        """Kill the live process and keep the durable agent record resumable.
+        wire: nexus.kill_agent -> DELETE /api/v1/agents/:name?kill=1"""
+        await self._delete_json(
+            f"/api/v1/agents/{quote(body.name, safe='')}", {"kill": "1"}
+        )
+        return NexusOkResult()
+
+    async def evict_agent(
+        self, body: NexusAgentLifecycleArgs, app_handle: "AppHandle"
+    ) -> NexusOkResult:
+        """Evict the agent from runtime/thread seating without purging the
+        durable identity.
+        wire: nexus.evict_agent -> DELETE /api/v1/agents/:name?evict=1"""
+        await self._delete_json(
+            f"/api/v1/agents/{quote(body.name, safe='')}", {"evict": "1"}
+        )
+        return NexusOkResult()
+
+    async def delete_agent(
+        self, body: NexusAgentLifecycleArgs, app_handle: "AppHandle"
+    ) -> NexusOkResult:
+        """Purge the durable agent identity through the gateway lifecycle
+        contract.
+        wire: nexus.delete_agent -> DELETE /api/v1/agents/:name?delete=1"""
+        await self._delete_json(
+            f"/api/v1/agents/{quote(body.name, safe='')}", {"delete": "1"}
+        )
+        return NexusOkResult()
+
     # -- observe (live, never poll) ---------------------------------------------
     async def observe_tail(
         self, body: NexusObserveArgs, app_handle: "AppHandle"
@@ -770,11 +847,16 @@ def register(host: BackendHost) -> None:
     host.command(backend.login)
     host.command(backend.create_thread)
     host.command(backend.rename_thread)
+    host.command(backend.delete_thread)
+    host.command(backend.add_thread_member)
     host.command(backend.thread_metadata)
     host.command(backend.set_thread_description)
     host.command(backend.post)
     host.command(backend.prompt)
     host.command(backend.compact)
+    host.command(backend.kill_agent)
+    host.command(backend.evict_agent)
+    host.command(backend.delete_agent)
     host.command(backend.observe_tail)
     host.command(backend.read_message)
     host.command(backend.dm_history)

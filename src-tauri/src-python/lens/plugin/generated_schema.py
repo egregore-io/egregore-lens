@@ -24,7 +24,7 @@ SIDECAR_RESTART_POLICIES = ("backoff", "never")
 
 TOP_LEVEL_FIELDS = frozenset(("id", "name", "version", "description", "kernel", "contributes", "capabilities", "frontend", "backend", "sidecars", "activation"))
 CONTRIBUTES_FIELDS = frozenset(("surfaces", "rail", "commands", "agentTools", "settings"))
-SURFACE_FIELDS = frozenset(("id", "label", "slot", "chrome", "headerInset", "presentation", "restorableParams", "listed", "regionClaim", "companionOf"))
+SURFACE_FIELDS = frozenset(("id", "label", "slot", "chrome", "headerInset", "headerRightControls", "presentation", "restorableParams", "listed", "regionClaim", "companionOf"))
 RAIL_FIELDS = frozenset(("id", "placement", "label", "defaultCollapsed"))
 COMMAND_FIELDS = frozenset(("id", "title"))
 AGENT_TOOL_FIELDS = frozenset(("id", "description"))
@@ -102,6 +102,14 @@ GATE_FIXES = {
   "surfaceNonMainHeaderInset": {
     "violation": "headerInset is only valid for main surfaces",
     "fix": "Remove \"headerInset\""
+  },
+  "surfaceHeaderRightControlsInvalid": {
+    "violation": "headerRightControls must be a boolean",
+    "fix": "Use true or false"
+  },
+  "surfaceNonMainHeaderRightControls": {
+    "violation": "HeaderRightControls are only valid for main surfaces",
+    "fix": "Remove \"headerRightControls\" or move the surface to slot \"main\""
   },
   "surfaceRegionClaimInvalid": {
     "fix": "Use \"regionClaim\": \"shared\" or \"exclusive\""
@@ -244,6 +252,9 @@ class SurfaceContribution(_Model):
     chrome: Literal["main", "inspector", "rail"] = "main"
     header_inset: Literal["offset", "under"] | None = Field(
         default=None, alias="headerInset"
+    )
+    header_right_controls: bool | None = Field(
+        default=None, alias="headerRightControls"
     )
     presentation: Literal["chat", "view", "inspector"] | None = None
     region_claim: Literal["shared", "exclusive"] | None = Field(
@@ -472,6 +483,17 @@ def schema_violation_for_raw(folder: str, raw: object) -> GateViolation | None:
                 )
             if slot != "main" and "headerInset" in surface_record:
                 return _gate(folder, locus, "surfaceNonMainHeaderInset")
+            header_right_controls = surface_record.get("headerRightControls")
+            if header_right_controls is not None and not isinstance(
+                header_right_controls, bool
+            ):
+                return _gate(
+                    folder,
+                    f"{locus}.headerRightControls",
+                    "surfaceHeaderRightControlsInvalid",
+                )
+            if slot != "main" and "headerRightControls" in surface_record:
+                return _gate(folder, locus, "surfaceNonMainHeaderRightControls")
             if not _string(surface_record.get("label")):
                 return _gate(folder, locus, "surfaceLabelMissing")
             chrome = surface_record.get("chrome")

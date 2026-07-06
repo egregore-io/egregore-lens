@@ -1,6 +1,7 @@
 import { Minus, Square, X } from "lucide-react";
 import { useEffect, useRef, type ReactNode } from "react";
 import { useLensRuntime } from "@/runtime";
+import { PluginNavBridge } from "@/plugin/registerManifestPlugins";
 import { useChatPort } from "@/stores/session/sessions";
 import { IconButton } from "@/ui/design/primitives";
 import {
@@ -97,7 +98,10 @@ export function NativePaneWindow() {
     <LayoutStoreProvider ephemeral>
       <LayoutMaxProvider ephemeral>
         <SettingsProvider>
-          <NavigationProvider>{shell}</NavigationProvider>
+          <NavigationProvider>
+            <PluginNavBridge />
+            {shell}
+          </NavigationProvider>
         </SettingsProvider>
       </LayoutMaxProvider>
     </LayoutStoreProvider>

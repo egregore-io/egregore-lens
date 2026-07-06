@@ -8,7 +8,12 @@ import {
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import plugin from "./index";
-import type { PluginContext, RailRender, SurfaceRender } from "./plugin-api";
+import type {
+  PluginContext,
+  RailRender,
+  SurfaceHeaderControls,
+  SurfaceRender,
+} from "./plugin-api";
 import { createChatPlaneContract } from "@/plugin/chat-plane";
 
 vi.mock("@/stores/ai/providers", () => ({
@@ -40,6 +45,7 @@ function fakeCtx(
 ) {
   const bound = {
     surfaces: new Map<string, SurfaceRender>(),
+    surfaceOptions: new Map<string, unknown>(),
     rail: new Map<string, unknown>(),
     commands: new Map<string, unknown>(),
   };
@@ -52,7 +58,12 @@ function fakeCtx(
     if (canned instanceof Error) throw canned;
     if (canned !== undefined) return canned;
     if (verb === "thread_metadata") return { metadata: {} };
-    if (verb === "set_thread_description" || verb === "rename_thread") {
+    if (
+      verb === "add_thread_member" ||
+      verb === "delete_thread" ||
+      verb === "set_thread_description" ||
+      verb === "rename_thread"
+    ) {
       return { ok: true };
     }
     throw new Error(`unexpected verb ${verb}`);
@@ -60,7 +71,10 @@ function fakeCtx(
   const ctx = {
     manifest: { id: "lens.nexus", name: "Nexus", version: "0.0.1" },
     surfaces: {
-      bind: (id: string, r: SurfaceRender) => bound.surfaces.set(id, r),
+      bind: (id: string, r: SurfaceRender, options?: unknown) => {
+        bound.surfaces.set(id, r);
+        if (options) bound.surfaceOptions.set(id, options);
+      },
     },
     rail: { bind: (id: string, r: unknown) => bound.rail.set(id, r) },
     commands: { bind: (id: string, r: unknown) => bound.commands.set(id, r) },
@@ -119,6 +133,18 @@ const CONNECTED = {
   },
 };
 
+function boundConversationHeader(bound: {
+  surfaceOptions: Map<string, unknown>;
+}): SurfaceHeaderControls {
+  const HeaderRightControls = (
+    bound.surfaceOptions.get("nexus-conversation") as {
+      HeaderRightControls?: SurfaceHeaderControls;
+    } | undefined
+  )?.HeaderRightControls;
+  expect(HeaderRightControls).toBeTypeOf("function");
+  return HeaderRightControls!;
+}
+
 describe("activate", () => {
   it("requires the kernel:chat-plane capability before binding surfaces", () => {
     const { ctx, bound } = fakeCtx({ chatPlane: null });
@@ -132,10 +158,24 @@ describe("activate", () => {
     const { ctx, bound } = fakeCtx();
     plugin.activate(ctx);
     expect([...bound.surfaces.keys()].sort()).toEqual(
-      ["nexus", "nexus-agent-brief", "nexus-conversation", "nexus-pane", "nexus-side-chat"].sort(),
+      [
+        "nexus",
+        "nexus-agent-brief",
+        "nexus-archived-threads",
+        "nexus-conversation",
+        "nexus-pane",
+        "nexus-side-chat",
+      ].sort(),
     );
     expect([...bound.rail.keys()]).toEqual(["nexus-section"]);
     expect([...bound.commands.keys()]).toEqual(["open-dashboard"]);
+  });
+
+  it("binds the conversation header controls through the header-right seat", () => {
+    const { ctx, bound } = fakeCtx();
+    plugin.activate(ctx);
+
+    boundConversationHeader(bound);
   });
 });
 
@@ -202,6 +242,71 @@ describe("rail", () => {
       { mode: "thread", target: "ops-room" },
       { title: "# ops-room" },
     );
+  });
+
+  it("deletes a channel from the context menu after confirmation and refreshes the registry", async () => {
+    const { ctx, bound, invoke } = fakeCtx({
+      responses: CONNECTED,
+      identity: { name: "Earl Tan" },
+    });
+    plugin.activate(ctx);
+    const Rail = bound.rail.get("nexus-section") as RailRender;
+    render(<Rail />);
+
+    await screen.findByText("core-leads");
+    const row = screen.getByText("core-leads").closest("button");
+    expect(row).toBeTruthy();
+    fireEvent.contextMenu(row!, { clientX: 80, clientY: 120 });
+    fireEvent.click(screen.getByRole("menuitem", { name: "Delete channel" }));
+    expect(screen.getByRole("dialog").textContent).toContain(
+      "Delete #core-leads?",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Delete channel" }));
+
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("delete_thread", {
+        name: "core-leads",
+      }),
+    );
+    await waitFor(() =>
+      expect(
+        invoke.mock.calls.filter(([verb]) => verb === "threads"),
+      ).toHaveLength(2),
+    );
+  });
+
+  it("archives a channel only in the Lens rail projection without adding rail navigation", async () => {
+    const responses = {
+      ...CONNECTED,
+      threads: {
+        threads: [
+          { name: "core-leads", members: ["earl", "hugo"], lastAt: null },
+          { name: "standup", members: ["earl"], lastAt: null },
+        ],
+      },
+    };
+    const { ctx, bound, invoke, kv } = fakeCtx({
+      responses,
+      identity: { name: "Earl Tan" },
+    });
+    plugin.activate(ctx);
+    const Rail = bound.rail.get("nexus-section") as RailRender;
+    render(<Rail />);
+
+    await screen.findByText("core-leads");
+    expect(screen.getByText("standup")).toBeTruthy();
+    const row = screen.getByText("core-leads").closest("button");
+    expect(row).toBeTruthy();
+    fireEvent.contextMenu(row!, { clientX: 80, clientY: 120 });
+    fireEvent.click(screen.getByRole("menuitem", { name: "Archive channel" }));
+
+    expect(kv.get("archivedThreads")).toEqual(["core-leads"]);
+    expect(screen.queryByText("core-leads")).toBeNull();
+    expect(screen.getByText("standup")).toBeTruthy();
+    expect(invoke).not.toHaveBeenCalledWith("delete_thread", expect.anything());
+    expect(
+      screen.queryByRole("button", { name: "Open archived threads" }),
+    ).toBeNull();
   });
 });
 
@@ -350,11 +455,7 @@ describe("conversation", () => {
     expect(screen.getByText(/Night ops/)).toBeTruthy();
   });
 
-  it("centers channel extras inside the app header right zone", async () => {
-    const header = document.createElement("div");
-    header.className = "lens-app-header";
-    header.innerHTML = '<div class="lens-header-right-zone"></div>';
-    document.body.appendChild(header);
+  it("renders channel extras through the header-right controls seat", async () => {
     const { ctx, bound } = fakeCtx({
       responses: {
         ...CONNECTED,
@@ -363,21 +464,87 @@ describe("conversation", () => {
       identity: { name: "Earl Tan" },
     });
     plugin.activate(ctx);
-    const Conversation = bound.surfaces.get("nexus-conversation")!;
+    const HeaderRightControls = boundConversationHeader(bound);
     render(
-      <Conversation
-        params={{ mode: "thread", target: "core-leads" }}
-        updateParams={() => {}}
+      <HeaderRightControls
         active
+        pane={
+          {
+            active: true,
+            params: { mode: "thread", target: "core-leads" },
+          } as never
+        }
+        updateParams={() => {}}
       />,
     );
 
     await waitFor(() =>
-      expect(
-        header.querySelector<HTMLElement>("[data-nxw-members]")?.textContent,
-      ).toBe("◇ 2 members"),
+      expect(screen.getByText("◇ 2 members")).toBeTruthy(),
     );
-    expect(header.querySelector("[data-nxw-extras]")).toBeTruthy();
+    expect(document.querySelector("[data-nxw-extras]")).toBeTruthy();
+  });
+
+  it("adds a registered non-member from the active thread header and refreshes the registry", async () => {
+    const { ctx, bound, invoke } = fakeCtx({
+      responses: {
+        ...CONNECTED,
+        members: {
+          members: [
+            ...CONNECTED.members.members,
+            {
+              agentId: "a3",
+              name: "liv",
+              sessionId: "s_liv",
+              agent: "codex",
+              role: null,
+              presence: "online",
+              currentWork: "reviewing",
+            },
+          ],
+        },
+        thread_history: { entries: [] },
+        add_thread_member: { ok: true },
+      },
+      identity: { name: "Earl Tan" },
+    });
+    plugin.activate(ctx);
+    const HeaderRightControls = boundConversationHeader(bound);
+    render(
+      <HeaderRightControls
+        active
+        pane={
+          {
+            active: true,
+            params: { mode: "thread", target: "core-leads" },
+          } as never
+        }
+        updateParams={() => {}}
+      />,
+    );
+
+    await screen.findByRole("button", { name: "Add member" });
+    fireEvent.click(screen.getByRole("button", { name: "Add member" }));
+    expect(screen.getByRole("dialog", { name: "Add members" })).toBeTruthy();
+    expect(screen.queryByLabelText("Channel name")).toBeNull();
+    expect(
+      screen.queryByRole("option", { name: /hugo/ }),
+    ).toBeNull();
+    fireEvent.click(screen.getByRole("option", { name: "liv" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Add members" }),
+    );
+
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("add_thread_member", {
+        name: "core-leads",
+        member: "liv",
+      }),
+    );
+    await waitFor(() =>
+      expect(
+        invoke.mock.calls.filter(([verb]) => verb === "threads"),
+      ).toHaveLength(2),
+    );
   });
 
   it("thread history failures surface visibly instead of rendering a silent empty transcript", async () => {

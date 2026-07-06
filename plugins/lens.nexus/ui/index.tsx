@@ -10,7 +10,13 @@ import {
 } from "./channelMessage";
 import { makeChannelIntroTurn, NEXUS_CHANNEL_INTRO_KIND } from "./channelIntro";
 import { makeNexusSignalTurn, NEXUS_SIGNAL_KIND } from "./signalTile";
-import { makeAgentBriefSurface, makeConversation, makeSideChat } from "./components/Conversation";
+import {
+  makeAgentBriefSurface,
+  makeConversation,
+  makeConversationHeaderRightControls,
+  makeSideChat,
+} from "./components/Conversation";
+import { makeArchivedThreadsPage } from "./components/ArchivedThreadsPage";
 import { makeDashboard } from "./components/Dashboard";
 import { makeNexusPane } from "./components/NexusPane";
 import { makeRailSection } from "./components/RailSection";
@@ -87,7 +93,10 @@ const plugin: LensPlugin = {
       window.removeEventListener("lens:session-inspect", onSessionInspect);
     };
     ctx.surfaces.bind("nexus", makeDashboard(ui));
-    ctx.surfaces.bind("nexus-conversation", makeConversation(ui));
+    ctx.surfaces.bind("nexus-archived-threads", makeArchivedThreadsPage(ui));
+    ctx.surfaces.bind("nexus-conversation", makeConversation(ui), {
+      HeaderRightControls: makeConversationHeaderRightControls(ui),
+    });
     ctx.surfaces.bind("nexus-side-chat", makeSideChat(ui));
     ctx.surfaces.bind("nexus-agent-brief", makeAgentBriefSurface(ui));
     ctx.surfaces.bind("nexus-pane", makeNexusPane(ui));

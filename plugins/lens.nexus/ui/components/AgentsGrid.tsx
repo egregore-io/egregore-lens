@@ -6,6 +6,7 @@ import type { NexusUi } from "../runtime";
 import { runtimeCapabilities, shortSession, visibleMembers } from "../model";
 import { HarnessBadge, Presence } from "../shared";
 import { Identicon } from "../identicon";
+import { avatarForMember } from "../store";
 
 export function AgentsGrid({ ui }: { ui: NexusUi }) {
   const snapshot = useNexusSnapshot(ui.store);
@@ -21,7 +22,7 @@ export function AgentsGrid({ ui }: { ui: NexusUi }) {
           <div className="nx-agent-card" key={member.agentId}>
             <div className="nx-agent-head">
               <span className="nx-agent-av">
-                <Identicon name={member.name} />
+                <Identicon name={avatarForMember(member, snapshot.avatars).seed} />
               </span>
               <b>{member.name}</b>
               <HarnessBadge kind={member.agent} />

@@ -6,9 +6,15 @@ import {
 } from "@/stores/workbench/overlays/overlayStore";
 import { useLayoutPort } from "@/stores/workbench/layout";
 import { resolveRegionExit } from "@/ui/workbench/contracts";
+import { assertOverlayHostSingleton } from "@/ui/workbench/contracts/conformanceGate";
 import { getOverlay, getDismissal } from "./overlayRegistry";
 import { buildEscapeCoordinator } from "./escapeCoordinator";
 import "./overlays.css";
+
+// L7 I1 — single-mount counter. OverlayHost owns the one escape coordinator over
+// the whole overlay stack; a second mount would install a competing coordinator
+// and break singleton de-dupe + escape precedence. The assert fires on mount.
+let overlayHostMountCount = 0;
 
 /**
  * OverlayHost renders all open overlays into portals on document.body.
@@ -28,6 +34,16 @@ import "./overlays.css";
 export function OverlayHost() {
   const stack = useOverlays();
   const layout = useLayoutPort();
+
+  // L7 I1 — fail loud if a second OverlayHost is mounted (e.g. by a feature that
+  // re-creates the chrome). The counter is balanced on unmount.
+  useEffect(() => {
+    overlayHostMountCount += 1;
+    assertOverlayHostSingleton("OverlayHost", overlayHostMountCount > 1);
+    return () => {
+      overlayHostMountCount -= 1;
+    };
+  }, []);
 
   // Keep a ref to the freshest layout port so the coordinator closure never
   // captures a stale value (the ref updates on every render; the coordinator
@@ -85,11 +101,14 @@ export function OverlayHost() {
         // no cast needed. The prop is NOT named `ref` (React reserves that).
         const Component = getOverlay(instance.ref.kind);
         if (!Component) {
-          console.warn(
-            `[OverlayHost] No component registered for overlay kind "${instance.ref.kind}". ` +
-              `This is a bug — call registerOverlay("${instance.ref.kind}", ...) before opening this overlay.`,
+          // L7 I4 makes this unreachable in normal flow: openOverlay hard-rejects
+          // unregistered kinds before they reach the stack. Throw on drift so a
+          // registry/state desync never silently renders nothing.
+          throw new Error(
+            `[overlay-gate] OverlayHost: instance kind "${instance.ref.kind}"` +
+              ` has no registered component but reached the render stack.` +
+              ` This is a registry/state desync — the I4 gate should have rejected it at openOverlay.`,
           );
-          return null;
         }
 
         const dismissal = getDismissal(instance.ref.kind);

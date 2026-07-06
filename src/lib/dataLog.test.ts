@@ -58,8 +58,16 @@ describe("logData", () => {
 
   it("data log env gate can disable dev persistence and capture for performance tests", () => {
     expect(dataLoggingBuildEnabled({ DEV: false })).toBe(false);
+    expect(dataLoggingBuildEnabled({ DEV: false, VITE_LENS_PRESERVE_LOGGING: "1" })).toBe(true);
     expect(dataLoggingBuildEnabled({ DEV: true })).toBe(true);
     expect(dataLoggingBuildEnabled({ DEV: true, VITE_LENS_DATA_LOGS: "off" })).toBe(false);
     expect(dataLoggingBuildEnabled({ DEV: true, VITE_LENS_DEV_LOGS: "false" })).toBe(false);
+    expect(
+      dataLoggingBuildEnabled({
+        DEV: false,
+        VITE_LENS_PRESERVE_LOGGING: "1",
+        VITE_LENS_DEV_LOGS: "false",
+      }),
+    ).toBe(false);
   });
 });

@@ -47,6 +47,11 @@ import {
 import { HeaderNavigationControls } from "./header/HeaderNavigationControls";
 import { HeaderSideControls } from "./header/HeaderSideControls";
 import { MarketplaceHeaderControls } from "./header/MarketplaceHeaderControls";
+import {
+  resolveChatPaneSessionId,
+  resolveClosedRightRailTarget,
+  resolveSessionInspectTarget,
+} from "./sessionBriefRailTarget";
 import { useNavigation } from "@/stores/workbench/navigation/NavigationProvider";
 import type { AppPage } from "./header/appPage";
 import { appPageViewRef } from "@/stores/workbench/navigation/appPageViewRef";
@@ -64,6 +69,7 @@ export function AppHeader() {
   const sessionChrome = useSessionChromePort();
   const {
     activeSessionMeta,
+    sessionId: activeSessionId,
     sessionEpisode,
   } = sessionChrome;
   const profilePort = useProfilePort();
@@ -81,14 +87,50 @@ export function AppHeader() {
   const railOpen = leftRegion.mode === "open";
   const sideOpen = rightRegion.mode === "open" && rightRegion.tree != null;
   const sideIsMaximized = layout.state.maximized?.regionId === "right";
+  const openSessionBriefSurface = useCallback((sessionId?: string | null) => {
+    const targetSessionId =
+      typeof sessionId === "string" && sessionId.trim().length > 0
+        ? sessionId
+        : null;
+    layout.openSurface({
+      kind: "page",
+      title: "Brief",
+      placement: "tab",
+      regionAffinity: "right",
+      presentation: "inspector",
+      detachable: false,
+      ...(targetSessionId ? { sessionId: targetSessionId } : {}),
+      ...(targetSessionId
+        ? {
+            associations: [
+              {
+                type: "session" as const,
+                sessionId: targetSessionId,
+                role: "observer" as const,
+              },
+            ],
+          }
+        : {}),
+      params: {
+        contributionId: "session_brief",
+        ...(targetSessionId ? { sessionId: targetSessionId } : {}),
+      },
+    });
+  }, [layout]);
+  const openNewPanePickerSurface = useCallback(() => {
+    layout.openSurface({
+      kind: "picker",
+      title: "New pane",
+      placement: "tab",
+      regionAffinity: "right",
+    });
+  }, [layout]);
   // setSlotOpen drives the tiled region and keeps the legacy boolean mirror
   // in sync (and consults the active view's slot locks).
   const onToggleSide = () => {
-    // Opening the rail lands ON the session brief, not Explorer (Earl
-    // 2026-07-05): give the owning extension the cancelable inspect gesture
-    // first — claimed, it opens its brief into the rail. Unclaimed (no agent
-    // lane / no brief provider yet), fall back to the plain region toggle,
-    // NOT the details modal.
+    // Opening the rail lands on the session brief for session-backed chats.
+    // Extension chat surfaces receive the same cancelable inspect gesture so
+    // their owning plugin can open its own brief without core naming it.
     if (!sideOpen) {
       const event = new CustomEvent("lens:session-inspect", {
         cancelable: true,
@@ -96,11 +138,26 @@ export function AppHeader() {
         // "last visited lane" claim hijacked egregore sessions to the nexus
         // agent brief (Earl, 2026-07-05).
         detail: {
-          mainContributionId: mainPane ? paneContributionIdForPane(mainPane) : null,
+          mainContributionId,
+          mainPanePresentation: mainPane?.presentation ?? null,
         },
       });
       window.dispatchEvent(event);
       if (event.defaultPrevented) return;
+      const railTarget = resolveClosedRightRailTarget({
+        activeSessionId: activeSessionIdentity,
+        mainPaneKind: mainPane?.kind ?? null,
+        mainPanePresentation: mainPane?.presentation ?? null,
+        mainPaneSessionId,
+      });
+      if (railTarget === "egregore-session-brief") {
+        openSessionBriefSurface(mainPaneSessionId ?? activeSessionIdentity);
+        return;
+      }
+      if (railTarget === "new-pane") {
+        openNewPanePickerSurface();
+        return;
+      }
       setSlotOpen("right", true);
       // Forcing the rail open onto an EMPTY region lands on the New-pane
       // picker (Earl, 2026-07-05) — an open region with nothing in it reads
@@ -143,13 +200,28 @@ export function AppHeader() {
     : null;
   const mainPane = mainSurface ? surfaceToPane(mainSurface, true) : null;
   const mainContribution = mainPane ? resolvePaneContribution(mainPane) : null;
-  // The ⓘ inspects a SESSION: selectable only when one owns the main region —
-  // an egregore chat or a nexus agent lane. Everywhere else it's disabled and
-  // the inspector stays closed (Earl, 2026-07-05).
+  const mainContributionId = mainPane ? paneContributionIdForPane(mainPane) : null;
+  const mainPaneSessionId =
+    mainPane?.kind === "chat"
+      ? resolveChatPaneSessionId({
+          associations: mainPane.associations,
+          params: mainPane.params,
+          sessionId: mainPane.sessionId ?? null,
+        })
+      : null;
+  const activeSessionIdentity = activeSessionId ?? activeSessionMeta?.id ?? null;
+  const sessionInspectTarget = resolveSessionInspectTarget({
+    activeSessionId: activeSessionIdentity,
+    mainPaneKind: mainPane?.kind ?? null,
+    mainPanePresentation: mainPane?.presentation ?? null,
+    mainPaneSessionId,
+  });
+  // The ⓘ inspects a SESSION: selectable only when a native chat has a
+  // session identity or an extension declares the active main surface as chat.
+  // Everywhere else it's disabled and the inspector stays closed.
   const inspectAvailable =
-    mainPane?.kind === "chat" ||
-    (mainPane ? paneContributionIdForPane(mainPane) : null) ===
-      "nexus-conversation";
+    sessionInspectTarget === "egregore-session-brief" ||
+    sessionInspectTarget === "extension-session-brief";
   const MainHeaderControls = mainContribution?.HeaderControls;
   const MainHeaderRightControls = mainContribution?.HeaderRightControls;
   const slotLocks = useWorkbenchViewSlotLocks();
@@ -174,28 +246,34 @@ export function AppHeader() {
   const activePage = headerContract.appPage?.page ?? null;
   // ⓘ has EXACTLY ONE behavior (Earl 2026-07-05): it opens the ⓘ pane — the
   // session brief as the right-rail inspector. A cancelable event first lets
-  // the owning extension supply ITS brief for the same pane (nexus agent
-  // lanes); unclaimed, the kernel brief opens there. There is NO modal and no
-  // other fallback — the inspector surface is the only destination.
+  // the owning extension supply its brief for the same pane; native chats fall
+  // back to the kernel brief when unclaimed.
   const inspectSession = useCallback(() => {
+    if (
+      sessionInspectTarget === "new-chat" ||
+      sessionInspectTarget === "unavailable"
+    ) {
+      return;
+    }
     const event = new CustomEvent("lens:session-inspect", {
       cancelable: true,
       detail: {
-        mainContributionId: mainPane ? paneContributionIdForPane(mainPane) : null,
+        mainContributionId,
+        mainPanePresentation: mainPane?.presentation ?? null,
       },
     });
     window.dispatchEvent(event);
     if (event.defaultPrevented) return;
-    layout.openSurface({
-      kind: "page",
-      title: "Brief",
-      placement: "tab",
-      regionAffinity: "right",
-      presentation: "inspector",
-      detachable: false,
-      params: { contributionId: "session_brief" },
-    });
-  }, [layout, mainPane]);
+    if (sessionInspectTarget !== "egregore-session-brief") return;
+    openSessionBriefSurface(mainPaneSessionId ?? activeSessionIdentity);
+  }, [
+    activeSessionIdentity,
+    mainContributionId,
+    mainPaneSessionId,
+    mainPane?.presentation,
+    openSessionBriefSurface,
+    sessionInspectTarget,
+  ]);
   const {
     to: navigationTo,
     canGoBack,
@@ -490,7 +568,10 @@ export function AppHeader() {
                         Export conversation
                       </DropdownMenuItem>
                       <DropdownMenuSeparator />
-                      <DropdownMenuItem onSelect={inspectSession}>
+                      <DropdownMenuItem
+                        disabled={!inspectAvailable}
+                        onSelect={inspectSession}
+                      >
                         <Info className="lens-shell-menu-glyph" />
                         Session brief
                       </DropdownMenuItem>

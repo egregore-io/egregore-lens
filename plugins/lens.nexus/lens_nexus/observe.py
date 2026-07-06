@@ -14,6 +14,7 @@ hugo freezes the deploy snapshot.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import threading
@@ -50,9 +51,10 @@ class ObserveReader:
         # after the turn closed must NOT mint a second row with the same id
         # (dup React keys downstream).
         self._settled_tools: set[str] = set()
-        # At-least-once redelivery guard: every event carries streamEventId
-        # since nexus db107a3 — consume each id once per connection.
-        self._seen_stream_ids: set[str] = set()
+        # At-least-once redelivery guard. The gateway can reuse streamEventId
+        # for START/CONTENT/END in the same turn, so dedupe exact event
+        # payloads rather than treating streamEventId as a unique event id.
+        self._seen_event_keys: set[str] = set()
         # Open text messages by messageId — with #72 token streaming, CONTENT
         # deltas arrive word-by-word; ONE row per message, grown in place
         # (a new row per delta rendered every word as its own turn).
@@ -100,7 +102,7 @@ class ObserveReader:
                             self._events.clear()
                             self._open_tools.clear()
                             self._settled_tools.clear()
-                            self._seen_stream_ids.clear()
+                            self._seen_event_keys.clear()
                             self._open_messages.clear()
                         self.live = True
                         backoff = _BACKOFF_BASE_S
@@ -131,12 +133,13 @@ class ObserveReader:
             return
         if isinstance(event, dict):
             stream_id = event.get("streamEventId")
-            if isinstance(stream_id, str) and stream_id:
+            event_key = _event_dedupe_key(event)
+            if event_key is not None:
                 with self._lock:
-                    if stream_id in self._seen_stream_ids:
+                    if event_key in self._seen_event_keys:
                         return
-                    self._seen_stream_ids.add(stream_id)
-                self._last_stream_id = stream_id
+                    self._seen_event_keys.add(event_key)
+                self._last_stream_id = str(stream_id)
             else:
                 self._last_stream_id = None
         if isinstance(event, dict) and str(event.get("type", "")).startswith(
@@ -316,6 +319,14 @@ class ObserveReader:
                 # sometimes emits its placeholder START ("tool") AFTER the
                 # RESULT — popping here let that late START mint a phantom
                 # second chip.
+
+
+def _event_dedupe_key(event: dict[str, Any]) -> str | None:
+    stream_id = event.get("streamEventId")
+    if not isinstance(stream_id, (int, str)) or not str(stream_id):
+        return None
+    encoded = json.dumps(event, sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha1(encoded.encode("utf-8")).hexdigest()
 
 
 def _normalize(event: Any) -> dict[str, Any] | None:

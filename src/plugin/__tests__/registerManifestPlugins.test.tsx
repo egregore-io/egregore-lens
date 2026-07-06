@@ -16,6 +16,7 @@ import {
   NavigationProvider,
   useNavigation,
 } from "@/stores/workbench/navigation/NavigationProvider";
+import type { ComponentType } from "react";
 import { SessionStoreProvider } from "@/stores/session/sessions";
 import { SettingsProvider } from "@/stores/workbench/appChrome";
 import { WindowStoreProvider } from "@/stores/workbench/windows";
@@ -64,6 +65,7 @@ function expectRealNexusBornNativeShape(manifest: PluginManifest) {
   const surfaces = manifest.contributes.surfaces ?? [];
   expect(surfaces.map((surface) => surface.id)).toEqual([
     "nexus",
+    "nexus-archived-threads",
     "nexus-conversation",
     "nexus-pane",
     "nexus-side-chat",
@@ -77,10 +79,17 @@ function expectRealNexusBornNativeShape(manifest: PluginManifest) {
     headerInset: "offset",
     restorableParams: ["view"],
   });
+  expect(byId.get("nexus-archived-threads")).toMatchObject({
+    slot: "main",
+    chrome: "main",
+    headerInset: "offset",
+    listed: false,
+  });
   expect(byId.get("nexus-conversation")).toMatchObject({
     slot: "main",
     chrome: "main",
     headerInset: "under",
+    headerRightControls: true,
     presentation: "chat",
     listed: false,
     restorableParams: ["mode", "target", "me"],
@@ -233,6 +242,21 @@ describe("promoteManifest", () => {
     expect(result.error).toContain('Remove "headerInset"');
   });
 
+  it("rejects a non-main surface that declares headerRightControls", () => {
+    const raw = structuredClone(NEXUS_LIKE) as Record<string, unknown>;
+    const contributes = raw.contributes as {
+      surfaces: Array<Record<string, unknown>>;
+    };
+    contributes.surfaces[1]!.headerRightControls = true;
+    const result = promoteManifest("lens.testnexus", raw);
+
+    expect(result.manifest).toBeNull();
+    expect(result.error).toContain(
+      "HeaderRightControls are only valid for main surfaces",
+    );
+    expect(result.error).toContain('Remove "headerRightControls"');
+  });
+
   it("promotes the real bundled nexus manifest clean", async () => {
     const raw = await realNexusManifestRaw();
     const result = promoteManifest("lens.nexus", raw);
@@ -281,6 +305,7 @@ describe("registerManifestPlugins", () => {
     expect(registered).toBeTruthy();
     expect(registered!.surfaces.map((surface) => surface.id)).toEqual([
       "nexus",
+      "nexus-archived-threads",
       "nexus-conversation",
       "nexus-pane",
       "nexus-side-chat",
@@ -315,6 +340,76 @@ describe("registerManifestPlugins", () => {
     render(<Render {...paneProps()} />);
     await waitFor(() =>
       expect(screen.getByText("home-surface-content")).toBeTruthy(),
+    );
+  });
+
+  it("seats manifest-declared HeaderRightControls through the lazy surface bind", async () => {
+    const raw = structuredClone(NEXUS_LIKE) as Record<string, unknown>;
+    const contributes = raw.contributes as {
+      surfaces: Array<Record<string, unknown>>;
+    };
+    contributes.surfaces[0]!.headerRightControls = true;
+    const plugin: LensPlugin = {
+      activate(ctx) {
+        (
+          ctx.surfaces.bind as unknown as (
+            id: string,
+            render: ComponentType<unknown>,
+            options: {
+              HeaderRightControls: ComponentType<{
+                active?: boolean;
+                pane: WorkbenchPane;
+              }>;
+            },
+          ) => void
+        )("home", () => <div>home</div>, {
+          HeaderRightControls: ({ active, pane }) => (
+            <div
+              data-active={String(active)}
+              data-target={String(pane.params?.target ?? "")}
+            >
+              header-right
+            </div>
+          ),
+        });
+        ctx.surfaces.bind("pane", () => <div />);
+        ctx.rail.bind("home-section", () => <div />);
+      },
+    };
+    registerManifestPlugins({
+      manifests: loadManifests(() => [{ folder: "lens.testnexus", raw }]),
+      entries: entriesWith(plugin),
+    });
+    const registered = listRegisteredExtensions().find(
+      (extension) => extension.id === "lens.testnexus",
+    )!;
+    const HeaderRightControls = registered.surfaces.find((surface) =>
+      surface.id === "home"
+    )!.HeaderRightControls;
+    expect(HeaderRightControls).toBeTypeOf("function");
+    if (!HeaderRightControls) throw new Error("HeaderRightControls missing");
+
+    render(
+      <HeaderRightControls
+        active
+        pane={
+          {
+            active: true,
+            params: { target: "core-leads" },
+          } as unknown as WorkbenchPane
+        }
+        updateParams={() => {}}
+      />,
+    );
+
+    await waitFor(() =>
+      expect(screen.getByText("header-right")).toBeTruthy(),
+    );
+    expect(screen.getByText("header-right").getAttribute("data-active")).toBe(
+      "true",
+    );
+    expect(screen.getByText("header-right").getAttribute("data-target")).toBe(
+      "core-leads",
     );
   });
 
@@ -362,6 +457,33 @@ describe("registerManifestPlugins", () => {
     const panel = await screen.findByTestId("plugin-gate-error");
     expect(panel.textContent).toContain('surfaces.bind("smuggled")');
     expect(panel.textContent).toContain("not declared in the manifest");
+  });
+
+  it("gate cross-check: bound HeaderRightControls require a manifest seat declaration", async () => {
+    const plugin: LensPlugin = {
+      activate(ctx) {
+        ctx.surfaces.bind("home", () => <div />, {
+          HeaderRightControls: () => <div>header-right</div>,
+        });
+        ctx.surfaces.bind("pane", () => <div />);
+        ctx.rail.bind("home-section", () => <div />);
+      },
+    };
+    registerManifestPlugins({
+      manifests: loadManifests(() => [
+        { folder: "lens.testnexus", raw: NEXUS_LIKE },
+      ]),
+      entries: entriesWith(plugin),
+    });
+    const registered = listRegisteredExtensions().find(
+      (extension) => extension.id === "lens.testnexus",
+    )!;
+    const Render = registered.surfaces.find((s) => s.id === "home")!.Render;
+    render(<Render {...paneProps()} />);
+    const panel = await screen.findByTestId("plugin-gate-error");
+
+    expect(panel.textContent).toContain('surfaces.bind("home")');
+    expect(panel.textContent).toContain('"headerRightControls": true');
   });
 
   it("gate cross-check: a declared surface left unbound fails activation", async () => {
@@ -716,6 +838,80 @@ describe("plugin ctx.nav", () => {
         target: "core-leads",
       }),
     );
+    expect(activeMainSurface()?.title).toBe("# core-leads");
+  });
+
+  it("routes plugin nav through the mounted renderer host boundary", async () => {
+    const raw = structuredClone(NEXUS_LIKE) as Record<string, unknown>;
+    const contributes = raw.contributes as {
+      surfaces: Array<Record<string, unknown>>;
+    };
+    contributes.surfaces = [
+      contributes.surfaces[0]!,
+      {
+        id: "conversation",
+        label: "Conversation",
+        slot: "main",
+        chrome: "main",
+        headerInset: "under",
+        restorableParams: ["mode", "target"],
+      },
+      contributes.surfaces[1]!,
+    ];
+    const plugin: LensPlugin = {
+      activate(ctx) {
+        ctx.surfaces.bind("home", () => <div>home</div>);
+        ctx.surfaces.bind("conversation", () => <div>conversation</div>);
+        ctx.surfaces.bind("pane", () => <div />);
+        ctx.rail.bind("home-section", () => <div />);
+      },
+    };
+    registerManifestPlugins({
+      manifests: loadManifests(() => [
+        { folder: "lens.testnexus", raw },
+      ]),
+      entries: entriesWith(plugin),
+    });
+    const registered = listRegisteredExtensions().find(
+      (extension) => extension.id === "lens.testnexus",
+    )!;
+    const Render = registered.surfaces.find((s) => s.id === "home")!.Render;
+    let probe: NavProbe | null = null;
+    const current = () => {
+      if (!probe) throw new Error("probe not mounted");
+      return probe;
+    };
+    const activeMainSurface = () => {
+      const { layout } = current();
+      const id = layout.state.regions.main.activeSurfaceId;
+      return id ? layout.state.surfaces[id] : undefined;
+    };
+
+    render(
+      <PluginNavWrapper onProbe={(next) => { probe = next; }}>
+        <Render {...paneProps()} />
+      </PluginNavWrapper>,
+    );
+    await screen.findByText("home");
+
+    window.dispatchEvent(
+      new CustomEvent("lens:plugin-nav-open-surface", {
+        detail: {
+          extensionId: "lens.testnexus",
+          surfaceId: "conversation",
+          params: { mode: "thread", target: "core-leads" },
+          placement: { title: "# core-leads" },
+        },
+      }),
+    );
+
+    await waitFor(() =>
+      expect(activeMainSurface()?.extensionSurfaceId).toBe("conversation"),
+    );
+    expect(activeMainSurface()?.params).toEqual({
+      mode: "thread",
+      target: "core-leads",
+    });
     expect(activeMainSurface()?.title).toBe("# core-leads");
   });
 });

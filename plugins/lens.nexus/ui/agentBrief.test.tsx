@@ -19,6 +19,7 @@ describe("AgentBrief", () => {
     expect(screen.getByText("hugo")).toBeTruthy();
     expect(screen.getByText(/deploying/)).toBeTruthy();
     expect(screen.getAllByText("egregore-lens-wt-p17")).toHaveLength(2);
+    expect(document.querySelector(".lens-brief-avatar .nx-identicon")).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: /Claude harness/ }));
     expect(nav.openSurface).toHaveBeenCalledWith(
@@ -36,10 +37,57 @@ describe("AgentBrief", () => {
     await waitFor(() =>
       expect(invoke).toHaveBeenCalledWith("compact", { name: "hugo" }),
     );
+
+    fireEvent.click(screen.getByRole("tab", { name: "Details" }));
+    expect(screen.getByText("nexus-identity-hugo")).toBeTruthy();
+    expect(screen.queryByText("a_hugo")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Kill" }));
+    fireEvent.click(screen.getByRole("button", { name: "Evict" }));
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("kill_agent", { name: "hugo" }),
+    );
+    expect(invoke).toHaveBeenCalledWith("evict_agent", { name: "hugo" });
+    expect(screen.queryByRole("button", { name: "Delete" })).toBeNull();
+  });
+
+  it("polls nexus members and runtimes after a lifecycle action", async () => {
+    const { ui, invoke, setKilled } = await fakeUi();
+
+    render(<AgentBrief ui={ui} name="hugo" />);
+
+    expect(await screen.findByText("online")).toBeTruthy();
+    fireEvent.click(screen.getByRole("tab", { name: "Details" }));
+    expect(await screen.findByText("1")).toBeTruthy();
+
+    setKilled();
+    const membersBefore = invoke.mock.calls.filter(
+      ([verb]) => verb === "members",
+    ).length;
+    const runtimesBefore = invoke.mock.calls.filter(
+      ([verb]) => verb === "agent_runtimes",
+    ).length;
+    fireEvent.click(screen.getByRole("button", { name: "Kill" }));
+
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("kill_agent", { name: "hugo" }),
+    );
+    await waitFor(() =>
+      expect(
+        invoke.mock.calls.filter(([verb]) => verb === "members").length,
+      ).toBeGreaterThan(membersBefore),
+    );
+    await waitFor(() =>
+      expect(
+        invoke.mock.calls.filter(([verb]) => verb === "agent_runtimes").length,
+      ).toBeGreaterThan(runtimesBefore),
+    );
+    await waitFor(() => expect(screen.getByText(/offline/)).toBeTruthy());
+    expect(screen.getByText("0")).toBeTruthy();
   });
 });
 
 async function fakeUi() {
+  let killed = false;
   const invoke = vi.fn(async (verb: string) => {
     if (verb === "status") {
       return { configured: true, connected: true, gatewayUrl: "http://nexus" };
@@ -56,17 +104,19 @@ async function fakeUi() {
         members: [
           {
             agentId: "a_hugo",
+            identity: "nexus-identity-hugo",
             name: "hugo",
             sessionId: "s_hugo",
             agent: "claude",
             role: "verifier",
-            presence: "online",
-            currentWork: "deploying",
+            presence: killed ? "offline" : "online",
+            currentWork: killed ? null : "deploying",
           },
         ],
       };
     }
     if (verb === "agent_runtimes") {
+      if (killed) return { runtimes: [] };
       return {
         runtimes: [
           {
@@ -83,6 +133,9 @@ async function fakeUi() {
       };
     }
     if (verb === "compact") return { ok: true };
+    if (verb === "kill_agent" || verb === "evict_agent") {
+      return { ok: true };
+    }
     throw new Error(`unexpected verb ${verb}`);
   });
   const nav = { openSurface: vi.fn() };
@@ -108,5 +161,12 @@ async function fakeUi() {
   } as unknown as PluginContext;
   const ui = new NexusUi(ctx);
   await ui.store.refresh();
-  return { ui, invoke, nav };
+  return {
+    ui,
+    invoke,
+    nav,
+    setKilled: () => {
+      killed = true;
+    },
+  };
 }

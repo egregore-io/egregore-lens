@@ -55,6 +55,7 @@ import { uiDebug } from "@/lib/uiLog";
 
 const PERSIST_DEBOUNCE_MS = 250;
 export const LAYOUT_SURFACE_CLOSED_EVENT = "lens:surface-closed";
+export const LAYOUT_MAIN_SURFACE_FOCUSED_EVENT = "lens:main-surface-focused";
 
 /** Structural invariants applied to EVERY committed state: the active view's
  * slot locks, then the companion-surface contract. New invariants compose
@@ -64,6 +65,25 @@ function enforceLayoutInvariants(
   ids: IdFactory,
 ): WorkbenchLayoutState {
   return enforceCompanionSurfaces(enforceViewSlotLocks(state, ids), ids);
+}
+
+function dispatchMainSurfaceFocused(
+  before: WorkbenchLayoutState,
+  after: WorkbenchLayoutState,
+  surfaceId: string,
+): void {
+  if (typeof window === "undefined") return;
+  if (!before.surfaces[surfaceId]) return;
+  if (before.regions.main.activeSurfaceId === after.regions.main.activeSurfaceId) {
+    return;
+  }
+  if (after.regions.main.activeSurfaceId !== surfaceId) return;
+  if (after.surfaces[surfaceId]?.regionAffinity !== "main") return;
+  window.dispatchEvent(
+    new CustomEvent(LAYOUT_MAIN_SURFACE_FOCUSED_EVENT, {
+      detail: { surfaceId },
+    }),
+  );
 }
 
 const layoutIds: IdFactory = (prefix) => {
@@ -143,21 +163,6 @@ export function LayoutStoreProvider({
     [],
   );
 
-  const focusSurface = useCallback(
-    (surfaceId: string) => {
-      commit((prev) => focusSurfaceOp(prev, surfaceId));
-    },
-    [commit],
-  );
-
-  const restoreLayout = useCallback(
-    (next: WorkbenchLayoutState) => {
-      uiDebug("layout", "restoreLayout (full snapshot)");
-      commit(() => next);
-    },
-    [commit],
-  );
-
   // Ops that must return a surface id synchronously compute from
   // stateRef.current AND advance it immediately: two ops in the same tick
   // would otherwise both read the pre-tick state and the second would
@@ -170,14 +175,33 @@ export function LayoutStoreProvider({
     return enforced;
   }, []);
 
+  const focusSurface = useCallback(
+    (surfaceId: string) => {
+      const before = stateRef.current;
+      const next = commitSync(focusSurfaceOp(before, surfaceId));
+      dispatchMainSurfaceFocused(before, next, surfaceId);
+    },
+    [commitSync],
+  );
+
+  const restoreLayout = useCallback(
+    (next: WorkbenchLayoutState) => {
+      uiDebug("layout", "restoreLayout (full snapshot)");
+      commit(() => next);
+    },
+    [commit],
+  );
+
   const openSurface = useCallback(
     (input: SurfaceOpenInput) => {
       uiDebug(
         "layout",
         `openSurface kind=${input.kind} region=${input.regionAffinity ?? "auto"}`,
       );
-      const result = openSurfaceOp(stateRef.current, input, layoutIds);
-      commitSync(result.state);
+      const before = stateRef.current;
+      const result = openSurfaceOp(before, input, layoutIds);
+      const next = commitSync(result.state);
+      dispatchMainSurfaceFocused(before, next, result.surfaceId);
       return result.surfaceId;
     },
     [commitSync],

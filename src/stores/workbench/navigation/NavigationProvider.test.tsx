@@ -490,6 +490,75 @@ describe("useNavigation", () => {
       await extension.dispose();
     }
   });
+
+  it("reconciles navigation when an existing main extension surface regains focus", async () => {
+    const extension = registerBundledExtension(
+      {
+        id: "lens.test.nav-focus-reconcile",
+        name: "Nav Focus Reconcile",
+        description: "Navigation focus reconcile test",
+        status: "installed",
+        Icon: () => null,
+      },
+      (host) => {
+        host.surfaces.register({
+          id: "conversation",
+          label: "Conversation",
+          description: "Conversation",
+          preferredChrome: "main",
+          preferredSlot: "main",
+          headerInset: "offset",
+          restorableParams: ["target"],
+          Render: () => null,
+        });
+      },
+      { source: "manifest" },
+    );
+
+    try {
+      const { result } = renderHook(
+        () => ({ layout: useLayoutPort(), navigation: useNavigation() }),
+        { wrapper: FullProviderWrapper },
+      );
+
+      act(() => {
+        result.current.navigation.to({
+          kind: "extension-surface",
+          extensionId: "lens.test.nav-focus-reconcile",
+          extensionSurfaceId: "conversation",
+          params: { target: "bianca" },
+          title: "bianca",
+        });
+      });
+
+      const extensionSurfaceId = result.current.layout.state.regions.main.activeSurfaceId;
+      expect(extensionSurfaceId).toBeTruthy();
+
+      act(() => {
+        result.current.navigation.to({
+          kind: "session",
+          sessionId: "session-1",
+        });
+      });
+
+      expect(activeMainKind(result.current.layout.state)).toBe("chat");
+
+      act(() => {
+        result.current.layout.focusSurface(extensionSurfaceId!);
+      });
+      await act(async () => {
+        await nextAnimationFrame();
+      });
+
+      act(() => {
+        result.current.navigation.back();
+      });
+
+      expect(activeMainKind(result.current.layout.state)).toBe("chat");
+    } finally {
+      await extension.dispose();
+    }
+  });
 });
 
 function activeMainParams(
@@ -497,4 +566,17 @@ function activeMainParams(
 ): Record<string, unknown> | undefined {
   const activeId = layout.regions.main.activeSurfaceId;
   return activeId ? layout.surfaces[activeId]?.params : undefined;
+}
+
+function activeMainKind(
+  layout: ReturnType<typeof useLayoutPort>["state"],
+): string | undefined {
+  const activeId = layout.regions.main.activeSurfaceId;
+  return activeId ? layout.surfaces[activeId]?.kind : undefined;
+}
+
+function nextAnimationFrame(): Promise<void> {
+  return new Promise((resolve) => {
+    window.requestAnimationFrame(() => resolve());
+  });
 }

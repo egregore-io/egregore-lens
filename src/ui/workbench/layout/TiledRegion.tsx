@@ -88,7 +88,7 @@ export function TiledRegion({
         onFocus={() => port.focusSurface(surface.id)}
         onClose={() => port.closeSurface(surface.id)}
         onDetach={
-          surface.detachable
+          surface.detachable && surface.presentation !== "inspector"
             ? () => {
                 const placement = buildWindowPlacementContract({
                   requested: "detached-window",
@@ -101,15 +101,21 @@ export function TiledRegion({
               }
             : undefined
         }
-        onFloat={() => {
-          const placement = buildWindowPlacementContract({
-            requested: "overlay",
-            detachable: surface.detachable ?? false,
-            regionId: renderContext.regionId as Exclude<RegionId, "left">,
-            title: surface.title,
-          });
-          applyWindowPlacement(placement, surface.id, port);
-        }}
+        onFloat={
+          // Inspector surfaces (session/agent brief) are rail-anchored: they
+          // must NEVER become floating windows (Earl 2026-07-05).
+          surface.presentation !== "inspector"
+            ? () => {
+                const placement = buildWindowPlacementContract({
+                  requested: "overlay",
+                  detachable: surface.detachable ?? false,
+                  regionId: renderContext.regionId as Exclude<RegionId, "left">,
+                  title: surface.title,
+                });
+                applyWindowPlacement(placement, surface.id, port);
+              }
+            : undefined
+        }
         // Splitting inside an exclusively-claimed region would break the
         // claim; the affordance disappears with it.
         onSplit={

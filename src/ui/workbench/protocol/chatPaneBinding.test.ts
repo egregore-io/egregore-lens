@@ -83,6 +83,17 @@ describe("chat pane binding", () => {
     expect(() => chatPaneBindingKey({ resolverId: "egregore.session", target })).toThrow(/invalid/i);
   });
 
+  it("rejects targets with non-enumerable own string-keyed properties", () => {
+    const target = { nested: { value: "visible" } };
+    Object.defineProperty(target.nested, "hidden", {
+      value: "dropped by json",
+      enumerable: false,
+    });
+
+    expect(isChatPaneBinding({ resolverId: "egregore.session", target })).toBe(false);
+    expect(() => chatPaneBindingKey({ resolverId: "egregore.session", target })).toThrow(/invalid/i);
+  });
+
   it("rejects nested sparse arrays", () => {
     const sparseArray = ["first", , "third"];
 

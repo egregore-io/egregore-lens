@@ -133,7 +133,11 @@ function isDurableJsonValue(
   }
 
   if (isPlainObject(value)) {
-    if (seen.has(value) || Object.getOwnPropertySymbols(value).length > 0) {
+    if (
+      seen.has(value) ||
+      Object.getOwnPropertySymbols(value).length > 0 ||
+      !hasOnlyEnumerableStringProperties(value)
+    ) {
       return false;
     }
     seen.add(value);
@@ -141,6 +145,12 @@ function isDurableJsonValue(
   }
 
   return false;
+}
+
+function hasOnlyEnumerableStringProperties(value: Record<string, unknown>): boolean {
+  return Object.getOwnPropertyNames(value).every((key) =>
+    Object.prototype.propertyIsEnumerable.call(value, key),
+  );
 }
 
 function hasOnlyDenseArrayProperties(value: readonly unknown[]): boolean {

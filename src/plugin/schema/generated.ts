@@ -69,7 +69,8 @@ const CONTRIBUTES_FIELDS = [
   "rail",
   "commands",
   "agentTools",
-  "settings"
+  "settings",
+  "panePicker"
 ] as const;
 const SURFACE_FIELDS = [
   "id",
@@ -97,6 +98,18 @@ const COMMAND_FIELDS = [
 const AGENT_TOOL_FIELDS = [
   "id",
   "description"
+] as const;
+const PANE_PICKER_FIELDS = [
+  "id",
+  "title",
+  "description",
+  "icon",
+  "category",
+  "capabilities",
+  "surfaceId",
+  "defaultRegion",
+  "defaultPlacement",
+  "params"
 ] as const;
 const BACKEND_PYTHON_FIELDS = [
   "kind",
@@ -212,6 +225,41 @@ const GATE_FIXES = {
   "surfaceRestorableParamsInvalid": {
     "violation": "restorableParams must be an array of strings",
     "fix": "Use a JSON array of param key strings"
+  },
+  "panePickerObject": {
+    "violation": "pane picker contribution must be an object",
+    "fix": "Use a pane picker contribution object"
+  },
+  "panePickerIdMissing": {
+    "violation": "pane picker contribution without an id",
+    "fix": "Add an id"
+  },
+  "panePickerTitleMissing": {
+    "violation": "pane picker contribution without a title",
+    "fix": "Add a title"
+  },
+  "panePickerSurfaceMissing": {
+    "violation": "pane picker contribution without a surfaceId",
+    "fix": "Add the manifest-declared surface id to open"
+  },
+  "panePickerSurfaceUnknown": {
+    "fix": "Reference a surface declared under contributes.surfaces"
+  },
+  "panePickerRegionInvalid": {
+    "violation": "defaultRegion must be \"main\", \"right\", or \"floating\"",
+    "fix": "Use \"main\", \"right\", or \"floating\""
+  },
+  "panePickerPlacementInvalid": {
+    "violation": "defaultPlacement must be \"tab\" or \"split\"",
+    "fix": "Use \"tab\" or \"split\""
+  },
+  "panePickerParamsInvalid": {
+    "violation": "params must be an object",
+    "fix": "Use a durable JSON object for params"
+  },
+  "panePickerCapabilitiesInvalid": {
+    "violation": "capabilities must be an array of strings",
+    "fix": "Use a JSON array of capability strings"
   },
   "railObject": {
     "violation": "rail contribution must be an object",
@@ -354,6 +402,22 @@ export interface PluginSettingContribution {
   id: string;
 }
 
+export type PluginPanePickerRegion = "main" | "right" | "floating";
+export type PluginPanePickerPlacement = "tab" | "split";
+
+export interface PluginPanePickerContribution {
+  id: string;
+  title: string;
+  description?: string;
+  icon?: string;
+  category?: string;
+  capabilities?: readonly string[];
+  surfaceId: string;
+  defaultRegion?: PluginPanePickerRegion;
+  defaultPlacement?: PluginPanePickerPlacement;
+  params?: Readonly<Record<string, unknown>>;
+}
+
 interface PluginSurfaceContributionBase {
   id: string;
   label: string;
@@ -388,6 +452,7 @@ export interface PluginContributes {
   commands?: readonly PluginCommandContribution[];
   agentTools?: readonly PluginAgentToolContribution[];
   settings?: readonly PluginSettingContribution[];
+  panePicker?: readonly PluginPanePickerContribution[];
 }
 
 export type SidecarRestartPolicy = (typeof SIDECAR_RESTART_POLICIES)[number];
@@ -434,6 +499,7 @@ export interface RawPluginManifest {
     commands?: Array<{ id: string; title?: string }>;
     agentTools?: PluginAgentToolContribution[];
     settings?: PluginSettingContribution[];
+    panePicker?: PluginPanePickerContribution[];
   };
   capabilities?: string[];
   frontend?: { entry: string };
@@ -738,6 +804,61 @@ export function validateRawPluginManifest(
           folder,
           `${locus}.restorableParams`,
           "surfaceRestorableParamsInvalid",
+        );
+      }
+    }
+
+    for (const [index, panePicker] of ((raw.contributes.panePicker ?? []) as unknown[]).entries()) {
+      const locus = `lens-plugin.json#contributes.panePicker[${index}]`;
+      if (!isRecord(panePicker)) return fail(folder, locus, "panePickerObject");
+      const extra = firstExtraKey(panePicker, PANE_PICKER_FIELDS);
+      if (extra) return fail(folder, `${locus}.${extra}`, "extraField");
+      if (!stringValue(panePicker.id)) return fail(folder, locus, "panePickerIdMissing");
+      if (!stringValue(panePicker.title)) {
+        return fail(folder, `${locus}.title`, "panePickerTitleMissing");
+      }
+      const paneSurfaceId = stringValue(panePicker.surfaceId);
+      if (!paneSurfaceId) {
+        return fail(folder, `${locus}.surfaceId`, "panePickerSurfaceMissing");
+      }
+      if (!seenSurfaceIds.has(paneSurfaceId)) {
+        return fail(
+          folder,
+          `${locus}.surfaceId`,
+          "panePickerSurfaceUnknown",
+          `unknown surface "${paneSurfaceId}"`,
+        );
+      }
+      if (
+        panePicker.defaultRegion !== undefined &&
+        panePicker.defaultRegion !== "main" &&
+        panePicker.defaultRegion !== "right" &&
+        panePicker.defaultRegion !== "floating"
+      ) {
+        return fail(folder, `${locus}.defaultRegion`, "panePickerRegionInvalid");
+      }
+      if (
+        panePicker.defaultPlacement !== undefined &&
+        panePicker.defaultPlacement !== "tab" &&
+        panePicker.defaultPlacement !== "split"
+      ) {
+        return fail(
+          folder,
+          `${locus}.defaultPlacement`,
+          "panePickerPlacementInvalid",
+        );
+      }
+      if (panePicker.params !== undefined && !isRecord(panePicker.params)) {
+        return fail(folder, `${locus}.params`, "panePickerParamsInvalid");
+      }
+      if (
+        panePicker.capabilities !== undefined &&
+        !stringArray(panePicker.capabilities)
+      ) {
+        return fail(
+          folder,
+          `${locus}.capabilities`,
+          "panePickerCapabilitiesInvalid",
         );
       }
     }

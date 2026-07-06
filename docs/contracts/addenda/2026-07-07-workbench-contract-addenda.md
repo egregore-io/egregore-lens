@@ -161,6 +161,7 @@ const binding: ChatPaneBinding = {
 
 Approval: Earl approved this direction on 2026-07-07. This lane should be
 planned as a real contract next to the chat pane binding and settings contracts.
+Graduation target: `../pane-picker.md` C14.
 
 ### Current problem
 

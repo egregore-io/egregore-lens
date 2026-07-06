@@ -92,6 +92,41 @@
       "violation": "restorableParams must be an array of strings",
       "fix": "Use a JSON array of param key strings"
     },
+    "panePickerObject": {
+      "violation": "pane picker contribution must be an object",
+      "fix": "Use a pane picker contribution object"
+    },
+    "panePickerIdMissing": {
+      "violation": "pane picker contribution without an id",
+      "fix": "Add an id"
+    },
+    "panePickerTitleMissing": {
+      "violation": "pane picker contribution without a title",
+      "fix": "Add a title"
+    },
+    "panePickerSurfaceMissing": {
+      "violation": "pane picker contribution without a surfaceId",
+      "fix": "Add the manifest-declared surface id to open"
+    },
+    "panePickerSurfaceUnknown": {
+      "fix": "Reference a surface declared under contributes.surfaces"
+    },
+    "panePickerRegionInvalid": {
+      "violation": "defaultRegion must be \"main\", \"right\", or \"floating\"",
+      "fix": "Use \"main\", \"right\", or \"floating\""
+    },
+    "panePickerPlacementInvalid": {
+      "violation": "defaultPlacement must be \"tab\" or \"split\"",
+      "fix": "Use \"tab\" or \"split\""
+    },
+    "panePickerParamsInvalid": {
+      "violation": "params must be an object",
+      "fix": "Use a durable JSON object for params"
+    },
+    "panePickerCapabilitiesInvalid": {
+      "violation": "capabilities must be an array of strings",
+      "fix": "Use a JSON array of capability strings"
+    },
     "railObject": {
       "violation": "rail contribution must be an object",
       "fix": "Use a rail contribution object"

@@ -1,0 +1,41 @@
+{
+  "name": "valid-pane-picker",
+  "folder": "lens.validpicker",
+  "valid": true,
+  "raw": {
+    "id": "lens.validpicker",
+    "name": "Valid Picker",
+    "version": "0.1.0",
+    "contributes": {
+      "surfaces": [
+        {
+          "id": "dashboard",
+          "label": "Dashboard",
+          "slot": "main",
+          "chrome": "main",
+          "headerInset": "offset"
+        },
+        {
+          "id": "inspector",
+          "label": "Inspector",
+          "slot": "right",
+          "chrome": "inspector"
+        }
+      ],
+      "panePicker": [
+        {
+          "id": "open-inspector",
+          "title": "Open inspector",
+          "description": "Open the plugin inspector",
+          "icon": "MessageSquarePlus",
+          "category": "plugin",
+          "surfaceId": "inspector",
+          "defaultRegion": "right",
+          "defaultPlacement": "tab",
+          "params": { "source": "fixture" }
+        }
+      ]
+    },
+    "capabilities": []
+  }
+}

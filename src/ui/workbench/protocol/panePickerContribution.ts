@@ -1,0 +1,187 @@
+import type { ChatPaneBinding } from "./chatPaneBinding";
+import { isChatPaneBinding } from "./chatPaneBinding";
+import type { RegionId, SurfaceKind, SurfaceOpenInput } from "./tiling";
+
+export type PanePickerContribution = Readonly<{
+  id: string;
+  owner: "core" | `plugin:${string}`;
+  title: string;
+  description?: string;
+  icon?: string;
+  category?: string;
+  capabilities?: readonly string[];
+  open: PanePickerOpenSpec;
+}>;
+
+export type PanePickerOpenSpec = Readonly<{
+  surfaceId: SurfaceKind | string;
+  defaultRegion?: "main" | "right" | "floating";
+  defaultPlacement?: "tab" | "split";
+  params?: Readonly<Record<string, unknown>>;
+  chatBinding?: ChatPaneBinding;
+}>;
+
+const contributions = new Map<string, PanePickerContribution>();
+
+export function registerPanePickerContribution(
+  contribution: PanePickerContribution,
+): PanePickerContribution {
+  validatePanePickerContribution(contribution);
+  if (contributions.has(contribution.id)) {
+    throw new Error(
+      `Pane picker contribution "${contribution.id}" is already registered.`,
+    );
+  }
+  contributions.set(contribution.id, contribution);
+  return contribution;
+}
+
+export function listPanePickerContributions(): readonly PanePickerContribution[] {
+  return [...contributions.values()];
+}
+
+export function clearPanePickerContributionsForTest(): void {
+  contributions.clear();
+}
+
+export function unregisterPanePickerContributionsByOwner(
+  owner: PanePickerContribution["owner"],
+): void {
+  for (const [id, contribution] of contributions) {
+    if (contribution.owner === owner) contributions.delete(id);
+  }
+}
+
+export function panePickerOpenInput(
+  contribution: PanePickerContribution,
+): SurfaceOpenInput {
+  validatePanePickerContribution(contribution);
+  const pluginId = pluginOwnerId(contribution.owner);
+  const regionAffinity = tiledRegion(contribution.open.defaultRegion);
+  return {
+    kind: pluginId ? "extension" : (contribution.open.surfaceId as SurfaceKind),
+    title: contribution.title,
+    ...(pluginId
+      ? {
+          extensionId: pluginId,
+          extensionSurfaceId: contribution.open.surfaceId,
+        }
+      : {}),
+    ...(regionAffinity ? { regionAffinity } : {}),
+    ...(contribution.open.defaultPlacement
+      ? { placement: contribution.open.defaultPlacement }
+      : {}),
+    ...(contribution.open.params ? { params: contribution.open.params } : {}),
+    ...(contribution.open.chatBinding
+      ? { chatBinding: contribution.open.chatBinding }
+      : {}),
+  };
+}
+
+function pluginOwnerId(owner: PanePickerContribution["owner"]): string | null {
+  return owner.startsWith("plugin:") ? owner.slice("plugin:".length) : null;
+}
+
+function tiledRegion(region: PanePickerOpenSpec["defaultRegion"]): RegionId | null {
+  if (region === "main" || region === "right") return region;
+  return null;
+}
+
+function validatePanePickerContribution(
+  contribution: PanePickerContribution,
+): void {
+  if (!contribution.id.trim()) {
+    throw new Error("Pane picker contribution id must be non-empty.");
+  }
+  if (!contribution.title.trim()) {
+    throw new Error("Pane picker contribution title must be non-empty.");
+  }
+  if (!contribution.owner.trim()) {
+    throw new Error("Pane picker contribution owner must be non-empty.");
+  }
+  if (!contribution.open.surfaceId.trim()) {
+    throw new Error("Pane picker contribution surfaceId must be non-empty.");
+  }
+  if (
+    contribution.open.params !== undefined &&
+    !isDurableRecord(contribution.open.params)
+  ) {
+    throw new Error("Pane picker contribution params must be durable.");
+  }
+  if (
+    contribution.open.chatBinding !== undefined &&
+    !isChatPaneBinding(contribution.open.chatBinding)
+  ) {
+    throw new Error("Pane picker contribution chatBinding must be durable.");
+  }
+}
+
+function isDurableRecord(value: unknown): value is Readonly<Record<string, unknown>> {
+  return isPlainObject(value) && isDurableJsonValue(value, new WeakSet(), true);
+}
+
+function isDurableJsonValue(
+  value: unknown,
+  seen: WeakSet<object>,
+  isTopLevel = false,
+): boolean {
+  if (value === null) return true;
+  if (typeof value === "string" || typeof value === "boolean") return true;
+  if (typeof value === "number") return Number.isFinite(value);
+
+  if (Array.isArray(value)) {
+    if (isTopLevel || seen.has(value) || !hasOnlyDenseArrayProperties(value)) {
+      return false;
+    }
+    seen.add(value);
+    return value.every((item) => isDurableJsonValue(item, seen));
+  }
+
+  if (isPlainObject(value)) {
+    if (
+      seen.has(value) ||
+      Object.getOwnPropertySymbols(value).length > 0 ||
+      !hasOnlyEnumerableStringProperties(value)
+    ) {
+      return false;
+    }
+    seen.add(value);
+    return Object.values(value).every((item) => isDurableJsonValue(item, seen));
+  }
+
+  return false;
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return false;
+  }
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
+}
+
+function hasOnlyEnumerableStringProperties(value: Record<string, unknown>): boolean {
+  return Object.getOwnPropertyNames(value).every((key) =>
+    Object.prototype.propertyIsEnumerable.call(value, key),
+  );
+}
+
+function hasOnlyDenseArrayProperties(value: readonly unknown[]): boolean {
+  if (Object.getOwnPropertySymbols(value).length > 0) {
+    return false;
+  }
+  return Object.getOwnPropertyNames(value).every((key) => {
+    if (key === "length") return true;
+    const descriptor = Object.getOwnPropertyDescriptor(value, key);
+    const index = Number(key);
+    return (
+      descriptor !== undefined &&
+      descriptor.enumerable &&
+      Object.prototype.hasOwnProperty.call(descriptor, "value") &&
+      Number.isInteger(index) &&
+      index >= 0 &&
+      index < value.length &&
+      String(index) === key
+    );
+  });
+}

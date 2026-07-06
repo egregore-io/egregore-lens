@@ -60,6 +60,10 @@ import {
   loadManifests,
   type LoadedPluginManifest,
 } from "./loadManifests";
+import {
+  registerPanePickerContribution,
+  unregisterPanePickerContributionsByOwner,
+} from "@/ui/workbench/protocol/panePickerContribution";
 
 // --- plugin code entries (wave-1: build-time glob; wave-2 seam mirrors
 // ManifestSource) ------------------------------------------------------------
@@ -681,6 +685,42 @@ function PluginGlyph({
   );
 }
 
+function registerManifestPanePickerContributions(
+  manifest: PluginManifest,
+): void {
+  const owner = `plugin:${manifest.id}` as const;
+  unregisterPanePickerContributionsByOwner(owner);
+  for (const contribution of manifest.contributes?.panePicker ?? []) {
+    registerPanePickerContribution({
+      id: `${owner}:${contribution.id}`,
+      owner,
+      title: contribution.title,
+      ...(contribution.description !== undefined
+        ? { description: contribution.description }
+        : {}),
+      ...(contribution.icon !== undefined ? { icon: contribution.icon } : {}),
+      ...(contribution.category !== undefined
+        ? { category: contribution.category }
+        : {}),
+      ...(contribution.capabilities !== undefined
+        ? { capabilities: contribution.capabilities }
+        : {}),
+      open: {
+        surfaceId: contribution.surfaceId,
+        ...(contribution.defaultRegion !== undefined
+          ? { defaultRegion: contribution.defaultRegion }
+          : {}),
+        ...(contribution.defaultPlacement !== undefined
+          ? { defaultPlacement: contribution.defaultPlacement }
+          : {}),
+        ...(contribution.params !== undefined
+          ? { params: contribution.params }
+          : {}),
+      },
+    });
+  }
+}
+
 // --- the registration pass ------------------------------------------------------
 export type RegisterManifestPluginsResult = {
   registered: string[];
@@ -766,6 +806,7 @@ export function registerManifestPlugins(options?: {
               },
             });
           }
+          registerManifestPanePickerContributions(manifest);
         },
         { source: "manifest" },
       );

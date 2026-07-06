@@ -105,6 +105,37 @@
           "type": "array",
           "items": { "type": "object" },
           "default": []
+        },
+        "panePicker": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/panePicker" },
+          "default": []
+        }
+      }
+    },
+    "panePickerRegion": { "type": "string", "enum": ["main", "right", "floating"] },
+    "panePickerPlacement": { "type": "string", "enum": ["tab", "split"] },
+    "panePicker": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "title", "surfaceId"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "title": { "type": "string", "minLength": 1 },
+        "description": { "type": "string" },
+        "icon": { "type": "string" },
+        "category": { "type": "string" },
+        "capabilities": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": []
+        },
+        "surfaceId": { "type": "string", "minLength": 1 },
+        "defaultRegion": { "$ref": "#/$defs/panePickerRegion" },
+        "defaultPlacement": { "$ref": "#/$defs/panePickerPlacement" },
+        "params": {
+          "type": "object",
+          "additionalProperties": true
         }
       }
     },

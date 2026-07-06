@@ -15,6 +15,7 @@ export type {
   PluginId,
   PluginManifest,
   PluginManifestValidationResult,
+  PluginPanePickerContribution,
   PluginRailContribution,
   PluginSettingContribution,
   PluginSidecarDeclaration,

@@ -24,6 +24,11 @@ import { WorkbenchEngineProvider } from "@/stores/workbench/engine";
 import { createTestRuntime, LensRuntimeProvider } from "@/runtime";
 import type { ExtensionSurfaceRenderProps } from "@/ports/extensions/ExtensionPort";
 import type { WorkbenchPane } from "@/ui/workbench/protocol/panes";
+import {
+  clearPanePickerContributionsForTest,
+  listPanePickerContributions,
+  panePickerOpenInput,
+} from "@/ui/workbench/protocol/panePickerContribution";
 import { loadManifests, promoteManifest } from "../loadManifests";
 import type { PluginManifest } from "../manifest";
 import {
@@ -203,6 +208,7 @@ function PluginNavWrapper({
 afterEach(cleanup);
 beforeEach(() => {
   __resetPluginActivations();
+  clearPanePickerContributionsForTest();
   for (const registered of listRegisteredExtensions()) {
     if (registered.id === "lens.nexus" || registered.id.startsWith("lens.test")) {
       unregisterExtension(registered.id);
@@ -287,6 +293,79 @@ describe("registerManifestPlugins", () => {
     ]);
     expect(registered!.surfaces.find((s) => s.id === "home")!.headerInset).toBe("offset");
     expect(loader).not.toHaveBeenCalled(); // laziness: no code loaded yet
+  });
+
+  it("registers manifest pane picker contributions for declared plugin surfaces", () => {
+    const raw = structuredClone(NEXUS_LIKE) as Record<string, unknown>;
+    (raw.contributes as Record<string, unknown>).panePicker = [
+      {
+        id: "open-pane",
+        title: "Open test pane",
+        description: "Open the test inspector",
+        icon: "MessageSquarePlus",
+        category: "test",
+        surfaceId: "pane",
+        defaultRegion: "right",
+        defaultPlacement: "tab",
+        params: { source: "manifest" },
+      },
+    ];
+    const loader = vi.fn(async () => ({ default: GOOD_PLUGIN }));
+
+    const result = registerManifestPlugins({
+      manifests: loadManifests(() => [{ folder: "lens.testnexus", raw }]),
+      entries: { "lens.testnexus": loader },
+    });
+
+    expect(result.failed).toEqual([]);
+    expect(listPanePickerContributions()).toEqual([
+      expect.objectContaining({
+        id: "plugin:lens.testnexus:open-pane",
+        owner: "plugin:lens.testnexus",
+        title: "Open test pane",
+        description: "Open the test inspector",
+        icon: "MessageSquarePlus",
+        category: "test",
+        open: {
+          surfaceId: "pane",
+          defaultRegion: "right",
+          defaultPlacement: "tab",
+          params: { source: "manifest" },
+        },
+      }),
+    ]);
+    expect(panePickerOpenInput(listPanePickerContributions()[0]!)).toMatchObject(
+      {
+        kind: "extension",
+        extensionId: "lens.testnexus",
+        extensionSurfaceId: "pane",
+        regionAffinity: "right",
+        placement: "tab",
+      },
+    );
+    expect(loader).not.toHaveBeenCalled();
+  });
+
+  it("rejects manifest pane picker entries for undeclared plugin surfaces", () => {
+    const raw = structuredClone(NEXUS_LIKE) as Record<string, unknown>;
+    (raw.contributes as Record<string, unknown>).panePicker = [
+      {
+        id: "missing",
+        title: "Missing pane",
+        surfaceId: "missing-pane",
+      },
+    ];
+
+    const result = registerManifestPlugins({
+      manifests: loadManifests(() => [{ folder: "lens.testnexus", raw }]),
+      entries: entriesWith(GOOD_PLUGIN),
+    });
+
+    expect(result.registered).toEqual([]);
+    expect(result.failed[0]).toMatchObject({ pluginId: "lens.testnexus" });
+    expect(result.failed[0].error).toContain("contributes.panePicker");
+    expect(result.failed[0].error).toContain("missing-pane");
+    expect(listPanePickerContributions()).toEqual([]);
   });
 
   it("registers the bundled nexus statically-declared shell before any plugin code loads", async () => {

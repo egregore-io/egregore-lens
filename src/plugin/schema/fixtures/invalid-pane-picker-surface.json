@@ -1,0 +1,35 @@
+{
+  "name": "invalid-pane-picker-surface",
+  "folder": "lens.badpicker",
+  "valid": false,
+  "errorContains": [
+    "[plugin-gate] lens.badpicker",
+    "lens-plugin.json#contributes.panePicker[0].surfaceId",
+    "unknown surface",
+    "missing-pane"
+  ],
+  "raw": {
+    "id": "lens.badpicker",
+    "name": "Bad Picker",
+    "version": "0.1.0",
+    "contributes": {
+      "surfaces": [
+        {
+          "id": "dashboard",
+          "label": "Dashboard",
+          "slot": "main",
+          "chrome": "main",
+          "headerInset": "offset"
+        }
+      ],
+      "panePicker": [
+        {
+          "id": "missing",
+          "title": "Missing pane",
+          "surfaceId": "missing-pane"
+        }
+      ]
+    },
+    "capabilities": []
+  }
+}

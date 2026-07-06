@@ -24,6 +24,7 @@ import { ChatSurface } from "@/ui/features/chat/ChatSurface";
 import { AuxLaneSurface } from "@/ui/features/chat/AuxLaneSurface";
 import { ChatHeaderRightControls } from "@/ui/workbench/chrome/header/HeaderModelControls";
 import { NewPanePicker } from "@/ui/workbench/surfaces/NewPanePicker";
+import { registerNativePanePickerContributions } from "@/ui/workbench/surfaces/nativePanePickerContributions";
 import { ProjectsRail } from "@/ui/features/projects";
 import { ExplorerSurface } from "@/ui/features/explorer/ExplorerSurface";
 import { ContextExplorerSurface } from "@/ui/features/context-explorer";
@@ -42,6 +43,8 @@ import { FileManagerSurface } from "./file_manager/FileManagerSurface";
 import { InternalNotesSurface } from "./internal_notes/InternalNotesSurface";
 import { ShellSurface } from "./shell/ShellSurface";
 import { TaskListSurface } from "./task_list/TaskListSurface";
+
+registerNativePanePickerContributions();
 
 // Native panes.
 registerPaneContribution({

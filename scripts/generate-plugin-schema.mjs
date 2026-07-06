@@ -50,6 +50,9 @@ const context = {
   railFields: fieldNames(defs.rail),
   commandFields: fieldNames(defs.command),
   agentToolFields: fieldNames(defs.agentTool),
+  panePickerFields: fieldNames(defs.panePicker),
+  panePickerRegions: enumValues("panePickerRegion"),
+  panePickerPlacements: enumValues("panePickerPlacement"),
   backendPythonFields: fieldNames(defs.backend.oneOf[0]),
   backendProcessFields: fieldNames(defs.backend.oneOf[1]),
   sidecarFields: fieldNames(defs.sidecar),
@@ -82,6 +85,7 @@ const SURFACE_FIELDS = ${json(c.surfaceFields)} as const;
 const RAIL_FIELDS = ${json(c.railFields)} as const;
 const COMMAND_FIELDS = ${json(c.commandFields)} as const;
 const AGENT_TOOL_FIELDS = ${json(c.agentToolFields)} as const;
+const PANE_PICKER_FIELDS = ${json(c.panePickerFields)} as const;
 const BACKEND_PYTHON_FIELDS = ${json(c.backendPythonFields)} as const;
 const BACKEND_PROCESS_FIELDS = ${json(c.backendProcessFields)} as const;
 const SIDECAR_FIELDS = ${json(c.sidecarFields)} as const;
@@ -125,6 +129,22 @@ export interface PluginSettingContribution {
   id: string;
 }
 
+export type PluginPanePickerRegion = ${c.panePickerRegions.map((value) => q(value)).join(" | ")};
+export type PluginPanePickerPlacement = ${c.panePickerPlacements.map((value) => q(value)).join(" | ")};
+
+export interface PluginPanePickerContribution {
+  id: string;
+  title: string;
+  description?: string;
+  icon?: string;
+  category?: string;
+  capabilities?: readonly string[];
+  surfaceId: string;
+  defaultRegion?: PluginPanePickerRegion;
+  defaultPlacement?: PluginPanePickerPlacement;
+  params?: Readonly<Record<string, unknown>>;
+}
+
 interface PluginSurfaceContributionBase {
   id: string;
   label: string;
@@ -159,6 +179,7 @@ export interface PluginContributes {
   commands?: readonly PluginCommandContribution[];
   agentTools?: readonly PluginAgentToolContribution[];
   settings?: readonly PluginSettingContribution[];
+  panePicker?: readonly PluginPanePickerContribution[];
 }
 
 export type SidecarRestartPolicy = (typeof SIDECAR_RESTART_POLICIES)[number];
@@ -205,6 +226,7 @@ export interface RawPluginManifest {
     commands?: Array<{ id: string; title?: string }>;
     agentTools?: PluginAgentToolContribution[];
     settings?: PluginSettingContribution[];
+    panePicker?: PluginPanePickerContribution[];
   };
   capabilities?: string[];
   frontend?: { entry: string };
@@ -513,6 +535,61 @@ export function validateRawPluginManifest(
       }
     }
 
+    for (const [index, panePicker] of ((raw.contributes.panePicker ?? []) as unknown[]).entries()) {
+      const locus = \`lens-plugin.json#contributes.panePicker[\${index}]\`;
+      if (!isRecord(panePicker)) return fail(folder, locus, "panePickerObject");
+      const extra = firstExtraKey(panePicker, PANE_PICKER_FIELDS);
+      if (extra) return fail(folder, \`\${locus}.\${extra}\`, "extraField");
+      if (!stringValue(panePicker.id)) return fail(folder, locus, "panePickerIdMissing");
+      if (!stringValue(panePicker.title)) {
+        return fail(folder, \`\${locus}.title\`, "panePickerTitleMissing");
+      }
+      const paneSurfaceId = stringValue(panePicker.surfaceId);
+      if (!paneSurfaceId) {
+        return fail(folder, \`\${locus}.surfaceId\`, "panePickerSurfaceMissing");
+      }
+      if (!seenSurfaceIds.has(paneSurfaceId)) {
+        return fail(
+          folder,
+          \`\${locus}.surfaceId\`,
+          "panePickerSurfaceUnknown",
+          \`unknown surface "\${paneSurfaceId}"\`,
+        );
+      }
+      if (
+        panePicker.defaultRegion !== undefined &&
+        panePicker.defaultRegion !== "main" &&
+        panePicker.defaultRegion !== "right" &&
+        panePicker.defaultRegion !== "floating"
+      ) {
+        return fail(folder, \`\${locus}.defaultRegion\`, "panePickerRegionInvalid");
+      }
+      if (
+        panePicker.defaultPlacement !== undefined &&
+        panePicker.defaultPlacement !== "tab" &&
+        panePicker.defaultPlacement !== "split"
+      ) {
+        return fail(
+          folder,
+          \`\${locus}.defaultPlacement\`,
+          "panePickerPlacementInvalid",
+        );
+      }
+      if (panePicker.params !== undefined && !isRecord(panePicker.params)) {
+        return fail(folder, \`\${locus}.params\`, "panePickerParamsInvalid");
+      }
+      if (
+        panePicker.capabilities !== undefined &&
+        !stringArray(panePicker.capabilities)
+      ) {
+        return fail(
+          folder,
+          \`\${locus}.capabilities\`,
+          "panePickerCapabilitiesInvalid",
+        );
+      }
+    }
+
     for (const [index, rail] of ((raw.contributes.rail ?? []) as unknown[]).entries()) {
       const locus = \`lens-plugin.json#contributes.rail[\${index}]\`;
       if (!isRecord(rail)) return fail(folder, locus, "railObject");
@@ -685,6 +762,7 @@ SURFACE_FIELDS = frozenset(${pyTuple(c.surfaceFields)})
 RAIL_FIELDS = frozenset(${pyTuple(c.railFields)})
 COMMAND_FIELDS = frozenset(${pyTuple(c.commandFields)})
 AGENT_TOOL_FIELDS = frozenset(${pyTuple(c.agentToolFields)})
+PANE_PICKER_FIELDS = frozenset(${pyTuple(c.panePickerFields)})
 BACKEND_PYTHON_FIELDS = frozenset(${pyTuple(c.backendPythonFields)})
 BACKEND_PROCESS_FIELDS = frozenset(${pyTuple(c.backendProcessFields)})
 SIDECAR_FIELDS = frozenset(${pyTuple(c.sidecarFields)})
@@ -745,6 +823,23 @@ class AgentToolContribution(_Model):
     description: str | None = None
 
 
+class PanePickerContribution(_Model):
+    id: str
+    title: str
+    description: str | None = None
+    icon: str | None = None
+    category: str | None = None
+    capabilities: list[str] = Field(default_factory=list)
+    surface_id: str = Field(alias="surfaceId")
+    default_region: Literal${pyLiteral(c.panePickerRegions)} | None = Field(
+        default=None, alias="defaultRegion"
+    )
+    default_placement: Literal${pyLiteral(c.panePickerPlacements)} | None = Field(
+        default=None, alias="defaultPlacement"
+    )
+    params: dict | None = None
+
+
 class Contributions(_Model):
     surfaces: list[SurfaceContribution] = Field(default_factory=list)
     rail: list[RailContribution] = Field(default_factory=list)
@@ -753,6 +848,9 @@ class Contributions(_Model):
         default_factory=list, alias="agentTools"
     )
     settings: list[dict] = Field(default_factory=list)
+    pane_picker: list[PanePickerContribution] = Field(
+        default_factory=list, alias="panePicker"
+    )
 
 
 class BackendDecl(_Model):
@@ -987,6 +1085,45 @@ def schema_violation_for_raw(folder: str, raw: object) -> GateViolation | None:
                     folder,
                     f"{locus}.restorableParams",
                     "surfaceRestorableParamsInvalid",
+                )
+
+        for index, pane_picker in enumerate(contributes_record.get("panePicker", [])):
+            locus = f"lens-plugin.json#contributes.panePicker[{index}]"
+            pane_picker_record = _record(pane_picker)
+            if pane_picker_record is None:
+                return _gate(folder, locus, "panePickerObject")
+            extra = _extra_key(pane_picker_record, PANE_PICKER_FIELDS)
+            if extra:
+                return _gate(folder, f"{locus}.{extra}", "extraField")
+            if not _string(pane_picker_record.get("id")):
+                return _gate(folder, locus, "panePickerIdMissing")
+            if not _string(pane_picker_record.get("title")):
+                return _gate(folder, f"{locus}.title", "panePickerTitleMissing")
+            pane_surface_id = _string(pane_picker_record.get("surfaceId"))
+            if not pane_surface_id:
+                return _gate(folder, f"{locus}.surfaceId", "panePickerSurfaceMissing")
+            if pane_surface_id not in seen_surface_ids:
+                return _gate(
+                    folder,
+                    f"{locus}.surfaceId",
+                    "panePickerSurfaceUnknown",
+                    f'unknown surface "{pane_surface_id}"',
+                )
+            default_region = pane_picker_record.get("defaultRegion")
+            if default_region is not None and default_region not in ("main", "right", "floating"):
+                return _gate(folder, f"{locus}.defaultRegion", "panePickerRegionInvalid")
+            default_placement = pane_picker_record.get("defaultPlacement")
+            if default_placement is not None and default_placement not in ("tab", "split"):
+                return _gate(folder, f"{locus}.defaultPlacement", "panePickerPlacementInvalid")
+            params = pane_picker_record.get("params")
+            if params is not None and not isinstance(params, dict):
+                return _gate(folder, f"{locus}.params", "panePickerParamsInvalid")
+            capabilities_needed = pane_picker_record.get("capabilities")
+            if capabilities_needed is not None and not _string_list(capabilities_needed):
+                return _gate(
+                    folder,
+                    f"{locus}.capabilities",
+                    "panePickerCapabilitiesInvalid",
                 )
 
         for index, rail in enumerate(contributes_record.get("rail", [])):

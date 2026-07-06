@@ -22,7 +22,7 @@ import { uiDebug } from "@/lib/uiLog";
 import { useApplyPersistedTheme } from "./themeLoader";
 import { requestWorkbenchViewDeactivation } from "@/ui/workbench/routing";
 
-type SettingsSection = "appearance" | "archived" | "context" | "experimental";
+type SettingsSection = string;
 
 interface SettingsStoreValue {
   appearance: AppearanceSettings;

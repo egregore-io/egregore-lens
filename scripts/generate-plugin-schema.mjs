@@ -50,6 +50,8 @@ const context = {
   railFields: fieldNames(defs.rail),
   commandFields: fieldNames(defs.command),
   agentToolFields: fieldNames(defs.agentTool),
+  settingFields: fieldNames(defs.setting),
+  settingRailFields: fieldNames(defs.setting.properties.rail),
   backendPythonFields: fieldNames(defs.backend.oneOf[0]),
   backendProcessFields: fieldNames(defs.backend.oneOf[1]),
   sidecarFields: fieldNames(defs.sidecar),
@@ -82,6 +84,8 @@ const SURFACE_FIELDS = ${json(c.surfaceFields)} as const;
 const RAIL_FIELDS = ${json(c.railFields)} as const;
 const COMMAND_FIELDS = ${json(c.commandFields)} as const;
 const AGENT_TOOL_FIELDS = ${json(c.agentToolFields)} as const;
+const SETTING_FIELDS = ${json(c.settingFields)} as const;
+const SETTING_RAIL_FIELDS = ${json(c.settingRailFields)} as const;
 const BACKEND_PYTHON_FIELDS = ${json(c.backendPythonFields)} as const;
 const BACKEND_PROCESS_FIELDS = ${json(c.backendProcessFields)} as const;
 const SIDECAR_FIELDS = ${json(c.sidecarFields)} as const;
@@ -123,6 +127,18 @@ export interface PluginAgentToolContribution {
 
 export interface PluginSettingContribution {
   id: string;
+  title: string;
+  description?: string;
+  category: string;
+  surfaceId: string;
+  keywords?: readonly string[];
+  rail?: {
+    label: string;
+    icon?: string;
+    group?: string;
+    order?: number;
+  };
+  dataBoundary: "plugin";
 }
 
 interface PluginSurfaceContributionBase {
@@ -554,6 +570,62 @@ export function validateRawPluginManifest(
       const extra = firstExtraKey(tool, AGENT_TOOL_FIELDS);
       if (extra) return fail(folder, \`\${locus}.\${extra}\`, "extraField");
     }
+
+    for (const [index, setting] of ((raw.contributes.settings ?? []) as unknown[]).entries()) {
+      const locus = \`lens-plugin.json#contributes.settings[\${index}]\`;
+      if (!isRecord(setting)) return fail(folder, locus, "settingObject");
+      const extra = firstExtraKey(setting, SETTING_FIELDS);
+      if (extra) return fail(folder, \`\${locus}.\${extra}\`, "extraField");
+      if (!stringValue(setting.id)) return fail(folder, locus, "settingIdMissing");
+      if (!stringValue(setting.title)) {
+        return fail(folder, \`\${locus}.title\`, "settingTitleMissing");
+      }
+      if (!stringValue(setting.category)) {
+        return fail(folder, \`\${locus}.category\`, "settingCategoryMissing");
+      }
+      if (!stringValue(setting.surfaceId)) {
+        return fail(folder, \`\${locus}.surfaceId\`, "settingSurfaceMissing");
+      }
+      if (
+        setting.keywords !== undefined &&
+        !stringArray(setting.keywords)
+      ) {
+        return fail(folder, \`\${locus}.keywords\`, "settingKeywordsInvalid");
+      }
+      if (setting.rail !== undefined) {
+        if (!isRecord(setting.rail)) {
+          return fail(folder, \`\${locus}.rail\`, "settingRailInvalid");
+        }
+        const railExtra = firstExtraKey(setting.rail, SETTING_RAIL_FIELDS);
+        if (railExtra) {
+          return fail(folder, \`\${locus}.rail.\${railExtra}\`, "extraField");
+        }
+        if (!stringValue(setting.rail.label)) {
+          return fail(folder, \`\${locus}.rail\`, "settingRailLabelMissing");
+        }
+        if (
+          setting.rail.icon !== undefined &&
+          typeof setting.rail.icon !== "string"
+        ) {
+          return fail(folder, \`\${locus}.rail.icon\`, "settingRailInvalid");
+        }
+        if (
+          setting.rail.group !== undefined &&
+          typeof setting.rail.group !== "string"
+        ) {
+          return fail(folder, \`\${locus}.rail.group\`, "settingRailInvalid");
+        }
+        if (
+          setting.rail.order !== undefined &&
+          typeof setting.rail.order !== "number"
+        ) {
+          return fail(folder, \`\${locus}.rail.order\`, "settingRailOrderInvalid");
+        }
+      }
+      if (setting.dataBoundary !== "plugin") {
+        return fail(folder, \`\${locus}.dataBoundary\`, "settingDataBoundaryInvalid");
+      }
+    }
   }
 
   if (raw.frontend !== undefined) {
@@ -685,6 +757,8 @@ SURFACE_FIELDS = frozenset(${pyTuple(c.surfaceFields)})
 RAIL_FIELDS = frozenset(${pyTuple(c.railFields)})
 COMMAND_FIELDS = frozenset(${pyTuple(c.commandFields)})
 AGENT_TOOL_FIELDS = frozenset(${pyTuple(c.agentToolFields)})
+SETTING_FIELDS = frozenset(${pyTuple(c.settingFields)})
+SETTING_RAIL_FIELDS = frozenset(${pyTuple(c.settingRailFields)})
 BACKEND_PYTHON_FIELDS = frozenset(${pyTuple(c.backendPythonFields)})
 BACKEND_PROCESS_FIELDS = frozenset(${pyTuple(c.backendProcessFields)})
 SIDECAR_FIELDS = frozenset(${pyTuple(c.sidecarFields)})
@@ -745,6 +819,24 @@ class AgentToolContribution(_Model):
     description: str | None = None
 
 
+class SettingsRailContribution(_Model):
+    label: str
+    icon: str | None = None
+    group: str | None = None
+    order: float | None = None
+
+
+class SettingContribution(_Model):
+    id: str
+    title: str
+    description: str | None = None
+    category: str
+    surface_id: str = Field(alias="surfaceId")
+    keywords: list[str] = Field(default_factory=list)
+    rail: SettingsRailContribution | None = None
+    data_boundary: Literal["plugin"] = Field(alias="dataBoundary")
+
+
 class Contributions(_Model):
     surfaces: list[SurfaceContribution] = Field(default_factory=list)
     rail: list[RailContribution] = Field(default_factory=list)
@@ -752,7 +844,7 @@ class Contributions(_Model):
     agent_tools: list[AgentToolContribution] = Field(
         default_factory=list, alias="agentTools"
     )
-    settings: list[dict] = Field(default_factory=list)
+    settings: list[SettingContribution] = Field(default_factory=list)
 
 
 class BackendDecl(_Model):
@@ -1038,6 +1130,51 @@ def schema_violation_for_raw(folder: str, raw: object) -> GateViolation | None:
             extra = _extra_key(tool_record, AGENT_TOOL_FIELDS)
             if extra:
                 return _gate(folder, f"{locus}.{extra}", "extraField")
+
+        for index, setting in enumerate(contributes_record.get("settings", [])):
+            locus = f"lens-plugin.json#contributes.settings[{index}]"
+            setting_record = _record(setting)
+            if setting_record is None:
+                return _gate(folder, locus, "settingObject")
+            extra = _extra_key(setting_record, SETTING_FIELDS)
+            if extra:
+                return _gate(folder, f"{locus}.{extra}", "extraField")
+            if not _string(setting_record.get("id")):
+                return _gate(folder, locus, "settingIdMissing")
+            if not _string(setting_record.get("title")):
+                return _gate(folder, f"{locus}.title", "settingTitleMissing")
+            if not _string(setting_record.get("category")):
+                return _gate(folder, f"{locus}.category", "settingCategoryMissing")
+            if not _string(setting_record.get("surfaceId")):
+                return _gate(folder, f"{locus}.surfaceId", "settingSurfaceMissing")
+            keywords = setting_record.get("keywords")
+            if keywords is not None and not _string_list(keywords):
+                return _gate(folder, f"{locus}.keywords", "settingKeywordsInvalid")
+            rail = setting_record.get("rail")
+            if rail is not None:
+                rail_record = _record(rail)
+                if rail_record is None:
+                    return _gate(folder, f"{locus}.rail", "settingRailInvalid")
+                extra = _extra_key(rail_record, SETTING_RAIL_FIELDS)
+                if extra:
+                    return _gate(folder, f"{locus}.rail.{extra}", "extraField")
+                if not _string(rail_record.get("label")):
+                    return _gate(folder, f"{locus}.rail", "settingRailLabelMissing")
+                icon = rail_record.get("icon")
+                if icon is not None and not isinstance(icon, str):
+                    return _gate(folder, f"{locus}.rail.icon", "settingRailInvalid")
+                group = rail_record.get("group")
+                if group is not None and not isinstance(group, str):
+                    return _gate(folder, f"{locus}.rail.group", "settingRailInvalid")
+                order = rail_record.get("order")
+                if order is not None and not isinstance(order, (int, float)):
+                    return _gate(folder, f"{locus}.rail.order", "settingRailOrderInvalid")
+            if setting_record.get("dataBoundary") != "plugin":
+                return _gate(
+                    folder,
+                    f"{locus}.dataBoundary",
+                    "settingDataBoundaryInvalid",
+                )
 
     frontend = raw.get("frontend")
     if frontend is not None:

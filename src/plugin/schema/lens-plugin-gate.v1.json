@@ -124,6 +124,46 @@
       "violation": "missing title",
       "fix": "Add a command title"
     },
+    "settingObject": {
+      "violation": "settings contribution must be an object",
+      "fix": "Use a settings contribution object"
+    },
+    "settingIdMissing": {
+      "violation": "settings contribution without an id",
+      "fix": "Add an id"
+    },
+    "settingTitleMissing": {
+      "violation": "settings contribution without a title",
+      "fix": "Add a title"
+    },
+    "settingCategoryMissing": {
+      "violation": "settings contribution without a category",
+      "fix": "Add a category"
+    },
+    "settingSurfaceMissing": {
+      "violation": "settings contribution without a surfaceId",
+      "fix": "Reference a manifest-declared settings surface"
+    },
+    "settingKeywordsInvalid": {
+      "violation": "settings keywords must be an array of strings",
+      "fix": "Use a JSON array of keyword strings"
+    },
+    "settingRailInvalid": {
+      "violation": "settings rail must be an object",
+      "fix": "Use { \"label\": \"...\" }"
+    },
+    "settingRailLabelMissing": {
+      "violation": "settings rail without a label",
+      "fix": "Add a rail label"
+    },
+    "settingRailOrderInvalid": {
+      "violation": "settings rail order must be a number",
+      "fix": "Use a numeric rail order"
+    },
+    "settingDataBoundaryInvalid": {
+      "violation": "settings dataBoundary must be \"plugin\"",
+      "fix": "Use \"dataBoundary\": \"plugin\""
+    },
     "backendObject": {
       "violation": "backend must be an object",
       "fix": "Use a backend declaration object"

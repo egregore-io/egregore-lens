@@ -239,6 +239,7 @@ The implementation plan for this lane must include:
 Approval: Earl approved the settings contribution direction on 2026-07-07, with
 one required correction: settings navigation must be treated as the workbench
 left rail.
+Graduation target: `../settings.md` C15.
 
 ### Current problem
 

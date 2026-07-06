@@ -32,6 +32,10 @@ import {
   registerManifestPlugins,
   type PluginEntries,
 } from "../registerManifestPlugins";
+import {
+  clearSettingsContributionsForTest,
+  listSettingsContributions,
+} from "@/ui/features/app-pages/settings/settingsContribution";
 import type { PluginContext } from "../context";
 import type { LensPlugin } from "../plugin";
 
@@ -203,6 +207,7 @@ function PluginNavWrapper({
 afterEach(cleanup);
 beforeEach(() => {
   __resetPluginActivations();
+  clearSettingsContributionsForTest();
   for (const registered of listRegisteredExtensions()) {
     if (registered.id === "lens.nexus" || registered.id.startsWith("lens.test")) {
       unregisterExtension(registered.id);
@@ -262,6 +267,82 @@ describe("promoteManifest", () => {
     const result = promoteManifest("lens.nexus", raw);
     expect(result.error).toBeNull();
     expectRealNexusBornNativeShape(result.manifest!);
+  });
+});
+
+describe("plugin settings contributions", () => {
+  it("registers plugin settings contributions for the settings left rail", async () => {
+    const raw = structuredClone(NEXUS_LIKE) as Record<string, unknown>;
+    const contributes = raw.contributes as {
+      surfaces: Array<Record<string, unknown>>;
+      settings?: Array<Record<string, unknown>>;
+    };
+    contributes.surfaces.push({
+      id: "settings-pane",
+      label: "Plugin settings",
+      slot: "main",
+      chrome: "main",
+      headerInset: "offset",
+    });
+    contributes.settings = [
+      {
+        id: "settings",
+        title: "Plugin settings",
+        category: "plugin",
+        surfaceId: "settings-pane",
+        dataBoundary: "plugin",
+        rail: { label: "Plugin settings", order: 50 },
+      },
+    ];
+
+    registerManifestPlugins({
+      manifests: loadManifests(() => [{ folder: "lens.testnexus", raw }]),
+      entries: entriesWith({
+        activate(ctx) {
+          ctx.surfaces.bind("home", () => <div />);
+          ctx.surfaces.bind("pane", () => <div />);
+          ctx.surfaces.bind("settings-pane", () => <div />);
+          ctx.rail.bind("home-section", () => <div />);
+        },
+      }),
+    });
+
+    expect(listSettingsContributions()).toContainEqual(
+      expect.objectContaining({
+        id: "plugin:lens.testnexus:settings",
+        owner: "plugin:lens.testnexus",
+        title: "Plugin settings",
+        dataBoundary: { kind: "plugin" },
+        rail: expect.objectContaining({ label: "Plugin settings" }),
+        render: { surfaceId: "extension:lens.testnexus:settings-pane" },
+      }),
+    );
+  });
+
+  it("rejects plugin settings that reference undeclared surfaces", () => {
+    const raw = structuredClone(NEXUS_LIKE) as Record<string, unknown>;
+    const contributes = raw.contributes as {
+      settings?: Array<Record<string, unknown>>;
+    };
+    contributes.settings = [
+      {
+        id: "settings",
+        title: "Plugin settings",
+        category: "plugin",
+        surfaceId: "missing-pane",
+        dataBoundary: "plugin",
+      },
+    ];
+
+    const result = registerManifestPlugins({
+      manifests: loadManifests(() => [{ folder: "lens.testnexus", raw }]),
+      entries: entriesWith(GOOD_PLUGIN),
+    });
+
+    expect(result.failed[0]?.error).toContain(
+      'settings("settings") references undeclared surface "missing-pane"',
+    );
+    expect(listSettingsContributions()).toEqual([]);
   });
 });
 

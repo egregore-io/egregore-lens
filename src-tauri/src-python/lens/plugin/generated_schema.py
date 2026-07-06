@@ -28,6 +28,8 @@ SURFACE_FIELDS = frozenset(("id", "label", "slot", "chrome", "headerInset", "hea
 RAIL_FIELDS = frozenset(("id", "placement", "label", "defaultCollapsed"))
 COMMAND_FIELDS = frozenset(("id", "title"))
 AGENT_TOOL_FIELDS = frozenset(("id", "description"))
+SETTING_FIELDS = frozenset(("id", "title", "description", "category", "surfaceId", "keywords", "rail", "dataBoundary"))
+SETTING_RAIL_FIELDS = frozenset(("label", "icon", "group", "order"))
 BACKEND_PYTHON_FIELDS = frozenset(("kind", "module"))
 BACKEND_PROCESS_FIELDS = frozenset(("kind", "command"))
 SIDECAR_FIELDS = frozenset(("id", "command", "health", "restart", "env"))
@@ -158,6 +160,46 @@ GATE_FIXES = {
     "violation": "missing title",
     "fix": "Add a command title"
   },
+  "settingObject": {
+    "violation": "settings contribution must be an object",
+    "fix": "Use a settings contribution object"
+  },
+  "settingIdMissing": {
+    "violation": "settings contribution without an id",
+    "fix": "Add an id"
+  },
+  "settingTitleMissing": {
+    "violation": "settings contribution without a title",
+    "fix": "Add a title"
+  },
+  "settingCategoryMissing": {
+    "violation": "settings contribution without a category",
+    "fix": "Add a category"
+  },
+  "settingSurfaceMissing": {
+    "violation": "settings contribution without a surfaceId",
+    "fix": "Reference a manifest-declared settings surface"
+  },
+  "settingKeywordsInvalid": {
+    "violation": "settings keywords must be an array of strings",
+    "fix": "Use a JSON array of keyword strings"
+  },
+  "settingRailInvalid": {
+    "violation": "settings rail must be an object",
+    "fix": "Use { \"label\": \"...\" }"
+  },
+  "settingRailLabelMissing": {
+    "violation": "settings rail without a label",
+    "fix": "Add a rail label"
+  },
+  "settingRailOrderInvalid": {
+    "violation": "settings rail order must be a number",
+    "fix": "Use a numeric rail order"
+  },
+  "settingDataBoundaryInvalid": {
+    "violation": "settings dataBoundary must be \"plugin\"",
+    "fix": "Use \"dataBoundary\": \"plugin\""
+  },
   "backendObject": {
     "violation": "backend must be an object",
     "fix": "Use a backend declaration object"
@@ -284,6 +326,24 @@ class AgentToolContribution(_Model):
     description: str | None = None
 
 
+class SettingsRailContribution(_Model):
+    label: str
+    icon: str | None = None
+    group: str | None = None
+    order: float | None = None
+
+
+class SettingContribution(_Model):
+    id: str
+    title: str
+    description: str | None = None
+    category: str
+    surface_id: str = Field(alias="surfaceId")
+    keywords: list[str] = Field(default_factory=list)
+    rail: SettingsRailContribution | None = None
+    data_boundary: Literal["plugin"] = Field(alias="dataBoundary")
+
+
 class Contributions(_Model):
     surfaces: list[SurfaceContribution] = Field(default_factory=list)
     rail: list[RailContribution] = Field(default_factory=list)
@@ -291,7 +351,7 @@ class Contributions(_Model):
     agent_tools: list[AgentToolContribution] = Field(
         default_factory=list, alias="agentTools"
     )
-    settings: list[dict] = Field(default_factory=list)
+    settings: list[SettingContribution] = Field(default_factory=list)
 
 
 class BackendDecl(_Model):
@@ -577,6 +637,51 @@ def schema_violation_for_raw(folder: str, raw: object) -> GateViolation | None:
             extra = _extra_key(tool_record, AGENT_TOOL_FIELDS)
             if extra:
                 return _gate(folder, f"{locus}.{extra}", "extraField")
+
+        for index, setting in enumerate(contributes_record.get("settings", [])):
+            locus = f"lens-plugin.json#contributes.settings[{index}]"
+            setting_record = _record(setting)
+            if setting_record is None:
+                return _gate(folder, locus, "settingObject")
+            extra = _extra_key(setting_record, SETTING_FIELDS)
+            if extra:
+                return _gate(folder, f"{locus}.{extra}", "extraField")
+            if not _string(setting_record.get("id")):
+                return _gate(folder, locus, "settingIdMissing")
+            if not _string(setting_record.get("title")):
+                return _gate(folder, f"{locus}.title", "settingTitleMissing")
+            if not _string(setting_record.get("category")):
+                return _gate(folder, f"{locus}.category", "settingCategoryMissing")
+            if not _string(setting_record.get("surfaceId")):
+                return _gate(folder, f"{locus}.surfaceId", "settingSurfaceMissing")
+            keywords = setting_record.get("keywords")
+            if keywords is not None and not _string_list(keywords):
+                return _gate(folder, f"{locus}.keywords", "settingKeywordsInvalid")
+            rail = setting_record.get("rail")
+            if rail is not None:
+                rail_record = _record(rail)
+                if rail_record is None:
+                    return _gate(folder, f"{locus}.rail", "settingRailInvalid")
+                extra = _extra_key(rail_record, SETTING_RAIL_FIELDS)
+                if extra:
+                    return _gate(folder, f"{locus}.rail.{extra}", "extraField")
+                if not _string(rail_record.get("label")):
+                    return _gate(folder, f"{locus}.rail", "settingRailLabelMissing")
+                icon = rail_record.get("icon")
+                if icon is not None and not isinstance(icon, str):
+                    return _gate(folder, f"{locus}.rail.icon", "settingRailInvalid")
+                group = rail_record.get("group")
+                if group is not None and not isinstance(group, str):
+                    return _gate(folder, f"{locus}.rail.group", "settingRailInvalid")
+                order = rail_record.get("order")
+                if order is not None and not isinstance(order, (int, float)):
+                    return _gate(folder, f"{locus}.rail.order", "settingRailOrderInvalid")
+            if setting_record.get("dataBoundary") != "plugin":
+                return _gate(
+                    folder,
+                    f"{locus}.dataBoundary",
+                    "settingDataBoundaryInvalid",
+                )
 
     frontend = raw.get("frontend")
     if frontend is not None:

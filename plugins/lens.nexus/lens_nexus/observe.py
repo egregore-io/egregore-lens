@@ -230,13 +230,17 @@ class ObserveReader:
                         settled["text"] = ""
                 return
             if row is None:
+                stream_event_id = getattr(self, "_last_stream_id", None)
                 row = {
+                    "id": message_id,
+                    "messageId": message_id,
+                    "streamEventId": stream_event_id,
                     "role": role,
                     "from": event.get("from"),
                     "when": when_ms,
                     "text": "",
                     "mid": message_id,
-                    "sid": getattr(self, "_last_stream_id", None),
+                    "sid": stream_event_id,
                 }
                 if len(self._open_messages) > 64:
                     self._open_messages.clear()
@@ -282,7 +286,11 @@ class ObserveReader:
                     ):
                         row["tool"]["name"] = name
                     return
+                stream_event_id = getattr(self, "_last_stream_id", None)
                 row = {
+                    "id": f"tool:{tool_id}",
+                    "messageId": None,
+                    "streamEventId": stream_event_id,
                     "role": "tool",
                     "from": None,
                     "when": when_ms,

@@ -11,6 +11,7 @@ from lens_nexus.observe import ObserveReader
 from lens_nexus.schemas import (
     NexusAgentLifecycleArgs,
     NexusDeleteThreadArgs,
+    NexusPromptArgs,
     NexusThreadMemberArgs,
 )
 
@@ -50,6 +51,16 @@ def _mock_async_client(monkeypatch, handler):
         return real_client(**kwargs)
 
     monkeypatch.setattr(backend_module.httpx, "AsyncClient", factory)
+
+
+def _mock_sync_client(monkeypatch, handler):
+    real_client = backend_module.httpx.Client
+
+    def factory(**kwargs):
+        kwargs["transport"] = httpx.MockTransport(handler)
+        return real_client(**kwargs)
+
+    monkeypatch.setattr(backend_module.httpx, "Client", factory)
 
 
 def _bare_observe_reader():
@@ -151,3 +162,92 @@ def test_observe_reader_keeps_message_content_when_lifecycle_events_share_stream
     )
 
     assert reader.tail()[-1]["text"] == "hello"
+
+
+def test_observe_reader_exposes_stable_message_and_stream_ids():
+    reader = _bare_observe_reader()
+
+    reader._consume_line(
+        'data: {"type":"TEXT_MESSAGE_START","messageId":"m1",'
+        '"role":"assistant","streamEventId":"1685811","timestamp":123}'
+    )
+    reader._consume_line(
+        'data: {"type":"TEXT_MESSAGE_CONTENT","messageId":"m1",'
+        '"delta":"hello","streamEventId":"1685811","timestamp":123}'
+    )
+
+    row = reader.tail()[-1]
+    assert row["id"] == "m1"
+    assert row["messageId"] == "m1"
+    assert row["streamEventId"] == "1685811"
+    assert row["text"] == "hello"
+
+
+def test_observe_reader_exposes_stable_tool_and_stream_ids():
+    reader = _bare_observe_reader()
+
+    reader._consume_line(
+        'data: {"type":"TOOL_CALL_START","toolCallId":"tc1",'
+        '"toolCallName":"nexus","streamEventId":"1685812","timestamp":124}'
+    )
+    reader._consume_line(
+        'data: {"type":"TOOL_CALL_RESULT","toolCallId":"tc1",'
+        '"content":"ok","streamEventId":"1685813","timestamp":125}'
+    )
+
+    row = reader.tail()[-1]
+    assert row["id"] == "tool:tc1"
+    assert row["streamEventId"] == "1685812"
+    assert row["tool"]["id"] == "tc1"
+    assert row["tool"]["result"] == "ok"
+
+
+def test_prompt_forwards_stable_agent_and_client_message_ids(monkeypatch):
+    class _PromptStorage:
+        def get(self, key, default=None):
+            if key == "humanCookie":
+                return "h_cookie"
+            return default
+
+    class _PromptHost:
+        storage = _PromptStorage()
+
+    backend = NexusBackend(_PromptHost())
+
+    async def resolve_gateway():
+        return "http://localhost:19999", "test"
+
+    monkeypatch.setattr(backend, "_resolve_gateway", resolve_gateway)
+    seen = {}
+
+    def handler(request):
+        seen["method"] = request.method
+        seen["path"] = request.url.raw_path.decode()
+        seen["body"] = json.loads(request.content)
+        seen["cookie"] = request.headers.get("cookie")
+        return httpx.Response(201, json={"ok": True, "result": {"delivered": True}})
+
+    _mock_sync_client(monkeypatch, handler)
+    result = _run(
+        backend.prompt(
+            NexusPromptArgs(
+                name="otto",
+                agentId="a_otto",
+                message="status?",
+                clientMessageId="lens:otto:m1",
+            ),
+            object(),
+        )
+    )
+    assert result.model_dump()["ok"] is True
+    assert seen == {
+        "method": "POST",
+        "path": "/api/conversation/prompt",
+        "body": {
+            "name": "otto",
+            "agentId": "a_otto",
+            "text": "status?",
+            "clientMessageId": "lens:otto:m1",
+        },
+        "cookie": "nexus_human=h_cookie",
+    }

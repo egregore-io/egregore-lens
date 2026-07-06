@@ -682,6 +682,10 @@ class NexusBackend:
             )
         headers["Cookie"] = f"nexus_human={cookie}"
         payload = {"name": body.name, "text": body.message}
+        if body.agent_id:
+            payload["agentId"] = body.agent_id
+        if body.client_message_id:
+            payload["clientMessageId"] = body.client_message_id
 
         # Send the FIRST leg synchronously with a bounded read window. It must
         # OUTLAST the gateway's 10s command-intent timeout: a dead/unbound

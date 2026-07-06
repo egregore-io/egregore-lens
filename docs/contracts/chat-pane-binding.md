@@ -20,13 +20,15 @@ type ChatPaneBinding = {
 
 Resolvers own target meaning. Core may route by `resolverId`, compare bindings by generic stable serialization, and ask the registered resolver for resolved backing. Core must not branch on plugin target fields.
 
+`target` is durable carrier data. It must be a plain, acyclic object whose property values are JSON-compatible: strings, finite numbers, booleans, null, arrays, and plain objects only. Functions, symbols, class instances, Dates, Maps, Sets, cyclic graphs, `undefined`, and values that would be dropped or changed by JSON serialization are invalid. Core validates this shape generically, before dedupe, hashing, persistence, or native-boundary serialization, and rejects invalid bindings fail-closed.
+
 ## 1. Resolver id law
 
 - Built-in Egregore resolvers use `egregore.*`, including `egregore.session` and `egregore.agent`.
 - Plugin resolvers use their plugin namespace, such as `lens.nexus.conversation`.
 - A resolver id is globally unique.
 - Registering a duplicate resolver id fails loud.
-- Unknown resolver ids leave the pane mounted but unresolved; they do not fall back to the active global session.
+- Unknown resolver ids and registered resolvers that cannot resolve a binding leave the pane mounted but unresolved; neither falls back to the active global session.
 
 ## 2. Surface and pane carrier law
 
@@ -38,7 +40,7 @@ Resolvers own target meaning. Core may route by `resolverId`, compare bindings b
 - plugin `SurfaceRenderProps`
 - `ChatContract.core.identity`
 
-When `chatBinding` is present, workbench dedupe and derived surface ids use it. When absent, a native chat pane is an independent draft unless `sessionId` is explicitly present.
+When `chatBinding` is present, workbench dedupe and derived surface ids use it. When absent, core must not infer identity from `activeSession`. The singleton primary chat path, meaning the root main chat, is the only unbound native chat exception and may remain unbound and sessionless. Other native chat panes without `chatBinding` are independent drafts unless `sessionId` is explicitly present.
 
 ## 3. Plugin law
 
@@ -56,9 +58,11 @@ I4. `surfaceToPane` and plugin lazy surface props preserve `chatBinding`.
 
 I5. `openSurface` focuses an existing surface only when the existing surface has the same binding. Same extension surface id with a different binding opens a distinct pane.
 
-I6. Unknown plugin resolver targets never become `sessionId: activeSession`.
+I6. Invalid or non-durable `chatBinding.target` values are rejected before persistence, dedupe, hashing, or native-boundary serialization.
 
-I7. Nexus side chat opens use `chatBinding` and do not retarget an existing mounted pane by global browser events.
+I7. Unknown resolver ids and unresolved backing from registered resolvers never become `sessionId: activeSession`, including registered resolvers that return null or no backing.
+
+I8. Nexus side chat opens use `chatBinding` and do not retarget an existing mounted pane by global browser events.
 
 ## 5. Out of scope
 

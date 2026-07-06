@@ -163,8 +163,12 @@ function hasOnlyDenseArrayProperties(value: readonly unknown[]): boolean {
       return true;
     }
 
+    const descriptor = Object.getOwnPropertyDescriptor(value, key);
     const index = Number(key);
     return (
+      descriptor !== undefined &&
+      descriptor.enumerable &&
+      Object.prototype.hasOwnProperty.call(descriptor, "value") &&
       Number.isInteger(index) &&
       index >= 0 &&
       index < value.length &&

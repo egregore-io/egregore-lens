@@ -163,6 +163,44 @@ describe("chat pane binding", () => {
     ).toThrow(/invalid/i);
   });
 
+  it("rejects nested arrays with non-enumerable indexed elements", () => {
+    const arrayWithHiddenElement = ["visible"];
+    Object.defineProperty(arrayWithHiddenElement, "0", {
+      value: "dropped by json",
+      enumerable: false,
+    });
+
+    expect(isChatPaneBinding({
+      resolverId: "egregore.session",
+      target: { value: arrayWithHiddenElement },
+    })).toBe(false);
+    expect(() =>
+      chatPaneBindingKey({
+        resolverId: "egregore.session",
+        target: { value: arrayWithHiddenElement },
+      }),
+    ).toThrow(/invalid/i);
+  });
+
+  it("rejects nested arrays with accessor indexed elements", () => {
+    const arrayWithAccessorElement = ["visible"];
+    Object.defineProperty(arrayWithAccessorElement, "0", {
+      get: () => "computed",
+      enumerable: true,
+    });
+
+    expect(isChatPaneBinding({
+      resolverId: "egregore.session",
+      target: { value: arrayWithAccessorElement },
+    })).toBe(false);
+    expect(() =>
+      chatPaneBindingKey({
+        resolverId: "egregore.session",
+        target: { value: arrayWithAccessorElement },
+      }),
+    ).toThrow(/invalid/i);
+  });
+
   it("rejects cyclic targets", () => {
     const target: Record<string, unknown> = {};
     target.self = target;

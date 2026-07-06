@@ -6,10 +6,13 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ChannelMessageTurn } from "./channelMessage";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
 
 function messageMetadata(
   replies: Record<string, unknown> | null = null,
@@ -117,6 +120,42 @@ describe("ChannelMessageTurn social layer", () => {
     } finally {
       window.removeEventListener("lens:nexus-reply", onReply);
     }
+  });
+
+  it("copies the raw channel message body from the row action affordance", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+
+    render(
+      <ChannelMessageTurn
+        content={"- first\n- second"}
+        role="assistant"
+        metadata={messageMetadata()}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Copy message" }));
+
+    await waitFor(() =>
+      expect(writeText).toHaveBeenCalledWith("- first\n- second"),
+    );
+    expect(screen.getByRole("button", { name: "Copied message" })).toBeTruthy();
+  });
+
+  it("renders channel message bodies through the shared markdown body styles", async () => {
+    render(
+      <ChannelMessageTurn
+        content={"- first\n- second"}
+        role="assistant"
+        metadata={messageMetadata()}
+      />,
+    );
+
+    await waitFor(() =>
+      expect(document.querySelector(".nxw-markdown.markdown-body ul")).toBeTruthy(),
+    );
+    expect(screen.getByText("first")).toBeTruthy();
+    expect(screen.getByText("second")).toBeTruthy();
   });
 
   it("renders reply indicators only when row metadata carries real replies", () => {

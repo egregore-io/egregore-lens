@@ -72,7 +72,11 @@ export interface PluginContext {
     openSurface(
       id: string,
       params?: Params,
-      placement?: { title?: string; chatBinding?: ChatPaneBinding },
+      placement?: {
+        title?: string;
+        chatBinding?: ChatPaneBinding;
+        placement?: "tab" | "split";
+      },
     ): void;
   };
   backend: { invoke<T>(verb: string, args?: object): Promise<T> };

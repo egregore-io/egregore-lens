@@ -8,6 +8,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import plugin from "./index";
+import { ChannelMessageTurn } from "./channelMessage";
 import type {
   PluginContext,
   RailRender,
@@ -134,6 +135,29 @@ const CONNECTED = {
   },
 };
 
+function channelMessageMetadata(surfaceRole: "main" | "side") {
+  return {
+    author: {
+      id: "s_hugo",
+      name: "hugo",
+      kind: "agent",
+      harness: "claude",
+      model: "claude-opus-4.8",
+      currentWork: "deploy",
+      summary: "deploy",
+      presence: "online",
+      lastSeen: Date.now(),
+      sessionId: "s_hugo",
+    },
+    nexus: {
+      mode: "thread",
+      target: "egregore-lens",
+      messageId: "m_123",
+      surfaceRole,
+    },
+  };
+}
+
 function boundConversationHeader(bound: {
   surfaceOptions: Map<string, unknown>;
 }): SurfaceHeaderControls {
@@ -199,6 +223,11 @@ describe("activate", () => {
           detail: { mode: "session", target: "hugo" },
         }),
       );
+      window.dispatchEvent(
+        new CustomEvent("lens:nexus-open-lane", {
+          detail: { mode: "session", target: "atlas", placement: "split" },
+        }),
+      );
 
       expect(ctx.nav.openSurface).toHaveBeenCalledWith(
         "nexus-side-chat",
@@ -240,10 +269,59 @@ describe("activate", () => {
           },
         },
       );
+      expect(ctx.nav.openSurface).toHaveBeenCalledWith(
+        "nexus-side-chat",
+        { mode: "session", target: "atlas" },
+        expect.objectContaining({
+          title: "atlas",
+          placement: "split",
+          chatBinding: expect.objectContaining({
+            resolverId: "lens.nexus.conversation",
+            target: { mode: "session", target: "atlas" },
+          }),
+        }),
+      );
       expect(retargets).toEqual([]);
     } finally {
       window.removeEventListener("lens:nexus-side-chat-params", onRetarget);
     }
+  });
+
+  it("routes side-chat author hovercards to a separate pane through plugin nav", async () => {
+    const { ctx } = fakeCtx();
+    plugin.activate(ctx);
+
+    render(
+      <ChannelMessageTurn
+        content="deploying"
+        role="assistant"
+        metadata={channelMessageMetadata("side")}
+      />,
+    );
+
+    fireEvent.pointerEnter(screen.getByText("hugo"), {
+      pointerType: "mouse",
+    });
+    await waitFor(() =>
+      expect(document.querySelector(".nx-hovercard")).toBeTruthy(),
+    );
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Open in separate pane" }),
+    );
+
+    expect(ctx.nav.openSurface).toHaveBeenCalledWith(
+      "nexus-side-chat",
+      { mode: "session", target: "hugo" },
+      expect.objectContaining({
+        title: "hugo",
+        placement: "split",
+        chatBinding: expect.objectContaining({
+          resolverId: "lens.nexus.conversation",
+          target: { mode: "session", target: "hugo" },
+        }),
+      }),
+    );
   });
 });
 

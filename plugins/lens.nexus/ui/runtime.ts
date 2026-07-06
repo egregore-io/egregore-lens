@@ -52,6 +52,10 @@ export type NexusReplyInfo = {
   lastAt: number | null;
 };
 
+type OpenSideChatOptions = {
+  placement?: "tab" | "split";
+};
+
 const IDENTITY_KEY = "identity";
 const CONVERSATION_MODELS_KEY = "conversationModels";
 const ARCHIVED_THREADS_KEY = "archivedThreads";
@@ -327,6 +331,7 @@ export class NexusUi {
     target: string | undefined,
     me?: string,
     view?: "brief",
+    options: OpenSideChatOptions = {},
   ): void {
     if (!target) return;
     const params = {
@@ -359,6 +364,7 @@ export class NexusUi {
     this.ctx.nav.openSurface("nexus-side-chat", params, {
       title: conversationTitle(mode, target),
       chatBinding,
+      ...(options.placement ? { placement: options.placement } : {}),
     });
   }
 

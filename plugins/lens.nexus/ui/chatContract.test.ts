@@ -75,6 +75,35 @@ describe("buildNexusChatContract", () => {
     });
   });
 
+  it("stamps side-chat row context for context-aware author affordances", () => {
+    const contract = buildNexusChatContract({
+      chatPlane,
+      mode: "thread",
+      target: "core-leads",
+      operatorName: "Earl Tan",
+      rows: ROWS,
+      inFlight: false,
+      surfaceRole: "side",
+      ...baseOptions(),
+      onSubmit: async () => {},
+    });
+
+    expect(contract.core.transcript.messages[0]?.metadata).toMatchObject({
+      nexus: {
+        mode: "thread",
+        target: "core-leads",
+        surfaceRole: "side",
+      },
+    });
+    expect(contract.core.transcript.rows[1]).toMatchObject({
+      metadata: {
+        nexus: {
+          surfaceRole: "side",
+        },
+      },
+    });
+  });
+
   it("author metadata carries the RAW harness for avatar rendering", () => {
     const contract = buildNexusChatContract({
       chatPlane,

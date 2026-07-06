@@ -224,4 +224,32 @@ describe("buildExtensionSurfaceOpenInput — exclusive surfaces", () => {
     expect(first.chatBinding?.target).toEqual({ target: "one" });
     expect(second.chatBinding?.target).toEqual({ target: "two" });
   });
+
+  it("preserves an explicit tiled placement from plugin navigation", () => {
+    const ext = registerBundledExtension(
+      { ...baseMeta, id: "lens.test.placement" },
+      (host) => {
+        host.surfaces.register({
+          id: "side-chat",
+          label: "Side Chat",
+          description: "Bound side conversation",
+          preferredChrome: "inspector",
+          preferredSlot: "right",
+          Render: () => null,
+        });
+      },
+      { source: "manifest" },
+    );
+    registered.push(ext);
+
+    const input = buildExtensionSurfaceOpenInput({
+      extensionId: "lens.test.placement",
+      surfaceId: "side-chat",
+      paneId: extensionPaneId("lens.test.placement", "side-chat", "right"),
+      params: {},
+      placement: "split",
+    });
+
+    expect(input?.placement).toBe("split");
+  });
 });

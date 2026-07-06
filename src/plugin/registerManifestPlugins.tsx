@@ -247,6 +247,7 @@ export function PluginNavBridge() {
           ...(placement?.chatBinding
             ? { chatBinding: placement.chatBinding }
             : {}),
+          ...(placement?.placement ? { placement: placement.placement } : {}),
           ...(title ? { title } : {}),
         });
         const openedId = inputs.length ? layout.openSurface(inputs[0]!) : null;

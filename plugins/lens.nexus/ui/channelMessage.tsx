@@ -12,6 +12,43 @@ import { HarnessBadge, Presence } from "./shared";
 import type { ConversationMode } from "./runtime";
 
 export const NEXUS_CHANNEL_MESSAGE_KIND = "channel_message";
+export type NexusAuthorSidePlacement = "rail" | "separate-pane";
+
+type ChannelMessageActions = {
+  openAuthor(name: string): void;
+  openAuthorToSide(name: string, placement: NexusAuthorSidePlacement): void;
+};
+
+const DEFAULT_ACTIONS: ChannelMessageActions = {
+  openAuthor(name) {
+    window.dispatchEvent(
+      new CustomEvent("lens:nexus-open-author", { detail: { name } }),
+    );
+  },
+  openAuthorToSide(name, placement) {
+    window.dispatchEvent(
+      new CustomEvent("lens:nexus-open-lane", {
+        detail: {
+          mode: "session",
+          target: name,
+          ...(placement === "separate-pane" ? { placement: "split" } : {}),
+        },
+      }),
+    );
+  },
+};
+
+let channelMessageActions = DEFAULT_ACTIONS;
+
+export function configureChannelMessageActions(
+  actions: Partial<ChannelMessageActions>,
+): () => void {
+  const previous = channelMessageActions;
+  channelMessageActions = { ...DEFAULT_ACTIONS, ...actions };
+  return () => {
+    channelMessageActions = previous;
+  };
+}
 
 function ChannelAvatar({ author }: { author: ChatItemAuthor | null }) {
   const name = author?.name ?? "?";
@@ -40,7 +77,11 @@ export function ChannelMessageTurn({
         author={author}
         authorHover={
           details ? (
-            <AuthorHovercard author={details} isOperator={role === "user"} />
+            <AuthorHovercard
+              author={details}
+              isOperator={role === "user"}
+              surfaceRole={nexus.surfaceRole}
+            />
           ) : undefined
         }
         timestamp={timestamp}
@@ -178,11 +219,19 @@ function ReplyIndicator({
 function AuthorHovercard({
   author,
   isOperator,
+  surfaceRole,
 }: {
   author: NexusAuthorDetails;
   isOperator: boolean;
+  surfaceRole: NexusSurfaceRole;
 }) {
   const hasSession = Boolean(author.sessionId);
+  const sidePlacement: NexusAuthorSidePlacement =
+    surfaceRole === "side" ? "separate-pane" : "rail";
+  const sideLabel =
+    sidePlacement === "separate-pane"
+      ? "Open in separate pane"
+      : "Open to the side";
   return (
     <div className="nx-hovercard on">
       <div className="nx-hc-top">
@@ -219,16 +268,21 @@ function AuthorHovercard({
             <button
               type="button"
               className="nx-hc-btn nx-hc-btn-primary"
-              onClick={() => dispatchOpenAuthor(author.name)}
+              onClick={() => channelMessageActions.openAuthor(author.name)}
             >
               Open session
             </button>
             <button
               type="button"
               className="nx-hc-btn nx-hc-btn-ghost"
-              onClick={() => dispatchOpenAuthorToSide(author.name)}
+              onClick={() =>
+                channelMessageActions.openAuthorToSide(
+                  author.name,
+                  sidePlacement,
+                )
+              }
             >
-              Open to the side
+              {sideLabel}
             </button>
           </>
         ) : (
@@ -256,8 +310,11 @@ type NexusRowDetails = {
   messageId: string;
   mode: ConversationMode;
   target: string;
+  surfaceRole: NexusSurfaceRole;
   replies: NexusReplyDetails | null;
 };
+
+type NexusSurfaceRole = "main" | "side";
 
 type NexusReplyDetails = {
   count: number;
@@ -302,6 +359,7 @@ function nexusRowFromMetadata(
     messageId: stringValue(nexus.messageId) ?? "",
     mode: conversationModeValue(nexus.mode),
     target: stringValue(nexus.target) ?? "",
+    surfaceRole: nexus.surfaceRole === "side" ? "side" : "main",
     replies,
   };
 }
@@ -329,20 +387,6 @@ function dispatchReply(
         mode: nexus.mode,
         target: nexus.target,
       },
-    }),
-  );
-}
-
-function dispatchOpenAuthor(name: string) {
-  window.dispatchEvent(
-    new CustomEvent("lens:nexus-open-author", { detail: { name } }),
-  );
-}
-
-function dispatchOpenAuthorToSide(name: string) {
-  window.dispatchEvent(
-    new CustomEvent("lens:nexus-open-lane", {
-      detail: { mode: "session", target: name },
     }),
   );
 }

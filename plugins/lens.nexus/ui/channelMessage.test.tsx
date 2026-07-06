@@ -7,16 +7,20 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ChannelMessageTurn } from "./channelMessage";
+import {
+  ChannelMessageTurn,
+  configureChannelMessageActions,
+} from "./channelMessage";
 
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
 });
 
-function messageMetadata(
-  replies: Record<string, unknown> | null = null,
-): Record<string, unknown> {
+function messageMetadata(options: {
+  replies?: Record<string, unknown> | null;
+  surfaceRole?: "main" | "side";
+} = {}): Record<string, unknown> {
   return {
     author: {
       id: "s_hugo",
@@ -35,7 +39,8 @@ function messageMetadata(
       mode: "thread",
       target: "core-leads",
       messageId: "m_1234",
-      replies,
+      replies: options.replies ?? null,
+      surfaceRole: options.surfaceRole ?? "main",
     },
   };
 }
@@ -121,6 +126,44 @@ describe("ChannelMessageTurn social layer", () => {
     }
   });
 
+  it("opens the author session in a separate pane from side-chat author hovercards", async () => {
+    const actions: unknown[] = [];
+    const resetActions = configureChannelMessageActions({
+      openAuthorToSide(name, placement) {
+        actions.push({ name, placement });
+      },
+    });
+    try {
+      render(
+        <ChannelMessageTurn
+          content="deploying"
+          role="assistant"
+          metadata={messageMetadata({ surfaceRole: "side" })}
+        />,
+      );
+
+      fireEvent.pointerEnter(screen.getByText("hugo"), {
+        pointerType: "mouse",
+      });
+      await waitFor(() =>
+        expect(document.querySelector(".nx-hovercard")).toBeTruthy(),
+      );
+
+      expect(
+        screen.queryByRole("button", { name: "Open to the side" }),
+      ).toBeNull();
+      fireEvent.click(
+        screen.getByRole("button", { name: "Open in separate pane" }),
+      );
+
+      expect(actions).toEqual([
+        { name: "hugo", placement: "separate-pane" },
+      ]);
+    } finally {
+      resetActions();
+    }
+  });
+
   it("reveals message actions, toggles a reaction pill, and emits reply intent", () => {
     const events: unknown[] = [];
     const onReply = (event: Event) => {
@@ -195,9 +238,11 @@ describe("ChannelMessageTurn social layer", () => {
         content="deploying"
         role="assistant"
         metadata={messageMetadata({
-          count: 2,
-          repliers: ["cara", "liv"],
-          lastAt: Date.now(),
+          replies: {
+            count: 2,
+            repliers: ["cara", "liv"],
+            lastAt: Date.now(),
+          },
         })}
       />,
     );

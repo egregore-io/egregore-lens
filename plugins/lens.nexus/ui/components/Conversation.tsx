@@ -14,11 +14,15 @@ import {
   buildNexusChatContract,
   type NexusConversationRow,
   type NexusReplyTarget,
+  type NexusSurfaceRole,
 } from "../chatContract";
 import { AgentBrief } from "../agentBrief";
 import { NewChannelModal } from "./NewChannelModal";
 
-export function makeConversation(ui: NexusUi) {
+export function makeConversation(
+  ui: NexusUi,
+  surfaceRole: NexusSurfaceRole = "main",
+) {
   return function NexusConversation({ params }: SurfaceRenderProps) {
     const snapshot = useNexusSnapshot(ui.store);
     const mode =
@@ -162,6 +166,7 @@ export function makeConversation(ui: NexusUi) {
             await ui.setModelForConversation(mode, target, model);
           },
           resolveMessage: (id) => ui.resolvedMessage(id),
+          surfaceRole,
           onSubmit: async (text) => {
             setSending(true);
             try {
@@ -321,7 +326,7 @@ function useDocumentTitle(mode: string, target: string): void {
  * targets mount as distinct panes, so this wrapper never retargets by global
  * browser events. */
 export function makeSideChat(ui: NexusUi) {
-  const Inner = makeConversation(ui);
+  const Inner = makeConversation(ui, "side");
   return function NexusSideChat(props: SurfaceRenderProps) {
     // Re-clicking the pane's own ACTIVE tab chip (kernel "inspect" gesture)
     // opens the AGENT BRIEF for this lane's agent, in place (Earl's access

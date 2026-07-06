@@ -76,6 +76,7 @@ export type CommandRun = (args?: Params) => void | Promise<void>;
 export type PluginNavSurfacePlacement = Readonly<{
   title?: string;
   chatBinding?: ChatPaneBinding;
+  placement?: "tab" | "split";
 }>;
 
 export interface PluginNav {

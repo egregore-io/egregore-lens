@@ -64,6 +64,7 @@ export type ExtensionSurfaceOpenInputArgs = {
   paneId: string;
   params: PaneParams;
   chatBinding?: ChatPaneBinding;
+  placement?: SurfaceOpenInput["placement"];
   title?: string;
   regionAffinity?: RegionId;
 };
@@ -96,6 +97,7 @@ export function buildExtensionSurfaceOpenInput(
     paneId,
     params,
     chatBinding,
+    placement,
     title,
     regionAffinity,
   } = args;
@@ -112,7 +114,7 @@ export function buildExtensionSurfaceOpenInput(
     extensionSurfaceId: surfaceId,
     kind: "extension",
     params,
-    placement: "tab",
+    placement: placement ?? "tab",
     regionAffinity: regionAffinity ?? match.surface.preferredSlot,
     // The surface's declared header inset travels with every open so the frame
     // can apply the offset structurally. Without this the SurfaceInstance never

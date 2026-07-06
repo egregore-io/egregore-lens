@@ -18,7 +18,11 @@ import type { PluginManifest } from "./manifest";
 import type { PluginStorage } from "./storage";
 import type { PluginEvents } from "./events";
 import type { PluginBackendInvoke } from "./backend";
-import type { ChatPlaneContract, SessionReads } from "./chat-plane";
+import type {
+  ChatPaneBinding,
+  ChatPlaneContract,
+  SessionReads,
+} from "./chat-plane";
 
 /** Surface params — the restorable identity keys declared in the manifest. */
 export type Params = Readonly<Record<string, unknown>>;
@@ -27,6 +31,8 @@ export type Params = Readonly<Record<string, unknown>>;
 export interface SurfaceRenderProps {
   /** Current surface params (only manifest-declared `restorableParams` survive). */
   params: Params;
+  /** Resolver-owned chat identity for surfaces opened as chat panes. */
+  chatBinding?: ChatPaneBinding;
   /** Update the surface's params (routes through canonical nav). */
   updateParams(next: Params): void;
   /**
@@ -67,7 +73,10 @@ export type CommandRun = (args?: Params) => void | Promise<void>;
 
 /** Canonical-nav surface. Own surfaces only; cross-plugin opens need a declared
  *  `plugin:<id>:open` capability and use the SAME call (the kernel checks it). */
-export type PluginNavSurfacePlacement = Readonly<{ title?: string }>;
+export type PluginNavSurfacePlacement = Readonly<{
+  title?: string;
+  chatBinding?: ChatPaneBinding;
+}>;
 
 export interface PluginNav {
   openSurface(id: string, params?: Params, placement?: PluginNavSurfacePlacement): void;

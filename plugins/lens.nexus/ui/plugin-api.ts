@@ -4,13 +4,16 @@
 // import-path change only. No implementation lives here: nexus consumes
 // these types; the host implements them.
 import type { ComponentType } from "react";
-import type { ChatPlaneContract } from "@/plugin/chat-plane";
+import type { ChatPaneBinding, ChatPlaneContract } from "@/plugin/chat-plane";
 import type { ExtensionHeaderControlsProps } from "@/ports/extensions/ExtensionPort";
 
 export type {
   ChatPlaneContract,
+  ChatPaneBinding,
+  ChatPaneBindingResolver,
   ChatPlaneMessage,
   ChatPlaneStreamRow,
+  ResolvedChatPaneBinding,
 } from "@/plugin/chat-plane";
 
 export type Params = Record<string, unknown>;
@@ -34,6 +37,7 @@ export type Capability =
 
 export type SurfaceRenderProps = {
   params: Params;
+  chatBinding?: ChatPaneBinding;
   updateParams: (params: Params) => void;
   active: boolean;
 };
@@ -68,7 +72,7 @@ export interface PluginContext {
     openSurface(
       id: string,
       params?: Params,
-      placement?: { title?: string },
+      placement?: { title?: string; chatBinding?: ChatPaneBinding },
     ): void;
   };
   backend: { invoke<T>(verb: string, args?: object): Promise<T> };

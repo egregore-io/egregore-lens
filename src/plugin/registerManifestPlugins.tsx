@@ -202,6 +202,9 @@ export function PluginNavBridge() {
           extensionId,
           surfaceId,
           params: primitiveNavParams(params),
+          ...(placement?.chatBinding
+            ? { chatBinding: placement.chatBinding }
+            : {}),
           ...(title ? { title } : {}),
         });
         const openedId = inputs.length ? layout.openSurface(inputs[0]!) : null;
@@ -619,6 +622,9 @@ function makeLazySurface(
     return (
       <binding.Render
         params={(props.pane.params ?? {}) as Params}
+        {...(props.pane.chatBinding !== undefined
+          ? { chatBinding: props.pane.chatBinding }
+          : {})}
         active={Boolean(props.pane.active)}
         updateParams={(next) =>
           props.updateParams(next as Record<string, unknown>)

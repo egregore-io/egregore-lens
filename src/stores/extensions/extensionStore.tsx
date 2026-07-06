@@ -5,11 +5,13 @@ import type {
   RegisteredExtension,
 } from "@/ports";
 import type {
+  ChatPaneBinding,
   PaneParams,
   RegionId,
   SurfaceOpenInput,
   WorkbenchPane,
 } from "@/ui/workbench/protocol";
+import { chatPaneBindingSurfaceId } from "@/ui/workbench/protocol";
 import { useWindowPort } from "@/stores/workbench/windows";
 import { useLayoutPort } from "@/stores/workbench/layout";
 import type { NavProvenance } from "@/ui/workbench/contracts/conformanceGate";
@@ -61,6 +63,7 @@ export type ExtensionSurfaceOpenInputArgs = {
   surfaceId: string;
   paneId: string;
   params: PaneParams;
+  chatBinding?: ChatPaneBinding;
   title?: string;
   regionAffinity?: RegionId;
 };
@@ -73,6 +76,7 @@ export type ExtensionSurfaceOpenInputsArgs = Omit<
 export type ExtensionSurfacePlacement = Partial<
   Pick<WorkbenchPane, "slot" | "chrome" | "title">
 > & {
+  chatBinding?: ChatPaneBinding;
   navProvenance?: NavProvenance;
 };
 
@@ -86,12 +90,22 @@ export type ExtensionSurfacePlacement = Partial<
 export function buildExtensionSurfaceOpenInput(
   args: ExtensionSurfaceOpenInputArgs,
 ): SurfaceOpenInput | null {
-  const { extensionId, surfaceId, paneId, params, title, regionAffinity } =
-    args;
+  const {
+    extensionId,
+    surfaceId,
+    paneId,
+    params,
+    chatBinding,
+    title,
+    regionAffinity,
+  } = args;
   const match = getExtensionSurface(extensionId, surfaceId);
   if (!match) return null;
 
   const isExclusive = match.surface.regionClaim === "exclusive";
+  const resolvedPaneId = chatBinding
+    ? chatPaneBindingSurfaceId(paneId, chatBinding)
+    : paneId;
 
   return {
     extensionId,
@@ -122,8 +136,9 @@ export function buildExtensionSurfaceOpenInput(
       ? { regionClaim: match.surface.regionClaim }
       : {}),
     // Exclusive extension surfaces close themselves on exit.
+    ...(chatBinding !== undefined ? { chatBinding } : {}),
     ...(isExclusive
-      ? { exit: { kind: "close-surface" as const, surfaceId: paneId } }
+      ? { exit: { kind: "close-surface" as const, surfaceId: resolvedPaneId } }
       : {}),
     // Same for the companion contract: the declared sibling owner rides
     // the open input, and the layout layer enforces the lifetime.
@@ -135,7 +150,7 @@ export function buildExtensionSurfaceOpenInput(
           },
         }
       : {}),
-    surfaceId: paneId,
+    surfaceId: resolvedPaneId,
     title: title ?? match.surface.label,
   };
 }
@@ -167,6 +182,7 @@ export function buildExtensionSurfaceOpenInputs(
           surface.preferredSlot,
         ),
         params: args.params,
+        chatBinding: args.chatBinding,
         regionAffinity: surface.preferredSlot,
       }),
     )
@@ -195,6 +211,7 @@ export function useOpenExtensionSurface() {
           extensionId,
           surfaceId,
           params,
+          chatBinding: placement?.chatBinding,
           title: placement?.title ?? match.surface.label,
           regionAffinity: slot,
         });

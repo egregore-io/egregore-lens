@@ -148,12 +148,12 @@ const GOOD_PLUGIN: LensPlugin = {
   },
 };
 
-function paneProps(): ExtensionSurfaceRenderProps {
+function paneProps(pane: Partial<WorkbenchPane> = {}): ExtensionSurfaceRenderProps {
   return {
     chat: null,
     contract: {} as ExtensionSurfaceRenderProps["contract"],
     extension: {} as ExtensionSurfaceRenderProps["extension"],
-    pane: { params: {} } as unknown as WorkbenchPane,
+    pane: { params: {}, ...pane } as unknown as WorkbenchPane,
     surface: {} as ExtensionSurfaceRenderProps["surface"],
     updateParams: () => {},
   };
@@ -913,6 +913,117 @@ describe("plugin ctx.nav", () => {
       target: "core-leads",
     });
     expect(activeMainSurface()?.title).toBe("# core-leads");
+  });
+
+  it("passes chatBinding through plugin nav into lazy surface props", async () => {
+    const raw = structuredClone(NEXUS_LIKE) as Record<string, unknown>;
+    const contributes = raw.contributes as {
+      surfaces: Array<Record<string, unknown>>;
+    };
+    contributes.surfaces = [
+      contributes.surfaces[0]!,
+      {
+        id: "conversation",
+        label: "Conversation",
+        slot: "right",
+        chrome: "inspector",
+        restorableParams: ["mode", "target"],
+      },
+      contributes.surfaces[1]!,
+    ];
+    raw.capabilities = ["storage", "kernel:chat-plane"];
+
+    const plugin: LensPlugin = {
+      activate(ctx) {
+        ctx.surfaces.bind("home", () => (
+          <button
+            type="button"
+            onClick={() =>
+              ctx.nav.openSurface(
+                "conversation",
+                { mode: "thread", target: "ops" },
+                {
+                  title: "#ops",
+                  chatBinding: {
+                    resolverId: "lens.testnexus.conversation",
+                    target: { mode: "thread", target: "ops" },
+                  },
+                },
+              )
+            }
+          >
+            Open bound chat
+          </button>
+        ));
+        ctx.surfaces.bind("conversation", ({ chatBinding }) => (
+          <div data-binding={chatBinding?.resolverId ?? "missing"} />
+        ));
+        ctx.surfaces.bind("pane", () => <div />);
+        ctx.rail.bind("home-section", () => <div />);
+      },
+    };
+
+    registerManifestPlugins({
+      manifests: loadManifests(() => [
+        { folder: "lens.testnexus", raw },
+      ]),
+      entries: entriesWith(plugin),
+    });
+    const registered = listRegisteredExtensions().find(
+      (extension) => extension.id === "lens.testnexus",
+    )!;
+    const Home = registered.surfaces.find((surface) => surface.id === "home")!
+      .Render;
+    const Conversation = registered.surfaces.find(
+      (surface) => surface.id === "conversation",
+    )!.Render;
+    let probe: NavProbe | null = null;
+    const current = () => {
+      if (!probe) throw new Error("probe not mounted");
+      return probe;
+    };
+    const activeRightSurface = () => {
+      const { layout } = current();
+      const id = layout.state.regions.right.activeSurfaceId;
+      return id ? layout.state.surfaces[id] : undefined;
+    };
+
+    render(
+      <PluginNavWrapper onProbe={(next) => { probe = next; }}>
+        <Home {...paneProps()} />
+      </PluginNavWrapper>,
+    );
+
+    fireEvent.click(await screen.findByText("Open bound chat"));
+
+    await waitFor(() => {
+      expect(activeRightSurface()?.chatBinding?.resolverId).toBe(
+        "lens.testnexus.conversation",
+      );
+    });
+
+    const right = activeRightSurface();
+    expect(right?.chatBinding?.target).toEqual({
+      mode: "thread",
+      target: "ops",
+    });
+
+    render(
+      <Conversation
+        {...paneProps({
+          chatBinding: right?.chatBinding,
+          params: right?.params ?? {},
+        })}
+      />,
+    );
+
+    await waitFor(() =>
+      expect(
+        document.querySelector(
+          '[data-binding="lens.testnexus.conversation"]',
+        ),
+      ).not.toBeNull(),
+    );
   });
 });
 

@@ -7,4 +7,5 @@ export * from "./headerInset";
 export * from "./views";
 export * from "./tiling";
 export * from "./layoutReducer";
+export * from "./chatPaneBinding";
 export * from "../contracts";

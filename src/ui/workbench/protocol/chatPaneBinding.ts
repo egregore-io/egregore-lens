@@ -1,0 +1,173 @@
+export type ChatPaneBinding = Readonly<{
+  resolverId: string;
+  target: Readonly<Record<string, unknown>>;
+}>;
+
+export type ResolvedChatPaneBinding = Readonly<{
+  binding: ChatPaneBinding;
+  chatId: string;
+  title?: string | null;
+  sessionId?: string | null;
+  agentId?: string | null;
+}>;
+
+export type ChatPaneBindingResolver = Readonly<{
+  id: string;
+  resolve(binding: ChatPaneBinding): ResolvedChatPaneBinding | null;
+}>;
+
+const resolvers = new Map<string, ChatPaneBindingResolver>();
+
+export function registerChatPaneBindingResolver(
+  resolver: ChatPaneBindingResolver,
+): () => void {
+  const id = normalizeResolverId(resolver.id);
+  const existing = resolvers.get(id);
+
+  if (existing) {
+    throw new Error(`Chat pane binding resolver "${id}" is already registered.`);
+  }
+
+  const registeredResolver = id === resolver.id ? resolver : { ...resolver, id };
+  resolvers.set(id, registeredResolver);
+
+  return () => {
+    if (resolvers.get(id) === registeredResolver) {
+      resolvers.delete(id);
+    }
+  };
+}
+
+export function resolveChatPaneBinding(
+  binding: ChatPaneBinding | null | undefined,
+): ResolvedChatPaneBinding | null {
+  if (!isChatPaneBinding(binding)) {
+    return null;
+  }
+
+  return resolvers.get(binding.resolverId)?.resolve(binding) ?? null;
+}
+
+export function isChatPaneBinding(value: unknown): value is ChatPaneBinding {
+  if (!isPlainObject(value)) {
+    return false;
+  }
+
+  const candidate = value as Partial<ChatPaneBinding>;
+  return (
+    typeof candidate.resolverId === "string" &&
+    candidate.resolverId.trim().length > 0 &&
+    isDurableTarget(candidate.target)
+  );
+}
+
+export function chatPaneBindingEquals(
+  left: ChatPaneBinding | null | undefined,
+  right: ChatPaneBinding | null | undefined,
+): boolean {
+  if (!left || !right) {
+    return left === right;
+  }
+
+  return chatPaneBindingKey(left) === chatPaneBindingKey(right);
+}
+
+export function chatPaneBindingKey(binding: ChatPaneBinding): string {
+  if (!isChatPaneBinding(binding)) {
+    throw new Error("Invalid chat pane binding cannot produce a stable key.");
+  }
+
+  return `${binding.resolverId}:${stableStringify(binding.target)}`;
+}
+
+export function chatPaneBindingSurfaceId(
+  baseSurfaceId: string,
+  binding: ChatPaneBinding,
+): string {
+  return `${baseSurfaceId}:chat-${hashString(chatPaneBindingKey(binding))}`;
+}
+
+function normalizeResolverId(id: string): string {
+  const normalizedId = id.trim();
+  if (!normalizedId) {
+    throw new Error("Chat pane binding resolver id must be non-empty.");
+  }
+  return normalizedId;
+}
+
+function isDurableTarget(value: unknown): value is Readonly<Record<string, unknown>> {
+  return isPlainObject(value) && isDurableJsonValue(value, new WeakSet(), true);
+}
+
+function isDurableJsonValue(
+  value: unknown,
+  seen: WeakSet<object>,
+  isTopLevelTarget = false,
+): boolean {
+  if (value === null) {
+    return true;
+  }
+
+  if (typeof value === "string" || typeof value === "boolean") {
+    return true;
+  }
+
+  if (typeof value === "number") {
+    return Number.isFinite(value);
+  }
+
+  if (Array.isArray(value)) {
+    if (isTopLevelTarget || seen.has(value)) {
+      return false;
+    }
+    seen.add(value);
+    return value.every((item) => isDurableJsonValue(item, seen));
+  }
+
+  if (isPlainObject(value)) {
+    if (seen.has(value)) {
+      return false;
+    }
+    seen.add(value);
+    return Object.values(value).every((item) => isDurableJsonValue(item, seen));
+  }
+
+  return false;
+}
+
+function stableStringify(value: unknown): string {
+  if (value === null) {
+    return "null";
+  }
+
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => stableStringify(item)).join(",")}]`;
+  }
+
+  if (isPlainObject(value)) {
+    return `{${Object.keys(value)
+      .sort()
+      .map((key) => `${JSON.stringify(key)}:${stableStringify(value[key])}`)
+      .join(",")}}`;
+  }
+
+  return JSON.stringify(value);
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return false;
+  }
+
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
+}
+
+function hashString(value: string): string {
+  let hash = 2166136261;
+  for (let index = 0; index < value.length; index += 1) {
+    hash ^= value.charCodeAt(index);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0).toString(36);
+}

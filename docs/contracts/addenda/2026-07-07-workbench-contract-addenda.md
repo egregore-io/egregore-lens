@@ -25,6 +25,8 @@ vocabulary, then written as separate contracts.
 
 ## Addendum A: Chat Pane Binding Reference
 
+Graduation target: `../chat-pane-binding.md` C13.
+
 ### Current problem
 
 `ChatPaneBinding` currently carries `resolverId` and provider-owned `target`.

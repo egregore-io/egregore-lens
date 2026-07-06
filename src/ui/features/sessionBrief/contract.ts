@@ -1,3 +1,5 @@
+import type { ReactNode } from "react";
+
 export type SessionBriefStatusState =
   | "running"
   | "online"
@@ -11,6 +13,38 @@ export type SessionBriefLogo =
 export type SessionBriefAvatar = {
   kind: "profile-glyph" | "identicon";
   seed: string;
+} | {
+  kind: "custom";
+  key: string;
+  node: ReactNode;
+};
+
+export type SessionBriefContext =
+  | {
+      kind?: "tokens";
+      used?: number;
+      max?: number;
+      total?: number;
+      compact?: () => Promise<void> | void;
+    }
+  | {
+      kind: "traffic";
+      label: string;
+      bars: readonly number[];
+      countLabel: string;
+      unreadLabel?: string;
+      markRead?: () => Promise<void> | void;
+    };
+
+export type SessionBriefMemberRow = {
+  id: string;
+  name: string;
+  handle?: string;
+  role?: string;
+  presence: "online" | "offline" | "idle" | "running";
+  detail?: string;
+  avatarSeed: string;
+  openBrief?: () => void;
 };
 
 export type SessionBriefContract = {
@@ -30,12 +64,7 @@ export type SessionBriefContract = {
   /** Context numbers are OPTIONAL: a lane that cannot read real usage from
    * its harness reports nothing and the strip says so — it must never invent
    * plausible numbers (the stub-pool approach is wire-harness only). */
-  context: {
-    used?: number;
-    max?: number;
-    total?: number;
-    compact?: () => Promise<void> | void;
-  };
+  context: SessionBriefContext;
   drilldown: {
     harnessLink?: { label: string; open(): void };
     live?: { label: string; startedAt?: number };
@@ -48,6 +77,10 @@ export type SessionBriefContract = {
   tasks: {
     subagents: readonly SessionBriefTaskRow[];
     background: readonly SessionBriefTaskRow[];
+  };
+  members?: {
+    rows: readonly SessionBriefMemberRow[];
+    add?: SessionBriefAction;
   };
   session: readonly SessionBriefSection[];
   details: readonly SessionBriefDetailCard[];
@@ -158,8 +191,17 @@ export type SessionBriefDetailCard = {
   /** Card-head tag, right-aligned mono (wire: "current effective", "live"). */
   tag?: string;
   rows: readonly SessionBriefDetailRow[];
+  /** Wire .storage rows pinned under a detail card, e.g. FOLDER/LIFECYCLE. */
+  storage?: readonly SessionBriefStorageRow[];
   actions?: readonly SessionBriefAction[];
   tone?: "normal" | "warn" | "danger";
+};
+
+export type SessionBriefStorageRow = {
+  label: string;
+  value: string | number | boolean | null | undefined;
+  mono?: boolean;
+  actions?: readonly SessionBriefAction[];
 };
 
 export type SessionBriefDetailRow = {

@@ -8,16 +8,18 @@
 //
 // Pending gateway feeds (fill these the moment the verb lands):
 // - context usage per agent session  -> contract.context.used/max/total
-// - kill / evict lifecycle verbs     -> details Runtime card actions
 // - artifact + task feeds            -> drilldown/tasks
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   SessionBrief,
   type SessionBriefContract,
 } from "@/ui/features/sessionBrief";
 import type { NexusUi } from "./runtime";
+import { avatarForMember, type NexusAvatar } from "./store";
 import type { NexusMember, NexusRuntime, NexusThread } from "./model";
-import { harnessKind, shortSession } from "./model";
+import { harnessKind, memberIdentity, shortSession } from "./model";
+import { useNexusSnapshot } from "./hooks";
+import { Identicon } from "./identicon";
 import {
   defaultModelForHarness,
   harnessDescriptor,
@@ -25,6 +27,9 @@ import {
 } from "./harnesses";
 
 const MODEL_KEY = (agent: string) => `model:${agent}`;
+type LifecycleVerb = "kill_agent" | "evict_agent" | "delete_agent";
+const LIFECYCLE_REFRESH_ATTEMPTS = 5;
+const LIFECYCLE_REFRESH_DELAY_MS = 200;
 
 export function agentModel(
   ui: NexusUi,
@@ -49,31 +54,41 @@ export function AgentBrief({
   backLabel?: string;
   onBack?: () => void;
 }) {
-  const snapshot = ui.store.getSnapshot();
+  const snapshot = useNexusSnapshot(ui.store);
   const member =
     snapshot.members.find((candidate) => candidate.name === name) ?? null;
+  const identity = member ? memberIdentity(member) : name;
+  const avatar = member
+    ? avatarForMember(member, snapshot.avatars)
+    : ({ kind: "identicon", identity, seed: identity } satisfies NexusAvatar);
   const [runtimes, setRuntimes] = useState<readonly NexusRuntime[] | null>(
     null,
   );
   const [model, setModel] = useState(() => agentModel(ui, member, null));
+  const readRuntimes = useCallback(async (): Promise<
+    readonly NexusRuntime[]
+  > => {
+    try {
+      const result = await ui.ctx.backend.invoke<{ runtimes: NexusRuntime[] }>(
+        "agent_runtimes",
+        { agentId: name },
+      );
+      return result.runtimes;
+    } catch {
+      return [];
+    }
+  }, [name, ui.ctx.backend]);
 
   useEffect(() => {
     let cancelled = false;
     setRuntimes(null);
-    void ui.ctx.backend
-      .invoke<{ runtimes: NexusRuntime[] }>("agent_runtimes", {
-        agentId: name,
-      })
-      .then((result) => {
-        if (!cancelled) setRuntimes(result.runtimes);
-      })
-      .catch(() => {
-        if (!cancelled) setRuntimes([]);
-      });
+    void readRuntimes().then((result) => {
+      if (!cancelled) setRuntimes(result);
+    });
     return () => {
       cancelled = true;
     };
-  }, [name, ui.ctx.backend]);
+  }, [readRuntimes]);
 
   const runtime =
     runtimes?.find((candidate) => candidate.presence === "online") ??
@@ -85,6 +100,21 @@ export function AgentBrief({
     if (typeof live === "string" && live) setModel(live);
   }, [runtime]);
 
+  const refreshAfterLifecycle = useCallback(
+    async (verb: LifecycleVerb) => {
+      await pollLifecycleProjection({
+        ui,
+        name,
+        verb,
+        beforeMember: member,
+        beforeRuntimes: runtimes,
+        readRuntimes,
+        setRuntimes,
+      });
+    },
+    [member, name, readRuntimes, runtimes, ui],
+  );
+
   const contract = useMemo(
     () =>
       buildAgentBriefContract({
@@ -93,11 +123,23 @@ export function AgentBrief({
         member,
         runtime,
         runtimes,
+        avatar,
         model,
         setModel,
         threads: snapshot.threads,
+        refreshAfterLifecycle,
       }),
-    [member, model, name, runtime, runtimes, snapshot.threads, ui],
+    [
+      avatar,
+      member,
+      model,
+      name,
+      refreshAfterLifecycle,
+      runtime,
+      runtimes,
+      snapshot.threads,
+      ui,
+    ],
   );
 
   return (
@@ -116,18 +158,22 @@ function buildAgentBriefContract({
   member,
   runtime,
   runtimes,
+  avatar,
   model,
   setModel,
   threads,
+  refreshAfterLifecycle,
 }: {
   ui: NexusUi;
   name: string;
   member: NexusMember | null;
   runtime: NexusRuntime | null;
   runtimes: readonly NexusRuntime[] | null;
+  avatar: NexusAvatar;
   model: string;
   setModel: (model: string) => void;
   threads: readonly NexusThread[];
+  refreshAfterLifecycle: (verb: LifecycleVerb) => Promise<void>;
 }): SessionBriefContract {
   const harness = harnessKind(member?.agent);
   const descriptor = harnessDescriptor(harness);
@@ -136,11 +182,24 @@ function buildAgentBriefContract({
   const joinedThreads = threads.filter((thread) => thread.members.includes(name));
   const cwd = runtime?.cwd ?? null;
   const capabilities = runtime?.capabilities ?? [];
+  const runLifecycle = async (verb: LifecycleVerb) => {
+    try {
+      await ui.ctx.backend.invoke(verb, { name });
+      await refreshAfterLifecycle(verb);
+    } catch (error) {
+      ui.ctx.fail(`nexus.${verb}(${name})`, error);
+      throw error;
+    }
+  };
 
   return {
     hero: {
       name,
-      avatar: { kind: "identicon", seed: name },
+      avatar: {
+        kind: "custom",
+        key: avatar.identity,
+        node: <Identicon name={avatar.seed} />,
+      },
       status: {
         state: online ? "online" : "offline",
         label: online ? "online" : `offline · ${relTime(lastSeen)}`,
@@ -225,7 +284,7 @@ function buildAgentBriefContract({
           { label: "Model", value: model, mono: true },
           { label: "Role", value: member?.role ?? "unassigned" },
           { label: "Project", value: projectFromCwd(cwd) },
-          { label: "Identity", value: member?.agentId ?? name, mono: true },
+          { label: "Identity", value: member ? memberIdentity(member) : name, mono: true },
           {
             label: "Worktrees",
             value: cwd ? `${worktreeFromCwd(cwd)} · current` : "—",
@@ -245,16 +304,123 @@ function buildAgentBriefContract({
           { label: "Harness", value: descriptor?.name ?? harness },
           { label: "Heartbeat", value: relTime(lastSeen) },
           { label: "Started", value: absTime(runtime?.startedAt) },
-          { label: "Folder", value: cwd ?? "—", mono: true },
           { label: "Runtimes", value: runtimes ? runtimes.length : "…" },
         ],
-        // LIFECYCLE (wire: Kill warn / Evict danger) intentionally absent:
-        // the gateway exposes no kill/evict verbs yet. Wire them here as
-        // card actions the day they land — the renderer already supports
-        // toned actions.
+        storage: [
+          {
+            label: "Folder",
+            value: cwd ?? "—",
+            mono: true,
+          },
+          {
+            label: "Lifecycle",
+            value:
+              "session is durable — kill stops the process, evict also drops the runtime seat",
+            actions: [
+              {
+                label: "Kill",
+                tone: "warn",
+                run: () => runLifecycle("kill_agent"),
+              },
+              {
+                label: "Evict",
+                tone: "danger",
+                run: () => runLifecycle("evict_agent"),
+              },
+            ],
+          },
+        ],
       },
     ],
   };
+}
+
+async function pollLifecycleProjection({
+  ui,
+  name,
+  verb,
+  beforeMember,
+  beforeRuntimes,
+  readRuntimes,
+  setRuntimes,
+}: {
+  ui: NexusUi;
+  name: string;
+  verb: LifecycleVerb;
+  beforeMember: NexusMember | null;
+  beforeRuntimes: readonly NexusRuntime[] | null;
+  readRuntimes: () => Promise<readonly NexusRuntime[]>;
+  setRuntimes: (runtimes: readonly NexusRuntime[]) => void;
+}): Promise<void> {
+  for (let attempt = 0; attempt < LIFECYCLE_REFRESH_ATTEMPTS; attempt += 1) {
+    await ui.store.refresh();
+    const nextRuntimes = await readRuntimes();
+    setRuntimes(nextRuntimes);
+    const nextMember =
+      ui.store.getSnapshot().members.find((candidate) => candidate.name === name) ??
+      null;
+    if (
+      lifecycleProjectionChanged({
+        verb,
+        beforeMember,
+        nextMember,
+        beforeRuntimes,
+        nextRuntimes,
+      })
+    ) {
+      return;
+    }
+    if (attempt < LIFECYCLE_REFRESH_ATTEMPTS - 1) {
+      await delay(LIFECYCLE_REFRESH_DELAY_MS);
+    }
+  }
+}
+
+function lifecycleProjectionChanged({
+  verb,
+  beforeMember,
+  nextMember,
+  beforeRuntimes,
+  nextRuntimes,
+}: {
+  verb: LifecycleVerb;
+  beforeMember: NexusMember | null;
+  nextMember: NexusMember | null;
+  beforeRuntimes: readonly NexusRuntime[] | null;
+  nextRuntimes: readonly NexusRuntime[];
+}): boolean {
+  if (verb === "delete_agent") return nextMember == null;
+  if (beforeMember == null) return true;
+  if (nextMember == null) return true;
+  if (
+    beforeMember.presence !== nextMember.presence ||
+    beforeMember.sessionId !== nextMember.sessionId ||
+    beforeMember.currentWork !== nextMember.currentWork
+  ) {
+    return true;
+  }
+  return runtimesChanged(beforeRuntimes, nextRuntimes);
+}
+
+function runtimesChanged(
+  before: readonly NexusRuntime[] | null,
+  after: readonly NexusRuntime[],
+): boolean {
+  if (before == null) return true;
+  if (before.length !== after.length) return true;
+  return after.some((runtime, index) => {
+    const previous = before[index];
+    return (
+      previous?.runtimeId !== runtime.runtimeId ||
+      previous?.agentId !== runtime.agentId ||
+      previous?.presence !== runtime.presence ||
+      previous?.lastHeartbeat !== runtime.lastHeartbeat
+    );
+  });
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => window.setTimeout(resolve, ms));
 }
 
 function projectFromCwd(cwd: string | null | undefined): string {

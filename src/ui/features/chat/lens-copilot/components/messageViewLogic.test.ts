@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   VIRTUALIZE_THRESHOLD,
+  chatScrollThreadKey,
   shouldVirtualizeTurns,
   isNearBottom,
 } from "./messageViewLogic";
@@ -23,5 +24,31 @@ describe("isNearBottom", () => {
   it("is false when scrolled well up", () => {
     // 1000 - 200 - 100 = 700px tail
     expect(isNearBottom(1000, 200, 100, 120)).toBe(false);
+  });
+});
+
+describe("chatScrollThreadKey", () => {
+  it("keeps the chat identity even when multiple projections share a session", () => {
+    expect(
+      chatScrollThreadKey({
+        chatId: "nexus:thread:hugo",
+        sessionId: "nexus:hugo",
+      }),
+    ).toBe("nexus:hugo::nexus:thread:hugo");
+    expect(
+      chatScrollThreadKey({
+        chatId: "nexus:session:hugo",
+        sessionId: "nexus:hugo",
+      }),
+    ).toBe("nexus:hugo::nexus:session:hugo");
+  });
+
+  it("falls back to the chat id for drafts without a runtime session", () => {
+    expect(
+      chatScrollThreadKey({
+        chatId: "draft-chat",
+        sessionId: null,
+      }),
+    ).toBe("draft-chat");
   });
 });

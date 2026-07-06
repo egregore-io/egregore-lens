@@ -558,10 +558,15 @@ export function useProjectsRailModel() {
   const startNewChat = useCallback(
     (project?: ProjectMeta | null) => {
       closePage();
+      // New chats start with the right rail CLOSED (Earl 2026-07-05): no
+      // stale brief/panes follow a fresh draft — ⓘ reopens on demand.
+      if (layout.state.regions.right?.mode === "open") {
+        layout.closeRegion("right");
+      }
       chat.newChat({ projectId: project?.id ?? null });
       navigation.focusMainChat();
     },
-    [chat, closePage, navigation],
+    [chat, closePage, layout, navigation],
   );
   const resolveRailProject = useCallback(
     (project: { id: string }) =>

@@ -902,6 +902,11 @@
 }
 .nx-menu-item:hover { background: rgba(255,255,255,.05); color: var(--lens-text-normal, #fff); }
 .nx-menu-item-l { justify-content: flex-start; }
+.nx-menu-item-danger { color: var(--lens-danger, #e5484d); }
+.nx-menu-item-danger:hover {
+  background: color-mix(in srgb, var(--lens-danger, #e5484d) 14%, transparent);
+  color: var(--lens-danger, #e5484d);
+}
 .nx-filtermenu { min-width: 186px; }
 .nx-fm-seg { display: flex; gap: 4px; padding: 1px 7px 8px; }
 .nx-fm-opt {
@@ -948,6 +953,97 @@
   font-size: 11.5px; color: #c9c9cf; background: rgba(255,255,255,.03);
 }
 .nxw-dot { width: 7px; height: 7px; border-radius: 50%; background: #34d399; }
+.nxw-add-member {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  height: 27px;
+  border: 1px solid var(--lens-border-subtle);
+  border-radius: var(--lens-radius-full, 999px);
+  padding: 0 11px;
+  background: var(--lens-surface-raised);
+  color: var(--lens-text-secondary);
+  font: 600 var(--lens-text-tiny, 12px) / 1 var(--lens-font-ui);
+  cursor: pointer;
+  transition:
+    background 0.12s,
+    border-color 0.12s,
+    color 0.12s;
+}
+.nxw-add-member:hover,
+.nxw-add-member[aria-expanded="true"] {
+  background: var(--lens-bg-hover);
+  border-color: var(--lens-border-strong);
+  color: var(--lens-text-primary);
+}
+.nxw-add-member:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px
+    color-mix(in srgb, var(--lens-text-primary) 45%, transparent);
+}
+.nxw-member-picker {
+  pointer-events: auto;
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 10;
+  display: flex;
+  min-width: 212px;
+  max-height: 268px;
+  overflow-y: auto;
+  flex-direction: column;
+  padding: 4px;
+  border: 1px solid var(--lens-border-subtle);
+  border-radius: var(--lens-radius-md, 8px);
+  background: var(--lens-surface-panel);
+  box-shadow: var(--lens-shadow-elevated);
+}
+.nxw-member-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--lens-space-3, 12px);
+  width: 100%;
+  border: 0;
+  border-radius: var(--lens-radius-sm, 6px);
+  padding: 7px 9px;
+  background: transparent;
+  color: var(--lens-text-secondary);
+  cursor: pointer;
+  text-align: left;
+}
+.nxw-member-option:hover,
+.nxw-member-option:focus-visible {
+  outline: none;
+  background: var(--lens-bg-hover);
+  color: var(--lens-text-primary);
+}
+.nxw-member-option:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+.nxw-member-option-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font: 600 var(--lens-text-xs, 13px) / 1.25 var(--lens-font-ui);
+}
+.nxw-member-option-kind {
+  flex: none;
+  color: var(--lens-text-muted);
+  font: 500 var(--lens-text-tiny, 11px) / 1 var(--lens-font-mono);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.nxw-member-empty,
+.nxw-member-error {
+  padding: 8px 9px;
+  color: var(--lens-text-muted);
+  font: 500 var(--lens-text-xs, 13px) / 1.35 var(--lens-font-ui);
+}
+.nxw-member-error {
+  color: var(--lens-danger);
+}
 .nx-chan-row {
   display: flex;
   align-items: center;
@@ -1187,6 +1283,131 @@
   letter-spacing: 0;
 }
 
+.nx-archived-page {
+  width: min(880px, calc(100vw - 64px));
+  margin: 0 auto;
+  padding: 52px 0 80px;
+  color: var(--lens-text-primary);
+}
+
+.nx-archived-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 24px;
+  padding-bottom: 18px;
+  border-bottom: 1px solid var(--lens-border-subtle);
+}
+
+.nx-archived-head h1 {
+  margin: 0;
+  font: 600 var(--lens-text-xl) / 1.1 var(--lens-font-ui);
+  letter-spacing: 0;
+}
+
+.nx-archived-head p {
+  margin: 8px 0 0;
+  color: var(--lens-text-muted);
+  font: 400 var(--lens-text-sm) / 1.45 var(--lens-font-ui);
+}
+
+.nx-archived-count {
+  color: var(--lens-text-muted);
+  font: 500 var(--lens-text-sm) / 1 var(--lens-font-mono);
+}
+
+.nx-archived-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.nx-archived-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+  min-height: 64px;
+  padding: 14px 0;
+  border-bottom: 1px solid var(--lens-border-subtle);
+}
+
+.nx-archived-item[data-stale="true"] {
+  opacity: .68;
+}
+
+.nx-archived-main {
+  min-width: 0;
+}
+
+.nx-archived-title {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+  color: var(--lens-text-primary);
+  font: 560 var(--lens-text-base) / 1.25 var(--lens-font-ui);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.nx-archived-hash {
+  color: var(--lens-text-muted);
+}
+
+.nx-archived-meta {
+  margin-top: 4px;
+  color: var(--lens-text-muted);
+  font: 400 var(--lens-text-sm) / 1.25 var(--lens-font-ui);
+}
+
+.nx-archived-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+}
+
+.nx-archived-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--lens-border-subtle);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--lens-text-secondary);
+  cursor: pointer;
+  font: 500 var(--lens-text-sm) / 1 var(--lens-font-ui);
+}
+
+.nx-archived-action:hover {
+  background: var(--lens-bg-hover);
+  color: var(--lens-text-primary);
+}
+
+.nx-archived-action-danger {
+  color: var(--lens-text-muted);
+}
+
+.nx-archived-action-danger:hover {
+  border-color: color-mix(in srgb, var(--lens-danger) 42%, transparent);
+  background: color-mix(in srgb, var(--lens-danger) 14%, transparent);
+  color: var(--lens-danger);
+}
+
+.nx-archived-action:disabled {
+  cursor: default;
+  opacity: .45;
+}
+
+.nx-archived-empty {
+  padding: 28px 0;
+  color: var(--lens-text-muted);
+  font: 400 var(--lens-text-sm) / 1.45 var(--lens-font-ui);
+}
+
 /* New-channel modal — Obsidian Void DS, using the APP's real token names
    (the DS PACKAGE names diverge: --lens-radius-pill/-fs-ui/-focus-halo/
    -status-danger/-text-readable don't exist in-app — flagged to beatrice/liv).
@@ -1412,7 +1633,8 @@
    `.lens-modal-panel button[type=submit]:not(...)` at (0,3,1). */
 .nx-modal-panel button.nx-hc-btn,
 .nx-modal-panel button.nx-btn.nx-btn-ghost,
-.nx-modal-panel button.nx-btn.nx-btn-primary {
+.nx-modal-panel button.nx-btn.nx-btn-primary,
+.nx-modal-panel button.nx-btn.nx-btn-danger {
   display: inline-flex !important;
   align-items: center;
   justify-content: center;
@@ -1448,6 +1670,23 @@
 .nx-modal-panel button.nx-btn.nx-btn-primary:hover:not(:disabled) { background: #eaeaea !important; }
 .nx-modal-panel button.nx-hc-btn-primary:disabled,
 .nx-modal-panel button.nx-btn.nx-btn-primary:disabled { opacity: 0.35 !important; cursor: default; }
+.nx-modal-panel button.nx-btn.nx-btn-danger {
+  background: color-mix(in srgb, var(--lens-danger, #e5484d) 18%, transparent) !important;
+  color: var(--lens-danger, #e5484d) !important;
+  border: 1px solid color-mix(in srgb, var(--lens-danger, #e5484d) 42%, transparent) !important;
+}
+.nx-modal-panel button.nx-btn.nx-btn-danger:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--lens-danger, #e5484d) 28%, transparent) !important;
+}
+.nx-modal-panel button.nx-btn.nx-btn-danger:disabled {
+  opacity: 0.35 !important;
+  cursor: default;
+}
+.nx-delete-copy {
+  margin: 0;
+  color: var(--lens-text-secondary);
+  font: 400 var(--lens-text-sm, 13px) / 1.45 var(--lens-font-ui);
+}
 .nx-modal-error { font: 400 var(--lens-text-xs, 14px) / 1.4 var(--lens-font-ui); color: var(--lens-danger); }
 .nx-modal-panel button.nx-btn.nx-btn-primary:hover:not(:disabled) {
   background: #eaeaea !important;

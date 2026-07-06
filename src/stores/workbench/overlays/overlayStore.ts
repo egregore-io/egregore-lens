@@ -5,6 +5,8 @@ import {
   type OverlayBand,
   type OverlayRef,
 } from "./overlayRef";
+import { getOverlay } from "@/ui/workbench/overlays/overlayRegistry";
+import { assertOverlayKindRegistered } from "@/ui/workbench/contracts/conformanceGate";
 
 // Module-level overlay store: pure state + subscribe, callable from stores and
 // event handlers without React context. Mirrors the toast store shape exactly.
@@ -32,6 +34,10 @@ function nextOverlayId(): string {
  * Otherwise push a new instance on top and return the new id.
  */
 export function openOverlay(ref: OverlayRef): string {
+  // L7 I4 — registered-before-open. An unregistered kind cannot render; hard
+  // reject instead of pushing a null-render instance onto the stack.
+  assertOverlayKindRegistered(ref.kind, getOverlay(ref.kind) !== null);
+
   const key = overlayRefKey(ref);
   const existing = stack.find((inst) => overlayRefKey(inst.ref) === key);
   if (existing) return existing.id;

@@ -54,10 +54,12 @@ export type NexusReplyInfo = {
 
 const IDENTITY_KEY = "identity";
 const CONVERSATION_MODELS_KEY = "conversationModels";
+const ARCHIVED_THREADS_KEY = "archivedThreads";
 
 export class NexusUi {
   readonly store: NexusStore;
   private identityListeners = new Set<() => void>();
+  private archiveListeners = new Set<() => void>();
   private messageCache = new Map<string, NexusResolvedMessage>();
   private messageInFlight = new Set<string>();
   private messageFailed = new Set<string>();
@@ -76,6 +78,15 @@ export class NexusUi {
 
   private notifyIdentity(): void {
     for (const listener of this.identityListeners) listener();
+  }
+
+  onArchiveChange(listener: () => void): () => void {
+    this.archiveListeners.add(listener);
+    return () => this.archiveListeners.delete(listener);
+  }
+
+  private notifyArchive(): void {
+    for (const listener of this.archiveListeners) listener();
   }
 
   // -- navigation (canonical only) ----------------------------------------
@@ -123,6 +134,50 @@ export class NexusUi {
       { mode, target },
       { title: conversationTitle(mode, target) },
     );
+  }
+
+  openArchivedThreads(): void {
+    this.ctx.nav.openSurface(
+      "nexus-archived-threads",
+      {},
+      { title: "Archived threads" },
+    );
+  }
+
+  archivedThreadNames(): ReadonlySet<string> {
+    const raw = this.ctx.storage.get<unknown>(ARCHIVED_THREADS_KEY, []);
+    if (!Array.isArray(raw)) return new Set();
+    return new Set(
+      raw
+        .filter((value): value is string => typeof value === "string")
+        .map((value) => value.trim().replace(/^#+\s*/, ""))
+        .filter(Boolean),
+    );
+  }
+
+  async archiveThread(name: string): Promise<void> {
+    const clean = name.trim().replace(/^#+\s*/, "");
+    if (!clean) return;
+    await this.writeArchivedThreadNames(
+      new Set([...this.archivedThreadNames(), clean]),
+    );
+  }
+
+  async unarchiveThread(name: string): Promise<void> {
+    const clean = name.trim().replace(/^#+\s*/, "");
+    if (!clean) return;
+    const next = new Set(this.archivedThreadNames());
+    next.delete(clean);
+    await this.writeArchivedThreadNames(next);
+  }
+
+  async removeArchivedThreadRecord(name: string): Promise<void> {
+    await this.unarchiveThread(name);
+  }
+
+  private async writeArchivedThreadNames(names: ReadonlySet<string>): Promise<void> {
+    await this.ctx.storage.set(ARCHIVED_THREADS_KEY, [...names].sort());
+    this.notifyArchive();
   }
 
   // -- identity (first-boot wizard seam) ------------------------------------
@@ -366,6 +421,43 @@ export class NexusUi {
       return clean;
     } catch (error) {
       this.ctx.fail(`nexus.rename_thread(${oldName})`, error);
+      throw error;
+    }
+  }
+
+  async deleteThread(name: string): Promise<void> {
+    const clean = name.trim().replace(/^#+\s*/, "");
+    if (!clean) return;
+    try {
+      await this.ctx.backend.invoke("delete_thread", { name: clean });
+      await this.store.refresh();
+      if (this.lane?.mode === "thread" && this.lane.target === clean) {
+        this.lane = null;
+        for (const listener of this.laneListeners) listener();
+        this.ctx.nav.openSurface("nexus", {}, { title: "Nexus" });
+      }
+    } catch (error) {
+      this.ctx.fail(`nexus.delete_thread(${clean})`, error);
+      throw error;
+    }
+  }
+
+  async addThreadMember(name: string, member: string): Promise<void> {
+    const clean = name.trim().replace(/^#+\s*/, "");
+    const cleanMember = member.trim();
+    if (!clean || !cleanMember) return;
+    const thread = this.store
+      .getSnapshot()
+      .threads.find((candidate) => candidate.name === clean);
+    if (thread?.members.includes(cleanMember)) return;
+    try {
+      await this.ctx.backend.invoke("add_thread_member", {
+        name: clean,
+        member: cleanMember,
+      });
+      await this.store.refresh();
+    } catch (error) {
+      this.ctx.fail(`nexus.add_thread_member(${clean})`, error);
       throw error;
     }
   }

@@ -9,7 +9,7 @@ import { Composer } from "@/ui/features/chat/composer/Composer";
 import type { SurfaceRenderProps } from "../plugin-api";
 import type { NexusUi } from "../runtime";
 import { useNexusSnapshot } from "../hooks";
-import type { NexusThread } from "../model";
+import { visibleMembers, type NexusMember, type NexusThread } from "../model";
 import {
   buildNexusChatContract,
   type NexusConversationRow,
@@ -74,7 +74,12 @@ export function makeConversation(ui: NexusUi) {
       if (mode === "thread" && !snapshot.status) void ui.store.refresh();
     }, [mode, snapshot.status, ui.store]);
 
-    useThreadHeaderExtras(mode === "thread" ? thread : null, target);
+    useThreadHeaderExtras(
+      mode === "thread" ? thread : null,
+      target,
+      ui,
+      snapshot.members,
+    );
     useDocumentTitle(mode, target);
 
     const load = useCallback(async () => {
@@ -235,7 +240,12 @@ export function makeConversation(ui: NexusUi) {
   };
 }
 
-function useThreadHeaderExtras(thread: NexusThread | null, target: string): void {
+function useThreadHeaderExtras(
+  thread: NexusThread | null,
+  target: string,
+  ui: NexusUi,
+  roster: readonly NexusMember[],
+): void {
   useEffect(() => {
     if (!thread || !target) {
       removeHeaderExtras();
@@ -251,7 +261,9 @@ function useThreadHeaderExtras(thread: NexusThread | null, target: string): void
       extras.innerHTML =
         '<span class="nxw-ch-topic" data-nxw-topic=""></span>' +
         '<span class="nxw-pill" data-nxw-active="" hidden=""><span class="nxw-dot"></span>active</span>' +
-        '<span class="nxw-pill" data-nxw-members="">◇ -- members</span>';
+        '<span class="nxw-pill" data-nxw-members="">◇ -- members</span>' +
+        '<button class="nxw-add-member" type="button" aria-label="Add member" aria-haspopup="listbox" aria-expanded="false" data-nxw-add-member="">+ Add member</button>' +
+        '<div class="nxw-member-picker" role="listbox" hidden="" data-nxw-member-picker=""></div>';
       host.appendChild(extras);
     }
     extras.hidden = false;
@@ -263,10 +275,94 @@ function useThreadHeaderExtras(thread: NexusThread | null, target: string): void
     if (active) {
       active.hidden = !(thread.lastAt && Date.now() - thread.lastAt < 86_400_000);
     }
+    const addButton = extras.querySelector<HTMLButtonElement>(
+      "[data-nxw-add-member]",
+    );
+    const picker = extras.querySelector<HTMLDivElement>(
+      "[data-nxw-member-picker]",
+    );
+    const candidates = visibleMembers(roster)
+      .filter((member) => !thread.members.includes(member.name))
+      .sort((left, right) =>
+        left.name.localeCompare(right.name, undefined, {
+          sensitivity: "base",
+        }),
+      );
+    let open = false;
+    let busy = false;
+    const closePicker = () => {
+      open = false;
+      renderPicker();
+    };
+    const renderPicker = () => {
+      if (!addButton || !picker) return;
+      addButton.setAttribute("aria-expanded", open ? "true" : "false");
+      picker.hidden = !open;
+      picker.replaceChildren();
+      if (!open) return;
+      if (!candidates.length) {
+        const empty = document.createElement("span");
+        empty.className = "nxw-member-empty";
+        empty.textContent = "All visible members are already in this thread.";
+        picker.appendChild(empty);
+        return;
+      }
+      for (const member of candidates) {
+        const option = document.createElement("button");
+        option.type = "button";
+        option.className = "nxw-member-option";
+        option.setAttribute("role", "option");
+        option.setAttribute("aria-label", `Add ${member.name} to #${target}`);
+        option.disabled = busy;
+        const name = document.createElement("span");
+        name.className = "nxw-member-option-name";
+        name.textContent = member.name;
+        const kind = document.createElement("span");
+        kind.className = "nxw-member-option-kind";
+        kind.textContent = member.agent || "member";
+        option.append(name, kind);
+        option.addEventListener("click", (event) => {
+          event.stopPropagation();
+          if (busy) return;
+          busy = true;
+          renderPicker();
+          void ui
+            .addThreadMember(target, member.name)
+            .then(() => {
+              closePicker();
+            })
+            .catch(() => {
+              busy = false;
+              renderPicker();
+              if (!picker) return;
+              const error = document.createElement("span");
+              error.className = "nxw-member-error";
+              error.textContent = "Could not add member.";
+              picker.appendChild(error);
+            });
+        });
+        picker.appendChild(option);
+      }
+    };
+    const onAddClick = (event: MouseEvent) => {
+      event.stopPropagation();
+      open = !open;
+      renderPicker();
+    };
+    const onDocumentPointerDown = (event: PointerEvent) => {
+      const targetNode = event.target;
+      if (targetNode instanceof Node && extras.contains(targetNode)) return;
+      closePicker();
+    };
+    addButton?.addEventListener("click", onAddClick);
+    document.addEventListener("pointerdown", onDocumentPointerDown);
+    renderPicker();
     return () => {
+      addButton?.removeEventListener("click", onAddClick);
+      document.removeEventListener("pointerdown", onDocumentPointerDown);
       removeHeaderExtras();
     };
-  }, [thread, target]);
+  }, [thread, target, ui, roster]);
 }
 
 function removeHeaderExtras(): void {

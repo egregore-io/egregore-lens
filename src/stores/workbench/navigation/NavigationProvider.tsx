@@ -7,7 +7,11 @@ import {
   type ReactNode,
 } from "react";
 import { useStore } from "zustand";
-import { useLayoutMax, useLayoutPort } from "@/stores/workbench/layout";
+import {
+  LAYOUT_MAIN_SURFACE_FOCUSED_EVENT,
+  useLayoutMax,
+  useLayoutPort,
+} from "@/stores/workbench/layout";
 import { useSessionChromePort } from "@/stores/session/sessionChrome";
 import { usePaneNavigation } from "@/stores/workbench/windows";
 import {
@@ -60,7 +64,7 @@ export type Navigation = {
   reconcile(): void;
   /** Evict any non-exclusive page surface from main and focus the chat surface.
    * Use this after a synchronous newChat() to make the empty draft composer visible. */
-  focusMainChat(): void;
+  focusMainChat(sessionId?: string): void;
   marketplaceNav: MarketplaceNavigationState;
 };
 
@@ -86,7 +90,10 @@ const NavigationContext = createContext<Navigation | null>(null);
  * Exported as `focusMainChatForLayout` for unit tests (pure layout port, no
  * React required).
  */
-export function focusMainChatForLayout(layout: ReturnType<typeof useLayoutPort>): void {
+export function focusMainChatForLayout(
+  layout: ReturnType<typeof useLayoutPort>,
+  targetSessionId?: string,
+): void {
   // Guard: inspect the active main surface.
   const mainRegion = layout.state.regions.main;
   const activeSurfaceId = mainRegion?.activeSurfaceId;
@@ -101,11 +108,24 @@ export function focusMainChatForLayout(layout: ReturnType<typeof useLayoutPort>)
       layout.replaceRegionSurface("main", {
         kind: "chat",
         navProvenance: markNavDriven("to"),
-        title: "New conversation",
+        title: targetSessionId ? "Chat" : "New conversation",
+        ...(targetSessionId ? { sessionId: targetSessionId } : {}),
       });
       // After replacement, main now holds the new chat — done.
       return;
     }
+  }
+
+  if (targetSessionId) {
+    layout.openSurface({
+      kind: "chat",
+      navProvenance: markNavDriven("to"),
+      placement: "tab",
+      regionAffinity: "main",
+      sessionId: targetSessionId,
+      title: "Chat",
+    });
+    return;
   }
 
   // Original logic: focus the existing follow-active chat or open a new one.
@@ -128,8 +148,11 @@ export function focusMainChatForLayout(layout: ReturnType<typeof useLayoutPort>)
   });
 }
 
-function focusMainChat(layout: ReturnType<typeof useLayoutPort>): void {
-  focusMainChatForLayout(layout);
+function focusMainChat(
+  layout: ReturnType<typeof useLayoutPort>,
+  targetSessionId?: string,
+): void {
+  focusMainChatForLayout(layout, targetSessionId);
 }
 
 export function NavigationProvider({ children }: { children: ReactNode }) {
@@ -157,7 +180,7 @@ export function NavigationProvider({ children }: { children: ReactNode }) {
         activateView: (viewDefId, params) =>
           requestWorkbenchViewActivation(viewDefId, { params }),
         deactivateView: (viewDefId) => requestWorkbenchViewDeactivation(viewDefId),
-        focusMainChat: () => focusMainChat(layout),
+        focusMainChat: (sessionId) => focusMainChat(layout, sessionId),
         loadSession: sessionChrome.loadSession,
         resolveExtensionSurfaceTitle: (extensionId, extensionSurfaceId) =>
           getExtensionSurface(extensionId, extensionSurfaceId)?.surface.label,
@@ -336,6 +359,22 @@ export function NavigationProvider({ children }: { children: ReactNode }) {
   }, []);
 
   useEffect(() => {
+    const handleMainSurfaceFocused = () => {
+      window.requestAnimationFrame(() => reconcileRef.current());
+    };
+    window.addEventListener(
+      LAYOUT_MAIN_SURFACE_FOCUSED_EVENT,
+      handleMainSurfaceFocused,
+    );
+    return () => {
+      window.removeEventListener(
+        LAYOUT_MAIN_SURFACE_FOCUSED_EVENT,
+        handleMainSurfaceFocused,
+      );
+    };
+  }, []);
+
+  useEffect(() => {
     const handleNewChatCreated = (event: Event) => {
       const detail = (event as CustomEvent<{ sessionId?: unknown }>).detail;
       const sessionId =
@@ -395,7 +434,7 @@ export function NavigationProvider({ children }: { children: ReactNode }) {
         const derived = deriveViewState(deriveInput()).ref;
         if (derived) store.getState().actions.record(derived);
       },
-      focusMainChat: () => focusMainChat(layout),
+      focusMainChat: (sessionId) => focusMainChat(layout, sessionId),
       canGoBack,
       canGoForward,
       marketplaceNav,

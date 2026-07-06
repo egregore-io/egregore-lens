@@ -11,6 +11,17 @@ export function shouldVirtualizeTurns(
   return scrollElement != null && turnCount > VIRTUALIZE_THRESHOLD;
 }
 
+/** Scroll state follows the rendered chat projection, not just runtime session id. */
+export function chatScrollThreadKey({
+  chatId,
+  sessionId,
+}: {
+  chatId: string;
+  sessionId: string | null;
+}): string {
+  return sessionId ? `${sessionId}::${chatId}` : chatId;
+}
+
 /** True when the un-scrolled tail is within `thresholdPx` of the bottom. */
 export function isNearBottom(
   scrollHeight: number,

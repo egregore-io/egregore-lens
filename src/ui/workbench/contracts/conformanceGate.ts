@@ -309,3 +309,75 @@ export function assertPluginCommandIdNamespaced(
       ` or declare them in lens-plugin.json so the manifest bridge derives it.`,
   );
 }
+
+// ---------------------------------------------------------------------------
+// L7 — Overlay Host Contract (overlay-host.md). Authority gates that make
+// OverlayHost / ToastHost the single mount for app-global overlays. Same error
+// contract as the plugin gates:
+//   `[overlay-gate] <id>: <locus> <violation>. <EXACT FIX>.`
+// A gate error that does not name the id, the locus, the violated invariant,
+// AND the fix is itself a bug.
+// ---------------------------------------------------------------------------
+
+/**
+ * L7 I4 — registered-before-open. `openOverlay(ref)` for a kind with no
+ * registered component is a hard rejection, not the previous `console.warn` +
+ * null render (`OverlayHost.tsx:88-92`). The host cannot render an overlay with
+ * no component; the only reason it ever "rendered nothing" is that the gate was
+ * missing. Stateless: the caller (overlayStore.openOverlay) resolves
+ * `getOverlay(kind) != null` and passes the boolean.
+ */
+export function assertOverlayKindRegistered(
+  kind: string,
+  isRegistered: boolean,
+): void {
+  if (isRegistered) return;
+  throw new Error(
+    `[overlay-gate] openOverlay(${JSON.stringify(kind)}): kind has no registered component.` +
+      ` Register it first via registerOverlay(${JSON.stringify(kind)}, Component)` +
+      ` — opening an unregistered overlay kind is a bug (the host cannot render it).`,
+  );
+}
+
+/**
+ * L7 I1 — single-mount. `OverlayHost` / `ToastHost` are single-mount
+ * authorities: each owns a singleton escape-coordinator / dismissal discipline
+ * over the whole overlay (or toast) stack. A second mount at the app root would
+ * install a competing coordinator and break de-dupe + escape precedence. Sibling
+ * of the single-renderer invariant #6. Stateless: the caller (the host
+ * component's mount effect) owns the mount counter and passes whether one is
+ * already live.
+ */
+export function assertOverlayHostSingleton(
+  hostName: "OverlayHost" | "ToastHost",
+  alreadyMounted: boolean,
+): void {
+  if (!alreadyMounted) return;
+  throw new Error(
+    `[overlay-gate] a second ${hostName} was mounted at the app root.` +
+      ` ${hostName} is a single-mount authority (singleton de-dupe + escape coordinator).` +
+      ` Remove the duplicate mount.`,
+  );
+}
+
+/**
+ * L7 — registration uniqueness. Registering a DIFFERENT component for a kind
+ * that already has one is ambiguous at render time (which component wins?).
+ * Idempotent re-registration of the SAME component (HMR / module re-evaluation)
+ * is allowed — the caller passes a conflict flag that is already true only when
+ * the existing entry's component is not reference-equal to the new one.
+ * Stateless: the caller (overlayRegistry.registerOverlay) owns the registry Map
+ * and passes the conflict result.
+ */
+export function assertOverlayKindRegistrationUnique(
+  kind: string,
+  hasConflict: boolean,
+): void {
+  if (!hasConflict) return;
+  throw new Error(
+    `[overlay-gate] registerOverlay(${JSON.stringify(kind)}):` +
+      ` a different component is already registered for this kind.` +
+      ` Overlay kinds must be unique (one component per kind)` +
+      ` — remove the earlier registration or use a distinct kind.`,
+  );
+}

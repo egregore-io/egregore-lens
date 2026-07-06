@@ -1,5 +1,6 @@
 import type { ComponentType } from "react";
 import type { OverlayRef } from "@/stores/workbench/overlays/overlayRef";
+import { assertOverlayKindRegistrationUnique } from "@/ui/workbench/contracts/conformanceGate";
 
 export type OverlayRenderProps<K extends OverlayRef["kind"]> = {
   // NOT named `ref`: React reserves `ref` and strips it from a function
@@ -34,7 +35,14 @@ export function registerOverlay<K extends OverlayRef["kind"]>(
   component: OverlayComponent<K>,
   dismissal?: OverlayDismissal,
 ): void {
-  // Double-cast through unknown: the host always narrows `ref` by `kind` before
+  // L7 registration uniqueness: a second, DIFFERENT component for the same kind
+  // is ambiguous at render. Idempotent re-registration of the same component
+  // (HMR / module re-eval) is allowed.
+  const existing = registry.get(kind);
+  const hasConflict = existing !== undefined && existing.component !== (component as unknown as OverlayComponent<OverlayRef["kind"]>);
+  assertOverlayKindRegistrationUnique(kind, hasConflict);
+
+  // Double-Cast through unknown: the host always narrows `ref` by `kind` before
   // rendering so the component receives its precise ref variant at runtime.
   // The variance mismatch (K is narrower than the union) prevents a direct cast.
   registry.set(kind, {

@@ -85,6 +85,7 @@ export type WorkbenchPane = {
   extensionId?: string;
   extensionSurfaceId?: string;
   params?: PaneParams;
+  presentation?: "chat" | "view" | "inspector";
   pinned?: boolean;
   sessionId?: string;
   associations?: SurfaceAssociation[];

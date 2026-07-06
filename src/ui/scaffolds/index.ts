@@ -157,14 +157,17 @@ registerPaneContribution({
   Render: ContextExplorerSurface,
 });
 
-// Kernel session brief — the ⓘ inspector surface for plain chat sessions.
-// Opened into the RIGHT rail as a "page" surface (params.contributionId) by
-// the lens:session-inspect claimer; the modal is only the dead-end fallback.
+// Kernel session brief — THE ⓘ pane. AppHeader opens it into the right rail
+// (presentation "inspector") whenever the inspect gesture goes unclaimed by
+// an extension lane; there is no modal and no other destination.
 registerPaneContribution({
   id: "session_brief",
   kind: "native",
   title: "Brief",
   Icon: Info,
+  // Rail-anchored: never detachable, never floating (Earl). openSurface
+  // passes detachable:false — the conformance gate requires them to match.
+  detachable: false,
   Render: EgregoreBriefSurface,
 });
 

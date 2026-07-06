@@ -33,7 +33,7 @@ describe("createNavigationEffects.enterView", () => {
   it("focuses main chat and loads a session", () => {
     const deps = stubDeps();
     createNavigationEffects(deps).enterView({ kind: "session", sessionId: "s1" });
-    expect(deps.focusMainChat).toHaveBeenCalled();
+    expect(deps.focusMainChat).toHaveBeenCalledWith("s1");
     expect(deps.loadSession).toHaveBeenCalledWith("s1");
   });
 

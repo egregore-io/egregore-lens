@@ -64,6 +64,7 @@ function expectRealNexusBornNativeShape(manifest: PluginManifest) {
   const surfaces = manifest.contributes.surfaces ?? [];
   expect(surfaces.map((surface) => surface.id)).toEqual([
     "nexus",
+    "nexus-archived-threads",
     "nexus-conversation",
     "nexus-pane",
     "nexus-side-chat",
@@ -76,6 +77,12 @@ function expectRealNexusBornNativeShape(manifest: PluginManifest) {
     chrome: "main",
     headerInset: "offset",
     restorableParams: ["view"],
+  });
+  expect(byId.get("nexus-archived-threads")).toMatchObject({
+    slot: "main",
+    chrome: "main",
+    headerInset: "offset",
+    listed: false,
   });
   expect(byId.get("nexus-conversation")).toMatchObject({
     slot: "main",
@@ -281,6 +288,7 @@ describe("registerManifestPlugins", () => {
     expect(registered).toBeTruthy();
     expect(registered!.surfaces.map((surface) => surface.id)).toEqual([
       "nexus",
+      "nexus-archived-threads",
       "nexus-conversation",
       "nexus-pane",
       "nexus-side-chat",
@@ -716,6 +724,80 @@ describe("plugin ctx.nav", () => {
         target: "core-leads",
       }),
     );
+    expect(activeMainSurface()?.title).toBe("# core-leads");
+  });
+
+  it("routes plugin nav through the mounted renderer host boundary", async () => {
+    const raw = structuredClone(NEXUS_LIKE) as Record<string, unknown>;
+    const contributes = raw.contributes as {
+      surfaces: Array<Record<string, unknown>>;
+    };
+    contributes.surfaces = [
+      contributes.surfaces[0]!,
+      {
+        id: "conversation",
+        label: "Conversation",
+        slot: "main",
+        chrome: "main",
+        headerInset: "under",
+        restorableParams: ["mode", "target"],
+      },
+      contributes.surfaces[1]!,
+    ];
+    const plugin: LensPlugin = {
+      activate(ctx) {
+        ctx.surfaces.bind("home", () => <div>home</div>);
+        ctx.surfaces.bind("conversation", () => <div>conversation</div>);
+        ctx.surfaces.bind("pane", () => <div />);
+        ctx.rail.bind("home-section", () => <div />);
+      },
+    };
+    registerManifestPlugins({
+      manifests: loadManifests(() => [
+        { folder: "lens.testnexus", raw },
+      ]),
+      entries: entriesWith(plugin),
+    });
+    const registered = listRegisteredExtensions().find(
+      (extension) => extension.id === "lens.testnexus",
+    )!;
+    const Render = registered.surfaces.find((s) => s.id === "home")!.Render;
+    let probe: NavProbe | null = null;
+    const current = () => {
+      if (!probe) throw new Error("probe not mounted");
+      return probe;
+    };
+    const activeMainSurface = () => {
+      const { layout } = current();
+      const id = layout.state.regions.main.activeSurfaceId;
+      return id ? layout.state.surfaces[id] : undefined;
+    };
+
+    render(
+      <PluginNavWrapper onProbe={(next) => { probe = next; }}>
+        <Render {...paneProps()} />
+      </PluginNavWrapper>,
+    );
+    await screen.findByText("home");
+
+    window.dispatchEvent(
+      new CustomEvent("lens:plugin-nav-open-surface", {
+        detail: {
+          extensionId: "lens.testnexus",
+          surfaceId: "conversation",
+          params: { mode: "thread", target: "core-leads" },
+          placement: { title: "# core-leads" },
+        },
+      }),
+    );
+
+    await waitFor(() =>
+      expect(activeMainSurface()?.extensionSurfaceId).toBe("conversation"),
+    );
+    expect(activeMainSurface()?.params).toEqual({
+      mode: "thread",
+      target: "core-leads",
+    });
     expect(activeMainSurface()?.title).toBe("# core-leads");
   });
 });

@@ -100,7 +100,7 @@ describe("buildHeaderContract", () => {
     expect(contract.appPage).toEqual({ page: "profiles" });
   });
 
-  it("marks maximized chrome hidden and uses the rail-only branch for maximized right", () => {
+  it("keeps the side strip available when the right rail is maximized", () => {
     const mainSurface = surface({ id: "chat-main", kind: "chat" });
     const rightSurface = surface({
       id: "right-pane",
@@ -119,8 +119,13 @@ describe("buildHeaderContract", () => {
 
     const contract = build({ layout, mainSurface });
 
-    expect(contract.branch).toBe("rail-only");
+    expect(contract.branch).toBe("workbench");
     expect(contract.hidden).toEqual({ conversationChrome: true });
+    expect(contract.sideStrip).toEqual({
+      kind: "tabs",
+      paneIds: ["right-pane"],
+      activePaneId: "right-pane",
+    });
   });
 
   it("suppresses the side strip when the right slot is locked closed", () => {

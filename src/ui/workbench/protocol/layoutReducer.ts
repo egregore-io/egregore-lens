@@ -25,6 +25,7 @@ import {
 } from "../contracts/conformanceGate";
 import { buildRegionVacancyContract } from "../contracts/buildRegionVacancyContract";
 import { defaultDetachableForSurface } from "../surfaces/surfacePaneIds";
+import { chatPaneBindingEquals } from "./chatPaneBinding";
 import { enforceSurfaceOpenInputPolicy } from "./surfaceOpenInputContract";
 
 // ---------------------------------------------------------------------------
@@ -425,6 +426,9 @@ function materializeSurface(
     ...(checkedInput.sessionId !== undefined
       ? { sessionId: checkedInput.sessionId }
       : {}),
+    ...(checkedInput.chatBinding !== undefined
+      ? { chatBinding: checkedInput.chatBinding }
+      : {}),
     ...(associations.length > 0 ? { associations } : {}),
     ...(checkedInput.extensionId !== undefined
       ? { extensionId: checkedInput.extensionId }
@@ -490,6 +494,12 @@ function matchingSurface(
     for (const surfaceId of leafSurfaceIds(leaf)) {
       const surface = surfaces[surfaceId];
       if (!surface || surface.kind !== input.kind) continue;
+      if (input.chatBinding || surface.chatBinding) {
+        if (chatPaneBindingEquals(input.chatBinding, surface.chatBinding)) {
+          return surface;
+        }
+        continue;
+      }
       if (input.kind === "chat") {
         if (input.sessionId && surface.sessionId === input.sessionId) return surface;
         continue;
@@ -856,6 +866,9 @@ function refreshOpenedSurface(
           ? { companionOf: input.companionOf }
           : {}),
         ...(input.sessionId !== undefined ? { sessionId: input.sessionId } : {}),
+        ...(input.chatBinding !== undefined
+          ? { chatBinding: input.chatBinding }
+          : {}),
         ...(input.associations !== undefined
           ? { associations: input.associations }
           : {}),

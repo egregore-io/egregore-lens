@@ -1,3 +1,5 @@
+import type { ChatPaneBinding } from "./chatPaneBinding";
+
 export const WORKBENCH_SLOTS = ["left", "main", "right", "bottom"] as const;
 
 export type WorkbenchSlotId = (typeof WORKBENCH_SLOTS)[number];
@@ -88,6 +90,7 @@ export type WorkbenchPane = {
   presentation?: "chat" | "view" | "inspector";
   pinned?: boolean;
   sessionId?: string;
+  chatBinding?: ChatPaneBinding;
   associations?: SurfaceAssociation[];
   surfaceId?: string;
 };

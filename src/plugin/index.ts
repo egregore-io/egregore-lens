@@ -66,6 +66,8 @@ export type {
   PluginNav,
   Params,
   SurfaceRenderProps,
+  SurfaceBindOptions,
+  SurfaceHeaderControls,
   RailRenderProps,
   SurfaceRender,
   RailRender,

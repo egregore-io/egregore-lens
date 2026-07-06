@@ -8,7 +8,12 @@ import {
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import plugin from "./index";
-import type { PluginContext, RailRender, SurfaceRender } from "./plugin-api";
+import type {
+  PluginContext,
+  RailRender,
+  SurfaceHeaderControls,
+  SurfaceRender,
+} from "./plugin-api";
 import { createChatPlaneContract } from "@/plugin/chat-plane";
 
 vi.mock("@/stores/ai/providers", () => ({
@@ -40,6 +45,7 @@ function fakeCtx(
 ) {
   const bound = {
     surfaces: new Map<string, SurfaceRender>(),
+    surfaceOptions: new Map<string, unknown>(),
     rail: new Map<string, unknown>(),
     commands: new Map<string, unknown>(),
   };
@@ -65,7 +71,10 @@ function fakeCtx(
   const ctx = {
     manifest: { id: "lens.nexus", name: "Nexus", version: "0.0.1" },
     surfaces: {
-      bind: (id: string, r: SurfaceRender) => bound.surfaces.set(id, r),
+      bind: (id: string, r: SurfaceRender, options?: unknown) => {
+        bound.surfaces.set(id, r);
+        if (options) bound.surfaceOptions.set(id, options);
+      },
     },
     rail: { bind: (id: string, r: unknown) => bound.rail.set(id, r) },
     commands: { bind: (id: string, r: unknown) => bound.commands.set(id, r) },
@@ -124,6 +133,18 @@ const CONNECTED = {
   },
 };
 
+function boundConversationHeader(bound: {
+  surfaceOptions: Map<string, unknown>;
+}): SurfaceHeaderControls {
+  const HeaderRightControls = (
+    bound.surfaceOptions.get("nexus-conversation") as {
+      HeaderRightControls?: SurfaceHeaderControls;
+    } | undefined
+  )?.HeaderRightControls;
+  expect(HeaderRightControls).toBeTypeOf("function");
+  return HeaderRightControls!;
+}
+
 describe("activate", () => {
   it("requires the kernel:chat-plane capability before binding surfaces", () => {
     const { ctx, bound } = fakeCtx({ chatPlane: null });
@@ -148,6 +169,13 @@ describe("activate", () => {
     );
     expect([...bound.rail.keys()]).toEqual(["nexus-section"]);
     expect([...bound.commands.keys()]).toEqual(["open-dashboard"]);
+  });
+
+  it("binds the conversation header controls through the header-right seat", () => {
+    const { ctx, bound } = fakeCtx();
+    plugin.activate(ctx);
+
+    boundConversationHeader(bound);
   });
 });
 
@@ -427,11 +455,7 @@ describe("conversation", () => {
     expect(screen.getByText(/Night ops/)).toBeTruthy();
   });
 
-  it("centers channel extras inside the app header right zone", async () => {
-    const header = document.createElement("div");
-    header.className = "lens-app-header";
-    header.innerHTML = '<div class="lens-header-right-zone"></div>';
-    document.body.appendChild(header);
+  it("renders channel extras through the header-right controls seat", async () => {
     const { ctx, bound } = fakeCtx({
       responses: {
         ...CONNECTED,
@@ -440,28 +464,27 @@ describe("conversation", () => {
       identity: { name: "Earl Tan" },
     });
     plugin.activate(ctx);
-    const Conversation = bound.surfaces.get("nexus-conversation")!;
+    const HeaderRightControls = boundConversationHeader(bound);
     render(
-      <Conversation
-        params={{ mode: "thread", target: "core-leads" }}
-        updateParams={() => {}}
+      <HeaderRightControls
         active
+        pane={
+          {
+            active: true,
+            params: { mode: "thread", target: "core-leads" },
+          } as never
+        }
+        updateParams={() => {}}
       />,
     );
 
     await waitFor(() =>
-      expect(
-        header.querySelector<HTMLElement>("[data-nxw-members]")?.textContent,
-      ).toBe("◇ 2 members"),
+      expect(screen.getByText("◇ 2 members")).toBeTruthy(),
     );
-    expect(header.querySelector("[data-nxw-extras]")).toBeTruthy();
+    expect(document.querySelector("[data-nxw-extras]")).toBeTruthy();
   });
 
   it("adds a registered non-member from the active thread header and refreshes the registry", async () => {
-    const header = document.createElement("div");
-    header.className = "lens-app-header";
-    header.innerHTML = '<div class="lens-header-right-zone"></div>';
-    document.body.appendChild(header);
     const { ctx, bound, invoke } = fakeCtx({
       responses: {
         ...CONNECTED,
@@ -485,22 +508,30 @@ describe("conversation", () => {
       identity: { name: "Earl Tan" },
     });
     plugin.activate(ctx);
-    const Conversation = bound.surfaces.get("nexus-conversation")!;
+    const HeaderRightControls = boundConversationHeader(bound);
     render(
-      <Conversation
-        params={{ mode: "thread", target: "core-leads" }}
-        updateParams={() => {}}
+      <HeaderRightControls
         active
+        pane={
+          {
+            active: true,
+            params: { mode: "thread", target: "core-leads" },
+          } as never
+        }
+        updateParams={() => {}}
       />,
     );
 
     await screen.findByRole("button", { name: "Add member" });
     fireEvent.click(screen.getByRole("button", { name: "Add member" }));
+    expect(screen.getByRole("dialog", { name: "Add members" })).toBeTruthy();
+    expect(screen.queryByLabelText("Channel name")).toBeNull();
     expect(
-      screen.queryByRole("option", { name: "Add hugo to #core-leads" }),
+      screen.queryByRole("option", { name: /hugo/ }),
     ).toBeNull();
+    fireEvent.click(screen.getByRole("option", { name: "liv" }));
     fireEvent.click(
-      screen.getByRole("option", { name: "Add liv to #core-leads" }),
+      screen.getByRole("button", { name: "Add members" }),
     );
 
     await waitFor(() =>

@@ -16,6 +16,7 @@ import {
   NavigationProvider,
   useNavigation,
 } from "@/stores/workbench/navigation/NavigationProvider";
+import type { ComponentType } from "react";
 import { SessionStoreProvider } from "@/stores/session/sessions";
 import { SettingsProvider } from "@/stores/workbench/appChrome";
 import { WindowStoreProvider } from "@/stores/workbench/windows";
@@ -88,6 +89,7 @@ function expectRealNexusBornNativeShape(manifest: PluginManifest) {
     slot: "main",
     chrome: "main",
     headerInset: "under",
+    headerRightControls: true,
     presentation: "chat",
     listed: false,
     restorableParams: ["mode", "target", "me"],
@@ -240,6 +242,21 @@ describe("promoteManifest", () => {
     expect(result.error).toContain('Remove "headerInset"');
   });
 
+  it("rejects a non-main surface that declares headerRightControls", () => {
+    const raw = structuredClone(NEXUS_LIKE) as Record<string, unknown>;
+    const contributes = raw.contributes as {
+      surfaces: Array<Record<string, unknown>>;
+    };
+    contributes.surfaces[1]!.headerRightControls = true;
+    const result = promoteManifest("lens.testnexus", raw);
+
+    expect(result.manifest).toBeNull();
+    expect(result.error).toContain(
+      "HeaderRightControls are only valid for main surfaces",
+    );
+    expect(result.error).toContain('Remove "headerRightControls"');
+  });
+
   it("promotes the real bundled nexus manifest clean", async () => {
     const raw = await realNexusManifestRaw();
     const result = promoteManifest("lens.nexus", raw);
@@ -326,6 +343,76 @@ describe("registerManifestPlugins", () => {
     );
   });
 
+  it("seats manifest-declared HeaderRightControls through the lazy surface bind", async () => {
+    const raw = structuredClone(NEXUS_LIKE) as Record<string, unknown>;
+    const contributes = raw.contributes as {
+      surfaces: Array<Record<string, unknown>>;
+    };
+    contributes.surfaces[0]!.headerRightControls = true;
+    const plugin: LensPlugin = {
+      activate(ctx) {
+        (
+          ctx.surfaces.bind as unknown as (
+            id: string,
+            render: ComponentType<unknown>,
+            options: {
+              HeaderRightControls: ComponentType<{
+                active?: boolean;
+                pane: WorkbenchPane;
+              }>;
+            },
+          ) => void
+        )("home", () => <div>home</div>, {
+          HeaderRightControls: ({ active, pane }) => (
+            <div
+              data-active={String(active)}
+              data-target={String(pane.params?.target ?? "")}
+            >
+              header-right
+            </div>
+          ),
+        });
+        ctx.surfaces.bind("pane", () => <div />);
+        ctx.rail.bind("home-section", () => <div />);
+      },
+    };
+    registerManifestPlugins({
+      manifests: loadManifests(() => [{ folder: "lens.testnexus", raw }]),
+      entries: entriesWith(plugin),
+    });
+    const registered = listRegisteredExtensions().find(
+      (extension) => extension.id === "lens.testnexus",
+    )!;
+    const HeaderRightControls = registered.surfaces.find((surface) =>
+      surface.id === "home"
+    )!.HeaderRightControls;
+    expect(HeaderRightControls).toBeTypeOf("function");
+    if (!HeaderRightControls) throw new Error("HeaderRightControls missing");
+
+    render(
+      <HeaderRightControls
+        active
+        pane={
+          {
+            active: true,
+            params: { target: "core-leads" },
+          } as unknown as WorkbenchPane
+        }
+        updateParams={() => {}}
+      />,
+    );
+
+    await waitFor(() =>
+      expect(screen.getByText("header-right")).toBeTruthy(),
+    );
+    expect(screen.getByText("header-right").getAttribute("data-active")).toBe(
+      "true",
+    );
+    expect(screen.getByText("header-right").getAttribute("data-target")).toBe(
+      "core-leads",
+    );
+  });
+
   it("activation failure renders the gate-error panel, not a blank", async () => {
     const broken: LensPlugin = {
       activate() {
@@ -370,6 +457,33 @@ describe("registerManifestPlugins", () => {
     const panel = await screen.findByTestId("plugin-gate-error");
     expect(panel.textContent).toContain('surfaces.bind("smuggled")');
     expect(panel.textContent).toContain("not declared in the manifest");
+  });
+
+  it("gate cross-check: bound HeaderRightControls require a manifest seat declaration", async () => {
+    const plugin: LensPlugin = {
+      activate(ctx) {
+        ctx.surfaces.bind("home", () => <div />, {
+          HeaderRightControls: () => <div>header-right</div>,
+        });
+        ctx.surfaces.bind("pane", () => <div />);
+        ctx.rail.bind("home-section", () => <div />);
+      },
+    };
+    registerManifestPlugins({
+      manifests: loadManifests(() => [
+        { folder: "lens.testnexus", raw: NEXUS_LIKE },
+      ]),
+      entries: entriesWith(plugin),
+    });
+    const registered = listRegisteredExtensions().find(
+      (extension) => extension.id === "lens.testnexus",
+    )!;
+    const Render = registered.surfaces.find((s) => s.id === "home")!.Render;
+    render(<Render {...paneProps()} />);
+    const panel = await screen.findByTestId("plugin-gate-error");
+
+    expect(panel.textContent).toContain('surfaces.bind("home")');
+    expect(panel.textContent).toContain('"headerRightControls": true');
   });
 
   it("gate cross-check: a declared surface left unbound fails activation", async () => {

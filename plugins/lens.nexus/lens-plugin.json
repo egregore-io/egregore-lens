@@ -30,6 +30,7 @@
         "slot": "main",
         "chrome": "main",
         "headerInset": "under",
+        "headerRightControls": true,
         "presentation": "chat",
         "listed": false,
         "restorableParams": [

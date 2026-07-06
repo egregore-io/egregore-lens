@@ -15,12 +15,19 @@ export function NewChannelModal({
   open,
   onClose,
   members,
+  mode = "create",
+  threadName,
+  existingMembers = [],
 }: {
   ui: NexusUi;
   open: boolean;
   onClose: () => void;
   members: ReturnType<typeof visibleMembers>;
+  mode?: "create" | "add-members";
+  threadName?: string;
+  existingMembers?: readonly string[];
 }) {
+  const addMembersMode = mode === "add-members";
   const [name, setName] = useState("");
   const [query, setQuery] = useState("");
   const [searchOpen, setSearchOpen] = useState(false);
@@ -31,10 +38,12 @@ export function NewChannelModal({
 
   const candidates = useMemo(() => {
     const q = query.trim().toLowerCase();
+    const existing = new Set(existingMembers);
     return [...members]
+      .filter((m) => !existing.has(m.name))
       .filter((m) => !searchOpen || !q || m.name.toLowerCase().includes(q))
       .sort((a, b) => a.name.localeCompare(b.name));
-  }, [members, query, searchOpen]);
+  }, [members, query, searchOpen, existingMembers]);
 
   const reset = () => {
     setName("");
@@ -57,12 +66,21 @@ export function NewChannelModal({
       return next;
     });
 
-  const doCreate = async () => {
-    if (!clean || creating) return;
+  const doSubmit = async () => {
+    if (creating) return;
+    const selectedMembers = [...selected];
+    if (addMembersMode && (!threadName || selectedMembers.length === 0)) return;
+    if (!addMembersMode && !clean) return;
     setCreating(true);
     setError(null);
     try {
-      await ui.createThread(clean, [...selected]);
+      if (addMembersMode) {
+        for (const member of selectedMembers) {
+          await ui.addThreadMember(threadName!, member);
+        }
+      } else {
+        await ui.createThread(clean, selectedMembers);
+      }
       close();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -71,14 +89,14 @@ export function NewChannelModal({
   };
   const onFormSubmit = (event: React.FormEvent) => {
     event.preventDefault();
-    void doCreate();
+    void doSubmit();
   };
 
   if (!open || typeof document === "undefined") return null;
 
   return createPortal(
     <ModalDialog
-      title="New channel"
+      title={addMembersMode ? "Add members" : "New channel"}
       onClose={close}
       closeOnOverlayMouseDown
       overlayClassName="nx-modal-overlay"
@@ -97,34 +115,49 @@ export function NewChannelModal({
           <button
             type="button"
             className="nx-btn nx-btn-primary"
-            disabled={!clean || creating}
-            onClick={() => void doCreate()}
+            disabled={
+              addMembersMode ? selected.size === 0 || creating : !clean || creating
+            }
+            onClick={() => void doSubmit()}
           >
-            {creating ? "Creating…" : "Create channel"}
+            {creating
+              ? addMembersMode
+                ? "Adding…"
+                : "Creating…"
+              : addMembersMode
+                ? "Add members"
+                : "Create channel"}
           </button>
         </div>
       }
     >
-      <label className="nx-field-label" htmlFor="nx-new-channel-name">
-        Channel name
-      </label>
-      <div className="nx-input">
-        <span className="nx-input-prefix">#</span>
-        <input
-          id="nx-new-channel-name"
-          className="nx-input-field"
-          autoFocus
-          value={name}
-          onChange={(event) => setName(event.target.value)}
-          placeholder="e.g. backend"
-        />
-      </div>
+      {!addMembersMode ? (
+        <>
+          <label className="nx-field-label" htmlFor="nx-new-channel-name">
+            Channel name
+          </label>
+          <div className="nx-input">
+            <span className="nx-input-prefix">#</span>
+            <input
+              id="nx-new-channel-name"
+              className="nx-input-field"
+              autoFocus
+              value={name}
+              onChange={(event) => setName(event.target.value)}
+              placeholder="e.g. backend"
+            />
+          </div>
+        </>
+      ) : null}
 
       {members.length > 0 ? (
         <>
           <div className="nx-members-head">
             <span className="nx-field-label nx-members-label">
-              Add members <span className="nx-field-optional">optional</span>
+              Add members{" "}
+              {!addMembersMode ? (
+                <span className="nx-field-optional">optional</span>
+              ) : null}
               {selected.size > 0 ? (
                 <span className="nx-field-count">{selected.size} selected</span>
               ) : null}

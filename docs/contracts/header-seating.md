@@ -123,12 +123,23 @@ only.
   keep rendering byte-identically) and any lens.projects surface (pick one for
   the positive test).
 
-## 5. Reference consumer (#38) — designed-for, consumed post-Task-3
+## 5. Manifest plugin bind seam
+
+Status: ENFORCED on main path (Iris integration, 2026-07-06).
 
 The nexus channel meta (topic line + `◇ N members` + `● active` pills) is the
-reference right-zone consumer. It CANNOT consume yet: manifest plugins have no
-component path (ctx binds Render only) — that is Task 3 (plugin-api bind seam,
-P1-8-adjacent, stalled on the felix decision; liv+cara spec jointly later).
+reference right-zone consumer. Manifest plugins expose this existing header seat
+through two declared doors:
+
+1. The manifest surface declares `headerRightControls: true`. This is a static
+   contribution declaration, valid only for `slot: "main"` surfaces.
+2. The plugin binds the actual component with
+   `ctx.surfaces.bind(id, Render, { HeaderRightControls })`.
+
+The manifest bridge registers a lazy `HeaderRightControls` wrapper only when the
+manifest declares the seat. Plugin activation then must bind the component, or
+the plugin gate fails loud in that plugin's surface. Binding a header-right
+component without the manifest declaration is also a gate error.
 
 Contract obligations THIS spec must satisfy so #38 lands with zero rework:
 - The seat component receives the STANDARD props (`PaneContributionHeaderProps`
@@ -139,7 +150,15 @@ Contract obligations THIS spec must satisfy so #38 lands with zero rework:
   becomes the contribution's HeaderRightControls at registration — the
   CONTRACT RECORD SHAPE DOES NOT CHANGE.
 
+Enforcement:
+- Schema/gate: `src/plugin/schema/lens-plugin-manifest.v1.schema.json`,
+  `src/plugin/schema/generated.ts`, and
+  `src-tauri/src-python/lens/plugin/generated_schema.py`.
+- Manifest bridge: `src/plugin/registerManifestPlugins.tsx`.
+- Tests: `src/plugin/__tests__/registerManifestPlugins.test.tsx` and
+  `plugins/lens.nexus/ui/index.test.tsx`.
+
 ## 6. Out of scope
 
-Task 3 bind seam; any AppHeader visual redesign; the wire (wire v2 renders the
-real AppHeader and inherits this contract for free).
+Any AppHeader visual redesign; the wire (wire v2 renders the real AppHeader and
+inherits this contract for free).

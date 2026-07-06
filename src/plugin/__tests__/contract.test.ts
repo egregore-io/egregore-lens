@@ -191,4 +191,18 @@ describe("LensPlugin", () => {
     };
     expect(typeof plugin.activate).toBe("function");
   });
+
+  it("a plugin can bind manifest-declared header-right controls through ctx", () => {
+    const plugin: LensPlugin = {
+      activate(ctx) {
+        ctx.surfaces.bind("nexus", () => null, {
+          HeaderRightControls: ({ pane }) => {
+            expect(pane.params).toBeDefined();
+            return null;
+          },
+        });
+      },
+    };
+    expect(typeof plugin.activate).toBe("function");
+  });
 });

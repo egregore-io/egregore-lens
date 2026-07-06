@@ -13,6 +13,7 @@
  * (matches the contract signature exactly).
  */
 import type { ComponentType } from "react";
+import type { ExtensionHeaderControlsProps } from "@/ports/extensions/ExtensionPort";
 import type { PluginManifest } from "./manifest";
 import type { PluginStorage } from "./storage";
 import type { PluginEvents } from "./events";
@@ -28,6 +29,13 @@ export interface SurfaceRenderProps {
   params: Params;
   /** Update the surface's params (routes through canonical nav). */
   updateParams(next: Params): void;
+  /**
+   * Whether this surface is the active surface of its region (the active main
+   * surface, for a main-slot surface). Threaded from `WorkbenchPane.active`
+   * through the manifest bridge so plugins can gate surface-scoped chrome (e.g.
+   * header contributions) on active-ness — inactive surfaces stay mounted.
+   */
+  active: boolean;
 }
 
 /** Props every rail-section renderer receives (v1 minimal). */
@@ -37,6 +45,19 @@ export interface RailRenderProps {
 
 /** A surface renderer — plain React component receiving `SurfaceRenderProps`. */
 export type SurfaceRender = ComponentType<SurfaceRenderProps>;
+
+/** Header controls seated by the workbench header contract. */
+export type SurfaceHeaderControls = ComponentType<ExtensionHeaderControlsProps>;
+
+/** Optional chrome contributions bound alongside a manifest-declared surface. */
+export type SurfaceBindOptions = {
+  /**
+   * Right-zone controls for the active main surface. The manifest surface must
+   * declare `headerRightControls: true`; the header adapter forwards the
+   * standard extension header props.
+   */
+  HeaderRightControls?: SurfaceHeaderControls;
+};
 
 /** A rail-section renderer. */
 export type RailRender = ComponentType<RailRenderProps>;
@@ -59,7 +80,9 @@ export interface PluginContext {
   readonly manifest: Readonly<PluginManifest>;
 
   /** Bind renderers/behaviour to manifest-declared contribution ids. */
-  surfaces: { bind(id: string, render: SurfaceRender): void };
+  surfaces: {
+    bind(id: string, render: SurfaceRender, options?: SurfaceBindOptions): void;
+  };
   rail: { bind(id: string, render: RailRender): void };
   commands: { bind(id: string, run: CommandRun): void };
 

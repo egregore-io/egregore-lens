@@ -30,6 +30,7 @@ import {
   getExtensionSurface,
 } from "@/stores/extensions/extensionStore";
 import type {
+  ExtensionHeaderControlsProps,
   ExtensionRailRenderProps,
   ExtensionSurfaceRenderProps,
 } from "@/ports/extensions/ExtensionPort";
@@ -47,6 +48,7 @@ import type {
   PluginContext,
   PluginNavSurfacePlacement,
   RailRender,
+  SurfaceBindOptions,
   SurfaceRender,
 } from "./context";
 import type { LensPlugin } from "./plugin";
@@ -79,7 +81,13 @@ export function bundledPluginEntries(): PluginEntries {
 
 // --- activation state (module store; React reads via useSyncExternalStore) ---
 type Binds = {
-  surfaces: Map<string, SurfaceRender>;
+  surfaces: Map<
+    string,
+    {
+      Render: SurfaceRender;
+      options: SurfaceBindOptions;
+    }
+  >;
   rail: Map<string, RailRender>;
   commands: Map<string, CommandRun>;
 };
@@ -325,6 +333,11 @@ function buildCtx(manifest: PluginManifest, binds: Binds): PluginContext {
   const declaredSurfaces = new Set(
     (manifest.contributes?.surfaces ?? []).map((surface) => surface.id),
   );
+  const declaredSurfaceHeaderRight = new Set(
+    (manifest.contributes?.surfaces ?? [])
+      .filter((surface) => surface.headerRightControls === true)
+      .map((surface) => surface.id),
+  );
   const declaredRail = new Set(
     (manifest.contributes?.rail ?? []).map((rail) => rail.id),
   );
@@ -344,9 +357,16 @@ function buildCtx(manifest: PluginManifest, binds: Binds): PluginContext {
   const ctx: PluginContext & { __bindErrors: string[] } = {
     manifest,
     surfaces: {
-      bind: (id, render) => {
+      bind: (id, render, options = {}) => {
         assertDeclared("surfaces", declaredSurfaces, id);
-        binds.surfaces.set(id, render);
+        if (options.HeaderRightControls && !declaredSurfaceHeaderRight.has(id)) {
+          bindErrors.push(
+            `[plugin-gate] ${manifest.id}: surfaces.bind(${JSON.stringify(id)})` +
+              ` binds HeaderRightControls but the manifest surface does not` +
+              ` declare "headerRightControls": true.`,
+          );
+        }
+        binds.surfaces.set(id, { Render: render, options });
       },
     },
     rail: {
@@ -446,6 +466,16 @@ async function ensureActivated(
           `[plugin-gate] ${manifest.id}: surface "${surface.id}" is declared` +
             ` in the manifest but activate() never bound it.` +
             ` Call ctx.surfaces.bind(${JSON.stringify(surface.id)}, Render).`,
+        );
+      }
+      if (
+        surface.headerRightControls === true &&
+        !binds.surfaces.get(surface.id)?.options.HeaderRightControls
+      ) {
+        errors.push(
+          `[plugin-gate] ${manifest.id}: surface "${surface.id}" declares` +
+            ` headerRightControls but activate() did not bind one.` +
+            ` Pass { HeaderRightControls } to ctx.surfaces.bind(${JSON.stringify(surface.id)}, Render, options).`,
         );
       }
     }
@@ -584,16 +614,34 @@ function makeLazySurface(
       return <GateErrorPanel pluginId={manifest.id} error={activation.error} />;
     }
     if (activation.status !== "ready") return null;
-    const Render = activation.binds.surfaces.get(surfaceId);
-    if (!Render) return null; // unreachable: unbound-declared fails activation
+    const binding = activation.binds.surfaces.get(surfaceId);
+    if (!binding) return null; // unreachable: unbound-declared fails activation
     return (
-      <Render
+      <binding.Render
         params={(props.pane.params ?? {}) as Params}
+        active={Boolean(props.pane.active)}
         updateParams={(next) =>
           props.updateParams(next as Record<string, unknown>)
         }
       />
     );
+  };
+}
+
+function makeLazySurfaceHeaderRightControls(
+  manifest: PluginManifest,
+  surfaceId: string,
+  entries: PluginEntries,
+): ComponentType<ExtensionHeaderControlsProps> {
+  return function ManifestSurfaceHeaderRightControls(
+    props: ExtensionHeaderControlsProps,
+  ) {
+    const activation = useActivation(manifest, entries);
+    if (activation.status !== "ready") return null;
+    const HeaderRightControls = activation.binds.surfaces.get(surfaceId)?.options
+      .HeaderRightControls;
+    if (!HeaderRightControls) return null;
+    return <HeaderRightControls {...props} />;
   };
 }
 
@@ -677,6 +725,15 @@ export function registerManifestPlugins(options?: {
                 : {}),
               ...(surface.presentation !== undefined
                 ? { presentation: surface.presentation }
+                : {}),
+              ...(surface.headerRightControls === true
+                ? {
+                    HeaderRightControls: makeLazySurfaceHeaderRightControls(
+                      manifest,
+                      surface.id,
+                      entries,
+                    ),
+                  }
                 : {}),
               Render: makeLazySurface(manifest, surface.id, entries),
             });

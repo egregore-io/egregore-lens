@@ -5,6 +5,7 @@
 // these types; the host implements them.
 import type { ComponentType } from "react";
 import type { ChatPlaneContract } from "@/plugin/chat-plane";
+import type { ExtensionHeaderControlsProps } from "@/ports/extensions/ExtensionPort";
 
 export type {
   ChatPlaneContract,
@@ -37,6 +38,10 @@ export type SurfaceRenderProps = {
   active: boolean;
 };
 export type SurfaceRender = ComponentType<SurfaceRenderProps>;
+export type SurfaceHeaderControls = ComponentType<ExtensionHeaderControlsProps>;
+export type SurfaceBindOptions = {
+  HeaderRightControls?: SurfaceHeaderControls;
+};
 export type RailRender = ComponentType<Record<string, never>>;
 export type CommandRun = () => void | Promise<void>;
 
@@ -54,7 +59,9 @@ export interface PluginStorage {
 
 export interface PluginContext {
   manifest: Readonly<{ id: string; name: string; version: string }>;
-  surfaces: { bind(id: string, render: SurfaceRender): void };
+  surfaces: {
+    bind(id: string, render: SurfaceRender, options?: SurfaceBindOptions): void;
+  };
   rail: { bind(id: string, render: RailRender): void };
   commands: { bind(id: string, run: CommandRun): void };
   nav: {

@@ -226,9 +226,9 @@ function AuthorHovercard({
             <button
               type="button"
               className="nx-hc-btn nx-hc-btn-ghost"
-              onClick={() => dispatchOpenAuthor(author.name)}
+              onClick={() => dispatchOpenAuthorToSide(author.name)}
             >
-              Prompt
+              Open to the side
             </button>
           </>
         ) : (
@@ -336,6 +336,14 @@ function dispatchReply(
 function dispatchOpenAuthor(name: string) {
   window.dispatchEvent(
     new CustomEvent("lens:nexus-open-author", { detail: { name } }),
+  );
+}
+
+function dispatchOpenAuthorToSide(name: string) {
+  window.dispatchEvent(
+    new CustomEvent("lens:nexus-open-lane", {
+      detail: { mode: "session", target: name },
+    }),
   );
 }
 

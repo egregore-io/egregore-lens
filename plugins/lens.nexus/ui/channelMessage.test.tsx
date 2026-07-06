@@ -90,6 +90,37 @@ describe("ChannelMessageTurn social layer", () => {
     }
   });
 
+  it("opens the author session to the side from the thread author hovercard", async () => {
+    const events: unknown[] = [];
+    const onOpenLane = (event: Event) => {
+      if (event instanceof CustomEvent) events.push(event.detail);
+    };
+    window.addEventListener("lens:nexus-open-lane", onOpenLane);
+    try {
+      render(
+        <ChannelMessageTurn
+          content="deploying"
+          role="assistant"
+          metadata={messageMetadata()}
+        />,
+      );
+
+      fireEvent.pointerEnter(screen.getByText("hugo"), {
+        pointerType: "mouse",
+      });
+      await waitFor(() =>
+        expect(document.querySelector(".nx-hovercard")).toBeTruthy(),
+      );
+      expect(screen.queryByRole("button", { name: "Prompt" })).toBeNull();
+
+      fireEvent.click(screen.getByRole("button", { name: "Open to the side" }));
+
+      expect(events).toEqual([{ mode: "session", target: "hugo" }]);
+    } finally {
+      window.removeEventListener("lens:nexus-open-lane", onOpenLane);
+    }
+  });
+
   it("reveals message actions, toggles a reaction pill, and emits reply intent", () => {
     const events: unknown[] = [];
     const onReply = (event: Event) => {

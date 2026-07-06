@@ -342,6 +342,19 @@ export class NexusUi {
         target,
         ...(me ? { me } : {}),
       },
+      bindingRef: {
+        subject: {
+          kind: nexusBindingKind(mode),
+          id: target,
+          label: nexusBindingLabel(mode, target),
+        },
+        title: conversationTitle(mode, target),
+      },
+      metadata: {
+        mode,
+        ...(me ? { me } : {}),
+        source: "nexus",
+      },
     };
     this.ctx.nav.openSurface("nexus-side-chat", params, {
       title: conversationTitle(mode, target),
@@ -578,6 +591,18 @@ export class NexusUi {
 export function conversationTitle(mode: ConversationMode, target: string): string {
   if (mode === "thread") return `# ${target}`;
   if (mode === "dm") return `\u2709 ${target}`;
+  return target;
+}
+
+function nexusBindingKind(mode: ConversationMode): string {
+  if (mode === "thread") return "lens.plugins.nexus.thread";
+  if (mode === "dm") return "lens.plugins.nexus.dm";
+  return "lens.plugins.nexus.agent";
+}
+
+function nexusBindingLabel(mode: ConversationMode, target: string): string {
+  if (mode === "thread") return `#${target}`;
+  if (mode === "dm") return `@${target}`;
   return target;
 }
 

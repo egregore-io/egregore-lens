@@ -208,6 +208,15 @@ describe("activate", () => {
           chatBinding: {
             resolverId: "lens.nexus.conversation",
             target: { mode: "thread", target: "ops" },
+            bindingRef: {
+              subject: {
+                kind: "lens.plugins.nexus.thread",
+                id: "ops",
+                label: "#ops",
+              },
+              title: "# ops",
+            },
+            metadata: { mode: "thread", source: "nexus" },
           },
         },
       );
@@ -219,6 +228,15 @@ describe("activate", () => {
           chatBinding: {
             resolverId: "lens.nexus.conversation",
             target: { mode: "session", target: "hugo" },
+            bindingRef: {
+              subject: {
+                kind: "lens.plugins.nexus.agent",
+                id: "hugo",
+                label: "hugo",
+              },
+              title: "hugo",
+            },
+            metadata: { mode: "session", source: "nexus" },
           },
         },
       );

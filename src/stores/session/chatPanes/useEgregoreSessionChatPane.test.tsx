@@ -36,6 +36,14 @@ describe("useEgregoreSessionChatPane", () => {
           binding: {
             resolverId: "egregore.session",
             target: { sessionId: "s_side" },
+            bindingRef: {
+              subject: {
+                kind: "egregore.session",
+                id: "s_side",
+                label: "Side",
+              },
+              title: "Side",
+            },
           },
           paneId: "pane-side",
           title: "Side",
@@ -46,6 +54,14 @@ describe("useEgregoreSessionChatPane", () => {
     expect(result.current.core.identity.chatBinding).toEqual({
       resolverId: "egregore.session",
       target: { sessionId: "s_side" },
+      bindingRef: {
+        subject: {
+          kind: "egregore.session",
+          id: "s_side",
+          label: "Side",
+        },
+        title: "Side",
+      },
     });
     expect(result.current.core.identity.sessionId).toBe("s_side");
 

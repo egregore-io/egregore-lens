@@ -892,6 +892,14 @@ function refreshOpenedSurface(
   input = enforceSurfaceOpenInputPolicy(input);
   const surface = state.surfaces[surfaceId];
   if (!surface) return state;
+  if (input.contextScopeBinding !== undefined) {
+    assertContextScopeCompatible({
+      chatBinding: input.chatBinding ?? surface.chatBinding,
+      paneContextBinding: input.paneContextBinding ?? surface.paneContextBinding,
+      associations: input.associations ?? surface.associations,
+      contextScopeBinding: input.contextScopeBinding,
+    });
+  }
   return {
     ...state,
     surfaces: {
@@ -918,9 +926,7 @@ function refreshOpenedSurface(
         ...(input.paneContextBinding !== undefined
           ? { paneContextBinding: input.paneContextBinding }
           : {}),
-        ...(input.contextScopeBinding !== undefined
-          ? { contextScopeBinding: input.contextScopeBinding }
-          : {}),
+        contextScopeBinding: input.contextScopeBinding,
         ...(input.associations !== undefined
           ? { associations: input.associations }
           : {}),

@@ -96,6 +96,26 @@ describe("context scope binding survives real reducer derivation paths", () => {
 
     expect(docked.surfaces[opened.surfaceId]!.contextScopeBinding).toEqual(ctx);
   });
+
+  it("clears stale contextScopeBinding when an existing surface is reopened without context", () => {
+    const ids = createIdFactory(0);
+    const opened = openSurface(
+      restoreRegion(createDefaultLayout(ids), "right", ids),
+      { kind: "explorer", regionAffinity: "right", contextScopeBinding: ctx },
+      ids,
+    );
+
+    const reopened = openSurface(
+      opened.state,
+      { kind: "explorer", regionAffinity: "right" },
+      ids,
+    );
+
+    expect(reopened.surfaceId).toBe(opened.surfaceId);
+    expect(
+      reopened.state.surfaces[reopened.surfaceId]!.contextScopeBinding,
+    ).toBeUndefined();
+  });
 });
 
 describe("context scope binding morph", () => {

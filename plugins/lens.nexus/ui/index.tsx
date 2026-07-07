@@ -20,6 +20,7 @@ import {
 import { makeArchivedThreadsPage } from "./components/ArchivedThreadsPage";
 import { makeDashboard } from "./components/Dashboard";
 import { makeNexusPane } from "./components/NexusPane";
+import { makeNexusContextPane } from "./components/NexusContextPane";
 import { makeRailSection } from "./components/RailSection";
 import { conversationTitle, NexusUi } from "./runtime";
 
@@ -146,6 +147,7 @@ const plugin: LensPlugin = {
     ctx.surfaces.bind("nexus-side-chat", makeSideChat(ui));
     ctx.surfaces.bind("nexus-agent-brief", makeAgentBriefSurface(ui));
     ctx.surfaces.bind("nexus-pane", makeNexusPane(ui));
+    ctx.surfaces.bind("nexus-context", makeNexusContextPane(ui));
     ctx.rail.bind("nexus-section", makeRailSection(ui));
     ctx.commands.bind("open-dashboard", () => ctx.nav.openSurface("nexus"));
   },

@@ -187,6 +187,7 @@ describe("activate", () => {
         "nexus",
         "nexus-agent-brief",
         "nexus-archived-threads",
+        "nexus-context",
         "nexus-conversation",
         "nexus-pane",
         "nexus-side-chat",
@@ -387,6 +388,8 @@ describe("rail", () => {
       "nexus-conversation",
       { mode: "thread", target: "ops-room" },
       { title: "# ops-room" },
+      // C16: openConversation now self-declares its own context (4th arg).
+      { subject: { kind: "lens.plugins.nexus.thread", id: "ops-room", label: "ops-room" }, purpose: "lens.auxiliary" },
     );
   });
 

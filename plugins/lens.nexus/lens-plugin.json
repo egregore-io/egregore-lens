@@ -49,6 +49,13 @@
         "companionOf": "nexus"
       },
       {
+        "id": "nexus-context",
+        "label": "Nexus (context)",
+        "slot": "right",
+        "chrome": "inspector",
+        "listed": false
+      },
+      {
         "id": "nexus-side-chat",
         "label": "Thread",
         "slot": "right",

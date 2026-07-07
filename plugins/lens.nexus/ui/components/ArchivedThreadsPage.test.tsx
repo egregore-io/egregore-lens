@@ -87,6 +87,8 @@ describe("ArchivedThreadsPage", () => {
       "nexus-conversation",
       { mode: "thread", target: "core-leads" },
       { title: "# core-leads" },
+      // C16: openConversation now self-declares its own context (4th arg).
+      { subject: { kind: "lens.plugins.nexus.thread", id: "core-leads", label: "core-leads" }, purpose: "lens.auxiliary" },
     );
 
     fireEvent.click(screen.getByRole("button", { name: "Unarchive core-leads" }));

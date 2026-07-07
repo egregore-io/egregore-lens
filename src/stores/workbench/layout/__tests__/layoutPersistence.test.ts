@@ -361,6 +361,97 @@ test("deserializeLayout returns null on a structurally-invalid persisted paneCon
   assert.equal(deserializeLayout(JSON.stringify(parsed)), null);
 });
 
+test("deserializeLayout returns null when persisted paneContextBinding conflicts with chatBinding", () => {
+  const ids = createIdFactory();
+  const opened = openSurface(
+    restoreRegion(createDefaultLayout(ids), "right", ids),
+    {
+      kind: "chat",
+      title: "Thread A",
+      regionAffinity: "right",
+      chatBinding: {
+        resolverId: "lens.test.thread",
+        target: { threadId: "thread-A" },
+        bindingRef: {
+          subject: { kind: "lens.thread", id: "thread-A" },
+        },
+      },
+      paneContextBinding: {
+        subject: { kind: "lens.thread", id: "thread-A" },
+      },
+    },
+    ids,
+  ).state;
+  const parsed = JSON.parse(serializeLayout(opened));
+  const sid = Object.keys(parsed.surfaces).find(
+    (id) => parsed.surfaces[id].chatBinding?.bindingRef,
+  )!;
+  parsed.surfaces[sid].paneContextBinding = {
+    subject: { kind: "lens.thread", id: "thread-B" },
+  };
+
+  assert.equal(deserializeLayout(JSON.stringify(parsed)), null);
+});
+
+test("deserializeLayout returns null when persisted paneContextBinding conflicts with associations", () => {
+  const ids = createIdFactory();
+  const opened = openSurface(
+    restoreRegion(createDefaultLayout(ids), "right", ids),
+    {
+      kind: "context",
+      title: "Project A",
+      regionAffinity: "right",
+      associations: [{ type: "project", projectId: "project-A", role: "home" }],
+      paneContextBinding: {
+        subject: { kind: "lens.project", id: "project-A" },
+      },
+    },
+    ids,
+  ).state;
+  const parsed = JSON.parse(serializeLayout(opened));
+  const sid = Object.keys(parsed.surfaces).find(
+    (id) =>
+      parsed.surfaces[id].associations?.some(
+        (association: { type?: unknown }) => association.type === "project",
+      ),
+  )!;
+  parsed.surfaces[sid].paneContextBinding = {
+    subject: { kind: "lens.project", id: "project-B" },
+  };
+
+  assert.equal(deserializeLayout(JSON.stringify(parsed)), null);
+});
+
+test("deserializeLayout restores persisted paneContextBinding when refs match chatBinding and associations", () => {
+  const ids = createIdFactory();
+  const ctx = {
+    subject: { kind: "lens.thread", id: "thread-A" },
+    refs: [{ kind: "lens.project", id: "project-A" }],
+  };
+  const opened = openSurface(
+    restoreRegion(createDefaultLayout(ids), "right", ids),
+    {
+      kind: "chat",
+      title: "Thread A",
+      regionAffinity: "right",
+      associations: [{ type: "project", projectId: "project-A", role: "home" }],
+      chatBinding: {
+        resolverId: "lens.test.thread",
+        target: { threadId: "thread-A" },
+        bindingRef: {
+          subject: { kind: "lens.thread", id: "thread-A" },
+        },
+      },
+      paneContextBinding: ctx,
+    },
+    ids,
+  ).state;
+
+  const restored = deserializeLayout(serializeLayout(opened));
+  const surface = Object.values(restored!.surfaces).find((s) => s.paneContextBinding);
+  assert.deepEqual(surface?.paneContextBinding, ctx);
+});
+
 test("two persisted instances identical except paneContextBinding rehydrate as two (A2(b))", () => {
   const ids = createIdFactory();
   const ctxA = { subject: { kind: "lens.thread", id: "A" } };

@@ -10,7 +10,10 @@ import {
   defaultDetachableForKind,
   defaultDetachableForSurface,
 } from "@/ui/workbench/surfaces/surfacePaneIds";
-import { isPaneContextBinding } from "@/ui/workbench/protocol/paneContextBinding";
+import {
+  assertPaneContextCompatible,
+  isPaneContextBinding,
+} from "@/ui/workbench/protocol/paneContextBinding";
 
 // ---------------------------------------------------------------------------
 // Persistence for the surface tiling layout. We persist ONLY structural shape:
@@ -114,6 +117,15 @@ export function deserializeLayout(raw: string | null): WorkbenchLayoutState | nu
       surface.paneContextBinding !== undefined &&
       !isPaneContextBinding(surface.paneContextBinding)
     ) {
+      return null;
+    }
+    try {
+      assertPaneContextCompatible({
+        chatBinding: surface.chatBinding,
+        associations: surface.associations,
+        paneContextBinding: surface.paneContextBinding,
+      });
+    } catch {
       return null;
     }
   }

@@ -1061,6 +1061,14 @@ export function setSurfaceContextScopeBinding(
   if (binding !== undefined && !isContextScopeBinding(binding)) {
     throw new Error("Invalid contextScopeBinding");
   }
+  if (binding !== undefined) {
+    assertContextScopeCompatible({
+      chatBinding: surface.chatBinding,
+      paneContextBinding: surface.paneContextBinding,
+      associations: surface.associations,
+      contextScopeBinding: binding,
+    });
+  }
   return {
     ...state,
     surfaces: {

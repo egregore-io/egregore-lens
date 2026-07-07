@@ -159,4 +159,30 @@ describe("context scope binding morph", () => {
       } as never),
     ).toThrow(/Invalid contextScopeBinding/);
   });
+
+  it("rejects a morph that conflicts with the surface chat binding", () => {
+    const ids = createIdFactory(0);
+    const opened = openSurface(
+      createDefaultLayout(ids),
+      {
+        kind: "context",
+        title: "Ctx",
+        chatBinding: {
+          resolverId: "nexus",
+          target: { mode: "thread", target: "session-a" },
+          bindingRef: {
+            subject: { kind: "egregore.session", id: "session-a" },
+          },
+        },
+      },
+      ids,
+    );
+
+    expect(() =>
+      setSurfaceContextScopeBinding(opened.state, opened.surfaceId, {
+        mode: "fixed",
+        target: { kind: "egregore.session", id: "session-b" },
+      }),
+    ).toThrow(/conflicts with chatBinding subject/);
+  });
 });

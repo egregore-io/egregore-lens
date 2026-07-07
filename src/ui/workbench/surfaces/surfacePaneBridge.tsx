@@ -48,6 +48,9 @@ export function surfaceToPane(
     ...(surface.chatBinding !== undefined
       ? { chatBinding: surface.chatBinding }
       : {}),
+    ...(surface.paneContextBinding !== undefined
+      ? { paneContextBinding: surface.paneContextBinding }
+      : {}),
     ...(surface.associations !== undefined
       ? { associations: surface.associations }
       : {}),

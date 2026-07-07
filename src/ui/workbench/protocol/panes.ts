@@ -1,4 +1,5 @@
 import type { ChatPaneBinding } from "./chatPaneBinding";
+import type { PaneContextBinding } from "./paneContextBinding";
 
 export const WORKBENCH_SLOTS = ["left", "main", "right", "bottom"] as const;
 
@@ -91,6 +92,8 @@ export type WorkbenchPane = {
   pinned?: boolean;
   sessionId?: string;
   chatBinding?: ChatPaneBinding;
+  /** C16 descriptive pane context, threaded read-only for display/diagnostics. */
+  paneContextBinding?: PaneContextBinding;
   associations?: SurfaceAssociation[];
   surfaceId?: string;
 };

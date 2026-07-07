@@ -303,6 +303,9 @@ export function surfaceOpenInputFromInstance(
       ? { presentation: surface.presentation }
       : {}),
     ...(surface.detachable !== undefined ? { detachable: surface.detachable } : {}),
+    ...(surface.paneContextBinding !== undefined
+      ? { paneContextBinding: surface.paneContextBinding }
+      : {}),
   };
 }
 

@@ -33,9 +33,11 @@ const SUPPORTED_IMAGE_MIME_TYPES = new Set([
 
 export function useImageAttachment({
   canAttachImages,
+  unavailableReason,
   onAttached,
 }: {
   canAttachImages: boolean;
+  unavailableReason?: string | null;
   onAttached?: () => void;
 }) {
   // Optional: contract-rendered chats without a runtime cannot attach —
@@ -60,8 +62,11 @@ export function useImageAttachment({
     async (file: File | null) => {
       if (!file) return;
       if (!canAttachImages) {
-        setAttachmentError(MODEL_CANNOT_READ_IMAGES);
-        surfaceUnsupportedImageAttachment();
+        const reason = unavailableReason ?? MODEL_CANNOT_READ_IMAGES;
+        setAttachmentError(reason);
+        surfaceUnsupportedImageAttachment(
+          unavailableReason ?? "This model doesn't support images",
+        );
         return;
       }
       const formatError = unsupportedImageFormatMessage(file);
@@ -103,7 +108,7 @@ export function useImageAttachment({
         });
       }
     },
-    [canAttachImages, onAttached, runtime],
+    [canAttachImages, onAttached, runtime, unavailableReason],
   );
 
   const handlePaste = useCallback(
@@ -126,10 +131,14 @@ export function useImageAttachment({
     [attachImageFile],
   );
 
-  const handleDragOver = useCallback((event: DragEvent<HTMLElement>) => {
-    if (!firstDataTransferImageFile(event.dataTransfer)) return;
-    event.preventDefault();
-  }, []);
+  const handleDragOver = useCallback(
+    (event: DragEvent<HTMLElement>) => {
+      if (!canAttachImages) return;
+      if (!firstDataTransferImageFile(event.dataTransfer)) return;
+      event.preventDefault();
+    },
+    [canAttachImages],
+  );
 
   const removeAttachment = useCallback((id: string) => {
     setAttachments((current) => {
@@ -148,9 +157,12 @@ export function useImageAttachment({
 
   const discardUnsupportedAttachments = useCallback(() => {
     clearAttachments();
-    setAttachmentError(MODEL_CANNOT_READ_IMAGES);
-    surfaceUnsupportedImageAttachment();
-  }, [clearAttachments]);
+    const reason = unavailableReason ?? MODEL_CANNOT_READ_IMAGES;
+    setAttachmentError(reason);
+    surfaceUnsupportedImageAttachment(
+      unavailableReason ?? "This model doesn't support images",
+    );
+  }, [clearAttachments, unavailableReason]);
 
   const outgoingAttachments = useMemo(
     () => attachments.map(stripComposerAttachment),
@@ -311,11 +323,11 @@ function previewUrlFromBlob(blob: Blob): string | null {
   }
 }
 
-function surfaceUnsupportedImageAttachment(): void {
-  surfaceUserActionError(new Error(""), {
+function surfaceUnsupportedImageAttachment(message: string): void {
+  surfaceUserActionError(new Error(message), {
     action: "attachment.unsupported",
     area: "composer",
-    message: "This model doesn't support images",
+    message,
   });
 }
 

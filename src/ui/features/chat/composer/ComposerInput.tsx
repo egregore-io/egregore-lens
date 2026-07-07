@@ -86,7 +86,16 @@ export function ComposerInput({
   const modelAcceptsAttachments = useImageAttachmentCapability(
     activeProviderFromContract(contract),
   );
-  const canAttachImages = modelAcceptsAttachments === true;
+  const surfaceAttachmentCapability = contract.addOns.attachments;
+  const surfaceAcceptsImages =
+    surfaceAttachmentCapability.available &&
+    surfaceAttachmentCapability.kinds.includes("image");
+  const canAttachImages =
+    modelAcceptsAttachments === true && surfaceAcceptsImages;
+  const surfaceUnavailableReason = surfaceAttachmentCapability.available
+    ? null
+    : surfaceAttachmentCapability.reason ??
+      "This conversation cannot send image attachments.";
   const attachTitle = "Add content";
   const controlled = value !== undefined;
   const [internalDraft, setInternalDraft] = useState("");
@@ -106,6 +115,7 @@ export function ComposerInput({
     removeAttachment,
   } = useImageAttachment({
     canAttachImages,
+    unavailableReason: surfaceUnavailableReason,
     onAttached: () => window.requestAnimationFrame(() => textareaRef.current?.focus()),
   });
   const setDraft = useCallback(
@@ -151,14 +161,16 @@ export function ComposerInput({
   }, []);
 
   const handlePickImage = useCallback(() => {
+    if (!surfaceAcceptsImages) return;
     fileInputRef.current?.click();
-  }, []);
+  }, [surfaceAcceptsImages]);
 
   const handleImageFileSelected = useCallback(
     (file: File | null) => {
+      if (!surfaceAcceptsImages) return;
       void attachImageFile(file);
     },
-    [attachImageFile],
+    [attachImageFile, surfaceAcceptsImages],
   );
 
   const submit = async () => {
@@ -236,6 +248,7 @@ export function ComposerInput({
   const attachMenu = (
     <AttachmentMenu
       modelAcceptsAttachments={modelAcceptsAttachments}
+      surfaceUnavailableReason={surfaceUnavailableReason}
       onPickImage={handlePickImage}
       title={attachTitle}
     />
@@ -412,25 +425,29 @@ function ChromeChip({
 
 function AttachmentMenu({
   modelAcceptsAttachments,
+  surfaceUnavailableReason,
   onPickImage,
   title,
 }: {
   modelAcceptsAttachments: boolean | null;
+  surfaceUnavailableReason?: string | null;
   onPickImage: () => void | Promise<void>;
   title: string;
 }) {
   const attachmentNote =
-    modelAcceptsAttachments === false
+    surfaceUnavailableReason ??
+    (modelAcceptsAttachments === false
       ? MODEL_CANNOT_READ_IMAGES
       : modelAcceptsAttachments === null
         ? "Attachment support unknown"
-        : "PNG, JPEG, WebP, or GIF";
+        : "PNG, JPEG, WebP, or GIF");
   const attachmentTitle =
-    modelAcceptsAttachments === false
+    surfaceUnavailableReason ??
+    (modelAcceptsAttachments === false
       ? MODEL_CANNOT_READ_IMAGES
       : modelAcceptsAttachments === null
         ? "Attachment support unknown"
-        : SUPPORTED_IMAGE_TOOLTIP;
+        : SUPPORTED_IMAGE_TOOLTIP);
 
   return (
     <DropdownMenu>

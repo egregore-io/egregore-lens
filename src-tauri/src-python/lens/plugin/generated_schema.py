@@ -377,6 +377,8 @@ class PanePickerContribution(_Model):
         default=None, alias="defaultPlacement"
     )
     params: dict | None = None
+    requires_context: dict | None = Field(default=None, alias="requiresContext")
+    pane_context: dict | None = Field(default=None, alias="paneContext")
 
 
 class SettingsRailContribution(_Model):

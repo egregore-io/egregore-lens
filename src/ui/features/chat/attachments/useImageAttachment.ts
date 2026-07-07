@@ -33,10 +33,12 @@ const SUPPORTED_IMAGE_MIME_TYPES = new Set([
 
 export function useImageAttachment({
   canAttachImages,
+  unsupportedActionReason,
   unavailableReason,
   onAttached,
 }: {
   canAttachImages: boolean;
+  unsupportedActionReason?: string | null;
   unavailableReason?: string | null;
   onAttached?: () => void;
 }) {
@@ -65,7 +67,7 @@ export function useImageAttachment({
         const reason = unavailableReason ?? MODEL_CANNOT_READ_IMAGES;
         setAttachmentError(reason);
         surfaceUnsupportedImageAttachment(
-          unavailableReason ?? "This model doesn't support images",
+          unsupportedActionReason ?? "This model doesn't support images",
         );
         return;
       }
@@ -108,7 +110,13 @@ export function useImageAttachment({
         });
       }
     },
-    [canAttachImages, onAttached, runtime, unavailableReason],
+    [
+      canAttachImages,
+      onAttached,
+      runtime,
+      unavailableReason,
+      unsupportedActionReason,
+    ],
   );
 
   const handlePaste = useCallback(
@@ -160,9 +168,9 @@ export function useImageAttachment({
     const reason = unavailableReason ?? MODEL_CANNOT_READ_IMAGES;
     setAttachmentError(reason);
     surfaceUnsupportedImageAttachment(
-      unavailableReason ?? "This model doesn't support images",
+      unsupportedActionReason ?? "This model doesn't support images",
     );
-  }, [clearAttachments, unavailableReason]);
+  }, [clearAttachments, unavailableReason, unsupportedActionReason]);
 
   const outgoingAttachments = useMemo(
     () => attachments.map(stripComposerAttachment),

@@ -82,7 +82,96 @@ describe("NexusUi session runtime contract", () => {
 
     const rows = await ui.conversationRows("session", "hugo");
 
-    expect(rows.map((row) => row.key)).toEqual(["cursor-1", "cursor-2"]);
+    expect(rows.map((row) => row.key)).toEqual([
+      "cursor-1:m_aaaaaaaaaaaaaaaa",
+      "cursor-2:m_bbbbbbbbbbbbbbbb",
+    ]);
+  });
+
+  it("gives distinct observe rows unique keys even when a stream id is reused", async () => {
+    const { ctx } = fakeCtx({
+      ...CONNECTED,
+      observe_tail: {
+        events: [
+          {
+            id: "s_hugo:msg:1",
+            messageId: "s_hugo:msg:1",
+            streamEventId: "cursor-shared",
+            role: "agent",
+            from: null,
+            when: 1,
+            text: "First response.",
+          },
+          {
+            id: "s_hugo:msg:2",
+            messageId: "s_hugo:msg:2",
+            streamEventId: "cursor-shared",
+            role: "agent",
+            from: null,
+            when: 2,
+            text: "Second response.",
+          },
+        ],
+        live: true,
+      },
+    });
+    const ui = new NexusUi(ctx);
+    await ui.store.refresh();
+
+    const rows = await ui.conversationRows("session", "hugo");
+
+    expect(rows.map((row) => row.key)).toEqual([
+      "cursor-shared:s_hugo:msg:1",
+      "cursor-shared:s_hugo:msg:2",
+    ]);
+  });
+
+  it("dedupes repeated operator input rows with the same stream id and text", async () => {
+    const { ctx } = fakeCtx({
+      ...CONNECTED,
+      observe_tail: {
+        events: [
+          {
+            id: "s_hugo:user:1",
+            messageId: "s_hugo:user:1",
+            streamEventId: "cursor-input",
+            role: "operator",
+            from: null,
+            when: 1,
+            text: "tell me what was the hardest part and a postmortem",
+          },
+          {
+            id: "s_hugo:user:3",
+            messageId: "s_hugo:user:3",
+            streamEventId: "cursor-input",
+            role: "operator",
+            from: null,
+            when: 2,
+            text: "tell me what was the hardest part and a postmortem",
+          },
+          {
+            id: "s_hugo:msg:2",
+            messageId: "s_hugo:msg:2",
+            streamEventId: "cursor-answer",
+            role: "agent",
+            from: null,
+            when: 3,
+            text: "The hardest part was separating three layers.",
+          },
+        ],
+        live: true,
+      },
+    });
+    const ui = new NexusUi(ctx);
+    await ui.store.refresh();
+
+    const rows = await ui.conversationRows("session", "hugo");
+
+    expect(rows.map((row) => row.key)).toEqual([
+      "cursor-input:s_hugo:user:1",
+      "cursor-answer:s_hugo:msg:2",
+    ]);
+    expect(rows.filter((row) => row.mine)).toHaveLength(1);
   });
 
   it("sends session prompts with stable agent identity and client message id", async () => {

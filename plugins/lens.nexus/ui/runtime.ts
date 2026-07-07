@@ -299,7 +299,7 @@ export class NexusUi {
         tool?: NexusObserveToolCall | null;
       }[];
     }>("observe_tail", { name: target });
-    return result.events.map((event, index) => ({
+    return dedupeObserveEvents(result.events).map((event, index) => ({
       key: observeEventKey(event, index),
       author: event.role === "operator" ? me : target,
       authorKind:
@@ -650,11 +650,49 @@ function observeEventKey(
   },
   index: number,
 ): string {
-  const stable = event.streamEventId ?? event.id ?? event.messageId;
-  if (stable !== null && stable !== undefined && String(stable)) {
-    return String(stable);
+  const streamEventId = event.streamEventId;
+  const rowId = event.id ?? event.messageId;
+  if (
+    streamEventId !== null &&
+    streamEventId !== undefined &&
+    String(streamEventId)
+  ) {
+    return rowId !== null && rowId !== undefined && String(rowId)
+      ? `${String(streamEventId)}:${String(rowId)}`
+      : `${String(streamEventId)}:${index}`;
+  }
+  if (rowId !== null && rowId !== undefined && String(rowId)) {
+    return `${String(rowId)}:${index}`;
   }
   return `${event.when}-${index}`;
+}
+
+function dedupeObserveEvents<
+  T extends {
+    role: string;
+    streamEventId?: string | number | null;
+    text: string;
+    tool?: NexusObserveToolCall | null;
+  },
+>(events: readonly T[]): T[] {
+  const seen = new Set<string>();
+  const rows: T[] = [];
+  for (const event of events) {
+    const streamEventId = event.streamEventId;
+    const text = event.text.trim().replace(/\s+/g, " ");
+    if (
+      !event.tool &&
+      streamEventId !== null &&
+      streamEventId !== undefined &&
+      text
+    ) {
+      const key = `${event.role}:${String(streamEventId)}:${text}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+    }
+    rows.push(event);
+  }
+  return rows;
 }
 
 function makeClientMessageId(target: string): string {

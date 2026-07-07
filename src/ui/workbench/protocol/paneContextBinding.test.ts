@@ -8,6 +8,7 @@ import {
   paneContextRefEquals,
   type PaneContextBinding,
 } from "./paneContextBinding";
+import { buildPaneContext, TRANSIENT_SMELL_FIXTURES } from "./paneContextFixtures";
 
 const validSubject = { kind: "lens.plugins.nexus.thread", id: "egregore-lens", label: "#egregore-lens" };
 
@@ -306,5 +307,17 @@ describe("isPaneContextBinding: array index descriptor durability (§2.2/I11)", 
   });
   it("still accepts a normal dense refs array of plain data elements", () => {
     expect(isPaneContextBinding({ subject, refs: [{ kind: "a", id: "1" }, { kind: "b", id: "2" }] })).toBe(true);
+  });
+});
+
+describe("I12 semantic denylist (fixture-driven review aid)", () => {
+  it("builder produces a valid minimal binding", () => {
+    expect(isPaneContextBinding(buildPaneContext({ kind: "lens.thread", id: "t1" }))).toBe(true);
+  });
+  it("transient-smell fixtures are DURABLE-valid but flagged for human review (I12 is NOT validator-enforced)", () => {
+    // Each smell fixture PASSES the structural validator (proves I11 != I12):
+    // they must be caught by review, not by isPaneContextBinding.
+    for (const f of TRANSIENT_SMELL_FIXTURES) expect(isPaneContextBinding(f.value)).toBe(true);
+    expect(TRANSIENT_SMELL_FIXTURES.length).toBeGreaterThan(0);
   });
 });

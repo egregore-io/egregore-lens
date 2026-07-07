@@ -10,6 +10,7 @@ import {
   defaultDetachableForKind,
   defaultDetachableForSurface,
 } from "@/ui/workbench/surfaces/surfacePaneIds";
+import { isPaneContextBinding } from "@/ui/workbench/protocol/paneContextBinding";
 
 // ---------------------------------------------------------------------------
 // Persistence for the surface tiling layout. We persist ONLY structural shape:
@@ -101,6 +102,19 @@ export function deserializeLayout(raw: string | null): WorkbenchLayoutState | nu
     for (const surfaceId of surfaceIdsInTree(region.tree)) {
       const surface = surfaces[surfaceId];
       if (!surface) return null;
+    }
+  }
+
+  // C16 (§2.1 carrier door): a present-but-structurally-invalid persisted pane
+  // context fails loud → null → cold default, rather than rehydrating a value
+  // that native/plugin serialization would drop or mutate. The field is
+  // optional with no default, so a valid one is preserved untouched by normalize.
+  for (const surface of Object.values(surfaces)) {
+    if (
+      surface.paneContextBinding !== undefined &&
+      !isPaneContextBinding(surface.paneContextBinding)
+    ) {
+      return null;
     }
   }
 

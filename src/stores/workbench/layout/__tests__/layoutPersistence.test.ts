@@ -120,6 +120,7 @@ test("surface rehydration schema classifies every SurfaceInstance field", () => 
       "id",
       "kind",
       "ownsHeader",
+      "paneContextBinding",
       "params",
       "presentation",
       "regionAffinity",
@@ -330,4 +331,74 @@ test("deserialize preserves explicit right panes", () => {
       .sort(),
     ["context", "explorer"],
   );
+});
+
+// --- C16 pane context persistence carrier door (T6) ------------------------
+
+test("preserves a valid paneContextBinding across serialize -> deserialize", () => {
+  const ids = createIdFactory();
+  const ctx = { subject: { kind: "lens.thread", id: "t1" } };
+  const opened = openSurface(
+    restoreRegion(createDefaultLayout(ids), "right", ids),
+    { kind: "context", regionAffinity: "right", paneContextBinding: ctx },
+    ids,
+  ).state;
+  const restored = deserializeLayout(serializeLayout(opened));
+  const surface = Object.values(restored!.surfaces).find((s) => s.paneContextBinding);
+  assert.deepEqual(surface?.paneContextBinding, ctx);
+});
+
+test("deserializeLayout returns null on a structurally-invalid persisted paneContextBinding", () => {
+  const ids = createIdFactory();
+  const opened = openSurface(
+    restoreRegion(createDefaultLayout(ids), "right", ids),
+    { kind: "context", regionAffinity: "right" },
+    ids,
+  ).state;
+  const parsed = JSON.parse(serializeLayout(opened));
+  const sid = Object.keys(parsed.surfaces).find((k) => parsed.surfaces[k].kind === "context")!;
+  parsed.surfaces[sid].paneContextBinding = { subject: { kind: "", id: "" } };
+  assert.equal(deserializeLayout(JSON.stringify(parsed)), null);
+});
+
+test("two persisted instances identical except paneContextBinding rehydrate as two (A2(b))", () => {
+  const ids = createIdFactory();
+  const ctxA = { subject: { kind: "lens.thread", id: "A" } };
+  const ctxB = { subject: { kind: "lens.thread", id: "B" } };
+  let state = restoreRegion(createDefaultLayout(ids), "right", ids);
+  const first = openSurface(state, { kind: "context", regionAffinity: "right", paneContextBinding: ctxA }, ids);
+  state = first.state;
+  const aId = first.surfaceId;
+  const bId = ids("surface");
+  state = {
+    ...state,
+    surfaces: {
+      ...state.surfaces,
+      [aId]: { ...state.surfaces[aId], paneContextBinding: ctxA },
+      [bId]: { ...state.surfaces[aId], id: bId, paneContextBinding: ctxB },
+    },
+    regions: {
+      ...state.regions,
+      right: {
+        ...state.regions.right,
+        mode: "open" as const,
+        tree: {
+          id: ids("split"),
+          type: "split" as const,
+          direction: "row" as const,
+          sizes: [0.5, 0.5] as [number, number],
+          children: [
+            { id: ids("leaf"), type: "leaf" as const, surfaceId: aId },
+            { id: ids("leaf"), type: "leaf" as const, surfaceId: bId },
+          ],
+        },
+        activeSurfaceId: aId,
+      },
+    },
+  };
+  const restored = deserializeLayout(serializeLayout(state))!;
+  const contexts = Object.values(restored.surfaces)
+    .map((s) => s.paneContextBinding?.subject.id)
+    .filter((id): id is string => id === "A" || id === "B");
+  assert.deepEqual(contexts.sort(), ["A", "B"]);
 });

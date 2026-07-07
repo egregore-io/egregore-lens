@@ -858,3 +858,60 @@ test("a non-main open without nav provenance stays allowed (no over-gating)", ()
   assert.notEqual(result.surfaceId, "");
   assert.ok(result.state.surfaces[result.surfaceId]);
 });
+
+// --- C16 pane context: materialize carrier door (T6) -----------------------
+
+test("openSurface dedupe ignores paneContextBinding (I5 / authority A2)", () => {
+  const ids = createIdFactory();
+  const binding = { resolverId: "nexus", target: { t: "t1" } };
+  const first = openSurface(
+    createDefaultLayout(ids),
+    { kind: "chat", navProvenance: markNavDriven("to"), chatBinding: binding, paneContextBinding: { subject: { kind: "lens.thread", id: "t1" } } },
+    ids,
+  ).state;
+  const before = leaves(first.regions.main.tree).length;
+  const second = openSurface(
+    first,
+    { kind: "chat", navProvenance: markNavDriven("to"), chatBinding: binding, paneContextBinding: { subject: { kind: "lens.thread", id: "OTHER" } } },
+    ids,
+  ).state;
+  assert.equal(leaves(second.regions.main.tree).length, before);
+});
+
+test("openSurface fails loud when paneContextBinding conflicts with chatBinding (I7, §2.3)", () => {
+  const ids = createIdFactory();
+  assert.throws(() =>
+    openSurface(
+      createDefaultLayout(ids),
+      {
+        kind: "chat",
+        navProvenance: markNavDriven("to"),
+        chatBinding: { resolverId: "nexus", target: { t: "t1" }, bindingRef: { subject: { kind: "lens.thread", id: "t1" } } },
+        paneContextBinding: { subject: { kind: "lens.thread", id: "t2" } },
+      },
+      ids,
+    ),
+  );
+});
+
+test("openSurface fails loud on a structurally-invalid paneContextBinding (§2.1)", () => {
+  const ids = createIdFactory();
+  assert.throws(() =>
+    openSurface(
+      createDefaultLayout(ids),
+      { kind: "chat", navProvenance: markNavDriven("to"), paneContextBinding: { subject: { kind: "", id: "" } } },
+      ids,
+    ),
+  );
+});
+
+test("materializeSurface preserves a valid paneContextBinding onto the instance", () => {
+  const ids = createIdFactory();
+  const ctx = { subject: { kind: "lens.thread", id: "t1" } };
+  const opened = openSurface(
+    restoreRegion(createDefaultLayout(ids), "right", ids),
+    { kind: "context", regionAffinity: "right", paneContextBinding: ctx },
+    ids,
+  );
+  assert.deepEqual(opened.state.surfaces[opened.surfaceId].paneContextBinding, ctx);
+});

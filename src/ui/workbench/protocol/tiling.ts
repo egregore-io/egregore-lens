@@ -86,6 +86,8 @@ export type SurfaceInstance = {
   companionOf?: SurfaceCompanionOwner;
   sessionId?: string;
   chatBinding?: ChatPaneBinding;
+  /** C16 descriptive pane context. Optional persisted structural state (C1). */
+  paneContextBinding?: PaneContextBinding;
   associations?: SurfaceAssociation[];
   extensionId?: string;
   extensionSurfaceId?: string;

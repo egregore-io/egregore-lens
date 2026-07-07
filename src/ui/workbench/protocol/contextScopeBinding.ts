@@ -1,3 +1,7 @@
+import type { ChatPaneBinding } from "./chatPaneBinding";
+import type { PaneContextBinding } from "./paneContextBinding";
+import type { SurfaceAssociation } from "./panes";
+
 export type DurableMetadata = Readonly<Record<string, unknown>>;
 
 export type ContextRef = Readonly<{
@@ -89,6 +93,104 @@ export function resolveContextScopeBinding(
     return null;
   }
   return main.sessionRef;
+}
+
+export function assertContextScopeCompatible(args: {
+  chatBinding?: ChatPaneBinding;
+  paneContextBinding?: PaneContextBinding;
+  associations?: readonly SurfaceAssociation[];
+  contextScopeBinding?: ContextScopeBinding;
+}): void {
+  const binding = args.contextScopeBinding;
+  if (!binding) return;
+
+  const context = contextScopePrimaryRef(binding);
+  const chatSubject = args.chatBinding?.bindingRef?.subject;
+  if (
+    chatSubject &&
+    chatSubject.kind === context.ref.kind &&
+    chatSubject.id !== context.ref.id
+  ) {
+    throw new Error(
+      `contextScopeBinding ${context.role} (${context.ref.kind}:${context.ref.id}) conflicts with ` +
+        `chatBinding subject (${chatSubject.kind}:${chatSubject.id})`,
+    );
+  }
+
+  const chatScope = args.chatBinding?.bindingRef?.scope;
+  if (
+    context.role === "scope" &&
+    chatScope &&
+    chatScope.kind === context.ref.kind &&
+    chatScope.id !== context.ref.id
+  ) {
+    throw new Error(
+      `contextScopeBinding scope (${context.ref.kind}:${context.ref.id}) conflicts with ` +
+        `chatBinding scope (${chatScope.kind}:${chatScope.id})`,
+    );
+  }
+
+  for (const paneRef of paneContextRefsOfKind(
+    args.paneContextBinding,
+    context.ref.kind,
+  )) {
+    if (paneRef.id !== context.ref.id) {
+      throw new Error(
+        `contextScopeBinding ${context.role} (${context.ref.kind}:${context.ref.id}) conflicts with ` +
+          `paneContextBinding ref (${paneRef.kind}:${paneRef.id})`,
+      );
+    }
+  }
+
+  for (const association of args.associations ?? []) {
+    const projected = associationToContextScopeRef(association);
+    if (projected.kind !== context.ref.kind) continue;
+    if (projected.id !== context.ref.id) {
+      throw new Error(
+        `contextScopeBinding ${context.role} (${context.ref.kind}:${context.ref.id}) conflicts with ` +
+          `surface association (${projected.kind}:${projected.id})`,
+      );
+    }
+  }
+}
+
+function contextScopePrimaryRef(binding: ContextScopeBinding): {
+  role: "subject" | "scope";
+  ref: ContextRef;
+} {
+  return binding.mode === "fixed"
+    ? { role: "subject", ref: binding.target }
+    : { role: "scope", ref: binding.scope };
+}
+
+function paneContextRefsOfKind(
+  binding: PaneContextBinding | undefined,
+  kind: string,
+): ContextRef[] {
+  if (!binding) return [];
+  const refs: ContextRef[] = [binding.subject];
+  if (binding.scope) refs.push(binding.scope);
+  if (binding.origin) {
+    refs.push(binding.origin.source);
+    binding.origin.via?.forEach((ref) => refs.push(ref));
+  }
+  binding.refs?.forEach((ref) => refs.push(ref));
+  return refs.filter((ref) => ref.kind === kind);
+}
+
+function associationToContextScopeRef(association: SurfaceAssociation): ContextRef {
+  switch (association.type) {
+    case "project":
+      return { kind: "lens.project", id: association.projectId };
+    case "session":
+      return { kind: "egregore.session", id: association.sessionId };
+    case "artifact":
+      return { kind: "lens.artifact", id: association.artifactId };
+    case "workspace-resource":
+      return { kind: "lens.workspace-resource", id: association.resourceId };
+    case "scaffold":
+      return { kind: "lens.scaffold", id: association.scaffoldKey };
+  }
 }
 
 function keysAre(value: Record<string, unknown>, allowed: readonly string[]): boolean {

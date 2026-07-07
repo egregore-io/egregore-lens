@@ -14,7 +14,10 @@ import {
   assertPaneContextCompatible,
   isPaneContextBinding,
 } from "@/ui/workbench/protocol/paneContextBinding";
-import { isContextScopeBinding } from "@/ui/workbench/protocol/contextScopeBinding";
+import {
+  assertContextScopeCompatible,
+  isContextScopeBinding,
+} from "@/ui/workbench/protocol/contextScopeBinding";
 
 // ---------------------------------------------------------------------------
 // Persistence for the surface tiling layout. We persist ONLY structural shape:
@@ -131,6 +134,12 @@ export function deserializeLayout(raw: string | null): WorkbenchLayoutState | nu
         chatBinding: surface.chatBinding,
         associations: surface.associations,
         paneContextBinding: surface.paneContextBinding,
+      });
+      assertContextScopeCompatible({
+        chatBinding: surface.chatBinding,
+        paneContextBinding: surface.paneContextBinding,
+        associations: surface.associations,
+        contextScopeBinding: surface.contextScopeBinding,
       });
     } catch {
       return null;

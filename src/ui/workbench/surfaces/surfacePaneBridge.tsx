@@ -10,6 +10,7 @@ import {
   SURFACE_TO_PANE_CONTRIBUTION,
   SURFACE_TO_PANE_KIND,
 } from "./surfacePaneIds";
+import { assertContextScopeCompatible } from "@/ui/workbench/protocol/contextScopeBinding";
 
 // ---------------------------------------------------------------------------
 // Phase 5 integration bridge. The tiling layout owns SurfaceInstances; the
@@ -26,6 +27,13 @@ export function surfaceToPane(
   surface: SurfaceInstance,
   active: boolean,
 ): WorkbenchPane {
+  assertContextScopeCompatible({
+    chatBinding: surface.chatBinding,
+    paneContextBinding: surface.paneContextBinding,
+    associations: surface.associations,
+    contextScopeBinding: surface.contextScopeBinding,
+  });
+
   const slot = surface.regionAffinity;
   // "page" surfaces carry their pane contribution dynamically — one surface
   // kind serves every app page (profiles, agents, extensions, …).

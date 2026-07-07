@@ -22,7 +22,10 @@ import {
   assertPaneContextCompatible,
   isPaneContextBinding,
 } from "./paneContextBinding";
-import { isContextScopeBinding } from "./contextScopeBinding";
+import {
+  assertContextScopeCompatible,
+  isContextScopeBinding,
+} from "./contextScopeBinding";
 import {
   assertExclusiveInputHasExit,
   assertNavProvenance,
@@ -434,6 +437,12 @@ function materializeSurface(
     chatBinding: checkedInput.chatBinding,
     associations,
     paneContextBinding: checkedInput.paneContextBinding,
+  });
+  assertContextScopeCompatible({
+    chatBinding: checkedInput.chatBinding,
+    paneContextBinding: checkedInput.paneContextBinding,
+    associations,
+    contextScopeBinding: checkedInput.contextScopeBinding,
   });
   return {
     id,

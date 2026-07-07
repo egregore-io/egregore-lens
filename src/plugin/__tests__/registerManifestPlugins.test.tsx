@@ -503,6 +503,37 @@ describe("registerManifestPlugins", () => {
     );
   });
 
+  it("forwards WorkbenchPane.paneContextBinding to the plugin Render props (C16 T7b carrier)", async () => {
+    const CTX_PLUGIN: LensPlugin = {
+      activate(ctx) {
+        ctx.surfaces.bind("home", (props) => (
+          <div>ctx:{props.paneContextBinding?.subject.id ?? "none"}</div>
+        ));
+        ctx.surfaces.bind("pane", () => <div>pane-content</div>);
+        ctx.rail.bind("home-section", () => <div>rail-content</div>);
+        ctx.commands.bind("open-home", () => ctx.nav.openSurface("home"));
+      },
+    };
+    registerManifestPlugins({
+      manifests: loadManifests(() => [
+        { folder: "lens.testnexus", raw: NEXUS_LIKE },
+      ]),
+      entries: entriesWith(CTX_PLUGIN),
+    });
+    const registered = listRegisteredExtensions().find(
+      (extension) => extension.id === "lens.testnexus",
+    )!;
+    const Render = registered.surfaces.find((s) => s.id === "home")!.Render;
+    render(
+      <Render
+        {...paneProps({
+          paneContextBinding: { subject: { kind: "lens.thread", id: "CTX-OK" } },
+        })}
+      />,
+    );
+    await waitFor(() => expect(screen.getByText("ctx:CTX-OK")).toBeTruthy());
+  });
+
   it("seats manifest-declared HeaderRightControls through the lazy surface bind", async () => {
     const raw = structuredClone(NEXUS_LIKE) as Record<string, unknown>;
     const contributes = raw.contributes as {

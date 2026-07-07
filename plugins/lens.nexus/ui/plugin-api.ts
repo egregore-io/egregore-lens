@@ -5,6 +5,7 @@
 // these types; the host implements them.
 import type { ComponentType } from "react";
 import type { ChatPaneBinding, ChatPlaneContract } from "@/plugin/chat-plane";
+import type { PaneContextBinding } from "@/ui/workbench/protocol/paneContextBinding";
 import type { ExtensionHeaderControlsProps } from "@/ports/extensions/ExtensionPort";
 
 export type {
@@ -38,6 +39,9 @@ export type Capability =
 export type SurfaceRenderProps = {
   params: Params;
   chatBinding?: ChatPaneBinding;
+  /** C16 read-only pane context, forwarded one-way from the pane (see core
+   * SurfaceRenderProps). Display/annotation only; never written back. */
+  paneContextBinding?: PaneContextBinding;
   updateParams: (params: Params) => void;
   active: boolean;
 };

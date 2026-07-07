@@ -1,4 +1,5 @@
 import type { ChatPaneBinding } from "./chatPaneBinding";
+import type { ContextScopeBinding } from "./contextScopeBinding";
 import type { PaneContextBinding } from "./paneContextBinding";
 
 export const WORKBENCH_SLOTS = ["left", "main", "right", "bottom"] as const;
@@ -94,6 +95,8 @@ export type WorkbenchPane = {
   chatBinding?: ChatPaneBinding;
   /** C16 descriptive pane context, threaded read-only for display/diagnostics. */
   paneContextBinding?: PaneContextBinding;
+  /** C17 execution/read context, threaded read-only for data/control access. */
+  contextScopeBinding?: ContextScopeBinding;
   associations?: SurfaceAssociation[];
   surfaceId?: string;
 };

@@ -22,6 +22,7 @@ import {
   assertPaneContextCompatible,
   isPaneContextBinding,
 } from "./paneContextBinding";
+import { isContextScopeBinding } from "./contextScopeBinding";
 import {
   assertExclusiveInputHasExit,
   assertNavProvenance,
@@ -423,6 +424,12 @@ function materializeSurface(
   ) {
     throw new Error("invalid paneContextBinding at open (§2.1 first carrier door)");
   }
+  if (
+    checkedInput.contextScopeBinding !== undefined &&
+    !isContextScopeBinding(checkedInput.contextScopeBinding)
+  ) {
+    throw new Error("Invalid contextScopeBinding");
+  }
   assertPaneContextCompatible({
     chatBinding: checkedInput.chatBinding,
     associations,
@@ -449,6 +456,9 @@ function materializeSurface(
       : {}),
     ...(checkedInput.paneContextBinding !== undefined
       ? { paneContextBinding: checkedInput.paneContextBinding }
+      : {}),
+    ...(checkedInput.contextScopeBinding !== undefined
+      ? { contextScopeBinding: checkedInput.contextScopeBinding }
       : {}),
     ...(associations.length > 0 ? { associations } : {}),
     ...(checkedInput.extensionId !== undefined
@@ -897,6 +907,9 @@ function refreshOpenedSurface(
           : {}),
         ...(input.paneContextBinding !== undefined
           ? { paneContextBinding: input.paneContextBinding }
+          : {}),
+        ...(input.contextScopeBinding !== undefined
+          ? { contextScopeBinding: input.contextScopeBinding }
           : {}),
         ...(input.associations !== undefined
           ? { associations: input.associations }

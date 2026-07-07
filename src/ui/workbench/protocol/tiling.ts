@@ -4,6 +4,7 @@ import type {
   WindowBounds,
 } from "./panes";
 import type { ChatPaneBinding } from "./chatPaneBinding";
+import type { ContextScopeBinding } from "./contextScopeBinding";
 import type { PaneContextBinding } from "./paneContextBinding";
 import type { NavProvenance } from "../contracts/conformanceGate";
 
@@ -88,6 +89,8 @@ export type SurfaceInstance = {
   chatBinding?: ChatPaneBinding;
   /** C16 descriptive pane context. Optional persisted structural state (C1). */
   paneContextBinding?: PaneContextBinding;
+  /** C17 execution/read context. Optional persisted structural state (C1). */
+  contextScopeBinding?: ContextScopeBinding;
   associations?: SurfaceAssociation[];
   extensionId?: string;
   extensionSurfaceId?: string;
@@ -255,6 +258,8 @@ export type SurfaceOpenInput = {
   /** C16 descriptive pane subject/purpose/scope/origin. Per-open (C8): the
    * opener owns the context it passes. Never chat identity, routing, or dedupe. */
   paneContextBinding?: PaneContextBinding;
+  /** C17 execution/read context. Per-open (C8); never dedupe or tab identity. */
+  contextScopeBinding?: ContextScopeBinding;
 };
 
 /**
@@ -309,6 +314,9 @@ export function surfaceOpenInputFromInstance(
     ...(surface.detachable !== undefined ? { detachable: surface.detachable } : {}),
     ...(surface.paneContextBinding !== undefined
       ? { paneContextBinding: surface.paneContextBinding }
+      : {}),
+    ...(surface.contextScopeBinding !== undefined
+      ? { contextScopeBinding: surface.contextScopeBinding }
       : {}),
   };
 }

@@ -120,6 +120,7 @@ test("surface rehydration schema classifies every SurfaceInstance field", () => 
       "id",
       "kind",
       "ownsHeader",
+      "contextScopeBinding",
       "paneContextBinding",
       "params",
       "presentation",
@@ -492,4 +493,43 @@ test("two persisted instances identical except paneContextBinding rehydrate as t
     .map((s) => s.paneContextBinding?.subject.id)
     .filter((id): id is string => id === "A" || id === "B");
   assert.deepEqual(contexts.sort(), ["A", "B"]);
+});
+
+// --- C17 context scope persistence carrier door ----------------------------
+
+test("preserves a valid contextScopeBinding across serialize -> deserialize", () => {
+  const ids = createIdFactory();
+  const ctx = {
+    mode: "fixed",
+    target: { kind: "egregore.session", id: "session-a" },
+  } as const;
+  const opened = openSurface(
+    restoreRegion(createDefaultLayout(ids), "right", ids),
+    { kind: "context", regionAffinity: "right", contextScopeBinding: ctx },
+    ids,
+  ).state;
+
+  const restored = deserializeLayout(serializeLayout(opened));
+
+  const surface = Object.values(restored!.surfaces).find((s) => s.contextScopeBinding);
+  assert.deepEqual(surface?.contextScopeBinding, ctx);
+});
+
+test("deserializeLayout returns null on a structurally invalid contextScopeBinding", () => {
+  const ids = createIdFactory();
+  const opened = openSurface(
+    restoreRegion(createDefaultLayout(ids), "right", ids),
+    { kind: "context", regionAffinity: "right" },
+    ids,
+  ).state;
+  const parsed = JSON.parse(serializeLayout(opened));
+  const sid = Object.keys(parsed.surfaces).find(
+    (id) => parsed.surfaces[id].kind === "context",
+  )!;
+  parsed.surfaces[sid].contextScopeBinding = {
+    mode: "fixed",
+    target: { kind: "", id: "" },
+  };
+
+  assert.equal(deserializeLayout(JSON.stringify(parsed)), null);
 });

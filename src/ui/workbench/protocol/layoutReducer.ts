@@ -25,6 +25,7 @@ import {
 import {
   assertContextScopeCompatible,
   isContextScopeBinding,
+  type ContextScopeBinding,
 } from "./contextScopeBinding";
 import {
   assertExclusiveInputHasExit,
@@ -1042,6 +1043,36 @@ export function convertSurface(
       next.activeSurfaceId === surfaceId ? surface.id : next.activeSurfaceId,
   };
   return { state: next, surfaceId: surface.id };
+}
+
+/**
+ * The ONLY allowed mutation path for a mounted surface's C17
+ * `contextScopeBinding`. Morph is explicit: renderers and hooks must never
+ * rewrite the binding implicitly. An invalid binding fails loud (never a silent
+ * no-op or strip); passing `undefined` clears the binding.
+ */
+export function setSurfaceContextScopeBinding(
+  state: WorkbenchLayoutState,
+  surfaceId: string,
+  binding: ContextScopeBinding | undefined,
+): WorkbenchLayoutState {
+  const surface = state.surfaces[surfaceId];
+  if (!surface) return state;
+  if (binding !== undefined && !isContextScopeBinding(binding)) {
+    throw new Error("Invalid contextScopeBinding");
+  }
+  return {
+    ...state,
+    surfaces: {
+      ...state.surfaces,
+      [surfaceId]: {
+        ...surface,
+        ...(binding !== undefined
+          ? { contextScopeBinding: binding }
+          : { contextScopeBinding: undefined }),
+      },
+    },
+  };
 }
 
 export function splitSurface(

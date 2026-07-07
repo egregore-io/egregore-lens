@@ -7,6 +7,7 @@ import {
   floatSurface,
   openSurface,
   restoreRegion,
+  setSurfaceContextScopeBinding,
   splitSurface,
 } from "./layoutReducer";
 import { surfaceOpenInputFromInstance, type SurfaceInstance } from "./tiling";
@@ -94,5 +95,68 @@ describe("context scope binding survives real reducer derivation paths", () => {
     const docked = dockFloatingSurface(floated, overlayId, "right", ids);
 
     expect(docked.surfaces[opened.surfaceId]!.contextScopeBinding).toEqual(ctx);
+  });
+});
+
+describe("context scope binding morph", () => {
+  it("morphs a surface from fixed to scope binding through the explicit operation", () => {
+    const ids = createIdFactory(0);
+    const opened = openSurface(
+      createDefaultLayout(ids),
+      {
+        kind: "context",
+        title: "Ctx",
+        contextScopeBinding: {
+          mode: "fixed",
+          target: { kind: "egregore.session", id: "session-a" },
+        },
+      },
+      ids,
+    );
+    const next = setSurfaceContextScopeBinding(opened.state, opened.surfaceId, {
+      mode: "scope",
+      scope: { kind: "lens.project", id: "project-a" },
+    });
+    expect(next.surfaces[opened.surfaceId]!.contextScopeBinding).toEqual({
+      mode: "scope",
+      scope: { kind: "lens.project", id: "project-a" },
+    });
+  });
+
+  it("clears the binding when morphed to undefined", () => {
+    const ids = createIdFactory(0);
+    const opened = openSurface(
+      createDefaultLayout(ids),
+      {
+        kind: "context",
+        title: "Ctx",
+        contextScopeBinding: {
+          mode: "fixed",
+          target: { kind: "egregore.session", id: "session-a" },
+        },
+      },
+      ids,
+    );
+    const next = setSurfaceContextScopeBinding(
+      opened.state,
+      opened.surfaceId,
+      undefined,
+    );
+    expect(next.surfaces[opened.surfaceId]!.contextScopeBinding).toBeUndefined();
+  });
+
+  it("rejects invalid morph bindings", () => {
+    const ids = createIdFactory(0);
+    const opened = openSurface(
+      createDefaultLayout(ids),
+      { kind: "context", title: "Ctx" },
+      ids,
+    );
+    expect(() =>
+      setSurfaceContextScopeBinding(opened.state, opened.surfaceId, {
+        mode: "scope",
+        scope: { kind: "lens.project", id: "p1", sessionId: "illegal" },
+      } as never),
+    ).toThrow(/Invalid contextScopeBinding/);
   });
 });

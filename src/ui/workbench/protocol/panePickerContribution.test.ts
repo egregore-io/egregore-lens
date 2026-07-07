@@ -194,3 +194,18 @@ describe("pane picker context (C16 T9)", () => {
     expect(() => panePickerOpenInput(c)).toThrow();
   });
 });
+
+describe("pane picker context validation (B3 registration fail-loud)", () => {
+  it("rejects a non-string-array requiresContext field", () => {
+    expect(() => registerPanePickerContribution({ id: "bad.req", owner: "core", title: "Bad", requiresContext: { subjectKinds: [42] as never }, open: { surfaceId: "chat" } })).toThrow();
+  });
+  it("rejects an invalid paneContext source", () => {
+    expect(() => registerPanePickerContribution({ id: "bad.src", owner: "core", title: "Bad", open: { surfaceId: "chat", paneContext: { source: "bogus" } as never } })).toThrow();
+  });
+  it("rejects a non-durable static paneContext value (smuggle path)", () => {
+    expect(() => registerPanePickerContribution({ id: "bad.static", owner: "core", title: "Bad", open: { surfaceId: "chat", paneContext: { source: "static", value: { subject: { kind: "x", id: "y" }, metadata: { live: () => 1 } as never } } } })).toThrow();
+  });
+  it("accepts a valid contextual contribution", () => {
+    expect(() => registerPanePickerContribution({ id: "ok.ctx", owner: "core", title: "OK", requiresContext: { subjectKinds: ["lens.thread"] }, open: { surfaceId: "chat", paneContext: { source: "active" } } })).not.toThrow();
+  });
+});

@@ -1443,3 +1443,16 @@ describe("fail-alone under malformed manifests (beatrice's merge blocker)", () =
     ]);
   });
 });
+
+  it("manifest panePicker requiresContext/paneContext flow into the core contribution (generic path)", () => {
+    const raw = structuredClone(NEXUS_LIKE) as Record<string, unknown>;
+    (raw.contributes as Record<string, unknown>).panePicker = [{
+      id: "nexus-context", surfaceId: "home", title: "Nexus (context)",
+      requiresContext: { subjectKinds: ["lens.plugins.nexus.thread"] },
+      paneContext: { source: "active" },
+    }];
+    registerManifestPlugins({ manifests: loadManifests(() => [{ folder: "lens.testnexus", raw }]), entries: entriesWith(GOOD_PLUGIN) });
+    const c = listPanePickerContributions().find((x) => x.id.endsWith(":nexus-context"))!;
+    expect(c.requiresContext).toEqual({ subjectKinds: ["lens.plugins.nexus.thread"] });
+    expect(c.open.paneContext).toEqual({ source: "active" });
+  });

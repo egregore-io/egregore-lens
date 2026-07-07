@@ -1,6 +1,10 @@
 /* Generated from src/plugin/schema/lens-plugin-manifest.v1.schema.json.
  * Do not edit by hand. Run: node scripts/generate-plugin-schema.mjs
  */
+import type {
+  PaneContextOpenSpec,
+  PaneContextRequirement,
+} from "@/ui/workbench/protocol/paneContextBinding";
 
 export const PLUGIN_ID_PATTERN_SOURCE = "^[a-z][a-z0-9-]*(\\.[a-z][a-z0-9-]*)+$";
 export const PLUGIN_OPEN_CAP_PATTERN_SOURCE = "^plugin:[a-z][a-z0-9-]*(\\.[a-z][a-z0-9-]*)+:open$";
@@ -109,7 +113,9 @@ const PANE_PICKER_FIELDS = [
   "surfaceId",
   "defaultRegion",
   "defaultPlacement",
-  "params"
+  "params",
+  "requiresContext",
+  "paneContext"
 ] as const;
 const SETTING_FIELDS = [
   "id",
@@ -484,6 +490,8 @@ export interface PluginPanePickerContribution {
   defaultRegion?: PluginPanePickerRegion;
   defaultPlacement?: PluginPanePickerPlacement;
   params?: Readonly<Record<string, unknown>>;
+  requiresContext?: PaneContextRequirement;
+  paneContext?: PaneContextOpenSpec;
 }
 
 interface PluginSurfaceContributionBase {

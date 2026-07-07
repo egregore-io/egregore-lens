@@ -174,6 +174,47 @@ export function isPaneContextBinding(value: unknown): value is PaneContextBindin
   );
 }
 
+function isOptionalStringArray(value: unknown): boolean {
+  return value === undefined || (Array.isArray(value) && value.every((v) => typeof v === "string"));
+}
+
+/** Validates a `PaneContextRequirement` shape (B3): each match field is a
+ * string array (or absent), `disabledReason` a string (or absent). */
+export function isPaneContextRequirement(value: unknown): value is PaneContextRequirement {
+  if (!isPlainObject(value)) return false;
+  const r = value as Partial<PaneContextRequirement>;
+  return (
+    isOptionalStringArray(r.subjectKinds) &&
+    isOptionalStringArray(r.scopeKinds) &&
+    isOptionalStringArray(r.refKinds) &&
+    isOptionalStringArray(r.purposes) &&
+    (r.disabledReason === undefined || typeof r.disabledReason === "string")
+  );
+}
+
+/** Validates a `PaneContextOpenSpec` (B3): `source` is none/active/static;
+ * a `static` value must be a durable `PaneContextBinding`; an `active` spec's
+ * `appendRefs`/`metadata` must be durable. Runs at registration so a malformed
+ * or non-durable plugin-declared spec fails loud before open. */
+export function isPaneContextOpenSpec(value: unknown): value is PaneContextOpenSpec {
+  if (!isPlainObject(value)) return false;
+  const s = value as { source?: unknown };
+  if (s.source === "none") return true;
+  if (s.source === "active") {
+    const a = value as { purpose?: unknown; appendRefs?: unknown; metadata?: unknown };
+    return (
+      (a.purpose === undefined || typeof a.purpose === "string") &&
+      (a.appendRefs === undefined ||
+        (Array.isArray(a.appendRefs) && a.appendRefs.every(isPaneContextRef))) &&
+      (a.metadata === undefined || (isPlainObject(a.metadata) && isDurableJsonValue(a.metadata)))
+    );
+  }
+  if (s.source === "static") {
+    return isPaneContextBinding((value as { value?: unknown }).value);
+  }
+  return false;
+}
+
 /** Two refs are the same durable ref iff kind and id are equal. role/label are
  * descriptive and excluded (contract §150). Used for compatibility, conflict
  * detection, static-context compatibility, and dedupe-exclusion. */

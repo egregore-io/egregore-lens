@@ -759,6 +759,9 @@ function registerManifestPanePickerContributions(
       ...(contribution.capabilities !== undefined
         ? { capabilities: contribution.capabilities }
         : {}),
+      ...(contribution.requiresContext !== undefined
+        ? { requiresContext: contribution.requiresContext }
+        : {}),
       open: {
         surfaceId: contribution.surfaceId,
         ...(contribution.defaultRegion !== undefined
@@ -769,6 +772,9 @@ function registerManifestPanePickerContributions(
           : {}),
         ...(contribution.params !== undefined
           ? { params: contribution.params }
+          : {}),
+        ...(contribution.paneContext !== undefined
+          ? { paneContext: contribution.paneContext }
           : {}),
       },
     });

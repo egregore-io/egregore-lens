@@ -8,6 +8,8 @@ import type {
   PaneContextSnapshot,
 } from "./paneContextBinding";
 import {
+  isPaneContextOpenSpec,
+  isPaneContextRequirement,
   materializePaneContext,
   matchesPaneContextRequirement,
 } from "./paneContextBinding";
@@ -161,6 +163,20 @@ function validatePanePickerContribution(
     !isChatPaneBinding(contribution.open.chatBinding)
   ) {
     throw new Error("Pane picker contribution chatBinding must be durable.");
+  }
+  // C16 B3: validate the context fields at REGISTRATION (fail-loud earlier than
+  // the materializeSurface open-door backstop), incl. durability of a static value.
+  if (
+    contribution.requiresContext !== undefined &&
+    !isPaneContextRequirement(contribution.requiresContext)
+  ) {
+    throw new Error("Pane picker requiresContext must be string-array requirement fields.");
+  }
+  if (
+    contribution.open.paneContext !== undefined &&
+    !isPaneContextOpenSpec(contribution.open.paneContext)
+  ) {
+    throw new Error("Pane picker paneContext must be a valid, durable PaneContextOpenSpec.");
   }
 }
 

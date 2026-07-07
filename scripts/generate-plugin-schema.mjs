@@ -67,6 +67,10 @@ function renderTs(c) {
   return `/* Generated from src/plugin/schema/lens-plugin-manifest.v1.schema.json.
  * Do not edit by hand. Run: node scripts/generate-plugin-schema.mjs
  */
+import type {
+  PaneContextOpenSpec,
+  PaneContextRequirement,
+} from "@/ui/workbench/protocol/paneContextBinding";
 
 export const PLUGIN_ID_PATTERN_SOURCE = ${q(c.pluginIdPattern)};
 export const PLUGIN_OPEN_CAP_PATTERN_SOURCE = ${q(c.pluginOpenCapPattern)};
@@ -159,6 +163,8 @@ export interface PluginPanePickerContribution {
   defaultRegion?: PluginPanePickerRegion;
   defaultPlacement?: PluginPanePickerPlacement;
   params?: Readonly<Record<string, unknown>>;
+  requiresContext?: PaneContextRequirement;
+  paneContext?: PaneContextOpenSpec;
 }
 
 interface PluginSurfaceContributionBase {

@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
 import {
   assertPaneContextCompatible,
   isPaneContextBinding,
+  isPaneContextOpenSpec,
   isPaneContextRef,
+  isPaneContextRequirement,
   matchesPaneContextRequirement,
   materializePaneContext,
   paneContextRefEquals,
@@ -334,5 +336,24 @@ describe("I10 / rule 8: core is opaque to plugin-specific kinds", () => {
     expect(
       materializePaneContext({ activeContextSnapshot: mk("lens.plugins.B.thing"), paneContext: { source: "active" } })?.subject.kind,
     ).toBe("lens.plugins.B.thing");
+  });
+});
+
+describe("isPaneContextRequirement + isPaneContextOpenSpec (B3 registration validators)", () => {
+  it("accepts a valid requirement (string arrays) and rejects non-string-array fields", () => {
+    expect(isPaneContextRequirement({ subjectKinds: ["lens.thread"], purposes: ["p"] })).toBe(true);
+    expect(isPaneContextRequirement({})).toBe(true);
+    expect(isPaneContextRequirement({ subjectKinds: [42] })).toBe(false);
+    expect(isPaneContextRequirement({ subjectKinds: "x" })).toBe(false);
+    expect(isPaneContextRequirement({ disabledReason: 5 })).toBe(false);
+    expect(isPaneContextRequirement(null)).toBe(false);
+  });
+  it("accepts valid open specs and rejects invalid source / non-durable static value", () => {
+    expect(isPaneContextOpenSpec({ source: "none" })).toBe(true);
+    expect(isPaneContextOpenSpec({ source: "active" })).toBe(true);
+    expect(isPaneContextOpenSpec({ source: "static", value: { subject: { kind: "x", id: "y" } } })).toBe(true);
+    expect(isPaneContextOpenSpec({ source: "bogus" })).toBe(false);
+    expect(isPaneContextOpenSpec({ source: "static", value: { subject: { kind: "x", id: "y" }, metadata: { live: () => 1 } } })).toBe(false);
+    expect(isPaneContextOpenSpec({ source: "static" })).toBe(false);
   });
 });

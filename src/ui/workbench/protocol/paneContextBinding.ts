@@ -161,3 +161,82 @@ export function matchesPaneContextRequirement(
   }
   return true;
 }
+
+function dedupeRefs(refs: readonly PaneContextRef[]): PaneContextRef[] {
+  const out: PaneContextRef[] = [];
+  for (const ref of refs) {
+    if (!out.some((existing) => paneContextRefEquals(existing, ref))) out.push(ref);
+  }
+  return out;
+}
+
+function refAppearsIn(binding: PaneContextBinding, target: PaneContextRef): boolean {
+  const candidates: PaneContextRef[] = [];
+  if (binding.scope) candidates.push(binding.scope);
+  if (binding.origin) {
+    candidates.push(binding.origin.source);
+    binding.origin.via?.forEach((r) => candidates.push(r));
+  }
+  binding.refs?.forEach((r) => candidates.push(r));
+  return candidates.some((c) => paneContextRefEquals(c, target));
+}
+
+/** Apply the §2.5 deterministic materialization law. Returns the pane context
+ * to attach to the resulting SurfaceOpenInput, or undefined for none. Throws
+ * (fail loud) on any illegal combination — callers must never open on a throw. */
+export function materializePaneContext(
+  input: PaneContextMaterializeInput,
+): PaneContextBinding | undefined {
+  const { activeContextSnapshot, requiresContext, paneContext } = input;
+  const active = activeContextSnapshot.paneContextBinding;
+
+  // Rule 2: requiresContext present must match, else forced select fails loud.
+  if (requiresContext && !matchesPaneContextRequirement(activeContextSnapshot, requiresContext)) {
+    throw new Error("pane context requirement not satisfied by active snapshot");
+  }
+
+  // Rule 5: {source:none}.
+  if (paneContext?.source === "none") {
+    if (requiresContext) {
+      throw new Error("{source:none} is illegal with requiresContext (§2.5 rule 5)");
+    }
+    return undefined;
+  }
+
+  // Rule 4 / implicit rule 3.
+  if (paneContext === undefined) {
+    if (requiresContext) {
+      if (!active) throw new Error("requiresContext matched but active context missing");
+      return active; // implicit {source:active}
+    }
+    return undefined;
+  }
+
+  // Rule 6: {source:active}.
+  if (paneContext.source === "active") {
+    if (!active) throw new Error("{source:active} requires an active pane context");
+    const refs = dedupeRefs([...(active.refs ?? []), ...(paneContext.appendRefs ?? [])]);
+    return {
+      ...active,
+      ...(paneContext.purpose !== undefined ? { purpose: paneContext.purpose } : {}),
+      ...(refs.length > 0 ? { refs } : {}),
+      ...(paneContext.metadata !== undefined
+        ? { metadata: { ...(active.metadata ?? {}), ...paneContext.metadata } }
+        : {}),
+    };
+  }
+
+  // Rule 7: {source:static}.
+  const value = paneContext.value;
+  if (requiresContext) {
+    const satisfies = matchesPaneContextRequirement(
+      { sourcePaneId: activeContextSnapshot.sourcePaneId, paneContextBinding: value },
+      requiresContext,
+    );
+    const carriesActiveSubject = active !== undefined && refAppearsIn(value, active.subject);
+    if (!satisfies && !carriesActiveSubject) {
+      throw new Error("static pane context incompatible with active context (§2.5 rule 7)");
+    }
+  }
+  return value;
+}

@@ -3,6 +3,7 @@ import {
   isPaneContextBinding,
   isPaneContextRef,
   matchesPaneContextRequirement,
+  materializePaneContext,
   paneContextRefEquals,
   type PaneContextBinding,
 } from "./paneContextBinding";
@@ -75,5 +76,92 @@ describe("matchesPaneContextRequirement (§2.4, generic exact-match only)", () =
     expect(matchesPaneContextRequirement(snap, {})).toBe(true);
     expect(matchesPaneContextRequirement({ sourcePaneId: "p2" }, { subjectKinds: ["x"] })).toBe(false);
     expect(matchesPaneContextRequirement({ sourcePaneId: "p2" }, {})).toBe(true);
+  });
+});
+
+const activeSnap = {
+  sourcePaneId: "p1",
+  paneContextBinding: {
+    subject: { kind: "lens.thread", id: "t1" },
+    scope: { kind: "lens.profile", id: "default" },
+    origin: { source: { kind: "lens.agent", id: "hugo" } },
+    purpose: "lens.auxiliary",
+  },
+} as const;
+
+describe("materializePaneContext (§2.5 deterministic law)", () => {
+  it("rule 4: no requiresContext, no paneContext → undefined", () => {
+    expect(materializePaneContext({ activeContextSnapshot: activeSnap })).toBeUndefined();
+  });
+  it("rule 3: requiresContext matched, paneContext omitted → implicit {source:active}", () => {
+    const out = materializePaneContext({
+      activeContextSnapshot: activeSnap,
+      requiresContext: { subjectKinds: ["lens.thread"] },
+    });
+    expect(out?.subject).toEqual(activeSnap.paneContextBinding.subject);
+  });
+  it("rule 2: requiresContext present but unmatched → throws (forced select fails loud)", () => {
+    expect(() =>
+      materializePaneContext({
+        activeContextSnapshot: { sourcePaneId: "p2" },
+        requiresContext: { subjectKinds: ["lens.thread"] },
+      }),
+    ).toThrow();
+  });
+  it("rule 5: {source:none} with requiresContext → throws (illegal)", () => {
+    expect(() =>
+      materializePaneContext({
+        activeContextSnapshot: activeSnap,
+        requiresContext: { subjectKinds: ["lens.thread"] },
+        paneContext: { source: "none" },
+      }),
+    ).toThrow();
+  });
+  it("rule 5: {source:none} without requiresContext → undefined", () => {
+    expect(materializePaneContext({ activeContextSnapshot: activeSnap, paneContext: { source: "none" } })).toBeUndefined();
+  });
+  it("rule 6: {source:active} may replace purpose, append refs (deduped), merge metadata; not subject/scope/origin", () => {
+    const out = materializePaneContext({
+      activeContextSnapshot: activeSnap,
+      paneContext: {
+        source: "active",
+        purpose: "lens.inspector",
+        appendRefs: [
+          { kind: "lens.file", id: "f1", label: "keep" },
+          { kind: "lens.file", id: "f1", label: "dropped-dup" },
+        ],
+        metadata: { mode: "x" },
+      },
+    });
+    expect(out?.purpose).toBe("lens.inspector");
+    expect(out?.subject).toEqual(activeSnap.paneContextBinding.subject);
+    expect(out?.refs).toEqual([{ kind: "lens.file", id: "f1", label: "keep" }]);
+    expect(out?.metadata).toEqual({ mode: "x" });
+  });
+  it("rule 7: {source:static} incompatible with requiresContext → throws", () => {
+    expect(() =>
+      materializePaneContext({
+        activeContextSnapshot: activeSnap,
+        requiresContext: { subjectKinds: ["lens.thread"] },
+        paneContext: { source: "static", value: { subject: { kind: "lens.unrelated", id: "z" } } },
+      }),
+    ).toThrow();
+  });
+  it("rule 7: {source:static} that carries active subject as a durable ref → emitted exactly", () => {
+    const value = {
+      subject: { kind: "lens.settings.section", id: "appearance" },
+      refs: [{ kind: "lens.thread", id: "t1" }],
+    };
+    const out = materializePaneContext({
+      activeContextSnapshot: activeSnap,
+      requiresContext: { subjectKinds: ["lens.thread"] },
+      paneContext: { source: "static", value },
+    });
+    expect(out).toEqual(value);
+  });
+  it("emitted paneContextBinding never contains sourcePaneId (I12 raw-id guard)", () => {
+    const snap = { sourcePaneId: "pane-raw-7f0260a", paneContextBinding: { subject: { kind: "lens.thread", id: "t1" } } };
+    const out = materializePaneContext({ activeContextSnapshot: snap, paneContext: { source: "active" } });
+    expect(JSON.stringify(out ?? {})).not.toContain("pane-raw-7f0260a");
   });
 });

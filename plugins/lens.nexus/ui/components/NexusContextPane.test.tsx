@@ -5,6 +5,17 @@ import type { NexusSnapshot } from "../store";
 import type { NexusUi } from "../runtime";
 import { makeNexusContextPane } from "./NexusContextPane";
 
+vi.mock("./Conversation", () => ({
+  makeSideChat: () =>
+    function MockSideChat(props: { params: Record<string, unknown> }) {
+      return (
+        <div data-testid="mock-side-chat">
+          {String(props.params.mode)}:{String(props.params.target)}
+        </div>
+      );
+    },
+}));
+
 afterEach(cleanup);
 
 const snapshot: NexusSnapshot = {
@@ -78,31 +89,44 @@ describe("NexusContextPane chat chooser", () => {
     expect(screen.queryByText(/Spawned from/i)).toBeNull();
   });
 
-  it("opens the selected thread as a Nexus chat pane", () => {
+  it("selects a thread inside the current Nexus pane instead of opening another rail pane", () => {
+    const updateParams = vi.fn();
     const { ui, openSideChat } = makeUi();
     const Pane = makeNexusContextPane(ui);
-    render(<Pane {...props} />);
+    render(<Pane {...props} updateParams={updateParams} />);
 
     fireEvent.click(screen.getByRole("button", { name: /Open thread #egregore-lens/i }));
 
-    expect(openSideChat).toHaveBeenCalledTimes(1);
-    expect(openSideChat.mock.calls[0]?.slice(0, 2)).toEqual([
-      "thread",
-      "egregore-lens",
-    ]);
+    expect(openSideChat).not.toHaveBeenCalled();
+    expect(updateParams).toHaveBeenCalledWith({
+      mode: "thread",
+      target: "egregore-lens",
+    });
   });
 
-  it("opens the selected agent session as a Nexus chat pane", () => {
+  it("selects an agent inside the current Nexus pane instead of opening another rail pane", () => {
+    const updateParams = vi.fn();
     const { ui, openSideChat } = makeUi();
     const Pane = makeNexusContextPane(ui);
-    render(<Pane {...props} />);
+    render(<Pane {...props} updateParams={updateParams} />);
 
     fireEvent.click(screen.getByRole("button", { name: /Open agent dexter/i }));
 
-    expect(openSideChat).toHaveBeenCalledTimes(1);
-    expect(openSideChat.mock.calls[0]?.slice(0, 2)).toEqual([
-      "session",
-      "dexter",
-    ]);
+    expect(openSideChat).not.toHaveBeenCalled();
+    expect(updateParams).toHaveBeenCalledWith({
+      mode: "session",
+      target: "dexter",
+    });
+  });
+
+  it("renders the selected chat inside the Nexus pane when params carry a target", () => {
+    const { ui } = makeUi();
+    const Pane = makeNexusContextPane(ui);
+    render(<Pane {...props} params={{ mode: "thread", target: "egregore-lens" }} />);
+
+    expect(screen.getByTestId("mock-side-chat").textContent).toBe(
+      "thread:egregore-lens",
+    );
+    expect(screen.queryByRole("button", { name: /Open thread #egregore-lens/i })).toBeNull();
   });
 });

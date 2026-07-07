@@ -53,7 +53,12 @@
         "label": "Nexus",
         "slot": "right",
         "chrome": "inspector",
-        "listed": false
+        "listed": false,
+        "restorableParams": [
+          "mode",
+          "target",
+          "me"
+        ]
       },
       {
         "id": "nexus-side-chat",

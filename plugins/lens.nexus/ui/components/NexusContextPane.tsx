@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useMemo } from "react";
 import { Identicon } from "../identicon";
 import { useNexusSnapshot } from "../hooks";
 import {
@@ -7,16 +7,41 @@ import {
   visibleMembers,
 } from "../model";
 import type { SurfaceRenderProps } from "../plugin-api";
-import type { NexusUi } from "../runtime";
+import type { ConversationMode, NexusUi } from "../runtime";
 import { avatarForMember } from "../store";
 import { HarnessBadge, Presence } from "../shared";
+import { makeSideChat } from "./Conversation";
+
+function selectedChat(params: SurfaceRenderProps["params"]): {
+  mode: ConversationMode;
+  target: string;
+} | null {
+  const mode =
+    params.mode === "session" || params.mode === "dm" || params.mode === "thread"
+      ? params.mode
+      : null;
+  const target = typeof params.target === "string" ? params.target : "";
+  if (!mode || !target) return null;
+  return { mode, target };
+}
 
 export function makeNexusContextPane(ui: NexusUi) {
-  return function NexusContextPane(_props: SurfaceRenderProps) {
+  return function NexusContextPane(props: SurfaceRenderProps) {
     const snapshot = useNexusSnapshot(ui.store);
+    const SideChat = useMemo(() => makeSideChat(ui), [ui]);
+    const selected = selectedChat(props.params);
     useEffect(() => {
       if (!snapshot.status) void ui.store.refresh();
     }, [snapshot.status]);
+
+    if (selected) {
+      return (
+        <SideChat
+          {...props}
+          params={{ ...props.params, mode: selected.mode, target: selected.target }}
+        />
+      );
+    }
 
     const visibleThreads = snapshot.threads.filter(
       (thread) => !ui.archivedThreadNames().has(thread.name),
@@ -50,7 +75,9 @@ export function makeNexusContextPane(ui: NexusUi) {
                   type="button"
                   className="nx-chat-choice"
                   aria-label={`Open thread #${thread.name}`}
-                  onClick={() => ui.openSideChat("thread", thread.name)}
+                  onClick={() =>
+                    props.updateParams({ mode: "thread", target: thread.name })
+                  }
                 >
                   <span className="nx-chat-choice-glyph" aria-hidden="true">#</span>
                   <span className="nx-chat-choice-main">
@@ -79,7 +106,9 @@ export function makeNexusContextPane(ui: NexusUi) {
                   type="button"
                   className="nx-chat-choice nx-chat-choice-agent"
                   aria-label={`Open agent ${member.name}`}
-                  onClick={() => ui.openSideChat("session", member.name)}
+                  onClick={() =>
+                    props.updateParams({ mode: "session", target: member.name })
+                  }
                 >
                   <span className="nx-chat-choice-avatar" aria-hidden="true">
                     <Identicon name={avatarForMember(member, snapshot.avatars).seed} />

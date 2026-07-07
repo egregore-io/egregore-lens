@@ -1,0 +1,151 @@
+export type DurableMetadata = Readonly<Record<string, unknown>>;
+
+export type ContextRef = Readonly<{
+  kind: string;
+  id: string;
+  label?: string;
+  role?: string;
+  metadata?: DurableMetadata;
+}>;
+
+export type ContextScopeBinding =
+  | Readonly<{
+      mode: "fixed";
+      target: ContextRef;
+    }>
+  | Readonly<{
+      mode: "scope";
+      scope: ContextRef;
+      accepts?: readonly string[];
+    }>;
+
+export type ContextScopeSnapshot = Readonly<{
+  sourceSurfaceId?: string;
+  activeMainSurface?: Readonly<{
+    surfaceId: string;
+    contextScopeBinding?: ContextScopeBinding;
+    sessionRef?: ContextRef;
+  }>;
+}>;
+
+export type ContextScopeOpenSpec =
+  | Readonly<{ source: "none" }>
+  | Readonly<{ source: "active" }>
+  | Readonly<{ source: "static"; value: ContextScopeBinding }>;
+
+export function contextRefEquals(a: ContextRef, b: ContextRef): boolean {
+  return a.kind === b.kind && a.id === b.id;
+}
+
+export function isContextRef(value: unknown): value is ContextRef {
+  if (!isDurableJsonValue(value) || !isPlainRecord(value)) return false;
+  const keys = Object.keys(value);
+  if (keys.some((key) => !["kind", "id", "label", "role", "metadata"].includes(key))) {
+    return false;
+  }
+  return (
+    isNonEmptyString(value.kind) &&
+    isNonEmptyString(value.id) &&
+    optionalString(value.label) &&
+    optionalString(value.role) &&
+    (value.metadata === undefined || isPlainRecord(value.metadata))
+  );
+}
+
+export function isContextScopeBinding(
+  value: unknown,
+): value is ContextScopeBinding {
+  if (!isDurableJsonValue(value) || !isPlainRecord(value)) return false;
+  if (value.mode === "fixed") {
+    return (
+      keysAre(value, ["mode", "target"]) &&
+      isContextRef(value.target)
+    );
+  }
+  if (value.mode === "scope") {
+    return (
+      keysAre(value, ["mode", "scope", "accepts"]) &&
+      isContextRef(value.scope) &&
+      (value.accepts === undefined ||
+        (Array.isArray(value.accepts) &&
+          value.accepts.every(isNonEmptyString)))
+    );
+  }
+  return false;
+}
+
+export function resolveContextScopeBinding(
+  binding: ContextScopeBinding | undefined,
+  snapshot: ContextScopeSnapshot,
+): ContextRef | null {
+  if (!binding) return null;
+  if (binding.mode === "fixed") return binding.target;
+
+  const main = snapshot.activeMainSurface;
+  if (!main?.contextScopeBinding || !main.sessionRef) return null;
+  if (main.contextScopeBinding.mode !== "scope") return null;
+  if (!contextRefEquals(main.contextScopeBinding.scope, binding.scope)) return null;
+  if (binding.accepts && !binding.accepts.includes(main.sessionRef.kind)) {
+    return null;
+  }
+  return main.sessionRef;
+}
+
+function keysAre(value: Record<string, unknown>, allowed: readonly string[]): boolean {
+  return Object.keys(value).every((key) => allowed.includes(key));
+}
+
+function optionalString(value: unknown): boolean {
+  return value === undefined || typeof value === "string";
+}
+
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === "string" && value.trim().length > 0;
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  return Object.getPrototypeOf(value) === Object.prototype;
+}
+
+function isDurableJsonValue(value: unknown, seen = new Set<object>()): boolean {
+  if (
+    value === null ||
+    typeof value === "string" ||
+    typeof value === "boolean"
+  ) {
+    return true;
+  }
+  if (typeof value === "number") return Number.isFinite(value);
+  if (typeof value !== "object") return false;
+  if (seen.has(value)) return false;
+  if (Object.getPrototypeOf(value) !== Object.prototype && !Array.isArray(value)) {
+    return false;
+  }
+
+  seen.add(value);
+  if (Array.isArray(value)) {
+    if (!hasOnlyDenseArrayProperties(value)) return false;
+    return value.every((entry) => isDurableJsonValue(entry, seen));
+  }
+
+  for (const key of Reflect.ownKeys(value)) {
+    if (typeof key !== "string") return false;
+    const descriptor = Object.getOwnPropertyDescriptor(value, key);
+    if (!descriptor?.enumerable || !("value" in descriptor)) return false;
+    if (!isDurableJsonValue(descriptor.value, seen)) return false;
+  }
+  return true;
+}
+
+function hasOnlyDenseArrayProperties(value: readonly unknown[]): boolean {
+  const descriptors = Object.getOwnPropertyDescriptors(value);
+  for (const [key, descriptor] of Object.entries(descriptors)) {
+    if (key === "length") continue;
+    if (!descriptor.enumerable || !("value" in descriptor)) return false;
+    const index = Number(key);
+    if (!Number.isInteger(index) || index < 0 || index >= value.length) return false;
+    if (String(index) !== key) return false;
+  }
+  return true;
+}

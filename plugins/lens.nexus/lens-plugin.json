@@ -79,6 +79,24 @@
         ]
       }
     ],
+    "panePicker": [
+      {
+        "id": "nexus-context",
+        "surfaceId": "nexus-context",
+        "title": "Nexus (from here)",
+        "description": "Open a Nexus pane bound to this pane's context",
+        "icon": "MessageSquarePlus",
+        "defaultRegion": "right",
+        "requiresContext": {
+          "subjectKinds": [
+            "lens.plugins.nexus.thread",
+            "lens.plugins.nexus.dm",
+            "lens.plugins.nexus.agent"
+          ]
+        },
+        "paneContext": { "source": "active" }
+      }
+    ],
     "rail": [
       {
         "id": "nexus-section",

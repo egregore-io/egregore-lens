@@ -14,6 +14,11 @@ import {
 } from "@/ui/workbench/contracts/scaffoldAssociations";
 import { type WorkbenchPane } from "@/ui/workbench/protocol";
 import {
+  resolveContextScopeBinding,
+  type ContextScopeBinding,
+  type ContextScopeSnapshot,
+} from "@/ui/workbench/protocol/contextScopeBinding";
+import {
   useScaffoldStateStore,
   type ScaffoldStateRecord,
 } from "./scaffoldStateStore";
@@ -161,6 +166,35 @@ function normalizeScaffoldPortInput(input: ScaffoldPortInput): {
       ? { preferredScaffoldKey: input.preferredScaffoldKey }
       : {}),
   };
+}
+
+/**
+ * Resolve the session ids a scaffold surface should read, from explicit
+ * associations first, then its C17 ContextScopeBinding — and NEVER from an
+ * ambient/global current session. A carried binding that resolves to no
+ * egregore session yields [] (neutral/empty), which is what keeps a scoped
+ * pane from silently mirroring whatever session happens to be active.
+ */
+export function resolveScaffoldContextSessionIds({
+  associations,
+  contextScopeBinding,
+  contextScopeSnapshot,
+}: {
+  associations: readonly ResolvedScaffoldAssociation[];
+  contextScopeBinding?: ContextScopeBinding;
+  contextScopeSnapshot?: ContextScopeSnapshot;
+}): string[] {
+  if (associations.length > 0) {
+    return [...new Set(associations.map((association) => association.sessionId))];
+  }
+  const resolvedContextRef = resolveContextScopeBinding(
+    contextScopeBinding,
+    contextScopeSnapshot ?? {},
+  );
+  if (resolvedContextRef?.kind === "egregore.session") {
+    return [resolvedContextRef.id];
+  }
+  return [];
 }
 
 export function resolveScaffoldInvocationTarget({

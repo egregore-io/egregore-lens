@@ -1,3 +1,14 @@
+import type {
+  PaneContextBinding,
+  PaneContextOpenSpec,
+  PaneContextRequirement,
+  PaneContextSnapshot,
+} from "@/ui/workbench/protocol/paneContextBinding";
+import {
+  materializePaneContext,
+  matchesPaneContextRequirement,
+} from "@/ui/workbench/protocol/paneContextBinding";
+
 export type SettingsContribution = Readonly<{
   id: string;
   owner: "core" | `plugin:${string}`;
@@ -8,6 +19,11 @@ export type SettingsContribution = Readonly<{
   route: SettingsRoute;
   rail: SettingsRailEntry;
   dataBoundary: SettingsDataBoundary;
+  /** C16: gate this settings entry on the active pane context. Route stays
+   * authoritative (SettingsRoute) — context only qualifies availability. */
+  requiresContext?: PaneContextRequirement;
+  /** C16: how to materialize context for ANNOTATION only. Never route. */
+  paneContext?: PaneContextOpenSpec;
   render: SettingsRenderRef;
 }>;
 
@@ -70,6 +86,32 @@ export function getSettingsContributionById(
   id: string,
 ): SettingsContribution | null {
   return contributions.get(id) ?? null;
+}
+
+/** C16: is this settings entry available given the captured active-context
+ * snapshot? Generic exact-match; no ambient globals. Availability only —
+ * route selection is unaffected. */
+export function isSettingsContributionEligible(
+  contribution: SettingsContribution,
+  snapshot: PaneContextSnapshot,
+): boolean {
+  return contribution.requiresContext === undefined
+    ? true
+    : matchesPaneContextRequirement(snapshot, contribution.requiresContext);
+}
+
+/** C16: materialize the descriptive pane context a settings page is ABOUT, for
+ * annotation/display. This never selects or overrides `SettingsContribution.route`
+ * — route authority stays on the contribution (§2.5:265). */
+export function settingsPaneContext(
+  contribution: SettingsContribution,
+  snapshot: PaneContextSnapshot,
+): PaneContextBinding | undefined {
+  return materializePaneContext({
+    activeContextSnapshot: snapshot,
+    requiresContext: contribution.requiresContext,
+    paneContext: contribution.paneContext,
+  });
 }
 
 export function clearSettingsContributionsForTest(): void {

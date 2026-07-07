@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   isPaneContextBinding,
   isPaneContextRef,
+  matchesPaneContextRequirement,
   paneContextRefEquals,
   type PaneContextBinding,
 } from "./paneContextBinding";
@@ -41,5 +42,38 @@ describe("paneContextBinding: ref equality is kind+id only (contract §150)", ()
   });
   it("unequal when id differs", () => {
     expect(paneContextRefEquals({ kind: "x", id: "1" }, { kind: "x", id: "2" })).toBe(false);
+  });
+});
+
+describe("matchesPaneContextRequirement (§2.4, generic exact-match only)", () => {
+  const snap = {
+    sourcePaneId: "p1",
+    paneContextBinding: {
+      subject: { kind: "lens.plugins.nexus.thread", id: "egregore-lens" },
+      scope: { kind: "lens.profile", id: "default" },
+      purpose: "lens.auxiliary",
+      refs: [{ kind: "lens.plugins.nexus.agent", id: "hugo" }],
+    },
+  } as const;
+
+  it("subjectKinds matches subject.kind", () => {
+    expect(matchesPaneContextRequirement(snap, { subjectKinds: ["lens.plugins.nexus.thread"] })).toBe(true);
+    expect(matchesPaneContextRequirement(snap, { subjectKinds: ["lens.other"] })).toBe(false);
+  });
+  it("scopeKinds matches scope.kind", () => {
+    expect(matchesPaneContextRequirement(snap, { scopeKinds: ["lens.profile"] })).toBe(true);
+  });
+  it("purposes matches purpose", () => {
+    expect(matchesPaneContextRequirement(snap, { purposes: ["lens.auxiliary"] })).toBe(true);
+    expect(matchesPaneContextRequirement(snap, { purposes: ["lens.settings"] })).toBe(false);
+  });
+  it("refKinds matches any of subject/scope/origin/refs kinds", () => {
+    expect(matchesPaneContextRequirement(snap, { refKinds: ["lens.plugins.nexus.agent"] })).toBe(true);
+    expect(matchesPaneContextRequirement(snap, { refKinds: ["lens.profile"] })).toBe(true);
+  });
+  it("empty requirement matches any present context; missing context never matches a constraint", () => {
+    expect(matchesPaneContextRequirement(snap, {})).toBe(true);
+    expect(matchesPaneContextRequirement({ sourcePaneId: "p2" }, { subjectKinds: ["x"] })).toBe(false);
+    expect(matchesPaneContextRequirement({ sourcePaneId: "p2" }, {})).toBe(true);
   });
 });

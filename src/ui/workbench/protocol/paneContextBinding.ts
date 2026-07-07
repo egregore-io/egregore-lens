@@ -130,3 +130,34 @@ export function isPaneContextBinding(value: unknown): value is PaneContextBindin
 export function paneContextRefEquals(a: PaneContextRef, b: PaneContextRef): boolean {
   return a.kind === b.kind && a.id === b.id;
 }
+
+/** Generic exact-match of a requirement against a snapshot's context. Empty
+ * requirement fields impose no constraint. A missing binding fails any present
+ * constraint. Core never branches on plugin-specific kind values (I8). */
+export function matchesPaneContextRequirement(
+  snapshot: PaneContextSnapshot,
+  requirement: PaneContextRequirement,
+): boolean {
+  const binding = snapshot.paneContextBinding;
+  const has = (kinds: readonly string[] | undefined, actual: string | undefined): boolean =>
+    kinds === undefined || (actual !== undefined && kinds.includes(actual));
+
+  if (!has(requirement.subjectKinds, binding?.subject.kind)) return false;
+  if (!has(requirement.scopeKinds, binding?.scope?.kind)) return false;
+  if (!has(requirement.purposes, binding?.purpose)) return false;
+
+  if (requirement.refKinds !== undefined) {
+    const refKinds = new Set<string>();
+    if (binding) {
+      refKinds.add(binding.subject.kind);
+      if (binding.scope) refKinds.add(binding.scope.kind);
+      if (binding.origin) {
+        refKinds.add(binding.origin.source.kind);
+        binding.origin.via?.forEach((r) => refKinds.add(r.kind));
+      }
+      binding.refs?.forEach((r) => refKinds.add(r.kind));
+    }
+    if (!requirement.refKinds.some((k) => refKinds.has(k))) return false;
+  }
+  return true;
+}

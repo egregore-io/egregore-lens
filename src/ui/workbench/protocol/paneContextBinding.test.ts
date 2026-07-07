@@ -321,3 +321,18 @@ describe("I12 semantic denylist (fixture-driven review aid)", () => {
     expect(TRANSIENT_SMELL_FIXTURES.length).toBeGreaterThan(0);
   });
 });
+
+describe("I10 / rule 8: core is opaque to plugin-specific kinds", () => {
+  it("materialization + matching behave identically for two arbitrary plugin kinds", () => {
+    const mk = (kind: string) => ({ sourcePaneId: "p", paneContextBinding: { subject: { kind, id: "x" } } });
+    const req = { subjectKinds: ["lens.plugins.A.thing"] };
+    // Same shape, different plugin namespace → matching depends only on the
+    // declared requirement, never on a hard-coded core branch for the kind.
+    expect(matchesPaneContextRequirement(mk("lens.plugins.A.thing"), req)).toBe(true);
+    expect(matchesPaneContextRequirement(mk("lens.plugins.B.thing"), req)).toBe(false);
+    // materialize spreads whatever kind it is given — no per-kind branch.
+    expect(
+      materializePaneContext({ activeContextSnapshot: mk("lens.plugins.B.thing"), paneContext: { source: "active" } })?.subject.kind,
+    ).toBe("lens.plugins.B.thing");
+  });
+});

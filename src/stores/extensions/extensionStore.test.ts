@@ -253,3 +253,22 @@ describe("buildExtensionSurfaceOpenInput — exclusive surfaces", () => {
     expect(input?.placement).toBe("split");
   });
 });
+
+it("buildExtensionSurfaceOpenInputs threads paneContextBinding onto the owner input (C16 nexus-ctx)", () => {
+  const ext = registerBundledExtension(
+    { id: "lens.ctxsrc", name: "Ctx", description: "", status: "installed", Icon: () => null },
+    (host) => {
+      host.surfaces.register({ id: "main-conv", label: "Conv", description: "", preferredChrome: "main", preferredSlot: "main", headerInset: "offset", Render: () => null });
+    },
+    { source: "manifest" },
+  );
+  registered.push(ext);
+  const ctx = { subject: { kind: "lens.plugins.nexus.thread", id: "t1" } };
+  const inputs = buildExtensionSurfaceOpenInputs({
+    extensionId: "lens.ctxsrc",
+    surfaceId: "main-conv",
+    params: {},
+    paneContextBinding: ctx,
+  });
+  expect(inputs[0]!.paneContextBinding).toEqual(ctx);
+});

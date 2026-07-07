@@ -85,7 +85,12 @@ export type PluginNavSurfacePlacement = Readonly<{
 }>;
 
 export interface PluginNav {
-  openSurface(id: string, params?: Params, placement?: PluginNavSurfacePlacement): void;
+  openSurface(
+    id: string,
+    params?: Params,
+    placement?: PluginNavSurfacePlacement,
+    paneContextBinding?: PaneContextBinding,
+  ): void;
 }
 
 /** Per-plane bind APIs. The id MUST be manifest-declared; binding an undeclared

@@ -81,6 +81,7 @@ export interface PluginContext {
         chatBinding?: ChatPaneBinding;
         placement?: "tab" | "split";
       },
+      paneContextBinding?: PaneContextBinding,
     ): void;
   };
   backend: { invoke<T>(verb: string, args?: object): Promise<T> };

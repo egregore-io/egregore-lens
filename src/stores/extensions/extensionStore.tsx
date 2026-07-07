@@ -12,6 +12,7 @@ import type {
   WorkbenchPane,
 } from "@/ui/workbench/protocol";
 import { chatPaneBindingSurfaceId } from "@/ui/workbench/protocol";
+import type { PaneContextBinding } from "@/ui/workbench/protocol/paneContextBinding";
 import { useWindowPort } from "@/stores/workbench/windows";
 import { useLayoutPort } from "@/stores/workbench/layout";
 import type { NavProvenance } from "@/ui/workbench/contracts/conformanceGate";
@@ -67,6 +68,9 @@ export type ExtensionSurfaceOpenInputArgs = {
   placement?: SurfaceOpenInput["placement"];
   title?: string;
   regionAffinity?: RegionId;
+  /** C16 descriptive pane context, threaded onto the OWNER open input only
+   * (companions never receive it unless a later contract says so). */
+  paneContextBinding?: PaneContextBinding;
 };
 
 export type ExtensionSurfaceOpenInputsArgs = Omit<
@@ -100,6 +104,7 @@ export function buildExtensionSurfaceOpenInput(
     placement,
     title,
     regionAffinity,
+    paneContextBinding,
   } = args;
   const match = getExtensionSurface(extensionId, surfaceId);
   if (!match) return null;
@@ -139,6 +144,7 @@ export function buildExtensionSurfaceOpenInput(
       : {}),
     // Exclusive extension surfaces close themselves on exit.
     ...(chatBinding !== undefined ? { chatBinding } : {}),
+    ...(paneContextBinding !== undefined ? { paneContextBinding } : {}),
     ...(isExclusive
       ? { exit: { kind: "close-surface" as const, surfaceId: resolvedPaneId } }
       : {}),

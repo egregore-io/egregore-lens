@@ -25,6 +25,7 @@ import {
 } from "@/stores/extensions/extensionHost";
 import { useNavigation } from "@/stores/workbench/navigation/NavigationProvider";
 import { useLayoutPort } from "@/stores/workbench/layout";
+import type { PaneContextBinding } from "@/ui/workbench/protocol/paneContextBinding";
 import {
   buildExtensionSurfaceOpenInputs,
   getExtensionSurface,
@@ -169,6 +170,7 @@ type OpenPluginSurface = (
   surfaceId: string,
   params: Params,
   placement?: PluginNavSurfacePlacement,
+  paneContextBinding?: PaneContextBinding,
 ) => void;
 
 const PLUGIN_NAV_OPEN_SURFACE_EVENT = "lens:plugin-nav-open-surface";
@@ -179,6 +181,7 @@ type PluginNavOpenSurfaceEventDetail = {
   params?: Params;
   placement?: PluginNavSurfacePlacement;
   surfaceId: string;
+  paneContextBinding?: PaneContextBinding;
 };
 
 function pluginNavOpenSurfaceEventDetail(
@@ -196,11 +199,16 @@ function pluginNavOpenSurfaceEventDetail(
     detail.placement && typeof detail.placement === "object"
       ? (detail.placement as PluginNavSurfacePlacement)
       : undefined;
+  const paneContextBinding =
+    detail.paneContextBinding && typeof detail.paneContextBinding === "object"
+      ? (detail.paneContextBinding as PaneContextBinding)
+      : undefined;
   return {
     extensionId: detail.extensionId,
     surfaceId: detail.surfaceId,
     ...(params ? { params } : {}),
     ...(placement ? { placement } : {}),
+    ...(paneContextBinding ? { paneContextBinding } : {}),
     handled: detail.handled === true,
   };
 }
@@ -231,7 +239,7 @@ export function PluginNavBridge() {
   const navigation = useNavigation();
   const layout = useLayoutPort();
   useEffect(() => {
-    const open: OpenPluginSurface = (extensionId, surfaceId, params, placement) => {
+    const open: OpenPluginSurface = (extensionId, surfaceId, params, placement, paneContextBinding) => {
       const title = primitiveTitle(placement?.title);
       // Only MAIN-slot surfaces are navigation: the nav stack models the main
       // view, so recording a side-slot surface (e.g. a right-rail inspector)
@@ -249,6 +257,7 @@ export function PluginNavBridge() {
             : {}),
           ...(placement?.placement ? { placement: placement.placement } : {}),
           ...(title ? { title } : {}),
+          ...(paneContextBinding ? { paneContextBinding } : {}),
         });
         const openedId = inputs.length ? layout.openSurface(inputs[0]!) : null;
         for (const input of inputs.slice(1)) layout.openSurface(input);
@@ -261,6 +270,7 @@ export function PluginNavBridge() {
         extensionSurfaceId: surfaceId,
         params: primitiveNavParams(params),
         ...(title ? { title } : {}),
+        ...(paneContextBinding ? { paneContextBinding } : {}),
       });
     };
     const onOpenSurface = (event: Event) => {
@@ -273,6 +283,7 @@ export function PluginNavBridge() {
         detail.surfaceId,
         detail.params ?? {},
         detail.placement,
+        detail.paneContextBinding,
       );
     };
     window.addEventListener(PLUGIN_NAV_OPEN_SURFACE_EVENT, onOpenSurface);
@@ -428,12 +439,13 @@ function buildCtx(manifest: PluginManifest, binds: Binds): PluginContext {
       },
     },
     nav: {
-      openSurface: (id, params, placement) => {
+      openSurface: (id, params, placement, paneContextBinding) => {
         const handled = dispatchPluginNavOpenSurface({
           extensionId: manifest.id,
           surfaceId: id,
           params: (params ?? {}) as Record<string, unknown>,
           placement,
+          ...(paneContextBinding ? { paneContextBinding } : {}),
         });
         if (!handled) {
           surfaceUserActionError(

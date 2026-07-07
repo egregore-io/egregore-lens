@@ -75,7 +75,48 @@ describe("NewPanePicker", () => {
   });
 });
 
-function renderProps(): PaneContributionRenderProps {
+describe("NewPanePicker context (C16 T9)", () => {
+  beforeEach(() => {
+    clearPanePickerContributionsForTest();
+    resetNativePanePickerContributionsForTest();
+    convertSurface.mockReset();
+  });
+  afterEach(cleanup);
+
+  const threadCtx = { subject: { kind: "lens.thread", id: "t1" } };
+
+  it("hides a context-requiring contribution when the pane snapshot lacks matching context", () => {
+    registerPanePickerContribution({
+      id: "test.ctx",
+      owner: "core",
+      title: "Contextual",
+      requiresContext: { subjectKinds: ["lens.thread"] },
+      open: { surfaceId: "chat" },
+    });
+    render(<NewPanePicker {...renderProps()} />); // pane has NO paneContextBinding
+    expect(screen.queryByRole("button", { name: /contextual/i })).toBeNull();
+  });
+
+  it("shows the contribution and materializes context from the captured pane snapshot on select", () => {
+    registerPanePickerContribution({
+      id: "test.ctx",
+      owner: "core",
+      title: "Contextual",
+      requiresContext: { subjectKinds: ["lens.thread"] },
+      open: { surfaceId: "chat", paneContext: { source: "active" } },
+    });
+    render(<NewPanePicker {...renderProps({ paneContextBinding: threadCtx })} />);
+    fireEvent.click(screen.getByRole("button", { name: /contextual/i }));
+    expect(convertSurface).toHaveBeenCalledWith(
+      "surface-picker",
+      expect.objectContaining({ paneContextBinding: threadCtx }),
+    );
+  });
+});
+
+function renderProps(
+  paneOver: Partial<PaneContributionRenderProps["pane"]> = {},
+): PaneContributionRenderProps {
   return {
     paneId: "new_pane",
     slot: "right",
@@ -87,6 +128,7 @@ function renderProps(): PaneContributionRenderProps {
       active: true,
       surfaceId: "surface-picker",
       title: "New pane",
+      ...paneOver,
     },
   };
 }

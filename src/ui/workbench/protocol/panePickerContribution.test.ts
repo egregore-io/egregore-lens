@@ -2,10 +2,12 @@ import { beforeEach, describe, expect, it } from "vitest";
 import type { ChatPaneBinding } from "./chatPaneBinding";
 import {
   clearPanePickerContributionsForTest,
+  isPanePickerEligible,
   listPanePickerContributions,
   panePickerOpenInput,
   registerPanePickerContribution,
 } from "./panePickerContribution";
+import type { PaneContextSnapshot } from "./paneContextBinding";
 
 describe("pane picker contributions", () => {
   beforeEach(() => clearPanePickerContributionsForTest());
@@ -123,5 +125,51 @@ describe("pane picker contributions", () => {
         },
       }),
     ).toThrow(/chatBinding/i);
+  });
+});
+
+describe("pane picker context (C16 T9)", () => {
+  beforeEach(() => clearPanePickerContributionsForTest());
+
+  const snapWith: PaneContextSnapshot = {
+    sourcePaneId: "pane-1",
+    paneContextBinding: { subject: { kind: "lens.thread", id: "t1" } },
+  };
+  const snapNone: PaneContextSnapshot = { sourcePaneId: "pane-2" };
+
+  it("isPanePickerEligible: true when no requiresContext; matches/absent context", () => {
+    const c = registerPanePickerContribution({ id: "core.x", owner: "core", title: "X", open: { surfaceId: "explorer" } });
+    expect(isPanePickerEligible(c, snapNone)).toBe(true);
+    expect(isPanePickerEligible(c, snapWith)).toBe(true);
+  });
+
+  it("isPanePickerEligible: honours requiresContext against the snapshot", () => {
+    const c = registerPanePickerContribution({
+      id: "core.threaded",
+      owner: "core",
+      title: "Threaded",
+      requiresContext: { subjectKinds: ["lens.thread"] },
+      open: { surfaceId: "chat" },
+    });
+    expect(isPanePickerEligible(c, snapWith)).toBe(true);
+    expect(isPanePickerEligible(c, snapNone)).toBe(false);
+  });
+
+  it("panePickerOpenInput materializes {source:active} from the snapshot into the open input", () => {
+    const c = registerPanePickerContribution({
+      id: "core.threaded2",
+      owner: "core",
+      title: "Threaded2",
+      requiresContext: { subjectKinds: ["lens.thread"] },
+      open: { surfaceId: "chat", paneContext: { source: "active" } },
+    });
+    const input = panePickerOpenInput(c, snapWith);
+    expect(input.paneContextBinding).toEqual({ subject: { kind: "lens.thread", id: "t1" } });
+  });
+
+  it("panePickerOpenInput adds no paneContextBinding when there is no snapshot/requiresContext/paneContext", () => {
+    const c = registerPanePickerContribution({ id: "core.plain", owner: "core", title: "Plain", open: { surfaceId: "explorer" } });
+    expect("paneContextBinding" in panePickerOpenInput(c)).toBe(false);
+    expect("paneContextBinding" in panePickerOpenInput(c, snapWith)).toBe(false);
   });
 });

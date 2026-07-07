@@ -1,6 +1,15 @@
 import type { ChatPaneBinding } from "./chatPaneBinding";
 import { isChatPaneBinding } from "./chatPaneBinding";
 import type { RegionId, SurfaceKind, SurfaceOpenInput } from "./tiling";
+import type {
+  PaneContextOpenSpec,
+  PaneContextRequirement,
+  PaneContextSnapshot,
+} from "./paneContextBinding";
+import {
+  materializePaneContext,
+  matchesPaneContextRequirement,
+} from "./paneContextBinding";
 
 export type PanePickerContribution = Readonly<{
   id: string;
@@ -10,6 +19,8 @@ export type PanePickerContribution = Readonly<{
   icon?: string;
   category?: string;
   capabilities?: readonly string[];
+  /** C16: gate this entry on the active pane context (generic exact-match). */
+  requiresContext?: PaneContextRequirement;
   open: PanePickerOpenSpec;
 }>;
 
@@ -19,7 +30,20 @@ export type PanePickerOpenSpec = Readonly<{
   defaultPlacement?: "tab" | "split";
   params?: Readonly<Record<string, unknown>>;
   chatBinding?: ChatPaneBinding;
+  /** C16: how to materialize pane context into the resulting open input. */
+  paneContext?: PaneContextOpenSpec;
 }>;
+
+/** C16: is this contribution selectable given the captured active-context
+ * snapshot? Generic exact-match only; no ambient globals. */
+export function isPanePickerEligible(
+  contribution: PanePickerContribution,
+  snapshot: PaneContextSnapshot,
+): boolean {
+  return contribution.requiresContext === undefined
+    ? true
+    : matchesPaneContextRequirement(snapshot, contribution.requiresContext);
+}
 
 const contributions = new Map<string, PanePickerContribution>();
 
@@ -54,10 +78,20 @@ export function unregisterPanePickerContributionsByOwner(
 
 export function panePickerOpenInput(
   contribution: PanePickerContribution,
+  snapshot?: PaneContextSnapshot,
 ): SurfaceOpenInput {
   validatePanePickerContribution(contribution);
   const pluginId = pluginOwnerId(contribution.owner);
   const regionAffinity = tiledRegion(contribution.open.defaultRegion);
+  // C16: materialize pane context from the SAME snapshot used for eligibility.
+  // No snapshot ⇒ no context (callers without an active pane add none).
+  const paneContextBinding = snapshot
+    ? materializePaneContext({
+        activeContextSnapshot: snapshot,
+        requiresContext: contribution.requiresContext,
+        paneContext: contribution.open.paneContext,
+      })
+    : undefined;
   return {
     kind: pluginId ? "extension" : (contribution.open.surfaceId as SurfaceKind),
     title: contribution.title,
@@ -75,6 +109,7 @@ export function panePickerOpenInput(
     ...(contribution.open.chatBinding
       ? { chatBinding: contribution.open.chatBinding }
       : {}),
+    ...(paneContextBinding ? { paneContextBinding } : {}),
   };
 }
 

@@ -11,9 +11,11 @@ import type {
   SurfaceKind,
 } from "@/ui/workbench/protocol";
 import {
+  isPanePickerEligible,
   listPanePickerContributions,
   panePickerOpenInput,
 } from "@/ui/workbench/protocol/panePickerContribution";
+import type { PaneContextSnapshot } from "@/ui/workbench/protocol/paneContextBinding";
 import { useLayoutPort } from "@/stores/workbench/layout";
 import "./new-pane-picker.css";
 
@@ -38,7 +40,19 @@ const ICONS: Record<string, ComponentType<SVGProps<SVGSVGElement>>> = {
 
 export function NewPanePicker(props: PaneContributionRenderProps) {
   const layout = useLayoutPort();
-  const options = listPanePickerContributions();
+  // Capture the active-context snapshot ONCE from the picker's own pane (the
+  // frozen render input). We never re-read focus/active-pane globals after this
+  // — eligibility and materialization both use this same snapshot (C16 §2.5).
+  const sourcePaneId = props.pane.surfaceId ?? props.pane.id;
+  const snapshot: PaneContextSnapshot = {
+    sourcePaneId,
+    ...(props.pane.paneContextBinding !== undefined
+      ? { paneContextBinding: props.pane.paneContextBinding }
+      : {}),
+  };
+  const options = listPanePickerContributions().filter((option) =>
+    isPanePickerEligible(option, snapshot),
+  );
 
   return (
     <div className="lens-new-pane u-stack u-center u-flex-1 u-min-h-0">
@@ -56,8 +70,8 @@ export function NewPanePicker(props: PaneContributionRenderProps) {
                 // props.paneId is the CONTRIBUTION id ("new_pane"); the layout
                 // needs the surface instance id carried on the pane.
                 layout.convertSurface(
-                  props.pane.surfaceId ?? props.pane.id,
-                  panePickerOpenInput(option),
+                  sourcePaneId,
+                  panePickerOpenInput(option, snapshot),
                 )
               }
             >

@@ -684,8 +684,8 @@ function makeLazySurface(
           ? { paneContextBinding: props.pane.paneContextBinding }
           : {})}
         active={Boolean(props.pane.active)}
-        updateParams={(next) =>
-          props.updateParams(next as Record<string, unknown>)
+        updateParams={(next, options) =>
+          props.updateParams(next as Record<string, unknown>, options)
         }
       />
     );

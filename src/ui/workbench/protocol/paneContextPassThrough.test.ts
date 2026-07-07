@@ -9,6 +9,7 @@ import {
   splitSurface,
   floatSurface,
   dockFloatingSurface,
+  updateSurfaceParams,
 } from "./layoutReducer";
 
 const ctx = { subject: { kind: "lens.thread", id: "t1" } };
@@ -61,5 +62,30 @@ describe("pane context survives real reducer derivation paths (I4)", () => {
     const overlayId = floated.floating[0].id;
     const docked = dockFloatingSurface(floated, overlayId, "right", ids);
     expect(docked.surfaces[src.surfaceId].paneContextBinding).toEqual(ctx);
+  });
+});
+
+describe("surface title updates travel with surface params", () => {
+  it("updateSurfaceParams can rename a mounted surface without reopening it", () => {
+    const ids = createIdFactory();
+    const layout = restoreRegion(createDefaultLayout(ids), "right", ids);
+    const opened = openSurface(
+      layout,
+      { kind: "context", regionAffinity: "right", title: "Nexus" },
+      ids,
+    );
+
+    const updated = updateSurfaceParams(
+      opened.state,
+      opened.surfaceId,
+      { mode: "thread", target: "egregore-lens" },
+      { title: "# egregore-lens" },
+    );
+
+    expect(updated.surfaces[opened.surfaceId].params).toMatchObject({
+      mode: "thread",
+      target: "egregore-lens",
+    });
+    expect(updated.surfaces[opened.surfaceId].title).toBe("# egregore-lens");
   });
 });

@@ -16,6 +16,7 @@ import type {
   WorkbenchPane,
   WorkbenchSlotId,
 } from "./panes";
+import type { SurfaceUpdateOptions } from "./tiling";
 
 export type PaneContributionIcon = ComponentType<SVGProps<SVGSVGElement>>;
 
@@ -40,7 +41,11 @@ export interface PaneContributionRenderProps {
   pane: WorkbenchPane;
   paneId: string;
   slot: WorkbenchSlotId;
-  updatePaneParams?: (paneId: string, params: Record<string, unknown>) => void;
+  updatePaneParams?: (
+    paneId: string,
+    params: Record<string, unknown>,
+    options?: SurfaceUpdateOptions,
+  ) => void;
 }
 
 export type PaneContributionHeaderProps = PaneContributionRenderProps;

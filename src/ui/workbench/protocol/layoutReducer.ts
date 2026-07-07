@@ -9,6 +9,7 @@ import {
   type SurfaceInstance,
   type SurfaceKind,
   type SurfaceOpenInput,
+  type SurfaceUpdateOptions,
   type TileDirection,
   type TileLeaf,
   type TileNode,
@@ -846,6 +847,7 @@ export function updateSurfaceParams(
   state: WorkbenchLayoutState,
   surfaceId: string,
   params: Record<string, unknown>,
+  options: SurfaceUpdateOptions = {},
 ): WorkbenchLayoutState {
   const surface = state.surfaces[surfaceId];
   if (!surface) return state;
@@ -853,7 +855,11 @@ export function updateSurfaceParams(
     ...state,
     surfaces: {
       ...state.surfaces,
-      [surfaceId]: { ...surface, params: { ...surface.params, ...params } },
+      [surfaceId]: {
+        ...surface,
+        ...(options.title !== undefined ? { title: options.title } : {}),
+        params: { ...surface.params, ...params },
+      },
     },
   };
 }

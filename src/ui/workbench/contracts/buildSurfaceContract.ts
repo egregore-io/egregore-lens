@@ -24,6 +24,7 @@ import type {
   SurfaceInstance,
   SurfaceKind,
   SurfaceOpenInput,
+  SurfaceUpdateOptions,
   TileDirection,
   WorkbenchLayoutState,
 } from "../protocol/tiling";
@@ -33,7 +34,11 @@ export type SurfaceFrameKind = SurfaceContract["chrome"]["frame"];
 
 export type SurfaceContractLayoutActions = {
   openSurface?(input: SurfaceOpenInput): string;
-  updateSurfaceParams?(surfaceId: string, params: PaneParams): void;
+  updateSurfaceParams?(
+    surfaceId: string,
+    params: PaneParams,
+    options?: SurfaceUpdateOptions,
+  ): void;
   focusSurface?(surfaceId: string): void;
   closeSurface?(surfaceId: string): void;
   splitSurface?(
@@ -356,8 +361,8 @@ function surfaceActions({
   surface: SurfaceInstance;
 }): SurfaceActions {
   return {
-    updateParams(params) {
-      layoutActions?.updateSurfaceParams?.(surface.id, params);
+    updateParams(params, options) {
+      layoutActions?.updateSurfaceParams?.(surface.id, params, options);
     },
     focus() {
       layoutActions?.focusSurface?.(surface.id);
@@ -421,8 +426,12 @@ function surfaceCapabilities({
             openSurface(input: SurfaceOpenInput) {
               return layoutActions.openSurface?.(input) ?? "";
             },
-            updateSurfaceParams(surfaceId: string, params: PaneParams) {
-              layoutActions.updateSurfaceParams?.(surfaceId, params);
+            updateSurfaceParams(
+              surfaceId: string,
+              params: PaneParams,
+              options?: SurfaceUpdateOptions,
+            ) {
+              layoutActions.updateSurfaceParams?.(surfaceId, params, options);
             },
             focusSurface(surfaceId: string) {
               layoutActions.focusSurface?.(surfaceId);

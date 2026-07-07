@@ -185,6 +185,10 @@ export type WorkbenchLayoutState = {
   maximized: MaximizedSurface | null;
 };
 
+export type SurfaceUpdateOptions = {
+  title?: string;
+};
+
 /** Placement of a new leaf relative to the source leaf inside a new split. */
 export type TilePlacement = "before" | "after";
 

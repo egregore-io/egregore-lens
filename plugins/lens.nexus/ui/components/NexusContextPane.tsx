@@ -7,7 +7,7 @@ import {
   visibleMembers,
 } from "../model";
 import type { SurfaceRenderProps } from "../plugin-api";
-import type { ConversationMode, NexusUi } from "../runtime";
+import { conversationTitle, type ConversationMode, type NexusUi } from "../runtime";
 import { avatarForMember } from "../store";
 import { HarnessBadge, Presence } from "../shared";
 import { makeSideChat } from "./Conversation";
@@ -76,7 +76,10 @@ export function makeNexusContextPane(ui: NexusUi) {
                   className="nx-chat-choice"
                   aria-label={`Open thread #${thread.name}`}
                   onClick={() =>
-                    props.updateParams({ mode: "thread", target: thread.name })
+                    props.updateParams(
+                      { mode: "thread", target: thread.name },
+                      { title: conversationTitle("thread", thread.name) },
+                    )
                   }
                 >
                   <span className="nx-chat-choice-glyph" aria-hidden="true">#</span>
@@ -107,7 +110,10 @@ export function makeNexusContextPane(ui: NexusUi) {
                   className="nx-chat-choice nx-chat-choice-agent"
                   aria-label={`Open agent ${member.name}`}
                   onClick={() =>
-                    props.updateParams({ mode: "session", target: member.name })
+                    props.updateParams(
+                      { mode: "session", target: member.name },
+                      { title: conversationTitle("session", member.name) },
+                    )
                   }
                 >
                   <span className="nx-chat-choice-avatar" aria-hidden="true">

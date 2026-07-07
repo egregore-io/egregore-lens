@@ -73,7 +73,8 @@ export function renderSurfaceViaPane(
 ): ReactNode {
   return resolvePane(
     surfaceToPane(surface, active),
-    (_paneId, params) => requestSurfaceParamsUpdate(surface.id, params),
+    (_paneId, params, options) =>
+      requestSurfaceParamsUpdate(surface.id, params, options),
     contract,
   );
 }

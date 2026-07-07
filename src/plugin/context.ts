@@ -24,6 +24,7 @@ import type {
   SessionReads,
 } from "./chat-plane";
 import type { PaneContextBinding } from "@/ui/workbench/protocol/paneContextBinding";
+import type { SurfaceUpdateOptions } from "@/ui/workbench/protocol";
 
 /** Surface params — the restorable identity keys declared in the manifest. */
 export type Params = Readonly<Record<string, unknown>>;
@@ -39,7 +40,7 @@ export interface SurfaceRenderProps {
    * consume it, never write it back; core never routes/dedupes/gates on it. */
   paneContextBinding?: PaneContextBinding;
   /** Update the surface's params (routes through canonical nav). */
-  updateParams(next: Params): void;
+  updateParams(next: Params, options?: SurfaceUpdateOptions): void;
   /**
    * Whether this surface is the active surface of its region (the active main
    * surface, for a main-slot surface). Threaded from `WorkbenchPane.active`

@@ -6,6 +6,7 @@
 import type { ComponentType } from "react";
 import type { ChatPaneBinding, ChatPlaneContract } from "@/plugin/chat-plane";
 import type { PaneContextBinding } from "@/ui/workbench/protocol/paneContextBinding";
+import type { SurfaceUpdateOptions } from "@/ui/workbench/protocol";
 import type { ExtensionHeaderControlsProps } from "@/ports/extensions/ExtensionPort";
 
 export type {
@@ -42,7 +43,7 @@ export type SurfaceRenderProps = {
   /** C16 read-only pane context, forwarded one-way from the pane (see core
    * SurfaceRenderProps). Display/annotation only; never written back. */
   paneContextBinding?: PaneContextBinding;
-  updateParams: (params: Params) => void;
+  updateParams: (params: Params, options?: SurfaceUpdateOptions) => void;
   active: boolean;
 };
 export type SurfaceRender = ComponentType<SurfaceRenderProps>;

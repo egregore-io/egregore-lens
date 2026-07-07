@@ -536,6 +536,47 @@ describe("registerManifestPlugins", () => {
     await waitFor(() => expect(screen.getByText("ctx:CTX-OK")).toBeTruthy());
   });
 
+  it("forwards plugin surface title updates through the lazy surface bind", async () => {
+    const hostUpdateParams = vi.fn();
+    const TITLE_PLUGIN: LensPlugin = {
+      activate(ctx) {
+        ctx.surfaces.bind("home", (props) => (
+          <button
+            type="button"
+            onClick={() =>
+              props.updateParams(
+                { mode: "thread", target: "egregore-lens" },
+                { title: "# egregore-lens" },
+              )
+            }
+          >
+            Select chat
+          </button>
+        ));
+        ctx.surfaces.bind("pane", () => <div>pane-content</div>);
+        ctx.rail.bind("home-section", () => <div>rail-content</div>);
+      },
+    };
+    registerManifestPlugins({
+      manifests: loadManifests(() => [
+        { folder: "lens.testnexus", raw: NEXUS_LIKE },
+      ]),
+      entries: entriesWith(TITLE_PLUGIN),
+    });
+    const registered = listRegisteredExtensions().find(
+      (extension) => extension.id === "lens.testnexus",
+    )!;
+    const Render = registered.surfaces.find((s) => s.id === "home")!.Render;
+    render(<Render {...{ ...paneProps(), updateParams: hostUpdateParams }} />);
+
+    fireEvent.click(await screen.findByText("Select chat"));
+
+    expect(hostUpdateParams).toHaveBeenCalledWith(
+      { mode: "thread", target: "egregore-lens" },
+      { title: "# egregore-lens" },
+    );
+  });
+
   it("seats manifest-declared HeaderRightControls through the lazy surface bind", async () => {
     const raw = structuredClone(NEXUS_LIKE) as Record<string, unknown>;
     const contributes = raw.contributes as {

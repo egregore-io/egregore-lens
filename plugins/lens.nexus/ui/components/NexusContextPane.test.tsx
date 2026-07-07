@@ -98,10 +98,13 @@ describe("NexusContextPane chat chooser", () => {
     fireEvent.click(screen.getByRole("button", { name: /Open thread #egregore-lens/i }));
 
     expect(openSideChat).not.toHaveBeenCalled();
-    expect(updateParams).toHaveBeenCalledWith({
-      mode: "thread",
-      target: "egregore-lens",
-    });
+    expect(updateParams).toHaveBeenCalledWith(
+      {
+        mode: "thread",
+        target: "egregore-lens",
+      },
+      { title: "# egregore-lens" },
+    );
   });
 
   it("selects an agent inside the current Nexus pane instead of opening another rail pane", () => {
@@ -113,10 +116,13 @@ describe("NexusContextPane chat chooser", () => {
     fireEvent.click(screen.getByRole("button", { name: /Open agent dexter/i }));
 
     expect(openSideChat).not.toHaveBeenCalled();
-    expect(updateParams).toHaveBeenCalledWith({
-      mode: "session",
-      target: "dexter",
-    });
+    expect(updateParams).toHaveBeenCalledWith(
+      {
+        mode: "session",
+        target: "dexter",
+      },
+      { title: "dexter" },
+    );
   });
 
   it("renders the selected chat inside the Nexus pane when params carry a target", () => {

@@ -41,6 +41,7 @@ import type {
   SurfaceCompanionOwner,
   SurfaceKind,
   SurfaceOpenInput,
+  SurfaceUpdateOptions,
   SurfaceRegionClaim,
   TileNode,
   TileDirection,
@@ -83,7 +84,11 @@ export type CapabilityGroupId =
 
 export type LayoutCapability = {
   openSurface(input: SurfaceOpenInput): string;
-  updateSurfaceParams(surfaceId: string, params: PaneParams): void;
+  updateSurfaceParams(
+    surfaceId: string,
+    params: PaneParams,
+    options?: SurfaceUpdateOptions,
+  ): void;
   focusSurface(surfaceId: string): void;
 };
 
@@ -666,7 +671,7 @@ export type ChatContract = {
 };
 
 export type SurfaceActions = {
-  updateParams(params: PaneParams): void;
+  updateParams(params: PaneParams, options?: SurfaceUpdateOptions): void;
   focus(): void;
   close(): void;
   split?(input: SurfaceOpenInput): string;

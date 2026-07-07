@@ -2,6 +2,7 @@ import type {
   OptionalRegionId,
   RegionId,
   SurfaceOpenInput,
+  SurfaceUpdateOptions,
   TileDirection,
   TilePlacement,
   WindowBounds,
@@ -38,7 +39,11 @@ export type LayoutPort = {
 
   openSurface(input: SurfaceOpenInput): string;
   // Merge params into a mounted surface (e.g. dashboard scope navigation).
-  updateSurfaceParams(surfaceId: string, params: Record<string, unknown>): void;
+  updateSurfaceParams(
+    surfaceId: string,
+    params: Record<string, unknown>,
+    options?: SurfaceUpdateOptions,
+  ): void;
   replaceRegionSurface(
     regionId: Exclude<RegionId, "left">,
     input: SurfaceOpenInput,

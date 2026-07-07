@@ -50,6 +50,14 @@ const assistantMessage: ChatMessage & { kind: "message" } = {
   timestamp: 1,
 };
 
+const userMessage: ChatMessage & { kind: "message" } = {
+  id: "u1",
+  kind: "message",
+  role: "user",
+  content: "Follow this message",
+  timestamp: 2,
+};
+
 function viewModel(overrides: Partial<LensChatViewModel> = {}): LensChatViewModel {
   return {
     bootError: null,
@@ -206,5 +214,28 @@ describe("LensMessageView autoscroll", () => {
     fireResize(scroller);
 
     expect(geometry.scrollTop).toBe(100);
+  });
+
+  it("forces the bottom when a new local user message is appended", () => {
+    const { rerender } = render(<LensMessageView viewModel={viewModel()} />);
+    const scroller = messagesElement();
+    const geometry = scrollGeometry(scroller, {
+      scrollHeight: 1000,
+      clientHeight: 400,
+      scrollTop: 100,
+    });
+    fireEvent.scroll(scroller);
+
+    geometry.scrollHeight = 1240;
+    rerender(
+      <LensMessageView
+        viewModel={viewModel({
+          messages: [assistantMessage, userMessage],
+          rows: [assistantMessage, userMessage],
+        })}
+      />,
+    );
+
+    expect(geometry.scrollTop).toBe(1240);
   });
 });

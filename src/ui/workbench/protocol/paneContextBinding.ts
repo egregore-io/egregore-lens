@@ -68,12 +68,26 @@ function hasOnlyEnumerableStringProperties(value: Record<string, unknown>): bool
   );
 }
 
-function hasOnlyDenseArrayProperties(value: unknown[]): boolean {
-  // Reject extra (non-index) own properties and symbol keys on the array.
+function hasOnlyDenseArrayProperties(value: readonly unknown[]): boolean {
+  // Reject symbol keys, and require every own index to be an enumerable DATA
+  // property at a valid dense position — so non-enumerable indices, accessor
+  // (getter) indices (a live-object smuggle path), sparse holes, and extra
+  // named props are all rejected. Matches the chatPaneBinding array rule.
   if (Object.getOwnPropertySymbols(value).length > 0) return false;
-  return Object.getOwnPropertyNames(value).every(
-    (key) => key === "length" || String(Number(key) >>> 0) === key,
-  );
+  return Object.getOwnPropertyNames(value).every((key) => {
+    if (key === "length") return true;
+    const descriptor = Object.getOwnPropertyDescriptor(value, key);
+    const index = Number(key);
+    return (
+      descriptor !== undefined &&
+      descriptor.enumerable === true &&
+      Object.prototype.hasOwnProperty.call(descriptor, "value") &&
+      Number.isInteger(index) &&
+      index >= 0 &&
+      index < value.length &&
+      String(index) === key
+    );
+  });
 }
 
 /** Strict structural durability (I11 denylist), matching the chatPaneBinding

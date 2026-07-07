@@ -280,3 +280,31 @@ describe("isPaneContextRef: standalone durability", () => {
     expect(isPaneContextRef({ kind: "x", id: "1", role: "r", label: "L" })).toBe(true);
   });
 });
+
+describe("isPaneContextBinding: array index descriptor durability (§2.2/I11)", () => {
+  const subject = { kind: "lens.thread", id: "t1" };
+
+  it("rejects a refs array with a NON-ENUMERABLE index element", () => {
+    const refs: unknown[] = [{ kind: "a", id: "1" }];
+    Object.defineProperty(refs, "0", { value: { kind: "a", id: "1" }, enumerable: false, writable: true, configurable: true });
+    expect(isPaneContextBinding({ subject, refs })).toBe(false);
+  });
+  it("rejects a refs array with an ACCESSOR index element", () => {
+    const refs: unknown[] = [];
+    Object.defineProperty(refs, "0", { get: () => ({ kind: "a", id: "1" }), enumerable: true, configurable: true });
+    expect(isPaneContextBinding({ subject, refs })).toBe(false);
+  });
+  it("rejects an origin.via array with a NON-ENUMERABLE index element", () => {
+    const via: unknown[] = [{ kind: "a", id: "1" }];
+    Object.defineProperty(via, "0", { value: { kind: "a", id: "1" }, enumerable: false, writable: true, configurable: true });
+    expect(isPaneContextBinding({ subject, origin: { source: { kind: "x", id: "y" }, via } })).toBe(false);
+  });
+  it("rejects an origin.via array with an ACCESSOR index element", () => {
+    const via: unknown[] = [];
+    Object.defineProperty(via, "0", { get: () => ({ kind: "a", id: "1" }), enumerable: true, configurable: true });
+    expect(isPaneContextBinding({ subject, origin: { source: { kind: "x", id: "y" }, via } })).toBe(false);
+  });
+  it("still accepts a normal dense refs array of plain data elements", () => {
+    expect(isPaneContextBinding({ subject, refs: [{ kind: "a", id: "1" }, { kind: "b", id: "2" }] })).toBe(true);
+  });
+});

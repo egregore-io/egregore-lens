@@ -50,7 +50,7 @@ const CONNECTED = {
 };
 
 describe("NexusUi session runtime contract", () => {
-  it("keys session observe rows by stable AG-UI message ids", async () => {
+  it("keys session observe rows by stable AG-UI stream ids", async () => {
     const { ctx } = fakeCtx({
       ...CONNECTED,
       observe_tail: {
@@ -82,10 +82,7 @@ describe("NexusUi session runtime contract", () => {
 
     const rows = await ui.conversationRows("session", "hugo");
 
-    expect(rows.map((row) => row.key)).toEqual([
-      "m_aaaaaaaaaaaaaaaa",
-      "m_bbbbbbbbbbbbbbbb",
-    ]);
+    expect(rows.map((row) => row.key)).toEqual(["cursor-1", "cursor-2"]);
   });
 
   it("sends session prompts with stable agent identity and client message id", async () => {

@@ -650,7 +650,7 @@ function observeEventKey(
   },
   index: number,
 ): string {
-  const stable = event.id ?? event.messageId ?? event.streamEventId;
+  const stable = event.streamEventId ?? event.id ?? event.messageId;
   if (stable !== null && stable !== undefined && String(stable)) {
     return String(stable);
   }

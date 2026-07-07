@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { PluginContext } from "./plugin-api";
 import { NexusUi } from "./runtime";
+import { nexusPaneContextFromParams } from "./nexusPaneContext";
 
 function fakeCtx(
   responses: Record<string, unknown>,
@@ -190,5 +191,17 @@ describe("NexusUi session runtime contract", () => {
       message: "carry on",
       clientMessageId: expect.stringMatching(/^lens:nexus:hugo:/),
     });
+  });
+
+  it("openConversation self-declares paneContextBinding from its own {mode,target} params (C16 B4, params-only)", () => {
+    const { ctx } = fakeCtx({});
+    const ui = new NexusUi(ctx);
+    ui.openConversation("thread", "t1");
+    expect(ctx.nav.openSurface).toHaveBeenCalledWith(
+      "nexus-conversation",
+      { mode: "thread", target: "t1" },
+      expect.anything(),
+      nexusPaneContextFromParams({ mode: "thread", target: "t1" }),
+    );
   });
 });

@@ -3,6 +3,7 @@
 // frozen ctx.
 import type { ChatPaneBinding, PluginContext } from "./plugin-api";
 import { NexusStore } from "./store";
+import { nexusPaneContextFromParams } from "./nexusPaneContext";
 import type { ModelSelection } from "@/ports/chat/ChatPort";
 import { COMPOSER_MODEL_DEFAULT, defaultModelForHarness } from "./harnesses";
 
@@ -137,6 +138,10 @@ export class NexusUi {
       "nexus-conversation",
       { mode, target },
       { title: conversationTitle(mode, target) },
+      // C16 source context: derived from THIS call's own {mode,target} params.
+      // Must NOT read this.lane/this.activeLane()/activeSession even though they
+      // are in scope here (Bianca B4 rider) — params-only.
+      nexusPaneContextFromParams({ mode, target }),
     );
   }
 

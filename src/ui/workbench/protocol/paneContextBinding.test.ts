@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  assertPaneContextCompatible,
   isPaneContextBinding,
   isPaneContextRef,
   matchesPaneContextRequirement,
@@ -163,5 +164,62 @@ describe("materializePaneContext (§2.5 deterministic law)", () => {
     const snap = { sourcePaneId: "pane-raw-7f0260a", paneContextBinding: { subject: { kind: "lens.thread", id: "t1" } } };
     const out = materializePaneContext({ activeContextSnapshot: snap, paneContext: { source: "active" } });
     expect(JSON.stringify(out ?? {})).not.toContain("pane-raw-7f0260a");
+  });
+});
+
+describe("assertPaneContextCompatible (I7 / chat I9, §2.3)", () => {
+  it("passes when chatBinding.bindingRef.subject and paneContext.subject agree on kind+id", () => {
+    expect(() =>
+      assertPaneContextCompatible({
+        chatBinding: { resolverId: "nexus", target: { t: 1 }, bindingRef: { subject: { kind: "lens.thread", id: "t1" } } },
+        paneContextBinding: { subject: { kind: "lens.thread", id: "t1", label: "differs-ok" } },
+      }),
+    ).not.toThrow();
+  });
+  it("throws when the same-role subject ref names a different id (silent conflict)", () => {
+    expect(() =>
+      assertPaneContextCompatible({
+        chatBinding: { resolverId: "nexus", target: { t: 1 }, bindingRef: { subject: { kind: "lens.thread", id: "t1" } } },
+        paneContextBinding: { subject: { kind: "lens.thread", id: "t2" } },
+      }),
+    ).toThrow();
+  });
+  it("no-op when either binding is absent", () => {
+    expect(() => assertPaneContextCompatible({ paneContextBinding: { subject: { kind: "x", id: "1" } } })).not.toThrow();
+    expect(() => assertPaneContextCompatible({ chatBinding: { resolverId: "r", target: {} } })).not.toThrow();
+  });
+
+  // --- SurfaceAssociation overlap, kind-overlap rule (§2.3:200, Iris-ratified) ---
+  it("(a) mismatch throws: project association id differs from a same-kind context ref", () => {
+    expect(() =>
+      assertPaneContextCompatible({
+        associations: [{ type: "project", projectId: "proj-A", role: "home" }],
+        paneContextBinding: { subject: { kind: "lens.settings.section", id: "x" }, refs: [{ kind: "lens.project", id: "proj-B" }] },
+      }),
+    ).toThrow();
+  });
+  it("(b) match passes: projected ref agrees on kind+id (role/label ignored)", () => {
+    expect(() =>
+      assertPaneContextCompatible({
+        associations: [{ type: "project", projectId: "proj-A", role: "home" }],
+        paneContextBinding: { subject: { kind: "lens.project", id: "proj-A", label: "differs-ok" } },
+      }),
+    ).not.toThrow();
+  });
+  it("(c) non-overlapping kinds are a no-op (session assoc, thread-only context)", () => {
+    expect(() =>
+      assertPaneContextCompatible({
+        associations: [{ type: "session", sessionId: "s-9", role: "primary" }],
+        paneContextBinding: { subject: { kind: "lens.thread", id: "t1" } },
+      }),
+    ).not.toThrow();
+  });
+  it("(d) empty associations are a no-op", () => {
+    expect(() =>
+      assertPaneContextCompatible({
+        associations: [],
+        paneContextBinding: { subject: { kind: "lens.thread", id: "t1" } },
+      }),
+    ).not.toThrow();
   });
 });

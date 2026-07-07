@@ -1,3 +1,6 @@
+import type { ChatBindingRef, ChatPaneBinding } from "./chatPaneBinding";
+import type { SurfaceAssociation } from "./panes";
+
 export type DurableMetadata = Readonly<Record<string, unknown>>;
 
 export type PaneContextRef = Readonly<{
@@ -239,4 +242,78 @@ export function materializePaneContext(
     }
   }
   return value;
+}
+
+/** Project a core SurfaceAssociation onto a durable ref for §2.3 compatibility.
+ * One arm per CORE variant (Iris-ratified namespace). These are core Lens
+ * concepts, not plugin-namespaced kinds, so this does not violate I10/rule-8.
+ * Used ONLY for compatibility/conflict detection — never routing, dedupe,
+ * capability, or settings route. */
+function associationToContextRef(a: SurfaceAssociation): PaneContextRef {
+  switch (a.type) {
+    case "project":
+      return { kind: "lens.project", id: a.projectId };
+    case "session":
+      return { kind: "lens.session", id: a.sessionId };
+    case "artifact":
+      return { kind: "lens.artifact", id: a.artifactId };
+    case "workspace-resource":
+      return { kind: "lens.workspace-resource", id: a.resourceId };
+    case "scaffold":
+      return { kind: "lens.scaffold", id: a.scaffoldKey };
+  }
+}
+
+/** Every durable ref carried anywhere in a binding (subject/scope/origin/refs),
+ * filtered to one kind — the comparison surface for kind-overlap conflict. */
+function bindingRefsOfKind(ctx: PaneContextBinding, kind: string): PaneContextRef[] {
+  const all: PaneContextRef[] = [ctx.subject];
+  if (ctx.scope) all.push(ctx.scope);
+  if (ctx.origin) {
+    all.push(ctx.origin.source);
+    ctx.origin.via?.forEach((r) => all.push(r));
+  }
+  ctx.refs?.forEach((r) => all.push(r));
+  return all.filter((r) => r.kind === kind);
+}
+
+/** §2.3 / I7: when paneContextBinding overlaps chatBinding.bindingRef OR a
+ * SurfaceAssociation on the same durable KIND, their id must agree. A same-kind
+ * ref naming a different id is a contract violation and must fail loud before
+ * render. Non-overlapping kinds are a no-op. Labels/roles are never identity. */
+export function assertPaneContextCompatible(args: {
+  chatBinding?: ChatPaneBinding;
+  associations?: readonly SurfaceAssociation[];
+  paneContextBinding?: PaneContextBinding;
+}): void {
+  const ctx = args.paneContextBinding;
+  if (!ctx) return;
+
+  const ref: ChatBindingRef | undefined = args.chatBinding?.bindingRef;
+  if (ref?.subject && !paneContextRefEquals(ref.subject, ctx.subject)) {
+    throw new Error(
+      `pane context subject (${ctx.subject.kind}:${ctx.subject.id}) conflicts with ` +
+        `chatBinding subject (${ref.subject.kind}:${ref.subject.id})`,
+    );
+  }
+  if (ref?.scope && ctx.scope && !paneContextRefEquals(ref.scope, ctx.scope)) {
+    throw new Error(
+      `pane context scope (${ctx.scope.kind}:${ctx.scope.id}) conflicts with ` +
+        `chatBinding scope (${ref.scope.kind}:${ref.scope.id})`,
+    );
+  }
+
+  // Kind-overlap rule (Iris-ratified): compare each projected association ref
+  // ONLY to context refs of the same kind; same kind + different id → fail loud.
+  for (const assoc of args.associations ?? []) {
+    const projected = associationToContextRef(assoc);
+    for (const same of bindingRefsOfKind(ctx, projected.kind)) {
+      if (!paneContextRefEquals(projected, same)) {
+        throw new Error(
+          `pane context ref (${same.kind}:${same.id}) conflicts with ` +
+            `surface association (${projected.kind}:${projected.id})`,
+        );
+      }
+    }
+  }
 }

@@ -37,6 +37,20 @@ export type ContextScopeOpenSpec =
   | Readonly<{ source: "active" }>
   | Readonly<{ source: "static"; value: ContextScopeBinding }>;
 
+export function isContextScopeOpenSpec(
+  value: unknown,
+): value is ContextScopeOpenSpec {
+  if (!isDurableJsonValue(value) || !isPlainRecord(value)) return false;
+  if (value.source === "none" || value.source === "active") {
+    return keysAre(value, ["source"]);
+  }
+  if (value.source === "static") {
+    return keysAre(value, ["source", "value"]) &&
+      isContextScopeBinding(value.value);
+  }
+  return false;
+}
+
 export function contextRefEquals(a: ContextRef, b: ContextRef): boolean {
   return a.kind === b.kind && a.id === b.id;
 }

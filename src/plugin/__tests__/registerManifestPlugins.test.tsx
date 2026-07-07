@@ -77,6 +77,7 @@ function expectRealNexusBornNativeShape(manifest: PluginManifest) {
     "nexus-archived-threads",
     "nexus-conversation",
     "nexus-pane",
+    "nexus-context",
     "nexus-side-chat",
     "nexus-agent-brief",
   ]);
@@ -468,6 +469,7 @@ describe("registerManifestPlugins", () => {
       "nexus-archived-threads",
       "nexus-conversation",
       "nexus-pane",
+      "nexus-context",
       "nexus-side-chat",
       "nexus-agent-brief",
     ]);

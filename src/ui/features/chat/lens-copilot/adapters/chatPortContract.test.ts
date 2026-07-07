@@ -89,4 +89,17 @@ describe("chatPortToContract", () => {
       target: { sessionId: "s_side" },
     });
   });
+
+  it("declares native core chat image attachments available", () => {
+    const contract = chatPortToContract(port(), {
+      chatId: "surface-1",
+      scope: "primary",
+      surfaceId: "surface-1",
+    });
+
+    expect(contract.addOns.attachments).toMatchObject({
+      available: true,
+      kinds: ["image"],
+    });
+  });
 });

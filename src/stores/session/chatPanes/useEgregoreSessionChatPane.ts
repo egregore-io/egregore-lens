@@ -91,7 +91,8 @@ export function useEgregoreSessionChatPane(options: {
     async (input: ChatInput) => {
       if (!sessionId || !runtime) return;
       const text = input.text.trim();
-      if (!text) return;
+      const attachments = input.attachments ?? [];
+      if (!text && attachments.length === 0) return;
       setInFlight(true);
       await runtime.chat.sendMessage(
         text,
@@ -99,7 +100,7 @@ export function useEgregoreSessionChatPane(options: {
         sessionId,
         undefined,
         undefined,
-        input.attachments ?? [],
+        attachments,
       );
     },
     [runtime, sessionId],
@@ -161,9 +162,15 @@ export function useEgregoreSessionChatPane(options: {
             refresh,
           },
         },
-        addOns: createUnavailableChatAddOns(
-          "secondary session pane has no singleton chat add-ons",
-        ),
+        addOns: {
+          ...createUnavailableChatAddOns(
+            "secondary session pane has no singleton chat add-ons",
+          ),
+          attachments: {
+            available: true,
+            kinds: ["image"],
+          },
+        },
       }),
     [
       bootError,

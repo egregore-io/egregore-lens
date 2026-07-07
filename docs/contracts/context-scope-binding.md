@@ -124,3 +124,9 @@ The session is supplied by the active chat inside the scope. This is the
 specific bug class in the current Projects coding shape: project context and
 session backing are coupled and must be separated by a future Projects
 migration.
+
+## 6. Known migration pressure
+
+Projects/coding currently stores session identity inside project context. That
+violates this contract's sessionless scope law. The migration is tracked in
+`../superpowers/plans/2026-07-08-projects-sessionless-context-followup.md`.

@@ -13,6 +13,9 @@ The contract is not a UI layout contract.
 
 ## Types
 
+`PaneContextRequirement` and `PaneContextBinding` are defined by C16
+([pane-context-binding.md](./pane-context-binding.md)).
+
 ```ts
 type PanePickerContribution = Readonly<{
   id: string;
@@ -22,6 +25,7 @@ type PanePickerContribution = Readonly<{
   icon?: string;
   category?: string;
   capabilities?: readonly string[];
+  requiresContext?: PaneContextRequirement;
   open: PanePickerOpenSpec;
 }>;
 
@@ -31,6 +35,7 @@ type PanePickerOpenSpec = Readonly<{
   defaultPlacement?: "tab" | "split";
   params?: Readonly<Record<string, unknown>>;
   chatBinding?: ChatPaneBinding;
+  paneContext?: PaneContextOpenSpec;
 }>;
 ```
 
@@ -47,3 +52,14 @@ I4. Selecting a contribution produces a `SurfaceOpenInput`; picker rendering nev
 I5. The same contribution record must be valid if the picker is rendered as a grid, list, command palette, or menu.
 
 I6. Context-dependent contributions must declare their context requirement and fail hidden or disabled when the context is absent; they must not read ambient globals.
+
+I7. `requiresContext` is evaluated against the active
+`PaneContextBinding` using generic exact matching only. Picker code must not
+branch on plugin-specific context kinds.
+
+I8. Selecting a contribution materializes pane context through
+`PaneContextOpenSpec`. If `requiresContext` matches and `open.paneContext` is
+omitted, the active pane context is copied into the resulting
+`SurfaceOpenInput`. If `open.paneContext` is present, C16's deterministic
+materialization law applies. Context is not pane identity or dedupe unless a
+future contract explicitly promotes it.

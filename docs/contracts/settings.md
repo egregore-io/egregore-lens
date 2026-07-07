@@ -16,6 +16,9 @@ Settings contributions declare navigation metadata, route identity, data boundar
 
 ## Types
 
+`PaneContextRequirement` and `PaneContextBinding` are defined by C16
+([pane-context-binding.md](./pane-context-binding.md)).
+
 ```ts
 type SettingsContribution = Readonly<{
   id: string;
@@ -27,6 +30,8 @@ type SettingsContribution = Readonly<{
   route: SettingsRoute;
   rail: SettingsRailEntry;
   dataBoundary: SettingsDataBoundary;
+  requiresContext?: PaneContextRequirement;
+  paneContext?: PaneContextOpenSpec;
   render: SettingsRenderRef;
 }>;
 
@@ -66,3 +71,11 @@ I4. Plugin settings enter through the settings contribution door; core must not 
 I5. Each contribution declares a data boundary: local, runtime, profile, or plugin.
 
 I6. Loading, empty, dirty, disabled, and error states must surface through settings shell conventions.
+
+I7. Contextual settings pages declare `requiresContext` and materialize context
+through `PaneContextOpenSpec`; settings code must not infer subject/scope from
+ambient active chat or plugin globals.
+
+I8. Settings context is generic pane provenance, not chat identity. A settings
+page that is about a chat target may display that context, but it must not
+retarget chat execution through `paneContextBinding`.

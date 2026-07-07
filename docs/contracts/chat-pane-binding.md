@@ -35,11 +35,18 @@ type BindingRefNode = Readonly<{
 
 Resolvers own target meaning. Core may route by `resolverId`, compare bindings by generic stable serialization, and ask the registered resolver for resolved backing. Core must not branch on plugin target fields.
 
+Generic pane provenance is defined separately by C16
+([pane-context-binding.md](./pane-context-binding.md)).
+
 - `target` remains resolver-owned opaque input. Core validates durability but never branches on provider target fields.
 - `bindingRef` is a generic reference describing what the pane is bound to. Core may parse its shape for display, inspection, and diagnostics, but must not branch on plugin-specific `kind` semantics.
 - `metadata` is durable advisory context. It is not pane identity unless a future contract explicitly promotes a field.
 - Pane identity and dedupe use `resolverId + target`, not `bindingRef` or `metadata`.
 - `kind` values in `bindingRef` are namespaced strings. `lens.plugins.nexus.agent`, `lens.plugins.nexus.thread`, and `lens.plugins.nexus.dm` are Nexus abstractions, not core Lens abstractions.
+- Generic pane provenance belongs to `PaneContextBinding`. If a pane carries
+  both `chatBinding` and `paneContextBinding`, chat execution identity still
+  comes only from `chatBinding`. Pane context may describe subject, purpose,
+  scope, and origin, but it cannot retarget chat.
 
 ```ts
 const nexusThreadBinding: ChatPaneBinding = {
@@ -114,6 +121,10 @@ I6. Invalid or non-durable `chatBinding.target` values are rejected before persi
 I7. Unknown resolver ids and unresolved backing from registered resolvers never become `sessionId: activeSession`, including registered resolvers that return null or no backing.
 
 I8. Nexus side chat opens use `chatBinding` and do not retarget an existing mounted pane by global browser events.
+
+I9. If `chatBinding.bindingRef` and `paneContextBinding.subject` or
+`paneContextBinding.scope` describe the same role, their durable `kind` and
+`id` must agree. Conflicts fail loud before render.
 
 ## 5. Out of scope
 

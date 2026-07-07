@@ -223,3 +223,60 @@ describe("assertPaneContextCompatible (I7 / chat I9, §2.3)", () => {
     ).not.toThrow();
   });
 });
+
+describe("isPaneContextBinding: whole-object durability (§2.2/I11 — extras, nesting, arrays)", () => {
+  const subject = { kind: "lens.thread", id: "t1" };
+
+  it("rejects a non-durable EXTRA field on the binding", () => {
+    expect(isPaneContextBinding({ subject, extra: () => 1 })).toBe(false);
+  });
+  it("rejects a non-durable EXTRA field nested inside a ref", () => {
+    expect(isPaneContextBinding({ subject: { kind: "lens.thread", id: "t1", extra: () => 1 } })).toBe(false);
+  });
+  it("rejects a non-durable EXTRA field nested inside origin", () => {
+    expect(isPaneContextBinding({ subject, origin: { source: { kind: "x", id: "y" }, extra: new Date() } })).toBe(false);
+  });
+  it("rejects a sparse refs array", () => {
+    const refs: unknown[] = [];
+    refs[2] = { kind: "a", id: "1" };
+    expect(isPaneContextBinding({ subject, refs })).toBe(false);
+  });
+  it("rejects a refs array carrying extra (non-index) properties", () => {
+    const refs: unknown[] = [{ kind: "a", id: "1" }];
+    (refs as unknown as Record<string, unknown>).extra = "x";
+    expect(isPaneContextBinding({ subject, refs })).toBe(false);
+  });
+  it("rejects a sparse origin.via array", () => {
+    const via: unknown[] = [];
+    via[1] = { kind: "a", id: "1" };
+    expect(isPaneContextBinding({ subject, origin: { source: { kind: "x", id: "y" }, via } })).toBe(false);
+  });
+  it("rejects symbol-keyed metadata", () => {
+    const metadata: Record<string | symbol, unknown> = {};
+    metadata[Symbol("s")] = 1;
+    expect(isPaneContextBinding({ subject, metadata })).toBe(false);
+  });
+  it("rejects non-enumerable metadata properties", () => {
+    const metadata: Record<string, unknown> = {};
+    Object.defineProperty(metadata, "hidden", { value: 1, enumerable: false });
+    expect(isPaneContextBinding({ subject, metadata })).toBe(false);
+  });
+  it("still accepts a fully durable binding with nested refs/origin/metadata", () => {
+    expect(isPaneContextBinding({
+      subject,
+      scope: { kind: "lens.profile", id: "default" },
+      origin: { source: { kind: "lens.agent", id: "hugo" }, via: [{ kind: "lens.step", id: "s1" }], reason: "opened-from" },
+      refs: [{ kind: "lens.file", id: "f1" }],
+      metadata: { mode: "thread", nested: { ok: true }, list: [1, 2, 3] },
+    })).toBe(true);
+  });
+});
+
+describe("isPaneContextRef: standalone durability", () => {
+  it("rejects a ref carrying a non-durable extra field", () => {
+    expect(isPaneContextRef({ kind: "x", id: "1", extra: () => 1 })).toBe(false);
+  });
+  it("accepts a clean ref with role/label", () => {
+    expect(isPaneContextRef({ kind: "x", id: "1", role: "r", label: "L" })).toBe(true);
+  });
+});

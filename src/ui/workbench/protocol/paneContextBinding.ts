@@ -62,27 +62,53 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return proto === Object.prototype || proto === null;
 }
 
-/** Structural durability: strings, finite numbers, booleans, null, arrays,
- * plain objects only. Rejects functions, symbols, class instances (Date/Map/
- * Set/etc.), undefined, and cycles. This is the I11 validator-enforced denylist;
- * it is intentionally structural and does NOT judge semantics (that is I12). */
-function isDurableJson(value: unknown, seen: WeakSet<object> = new WeakSet()): boolean {
+function hasOnlyEnumerableStringProperties(value: Record<string, unknown>): boolean {
+  return Object.getOwnPropertyNames(value).every((key) =>
+    Object.prototype.propertyIsEnumerable.call(value, key),
+  );
+}
+
+function hasOnlyDenseArrayProperties(value: unknown[]): boolean {
+  // Reject extra (non-index) own properties and symbol keys on the array.
+  if (Object.getOwnPropertySymbols(value).length > 0) return false;
+  return Object.getOwnPropertyNames(value).every(
+    (key) => key === "length" || String(Number(key) >>> 0) === key,
+  );
+}
+
+/** Strict structural durability (I11 denylist), matching the chatPaneBinding
+ * durable-JSON rules: strings, finite numbers, booleans, null, DENSE arrays
+ * with no extra props, and plain objects with only enumerable string keys.
+ * Rejects functions, symbols, bigints, undefined, non-finite numbers, class
+ * instances (Date/Map/Set/…), symbol-keyed or non-enumerable props, sparse or
+ * extra-prop arrays, and cycles. Structural only — semantics are I12. */
+function isDurableJsonValue(value: unknown, seen: WeakSet<object> = new WeakSet()): boolean {
   if (value === null) return true;
-  const t = typeof value;
-  if (t === "string" || t === "boolean") return true;
-  if (t === "number") return Number.isFinite(value as number);
-  if (t === "function" || t === "symbol" || t === "undefined" || t === "bigint") return false;
+  if (typeof value === "string" || typeof value === "boolean") return true;
+  if (typeof value === "number") return Number.isFinite(value);
+
   if (Array.isArray(value)) {
-    if (seen.has(value)) return false;
+    if (seen.has(value) || !hasOnlyDenseArrayProperties(value)) return false;
     seen.add(value);
-    return value.every((v) => isDurableJson(v, seen));
+    for (let index = 0; index < value.length; index += 1) {
+      if (!(index in value) || !isDurableJsonValue(value[index], seen)) return false;
+    }
+    return true;
   }
+
   if (isPlainObject(value)) {
-    if (seen.has(value)) return false;
+    if (
+      seen.has(value) ||
+      Object.getOwnPropertySymbols(value).length > 0 ||
+      !hasOnlyEnumerableStringProperties(value)
+    ) {
+      return false;
+    }
     seen.add(value);
-    return Object.values(value).every((v) => isDurableJson(v, seen));
+    return Object.values(value).every((item) => isDurableJsonValue(item, seen));
   }
-  return false; // Date, Map, Set, class instances, etc.
+
+  return false; // function, symbol, bigint, undefined, Date, Map, Set, class instance, …
 }
 
 function isNonEmptyString(value: unknown): value is string {
@@ -91,6 +117,8 @@ function isNonEmptyString(value: unknown): value is string {
 
 export function isPaneContextRef(value: unknown): value is PaneContextRef {
   if (!isPlainObject(value)) return false;
+  // Whole-object durability rejects non-durable extra fields on the ref (I11).
+  if (!isDurableJsonValue(value)) return false;
   const r = value as Partial<PaneContextRef>;
   return (
     isNonEmptyString(r.kind) &&
@@ -116,6 +144,11 @@ function isPaneContextOrigin(value: unknown): value is PaneContextOrigin {
 
 export function isPaneContextBinding(value: unknown): value is PaneContextBinding {
   if (!isPlainObject(value)) return false;
+  // Whole-object durability first (§2.2/I11): rejects any non-durable value
+  // ANYWHERE — extra keys on the binding, nested inside refs/origin, sparse or
+  // extra-prop arrays, symbol-keyed or non-enumerable data — before the shape
+  // checks. This is the carrier-door guard T6 relies on.
+  if (!isDurableJsonValue(value)) return false;
   const b = value as Partial<PaneContextBinding>;
   return (
     isPaneContextRef(b.subject) &&
@@ -123,7 +156,7 @@ export function isPaneContextBinding(value: unknown): value is PaneContextBindin
     (b.scope === undefined || isPaneContextRef(b.scope)) &&
     (b.origin === undefined || isPaneContextOrigin(b.origin)) &&
     (b.refs === undefined || isRefArray(b.refs)) &&
-    (b.metadata === undefined || (isPlainObject(b.metadata) && isDurableJson(b.metadata)))
+    (b.metadata === undefined || isPlainObject(b.metadata))
   );
 }
 

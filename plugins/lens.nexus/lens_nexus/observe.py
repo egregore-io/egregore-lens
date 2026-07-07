@@ -230,6 +230,8 @@ class ObserveReader:
                             settled["text"][:60],
                         )
                         settled["text"] = ""
+                    else:
+                        self._merge_fragment_continuation(settled)
                 return
             if row is None:
                 stream_event_id = getattr(self, "_last_stream_id", None)
@@ -283,20 +285,34 @@ class ObserveReader:
             candidates.append(other)
             if len(candidates) >= _SUPERSEDED_FRAGMENT_SCAN_LIMIT:
                 break
-        if len(candidates) < 2:
+        if not candidates:
             return
         candidates.reverse()
         cursor = 0
         combined_len = 0
-        for candidate in candidates:
-            fragment = _compact_for_supersession(str(candidate.get("text") or ""))
-            if not fragment:
-                continue
-            combined_len += len(fragment)
-            position = final.find(fragment, cursor)
-            if position < 0:
+        fragments = [
+            _compact_for_supersession(str(candidate.get("text") or ""))
+            for candidate in candidates
+        ]
+        if len(candidates) == 1:
+            fragment = fragments[0]
+            if (
+                not fragment
+                or len(fragment) < _SUPERSEDED_FRAGMENT_MIN_CHARS
+                or len(fragment) / len(final) < 0.8
+                or final.find(fragment) < 0
+            ):
                 return
-            cursor = position + len(fragment)
+            combined_len = len(fragment)
+        else:
+            for fragment in fragments:
+                if not fragment:
+                    continue
+                combined_len += len(fragment)
+                position = final.find(fragment, cursor)
+                if position < 0:
+                    return
+                cursor = position + len(fragment)
         if combined_len < _SUPERSEDED_FRAGMENT_MIN_CHARS:
             return
         for candidate in candidates:
@@ -304,6 +320,38 @@ class ObserveReader:
             for message_id, open_row in list(self._open_messages.items()):
                 if open_row is candidate:
                     self._open_messages.pop(message_id, None)
+
+    def _merge_fragment_continuation(self, row: dict[str, Any]) -> None:
+        text = row.get("text")
+        if not isinstance(text, str) or not text:
+            return
+        when = int(row.get("when", 0))
+        role = row.get("role")
+        previous: dict[str, Any] | None = None
+        for other in reversed(self._events):
+            if other is row:
+                continue
+            if other.get("tool"):
+                break
+            other_text = other.get("text")
+            if not isinstance(other_text, str) or not other_text:
+                continue
+            if other.get("role") != role:
+                break
+            if when - int(other.get("when", 0)) > _DUP_WINDOW_MS:
+                break
+            previous = other
+            break
+        if previous is None:
+            return
+        previous_text = str(previous.get("text") or "")
+        if not _looks_like_fragment_continuation(previous_text, text):
+            return
+        previous["text"] = previous_text + text
+        row["text"] = ""
+        for message_id, open_row in list(self._open_messages.items()):
+            if open_row is row:
+                self._open_messages.pop(message_id, None)
 
     def _consume_tool(self, event: dict[str, Any]) -> None:
         """TOOL_CALL_* → one row per call, appended on START and mutated in
@@ -393,6 +441,23 @@ def _event_dedupe_key(event: dict[str, Any]) -> str | None:
 
 def _compact_for_supersession(text: str) -> str:
     return "".join(ch.lower() for ch in text if ch.isalnum())
+
+
+def _looks_like_fragment_continuation(previous: str, current: str) -> bool:
+    previous = previous.rstrip()
+    if not previous or not current:
+        return False
+    stripped = current.lstrip()
+    if not stripped:
+        return False
+    first = stripped[0]
+    if current[0].isspace():
+        return True
+    if first.islower() or first.isdigit():
+        return True
+    if first in "`'\".,;:!?)]}%-–—/":
+        return True
+    return not previous.endswith((".", "!", "?", ")", "]", "}", "\"", "'", "`"))
 
 
 def _normalize(event: Any) -> dict[str, Any] | None:

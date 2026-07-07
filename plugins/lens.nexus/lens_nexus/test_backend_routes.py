@@ -245,6 +245,64 @@ def test_observe_reader_drops_live_fragments_when_complete_message_arrives():
     assert [row["text"] for row in reader.tail()] == [complete]
 
 
+def test_observe_reader_merges_live_message_fragments_without_final_replay():
+    reader = _bare_observe_reader()
+
+    fragments = [
+        ("m_chunk_1", "The fresh dev instance is up on V"),
+        ("m_chunk_2", "ite `"),
+        ("m_chunk_3", "146"),
+        ("m_chunk_4", "4` and CDP `9297`."),
+        ("m_chunk_5", " I’m doing an ocular check now."),
+    ]
+    for index, (message_id, text) in enumerate(fragments, start=1):
+        reader._consume_line(
+            f'data: {{"type":"TEXT_MESSAGE_START","messageId":"{message_id}",'
+            f'"role":"assistant","streamEventId":"{200 + index}",'
+            '"timestamp":1000}'
+        )
+        reader._consume_line(
+            f'data: {{"type":"TEXT_MESSAGE_CONTENT","messageId":"{message_id}",'
+            f'"delta":{json.dumps(text)},"streamEventId":"{200 + index}",'
+            '"timestamp":1000}'
+        )
+        reader._consume_line(
+            f'data: {{"type":"TEXT_MESSAGE_END","messageId":"{message_id}",'
+            f'"streamEventId":"{200 + index}","timestamp":1000}}'
+        )
+
+    assert [row["text"] for row in reader.tail()] == [
+        "The fresh dev instance is up on Vite `1464` and CDP `9297`."
+        " I’m doing an ocular check now."
+    ]
+
+
+def test_observe_reader_keeps_separate_complete_messages():
+    reader = _bare_observe_reader()
+
+    for index, text in enumerate(["First complete.", "Second complete."], start=1):
+        message_id = f"m_complete_{index}"
+        reader._consume_line(
+            f'data: {{"type":"TEXT_MESSAGE_START","messageId":"{message_id}",'
+            f'"role":"assistant","streamEventId":"{300 + index}",'
+            '"timestamp":1000}'
+        )
+        reader._consume_line(
+            f'data: {{"type":"TEXT_MESSAGE_CONTENT","messageId":"{message_id}",'
+            f'"delta":{json.dumps(text)},"streamEventId":"{300 + index}",'
+            '"timestamp":1000}'
+        )
+        reader._consume_line(
+            f'data: {{"type":"TEXT_MESSAGE_END","messageId":"{message_id}",'
+            f'"streamEventId":"{300 + index}","timestamp":1000}}'
+        )
+
+    assert [row["text"] for row in reader.tail()] == [
+        "First complete.",
+        "Second complete.",
+    ]
+
+
 def test_prompt_forwards_stable_agent_and_client_message_ids(monkeypatch):
     class _PromptStorage:
         def get(self, key, default=None):

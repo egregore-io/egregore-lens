@@ -18,6 +18,7 @@ import {
   type ContextScopeBinding,
   type ContextScopeSnapshot,
 } from "@/ui/workbench/protocol/contextScopeBinding";
+import { useContextScopeSnapshot } from "@/stores/workbench/layout";
 import {
   useScaffoldStateStore,
   type ScaffoldStateRecord,
@@ -60,12 +61,14 @@ export function useScaffoldPort(input?: ScaffoldPortInput): ScaffoldPort {
   const stableSessionIdsRef = useRef<string[]>([]);
   const sessionIds = useMemo(
     () => {
-      const next =
-        resolvedAssociations.length > 0
-          ? [...new Set(resolvedAssociations.map((association) => association.sessionId))]
-          : activeSessionId
-            ? [activeSessionId]
-            : [];
+      // C17: explicit associations win, then the surface's own ContextScopeBinding
+      // (resolved via the active main-region snapshot). NEVER the ambient global
+      // session — an unscoped/unmatched surface stays session-less (neutral).
+      const next = resolveScaffoldContextSessionIds({
+        associations: resolvedAssociations,
+        contextScopeBinding: binding.contextScopeBinding,
+        contextScopeSnapshot: binding.contextScopeSnapshot,
+      });
       const key = next.join("|");
       if (key !== sessionIdsKeyRef.current) {
         sessionIdsKeyRef.current = key;
@@ -73,7 +76,11 @@ export function useScaffoldPort(input?: ScaffoldPortInput): ScaffoldPort {
       }
       return stableSessionIdsRef.current;
     },
-    [activeSessionId, resolvedAssociations],
+    [
+      binding.contextScopeBinding,
+      binding.contextScopeSnapshot,
+      resolvedAssociations,
+    ],
   );
   const scaffolds = useMemo<ScaffoldPanelData[]>(
     () =>
@@ -102,7 +109,7 @@ export function useScaffoldPort(input?: ScaffoldPortInput): ScaffoldPort {
       },
       invoke(input: ScaffoldInvocation) {
         const target = resolveScaffoldInvocationTarget({
-          fallbackSessionId: activeSessionId ?? sessionIds[0] ?? null,
+          fallbackSessionId: sessionIds[0] ?? null,
           invocation: input,
           preferredScaffoldKey: binding.preferredScaffoldKey,
           resolvedAssociations,
@@ -134,7 +141,7 @@ export function useScaffoldPort(input?: ScaffoldPortInput): ScaffoldPort {
 
 export function useScaffoldPortForSurface(
   contract?: SurfaceContract | null,
-  pane?: Pick<WorkbenchPane, "associations"> | null,
+  pane?: Pick<WorkbenchPane, "associations" | "contextScopeBinding"> | null,
   preferredScaffoldKey?: string,
 ): ScaffoldPort {
   const contractAssociations =
@@ -145,16 +152,21 @@ export function useScaffoldPortForSurface(
     () => scaffoldAssociationsFromSurfaceAssociations(pane?.associations),
     [pane?.associations],
   );
+  const contextScopeSnapshot = useContextScopeSnapshot();
   return useScaffoldPort({
     associations:
       contractAssociations ??
       (paneAssociations.length > 0 ? paneAssociations : null),
+    contextScopeBinding: pane?.contextScopeBinding,
+    contextScopeSnapshot,
     preferredScaffoldKey,
   });
 }
 
 function normalizeScaffoldPortInput(input: ScaffoldPortInput): {
   associations: readonly ScaffoldAssociation[];
+  contextScopeBinding?: ContextScopeBinding;
+  contextScopeSnapshot?: ContextScopeSnapshot;
   preferredScaffoldKey?: string;
 } {
   if (!input) {
@@ -162,6 +174,12 @@ function normalizeScaffoldPortInput(input: ScaffoldPortInput): {
   }
   return {
     associations: input.associations ?? [],
+    ...(input.contextScopeBinding !== undefined
+      ? { contextScopeBinding: input.contextScopeBinding }
+      : {}),
+    ...(input.contextScopeSnapshot !== undefined
+      ? { contextScopeSnapshot: input.contextScopeSnapshot }
+      : {}),
     ...(input.preferredScaffoldKey !== undefined
       ? { preferredScaffoldKey: input.preferredScaffoldKey }
       : {}),

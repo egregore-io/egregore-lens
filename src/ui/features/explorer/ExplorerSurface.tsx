@@ -6,6 +6,7 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import { useExplorerSurfaceState } from "@/stores/workbench/explorer";
+import { useContextScopeSnapshot } from "@/stores/workbench/layout";
 import { scaffoldAssociationsFromSurfaceAssociations } from "@/ui/workbench/contracts/scaffoldAssociations";
 import { ResizeHandle } from "@/ui/design/patterns";
 import { setPanelDragActive } from "@/ui/workbench/routing";
@@ -26,6 +27,7 @@ export function ExplorerSurface({
     () => scaffoldAssociationsFromSurfaceAssociations(pane?.associations),
     [pane?.associations],
   );
+  const contextScopeSnapshot = useContextScopeSnapshot();
   const explorer = useExplorerSurfaceState({
     associations:
       contract?.capabilities.scaffold.available === true
@@ -33,6 +35,8 @@ export function ExplorerSurface({
         : paneAssociations.length > 0
           ? paneAssociations
           : null,
+    contextScopeBinding: pane?.contextScopeBinding,
+    contextScopeSnapshot,
     preferredScaffoldKey: "file_manager",
   });
   const { syncFileToContext, removeFileFromContext, openFiles, readingPaths } = explorer;

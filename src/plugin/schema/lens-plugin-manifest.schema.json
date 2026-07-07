@@ -103,8 +103,58 @@
         },
         "settings": {
           "type": "array",
-          "items": { "type": "object" },
+          "items": { "$ref": "#/$defs/setting" },
           "default": []
+        },
+        "panePicker": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/panePicker" },
+          "default": []
+        }
+      }
+    },
+    "panePickerRegion": { "type": "string", "enum": ["main", "right", "floating"] },
+    "panePickerPlacement": { "type": "string", "enum": ["tab", "split"] },
+    "panePicker": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "title", "surfaceId"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "title": { "type": "string", "minLength": 1 },
+        "description": { "type": "string" },
+        "icon": { "type": "string" },
+        "category": { "type": "string" },
+        "capabilities": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": []
+        },
+        "surfaceId": { "type": "string", "minLength": 1 },
+        "defaultRegion": { "$ref": "#/$defs/panePickerRegion" },
+        "defaultPlacement": { "$ref": "#/$defs/panePickerPlacement" },
+        "params": {
+          "type": "object",
+          "additionalProperties": true
+        },
+        "requiresContext": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "subjectKinds": { "type": "array", "items": { "type": "string" } },
+            "scopeKinds": { "type": "array", "items": { "type": "string" } },
+            "refKinds": { "type": "array", "items": { "type": "string" } },
+            "purposes": { "type": "array", "items": { "type": "string" } },
+            "disabledReason": { "type": "string" }
+          }
+        },
+        "paneContext": {
+          "type": "object",
+          "required": ["source"],
+          "additionalProperties": true,
+          "properties": {
+            "source": { "type": "string", "enum": ["none", "active", "static"] }
+          }
         }
       }
     },
@@ -164,6 +214,35 @@
       "properties": {
         "id": { "type": "string", "minLength": 1 },
         "description": { "type": "string" }
+      }
+    },
+    "setting": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "title", "surfaceId", "category", "dataBoundary"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "title": { "type": "string", "minLength": 1 },
+        "description": { "type": "string" },
+        "category": { "type": "string", "minLength": 1 },
+        "surfaceId": { "type": "string", "minLength": 1 },
+        "keywords": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": []
+        },
+        "rail": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["label"],
+          "properties": {
+            "label": { "type": "string", "minLength": 1 },
+            "icon": { "type": "string" },
+            "group": { "type": "string" },
+            "order": { "type": "number" }
+          }
+        },
+        "dataBoundary": { "enum": ["plugin"] }
       }
     },
     "backend": {

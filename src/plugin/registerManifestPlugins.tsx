@@ -25,6 +25,7 @@ import {
 } from "@/stores/extensions/extensionHost";
 import { useNavigation } from "@/stores/workbench/navigation/NavigationProvider";
 import { useLayoutPort } from "@/stores/workbench/layout";
+import type { PaneContextBinding } from "@/ui/workbench/protocol/paneContextBinding";
 import {
   buildExtensionSurfaceOpenInputs,
   getExtensionSurface,
@@ -60,6 +61,11 @@ import {
   loadManifests,
   type LoadedPluginManifest,
 } from "./loadManifests";
+import {
+  registerPanePickerContribution,
+  unregisterPanePickerContributionsByOwner,
+} from "@/ui/workbench/protocol/panePickerContribution";
+import { registerSettingsContribution } from "@/ui/features/app-pages/settings/settingsContribution";
 
 // --- plugin code entries (wave-1: build-time glob; wave-2 seam mirrors
 // ManifestSource) ------------------------------------------------------------
@@ -77,6 +83,43 @@ export function bundledPluginEntries(): PluginEntries {
     if (folder) entries[folder] = loader;
   }
   return entries;
+}
+
+function validateSettingsSurfaceRefs(manifest: PluginManifest): void {
+  const surfaceIds = new Set(
+    (manifest.contributes?.surfaces ?? []).map((surface) => surface.id),
+  );
+  for (const item of manifest.contributes?.settings ?? []) {
+    if (!surfaceIds.has(item.surfaceId)) {
+      throw new Error(
+        `[plugin-gate] ${manifest.id}: settings(${JSON.stringify(item.id)}) references undeclared surface ${JSON.stringify(item.surfaceId)}.`,
+      );
+    }
+  }
+}
+
+function registerManifestSettingsContributions(manifest: PluginManifest): void {
+  for (const item of manifest.contributes?.settings ?? []) {
+    registerSettingsContribution({
+      id: `plugin:${manifest.id}:${item.id}`,
+      owner: `plugin:${manifest.id}`,
+      title: item.title,
+      ...(item.description ? { description: item.description } : {}),
+      category: item.category,
+      ...(item.keywords ? { keywords: item.keywords } : {}),
+      route: { pageId: `plugin:${manifest.id}:${item.id}` },
+      rail: {
+        label: item.rail?.label ?? item.title,
+        ...(item.rail?.icon ? { icon: item.rail.icon } : {}),
+        ...(item.rail?.group ? { group: item.rail.group } : {}),
+        ...(typeof item.rail?.order === "number"
+          ? { order: item.rail.order }
+          : {}),
+      },
+      dataBoundary: { kind: "plugin" },
+      render: { surfaceId: `extension:${manifest.id}:${item.surfaceId}` },
+    });
+  }
 }
 
 // --- activation state (module store; React reads via useSyncExternalStore) ---
@@ -127,6 +170,7 @@ type OpenPluginSurface = (
   surfaceId: string,
   params: Params,
   placement?: PluginNavSurfacePlacement,
+  paneContextBinding?: PaneContextBinding,
 ) => void;
 
 const PLUGIN_NAV_OPEN_SURFACE_EVENT = "lens:plugin-nav-open-surface";
@@ -137,6 +181,7 @@ type PluginNavOpenSurfaceEventDetail = {
   params?: Params;
   placement?: PluginNavSurfacePlacement;
   surfaceId: string;
+  paneContextBinding?: PaneContextBinding;
 };
 
 function pluginNavOpenSurfaceEventDetail(
@@ -154,11 +199,16 @@ function pluginNavOpenSurfaceEventDetail(
     detail.placement && typeof detail.placement === "object"
       ? (detail.placement as PluginNavSurfacePlacement)
       : undefined;
+  const paneContextBinding =
+    detail.paneContextBinding && typeof detail.paneContextBinding === "object"
+      ? (detail.paneContextBinding as PaneContextBinding)
+      : undefined;
   return {
     extensionId: detail.extensionId,
     surfaceId: detail.surfaceId,
     ...(params ? { params } : {}),
     ...(placement ? { placement } : {}),
+    ...(paneContextBinding ? { paneContextBinding } : {}),
     handled: detail.handled === true,
   };
 }
@@ -189,7 +239,7 @@ export function PluginNavBridge() {
   const navigation = useNavigation();
   const layout = useLayoutPort();
   useEffect(() => {
-    const open: OpenPluginSurface = (extensionId, surfaceId, params, placement) => {
+    const open: OpenPluginSurface = (extensionId, surfaceId, params, placement, paneContextBinding) => {
       const title = primitiveTitle(placement?.title);
       // Only MAIN-slot surfaces are navigation: the nav stack models the main
       // view, so recording a side-slot surface (e.g. a right-rail inspector)
@@ -205,7 +255,9 @@ export function PluginNavBridge() {
           ...(placement?.chatBinding
             ? { chatBinding: placement.chatBinding }
             : {}),
+          ...(placement?.placement ? { placement: placement.placement } : {}),
           ...(title ? { title } : {}),
+          ...(paneContextBinding ? { paneContextBinding } : {}),
         });
         const openedId = inputs.length ? layout.openSurface(inputs[0]!) : null;
         for (const input of inputs.slice(1)) layout.openSurface(input);
@@ -218,6 +270,7 @@ export function PluginNavBridge() {
         extensionSurfaceId: surfaceId,
         params: primitiveNavParams(params),
         ...(title ? { title } : {}),
+        ...(paneContextBinding ? { paneContextBinding } : {}),
       });
     };
     const onOpenSurface = (event: Event) => {
@@ -230,6 +283,7 @@ export function PluginNavBridge() {
         detail.surfaceId,
         detail.params ?? {},
         detail.placement,
+        detail.paneContextBinding,
       );
     };
     window.addEventListener(PLUGIN_NAV_OPEN_SURFACE_EVENT, onOpenSurface);
@@ -385,12 +439,13 @@ function buildCtx(manifest: PluginManifest, binds: Binds): PluginContext {
       },
     },
     nav: {
-      openSurface: (id, params, placement) => {
+      openSurface: (id, params, placement, paneContextBinding) => {
         const handled = dispatchPluginNavOpenSurface({
           extensionId: manifest.id,
           surfaceId: id,
           params: (params ?? {}) as Record<string, unknown>,
           placement,
+          ...(paneContextBinding ? { paneContextBinding } : {}),
         });
         if (!handled) {
           surfaceUserActionError(
@@ -625,9 +680,12 @@ function makeLazySurface(
         {...(props.pane.chatBinding !== undefined
           ? { chatBinding: props.pane.chatBinding }
           : {})}
+        {...(props.pane.paneContextBinding !== undefined
+          ? { paneContextBinding: props.pane.paneContextBinding }
+          : {})}
         active={Boolean(props.pane.active)}
-        updateParams={(next) =>
-          props.updateParams(next as Record<string, unknown>)
+        updateParams={(next, options) =>
+          props.updateParams(next as Record<string, unknown>, options)
         }
       />
     );
@@ -681,6 +739,48 @@ function PluginGlyph({
   );
 }
 
+function registerManifestPanePickerContributions(
+  manifest: PluginManifest,
+): void {
+  const owner = `plugin:${manifest.id}` as const;
+  unregisterPanePickerContributionsByOwner(owner);
+  for (const contribution of manifest.contributes?.panePicker ?? []) {
+    registerPanePickerContribution({
+      id: `${owner}:${contribution.id}`,
+      owner,
+      title: contribution.title,
+      ...(contribution.description !== undefined
+        ? { description: contribution.description }
+        : {}),
+      ...(contribution.icon !== undefined ? { icon: contribution.icon } : {}),
+      ...(contribution.category !== undefined
+        ? { category: contribution.category }
+        : {}),
+      ...(contribution.capabilities !== undefined
+        ? { capabilities: contribution.capabilities }
+        : {}),
+      ...(contribution.requiresContext !== undefined
+        ? { requiresContext: contribution.requiresContext }
+        : {}),
+      open: {
+        surfaceId: contribution.surfaceId,
+        ...(contribution.defaultRegion !== undefined
+          ? { defaultRegion: contribution.defaultRegion }
+          : {}),
+        ...(contribution.defaultPlacement !== undefined
+          ? { defaultPlacement: contribution.defaultPlacement }
+          : {}),
+        ...(contribution.params !== undefined
+          ? { params: contribution.params }
+          : {}),
+        ...(contribution.paneContext !== undefined
+          ? { paneContext: contribution.paneContext }
+          : {}),
+      },
+    });
+  }
+}
+
 // --- the registration pass ------------------------------------------------------
 export type RegisterManifestPluginsResult = {
   registered: string[];
@@ -705,6 +805,7 @@ export function registerManifestPlugins(options?: {
     }
     const manifest = item.manifest;
     try {
+      validateSettingsSurfaceRefs(manifest);
       registerBundledExtension(
         {
           id: manifest.id,
@@ -766,9 +867,11 @@ export function registerManifestPlugins(options?: {
               },
             });
           }
+          registerManifestPanePickerContributions(manifest);
         },
         { source: "manifest" },
       );
+      registerManifestSettingsContributions(manifest);
       result.registered.push(manifest.id);
       registeredManifests.set(manifest.id, { manifest, entries });
     } catch (error) {

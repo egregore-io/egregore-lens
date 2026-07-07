@@ -3,6 +3,7 @@ export * from "./appPanes";
 export * from "./panes";
 export * from "./defaultPanes";
 export * from "./paneContributions";
+export * from "./panePickerContribution";
 export * from "./headerInset";
 export * from "./views";
 export * from "./tiling";

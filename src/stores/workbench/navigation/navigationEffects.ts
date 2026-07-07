@@ -1,5 +1,6 @@
 import type { NavigationEffects } from "./navigationStore";
 import type { AppPageId, MarketplaceSubViewRef, ViewRef } from "./viewRef";
+import type { PaneContextBinding } from "@/ui/workbench/protocol/paneContextBinding";
 
 /**
  * The concrete side-effects the navigation store invokes when entering/exiting a
@@ -24,6 +25,7 @@ export type NavigationEffectDeps = {
     extensionSurfaceId: string;
     params: Record<string, string | number | boolean>;
     title?: string;
+    paneContextBinding?: PaneContextBinding;
   }): void;
   openAppPage(page: AppPageId): void;
   closePane(): void;
@@ -57,6 +59,9 @@ export function createNavigationEffects(deps: NavigationEffectDeps): NavigationE
             extensionSurfaceId: ref.extensionSurfaceId,
             params: ref.params,
             ...(title ? { title } : {}),
+            ...(ref.paneContextBinding
+              ? { paneContextBinding: ref.paneContextBinding }
+              : {}),
           });
           return;
         case "app-page":

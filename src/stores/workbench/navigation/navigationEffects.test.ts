@@ -52,6 +52,21 @@ describe("createNavigationEffects.enterView", () => {
     });
   });
 
+  it("carries paneContextBinding from an extension-surface ViewRef into the open effect (C16 nexus-ctx main-path)", () => {
+    const deps = stubDeps();
+    const ctx = { subject: { kind: "lens.plugins.nexus.thread", id: "t1" } };
+    createNavigationEffects(deps).enterView({
+      kind: "extension-surface",
+      extensionId: "e",
+      extensionSurfaceId: "s",
+      params: { mode: "thread", target: "t1" },
+      paneContextBinding: ctx,
+    } as ViewRef);
+    expect(deps.openExtensionSurface).toHaveBeenCalledWith(
+      expect.objectContaining({ paneContextBinding: ctx }),
+    );
+  });
+
   it("opens an extension surface with the dynamic title recorded in history", () => {
     const deps = stubDeps();
     createNavigationEffects(deps).enterView({

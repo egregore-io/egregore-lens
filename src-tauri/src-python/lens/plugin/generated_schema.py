@@ -23,11 +23,14 @@ REGION_CLAIMS = ("shared", "exclusive")
 SIDECAR_RESTART_POLICIES = ("backoff", "never")
 
 TOP_LEVEL_FIELDS = frozenset(("id", "name", "version", "description", "kernel", "contributes", "capabilities", "frontend", "backend", "sidecars", "activation"))
-CONTRIBUTES_FIELDS = frozenset(("surfaces", "rail", "commands", "agentTools", "settings"))
+CONTRIBUTES_FIELDS = frozenset(("surfaces", "rail", "commands", "agentTools", "settings", "panePicker"))
 SURFACE_FIELDS = frozenset(("id", "label", "slot", "chrome", "headerInset", "headerRightControls", "presentation", "restorableParams", "listed", "regionClaim", "companionOf"))
 RAIL_FIELDS = frozenset(("id", "placement", "label", "defaultCollapsed"))
 COMMAND_FIELDS = frozenset(("id", "title"))
 AGENT_TOOL_FIELDS = frozenset(("id", "description"))
+PANE_PICKER_FIELDS = frozenset(("id", "title", "description", "icon", "category", "capabilities", "surfaceId", "defaultRegion", "defaultPlacement", "params", "requiresContext", "paneContext"))
+SETTING_FIELDS = frozenset(("id", "title", "description", "category", "surfaceId", "keywords", "rail", "dataBoundary"))
+SETTING_RAIL_FIELDS = frozenset(("label", "icon", "group", "order"))
 BACKEND_PYTHON_FIELDS = frozenset(("kind", "module"))
 BACKEND_PROCESS_FIELDS = frozenset(("kind", "command"))
 SIDECAR_FIELDS = frozenset(("id", "command", "health", "restart", "env"))
@@ -126,6 +129,41 @@ GATE_FIXES = {
     "violation": "restorableParams must be an array of strings",
     "fix": "Use a JSON array of param key strings"
   },
+  "panePickerObject": {
+    "violation": "pane picker contribution must be an object",
+    "fix": "Use a pane picker contribution object"
+  },
+  "panePickerIdMissing": {
+    "violation": "pane picker contribution without an id",
+    "fix": "Add an id"
+  },
+  "panePickerTitleMissing": {
+    "violation": "pane picker contribution without a title",
+    "fix": "Add a title"
+  },
+  "panePickerSurfaceMissing": {
+    "violation": "pane picker contribution without a surfaceId",
+    "fix": "Add the manifest-declared surface id to open"
+  },
+  "panePickerSurfaceUnknown": {
+    "fix": "Reference a surface declared under contributes.surfaces"
+  },
+  "panePickerRegionInvalid": {
+    "violation": "defaultRegion must be \"main\", \"right\", or \"floating\"",
+    "fix": "Use \"main\", \"right\", or \"floating\""
+  },
+  "panePickerPlacementInvalid": {
+    "violation": "defaultPlacement must be \"tab\" or \"split\"",
+    "fix": "Use \"tab\" or \"split\""
+  },
+  "panePickerParamsInvalid": {
+    "violation": "params must be an object",
+    "fix": "Use a durable JSON object for params"
+  },
+  "panePickerCapabilitiesInvalid": {
+    "violation": "capabilities must be an array of strings",
+    "fix": "Use a JSON array of capability strings"
+  },
   "railObject": {
     "violation": "rail contribution must be an object",
     "fix": "Use a rail contribution object"
@@ -157,6 +195,46 @@ GATE_FIXES = {
   "commandTitleMissing": {
     "violation": "missing title",
     "fix": "Add a command title"
+  },
+  "settingObject": {
+    "violation": "settings contribution must be an object",
+    "fix": "Use a settings contribution object"
+  },
+  "settingIdMissing": {
+    "violation": "settings contribution without an id",
+    "fix": "Add an id"
+  },
+  "settingTitleMissing": {
+    "violation": "settings contribution without a title",
+    "fix": "Add a title"
+  },
+  "settingCategoryMissing": {
+    "violation": "settings contribution without a category",
+    "fix": "Add a category"
+  },
+  "settingSurfaceMissing": {
+    "violation": "settings contribution without a surfaceId",
+    "fix": "Reference a manifest-declared settings surface"
+  },
+  "settingKeywordsInvalid": {
+    "violation": "settings keywords must be an array of strings",
+    "fix": "Use a JSON array of keyword strings"
+  },
+  "settingRailInvalid": {
+    "violation": "settings rail must be an object",
+    "fix": "Use { \"label\": \"...\" }"
+  },
+  "settingRailLabelMissing": {
+    "violation": "settings rail without a label",
+    "fix": "Add a rail label"
+  },
+  "settingRailOrderInvalid": {
+    "violation": "settings rail order must be a number",
+    "fix": "Use a numeric rail order"
+  },
+  "settingDataBoundaryInvalid": {
+    "violation": "settings dataBoundary must be \"plugin\"",
+    "fix": "Use \"dataBoundary\": \"plugin\""
   },
   "backendObject": {
     "violation": "backend must be an object",
@@ -284,6 +362,43 @@ class AgentToolContribution(_Model):
     description: str | None = None
 
 
+class PanePickerContribution(_Model):
+    id: str
+    title: str
+    description: str | None = None
+    icon: str | None = None
+    category: str | None = None
+    capabilities: list[str] = Field(default_factory=list)
+    surface_id: str = Field(alias="surfaceId")
+    default_region: Literal["main", "right", "floating"] | None = Field(
+        default=None, alias="defaultRegion"
+    )
+    default_placement: Literal["tab", "split"] | None = Field(
+        default=None, alias="defaultPlacement"
+    )
+    params: dict | None = None
+    requires_context: dict | None = Field(default=None, alias="requiresContext")
+    pane_context: dict | None = Field(default=None, alias="paneContext")
+
+
+class SettingsRailContribution(_Model):
+    label: str
+    icon: str | None = None
+    group: str | None = None
+    order: float | None = None
+
+
+class SettingContribution(_Model):
+    id: str
+    title: str
+    description: str | None = None
+    category: str
+    surface_id: str = Field(alias="surfaceId")
+    keywords: list[str] = Field(default_factory=list)
+    rail: SettingsRailContribution | None = None
+    data_boundary: Literal["plugin"] = Field(alias="dataBoundary")
+
+
 class Contributions(_Model):
     surfaces: list[SurfaceContribution] = Field(default_factory=list)
     rail: list[RailContribution] = Field(default_factory=list)
@@ -291,7 +406,10 @@ class Contributions(_Model):
     agent_tools: list[AgentToolContribution] = Field(
         default_factory=list, alias="agentTools"
     )
-    settings: list[dict] = Field(default_factory=list)
+    settings: list[SettingContribution] = Field(default_factory=list)
+    pane_picker: list[PanePickerContribution] = Field(
+        default_factory=list, alias="panePicker"
+    )
 
 
 class BackendDecl(_Model):
@@ -528,6 +646,45 @@ def schema_violation_for_raw(folder: str, raw: object) -> GateViolation | None:
                     "surfaceRestorableParamsInvalid",
                 )
 
+        for index, pane_picker in enumerate(contributes_record.get("panePicker", [])):
+            locus = f"lens-plugin.json#contributes.panePicker[{index}]"
+            pane_picker_record = _record(pane_picker)
+            if pane_picker_record is None:
+                return _gate(folder, locus, "panePickerObject")
+            extra = _extra_key(pane_picker_record, PANE_PICKER_FIELDS)
+            if extra:
+                return _gate(folder, f"{locus}.{extra}", "extraField")
+            if not _string(pane_picker_record.get("id")):
+                return _gate(folder, locus, "panePickerIdMissing")
+            if not _string(pane_picker_record.get("title")):
+                return _gate(folder, f"{locus}.title", "panePickerTitleMissing")
+            pane_surface_id = _string(pane_picker_record.get("surfaceId"))
+            if not pane_surface_id:
+                return _gate(folder, f"{locus}.surfaceId", "panePickerSurfaceMissing")
+            if pane_surface_id not in seen_surface_ids:
+                return _gate(
+                    folder,
+                    f"{locus}.surfaceId",
+                    "panePickerSurfaceUnknown",
+                    f'unknown surface "{pane_surface_id}"',
+                )
+            default_region = pane_picker_record.get("defaultRegion")
+            if default_region is not None and default_region not in ("main", "right", "floating"):
+                return _gate(folder, f"{locus}.defaultRegion", "panePickerRegionInvalid")
+            default_placement = pane_picker_record.get("defaultPlacement")
+            if default_placement is not None and default_placement not in ("tab", "split"):
+                return _gate(folder, f"{locus}.defaultPlacement", "panePickerPlacementInvalid")
+            params = pane_picker_record.get("params")
+            if params is not None and not isinstance(params, dict):
+                return _gate(folder, f"{locus}.params", "panePickerParamsInvalid")
+            capabilities_needed = pane_picker_record.get("capabilities")
+            if capabilities_needed is not None and not _string_list(capabilities_needed):
+                return _gate(
+                    folder,
+                    f"{locus}.capabilities",
+                    "panePickerCapabilitiesInvalid",
+                )
+
         for index, rail in enumerate(contributes_record.get("rail", [])):
             locus = f"lens-plugin.json#contributes.rail[{index}]"
             rail_record = _record(rail)
@@ -577,6 +734,51 @@ def schema_violation_for_raw(folder: str, raw: object) -> GateViolation | None:
             extra = _extra_key(tool_record, AGENT_TOOL_FIELDS)
             if extra:
                 return _gate(folder, f"{locus}.{extra}", "extraField")
+
+        for index, setting in enumerate(contributes_record.get("settings", [])):
+            locus = f"lens-plugin.json#contributes.settings[{index}]"
+            setting_record = _record(setting)
+            if setting_record is None:
+                return _gate(folder, locus, "settingObject")
+            extra = _extra_key(setting_record, SETTING_FIELDS)
+            if extra:
+                return _gate(folder, f"{locus}.{extra}", "extraField")
+            if not _string(setting_record.get("id")):
+                return _gate(folder, locus, "settingIdMissing")
+            if not _string(setting_record.get("title")):
+                return _gate(folder, f"{locus}.title", "settingTitleMissing")
+            if not _string(setting_record.get("category")):
+                return _gate(folder, f"{locus}.category", "settingCategoryMissing")
+            if not _string(setting_record.get("surfaceId")):
+                return _gate(folder, f"{locus}.surfaceId", "settingSurfaceMissing")
+            keywords = setting_record.get("keywords")
+            if keywords is not None and not _string_list(keywords):
+                return _gate(folder, f"{locus}.keywords", "settingKeywordsInvalid")
+            rail = setting_record.get("rail")
+            if rail is not None:
+                rail_record = _record(rail)
+                if rail_record is None:
+                    return _gate(folder, f"{locus}.rail", "settingRailInvalid")
+                extra = _extra_key(rail_record, SETTING_RAIL_FIELDS)
+                if extra:
+                    return _gate(folder, f"{locus}.rail.{extra}", "extraField")
+                if not _string(rail_record.get("label")):
+                    return _gate(folder, f"{locus}.rail", "settingRailLabelMissing")
+                icon = rail_record.get("icon")
+                if icon is not None and not isinstance(icon, str):
+                    return _gate(folder, f"{locus}.rail.icon", "settingRailInvalid")
+                group = rail_record.get("group")
+                if group is not None and not isinstance(group, str):
+                    return _gate(folder, f"{locus}.rail.group", "settingRailInvalid")
+                order = rail_record.get("order")
+                if order is not None and not isinstance(order, (int, float)):
+                    return _gate(folder, f"{locus}.rail.order", "settingRailOrderInvalid")
+            if setting_record.get("dataBoundary") != "plugin":
+                return _gate(
+                    folder,
+                    f"{locus}.dataBoundary",
+                    "settingDataBoundaryInvalid",
+                )
 
     frontend = raw.get("frontend")
     if frontend is not None:

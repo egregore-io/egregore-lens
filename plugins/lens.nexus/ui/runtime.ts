@@ -3,6 +3,7 @@
 // frozen ctx.
 import type { ChatPaneBinding, PluginContext } from "./plugin-api";
 import { NexusStore } from "./store";
+import { nexusPaneContextFromParams } from "./nexusPaneContext";
 import type { ModelSelection } from "@/ports/chat/ChatPort";
 import { COMPOSER_MODEL_DEFAULT, defaultModelForHarness } from "./harnesses";
 
@@ -50,6 +51,10 @@ export type NexusReplyInfo = {
   count: number;
   repliers: readonly string[];
   lastAt: number | null;
+};
+
+type OpenSideChatOptions = {
+  placement?: "tab" | "split";
 };
 
 const IDENTITY_KEY = "identity";
@@ -133,6 +138,10 @@ export class NexusUi {
       "nexus-conversation",
       { mode, target },
       { title: conversationTitle(mode, target) },
+      // C16 source context: derived from THIS call's own {mode,target} params.
+      // Must NOT read this.lane/this.activeLane()/activeSession even though they
+      // are in scope here (Bianca B4 rider) — params-only.
+      nexusPaneContextFromParams({ mode, target }),
     );
   }
 
@@ -285,6 +294,9 @@ export class NexusUi {
     // (the AG-UI observe stream is the session's source of truth).
     const result = await this.ctx.backend.invoke<{
       events: {
+        id?: string | null;
+        messageId?: string | null;
+        streamEventId?: string | number | null;
         role: string;
         from: string | null;
         when: number;
@@ -292,8 +304,8 @@ export class NexusUi {
         tool?: NexusObserveToolCall | null;
       }[];
     }>("observe_tail", { name: target });
-    return result.events.map((event, index) => ({
-      key: `${event.when}-${index}`,
+    return dedupeObserveEvents(result.events).map((event, index) => ({
+      key: observeEventKey(event, index),
       author: event.role === "operator" ? me : target,
       authorKind:
         event.role === "operator" ? "human" : this.kindForAgent(target),
@@ -327,6 +339,7 @@ export class NexusUi {
     target: string | undefined,
     me?: string,
     view?: "brief",
+    options: OpenSideChatOptions = {},
   ): void {
     if (!target) return;
     const params = {
@@ -342,10 +355,24 @@ export class NexusUi {
         target,
         ...(me ? { me } : {}),
       },
+      bindingRef: {
+        subject: {
+          kind: nexusBindingKind(mode),
+          id: target,
+          label: nexusBindingLabel(mode, target),
+        },
+        title: conversationTitle(mode, target),
+      },
+      metadata: {
+        mode,
+        ...(me ? { me } : {}),
+        source: "nexus",
+      },
     };
     this.ctx.nav.openSurface("nexus-side-chat", params, {
       title: conversationTitle(mode, target),
       chatBinding,
+      ...(options.placement ? { placement: options.placement } : {}),
     });
   }
 
@@ -504,7 +531,13 @@ export class NexusUi {
     } else if (mode === "dm") {
       await this.ctx.backend.invoke("dm", { name: target, message: body });
     } else {
-      await this.ctx.backend.invoke("prompt", { name: target, message: body });
+      const member = this.memberForAgent(target);
+      await this.ctx.backend.invoke("prompt", {
+        name: target,
+        ...(member?.agentId ? { agentId: member.agentId } : {}),
+        message: body,
+        clientMessageId: makeClientMessageId(target),
+      });
     }
   }
 
@@ -581,6 +614,18 @@ export function conversationTitle(mode: ConversationMode, target: string): strin
   return target;
 }
 
+function nexusBindingKind(mode: ConversationMode): string {
+  if (mode === "thread") return "lens.plugins.nexus.thread";
+  if (mode === "dm") return "lens.plugins.nexus.dm";
+  return "lens.plugins.nexus.agent";
+}
+
+function nexusBindingLabel(mode: ConversationMode, target: string): string {
+  if (mode === "thread") return `#${target}`;
+  if (mode === "dm") return `@${target}`;
+  return target;
+}
+
 type HistoryEntry = {
   from: string;
   when: number;
@@ -599,6 +644,66 @@ type HistoryEntry = {
 
 function conversationModelKey(mode: ConversationMode, target: string): string {
   return `${mode}:${target}`;
+}
+
+function observeEventKey(
+  event: {
+    id?: string | null;
+    messageId?: string | null;
+    streamEventId?: string | number | null;
+    when: number;
+  },
+  index: number,
+): string {
+  const streamEventId = event.streamEventId;
+  const rowId = event.id ?? event.messageId;
+  if (
+    streamEventId !== null &&
+    streamEventId !== undefined &&
+    String(streamEventId)
+  ) {
+    return rowId !== null && rowId !== undefined && String(rowId)
+      ? `${String(streamEventId)}:${String(rowId)}`
+      : `${String(streamEventId)}:${index}`;
+  }
+  if (rowId !== null && rowId !== undefined && String(rowId)) {
+    return `${String(rowId)}:${index}`;
+  }
+  return `${event.when}-${index}`;
+}
+
+function dedupeObserveEvents<
+  T extends {
+    role: string;
+    streamEventId?: string | number | null;
+    text: string;
+    tool?: NexusObserveToolCall | null;
+  },
+>(events: readonly T[]): T[] {
+  const seen = new Set<string>();
+  const rows: T[] = [];
+  for (const event of events) {
+    const streamEventId = event.streamEventId;
+    const text = event.text.trim().replace(/\s+/g, " ");
+    if (
+      !event.tool &&
+      streamEventId !== null &&
+      streamEventId !== undefined &&
+      text
+    ) {
+      const key = `${event.role}:${String(streamEventId)}:${text}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+    }
+    rows.push(event);
+  }
+  return rows;
+}
+
+function makeClientMessageId(target: string): string {
+  return `lens:nexus:${target}:${Date.now().toString(36)}:${Math.random()
+    .toString(36)
+    .slice(2, 10)}`;
 }
 
 function normalizeReplies(entry: HistoryEntry): NexusReplyInfo | null {

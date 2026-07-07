@@ -21,6 +21,9 @@ import { NEXUS_CHANNEL_MESSAGE_KIND } from "./channelMessage";
 import { NEXUS_CHANNEL_INTRO_KIND } from "./channelIntro";
 import { hasNexusTag, NEXUS_SIGNAL_KIND } from "./signalTile";
 
+const NEXUS_ATTACHMENTS_UNAVAILABLE =
+  "Nexus conversations do not support image attachments yet.";
+
 export type NexusConversationRow = {
   key: string;
   author: string;
@@ -47,6 +50,8 @@ export type NexusReplyTarget = {
   mode: ConversationMode;
   target: string;
 };
+
+export type NexusSurfaceRole = "main" | "side";
 
 /** Session tool row → the house ToolCallChip, so agent-session lanes render
  * the same kind-tinted chips as any Lens chat. toolCallName carries the
@@ -171,6 +176,7 @@ export function toChatMessage(
   row: NexusConversationRow,
   mode: ConversationMode = "thread",
   laneOwner?: string,
+  surfaceRole: NexusSurfaceRole = "main",
 ): ChatPlaneMessage {
   const summary = row.summary ?? summarizeBody(row.body);
   const authorKind = row.authorKind === "human" ? "human" : "agent";
@@ -218,6 +224,7 @@ export function toChatMessage(
             nexus: {
               mode,
               target: laneOwner ?? null,
+              surfaceRole,
               messageId: row.key,
               summary,
               replies: replyPayload,
@@ -239,6 +246,7 @@ export function buildNexusChatContract(options: {
   onModelChange: (model: ModelSelection) => Promise<void> | void;
   onSubmit: (text: string) => Promise<void>;
   resolveMessage?: (id: string) => NexusResolvedMessage | null;
+  surfaceRole?: NexusSurfaceRole;
 }) {
   // Message rows keep the 1:1 bubbles; consecutive tool rows collapse into
   // one tool_call_group so the house turn builder renders them as chips.
@@ -261,7 +269,12 @@ export function buildNexusChatContract(options: {
       continue;
     }
     openGroup = null;
-    const message = toChatMessage(row, options.mode, options.target);
+    const message = toChatMessage(
+      row,
+      options.mode,
+      options.target,
+      options.surfaceRole ?? "main",
+    );
     messages.push(message);
     // Threads and DM threads keep the channel renderer; SESSION lanes upgrade
     // only the turns that carry <nexus …> bus blocks to the D5 signal tile.
@@ -317,15 +330,17 @@ export function buildNexusChatContract(options: {
       submit: async (input) => {
         const text = input.text.trim();
         if (input.attachments?.length) {
-          throw new Error(
-            "Nexus conversations do not support attachments yet.",
-          );
+          throw new Error(NEXUS_ATTACHMENTS_UNAVAILABLE);
         }
         if (text) await options.onSubmit(text);
       },
     },
     addOns: {
       unavailableReason: "nexus conversations carry no session add-ons",
+      attachments: {
+        available: false,
+        reason: NEXUS_ATTACHMENTS_UNAVAILABLE,
+      },
       // Thread mode only: the posting-identity chip + model add-on live in
       // the composer, and only threads HAVE a composer. Synthetic DM threads
       // are a READ view (no composer — Owner 2026-07-05); session lanes are

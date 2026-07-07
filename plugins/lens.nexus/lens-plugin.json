@@ -49,6 +49,18 @@
         "companionOf": "nexus"
       },
       {
+        "id": "nexus-context",
+        "label": "Nexus",
+        "slot": "right",
+        "chrome": "inspector",
+        "listed": false,
+        "restorableParams": [
+          "mode",
+          "target",
+          "me"
+        ]
+      },
+      {
         "id": "nexus-side-chat",
         "label": "Thread",
         "slot": "right",
@@ -70,6 +82,16 @@
         "restorableParams": [
           "target"
         ]
+      }
+    ],
+    "panePicker": [
+      {
+        "id": "nexus-context",
+        "surfaceId": "nexus-context",
+        "title": "Nexus",
+        "description": "Choose a thread or agent",
+        "icon": "MessageSquarePlus",
+        "defaultRegion": "right"
       }
     ],
     "rail": [

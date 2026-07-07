@@ -4,6 +4,7 @@ import type { WindowPort } from "@/ports/windows/WindowPort";
 import type {
   PaneParams,
   SlotChrome,
+  SurfaceUpdateOptions,
   WorkbenchPane,
   WorkbenchSlotId,
   WorkbenchViewCompositionSeed,
@@ -56,7 +57,7 @@ export type ExtensionHeaderControlsProps = {
   pane: WorkbenchPane;
   paneId?: string;
   slot?: WorkbenchSlotId;
-  updateParams: (params: PaneParams) => void;
+  updateParams: (params: PaneParams, options?: SurfaceUpdateOptions) => void;
 };
 
 export type ExtensionSurfaceRenderProps = {
@@ -65,7 +66,7 @@ export type ExtensionSurfaceRenderProps = {
   extension: RegisteredExtension;
   pane: WorkbenchPane;
   surface: ExtensionSurfaceContribution;
-  updateParams: (params: PaneParams) => void;
+  updateParams: (params: PaneParams, options?: SurfaceUpdateOptions) => void;
 };
 
 export type ExtensionRailProject = {

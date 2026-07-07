@@ -208,8 +208,12 @@ export function LayoutStoreProvider({
   );
 
   const updateSurfaceParams = useCallback(
-    (surfaceId: string, params: Record<string, unknown>) => {
-      commit((prev) => updateSurfaceParamsOp(prev, surfaceId, params));
+    (
+      surfaceId: string,
+      params: Record<string, unknown>,
+      options?: Parameters<typeof updateSurfaceParamsOp>[3],
+    ) => {
+      commit((prev) => updateSurfaceParamsOp(prev, surfaceId, params, options));
     },
     [commit],
   );

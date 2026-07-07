@@ -11,6 +11,7 @@ from lens_nexus.observe import ObserveReader
 from lens_nexus.schemas import (
     NexusAgentLifecycleArgs,
     NexusDeleteThreadArgs,
+    NexusPromptArgs,
     NexusThreadMemberArgs,
 )
 
@@ -50,6 +51,16 @@ def _mock_async_client(monkeypatch, handler):
         return real_client(**kwargs)
 
     monkeypatch.setattr(backend_module.httpx, "AsyncClient", factory)
+
+
+def _mock_sync_client(monkeypatch, handler):
+    real_client = backend_module.httpx.Client
+
+    def factory(**kwargs):
+        kwargs["transport"] = httpx.MockTransport(handler)
+        return real_client(**kwargs)
+
+    monkeypatch.setattr(backend_module.httpx, "Client", factory)
 
 
 def _bare_observe_reader():
@@ -151,3 +162,193 @@ def test_observe_reader_keeps_message_content_when_lifecycle_events_share_stream
     )
 
     assert reader.tail()[-1]["text"] == "hello"
+
+
+def test_observe_reader_exposes_stable_message_and_stream_ids():
+    reader = _bare_observe_reader()
+
+    reader._consume_line(
+        'data: {"type":"TEXT_MESSAGE_START","messageId":"m1",'
+        '"role":"assistant","streamEventId":"1685811","timestamp":123}'
+    )
+    reader._consume_line(
+        'data: {"type":"TEXT_MESSAGE_CONTENT","messageId":"m1",'
+        '"delta":"hello","streamEventId":"1685811","timestamp":123}'
+    )
+
+    row = reader.tail()[-1]
+    assert row["id"] == "m1"
+    assert row["messageId"] == "m1"
+    assert row["streamEventId"] == "1685811"
+    assert row["text"] == "hello"
+
+
+def test_observe_reader_exposes_stable_tool_and_stream_ids():
+    reader = _bare_observe_reader()
+
+    reader._consume_line(
+        'data: {"type":"TOOL_CALL_START","toolCallId":"tc1",'
+        '"toolCallName":"nexus","streamEventId":"1685812","timestamp":124}'
+    )
+    reader._consume_line(
+        'data: {"type":"TOOL_CALL_RESULT","toolCallId":"tc1",'
+        '"content":"ok","streamEventId":"1685813","timestamp":125}'
+    )
+
+    row = reader.tail()[-1]
+    assert row["id"] == "tool:tc1"
+    assert row["streamEventId"] == "1685812"
+    assert row["tool"]["id"] == "tc1"
+    assert row["tool"]["result"] == "ok"
+
+
+def test_observe_reader_drops_live_fragments_when_complete_message_arrives():
+    reader = _bare_observe_reader()
+
+    fragments = [
+        ("m_partial_1", "Yes. The running instance is `main @ 29", 101),
+        ("m_partial_2", "d4f4d`,", 102),
+        ("m_partial_3", "which includes the updated Nexus Python bridge.", 103),
+    ]
+    for message_id, text, stream_id in fragments:
+        reader._consume_line(
+            f'data: {{"type":"TEXT_MESSAGE_START","messageId":"{message_id}",'
+            f'"role":"assistant","streamEventId":"{stream_id}","timestamp":1000}}'
+        )
+        reader._consume_line(
+            f'data: {{"type":"TEXT_MESSAGE_CONTENT","messageId":"{message_id}",'
+            f'"delta":{json.dumps(text)},"streamEventId":"{stream_id}",'
+            '"timestamp":1000}'
+        )
+        reader._consume_line(
+            f'data: {{"type":"TEXT_MESSAGE_END","messageId":"{message_id}",'
+            f'"streamEventId":"{stream_id}","timestamp":1000}}'
+        )
+
+    complete = (
+        "Yes. The running instance is `main @ 29d4f4d`, which includes the "
+        "updated Nexus Python bridge."
+    )
+    reader._consume_line(
+        'data: {"type":"TEXT_MESSAGE_START","messageId":"m_final",'
+        '"role":"assistant","streamEventId":"99","timestamp":1002}'
+    )
+    reader._consume_line(
+        'data: {"type":"TEXT_MESSAGE_CONTENT","messageId":"m_final",'
+        f'"delta":{json.dumps(complete)},"streamEventId":"99","timestamp":1002}}'
+    )
+    reader._consume_line(
+        'data: {"type":"TEXT_MESSAGE_END","messageId":"m_final",'
+        '"streamEventId":"99","timestamp":1002}'
+    )
+
+    assert [row["text"] for row in reader.tail()] == [complete]
+
+
+def test_observe_reader_merges_live_message_fragments_without_final_replay():
+    reader = _bare_observe_reader()
+
+    fragments = [
+        ("m_chunk_1", "The fresh dev instance is up on V"),
+        ("m_chunk_2", "ite `"),
+        ("m_chunk_3", "146"),
+        ("m_chunk_4", "4` and CDP `9297`."),
+        ("m_chunk_5", " I’m doing an ocular check now."),
+    ]
+    for index, (message_id, text) in enumerate(fragments, start=1):
+        reader._consume_line(
+            f'data: {{"type":"TEXT_MESSAGE_START","messageId":"{message_id}",'
+            f'"role":"assistant","streamEventId":"{200 + index}",'
+            '"timestamp":1000}'
+        )
+        reader._consume_line(
+            f'data: {{"type":"TEXT_MESSAGE_CONTENT","messageId":"{message_id}",'
+            f'"delta":{json.dumps(text)},"streamEventId":"{200 + index}",'
+            '"timestamp":1000}'
+        )
+        reader._consume_line(
+            f'data: {{"type":"TEXT_MESSAGE_END","messageId":"{message_id}",'
+            f'"streamEventId":"{200 + index}","timestamp":1000}}'
+        )
+
+    assert [row["text"] for row in reader.tail()] == [
+        "The fresh dev instance is up on Vite `1464` and CDP `9297`."
+        " I’m doing an ocular check now."
+    ]
+
+
+def test_observe_reader_keeps_separate_complete_messages():
+    reader = _bare_observe_reader()
+
+    for index, text in enumerate(["First complete.", "Second complete."], start=1):
+        message_id = f"m_complete_{index}"
+        reader._consume_line(
+            f'data: {{"type":"TEXT_MESSAGE_START","messageId":"{message_id}",'
+            f'"role":"assistant","streamEventId":"{300 + index}",'
+            '"timestamp":1000}'
+        )
+        reader._consume_line(
+            f'data: {{"type":"TEXT_MESSAGE_CONTENT","messageId":"{message_id}",'
+            f'"delta":{json.dumps(text)},"streamEventId":"{300 + index}",'
+            '"timestamp":1000}'
+        )
+        reader._consume_line(
+            f'data: {{"type":"TEXT_MESSAGE_END","messageId":"{message_id}",'
+            f'"streamEventId":"{300 + index}","timestamp":1000}}'
+        )
+
+    assert [row["text"] for row in reader.tail()] == [
+        "First complete.",
+        "Second complete.",
+    ]
+
+
+def test_prompt_forwards_stable_agent_and_client_message_ids(monkeypatch):
+    class _PromptStorage:
+        def get(self, key, default=None):
+            if key == "humanCookie":
+                return "h_cookie"
+            return default
+
+    class _PromptHost:
+        storage = _PromptStorage()
+
+    backend = NexusBackend(_PromptHost())
+
+    async def resolve_gateway():
+        return "http://localhost:19999", "test"
+
+    monkeypatch.setattr(backend, "_resolve_gateway", resolve_gateway)
+    seen = {}
+
+    def handler(request):
+        seen["method"] = request.method
+        seen["path"] = request.url.raw_path.decode()
+        seen["body"] = json.loads(request.content)
+        seen["cookie"] = request.headers.get("cookie")
+        return httpx.Response(201, json={"ok": True, "result": {"delivered": True}})
+
+    _mock_sync_client(monkeypatch, handler)
+    result = _run(
+        backend.prompt(
+            NexusPromptArgs(
+                name="osprey",
+                agentId="a_osprey",
+                message="status?",
+                clientMessageId="lens:osprey:m1",
+            ),
+            object(),
+        )
+    )
+    assert result.model_dump()["ok"] is True
+    assert seen == {
+        "method": "POST",
+        "path": "/api/conversation/prompt",
+        "body": {
+            "name": "osprey",
+            "agentId": "a_osprey",
+            "text": "status?",
+            "clientMessageId": "lens:osprey:m1",
+        },
+        "cookie": "nexus_human=h_cookie",
+    }

@@ -23,6 +23,8 @@ import type {
   ChatPlaneContract,
   SessionReads,
 } from "./chat-plane";
+import type { PaneContextBinding } from "@/ui/workbench/protocol/paneContextBinding";
+import type { SurfaceUpdateOptions } from "@/ui/workbench/protocol";
 
 /** Surface params — the restorable identity keys declared in the manifest. */
 export type Params = Readonly<Record<string, unknown>>;
@@ -33,8 +35,12 @@ export interface SurfaceRenderProps {
   params: Params;
   /** Resolver-owned chat identity for surfaces opened as chat panes. */
   chatBinding?: ChatPaneBinding;
+  /** C16 descriptive pane context (subject/purpose/scope/origin), forwarded
+   * read-only from the pane for display/annotation. One-way input only: plugins
+   * consume it, never write it back; core never routes/dedupes/gates on it. */
+  paneContextBinding?: PaneContextBinding;
   /** Update the surface's params (routes through canonical nav). */
-  updateParams(next: Params): void;
+  updateParams(next: Params, options?: SurfaceUpdateOptions): void;
   /**
    * Whether this surface is the active surface of its region (the active main
    * surface, for a main-slot surface). Threaded from `WorkbenchPane.active`
@@ -76,10 +82,16 @@ export type CommandRun = (args?: Params) => void | Promise<void>;
 export type PluginNavSurfacePlacement = Readonly<{
   title?: string;
   chatBinding?: ChatPaneBinding;
+  placement?: "tab" | "split";
 }>;
 
 export interface PluginNav {
-  openSurface(id: string, params?: Params, placement?: PluginNavSurfacePlacement): void;
+  openSurface(
+    id: string,
+    params?: Params,
+    placement?: PluginNavSurfacePlacement,
+    paneContextBinding?: PaneContextBinding,
+  ): void;
 }
 
 /** Per-plane bind APIs. The id MUST be manifest-declared; binding an undeclared

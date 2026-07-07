@@ -118,6 +118,10 @@ function testContract(): ChatContract {
     },
     addOns: {
       ...createUnavailableChatAddOns("test"),
+      attachments: {
+        available: true,
+        kinds: ["image"],
+      },
       profile: {
         available: true,
         activeModel: chatState.activeModel as never,
@@ -138,10 +142,60 @@ function testContract(): ChatContract {
   });
 }
 
+function testContractWithUnavailableAttachments(): ChatContract {
+  const contract = testContract();
+  return buildChatContract({
+    ...contract,
+    addOns: {
+      ...contract.addOns,
+      attachments: {
+        available: false,
+        reason: "This conversation cannot send image attachments.",
+      },
+    },
+  });
+}
+
+function testContractWithoutImageAttachmentKind(): ChatContract {
+  const contract = testContract();
+  return buildChatContract({
+    ...contract,
+    addOns: {
+      ...contract.addOns,
+      attachments: {
+        available: true,
+        kinds: [],
+      },
+    },
+  });
+}
+
+function testContractWithAvailableAttachmentsAndNoProfile(): ChatContract {
+  const contract = testContract();
+  return buildChatContract({
+    ...contract,
+    addOns: {
+      ...createUnavailableChatAddOns("secondary session pane has no singleton chat add-ons"),
+      attachments: {
+        available: true,
+        kinds: ["image"],
+      },
+    },
+  });
+}
+
 function renderComposer(ui?: React.ReactElement) {
   return render(
     <ChatContractProvider contract={testContract()}>
       {ui ?? <ComposerInput />}
+    </ChatContractProvider>,
+  );
+}
+
+function renderComposerWithContract(contract: ChatContract) {
+  return render(
+    <ChatContractProvider contract={contract}>
+      <ComposerInput />
     </ChatContractProvider>,
   );
 }
@@ -356,6 +410,152 @@ describe("ComposerInput image attachments", () => {
 
     expect(await screen.findByText("dropped.png")).toBeTruthy();
     expect(mockCompressImageForAttachment).toHaveBeenCalledWith(file);
+  });
+
+  it("does not accept image attachments when the surface cannot submit them", async () => {
+    renderComposerWithContract(testContractWithUnavailableAttachments());
+
+    await waitFor(() => {
+      expect(mockListProviders).toHaveBeenCalled();
+    });
+
+    openAddContentMenu();
+    expect(
+      await screen.findByText("This conversation cannot send image attachments."),
+    ).toBeTruthy();
+
+    fireEvent.change(screen.getByLabelText("Choose image attachment"), {
+      target: {
+        files: [
+          new File(["cat"], "cat.png", {
+            type: "image/png",
+          }),
+        ],
+      },
+    });
+
+    expect(mockWriteImageAttachment).not.toHaveBeenCalled();
+    expect(screen.queryByLabelText("Attached images")).toBeNull();
+  });
+
+  it("does not present image attachments as available when the surface omits the image kind", async () => {
+    renderComposerWithContract(testContractWithoutImageAttachmentKind());
+
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Add content" }).title).toBe(
+        "This conversation cannot send image attachments.",
+      );
+    });
+
+    openAddContentMenu();
+    expect(
+      await screen.findByText("This conversation cannot send image attachments."),
+    ).toBeTruthy();
+
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Add attachment" }));
+    expect(mockSurfaceUserActionError).toHaveBeenCalledWith(
+      expect.any(Error),
+      expect.objectContaining({
+        action: "attachment.unsupported",
+        area: "composer",
+        message: "This conversation cannot send image attachments.",
+      }),
+    );
+
+    fireEvent.change(screen.getByLabelText("Choose image attachment"), {
+      target: {
+        files: [
+          new File(["cat"], "cat.png", {
+            type: "image/png",
+          }),
+        ],
+      },
+    });
+
+    expect(mockWriteImageAttachment).not.toHaveBeenCalled();
+    expect(screen.queryByLabelText("Attached images")).toBeNull();
+  });
+
+  it("keeps image attachments available when the surface supports images without a model profile", async () => {
+    renderComposerWithContract(testContractWithAvailableAttachmentsAndNoProfile());
+
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Add content" }).title).toBe(
+        "Attach an image (PNG, JPEG, WebP, or GIF)",
+      );
+    });
+
+    openAddContentMenu();
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Add attachment" }));
+    fireEvent.change(screen.getByLabelText("Choose image attachment"), {
+      target: {
+        files: [
+          new File(["cat"], "cat.png", {
+            type: "image/png",
+          }),
+        ],
+      },
+    });
+
+    expect(await screen.findByText("cat.png")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+
+    await waitFor(() => {
+      expect(mockSendMessage).toHaveBeenCalledWith({
+        text: "",
+        attachments: [
+          {
+            path: "/tmp/lens-image-attachments/cat.jpg",
+            media_kind: "image",
+            mime_type: "image/jpeg",
+            label: "cat.png",
+          },
+        ],
+      });
+    });
+  });
+
+  it("does not accept pasted image attachments when the surface cannot submit them", async () => {
+    renderComposerWithContract(testContractWithUnavailableAttachments());
+
+    const file = new File(["paste"], "pasted.png", {
+      type: "image/png",
+    });
+    const textarea = screen.getByPlaceholderText("Message Lens…");
+
+    fireEvent.paste(textarea, {
+      clipboardData: {
+        files: [file],
+      },
+    });
+
+    expect(mockWriteImageAttachment).not.toHaveBeenCalled();
+    expect(screen.queryByLabelText("Attached images")).toBeNull();
+    expect(
+      screen.getByText("This conversation cannot send image attachments."),
+    ).toBeTruthy();
+  });
+
+  it("does not accept dropped image attachments when the surface cannot submit them", async () => {
+    renderComposerWithContract(testContractWithUnavailableAttachments());
+
+    const file = new File(["drop"], "dropped.png", {
+      type: "image/png",
+    });
+    const textarea = screen.getByPlaceholderText("Message Lens…");
+
+    fireEvent.drop(textarea, {
+      dataTransfer: {
+        files: [file],
+      },
+    });
+
+    expect(mockWriteImageAttachment).not.toHaveBeenCalled();
+    expect(screen.queryByLabelText("Attached images")).toBeNull();
+    expect(
+      screen.getByText("This conversation cannot send image attachments."),
+    ).toBeTruthy();
   });
 
   it("passes image attachments through the custom onSubmit path", async () => {

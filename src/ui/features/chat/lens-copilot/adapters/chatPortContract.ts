@@ -54,7 +54,10 @@ export function chatPortToContract(
       },
     },
     addOns: {
-      attachments: unavailableCapability("attachments are not wired to Lens artifacts yet"),
+      attachments: {
+        available: true,
+        kinds: ["image"],
+      },
       auxiliaries: {
         available: true,
         auxLaneState: chat.auxLaneState,

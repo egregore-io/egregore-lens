@@ -3,6 +3,7 @@ import type {
   ChatPaneBinding,
   OpenPaneInput,
   PaneParams,
+  SurfaceUpdateOptions,
   WorkbenchPane,
   WorkbenchSlotId,
   WorkbenchSlots,
@@ -28,7 +29,11 @@ export type WindowPort = {
   openNativePaneWindow(input: NativePaneWindowInput): Promise<void>;
   openPanes(inputs: OpenPaneInput[], closePaneIds?: string[]): string[];
   pinPane(paneId: string, pinned: boolean): void;
-  updatePaneParams(paneId: string, params: PaneParams): void;
+  updatePaneParams(
+    paneId: string,
+    params: PaneParams,
+    options?: SurfaceUpdateOptions,
+  ): void;
 
   pickFolderPath(): Promise<string | null | undefined>;
   runNativeWindowCommand(command: NativeWindowCommand): Promise<void>;

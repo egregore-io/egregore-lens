@@ -190,6 +190,9 @@ export function NavigationProvider({ children }: { children: ReactNode }) {
             surfaceId: entry.extensionSurfaceId,
             params: entry.params,
             title: entry.title,
+            ...(entry.paneContextBinding
+              ? { paneContextBinding: entry.paneContextBinding }
+              : {}),
           });
           if (inputs.length === 0) return;
 

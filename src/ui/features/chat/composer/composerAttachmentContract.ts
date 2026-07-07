@@ -5,11 +5,14 @@ import {
   type ComposerImageAttachment,
 } from "@/ui/features/chat/attachments/useImageAttachment";
 
+export type ComposerAttachmentKind = "image";
+
 export type ComposerAttachmentCapability = {
-  kind: "image";
+  kinds: readonly ComposerAttachmentKind[];
   accept: typeof SUPPORTED_IMAGE_ACCEPT;
   modelCanAttachImages: boolean | null;
   runtimeAvailable: boolean;
+  surfaceAvailable: boolean;
   unavailableReason: string | null;
 };
 
@@ -96,7 +99,7 @@ export const COMPOSER_SURFACE_ATTACHMENT_RECORDS = {
     surface: "nexus conversation composer",
     component: "plugins/lens.nexus/ui/components/Conversation.tsx",
     usesSharedAttachmentCore: true,
-    submitShape: "Composer",
+    submitShape: "declared-unavailable",
     clearsDraft: "after-success-only",
     preservesOnFailure: true,
   },

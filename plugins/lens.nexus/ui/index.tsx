@@ -6,6 +6,7 @@ import { registerChatRowRenderer } from "@/ui/features/chat/rendering/chatRender
 import type { LensPlugin } from "./plugin-api";
 import {
   ChannelMessageTurn,
+  configureChannelMessageActions,
   NEXUS_CHANNEL_MESSAGE_KIND,
 } from "./channelMessage";
 import { makeChannelIntroTurn, NEXUS_CHANNEL_INTRO_KIND } from "./channelIntro";
@@ -19,10 +20,12 @@ import {
 import { makeArchivedThreadsPage } from "./components/ArchivedThreadsPage";
 import { makeDashboard } from "./components/Dashboard";
 import { makeNexusPane } from "./components/NexusPane";
+import { makeNexusContextPane } from "./components/NexusContextPane";
 import { makeRailSection } from "./components/RailSection";
 import { conversationTitle, NexusUi } from "./runtime";
 
 let unregisterChannelMessage: (() => void) | null = null;
+let unregisterChannelMessageActions: (() => void) | null = null;
 let unregisterChannelIntro: (() => void) | null = null;
 let unregisterSignalTile: (() => void) | null = null;
 let unlistenOpenLane: (() => void) | null = null;
@@ -41,6 +44,18 @@ const plugin: LensPlugin = {
       ChannelMessageTurn,
     );
     const ui = new NexusUi(ctx);
+    unregisterChannelMessageActions?.();
+    unregisterChannelMessageActions = configureChannelMessageActions({
+      openAuthor: (name) => ui.openConversation("session", name),
+      openAuthorToSide: (name, placement) =>
+        ui.openSideChat(
+          "session",
+          name,
+          undefined,
+          undefined,
+          placement === "separate-pane" ? { placement: "split" } : undefined,
+        ),
+    });
     unregisterConversationResolver?.();
     unregisterConversationResolver = ctx.chatPlane.registerResolver({
       id: "lens.nexus.conversation",
@@ -81,7 +96,17 @@ const plugin: LensPlugin = {
       const mode = raw === "session" || raw === "dm" ? raw : "thread";
       const target = event.detail?.target;
       const me = typeof event.detail?.me === "string" ? event.detail.me : undefined;
-      if (typeof target === "string" && target) ui.openSideChat(mode, target, me);
+      const placement =
+        event.detail?.placement === "split" ? "split" : undefined;
+      if (typeof target === "string" && target) {
+        ui.openSideChat(
+          mode,
+          target,
+          me,
+          undefined,
+          placement ? { placement } : undefined,
+        );
+      }
     };
     window.addEventListener("lens:nexus-open-lane", onOpenLane);
     // Header ⓘ (kernel "session inspect"): when the MAIN conversation is an
@@ -122,12 +147,15 @@ const plugin: LensPlugin = {
     ctx.surfaces.bind("nexus-side-chat", makeSideChat(ui));
     ctx.surfaces.bind("nexus-agent-brief", makeAgentBriefSurface(ui));
     ctx.surfaces.bind("nexus-pane", makeNexusPane(ui));
+    ctx.surfaces.bind("nexus-context", makeNexusContextPane(ui));
     ctx.rail.bind("nexus-section", makeRailSection(ui));
     ctx.commands.bind("open-dashboard", () => ctx.nav.openSurface("nexus"));
   },
   deactivate() {
     unregisterChannelMessage?.();
     unregisterChannelMessage = null;
+    unregisterChannelMessageActions?.();
+    unregisterChannelMessageActions = null;
     unregisterChannelIntro?.();
     unregisterChannelIntro = null;
     unregisterSignalTile?.();

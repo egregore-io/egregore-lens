@@ -146,7 +146,9 @@ class NexusPostArgs(_Camel):
 
 class NexusPromptArgs(_Camel):
     name: str
+    agent_id: str | None = Field(default=None, alias="agentId")
     message: str
+    client_message_id: str | None = Field(default=None, alias="clientMessageId")
 
 
 class NexusCompactArgs(_Camel):
@@ -190,6 +192,9 @@ class NexusObserveToolCall(_Camel):
 
 
 class NexusObserveEvent(_Camel):
+    id: str | None = None
+    message_id: str | None = Field(default=None, alias="messageId")
+    stream_event_id: str | None = Field(default=None, alias="streamEventId")
     role: str                     # "operator" | "agent" | "tool"
     from_: str | None = Field(default=None, alias="from")
     when: int

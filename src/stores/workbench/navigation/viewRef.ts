@@ -1,3 +1,5 @@
+import type { PaneContextBinding } from "@/ui/workbench/protocol/paneContextBinding";
+
 // AppPageId MUST stay identical to AppPaneContributionId
 // (src/ui/workbench/protocol/appPanes.ts). If that union changes, change this.
 export type AppPageId = "extensions" | "agents" | "profiles" | "scaffolds";
@@ -21,6 +23,10 @@ export type ViewRef =
       extensionSurfaceId: string;
       params: Record<string, string | number | boolean>;
       title?: string;
+      /** C16 descriptive pane context carried through navigation/history for the
+       * source pane. DESCRIPTIVE ONLY — deliberately EXCLUDED from viewRefKey /
+       * viewRefEquals so it is never a nav dedupe/identity key (A2/I5). */
+      paneContextBinding?: PaneContextBinding;
     }
   | {
       kind: "takeover";

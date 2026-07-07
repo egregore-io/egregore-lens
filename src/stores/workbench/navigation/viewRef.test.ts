@@ -50,3 +50,12 @@ describe("viewRefKey / viewRefEquals", () => {
     expect(viewRefEquals(a, b)).toBe(false);
   });
 });
+
+describe("viewRefKey excludes paneContextBinding (C16 A2/I5 at the nav layer)", () => {
+  it("two extension-surface refs differing only in paneContextBinding share the same key", () => {
+    const base: ViewRef = { kind: "extension-surface", extensionId: "lens.nexus", extensionSurfaceId: "nexus-conversation", params: { mode: "thread", target: "t1" } };
+    const withCtx: ViewRef = { ...base, paneContextBinding: { subject: { kind: "lens.plugins.nexus.thread", id: "t1" } } } as ViewRef;
+    expect(viewRefKey(withCtx)).toBe(viewRefKey(base));
+    expect(viewRefEquals(withCtx, base)).toBe(true);
+  });
+});

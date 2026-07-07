@@ -9,6 +9,7 @@ import {
   type SurfaceInstance,
   type SurfaceKind,
   type SurfaceOpenInput,
+  type SurfaceUpdateOptions,
   type TileDirection,
   type TileLeaf,
   type TileNode,
@@ -17,6 +18,10 @@ import {
   type WorkbenchLayoutState,
 } from "./tiling";
 import type { SurfaceAssociation, WindowBounds } from "./panes";
+import {
+  assertPaneContextCompatible,
+  isPaneContextBinding,
+} from "./paneContextBinding";
 import {
   assertExclusiveInputHasExit,
   assertNavProvenance,
@@ -410,6 +415,19 @@ function materializeSurface(
   const associations =
     checkedInput.associations ??
     defaultScaffoldAssociationsForKind(checkedInput.kind);
+  // §2.1 first carrier door: fail loud on a structurally-invalid pane context,
+  // and on a same-kind conflict with chatBinding.bindingRef or an association.
+  if (
+    checkedInput.paneContextBinding !== undefined &&
+    !isPaneContextBinding(checkedInput.paneContextBinding)
+  ) {
+    throw new Error("invalid paneContextBinding at open (§2.1 first carrier door)");
+  }
+  assertPaneContextCompatible({
+    chatBinding: checkedInput.chatBinding,
+    associations,
+    paneContextBinding: checkedInput.paneContextBinding,
+  });
   return {
     id,
     kind: checkedInput.kind,
@@ -428,6 +446,9 @@ function materializeSurface(
       : {}),
     ...(checkedInput.chatBinding !== undefined
       ? { chatBinding: checkedInput.chatBinding }
+      : {}),
+    ...(checkedInput.paneContextBinding !== undefined
+      ? { paneContextBinding: checkedInput.paneContextBinding }
       : {}),
     ...(associations.length > 0 ? { associations } : {}),
     ...(checkedInput.extensionId !== undefined
@@ -826,6 +847,7 @@ export function updateSurfaceParams(
   state: WorkbenchLayoutState,
   surfaceId: string,
   params: Record<string, unknown>,
+  options: SurfaceUpdateOptions = {},
 ): WorkbenchLayoutState {
   const surface = state.surfaces[surfaceId];
   if (!surface) return state;
@@ -833,7 +855,11 @@ export function updateSurfaceParams(
     ...state,
     surfaces: {
       ...state.surfaces,
-      [surfaceId]: { ...surface, params: { ...surface.params, ...params } },
+      [surfaceId]: {
+        ...surface,
+        ...(options.title !== undefined ? { title: options.title } : {}),
+        params: { ...surface.params, ...params },
+      },
     },
   };
 }
@@ -868,6 +894,9 @@ function refreshOpenedSurface(
         ...(input.sessionId !== undefined ? { sessionId: input.sessionId } : {}),
         ...(input.chatBinding !== undefined
           ? { chatBinding: input.chatBinding }
+          : {}),
+        ...(input.paneContextBinding !== undefined
+          ? { paneContextBinding: input.paneContextBinding }
           : {}),
         ...(input.associations !== undefined
           ? { associations: input.associations }

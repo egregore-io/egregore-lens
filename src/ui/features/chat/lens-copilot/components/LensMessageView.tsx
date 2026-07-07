@@ -127,6 +127,9 @@ export function LensMessageView({
     chatId: viewModel.chatId,
     sessionId: viewModel.sessionId,
   });
+  const localTailMessageKey = localUserTailMessageKey(viewModel.rows, threadKey);
+  const previousLocalTailMessageKeyRef = useRef<string | null>(null);
+  const localTailMessageKeyInitializedRef = useRef(false);
   useEffect(() => {
     let cancelled = false;
     if (!viewModel.canRewind || !viewModel.sessionId) {
@@ -173,6 +176,23 @@ export function LensMessageView({
     scrollToBottom();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [threadKey, scrollEl]);
+
+  // A local submit is explicit follow intent. Do not rely on the previous
+  // pinned state here: the user may have been a little above bottom, or the
+  // pinned flag may be stale while the composer clears/reflows.
+  useLayoutEffect(() => {
+    const previous = previousLocalTailMessageKeyRef.current;
+    previousLocalTailMessageKeyRef.current = localTailMessageKey;
+    if (!localTailMessageKeyInitializedRef.current) {
+      localTailMessageKeyInitializedRef.current = true;
+      return;
+    }
+    if (localTailMessageKey == null || previous === localTailMessageKey) {
+      return;
+    }
+    pinnedRef.current = true;
+    scrollToBottom();
+  }, [localTailMessageKey, scrollToBottom]);
 
   // Stick to the bottom on ANY content-height growth — new turns AND streaming
   // tokens that grow the last row WITHOUT changing its key (a [lastKey, inFlight]
@@ -359,4 +379,13 @@ export function LensMessageView({
       </div>
     </div>
   );
+}
+
+function localUserTailMessageKey(
+  rows: LensChatViewModel["rows"],
+  threadKey: string,
+): string | null {
+  const row = rows[rows.length - 1];
+  if (row?.kind !== "message" || row.role !== "user") return null;
+  return `${threadKey}:${row.id}`;
 }

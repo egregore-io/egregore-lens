@@ -23,6 +23,8 @@ import type {
   OtherPluginSurfaceContribution,
   PluginManifest,
   RawPluginManifest,
+  PluginPanePickerContribution,
+  PluginSettingContribution,
 } from "@lens/plugin";
 
 // ---------------------------------------------------------------------------
@@ -66,6 +68,16 @@ describe("PluginManifest — nexus §1 sample typechecks", () => {
       ],
       rail: [{ id: "nexus-section", placement: "section", label: "Nexus" }],
       commands: [{ id: "open-dashboard", title: "Nexus: Open dashboard" }],
+      panePicker: [
+        {
+          id: "open-pane",
+          title: "Open Nexus pane",
+          surfaceId: "nexus-pane",
+          defaultRegion: "right",
+          defaultPlacement: "tab",
+          params: { source: "contract" },
+        },
+      ],
     },
     capabilities: ["storage", "events:session", "network:localhost", "sidecar"],
     frontend: { entry: "ui" },
@@ -91,6 +103,12 @@ describe("PluginManifest — nexus §1 sample typechecks", () => {
     const pane = nexus.contributes.surfaces?.[2];
     expect(pane?.slot).toBe("right");
     expect(pane?.headerInset).toBeUndefined();
+  });
+
+  it("pane picker contributions type as openable plugin surfaces", () => {
+    const picker = nexus.contributes.panePicker?.[0];
+    expectTypeOf(picker).toMatchTypeOf<PluginPanePickerContribution | undefined>();
+    expect(picker?.surfaceId).toBe("nexus-pane");
   });
 });
 
@@ -120,6 +138,17 @@ describe("PluginManifest — inexpressible violations are type errors", () => {
     // @ts-expect-error manifest capabilities must be from the closed Capability set
     const badCaps: readonly Capability[] = ["storage", "definitely-not-a-capability"];
     expect(badCaps).toContain("storage");
+  });
+
+  it("rejects an invalid pane picker placement", () => {
+    const bad: PluginPanePickerContribution = {
+      id: "bad",
+      title: "Bad",
+      surfaceId: "nexus-pane",
+      // @ts-expect-error pane picker placement is a closed contract
+      defaultPlacement: "window",
+    };
+    expect(bad.id).toBe("bad");
   });
 });
 
@@ -204,5 +233,19 @@ describe("LensPlugin", () => {
       },
     };
     expect(typeof plugin.activate).toBe("function");
+  });
+
+  it("plugin settings contributions expose route, rail, and data-boundary fields", () => {
+    const settings: PluginSettingContribution = {
+      id: "settings",
+      title: "Plugin settings",
+      category: "plugin",
+      surfaceId: "settings-pane",
+      dataBoundary: "plugin",
+      rail: { label: "Plugin settings", order: 50 },
+    };
+
+    expectTypeOf(settings).toMatchTypeOf<PluginSettingContribution>();
+    expect(settings.dataBoundary).toBe("plugin");
   });
 });

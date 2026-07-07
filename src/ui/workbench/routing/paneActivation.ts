@@ -12,6 +12,7 @@ import type {
   OpenPaneInput,
   SlotChrome,
   SurfaceKind,
+  SurfaceUpdateOptions,
   WorkbenchPane,
   WorkbenchPaneState,
   WorkbenchSlotId,
@@ -27,10 +28,11 @@ const SURFACE_PARAMS_UPDATE_EVENT = "lens:surface-params-update";
 export function requestSurfaceParamsUpdate(
   surfaceId: string,
   params: Record<string, unknown>,
+  options?: SurfaceUpdateOptions,
 ): void {
   window.dispatchEvent(
     new CustomEvent(SURFACE_PARAMS_UPDATE_EVENT, {
-      detail: { surfaceId, params },
+      detail: { surfaceId, params, options },
     }),
   );
 }
@@ -144,10 +146,14 @@ export function usePaneActivationEvents(): void {
       const { tiledLayout } = portsRef.current;
       const surfaceId = stringValue(event.detail?.surfaceId);
       const params = event.detail?.params;
+      const options = event.detail?.options;
       if (!surfaceId || !params || typeof params !== "object") return;
       tiledLayout.updateSurfaceParams(
         surfaceId,
         params as Record<string, unknown>,
+        options && typeof options === "object"
+          ? (options as SurfaceUpdateOptions)
+          : undefined,
       );
     };
 

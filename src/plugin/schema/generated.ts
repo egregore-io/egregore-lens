@@ -1,6 +1,10 @@
 /* Generated from src/plugin/schema/lens-plugin-manifest.v1.schema.json.
  * Do not edit by hand. Run: node scripts/generate-plugin-schema.mjs
  */
+import type {
+  PaneContextOpenSpec,
+  PaneContextRequirement,
+} from "@/ui/workbench/protocol/paneContextBinding";
 
 export const PLUGIN_ID_PATTERN_SOURCE = "^[a-z][a-z0-9-]*(\\.[a-z][a-z0-9-]*)+$";
 export const PLUGIN_OPEN_CAP_PATTERN_SOURCE = "^plugin:[a-z][a-z0-9-]*(\\.[a-z][a-z0-9-]*)+:open$";
@@ -69,7 +73,8 @@ const CONTRIBUTES_FIELDS = [
   "rail",
   "commands",
   "agentTools",
-  "settings"
+  "settings",
+  "panePicker"
 ] as const;
 const SURFACE_FIELDS = [
   "id",
@@ -97,6 +102,36 @@ const COMMAND_FIELDS = [
 const AGENT_TOOL_FIELDS = [
   "id",
   "description"
+] as const;
+const PANE_PICKER_FIELDS = [
+  "id",
+  "title",
+  "description",
+  "icon",
+  "category",
+  "capabilities",
+  "surfaceId",
+  "defaultRegion",
+  "defaultPlacement",
+  "params",
+  "requiresContext",
+  "paneContext"
+] as const;
+const SETTING_FIELDS = [
+  "id",
+  "title",
+  "description",
+  "category",
+  "surfaceId",
+  "keywords",
+  "rail",
+  "dataBoundary"
+] as const;
+const SETTING_RAIL_FIELDS = [
+  "label",
+  "icon",
+  "group",
+  "order"
 ] as const;
 const BACKEND_PYTHON_FIELDS = [
   "kind",
@@ -213,6 +248,41 @@ const GATE_FIXES = {
     "violation": "restorableParams must be an array of strings",
     "fix": "Use a JSON array of param key strings"
   },
+  "panePickerObject": {
+    "violation": "pane picker contribution must be an object",
+    "fix": "Use a pane picker contribution object"
+  },
+  "panePickerIdMissing": {
+    "violation": "pane picker contribution without an id",
+    "fix": "Add an id"
+  },
+  "panePickerTitleMissing": {
+    "violation": "pane picker contribution without a title",
+    "fix": "Add a title"
+  },
+  "panePickerSurfaceMissing": {
+    "violation": "pane picker contribution without a surfaceId",
+    "fix": "Add the manifest-declared surface id to open"
+  },
+  "panePickerSurfaceUnknown": {
+    "fix": "Reference a surface declared under contributes.surfaces"
+  },
+  "panePickerRegionInvalid": {
+    "violation": "defaultRegion must be \"main\", \"right\", or \"floating\"",
+    "fix": "Use \"main\", \"right\", or \"floating\""
+  },
+  "panePickerPlacementInvalid": {
+    "violation": "defaultPlacement must be \"tab\" or \"split\"",
+    "fix": "Use \"tab\" or \"split\""
+  },
+  "panePickerParamsInvalid": {
+    "violation": "params must be an object",
+    "fix": "Use a durable JSON object for params"
+  },
+  "panePickerCapabilitiesInvalid": {
+    "violation": "capabilities must be an array of strings",
+    "fix": "Use a JSON array of capability strings"
+  },
   "railObject": {
     "violation": "rail contribution must be an object",
     "fix": "Use a rail contribution object"
@@ -244,6 +314,46 @@ const GATE_FIXES = {
   "commandTitleMissing": {
     "violation": "missing title",
     "fix": "Add a command title"
+  },
+  "settingObject": {
+    "violation": "settings contribution must be an object",
+    "fix": "Use a settings contribution object"
+  },
+  "settingIdMissing": {
+    "violation": "settings contribution without an id",
+    "fix": "Add an id"
+  },
+  "settingTitleMissing": {
+    "violation": "settings contribution without a title",
+    "fix": "Add a title"
+  },
+  "settingCategoryMissing": {
+    "violation": "settings contribution without a category",
+    "fix": "Add a category"
+  },
+  "settingSurfaceMissing": {
+    "violation": "settings contribution without a surfaceId",
+    "fix": "Reference a manifest-declared settings surface"
+  },
+  "settingKeywordsInvalid": {
+    "violation": "settings keywords must be an array of strings",
+    "fix": "Use a JSON array of keyword strings"
+  },
+  "settingRailInvalid": {
+    "violation": "settings rail must be an object",
+    "fix": "Use { \"label\": \"...\" }"
+  },
+  "settingRailLabelMissing": {
+    "violation": "settings rail without a label",
+    "fix": "Add a rail label"
+  },
+  "settingRailOrderInvalid": {
+    "violation": "settings rail order must be a number",
+    "fix": "Use a numeric rail order"
+  },
+  "settingDataBoundaryInvalid": {
+    "violation": "settings dataBoundary must be \"plugin\"",
+    "fix": "Use \"dataBoundary\": \"plugin\""
   },
   "backendObject": {
     "violation": "backend must be an object",
@@ -352,6 +462,36 @@ export interface PluginAgentToolContribution {
 
 export interface PluginSettingContribution {
   id: string;
+  title: string;
+  description?: string;
+  category: string;
+  surfaceId: string;
+  keywords?: readonly string[];
+  rail?: {
+    label: string;
+    icon?: string;
+    group?: string;
+    order?: number;
+  };
+  dataBoundary: "plugin";
+}
+
+export type PluginPanePickerRegion = "main" | "right" | "floating";
+export type PluginPanePickerPlacement = "tab" | "split";
+
+export interface PluginPanePickerContribution {
+  id: string;
+  title: string;
+  description?: string;
+  icon?: string;
+  category?: string;
+  capabilities?: readonly string[];
+  surfaceId: string;
+  defaultRegion?: PluginPanePickerRegion;
+  defaultPlacement?: PluginPanePickerPlacement;
+  params?: Readonly<Record<string, unknown>>;
+  requiresContext?: PaneContextRequirement;
+  paneContext?: PaneContextOpenSpec;
 }
 
 interface PluginSurfaceContributionBase {
@@ -388,6 +528,7 @@ export interface PluginContributes {
   commands?: readonly PluginCommandContribution[];
   agentTools?: readonly PluginAgentToolContribution[];
   settings?: readonly PluginSettingContribution[];
+  panePicker?: readonly PluginPanePickerContribution[];
 }
 
 export type SidecarRestartPolicy = (typeof SIDECAR_RESTART_POLICIES)[number];
@@ -434,6 +575,7 @@ export interface RawPluginManifest {
     commands?: Array<{ id: string; title?: string }>;
     agentTools?: PluginAgentToolContribution[];
     settings?: PluginSettingContribution[];
+    panePicker?: PluginPanePickerContribution[];
   };
   capabilities?: string[];
   frontend?: { entry: string };
@@ -742,6 +884,61 @@ export function validateRawPluginManifest(
       }
     }
 
+    for (const [index, panePicker] of ((raw.contributes.panePicker ?? []) as unknown[]).entries()) {
+      const locus = `lens-plugin.json#contributes.panePicker[${index}]`;
+      if (!isRecord(panePicker)) return fail(folder, locus, "panePickerObject");
+      const extra = firstExtraKey(panePicker, PANE_PICKER_FIELDS);
+      if (extra) return fail(folder, `${locus}.${extra}`, "extraField");
+      if (!stringValue(panePicker.id)) return fail(folder, locus, "panePickerIdMissing");
+      if (!stringValue(panePicker.title)) {
+        return fail(folder, `${locus}.title`, "panePickerTitleMissing");
+      }
+      const paneSurfaceId = stringValue(panePicker.surfaceId);
+      if (!paneSurfaceId) {
+        return fail(folder, `${locus}.surfaceId`, "panePickerSurfaceMissing");
+      }
+      if (!seenSurfaceIds.has(paneSurfaceId)) {
+        return fail(
+          folder,
+          `${locus}.surfaceId`,
+          "panePickerSurfaceUnknown",
+          `unknown surface "${paneSurfaceId}"`,
+        );
+      }
+      if (
+        panePicker.defaultRegion !== undefined &&
+        panePicker.defaultRegion !== "main" &&
+        panePicker.defaultRegion !== "right" &&
+        panePicker.defaultRegion !== "floating"
+      ) {
+        return fail(folder, `${locus}.defaultRegion`, "panePickerRegionInvalid");
+      }
+      if (
+        panePicker.defaultPlacement !== undefined &&
+        panePicker.defaultPlacement !== "tab" &&
+        panePicker.defaultPlacement !== "split"
+      ) {
+        return fail(
+          folder,
+          `${locus}.defaultPlacement`,
+          "panePickerPlacementInvalid",
+        );
+      }
+      if (panePicker.params !== undefined && !isRecord(panePicker.params)) {
+        return fail(folder, `${locus}.params`, "panePickerParamsInvalid");
+      }
+      if (
+        panePicker.capabilities !== undefined &&
+        !stringArray(panePicker.capabilities)
+      ) {
+        return fail(
+          folder,
+          `${locus}.capabilities`,
+          "panePickerCapabilitiesInvalid",
+        );
+      }
+    }
+
     for (const [index, rail] of ((raw.contributes.rail ?? []) as unknown[]).entries()) {
       const locus = `lens-plugin.json#contributes.rail[${index}]`;
       if (!isRecord(rail)) return fail(folder, locus, "railObject");
@@ -782,6 +979,62 @@ export function validateRawPluginManifest(
       }
       const extra = firstExtraKey(tool, AGENT_TOOL_FIELDS);
       if (extra) return fail(folder, `${locus}.${extra}`, "extraField");
+    }
+
+    for (const [index, setting] of ((raw.contributes.settings ?? []) as unknown[]).entries()) {
+      const locus = `lens-plugin.json#contributes.settings[${index}]`;
+      if (!isRecord(setting)) return fail(folder, locus, "settingObject");
+      const extra = firstExtraKey(setting, SETTING_FIELDS);
+      if (extra) return fail(folder, `${locus}.${extra}`, "extraField");
+      if (!stringValue(setting.id)) return fail(folder, locus, "settingIdMissing");
+      if (!stringValue(setting.title)) {
+        return fail(folder, `${locus}.title`, "settingTitleMissing");
+      }
+      if (!stringValue(setting.category)) {
+        return fail(folder, `${locus}.category`, "settingCategoryMissing");
+      }
+      if (!stringValue(setting.surfaceId)) {
+        return fail(folder, `${locus}.surfaceId`, "settingSurfaceMissing");
+      }
+      if (
+        setting.keywords !== undefined &&
+        !stringArray(setting.keywords)
+      ) {
+        return fail(folder, `${locus}.keywords`, "settingKeywordsInvalid");
+      }
+      if (setting.rail !== undefined) {
+        if (!isRecord(setting.rail)) {
+          return fail(folder, `${locus}.rail`, "settingRailInvalid");
+        }
+        const railExtra = firstExtraKey(setting.rail, SETTING_RAIL_FIELDS);
+        if (railExtra) {
+          return fail(folder, `${locus}.rail.${railExtra}`, "extraField");
+        }
+        if (!stringValue(setting.rail.label)) {
+          return fail(folder, `${locus}.rail`, "settingRailLabelMissing");
+        }
+        if (
+          setting.rail.icon !== undefined &&
+          typeof setting.rail.icon !== "string"
+        ) {
+          return fail(folder, `${locus}.rail.icon`, "settingRailInvalid");
+        }
+        if (
+          setting.rail.group !== undefined &&
+          typeof setting.rail.group !== "string"
+        ) {
+          return fail(folder, `${locus}.rail.group`, "settingRailInvalid");
+        }
+        if (
+          setting.rail.order !== undefined &&
+          typeof setting.rail.order !== "number"
+        ) {
+          return fail(folder, `${locus}.rail.order`, "settingRailOrderInvalid");
+        }
+      }
+      if (setting.dataBoundary !== "plugin") {
+        return fail(folder, `${locus}.dataBoundary`, "settingDataBoundaryInvalid");
+      }
     }
   }
 

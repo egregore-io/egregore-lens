@@ -88,8 +88,8 @@ function resolveExtensionPaneContribution(
                 pane={activePane}
                 paneId={paneId}
                 slot={slot}
-                updateParams={(params) =>
-                  updatePaneParams?.(activePane.id, params)
+                updateParams={(params, options) =>
+                  updatePaneParams?.(activePane.id, params, options)
                 }
               />
             );
@@ -111,7 +111,9 @@ function resolveExtensionPaneContribution(
             pane={activePane}
             paneId={paneId}
             slot={slot}
-            updateParams={(params) => updatePaneParams?.(activePane.id, params)}
+            updateParams={(params, options) =>
+              updatePaneParams?.(activePane.id, params, options)
+            }
           />
         );
       }
@@ -143,7 +145,9 @@ function resolveExtensionPaneContribution(
           extension={match.extension}
           pane={activePane}
           surface={match.surface}
-          updateParams={(params) => updatePaneParams?.(activePane.id, params)}
+          updateParams={(params, options) =>
+            updatePaneParams?.(activePane.id, params, options)
+          }
         />
       );
     },

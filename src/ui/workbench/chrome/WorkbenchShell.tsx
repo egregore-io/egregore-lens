@@ -185,6 +185,17 @@ function WorkbenchShellFrame({
         chatBinding: {
           resolverId: "egregore.session",
           target: { sessionId: target.id },
+          bindingRef: {
+            subject: {
+              kind: "egregore.session",
+              id: target.id,
+              label: target.title || target.id,
+            },
+            title: target.title || "Chat",
+          },
+          metadata: {
+            source: "floating-chat",
+          },
         },
         title: target.title || "Chat",
       });

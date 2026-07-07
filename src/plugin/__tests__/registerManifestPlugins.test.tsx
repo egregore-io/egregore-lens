@@ -24,6 +24,11 @@ import { WorkbenchEngineProvider } from "@/stores/workbench/engine";
 import { createTestRuntime, LensRuntimeProvider } from "@/runtime";
 import type { ExtensionSurfaceRenderProps } from "@/ports/extensions/ExtensionPort";
 import type { WorkbenchPane } from "@/ui/workbench/protocol/panes";
+import {
+  clearPanePickerContributionsForTest,
+  listPanePickerContributions,
+  panePickerOpenInput,
+} from "@/ui/workbench/protocol/panePickerContribution";
 import { loadManifests, promoteManifest } from "../loadManifests";
 import type { PluginManifest } from "../manifest";
 import {
@@ -32,6 +37,10 @@ import {
   registerManifestPlugins,
   type PluginEntries,
 } from "../registerManifestPlugins";
+import {
+  clearSettingsContributionsForTest,
+  listSettingsContributions,
+} from "@/ui/features/app-pages/settings/settingsContribution";
 import type { PluginContext } from "../context";
 import type { LensPlugin } from "../plugin";
 
@@ -68,6 +77,7 @@ function expectRealNexusBornNativeShape(manifest: PluginManifest) {
     "nexus-archived-threads",
     "nexus-conversation",
     "nexus-pane",
+    "nexus-context",
     "nexus-side-chat",
     "nexus-agent-brief",
   ]);
@@ -203,6 +213,8 @@ function PluginNavWrapper({
 afterEach(cleanup);
 beforeEach(() => {
   __resetPluginActivations();
+  clearPanePickerContributionsForTest();
+  clearSettingsContributionsForTest();
   for (const registered of listRegisteredExtensions()) {
     if (registered.id === "lens.nexus" || registered.id.startsWith("lens.test")) {
       unregisterExtension(registered.id);
@@ -265,6 +277,82 @@ describe("promoteManifest", () => {
   });
 });
 
+describe("plugin settings contributions", () => {
+  it("registers plugin settings contributions for the settings left rail", async () => {
+    const raw = structuredClone(NEXUS_LIKE) as Record<string, unknown>;
+    const contributes = raw.contributes as {
+      surfaces: Array<Record<string, unknown>>;
+      settings?: Array<Record<string, unknown>>;
+    };
+    contributes.surfaces.push({
+      id: "settings-pane",
+      label: "Plugin settings",
+      slot: "main",
+      chrome: "main",
+      headerInset: "offset",
+    });
+    contributes.settings = [
+      {
+        id: "settings",
+        title: "Plugin settings",
+        category: "plugin",
+        surfaceId: "settings-pane",
+        dataBoundary: "plugin",
+        rail: { label: "Plugin settings", order: 50 },
+      },
+    ];
+
+    registerManifestPlugins({
+      manifests: loadManifests(() => [{ folder: "lens.testnexus", raw }]),
+      entries: entriesWith({
+        activate(ctx) {
+          ctx.surfaces.bind("home", () => <div />);
+          ctx.surfaces.bind("pane", () => <div />);
+          ctx.surfaces.bind("settings-pane", () => <div />);
+          ctx.rail.bind("home-section", () => <div />);
+        },
+      }),
+    });
+
+    expect(listSettingsContributions()).toContainEqual(
+      expect.objectContaining({
+        id: "plugin:lens.testnexus:settings",
+        owner: "plugin:lens.testnexus",
+        title: "Plugin settings",
+        dataBoundary: { kind: "plugin" },
+        rail: expect.objectContaining({ label: "Plugin settings" }),
+        render: { surfaceId: "extension:lens.testnexus:settings-pane" },
+      }),
+    );
+  });
+
+  it("rejects plugin settings that reference undeclared surfaces", () => {
+    const raw = structuredClone(NEXUS_LIKE) as Record<string, unknown>;
+    const contributes = raw.contributes as {
+      settings?: Array<Record<string, unknown>>;
+    };
+    contributes.settings = [
+      {
+        id: "settings",
+        title: "Plugin settings",
+        category: "plugin",
+        surfaceId: "missing-pane",
+        dataBoundary: "plugin",
+      },
+    ];
+
+    const result = registerManifestPlugins({
+      manifests: loadManifests(() => [{ folder: "lens.testnexus", raw }]),
+      entries: entriesWith(GOOD_PLUGIN),
+    });
+
+    expect(result.failed[0]?.error).toContain(
+      'settings("settings") references undeclared surface "missing-pane"',
+    );
+    expect(listSettingsContributions()).toEqual([]);
+  });
+});
+
 describe("registerManifestPlugins", () => {
   it("registers static contributions BEFORE any plugin code loads", () => {
     const loader = vi.fn(async () => ({ default: GOOD_PLUGIN }));
@@ -289,6 +377,79 @@ describe("registerManifestPlugins", () => {
     expect(loader).not.toHaveBeenCalled(); // laziness: no code loaded yet
   });
 
+  it("registers manifest pane picker contributions for declared plugin surfaces", () => {
+    const raw = structuredClone(NEXUS_LIKE) as Record<string, unknown>;
+    (raw.contributes as Record<string, unknown>).panePicker = [
+      {
+        id: "open-pane",
+        title: "Open test pane",
+        description: "Open the test inspector",
+        icon: "MessageSquarePlus",
+        category: "test",
+        surfaceId: "pane",
+        defaultRegion: "right",
+        defaultPlacement: "tab",
+        params: { source: "manifest" },
+      },
+    ];
+    const loader = vi.fn(async () => ({ default: GOOD_PLUGIN }));
+
+    const result = registerManifestPlugins({
+      manifests: loadManifests(() => [{ folder: "lens.testnexus", raw }]),
+      entries: { "lens.testnexus": loader },
+    });
+
+    expect(result.failed).toEqual([]);
+    expect(listPanePickerContributions()).toEqual([
+      expect.objectContaining({
+        id: "plugin:lens.testnexus:open-pane",
+        owner: "plugin:lens.testnexus",
+        title: "Open test pane",
+        description: "Open the test inspector",
+        icon: "MessageSquarePlus",
+        category: "test",
+        open: {
+          surfaceId: "pane",
+          defaultRegion: "right",
+          defaultPlacement: "tab",
+          params: { source: "manifest" },
+        },
+      }),
+    ]);
+    expect(panePickerOpenInput(listPanePickerContributions()[0]!)).toMatchObject(
+      {
+        kind: "extension",
+        extensionId: "lens.testnexus",
+        extensionSurfaceId: "pane",
+        regionAffinity: "right",
+        placement: "tab",
+      },
+    );
+    expect(loader).not.toHaveBeenCalled();
+  });
+
+  it("rejects manifest pane picker entries for undeclared plugin surfaces", () => {
+    const raw = structuredClone(NEXUS_LIKE) as Record<string, unknown>;
+    (raw.contributes as Record<string, unknown>).panePicker = [
+      {
+        id: "missing",
+        title: "Missing pane",
+        surfaceId: "missing-pane",
+      },
+    ];
+
+    const result = registerManifestPlugins({
+      manifests: loadManifests(() => [{ folder: "lens.testnexus", raw }]),
+      entries: entriesWith(GOOD_PLUGIN),
+    });
+
+    expect(result.registered).toEqual([]);
+    expect(result.failed[0]).toMatchObject({ pluginId: "lens.testnexus" });
+    expect(result.failed[0].error).toContain("contributes.panePicker");
+    expect(result.failed[0].error).toContain("missing-pane");
+    expect(listPanePickerContributions()).toEqual([]);
+  });
+
   it("registers the bundled nexus statically-declared shell before any plugin code loads", async () => {
     const raw = await realNexusManifestRaw();
     const loader = vi.fn(async () => ({ default: GOOD_PLUGIN }));
@@ -308,6 +469,7 @@ describe("registerManifestPlugins", () => {
       "nexus-archived-threads",
       "nexus-conversation",
       "nexus-pane",
+      "nexus-context",
       "nexus-side-chat",
       "nexus-agent-brief",
     ]);
@@ -340,6 +502,78 @@ describe("registerManifestPlugins", () => {
     render(<Render {...paneProps()} />);
     await waitFor(() =>
       expect(screen.getByText("home-surface-content")).toBeTruthy(),
+    );
+  });
+
+  it("forwards WorkbenchPane.paneContextBinding to the plugin Render props (C16 T7b carrier)", async () => {
+    const CTX_PLUGIN: LensPlugin = {
+      activate(ctx) {
+        ctx.surfaces.bind("home", (props) => (
+          <div>ctx:{props.paneContextBinding?.subject.id ?? "none"}</div>
+        ));
+        ctx.surfaces.bind("pane", () => <div>pane-content</div>);
+        ctx.rail.bind("home-section", () => <div>rail-content</div>);
+        ctx.commands.bind("open-home", () => ctx.nav.openSurface("home"));
+      },
+    };
+    registerManifestPlugins({
+      manifests: loadManifests(() => [
+        { folder: "lens.testnexus", raw: NEXUS_LIKE },
+      ]),
+      entries: entriesWith(CTX_PLUGIN),
+    });
+    const registered = listRegisteredExtensions().find(
+      (extension) => extension.id === "lens.testnexus",
+    )!;
+    const Render = registered.surfaces.find((s) => s.id === "home")!.Render;
+    render(
+      <Render
+        {...paneProps({
+          paneContextBinding: { subject: { kind: "lens.thread", id: "CTX-OK" } },
+        })}
+      />,
+    );
+    await waitFor(() => expect(screen.getByText("ctx:CTX-OK")).toBeTruthy());
+  });
+
+  it("forwards plugin surface title updates through the lazy surface bind", async () => {
+    const hostUpdateParams = vi.fn();
+    const TITLE_PLUGIN: LensPlugin = {
+      activate(ctx) {
+        ctx.surfaces.bind("home", (props) => (
+          <button
+            type="button"
+            onClick={() =>
+              props.updateParams(
+                { mode: "thread", target: "egregore-lens" },
+                { title: "# egregore-lens" },
+              )
+            }
+          >
+            Select chat
+          </button>
+        ));
+        ctx.surfaces.bind("pane", () => <div>pane-content</div>);
+        ctx.rail.bind("home-section", () => <div>rail-content</div>);
+      },
+    };
+    registerManifestPlugins({
+      manifests: loadManifests(() => [
+        { folder: "lens.testnexus", raw: NEXUS_LIKE },
+      ]),
+      entries: entriesWith(TITLE_PLUGIN),
+    });
+    const registered = listRegisteredExtensions().find(
+      (extension) => extension.id === "lens.testnexus",
+    )!;
+    const Render = registered.surfaces.find((s) => s.id === "home")!.Render;
+    render(<Render {...{ ...paneProps(), updateParams: hostUpdateParams }} />);
+
+    fireEvent.click(await screen.findByText("Select chat"));
+
+    expect(hostUpdateParams).toHaveBeenCalledWith(
+      { mode: "thread", target: "egregore-lens" },
+      { title: "# egregore-lens" },
     );
   });
 
@@ -594,6 +828,170 @@ describe("registerManifestPlugins", () => {
       composer: { submit: async () => {} },
     });
     expect(contract.core.identity.chatId).toBe("plugin:test");
+  });
+
+  it("rejects forced image attachments for default-unavailable plugin chat-plane conversations", async () => {
+    const seen: Array<PluginContext["chatPlane"]> = [];
+    const probe: LensPlugin = {
+      activate(ctx) {
+        seen.push(ctx.chatPlane);
+        ctx.surfaces.bind("home", () => <div>home</div>);
+        ctx.surfaces.bind("pane", () => <div />);
+        ctx.rail.bind("home-section", () => <div />);
+      },
+    };
+    const raw = structuredClone(NEXUS_LIKE) as Record<string, unknown>;
+    raw.capabilities = ["storage", "kernel:chat-plane"];
+    registerManifestPlugins({
+      manifests: loadManifests(() => [
+        { folder: "lens.testnexus", raw },
+      ]),
+      entries: entriesWith(probe),
+    });
+    const registered = listRegisteredExtensions().find(
+      (extension) => extension.id === "lens.testnexus",
+    )!;
+    const Render = registered.surfaces.find((surface) => surface.id === "home")!
+      .Render;
+    render(<Render {...paneProps()} />);
+    await screen.findByText("home");
+
+    const contract = seen[0]!.buildConversation({
+      identity: {
+        chatId: "plugin:test",
+        scope: "primary",
+        presentation: "conversation",
+      },
+      transcript: { messages: [], rows: [] },
+      composer: { submit: async () => {} },
+    });
+
+    await expect(
+      contract.core.composer.submit({
+        text: "hello",
+        attachments: [
+          { media_kind: "image", mime_type: "image/png", path: "/tmp/cat.png" },
+        ],
+      }),
+    ).rejects.toThrow("plugin chat conversations carry no session add-ons");
+  });
+
+  it("forwards forced image attachments for plugin chat-plane conversations that declare image support", async () => {
+    const seen: Array<PluginContext["chatPlane"]> = [];
+    const submitted: unknown[] = [];
+    const probe: LensPlugin = {
+      activate(ctx) {
+        seen.push(ctx.chatPlane);
+        ctx.surfaces.bind("home", () => <div>home</div>);
+        ctx.surfaces.bind("pane", () => <div />);
+        ctx.rail.bind("home-section", () => <div />);
+      },
+    };
+    const raw = structuredClone(NEXUS_LIKE) as Record<string, unknown>;
+    raw.capabilities = ["storage", "kernel:chat-plane"];
+    registerManifestPlugins({
+      manifests: loadManifests(() => [
+        { folder: "lens.testnexus", raw },
+      ]),
+      entries: entriesWith(probe),
+    });
+    const registered = listRegisteredExtensions().find(
+      (extension) => extension.id === "lens.testnexus",
+    )!;
+    const Render = registered.surfaces.find((surface) => surface.id === "home")!
+      .Render;
+    render(<Render {...paneProps()} />);
+    await screen.findByText("home");
+
+    const contract = seen[0]!.buildConversation({
+      identity: {
+        chatId: "plugin:test",
+        scope: "primary",
+        presentation: "conversation",
+      },
+      transcript: { messages: [], rows: [] },
+      composer: {
+        submit: async (input) => {
+          submitted.push(input);
+        },
+      },
+      addOns: {
+        attachments: {
+          available: true,
+          kinds: ["image"],
+        },
+      },
+    });
+
+    await contract.core.composer.submit({
+      text: "hello",
+      attachments: [
+        { media_kind: "image", mime_type: "image/png", path: "/tmp/cat.png" },
+      ],
+    });
+
+    expect(submitted).toEqual([
+      {
+        text: "hello",
+        attachments: [
+          { media_kind: "image", mime_type: "image/png", path: "/tmp/cat.png" },
+        ],
+      },
+    ]);
+  });
+
+  it("rejects forced image attachments when a plugin declares attachments without image kind support", async () => {
+    const seen: Array<PluginContext["chatPlane"]> = [];
+    const submitted = vi.fn();
+    const probe: LensPlugin = {
+      activate(ctx) {
+        seen.push(ctx.chatPlane);
+        ctx.surfaces.bind("home", () => <div>home</div>);
+        ctx.surfaces.bind("pane", () => <div />);
+        ctx.rail.bind("home-section", () => <div />);
+      },
+    };
+    const raw = structuredClone(NEXUS_LIKE) as Record<string, unknown>;
+    raw.capabilities = ["storage", "kernel:chat-plane"];
+    registerManifestPlugins({
+      manifests: loadManifests(() => [
+        { folder: "lens.testnexus", raw },
+      ]),
+      entries: entriesWith(probe),
+    });
+    const registered = listRegisteredExtensions().find(
+      (extension) => extension.id === "lens.testnexus",
+    )!;
+    const Render = registered.surfaces.find((surface) => surface.id === "home")!
+      .Render;
+    render(<Render {...paneProps()} />);
+    await screen.findByText("home");
+
+    const contract = seen[0]!.buildConversation({
+      identity: {
+        chatId: "plugin:test",
+        scope: "primary",
+        presentation: "conversation",
+      },
+      transcript: { messages: [], rows: [] },
+      composer: { submit: submitted },
+      addOns: {
+        attachments: {
+          available: true,
+          kinds: [],
+        },
+      },
+    });
+
+    await expect(
+      contract.core.composer.submit({
+        text: "hello",
+        attachments: [
+          { media_kind: "image", mime_type: "image/png", path: "/tmp/cat.png" },
+        ],
+      }),
+    ).rejects.toThrow("This conversation cannot send image attachments.");
+    expect(submitted).not.toHaveBeenCalled();
   });
 
   it("withholds ctx.chatPlane from plugins without the capability", async () => {
@@ -1088,3 +1486,16 @@ describe("fail-alone under malformed manifests (beatrice's merge blocker)", () =
     ]);
   });
 });
+
+  it("manifest panePicker requiresContext/paneContext flow into the core contribution (generic path)", () => {
+    const raw = structuredClone(NEXUS_LIKE) as Record<string, unknown>;
+    (raw.contributes as Record<string, unknown>).panePicker = [{
+      id: "nexus-context", surfaceId: "home", title: "Nexus (context)",
+      requiresContext: { subjectKinds: ["lens.plugins.nexus.thread"] },
+      paneContext: { source: "active" },
+    }];
+    registerManifestPlugins({ manifests: loadManifests(() => [{ folder: "lens.testnexus", raw }]), entries: entriesWith(GOOD_PLUGIN) });
+    const c = listPanePickerContributions().find((x) => x.id.endsWith(":nexus-context"))!;
+    expect(c.requiresContext).toEqual({ subjectKinds: ["lens.plugins.nexus.thread"] });
+    expect(c.open.paneContext).toEqual({ source: "active" });
+  });

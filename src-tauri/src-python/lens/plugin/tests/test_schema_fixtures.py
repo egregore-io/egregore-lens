@@ -46,3 +46,27 @@ def test_shared_schema_fixture_corpus(tmp_path: Path, fixture: dict) -> None:
     message = str(err.value)
     for expected in fixture.get("errorContains", []):
         assert expected in message
+
+
+# Regression: every REAL bundled plugin manifest must validate against the
+# backend PluginManifest Pydantic model. This catches the extra=forbid trap —
+# where a new manifest field is added to the frontend + the PANE_PICKER_FIELDS
+# frozenset but NOT to the hand-written Pydantic model class, so the backend
+# rejects the manifest at load and the whole plugin backend silently dies
+# (→ "unknown command"). The fixture corpus alone did not cover this.
+_PLUGINS_DIR = Path(__file__).resolve().parents[5] / "plugins"
+
+
+def _bundled_plugin_dirs() -> list[Path]:
+    if not _PLUGINS_DIR.is_dir():
+        return []
+    return sorted(p for p in _PLUGINS_DIR.iterdir() if (p / "lens-plugin.json").is_file())
+
+
+@pytest.mark.parametrize(
+    "plugin_dir", _bundled_plugin_dirs(), ids=lambda p: p.name
+)
+def test_bundled_manifest_validates_against_backend_model(plugin_dir: Path) -> None:
+    # load_manifest raises PluginGateError if the backend model rejects it.
+    manifest = load_manifest(plugin_dir)
+    assert manifest.id

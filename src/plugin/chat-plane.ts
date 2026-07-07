@@ -1,4 +1,5 @@
 import type {
+  ChatAddOnsContract,
   ChatContract,
   ChatCustomAddOnContract,
   ChatIdentityContract,
@@ -41,6 +42,7 @@ export type ChatPlaneBuildConversationInput = {
   };
   addOns?: {
     unavailableReason?: string;
+    attachments?: ChatAddOnsContract["attachments"];
     custom?: ChatPlaneCustomAddOn[];
     profile?: ChatProfileAddOnCapability;
   };
@@ -54,6 +56,30 @@ export interface ChatPlaneContract {
 export function createChatPlaneContract(): ChatPlaneContract {
   return {
     buildConversation(input) {
+      const fallbackAddOns = createUnavailableChatAddOns(
+        input.addOns?.unavailableReason ??
+          "plugin chat conversations carry no session add-ons",
+      );
+      const attachmentCapability =
+        input.addOns?.attachments ?? fallbackAddOns.attachments;
+      const submit = async (chatInput: ChatInput) => {
+        const unsupportedAttachmentReason =
+          attachmentCapability.available
+            ? "This conversation cannot send image attachments."
+            : attachmentCapability.reason ??
+              "This conversation cannot send image attachments.";
+        const hasUnsupportedAttachment =
+          chatInput.attachments?.some(
+            (attachment) =>
+              attachment.media_kind === "image" &&
+              (!attachmentCapability.available ||
+                !attachmentCapability.kinds.includes("image")),
+          ) ?? false;
+        if (hasUnsupportedAttachment) {
+          throw new Error(unsupportedAttachmentReason);
+        }
+        return input.composer.submit(chatInput);
+      };
       return buildChatContract({
         core: {
           identity: input.identity,
@@ -70,7 +96,7 @@ export function createChatPlaneContract(): ChatPlaneContract {
             mode: "stream",
             readonly: input.composer.readonly ?? false,
             placeholder: input.composer.placeholder,
-            submit: input.composer.submit,
+            submit,
             stop() {},
           },
           lifecycle: {
@@ -82,10 +108,8 @@ export function createChatPlaneContract(): ChatPlaneContract {
           },
         },
         addOns: {
-          ...createUnavailableChatAddOns(
-            input.addOns?.unavailableReason ??
-              "plugin chat conversations carry no session add-ons",
-          ),
+          ...fallbackAddOns,
+          attachments: attachmentCapability,
           custom: input.addOns?.custom ?? [],
           ...(input.addOns?.profile
             ? { profile: { available: true, ...input.addOns.profile } }

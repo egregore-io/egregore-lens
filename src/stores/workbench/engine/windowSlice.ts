@@ -6,6 +6,7 @@ import {
   isWorkbenchSlotsEmpty,
   type OpenPaneInput,
   type PaneParams,
+  type SurfaceUpdateOptions,
   type WorkbenchPane,
   type WorkbenchSlotId,
   type WorkbenchSlots,
@@ -44,7 +45,11 @@ export interface WindowActions {
   closePanes(paneIds: string[]): void;
   movePane(paneId: string, slot: WorkbenchSlotId, index?: number): void;
   pinPane(paneId: string, pinned: boolean): void;
-  updatePaneParams(paneId: string, params: PaneParams): void;
+  updatePaneParams(
+    paneId: string,
+    params: PaneParams,
+    options?: SurfaceUpdateOptions,
+  ): void;
 }
 
 export type WindowStoreState = PersistedWindowState & { actions: WindowActions };
@@ -397,9 +402,11 @@ export function updatePaneParamsTx(
   s: PersistedWindowState,
   paneId: string,
   params: PaneParams,
+  options: SurfaceUpdateOptions = {},
 ): PersistedWindowState {
   const updateParams = (pane: WorkbenchPane) => ({
     ...pane,
+    ...(options.title !== undefined ? { title: options.title } : {}),
     params: { ...pane.params, ...params },
   });
   return {
@@ -444,8 +451,8 @@ export function createWindowStore(): WindowStore {
       pinPane(paneId, pinned) {
         set(pinPaneTx(persisted(get()), paneId, pinned));
       },
-      updatePaneParams(paneId, params) {
-        set(updatePaneParamsTx(persisted(get()), paneId, params));
+      updatePaneParams(paneId, params, options) {
+        set(updatePaneParamsTx(persisted(get()), paneId, params, options));
       },
     },
   }));

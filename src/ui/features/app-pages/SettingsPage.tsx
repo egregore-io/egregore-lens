@@ -1,17 +1,39 @@
 import "./app-pages.css";
 import { useState, type ReactNode } from "react";
-import { ArrowLeft, Archive, FileSearch, FlaskConical, Palette } from "lucide-react";
+import {
+  ArrowLeft,
+  Archive,
+  FileSearch,
+  FlaskConical,
+  Palette,
+} from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/ui/design/primitives";
+import { getExtensionSurface } from "@/stores/extensions";
 import { useSettings } from "@/stores/workbench/appChrome";
-import { AppearancePage } from "./settings/AppearancePage";
-import { ArchivedChatsPage } from "./settings/ArchivedChatsPage";
-import { ContextExplorerSettingsPage, ExperimentalPage } from "./settings/SettingsPanels";
+import {
+  buildSurfaceContractFromInstance,
+  type SurfaceContract,
+} from "@/ui/workbench/contracts";
+import type {
+  SurfaceInstance,
+  WorkbenchPane,
+} from "@/ui/workbench/protocol";
+import {
+  getSettingsContributionByRoute,
+  listSettingsContributions,
+} from "./settings/settingsContribution";
+import { nativeSettingsRenderers } from "./settings/nativeSettingsContributions";
 
-type SettingsSection = "appearance" | "context" | "archived" | "experimental";
+const SETTINGS_ICONS = {
+  Archive,
+  FileSearch,
+  FlaskConical,
+  Palette,
+} as const;
 
 export function SettingsPage() {
-  const [section, setSection] = useState<SettingsSection>("appearance");
+  const [section, setSection] = useState(() => defaultSettingsSection());
 
   return (
     <div className="lens-settings-page lens-page-root">
@@ -61,10 +83,11 @@ function SettingsNavigation({
   section,
   setSection,
 }: {
-  section: SettingsSection;
-  setSection: (section: SettingsSection) => void;
+  section: string;
+  setSection: (section: string) => void;
 }) {
   const { closeSettings } = useSettings();
+  const contributions = listSettingsContributions();
 
   return (
     <aside className="lens-settings-sidebar lens-settings-sidebar-inner">
@@ -81,43 +104,38 @@ function SettingsNavigation({
       </Button>
 
       <nav className="lens-settings-nav">
-        <SettingsNavItem
-          active={section === "appearance"}
-          icon={<Palette style={{ width: 16, height: 16 }} />}
-          label="Appearance"
-          testid="settings-nav-appearance"
-          onClick={() => setSection("appearance")}
-        />
-        <SettingsNavItem
-          active={section === "context"}
-          icon={<FileSearch style={{ width: 16, height: 16 }} />}
-          label="Context Explorer"
-          onClick={() => setSection("context")}
-        />
-        <SettingsNavItem
-          active={section === "archived"}
-          icon={<Archive style={{ width: 16, height: 16 }} />}
-          label="Archived chats"
-          onClick={() => setSection("archived")}
-        />
-        <SettingsNavItem
-          active={section === "experimental"}
-          icon={<FlaskConical style={{ width: 16, height: 16 }} />}
-          label="Experimental"
-          onClick={() => setSection("experimental")}
-        />
+        {contributions.map((contribution) => (
+          <SettingsNavItem
+            key={contribution.id}
+            active={section === contribution.route.pageId}
+            icon={settingsIcon(contribution.rail.icon)}
+            label={contribution.rail.label}
+            testid={`settings-nav-${contribution.route.pageId}`}
+            onClick={() => setSection(contribution.route.pageId)}
+          />
+        ))}
       </nav>
     </aside>
   );
 }
 
-function SettingsContent({ section }: { section: SettingsSection }) {
+function SettingsContent({ section }: { section: string }) {
+  const contribution =
+    getSettingsContributionByRoute({ pageId: section }) ??
+    listSettingsContributions()[0] ??
+    null;
+  const componentId = contribution?.render.componentId;
+  const Render =
+    componentId && componentId in nativeSettingsRenderers
+      ? nativeSettingsRenderers[
+          componentId as keyof typeof nativeSettingsRenderers
+        ]
+      : null;
+  const surfaceId = contribution?.render.surfaceId;
+
   return (
     <div className="lens-settings-content" style={{ marginInline: "auto", width: "100%", paddingInline: 0, paddingBottom: "5rem", paddingTop: "4rem" }}>
-      {section === "appearance" && <AppearancePage />}
-      {section === "context" && <ContextExplorerSettingsPage />}
-      {section === "archived" && <ArchivedChatsPage />}
-      {section === "experimental" && <ExperimentalPage />}
+      {Render ? <Render /> : surfaceId ? <SettingsExtensionSurface surfaceId={surfaceId} /> : null}
     </div>
   );
 }
@@ -154,4 +172,103 @@ function SettingsNavItem({
       <span>{label}</span>
     </Button>
   );
+}
+
+function defaultSettingsSection(): string {
+  return listSettingsContributions()[0]?.route.pageId ?? "appearance";
+}
+
+function settingsIcon(iconName: string | undefined): ReactNode {
+  const Icon =
+    iconName && iconName in SETTINGS_ICONS
+      ? SETTINGS_ICONS[iconName as keyof typeof SETTINGS_ICONS]
+      : Palette;
+  return <Icon style={{ width: 16, height: 16 }} />;
+}
+
+function SettingsExtensionSurface({ surfaceId }: { surfaceId: string }) {
+  const target = parseExtensionSurfaceRenderRef(surfaceId);
+  if (!target) return null;
+
+  const match = getExtensionSurface(target.extensionId, target.surfaceId);
+  if (!match) return null;
+
+  const pane = extensionSettingsPane(surfaceId, match.surface.label, target);
+  const contract = extensionSettingsContract(pane, match.surface.label, target);
+  const SurfaceRender = match.surface.Render;
+
+  return (
+    <SurfaceRender
+      chat={contract.chat ?? null}
+      contract={contract}
+      extension={match.extension}
+      pane={pane}
+      surface={match.surface}
+      updateParams={() => undefined}
+    />
+  );
+}
+
+function parseExtensionSurfaceRenderRef(
+  surfaceId: string,
+): { extensionId: string; surfaceId: string } | null {
+  if (!surfaceId.startsWith("extension:")) return null;
+  const rest = surfaceId.slice("extension:".length);
+  const segments = rest.split(":");
+  if (segments.length < 2) return null;
+  const extensionSurfaceId = segments.pop();
+  if (!extensionSurfaceId) return null;
+  return {
+    extensionId: segments.join(":"),
+    surfaceId: extensionSurfaceId,
+  };
+}
+
+function extensionSettingsPane(
+  paneId: string,
+  title: string,
+  target: { extensionId: string; surfaceId: string },
+): WorkbenchPane {
+  return {
+    active: true,
+    chrome: "main",
+    extensionId: target.extensionId,
+    extensionSurfaceId: target.surfaceId,
+    id: paneId,
+    kind: "extension",
+    params: {},
+    slot: "main",
+    surfaceId: paneId,
+    title,
+  };
+}
+
+function extensionSettingsContract(
+  pane: WorkbenchPane,
+  title: string,
+  target: { extensionId: string; surfaceId: string },
+): SurfaceContract {
+  return buildSurfaceContractFromInstance({
+    active: true,
+    frame: "tile",
+    regionId: "main",
+    surface: extensionSettingsSurfaceInstance(pane, title, target),
+  });
+}
+
+function extensionSettingsSurfaceInstance(
+  pane: WorkbenchPane,
+  title: string,
+  target: { extensionId: string; surfaceId: string },
+): SurfaceInstance {
+  return {
+    closePolicy: "locked",
+    extensionId: target.extensionId,
+    extensionSurfaceId: target.surfaceId,
+    id: pane.id,
+    kind: "extension",
+    params: pane.params,
+    regionAffinity: "main",
+    title,
+  };
 }

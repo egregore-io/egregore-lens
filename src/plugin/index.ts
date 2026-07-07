@@ -31,6 +31,7 @@ export type {
   PluginRailContribution,
   PluginCommandContribution,
   PluginAgentToolContribution,
+  PluginPanePickerContribution,
   PluginSettingContribution,
   PluginSurfaceContribution,
   MainPluginSurfaceContribution,

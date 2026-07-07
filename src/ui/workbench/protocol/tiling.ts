@@ -4,6 +4,7 @@ import type {
   WindowBounds,
 } from "./panes";
 import type { ChatPaneBinding } from "./chatPaneBinding";
+import type { PaneContextBinding } from "./paneContextBinding";
 import type { NavProvenance } from "../contracts/conformanceGate";
 
 // ---------------------------------------------------------------------------
@@ -85,6 +86,8 @@ export type SurfaceInstance = {
   companionOf?: SurfaceCompanionOwner;
   sessionId?: string;
   chatBinding?: ChatPaneBinding;
+  /** C16 descriptive pane context. Optional persisted structural state (C1). */
+  paneContextBinding?: PaneContextBinding;
   associations?: SurfaceAssociation[];
   extensionId?: string;
   extensionSurfaceId?: string;
@@ -182,6 +185,10 @@ export type WorkbenchLayoutState = {
   maximized: MaximizedSurface | null;
 };
 
+export type SurfaceUpdateOptions = {
+  title?: string;
+};
+
 /** Placement of a new leaf relative to the source leaf inside a new split. */
 export type TilePlacement = "before" | "after";
 
@@ -245,6 +252,9 @@ export type SurfaceOpenInput = {
   /** Navigation-door provenance for main-region writes. Derived by the
    * NavigationProvider or by one of the closed exemption constants. */
   navProvenance?: NavProvenance;
+  /** C16 descriptive pane subject/purpose/scope/origin. Per-open (C8): the
+   * opener owns the context it passes. Never chat identity, routing, or dedupe. */
+  paneContextBinding?: PaneContextBinding;
 };
 
 /**
@@ -297,6 +307,9 @@ export function surfaceOpenInputFromInstance(
       ? { presentation: surface.presentation }
       : {}),
     ...(surface.detachable !== undefined ? { detachable: surface.detachable } : {}),
+    ...(surface.paneContextBinding !== undefined
+      ? { paneContextBinding: surface.paneContextBinding }
+      : {}),
   };
 }
 

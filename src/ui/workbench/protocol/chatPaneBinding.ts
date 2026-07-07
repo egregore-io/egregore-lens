@@ -1,6 +1,21 @@
+export type BindingRefNode = Readonly<{
+  kind: string;
+  id: string;
+  role?: string;
+  label?: string;
+}>;
+
+export type ChatBindingRef = Readonly<{
+  scope?: BindingRefNode;
+  subject: BindingRefNode;
+  title?: string;
+}>;
+
 export type ChatPaneBinding = Readonly<{
   resolverId: string;
   target: Readonly<Record<string, unknown>>;
+  bindingRef?: ChatBindingRef;
+  metadata?: Readonly<Record<string, unknown>>;
 }>;
 
 export type ResolvedChatPaneBinding = Readonly<{
@@ -57,7 +72,11 @@ export function isChatPaneBinding(value: unknown): value is ChatPaneBinding {
   return (
     typeof candidate.resolverId === "string" &&
     candidate.resolverId.trim().length > 0 &&
-    isDurableTarget(candidate.target)
+    isDurableTarget(candidate.target) &&
+    (candidate.bindingRef === undefined ||
+      isChatBindingRef(candidate.bindingRef)) &&
+    (candidate.metadata === undefined ||
+      isDurableRecord(candidate.metadata))
   );
 }
 
@@ -97,6 +116,35 @@ function normalizeResolverId(id: string): string {
 
 function isDurableTarget(value: unknown): value is Readonly<Record<string, unknown>> {
   return isPlainObject(value) && isDurableJsonValue(value, new WeakSet(), true);
+}
+
+function isDurableRecord(value: unknown): value is Readonly<Record<string, unknown>> {
+  return isPlainObject(value) && isDurableJsonValue(value, new WeakSet(), true);
+}
+
+function isBindingRefNode(value: unknown): value is BindingRefNode {
+  if (!isPlainObject(value)) return false;
+  const node = value as Partial<BindingRefNode>;
+  return (
+    typeof node.kind === "string" &&
+    node.kind.trim().length > 0 &&
+    typeof node.id === "string" &&
+    node.id.trim().length > 0 &&
+    (node.role === undefined || typeof node.role === "string") &&
+    (node.label === undefined || typeof node.label === "string") &&
+    isDurableRecord(value)
+  );
+}
+
+function isChatBindingRef(value: unknown): value is ChatBindingRef {
+  if (!isPlainObject(value)) return false;
+  const ref = value as Partial<ChatBindingRef>;
+  return (
+    isBindingRefNode(ref.subject) &&
+    (ref.scope === undefined || isBindingRefNode(ref.scope)) &&
+    (ref.title === undefined || typeof ref.title === "string") &&
+    isDurableRecord(value)
+  );
 }
 
 function isDurableJsonValue(

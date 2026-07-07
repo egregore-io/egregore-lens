@@ -48,6 +48,9 @@ export function surfaceToPane(
     ...(surface.chatBinding !== undefined
       ? { chatBinding: surface.chatBinding }
       : {}),
+    ...(surface.paneContextBinding !== undefined
+      ? { paneContextBinding: surface.paneContextBinding }
+      : {}),
     ...(surface.associations !== undefined
       ? { associations: surface.associations }
       : {}),
@@ -70,7 +73,8 @@ export function renderSurfaceViaPane(
 ): ReactNode {
   return resolvePane(
     surfaceToPane(surface, active),
-    (_paneId, params) => requestSurfaceParamsUpdate(surface.id, params),
+    (_paneId, params, options) =>
+      requestSurfaceParamsUpdate(surface.id, params, options),
     contract,
   );
 }

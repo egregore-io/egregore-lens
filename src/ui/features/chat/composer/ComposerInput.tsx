@@ -86,7 +86,27 @@ export function ComposerInput({
   const modelAcceptsAttachments = useImageAttachmentCapability(
     activeProviderFromContract(contract),
   );
-  const canAttachImages = modelAcceptsAttachments === true;
+  const surfaceAttachmentCapability = contract.addOns.attachments;
+  const surfaceAcceptsImages =
+    surfaceAttachmentCapability.available &&
+    surfaceAttachmentCapability.kinds.includes("image");
+  const imageAttachmentUnavailableReason =
+    !surfaceAcceptsImages
+      ? surfaceAttachmentCapability.available
+        ? "This conversation cannot send image attachments."
+        : surfaceAttachmentCapability.reason ??
+          "This conversation cannot send image attachments."
+      : modelAcceptsAttachments === false
+        ? MODEL_CANNOT_READ_IMAGES
+        : null;
+  const imageAttachmentActionReason =
+    !surfaceAcceptsImages
+      ? imageAttachmentUnavailableReason
+      : modelAcceptsAttachments === false
+        ? "This model doesn't support images"
+        : null;
+  const canAttachImages =
+    surfaceAcceptsImages && modelAcceptsAttachments !== false;
   const attachTitle = "Add content";
   const controlled = value !== undefined;
   const [internalDraft, setInternalDraft] = useState("");
@@ -106,6 +126,8 @@ export function ComposerInput({
     removeAttachment,
   } = useImageAttachment({
     canAttachImages,
+    unsupportedActionReason: imageAttachmentActionReason,
+    unavailableReason: imageAttachmentUnavailableReason,
     onAttached: () => window.requestAnimationFrame(() => textareaRef.current?.focus()),
   });
   const setDraft = useCallback(
@@ -151,8 +173,12 @@ export function ComposerInput({
   }, []);
 
   const handlePickImage = useCallback(() => {
+    if (!canAttachImages) {
+      discardUnsupportedAttachments();
+      return;
+    }
     fileInputRef.current?.click();
-  }, []);
+  }, [canAttachImages, discardUnsupportedAttachments]);
 
   const handleImageFileSelected = useCallback(
     (file: File | null) => {
@@ -235,7 +261,7 @@ export function ComposerInput({
 
   const attachMenu = (
     <AttachmentMenu
-      modelAcceptsAttachments={modelAcceptsAttachments}
+      unavailableReason={imageAttachmentUnavailableReason}
       onPickImage={handlePickImage}
       title={attachTitle}
     />
@@ -411,26 +437,17 @@ function ChromeChip({
 }
 
 function AttachmentMenu({
-  modelAcceptsAttachments,
+  unavailableReason,
   onPickImage,
   title,
 }: {
-  modelAcceptsAttachments: boolean | null;
+  unavailableReason?: string | null;
   onPickImage: () => void | Promise<void>;
   title: string;
 }) {
   const attachmentNote =
-    modelAcceptsAttachments === false
-      ? MODEL_CANNOT_READ_IMAGES
-      : modelAcceptsAttachments === null
-        ? "Attachment support unknown"
-        : "PNG, JPEG, WebP, or GIF";
-  const attachmentTitle =
-    modelAcceptsAttachments === false
-      ? MODEL_CANNOT_READ_IMAGES
-      : modelAcceptsAttachments === null
-        ? "Attachment support unknown"
-        : SUPPORTED_IMAGE_TOOLTIP;
+    unavailableReason ?? "PNG, JPEG, WebP, or GIF";
+  const attachmentTitle = unavailableReason ?? SUPPORTED_IMAGE_TOOLTIP;
 
   return (
     <DropdownMenu>

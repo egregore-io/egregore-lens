@@ -536,6 +536,47 @@ describe("registerManifestPlugins", () => {
     await waitFor(() => expect(screen.getByText("ctx:CTX-OK")).toBeTruthy());
   });
 
+  it("forwards WorkbenchPane.contextScopeBinding to the plugin Render props (C17 carrier)", async () => {
+    const SCOPE_PLUGIN: LensPlugin = {
+      activate(ctx) {
+        ctx.surfaces.bind("home", (props) => (
+          <div>
+            scope:
+            {props.contextScopeBinding?.mode === "fixed"
+              ? props.contextScopeBinding.target.id
+              : "none"}
+          </div>
+        ));
+        ctx.surfaces.bind("pane", () => <div>pane-content</div>);
+        ctx.rail.bind("home-section", () => <div>rail-content</div>);
+        ctx.commands.bind("open-home", () => ctx.nav.openSurface("home"));
+      },
+    };
+    registerManifestPlugins({
+      manifests: loadManifests(() => [
+        { folder: "lens.testnexus", raw: NEXUS_LIKE },
+      ]),
+      entries: entriesWith(SCOPE_PLUGIN),
+    });
+    const registered = listRegisteredExtensions().find(
+      (extension) => extension.id === "lens.testnexus",
+    )!;
+    const Render = registered.surfaces.find((s) => s.id === "home")!.Render;
+    render(
+      <Render
+        {...paneProps({
+          contextScopeBinding: {
+            mode: "fixed",
+            target: { kind: "egregore.session", id: "SESSION-OK" },
+          },
+        })}
+      />,
+    );
+    await waitFor(() =>
+      expect(screen.getByText("scope:SESSION-OK")).toBeTruthy(),
+    );
+  });
+
   it("forwards plugin surface title updates through the lazy surface bind", async () => {
     const hostUpdateParams = vi.fn();
     const TITLE_PLUGIN: LensPlugin = {

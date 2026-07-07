@@ -683,6 +683,9 @@ function makeLazySurface(
         {...(props.pane.paneContextBinding !== undefined
           ? { paneContextBinding: props.pane.paneContextBinding }
           : {})}
+        {...(props.pane.contextScopeBinding !== undefined
+          ? { contextScopeBinding: props.pane.contextScopeBinding }
+          : {})}
         active={Boolean(props.pane.active)}
         updateParams={(next, options) =>
           props.updateParams(next as Record<string, unknown>, options)

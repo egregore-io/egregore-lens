@@ -23,6 +23,7 @@ import type {
   ChatPlaneContract,
   SessionReads,
 } from "./chat-plane";
+import type { ContextScopeBinding } from "@/ui/workbench/protocol/contextScopeBinding";
 import type { PaneContextBinding } from "@/ui/workbench/protocol/paneContextBinding";
 import type { SurfaceUpdateOptions } from "@/ui/workbench/protocol";
 
@@ -39,6 +40,9 @@ export interface SurfaceRenderProps {
    * read-only from the pane for display/annotation. One-way input only: plugins
    * consume it, never write it back; core never routes/dedupes/gates on it. */
   paneContextBinding?: PaneContextBinding;
+  /** C17 execution/read context, forwarded read-only from the pane. Plugins may
+   * use it to choose what to read, but cannot write it back through props. */
+  contextScopeBinding?: ContextScopeBinding;
   /** Update the surface's params (routes through canonical nav). */
   updateParams(next: Params, options?: SurfaceUpdateOptions): void;
   /**

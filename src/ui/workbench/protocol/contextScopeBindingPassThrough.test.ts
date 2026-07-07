@@ -1,0 +1,98 @@
+import { describe, expect, it } from "vitest";
+import { surfaceToPane } from "@/ui/workbench/surfaces/surfacePaneBridge";
+import {
+  createDefaultLayout,
+  createIdFactory,
+  dockFloatingSurface,
+  floatSurface,
+  openSurface,
+  restoreRegion,
+  splitSurface,
+} from "./layoutReducer";
+import { surfaceOpenInputFromInstance, type SurfaceInstance } from "./tiling";
+import type { ContextScopeBinding } from "./contextScopeBinding";
+
+const ctx: ContextScopeBinding = {
+  mode: "fixed",
+  target: { kind: "egregore.session", id: "session-a" },
+};
+
+const base = (over: Partial<SurfaceInstance> = {}): SurfaceInstance => ({
+  id: "s1",
+  kind: "context",
+  title: "Context",
+  closePolicy: "close-leaf",
+  regionAffinity: "right",
+  ...over,
+});
+
+describe("context scope binding pass-through", () => {
+  it("surfaceOpenInputFromInstance copies contextScopeBinding", () => {
+    expect(
+      surfaceOpenInputFromInstance(base({ contextScopeBinding: ctx }))
+        .contextScopeBinding,
+    ).toEqual(ctx);
+  });
+
+  it("surfaceOpenInputFromInstance omits contextScopeBinding when absent", () => {
+    expect("contextScopeBinding" in surfaceOpenInputFromInstance(base())).toBe(
+      false,
+    );
+  });
+
+  it("surfaceToPane copies contextScopeBinding onto the WorkbenchPane", () => {
+    expect(surfaceToPane(base({ contextScopeBinding: ctx }), true).contextScopeBinding).toEqual(ctx);
+  });
+
+  it("context scope does not fabricate chat routing on derived pane input", () => {
+    const surface = base({ contextScopeBinding: ctx });
+    expect(surfaceToPane(surface, true).chatBinding).toBeUndefined();
+    expect(surfaceOpenInputFromInstance(surface).chatBinding).toBeUndefined();
+  });
+});
+
+describe("context scope binding survives real reducer derivation paths", () => {
+  it("splitSurface preserves contextScopeBinding on the new leaf", () => {
+    const ids = createIdFactory();
+    const layout = restoreRegion(createDefaultLayout(ids), "right", ids);
+    const opened = openSurface(
+      layout,
+      { kind: "context", regionAffinity: "right", contextScopeBinding: ctx },
+      ids,
+    );
+    const source = opened.state.surfaces[opened.surfaceId]!;
+
+    const split = splitSurface(
+      opened.state,
+      opened.surfaceId,
+      "row",
+      surfaceOpenInputFromInstance(source),
+      ids,
+    );
+
+    expect(split.surfaceId).not.toBe(opened.surfaceId);
+    expect(split.state.surfaces[split.surfaceId]!.contextScopeBinding).toEqual(
+      ctx,
+    );
+  });
+
+  it("floatSurface -> dockFloatingSurface preserves context on the moved instance", () => {
+    const ids = createIdFactory();
+    const layout = restoreRegion(createDefaultLayout(ids), "right", ids);
+    const opened = openSurface(
+      layout,
+      { kind: "context", regionAffinity: "right", contextScopeBinding: ctx },
+      ids,
+    );
+
+    const floated = floatSurface(opened.state, opened.surfaceId, ids);
+    expect(floated.surfaces[opened.surfaceId]!.contextScopeBinding).toEqual(
+      ctx,
+    );
+    const overlayId = floated.floating[0]!.id;
+
+    const docked = dockFloatingSurface(floated, overlayId, "right", ids);
+
+    expect(docked.surfaces[opened.surfaceId]!.contextScopeBinding).toEqual(ctx);
+  });
+});

@@ -34,6 +34,8 @@ _BACKOFF_MAX_S = 30.0
 # key as his store sweep: identical content within a tight window is a dup;
 # a real repeat ("Noted." hours later) is far outside it.
 _DUP_WINDOW_MS = 10_000
+_SUPERSEDED_FRAGMENT_MIN_CHARS = 16
+_SUPERSEDED_FRAGMENT_SCAN_LIMIT = 12
 
 
 class ObserveReader:
@@ -250,6 +252,58 @@ class ObserveReader:
                 delta = event.get("delta") or event.get("text")
                 if isinstance(delta, str):
                     row["text"] += delta
+                    self._drop_superseded_fragments(row)
+
+    def _drop_superseded_fragments(self, row: dict[str, Any]) -> None:
+        """The live gateway stream can expose transient assistant chunks as
+        separate message rows, while canonical replay later exposes only the
+        completed row. If a newly-grown row contains recent same-role fragments
+        in order, tombstone those fragments so tail() matches replay."""
+        final = _compact_for_supersession(str(row.get("text") or ""))
+        if len(final) < _SUPERSEDED_FRAGMENT_MIN_CHARS:
+            return
+        when = int(row.get("when", 0))
+        role = row.get("role")
+        candidates: list[dict[str, Any]] = []
+        for other in reversed(self._events):
+            if other is row:
+                continue
+            if other.get("tool"):
+                if candidates:
+                    break
+                continue
+            text = other.get("text")
+            if not isinstance(text, str) or not text:
+                continue
+            if other.get("role") != role:
+                break
+            other_when = int(other.get("when", 0))
+            if when - other_when > _DUP_WINDOW_MS:
+                break
+            candidates.append(other)
+            if len(candidates) >= _SUPERSEDED_FRAGMENT_SCAN_LIMIT:
+                break
+        if len(candidates) < 2:
+            return
+        candidates.reverse()
+        cursor = 0
+        combined_len = 0
+        for candidate in candidates:
+            fragment = _compact_for_supersession(str(candidate.get("text") or ""))
+            if not fragment:
+                continue
+            combined_len += len(fragment)
+            position = final.find(fragment, cursor)
+            if position < 0:
+                return
+            cursor = position + len(fragment)
+        if combined_len < _SUPERSEDED_FRAGMENT_MIN_CHARS:
+            return
+        for candidate in candidates:
+            candidate["text"] = ""
+            for message_id, open_row in list(self._open_messages.items()):
+                if open_row is candidate:
+                    self._open_messages.pop(message_id, None)
 
     def _consume_tool(self, event: dict[str, Any]) -> None:
         """TOOL_CALL_* → one row per call, appended on START and mutated in
@@ -335,6 +389,10 @@ def _event_dedupe_key(event: dict[str, Any]) -> str | None:
         return None
     encoded = json.dumps(event, sort_keys=True, separators=(",", ":"), default=str)
     return hashlib.sha1(encoded.encode("utf-8")).hexdigest()
+
+
+def _compact_for_supersession(text: str) -> str:
+    return "".join(ch.lower() for ch in text if ch.isalnum())
 
 
 def _normalize(event: Any) -> dict[str, Any] | None:

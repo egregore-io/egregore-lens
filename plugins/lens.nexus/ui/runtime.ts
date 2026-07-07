@@ -289,6 +289,9 @@ export class NexusUi {
     // (the AG-UI observe stream is the session's source of truth).
     const result = await this.ctx.backend.invoke<{
       events: {
+        id?: string | null;
+        messageId?: string | null;
+        streamEventId?: string | number | null;
         role: string;
         from: string | null;
         when: number;
@@ -297,7 +300,7 @@ export class NexusUi {
       }[];
     }>("observe_tail", { name: target });
     return result.events.map((event, index) => ({
-      key: `${event.when}-${index}`,
+      key: observeEventKey(event, index),
       author: event.role === "operator" ? me : target,
       authorKind:
         event.role === "operator" ? "human" : this.kindForAgent(target),
@@ -523,7 +526,13 @@ export class NexusUi {
     } else if (mode === "dm") {
       await this.ctx.backend.invoke("dm", { name: target, message: body });
     } else {
-      await this.ctx.backend.invoke("prompt", { name: target, message: body });
+      const member = this.memberForAgent(target);
+      await this.ctx.backend.invoke("prompt", {
+        name: target,
+        ...(member?.agentId ? { agentId: member.agentId } : {}),
+        message: body,
+        clientMessageId: makeClientMessageId(target),
+      });
     }
   }
 
@@ -630,6 +639,28 @@ type HistoryEntry = {
 
 function conversationModelKey(mode: ConversationMode, target: string): string {
   return `${mode}:${target}`;
+}
+
+function observeEventKey(
+  event: {
+    id?: string | null;
+    messageId?: string | null;
+    streamEventId?: string | number | null;
+    when: number;
+  },
+  index: number,
+): string {
+  const stable = event.id ?? event.messageId ?? event.streamEventId;
+  if (stable !== null && stable !== undefined && String(stable)) {
+    return String(stable);
+  }
+  return `${event.when}-${index}`;
+}
+
+function makeClientMessageId(target: string): string {
+  return `lens:nexus:${target}:${Date.now().toString(36)}:${Math.random()
+    .toString(36)
+    .slice(2, 10)}`;
 }
 
 function normalizeReplies(entry: HistoryEntry): NexusReplyInfo | null {

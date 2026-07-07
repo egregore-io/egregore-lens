@@ -202,6 +202,49 @@ def test_observe_reader_exposes_stable_tool_and_stream_ids():
     assert row["tool"]["result"] == "ok"
 
 
+def test_observe_reader_drops_live_fragments_when_complete_message_arrives():
+    reader = _bare_observe_reader()
+
+    fragments = [
+        ("m_partial_1", "Yes. The running instance is `main @ 29", 101),
+        ("m_partial_2", "d4f4d`,", 102),
+        ("m_partial_3", "which includes the updated Nexus Python bridge.", 103),
+    ]
+    for message_id, text, stream_id in fragments:
+        reader._consume_line(
+            f'data: {{"type":"TEXT_MESSAGE_START","messageId":"{message_id}",'
+            f'"role":"assistant","streamEventId":"{stream_id}","timestamp":1000}}'
+        )
+        reader._consume_line(
+            f'data: {{"type":"TEXT_MESSAGE_CONTENT","messageId":"{message_id}",'
+            f'"delta":{json.dumps(text)},"streamEventId":"{stream_id}",'
+            '"timestamp":1000}'
+        )
+        reader._consume_line(
+            f'data: {{"type":"TEXT_MESSAGE_END","messageId":"{message_id}",'
+            f'"streamEventId":"{stream_id}","timestamp":1000}}'
+        )
+
+    complete = (
+        "Yes. The running instance is `main @ 29d4f4d`, which includes the "
+        "updated Nexus Python bridge."
+    )
+    reader._consume_line(
+        'data: {"type":"TEXT_MESSAGE_START","messageId":"m_final",'
+        '"role":"assistant","streamEventId":"99","timestamp":1002}'
+    )
+    reader._consume_line(
+        'data: {"type":"TEXT_MESSAGE_CONTENT","messageId":"m_final",'
+        f'"delta":{json.dumps(complete)},"streamEventId":"99","timestamp":1002}}'
+    )
+    reader._consume_line(
+        'data: {"type":"TEXT_MESSAGE_END","messageId":"m_final",'
+        '"streamEventId":"99","timestamp":1002}'
+    )
+
+    assert [row["text"] for row in reader.tail()] == [complete]
+
+
 def test_prompt_forwards_stable_agent_and_client_message_ids(monkeypatch):
     class _PromptStorage:
         def get(self, key, default=None):

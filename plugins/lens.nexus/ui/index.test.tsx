@@ -788,6 +788,7 @@ describe("conversation", () => {
       expect(invoke).toHaveBeenCalledWith("prompt", {
         name: "hugo",
         message: "carry on",
+        clientMessageId: expect.stringMatching(/^lens:nexus:hugo:/),
       }),
     );
   });

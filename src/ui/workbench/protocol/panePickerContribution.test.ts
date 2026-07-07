@@ -172,4 +172,25 @@ describe("pane picker context (C16 T9)", () => {
     expect("paneContextBinding" in panePickerOpenInput(c)).toBe(false);
     expect("paneContextBinding" in panePickerOpenInput(c, snapWith)).toBe(false);
   });
+
+  it("panePickerOpenInput FAILS LOUD when a requiresContext contribution is force-opened without a snapshot (§2.5 rule 2)", () => {
+    const c = registerPanePickerContribution({
+      id: "core.needs-ctx",
+      owner: "core",
+      title: "Needs context",
+      requiresContext: { subjectKinds: ["lens.thread"] },
+      open: { surfaceId: "chat" },
+    });
+    expect(() => panePickerOpenInput(c)).toThrow();
+  });
+
+  it("panePickerOpenInput FAILS LOUD when a paneContext contribution is force-opened without a snapshot", () => {
+    const c = registerPanePickerContribution({
+      id: "core.has-panectx",
+      owner: "core",
+      title: "Has paneContext",
+      open: { surfaceId: "chat", paneContext: { source: "active" } },
+    });
+    expect(() => panePickerOpenInput(c)).toThrow();
+  });
 });

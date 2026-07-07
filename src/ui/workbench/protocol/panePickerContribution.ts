@@ -2,6 +2,7 @@ import type { ChatPaneBinding } from "./chatPaneBinding";
 import { isChatPaneBinding } from "./chatPaneBinding";
 import type { RegionId, SurfaceKind, SurfaceOpenInput } from "./tiling";
 import type {
+  PaneContextBinding,
   PaneContextOpenSpec,
   PaneContextRequirement,
   PaneContextSnapshot,
@@ -83,15 +84,27 @@ export function panePickerOpenInput(
   validatePanePickerContribution(contribution);
   const pluginId = pluginOwnerId(contribution.owner);
   const regionAffinity = tiledRegion(contribution.open.defaultRegion);
-  // C16: materialize pane context from the SAME snapshot used for eligibility.
-  // No snapshot ⇒ no context (callers without an active pane add none).
-  const paneContextBinding = snapshot
-    ? materializePaneContext({
-        activeContextSnapshot: snapshot,
-        requiresContext: contribution.requiresContext,
-        paneContext: contribution.open.paneContext,
-      })
-    : undefined;
+  // C16 §2.5: a contextful contribution (requiresContext OR paneContext) can only
+  // be opened with an active-context snapshot. A forced/programmatic open with no
+  // snapshot FAILS LOUD (rule 2) rather than silently opening contextless. Plain
+  // (non-context) contributions keep 1-arg backward compatibility.
+  const isContextful =
+    contribution.requiresContext !== undefined ||
+    contribution.open.paneContext !== undefined;
+  let paneContextBinding: PaneContextBinding | undefined;
+  if (isContextful) {
+    if (!snapshot) {
+      throw new Error(
+        `Pane picker "${contribution.id}" requires an active-context snapshot to open ` +
+          `(§2.5 rule 2: forced select without context fails loud).`,
+      );
+    }
+    paneContextBinding = materializePaneContext({
+      activeContextSnapshot: snapshot,
+      requiresContext: contribution.requiresContext,
+      paneContext: contribution.open.paneContext,
+    });
+  }
   return {
     kind: pluginId ? "extension" : (contribution.open.surfaceId as SurfaceKind),
     title: contribution.title,

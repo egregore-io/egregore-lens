@@ -4,6 +4,7 @@ import type {
   WindowBounds,
 } from "./panes";
 import type { ChatPaneBinding } from "./chatPaneBinding";
+import type { PaneContextBinding } from "./paneContextBinding";
 import type { NavProvenance } from "../contracts/conformanceGate";
 
 // ---------------------------------------------------------------------------
@@ -245,6 +246,9 @@ export type SurfaceOpenInput = {
   /** Navigation-door provenance for main-region writes. Derived by the
    * NavigationProvider or by one of the closed exemption constants. */
   navProvenance?: NavProvenance;
+  /** C16 descriptive pane subject/purpose/scope/origin. Per-open (C8): the
+   * opener owns the context it passes. Never chat identity, routing, or dedupe. */
+  paneContextBinding?: PaneContextBinding;
 };
 
 /**

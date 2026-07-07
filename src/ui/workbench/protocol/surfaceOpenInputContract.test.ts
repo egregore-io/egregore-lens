@@ -42,6 +42,7 @@ describe("SurfaceOpenInput contract", () => {
     expect(policy.detachable).toMatchObject({ class: "registered-carried" });
     expect(policy.navProvenance).toMatchObject({ class: "per-open" });
     expect(policy.presentation).toMatchObject({ class: "registered-carried" });
+    expect(policy.paneContextBinding).toMatchObject({ class: "per-open" });
   });
 
   it("fills registered extension-carried fields and rejects caller overrides", () => {

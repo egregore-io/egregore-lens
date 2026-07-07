@@ -55,6 +55,7 @@ import {
 import { useNavigation } from "@/stores/workbench/navigation/NavigationProvider";
 import type { AppPage } from "./header/appPage";
 import { appPageViewRef } from "@/stores/workbench/navigation/appPageViewRef";
+import { newPanePickerOpenInput } from "./newPanePickerOpenInput";
 import "./chrome.css";
 
 // Window-spanning top bar at the Shell level (above the layout tree). One
@@ -87,6 +88,36 @@ export function AppHeader() {
   const railOpen = leftRegion.mode === "open";
   const sideOpen = rightRegion.mode === "open" && rightRegion.tree != null;
   const sideIsMaximized = layout.state.maximized?.regionId === "right";
+
+  // THE header contract: title + right-zone items follow the active MAIN
+  // surface's contribution. Settings/picker/etc. declare nothing, so the
+  // session controls only appear when chat owns the main region.
+  const mainRegion = layout.state.regions.main;
+  const mainSurface = mainRegion.activeSurfaceId
+    ? layout.state.surfaces[mainRegion.activeSurfaceId]
+    : null;
+  const mainSurfaceContract = mainSurface
+    ? surfaceContractFor({
+        surface: mainSurface,
+        ["active"]: true,
+        frame: "tile",
+        header: chrome.header,
+        layoutActions: layoutCommands,
+        regionId: "main",
+      })
+    : null;
+  const mainPane = mainSurface ? surfaceToPane(mainSurface, true) : null;
+  const mainContribution = mainPane ? resolvePaneContribution(mainPane) : null;
+  const mainContributionId = mainPane ? paneContributionIdForPane(mainPane) : null;
+  const mainPaneSessionId =
+    mainPane?.kind === "chat"
+      ? resolveChatPaneSessionId({
+          associations: mainPane.associations,
+          params: mainPane.params,
+          sessionId: mainPane.sessionId ?? null,
+        })
+      : null;
+
   const openSessionBriefSurface = useCallback((sessionId?: string | null) => {
     const targetSessionId =
       typeof sessionId === "string" && sessionId.trim().length > 0
@@ -118,13 +149,8 @@ export function AppHeader() {
     });
   }, [layout]);
   const openNewPanePickerSurface = useCallback(() => {
-    layout.openSurface({
-      kind: "picker",
-      title: "New pane",
-      placement: "tab",
-      regionAffinity: "right",
-    });
-  }, [layout]);
+    layout.openSurface(newPanePickerOpenInput(mainSurface));
+  }, [layout, mainSurface]);
   // setSlotOpen drives the tiled region and keeps the legacy boolean mirror
   // in sync (and consults the active view's slot locks).
   const onToggleSide = () => {
@@ -163,12 +189,7 @@ export function AppHeader() {
       // picker (Earl, 2026-07-05) — an open region with nothing in it reads
       // as broken.
       if (rightRegion.tree == null) {
-        layout.openSurface({
-          kind: "picker",
-          title: "New pane",
-          placement: "tab",
-          regionAffinity: "right",
-        });
+        layout.openSurface(newPanePickerOpenInput(mainSurface));
       }
       return;
     }
@@ -180,35 +201,6 @@ export function AppHeader() {
       layout.maximizeSurface(rightRegion.activeSurfaceId);
   };
   const onToggleRail = () => setSlotOpen("left", !railOpen);
-
-  // THE header contract: title + right-zone items follow the active MAIN
-  // surface's contribution. Settings/picker/etc. declare nothing, so the
-  // session controls only appear when chat owns the main region.
-  const mainRegion = layout.state.regions.main;
-  const mainSurface = mainRegion.activeSurfaceId
-    ? layout.state.surfaces[mainRegion.activeSurfaceId]
-    : null;
-  const mainSurfaceContract = mainSurface
-    ? surfaceContractFor({
-        surface: mainSurface,
-        ["active"]: true,
-        frame: "tile",
-        header: chrome.header,
-        layoutActions: layoutCommands,
-        regionId: "main",
-      })
-    : null;
-  const mainPane = mainSurface ? surfaceToPane(mainSurface, true) : null;
-  const mainContribution = mainPane ? resolvePaneContribution(mainPane) : null;
-  const mainContributionId = mainPane ? paneContributionIdForPane(mainPane) : null;
-  const mainPaneSessionId =
-    mainPane?.kind === "chat"
-      ? resolveChatPaneSessionId({
-          associations: mainPane.associations,
-          params: mainPane.params,
-          sessionId: mainPane.sessionId ?? null,
-        })
-      : null;
   const activeSessionIdentity = activeSessionId ?? activeSessionMeta?.id ?? null;
   const sessionInspectTarget = resolveSessionInspectTarget({
     activeSessionId: activeSessionIdentity,
@@ -355,12 +347,7 @@ export function AppHeader() {
         }
         exclusive={rightHeldExclusive}
         onAddPane={() =>
-          layout.openSurface({
-            kind: "picker",
-            title: "New pane",
-            placement: "tab",
-            regionAffinity: "right",
-          })
+          layout.openSurface(newPanePickerOpenInput(mainSurface))
         }
         onClosePane={(pane) => layout.closeSurface(pane.surfaceId ?? pane.id)}
         onOpenSession={() => {

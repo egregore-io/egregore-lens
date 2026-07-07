@@ -915,3 +915,53 @@ test("materializeSurface preserves a valid paneContextBinding onto the instance"
   );
   assert.deepEqual(opened.state.surfaces[opened.surfaceId].paneContextBinding, ctx);
 });
+
+test("reopening an existing extension surface refreshes paneContextBinding", () => {
+  const ids = createIdFactory();
+  const initial = openSurface(
+    createDefaultLayout(ids),
+    {
+      kind: "extension",
+      extensionId: "lens.nexus",
+      extensionSurfaceId: "nexus-conversation",
+      params: { mode: "session", target: "dexter" },
+      regionAffinity: "main",
+      navProvenance: markNavDriven("to"),
+      title: "dexter",
+    },
+    ids,
+  );
+  assert.equal(
+    initial.state.surfaces[initial.surfaceId].paneContextBinding,
+    undefined,
+  );
+
+  const ctx = {
+    subject: {
+      kind: "lens.plugins.nexus.agent",
+      id: "dexter",
+      label: "dexter",
+    },
+    purpose: "lens.auxiliary",
+  };
+  const reopened = openSurface(
+    initial.state,
+    {
+      kind: "extension",
+      extensionId: "lens.nexus",
+      extensionSurfaceId: "nexus-conversation",
+      params: { mode: "session", target: "dexter" },
+      paneContextBinding: ctx,
+      regionAffinity: "main",
+      navProvenance: markNavDriven("to"),
+      title: "dexter",
+    },
+    ids,
+  );
+
+  assert.equal(reopened.surfaceId, initial.surfaceId);
+  assert.deepEqual(
+    reopened.state.surfaces[reopened.surfaceId].paneContextBinding,
+    ctx,
+  );
+});

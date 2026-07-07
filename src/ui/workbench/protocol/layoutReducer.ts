@@ -889,6 +889,9 @@ function refreshOpenedSurface(
         ...(input.chatBinding !== undefined
           ? { chatBinding: input.chatBinding }
           : {}),
+        ...(input.paneContextBinding !== undefined
+          ? { paneContextBinding: input.paneContextBinding }
+          : {}),
         ...(input.associations !== undefined
           ? { associations: input.associations }
           : {}),

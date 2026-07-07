@@ -620,9 +620,11 @@ export type ChatToolsAddOnCapability = {
   setToolCallRaw?(id: string, raw: boolean): void;
 };
 
+export type ChatAttachmentKind = "image";
+
 export type ChatAttachmentsAddOnCapability = {
-  attach?(input: unknown): Promise<void> | void;
-  attachments: unknown[];
+  kinds: readonly ChatAttachmentKind[];
+  accept?: string;
 };
 
 export type ChatVoiceAddOnCapability = {

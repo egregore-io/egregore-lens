@@ -26,14 +26,37 @@ This contract covers image attachments only, matching the current core hook.
 It leaves future file/audio attachment kinds for later extension of the same
 record.
 
+## 0.a Addendum - surface/provider attachment capability
+
+The shared composer chrome does not imply that the active conversation can
+submit every attachment kind. Attachment availability is the intersection of:
+
+1. model capability,
+2. Lens runtime attachment storage capability, and
+3. conversation surface/provider submit capability.
+
+Core owns composer rendering and the draft attachment lifecycle. The active
+`ChatContract` owns whether the current conversation may submit image
+attachments through `addOns.attachments`.
+
+Plugin conversations must declare attachment transport support generically
+through the same `ChatContract` add-on. Core must not branch on plugin ids,
+plugin resolver ids, or Nexus target shapes. A plugin that cannot submit
+attachments must declare `addOns.attachments.available === false` with a
+user-facing reason and must defensively reject attachment payloads in
+`core.composer.submit`.
+
 ## 1. The derived record
 
 ```ts
+type ComposerAttachmentKind = "image";
+
 type ComposerAttachmentCapability = {
-  kind: "image";
+  kinds: readonly ComposerAttachmentKind[];
   accept: typeof SUPPORTED_IMAGE_ACCEPT;
   modelCanAttachImages: boolean | null;
   runtimeAvailable: boolean;
+  surfaceAvailable: boolean;
   unavailableReason: string | null;
 };
 
@@ -104,6 +127,10 @@ Rules:
 1. `useImageAttachment` is the only owner of image file accept rules,
    unsupported-format checks, compression, runtime write, preview URL creation,
    preview URL revocation, and outgoing attachment normalization.
+1.a. `ComposerInput` must combine model/runtime capability with
+     `ChatContract.addOns.attachments`. A supported model may still render an
+     unavailable image attachment affordance when the active conversation
+     transport cannot submit attachments.
 2. `ComposerInput` must pass `outgoingAttachments` through every successful
    submit path. Current evidence: custom submit at
    /home/user/Projects/egregore-lens/src/ui/features/chat/composer/ComposerInput.tsx:182
@@ -164,7 +191,18 @@ flattening them to text.
 I9. Unsupported image format, unsupported model, or missing runtime surfaces a
 visible composer error or user-action error before discarding any attachment.
 
-I10. Gate location: the surface-enumeration test lives beside the chat composer
+I10. `ComposerInput` disables image attachment acceptance when
+`contract.addOns.attachments.available === false`, even if the selected model
+supports image attachments.
+
+I11. A plugin chat surface that renders the shared composer but cannot submit
+attachments declares `addOns.attachments.available === false` and rejects
+attachment payloads defensively in `core.composer.submit`.
+
+I12. Core composer code never branches on plugin id, resolver id, or provider
+target shape to decide attachment support.
+
+I13. Gate location: the surface-enumeration test lives beside the chat composer
 tests and rejects new composer-like call sites that are not in the record.
 
 ## 4. Silent-violation mode this kills

@@ -21,6 +21,9 @@ import { NEXUS_CHANNEL_MESSAGE_KIND } from "./channelMessage";
 import { NEXUS_CHANNEL_INTRO_KIND } from "./channelIntro";
 import { hasNexusTag, NEXUS_SIGNAL_KIND } from "./signalTile";
 
+const NEXUS_ATTACHMENTS_UNAVAILABLE =
+  "Nexus conversations do not support image attachments yet.";
+
 export type NexusConversationRow = {
   key: string;
   author: string;
@@ -327,15 +330,17 @@ export function buildNexusChatContract(options: {
       submit: async (input) => {
         const text = input.text.trim();
         if (input.attachments?.length) {
-          throw new Error(
-            "Nexus conversations do not support attachments yet.",
-          );
+          throw new Error(NEXUS_ATTACHMENTS_UNAVAILABLE);
         }
         if (text) await options.onSubmit(text);
       },
     },
     addOns: {
       unavailableReason: "nexus conversations carry no session add-ons",
+      attachments: {
+        available: false,
+        reason: NEXUS_ATTACHMENTS_UNAVAILABLE,
+      },
       // Thread mode only: the posting-identity chip + model add-on live in
       // the composer, and only threads HAVE a composer. Synthetic DM threads
       // are a READ view (no composer — Earl 2026-07-05); session lanes are

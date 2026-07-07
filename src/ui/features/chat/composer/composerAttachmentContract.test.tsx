@@ -126,8 +126,27 @@ describe("composer attachment contract", () => {
           },
         ],
       }),
-    ).rejects.toThrow("Nexus conversations do not support attachments yet.");
+    ).rejects.toThrow("Nexus conversations do not support image attachments yet.");
     expect(onSubmit).not.toHaveBeenCalled();
+  });
+
+  it("exposes typed surface attachment capability through the chat contract", () => {
+    const contract = buildNexusChatContract({
+      chatPlane: createChatPlaneContract(),
+      mode: "thread",
+      target: "egregore-features",
+      operatorName: "Earl Tan",
+      rows: [],
+      inFlight: false,
+      activeModel: { provider: "gpt-5-codex", reasoningEffort: "auto" },
+      onModelChange: async () => {},
+      onSubmit: vi.fn(),
+    });
+
+    expect(contract.addOns.attachments).toEqual({
+      available: false,
+      reason: "Nexus conversations do not support image attachments yet.",
+    });
   });
 });
 
@@ -152,7 +171,7 @@ function discoverComposerSurfaceFiles(): string[] {
     readFileSync(
       path.join(REPO_ROOT, "plugins/lens.nexus/ui/chatContract.ts"),
       "utf8",
-    ).includes("Nexus conversations do not support attachments yet.")
+    ).includes("NEXUS_ATTACHMENTS_UNAVAILABLE")
   ) {
     discovered.add("plugins/lens.nexus/ui/chatContract.ts");
   }

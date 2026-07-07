@@ -756,6 +756,170 @@ describe("registerManifestPlugins", () => {
     expect(contract.core.identity.chatId).toBe("plugin:test");
   });
 
+  it("rejects forced image attachments for default-unavailable plugin chat-plane conversations", async () => {
+    const seen: Array<PluginContext["chatPlane"]> = [];
+    const probe: LensPlugin = {
+      activate(ctx) {
+        seen.push(ctx.chatPlane);
+        ctx.surfaces.bind("home", () => <div>home</div>);
+        ctx.surfaces.bind("pane", () => <div />);
+        ctx.rail.bind("home-section", () => <div />);
+      },
+    };
+    const raw = structuredClone(NEXUS_LIKE) as Record<string, unknown>;
+    raw.capabilities = ["storage", "kernel:chat-plane"];
+    registerManifestPlugins({
+      manifests: loadManifests(() => [
+        { folder: "lens.testnexus", raw },
+      ]),
+      entries: entriesWith(probe),
+    });
+    const registered = listRegisteredExtensions().find(
+      (extension) => extension.id === "lens.testnexus",
+    )!;
+    const Render = registered.surfaces.find((surface) => surface.id === "home")!
+      .Render;
+    render(<Render {...paneProps()} />);
+    await screen.findByText("home");
+
+    const contract = seen[0]!.buildConversation({
+      identity: {
+        chatId: "plugin:test",
+        scope: "primary",
+        presentation: "conversation",
+      },
+      transcript: { messages: [], rows: [] },
+      composer: { submit: async () => {} },
+    });
+
+    await expect(
+      contract.core.composer.submit({
+        text: "hello",
+        attachments: [
+          { media_kind: "image", mime_type: "image/png", path: "/tmp/cat.png" },
+        ],
+      }),
+    ).rejects.toThrow("plugin chat conversations carry no session add-ons");
+  });
+
+  it("forwards forced image attachments for plugin chat-plane conversations that declare image support", async () => {
+    const seen: Array<PluginContext["chatPlane"]> = [];
+    const submitted: unknown[] = [];
+    const probe: LensPlugin = {
+      activate(ctx) {
+        seen.push(ctx.chatPlane);
+        ctx.surfaces.bind("home", () => <div>home</div>);
+        ctx.surfaces.bind("pane", () => <div />);
+        ctx.rail.bind("home-section", () => <div />);
+      },
+    };
+    const raw = structuredClone(NEXUS_LIKE) as Record<string, unknown>;
+    raw.capabilities = ["storage", "kernel:chat-plane"];
+    registerManifestPlugins({
+      manifests: loadManifests(() => [
+        { folder: "lens.testnexus", raw },
+      ]),
+      entries: entriesWith(probe),
+    });
+    const registered = listRegisteredExtensions().find(
+      (extension) => extension.id === "lens.testnexus",
+    )!;
+    const Render = registered.surfaces.find((surface) => surface.id === "home")!
+      .Render;
+    render(<Render {...paneProps()} />);
+    await screen.findByText("home");
+
+    const contract = seen[0]!.buildConversation({
+      identity: {
+        chatId: "plugin:test",
+        scope: "primary",
+        presentation: "conversation",
+      },
+      transcript: { messages: [], rows: [] },
+      composer: {
+        submit: async (input) => {
+          submitted.push(input);
+        },
+      },
+      addOns: {
+        attachments: {
+          available: true,
+          kinds: ["image"],
+        },
+      },
+    });
+
+    await contract.core.composer.submit({
+      text: "hello",
+      attachments: [
+        { media_kind: "image", mime_type: "image/png", path: "/tmp/cat.png" },
+      ],
+    });
+
+    expect(submitted).toEqual([
+      {
+        text: "hello",
+        attachments: [
+          { media_kind: "image", mime_type: "image/png", path: "/tmp/cat.png" },
+        ],
+      },
+    ]);
+  });
+
+  it("rejects forced image attachments when a plugin declares attachments without image kind support", async () => {
+    const seen: Array<PluginContext["chatPlane"]> = [];
+    const submitted = vi.fn();
+    const probe: LensPlugin = {
+      activate(ctx) {
+        seen.push(ctx.chatPlane);
+        ctx.surfaces.bind("home", () => <div>home</div>);
+        ctx.surfaces.bind("pane", () => <div />);
+        ctx.rail.bind("home-section", () => <div />);
+      },
+    };
+    const raw = structuredClone(NEXUS_LIKE) as Record<string, unknown>;
+    raw.capabilities = ["storage", "kernel:chat-plane"];
+    registerManifestPlugins({
+      manifests: loadManifests(() => [
+        { folder: "lens.testnexus", raw },
+      ]),
+      entries: entriesWith(probe),
+    });
+    const registered = listRegisteredExtensions().find(
+      (extension) => extension.id === "lens.testnexus",
+    )!;
+    const Render = registered.surfaces.find((surface) => surface.id === "home")!
+      .Render;
+    render(<Render {...paneProps()} />);
+    await screen.findByText("home");
+
+    const contract = seen[0]!.buildConversation({
+      identity: {
+        chatId: "plugin:test",
+        scope: "primary",
+        presentation: "conversation",
+      },
+      transcript: { messages: [], rows: [] },
+      composer: { submit: submitted },
+      addOns: {
+        attachments: {
+          available: true,
+          kinds: [],
+        },
+      },
+    });
+
+    await expect(
+      contract.core.composer.submit({
+        text: "hello",
+        attachments: [
+          { media_kind: "image", mime_type: "image/png", path: "/tmp/cat.png" },
+        ],
+      }),
+    ).rejects.toThrow("This conversation cannot send image attachments.");
+    expect(submitted).not.toHaveBeenCalled();
+  });
+
   it("withholds ctx.chatPlane from plugins without the capability", async () => {
     let seen: PluginContext["chatPlane"] | "unset" = "unset";
     const probe: LensPlugin = {

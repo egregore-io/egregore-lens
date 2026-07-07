@@ -17,7 +17,12 @@ import {
 import type { NexusUi } from "./runtime";
 import { avatarForMember, type NexusAvatar } from "./store";
 import type { NexusMember, NexusRuntime, NexusThread } from "./model";
-import { harnessKind, memberIdentity, shortSession } from "./model";
+import {
+  harnessKind,
+  memberIdentity,
+  runtimeCapabilities,
+  shortSession,
+} from "./model";
 import { useNexusSnapshot } from "./hooks";
 import { Identicon } from "./identicon";
 import {
@@ -163,6 +168,7 @@ function buildAgentBriefContract({
   setModel,
   threads,
   refreshAfterLifecycle,
+  onAttach,
 }: {
   ui: NexusUi;
   name: string;
@@ -174,6 +180,7 @@ function buildAgentBriefContract({
   setModel: (model: string) => void;
   threads: readonly NexusThread[];
   refreshAfterLifecycle: (verb: LifecycleVerb) => Promise<void>;
+  onAttach?: () => void;
 }): SessionBriefContract {
   const harness = harnessKind(member?.agent);
   const descriptor = harnessDescriptor(harness);
@@ -191,6 +198,18 @@ function buildAgentBriefContract({
       throw error;
     }
   };
+  // C18 entry criteria (inert): attach is exposed only for PTY runtimes that
+  // advertise it. It lives on the Lifecycle storage row (not section-level
+  // actions) because DetailCardView renders card actions only for cards WITHOUT
+  // storage, and the Runtime card has storage.
+  const attachAction =
+    runtime && runtimeCapabilities(runtime).includes("attach")
+      ? {
+          label: "Open terminal",
+          tone: "normal" as const,
+          run: onAttach ?? (() => undefined),
+        }
+      : null;
 
   return {
     hero: {
@@ -317,6 +336,7 @@ function buildAgentBriefContract({
             value:
               "session is durable — kill stops the process, evict also drops the runtime seat",
             actions: [
+              ...(attachAction ? [attachAction] : []),
               {
                 label: "Kill",
                 tone: "warn",

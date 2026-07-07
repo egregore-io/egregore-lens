@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { NexusUi } from "./runtime";
 import { AgentBrief } from "./agentBrief";
 import type { PluginContext } from "./plugin-api";
+import type { NexusRuntime } from "./model";
 
 afterEach(() => {
   cleanup();
@@ -84,9 +85,41 @@ describe("AgentBrief", () => {
     await waitFor(() => expect(screen.getByText(/offline/)).toBeTruthy());
     expect(screen.getByText("0")).toBeTruthy();
   });
+
+  it("renders Open terminal only for attach-capable runtimes", async () => {
+    const { ui } = await fakeUi({
+      runtime: {
+        transport: "pty",
+        capabilities: ["prompt", "observe", "attach"],
+      },
+    });
+
+    render(<AgentBrief ui={ui} name="hugo" />);
+    expect(await screen.findByTestId("nexus-agent-brief")).toBeTruthy();
+    fireEvent.click(screen.getByRole("tab", { name: "Details" }));
+    expect(
+      screen.getByRole("button", { name: "Open terminal" }),
+    ).toBeTruthy();
+
+    cleanup();
+
+    const { ui: acpUi } = await fakeUi({
+      runtime: {
+        transport: "acp",
+        capabilities: ["prompt", "observe"],
+      },
+    });
+
+    render(<AgentBrief ui={acpUi} name="hugo" />);
+    expect(await screen.findByTestId("nexus-agent-brief")).toBeTruthy();
+    fireEvent.click(screen.getByRole("tab", { name: "Details" }));
+    expect(
+      screen.queryByRole("button", { name: "Open terminal" }),
+    ).toBeNull();
+  });
 });
 
-async function fakeUi() {
+async function fakeUi(options: { runtime?: Partial<NexusRuntime> } = {}) {
   let killed = false;
   const invoke = vi.fn(async (verb: string) => {
     if (verb === "status") {
@@ -128,6 +161,7 @@ async function fakeUi() {
             capabilities: ["shell", "fs.read"],
             startedAt: Date.now() - 120_000,
             lastHeartbeat: Date.now() - 30_000,
+            ...options.runtime,
           },
         ],
       };

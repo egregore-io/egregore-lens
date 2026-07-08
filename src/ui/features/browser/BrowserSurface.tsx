@@ -1,5 +1,5 @@
-import { ExternalLink, FileText, Globe } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { ChevronLeft, ChevronRight, ExternalLink, FileText, Globe, RefreshCw } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { IconButton } from "@/ui/design/primitives";
 import { TabStrip, type TabStripItem } from "@/ui/design/patterns/navigation/TabStrip";
 import { AddressBar } from "@/ui/features/explorer/AddressBar";
@@ -39,11 +39,18 @@ export function BrowserSurface({
 }: Partial<PaneContributionRenderProps>) {
   const paneTabs = browserTabsFromPane(pane?.params);
   const [localTabs, setLocalTabs] = useState<BrowserTab[]>([]);
-  const tabs = useMemo(() => mergeTabs(paneTabs, localTabs), [paneTabs, localTabs]);
+  const tabs = useMemo(
+    () => (localTabs.length > 0 ? localTabs : paneTabs),
+    [paneTabs, localTabs],
+  );
   const [activeTabId, setActiveTabId] = useState<string | null>(() =>
     typeof pane?.params?.activeTabId === "string" ? pane.params.activeTabId : null,
   );
   const activeTab = tabs.find((tab) => tab.id === activeTabId) ?? tabs[0] ?? null;
+  const activeTabRef = useRef<BrowserTab | null>(activeTab);
+  useEffect(() => {
+    activeTabRef.current = activeTab;
+  }, [activeTab]);
 
   function setActiveBrowserTab(
     id: string,
@@ -66,6 +73,14 @@ export function BrowserSurface({
     }
   }
 
+  function updateBrowserTab(nextTab: BrowserTab) {
+    const currentTabs = tabs;
+    const nextTabs = currentTabs.map((tab) => (tab.id === nextTab.id ? nextTab : tab));
+    if (!nextTabs.some((tab) => tab.id === nextTab.id)) nextTabs.push(nextTab);
+    setLocalTabs(nextTabs);
+    setActiveBrowserTab(nextTab.id, nextTabs);
+  }
+
   useEffect(() => {
     if (tabs.length === 0) {
       if (activeTabId) setActiveTabId(null);
@@ -85,11 +100,20 @@ export function BrowserSurface({
     const normalized = normalizeUrl(value);
     if (!normalized) return;
     const tab = browserTabFromSource(normalized);
-    const nextTabs = tabs.some((existing) => existing.id === tab.id) ? tabs : [...tabs, tab];
-    setLocalTabs((current) =>
-      current.some((existing) => existing.id === tab.id) ? current : [...current, tab],
-    );
-    setActiveBrowserTab(tab.id, nextTabs);
+    const nextTab = activeTab
+      ? {
+          ...activeTab,
+          title: tab.title,
+          source: tab.source,
+        }
+      : tab;
+    const nextTabs = activeTab
+      ? tabs.map((existing) => (existing.id === activeTab.id ? nextTab : existing))
+      : tabs.some((existing) => existing.id === tab.id)
+        ? tabs
+        : [...tabs, tab];
+    setLocalTabs(nextTabs);
+    setActiveBrowserTab(nextTab.id, nextTabs);
   };
 
   return (
@@ -98,6 +122,7 @@ export function BrowserSurface({
         ariaLabel="Web URL"
         errorMessage="Enter a valid URL."
         initialValue={activeTab?.source.url ?? ""}
+        leading={<BrowserNavigationControls activeTabId={activeTab?.id ?? null} />}
         onSubmit={openUrl}
         placeholder="https://example.com"
         submitLabel="Open web URL"
@@ -115,9 +140,59 @@ export function BrowserSurface({
         />
       ) : null}
       <div className="browser-content">
-        {activeTab ? <BrowserTabContent tab={activeTab} /> : <BrowserEmptyState />}
+        {activeTab ? (
+          <BrowserTabContent onTabChange={updateBrowserTab} tab={activeTab} />
+        ) : (
+          <BrowserEmptyState />
+        )}
       </div>
     </section>
+  );
+}
+
+function BrowserNavigationControls({ activeTabId }: { activeTabId: string | null }) {
+  return (
+    <div className="browser-navigation-controls" aria-label="Browser navigation controls">
+      <IconButton
+        aria-label="Go back"
+        className="browser-nav-button"
+        disabled={!activeTabId}
+        onClick={() => {
+          if (activeTabId) window.lensBrowserWebviews?.[activeTabId]?.goBack?.();
+        }}
+        title="Go back"
+        type="button"
+        variant="ghost"
+      >
+        <ChevronLeft size={13} />
+      </IconButton>
+      <IconButton
+        aria-label="Go forward"
+        className="browser-nav-button"
+        disabled={!activeTabId}
+        onClick={() => {
+          if (activeTabId) window.lensBrowserWebviews?.[activeTabId]?.goForward?.();
+        }}
+        title="Go forward"
+        type="button"
+        variant="ghost"
+      >
+        <ChevronRight size={13} />
+      </IconButton>
+      <IconButton
+        aria-label="Reload"
+        className="browser-nav-button"
+        disabled={!activeTabId}
+        onClick={() => {
+          if (activeTabId) window.lensBrowserWebviews?.[activeTabId]?.reload?.();
+        }}
+        title="Reload"
+        type="button"
+        variant="ghost"
+      >
+        <RefreshCw size={13} />
+      </IconButton>
+    </div>
   );
 }
 
@@ -205,14 +280,59 @@ function BrowserWebsiteTabs({
   );
 }
 
-function BrowserTabContent({ tab }: { tab: BrowserTab }) {
-  void tab;
+function BrowserTabContent({
+  onTabChange,
+  tab,
+}: {
+  onTabChange: (tab: BrowserTab) => void;
+  tab: BrowserTab;
+}) {
+  return <BrowserWebView key={tab.id} onTabChange={onTabChange} tab={tab} />;
+}
+
+function BrowserWebView({
+  onTabChange,
+  tab,
+}: {
+  onTabChange: (tab: BrowserTab) => void;
+  tab: BrowserTab;
+}) {
+  const ref = useRef<BrowserWebviewElement | null>(null);
+
+  useEffect(() => {
+    const webview = ref.current;
+    if (!webview) return;
+    registerBrowserWebview(tab.id, webview);
+    const commitNavigation = () => {
+      const nextUrl = webview.getURL?.();
+      if (!nextUrl || !isAllowedBrowserUrl(nextUrl)) return;
+      const nextTitle = webview.getTitle?.() || browserTabFromSource(nextUrl).title;
+      onTabChange({
+        ...tab,
+        title: nextTitle,
+        source: { kind: "url", url: nextUrl },
+      });
+    };
+    webview.addEventListener("did-navigate", commitNavigation);
+    webview.addEventListener("did-navigate-in-page", commitNavigation);
+    webview.addEventListener("page-title-updated", commitNavigation);
+    return () => {
+      unregisterBrowserWebview(tab.id, webview);
+      webview.removeEventListener("did-navigate", commitNavigation);
+      webview.removeEventListener("did-navigate-in-page", commitNavigation);
+      webview.removeEventListener("page-title-updated", commitNavigation);
+    };
+  }, [onTabChange, tab]);
+
   return (
-    <div className="routed-preview-stub browser-placeholder">
-      <Globe size={18} />
-      <strong>URL tab shell</strong>
-      <span>Native web guest rendering lands in the WebContentsView slice.</span>
-    </div>
+    <webview
+      allowpopups={false}
+      className="browser-webview"
+      data-testid="browser-webview"
+      partition="persist:lens-browser"
+      ref={ref}
+      src={tab.source.url}
+    />
   );
 }
 
@@ -261,13 +381,6 @@ function isBrowserTab(value: unknown): value is BrowserTab {
   );
 }
 
-function mergeTabs(first: BrowserTab[], second: BrowserTab[]): BrowserTab[] {
-  const byId = new Map<string, BrowserTab>();
-  for (const tab of first) byId.set(tab.id, tab);
-  for (const tab of second) byId.set(tab.id, tab);
-  return [...byId.values()];
-}
-
 function isValidUrlInput(value: string): boolean {
   return normalizeUrl(value) != null;
 }
@@ -284,3 +397,29 @@ function normalizeUrl(value: string): string | null {
     return null;
   }
 }
+
+function isAllowedBrowserUrl(value: string): boolean {
+  return normalizeUrl(value) === value;
+}
+
+function registerBrowserWebview(id: string, webview: BrowserWebviewElement) {
+  window.lensBrowserWebviews = {
+    ...(window.lensBrowserWebviews ?? {}),
+    [id]: webview,
+  };
+}
+
+function unregisterBrowserWebview(id: string, webview: BrowserWebviewElement) {
+  if (window.lensBrowserWebviews?.[id] !== webview) return;
+  const next = { ...window.lensBrowserWebviews };
+  delete next[id];
+  window.lensBrowserWebviews = next;
+}
+
+type BrowserWebviewElement = HTMLElement & {
+  getTitle?: () => string;
+  getURL?: () => string;
+  goBack?: () => void;
+  goForward?: () => void;
+  reload?: () => void;
+};

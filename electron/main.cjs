@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, dialog } = require("electron");
+const { app, BrowserWindow, ipcMain, dialog, session } = require("electron");
 const { spawn } = require("node:child_process");
 const fs = require("node:fs");
 const os = require("node:os");
@@ -7,6 +7,7 @@ const readline = require("node:readline");
 const { writeImageAttachmentTemp } = require("./imageAttachmentTemp.cjs");
 const { readImageDataUrl, readToolImageThumbnail } = require("./imageDataUrl.cjs");
 const { createArtifactServerRegistry } = require("./artifactServer.cjs");
+const { installBrowserGuestSecurity } = require("./browserGuestSecurity.cjs");
 
 const rootDir = path.resolve(__dirname, "..");
 const devUrl = process.env.VITE_DEV_SERVER_URL || "http://localhost:1421";
@@ -223,6 +224,7 @@ function createWindow(routeSearch = "", bounds = null) {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: false,
+      webviewTag: true,
     },
   });
 
@@ -241,6 +243,7 @@ function createWindow(routeSearch = "", bounds = null) {
   win.webContents.on("render-process-gone", (_e, details) => {
     process.stdout.write(`[renderer:gone] ${JSON.stringify(details)}\n`);
   });
+  installBrowserGuestSecurity(win, session);
 
   loadAppWindow(win, routeSearch);
 }

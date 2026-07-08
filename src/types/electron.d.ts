@@ -2,6 +2,7 @@ import type {
   ChatPaneBinding,
   SurfaceAssociation,
 } from "@/ui/workbench/protocol";
+import type * as React from "react";
 
 export {};
 
@@ -60,5 +61,20 @@ declare global {
         pid: number | null;
       }>>;
     };
+    lensBrowserWebviews?: Record<string, {
+      goBack?: () => void;
+      goForward?: () => void;
+      reload?: () => void;
+    }>;
+  }
+
+  namespace JSX {
+    interface IntrinsicElements {
+      webview: React.DetailedHTMLProps<React.HTMLAttributes<HTMLElement>, HTMLElement> & {
+        allowpopups?: string;
+        partition?: string;
+        src?: string;
+      };
+    }
   }
 }

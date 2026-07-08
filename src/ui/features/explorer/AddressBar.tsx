@@ -1,11 +1,12 @@
 import { ArrowRight } from "lucide-react";
-import { type FormEvent, useEffect, useState } from "react";
+import { type FormEvent, type ReactNode, useEffect, useState } from "react";
 import { Button, Input } from "@/ui/design/primitives";
 
 export function AddressBar({
   ariaLabel,
   errorMessage,
   initialValue = "",
+  leading,
   onSubmit,
   placeholder,
   submitLabel,
@@ -14,6 +15,7 @@ export function AddressBar({
   ariaLabel: string;
   errorMessage: string;
   initialValue?: string;
+  leading?: ReactNode;
   onSubmit: (value: string) => void;
   placeholder: string;
   submitLabel: string;
@@ -40,6 +42,7 @@ export function AddressBar({
 
   return (
     <form className="file-path-bar" onSubmit={submit}>
+      {leading}
       <Input
         aria-label={ariaLabel}
         value={draft}

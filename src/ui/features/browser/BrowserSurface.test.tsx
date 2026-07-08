@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { BrowserSurface, browserPaneContribution } from "./BrowserSurface";
 import { BROWSER_SURFACE_ID } from "./browserSurface";
 
@@ -65,8 +65,103 @@ describe("BrowserSurface", () => {
     expect(screen.getByRole("tab", { name: /^web$/i })).toBeTruthy();
     expect(screen.getByRole("tablist", { name: "Open websites" })).toBeTruthy();
     expect(screen.getByRole("tab", { name: /example\.com/i })).toBeTruthy();
-    expect(screen.getByText("URL tab shell")).toBeTruthy();
+    expect(screen.getByTestId("browser-webview").getAttribute("src")).toBe("https://example.com/");
     expect(screen.queryByText("https://example.com/")).toBeNull();
+  });
+
+  it("submitting the address bar navigates the active webview tab", async () => {
+    render(
+      <BrowserSurface
+        pane={{
+          id: "browser",
+          kind: "browser",
+          slot: "right",
+          chrome: "inspector",
+          title: "Browser",
+          componentId: "browser",
+          active: true,
+          params: {
+            tabs: [
+              {
+                id: "url:https://example.com/",
+                title: "example.com",
+                contentType: "url",
+                source: { kind: "url", url: "https://example.com/" },
+                mode: "preview",
+                dirty: false,
+                capabilities: {
+                  editable: false,
+                  annotatable: false,
+                  agentDrivable: true,
+                },
+              },
+            ],
+            activeTabId: "url:https://example.com/",
+          },
+        }}
+      />,
+    );
+
+    const urlInput = screen.getByRole("textbox", { name: "Web URL" });
+    fireEvent.change(urlInput, { target: { value: "docs.example.com" } });
+    fireEvent.submit(urlInput.closest("form")!);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("browser-webview").getAttribute("src")).toBe(
+        "https://docs.example.com/",
+      );
+    });
+    expect(screen.getByRole("tab", { name: /docs\.example\.com/i })).toBeTruthy();
+    expect(screen.queryByRole("tab", { name: /^example\.com$/i })).toBeNull();
+  });
+
+  it("syncs in-page webview navigation back to the shared address bar", async () => {
+    render(
+      <BrowserSurface
+        pane={{
+          id: "browser",
+          kind: "browser",
+          slot: "right",
+          chrome: "inspector",
+          title: "Browser",
+          componentId: "browser",
+          active: true,
+          params: {
+            tabs: [
+              {
+                id: "url:https://example.com/",
+                title: "example.com",
+                contentType: "url",
+                source: { kind: "url", url: "https://example.com/" },
+                mode: "preview",
+                dirty: false,
+                capabilities: {
+                  editable: false,
+                  annotatable: false,
+                  agentDrivable: true,
+                },
+              },
+            ],
+            activeTabId: "url:https://example.com/",
+          },
+        }}
+      />,
+    );
+
+    const webview = screen.getByTestId("browser-webview") as HTMLElement & {
+      getTitle: () => string;
+      getURL: () => string;
+    };
+    webview.getURL = () => "https://example.com/docs";
+    webview.getTitle = () => "Docs";
+    fireEvent(webview, new Event("did-navigate-in-page"));
+
+    await waitFor(() => {
+      expect((screen.getByRole("textbox", { name: "Web URL" }) as HTMLInputElement).value).toBe(
+        "https://example.com/docs",
+      );
+    });
+    expect(screen.getByRole("tab", { name: /^docs$/i })).toBeTruthy();
   });
 
   it("switches active website tabs through the shared tab strip and persists params", () => {

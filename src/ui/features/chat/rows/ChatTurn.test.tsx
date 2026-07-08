@@ -71,6 +71,46 @@ describe("ChatTurn", () => {
     expect(declarations.get("max-inline-size")).toBe("min(85%, 42rem)");
   });
 
+  it("renders sent Nexus attachment blocks as cards instead of raw text", async () => {
+    const readToolImageThumbnail = vi
+      .fn()
+      .mockResolvedValue("data:image/jpeg;base64,AAAA");
+    Object.defineProperty(window, "lensElectron", {
+      configurable: true,
+      value: {
+        readToolImageThumbnail,
+      },
+    });
+
+    render(
+      <ChatTurn
+        role="user"
+        content={[
+          "Attachments:",
+          "- image.png: /tmp/egregore-lens/attachments/image.png",
+          "  thumbnail: /tmp/egregore-lens/attachments/image-thumb.jpg",
+        ].join("\n")}
+        timestamp={1}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(readToolImageThumbnail).toHaveBeenCalledWith(
+        "/tmp/egregore-lens/attachments/image-thumb.jpg",
+      );
+    });
+    expect(screen.queryByText("Attachments:")).toBeNull();
+    expect(
+      screen.queryByText(
+        "- image.png: /tmp/egregore-lens/attachments/image.png",
+      ),
+    ).toBeNull();
+    expect(screen.getByRole("link", { name: /image\.png/u })).toBeTruthy();
+    expect(screen.getByAltText("image.png").getAttribute("src")).toBe(
+      "data:image/jpeg;base64,AAAA",
+    );
+  });
+
   it("marks retained assistant text as incomplete after terminal error", () => {
     const Component = ChatTurn as unknown as (
       props: Record<string, unknown>,

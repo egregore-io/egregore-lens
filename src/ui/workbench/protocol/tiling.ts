@@ -5,6 +5,7 @@ import type {
 } from "./panes";
 import type { ChatPaneBinding } from "./chatPaneBinding";
 import type { ContextScopeBinding } from "./contextScopeBinding";
+import type { TerminalPaneBinding } from "./terminalBinding";
 import type { PaneContextBinding } from "./paneContextBinding";
 import type { NavProvenance } from "../contracts/conformanceGate";
 
@@ -35,6 +36,7 @@ export type SurfaceKind =
   | "explorer"
   | "context"
   | "shell"
+  | "terminal"
   | "logs"
   | "events"
   | "token-timeline"
@@ -91,6 +93,8 @@ export type SurfaceInstance = {
   paneContextBinding?: PaneContextBinding;
   /** C17 execution/read context. Optional persisted structural state (C1). */
   contextScopeBinding?: ContextScopeBinding;
+  /** C18 durable terminal endpoint. Optional persisted structural state (C1). */
+  terminalBinding?: TerminalPaneBinding;
   associations?: SurfaceAssociation[];
   extensionId?: string;
   extensionSurfaceId?: string;
@@ -260,6 +264,8 @@ export type SurfaceOpenInput = {
   paneContextBinding?: PaneContextBinding;
   /** C17 execution/read context. Per-open (C8); never dedupe or tab identity. */
   contextScopeBinding?: ContextScopeBinding;
+  /** C18 durable terminal endpoint. Per-open (C8); never chat routing or dedupe. */
+  terminalBinding?: TerminalPaneBinding;
 };
 
 /**
@@ -317,6 +323,9 @@ export function surfaceOpenInputFromInstance(
       : {}),
     ...(surface.contextScopeBinding !== undefined
       ? { contextScopeBinding: surface.contextScopeBinding }
+      : {}),
+    ...(surface.terminalBinding !== undefined
+      ? { terminalBinding: surface.terminalBinding }
       : {}),
   };
 }

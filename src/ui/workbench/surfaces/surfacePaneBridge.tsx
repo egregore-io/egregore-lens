@@ -62,6 +62,9 @@ export function surfaceToPane(
     ...(surface.contextScopeBinding !== undefined
       ? { contextScopeBinding: surface.contextScopeBinding }
       : {}),
+    ...(surface.terminalBinding !== undefined
+      ? { terminalBinding: surface.terminalBinding }
+      : {}),
     ...(surface.associations !== undefined
       ? { associations: surface.associations }
       : {}),

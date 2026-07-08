@@ -27,6 +27,7 @@ import {
   isContextScopeBinding,
   type ContextScopeBinding,
 } from "./contextScopeBinding";
+import { isTerminalPaneBinding } from "./terminalBinding";
 import {
   assertExclusiveInputHasExit,
   assertNavProvenance,
@@ -364,6 +365,7 @@ const DEFAULT_TITLES: Record<SurfaceKind, string> = {
   explorer: "Explorer",
   context: "Context",
   shell: "Shell",
+  terminal: "Terminal",
   logs: "Logs",
   events: "Events",
   "token-timeline": "Token Timeline",
@@ -434,6 +436,12 @@ function materializeSurface(
   ) {
     throw new Error("Invalid contextScopeBinding");
   }
+  if (
+    checkedInput.terminalBinding !== undefined &&
+    !isTerminalPaneBinding(checkedInput.terminalBinding)
+  ) {
+    throw new Error("Invalid terminalBinding");
+  }
   assertPaneContextCompatible({
     chatBinding: checkedInput.chatBinding,
     associations,
@@ -469,6 +477,9 @@ function materializeSurface(
       : {}),
     ...(checkedInput.contextScopeBinding !== undefined
       ? { contextScopeBinding: checkedInput.contextScopeBinding }
+      : {}),
+    ...(checkedInput.terminalBinding !== undefined
+      ? { terminalBinding: checkedInput.terminalBinding }
       : {}),
     ...(associations.length > 0 ? { associations } : {}),
     ...(checkedInput.extensionId !== undefined
@@ -927,6 +938,7 @@ function refreshOpenedSurface(
           ? { paneContextBinding: input.paneContextBinding }
           : {}),
         contextScopeBinding: input.contextScopeBinding,
+        terminalBinding: input.terminalBinding,
         ...(input.associations !== undefined
           ? { associations: input.associations }
           : {}),

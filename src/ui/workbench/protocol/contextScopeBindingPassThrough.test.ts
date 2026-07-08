@@ -205,4 +205,36 @@ describe("context scope binding morph", () => {
       }),
     ).toThrow(/conflicts with chatBinding subject/);
   });
+
+  it("preserves terminalBinding across surfaceOpenInputFromInstance and surfaceToPane", () => {
+    const terminalBinding = {
+      endpoint: {
+        providerId: "lens.plugins.nexus.terminal",
+        endpointId: "agent:hugo",
+        title: "hugo",
+        writable: true,
+      },
+    } as const;
+    const surface = base({ kind: "terminal", terminalBinding });
+
+    expect(surfaceOpenInputFromInstance(surface).terminalBinding).toEqual(
+      terminalBinding,
+    );
+    expect(surfaceToPane(surface, true).terminalBinding).toEqual(terminalBinding);
+  });
+
+  it("terminalBinding does not fabricate chat routing on the derived pane input", () => {
+    const surface = base({
+      kind: "terminal",
+      terminalBinding: {
+        endpoint: {
+          providerId: "lens.plugins.nexus.terminal",
+          endpointId: "agent:hugo",
+        },
+      },
+    });
+
+    expect(surfaceOpenInputFromInstance(surface).chatBinding).toBeUndefined();
+    expect(surfaceToPane(surface, true).chatBinding).toBeUndefined();
+  });
 });

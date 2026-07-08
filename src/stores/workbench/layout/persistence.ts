@@ -18,6 +18,7 @@ import {
   assertContextScopeCompatible,
   isContextScopeBinding,
 } from "@/ui/workbench/protocol/contextScopeBinding";
+import { isTerminalPaneBinding } from "@/ui/workbench/protocol/terminalBinding";
 
 // ---------------------------------------------------------------------------
 // Persistence for the surface tiling layout. We persist ONLY structural shape:
@@ -126,6 +127,12 @@ export function deserializeLayout(raw: string | null): WorkbenchLayoutState | nu
     if (
       surface.contextScopeBinding !== undefined &&
       !isContextScopeBinding(surface.contextScopeBinding)
+    ) {
+      return null;
+    }
+    if (
+      surface.terminalBinding !== undefined &&
+      !isTerminalPaneBinding(surface.terminalBinding)
     ) {
       return null;
     }

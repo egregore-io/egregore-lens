@@ -121,6 +121,7 @@ test("surface rehydration schema classifies every SurfaceInstance field", () => 
       "kind",
       "ownsHeader",
       "contextScopeBinding",
+      "terminalBinding",
       "paneContextBinding",
       "params",
       "presentation",
@@ -529,6 +530,47 @@ test("deserializeLayout returns null on a structurally invalid contextScopeBindi
   parsed.surfaces[sid].contextScopeBinding = {
     mode: "fixed",
     target: { kind: "", id: "" },
+  };
+
+  assert.equal(deserializeLayout(JSON.stringify(parsed)), null);
+});
+
+test("preserves a valid terminalBinding across serialize -> deserialize", () => {
+  const ids = createIdFactory();
+  const terminalBinding = {
+    endpoint: {
+      providerId: "lens.plugins.nexus.terminal",
+      endpointId: "agent:hugo",
+      title: "hugo",
+      writable: true,
+    },
+  } as const;
+  const opened = openSurface(
+    restoreRegion(createDefaultLayout(ids), "right", ids),
+    { kind: "terminal", regionAffinity: "right", terminalBinding },
+    ids,
+  ).state;
+
+  const restored = deserializeLayout(serializeLayout(opened));
+
+  const surface = Object.values(restored!.surfaces).find((s) => s.terminalBinding);
+  assert.deepEqual(surface?.terminalBinding, terminalBinding);
+});
+
+test("deserializeLayout returns null on a structurally invalid terminalBinding", () => {
+  const ids = createIdFactory();
+  const opened = openSurface(
+    restoreRegion(createDefaultLayout(ids), "right", ids),
+    { kind: "terminal", regionAffinity: "right" },
+    ids,
+  ).state;
+  const parsed = JSON.parse(serializeLayout(opened));
+  const sid = Object.keys(parsed.surfaces).find(
+    (id) => parsed.surfaces[id].kind === "terminal",
+  )!;
+  // providerId is not namespace-shaped -> invalid endpoint ref (survives JSON round-trip).
+  parsed.surfaces[sid].terminalBinding = {
+    endpoint: { providerId: "nexus", endpointId: "x" },
   };
 
   assert.equal(deserializeLayout(JSON.stringify(parsed)), null);

@@ -1,0 +1,114 @@
+"""Local-daemon terminal bridge: frame codec + endpoint-manifest reader.
+
+Lens is a local, same-user desktop app, so the Nexus plugin backend dials the
+Nexus daemon's ``terminal_socket`` UDS directly (no gateway). This module owns
+the wire codec + the endpoint-manifest reader; the attach lifecycle (dial,
+Auth/Hello handshake, read loop) builds on top.
+
+Wire format is byte-for-byte compatible with the daemon
+``core/crates/nexus/src/daemon/terminal_socket.rs``:
+frame = ``[kind:u8][len:u32 big-endian][payload]``; ``MAX_FRAME_LEN`` = 16 MiB;
+``Auth``/``Hello``/``Error`` payloads are utf-8 bytes; ``Input``/``Output`` are
+raw bytes; ``Resize`` payload is ``cols:u16 BE + rows:u16 BE``.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from dataclasses import dataclass
+from pathlib import Path
+
+# Frame kinds — must match terminal_socket.rs.
+FRAME_AUTH = 0x01
+FRAME_INPUT = 0x02
+FRAME_RESIZE = 0x03
+FRAME_HELLO = 0x10
+FRAME_OUTPUT = 0x11
+FRAME_ERROR = 0x7F
+
+MAX_FRAME_LEN = 16 * 1024 * 1024
+
+
+def encode_frame(kind: int, payload: bytes) -> bytes:
+    """``[kind:u8][len:u32 big-endian][payload]``."""
+    if len(payload) > MAX_FRAME_LEN:
+        raise ValueError(
+            f"terminal frame too large: {len(payload)} > {MAX_FRAME_LEN}"
+        )
+    return bytes((kind,)) + len(payload).to_bytes(4, "big") + payload
+
+
+def encode_auth(token: str) -> bytes:
+    return encode_frame(FRAME_AUTH, token.encode("utf-8"))
+
+
+def encode_hello(session_id: str) -> bytes:
+    return encode_frame(FRAME_HELLO, session_id.encode("utf-8"))
+
+
+def encode_input(data: bytes) -> bytes:
+    return encode_frame(FRAME_INPUT, data)
+
+
+def encode_resize(cols: int, rows: int) -> bytes:
+    payload = cols.to_bytes(2, "big") + rows.to_bytes(2, "big")
+    return encode_frame(FRAME_RESIZE, payload)
+
+
+def decode_resize(payload: bytes) -> tuple[int, int]:
+    if len(payload) != 4:
+        raise ValueError("resize frame must be 4 bytes")
+    cols = int.from_bytes(payload[0:2], "big")
+    rows = int.from_bytes(payload[2:4], "big")
+    return cols, rows
+
+
+def safe_session_id(session_id: str) -> str:
+    """Mirror the daemon's manifest-filename transform: '/', ':', '.' -> '-'."""
+    return "".join("-" if ch in "/:." else ch for ch in session_id)
+
+
+def terminal_endpoint_manifest_dir() -> Path:
+    override = os.environ.get("NEXUS_TERMINAL_MANIFEST_DIR", "").strip()
+    if override:
+        return Path(override)
+    home = os.environ.get("HOME", "/tmp")
+    return Path(home) / ".nexus" / "terminal-endpoints"
+
+
+@dataclass(frozen=True)
+class TerminalEndpoint:
+    session_id: str
+    path: str
+    token: str
+
+
+def read_terminal_endpoint_manifest(
+    session_id: str, manifest_dir: str | None = None
+) -> TerminalEndpoint | None:
+    """Read ``<dir>/{safe_session}.json`` -> endpoint, or ``None`` if absent.
+
+    ``None`` means the daemon is not currently exposing a terminal socket for
+    that session (no PTY-backed runtime); the caller raises the loud error.
+    """
+    base = Path(manifest_dir) if manifest_dir else terminal_endpoint_manifest_dir()
+    path = base / f"{safe_session_id(session_id)}.json"
+    try:
+        raw = path.read_text()
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError:
+        return None
+    sid = data.get("session_id")
+    sock = data.get("path")
+    token = data.get("token")
+    if not isinstance(sock, str) or not sock or not isinstance(token, str):
+        return None
+    return TerminalEndpoint(
+        session_id=sid if isinstance(sid, str) else session_id,
+        path=sock,
+        token=token,
+    )

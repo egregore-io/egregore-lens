@@ -8,6 +8,7 @@ const { writeImageAttachmentTemp } = require("./imageAttachmentTemp.cjs");
 const { readImageDataUrl, readToolImageThumbnail } = require("./imageDataUrl.cjs");
 const { createArtifactServerRegistry } = require("./artifactServer.cjs");
 const { installBrowserGuestSecurity } = require("./browserGuestSecurity.cjs");
+const { createTerminalPtyHost } = require("./terminalPtyHost.cjs");
 
 const rootDir = path.resolve(__dirname, "..");
 const devUrl = process.env.VITE_DEV_SERVER_URL || "http://localhost:1421";
@@ -148,6 +149,8 @@ const bridge = new PythonBridge();
 const artifactServers = createArtifactServerRegistry({
   allowedOrigins: allowedArtifactOrigins(),
 });
+let terminalHost = null;
+const terminalAttachHandles = new Map();
 
 function allowedArtifactOrigins() {
   const origins = new Set(["file://"]);
@@ -302,6 +305,49 @@ ipcMain.handle("lens:localhost-tracker-unregister", (_event, port) => {
 
 ipcMain.handle("lens:localhost-tracker-list", () => {
   return artifactServers.listLocalhost();
+});
+
+ipcMain.handle("lens:terminal-attach", (event, input) => {
+  terminalHost ??= createTerminalPtyHost();
+  const attachId = `pty-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+  const handle = terminalHost.attach({
+    ...(input || {}),
+    attachId,
+    onFrame: (frame) => {
+      event.sender.send("lens:event", {
+        event: "terminal:frame",
+        payload: {
+          attachId,
+          ...frame,
+        },
+      });
+    },
+  });
+  terminalAttachHandles.set(attachId, handle);
+  event.sender.once("destroyed", () => {
+    handle.detach();
+    terminalAttachHandles.delete(attachId);
+  });
+  return { attachId };
+});
+
+ipcMain.handle("lens:terminal-input", (_event, attachId, data) => {
+  terminalAttachHandles.get(attachId)?.write(data);
+});
+
+ipcMain.handle("lens:terminal-resize", (_event, attachId, cols, rows) => {
+  terminalAttachHandles.get(attachId)?.resize(cols, rows);
+});
+
+ipcMain.handle("lens:terminal-detach", (_event, attachId) => {
+  const handle = terminalAttachHandles.get(attachId);
+  if (!handle) return;
+  handle.detach();
+  terminalAttachHandles.delete(attachId);
+});
+
+ipcMain.handle("lens:terminal-close", (_event, endpointId) => {
+  terminalHost?.close(endpointId);
 });
 
 ipcMain.handle("lens:write-image-attachment", async (_event, input) => {

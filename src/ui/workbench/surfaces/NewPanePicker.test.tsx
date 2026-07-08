@@ -69,8 +69,17 @@ describe("NewPanePicker", () => {
     fireEvent.click(screen.getByRole("button", { name: /terminal/i }));
 
     expect(convertSurface).toHaveBeenCalledWith("surface-picker", {
-      kind: "shell",
+      kind: "terminal",
       title: "Terminal",
+      terminalBinding: {
+        endpoint: {
+          endpointId: "local-shell",
+          providerId: "lens.plugins.local.terminal",
+          resizePty: true,
+          title: "Terminal",
+          writable: true,
+        },
+      },
     });
   });
 

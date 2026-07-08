@@ -61,6 +61,21 @@ declare global {
         purpose: string;
         pid: number | null;
       }>>;
+      terminalAttach?(input: {
+        endpointId: string;
+        writable?: boolean;
+        resizePty?: boolean;
+        command?: string;
+        args?: string[];
+        cwd?: string;
+        env?: Record<string, string>;
+        cols?: number;
+        rows?: number;
+      }): Promise<{ attachId: string }>;
+      terminalInput?(attachId: string, data: string): Promise<void>;
+      terminalResize?(attachId: string, cols: number, rows: number): Promise<void>;
+      terminalDetach?(attachId: string): Promise<void>;
+      terminalClose?(endpointId: string): Promise<void>;
     };
     lensBrowserWebviews?: Record<string, {
       goBack?: () => void;

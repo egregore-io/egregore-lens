@@ -5,6 +5,7 @@ import {
 } from "@/ui/workbench/protocol/panePickerContribution";
 import { FILES_SURFACE_ID, FILES_SURFACE_TITLE } from "@/ui/features/files/filesSurface";
 import { BROWSER_SURFACE_ID, BROWSER_SURFACE_TITLE } from "@/ui/features/browser/browserSurface";
+import { LOCAL_ELECTRON_TERMINAL_PROVIDER_ID } from "@/ui/terminal/provider/electronTerminalProvider";
 
 export function registerNativePanePickerContributions(): void {
   if (nativePanePickerContributionsRegistered()) return;
@@ -47,8 +48,16 @@ export function registerNativePanePickerContributions(): void {
     icon: "SquareTerminal",
     category: "core",
     open: {
-      surfaceId: "shell",
-      contextScopeBinding: { source: "active" },
+      surfaceId: "terminal",
+      terminalBinding: {
+        endpoint: {
+          endpointId: "local-shell",
+          providerId: LOCAL_ELECTRON_TERMINAL_PROVIDER_ID,
+          resizePty: true,
+          title: "Terminal",
+          writable: true,
+        },
+      },
     },
   });
 

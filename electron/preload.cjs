@@ -62,4 +62,19 @@ contextBridge.exposeInMainWorld("lensElectron", {
   listLocalhost() {
     return ipcRenderer.invoke("lens:localhost-tracker-list");
   },
+  terminalAttach(input) {
+    return ipcRenderer.invoke("lens:terminal-attach", input || {});
+  },
+  terminalInput(attachId, data) {
+    return ipcRenderer.invoke("lens:terminal-input", attachId, data);
+  },
+  terminalResize(attachId, cols, rows) {
+    return ipcRenderer.invoke("lens:terminal-resize", attachId, cols, rows);
+  },
+  terminalDetach(attachId) {
+    return ipcRenderer.invoke("lens:terminal-detach", attachId);
+  },
+  terminalClose(endpointId) {
+    return ipcRenderer.invoke("lens:terminal-close", endpointId);
+  },
 });

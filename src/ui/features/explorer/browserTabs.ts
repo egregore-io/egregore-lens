@@ -98,11 +98,11 @@ export function browserTabFromSource(
   options: { mimeType?: string; dirty?: boolean } = {},
 ): BrowserTab {
   if (!isHttpUrl(pathOrUrl)) {
-    throw new Error("Path sources are Files tabs.");
+    throw new Error("Path sources are Pages file tabs.");
   }
   const contentType = contentTypeFor(pathOrUrl, options.mimeType);
   if (typeof contentType !== "string") {
-    throw new Error("Path sources are Files tabs.");
+    throw new Error("Path sources are Pages file tabs.");
   }
   return {
     id: `url:${pathOrUrl}`,

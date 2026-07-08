@@ -141,7 +141,7 @@ test("right region tile chrome hides redundant surface titles", () => {
   assert.ok(markup.includes("lens-tile-frame-title-spacer"));
   assert.ok(markup.includes("lens-region-header-offset"));
   assert.ok(!markup.includes('class="lens-tile-frame-title"'));
-  assert.ok(markup.includes("Explorer body"));
+  assert.ok(markup.includes("Pages body"));
 });
 
 test("tabbed right region renders the active tab surface", () => {
@@ -169,7 +169,7 @@ test("tabbed right region renders the active tab surface", () => {
   );
 
   assert.ok(markup.includes("Context body"));
-  assert.ok(!markup.includes("Explorer body"));
+  assert.ok(!markup.includes("Pages body"));
   assert.ok(markup.includes('aria-label="Maximize Context"'));
 });
 
@@ -193,9 +193,9 @@ test("right maximized surface uses compact tile chrome", () => {
   const ids = createIdFactory();
   const state = createDefaultLayout(ids);
   const surface = {
-    id: "surface-explorer",
-    kind: "explorer" as const,
-    title: "Explorer",
+    id: "surface-pages",
+    kind: "pages" as const,
+    title: "Pages",
     closePolicy: "close-region-if-last" as const,
     regionAffinity: "right" as const,
   };
@@ -218,13 +218,13 @@ test("right maximized surface uses compact tile chrome", () => {
   const markup = renderToStaticMarkup(
     <MaximizedSurfaceLayer
       port={mockPort(maximized)}
-      renderSurface={() => <div>Explorer body</div>}
+      renderSurface={() => <div>Pages body</div>}
     />,
   );
 
   assert.ok(markup.includes("lens-tile-frame-title-spacer"));
   assert.ok(!markup.includes('class="lens-tile-frame-title"'));
-  assert.ok(markup.includes("Explorer body"));
+  assert.ok(markup.includes("Pages body"));
 });
 
 test("floating surface layer passes floating frame render context", () => {

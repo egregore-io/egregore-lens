@@ -33,7 +33,7 @@ export const TILING_REGION_IDS: readonly RegionId[] = [
 
 export type SurfaceKind =
   | "chat"
-  | "explorer"
+  | "pages"
   | "context"
   | "shell"
   | "terminal"
@@ -41,7 +41,6 @@ export type SurfaceKind =
   | "events"
   | "token-timeline"
   | "tool-detail"
-  | "browser"
   | "auxiliary"
   | "settings"
   | "extension"

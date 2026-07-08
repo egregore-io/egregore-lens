@@ -52,21 +52,21 @@ function HarnessBody() {
   useEffect(() => {
     if (scenario !== "maximized-right") return;
     if (port.state.maximized) return;
-    const explorer = Object.values(port.state.surfaces).find(
-      (surface) => surface.kind === "explorer",
+    const pages = Object.values(port.state.surfaces).find(
+      (surface) => surface.kind === "pages",
     );
-    if (!explorer) return;
-    port.maximizeSurface(explorer.id);
+    if (!pages) return;
+    port.maximizeSurface(pages.id);
   }, [port, port.state.maximized, port.state.surfaces, scenario]);
 
   useEffect(() => {
     if (scenario !== "floating") return;
     if (port.state.floating.length > 0) return;
-    const explorer = Object.values(port.state.surfaces).find(
-      (surface) => surface.kind === "explorer",
+    const pages = Object.values(port.state.surfaces).find(
+      (surface) => surface.kind === "pages",
     );
-    if (!explorer) return;
-    port.floatSurface(explorer.id);
+    if (!pages) return;
+    port.floatSurface(pages.id);
   }, [port, port.state.floating.length, port.state.surfaces, scenario]);
 
   const renderSurface = (surface: SurfaceInstance) => (
@@ -115,17 +115,17 @@ function HarnessBody() {
         <button
           type="button"
           onClick={() => {
-            const explorer = Object.values(port.state.surfaces).find(
-              (s) => s.kind === "explorer",
+            const pages = Object.values(port.state.surfaces).find(
+              (s) => s.kind === "pages",
             );
-            if (explorer) {
-              port.floatSurface(explorer.id);
+            if (pages) {
+              port.floatSurface(pages.id);
             } else {
               port.restoreRegion("right");
             }
           }}
         >
-          Float explorer
+          Float Pages
         </button>
       </div>
       <div className="u-min-h-0 u-flex-1">

@@ -105,7 +105,7 @@ describe("rail contract builder", () => {
       panes: [
         pane({
           id: "pane-files",
-          kind: "explorer",
+          kind: "pages",
           associations: [
             {
               type: "scaffold",

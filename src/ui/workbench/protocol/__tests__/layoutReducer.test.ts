@@ -44,13 +44,13 @@ function mkStateWithRight(): { state: WorkbenchLayoutState; ids: IdFactory } {
   const { state, ids } = mkState();
   const restored = restoreRegion(state, "right", ids);
   // Context left the default stack (it opens via the context-cycle chip);
-  // these tests exercise the explorer+context tab pair, so join it back.
+  // these tests exercise the pages+context tab pair, so join it back.
   const withContext = openSurface(
     restored,
     { kind: "context", title: "Context", placement: "tab", regionAffinity: "right" },
     ids,
   ).state;
-  return { state: focusSurface(withContext, firstKind(withContext, "explorer")), ids };
+  return { state: focusSurface(withContext, firstKind(withContext, "pages")), ids };
 }
 
 function firstKind(state: WorkbenchLayoutState, kind: string): string {
@@ -119,10 +119,10 @@ test("default optional regions are closed", () => {
   assert.equal(state.regions.bottom.tree, null);
 });
 
-test("restoring the right region tabs Explorer and Context", () => {
+test("restoring the right region tabs Pages and Context", () => {
   const { state } = mkStateWithRight();
   const kinds = logicalKindsInRegion(state, "right").sort();
-  assert.deepEqual(kinds, ["context", "explorer"]);
+  assert.deepEqual(kinds, ["context", "pages"]);
   assert.equal(leaves(state.regions.right.tree).length, 1, "only one visible right tile");
   assert.equal(state.regions.right.mode, "open");
 });
@@ -256,7 +256,7 @@ test("replaceRegionSurface can make settings the active main surface", () => {
 
 // --- Right / bottom region rules -------------------------------------------
 
-test("closing Context makes Explorer fill the right region", () => {
+test("closing Context makes Pages fill the right region", () => {
   const { state, ids } = mkStateWithRight();
   const contextId = surfaceIdsInRegion(state, "right").find(
     (id) => state.surfaces[id].kind === "context",
@@ -264,13 +264,13 @@ test("closing Context makes Explorer fill the right region", () => {
   assert.ok(contextId);
   const closed = closeSurface(state, contextId, ids);
   assert.equal(closed.regions.right.tree?.type, "leaf");
-  assert.deepEqual(logicalKindsInRegion(closed, "right"), ["explorer"]);
+  assert.deepEqual(logicalKindsInRegion(closed, "right"), ["pages"]);
   assert.equal(closed.regions.right.mode, "open", "right stays open with one tile");
 });
 
 test("closing the final right tile closes the region and preserves it for restore", () => {
   const { state, ids } = mkStateWithRight();
-  // Close context, then explorer -> region closes.
+  // Close context, then pages -> region closes.
   const rightSurfaceIds = surfaceIdsInRegion(state, "right");
   let next = state;
   for (const surfaceId of rightSurfaceIds) next = closeSurface(next, surfaceId, ids);
@@ -343,18 +343,18 @@ test("normalizeSplitSizes repairs degenerate ratios", () => {
 
 test("maximize snapshots the region and restore clears it", () => {
   const { state } = mkStateWithRight();
-  const explorer = leaves(state.regions.right.tree).find(
-    (l) => state.surfaces[l.surfaceId].kind === "explorer",
+  const pages = leaves(state.regions.right.tree).find(
+    (l) => state.surfaces[l.surfaceId].kind === "pages",
   );
-  assert.ok(explorer);
-  const max = maximizeSurface(state, explorer.surfaceId);
+  assert.ok(pages);
+  const max = maximizeSurface(state, pages.surfaceId);
   assert.ok(max.maximized);
-  assert.equal(max.maximized?.surfaceId, explorer.surfaceId);
+  assert.equal(max.maximized?.surfaceId, pages.surfaceId);
   assert.equal(max.maximized?.regionId, "right");
   const restored = restoreMaximizedSurface(max);
   assert.equal(restored.maximized, null);
   // Region tree is untouched by maximize/restore.
-  assert.deepEqual(logicalKindsInRegion(restored, "right").sort(), ["context", "explorer"]);
+  assert.deepEqual(logicalKindsInRegion(restored, "right").sort(), ["context", "pages"]);
 });
 
 // --- Adversarial: numeric edge cases (from reducer audit) -------------------
@@ -372,24 +372,24 @@ test("resizeSplit survives extreme magnitude ratios without collapsing to zero",
 
 test("restoreMaximizedSurface GCs a surface orphaned by closing its region", () => {
   const { state, ids } = mkStateWithRight();
-  const explorer = leaves(state.regions.right.tree).find(
-    (l) => state.surfaces[l.surfaceId].kind === "explorer",
+  const pages = leaves(state.regions.right.tree).find(
+    (l) => state.surfaces[l.surfaceId].kind === "pages",
   );
-  assert.ok(explorer);
-  let next = maximizeSurface(state, explorer.surfaceId);
-  next = closeSurface(next, explorer.surfaceId, ids); // removed from tree, kept by snapshot
+  assert.ok(pages);
+  let next = maximizeSurface(state, pages.surfaceId);
+  next = closeSurface(next, pages.surfaceId, ids); // removed from tree, kept by snapshot
   next = closeRegion(next, "right"); // right closed; previousTree has only context
-  assert.ok(next.surfaces[explorer.surfaceId], "still alive via maximize snapshot");
+  assert.ok(next.surfaces[pages.surfaceId], "still alive via maximize snapshot");
   next = restoreMaximizedSurface(next);
-  assert.equal(next.surfaces[explorer.surfaceId], undefined, "orphan GC'd on restore");
+  assert.equal(next.surfaces[pages.surfaceId], undefined, "orphan GC'd on restore");
   assertMainInvariant(next);
 });
 
 // --- Floating overlays ------------------------------------------------------
 
-function explorerId(state: WorkbenchLayoutState): string {
+function pagesId(state: WorkbenchLayoutState): string {
   const leaf = leaves(state.regions.right.tree).find(
-    (l) => state.surfaces[l.surfaceId].kind === "explorer",
+    (l) => state.surfaces[l.surfaceId].kind === "pages",
   );
   assert.ok(leaf);
   return leaf.surfaceId;
@@ -397,7 +397,7 @@ function explorerId(state: WorkbenchLayoutState): string {
 
 test("floatSurface detaches a surface from its region into a floating overlay", () => {
   const { state, ids } = mkStateWithRight();
-  const id = explorerId(state);
+  const id = pagesId(state);
   const floated = floatSurface(state, id, ids);
   assert.equal(findSurfaceRegion(floated, id), null, "no longer in any region tree");
   assert.equal(floated.floating.length, 1);
@@ -414,7 +414,7 @@ test("floatSurface refuses to float a locked surface", () => {
 
 test("closeFloatingSurface removes the overlay and GCs its surface", () => {
   const { state, ids } = mkStateWithRight();
-  const id = explorerId(state);
+  const id = pagesId(state);
   const floated = floatSurface(state, id, ids);
   const overlayId = floated.floating[0].id;
   const closed = closeFloatingSurface(floated, overlayId, ids);
@@ -425,7 +425,7 @@ test("closeFloatingSurface removes the overlay and GCs its surface", () => {
 
 test("dockFloatingSurface re-attaches the surface into the target region", () => {
   const { state, ids } = mkStateWithRight();
-  const id = explorerId(state);
+  const id = pagesId(state);
   const floated = floatSurface(state, id, ids);
   const overlayId = floated.floating[0].id;
   const docked = dockFloatingSurface(floated, overlayId, "bottom", ids);
@@ -436,18 +436,18 @@ test("dockFloatingSurface re-attaches the surface into the target region", () =>
 
 test("dockFloatingSurface back into the origin rail does not double the surface", () => {
   const { state: base, ids } = mkState();
-  // Open the right rail with its single default surface (explorer).
+  // Open the right rail with its single default surface (pages).
   const opened = restoreRegion(base, "right", ids);
-  const explorer = firstKind(opened, "explorer");
+  const pages = firstKind(opened, "pages");
   assert.deepEqual(
     surfaceIdsInRegion(opened, "right"),
-    [explorer],
+    [pages],
     "right starts with exactly one surface",
   );
 
   // Float that sole occupant — this collapses the rail and (the bug) stashes a
   // previousTree that still references the floated surface.
-  const floated = floatSurface(opened, explorer, ids);
+  const floated = floatSurface(opened, pages, ids);
   assert.equal(floated.regions.right.mode, "closed", "rail collapses when its sole surface floats");
   const overlayId = floated.floating[0].id;
 
@@ -457,11 +457,11 @@ test("dockFloatingSurface back into the origin rail does not double the surface"
   // Count actual LEAVES (rendered panes), not deduped surface ids —
   // surfaceIdsInTree() collapses duplicates and would hide the doubling.
   const occurrences = leaves(docked.regions.right.tree).filter(
-    (leaf) => leaf.surfaceId === explorer || leaf.tabSurfaceIds?.includes(explorer),
+    (leaf) => leaf.surfaceId === pages || leaf.tabSurfaceIds?.includes(pages),
   );
   assert.equal(occurrences.length, 1, `surface should dock once, found ${occurrences.length}`);
   assert.equal(docked.floating.length, 0, "overlay consumed");
-  assert.equal(findSurfaceRegion(docked, explorer), "right", "surface lives in right");
+  assert.equal(findSurfaceRegion(docked, pages), "right", "surface lives in right");
   assertMainInvariant(docked);
 });
 
@@ -475,7 +475,7 @@ test("moveSurface relocates a surface between regions and keeps main safe", () =
   assert.ok(contextId);
   const moved = moveSurface(state, contextId, "bottom", ids);
   assert.equal(findSurfaceRegion(moved, contextId), "bottom");
-  assert.deepEqual(logicalKindsInRegion(moved, "right"), ["explorer"]);
+  assert.deepEqual(logicalKindsInRegion(moved, "right"), ["pages"]);
   assertMainInvariant(moved);
 });
 
@@ -484,18 +484,18 @@ test("moveSurface relocates a surface between regions and keeps main safe", () =
 test("openSurface focuses an existing singleton instead of duplicating", () => {
   const { state, ids } = mkStateWithRight();
   const before = Object.keys(state.surfaces).length;
-  const result = openSurface(state, { kind: "explorer" }, ids);
-  assert.equal(Object.keys(result.state.surfaces).length, before, "no new explorer created");
+  const result = openSurface(state, { kind: "pages" }, ids);
+  assert.equal(Object.keys(result.state.surfaces).length, before, "no new pages created");
   assert.equal(result.state.regions.right.activeSurfaceId, result.surfaceId);
 });
 
 test("default scaffold surfaces mount with associations instead of synthetic bindings", () => {
   const { state, ids } = mkState();
   const withRight = restoreRegion(state, "right", ids);
-  const explorerId = withRight.regions.right.activeSurfaceId;
-  assert.ok(explorerId);
-  const explorer = withRight.surfaces[explorerId];
-  assert.deepEqual(explorer.associations, [
+  const pagesId = withRight.regions.right.activeSurfaceId;
+  assert.ok(pagesId);
+  const pages = withRight.surfaces[pagesId];
+  assert.deepEqual(pages.associations, [
     {
       type: "scaffold",
       direction: "bidirectional",
@@ -593,7 +593,7 @@ test("opening a shared surface into a claimed region takes the region back", () 
   );
   const reclaimed = openSurface(
     takeover.state,
-    { kind: "explorer", placement: "tab", regionAffinity: "right" },
+    { kind: "pages", placement: "tab", regionAffinity: "right" },
     ids,
   );
   const rightSurfaceIds = leaves(reclaimed.state.regions.right.tree).flatMap(

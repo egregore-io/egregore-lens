@@ -25,8 +25,8 @@ import type { SurfaceKind } from "@/ui/workbench/protocol";
 // Test approach: propagation + inline registry.
 //
 // Why NOT import src/ui/scaffolds/index.ts:
-//   That module imports React components (ChatSurface, ExplorerSurface, …) and
-//   SVG icons (lucide-react) which all use JSX/browser APIs — they fail in the
+//   That module imports React components (ChatSurface, PagesSurface, …) and
+//   SVG icons (lucide-react) which all use JSX/pages APIs — they fail in the
 //   node test environment without a full mock tree. The scaffolds are tested
 //   end-to-end by the conformance gate at boot; here we pin the PROTOCOL
 //   contract instead.
@@ -128,7 +128,7 @@ describe("surfaceDetachable: SurfaceOpenInput carries detachable", () => {
 //
 // These guard against the regression where detachable was only propagated when
 // SurfaceOpenInput carried it explicitly — meaning boot-path and default-region
-// surfaces (chat, explorer, shell) materialised with detachable === undefined,
+// surfaces (chat, pages, shell) materialised with detachable === undefined,
 // hiding the Detach button on every surface except those opened via
 // paneNavigation's "main" slot path.
 // ---------------------------------------------------------------------------
@@ -143,30 +143,30 @@ describe("surfaceDetachable: instance-level detachable via kind default", () => 
     expect(chatSurface!.detachable).toBe(true);
   });
 
-  it("default-region explorer (restoreRegion right) instance is detachable", () => {
+  it("default-region pages (restoreRegion right) instance is detachable", () => {
     const ids = createIdFactory();
     const state = createDefaultLayout(ids);
     const withRight = restoreRegion(state, "right", ids);
-    const explorerSurface = Object.values(withRight.surfaces).find(
-      (s) => s.kind === "explorer",
+    const pagesSurface = Object.values(withRight.surfaces).find(
+      (s) => s.kind === "pages",
     );
-    expect(explorerSurface).toBeDefined();
-    expect(explorerSurface!.detachable).toBe(true);
+    expect(pagesSurface).toBeDefined();
+    expect(pagesSurface!.detachable).toBe(true);
   });
 
-  it("openSurface({ kind: 'explorer', regionAffinity: 'right' }) produces a detachable instance", () => {
+  it("openSurface({ kind: 'pages', regionAffinity: 'right' }) produces a detachable instance", () => {
     const ids = createIdFactory();
     const base = createDefaultLayout(ids);
     const { state } = openSurface(
       base,
-      { kind: "explorer", regionAffinity: "right", placement: "tab" },
+      { kind: "pages", regionAffinity: "right", placement: "tab" },
       ids,
     );
-    const explorerSurface = Object.values(state.surfaces).find(
-      (s) => s.kind === "explorer",
+    const pagesSurface = Object.values(state.surfaces).find(
+      (s) => s.kind === "pages",
     );
-    expect(explorerSurface).toBeDefined();
-    expect(explorerSurface!.detachable).toBe(true);
+    expect(pagesSurface).toBeDefined();
+    expect(pagesSurface!.detachable).toBe(true);
   });
 
   it("openSurface({ kind: 'shell', regionAffinity: 'bottom' }) produces a detachable instance", () => {
@@ -219,18 +219,17 @@ describe("surfaceDetachable: instance-level detachable via kind default", () => 
 describe("defaultDetachableForKind: round-trip eligibility", () => {
   const ELIGIBLE: SurfaceKind[] = [
     "chat",
-    "explorer",
+    "pages",
     "context",
     "shell",
     "events",
     "logs",
-    "tool-detail",
-    "browser",
+    "pages",
     "auxiliary",
     "settings",
     "picker",
   ];
-  const INELIGIBLE: SurfaceKind[] = ["token-timeline", "page", "extension"];
+  const INELIGIBLE: SurfaceKind[] = ["token-timeline", "tool-detail", "page", "extension"];
 
   it.each(ELIGIBLE)("kind '%s' is detachable by default", (kind) => {
     expect(defaultDetachableForKind(kind)).toBe(true);

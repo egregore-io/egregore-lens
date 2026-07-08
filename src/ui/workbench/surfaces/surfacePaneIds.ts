@@ -1,9 +1,10 @@
 import type { PaneKind, SurfaceKind } from "@/ui/workbench/protocol";
 import { extensionPaneContributionId } from "@/ui/workbench/protocol/paneContributions";
+import { PAGES_SURFACE_ID } from "@/ui/features/pages/pagesSurface";
 
 export const SURFACE_TO_PANE_KIND: Record<SurfaceKind, PaneKind> = {
   chat: "chat",
-  explorer: "explorer",
+  pages: "pages",
   context: "context",
   shell: "shell",
   terminal: "terminal",
@@ -11,7 +12,6 @@ export const SURFACE_TO_PANE_KIND: Record<SurfaceKind, PaneKind> = {
   events: "events",
   "token-timeline": "events",
   "tool-detail": "tool-detail",
-  browser: "tool-detail",
   auxiliary: "auxiliary",
   settings: "settings",
   extension: "extension",
@@ -21,15 +21,14 @@ export const SURFACE_TO_PANE_KIND: Record<SurfaceKind, PaneKind> = {
 
 export const SURFACE_TO_PANE_CONTRIBUTION: Record<SurfaceKind, string> = {
   chat: "chat",
-  explorer: "explorer",
+  pages: PAGES_SURFACE_ID,
   context: "context_explorer",
   shell: "shell",
   terminal: "terminal",
   logs: "logs",
   events: "internal_notes",
   "token-timeline": "internal_notes",
-  "tool-detail": "file_manager",
-  browser: "browser",
+  "tool-detail": PAGES_SURFACE_ID,
   auxiliary: "aux_lane",
   settings: "settings",
   extension: "extension",

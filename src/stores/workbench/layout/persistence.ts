@@ -273,7 +273,7 @@ function normalizeLegacyRightDefaultSplit(
   if (first.tabSurfaceIds?.length || second.tabSurfaceIds?.length) return tree;
   const ids = [first.surfaceId, second.surfaceId];
   const kinds = ids.map((id) => surfaces[id]?.kind).sort();
-  if (kinds[0] !== "context" || kinds[1] !== "explorer") return tree;
+  if (kinds[0] !== "context" || kinds[1] !== "pages") return tree;
   const active =
     activeSurfaceId && ids.includes(activeSurfaceId)
       ? activeSurfaceId

@@ -41,7 +41,7 @@ vi.mock("@/stores/workbench/explorer", () => ({
     treeLoading: false,
     treeError: null,
     activeFile: null,
-    openFiles: [],
+    openPages: [],
     activePath: null,
     fileLoading: false,
     fileError: null,
@@ -76,7 +76,7 @@ vi.mock("./FileViewer", () => ({
   },
 }));
 
-describe("ExplorerSurface browser-owned opens", () => {
+describe("ExplorerSurface file-owned opens", () => {
   beforeAll(() => {
     global.ResizeObserver = class ResizeObserver {
       observe() {}
@@ -101,7 +101,7 @@ describe("ExplorerSurface browser-owned opens", () => {
     });
   });
 
-  it("registers the project root before opening pdf tree clicks in Files", async () => {
+  it("registers the project root before opening pdf tree clicks in Pages", async () => {
     render(
       <ExplorerSurface
         contract={{

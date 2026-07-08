@@ -43,7 +43,7 @@ beforeEach(() => {
 
 test("default native surfaces register and resolve", () => {
   assert.ok(hasSurfaceContribution("chat"));
-  assert.ok(hasSurfaceContribution("explorer"));
+  assert.ok(hasSurfaceContribution("pages"));
   assert.ok(hasSurfaceContribution("context"));
   assert.ok(hasSurfaceContribution("shell"));
   assert.ok(hasSurfaceContribution("logs"));
@@ -51,13 +51,13 @@ test("default native surfaces register and resolve", () => {
 
   const chat = getSurfaceContribution("chat");
   assert.equal(chat?.defaultRegion, "main");
-  const explorer = getSurfaceContribution("explorer");
-  assert.equal(explorer?.defaultRegion, "right");
+  const pages = getSurfaceContribution("pages");
+  assert.equal(pages?.defaultRegion, "right");
 });
 
 test("native surface contributions expose correct default regions", () => {
   assert.equal(getSurfaceContribution("chat")?.defaultRegion, "main");
-  assert.equal(getSurfaceContribution("explorer")?.defaultRegion, "right");
+  assert.equal(getSurfaceContribution("pages")?.defaultRegion, "right");
   assert.equal(getSurfaceContribution("context")?.defaultRegion, "right");
   assert.equal(getSurfaceContribution("shell")?.defaultRegion, "bottom");
   assert.equal(getSurfaceContribution("logs")?.defaultRegion, "bottom");
@@ -72,18 +72,18 @@ test("surface bridge preserves surface identity while resolving real pane contri
   assert.equal(chat.surfaceId, "surface-chat-1");
   assert.equal(chat.componentId, "chat");
 
-  const explorer = surfaceToPane(
+  const pages = surfaceToPane(
     surface({
-      id: "surface-explorer-1",
-      kind: "explorer",
-      title: "Explorer",
+      id: "surface-pages-1",
+      kind: "pages",
+      title: "Pages",
       regionAffinity: "right",
     }),
     false,
   );
-  assert.equal(explorer.id, "surface-explorer-1");
-  assert.equal(explorer.surfaceId, "surface-explorer-1");
-  assert.equal(explorer.componentId, "explorer");
+  assert.equal(pages.id, "surface-pages-1");
+  assert.equal(pages.surfaceId, "surface-pages-1");
+  assert.equal(pages.componentId, "pages");
 
   const context = surfaceToPane(
     surface({

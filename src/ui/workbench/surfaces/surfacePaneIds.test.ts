@@ -7,12 +7,11 @@ describe("paneContributionIdForSurfaceKind", () => {
     // The `page` fallback is "chat"; an allowed surface must never resolve to a
     // contribution that belongs to a DIFFERENT kind.
     const allowed: SurfaceKind[] = [
-      "explorer",
+      "pages",
       "context",
       "shell",
       "logs",
       "settings",
-      "browser",
     ];
     for (const kind of allowed) {
       expect(paneContributionIdForSurfaceKind(kind)).not.toBe("");
@@ -29,7 +28,7 @@ describe("paneContributionIdForSurfaceKind", () => {
     expect(paneContributionIdForSurfaceKind("logs")).toBe("logs");
   });
 
-  it("browser maps to the native browser pane contribution", () => {
-    expect(paneContributionIdForSurfaceKind("browser")).toBe("browser");
+  it("pages maps to the native pages pane contribution", () => {
+    expect(paneContributionIdForSurfaceKind("pages")).toBe("pages");
   });
 });

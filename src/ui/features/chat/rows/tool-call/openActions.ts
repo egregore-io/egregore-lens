@@ -2,6 +2,7 @@ import type { ToolCallChip } from "@/lib/types";
 import { requestExplorerFileOpen } from "@/stores/workbench/explorer";
 import { requestNoteOpen } from "@/stores/workbench/notes";
 import { requestPaneActivation } from "@/ui/workbench/routing";
+import { PAGES_SURFACE_ID } from "@/ui/features/pages/pagesSurface";
 import type { ParsedXml } from "./types";
 import {
   isFileManagerTool,
@@ -56,7 +57,7 @@ export function toolOpenAction(
       label: "Open file",
       run: () => {
         if (!path) return;
-        requestPaneActivation("file_manager");
+        requestPaneActivation(PAGES_SURFACE_ID);
         requestExplorerFileOpen(path);
       },
     };

@@ -12,7 +12,7 @@ import type { SurfaceContribution } from "./types";
 // pane contribution components through the surface->pane bridge (Phase 5).
 const NATIVE_SURFACE_KINDS: SurfaceKind[] = [
   "chat",
-  "explorer",
+  "pages",
   "context",
   "shell",
   "terminal",
@@ -20,7 +20,6 @@ const NATIVE_SURFACE_KINDS: SurfaceKind[] = [
   "events",
   "token-timeline",
   "tool-detail",
-  "browser",
   "auxiliary",
   "extension",
   "settings",

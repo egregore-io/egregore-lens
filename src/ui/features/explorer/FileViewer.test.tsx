@@ -28,7 +28,7 @@ describe("FileViewer skeleton", () => {
   it("does not show skeleton when not loading", () => {
     render(<FileViewer {...baseProps} loading={false} />);
     expect(screen.queryByRole("status")).toBeNull();
-    expect(screen.getByText("No file open")).toBeTruthy();
+    expect(screen.getByText("No page open")).toBeTruthy();
   });
 
   it("renders pdf files with the Files pdf.js viewer", () => {
@@ -77,18 +77,18 @@ describe("FileViewer skeleton", () => {
   });
 
   it("opens absolute paths from the path bar and keeps invalid paths inline", () => {
-    const onOpenPath = vi.fn();
-    render(<FileViewer {...baseProps} onOpenPath={onOpenPath} />);
+    const onOpenAddress = vi.fn();
+    render(<FileViewer {...baseProps} onOpenAddress={onOpenAddress} />);
 
-    const pathInput = screen.getByRole("textbox", { name: "File path" });
+    const pathInput = screen.getByRole("textbox", { name: "Path or URL" });
     fireEvent.change(pathInput, { target: { value: "relative.md" } });
     fireEvent.submit(pathInput.closest("form")!);
-    expect(screen.getByText("Enter an absolute path.")).toBeTruthy();
-    expect(onOpenPath).not.toHaveBeenCalled();
+    expect(screen.getByText("Enter an absolute path or URL.")).toBeTruthy();
+    expect(onOpenAddress).not.toHaveBeenCalled();
 
     fireEvent.change(pathInput, { target: { value: "/repo/report.pdf" } });
     fireEvent.submit(pathInput.closest("form")!);
-    expect(onOpenPath).toHaveBeenCalledWith("/repo/report.pdf");
+    expect(onOpenAddress).toHaveBeenCalledWith("/repo/report.pdf");
   });
 
   it("lists tracked localhost processes when provided", () => {

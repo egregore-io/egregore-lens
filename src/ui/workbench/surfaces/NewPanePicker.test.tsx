@@ -60,7 +60,7 @@ describe("NewPanePicker", () => {
 
     render(<NewPanePicker {...renderProps()} />);
 
-    expect(screen.getByRole("button", { name: /files/i })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /pages/i })).toBeTruthy();
     expect(screen.getByRole("button", { name: /terminal/i })).toBeTruthy();
     expect(screen.getByRole("button", { name: /side chat/i })).toBeTruthy();
     expect(screen.getByRole("button", { name: /notes/i })).toBeTruthy();
@@ -82,12 +82,12 @@ describe("NewPanePicker", () => {
     registerNativePanePickerContributions();
 
     render(<NewPanePicker {...renderProps({ contextScopeBinding })} />);
-    fireEvent.click(screen.getByRole("button", { name: /files/i }));
+    fireEvent.click(screen.getByRole("button", { name: /pages/i }));
 
     expect(convertSurface).toHaveBeenCalledWith(
       "surface-picker",
       expect.objectContaining({
-        kind: "explorer",
+        kind: "pages",
         contextScopeBinding,
       }),
     );
@@ -153,7 +153,7 @@ describe("NewPanePicker context scope (C17)", () => {
       title: "Scoped files",
       requiresContextScope: { modes: ["scope"] },
       open: {
-        surfaceId: "explorer",
+        surfaceId: "pages",
         contextScopeBinding: { source: "active" },
       },
     });
@@ -170,7 +170,7 @@ describe("NewPanePicker context scope (C17)", () => {
       title: "Scoped files",
       requiresContextScope: { modes: ["scope"] },
       open: {
-        surfaceId: "explorer",
+        surfaceId: "pages",
         defaultRegion: "right",
         defaultPlacement: "tab",
         contextScopeBinding: { source: "active" },

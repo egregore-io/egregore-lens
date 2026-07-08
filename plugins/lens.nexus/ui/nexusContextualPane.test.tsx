@@ -74,10 +74,10 @@ describe("Nexus chooser pane — New Pane acceptance", () => {
 
   it("normal non-Nexus entries still open", () => {
     render(<NewPanePicker {...renderProps()} />);
-    fireEvent.click(screen.getByRole("button", { name: /files/i }));
+    fireEvent.click(screen.getByRole("button", { name: /pages/i }));
     expect(convertSurface).toHaveBeenCalledWith(
       "surface-picker",
-      expect.objectContaining({ kind: "explorer" }),
+      expect.objectContaining({ kind: "pages" }),
     );
   });
 });

@@ -113,7 +113,7 @@ describe("StreamdownMarkdown local file links", () => {
     expect(hovercard?.textContent).toContain("line 90");
 
     fireEvent.click(screen.getByRole("button", { name: "Open in app" }));
-    expect(requestPaneActivation).toHaveBeenCalledWith("file_manager");
+    expect(requestPaneActivation).toHaveBeenCalledWith("pages");
     expect(requestExplorerFileOpen).toHaveBeenCalledWith(
       "/home/user/Projects/app/src/App.tsx",
     );
@@ -138,7 +138,7 @@ describe("StreamdownMarkdown local file links", () => {
     expect(link.className).toContain("lens-markdown-link-local");
 
     fireEvent.click(link);
-    expect(requestPaneActivation).toHaveBeenCalledWith("file_manager");
+    expect(requestPaneActivation).toHaveBeenCalledWith("pages");
     expect(requestExplorerFileOpen).toHaveBeenCalledWith(path);
   });
 

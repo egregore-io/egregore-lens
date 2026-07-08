@@ -23,7 +23,7 @@ import "./new-pane-picker.css";
 // pane becomes. Every card maps to a REAL surface kind — no dead options
 // (PRODUCT.md bans affordances that don't connect to capability).
 const PICKER_TESTIDS: Partial<Record<SurfaceKind, string>> = {
-  explorer: "newpane-files",
+  pages: "newpane-pages",
   shell: "newpane-terminal",
   chat: "newpane-side-chat",
   events: "newpane-notes",

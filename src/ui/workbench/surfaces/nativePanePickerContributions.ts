@@ -3,32 +3,20 @@ import {
   registerPanePickerContribution,
   unregisterPanePickerContributionsByOwner,
 } from "@/ui/workbench/protocol/panePickerContribution";
+import { PAGES_SURFACE_ID, PAGES_SURFACE_TITLE } from "@/ui/features/pages/pagesSurface";
 
 export function registerNativePanePickerContributions(): void {
   if (nativePanePickerContributionsRegistered()) return;
 
   registerPanePickerContribution({
-    id: "core.files",
+    id: "core.pages",
     owner: "core",
-    title: "Files",
-    description: "Browse project files",
+    title: PAGES_SURFACE_TITLE,
+    description: "Open paths and URLs",
     icon: "FileDiff",
     category: "core",
     open: {
-      surfaceId: "explorer",
-      contextScopeBinding: { source: "active" },
-    },
-  });
-
-  registerPanePickerContribution({
-    id: "core.browser",
-    owner: "core",
-    title: "Browser",
-    description: "Open web previews",
-    icon: "PanelRightOpen",
-    category: "core",
-    open: {
-      surfaceId: "browser",
+      surfaceId: PAGES_SURFACE_ID,
       contextScopeBinding: { source: "active" },
       defaultRegion: "right",
       defaultPlacement: "tab",

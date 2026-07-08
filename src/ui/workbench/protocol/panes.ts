@@ -21,7 +21,7 @@ export type PaneKind =
   | "sessions"
   | "scaffolds"
   | "extensions"
-  | "explorer"
+  | "pages"
   | "context"
   | "events"
   | "tool-detail"

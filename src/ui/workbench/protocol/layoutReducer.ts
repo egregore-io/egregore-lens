@@ -27,7 +27,7 @@ import {
   isContextScopeBinding,
   type ContextScopeBinding,
 } from "./contextScopeBinding";
-import { isTerminalPaneBinding } from "./terminalBinding";
+import { isTerminalPaneBinding, terminalEndpointRefEquals } from "./terminalBinding";
 import {
   assertExclusiveInputHasExit,
   assertNavProvenance,
@@ -548,6 +548,18 @@ function matchingSurface(
       if (!surface || surface.kind !== input.kind) continue;
       if (input.chatBinding || surface.chatBinding) {
         if (chatPaneBindingEquals(input.chatBinding, surface.chatBinding)) {
+          return surface;
+        }
+        continue;
+      }
+      if (input.terminalBinding || surface.terminalBinding) {
+        // Terminals dedupe on endpoint identity (providerId + endpointId) ONLY —
+        // distinct endpoints are distinct panes; the same endpoint refocuses.
+        // Without this, the kind-only fall-through below would collapse every
+        // terminal onto the first one.
+        const a = input.terminalBinding?.endpoint;
+        const b = surface.terminalBinding?.endpoint;
+        if (a && b && terminalEndpointRefEquals(a, b)) {
           return surface;
         }
         continue;

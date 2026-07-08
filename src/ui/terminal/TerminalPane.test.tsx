@@ -1,0 +1,85 @@
+// @vitest-environment jsdom
+import { render, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { WorkbenchPane } from "@/ui/workbench/protocol";
+import {
+  clearTerminalProvidersForTest,
+  registerTerminalProvider,
+} from "./provider/terminalProviderRegistry";
+import { TerminalPane } from "./TerminalPane";
+
+// Fake engine. The real Ghostty/WASM engine is proven separately in
+// wtermGhosttyAdapter.test.tsx; here we assert the renderer WIRING (provider output ->
+// engine.write -> host DOM, and input/resize/dispose plumbing) with a fake engine that
+// echoes writes into its host element.
+vi.mock("./engine/wtermGhosttyAdapter", () => ({
+  createWtermGhosttyAdapter: vi.fn(async (host: HTMLElement) => ({
+    write(data: string | Uint8Array) {
+      const text =
+        typeof data === "string" ? data : new TextDecoder().decode(data);
+      host.append(document.createTextNode(text));
+    },
+    resize: vi.fn(),
+    focus: vi.fn(),
+    dispose: vi.fn(),
+    snapshotText: () => host.textContent ?? "",
+  })),
+}));
+
+describe("TerminalPane", () => {
+  afterEach(() => {
+    clearTerminalProvidersForTest();
+    vi.clearAllMocks();
+  });
+
+  const pane = {
+    id: "terminal-1",
+    slot: "main",
+    chrome: "main",
+    kind: "terminal",
+    title: "hugo terminal",
+    active: true,
+    terminalBinding: {
+      endpoint: {
+        providerId: "lens.plugins.nexus.terminal",
+        endpointId: "agent:hugo",
+        title: "hugo",
+        writable: true,
+      },
+    },
+  } satisfies WorkbenchPane;
+
+  it("connects to the endpoint and renders provider output", async () => {
+    registerTerminalProvider("lens.plugins.nexus.terminal", {
+      async connect() {
+        return {
+          onOutput(listener) {
+            listener("PTY READY\r\n");
+            return () => undefined;
+          },
+          write: vi.fn(),
+          resize: vi.fn(),
+          close: vi.fn(),
+        };
+      },
+    });
+
+    render(<TerminalPane pane={pane} />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("terminal-pane").textContent).toContain(
+        "PTY READY",
+      );
+    });
+  });
+
+  it("renders a loud unsupported endpoint when no provider is registered", async () => {
+    render(<TerminalPane pane={pane} />);
+
+    await waitFor(() => {
+      expect(screen.getByRole("alert").textContent).toContain(
+        "No terminal provider registered",
+      );
+    });
+  });
+});

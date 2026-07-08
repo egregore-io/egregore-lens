@@ -21,6 +21,21 @@ export function registerNativePanePickerContributions(): void {
   });
 
   registerPanePickerContribution({
+    id: "core.browser",
+    owner: "core",
+    title: "Browser",
+    description: "Preview browser-owned artifacts",
+    icon: "PanelRightOpen",
+    category: "core",
+    open: {
+      surfaceId: "browser",
+      contextScopeBinding: { source: "active" },
+      defaultRegion: "right",
+      defaultPlacement: "tab",
+    },
+  });
+
+  registerPanePickerContribution({
     id: "core.terminal",
     owner: "core",
     title: "Terminal",

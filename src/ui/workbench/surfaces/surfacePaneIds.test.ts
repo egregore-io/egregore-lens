@@ -12,6 +12,7 @@ describe("paneContributionIdForSurfaceKind", () => {
       "shell",
       "logs",
       "settings",
+      "browser",
     ];
     for (const kind of allowed) {
       expect(paneContributionIdForSurfaceKind(kind)).not.toBe("");
@@ -26,5 +27,9 @@ describe("paneContributionIdForSurfaceKind", () => {
 
   it("logs maps to the logs pane contribution", () => {
     expect(paneContributionIdForSurfaceKind("logs")).toBe("logs");
+  });
+
+  it("browser maps to the native browser pane contribution", () => {
+    expect(paneContributionIdForSurfaceKind("browser")).toBe("browser");
   });
 });

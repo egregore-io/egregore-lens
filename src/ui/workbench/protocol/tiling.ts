@@ -41,6 +41,7 @@ export type SurfaceKind =
   | "events"
   | "token-timeline"
   | "tool-detail"
+  | "browser"
   | "auxiliary"
   | "settings"
   | "extension"

@@ -225,6 +225,7 @@ describe("defaultDetachableForKind: round-trip eligibility", () => {
     "events",
     "logs",
     "tool-detail",
+    "browser",
     "auxiliary",
     "settings",
     "picker",

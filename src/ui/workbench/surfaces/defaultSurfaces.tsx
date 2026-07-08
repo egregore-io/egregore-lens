@@ -20,6 +20,7 @@ const NATIVE_SURFACE_KINDS: SurfaceKind[] = [
   "events",
   "token-timeline",
   "tool-detail",
+  "browser",
   "auxiliary",
   "extension",
   "settings",

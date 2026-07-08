@@ -45,10 +45,12 @@ import { InternalNotesSurface } from "./internal_notes/InternalNotesSurface";
 import { ShellSurface } from "./shell/ShellSurface";
 import { TaskListSurface } from "./task_list/TaskListSurface";
 import { registerTerminalPane } from "@/ui/terminal/register";
+import { registerBrowserPane } from "@/ui/features/browser/register";
 
 registerNativePanePickerContributions();
 registerNativeSettingsContributions();
 registerTerminalPane();
+registerBrowserPane();
 
 // Native panes.
 registerPaneContribution({

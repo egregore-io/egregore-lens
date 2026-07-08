@@ -7,8 +7,14 @@ import {
 
 describe("browser preview tab routing", () => {
   it("routes known artifact paths and URLs to stable content types", () => {
-    expect(contentTypeFor("/repo/README.md")).toBe("markdown");
-    expect(contentTypeFor("/repo/src/App.tsx")).toBe("code");
+    expect(contentTypeFor("/repo/README.md")).toEqual({
+      domain: "files",
+      fileType: "markdown",
+    });
+    expect(contentTypeFor("/repo/src/App.tsx")).toEqual({
+      domain: "files",
+      fileType: "code",
+    });
     expect(contentTypeFor("/repo/public/index.html")).toBe("html");
     expect(contentTypeFor("/repo/report.PDF")).toBe("pdf");
     expect(contentTypeFor("/repo/brief.docx")).toBe("document");
@@ -16,6 +22,7 @@ describe("browser preview tab routing", () => {
     expect(contentTypeFor("/repo/deck.pptx")).toBe("presentation");
     expect(contentTypeFor("https://example.com/app")).toBe("url");
     expect(contentTypeFor("http://localhost:1421")).toBe("live");
+    expect(contentTypeFor("http://[::1]:1421")).toBe("live");
   });
 
   it("builds the persisted tab model from a source", () => {
@@ -25,16 +32,20 @@ describe("browser preview tab routing", () => {
       id: "path:/repo/model.xlsx",
       title: "model.xlsx",
       contentType: "spreadsheet",
-      source: { kind: "path", value: "/repo/model.xlsx" },
+      source: { kind: "path", path: "/repo/model.xlsx" },
       mode: "edit",
       dirty: false,
       capabilities: {
-        source: false,
-        preview: true,
-        edit: true,
-        annotate: false,
-        browse: false,
+        editable: true,
+        annotatable: false,
+        agentDrivable: false,
       },
     });
+  });
+
+  it("rejects file-domain sources when building browser tabs", () => {
+    expect(() => browserTabFromSource("/repo/README.md")).toThrow(
+      "File-domain sources are not browser tabs.",
+    );
   });
 });

@@ -11,7 +11,7 @@ import {
   ContextMenuTrigger,
 } from "@/ui/design/primitives/overlays";
 import type { WorkspaceFileReadResult } from "@/lib/types";
-import { contentTypeFor, type BrowserContentType } from "./browserTabs";
+import { contentTypeFor, type BrowserContentType, type ContentRoute } from "./browserTabs";
 
 const CodeMirrorViewer = lazy(() => import("@/ui/features/editor/CodeMirrorViewer"));
 type FileViewMode = "preview" | "source";
@@ -59,7 +59,7 @@ export function FileViewer({
 }) {
   const [viewMode, setViewMode] = useState<FileViewMode>("preview");
   const contentType = useMemo(() => contentTypeFor(file?.path ?? ""), [file?.path]);
-  const isMarkdown = contentType === "markdown";
+  const isMarkdown = isFilesRoute(contentType) && contentType.fileType === "markdown";
   const activeMode: FileViewMode = file && isMarkdown ? viewMode : "source";
 
   useEffect(() => {
@@ -362,7 +362,12 @@ function LocalhostTracker({ entries }: { entries: LocalhostTrackerEntry[] }) {
   );
 }
 
-function isStubPreviewType(contentType: BrowserContentType): boolean {
+function isFilesRoute(route: ContentRoute): route is Extract<ContentRoute, { domain: "files" }> {
+  return typeof route !== "string";
+}
+
+function isStubPreviewType(contentType: ContentRoute): contentType is BrowserContentType {
+  if (isFilesRoute(contentType)) return false;
   return (
     contentType === "html" ||
     contentType === "pdf" ||

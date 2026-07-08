@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import type { WorkbenchPane } from "@/ui/workbench/protocol";
-import { createWtermGhosttyAdapter } from "./engine/wtermGhosttyAdapter";
-import { connectTerminalEndpoint } from "./provider/terminalProviderRegistry";
+import {
+  acquireTerminalSession,
+  terminalEndpointSessionKey,
+} from "./terminalSessionRegistry";
 import "./terminal.css";
 
 /**
@@ -13,60 +15,27 @@ import "./terminal.css";
 export function TerminalPane({ pane }: { pane: WorkbenchPane }) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const binding = pane.terminalBinding;
+  const endpointKey = binding
+    ? terminalEndpointSessionKey(binding.endpoint)
+    : "missing-terminal-binding";
 
   useEffect(() => {
-    let disposed = false;
-    let cleanup: (() => void) | null = null;
-
-    async function connect() {
-      const binding = pane.terminalBinding;
-      if (!binding) {
-        setError("Terminal pane is missing terminalBinding.");
-        return;
-      }
-      if (!hostRef.current) return;
-
-      try {
-        const connection = await connectTerminalEndpoint(binding.endpoint);
-        if (disposed || !hostRef.current) {
-          await connection.close();
-          return;
-        }
-
-        const engine = await createWtermGhosttyAdapter(hostRef.current, {
-          cols: 80,
-          rows: 24,
-          autoResize: true,
-          writable: Boolean(binding.endpoint.writable),
-          onData: (data) => void connection.write(data),
-          ...(binding.endpoint.resizePty === true
-            ? {
-                onResize: (cols: number, rows: number) =>
-                  void connection.resize(cols, rows),
-              }
-            : {}),
-          onTitle: () => undefined,
-        });
-
-        // The connection delivers already-decoded terminal bytes (the provider owns any
-        // base64/wire decoding); feed them straight into the engine.
-        const unsubscribe = connection.onOutput((data) => engine.write(data));
-        cleanup = () => {
-          unsubscribe();
-          engine.dispose();
-          void connection.close();
-        };
-      } catch (err) {
-        setError(err instanceof Error ? err.message : String(err));
-      }
+    if (!binding) {
+      setError("Terminal pane is missing terminalBinding.");
+      return undefined;
     }
+    if (!hostRef.current) return undefined;
 
-    void connect();
+    setError(null);
+    const session = acquireTerminalSession(binding, hostRef.current);
+    const unsubscribeError = session.onError(setError);
+
     return () => {
-      disposed = true;
-      cleanup?.();
+      unsubscribeError();
+      session.release();
     };
-  }, [pane.terminalBinding]);
+  }, [endpointKey]);
 
   if (error) {
     return (
@@ -78,7 +47,7 @@ export function TerminalPane({ pane }: { pane: WorkbenchPane }) {
 
   return (
     <div className="terminal-pane" data-testid="terminal-pane">
-      <div ref={hostRef} className="terminal-pane-host" />
+      <div ref={hostRef} className="terminal-pane-host-slot" />
     </div>
   );
 }

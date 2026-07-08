@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { render, screen, waitFor } from "@testing-library/react";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { WorkbenchPane } from "@/ui/workbench/protocol";
 import { createWtermGhosttyAdapter } from "./engine/wtermGhosttyAdapter";
@@ -8,6 +8,7 @@ import {
   registerTerminalProvider,
 } from "./provider/terminalProviderRegistry";
 import { TerminalPane } from "./TerminalPane";
+import { clearTerminalSessionsForTest } from "./terminalSessionRegistry";
 
 // Fake engine. The real Ghostty/WASM engine is proven separately in
 // wtermGhosttyAdapter.test.tsx; here we assert the renderer WIRING (provider output ->
@@ -34,6 +35,8 @@ vi.mock("./engine/wtermGhosttyAdapter", () => ({
 
 describe("TerminalPane", () => {
   afterEach(() => {
+    cleanup();
+    clearTerminalSessionsForTest();
     clearTerminalProvidersForTest();
     vi.clearAllMocks();
   });
@@ -77,6 +80,78 @@ describe("TerminalPane", () => {
         "PTY READY",
       );
     });
+  });
+
+  it("keeps the terminal session alive across pane remounts for the same endpoint", async () => {
+    const close = vi.fn();
+    const connect = vi.fn(async () => ({
+      onOutput(listener: (data: string | Uint8Array) => void) {
+        listener("SESSION SCROLLBACK\r\n");
+        return () => undefined;
+      },
+      write: vi.fn(),
+      resize: vi.fn(),
+      close,
+    }));
+    registerTerminalProvider("lens.plugins.nexus.terminal", { connect });
+
+    const first = render(<TerminalPane pane={pane} />);
+    await waitFor(() => {
+      expect(screen.getByTestId("terminal-pane").textContent).toContain(
+        "SESSION SCROLLBACK",
+      );
+    });
+
+    first.unmount();
+    expect(close).not.toHaveBeenCalled();
+
+    render(<TerminalPane pane={pane} />);
+    await waitFor(() => {
+      expect(screen.getByTestId("terminal-pane").textContent).toContain(
+        "SESSION SCROLLBACK",
+      );
+    });
+
+    expect(connect).toHaveBeenCalledTimes(1);
+    expect(close).not.toHaveBeenCalled();
+  });
+
+  it("does not reconnect when the binding object changes but endpoint identity is unchanged", async () => {
+    const connect = vi.fn(async () => ({
+      onOutput(listener: (data: string | Uint8Array) => void) {
+        listener("same endpoint\r\n");
+        return () => undefined;
+      },
+      write: vi.fn(),
+      resize: vi.fn(),
+      close: vi.fn(),
+    }));
+    registerTerminalProvider("lens.plugins.nexus.terminal", { connect });
+
+    const { rerender } = render(<TerminalPane pane={pane} />);
+    await waitFor(() => expect(connect).toHaveBeenCalledTimes(1));
+
+    rerender(
+      <TerminalPane
+        pane={{
+          ...pane,
+          terminalBinding: {
+            endpoint: {
+              ...pane.terminalBinding.endpoint,
+              title: "renamed hugo",
+              metadata: { rebuilt: true },
+            },
+          },
+        }}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("terminal-pane").textContent).toContain(
+        "same endpoint",
+      );
+    });
+    expect(connect).toHaveBeenCalledTimes(1);
   });
 
   it("lets the terminal engine resize to the mounted pane", async () => {
@@ -134,7 +209,7 @@ describe("TerminalPane", () => {
     expect(resize).not.toHaveBeenCalled();
   });
 
-  it("forwards resize only when the endpoint explicitly owns PTY resize", async () => {
+  it("forwards only settled non-zero resize when the endpoint explicitly owns PTY resize", async () => {
     const resize = vi.fn();
     registerTerminalProvider("lens.plugins.nexus.terminal", {
       async connect() {
@@ -168,8 +243,22 @@ describe("TerminalPane", () => {
     });
 
     const options = vi.mocked(createWtermGhosttyAdapter).mock.calls.at(-1)?.[1];
-    options?.onResize?.(120, 36);
-    expect(resize).toHaveBeenCalledWith(120, 36);
+    vi.useFakeTimers();
+    try {
+      options?.onResize?.(0, 0);
+      options?.onResize?.(120, 36);
+      options?.onResize?.(121, 37);
+      expect(resize).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(74);
+      expect(resize).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(1);
+      expect(resize).toHaveBeenCalledTimes(1);
+      expect(resize).toHaveBeenCalledWith(121, 37);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("renders a loud unsupported endpoint when no provider is registered", async () => {

@@ -1007,6 +1007,80 @@ describe("registerManifestPlugins", () => {
     expect(current().layout.state.regions.main.activeSurfaceId).toBe(surface.id);
   });
 
+  it("terminal main view: Back leaves it and Forward restores it (history round-trip)", async () => {
+    const terminalBinding = {
+      endpoint: {
+        providerId: "lens.plugins.testnexus.terminal",
+        endpointId: "agent:hugo",
+        title: "hugo",
+        writable: true,
+      },
+    };
+    const probePlugin: LensPlugin = {
+      activate(ctx) {
+        ctx.surfaces.bind("home", () => <div>home surface</div>);
+        ctx.surfaces.bind("pane", () => <div />);
+        ctx.rail.bind("home-section", () => <div />);
+      },
+    };
+    const raw = structuredClone(NEXUS_LIKE) as Record<string, unknown>;
+    raw.capabilities = ["storage", "kernel:terminal"];
+    registerManifestPlugins({
+      manifests: loadManifests(() => [{ folder: "lens.testnexus", raw }]),
+      entries: entriesWith(probePlugin),
+    });
+    const registered = listRegisteredExtensions().find(
+      (extension) => extension.id === "lens.testnexus",
+    )!;
+    const Render = registered.surfaces.find((surface) => surface.id === "home")!
+      .Render;
+    let probe: NavProbe | null = null;
+    const current = () => {
+      if (!probe) throw new Error("probe not mounted");
+      return probe;
+    };
+    const activeMain = () => {
+      const id = current().layout.state.regions.main.activeSurfaceId;
+      return id ? current().layout.state.surfaces[id] : undefined;
+    };
+
+    render(
+      <PluginNavWrapper onProbe={(next) => { probe = next; }}>
+        <Render {...paneProps()} />
+      </PluginNavWrapper>,
+    );
+    await screen.findByText("home surface");
+
+    // Establish a non-terminal prior MAIN view.
+    current().navigation.to({
+      kind: "extension-surface",
+      extensionId: "lens.testnexus",
+      extensionSurfaceId: "home",
+      params: {},
+    });
+    await waitFor(() => expect(activeMain()?.extensionSurfaceId).toBe("home"));
+
+    // Navigate to the terminal main view.
+    current().navigation.to({
+      kind: "terminal",
+      terminalBinding,
+      title: "hugo terminal",
+    });
+    await waitFor(() => expect(activeMain()?.kind).toBe("terminal"));
+    expect(activeMain()?.terminalBinding).toEqual(terminalBinding);
+
+    // Back leaves the terminal and restores the prior extension surface.
+    expect(current().navigation.canGoBack).toBe(true);
+    current().navigation.back();
+    await waitFor(() => expect(activeMain()?.extensionSurfaceId).toBe("home"));
+    expect(activeMain()?.kind).not.toBe("terminal");
+
+    // Forward restores the terminal main view with the same binding.
+    current().navigation.forward();
+    await waitFor(() => expect(activeMain()?.kind).toBe("terminal"));
+    expect(activeMain()?.terminalBinding).toEqual(terminalBinding);
+  });
+
   it("rejects forced image attachments for default-unavailable plugin chat-plane conversations", async () => {
     const seen: Array<PluginContext["chatPlane"]> = [];
     const probe: LensPlugin = {

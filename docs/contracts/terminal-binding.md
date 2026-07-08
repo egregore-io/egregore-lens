@@ -7,33 +7,25 @@ Origin: Nexus needs a terminal harness viewer, but terminal rendering must be re
 
 ## 0. Decision - what owns this seam
 
-A terminal pane is a normal workbench surface carrying a durable `TerminalPaneBinding`.
-It is not the `shell` scaffold and not a rail. `TerminalPaneBinding` names an opaque
-provider-owned endpoint; core carries, persists, and passes it through but never
-enumerates provider ids or reads endpoint contents.
+A terminal pane is a normal workbench surface carrying a durable
+`TerminalPaneBinding`. It is not the `shell` scaffold and not a rail.
+`TerminalPaneBinding` names an opaque provider-owned endpoint; core carries,
+persists, dedupes, and passes it through but never enumerates provider ids or
+reads endpoint contents.
+
+The first Nexus PTY viewer slice opens the terminal as a normal navigable main
+surface. Later rail or bottom placement must reuse the same pane contract rather
+than inventing a terminal-specific rail or dock.
+
+The terminal engine for C18 is `libghostty-vt` through the Lens
+`TerminalEngineAdapter`. Lens owns the pane, provider registry, endpoint
+lifecycle, local daemon bridge, and rendering host.
 
 It is distinct from C17 `ContextScopeBinding` (execution/read context) and C13
-`ChatPaneBinding` (chat identity). A terminal binding is not chat identity, routing,
-dedupe, tab/nav identity, or context scope.
+`ChatPaneBinding` (chat identity). A terminal binding is not chat identity,
+routing, tab/nav title identity, or context scope.
 
-## 1. Implemented and gated subset (as of a01b8d8)
-
-Built and gated by C18 Tasks 1, 2, and 4 (engine proof, binding protocol, workbench
-carrier). Provider registry, renderer, and the Nexus open-terminal path are NOT built
-(see section 3).
-
-### 1.1 Engine proof (Task 1)
-
-- Ghostty VT loads through a Lens-owned adapter over the `@wterm/ghostty` WASM VT parser
-  and the `@wterm/dom` renderer. `src/ui/terminal/engine/wtermGhosttyAdapter.ts` is the
-  only module that imports `@wterm/*`; consumers use the `TerminalEngineAdapter` interface.
-- Real fixture PTY bytes parse into the VT cell grid (asserted against the engine's parsed
-  cells, not `textContent`).
-- Caveat: the production build emits the Ghostty WASM asset only when the adapter is
-  reachable from an app route. App-route WASM emission/load in Electron/Vite remains a
-  later renderer gate (Task 5 + live smoke); it is NOT proven yet.
-
-### 1.2 Binding shape (Task 2)
+## 1. Binding shape
 
 ```ts
 type TerminalEndpointRef = Readonly<{
@@ -47,54 +39,108 @@ type TerminalEndpointRef = Readonly<{
 type TerminalPaneBinding = Readonly<{ endpoint: TerminalEndpointRef }>;
 ```
 
-- `providerId` is validated for namespace shape (for example
-  `lens.plugins.<plugin>.terminal`). Core never enumerates specific plugin/provider ids.
-- Identity is `providerId + endpointId` only (`terminalEndpointRefEquals`). `title`,
-  `writable`, and `metadata` are descriptive/capability data and are never identity.
-- `writable` is an optional capability flag, so a read-only (output-only) endpoint is
-  representable now — which matches the current Nexus reality (read-only raw PTY output
-  only; no writable attach bridge yet).
+- `providerId` is namespace-shaped, for example
+  `lens.plugins.<plugin>.terminal`.
+- Identity is `providerId + endpointId` only. `title`, `writable`, and
+  `metadata` are descriptive/capability data and are never identity.
+- `writable` is an endpoint capability bit. The pane may render a read-only
+  terminal, but the Nexus provider currently wires writable input/resize through
+  the local daemon attach socket.
 
-### 1.3 Carrier law (Task 4)
+## 2. Carrier law
 
-- `terminalBinding` is carried by `SurfaceOpenInput` (C8 `per-open`), `SurfaceInstance`
-  (C1 persisted optional structural state), and `WorkbenchPane`.
-- Invalid `terminalBinding` fails loud at the materialize and rehydrate carrier doors; it
-  is never silently stripped.
-- `refreshOpenedSurface` assigns `terminalBinding` unconditionally, so a reused surface
-  reopened without a terminal context clears its stale endpoint (no stale terminal).
-- Pass-through copies `terminalBinding` through `surfaceOpenInputFromInstance` and
-  `surfaceToPane`. It must not affect chat routing, workbench dedupe, tab/nav identity, or
-  context scope.
+- `terminalBinding` is carried by `SurfaceOpenInput` (C8 per-open),
+  `SurfaceInstance` (C1 persisted optional structural state), and
+  `WorkbenchPane`.
+- Invalid `terminalBinding` fails loud at materialize and rehydrate. It is never
+  silently stripped.
+- `refreshOpenedSurface` assigns `terminalBinding` unconditionally, so a reused
+  surface reopened without a terminal context clears its stale endpoint.
+- Workbench dedupe compares terminal endpoint identity. Different endpoints are
+  different terminal panes; reopening the same endpoint refocuses the existing
+  pane.
+- Pass-through copies `terminalBinding` through
+  `surfaceOpenInputFromInstance`, `surfaceToPane`, split/float/dock movement,
+  and plugin render props. It must not affect chat routing, context scope,
+  picker provenance, or capability.
 
-## 2. Renderer law (planned, not built)
+## 3. Navigation law
 
-- The terminal renderer receives a resolved endpoint from a provider adapter, not
-  workbench state.
-- It must not read active session, active pane, Nexus active lane, or focused region.
-- Endpoint refs are opaque provider data. Core terminal code must not enumerate
-  Nexus-owned kinds such as `lens.plugins.nexus.*`.
-- It must support output, resize, disconnect, and reconnect. Writable input is a separate
-  capability bit gated on `writable`.
+Opening a terminal in the main region is navigation-driven. Direct
+`layout.openSurface({ kind: "terminal", regionAffinity: "main" })` is forbidden
+because it bypasses the main-view provenance gate.
 
-## 3. Held: provider / renderer / Nexus open-terminal
+C18 therefore adds a terminal `ViewRef`:
 
-Not implemented and explicitly on hold: the terminal provider registry/plane, the terminal
-pane renderer, the Nexus terminal provider/backend, and the Nexus "Open terminal" path.
-These wait for the Nexus gateway to expose a **writable raw PTY attach** endpoint.
+- `viewRefKey` identity is endpoint `providerId + endpointId` only.
+- `deriveViewState` can derive a terminal ref from the active main terminal
+  surface.
+- navigation effects realize terminal refs through the same nav-driven main
+  surface door as other main views.
+- Back/Forward must round-trip terminal refs without changing the endpoint.
 
-`observe_tail` transcript rows and AG-UI text are not terminal bytes and must never be used
-as a fake terminal. Nexus currently exposes only read-only raw PTY output
-(`GET /api/agui/observe?session=<name>&lane=raw`); the writable attach bridge on the
-already-reserved `GET /api/v1/agents/:name/terminal` is the missing piece (a gateway-only
-lift documented in the WS-bridge spec appendix).
+## 4. Engine adapter
 
-## 4. Nexus PTY entry requirements (planned)
+C18 standardizes the terminal pane API, not Ghostty's API. The adapter boundary
+is:
 
-Do not implement the Nexus PTY viewer until:
+- `write(bytes)` feeds PTY output into the VT engine.
+- `onData(bytes)` emits encoded input bytes when the endpoint is writable.
+- `onResize(cols, rows)` emits terminal geometry to the provider.
+- `snapshotText()` is test/debug-only.
+- `dispose()` releases engine/provider resources.
 
-- Nexus agent brief exposes "Open terminal" through the existing declarative actions slot,
-  gated by `runtimeCapabilities(runtime).includes("attach")`.
-- Nexus backend exposes a writable attach stream with connect, stdout/stderr, optional
-  stdin, resize, disconnect/reconnect, and loud unsupported-runtime failures.
-- The terminal renderer dependency is chosen behind a replaceable adapter.
+`src/ui/terminal/engine/wtermGhosttyAdapter.ts` is the only module that imports
+`@wterm/*`. It loads Ghostty WASM through an explicit Vite `?url` asset path so
+dev and packaged Electron resolve the actual `.wasm` bytes instead of an HTML
+SPA fallback.
+
+## 5. Provider law
+
+Terminal providers are plugin-owned and registered through the kernel terminal
+plane:
+
+- Plugins need `kernel:terminal` to receive `ctx.terminal`.
+- Providers register once with a namespace-shaped id.
+- `ctx.terminal.open(...)` creates a normal terminal surface carrying a
+  `TerminalPaneBinding`.
+- Missing providers or unsupported endpoints fail loud in the pane; they never
+  produce a blank terminal.
+
+The Nexus provider uses:
+
+- `kernel:terminal` for provider registration/opening.
+- `events:terminal` for the typed kernel event stream.
+- `terminal_attach`, `terminal_input`, `terminal_resize`, and `terminal_detach`
+  backend verbs.
+- `nexus:terminal` native events are owned by the kernel event bridge, not by
+  plugin code.
+
+## 6. Local daemon bridge
+
+C18 does not depend on the Nexus gateway terminal endpoint. Lens talks to the
+local daemon terminal socket directly through the Lens Python backend:
+
+- The backend reads
+  `~/.nexus/terminal-endpoints/{session}.json`.
+- The manifest must contain a matching `session_id`; missing or mismatched
+  manifests fail loud.
+- The backend dials the Unix domain socket, authenticates with the manifest
+  token, sends `HELLO`, and relays:
+  - daemon `OUTPUT` -> `nexus:terminal` event `{ attachId, seq, kind: "output", chunk }`
+  - daemon `ERROR` -> `kind: "error"`
+  - socket close -> `kind: "exit"`
+  - frontend input/resize -> daemon `INPUT`/`RESIZE`
+- `chunk` is base64 of raw PTY bytes. The Nexus provider decodes it to
+  `Uint8Array`; the renderer never assumes UTF-8 text.
+
+## 7. Nexus entry requirement
+
+Nexus agent brief exposes "Open terminal" through the existing declarative
+Lifecycle storage-row action, gated by
+`runtimeCapabilities(runtime).includes("attach")`. Non-PTY runtimes must not
+show the action.
+
+Selecting the action opens a terminal main pane titled for the selected agent.
+The terminal pane owns its endpoint binding; moving, tabbing, floating, or
+detaching it later must not change the endpoint.

@@ -62,6 +62,7 @@ function fakeCtx(
     if (verb === "thread_metadata") return { metadata: {} };
     if (
       verb === "add_thread_member" ||
+      verb === "remove_thread_member" ||
       verb === "delete_thread" ||
       verb === "set_thread_description" ||
       verb === "rename_thread"
@@ -687,6 +688,54 @@ describe("conversation", () => {
       expect(invoke).toHaveBeenCalledWith("add_thread_member", {
         name: "core-leads",
         member: "liv",
+      }),
+    );
+    await waitFor(() =>
+      expect(
+        invoke.mock.calls.filter(([verb]) => verb === "threads"),
+      ).toHaveLength(2),
+    );
+  });
+
+  it("removes an existing member from the active thread header and refreshes the registry", async () => {
+    const { ctx, bound, invoke } = fakeCtx({
+      responses: {
+        ...CONNECTED,
+        thread_history: { entries: [] },
+        remove_thread_member: { ok: true },
+      },
+      identity: { name: "Earl Tan" },
+    });
+    plugin.activate(ctx);
+    const HeaderRightControls = boundConversationHeader(bound);
+    render(
+      <HeaderRightControls
+        active
+        pane={
+          {
+            active: true,
+            params: { mode: "thread", target: "core-leads" },
+          } as never
+        }
+        updateParams={() => {}}
+      />,
+    );
+
+    await screen.findByRole("button", { name: "Remove member" });
+    fireEvent.click(screen.getByRole("button", { name: "Remove member" }));
+    expect(screen.getByRole("dialog", { name: "Remove members" })).toBeTruthy();
+    expect(screen.queryByLabelText("Channel name")).toBeNull();
+    expect(screen.getByRole("option", { name: "hugo" })).toBeTruthy();
+    expect(screen.queryByRole("option", { name: "atlas" })).toBeNull();
+    fireEvent.click(screen.getByRole("option", { name: "hugo" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Remove members" }),
+    );
+
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("remove_thread_member", {
+        name: "core-leads",
+        member: "hugo",
       }),
     );
     await waitFor(() =>

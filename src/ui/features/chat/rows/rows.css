@@ -30,8 +30,9 @@
   }
 
   .lens-chat-user-bubble {
-    width: fit-content;
-    max-width: min(85%, 42rem);
+    inline-size: fit-content;
+    min-inline-size: min(85%, 26ch);
+    max-inline-size: min(85%, 42rem);
     border-radius: var(--lens-radius-xl);
     background: var(--lens-bg-hover);
     padding: var(--lens-space-2) var(--lens-space-4);

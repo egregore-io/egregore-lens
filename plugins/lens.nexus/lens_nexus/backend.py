@@ -619,6 +619,19 @@ class NexusBackend:
         )
         return NexusOkResult()
 
+    async def remove_thread_member(
+        self, body: NexusThreadMemberArgs, app_handle: "AppHandle"
+    ) -> NexusOkResult:
+        """Remove a member through the live gateway command route.
+        wire: nexus.remove_thread_member ->
+        DELETE /api/v1/threads/:name/members/:member"""
+        await self._delete_json(
+            "/api/v1/threads/"
+            f"{quote(body.name, safe='')}/members/"
+            f"{quote(body.member, safe='')}"
+        )
+        return NexusOkResult()
+
     async def thread_metadata(
         self, body: NexusThreadMetadataArgs, app_handle: "AppHandle"
     ) -> NexusThreadMetadataResult:
@@ -940,6 +953,7 @@ def register(host: BackendHost) -> None:
     host.command(backend.rename_thread)
     host.command(backend.delete_thread)
     host.command(backend.add_thread_member)
+    host.command(backend.remove_thread_member)
     host.command(backend.thread_metadata)
     host.command(backend.set_thread_description)
     host.command(backend.post)

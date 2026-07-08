@@ -1,6 +1,6 @@
 # ContextScopeBinding Contract - standard-contract spec
 
-Status: SPEC IN PROGRESS (2026-07-08)
+Status: ENFORCED (2026-07-08)
 Tracker row: C17 in ./00-index.md
 Origin: sessions are references, not containers that lock the workbench. Surfaces need explicit scope binding that works in any region without reading ambient session state.
 > Hub: [00-index.md](./00-index.md)

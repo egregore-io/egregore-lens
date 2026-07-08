@@ -243,7 +243,7 @@ function UserBubble({
         peerConversationCopy ? "lens-chat-turn-peer-context" : ""
       }`}
     >
-      <div className="lens-chat-user-bubble u-min-w-0">
+      <div className="lens-chat-user-bubble">
         {content ? <div className="lens-chat-user-text">{content}</div> : null}
         {mediaRefs.length > 0 ? <UserMediaGrid mediaRefs={mediaRefs} /> : null}
       </div>

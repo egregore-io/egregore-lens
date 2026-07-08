@@ -124,6 +124,29 @@ def test_add_thread_member_posts_the_member_route(monkeypatch):
     }
 
 
+def test_remove_thread_member_deletes_the_member_route(monkeypatch):
+    backend = _backend(monkeypatch)
+    seen = {}
+
+    def handler(request):
+        seen["method"] = request.method
+        seen["path"] = request.url.raw_path.decode()
+        return httpx.Response(200, json={"ok": True})
+
+    _mock_async_client(monkeypatch, handler)
+    result = _run(
+        backend.remove_thread_member(
+            NexusThreadMemberArgs(name="smoke thread", member="liv"),
+            object(),
+        )
+    )
+    assert result.model_dump()["ok"] is True
+    assert seen == {
+        "method": "DELETE",
+        "path": "/api/v1/threads/smoke%20thread/members/liv",
+    }
+
+
 def test_agent_lifecycle_uses_delete_agent_route(monkeypatch):
     backend = _backend(monkeypatch)
     seen = []
@@ -202,7 +225,7 @@ def test_observe_reader_exposes_stable_tool_and_stream_ids():
     assert row["tool"]["result"] == "ok"
 
 
-def test_observe_reader_drops_live_fragments_when_complete_message_arrives():
+def test_observe_reader_preserves_distinct_rows_when_complete_message_arrives():
     reader = _bare_observe_reader()
 
     fragments = [
@@ -242,10 +265,15 @@ def test_observe_reader_drops_live_fragments_when_complete_message_arrives():
         '"streamEventId":"99","timestamp":1002}'
     )
 
-    assert [row["text"] for row in reader.tail()] == [complete]
+    assert [row["text"] for row in reader.tail()] == [
+        "Yes. The running instance is `main @ 29",
+        "d4f4d`,",
+        "which includes the updated Nexus Python bridge.",
+        complete,
+    ]
 
 
-def test_observe_reader_merges_live_message_fragments_without_final_replay():
+def test_observe_reader_preserves_distinct_live_message_fragments():
     reader = _bare_observe_reader()
 
     fragments = [
@@ -272,8 +300,11 @@ def test_observe_reader_merges_live_message_fragments_without_final_replay():
         )
 
     assert [row["text"] for row in reader.tail()] == [
-        "The fresh dev instance is up on Vite `1464` and CDP `9297`."
-        " I’m doing an ocular check now."
+        "The fresh dev instance is up on V",
+        "ite `",
+        "146",
+        "4` and CDP `9297`.",
+        " I’m doing an ocular check now.",
     ]
 
 
@@ -300,6 +331,87 @@ def test_observe_reader_keeps_separate_complete_messages():
     assert [row["text"] for row in reader.tail()] == [
         "First complete.",
         "Second complete.",
+    ]
+
+
+def test_observe_reader_keeps_similar_complete_messages():
+    reader = _bare_observe_reader()
+
+    for index, text in enumerate(
+        ["I can do that safely.", "I can do that safely now."],
+        start=1,
+    ):
+        message_id = f"m_similar_{index}"
+        reader._consume_line(
+            f'data: {{"type":"TEXT_MESSAGE_START","messageId":"{message_id}",'
+            f'"role":"assistant","streamEventId":"{400 + index}",'
+            '"timestamp":1000}'
+        )
+        reader._consume_line(
+            f'data: {{"type":"TEXT_MESSAGE_CONTENT","messageId":"{message_id}",'
+            f'"delta":{json.dumps(text)},"streamEventId":"{400 + index}",'
+            '"timestamp":1000}'
+        )
+        reader._consume_line(
+            f'data: {{"type":"TEXT_MESSAGE_END","messageId":"{message_id}",'
+            f'"streamEventId":"{400 + index}","timestamp":1000}}'
+        )
+
+    assert [row["text"] for row in reader.tail()] == [
+        "I can do that safely.",
+        "I can do that safely now.",
+    ]
+
+
+def test_observe_reader_keeps_identical_complete_messages_with_distinct_ids():
+    reader = _bare_observe_reader()
+
+    for index in range(1, 3):
+        message_id = f"m_repeat_{index}"
+        reader._consume_line(
+            f'data: {{"type":"TEXT_MESSAGE_START","messageId":"{message_id}",'
+            f'"role":"assistant","streamEventId":"{450 + index}",'
+            '"timestamp":1000}'
+        )
+        reader._consume_line(
+            f'data: {{"type":"TEXT_MESSAGE_CONTENT","messageId":"{message_id}",'
+            '"delta":"Noted.","streamEventId":"'
+            f'{450 + index}","timestamp":1000}}'
+        )
+        reader._consume_line(
+            f'data: {{"type":"TEXT_MESSAGE_END","messageId":"{message_id}",'
+            f'"streamEventId":"{450 + index}","timestamp":1000}}'
+        )
+
+    assert [row["text"] for row in reader.tail()] == ["Noted.", "Noted."]
+
+
+def test_observe_reader_does_not_merge_distinct_agent_messages():
+    reader = _bare_observe_reader()
+
+    for index, text in enumerate(
+        ["This is a real first sentence.", "this is a separate second sentence."],
+        start=1,
+    ):
+        message_id = f"m_distinct_{index}"
+        reader._consume_line(
+            f'data: {{"type":"TEXT_MESSAGE_START","messageId":"{message_id}",'
+            f'"role":"assistant","streamEventId":"{500 + index}",'
+            '"timestamp":1000}'
+        )
+        reader._consume_line(
+            f'data: {{"type":"TEXT_MESSAGE_CONTENT","messageId":"{message_id}",'
+            f'"delta":{json.dumps(text)},"streamEventId":"{500 + index}",'
+            '"timestamp":1000}'
+        )
+        reader._consume_line(
+            f'data: {{"type":"TEXT_MESSAGE_END","messageId":"{message_id}",'
+            f'"streamEventId":"{500 + index}","timestamp":1000}}'
+        )
+
+    assert [row["text"] for row in reader.tail()] == [
+        "This is a real first sentence.",
+        "this is a separate second sentence.",
     ]
 
 

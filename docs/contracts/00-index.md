@@ -42,10 +42,14 @@ Every contract row below is subordinate to this law.
 **Prod-readiness burn-down:** `PROD-READINESS.md` (same dir) — the
 distance-to-all-🟩 view, same maintenance law.
 
+**Shared workbench language:** [workbench-glossary.md](./workbench-glossary.md)
+defines pane, surface, main pane, rails, header, and related terms used by these
+contracts.
+
 **Status legend:**
 🟩 ENFORCED on main (definition + gate/tests live) ·
 🟦 DEFINED (spec ratified; gate pending — the definition is still binding:
-violations are bugs) · 🟠 IN BUILD · 🔴 SPEC IN PROGRESS
+violations are bugs) · 🟠 IN BUILD · 🔴 SPEC IN PROGRESS · ⚪ PLANNED
 
 Reference implementation of the pattern: the **header contract**
 (spec → cross-review → ratify → build → conformance tests + pixel gate).
@@ -99,8 +103,8 @@ Reference implementation of the pattern: the **header contract**
 | C14 | Pane picker contributions | [pane-picker.md](./pane-picker.md) | Iris | Iris | 🟠 IN BUILD | Declares openable pane entries independently from the picker UI; native and plugin panes flow through the same contribution door. |
 | C15 | Settings contributions and left rail | [settings.md](./settings.md) | Iris | Iris | 🟠 IN BUILD | Declares settings pages as registered contributions with navigation in `settings_nav` left rail and content in the main `settings` surface. |
 | C16 | Pane context binding / provenance | [pane-context-binding.md](./pane-context-binding.md) | Iris | Iris | 🟩 ENFORCED | 🟩 ENFORCED — `isPaneContextBinding` durability validator (I11) + `materializePaneContext` law + `assertPaneContextCompatible` fail-loud carrier doors (materialize + rehydrate); C8 per-open policy + C1 rehydration schema classify the field; I12 semantic review in [pane-context-persistence-review.md](./pane-context-persistence-review.md). Generic pane subject/purpose/scope/origin for picker/settings/split/detach/plugin panes; never chat identity, routing, dedupe, or capability. |
-| C17 | ContextScopeBinding / execution context scope | [context-scope-binding.md](./context-scope-binding.md) | Iris | Iris | 🔴 SPEC IN PROGRESS | Explicit fixed/scope context binding for panes and scaffolds. Distinct from C16 `PaneContextBinding`; can resolve scaffold/terminal targets but never chat routing, tab identity, or workbench dedupe. |
-| C18 | TerminalBinding / PTY endpoint | [terminal-binding.md](./terminal-binding.md) | Iris | Linus | 🟠 IN BUILD | Durable opaque terminal endpoint binding. IMPLEMENTED + GATED (Tasks 1/2/4): Ghostty VT engine-adapter proof (real WASM parses PTY bytes into the VT grid; app-route WASM load remains a later renderer gate); `TerminalPaneBinding` / `TerminalEndpointRef` (namespace-shaped opaque `providerId`, identity = `providerId` + `endpointId`, `title`/`writable`/`metadata` descriptive, core never enumerates Nexus providers); C8 per-open + C1 persisted carrier with fail-loud materialize/rehydrate, clear-on-context-free-refresh, and pane pass-through that never affects chat routing, dedupe, tab/nav identity, or context scope. HELD: provider registry, renderer, and Nexus open-terminal wait for the Nexus gateway writable raw PTY attach endpoint; no `observe_tail` / AG-UI text substitute. |
+| C17 | ContextScopeBinding / execution context scope | [context-scope-binding.md](./context-scope-binding.md) | Iris | Iris | 🟩 ENFORCED | 🟩 ENFORCED — opaque fixed/scope context refs, C8 per-open + C1 persisted carrier, five fail-loud compatibility doors (materialize, rehydrate, render, morph, refresh), picker materialization, scaffold/explorer resolution with no ambient session fallback, and split/float/dock/plugin pass-through. Distinct from C16 `PaneContextBinding`; can resolve scaffold/terminal targets but never chat routing, tab identity, navigation identity, or workbench dedupe. |
+| C18 | TerminalBinding / terminal pane endpoint | [terminal-binding.md](./terminal-binding.md) | Iris | Iris | 🟠 IN BUILD | Terminal pane endpoint binding and first Nexus PTY slice are implemented through a local daemon terminal socket: `libghostty-vt` engine adapter, opaque provider endpoint ref, C8/C1 carrier, provider registry, navigable main-pane terminal surface, `events:terminal`, and Nexus "Open terminal" affordance. No gateway dependency; polish and release smoke remain. |
 | C19 | Tabbed surface container | [tabbed-surface.md](./tabbed-surface.md) | Iris | Iris | ⚪ PLANNED | Defines reusable tab containers for right rail, bottom, and future main workbench tabbing. Tabs do not own context or routing. |
 | L1 | Titlebar chip identity | [titlebar-chip.md](./titlebar-chip.md) | beatrice | beatrice | 🟩 DONE | 🟩 ENFORCED — `buildTitlebarContract` + prop-shape gate; pixel-identical (fa68367) |
 | L2 | Navigation door (main-view provenance) | [navigation-door.md](./navigation-door.md) | oscar | percy | 🟩 ENFORCED | 🟩 ENFORCED — branded `NavProvenance` in `/home/user/Projects/egregore-lens/src/ui/workbench/contracts/conformanceGate.ts`; main-region `layout.openSurface` door + bypass/roundtrip tests |
@@ -116,6 +120,7 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 ## Update log
 
+- 2026-07-08 — C17 ENFORCED (Iris lead, Linus architecture gate + Remy implementation gate): `ContextScopeBinding` wired through open-input, persisted surface instances, workbench panes, picker, scaffold/explorer consumers, plugin props, split/float/dock, and explicit morph. Compatibility fails loud at materialize, rehydrate, render, morph, and refresh; context-free reopens clear stale bindings; no ambient/global session fallback.
 - 2026-07-08 — C17/C18/C19 draft rows added (Iris/Earl + Linus/Remy review): `ContextScopeBinding` becomes the execution/read context seam, separate from C16 provenance; terminal endpoints and tabbed surfaces are recorded as planned consumers.
 - 2026-07-07 — C16 ENFORCED (Flora impl, Iris integration + Bianca authority gates, 12 TDD tasks): `PaneContextBinding` wired through the C8 open-input door, C1 persist/rehydrate, materialize + rehydrate fail-loud conflict doors, pass-through (split/float/dock/plugin render-props), and picker/settings requiresContext + deterministic snapshot materialization. I11 validator + I12 review split; no route/dedupe/capability/chat-identity leakage.
 - 2026-07-07 — C16 draft added (Iris/Earl + Dexter/Mona review): panes gain a generic `PaneContextBinding` contract for descriptive provenance/context; `chatBinding` remains chat identity and pane context is non-dedupe by default.

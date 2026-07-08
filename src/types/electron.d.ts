@@ -76,6 +76,22 @@ declare global {
       terminalResize?(attachId: string, cols: number, rows: number): Promise<void>;
       terminalDetach?(attachId: string): Promise<void>;
       terminalClose?(endpointId: string): Promise<void>;
+      browserResolveGuest?(input: {
+        surfaceId: string;
+        binding: {
+          guest: {
+            source:
+              | { kind: "url"; url: string }
+              | { kind: "artifact"; scope: "lens" | "project"; path: string };
+            allowlistScope: string;
+            agentDrivable?: boolean;
+          };
+        };
+      }): Promise<{ identity: string; partition: string }>;
+      browserDisposeGuest?(input: {
+        identity: string;
+        surfaceId: string;
+      }): Promise<void>;
     };
     lensBrowserWebviews?: Record<string, {
       goBack?: () => void;

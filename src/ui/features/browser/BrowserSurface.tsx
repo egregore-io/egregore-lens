@@ -140,6 +140,7 @@ export function BrowserSurface({
           <BrowserTabContent
             activeTabId={activeTab?.id ?? null}
             onTabChange={updateBrowserTab}
+            paneId={pane?.id}
             tabs={tabs}
           />
         ) : (
@@ -283,10 +284,12 @@ function BrowserWebsiteTabs({
 function BrowserTabContent({
   activeTabId,
   onTabChange,
+  paneId,
   tabs,
 }: {
   activeTabId: string | null;
   onTabChange: (previousId: string, tab: BrowserTab) => void;
+  paneId?: string;
   tabs: BrowserTab[];
 }) {
   return (
@@ -296,6 +299,7 @@ function BrowserTabContent({
           active={tab.id === activeTabId}
           key={tab.id}
           onTabChange={onTabChange}
+          paneId={paneId}
           tab={tab}
         />
       ))}
@@ -306,13 +310,43 @@ function BrowserTabContent({
 function BrowserWebView({
   active,
   onTabChange,
+  paneId,
   tab,
 }: {
   active: boolean;
   onTabChange: (previousId: string, tab: BrowserTab) => void;
+  paneId?: string;
   tab: BrowserTab;
 }) {
   const ref = useRef<BrowserWebviewElement | null>(null);
+  const [guestHandle, setGuestHandle] = useState<{
+    identity: string;
+    partition: string;
+  } | null>(null);
+  const surfaceId = `${paneId ?? "browser"}:${tab.id}`;
+
+  useEffect(() => {
+    let cancelled = false;
+    const binding = browserGuestBindingForTab(tab);
+    const resolveGuest = window.lensElectron?.browserResolveGuest;
+    if (!resolveGuest) {
+      setGuestHandle(null);
+      return;
+    }
+    void resolveGuest({ surfaceId, binding }).then((handle) => {
+      if (cancelled) {
+        void window.lensElectron?.browserDisposeGuest?.({
+          identity: handle.identity,
+          surfaceId,
+        });
+        return;
+      }
+      setGuestHandle(handle);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [surfaceId, tab]);
 
   useEffect(() => {
     const webview = ref.current;
@@ -336,18 +370,38 @@ function BrowserWebView({
     };
   }, [onTabChange, tab]);
 
+  useEffect(() => {
+    if (!guestHandle) return;
+    return () => {
+      void window.lensElectron?.browserDisposeGuest?.({
+        identity: guestHandle.identity,
+        surfaceId,
+      });
+    };
+  }, [guestHandle, surfaceId]);
+
   return (
     <webview
       allowpopups={false}
       aria-hidden={!active}
       className="browser-webview"
       data-testid="browser-webview"
-      partition="persist:lens-browser"
+      partition={guestHandle?.partition}
       ref={ref}
       src={tab.source.url}
       tabIndex={active ? 0 : -1}
     />
   );
+}
+
+function browserGuestBindingForTab(tab: BrowserTab) {
+  return {
+    guest: {
+      source: tab.source,
+      allowlistScope: tab.contentType === "live" ? "browser:live" : "browser:url",
+      agentDrivable: tab.capabilities.agentDrivable,
+    },
+  };
 }
 
 function BrowserEmptyState() {

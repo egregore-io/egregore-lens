@@ -77,4 +77,10 @@ contextBridge.exposeInMainWorld("lensElectron", {
   terminalClose(endpointId) {
     return ipcRenderer.invoke("lens:terminal-close", endpointId);
   },
+  browserResolveGuest(input) {
+    return ipcRenderer.invoke("lens:browser-resolve-guest", input || {});
+  },
+  browserDisposeGuest(input) {
+    return ipcRenderer.invoke("lens:browser-dispose-guest", input || {});
+  },
 });

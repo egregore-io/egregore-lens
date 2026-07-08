@@ -17,6 +17,7 @@ const {
   hardenWebviewAttach: (
     webPreferences: Record<string, unknown>,
     params: Record<string, unknown>,
+    options?: { isKnownPartition?: (partition: string) => boolean },
   ) => boolean;
   installBrowserGuestSecurity: (
     win: {
@@ -36,6 +37,7 @@ const {
         setPermissionCheckHandler?: (handler: () => boolean) => void;
       };
     },
+    options?: { isKnownPartition?: (partition: string) => boolean },
   ) => void;
   isAllowedBrowserGuestUrl: (url: string) => boolean;
 };
@@ -49,7 +51,7 @@ describe("Electron browser guest security", () => {
     expect(isAllowedBrowserGuestUrl("")).toBe(false);
   });
 
-  it("pins attached webviews to the hardened browser partition", () => {
+  it("preserves only host-issued browser guest partitions on attached webviews", () => {
     const webPreferences: Record<string, unknown> = {
       preload: "/tmp/preload.js",
       nodeIntegration: true,
@@ -57,10 +59,15 @@ describe("Electron browser guest security", () => {
     };
     const params: Record<string, unknown> = {
       src: "https://example.com/",
+      partition: "persist:lens-browser:host-issued",
     };
 
-    expect(hardenWebviewAttach(webPreferences, params)).toBe(true);
-    expect(params.partition).toBe(BROWSER_GUEST_PARTITION);
+    expect(
+      hardenWebviewAttach(webPreferences, params, {
+        isKnownPartition: (partition) => partition === "persist:lens-browser:host-issued",
+      }),
+    ).toBe(true);
+    expect(params.partition).toBe("persist:lens-browser:host-issued");
     expect("preload" in webPreferences).toBe(false);
     expect(webPreferences.nodeIntegration).toBe(false);
     expect(webPreferences.nodeIntegrationInSubFrames).toBe(false);
@@ -68,6 +75,19 @@ describe("Electron browser guest security", () => {
     expect(webPreferences.sandbox).toBe(true);
     expect(webPreferences.webSecurity).toBe(true);
     expect(webPreferences.allowRunningInsecureContent).toBe(false);
+  });
+
+  it("rejects renderer-chosen browser guest partitions", () => {
+    const params: Record<string, unknown> = {
+      src: "https://example.com/",
+      partition: BROWSER_GUEST_PARTITION,
+    };
+
+    expect(
+      hardenWebviewAttach({}, params, {
+        isKnownPartition: () => false,
+      }),
+    ).toBe(false);
   });
 
   it("rejects unsafe attached webview sources and navigation", () => {
@@ -107,7 +127,9 @@ describe("Electron browser guest security", () => {
       },
     };
 
-    installBrowserGuestSecurity(win, electronSession);
+    installBrowserGuestSecurity(win, electronSession, {
+      isKnownPartition: (partition: string) => partition === "persist:lens-browser:known",
+    });
 
     let requested = true;
     requestHandlers[0]?.({}, "media", (allowed: boolean) => {
@@ -146,7 +168,7 @@ describe("Electron browser guest security", () => {
     handlers.get("will-attach-webview")?.(
       attachEvent,
       {},
-      { src: "file:///tmp/index.html" },
+      { src: "file:///tmp/index.html", partition: "persist:lens-browser:known" },
     );
     expect(attachEvent.preventDefaultCalled).toBe(true);
 

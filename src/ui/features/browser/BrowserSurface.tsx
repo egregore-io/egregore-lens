@@ -26,54 +26,84 @@ export function BrowserSurface({ contract, pane }: Partial<PaneContributionRende
     ? pane.params.activeTabId
     : tabs[0]?.id;
   const activeTab = tabs.find((tab) => tab.id === activeTabId) ?? tabs[0] ?? null;
-  const activeCapability = activeTab?.contentType ?? "pdf";
+  const webTabs = tabs.filter(isWebTab);
+  const itemTabs = tabs.filter((tab) => !isWebTab(tab));
+  const webActive = activeTab ? isWebTab(activeTab) : false;
 
   return (
     <section className="browser-surface">
-      <div className="browser-capability-tabs" role="tablist" aria-label="Browser capabilities">
-        {capabilitiesForTabs(tabs).map((capability) => (
-          <button
-            aria-selected={capability === activeCapability}
-            className="browser-capability-tab"
-            data-active={capability === activeCapability}
-            key={capability}
-            role="tab"
-            type="button"
-          >
-            {capabilityLabel(capability)}
-          </button>
-        ))}
-      </div>
-      <div className="browser-page-tabs" role="tablist" aria-label="Open browser pages">
+      <div className="browser-page-tabs" role="tablist" aria-label="Browser items">
         {tabs.length === 0 ? (
-          <span className="browser-page-tab-empty">No browser tabs</span>
+          <span className="browser-page-tab-empty">No browser items</span>
         ) : (
-          tabs.map((tab) => (
-            <div
-              className="browser-page-tab"
-              data-active={tab.id === activeTab?.id}
-              key={tab.id}
-              role="tab"
-              aria-selected={tab.id === activeTab?.id}
-            >
-              <span>{tab.title}</span>
-              <button
-                aria-label={`Open ${tab.title} in new pane`}
-                className="browser-page-promote"
-                onClick={() => promoteTab(tab, contract)}
-                title={`Open ${tab.title} in new pane`}
-                type="button"
+          <>
+            {webTabs.length > 0 ? (
+              <div
+                aria-selected={webActive}
+                className="browser-page-tab"
+                data-active={webActive}
+                role="tab"
               >
-                <ExternalLink size={13} />
-              </button>
-            </div>
-          ))
+                <span>Web</span>
+              </div>
+            ) : null}
+            {itemTabs.map((tab) => (
+              <BrowserItemTab
+                active={tab.id === activeTab?.id}
+                contract={contract}
+                key={tab.id}
+                tab={tab}
+              />
+            ))}
+          </>
         )}
       </div>
+      {webActive && webTabs.length > 0 ? (
+        <div className="browser-page-tabs" role="tablist" aria-label="Open websites">
+          {webTabs.map((tab) => (
+            <BrowserItemTab
+              active={tab.id === activeTab?.id}
+              contract={contract}
+              key={tab.id}
+              tab={tab}
+            />
+          ))}
+        </div>
+      ) : null}
       <div className="browser-content">
         {activeTab ? <BrowserTabContent tab={activeTab} /> : <BrowserEmptyState />}
       </div>
     </section>
+  );
+}
+
+function BrowserItemTab({
+  active,
+  contract,
+  tab,
+}: {
+  active: boolean;
+  contract?: Partial<PaneContributionRenderProps>["contract"];
+  tab: BrowserTab;
+}) {
+  return (
+    <div
+      className="browser-page-tab"
+      data-active={active}
+      role="tab"
+      aria-selected={active}
+    >
+      <span>{tab.title}</span>
+      <button
+        aria-label={`Open ${tab.title} in new pane`}
+        className="browser-page-promote"
+        onClick={() => promoteTab(tab, contract)}
+        title={`Open ${tab.title} in new pane`}
+        type="button"
+      >
+        <ExternalLink size={13} />
+      </button>
+    </div>
   );
 }
 
@@ -93,7 +123,7 @@ function BrowserEmptyState() {
     <div className="browser-placeholder">
       <FileText size={18} />
       <strong>No browser tab open</strong>
-      <span>Open browser-owned files from Explorer.</span>
+      <span>Open browser-owned artifacts from Explorer.</span>
     </div>
   );
 }
@@ -131,9 +161,8 @@ function isBrowserTab(value: unknown): value is BrowserTab {
   );
 }
 
-function capabilitiesForTabs(tabs: BrowserTab[]): BrowserContentType[] {
-  const values = tabs.map((tab) => tab.contentType);
-  return values.length > 0 ? Array.from(new Set(values)) : ["pdf"];
+function isWebTab(tab: BrowserTab): boolean {
+  return tab.contentType === "url" || tab.contentType === "live";
 }
 
 function capabilityLabel(contentType: BrowserContentType): string {

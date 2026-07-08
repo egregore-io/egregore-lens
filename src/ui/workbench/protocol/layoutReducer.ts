@@ -1029,6 +1029,20 @@ export function convertSurface(
   if (!current) return { state, surfaceId };
   const regionId = current.regionAffinity;
   const region = cloneRegion(state.regions[regionId]);
+  if (isSingletonConvertKind(input.kind)) {
+    const existing = matchingSurface(state.surfaces, region.tree, input);
+    if (existing && existing.id !== surfaceId) {
+      const withoutPicker = closeSurface(state, surfaceId, ids);
+      return {
+        state: refreshOpenedSurface(
+          focusSurface(withoutPicker, existing.id),
+          existing.id,
+          input,
+        ),
+        surfaceId: existing.id,
+      };
+    }
+  }
   const surface = materializeSurface(
     {
       ...input,
@@ -1077,6 +1091,10 @@ export function convertSurface(
       next.activeSurfaceId === surfaceId ? surface.id : next.activeSurfaceId,
   };
   return { state: next, surfaceId: surface.id };
+}
+
+function isSingletonConvertKind(kind: SurfaceKind): boolean {
+  return kind === "files" || kind === "browser";
 }
 
 /**

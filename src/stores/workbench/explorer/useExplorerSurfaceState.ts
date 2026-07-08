@@ -88,9 +88,9 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
   // The browsable tree is a VIEW of the filesystem (decoupled from the model's
   // open set, which is `state.files`/the tabs). file_manager carries NO `tree`
   // field, so source it from the workspace command rooted at the agent's
-  // working dir. Empty root → the workspace command falls back to the default
-  // cwd, so there is always something to browse.
-  const treeRoot = workingDir ?? activeDirectory ?? "";
+  // working dir. Unbound files panes use the user's home path explicitly;
+  // `readWorkspaceTree("")` is backend-dependent.
+  const treeRoot = workingDir ?? activeDirectory ?? resolveUserHomePath();
   const [tree, setTree] = useState<FileTreeNode | null>(null);
   const [treeLoading, setTreeLoading] = useState(true);
   const [treeError, setTreeError] = useState<string | null>(null);
@@ -425,6 +425,14 @@ function numberish(value: unknown): number | null {
     return Number(value);
   }
   return null;
+}
+
+function resolveUserHomePath(): string {
+  const env = globalThis.process?.env ?? {};
+  const home = env.HOME || env.USERPROFILE;
+  if (home) return home;
+  if (env.HOMEDRIVE && env.HOMEPATH) return `${env.HOMEDRIVE}${env.HOMEPATH}`;
+  return "/";
 }
 
 function formatExplorerError(error: unknown): string {

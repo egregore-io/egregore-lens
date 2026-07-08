@@ -7,6 +7,7 @@ import {
   closeSurface,
   createDefaultLayout,
   createIdFactory,
+  convertSurface,
   dockFloatingSurface,
   enforceCompanionSurfaces,
   ensureMainInvariant,
@@ -487,6 +488,104 @@ test("openSurface focuses an existing singleton instead of duplicating", () => {
   const result = openSurface(state, { kind: "files" }, ids);
   assert.equal(Object.keys(result.state.surfaces).length, before, "no new files created");
   assert.equal(result.state.regions.right.activeSurfaceId, result.surfaceId);
+});
+
+test("convertSurface focuses existing Files singleton instead of replacing picker with duplicate", () => {
+  const { state, ids } = mkStateWithRight();
+  const filesId = firstKind(state, "files");
+  const withPicker = openSurface(
+    state,
+    {
+      kind: "picker",
+      title: "New pane",
+      placement: "tab",
+      regionAffinity: "right",
+    },
+    ids,
+  ).state;
+  const pickerId = firstKind(withPicker, "picker");
+  const result = convertSurface(
+    withPicker,
+    pickerId,
+    {
+      kind: "files",
+      title: "Files",
+      placement: "tab",
+      regionAffinity: "right",
+      contextScopeBinding: {
+        mode: "fixed",
+        target: { kind: "egregore.session", id: "session-1" },
+      },
+    },
+    ids,
+  );
+
+  assert.equal(result.surfaceId, filesId);
+  assert.equal(result.state.surfaces[pickerId], undefined, "picker is consumed");
+  assert.equal(
+    logicalKindsInRegion(result.state, "right").filter((kind) => kind === "files").length,
+    1,
+    "files remains singleton",
+  );
+  assert.equal(result.state.regions.right.activeSurfaceId, filesId);
+  assert.deepEqual(result.state.surfaces[filesId].contextScopeBinding, {
+    mode: "fixed",
+    target: { kind: "egregore.session", id: "session-1" },
+  });
+  assert.deepEqual(result.state.surfaces[filesId].associations, [
+    {
+      type: "scaffold",
+      direction: "bidirectional",
+      role: "context",
+      scaffoldKey: "file_manager",
+    },
+  ]);
+});
+
+test("convertSurface focuses existing Browser singleton instead of replacing picker with duplicate", () => {
+  const { state, ids } = mkStateWithRight();
+  const withBrowser = openSurface(
+    state,
+    {
+      kind: "browser",
+      title: "Browser",
+      placement: "tab",
+      regionAffinity: "right",
+    },
+    ids,
+  ).state;
+  const browserId = firstKind(withBrowser, "browser");
+  const withPicker = openSurface(
+    withBrowser,
+    {
+      kind: "picker",
+      title: "New pane",
+      placement: "tab",
+      regionAffinity: "right",
+    },
+    ids,
+  ).state;
+  const pickerId = firstKind(withPicker, "picker");
+  const result = convertSurface(
+    withPicker,
+    pickerId,
+    {
+      kind: "browser",
+      title: "Browser",
+      placement: "tab",
+      regionAffinity: "right",
+    },
+    ids,
+  );
+
+  assert.equal(result.surfaceId, browserId);
+  assert.equal(result.state.surfaces[pickerId], undefined, "picker is consumed");
+  assert.equal(
+    logicalKindsInRegion(result.state, "right").filter((kind) => kind === "browser").length,
+    1,
+    "browser remains singleton",
+  );
+  assert.equal(result.state.regions.right.activeSurfaceId, browserId);
 });
 
 test("default scaffold surfaces mount with associations instead of synthetic bindings", () => {

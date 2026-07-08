@@ -3,12 +3,14 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const {
+  mockEnv,
   mockFileManagerInvoke,
   mockExplorerPort,
   mockReadFile,
   mockReadWorkspaceTree,
   mockScaffoldState,
 } = vi.hoisted(() => ({
+  mockEnv: { HOME: "/home/tester" } as Record<string, string | undefined>,
   mockFileManagerInvoke: vi.fn(),
   mockExplorerPort: {
     useCurrentSessionId: () => "session-1",
@@ -20,8 +22,15 @@ const {
   mockScaffoldState: {
     files: {},
     working_dir: "/repo",
+    active_directory: undefined as string | undefined,
+  } as {
+    files: Record<string, unknown>;
+    working_dir?: string;
+    active_directory?: string;
   },
 }));
+
+vi.stubGlobal("process", { env: mockEnv });
 
 vi.mock("@/ports", () => ({
   useExplorerPort: () => mockExplorerPort,
@@ -52,6 +61,11 @@ describe("useExplorerSurfaceState", () => {
     mockExplorerPort.readWorkspaceTree = mockReadWorkspaceTree;
     mockScaffoldState.files = {};
     mockScaffoldState.working_dir = "/repo";
+    mockScaffoldState.active_directory = undefined;
+    mockEnv.HOME = "/home/tester";
+    mockEnv.USERPROFILE = undefined;
+    mockEnv.HOMEDRIVE = undefined;
+    mockEnv.HOMEPATH = undefined;
     mockReadWorkspaceTree.mockResolvedValue({
       root: { name: "repo", path: "/repo", is_dir: true, children: [] },
     });
@@ -86,5 +100,25 @@ describe("useExplorerSurfaceState", () => {
     expect(mockFileManagerInvoke).not.toHaveBeenCalledWith("read", {
       path: "/repo/src/example.ts",
     });
+  });
+
+  it("reads the tree from the scaffold working directory when bound", async () => {
+    renderHook(() => useExplorerSurfaceState());
+
+    await waitFor(() => {
+      expect(mockReadWorkspaceTree).toHaveBeenCalledWith("/repo");
+    });
+  });
+
+  it("reads the tree from an explicit home path when unbound", async () => {
+    mockScaffoldState.working_dir = undefined;
+    mockScaffoldState.active_directory = undefined;
+
+    renderHook(() => useExplorerSurfaceState());
+
+    await waitFor(() => {
+      expect(mockReadWorkspaceTree).toHaveBeenCalledWith("/home/tester");
+    });
+    expect(mockReadWorkspaceTree).not.toHaveBeenCalledWith("");
   });
 });

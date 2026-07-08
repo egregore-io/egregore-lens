@@ -97,3 +97,95 @@ def test_read_manifest_missing_returns_none(tmp_path):
 def test_manifest_dir_honors_env(monkeypatch, tmp_path):
     monkeypatch.setenv("NEXUS_TERMINAL_MANIFEST_DIR", str(tmp_path))
     assert str(terminal_endpoint_manifest_dir()) == str(tmp_path)
+
+
+# --- Step 3: attach lifecycle against a fake daemon UDS ---------------------
+
+import asyncio  # noqa: E402
+import base64  # noqa: E402
+
+from lens_nexus.terminal import (  # noqa: E402
+    FRAME_INPUT,
+    FRAME_RESIZE,
+    TerminalAttach,
+    read_frame,
+)
+
+
+async def _wait_until(pred, timeout=1.0):
+    loop = asyncio.get_event_loop()
+    deadline = loop.time() + timeout
+    while loop.time() < deadline:
+        if pred():
+            return
+        await asyncio.sleep(0.005)
+    raise AssertionError("condition not met within timeout")
+
+
+def test_attach_handshake_output_exit(tmp_path):
+    async def scenario():
+        sock = str(tmp_path / "t.sock")
+        got = {}
+
+        async def handle(reader, writer):
+            got["auth"] = await read_frame(reader)
+            got["hello"] = await read_frame(reader)
+            writer.write(encode_frame(FRAME_OUTPUT, b"hello "))
+            writer.write(encode_frame(FRAME_OUTPUT, b"world\r\n"))
+            await writer.drain()
+            await asyncio.sleep(0.2)
+
+        server = await asyncio.start_unix_server(handle, path=sock)
+        emitted = []
+        ep = TerminalEndpoint(session_id="s1", path=sock, token="tok")
+        attach = await TerminalAttach.open(ep, emitted.append, attach_id="a1")
+
+        await _wait_until(
+            lambda: len([e for e in emitted if e["kind"] == "output"]) == 2
+        )
+        assert got["auth"] == (FRAME_AUTH, b"tok")
+        assert got["hello"] == (FRAME_HELLO, b"s1")
+        outs = [e for e in emitted if e["kind"] == "output"]
+        assert [base64.b64decode(o["chunk"]) for o in outs] == [b"hello ", b"world\r\n"]
+        assert [o["seq"] for o in outs] == [1, 2]
+        assert all(o["attachId"] == "a1" for o in outs)
+
+        await attach.close()
+        exits = [e for e in emitted if e["kind"] == "exit"]
+        assert len(exits) == 1 and exits[0]["seq"] >= 3
+        server.close()
+        await server.wait_closed()
+
+    asyncio.run(scenario())
+
+
+def test_attach_input_and_resize_reach_daemon(tmp_path):
+    async def scenario():
+        sock = str(tmp_path / "t2.sock")
+        frames = []
+        done = asyncio.Event()
+
+        async def handle(reader, writer):
+            await read_frame(reader)  # auth
+            await read_frame(reader)  # hello
+            frames.append(await read_frame(reader))  # input
+            frames.append(await read_frame(reader))  # resize
+            done.set()
+
+        server = await asyncio.start_unix_server(handle, path=sock)
+        ep = TerminalEndpoint(session_id="s1", path=sock, token="tok")
+        attach = await TerminalAttach.open(ep, lambda e: None, attach_id="a2")
+
+        await attach.write_input(b"echo hi\n")
+        await attach.write_resize(100, 30)
+        await asyncio.wait_for(done.wait(), 1.0)
+
+        assert frames[0] == (FRAME_INPUT, b"echo hi\n")
+        assert frames[1][0] == FRAME_RESIZE
+        assert decode_resize(frames[1][1]) == (100, 30)
+
+        await attach.close()
+        server.close()
+        await server.wait_closed()
+
+    asyncio.run(scenario())

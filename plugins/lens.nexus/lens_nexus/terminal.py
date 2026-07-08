@@ -14,10 +14,13 @@ raw bytes; ``Resize`` payload is ``cols:u16 BE + rows:u16 BE``.
 
 from __future__ import annotations
 
+import asyncio
+import base64
 import json
 import os
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Awaitable, Callable
 
 # Frame kinds — must match terminal_socket.rs.
 FRAME_AUTH = 0x01
@@ -112,3 +115,110 @@ def read_terminal_endpoint_manifest(
         path=sock,
         token=token,
     )
+
+
+async def read_frame(reader: asyncio.StreamReader) -> tuple[int, bytes] | None:
+    """Read one ``[kind:u8][len:u32 BE][payload]`` frame; ``None`` on clean EOF."""
+    try:
+        header = await reader.readexactly(5)
+    except asyncio.IncompleteReadError:
+        return None
+    kind = header[0]
+    length = int.from_bytes(header[1:5], "big")
+    if length > MAX_FRAME_LEN:
+        raise ValueError(f"terminal frame too large: {length}")
+    payload = await reader.readexactly(length) if length else b""
+    return kind, payload
+
+
+# emit is synchronous — it mirrors pytauri/electron ``app_handle.emit(event, payload)``.
+EmitFn = Callable[[dict], None]
+
+
+class TerminalAttach:
+    """One live attach to a daemon terminal socket for a single agent session.
+
+    Dials the UDS, sends ``Auth(token)`` + ``Hello(session_id)``, then runs a
+    background reader that emits ordered ``output``/``error``/``exit`` events
+    (base64 raw PTY bytes). ``write_input``/``write_resize`` push frames back;
+    ``close`` cancels the reader and closes the socket.
+    """
+
+    def __init__(
+        self,
+        attach_id: str,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+        emit: EmitFn,
+    ) -> None:
+        self.attach_id = attach_id
+        self._reader = reader
+        self._writer = writer
+        self._emit = emit
+        self._seq = 0
+        self._task: asyncio.Task | None = None
+
+    @classmethod
+    async def open(
+        cls, endpoint: TerminalEndpoint, emit: EmitFn, attach_id: str
+    ) -> "TerminalAttach":
+        reader, writer = await asyncio.open_unix_connection(endpoint.path)
+        writer.write(encode_auth(endpoint.token))
+        writer.write(encode_hello(endpoint.session_id))
+        await writer.drain()
+        self = cls(attach_id, reader, writer, emit)
+        self._task = asyncio.create_task(self._read_loop())
+        return self
+
+    def _next(self, event: dict) -> None:
+        self._seq += 1
+        self._emit({"attachId": self.attach_id, "seq": self._seq, **event})
+
+    async def _read_loop(self) -> None:
+        try:
+            while True:
+                frame = await read_frame(self._reader)
+                if frame is None:
+                    break
+                kind, payload = frame
+                if kind == FRAME_OUTPUT:
+                    self._next(
+                        {
+                            "kind": "output",
+                            "chunk": base64.b64encode(payload).decode("ascii"),
+                        }
+                    )
+                elif kind == FRAME_ERROR:
+                    self._next(
+                        {
+                            "kind": "error",
+                            "message": payload.decode("utf-8", "replace"),
+                        }
+                    )
+                # other kinds are client->daemon only; ignore inbound.
+        except asyncio.CancelledError:
+            raise
+        except Exception as err:  # noqa: BLE001 — surface loudly, never silent
+            self._next({"kind": "error", "message": str(err)})
+        finally:
+            self._next({"kind": "exit"})
+
+    async def write_input(self, data: bytes) -> None:
+        self._writer.write(encode_input(data))
+        await self._writer.drain()
+
+    async def write_resize(self, cols: int, rows: int) -> None:
+        self._writer.write(encode_resize(cols, rows))
+        await self._writer.drain()
+
+    async def close(self) -> None:
+        if self._task is not None:
+            self._task.cancel()
+            try:
+                await self._task
+            except asyncio.CancelledError:
+                pass
+        try:
+            self._writer.close()
+        except Exception:  # noqa: BLE001
+            pass

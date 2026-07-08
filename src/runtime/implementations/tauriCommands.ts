@@ -133,6 +133,9 @@ export type ChatMediaAttachment = {
   media_kind: "image";
   mime_type?: string | null;
   label?: string | null;
+  original_path?: string | null;
+  copied_path?: string | null;
+  thumb_path?: string | null;
 };
 
 export async function sendMessage(

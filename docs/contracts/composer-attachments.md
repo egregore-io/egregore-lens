@@ -3,6 +3,7 @@
 Status: RATIFIED (liv, 2026-07-04) - authored ellie - countersigned cara
 Tracker row: C11 in /home/user/Projects/egregore-lens/internal/trackers/missing-contracts-hunt.md
 Reference implementation of the pattern: /home/user/Projects/egregore-lens/internal/design/header-contract.md
+
 > **Tracker** · row C11 · stage: **🟦 QUEUED** · spec: ellie · build: ⏸ paused (percy overflow)
 > 🟦 gate queued
 > Hub: [00-index.md](./00-index.md) · Burn-down: [PROD-READINESS.md](./PROD-READINESS.md)
@@ -46,6 +47,15 @@ attachments must declare `addOns.attachments.available === false` with a
 user-facing reason and must defensively reject attachment payloads in
 `core.composer.submit`.
 
+Nexus is the current text-only transport exception that still supports the
+shared attachment core: it declares image support, receives
+`ChatMediaAttachment` through the shared composer, and converts each attachment
+into a note-and-link reference appended to the outgoing text body. This is a
+`shared-hook-custom-submit` shape, not a daemon media schema. The shared
+attachment resolver must keep full files in place when a durable readable path
+exists, copy the full image only when needed, and always store a Lens-controlled
+thumbnail path for message-tile rendering.
+
 ## 1. The derived record
 
 ```ts
@@ -78,6 +88,16 @@ type ComposerSubmitPayload = {
   text: string;
   attachments: readonly ChatMediaAttachment[];
   mode?: SendMode;
+};
+
+type ChatMediaAttachment = {
+  path: string;
+  media_kind: "image";
+  mime_type?: string | null;
+  label?: string | null;
+  original_path?: string | null;
+  copied_path?: string | null;
+  thumb_path?: string | null;
 };
 
 type ComposerSurfaceAttachmentRecord = {
@@ -127,40 +147,49 @@ Rules:
 1. `useImageAttachment` is the only owner of image file accept rules,
    unsupported-format checks, compression, runtime write, preview URL creation,
    preview URL revocation, and outgoing attachment normalization.
-1.a. `ComposerInput` must combine model/runtime capability with
-     `ChatContract.addOns.attachments`. A supported model may still render an
-     unavailable image attachment affordance when the active conversation
-     transport cannot submit attachments.
-2. `ComposerInput` must pass `outgoingAttachments` through every successful
+2. `useImageAttachment` stores attachment paths using copy-on-need policy: a
+   durable original file path remains the outgoing `path` and `original_path`;
+   pasted, temporary, or pathless files are written into the Lens attachment
+   store as `path` and `copied_path`. Every successful attachment records a
+   Lens-controlled `thumb_path`.
+3. `ComposerInput` must combine model/runtime capability with
+   `ChatContract.addOns.attachments`. A supported model may still render an
+   unavailable image attachment affordance when the active conversation
+   transport cannot submit attachments.
+4. `ComposerInput` must pass `outgoingAttachments` through every successful
    submit path. Current evidence: custom submit at
    /home/user/Projects/egregore-lens/src/ui/features/chat/composer/ComposerInput.tsx:182
    and contract submit at
    /home/user/Projects/egregore-lens/src/ui/features/chat/composer/ComposerInput.tsx:201.
-3. `ComposerInput` clears draft text and attachments only after submit
+5. `ComposerInput` clears draft text and attachments only after submit
    resolves. A rejected send keeps both the draft text and the selected
    attachments. Current evidence:
    /home/user/Projects/egregore-lens/src/ui/features/chat/composer/ComposerInput.attachments.test.tsx:257.
-4. Attachment-only messages are legal when the model/runtime can attach
+6. Attachment-only messages are legal when the model/runtime can attach
    images. Current evidence:
    /home/user/Projects/egregore-lens/src/ui/features/chat/composer/ComposerInput.tsx:229.
-5. Mid-turn queueing preserves attachments. The queue records attachment count
+7. Mid-turn queueing preserves attachments. The queue records attachment count
    at /home/user/Projects/egregore-lens/src/stores/session/sessions/runtime/useSessionTurnActions.ts:440,
    stores attachments at
    /home/user/Projects/egregore-lens/src/stores/session/sessions/runtime/useSessionTurnActions.ts:450,
    and drains them at
    /home/user/Projects/egregore-lens/src/stores/session/sessions/runtime/useSessionTurnActions.ts:673.
-6. A custom `onSubmit` supplied to `ComposerInput` must accept the second
+8. A custom `onSubmit` supplied to `ComposerInput` must accept the second
    `attachments?: ChatMediaAttachment[]` argument. Current evidence:
    /home/user/Projects/egregore-lens/src/ui/features/chat/composer/ComposerInput.tsx:76
    and the fixture at
    /home/user/Projects/egregore-lens/src/ui/features/chat/composer/ComposerInput.attachments.test.tsx:361.
-7. A composer-like surface that does not use `ComposerInput`, `Composer`, or
+9. A composer-like surface that does not use `ComposerInput`, `Composer`, or
    `useImageAttachment` must be enumerated as `declared-unavailable` and must
    not render image attachment affordances. Current text-only evidence to audit:
    /home/user/Projects/egregore-lens/src/ui/extensions/chat.tsx:21.
-8. Dropping a selected attachment during submit, queueing, handoff, failure,
+10. Dropping a selected attachment during submit, queueing, handoff, failure,
    or reload is illegal unless the user sees an explicit unsupported-attachment
    error from the same composer.
+11. Nexus custom submitters keep daemon payloads text-only by appending
+   attachment reference lines to the submitted body. The full-file path is the
+   clickable/readable reference; `thumb_path` is display metadata for Lens
+   message tiles.
 
 ## 3. Invariants (testable statements - each becomes a conformance test)
 
@@ -205,6 +234,17 @@ target shape to decide attachment support.
 I13. Gate location: the surface-enumeration test lives beside the chat composer
 tests and rejects new composer-like call sites that are not in the record.
 
+I14. Shared image attachments default to referencing the original durable file
+path, copy the full image only when no durable path exists, and always produce
+a Lens-controlled thumbnail path.
+
+I15. Nexus conversation submit is a shared-hook custom submitter: it declares
+image support, accepts the shared attachment payload, and appends deterministic
+attachment reference lines to the outgoing text.
+
+I16. Nexus message rows that contain attachment reference metadata render the
+stored thumbnail via the Lens thumbnail bridge while preserving the text body.
+
 ## 4. Silent-violation mode this kills
 
 The known footgun is a new composer surface that looks like chat but implements
@@ -218,6 +258,11 @@ core attachment payload.
 The killed bug class is "attachment selected, user presses send, image
 vanishes." The contract requires either the shared attachment path, an
 explicit unavailable declaration with no affordance, or a red conformance test.
+
+The newer Nexus-specific bug class is "attachment selected, user presses send,
+daemon receives text but no usable reference." The contract requires Nexus to
+turn shared attachment payloads into durable body references and to render the
+stored thumbnail back in the thread row.
 
 ## 5. Out of scope
 

@@ -83,7 +83,7 @@ export function useImageAttachment({
       }
       try {
         const compressed = await compressImageForAttachment(file);
-        const path = await writeCompressedImageAttachment(
+        const storage = await resolveImageAttachmentStorage(
           runtime.windows,
           file,
           compressed,
@@ -96,7 +96,7 @@ export function useImageAttachment({
           media_kind: "image",
           mime_type: compressed.mimeType,
           originalBytes: compressed.originalBytes,
-          path,
+          ...storage,
           previewUrl: previewUrlFromBlob(compressed.blob),
         };
         setAttachmentError(null);
@@ -228,7 +228,12 @@ export function stripComposerAttachment(
     label: attachment.label,
     media_kind: "image",
     mime_type: attachment.mime_type,
+    ...(attachment.copied_path ? { copied_path: attachment.copied_path } : {}),
+    ...(attachment.original_path
+      ? { original_path: attachment.original_path }
+      : {}),
     path: attachment.path,
+    ...(attachment.thumb_path ? { thumb_path: attachment.thumb_path } : {}),
   };
 }
 
@@ -259,9 +264,13 @@ function firstDataTransferImageFile(
   return firstImageFile(data?.files) ?? firstImageItemFile(data?.items);
 }
 
-function firstImageFile(files: FileList | File[] | null | undefined): File | null {
+function firstImageFile(
+  files: FileList | File[] | null | undefined,
+): File | null {
   if (!files) return null;
-  return Array.from(files).find((file) => file.type.startsWith("image/")) ?? null;
+  return (
+    Array.from(files).find((file) => file.type.startsWith("image/")) ?? null
+  );
 }
 
 function firstImageItemFile(
@@ -292,7 +301,9 @@ export function unsupportedImageFormatMessage(file: File): string | null {
   return null;
 }
 
-export function revokeAttachmentPreview(attachment: ComposerImageAttachment): void {
+export function revokeAttachmentPreview(
+  attachment: ComposerImageAttachment,
+): void {
   const url = attachment.previewUrl;
   if (!url?.startsWith("blob:")) return;
   try {
@@ -302,22 +313,44 @@ export function revokeAttachmentPreview(attachment: ComposerImageAttachment): vo
   }
 }
 
-async function writeCompressedImageAttachment(
+type ResolvedImageAttachmentStorage = {
+  path: string;
+  original_path?: string;
+  copied_path?: string;
+  thumb_path?: string;
+};
+
+async function resolveImageAttachmentStorage(
   windows: LensWindowsRuntime,
   originalFile: File,
   compressed: Awaited<ReturnType<typeof compressImageForAttachment>>,
-): Promise<string> {
+): Promise<ResolvedImageAttachmentStorage> {
+  const originalPath = windows.getPathForFile(originalFile);
+  let thumbPath: string | null = null;
   if (windows.writeImageAttachment) {
-    const path = await windows.writeImageAttachment({
-      bytes: await compressed.blob.arrayBuffer(),
-      mimeType: compressed.mimeType,
-      name: compressed.name,
-    });
-    if (path) return path;
+    thumbPath =
+      (await windows.writeImageAttachment({
+        bytes: await compressed.blob.arrayBuffer(),
+        mimeType: compressed.mimeType,
+        name: compressed.name,
+      })) ?? null;
   }
-  if (!compressed.compressed) {
-    const originalPath = windows.getPathForFile(originalFile);
-    if (originalPath) return originalPath;
+  if (originalPath) {
+    if (!thumbPath) {
+      throw new Error("Could not store attachment thumbnail.");
+    }
+    return {
+      original_path: originalPath,
+      path: originalPath,
+      thumb_path: thumbPath,
+    };
+  }
+  if (thumbPath) {
+    return {
+      copied_path: thumbPath,
+      path: thumbPath,
+      thumb_path: thumbPath,
+    };
   }
   throw new Error("Could not resolve local file path.");
 }

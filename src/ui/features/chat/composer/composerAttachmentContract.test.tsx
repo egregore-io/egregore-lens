@@ -100,7 +100,7 @@ describe("composer attachment contract", () => {
     );
   });
 
-  it("makes the nexus declared-unavailable submitter reject attachments instead of dropping them", async () => {
+  it("makes the nexus custom submitter convert attachments into text references", async () => {
     const onSubmit = vi.fn();
     const contract = buildNexusChatContract({
       chatPlane: createChatPlaneContract(),
@@ -114,20 +114,28 @@ describe("composer attachment contract", () => {
       onSubmit,
     });
 
-    await expect(
-      contract.core.composer.submit({
-        text: "ship this",
-        attachments: [
-          {
-            label: "wire.png",
-            media_kind: "image",
-            mime_type: "image/png",
-            path: "/tmp/wire.png",
-          },
-        ],
-      }),
-    ).rejects.toThrow("Nexus conversations do not support image attachments yet.");
-    expect(onSubmit).not.toHaveBeenCalled();
+    await contract.core.composer.submit({
+      text: "ship this",
+      attachments: [
+        {
+          label: "wire.png",
+          media_kind: "image",
+          mime_type: "image/png",
+          path: "/tmp/wire.png",
+          thumb_path: "/tmp/wire-thumb.jpg",
+        },
+      ],
+    });
+
+    expect(onSubmit).toHaveBeenCalledWith(
+      [
+        "ship this",
+        "",
+        "Attachments:",
+        "- wire.png: /tmp/wire.png",
+        "  thumbnail: /tmp/wire-thumb.jpg",
+      ].join("\n"),
+    );
   });
 
   it("exposes typed surface attachment capability through the chat contract", () => {
@@ -144,8 +152,8 @@ describe("composer attachment contract", () => {
     });
 
     expect(contract.addOns.attachments).toEqual({
-      available: false,
-      reason: "Nexus conversations do not support image attachments yet.",
+      available: true,
+      kinds: ["image"],
     });
   });
 });
@@ -171,7 +179,7 @@ function discoverComposerSurfaceFiles(): string[] {
     readFileSync(
       path.join(REPO_ROOT, "plugins/lens.nexus/ui/chatContract.ts"),
       "utf8",
-    ).includes("NEXUS_ATTACHMENTS_UNAVAILABLE")
+    ).includes("formatNexusAttachmentBody")
   ) {
     discovered.add("plugins/lens.nexus/ui/chatContract.ts");
   }

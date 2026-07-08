@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { BrowserSurface, browserPaneContribution } from "./BrowserSurface";
 
 describe("BrowserSurface", () => {
@@ -14,100 +14,7 @@ describe("BrowserSurface", () => {
     });
   });
 
-  it("renders one main tab per document item without document subtabs", () => {
-    render(
-      <BrowserSurface
-        pane={{
-          id: "browser",
-          kind: "tool-detail",
-          slot: "right",
-          chrome: "inspector",
-          title: "Browser",
-          componentId: "browser",
-          active: true,
-          params: {
-            tabs: [
-              {
-                id: "path:/repo/report.pdf",
-                title: "report.pdf",
-                contentType: "pdf",
-                source: { kind: "path", path: "/repo/report.pdf" },
-                mode: "preview",
-                dirty: false,
-                capabilities: {
-                  editable: false,
-                  annotatable: true,
-                  agentDrivable: false,
-                },
-              },
-            ],
-          },
-        }}
-      />,
-    );
-
-    expect(screen.getByRole("tablist", { name: "Browser items" })).toBeTruthy();
-    expect(screen.queryByRole("tablist", { name: "Browser capabilities" })).toBeNull();
-    expect(screen.queryByRole("tablist", { name: "Open browser pages" })).toBeNull();
-    expect(screen.queryByRole("tablist", { name: "Open websites" })).toBeNull();
-    expect(screen.getByRole("tab", { name: /report\.pdf/i })).toBeTruthy();
-    expect(screen.queryByRole("tab", { name: "PDF" })).toBeNull();
-  });
-
-  it("renders subtabs only for the web main tab", () => {
-    render(
-      <BrowserSurface
-        pane={{
-          id: "browser",
-          kind: "tool-detail",
-          slot: "right",
-          chrome: "inspector",
-          title: "Browser",
-          componentId: "browser",
-          active: true,
-          params: {
-            activeTabId: "url:https://example.com",
-            tabs: [
-              {
-                id: "url:https://example.com",
-                title: "example.com",
-                contentType: "url",
-                source: { kind: "url", url: "https://example.com" },
-                mode: "preview",
-                dirty: false,
-                capabilities: {
-                  editable: false,
-                  annotatable: false,
-                  agentDrivable: true,
-                },
-              },
-              {
-                id: "path:/repo/report.pdf",
-                title: "report.pdf",
-                contentType: "pdf",
-                source: { kind: "path", path: "/repo/report.pdf" },
-                mode: "preview",
-                dirty: false,
-                capabilities: {
-                  editable: false,
-                  annotatable: true,
-                  agentDrivable: false,
-                },
-              },
-            ],
-          },
-        }}
-      />,
-    );
-
-    expect(screen.getByRole("tablist", { name: "Browser items" })).toBeTruthy();
-    expect(screen.getByRole("tab", { name: "Web" })).toBeTruthy();
-    expect(screen.getByRole("tab", { name: /report\.pdf/i })).toBeTruthy();
-    expect(screen.getByRole("tablist", { name: "Open websites" })).toBeTruthy();
-    expect(screen.getByRole("tab", { name: /example\.com/i })).toBeTruthy();
-  });
-
-  it("points empty browser surfaces to explorer opens", () => {
+  it("starts as a web shell with a URL bar", () => {
     render(
       <BrowserSurface
         pane={{
@@ -123,11 +30,74 @@ describe("BrowserSurface", () => {
       />,
     );
 
-    expect(screen.getByText("No browser tab open")).toBeTruthy();
-    expect(screen.getByText("Open browser-owned artifacts from Explorer.")).toBeTruthy();
+    expect(screen.getByRole("textbox", { name: "Web URL" })).toBeTruthy();
+    expect(screen.getByText("No website open")).toBeTruthy();
+    expect(screen.getByText("Enter a URL to open a Web tab.")).toBeTruthy();
   });
 
-  it("renders a keyboard reachable open-in-new-pane affordance for every page tab", () => {
+  it("opens typed URLs as Web subtabs", () => {
+    render(
+      <BrowserSurface
+        pane={{
+          id: "browser",
+          kind: "tool-detail",
+          slot: "right",
+          chrome: "inspector",
+          title: "Browser",
+          componentId: "browser",
+          active: true,
+          params: {},
+        }}
+      />,
+    );
+
+    const urlInput = screen.getByRole("textbox", { name: "Web URL" });
+    fireEvent.change(urlInput, { target: { value: "example.com" } });
+    fireEvent.submit(urlInput.closest("form")!);
+
+    expect(screen.getByRole("tablist", { name: "Browser items" })).toBeTruthy();
+    expect(screen.getByRole("tab", { name: "Web" })).toBeTruthy();
+    expect(screen.getByRole("tablist", { name: "Open websites" })).toBeTruthy();
+    expect(screen.getByRole("tab", { name: /example\.com/i })).toBeTruthy();
+  });
+
+  it("ignores path-backed tab params", () => {
+    render(
+      <BrowserSurface
+        pane={{
+          id: "browser",
+          kind: "tool-detail",
+          slot: "right",
+          chrome: "inspector",
+          title: "Browser",
+          componentId: "browser",
+          active: true,
+          params: {
+            tabs: [
+              {
+                id: "path:/repo/report.pdf",
+                title: "report.pdf",
+                contentType: "pdf",
+                source: { kind: "path", path: "/repo/report.pdf" },
+                mode: "preview",
+                dirty: false,
+                capabilities: {
+                  editable: false,
+                  annotatable: true,
+                  agentDrivable: false,
+                },
+              },
+            ],
+          },
+        }}
+      />,
+    );
+
+    expect(screen.queryByText("report.pdf")).toBeNull();
+    expect(screen.getByText("No website open")).toBeTruthy();
+  });
+
+  it("renders a keyboard reachable open-in-new-pane affordance for URL tabs", () => {
     const openSurface = vi.fn();
     render(
       <BrowserSurface
@@ -150,16 +120,16 @@ describe("BrowserSurface", () => {
           params: {
             tabs: [
               {
-                id: "path:/repo/report.pdf",
-                title: "report.pdf",
-                contentType: "pdf",
-                source: { kind: "path", path: "/repo/report.pdf" },
+                id: "url:https://example.com",
+                title: "example.com",
+                contentType: "url",
+                source: { kind: "url", url: "https://example.com" },
                 mode: "preview",
                 dirty: false,
                 capabilities: {
                   editable: false,
-                  annotatable: true,
-                  agentDrivable: false,
+                  annotatable: false,
+                  agentDrivable: true,
                 },
               },
             ],
@@ -168,65 +138,30 @@ describe("BrowserSurface", () => {
       />,
     );
 
-    screen.getByRole("button", { name: "Open report.pdf in new pane" }).click();
+    screen.getByRole("button", { name: "Open example.com in new pane" }).click();
     expect(openSurface).toHaveBeenCalledWith({
       kind: "browser",
-      title: "report.pdf",
+      title: "example.com",
       placement: "split",
       regionAffinity: "right",
       params: {
         tabs: [
           {
-            id: "path:/repo/report.pdf",
-            title: "report.pdf",
-            contentType: "pdf",
-            source: { kind: "path", path: "/repo/report.pdf" },
+            id: "url:https://example.com",
+            title: "example.com",
+            contentType: "url",
+            source: { kind: "url", url: "https://example.com" },
             mode: "preview",
             dirty: false,
             capabilities: {
               editable: false,
-              annotatable: true,
-              agentDrivable: false,
+              annotatable: false,
+              agentDrivable: true,
             },
           },
         ],
-        activeTabId: "path:/repo/report.pdf",
+        activeTabId: "url:https://example.com",
       },
     });
-  });
-
-  it("routes pdf tabs to the pdf viewer", () => {
-    render(
-      <BrowserSurface
-        pane={{
-          id: "browser",
-          kind: "tool-detail",
-          slot: "right",
-          chrome: "inspector",
-          title: "Browser",
-          componentId: "browser",
-          active: true,
-          params: {
-            tabs: [
-              {
-                id: "path:/repo/report.pdf",
-                title: "report.pdf",
-                contentType: "pdf",
-                source: { kind: "path", path: "/repo/report.pdf" },
-                mode: "preview",
-                dirty: false,
-                capabilities: {
-                  editable: false,
-                  annotatable: true,
-                  agentDrivable: false,
-                },
-              },
-            ],
-          },
-        }}
-      />,
-    );
-
-    expect(screen.getByText("pdf.js viewer")).toBeTruthy();
   });
 });

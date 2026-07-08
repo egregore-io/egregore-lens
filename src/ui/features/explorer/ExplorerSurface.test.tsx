@@ -101,7 +101,7 @@ describe("ExplorerSurface browser-owned opens", () => {
     });
   });
 
-  it("registers the project root before routing pdf tree clicks into the native browser surface", async () => {
+  it("registers the project root before opening pdf tree clicks in Files", async () => {
     render(
       <ExplorerSurface
         contract={{
@@ -121,35 +121,16 @@ describe("ExplorerSurface browser-owned opens", () => {
     fireEvent.click(screen.getByRole("button", { name: "Show tree" }));
     fireEvent.click(screen.getByRole("button", { name: "smoke-test.pdf" }));
 
-    await waitFor(() => expect(openSurface).toHaveBeenCalled());
+    await waitFor(() => expect(openFile).toHaveBeenCalled());
     expect(registerArtifactRoot).toHaveBeenCalledWith("project", "/repo");
     expect(registerArtifactRoot.mock.invocationCallOrder[0]).toBeLessThan(
-      openSurface.mock.invocationCallOrder[0],
+      openFile.mock.invocationCallOrder[0],
     );
-    expect(openFile).not.toHaveBeenCalled();
-    expect(openSurface).toHaveBeenCalledWith({
-      kind: "browser",
-      title: "smoke-test.pdf",
-      placement: "tab",
-      regionAffinity: "right",
-      params: {
-        activeTabId: "path:/repo/docs/smoke-test.pdf",
-        tabs: [
-          {
-            id: "path:/repo/docs/smoke-test.pdf",
-            title: "smoke-test.pdf",
-            contentType: "pdf",
-            source: { kind: "path", path: "/repo/docs/smoke-test.pdf" },
-            mode: "preview",
-            dirty: false,
-            capabilities: {
-              editable: false,
-              annotatable: true,
-              agentDrivable: false,
-            },
-          },
-        ],
-      },
+    expect(openFile).toHaveBeenCalledWith({
+      name: "smoke-test.pdf",
+      path: "/repo/docs/smoke-test.pdf",
+      is_dir: false,
     });
+    expect(openSurface).not.toHaveBeenCalled();
   });
 });

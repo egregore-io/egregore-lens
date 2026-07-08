@@ -18,10 +18,10 @@ import {
 } from "@/runtime/transports/electronArtifactServer";
 import { FileTreePane } from "./FileTreePane";
 import { FileViewer } from "./FileViewer";
-import { browserTabFromSource, contentTypeFor } from "./browserTabs";
+import { contentTypeFor } from "./browserTabs";
 import "./ExplorerSurface.css";
 import type { FileTreeNode } from "@/lib/types";
-import type { PaneContributionRenderProps, SurfaceOpenInput } from "@/ui/workbench/protocol";
+import type { PaneContributionRenderProps } from "@/ui/workbench/protocol";
 
 const TREE_MIN_WIDTH_PX = 180;
 const TREE_DEFAULT_WIDTH_PX = 220;
@@ -54,27 +54,27 @@ export function ExplorerSurface({
   const [localhostEntries, setLocalhostEntries] = useState<LocalhostTrackerEntry[]>([]);
   const bodyRef = useRef<HTMLDivElement>(null);
   const openTreeFile = (node: FileTreeNode) => {
-    const route = contentTypeFor(node.path);
-    if (
-      typeof route === "string" &&
-      contract?.capabilities.layout.available === true
-    ) {
-      const tab = browserTabFromSource(node.path);
-      void openBrowserTabWithProjectRoot({
-        projectRoot: projectArtifactRootFor(node.path, {
-          contractRoot:
-            contract.capabilities.workspace?.available === true
-              ? contract.capabilities.workspace.rootPath
-              : null,
-          treeRoot: explorer.tree?.path,
-        }),
-        tab,
-        openSurface: contract.capabilities.layout.openSurface,
-      });
-      return;
-    }
-    explorer.openFile(node);
+    void openFileWithProjectRoot({
+      path: node.path,
+      openFile: () => explorer.openFile(node),
+      projectRoot: projectRootForPath(node.path),
+    });
   };
+  const openPath = (path: string) => {
+    void openFileWithProjectRoot({
+      path,
+      openFile: () => explorer.selectOpenFile(path),
+      projectRoot: projectRootForPath(path),
+    });
+  };
+  const projectRootForPath = (path: string) =>
+    projectArtifactRootFor(path, {
+      contractRoot:
+        contract?.capabilities.workspace?.available === true
+          ? contract.capabilities.workspace.rootPath
+          : null,
+      treeRoot: explorer.tree?.path,
+    });
 
   useEffect(() => {
     let cancelled = false;
@@ -153,34 +153,31 @@ export function ExplorerSurface({
           onToggleTree={() => setTreeOpen((open) => !open)}
           onSelectFile={explorer.selectOpenFile}
           onCloseFile={explorer.closeOpenFile}
+          onOpenPath={openPath}
         />
       </div>
     </section>
   );
 }
 
-async function openBrowserTabWithProjectRoot({
-  openSurface,
+async function openFileWithProjectRoot({
+  openFile,
+  path,
   projectRoot,
-  tab,
 }: {
-  openSurface: (input: SurfaceOpenInput) => string;
+  path: string;
+  openFile: () => void | Promise<void>;
   projectRoot: string | null;
-  tab: ReturnType<typeof browserTabFromSource>;
 }) {
-  if (projectRoot) {
+  if (projectRoot && shouldRegisterArtifactRoot(path)) {
     await registerArtifactRoot("project", projectRoot);
   }
-  openSurface({
-    kind: "browser",
-    title: tab.title,
-    placement: "tab",
-    regionAffinity: "right",
-    params: {
-      tabs: [tab],
-      activeTabId: tab.id,
-    },
-  });
+  await openFile();
+}
+
+function shouldRegisterArtifactRoot(path: string): boolean {
+  const route = contentTypeFor(path);
+  return typeof route !== "string" && route.fileType === "pdf";
 }
 
 function projectArtifactRootFor(

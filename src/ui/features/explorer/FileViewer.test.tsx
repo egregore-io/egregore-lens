@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { vi, describe, it, expect, afterEach } from "vitest";
-import { render, screen, cleanup } from "@testing-library/react";
+import { fireEvent, render, screen, cleanup } from "@testing-library/react";
 import { FileViewer } from "./FileViewer";
 
 const baseProps = {
@@ -31,7 +31,7 @@ describe("FileViewer skeleton", () => {
     expect(screen.getByText("No file open")).toBeTruthy();
   });
 
-  it("renders routed stub tabs for net-new preview types", () => {
+  it("renders pdf files with the Files pdf.js viewer", () => {
     render(
       <FileViewer
         {...baseProps}
@@ -49,8 +49,46 @@ describe("FileViewer skeleton", () => {
       />,
     );
 
-    expect(screen.getByText("PDF preview")).toBeTruthy();
-    expect(screen.getByText("pdf.js viewer pending")).toBeTruthy();
+    expect(screen.getByText("pdf.js viewer")).toBeTruthy();
+    expect(screen.getByLabelText("report.pdf first page")).toBeTruthy();
+  });
+
+  it("gives html files the same preview and source modes as markdown", () => {
+    render(
+      <FileViewer
+        {...baseProps}
+        file={{
+          path: "/repo/index.html",
+          contents: "<h1>Hello</h1>",
+          lines: 1,
+          tokens: 3,
+          size_bytes: 14,
+          truncated: false,
+          binary: false,
+        }}
+        openFiles={[]}
+        activePath="/repo/index.html"
+      />,
+    );
+
+    expect(screen.getByTitle("index.html HTML preview")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Switch to source view" }));
+    expect(screen.getByLabelText("Loading editor...")).toBeTruthy();
+  });
+
+  it("opens absolute paths from the path bar and keeps invalid paths inline", () => {
+    const onOpenPath = vi.fn();
+    render(<FileViewer {...baseProps} onOpenPath={onOpenPath} />);
+
+    const pathInput = screen.getByRole("textbox", { name: "File path" });
+    fireEvent.change(pathInput, { target: { value: "relative.md" } });
+    fireEvent.submit(pathInput.closest("form")!);
+    expect(screen.getByText("Enter an absolute path.")).toBeTruthy();
+    expect(onOpenPath).not.toHaveBeenCalled();
+
+    fireEvent.change(pathInput, { target: { value: "/repo/report.pdf" } });
+    fireEvent.submit(pathInput.closest("form")!);
+    expect(onOpenPath).toHaveBeenCalledWith("/repo/report.pdf");
   });
 
   it("lists tracked localhost processes when provided", () => {

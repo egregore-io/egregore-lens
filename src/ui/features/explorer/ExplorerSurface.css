@@ -202,12 +202,35 @@
 }
 
 .file-preview {
-  grid-template-rows: auto auto minmax(0, 1fr) auto;
+  grid-template-rows: auto auto auto minmax(0, 1fr) auto;
   place-items: stretch;
   height: 100%;
   gap: 0;
   padding: 0;
   background: var(--lens-bg-primary);
+}
+
+.file-path-bar {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: var(--lens-space-2);
+  border-bottom: var(--lens-border-width) solid var(--lens-border-default);
+  background: var(--lens-bg-primary);
+  padding: var(--lens-space-2);
+}
+
+.file-path-bar .lens-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-family: var(--lens-font-code);
+  font-size: var(--lens-text-xs);
+}
+
+.file-path-error {
+  flex: 0 0 auto;
+  color: var(--lens-danger, var(--lens-text-muted));
+  font-size: var(--lens-text-xs);
 }
 
 .file-preview-body {
@@ -237,6 +260,8 @@
 .file-preview-main > .code-editor-viewer,
 .file-preview-main > .code-editor-loading,
 .file-preview-main > .markdown-file-preview,
+.file-preview-main > .html-file-preview,
+.file-preview-main > .file-pdf-viewer,
 .file-preview-main > .routed-preview-stub {
   width: 100%;
   height: 100%;
@@ -497,7 +522,9 @@
 
 .code-editor-viewer,
 .code-editor-loading,
-.markdown-file-preview {
+.markdown-file-preview,
+.html-file-preview,
+.file-pdf-viewer {
   min-width: 0;
   min-height: 0;
   overflow: hidden;
@@ -512,6 +539,59 @@
   place-items: center;
   color: var(--lens-text-muted);
   font-size: var(--lens-text-sm);
+}
+
+.html-file-preview {
+  width: 100%;
+  height: 100%;
+}
+
+.file-pdf-viewer {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+}
+
+.file-pdf-toolbar {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--lens-space-2);
+  border-bottom: var(--lens-border-width) solid var(--lens-border-subtle);
+  padding: var(--lens-space-2) var(--lens-space-3);
+  color: var(--lens-text-muted);
+  font-size: var(--lens-text-xs);
+}
+
+.file-pdf-toolbar strong {
+  color: var(--lens-text-secondary);
+}
+
+.file-pdf-stage {
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  padding: var(--lens-space-3);
+}
+
+.file-pdf-page {
+  display: grid;
+  min-height: 320px;
+  place-content: center;
+  gap: var(--lens-space-2);
+  border: var(--lens-border-width) solid var(--lens-border-subtle);
+  border-radius: var(--lens-radius-sm);
+  background: var(--lens-bg-secondary);
+  color: var(--lens-text-muted);
+  text-align: center;
+}
+
+.file-pdf-page small {
+  max-width: 32ch;
+  overflow: hidden;
+  color: var(--lens-text-faint);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .code-editor-viewer .cm-editor {

@@ -3,7 +3,7 @@ import { Code2, Eye, FileText, Search, X } from "lucide-react";
 import StreamdownMarkdown from "@/ui/features/chat/rendering/StreamdownMarkdown";
 import { katexMathPlugin } from "@/ui/features/chat/rendering/katexMathPlugin";
 import { EmptyState, LoadingPlaceholder } from "@/ui/design/patterns";
-import { Button, IconButton, Skeleton } from "@/ui/design/primitives";
+import { Button, IconButton, Input, Skeleton } from "@/ui/design/primitives";
 import {
   ContextMenu,
   ContextMenuContent,
@@ -11,7 +11,8 @@ import {
   ContextMenuTrigger,
 } from "@/ui/design/primitives/overlays";
 import type { WorkspaceFileReadResult } from "@/lib/types";
-import { contentTypeFor, type BrowserContentType, type ContentRoute } from "./browserTabs";
+import { contentTypeFor, type ContentRoute, type FileDomainType } from "./browserTabs";
+import { PdfFileViewer } from "./PdfFileViewer";
 
 const CodeMirrorViewer = lazy(() => import("@/ui/features/editor/CodeMirrorViewer"));
 type FileViewMode = "preview" | "source";
@@ -34,6 +35,7 @@ export function FileViewer({
   onToggleTree,
   onSelectFile,
   onCloseFile,
+  onOpenPath,
   syncedPaths,
   readingPaths,
   localhostEntries = [],
@@ -51,20 +53,42 @@ export function FileViewer({
   onToggleTree: () => void;
   onSelectFile: (path: string) => void;
   onCloseFile: (path: string) => void;
+  onOpenPath?: (path: string) => void;
   syncedPaths?: Set<string>;
   readingPaths?: Set<string>;
   localhostEntries?: LocalhostTrackerEntry[];
   onSyncFile?: (path: string) => Promise<void>;
   onRemoveFromContext?: (path: string) => Promise<void>;
 }) {
-  const [viewMode, setViewMode] = useState<FileViewMode>("preview");
+  const [viewModesByPath, setViewModesByPath] = useState<Record<string, FileViewMode>>({});
+  const [pathDraft, setPathDraft] = useState(activePath ?? "");
+  const [pathError, setPathError] = useState<string | null>(null);
   const contentType = useMemo(() => contentTypeFor(file?.path ?? ""), [file?.path]);
-  const isMarkdown = isFilesRoute(contentType) && contentType.fileType === "markdown";
-  const activeMode: FileViewMode = file && isMarkdown ? viewMode : "source";
+  const fileType = isFilesRoute(contentType) ? contentType.fileType : "code";
+  const hasPreviewMode = fileType === "markdown" || fileType === "html";
+  const activeMode: FileViewMode =
+    file && hasPreviewMode ? viewModesByPath[file.path] ?? "preview" : "source";
 
   useEffect(() => {
-    setViewMode("preview");
-  }, [file?.path]);
+    setPathDraft(activePath ?? file?.path ?? "");
+    setPathError(null);
+  }, [activePath, file?.path]);
+
+  const setActiveViewMode = (mode: FileViewMode) => {
+    if (!file) return;
+    setViewModesByPath((current) => ({ ...current, [file.path]: mode }));
+  };
+
+  const submitPath = (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const nextPath = pathDraft.trim();
+    if (!isAbsolutePath(nextPath)) {
+      setPathError("Enter an absolute path.");
+      return;
+    }
+    setPathError(null);
+    onOpenPath?.(nextPath);
+  };
 
   let mainContent: ReactNode;
   let header: ReactNode = <FilePreviewHeader />;
@@ -84,16 +108,35 @@ export function FileViewer({
     header = (
       <FilePreviewHeader
         file={file}
-        isMarkdown={isMarkdown}
+        canPreview={hasPreviewMode}
         viewMode={activeMode}
-        onViewModeChange={setViewMode}
+        onViewModeChange={setActiveViewMode}
       />
     );
     mainContent =
-      isStubPreviewType(contentType) ? (
-        <RoutedPreviewStub contentType={contentType} />
+      fileType === "pdf" ? (
+        <PdfFileViewer file={file} />
+      ) : isStubPreviewType(fileType) ? (
+        <RoutedPreviewStub fileType={fileType} />
       ) : activeMode === "preview" ? (
-          <MarkdownFilePreview contents={file.contents} />
+          hasPreviewMode ? (
+            fileType === "html" ? (
+              <HtmlFilePreview contents={file.contents} path={file.path} />
+            ) : (
+              <MarkdownFilePreview contents={file.contents} />
+            )
+          ) : (
+            <Suspense
+              fallback={
+                <LoadingPlaceholder
+                  className="code-editor-loading"
+                  label="Loading editor..."
+                />
+              }
+            >
+              <CodeMirrorViewer contents={file.contents} path={file.path} />
+            </Suspense>
+          )
         ) : (
           <Suspense
             fallback={
@@ -117,6 +160,16 @@ export function FileViewer({
 
   return (
     <div className="file-viewer file-preview">
+      <form className="file-path-bar" onSubmit={submitPath}>
+        <Input
+          aria-label="File path"
+          value={pathDraft}
+          onChange={(event) => setPathDraft(event.target.value)}
+          placeholder="/absolute/path/to/file"
+        />
+        <Button type="submit" variant="ghost">Open</Button>
+        {pathError ? <span className="file-path-error">{pathError}</span> : null}
+      </form>
       <OpenFileTabs
         files={openFiles}
         activePath={activePath}
@@ -146,12 +199,12 @@ export function FileViewer({
 
 function FilePreviewHeader({
   file,
-  isMarkdown = false,
+  canPreview = false,
   viewMode = "source",
   onViewModeChange,
 }: {
   file?: WorkspaceFileReadResult | null;
-  isMarkdown?: boolean;
+  canPreview?: boolean;
   viewMode?: FileViewMode;
   onViewModeChange?: (mode: FileViewMode) => void;
 }) {
@@ -167,7 +220,7 @@ function FilePreviewHeader({
         )}
       </div>
       <div className="file-preview-actions">
-        {isMarkdown && onViewModeChange ? (
+        {canPreview && onViewModeChange ? (
           <IconButton
             aria-label={
               viewMode === "preview" ? "Switch to source view" : "Switch to preview"
@@ -333,8 +386,19 @@ function MarkdownFilePreview({ contents }: { contents: string }) {
   );
 }
 
-function RoutedPreviewStub({ contentType }: { contentType: BrowserContentType }) {
-  const copy = stubCopy(contentType);
+function HtmlFilePreview({ contents, path }: { contents: string; path: string }) {
+  return (
+    <iframe
+      className="html-file-preview"
+      sandbox=""
+      srcDoc={contents}
+      title={`${fileName(path)} HTML preview`}
+    />
+  );
+}
+
+function RoutedPreviewStub({ fileType }: { fileType: FileDomainType }) {
+  const copy = stubCopy(fileType);
   return (
     <div className="routed-preview-stub">
       <strong>{copy.title}</strong>
@@ -366,38 +430,32 @@ function isFilesRoute(route: ContentRoute): route is Extract<ContentRoute, { dom
   return typeof route !== "string";
 }
 
-function isStubPreviewType(contentType: ContentRoute): contentType is BrowserContentType {
-  if (isFilesRoute(contentType)) return false;
+function isStubPreviewType(fileType: FileDomainType): boolean {
   return (
-    contentType === "html" ||
-    contentType === "pdf" ||
-    contentType === "document" ||
-    contentType === "spreadsheet" ||
-    contentType === "presentation" ||
-    contentType === "url" ||
-    contentType === "live"
+    fileType === "document" ||
+    fileType === "spreadsheet" ||
+    fileType === "presentation" ||
+    fileType === "image"
   );
 }
 
-function stubCopy(contentType: BrowserContentType): { title: string; body: string } {
-  switch (contentType) {
-    case "html":
-      return { title: "HTML preview", body: "scoped localhost preview pending" };
-    case "pdf":
-      return { title: "PDF preview", body: "pdf.js viewer pending" };
+function stubCopy(fileType: FileDomainType): { title: string; body: string } {
+  switch (fileType) {
     case "document":
       return { title: "Document preview", body: "Univer Docs / officecli viewer pending" };
     case "spreadsheet":
       return { title: "Spreadsheet preview", body: "Univer Sheets editor pending" };
     case "presentation":
       return { title: "Presentation preview", body: "Univer Slides / officecli viewer pending" };
-    case "url":
-      return { title: "URL preview", body: "browser primitive pending" };
-    case "live":
-      return { title: "Live preview", body: "localhost browser primitive pending" };
+    case "image":
+      return { title: "Image preview", body: "image viewer pending" };
     default:
       return { title: "Preview", body: "preview pending" };
   }
+}
+
+function isAbsolutePath(path: string): boolean {
+  return path.startsWith("/") || /^[A-Za-z]:[\\/]/.test(path);
 }
 
 function fileName(path: string): string {

@@ -1,13 +1,15 @@
 export type BrowserContentType =
+  | "url"
+  | "live";
+export type FileDomainType =
+  | "code"
+  | "markdown"
   | "html"
   | "pdf"
   | "document"
   | "spreadsheet"
   | "presentation"
-  | "image"
-  | "url"
-  | "live";
-export type FileDomainType = "code" | "markdown";
+  | "image";
 export type ContentRoute =
   | BrowserContentType
   | Readonly<{ domain: "files"; fileType: FileDomainType }>;
@@ -15,8 +17,7 @@ export type ContentRoute =
 export type BrowserTabMode = "preview" | "source" | "edit";
 
 export type BrowserTabSource =
-  | Readonly<{ kind: "path"; path: string }>
-  | Readonly<{ kind: "url"; url: string }>;
+  Readonly<{ kind: "url"; url: string }>;
 
 export type BrowserTabCapabilities = Readonly<{
   editable: boolean;
@@ -63,24 +64,32 @@ export function contentTypeFor(pathOrUrl: string, mimeType?: string): ContentRou
   const mime = mimeType?.toLowerCase() ?? "";
   if (mime) {
     if (mime.includes("markdown")) return { domain: "files", fileType: "markdown" };
-    if (mime.includes("html")) return "html";
-    if (mime.includes("pdf")) return "pdf";
-    if (mime.startsWith("image/")) return "image";
-    if (mime.includes("spreadsheet") || mime.includes("excel")) return "spreadsheet";
-    if (mime.includes("presentation") || mime.includes("powerpoint")) return "presentation";
-    if (mime.includes("wordprocessingml") || mime.includes("msword")) return "document";
+    if (mime.includes("html")) return { domain: "files", fileType: "html" };
+    if (mime.includes("pdf")) return { domain: "files", fileType: "pdf" };
+    if (mime.startsWith("image/")) return { domain: "files", fileType: "image" };
+    if (mime.includes("spreadsheet") || mime.includes("excel")) {
+      return { domain: "files", fileType: "spreadsheet" };
+    }
+    if (mime.includes("presentation") || mime.includes("powerpoint")) {
+      return { domain: "files", fileType: "presentation" };
+    }
+    if (mime.includes("wordprocessingml") || mime.includes("msword")) {
+      return { domain: "files", fileType: "document" };
+    }
   }
 
   const extension = fileExtension(pathOrUrl).toLowerCase();
   if (extension === "md" || extension === "markdown" || extension === "mdx") {
     return { domain: "files", fileType: "markdown" };
   }
-  if (extension === "html" || extension === "htm") return "html";
-  if (extension === "pdf") return "pdf";
-  if (extension === "docx" || extension === "doc") return "document";
-  if (extension === "xlsx" || extension === "xls") return "spreadsheet";
-  if (extension === "pptx" || extension === "ppt") return "presentation";
-  if (["apng", "avif", "gif", "jpeg", "jpg", "png", "webp"].includes(extension)) return "image";
+  if (extension === "html" || extension === "htm") return { domain: "files", fileType: "html" };
+  if (extension === "pdf") return { domain: "files", fileType: "pdf" };
+  if (extension === "docx" || extension === "doc") return { domain: "files", fileType: "document" };
+  if (extension === "xlsx" || extension === "xls") return { domain: "files", fileType: "spreadsheet" };
+  if (extension === "pptx" || extension === "ppt") return { domain: "files", fileType: "presentation" };
+  if (["apng", "avif", "gif", "jpeg", "jpg", "png", "webp"].includes(extension)) {
+    return { domain: "files", fileType: "image" };
+  }
   return { domain: "files", fileType: CODE_EXTENSIONS.has(extension) ? "code" : "code" };
 }
 
@@ -88,18 +97,18 @@ export function browserTabFromSource(
   pathOrUrl: string,
   options: { mimeType?: string; dirty?: boolean } = {},
 ): BrowserTab {
-  const sourceKind = isHttpUrl(pathOrUrl) ? "url" : "path";
+  if (!isHttpUrl(pathOrUrl)) {
+    throw new Error("Path sources are Files tabs.");
+  }
   const contentType = contentTypeFor(pathOrUrl, options.mimeType);
   if (typeof contentType !== "string") {
-    throw new Error("File-domain sources are not browser tabs.");
+    throw new Error("Path sources are Files tabs.");
   }
   return {
-    id: `${sourceKind}:${pathOrUrl}`,
+    id: `url:${pathOrUrl}`,
     title: titleForSource(pathOrUrl),
     contentType,
-    source: sourceKind === "url"
-      ? { kind: "url", url: pathOrUrl }
-      : { kind: "path", path: pathOrUrl },
+    source: { kind: "url", url: pathOrUrl },
     mode: defaultModeFor(contentType),
     dirty: options.dirty ?? false,
     capabilities: capabilitiesFor(contentType),
@@ -108,26 +117,13 @@ export function browserTabFromSource(
 
 export function capabilitiesFor(contentType: BrowserContentType): BrowserTabCapabilities {
   switch (contentType) {
-    case "html":
-      return { editable: true, annotatable: false, agentDrivable: false };
-    case "pdf":
-      return { editable: false, annotatable: true, agentDrivable: false };
-    case "document":
-    case "spreadsheet":
-    case "presentation":
-      return { editable: true, annotatable: false, agentDrivable: false };
     case "url":
     case "live":
       return { editable: false, annotatable: false, agentDrivable: true };
-    case "image":
-      return { editable: false, annotatable: false, agentDrivable: false };
   }
 }
 
-function defaultModeFor(contentType: BrowserContentType): BrowserTabMode {
-  if (contentType === "spreadsheet" || contentType === "document" || contentType === "presentation") {
-    return "edit";
-  }
+function defaultModeFor(_contentType: BrowserContentType): BrowserTabMode {
   return "preview";
 }
 

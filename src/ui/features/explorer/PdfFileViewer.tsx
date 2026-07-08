@@ -2,29 +2,22 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import * as pdfjs from "pdfjs-dist/legacy/build/pdf.mjs";
 import pdfWorkerUrl from "pdfjs-dist/legacy/build/pdf.worker.mjs?url";
 import { artifactUrlForPath } from "@/runtime/transports/electronArtifactServer";
-import type { BrowserTab } from "@/ui/features/explorer/browserTabs";
+import type { WorkspaceFileReadResult } from "@/lib/types";
 
 pdfjs.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
-export function PdfViewer({ tab }: { tab: BrowserTab }) {
+export function PdfFileViewer({ file }: { file: WorkspaceFileReadResult }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [status, setStatus] = useState("Preparing PDF");
-  const sourceLabel = useMemo(() => {
-    if (tab.source.kind === "path") return tab.source.path;
-    return tab.source.url;
-  }, [tab.source]);
+  const title = useMemo(() => fileName(file.path), [file.path]);
 
   useEffect(() => {
     let cancelled = false;
     const canvas = canvasRef.current;
     if (!canvas) return;
 
-    void resolvePdfUrl(tab)
+    void artifactUrlForPath("project", file.path)
       .then(async (url) => {
-        if (!url) {
-          setStatus("Register an artifact root to render this PDF");
-          return;
-        }
         setStatus("Loading PDF");
         const loadingTask = pdfjs.getDocument({ url });
         const pdf = await loadingTask.promise;
@@ -49,29 +42,24 @@ export function PdfViewer({ tab }: { tab: BrowserTab }) {
     return () => {
       cancelled = true;
     };
-  }, [tab]);
+  }, [file.path]);
 
   return (
-    <section className="browser-pdf-viewer" aria-label={`${tab.title} PDF viewer`}>
-      <div className="browser-pdf-toolbar">
+    <section className="file-pdf-viewer" aria-label={`${title} PDF viewer`}>
+      <div className="file-pdf-toolbar">
         <strong>pdf.js viewer</strong>
         <span>{status}</span>
       </div>
-      <div className="browser-pdf-stage">
-        <div className="browser-pdf-page" role="document">
-          <canvas ref={canvasRef} aria-label={`${tab.title} first page`} />
-          <small>{sourceLabel}</small>
+      <div className="file-pdf-stage">
+        <div className="file-pdf-page" role="document">
+          <canvas ref={canvasRef} aria-label={`${title} first page`} />
+          <small>{file.path}</small>
         </div>
       </div>
     </section>
   );
 }
 
-async function resolvePdfUrl(tab: BrowserTab): Promise<string | null> {
-  if (tab.source.kind === "url") return tab.source.url;
-  try {
-    return await artifactUrlForPath("project", tab.source.path);
-  } catch {
-    return null;
-  }
+function fileName(path: string): string {
+  return path.split(/[\\/]/).pop() || path;
 }

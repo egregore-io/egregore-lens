@@ -1,10 +1,33 @@
 .browser-surface {
   display: grid;
-  grid-template-rows: auto auto minmax(0, 1fr);
+  grid-template-rows: auto auto auto minmax(0, 1fr);
   min-width: 0;
   min-height: 0;
   height: 100%;
   background: var(--lens-bg-primary);
+}
+
+.browser-url-bar {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: var(--lens-space-2);
+  border-bottom: var(--lens-border-width) solid var(--lens-border-default);
+  background: var(--lens-bg-primary);
+  padding: var(--lens-space-2);
+}
+
+.browser-url-bar .lens-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-family: var(--lens-font-code);
+  font-size: var(--lens-text-xs);
+}
+
+.browser-url-error {
+  flex: 0 0 auto;
+  color: var(--lens-danger, var(--lens-text-muted));
+  font-size: var(--lens-text-xs);
 }
 
 .browser-capability-tabs,
@@ -39,6 +62,8 @@
 .browser-page-tab {
   max-width: 160px;
   padding: 1px 1px 1px var(--lens-space-2);
+  min-height: 28px;
+  box-shadow: none;
 }
 
 .browser-capability-tab[data-active="true"],
@@ -61,15 +86,16 @@
 }
 
 .browser-page-promote {
-  display: inline-grid;
-  width: 22px;
-  height: 22px;
+  width: 22px !important;
+  height: 22px !important;
+  min-width: 22px !important;
+  min-height: 22px !important;
   flex: 0 0 auto;
-  place-items: center;
-  border: 0;
-  border-radius: var(--lens-radius-xs);
-  background: transparent;
+  border: 0 !important;
+  border-radius: var(--lens-radius-xs) !important;
+  background: transparent !important;
   color: var(--lens-text-muted);
+  box-shadow: none !important;
 }
 
 .browser-page-promote:hover,
@@ -84,8 +110,7 @@
   min-height: 0;
 }
 
-.browser-placeholder,
-.browser-pdf-viewer {
+.browser-placeholder {
   display: grid;
   min-width: 0;
   min-height: 0;
@@ -100,51 +125,4 @@
 
 .browser-placeholder strong {
   color: var(--lens-text-primary);
-}
-
-.browser-pdf-viewer {
-  grid-template-rows: auto minmax(0, 1fr);
-}
-
-.browser-pdf-toolbar {
-  display: flex;
-  min-width: 0;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--lens-space-2);
-  border-bottom: var(--lens-border-width) solid var(--lens-border-subtle);
-  padding: var(--lens-space-2) var(--lens-space-3);
-  color: var(--lens-text-muted);
-  font-size: var(--lens-text-xs);
-}
-
-.browser-pdf-toolbar strong {
-  color: var(--lens-text-secondary);
-}
-
-.browser-pdf-stage {
-  min-width: 0;
-  min-height: 0;
-  overflow: auto;
-  padding: var(--lens-space-3);
-}
-
-.browser-pdf-page {
-  display: grid;
-  min-height: 320px;
-  place-content: center;
-  gap: var(--lens-space-2);
-  border: var(--lens-border-width) solid var(--lens-border-subtle);
-  border-radius: var(--lens-radius-sm);
-  background: var(--lens-bg-secondary);
-  color: var(--lens-text-muted);
-  text-align: center;
-}
-
-.browser-pdf-page small {
-  max-width: 32ch;
-  overflow: hidden;
-  color: var(--lens-text-faint);
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }

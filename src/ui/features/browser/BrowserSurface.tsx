@@ -1,7 +1,8 @@
-import { CopyPlus, ExternalLink, FileText } from "lucide-react";
+import { ExternalLink, FileText, Globe } from "lucide-react";
+import { useMemo, useState, type FormEvent } from "react";
+import { Button, IconButton, Input } from "@/ui/design/primitives";
 import type { PaneContribution, PaneContributionRenderProps } from "@/ui/workbench/protocol";
-import type { BrowserContentType, BrowserTab } from "@/ui/features/explorer/browserTabs";
-import { PdfViewer } from "./PdfViewer";
+import { browserTabFromSource, type BrowserContentType, type BrowserTab } from "@/ui/features/explorer/browserTabs";
 import "./browser.css";
 
 const EMPTY_TABS: BrowserTab[] = [];
@@ -21,46 +22,61 @@ export const browserPaneContribution: PaneContribution = {
 };
 
 export function BrowserSurface({ contract, pane }: Partial<PaneContributionRenderProps>) {
-  const tabs = browserTabsFromPane(pane?.params);
+  const paneTabs = browserTabsFromPane(pane?.params);
+  const [localTabs, setLocalTabs] = useState<BrowserTab[]>([]);
+  const [activeLocalTabId, setActiveLocalTabId] = useState<string | null>(null);
+  const [urlDraft, setUrlDraft] = useState("");
+  const [urlError, setUrlError] = useState<string | null>(null);
+  const tabs = useMemo(() => mergeTabs(paneTabs, localTabs), [paneTabs, localTabs]);
   const activeTabId = typeof pane?.params?.activeTabId === "string"
     ? pane.params.activeTabId
-    : tabs[0]?.id;
+    : activeLocalTabId ?? tabs[0]?.id;
   const activeTab = tabs.find((tab) => tab.id === activeTabId) ?? tabs[0] ?? null;
-  const webTabs = tabs.filter(isWebTab);
-  const itemTabs = tabs.filter((tab) => !isWebTab(tab));
-  const webActive = activeTab ? isWebTab(activeTab) : false;
+  const submitUrl = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const normalized = normalizeUrl(urlDraft);
+    if (!normalized) {
+      setUrlError("Enter a valid URL.");
+      return;
+    }
+    const tab = browserTabFromSource(normalized);
+    setLocalTabs((current) =>
+      current.some((existing) => existing.id === tab.id) ? current : [...current, tab],
+    );
+    setActiveLocalTabId(tab.id);
+    setUrlDraft(normalized);
+    setUrlError(null);
+  };
 
   return (
     <section className="browser-surface">
+      <form className="browser-url-bar" onSubmit={submitUrl}>
+        <Input
+          aria-label="Web URL"
+          value={urlDraft}
+          onChange={(event) => setUrlDraft(event.target.value)}
+          placeholder="https://example.com"
+        />
+        <Button type="submit" variant="ghost">Open URL</Button>
+        {urlError ? <span className="browser-url-error">{urlError}</span> : null}
+      </form>
       <div className="browser-page-tabs" role="tablist" aria-label="Browser items">
         {tabs.length === 0 ? (
-          <span className="browser-page-tab-empty">No browser items</span>
+          <span className="browser-page-tab-empty">No websites</span>
         ) : (
-          <>
-            {webTabs.length > 0 ? (
-              <div
-                aria-selected={webActive}
-                className="browser-page-tab"
-                data-active={webActive}
-                role="tab"
-              >
-                <span>Web</span>
-              </div>
-            ) : null}
-            {itemTabs.map((tab) => (
-              <BrowserItemTab
-                active={tab.id === activeTab?.id}
-                contract={contract}
-                key={tab.id}
-                tab={tab}
-              />
-            ))}
-          </>
+          <div
+            aria-selected="true"
+            className="lens-button browser-page-tab"
+            data-active="true"
+            role="tab"
+          >
+            <span>Web</span>
+          </div>
         )}
       </div>
-      {webActive && webTabs.length > 0 ? (
+      {tabs.length > 0 ? (
         <div className="browser-page-tabs" role="tablist" aria-label="Open websites">
-          {webTabs.map((tab) => (
+          {tabs.map((tab) => (
             <BrowserItemTab
               active={tab.id === activeTab?.id}
               contract={contract}
@@ -88,30 +104,30 @@ function BrowserItemTab({
 }) {
   return (
     <div
-      className="browser-page-tab"
+      className="lens-button browser-page-tab"
       data-active={active}
       role="tab"
       aria-selected={active}
     >
       <span>{tab.title}</span>
-      <button
+      <IconButton
         aria-label={`Open ${tab.title} in new pane`}
         className="browser-page-promote"
         onClick={() => promoteTab(tab, contract)}
         title={`Open ${tab.title} in new pane`}
         type="button"
+        variant="ghost"
       >
         <ExternalLink size={13} />
-      </button>
+      </IconButton>
     </div>
   );
 }
 
 function BrowserTabContent({ tab }: { tab: BrowserTab }) {
-  if (tab.contentType === "pdf") return <PdfViewer tab={tab} />;
   return (
     <div className="browser-placeholder">
-      <CopyPlus size={18} />
+      <Globe size={18} />
       <strong>{capabilityLabel(tab.contentType)} preview</strong>
       <span>{tab.title}</span>
     </div>
@@ -122,8 +138,8 @@ function BrowserEmptyState() {
   return (
     <div className="browser-placeholder">
       <FileText size={18} />
-      <strong>No browser tab open</strong>
-      <span>Open browser-owned artifacts from Explorer.</span>
+      <strong>No website open</strong>
+      <span>Enter a URL to open a Web tab.</span>
     </div>
   );
 }
@@ -150,35 +166,40 @@ function browserTabsFromPane(params: Record<string, unknown> | undefined): Brows
 function isBrowserTab(value: unknown): value is BrowserTab {
   if (!value || typeof value !== "object") return false;
   const tab = value as Partial<BrowserTab>;
+  const source = tab.source;
   return (
     typeof tab.id === "string" &&
     typeof tab.title === "string" &&
-    typeof tab.contentType === "string" &&
-    Boolean(tab.source) &&
+    (tab.contentType === "url" || tab.contentType === "live") &&
+    source?.kind === "url" &&
     typeof tab.mode === "string" &&
     typeof tab.dirty === "boolean" &&
     Boolean(tab.capabilities)
   );
 }
 
-function isWebTab(tab: BrowserTab): boolean {
-  return tab.contentType === "url" || tab.contentType === "live";
+function mergeTabs(first: BrowserTab[], second: BrowserTab[]): BrowserTab[] {
+  const byId = new Map<string, BrowserTab>();
+  for (const tab of first) byId.set(tab.id, tab);
+  for (const tab of second) byId.set(tab.id, tab);
+  return [...byId.values()];
+}
+
+function normalizeUrl(value: string): string | null {
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  const candidate = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+  try {
+    const url = new URL(candidate);
+    if (url.protocol !== "http:" && url.protocol !== "https:") return null;
+    return url.href;
+  } catch {
+    return null;
+  }
 }
 
 function capabilityLabel(contentType: BrowserContentType): string {
   switch (contentType) {
-    case "html":
-      return "HTML";
-    case "pdf":
-      return "PDF";
-    case "document":
-      return "Docs";
-    case "spreadsheet":
-      return "Sheets";
-    case "presentation":
-      return "Slides";
-    case "image":
-      return "Image";
     case "url":
       return "URL";
     case "live":

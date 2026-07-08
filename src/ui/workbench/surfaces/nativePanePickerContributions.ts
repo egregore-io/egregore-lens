@@ -24,7 +24,7 @@ export function registerNativePanePickerContributions(): void {
     id: "core.browser",
     owner: "core",
     title: "Browser",
-    description: "Preview browser-owned artifacts",
+    description: "Open web previews",
     icon: "PanelRightOpen",
     category: "core",
     open: {

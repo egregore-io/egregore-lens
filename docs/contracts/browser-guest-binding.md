@@ -19,15 +19,16 @@ binding; the guest host resolves it.
 type BrowserGuestBinding = Readonly<{
   guest: Readonly<{
     source: Readonly<{ kind: "url"; url: string } | { kind: "artifact"; scope: "lens" | "project"; path: string }>;
-    partition: string;          // persist:-prefixed for durable sessions
     allowlistScope: string;     // named navigation-allowlist policy, opaque to core
     agentDrivable?: boolean;    // whether P1 agent tools may target this guest
   }>;
 }>;
 ```
 
-- Identity is `source + partition`. `allowlistScope`/`agentDrivable` are policy,
-  never identity.
+- Identity is host-canonicalized from source: normalized URL for `url` sources,
+  or artifact realpath plus artifact scope for `artifact` sources. Partition is
+  host-derived from identity plus policy and never travels in the binding.
+  `allowlistScope`/`agentDrivable` are policy, never identity.
 - `artifact` sources resolve through the scoped localhost artifact server
   (spec §9.1) — a guest NEVER receives a `file:` URL.
 
@@ -36,8 +37,42 @@ type BrowserGuestBinding = Readonly<{
 - Bindings are created only by the browser open paths; carried via C8
   `SurfaceOpenInput`, persisted via C1 (with `normalizePersistedLayout`
   backfill), passed through split/float/dock/detach unchanged.
-- The guest host (main) validates the binding at attach: unknown allowlistScope
-  or non-loopback artifact URL fails loud.
+- There is exactly one guest-host door:
+
+```ts
+type BrowserGuestIdentity = string;
+
+type BrowserGuestHandle = Readonly<{
+  identity: BrowserGuestIdentity;
+  partition: string;
+  attach(surfaceId: string, host: ElectronHostView): void;
+  detach(surfaceId: string): void;
+}>;
+
+interface BrowserGuestHost {
+  resolveGuest(binding: BrowserGuestBinding): BrowserGuestHandle;
+  dispose(identity: BrowserGuestIdentity): void;
+}
+```
+
+- `resolveGuest(binding)` is the only creation/reattach path. It validates
+  `source` and `allowlistScope` before returning a handle; unknown
+  `allowlistScope`, invalid URL source, path traversal, non-loopback artifact
+  URL, or mismatched source/scope fails loud.
+- Canonical identity is derived by the host, not supplied by the renderer:
+  normalized URL for `url` sources, or artifact realpath plus artifact scope for
+  `artifact` sources. Cosmetic title, selected tab, current React mount, and
+  host partition never enter identity.
+- Partition is host-derived from canonical identity and policy. Durable browser
+  sessions use a `persist:` partition; private/ephemeral policy may use a
+  non-persisted partition, but the renderer never chooses the partition string.
+- `dispose(identity)` releases a host reference. The guest is destroyed only
+  after the last surface using that identity has closed/detached and the
+  host-level TTL expires. Reopen before TTL reuses the same guest; expiry after
+  refcount zero destroys the guest and unregisters agent access.
+- The refcount/TTL lifetime mirrors C18 `terminal_detach`: React unmount,
+  split/float/dock, and pane promotion are attach/detach events, not guest
+  ownership.
 
 ## 3. Invariants
 
@@ -53,6 +88,11 @@ type BrowserGuestBinding = Readonly<{
 - I5: guest lifetime is decoupled from React mount — moving/splitting the
   surface reattaches the SAME guest (no teardown/rebuild churn; same law as the
   terminal session-registry fix).
+- I6: the main-process guest registry is keyed only by canonical identity and
+  owns refcounts, TTL timers, partitions, hardening, and agent access. No
+  renderer cache may become the source of guest truth.
+- I7: every guest attach, reattach, promotion, and rehydrate goes through
+  `resolveGuest`; every last-surface close goes through `dispose`.
 
 ## 4. Silent-violation mode this kills
 

@@ -65,6 +65,10 @@ registered pane contribution like the terminal, never a manifest plugin (Earl
   not derive.
 - Any path-backed source is rejected by the Browser open path and routed to the
   Files domain instead.
+- Source ownership is absolute: Files owns path/artifact sources and may choose
+  file viewers; Browser owns URL/live sources and may resolve a C21 guest. A
+  file that happens to contain HTML is still Files; a localhost dev server is
+  Browser because it is a URL.
 - Localhost detection treats `localhost`, `127.0.0.1`, `::1`, AND bracketed
   `[::1]` as loopback (`live`), covering IPv6 forms.
 - Capabilities come from the per-category viewer registration, never per-tab

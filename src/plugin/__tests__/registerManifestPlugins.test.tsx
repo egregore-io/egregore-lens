@@ -125,7 +125,9 @@ function expectRealNexusBornNativeShape(manifest: PluginManifest) {
     restorableParams: ["target"],
   });
   expect([...manifest.capabilities].sort()).toEqual([
+    "events:terminal",
     "kernel:chat-plane",
+    "kernel:terminal",
     "network:localhost",
     "sidecar",
     "storage",

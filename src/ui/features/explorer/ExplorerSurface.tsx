@@ -11,13 +11,17 @@ import { useContextScopeSnapshot } from "@/stores/workbench/layout";
 import { scaffoldAssociationsFromSurfaceAssociations } from "@/ui/workbench/contracts/scaffoldAssociations";
 import { ResizeHandle } from "@/ui/design/patterns";
 import { setPanelDragActive } from "@/ui/workbench/routing";
-import { listLocalhost, type LocalhostTrackerEntry } from "@/runtime/transports/electronArtifactServer";
+import {
+  listLocalhost,
+  registerArtifactRoot,
+  type LocalhostTrackerEntry,
+} from "@/runtime/transports/electronArtifactServer";
 import { FileTreePane } from "./FileTreePane";
 import { FileViewer } from "./FileViewer";
 import { browserTabFromSource, contentTypeFor } from "./browserTabs";
 import "./ExplorerSurface.css";
 import type { FileTreeNode } from "@/lib/types";
-import type { PaneContributionRenderProps } from "@/ui/workbench/protocol";
+import type { PaneContributionRenderProps, SurfaceOpenInput } from "@/ui/workbench/protocol";
 
 const TREE_MIN_WIDTH_PX = 180;
 const TREE_DEFAULT_WIDTH_PX = 220;
@@ -56,15 +60,16 @@ export function ExplorerSurface({
       contract?.capabilities.layout.available === true
     ) {
       const tab = browserTabFromSource(node.path);
-      contract.capabilities.layout.openSurface({
-        kind: "browser",
-        title: tab.title,
-        placement: "tab",
-        regionAffinity: "right",
-        params: {
-          tabs: [tab],
-          activeTabId: tab.id,
-        },
+      void openBrowserTabWithProjectRoot({
+        projectRoot: projectArtifactRootFor(node.path, {
+          contractRoot:
+            contract.capabilities.workspace?.available === true
+              ? contract.capabilities.workspace.rootPath
+              : null,
+          treeRoot: explorer.tree?.path,
+        }),
+        tab,
+        openSurface: contract.capabilities.layout.openSurface,
       });
       return;
     }
@@ -152,6 +157,53 @@ export function ExplorerSurface({
       </div>
     </section>
   );
+}
+
+async function openBrowserTabWithProjectRoot({
+  openSurface,
+  projectRoot,
+  tab,
+}: {
+  openSurface: (input: SurfaceOpenInput) => string;
+  projectRoot: string | null;
+  tab: ReturnType<typeof browserTabFromSource>;
+}) {
+  if (projectRoot) {
+    await registerArtifactRoot("project", projectRoot);
+  }
+  openSurface({
+    kind: "browser",
+    title: tab.title,
+    placement: "tab",
+    regionAffinity: "right",
+    params: {
+      tabs: [tab],
+      activeTabId: tab.id,
+    },
+  });
+}
+
+function projectArtifactRootFor(
+  filePath: string,
+  roots: { contractRoot?: string | null; treeRoot?: string | null },
+): string | null {
+  for (const root of [roots.contractRoot, roots.treeRoot]) {
+    if (root && isPathInsideRoot(root, filePath)) return root;
+  }
+  return null;
+}
+
+function isPathInsideRoot(root: string, filePath: string): boolean {
+  const normalizedRoot = normalizePath(root);
+  const normalizedFile = normalizePath(filePath);
+  return (
+    normalizedFile === normalizedRoot ||
+    normalizedFile.startsWith(`${normalizedRoot}/`)
+  );
+}
+
+function normalizePath(value: string): string {
+  return value.replace(/\\/g, "/").replace(/\/+$/, "");
 }
 
 function startTreeResize({

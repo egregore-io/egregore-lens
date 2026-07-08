@@ -39,6 +39,37 @@ describe("Electron scoped artifact server registry", () => {
     );
   });
 
+  it("allows only the configured app origin to read registered files", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "lens-artifact-cors-"));
+    const inside = path.join(root, "report.pdf");
+    await writeFile(inside, "%PDF-1.4\n");
+
+    const registry = createArtifactServerRegistry({
+      lensPort: 17641,
+      projectPort: 17642,
+      allowedOrigins: ["http://localhost:1421"],
+    });
+    registry.registerRoot("project", root);
+    await registry.start("project");
+    const url = registry.urlForPath("project", inside);
+
+    try {
+      const allowed = await fetch(url, {
+        headers: { Origin: "http://localhost:1421" },
+      });
+      expect(allowed.headers.get("access-control-allow-origin")).toBe(
+        "http://localhost:1421",
+      );
+
+      const denied = await fetch(url, {
+        headers: { Origin: "http://evil.localhost:1421" },
+      });
+      expect(denied.headers.get("access-control-allow-origin")).toBeNull();
+    } finally {
+      await registry.stop("project");
+    }
+  });
+
   it("tracks localhost processes separately from artifact scopes", () => {
     const registry = createArtifactServerRegistry();
 

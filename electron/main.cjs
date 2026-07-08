@@ -144,7 +144,19 @@ class PythonBridge {
 }
 
 const bridge = new PythonBridge();
-const artifactServers = createArtifactServerRegistry();
+const artifactServers = createArtifactServerRegistry({
+  allowedOrigins: allowedArtifactOrigins(),
+});
+
+function allowedArtifactOrigins() {
+  const origins = new Set(["file://"]);
+  try {
+    origins.add(new URL(devUrl).origin);
+  } catch {
+    // devUrl is controlled by the launcher; ignore malformed overrides here.
+  }
+  return Array.from(origins);
+}
 
 function sendToWindow(win, channel, payload) {
   if (!win || win.isDestroyed()) return;

@@ -1,11 +1,14 @@
 // @vitest-environment jsdom
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { ExplorerSurface } from "./ExplorerSurface";
 
 const openFile = vi.fn();
 const openSurface = vi.fn();
+const { registerArtifactRoot } = vi.hoisted(() => ({
+  registerArtifactRoot: vi.fn(),
+}));
 
 vi.mock("@/stores/workbench/layout", () => ({
   useContextScopeSnapshot: () => null,
@@ -13,6 +16,7 @@ vi.mock("@/stores/workbench/layout", () => ({
 
 vi.mock("@/runtime/transports/electronArtifactServer", () => ({
   listLocalhost: () => Promise.resolve([]),
+  registerArtifactRoot,
 }));
 
 vi.mock("@/stores/workbench/explorer", () => ({
@@ -89,9 +93,15 @@ describe("ExplorerSurface browser-owned opens", () => {
   beforeEach(() => {
     openFile.mockClear();
     openSurface.mockClear();
+    registerArtifactRoot.mockReset();
+    registerArtifactRoot.mockResolvedValue({
+      scope: "project",
+      root: "/repo",
+      port: 17632,
+    });
   });
 
-  it("routes pdf tree clicks into the native browser surface", () => {
+  it("registers the project root before routing pdf tree clicks into the native browser surface", async () => {
     render(
       <ExplorerSurface
         contract={{
@@ -111,6 +121,11 @@ describe("ExplorerSurface browser-owned opens", () => {
     fireEvent.click(screen.getByRole("button", { name: "Show tree" }));
     fireEvent.click(screen.getByRole("button", { name: "smoke-test.pdf" }));
 
+    await waitFor(() => expect(openSurface).toHaveBeenCalled());
+    expect(registerArtifactRoot).toHaveBeenCalledWith("project", "/repo");
+    expect(registerArtifactRoot.mock.invocationCallOrder[0]).toBeLessThan(
+      openSurface.mock.invocationCallOrder[0],
+    );
     expect(openFile).not.toHaveBeenCalled();
     expect(openSurface).toHaveBeenCalledWith({
       kind: "browser",

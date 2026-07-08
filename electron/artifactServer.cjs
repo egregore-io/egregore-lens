@@ -19,6 +19,7 @@ function createArtifactServerRegistry(options = {}) {
     lens: options.lensPort || ARTIFACT_PORTS.lens,
     project: options.projectPort || ARTIFACT_PORTS.project,
   };
+  const allowedOrigins = new Set(options.allowedOrigins || []);
   const roots = {
     lens: [],
     project: [],
@@ -107,6 +108,7 @@ function createArtifactServerRegistry(options = {}) {
         return;
       }
       response.writeHead(200, {
+        ...corsHeadersFor(request),
         "content-type": mimeForPath(resolved),
         "content-length": stat.size,
         "x-content-type-options": "nosniff",
@@ -125,6 +127,15 @@ function createArtifactServerRegistry(options = {}) {
   function assertInsideRoots(scope, resolvedPath) {
     if (roots[scope].some((root) => isInside(root, resolvedPath))) return;
     throw new Error(`Artifact path is outside registered ${scope} roots.`);
+  }
+
+  function corsHeadersFor(request) {
+    const origin = request.headers.origin;
+    if (!origin || !allowedOrigins.has(origin)) return {};
+    return {
+      "access-control-allow-origin": origin,
+      "vary": "Origin",
+    };
   }
 
   return {

@@ -59,7 +59,8 @@
         "network:internet",
         "sidecar",
         "kernel:chat-plane",
-        "kernel:sessions:read"
+        "kernel:sessions:read",
+        "kernel:terminal"
       ]
     },
     "capability": {

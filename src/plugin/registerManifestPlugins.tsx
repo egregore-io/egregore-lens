@@ -26,6 +26,11 @@ import {
 import { useNavigation } from "@/stores/workbench/navigation/NavigationProvider";
 import { useLayoutPort } from "@/stores/workbench/layout";
 import type { PaneContextBinding } from "@/ui/workbench/protocol/paneContextBinding";
+import type { TerminalPaneBinding } from "@/ui/workbench/protocol/terminalBinding";
+import {
+  registerTerminalProvider,
+  type TerminalProvider,
+} from "@/ui/terminal/provider/terminalProviderRegistry";
 import {
   buildExtensionSurfaceOpenInputs,
   getExtensionSurface,
@@ -232,6 +237,26 @@ function markPluginNavOpenSurfaceHandled(value: unknown): void {
   (value as { handled?: boolean }).handled = true;
 }
 
+const PLUGIN_TERMINAL_OPEN_EVENT = "lens:plugin-terminal-open";
+
+type PluginTerminalOpenEventDetail = {
+  binding: TerminalPaneBinding;
+  placement?: { title?: string; placement?: "tab" | "split" };
+  title?: string;
+  handled?: boolean;
+};
+
+function dispatchTerminalOpen(
+  detail: Omit<PluginTerminalOpenEventDetail, "handled">,
+): boolean {
+  if (typeof window === "undefined") return false;
+  const eventDetail: PluginTerminalOpenEventDetail = { ...detail, handled: false };
+  window.dispatchEvent(
+    new CustomEvent(PLUGIN_TERMINAL_OPEN_EVENT, { detail: eventDetail }),
+  );
+  return eventDetail.handled === true;
+}
+
 /** Mounted ONCE by the app inside the workbench provider tree (App.tsx).
  * Detached/provider-less renders simply have no bridge; plugin nav then
  * surfaces a loud error instead of crashing the tree. */
@@ -286,9 +311,24 @@ export function PluginNavBridge() {
         detail.paneContextBinding,
       );
     };
+    const onOpenTerminal = (event: Event) => {
+      if (!(event instanceof CustomEvent)) return;
+      const detail = event.detail as PluginTerminalOpenEventDetail | undefined;
+      if (!detail?.binding) return;
+      detail.handled = true;
+      layout.openSurface({
+        kind: "terminal",
+        regionAffinity: "main",
+        placement: detail.placement?.placement ?? "tab",
+        title: detail.title ?? detail.binding.endpoint.title ?? "Terminal",
+        terminalBinding: detail.binding,
+      });
+    };
     window.addEventListener(PLUGIN_NAV_OPEN_SURFACE_EVENT, onOpenSurface);
+    window.addEventListener(PLUGIN_TERMINAL_OPEN_EVENT, onOpenTerminal);
     return () => {
       window.removeEventListener(PLUGIN_NAV_OPEN_SURFACE_EVENT, onOpenSurface);
+      window.removeEventListener(PLUGIN_TERMINAL_OPEN_EVENT, onOpenTerminal);
     };
   }, [navigation, layout]);
   return null;
@@ -480,6 +520,26 @@ function buildCtx(manifest: PluginManifest, binds: Binds): PluginContext {
     events: undefined, // P1-8 (wren): capability-gated typed streams
     chatPlane: manifest.capabilities.includes("kernel:chat-plane")
       ? createChatPlaneContract()
+      : undefined,
+    terminal: manifest.capabilities?.includes("kernel:terminal")
+      ? {
+          registerProvider(providerId: string, provider: TerminalProvider) {
+            const prefix = `lens.plugins.${namespace}.`;
+            if (!providerId.startsWith(prefix)) {
+              throw new Error(
+                `[plugin-gate] ${manifest.id}: terminal provider ${JSON.stringify(providerId)} ` +
+                  `must be under ${JSON.stringify(prefix)}.`,
+              );
+            }
+            return registerTerminalProvider(providerId, provider);
+          },
+          open(
+            binding: TerminalPaneBinding,
+            placement?: { title?: string; placement?: "tab" | "split" },
+          ) {
+            dispatchTerminalOpen({ binding, placement, title: placement?.title });
+          },
+        }
       : undefined,
     fail: (action, error) =>
       surfaceUserActionError(error, {

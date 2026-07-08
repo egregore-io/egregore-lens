@@ -871,6 +871,72 @@ describe("registerManifestPlugins", () => {
     expect(contract.core.identity.chatId).toBe("plugin:test");
   });
 
+  it("exposes ctx.terminal only when the kernel:terminal capability is declared", async () => {
+    const seen: Array<PluginContext["terminal"]> = [];
+    const probe: LensPlugin = {
+      activate(ctx) {
+        seen.push(ctx.terminal);
+        ctx.surfaces.bind("home", () => <div>home</div>);
+        ctx.surfaces.bind("pane", () => <div />);
+        ctx.rail.bind("home-section", () => <div />);
+      },
+    };
+    const raw = structuredClone(NEXUS_LIKE) as Record<string, unknown>;
+    raw.capabilities = ["storage", "kernel:terminal"];
+    registerManifestPlugins({
+      manifests: loadManifests(() => [{ folder: "lens.testnexus", raw }]),
+      entries: entriesWith(probe),
+    });
+    const registered = listRegisteredExtensions().find(
+      (extension) => extension.id === "lens.testnexus",
+    )!;
+    const Render = registered.surfaces.find((surface) => surface.id === "home")!
+      .Render;
+    render(<Render {...paneProps()} />);
+    await screen.findByText("home");
+
+    expect(seen[0]?.registerProvider).toEqual(expect.any(Function));
+    expect(seen[0]?.open).toEqual(expect.any(Function));
+  });
+
+  it("terminal plane rejects registering a provider outside the plugin namespace", async () => {
+    const errors: unknown[] = [];
+    const probe: LensPlugin = {
+      activate(ctx) {
+        try {
+          ctx.terminal?.registerProvider("lens.plugins.other.terminal", {
+            connect: async () => ({
+              onOutput: () => () => undefined,
+              write: () => undefined,
+              resize: () => undefined,
+              close: () => undefined,
+            }),
+          });
+        } catch (error) {
+          errors.push(error);
+        }
+        ctx.surfaces.bind("home", () => <div>home</div>);
+        ctx.surfaces.bind("pane", () => <div />);
+        ctx.rail.bind("home-section", () => <div />);
+      },
+    };
+    const raw = structuredClone(NEXUS_LIKE) as Record<string, unknown>;
+    raw.capabilities = ["storage", "kernel:terminal"];
+    registerManifestPlugins({
+      manifests: loadManifests(() => [{ folder: "lens.testnexus", raw }]),
+      entries: entriesWith(probe),
+    });
+    const registered = listRegisteredExtensions().find(
+      (extension) => extension.id === "lens.testnexus",
+    )!;
+    const Render = registered.surfaces.find((surface) => surface.id === "home")!
+      .Render;
+    render(<Render {...paneProps()} />);
+    await screen.findByText("home");
+
+    expect(String(errors[0])).toMatch(/must be under "lens\.plugins\.testnexus\."/);
+  });
+
   it("rejects forced image attachments for default-unavailable plugin chat-plane conversations", async () => {
     const seen: Array<PluginContext["chatPlane"]> = [];
     const probe: LensPlugin = {

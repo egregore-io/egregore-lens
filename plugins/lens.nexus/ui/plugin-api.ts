@@ -5,6 +5,7 @@
 // these types; the host implements them.
 import type { ComponentType } from "react";
 import type { ChatPaneBinding, ChatPlaneContract } from "@/plugin/chat-plane";
+import type { TerminalPlaneContract } from "@/plugin/terminal-plane";
 import type { ContextScopeBinding } from "@/ui/workbench/protocol/contextScopeBinding";
 import type { PaneContextBinding } from "@/ui/workbench/protocol/paneContextBinding";
 import type { SurfaceUpdateOptions } from "@/ui/workbench/protocol";
@@ -36,6 +37,7 @@ export type Capability =
   | "agent:scaffolds"
   | "kernel:chat-plane"
   | "kernel:sessions:read"
+  | "kernel:terminal"
   | `plugin:${string}:open`;
 
 export type SurfaceRenderProps = {
@@ -95,6 +97,7 @@ export interface PluginContext {
   };
   fail: (action: string, error: unknown) => void;
   chatPlane?: ChatPlaneContract;
+  terminal?: TerminalPlaneContract;
 }
 
 export interface LensPlugin {

@@ -24,7 +24,8 @@ export const PLUGIN_CAPABILITIES = [
   "network:internet",
   "sidecar",
   "kernel:chat-plane",
-  "kernel:sessions:read"
+  "kernel:sessions:read",
+  "kernel:terminal"
 ] as const;
 export const PLUGIN_SLOTS = [
   "main",

@@ -26,6 +26,7 @@ import type {
 import type { ContextScopeBinding } from "@/ui/workbench/protocol/contextScopeBinding";
 import type { PaneContextBinding } from "@/ui/workbench/protocol/paneContextBinding";
 import type { SurfaceUpdateOptions } from "@/ui/workbench/protocol";
+import type { TerminalPlaneContract } from "./terminal-plane";
 
 /** Surface params — the restorable identity keys declared in the manifest. */
 export type Params = Readonly<Record<string, unknown>>;
@@ -131,4 +132,7 @@ export interface PluginContext {
 
   /** Typed reads over sessions/PACT projections (capability `kernel:sessions:read`). */
   sessions?: SessionReads;
+
+  /** Open/register terminal panes over the terminal plane (capability `kernel:terminal`). */
+  terminal?: TerminalPlaneContract;
 }

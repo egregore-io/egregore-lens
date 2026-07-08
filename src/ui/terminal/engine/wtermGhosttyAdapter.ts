@@ -27,7 +27,7 @@ export async function createWtermGhosttyAdapter(
     cols: options.cols,
     rows: options.rows,
     core,
-    autoResize: false,
+    autoResize: options.autoResize ?? typeof ResizeObserver !== "undefined",
     cursorBlink: true,
     debug: true,
     onData: options.writable ? options.onData : undefined,

@@ -34,8 +34,9 @@ export function TerminalPane({ pane }: { pane: WorkbenchPane }) {
         }
 
         const engine = await createWtermGhosttyAdapter(hostRef.current, {
-          cols: 100,
-          rows: 30,
+          cols: 80,
+          rows: 24,
+          autoResize: true,
           writable: Boolean(binding.endpoint.writable),
           onData: (data) => void connection.write(data),
           onResize: (cols, rows) => void connection.resize(cols, rows),

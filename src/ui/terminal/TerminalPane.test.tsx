@@ -2,6 +2,7 @@
 import { render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { WorkbenchPane } from "@/ui/workbench/protocol";
+import { createWtermGhosttyAdapter } from "./engine/wtermGhosttyAdapter";
 import {
   clearTerminalProvidersForTest,
   registerTerminalProvider,
@@ -13,17 +14,22 @@ import { TerminalPane } from "./TerminalPane";
 // engine.write -> host DOM, and input/resize/dispose plumbing) with a fake engine that
 // echoes writes into its host element.
 vi.mock("./engine/wtermGhosttyAdapter", () => ({
-  createWtermGhosttyAdapter: vi.fn(async (host: HTMLElement) => ({
-    write(data: string | Uint8Array) {
-      const text =
-        typeof data === "string" ? data : new TextDecoder().decode(data);
-      host.append(document.createTextNode(text));
-    },
-    resize: vi.fn(),
-    focus: vi.fn(),
-    dispose: vi.fn(),
-    snapshotText: () => host.textContent ?? "",
-  })),
+  createWtermGhosttyAdapter: vi.fn(
+    async (
+      host: HTMLElement,
+      _options: Parameters<typeof createWtermGhosttyAdapter>[1],
+    ) => ({
+      write(data: string | Uint8Array) {
+        const text =
+          typeof data === "string" ? data : new TextDecoder().decode(data);
+        host.append(document.createTextNode(text));
+      },
+      resize: vi.fn(),
+      focus: vi.fn(),
+      dispose: vi.fn(),
+      snapshotText: () => host.textContent ?? "",
+    }),
+  ),
 }));
 
 describe("TerminalPane", () => {
@@ -69,6 +75,30 @@ describe("TerminalPane", () => {
     await waitFor(() => {
       expect(screen.getByTestId("terminal-pane").textContent).toContain(
         "PTY READY",
+      );
+    });
+  });
+
+  it("lets the terminal engine resize to the mounted pane", async () => {
+    registerTerminalProvider("lens.plugins.nexus.terminal", {
+      async connect() {
+        return {
+          onOutput() {
+            return () => undefined;
+          },
+          write: vi.fn(),
+          resize: vi.fn(),
+          close: vi.fn(),
+        };
+      },
+    });
+
+    render(<TerminalPane pane={pane} />);
+
+    await waitFor(() => {
+      expect(createWtermGhosttyAdapter).toHaveBeenCalledWith(
+        expect.any(HTMLElement),
+        expect.objectContaining({ autoResize: true }),
       );
     });
   });

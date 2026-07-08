@@ -6,6 +6,7 @@
 export type TerminalEngineOptions = {
   cols: number;
   rows: number;
+  autoResize?: boolean;
   /** When false, keystrokes are not forwarded (read-only viewer). */
   writable: boolean;
   onData(data: string): void;

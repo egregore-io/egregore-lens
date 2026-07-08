@@ -263,6 +263,47 @@ describe("ChannelMessageTurn social layer", () => {
     });
     const thumb = await screen.findByAltText("wire.png");
     expect(thumb.getAttribute("src")).toBe("data:image/jpeg;base64,AAAA");
+    expect(screen.queryByText("Attachments:")).toBeNull();
+    expect(
+      screen.queryByText("- wire.png: /home/user/Pictures/wire.png"),
+    ).toBeNull();
+    expect(
+      screen.queryByText(
+        "thumbnail: /tmp/lens-image-attachments/wire-thumb.jpg",
+      ),
+    ).toBeNull();
+    expect(screen.getByText("please inspect")).toBeTruthy();
+  });
+
+  it("keeps an attachment affordance when thumbnail loading fails", async () => {
+    const readToolImageThumbnail = vi
+      .fn()
+      .mockRejectedValue(new Error("missing thumbnail"));
+    window.lensElectron = {
+      readToolImageThumbnail,
+    } as unknown as typeof window.lensElectron;
+
+    render(
+      <ChannelMessageTurn
+        content={[
+          "please inspect",
+          "",
+          "Attachments:",
+          "- wire.png: /home/user/Pictures/wire.png",
+          "  thumbnail: /tmp/lens-image-attachments/wire-thumb.jpg",
+        ].join("\n")}
+        role="assistant"
+        metadata={messageMetadata()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(readToolImageThumbnail).toHaveBeenCalledWith(
+        "/tmp/lens-image-attachments/wire-thumb.jpg",
+      );
+    });
+    expect(screen.queryByText("Attachments:")).toBeNull();
+    expect(screen.getByRole("link", { name: /wire\.png/u })).toBeTruthy();
   });
 
   it("renders reply indicators only when row metadata carries real replies", () => {

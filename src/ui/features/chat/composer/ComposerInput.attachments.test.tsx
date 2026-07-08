@@ -241,9 +241,11 @@ describe("ComposerInput image attachments", () => {
       ],
     });
     mockGetPathForFile.mockReturnValue("");
-    mockWriteImageAttachment.mockResolvedValue(
-      "/tmp/lens-image-attachments/cat.jpg",
-    );
+    mockWriteImageAttachment.mockReset();
+    mockWriteImageAttachment
+      .mockResolvedValueOnce("/tmp/lens-image-attachments/cat.jpg")
+      .mockResolvedValueOnce("/tmp/lens-image-attachments/cat-thumb.jpg")
+      .mockResolvedValue("/tmp/lens-image-attachments/cat-thumb.jpg");
     mockSendMessage.mockResolvedValue(undefined);
     mockCreateObjectURL.mockReturnValue("blob:lens-preview-cat");
     mockCompressedBlob.current = new Blob(["compressed-jpeg"], {
@@ -290,7 +292,12 @@ describe("ComposerInput image attachments", () => {
 
     expect(await screen.findByText("cat.png")).toBeTruthy();
     expect(mockCompressImageForAttachment).toHaveBeenCalledWith(file);
-    expect(mockWriteImageAttachment).toHaveBeenCalledWith({
+    expect(mockWriteImageAttachment).toHaveBeenNthCalledWith(1, {
+      bytes: await mockCompressedBlob.current!.arrayBuffer(),
+      mimeType: "image/jpeg",
+      name: "cat.jpg",
+    });
+    expect(mockWriteImageAttachment).toHaveBeenNthCalledWith(2, {
       bytes: await mockCompressedBlob.current!.arrayBuffer(),
       mimeType: "image/jpeg",
       name: "cat.jpg",
@@ -316,7 +323,7 @@ describe("ComposerInput image attachments", () => {
           {
             path: "/tmp/lens-image-attachments/cat.jpg",
             copied_path: "/tmp/lens-image-attachments/cat.jpg",
-            thumb_path: "/tmp/lens-image-attachments/cat.jpg",
+            thumb_path: "/tmp/lens-image-attachments/cat-thumb.jpg",
             media_kind: "image",
             mime_type: "image/jpeg",
             label: "cat.png",
@@ -450,7 +457,7 @@ describe("ComposerInput image attachments", () => {
           {
             path: "/tmp/lens-image-attachments/cat.jpg",
             copied_path: "/tmp/lens-image-attachments/cat.jpg",
-            thumb_path: "/tmp/lens-image-attachments/cat.jpg",
+            thumb_path: "/tmp/lens-image-attachments/cat-thumb.jpg",
             media_kind: "image",
             mime_type: "image/jpeg",
             label: "pasted.png",
@@ -589,7 +596,7 @@ describe("ComposerInput image attachments", () => {
           {
             path: "/tmp/lens-image-attachments/cat.jpg",
             copied_path: "/tmp/lens-image-attachments/cat.jpg",
-            thumb_path: "/tmp/lens-image-attachments/cat.jpg",
+            thumb_path: "/tmp/lens-image-attachments/cat-thumb.jpg",
             media_kind: "image",
             mime_type: "image/jpeg",
             label: "cat.png",
@@ -667,7 +674,7 @@ describe("ComposerInput image attachments", () => {
         {
           path: "/tmp/lens-image-attachments/cat.jpg",
           copied_path: "/tmp/lens-image-attachments/cat.jpg",
-          thumb_path: "/tmp/lens-image-attachments/cat.jpg",
+          thumb_path: "/tmp/lens-image-attachments/cat-thumb.jpg",
           media_kind: "image",
           mime_type: "image/jpeg",
           label: "cat.png",

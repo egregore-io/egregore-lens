@@ -145,4 +145,66 @@ describe("ChatTurn", () => {
       "data:image/png;base64,abc123",
     );
   });
+
+  it("renders canonical attachment blocks as attachment cards instead of raw text", async () => {
+    const readToolImageThumbnail = vi
+      .fn()
+      .mockResolvedValue("data:image/jpeg;base64,AAAA");
+    Object.defineProperty(window, "lensElectron", {
+      configurable: true,
+      value: {
+        readToolImageThumbnail,
+      },
+    });
+
+    render(
+      <ChatTurn
+        role="assistant"
+        content={[
+          "please inspect",
+          "",
+          "Attachments:",
+          "- wire.png: /home/user/Pictures/wire.png",
+          "  thumbnail: /tmp/lens-image-attachments/wire-thumb.jpg",
+        ].join("\n")}
+        timestamp={1}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(readToolImageThumbnail).toHaveBeenCalledWith(
+        "/tmp/lens-image-attachments/wire-thumb.jpg",
+      );
+    });
+    expect(screen.queryByText("Attachments:")).toBeNull();
+    expect(
+      screen.queryByText("- wire.png: /home/user/Pictures/wire.png"),
+    ).toBeNull();
+    expect(screen.getByText("please inspect")).toBeTruthy();
+    expect(screen.getByRole("link", { name: /wire\.png/u })).toBeTruthy();
+    expect(screen.getByAltText("wire.png").getAttribute("src")).toBe(
+      "data:image/jpeg;base64,AAAA",
+    );
+  });
+
+  it("leaves malformed attachment-looking text untouched", () => {
+    render(
+      <ChatTurn
+        role="assistant"
+        content={[
+          "I wrote this manually:",
+          "",
+          "Attachments:",
+          "- wire.png: /home/user/Pictures/wire.png",
+          "thumbnail: /tmp/not-canonical.jpg",
+        ].join("\n")}
+        timestamp={1}
+      />,
+    );
+
+    expect(document.body.textContent).toContain("Attachments:");
+    expect(document.body.textContent).toContain(
+      "/home/user/Pictures/wire.png",
+    );
+  });
 });

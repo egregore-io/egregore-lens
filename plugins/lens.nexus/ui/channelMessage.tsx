@@ -1,6 +1,11 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { Check, Copy } from "lucide-react";
 import { AssistantMarkdown } from "@/ui/features/chat/rendering/xmlRenderers";
+import {
+  NexusAttachmentCards,
+  parseNexusAttachmentRefs,
+  stripNexusAttachmentBlock,
+} from "@/ui/features/chat/attachments/NexusAttachmentBlock";
 import {
   ChatMessageItem,
   chatItemAuthorFromMetadata,
@@ -70,6 +75,7 @@ export function ChannelMessageTurn({
   const details = nexusAuthorFromMetadata(metadata, author);
   const nexus = nexusRowFromMetadata(metadata, details);
   const attachmentRefs = parseNexusAttachmentRefs(content);
+  const visibleContent = stripNexusAttachmentBlock(content);
 
   return (
     <div className="nx-channel-row-shell">
@@ -97,78 +103,17 @@ export function ChannelMessageTurn({
         className="nxw-row"
         dataTestId="channel-message"
       >
-        <div className="markdown-body u-min-w-0 nxw-markdown">
-          <AssistantMarkdown content={content} layoutWidth={layoutWidth} />
-        </div>
-        <NexusAttachmentThumbs attachments={attachmentRefs} />
+        {visibleContent ? (
+          <div className="markdown-body u-min-w-0 nxw-markdown">
+            <AssistantMarkdown
+              content={visibleContent}
+              layoutWidth={layoutWidth}
+            />
+          </div>
+        ) : null}
+        <NexusAttachmentCards attachments={attachmentRefs} />
       </ChatMessageItem>
     </div>
-  );
-}
-
-type NexusAttachmentRef = {
-  label: string;
-  path: string;
-  thumbPath: string;
-};
-
-function NexusAttachmentThumbs({
-  attachments,
-}: {
-  attachments: readonly NexusAttachmentRef[];
-}) {
-  if (!attachments.length) return null;
-  return (
-    <div className="nxw-attachments" aria-label="Nexus attachments">
-      {attachments.map((attachment) => (
-        <NexusAttachmentThumb
-          attachment={attachment}
-          key={`${attachment.path}:${attachment.thumbPath}`}
-        />
-      ))}
-    </div>
-  );
-}
-
-function NexusAttachmentThumb({
-  attachment,
-}: {
-  attachment: NexusAttachmentRef;
-}) {
-  const [src, setSrc] = useState<string | null>(null);
-  useEffect(() => {
-    let cancelled = false;
-    setSrc(null);
-    const bridge =
-      typeof window !== "undefined" ? window.lensElectron : undefined;
-    if (!bridge?.readToolImageThumbnail) return;
-    bridge
-      .readToolImageThumbnail(attachment.thumbPath)
-      .then((dataUrl) => {
-        if (!cancelled && dataUrl.startsWith("data:image/")) setSrc(dataUrl);
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, [attachment.thumbPath]);
-  if (!src) return null;
-  return (
-    <a
-      className="nxw-attachment"
-      href={attachment.path}
-      rel="noopener noreferrer"
-      target="_blank"
-      title={attachment.path}
-    >
-      <img
-        alt={attachment.label}
-        className="lens-chat-user-media-thumb"
-        loading="lazy"
-        src={src}
-      />
-      <span>{attachment.label}</span>
-    </a>
   );
 }
 
@@ -488,29 +433,6 @@ function arrayOfStrings(value: unknown): readonly string[] {
   return value.filter(
     (item): item is string => typeof item === "string" && item.length > 0,
   );
-}
-
-export function parseNexusAttachmentRefs(
-  content: string,
-): readonly NexusAttachmentRef[] {
-  const lines = content.split(/\r?\n/);
-  const headerIndex = lines.findIndex((line) => line.trim() === "Attachments:");
-  if (headerIndex < 0) return [];
-  const refs: NexusAttachmentRef[] = [];
-  for (let index = headerIndex + 1; index < lines.length; index += 1) {
-    const match = /^-\s+(.+?):\s+(.+)$/.exec(lines[index]?.trim() ?? "");
-    if (!match) continue;
-    const thumbnailLine = lines[index + 1]?.trim() ?? "";
-    const thumbMatch = /^thumbnail:\s+(.+)$/.exec(thumbnailLine);
-    if (!thumbMatch) continue;
-    refs.push({
-      label: match[1].trim(),
-      path: match[2].trim(),
-      thumbPath: thumbMatch[1].trim(),
-    });
-    index += 1;
-  }
-  return refs;
 }
 
 async function copyTextToClipboard(text: string): Promise<void> {

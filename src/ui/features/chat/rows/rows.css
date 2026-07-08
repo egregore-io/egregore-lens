@@ -86,6 +86,51 @@
     color: var(--lens-text-muted);
   }
 
+  .lens-chat-attachments {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--lens-space-2);
+    margin-top: var(--lens-space-2);
+  }
+
+  .lens-chat-attachment-card {
+    display: inline-grid;
+    max-width: 13rem;
+    grid-template-columns: minmax(4.5rem, 7rem) minmax(0, 1fr);
+    align-items: center;
+    gap: var(--lens-space-2);
+    border: 1px solid color-mix(in srgb, var(--lens-border-subtle) 55%, transparent);
+    border-radius: var(--lens-radius-md);
+    background: color-mix(in srgb, var(--lens-surface-raised) 62%, transparent);
+    padding: var(--lens-space-1);
+    color: var(--lens-text);
+    text-decoration: none;
+  }
+
+  .lens-chat-attachment-card:hover {
+    border-color: color-mix(in srgb, var(--lens-border) 72%, transparent);
+    background: var(--lens-bg-hover);
+  }
+
+  .lens-chat-attachment-file-chip {
+    display: grid;
+    min-height: 4.5rem;
+    place-items: center;
+    border-radius: calc(var(--lens-radius-md) - 2px);
+    background: var(--lens-surface-inset);
+    padding: var(--lens-space-2);
+    font-size: var(--lens-text-xs);
+    color: var(--lens-text-muted);
+  }
+
+  .lens-chat-attachment-label {
+    overflow: hidden;
+    font-size: var(--lens-text-xs);
+    line-height: 1.35;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
   /* chat.css declares this tint in @layer base, which the background above
      silently beats (layers outrank specificity) — restate it here so
      peer-context bubbles keep their translucent raised look. */

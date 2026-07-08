@@ -23,6 +23,8 @@ export const SVG_UNSUPPORTED_MESSAGE =
   "SVG images can't be read by AI models. Attach a PNG or JPEG screenshot instead.";
 export const UNSUPPORTED_IMAGE_FORMAT_MESSAGE =
   "This image format can't be read by AI models. Attach a PNG or JPEG screenshot instead.";
+const THUMBNAIL_IMAGE_MAX_LONG_SIDE = 360;
+const THUMBNAIL_IMAGE_JPEG_QUALITY = 0.72;
 
 const SUPPORTED_IMAGE_MIME_TYPES = new Set([
   "image/png",
@@ -326,16 +328,8 @@ async function resolveImageAttachmentStorage(
   compressed: Awaited<ReturnType<typeof compressImageForAttachment>>,
 ): Promise<ResolvedImageAttachmentStorage> {
   const originalPath = windows.getPathForFile(originalFile);
-  let thumbPath: string | null = null;
-  if (windows.writeImageAttachment) {
-    thumbPath =
-      (await windows.writeImageAttachment({
-        bytes: await compressed.blob.arrayBuffer(),
-        mimeType: compressed.mimeType,
-        name: compressed.name,
-      })) ?? null;
-  }
   if (originalPath) {
+    const thumbPath = await writeAttachmentThumbnail(windows, originalFile);
     if (!thumbPath) {
       throw new Error("Could not store attachment thumbnail.");
     }
@@ -345,14 +339,42 @@ async function resolveImageAttachmentStorage(
       thumb_path: thumbPath,
     };
   }
-  if (thumbPath) {
+  const copiedPath = await writeStoredImageAttachment(windows, compressed);
+  const thumbPath = await writeAttachmentThumbnail(windows, originalFile);
+  if (copiedPath && thumbPath) {
     return {
-      copied_path: thumbPath,
-      path: thumbPath,
+      copied_path: copiedPath,
+      path: copiedPath,
       thumb_path: thumbPath,
     };
   }
   throw new Error("Could not resolve local file path.");
+}
+
+async function writeAttachmentThumbnail(
+  windows: LensWindowsRuntime,
+  originalFile: File,
+): Promise<string | null> {
+  const thumbnail = await compressImageForAttachment(originalFile, {
+    jpegQuality: THUMBNAIL_IMAGE_JPEG_QUALITY,
+    maxLongSide: THUMBNAIL_IMAGE_MAX_LONG_SIDE,
+    smallPngMaxBytes: -1,
+  });
+  return writeStoredImageAttachment(windows, thumbnail);
+}
+
+async function writeStoredImageAttachment(
+  windows: LensWindowsRuntime,
+  image: Awaited<ReturnType<typeof compressImageForAttachment>>,
+): Promise<string | null> {
+  if (!windows.writeImageAttachment) return null;
+  return (
+    (await windows.writeImageAttachment({
+      bytes: await image.blob.arrayBuffer(),
+      mimeType: image.mimeType,
+      name: image.name,
+    })) ?? null
+  );
 }
 
 function previewUrlFromBlob(blob: Blob): string | null {

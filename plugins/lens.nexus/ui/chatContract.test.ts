@@ -1,6 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 import fs from "node:fs";
 import { createChatPlaneContract } from "@/plugin/chat-plane";
+import {
+  parseNexusAttachmentRefs,
+  stripNexusAttachmentBlock,
+} from "@/ui/features/chat/attachments/NexusAttachmentBlock";
 import { buildNexusChatContract } from "./chatContract";
 import { NEXUS_CHANNEL_MESSAGE_KIND } from "./channelMessage";
 import { NEXUS_CHANNEL_INTRO_KIND } from "./channelIntro";
@@ -216,6 +220,15 @@ describe("buildNexusChatContract", () => {
         "  thumbnail: /tmp/lens-image-attachments/wire-thumb.jpg",
       ].join("\n"),
     );
+    const body = onSubmit.mock.calls[0]?.[0] as string;
+    expect(parseNexusAttachmentRefs(body)).toEqual([
+      {
+        label: "wire.png",
+        path: "/home/user/Pictures/wire.png",
+        thumbPath: "/tmp/lens-image-attachments/wire-thumb.jpg",
+      },
+    ]);
+    expect(stripNexusAttachmentBlock(body)).toBe("please inspect");
   });
 
   it("session mode leaves rows on the core conversation path", () => {

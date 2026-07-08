@@ -19,6 +19,11 @@ import {
   isRenderableImageUrl,
   type ChatImageThumbnailRef,
 } from "@/ui/features/chat/attachments/ChatImageThumbnail";
+import {
+  NexusAttachmentCards,
+  parseNexusAttachmentRefs,
+  stripNexusAttachmentBlock,
+} from "@/ui/features/chat/attachments/NexusAttachmentBlock";
 import "./rows.css";
 
 // User turns render as right-aligned filled bubbles; assistant turns
@@ -97,9 +102,11 @@ function ChatTurnImpl({
     renderKind: route.renderKind,
     xmlKind: route.xmlKind,
   });
+  const attachmentRefs = parseNexusAttachmentRefs(content);
+  const visibleContent = stripNexusAttachmentBlock(content);
   const renderedContent = assistantMarkdownTransform
-    ? assistantMarkdownTransform(content)
-    : content;
+    ? assistantMarkdownTransform(visibleContent)
+    : visibleContent;
   if (SpecialRenderer) {
     return (
       <SpecialRenderer
@@ -168,6 +175,7 @@ function ChatTurnImpl({
             />
 	        )}
       </div>
+      <NexusAttachmentCards attachments={attachmentRefs} />
       {terminalStatus === "error" ? (
         <div
           className="lens-chat-assistant-status"

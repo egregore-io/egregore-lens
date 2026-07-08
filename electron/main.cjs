@@ -246,6 +246,8 @@ ipcMain.handle("lens:window-command", (event, command) => {
   if (command === "close") win.close();
 });
 
+ipcMain.handle("lens:get-user-home-path", () => app.getPath("home"));
+
 ipcMain.handle("lens:read-image-data-url", async (_event, filePath, mimeType) => {
   return readImageDataUrl(filePath, {
     attachmentsRoot: imageAttachmentTempRoot(),

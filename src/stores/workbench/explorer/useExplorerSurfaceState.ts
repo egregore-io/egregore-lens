@@ -85,17 +85,42 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
   const state = fileManager.state;
   const workingDir = state?.working_dir ?? null;
   const activeDirectory = state?.active_directory ?? null;
+  const [userHomePath, setUserHomePath] = useState<string | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    if (workingDir || activeDirectory) return;
+    explorer
+      .getUserHomePath()
+      .then((homePath) => {
+        if (cancelled) return;
+        setUserHomePath(normalizeTreeRoot(homePath));
+      })
+      .catch(() => {
+        if (!cancelled) setUserHomePath(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeDirectory, explorer, workingDir]);
   // The browsable tree is a VIEW of the filesystem (decoupled from the model's
   // open set, which is `state.files`/the tabs). file_manager carries NO `tree`
   // field, so source it from the workspace command rooted at the agent's
-  // working dir. Empty root → the workspace command falls back to the default
-  // cwd, so there is always something to browse.
-  const treeRoot = workingDir ?? activeDirectory ?? "";
+  // working dir. Unbound browser panes root at the OS home resolved by the
+  // desktop main process.
+  const treeRoot = workingDir ?? activeDirectory ?? userHomePath;
   const [tree, setTree] = useState<FileTreeNode | null>(null);
   const [treeLoading, setTreeLoading] = useState(true);
   const [treeError, setTreeError] = useState<string | null>(null);
   useEffect(() => {
     let cancelled = false;
+    if (!treeRoot) {
+      setTree(null);
+      setTreeLoading(true);
+      setTreeError(null);
+      return () => {
+        cancelled = true;
+      };
+    }
     setTreeLoading(true);
     setTreeError(null);
     explorer
@@ -369,6 +394,11 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
     treeError,
     treeLoading,
   };
+}
+
+function normalizeTreeRoot(path: string | null | undefined): string | null {
+  if (!path || path === "/") return null;
+  return path;
 }
 
 function collectFileBlocks(

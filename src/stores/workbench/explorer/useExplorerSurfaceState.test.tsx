@@ -12,6 +12,7 @@ const {
   mockFileManagerInvoke: vi.fn(),
   mockExplorerPort: {
     useCurrentSessionId: () => "session-1",
+    getUserHomePath: vi.fn(),
     readFile: vi.fn(),
     readWorkspaceTree: vi.fn(),
   },
@@ -20,6 +21,11 @@ const {
   mockScaffoldState: {
     files: {},
     working_dir: "/repo",
+    active_directory: null,
+  } as {
+    files: Record<string, unknown>;
+    working_dir: string | null;
+    active_directory: string | null;
   },
 }));
 
@@ -50,6 +56,7 @@ describe("useExplorerSurfaceState", () => {
     vi.clearAllMocks();
     mockExplorerPort.readFile = mockReadFile;
     mockExplorerPort.readWorkspaceTree = mockReadWorkspaceTree;
+    mockExplorerPort.getUserHomePath.mockResolvedValue("/home/tester");
     mockScaffoldState.files = {};
     mockScaffoldState.working_dir = "/repo";
     mockReadWorkspaceTree.mockResolvedValue({
@@ -86,5 +93,18 @@ describe("useExplorerSurfaceState", () => {
     expect(mockFileManagerInvoke).not.toHaveBeenCalledWith("read", {
       path: "/repo/src/example.ts",
     });
+  });
+
+  it("roots an unbound file tree at the OS home instead of an empty path", async () => {
+    mockScaffoldState.working_dir = null;
+    mockScaffoldState.active_directory = null;
+
+    renderHook(() => useExplorerSurfaceState());
+
+    await waitFor(() => {
+      expect(mockReadWorkspaceTree).toHaveBeenLastCalledWith("/home/tester");
+    });
+    expect(mockReadWorkspaceTree).not.toHaveBeenCalledWith("");
+    expect(mockReadWorkspaceTree).not.toHaveBeenCalledWith("/");
   });
 });

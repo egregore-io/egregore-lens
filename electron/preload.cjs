@@ -25,6 +25,9 @@ contextBridge.exposeInMainWorld("lensElectron", {
   pickImageFilePath() {
     return ipcRenderer.invoke("lens:pick-image-file-path");
   },
+  getUserHomePath() {
+    return ipcRenderer.invoke("lens:get-user-home-path");
+  },
   getPathForFile(file) {
     return webUtils.getPathForFile(file);
   },

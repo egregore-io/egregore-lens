@@ -6,6 +6,7 @@ import { useExplorerSurfaceState } from "./useExplorerSurfaceState";
 const { mockExplorerPort, mockReadWorkspaceTree } = vi.hoisted(() => ({
   mockExplorerPort: {
     useCurrentSessionId: () => "ambient-session",
+    getUserHomePath: vi.fn(),
     readFile: vi.fn(),
     readWorkspaceTree: vi.fn(),
   },
@@ -33,6 +34,7 @@ vi.mock("@/stores/session/sessions", () => ({
 describe("useExplorerSurfaceState contextScopeBinding", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockExplorerPort.getUserHomePath.mockResolvedValue("/home/tester");
     mockExplorerPort.readWorkspaceTree = mockReadWorkspaceTree;
     mockReadWorkspaceTree.mockResolvedValue({
       root: { name: "repo", path: "/repo", is_dir: true, children: [] },

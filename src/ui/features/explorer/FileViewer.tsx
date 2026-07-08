@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useMemo, useState, type ReactNode } from "react";
-import { Code2, Eye, FileText, Search, X } from "lucide-react";
+import { ArrowRight, Code2, Eye, FileText, Search, X } from "lucide-react";
 import StreamdownMarkdown from "@/ui/features/chat/rendering/StreamdownMarkdown";
 import { katexMathPlugin } from "@/ui/features/chat/rendering/katexMathPlugin";
 import { EmptyState, LoadingPlaceholder } from "@/ui/design/patterns";
@@ -98,7 +98,8 @@ export function FileViewer({
   };
 
   let mainContent: ReactNode;
-  let header: ReactNode = <FilePreviewHeader />;
+  let header: ReactNode = null;
+  let status: ReactNode = null;
 
   if (loading) {
     mainContent = (
@@ -114,6 +115,7 @@ export function FileViewer({
   } else if (activeWebTab) {
     header = <WebPreviewHeader tab={activeWebTab} />;
     mainContent = <WebPreview tab={activeWebTab} />;
+    status = <FilePreviewStatus file={null} webTab={activeWebTab} />;
   } else if (file) {
     header = (
       <FilePreviewHeader
@@ -159,11 +161,12 @@ export function FileViewer({
             <CodeMirrorViewer contents={file.contents} path={file.path} />
           </Suspense>
         );
+    status = <FilePreviewStatus file={file} />;
   } else {
     mainContent = (
       <EmptyState
-        title="No page open"
-        body="Enter a path or URL, or select a file from the tree."
+        title="Open a page"
+        body="Enter an absolute path or URL, or use the tree to open a file."
       />
     );
   }
@@ -177,7 +180,16 @@ export function FileViewer({
           onChange={(event) => setAddressDraft(event.target.value)}
           placeholder="Path or URL"
         />
-        <Button type="submit" variant="ghost">Open</Button>
+        <Button
+          aria-label="Open path or URL"
+          className="file-path-submit"
+          title="Open path or URL"
+          type="submit"
+          variant="ghost"
+        >
+          <ArrowRight size={14} />
+          <span>Open</span>
+        </Button>
         {addressError ? <span className="file-path-error">{addressError}</span> : null}
       </form>
       <OpenFileTabs
@@ -205,7 +217,7 @@ export function FileViewer({
         {treePane}
       </div>
       <LocalhostTracker entries={localhostEntries} />
-      <FilePreviewStatus file={activeWebTab ? null : file} webTab={activeWebTab} />
+      {status}
     </div>
   );
 }
@@ -324,21 +336,21 @@ function OpenFileTabs({
 
   return (
     <>
-    <div className="file-preview-tabs" aria-label="Open pages">
+    <div className="file-preview-tabs lens-tab-strip" aria-label="Open pages">
       <div className="file-preview-tab-list" role="tablist" aria-label="Open pages">
         {files.map((openFile) => {
           const inContext = Boolean(syncedPaths?.has(openFile.path));
           const isReading = Boolean(readingPaths?.has(openFile.path));
           const tabContent = (
-            <div
-              className="file-preview-tab"
-              data-active={openFile.path === activePath}
-              title={openFile.path}
-            >
+            <div className="file-preview-tab-shell">
               <Button
-                type="button"
-                className="file-preview-tab-button"
+                aria-selected={openFile.path === activePath && !activeWebTabId}
+                className="file-preview-tab lens-button"
+                data-active={openFile.path === activePath && !activeWebTabId}
                 onClick={() => onSelectFile(openFile.path)}
+                role="tab"
+                title={openFile.path}
+                type="button"
                 variant="ghost"
               >
                 <FileText size={13} />
@@ -396,15 +408,15 @@ function OpenFileTabs({
           );
         })}
         {webTabs && webTabs.length > 0 ? (
-          <div
-            className="file-preview-tab"
-            data-active={Boolean(activeWebTabId)}
-            title="Web"
-          >
+          <div className="file-preview-tab-shell">
             <Button
-              type="button"
-              className="file-preview-tab-button"
+              aria-selected={Boolean(activeWebTabId)}
+              className="file-preview-tab lens-button"
+              data-active={Boolean(activeWebTabId)}
               onClick={() => onSelectWebTab?.(activeWebTabId ?? webTabs[0]?.id)}
+              role="tab"
+              title="Web"
+              type="button"
               variant="ghost"
             >
               <FileText size={13} />
@@ -483,8 +495,9 @@ function RoutedPreviewStub({ fileType }: { fileType: FileDomainType }) {
 function WebPreview({ tab }: { tab: BrowserTab }) {
   return (
     <div className="routed-preview-stub">
-      <strong>Web preview</strong>
+      <strong>URL tab shell</strong>
       <span>{tab.source.url}</span>
+      <span>Native web guest rendering lands in the WebContentsView slice.</span>
     </div>
   );
 }

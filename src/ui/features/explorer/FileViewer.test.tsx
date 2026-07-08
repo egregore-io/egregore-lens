@@ -28,7 +28,42 @@ describe("FileViewer skeleton", () => {
   it("does not show skeleton when not loading", () => {
     render(<FileViewer {...baseProps} loading={false} />);
     expect(screen.queryByRole("status")).toBeNull();
-    expect(screen.getByText("No page open")).toBeTruthy();
+    expect(screen.getByText("Open a page")).toBeTruthy();
+    expect(screen.queryByText("No file selected")).toBeNull();
+    expect(screen.queryByText("No page")).toBeNull();
+  });
+
+  it("exposes file tabs as native tab roles", () => {
+    render(
+      <FileViewer
+        {...baseProps}
+        file={{
+          path: "/repo/report.md",
+          contents: "# Report",
+          lines: 1,
+          tokens: 2,
+          size_bytes: 8,
+          truncated: false,
+          binary: false,
+        }}
+        openFiles={[
+          {
+            path: "/repo/report.md",
+            contents: "# Report",
+            lines: 1,
+            tokens: 2,
+            size_bytes: 8,
+            truncated: false,
+            binary: false,
+          },
+        ]}
+        activePath="/repo/report.md"
+      />,
+    );
+
+    expect(
+      screen.getByRole("tab", { name: /report.md/i }).getAttribute("aria-selected"),
+    ).toBe("true");
   });
 
   it("renders pdf files with the Files pdf.js viewer", () => {

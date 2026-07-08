@@ -227,6 +227,21 @@
   font-size: var(--lens-text-xs);
 }
 
+.file-path-submit {
+  flex: 0 0 auto;
+  min-width: 34px;
+  min-height: 30px;
+  padding-inline: var(--lens-space-2);
+}
+
+.file-path-submit svg {
+  flex: 0 0 auto;
+}
+
+.file-path-submit span {
+  display: none;
+}
+
 .file-path-error {
   flex: 0 0 auto;
   color: var(--lens-danger, var(--lens-text-muted));
@@ -347,6 +362,13 @@
   overflow: hidden;
 }
 
+.file-preview-tab-shell {
+  display: inline-flex;
+  min-width: 0;
+  max-width: 164px;
+  align-items: center;
+}
+
 .file-preview-tab-actions {
   display: inline-flex;
   flex: 0 0 auto;
@@ -384,15 +406,18 @@
   display: inline-flex;
   align-items: center;
   gap: var(--lens-space-1);
-  max-width: 164px;
+  justify-content: start;
   min-width: 0;
+  max-width: 164px;
   min-height: var(--explorer-head-control-height);
   border: 0;
   border-radius: var(--lens-radius-sm)
     var(--lens-radius-sm) 0 0;
   background: transparent;
   color: var(--lens-text-muted);
+  padding: 0 var(--lens-space-1) 0 var(--lens-space-2);
   overflow: hidden;
+  font-size: var(--lens-text-sm);
 }
 
 .file-preview-tab[data-active="true"],
@@ -401,23 +426,7 @@
   color: var(--lens-text-primary);
 }
 
-.file-preview-tab-button {
-  flex: 1 1 auto;
-  justify-content: start;
-  min-width: 0;
-  min-height: var(--explorer-head-control-height);
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-  padding: 0 var(--lens-space-1) 0 var(--lens-space-2);
-  font-size: var(--lens-text-sm);
-}
-
-.file-preview-tab-button:hover {
-  background: transparent;
-}
-
-.file-preview-tab-button span {
+.file-preview-tab span {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;

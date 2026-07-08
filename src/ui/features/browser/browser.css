@@ -1,0 +1,44 @@
+.browser-surface {
+  display: grid;
+  grid-template-rows: auto auto auto minmax(0, 1fr);
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  background: var(--lens-bg-primary);
+}
+
+.browser-content {
+  display: grid;
+  min-width: 0;
+  min-height: 0;
+}
+
+.browser-tab-empty {
+  color: var(--lens-text-faint);
+  font-size: var(--lens-text-xs);
+}
+
+.browser-web-tab-shell {
+  max-width: 180px;
+}
+
+.browser-page-promote {
+  color: var(--lens-text-muted);
+}
+
+.browser-page-promote:hover,
+.browser-page-promote:focus-visible {
+  background: var(--lens-bg-hover);
+  color: var(--lens-text-primary);
+}
+
+.browser-placeholder {
+  place-content: center;
+  gap: var(--lens-space-2);
+  color: var(--lens-text-muted);
+  text-align: center;
+}
+
+.browser-placeholder strong {
+  color: var(--lens-text-primary);
+}

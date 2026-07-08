@@ -29,7 +29,7 @@ import {
   useNoteOpenRequest,
 } from "@/stores/workbench/notes";
 import { requestPaneActivation } from "@/ui/workbench/routing";
-import { PAGES_SURFACE_ID } from "@/ui/features/pages/pagesSurface";
+import { FILES_SURFACE_ID } from "@/ui/features/files/filesSurface";
 import type { PaneContributionRenderProps } from "@/ui/workbench/protocol";
 import type { InternalNotesState, NoteBlock } from "@/lib/types";
 import "../scaffolds.css";
@@ -91,7 +91,7 @@ export function InternalNotesSurface({
 
   const closeSelectedNote = useCallback(() => {
     setSelectedNoteId(null);
-    requestPaneActivation(PAGES_SURFACE_ID);
+    requestPaneActivation(FILES_SURFACE_ID);
   }, []);
 
   useEffect(() => {

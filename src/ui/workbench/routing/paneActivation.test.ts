@@ -3,7 +3,7 @@ import { surfaceKindForActivatedPane } from "./paneActivation";
 
 describe("pane activation surface routing", () => {
   it("routes only known surface-backed contributions", () => {
-    expect(surfaceKindForActivatedPane("pages")).toBe("pages");
+    expect(surfaceKindForActivatedPane("files")).toBe("files");
     expect(surfaceKindForActivatedPane("unknown_contribution")).toBeNull();
   });
 });
@@ -25,7 +25,7 @@ const SURFACE_ROUTES: Record<string, string> = {
   aux_lane: "auxiliary",
   shell: "shell",
   context_explorer: "context",
-  pages: "pages",
+  files: "files",
 };
 
 describe("paneActivation — exclusive branch yields close-surface exit", () => {

@@ -38,7 +38,8 @@ import { buildRegionVacancyContract } from "../contracts/buildRegionVacancyContr
 import { defaultDetachableForSurface } from "../surfaces/surfacePaneIds";
 import { chatPaneBindingEquals } from "./chatPaneBinding";
 import { enforceSurfaceOpenInputPolicy } from "./surfaceOpenInputContract";
-import { PAGES_SCAFFOLD_KEY, PAGES_SURFACE_TITLE } from "@/ui/features/pages/pagesSurface";
+import { FILES_SCAFFOLD_KEY, FILES_SURFACE_TITLE } from "@/ui/features/files/filesSurface";
+import { BROWSER_SURFACE_TITLE } from "@/ui/features/browser/browserSurface";
 
 // ---------------------------------------------------------------------------
 // Pure, React-free reducer for the surface tiling multiplexer.
@@ -363,7 +364,8 @@ export function normalizeTreeAfterClose(
 
 const DEFAULT_TITLES: Record<SurfaceKind, string> = {
   chat: "Chat",
-  pages: PAGES_SURFACE_TITLE,
+  files: FILES_SURFACE_TITLE,
+  browser: BROWSER_SURFACE_TITLE,
   context: "Context",
   shell: "Shell",
   terminal: "Terminal",
@@ -380,7 +382,8 @@ const DEFAULT_TITLES: Record<SurfaceKind, string> = {
 
 export function defaultRegionForKind(kind: SurfaceKind): RegionId {
   switch (kind) {
-    case "pages":
+    case "files":
+    case "browser":
     case "context":
     case "auxiliary":
     case "picker":
@@ -509,7 +512,7 @@ function defaultScaffoldAssociationsForKind(
   kind: SurfaceKind,
 ): SurfaceAssociation[] {
   const scaffoldKey =
-    kind === "pages" ? PAGES_SCAFFOLD_KEY :
+    kind === "files" ? FILES_SCAFFOLD_KEY :
     kind === "shell" ? "shell" :
     kind === "events" || kind === "token-timeline" ? "internal_notes" :
     undefined;
@@ -737,7 +740,7 @@ export function defaultRegionLayout(regionId: RegionId): RegionLayout {
 
 /**
  * Default tile tree for an optional region when it is opened with no preserved
- * `previousTree`. Right defaults to Pages; bottom to a shell.
+ * `previousTree`. Right defaults to Files; bottom to a shell.
  */
 export function defaultRegionTree(
   regionId: OptionalRegionId,
@@ -750,7 +753,7 @@ export function defaultRegionTree(
   if (regionId === "right") {
     // Context is deliberately NOT in the default stack: it opens on demand
     // via the title bar's context-cycle chip.
-    const explorer = make("pages");
+    const explorer = make("files");
     return {
       tree: explorer.leaf,
       surfaces: [explorer.surface],

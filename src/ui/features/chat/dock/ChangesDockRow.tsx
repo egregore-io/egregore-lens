@@ -16,7 +16,7 @@ import { useLayoutMax } from "@/stores/workbench/layout";
 import { useChatPort } from "@/stores/session/sessions";
 import { useScaffoldState } from "@/stores/ai/scaffolds";
 import { requestPaneActivation } from "@/ui/workbench/routing";
-import { PAGES_SURFACE_ID } from "@/ui/features/pages/pagesSurface";
+import { FILES_SURFACE_ID } from "@/ui/features/files/filesSurface";
 import type { FileBlock, FileManagerState } from "@/lib/types";
 
 // Shows "N file(s) changed +X -Y" when the file_manager scaffold reports
@@ -37,7 +37,7 @@ export function ChangesDockRow({ dismiss }: ChatDockEntryProps) {
   const openReview = () => {
     if (!sideOpen) toggleSide();
     const activate = () => {
-      requestPaneActivation(PAGES_SURFACE_ID);
+      requestPaneActivation(FILES_SURFACE_ID);
     };
     activate();
     window.requestAnimationFrame(() => {

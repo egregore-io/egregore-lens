@@ -19,6 +19,7 @@ import {
   isContextScopeBinding,
 } from "@/ui/workbench/protocol/contextScopeBinding";
 import { isTerminalPaneBinding } from "@/ui/workbench/protocol/terminalBinding";
+import { FILES_SURFACE_TITLE } from "@/ui/features/files/filesSurface";
 
 // ---------------------------------------------------------------------------
 // Persistence for the surface tiling layout. We persist ONLY structural shape:
@@ -162,7 +163,7 @@ function normalizePersistedLayout(
   // Backfill `detachable` first: snapshots serialized before the
   // window-placement contract carry no such field, so a restored surface would
   // never wire onDetach and the Detach affordance would silently vanish.
-  const surfaces = backfillDetachable(state.surfaces);
+  const surfaces = backfillDetachable(normalizeLegacyPagesSurfaces(state.surfaces));
 
   const right = state.regions.right;
   const tree = normalizeLegacyRightDefaultSplit(
@@ -255,6 +256,26 @@ function backfillDetachable(
   return changed ? next : surfaces;
 }
 
+function normalizeLegacyPagesSurfaces(
+  surfaces: Record<string, SurfaceInstance>,
+): Record<string, SurfaceInstance> {
+  let changed = false;
+  const next: Record<string, SurfaceInstance> = {};
+  for (const [id, surface] of Object.entries(surfaces)) {
+    if ((surface as { kind?: string }).kind !== "pages") {
+      next[id] = surface;
+      continue;
+    }
+    next[id] = {
+      ...surface,
+      kind: "files",
+      title: surface.title === "Pages" ? FILES_SURFACE_TITLE : surface.title,
+    };
+    changed = true;
+  }
+  return changed ? next : surfaces;
+}
+
 function normalizeLegacyRightDefaultSplit(
   tree: TileNode | null,
   surfaces: Record<string, SurfaceInstance>,
@@ -273,7 +294,7 @@ function normalizeLegacyRightDefaultSplit(
   if (first.tabSurfaceIds?.length || second.tabSurfaceIds?.length) return tree;
   const ids = [first.surfaceId, second.surfaceId];
   const kinds = ids.map((id) => surfaces[id]?.kind).sort();
-  if (kinds[0] !== "context" || kinds[1] !== "pages") return tree;
+  if (kinds[0] !== "context" || kinds[1] !== "files") return tree;
   const active =
     activeSurfaceId && ids.includes(activeSurfaceId)
       ? activeSurfaceId

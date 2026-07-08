@@ -63,8 +63,8 @@ describe("browser preview tab routing", () => {
   });
 
   it("rejects all path sources when building browser tabs", () => {
-    expect(() => browserTabFromSource("/repo/README.md")).toThrow("Path sources are Pages file tabs.");
-    expect(() => browserTabFromSource("/repo/report.pdf")).toThrow("Path sources are Pages file tabs.");
-    expect(() => browserTabFromSource("/repo/index.html")).toThrow("Path sources are Pages file tabs.");
+    expect(() => browserTabFromSource("/repo/README.md")).toThrow("Path sources are Files tabs.");
+    expect(() => browserTabFromSource("/repo/report.pdf")).toThrow("Path sources are Files tabs.");
+    expect(() => browserTabFromSource("/repo/index.html")).toThrow("Path sources are Files tabs.");
   });
 });

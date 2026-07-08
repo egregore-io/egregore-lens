@@ -1,6 +1,7 @@
 import type { ComponentType, SVGProps } from "react";
 import {
   FileDiff,
+  Globe,
   MessageSquarePlus,
   NotebookPen,
   ScrollText,
@@ -23,7 +24,8 @@ import "./new-pane-picker.css";
 // pane becomes. Every card maps to a REAL surface kind — no dead options
 // (PRODUCT.md bans affordances that don't connect to capability).
 const PICKER_TESTIDS: Partial<Record<SurfaceKind, string>> = {
-  pages: "newpane-pages",
+  files: "newpane-files",
+  browser: "newpane-browser",
   shell: "newpane-terminal",
   chat: "newpane-side-chat",
   events: "newpane-notes",
@@ -32,6 +34,7 @@ const PICKER_TESTIDS: Partial<Record<SurfaceKind, string>> = {
 
 const ICONS: Record<string, ComponentType<SVGProps<SVGSVGElement>>> = {
   FileDiff,
+  Globe,
   MessageSquarePlus,
   NotebookPen,
   ScrollText,

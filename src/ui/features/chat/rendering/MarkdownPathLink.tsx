@@ -15,7 +15,7 @@ import { cn } from "@/lib/utils";
 import { openExternalEditor } from "@/runtime/implementations/tauriCommands";
 import { requestExplorerFileOpen } from "@/stores/workbench/explorer";
 import { requestPaneActivation } from "@/ui/workbench/routing";
-import { PAGES_SURFACE_ID } from "@/ui/features/pages/pagesSurface";
+import { FILES_SURFACE_ID } from "@/ui/features/files/filesSurface";
 
 export interface LocalFileLinkTarget {
   column?: number;
@@ -57,7 +57,7 @@ export function MarkdownPathLink({
   }
 
   const openInApp = () => {
-    requestPaneActivation(PAGES_SURFACE_ID);
+    requestPaneActivation(FILES_SURFACE_ID);
     requestExplorerFileOpen(target.path);
   };
 

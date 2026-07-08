@@ -7,7 +7,7 @@ describe("paneContributionIdForSurfaceKind", () => {
     // The `page` fallback is "chat"; an allowed surface must never resolve to a
     // contribution that belongs to a DIFFERENT kind.
     const allowed: SurfaceKind[] = [
-      "pages",
+      "files",
       "context",
       "shell",
       "logs",
@@ -28,7 +28,7 @@ describe("paneContributionIdForSurfaceKind", () => {
     expect(paneContributionIdForSurfaceKind("logs")).toBe("logs");
   });
 
-  it("pages maps to the native pages pane contribution", () => {
-    expect(paneContributionIdForSurfaceKind("pages")).toBe("pages");
+  it("files maps to the native files pane contribution", () => {
+    expect(paneContributionIdForSurfaceKind("files")).toBe("files");
   });
 });

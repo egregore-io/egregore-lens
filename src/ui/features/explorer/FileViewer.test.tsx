@@ -28,9 +28,9 @@ describe("FileViewer skeleton", () => {
   it("does not show skeleton when not loading", () => {
     render(<FileViewer {...baseProps} loading={false} />);
     expect(screen.queryByRole("status")).toBeNull();
-    expect(screen.getByText("Open a page")).toBeTruthy();
+    expect(screen.getByText("Open a file")).toBeTruthy();
     expect(screen.queryByText("No file selected")).toBeNull();
-    expect(screen.queryByText("No page")).toBeNull();
+    expect(screen.queryByText("No file")).toBeNull();
   });
 
   it("exposes file tabs as native tab roles", () => {
@@ -111,19 +111,19 @@ describe("FileViewer skeleton", () => {
     expect(screen.getByLabelText("Loading editor...")).toBeTruthy();
   });
 
-  it("opens absolute paths from the path bar and keeps invalid paths inline", () => {
-    const onOpenAddress = vi.fn();
-    render(<FileViewer {...baseProps} onOpenAddress={onOpenAddress} />);
+  it("opens absolute paths from the shared path bar and keeps invalid paths inline", () => {
+    const onOpenPath = vi.fn();
+    render(<FileViewer {...baseProps} onOpenPath={onOpenPath} />);
 
-    const pathInput = screen.getByRole("textbox", { name: "Path or URL" });
+    const pathInput = screen.getByRole("textbox", { name: "File path" });
     fireEvent.change(pathInput, { target: { value: "relative.md" } });
     fireEvent.submit(pathInput.closest("form")!);
-    expect(screen.getByText("Enter an absolute path or URL.")).toBeTruthy();
-    expect(onOpenAddress).not.toHaveBeenCalled();
+    expect(screen.getByText("Enter an absolute path.")).toBeTruthy();
+    expect(onOpenPath).not.toHaveBeenCalled();
 
     fireEvent.change(pathInput, { target: { value: "/repo/report.pdf" } });
     fireEvent.submit(pathInput.closest("form")!);
-    expect(onOpenAddress).toHaveBeenCalledWith("/repo/report.pdf");
+    expect(onOpenPath).toHaveBeenCalledWith("/repo/report.pdf");
   });
 
   it("lists tracked localhost processes when provided", () => {

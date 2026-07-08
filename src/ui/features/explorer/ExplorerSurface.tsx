@@ -16,11 +16,10 @@ import {
   registerArtifactRoot,
   type LocalhostTrackerEntry,
 } from "@/runtime/transports/electronArtifactServer";
-import { browserTabFromSource, type BrowserTab } from "@/ui/features/explorer/browserTabs";
 import { FileTreePane } from "./FileTreePane";
 import { FileViewer } from "./FileViewer";
 import { contentTypeFor } from "./browserTabs";
-import { PAGES_SCAFFOLD_KEY } from "@/ui/features/pages/pagesSurface";
+import { FILES_SCAFFOLD_KEY } from "@/ui/features/files/filesSurface";
 import "./ExplorerSurface.css";
 import type { FileTreeNode } from "@/lib/types";
 import type { PaneContributionRenderProps } from "@/ui/workbench/protocol";
@@ -47,18 +46,15 @@ export function ExplorerSurface({
           : null,
     contextScopeBinding: pane?.contextScopeBinding,
     contextScopeSnapshot,
-    preferredScaffoldKey: PAGES_SCAFFOLD_KEY,
+    preferredScaffoldKey: FILES_SCAFFOLD_KEY,
   });
   const { syncFileToContext, removeFileFromContext, openFiles, readingPaths } = explorer;
   const syncedPaths = explorer.syncedPaths;
   const [treeWidthPx, setTreeWidthPx] = useState(TREE_DEFAULT_WIDTH_PX);
   const [treeOpen, setTreeOpen] = useState(false);
   const [localhostEntries, setLocalhostEntries] = useState<LocalhostTrackerEntry[]>([]);
-  const [webTabs, setWebTabs] = useState<BrowserTab[]>([]);
-  const [activeWebTabId, setActiveWebTabId] = useState<string | null>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
   const openTreeFile = (node: FileTreeNode) => {
-    setActiveWebTabId(null);
     void openFileWithProjectRoot({
       path: node.path,
       openFile: () => explorer.openFile(node),
@@ -66,24 +62,11 @@ export function ExplorerSurface({
     });
   };
   const openPath = (path: string) => {
-    setActiveWebTabId(null);
     void openFileWithProjectRoot({
       path,
       openFile: () => explorer.selectOpenFile(path),
       projectRoot: projectRootForPath(path),
     });
-  };
-  const openAddress = (address: string) => {
-    const normalizedUrl = normalizeUrl(address);
-    if (normalizedUrl) {
-      const tab = browserTabFromSource(normalizedUrl);
-      setWebTabs((current) =>
-        current.some((existing) => existing.id === tab.id) ? current : [...current, tab],
-      );
-      setActiveWebTabId(tab.id);
-      return;
-    }
-    openPath(address);
   };
   const projectRootForPath = (path: string) =>
     projectArtifactRootFor(path, {
@@ -130,9 +113,6 @@ export function ExplorerSurface({
           syncedPaths={syncedPaths}
           readingPaths={readingPaths}
           localhostEntries={localhostEntries}
-          webTabs={webTabs}
-          activeWebTabId={activeWebTabId}
-          onSelectWebTab={setActiveWebTabId}
           onSyncFile={syncFileToContext}
           onRemoveFromContext={removeFileFromContext}
           treeResizeHandle={
@@ -172,19 +152,16 @@ export function ExplorerSurface({
             ) : null
           }
           onToggleTree={() => setTreeOpen((open) => !open)}
-          onSelectFile={(path) => {
-            setActiveWebTabId(null);
-            explorer.selectOpenFile(path);
-          }}
+          onSelectFile={explorer.selectOpenFile}
           onCloseFile={explorer.closeOpenFile}
-          onOpenAddress={openAddress}
+          onOpenPath={openPath}
         />
       </div>
     </section>
   );
 }
 
-export const PagesSurface = ExplorerSurface;
+export const FilesSurface = ExplorerSurface;
 
 async function openFileWithProjectRoot({
   openFile,
@@ -227,19 +204,6 @@ function isPathInsideRoot(root: string, filePath: string): boolean {
 
 function normalizePath(value: string): string {
   return value.replace(/\\/g, "/").replace(/\/+$/, "");
-}
-
-function normalizeUrl(value: string): string | null {
-  const trimmed = value.trim();
-  if (!trimmed) return null;
-  if (!/^https?:\/\//i.test(trimmed)) return null;
-  try {
-    const url = new URL(trimmed);
-    if (url.protocol !== "http:" && url.protocol !== "https:") return null;
-    return url.href;
-  } catch {
-    return null;
-  }
 }
 
 function startTreeResize({

@@ -25,8 +25,8 @@ import { ChatHeaderRightControls } from "@/ui/workbench/chrome/header/HeaderMode
 import { NewPanePicker } from "@/ui/workbench/surfaces/NewPanePicker";
 import { registerNativePanePickerContributions } from "@/ui/workbench/surfaces/nativePanePickerContributions";
 import { ProjectsRail } from "@/ui/features/projects";
-import { PagesSurface } from "@/ui/features/explorer/ExplorerSurface";
-import { PAGES_SURFACE_ID, PAGES_SURFACE_TITLE } from "@/ui/features/pages/pagesSurface";
+import { FilesSurface } from "@/ui/features/explorer/ExplorerSurface";
+import { FILES_SURFACE_ID, FILES_SURFACE_TITLE } from "@/ui/features/files/filesSurface";
 import { ContextExplorerSurface } from "@/ui/features/context-explorer";
 import { LogsDockSurface } from "@/ui/features/logs/LogsDockSurface";
 import {
@@ -44,10 +44,12 @@ import { InternalNotesSurface } from "./internal_notes/InternalNotesSurface";
 import { ShellSurface } from "./shell/ShellSurface";
 import { TaskListSurface } from "./task_list/TaskListSurface";
 import { registerTerminalPane } from "@/ui/terminal/register";
+import { registerBrowserPane } from "@/ui/features/browser/register";
 
 registerNativePanePickerContributions();
 registerNativeSettingsContributions();
 registerTerminalPane();
+registerBrowserPane();
 
 // Native panes.
 registerPaneContribution({
@@ -100,20 +102,20 @@ registerPaneContribution({
 });
 
 registerPaneContribution({
-  id: PAGES_SURFACE_ID,
+  id: FILES_SURFACE_ID,
   kind: "native",
-  title: PAGES_SURFACE_TITLE,
+  title: FILES_SURFACE_TITLE,
   Icon: FileDiff,
   defaultPane: {
     active: true,
-    kind: "pages",
+    kind: "files",
     open: true,
     order: 0,
     pinned: true,
     slot: "right",
   },
   detachable: true,
-  Render: PagesSurface,
+  Render: FilesSurface,
 });
 
 registerPaneContribution({

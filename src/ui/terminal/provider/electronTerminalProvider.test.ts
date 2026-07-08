@@ -102,4 +102,24 @@ describe("electronTerminalProvider", () => {
       }),
     ).rejects.toThrow(/Electron terminal bridge is unavailable/);
   });
+
+  it("does not forward input or resize without endpoint authority", async () => {
+    const { bridge } = installElectronBridge();
+    const provider = createElectronTerminalProvider();
+
+    const connection = await provider.connect({
+      endpointId: "read-only-shell",
+      providerId: LOCAL_ELECTRON_TERMINAL_PROVIDER_ID,
+      writable: false,
+      resizePty: false,
+    });
+
+    await connection.write("ignored\n");
+    await connection.resize(120, 40);
+    await connection.close();
+
+    expect(bridge.terminalInput).not.toHaveBeenCalled();
+    expect(bridge.terminalResize).not.toHaveBeenCalled();
+    expect(bridge.terminalDetach).toHaveBeenCalledWith("attach-1");
+  });
 });

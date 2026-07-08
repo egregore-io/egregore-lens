@@ -103,6 +103,75 @@ describe("TerminalPane", () => {
     });
   });
 
+  it("keeps viewport resize local while still allowing input by default", async () => {
+    const write = vi.fn();
+    const resize = vi.fn();
+    registerTerminalProvider("lens.plugins.nexus.terminal", {
+      async connect() {
+        return {
+          onOutput() {
+            return () => undefined;
+          },
+          write,
+          resize,
+          close: vi.fn(),
+        };
+      },
+    });
+
+    render(<TerminalPane pane={pane} />);
+
+    await waitFor(() => {
+      expect(createWtermGhosttyAdapter).toHaveBeenCalled();
+    });
+
+    const options = vi.mocked(createWtermGhosttyAdapter).mock.calls.at(-1)?.[1];
+    expect(options?.writable).toBe(true);
+    expect(options?.onResize).toBeUndefined();
+
+    options?.onData("echo hi\r");
+    expect(write).toHaveBeenCalledWith("echo hi\r");
+    expect(resize).not.toHaveBeenCalled();
+  });
+
+  it("forwards resize only when the endpoint explicitly owns PTY resize", async () => {
+    const resize = vi.fn();
+    registerTerminalProvider("lens.plugins.nexus.terminal", {
+      async connect() {
+        return {
+          onOutput() {
+            return () => undefined;
+          },
+          write: vi.fn(),
+          resize,
+          close: vi.fn(),
+        };
+      },
+    });
+
+    render(
+      <TerminalPane
+        pane={{
+          ...pane,
+          terminalBinding: {
+            endpoint: {
+              ...pane.terminalBinding.endpoint,
+              resizePty: true,
+            },
+          },
+        }}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(createWtermGhosttyAdapter).toHaveBeenCalled();
+    });
+
+    const options = vi.mocked(createWtermGhosttyAdapter).mock.calls.at(-1)?.[1];
+    options?.onResize?.(120, 36);
+    expect(resize).toHaveBeenCalledWith(120, 36);
+  });
+
   it("renders a loud unsupported endpoint when no provider is registered", async () => {
     render(<TerminalPane pane={pane} />);
 

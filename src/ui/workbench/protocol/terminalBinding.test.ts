@@ -12,6 +12,7 @@ describe("terminalBinding", () => {
       endpointId: "agent:hugo:runtime:rt-1",
       title: "hugo",
       writable: true,
+      resizePty: false,
     },
   };
 
@@ -56,6 +57,27 @@ describe("terminalBinding", () => {
         { providerId: "lens.plugins.nexus.terminal", endpointId: "a" },
         { providerId: "lens.plugins.nexus.terminal", endpointId: "b" },
       ),
+    ).toBe(false);
+  });
+
+  it("requires resizePty to be a boolean when present", () => {
+    expect(
+      isTerminalPaneBinding({
+        endpoint: {
+          providerId: "lens.plugins.nexus.terminal",
+          endpointId: "agent:hugo",
+          resizePty: false,
+        },
+      }),
+    ).toBe(true);
+    expect(
+      isTerminalPaneBinding({
+        endpoint: {
+          providerId: "lens.plugins.nexus.terminal",
+          endpointId: "agent:hugo",
+          resizePty: "yes",
+        },
+      }),
     ).toBe(false);
   });
 });

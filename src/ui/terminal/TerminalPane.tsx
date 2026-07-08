@@ -39,7 +39,12 @@ export function TerminalPane({ pane }: { pane: WorkbenchPane }) {
           autoResize: true,
           writable: Boolean(binding.endpoint.writable),
           onData: (data) => void connection.write(data),
-          onResize: (cols, rows) => void connection.resize(cols, rows),
+          ...(binding.endpoint.resizePty === true
+            ? {
+                onResize: (cols: number, rows: number) =>
+                  void connection.resize(cols, rows),
+              }
+            : {}),
           onTitle: () => undefined,
         });
 

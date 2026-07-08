@@ -10,7 +10,7 @@ export type TerminalEngineOptions = {
   /** When false, keystrokes are not forwarded (read-only viewer). */
   writable: boolean;
   onData(data: string): void;
-  onResize(cols: number, rows: number): void;
+  onResize?: (cols: number, rows: number) => void;
   onTitle(title: string): void;
 };
 

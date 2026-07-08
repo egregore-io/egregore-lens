@@ -32,7 +32,8 @@ type TerminalEndpointRef = Readonly<{
   providerId: string;   // namespace-shaped, opaque; core never enumerates it
   endpointId: string;   // opaque provider data
   title?: string;
-  writable?: boolean;
+  writable?: boolean;   // input authority only
+  resizePty?: boolean;  // explicit authority to mutate backing PTY rows/cols
   metadata?: JsonValue;  // durable JSON only
 }>;
 
@@ -41,11 +42,13 @@ type TerminalPaneBinding = Readonly<{ endpoint: TerminalEndpointRef }>;
 
 - `providerId` is namespace-shaped, for example
   `lens.plugins.<plugin>.terminal`.
-- Identity is `providerId + endpointId` only. `title`, `writable`, and
-  `metadata` are descriptive/capability data and are never identity.
-- `writable` is an endpoint capability bit. The pane may render a read-only
-  terminal, but the Nexus provider currently wires writable input/resize through
-  the local daemon attach socket.
+- Identity is `providerId + endpointId` only. `title`, `writable`,
+  `resizePty`, and `metadata` are descriptive/capability data and are never
+  identity.
+- `writable` is input authority only: keyboard/paste may be forwarded to the
+  endpoint. It does not imply authority to resize the backing PTY.
+- `resizePty` is the separate PTY geometry authority. Omitted means false:
+  resizing the Lens pane changes the local viewport only.
 
 ## 2. Carrier law
 
@@ -86,7 +89,8 @@ is:
 
 - `write(bytes)` feeds PTY output into the VT engine.
 - `onData(bytes)` emits encoded input bytes when the endpoint is writable.
-- `onResize(cols, rows)` emits terminal geometry to the provider.
+- `onResize(cols, rows)` is optional and emits terminal geometry to the provider
+  only when the endpoint explicitly declares `resizePty: true`.
 - `snapshotText()` is test/debug-only.
 - `dispose()` releases engine/provider resources.
 
@@ -130,7 +134,8 @@ local daemon terminal socket directly through the Lens Python backend:
   - daemon `OUTPUT` -> `nexus:terminal` event `{ attachId, seq, kind: "output", chunk }`
   - daemon `ERROR` -> `kind: "error"`
   - socket close -> `kind: "exit"`
-  - frontend input/resize -> daemon `INPUT`/`RESIZE`
+  - frontend input -> daemon `INPUT`
+  - frontend resize -> daemon `RESIZE` only for endpoints with `resizePty: true`
 - `chunk` is base64 of raw PTY bytes. The Nexus provider decodes it to
   `Uint8Array`; the renderer never assumes UTF-8 text.
 
@@ -144,3 +149,8 @@ show the action.
 Selecting the action opens a terminal main pane titled for the selected agent.
 The terminal pane owns its endpoint binding; moving, tabbing, floating, or
 detaching it later must not change the endpoint.
+
+Nexus terminals open as interactive viewports: `writable: true`,
+`resizePty: false`. They can send input and render output, but pane resize and
+font/viewport changes must not mutate the shared PTY winsize or other attached
+terminal viewports.

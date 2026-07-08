@@ -11,7 +11,10 @@ export type TerminalEndpointRef = Readonly<{
   providerId: string;
   endpointId: string;
   title?: string;
+  /** Input authority only. Does not imply authority to resize the backing PTY. */
   writable?: boolean;
+  /** Explicit authority to mutate the backing PTY winsize. Viewports default to local-only resize. */
+  resizePty?: boolean;
   metadata?: JsonValue;
 }>;
 
@@ -80,6 +83,7 @@ export function isTerminalEndpointRef(value: unknown): value is TerminalEndpoint
   }
   if (value.title !== undefined && typeof value.title !== "string") return false;
   if (value.writable !== undefined && typeof value.writable !== "boolean") return false;
+  if (value.resizePty !== undefined && typeof value.resizePty !== "boolean") return false;
   return true;
 }
 

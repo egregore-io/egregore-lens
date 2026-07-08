@@ -141,6 +141,7 @@ export function AgentBrief({
                 endpointId: name,
                 title: name,
                 writable: true,
+                resizePty: false,
               },
             },
             { title: `${name} terminal`, placement: "tab" },

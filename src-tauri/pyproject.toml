@@ -8,6 +8,7 @@ dependencies = [
     "pytauri == 0.8.*",
     "pydantic == 2.*",
     "anyio == 4.*",
+    "aiohttp >= 3.11.0, < 4",
     "python-dotenv >= 1.0",
     "egregore",
     "pactree",

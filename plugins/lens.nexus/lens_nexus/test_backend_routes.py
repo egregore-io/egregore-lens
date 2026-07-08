@@ -6,9 +6,11 @@ from collections import deque
 import httpx
 
 from lens_nexus import backend as backend_module
+from lens_nexus import observe as observe_module
 from lens_nexus.backend import NexusBackend
 from lens_nexus.observe import ObserveReader
 from lens_nexus.schemas import (
+    NexusCompactArgs,
     NexusAgentLifecycleArgs,
     NexusDeleteThreadArgs,
     NexusPromptArgs,
@@ -66,6 +68,8 @@ def _mock_sync_client(monkeypatch, handler):
 def _bare_observe_reader():
     reader = object.__new__(ObserveReader)
     reader.name = "otto"
+    reader._base_url = "http://localhost:19999"
+    reader._headers = {}
     reader._events = deque(maxlen=500)
     reader._open_tools = {}
     reader._settled_tools = set()
@@ -74,6 +78,165 @@ def _bare_observe_reader():
     reader._lock = threading.Lock()
     reader.live = True
     return reader
+
+
+def test_observe_reader_connects_to_agui_ws_with_cookie_and_after_id(monkeypatch):
+    reader = _bare_observe_reader()
+    reader._base_url = "http://localhost:19999/root"
+    reader._headers = {
+        "Authorization": "Bearer token",
+        "Cookie": "nexus_human=h_cookie",
+    }
+    reader._last_stream_id = "1685811"
+    seen = {}
+
+    class _WebSocket:
+        async def send_json(self, payload):
+            seen.setdefault("sent", []).append(payload)
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            raise StopAsyncIteration
+
+    class _Connect:
+        async def __aenter__(self):
+            return _WebSocket()
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+    class _Session:
+        def __init__(self, **kwargs):
+            seen["session_headers"] = kwargs.get("headers")
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+        def ws_connect(self, url, **kwargs):
+            seen["url"] = str(url)
+            seen["heartbeat"] = kwargs.get("heartbeat")
+            return _Connect()
+
+    monkeypatch.setattr(observe_module.aiohttp, "ClientSession", _Session)
+
+    asyncio.run(reader._run_ws_once())
+
+    assert seen == {
+        "session_headers": {
+            "Authorization": "Bearer token",
+            "Cookie": "nexus_human=h_cookie",
+        },
+        "url": "ws://localhost:19999/api/agui/ws?session=otto&afterId=1685811",
+        "heartbeat": 15,
+    }
+
+
+def test_prompt_sends_input_over_active_observe_ws(monkeypatch):
+    class _PromptStorage:
+        def get(self, key, default=None):
+            if key == "humanCookie":
+                return "h_cookie"
+            return default
+
+    class _PromptHost:
+        storage = _PromptStorage()
+
+    backend = NexusBackend(_PromptHost())
+
+    async def resolve_gateway():
+        return "http://localhost:19999", "test"
+
+    monkeypatch.setattr(backend, "_resolve_gateway", resolve_gateway)
+    sent = {}
+
+    class _Reader:
+        live = True
+
+        def tail(self):
+            return []
+
+        def send_input(self, text, client_message_id=None, agent_id=None):
+            sent["payload"] = {
+                "text": text,
+                "clientMessageId": client_message_id,
+                "agentId": agent_id,
+            }
+
+    def ensure(base_url, headers, name):
+        sent["ensure"] = {
+            "base_url": base_url,
+            "headers": headers,
+            "name": name,
+        }
+        return _Reader()
+
+    monkeypatch.setattr(backend._observers, "ensure", ensure)
+
+    result = _run(
+        backend.prompt(
+            NexusPromptArgs(
+                name="otto",
+                agentId="a_otto",
+                message="status?",
+                clientMessageId="lens:otto:m1",
+            ),
+            object(),
+        )
+    )
+
+    assert result.model_dump()["ok"] is True
+    assert sent == {
+        "ensure": {
+            "base_url": "http://localhost:19999",
+            "headers": {"Cookie": "nexus_human=h_cookie"},
+            "name": "otto",
+        },
+        "payload": {
+            "text": "status?",
+            "clientMessageId": "lens:otto:m1",
+            "agentId": "a_otto",
+        },
+    }
+
+
+def test_compact_stays_on_rest_route(monkeypatch):
+    class _CompactStorage:
+        def get(self, key, default=None):
+            if key == "humanCookie":
+                return "h_cookie"
+            return default
+
+    class _CompactHost:
+        storage = _CompactStorage()
+
+    backend = NexusBackend(_CompactHost())
+
+    async def resolve_gateway():
+        return "http://localhost:19999", "test"
+
+    monkeypatch.setattr(backend, "_resolve_gateway", resolve_gateway)
+    seen = {}
+
+    def handler(request):
+        seen["method"] = request.method
+        seen["path"] = request.url.raw_path.decode()
+        seen["body"] = json.loads(request.content)
+        return httpx.Response(200, json={"ok": True})
+
+    _mock_sync_client(monkeypatch, handler)
+    result = _run(backend.compact(NexusCompactArgs(name="otto"), object()))
+
+    assert result.model_dump()["ok"] is True
+    assert seen == {
+        "method": "POST",
+        "path": "/api/conversation/compact",
+        "body": {"name": "otto"},
+    }
 
 
 def test_delete_thread_uses_thread_delete_route(monkeypatch):
@@ -413,54 +576,3 @@ def test_observe_reader_does_not_merge_distinct_agent_messages():
         "This is a real first sentence.",
         "this is a separate second sentence.",
     ]
-
-
-def test_prompt_forwards_stable_agent_and_client_message_ids(monkeypatch):
-    class _PromptStorage:
-        def get(self, key, default=None):
-            if key == "humanCookie":
-                return "h_cookie"
-            return default
-
-    class _PromptHost:
-        storage = _PromptStorage()
-
-    backend = NexusBackend(_PromptHost())
-
-    async def resolve_gateway():
-        return "http://localhost:19999", "test"
-
-    monkeypatch.setattr(backend, "_resolve_gateway", resolve_gateway)
-    seen = {}
-
-    def handler(request):
-        seen["method"] = request.method
-        seen["path"] = request.url.raw_path.decode()
-        seen["body"] = json.loads(request.content)
-        seen["cookie"] = request.headers.get("cookie")
-        return httpx.Response(201, json={"ok": True, "result": {"delivered": True}})
-
-    _mock_sync_client(monkeypatch, handler)
-    result = _run(
-        backend.prompt(
-            NexusPromptArgs(
-                name="otto",
-                agentId="a_otto",
-                message="status?",
-                clientMessageId="lens:otto:m1",
-            ),
-            object(),
-        )
-    )
-    assert result.model_dump()["ok"] is True
-    assert seen == {
-        "method": "POST",
-        "path": "/api/conversation/prompt",
-        "body": {
-            "name": "otto",
-            "agentId": "a_otto",
-            "text": "status?",
-            "clientMessageId": "lens:otto:m1",
-        },
-        "cookie": "nexus_human=h_cookie",
-    }

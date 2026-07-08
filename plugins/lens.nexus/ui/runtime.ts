@@ -239,7 +239,7 @@ export class NexusUi {
 
   /** First boot LOGS IN (register-or-login): the returned session cookie is
    * the HUMAN Principal — required for attributed thread posts AND session
-   * prompt-inject (POST /api/conversation/prompt is 401 without it). Returns
+   * prompt-inject (the AG-UI websocket rejects it without auth). Returns
    * the error message on failure so the wizard can keep the user in place. */
   async completeFirstBoot(
     name: string,

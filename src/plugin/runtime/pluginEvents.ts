@@ -1,0 +1,62 @@
+/**
+ * Kernel-side implementation of the capability-gated `ctx.events` surface.
+ *
+ * The KERNEL owns the native listen — plugins call `ctx.events.on(stream, ...)`
+ * and never import `nativeListen`/`@tauri-apps/api/event`, keeping the sandbox
+ * boundary intact (iris, minimal Option A). Only the `events:terminal` stream is
+ * wired in this slice; the full P1-8 stream matrix (session/turn/nav/fleet) is
+ * deferred, and requesting an unwired stream fails loud.
+ */
+
+import { nativeListen } from "@/runtime/transports/nativeEvents";
+import type { EventStreamName, PluginEvents, Unsubscribe } from "../events";
+
+/** Backend emits terminal frames here (see lens_nexus/backend.py TERMINAL_EVENT). */
+const TERMINAL_EVENT = "nexus:terminal";
+
+/** stream name -> the native event the backend emits it on. Only wired streams. */
+const STREAM_EVENT: Partial<Record<EventStreamName, string>> = {
+  terminal: TERMINAL_EVENT,
+};
+
+/** stream name -> the capability that must be declared to subscribe it. */
+const STREAM_CAPABILITY: Partial<Record<EventStreamName, string>> = {
+  terminal: "events:terminal",
+};
+
+/**
+ * Build the plugin `ctx.events` surface, or `undefined` when no wired event
+ * capability is declared (so `ctx.events` is absent, per the capability gate).
+ */
+export function createPluginEvents(
+  capabilities: readonly string[],
+): PluginEvents | undefined {
+  const wired = (Object.keys(STREAM_CAPABILITY) as EventStreamName[]).filter(
+    (stream) => capabilities.includes(STREAM_CAPABILITY[stream]!),
+  );
+  if (wired.length === 0) return undefined;
+  return {
+    on(stream: EventStreamName, handler: (event: unknown) => void): Unsubscribe {
+      const eventName = STREAM_EVENT[stream];
+      const capability = STREAM_CAPABILITY[stream];
+      if (!eventName || !capability || !capabilities.includes(capability)) {
+        throw new Error(
+          `[plugin-events] event stream "${stream}" is not available` +
+            ` (declare the events:${stream} capability; only wired streams are supported).`,
+        );
+      }
+      let unlisten: Unsubscribe = () => {};
+      let cancelled = false;
+      void nativeListen<unknown>(eventName, (nativeEvent) => {
+        handler((nativeEvent as { payload: unknown }).payload);
+      }).then((stop) => {
+        if (cancelled) stop();
+        else unlisten = stop;
+      });
+      return () => {
+        cancelled = true;
+        unlisten();
+      };
+    },
+  };
+}

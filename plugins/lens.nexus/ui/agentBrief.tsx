@@ -133,6 +133,18 @@ export function AgentBrief({
         setModel,
         threads: snapshot.threads,
         refreshAfterLifecycle,
+        onAttach: () =>
+          ui.ctx.terminal?.open(
+            {
+              endpoint: {
+                providerId: "lens.plugins.nexus.terminal",
+                endpointId: name,
+                title: name,
+                writable: true,
+              },
+            },
+            { title: `${name} terminal`, placement: "tab" },
+          ),
       }),
     [
       avatar,

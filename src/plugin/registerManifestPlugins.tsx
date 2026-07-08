@@ -45,6 +45,7 @@ import {
   createPluginBackendInvoke,
   type PluginFailureReporter,
 } from "./runtime/backendInvoke";
+import { createPluginEvents } from "./runtime/pluginEvents";
 import { createChatPlaneContract } from "./chat-plane";
 import { surfaceUserActionError } from "@/stores/userActions/userActionErrors";
 import { wrapInvokeForWireSnapshot } from "@/testing/wire/snapshot";
@@ -519,7 +520,7 @@ function buildCtx(manifest: PluginManifest, binds: Binds): PluginContext {
     storage: manifest.capabilities?.includes("storage")
       ? createPluginStorage(manifest.id)
       : undefined,
-    events: undefined, // P1-8 (wren): capability-gated typed streams
+    events: createPluginEvents(manifest.capabilities ?? []),
     chatPlane: manifest.capabilities.includes("kernel:chat-plane")
       ? createChatPlaneContract()
       : undefined,

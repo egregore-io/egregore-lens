@@ -1,0 +1,27 @@
+/**
+ * Lens-owned terminal engine interface. Workbench, Nexus, and tests depend only on this
+ * shape; the concrete Ghostty VT engine is reached exclusively through
+ * `wtermGhosttyAdapter`, so no other file imports `@wterm/*`.
+ */
+export type TerminalEngineOptions = {
+  cols: number;
+  rows: number;
+  /** When false, keystrokes are not forwarded (read-only viewer). */
+  writable: boolean;
+  onData(data: string): void;
+  onResize(cols: number, rows: number): void;
+  onTitle(title: string): void;
+};
+
+export type TerminalEngineAdapter = {
+  write(data: string | Uint8Array): void;
+  resize(cols: number, rows: number): void;
+  focus(): void;
+  dispose(): void;
+  /**
+   * Diagnostic snapshot of the engine's current visible grid as plain text, reconstructed
+   * from the real VT cell grid (not the DOM). Used by the engine proof and by diagnostics;
+   * it reflects what the terminal engine actually parsed, independent of pixel rendering.
+   */
+  snapshotText(): string;
+};

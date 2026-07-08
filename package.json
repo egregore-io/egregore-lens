@@ -48,6 +48,8 @@
     "@lezer/highlight": "^1.2.3",
     "@tanstack/react-virtual": "^3.14.3",
     "@tauri-apps/api": "^2",
+    "@wterm/dom": "^0.3.0",
+    "@wterm/ghostty": "^0.3.0",
     "clsx": "^2.1.1",
     "katex": "^0.16.45",
     "lucide-react": "^1.14.0",

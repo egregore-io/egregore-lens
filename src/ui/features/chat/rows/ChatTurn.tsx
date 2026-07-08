@@ -19,6 +19,12 @@ import {
   isRenderableImageUrl,
   type ChatImageThumbnailRef,
 } from "@/ui/features/chat/attachments/ChatImageThumbnail";
+import {
+  NexusAttachmentCards,
+  parseNexusAttachmentRefs,
+  stripNexusAttachmentBlock,
+  type NexusAttachmentRef,
+} from "@/ui/features/chat/attachments/NexusAttachmentBlock";
 import "./rows.css";
 
 // User turns render as right-aligned filled bubbles; assistant turns
@@ -97,9 +103,11 @@ function ChatTurnImpl({
     renderKind: route.renderKind,
     xmlKind: route.xmlKind,
   });
+  const attachmentRefs = parseNexusAttachmentRefs(content);
+  const visibleContent = stripNexusAttachmentBlock(content);
   const renderedContent = assistantMarkdownTransform
-    ? assistantMarkdownTransform(content)
-    : content;
+    ? assistantMarkdownTransform(visibleContent)
+    : visibleContent;
   if (SpecialRenderer) {
     return (
       <SpecialRenderer
@@ -118,7 +126,8 @@ function ChatTurnImpl({
     return (
       <ChatMessageItem layout="bubble-end" author={author}>
         <UserBubble
-          content={content}
+          content={visibleContent}
+          nexusAttachmentRefs={attachmentRefs}
           mediaRefs={imageMediaRefsFromMetadata(metadata)}
           timestamp={timestamp}
           peerConversationCopy={isPeerConversationCopy}
@@ -168,6 +177,7 @@ function ChatTurnImpl({
             />
 	        )}
       </div>
+      <NexusAttachmentCards attachments={attachmentRefs} />
       {terminalStatus === "error" ? (
         <div
           className="lens-chat-assistant-status"
@@ -220,6 +230,7 @@ function StreamingAssistantText({
 
 function UserBubble({
   content,
+  nexusAttachmentRefs,
   mediaRefs,
   timestamp,
   rewindDisabled,
@@ -229,6 +240,7 @@ function UserBubble({
   onEdit,
 }: {
   content: string;
+  nexusAttachmentRefs: readonly NexusAttachmentRef[];
   mediaRefs: ChatImageMediaRef[];
   timestamp?: number | null;
   rewindDisabled: boolean;
@@ -243,8 +255,9 @@ function UserBubble({
         peerConversationCopy ? "lens-chat-turn-peer-context" : ""
       }`}
     >
-      <div className="lens-chat-user-bubble u-min-w-0">
+      <div className="lens-chat-user-bubble">
         {content ? <div className="lens-chat-user-text">{content}</div> : null}
+        <NexusAttachmentCards attachments={nexusAttachmentRefs} />
         {mediaRefs.length > 0 ? <UserMediaGrid mediaRefs={mediaRefs} /> : null}
       </div>
       <div className="lens-chat-user-actions">

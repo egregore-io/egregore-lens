@@ -1,7 +1,13 @@
 // @vitest-environment jsdom
 import type React from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 
 const {
   chatState,
@@ -60,6 +66,7 @@ vi.mock("@/stores/ai/providers", () => ({
 vi.mock("@/runtime", () => ({
   useLensRuntimeOptional: () => ({
     windows: {
+      getPathForFile: mockGetPathForFile,
       writeImageAttachment: mockWriteImageAttachment,
     },
     providers: { list: mockListProviders },
@@ -175,7 +182,9 @@ function testContractWithAvailableAttachmentsAndNoProfile(): ChatContract {
   return buildChatContract({
     ...contract,
     addOns: {
-      ...createUnavailableChatAddOns("secondary session pane has no singleton chat add-ons"),
+      ...createUnavailableChatAddOns(
+        "secondary session pane has no singleton chat add-ons",
+      ),
       attachments: {
         available: true,
         kinds: ["image"],
@@ -231,8 +240,12 @@ describe("ComposerInput image attachments", () => {
         },
       ],
     });
-    mockGetPathForFile.mockReturnValue("/tmp/cat.png");
-    mockWriteImageAttachment.mockResolvedValue("/tmp/lens-image-attachments/cat.jpg");
+    mockGetPathForFile.mockReturnValue("");
+    mockWriteImageAttachment.mockReset();
+    mockWriteImageAttachment
+      .mockResolvedValueOnce("/tmp/lens-image-attachments/cat.jpg")
+      .mockResolvedValueOnce("/tmp/lens-image-attachments/cat-thumb.jpg")
+      .mockResolvedValue("/tmp/lens-image-attachments/cat-thumb.jpg");
     mockSendMessage.mockResolvedValue(undefined);
     mockCreateObjectURL.mockReturnValue("blob:lens-preview-cat");
     mockCompressedBlob.current = new Blob(["compressed-jpeg"], {
@@ -265,7 +278,9 @@ describe("ComposerInput image attachments", () => {
     const { container } = renderComposer();
 
     openAddContentMenu();
-    fireEvent.click(await screen.findByRole("menuitem", { name: "Add attachment" }));
+    fireEvent.click(
+      await screen.findByRole("menuitem", { name: "Add attachment" }),
+    );
     const file = new File(["cat"], "cat.png", {
       type: "image/png",
     });
@@ -277,14 +292,22 @@ describe("ComposerInput image attachments", () => {
 
     expect(await screen.findByText("cat.png")).toBeTruthy();
     expect(mockCompressImageForAttachment).toHaveBeenCalledWith(file);
-    expect(mockWriteImageAttachment).toHaveBeenCalledWith({
+    expect(mockWriteImageAttachment).toHaveBeenNthCalledWith(1, {
       bytes: await mockCompressedBlob.current!.arrayBuffer(),
       mimeType: "image/jpeg",
       name: "cat.jpg",
     });
-    expect(mockCreateObjectURL).toHaveBeenCalledWith(mockCompressedBlob.current);
+    expect(mockWriteImageAttachment).toHaveBeenNthCalledWith(2, {
+      bytes: await mockCompressedBlob.current!.arrayBuffer(),
+      mimeType: "image/jpeg",
+      name: "cat.jpg",
+    });
+    expect(mockCreateObjectURL).toHaveBeenCalledWith(
+      mockCompressedBlob.current,
+    );
     expect(
-      container.querySelector<HTMLImageElement>(".lens-composer-attachment-thumb")
+      container
+        .querySelector<HTMLImageElement>(".lens-composer-attachment-thumb")
         ?.getAttribute("src"),
     ).toBe("blob:lens-preview-cat");
 
@@ -299,6 +322,52 @@ describe("ComposerInput image attachments", () => {
         attachments: [
           {
             path: "/tmp/lens-image-attachments/cat.jpg",
+            copied_path: "/tmp/lens-image-attachments/cat.jpg",
+            thumb_path: "/tmp/lens-image-attachments/cat-thumb.jpg",
+            media_kind: "image",
+            mime_type: "image/jpeg",
+            label: "cat.png",
+          },
+        ],
+      });
+    });
+  });
+
+  it("links a durable original file path and stores a Lens thumbnail copy", async () => {
+    mockGetPathForFile.mockReturnValue("/tmp/cat.png");
+    renderComposer();
+
+    openAddContentMenu();
+    fireEvent.click(
+      await screen.findByRole("menuitem", { name: "Add attachment" }),
+    );
+    const file = new File(["cat"], "cat.png", {
+      type: "image/png",
+    });
+    fireEvent.change(screen.getByLabelText("Choose image attachment"), {
+      target: {
+        files: [file],
+      },
+    });
+
+    expect(await screen.findByText("cat.png")).toBeTruthy();
+    expect(mockGetPathForFile).toHaveBeenCalledWith(file);
+    expect(mockWriteImageAttachment).toHaveBeenCalledWith({
+      bytes: await mockCompressedBlob.current!.arrayBuffer(),
+      mimeType: "image/jpeg",
+      name: "cat.jpg",
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+
+    await waitFor(() => {
+      expect(mockSendMessage).toHaveBeenCalledWith({
+        text: "",
+        attachments: [
+          {
+            path: "/tmp/cat.png",
+            original_path: "/tmp/cat.png",
+            thumb_path: "/tmp/lens-image-attachments/cat.jpg",
             media_kind: "image",
             mime_type: "image/jpeg",
             label: "cat.png",
@@ -313,7 +382,9 @@ describe("ComposerInput image attachments", () => {
     renderComposer();
 
     openAddContentMenu();
-    fireEvent.click(await screen.findByRole("menuitem", { name: "Add attachment" }));
+    fireEvent.click(
+      await screen.findByRole("menuitem", { name: "Add attachment" }),
+    );
     fireEvent.change(screen.getByLabelText("Choose image attachment"), {
       target: {
         files: [
@@ -325,7 +396,9 @@ describe("ComposerInput image attachments", () => {
     });
 
     expect(await screen.findByText("cat.png")).toBeTruthy();
-    const textarea = screen.getByPlaceholderText("Message Lens…") as HTMLTextAreaElement;
+    const textarea = screen.getByPlaceholderText(
+      "Message Lens…",
+    ) as HTMLTextAreaElement;
     fireEvent.change(textarea, {
       target: { value: "Describe this image" },
     });
@@ -336,7 +409,9 @@ describe("ComposerInput image attachments", () => {
     });
     expect(textarea.value).toBe("Describe this image");
     expect(screen.getByText("cat.png")).toBeTruthy();
-    expect(mockRevokeObjectURL).not.toHaveBeenCalledWith("blob:lens-preview-cat");
+    expect(mockRevokeObjectURL).not.toHaveBeenCalledWith(
+      "blob:lens-preview-cat",
+    );
     expect(mockSurfaceUserActionError).toHaveBeenCalledWith(
       expect.any(Error),
       expect.objectContaining({
@@ -348,6 +423,7 @@ describe("ComposerInput image attachments", () => {
   });
 
   it("attaches pasted images through the shared image path", async () => {
+    mockGetPathForFile.mockReturnValue("");
     renderComposer();
 
     const file = new File(["paste"], "pasted.png", {
@@ -380,6 +456,8 @@ describe("ComposerInput image attachments", () => {
         attachments: [
           {
             path: "/tmp/lens-image-attachments/cat.jpg",
+            copied_path: "/tmp/lens-image-attachments/cat.jpg",
+            thumb_path: "/tmp/lens-image-attachments/cat-thumb.jpg",
             media_kind: "image",
             mime_type: "image/jpeg",
             label: "pasted.png",
@@ -421,7 +499,9 @@ describe("ComposerInput image attachments", () => {
 
     openAddContentMenu();
     expect(
-      await screen.findByText("This conversation cannot send image attachments."),
+      await screen.findByText(
+        "This conversation cannot send image attachments.",
+      ),
     ).toBeTruthy();
 
     fireEvent.change(screen.getByLabelText("Choose image attachment"), {
@@ -449,10 +529,14 @@ describe("ComposerInput image attachments", () => {
 
     openAddContentMenu();
     expect(
-      await screen.findByText("This conversation cannot send image attachments."),
+      await screen.findByText(
+        "This conversation cannot send image attachments.",
+      ),
     ).toBeTruthy();
 
-    fireEvent.click(await screen.findByRole("menuitem", { name: "Add attachment" }));
+    fireEvent.click(
+      await screen.findByRole("menuitem", { name: "Add attachment" }),
+    );
     expect(mockSurfaceUserActionError).toHaveBeenCalledWith(
       expect.any(Error),
       expect.objectContaining({
@@ -477,7 +561,9 @@ describe("ComposerInput image attachments", () => {
   });
 
   it("keeps image attachments available when the surface supports images without a model profile", async () => {
-    renderComposerWithContract(testContractWithAvailableAttachmentsAndNoProfile());
+    renderComposerWithContract(
+      testContractWithAvailableAttachmentsAndNoProfile(),
+    );
 
     await waitFor(() => {
       expect(screen.getByRole("button", { name: "Add content" }).title).toBe(
@@ -486,7 +572,9 @@ describe("ComposerInput image attachments", () => {
     });
 
     openAddContentMenu();
-    fireEvent.click(await screen.findByRole("menuitem", { name: "Add attachment" }));
+    fireEvent.click(
+      await screen.findByRole("menuitem", { name: "Add attachment" }),
+    );
     fireEvent.change(screen.getByLabelText("Choose image attachment"), {
       target: {
         files: [
@@ -507,6 +595,8 @@ describe("ComposerInput image attachments", () => {
         attachments: [
           {
             path: "/tmp/lens-image-attachments/cat.jpg",
+            copied_path: "/tmp/lens-image-attachments/cat.jpg",
+            thumb_path: "/tmp/lens-image-attachments/cat-thumb.jpg",
             media_kind: "image",
             mime_type: "image/jpeg",
             label: "cat.png",
@@ -563,7 +653,9 @@ describe("ComposerInput image attachments", () => {
     renderComposer(<ComposerInput onSubmit={onSubmit} />);
 
     openAddContentMenu();
-    fireEvent.click(await screen.findByRole("menuitem", { name: "Add attachment" }));
+    fireEvent.click(
+      await screen.findByRole("menuitem", { name: "Add attachment" }),
+    );
     fireEvent.change(screen.getByLabelText("Choose image attachment"), {
       target: {
         files: [
@@ -581,6 +673,8 @@ describe("ComposerInput image attachments", () => {
       expect(onSubmit).toHaveBeenCalledWith("", [
         {
           path: "/tmp/lens-image-attachments/cat.jpg",
+          copied_path: "/tmp/lens-image-attachments/cat.jpg",
+          thumb_path: "/tmp/lens-image-attachments/cat-thumb.jpg",
           media_kind: "image",
           mime_type: "image/jpeg",
           label: "cat.png",
@@ -614,7 +708,9 @@ describe("ComposerInput image attachments", () => {
       );
     });
     openAddContentMenu();
-    const item = await screen.findByRole("menuitem", { name: "Add attachment" });
+    const item = await screen.findByRole("menuitem", {
+      name: "Add attachment",
+    });
 
     expect(item.getAttribute("data-disabled")).toBe(null);
     expect(item.textContent).toContain("This model can't read images");
@@ -646,13 +742,17 @@ describe("ComposerInput image attachments", () => {
     renderComposer();
 
     await waitFor(() => {
-      expect(screen.getByRole("button", { name: "Add content" }).title).toContain(
-        "Attach an image",
-      );
+      expect(
+        screen.getByRole("button", { name: "Add content" }).title,
+      ).toContain("Attach an image");
     });
     openAddContentMenu();
-    fireEvent.click(await screen.findByRole("menuitem", { name: "Add attachment" }));
-    expect(screen.getByLabelText("Choose image attachment").getAttribute("accept")).toBe(
+    fireEvent.click(
+      await screen.findByRole("menuitem", { name: "Add attachment" }),
+    );
+    expect(
+      screen.getByLabelText("Choose image attachment").getAttribute("accept"),
+    ).toBe(
       "image/png,image/jpeg,image/webp,image/gif,.png,.jpg,.jpeg,.webp,.gif",
     );
     fireEvent.change(screen.getByLabelText("Choose image attachment"), {
@@ -670,11 +770,14 @@ describe("ComposerInput image attachments", () => {
       expect.objectContaining({
         action: "attachment.unsupported-format",
         area: "composer",
-        message: "SVG images can't be read by AI models. Attach a PNG or JPEG screenshot instead.",
+        message:
+          "SVG images can't be read by AI models. Attach a PNG or JPEG screenshot instead.",
       }),
     );
     expect(
-      screen.getByText("SVG images can't be read by AI models. Attach a PNG or JPEG screenshot instead."),
+      screen.getByText(
+        "SVG images can't be read by AI models. Attach a PNG or JPEG screenshot instead.",
+      ),
     ).toBeTruthy();
     expect(screen.queryByText("claudecode-color.svg")).toBe(null);
     expect(mockCreateObjectURL).not.toHaveBeenCalled();
@@ -685,7 +788,9 @@ describe("ComposerInput image attachments", () => {
     renderComposer();
 
     openAddContentMenu();
-    fireEvent.click(await screen.findByRole("menuitem", { name: "Add attachment" }));
+    fireEvent.click(
+      await screen.findByRole("menuitem", { name: "Add attachment" }),
+    );
     fireEvent.change(screen.getByLabelText("Choose image attachment"), {
       target: {
         files: [
@@ -701,11 +806,14 @@ describe("ComposerInput image attachments", () => {
       expect.objectContaining({
         action: "attachment.unsupported-format",
         area: "composer",
-        message: "This image format can't be read by AI models. Attach a PNG or JPEG screenshot instead.",
+        message:
+          "This image format can't be read by AI models. Attach a PNG or JPEG screenshot instead.",
       }),
     );
     expect(
-      screen.getByText("This image format can't be read by AI models. Attach a PNG or JPEG screenshot instead."),
+      screen.getByText(
+        "This image format can't be read by AI models. Attach a PNG or JPEG screenshot instead.",
+      ),
     ).toBeTruthy();
     expect(screen.queryByText("scan.bmp")).toBe(null);
     expect(mockCreateObjectURL).not.toHaveBeenCalled();
@@ -715,13 +823,21 @@ describe("ComposerInput image attachments", () => {
   it("marks mention session and command shortcuts as coming soon instead of fake actions", async () => {
     renderComposer();
 
-    const textarea = screen.getByPlaceholderText("Message Lens…") as HTMLTextAreaElement;
+    const textarea = screen.getByPlaceholderText(
+      "Message Lens…",
+    ) as HTMLTextAreaElement;
     fireEvent.change(textarea, { target: { value: "hello" } });
 
     openAddContentMenu();
-    const mention = await screen.findByRole("menuitem", { name: /Insert @ mention/ });
-    const session = await screen.findByRole("menuitem", { name: /Insert # session/ });
-    const command = await screen.findByRole("menuitem", { name: /Insert \/ command/ });
+    const mention = await screen.findByRole("menuitem", {
+      name: /Insert @ mention/,
+    });
+    const session = await screen.findByRole("menuitem", {
+      name: /Insert # session/,
+    });
+    const command = await screen.findByRole("menuitem", {
+      name: /Insert \/ command/,
+    });
 
     for (const item of [mention, session, command]) {
       expect(item.getAttribute("data-disabled")).toBe("");
@@ -778,7 +894,9 @@ describe("ComposerInput image attachments", () => {
     expect(screen.getByText("claude-haiku-4-5")).toBeTruthy();
 
     openAddContentMenu();
-    const item = await screen.findByRole("menuitem", { name: "Add attachment" });
+    const item = await screen.findByRole("menuitem", {
+      name: "Add attachment",
+    });
 
     expect(item.getAttribute("data-disabled")).toBe(null);
     expect(item.textContent).toContain("PNG, JPEG, WebP, or GIF");
@@ -788,7 +906,9 @@ describe("ComposerInput image attachments", () => {
     const { rerender } = renderComposer();
 
     openAddContentMenu();
-    fireEvent.click(await screen.findByRole("menuitem", { name: "Add attachment" }));
+    fireEvent.click(
+      await screen.findByRole("menuitem", { name: "Add attachment" }),
+    );
     fireEvent.change(screen.getByLabelText("Choose image attachment"), {
       target: {
         files: [

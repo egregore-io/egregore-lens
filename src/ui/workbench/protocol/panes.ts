@@ -1,4 +1,6 @@
 import type { ChatPaneBinding } from "./chatPaneBinding";
+import type { ContextScopeBinding } from "./contextScopeBinding";
+import type { TerminalPaneBinding } from "./terminalBinding";
 import type { PaneContextBinding } from "./paneContextBinding";
 
 export const WORKBENCH_SLOTS = ["left", "main", "right", "bottom"] as const;
@@ -25,6 +27,7 @@ export type PaneKind =
   | "tool-detail"
   | "workflow"
   | "shell"
+  | "terminal"
   | "logs"
   | "auxiliary"
   | "picker"
@@ -94,6 +97,10 @@ export type WorkbenchPane = {
   chatBinding?: ChatPaneBinding;
   /** C16 descriptive pane context, threaded read-only for display/diagnostics. */
   paneContextBinding?: PaneContextBinding;
+  /** C17 execution/read context, threaded read-only for data/control access. */
+  contextScopeBinding?: ContextScopeBinding;
+  /** C18 durable terminal endpoint, threaded read-only for the terminal renderer. */
+  terminalBinding?: TerminalPaneBinding;
   associations?: SurfaceAssociation[];
   surfaceId?: string;
 };

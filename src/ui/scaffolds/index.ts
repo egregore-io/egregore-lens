@@ -44,9 +44,11 @@ import { FileManagerSurface } from "./file_manager/FileManagerSurface";
 import { InternalNotesSurface } from "./internal_notes/InternalNotesSurface";
 import { ShellSurface } from "./shell/ShellSurface";
 import { TaskListSurface } from "./task_list/TaskListSurface";
+import { registerTerminalPane } from "@/ui/terminal/register";
 
 registerNativePanePickerContributions();
 registerNativeSettingsContributions();
+registerTerminalPane();
 
 // Native panes.
 registerPaneContribution({

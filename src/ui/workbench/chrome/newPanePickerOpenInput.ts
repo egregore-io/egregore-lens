@@ -4,7 +4,10 @@ import type {
 } from "@/ui/workbench/protocol";
 
 export function newPanePickerOpenInput(
-  activeMainSurface: Pick<SurfaceInstance, "paneContextBinding"> | null | undefined,
+  activeMainSurface:
+    | Pick<SurfaceInstance, "paneContextBinding" | "contextScopeBinding">
+    | null
+    | undefined,
 ): SurfaceOpenInput {
   return {
     kind: "picker",
@@ -13,6 +16,9 @@ export function newPanePickerOpenInput(
     regionAffinity: "right",
     ...(activeMainSurface?.paneContextBinding !== undefined
       ? { paneContextBinding: activeMainSurface.paneContextBinding }
+      : {}),
+    ...(activeMainSurface?.contextScopeBinding !== undefined
+      ? { contextScopeBinding: activeMainSurface.contextScopeBinding }
       : {}),
   };
 }

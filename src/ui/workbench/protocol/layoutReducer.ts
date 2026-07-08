@@ -23,6 +23,12 @@ import {
   isPaneContextBinding,
 } from "./paneContextBinding";
 import {
+  assertContextScopeCompatible,
+  isContextScopeBinding,
+  type ContextScopeBinding,
+} from "./contextScopeBinding";
+import { isTerminalPaneBinding, terminalEndpointRefEquals } from "./terminalBinding";
+import {
   assertExclusiveInputHasExit,
   assertNavProvenance,
   EXEMPT_LAYOUT_BOOTSTRAP,
@@ -359,6 +365,7 @@ const DEFAULT_TITLES: Record<SurfaceKind, string> = {
   explorer: "Explorer",
   context: "Context",
   shell: "Shell",
+  terminal: "Terminal",
   logs: "Logs",
   events: "Events",
   "token-timeline": "Token Timeline",
@@ -423,10 +430,28 @@ function materializeSurface(
   ) {
     throw new Error("invalid paneContextBinding at open (§2.1 first carrier door)");
   }
+  if (
+    checkedInput.contextScopeBinding !== undefined &&
+    !isContextScopeBinding(checkedInput.contextScopeBinding)
+  ) {
+    throw new Error("Invalid contextScopeBinding");
+  }
+  if (
+    checkedInput.terminalBinding !== undefined &&
+    !isTerminalPaneBinding(checkedInput.terminalBinding)
+  ) {
+    throw new Error("Invalid terminalBinding");
+  }
   assertPaneContextCompatible({
     chatBinding: checkedInput.chatBinding,
     associations,
     paneContextBinding: checkedInput.paneContextBinding,
+  });
+  assertContextScopeCompatible({
+    chatBinding: checkedInput.chatBinding,
+    paneContextBinding: checkedInput.paneContextBinding,
+    associations,
+    contextScopeBinding: checkedInput.contextScopeBinding,
   });
   return {
     id,
@@ -449,6 +474,12 @@ function materializeSurface(
       : {}),
     ...(checkedInput.paneContextBinding !== undefined
       ? { paneContextBinding: checkedInput.paneContextBinding }
+      : {}),
+    ...(checkedInput.contextScopeBinding !== undefined
+      ? { contextScopeBinding: checkedInput.contextScopeBinding }
+      : {}),
+    ...(checkedInput.terminalBinding !== undefined
+      ? { terminalBinding: checkedInput.terminalBinding }
       : {}),
     ...(associations.length > 0 ? { associations } : {}),
     ...(checkedInput.extensionId !== undefined
@@ -517,6 +548,18 @@ function matchingSurface(
       if (!surface || surface.kind !== input.kind) continue;
       if (input.chatBinding || surface.chatBinding) {
         if (chatPaneBindingEquals(input.chatBinding, surface.chatBinding)) {
+          return surface;
+        }
+        continue;
+      }
+      if (input.terminalBinding || surface.terminalBinding) {
+        // Terminals dedupe on endpoint identity (providerId + endpointId) ONLY —
+        // distinct endpoints are distinct panes; the same endpoint refocuses.
+        // Without this, the kind-only fall-through below would collapse every
+        // terminal onto the first one.
+        const a = input.terminalBinding?.endpoint;
+        const b = surface.terminalBinding?.endpoint;
+        if (a && b && terminalEndpointRefEquals(a, b)) {
           return surface;
         }
         continue;
@@ -872,6 +915,14 @@ function refreshOpenedSurface(
   input = enforceSurfaceOpenInputPolicy(input);
   const surface = state.surfaces[surfaceId];
   if (!surface) return state;
+  if (input.contextScopeBinding !== undefined) {
+    assertContextScopeCompatible({
+      chatBinding: input.chatBinding ?? surface.chatBinding,
+      paneContextBinding: input.paneContextBinding ?? surface.paneContextBinding,
+      associations: input.associations ?? surface.associations,
+      contextScopeBinding: input.contextScopeBinding,
+    });
+  }
   return {
     ...state,
     surfaces: {
@@ -898,6 +949,8 @@ function refreshOpenedSurface(
         ...(input.paneContextBinding !== undefined
           ? { paneContextBinding: input.paneContextBinding }
           : {}),
+        contextScopeBinding: input.contextScopeBinding,
+        terminalBinding: input.terminalBinding,
         ...(input.associations !== undefined
           ? { associations: input.associations }
           : {}),
@@ -1020,6 +1073,44 @@ export function convertSurface(
       next.activeSurfaceId === surfaceId ? surface.id : next.activeSurfaceId,
   };
   return { state: next, surfaceId: surface.id };
+}
+
+/**
+ * The ONLY allowed mutation path for a mounted surface's C17
+ * `contextScopeBinding`. Morph is explicit: renderers and hooks must never
+ * rewrite the binding implicitly. An invalid binding fails loud (never a silent
+ * no-op or strip); passing `undefined` clears the binding.
+ */
+export function setSurfaceContextScopeBinding(
+  state: WorkbenchLayoutState,
+  surfaceId: string,
+  binding: ContextScopeBinding | undefined,
+): WorkbenchLayoutState {
+  const surface = state.surfaces[surfaceId];
+  if (!surface) return state;
+  if (binding !== undefined && !isContextScopeBinding(binding)) {
+    throw new Error("Invalid contextScopeBinding");
+  }
+  if (binding !== undefined) {
+    assertContextScopeCompatible({
+      chatBinding: surface.chatBinding,
+      paneContextBinding: surface.paneContextBinding,
+      associations: surface.associations,
+      contextScopeBinding: binding,
+    });
+  }
+  return {
+    ...state,
+    surfaces: {
+      ...state.surfaces,
+      [surfaceId]: {
+        ...surface,
+        ...(binding !== undefined
+          ? { contextScopeBinding: binding }
+          : { contextScopeBinding: undefined }),
+      },
+    },
+  };
 }
 
 export function splitSurface(

@@ -17,6 +17,7 @@ export const PLUGIN_CAPABILITIES = [
   "events:nav",
   "events:turn",
   "events:fleet",
+  "events:terminal",
   "bus:transport",
   "agent:tools",
   "agent:scaffolds",
@@ -24,7 +25,8 @@ export const PLUGIN_CAPABILITIES = [
   "network:internet",
   "sidecar",
   "kernel:chat-plane",
-  "kernel:sessions:read"
+  "kernel:sessions:read",
+  "kernel:terminal"
 ] as const;
 export const PLUGIN_SLOTS = [
   "main",

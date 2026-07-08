@@ -5,6 +5,8 @@
 // these types; the host implements them.
 import type { ComponentType } from "react";
 import type { ChatPaneBinding, ChatPlaneContract } from "@/plugin/chat-plane";
+import type { TerminalPlaneContract } from "@/plugin/terminal-plane";
+import type { ContextScopeBinding } from "@/ui/workbench/protocol/contextScopeBinding";
 import type { PaneContextBinding } from "@/ui/workbench/protocol/paneContextBinding";
 import type { SurfaceUpdateOptions } from "@/ui/workbench/protocol";
 import type { ExtensionHeaderControlsProps } from "@/ports/extensions/ExtensionPort";
@@ -27,6 +29,7 @@ export type Capability =
   | "events:turn"
   | "events:nav"
   | "events:fleet"
+  | "events:terminal"
   | "network:localhost"
   | "network:internet"
   | "sidecar"
@@ -35,6 +38,7 @@ export type Capability =
   | "agent:scaffolds"
   | "kernel:chat-plane"
   | "kernel:sessions:read"
+  | "kernel:terminal"
   | `plugin:${string}:open`;
 
 export type SurfaceRenderProps = {
@@ -43,6 +47,8 @@ export type SurfaceRenderProps = {
   /** C16 read-only pane context, forwarded one-way from the pane (see core
    * SurfaceRenderProps). Display/annotation only; never written back. */
   paneContextBinding?: PaneContextBinding;
+  /** C17 read-only execution/read context, forwarded one-way from the pane. */
+  contextScopeBinding?: ContextScopeBinding;
   updateParams: (params: Params, options?: SurfaceUpdateOptions) => void;
   active: boolean;
 };
@@ -54,7 +60,7 @@ export type SurfaceBindOptions = {
 export type RailRender = ComponentType<Record<string, never>>;
 export type CommandRun = () => void | Promise<void>;
 
-export type EventStream = "session" | "turn" | "nav" | "fleet";
+export type EventStream = "session" | "turn" | "nav" | "fleet" | "terminal";
 
 export interface PluginStorage {
   has(key: string): boolean;
@@ -92,6 +98,7 @@ export interface PluginContext {
   };
   fail: (action: string, error: unknown) => void;
   chatPlane?: ChatPlaneContract;
+  terminal?: TerminalPlaneContract;
 }
 
 export interface LensPlugin {

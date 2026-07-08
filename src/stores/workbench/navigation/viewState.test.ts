@@ -118,6 +118,34 @@ describe("deriveViewState", () => {
     expect(result.surfaceIds).toEqual(["s-ext"]);
   });
 
+  it("terminal — terminal surface owns main with a binding", () => {
+    const terminalBinding = {
+      endpoint: {
+        providerId: "lens.plugins.nexus.terminal",
+        endpointId: "agent:harbor",
+        title: "harbor",
+        writable: true,
+      },
+    };
+    const result = deriveViewState({
+      ...base,
+      layout: layout([
+        surface({
+          id: "s-term",
+          kind: "terminal",
+          title: "harbor terminal",
+          terminalBinding,
+        }),
+      ]),
+    });
+    expect(result.ref).toEqual({
+      kind: "terminal",
+      terminalBinding,
+      title: "harbor terminal",
+    });
+    expect(result.surfaceIds).toEqual(["s-term"]);
+  });
+
   it("extension-surface — strips non-primitive params even if declared", () => {
     const result = deriveViewState({
       ...base,

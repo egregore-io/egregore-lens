@@ -99,7 +99,7 @@ export const COMPOSER_SURFACE_ATTACHMENT_RECORDS = {
     surface: "nexus conversation composer",
     component: "plugins/lens.nexus/ui/components/Conversation.tsx",
     usesSharedAttachmentCore: true,
-    submitShape: "declared-unavailable",
+    submitShape: "shared-hook-custom-submit",
     clearsDraft: "after-success-only",
     preservesOnFailure: true,
   },

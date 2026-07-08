@@ -10,6 +10,13 @@ import {
   useScaffoldControl,
   useScaffoldState,
 } from "@/stores/ai/scaffolds";
+// Direct submodule import (not the barrel) so tests that mock
+// "@/stores/ai/scaffolds" do not clobber this pure resolver.
+import { resolveScaffoldContextSessionIds } from "@/stores/ai/scaffolds/scaffoldPortAdapter";
+import type {
+  ContextScopeBinding,
+  ContextScopeSnapshot,
+} from "@/ui/workbench/protocol/contextScopeBinding";
 import { hasFileManagerOpenPath } from "@/lib/fileManagerContextPaths";
 import { runUserAction } from "@/stores/userActions";
 import {
@@ -31,6 +38,8 @@ type FileManagerTreeState = {
 export type ExplorerSurfaceStateInput =
   | {
       associations?: readonly ScaffoldAssociation[] | null;
+      contextScopeBinding?: ContextScopeBinding;
+      contextScopeSnapshot?: ContextScopeSnapshot;
       preferredScaffoldKey?: string;
     }
   | null
@@ -56,7 +65,17 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
       ) ?? null,
     [preferredScaffoldKey, resolvedAssociations],
   );
-  const sessionId = scaffoldAssociation?.sessionId ?? activeSessionId;
+  // C17: explicit scaffold association wins, then the surface's own
+  // ContextScopeBinding (resolved via the active main-region snapshot), then
+  // null. NEVER the ambient current session — an unscoped explorer stays empty.
+  const sessionId =
+    scaffoldAssociation?.sessionId ??
+    resolveScaffoldContextSessionIds({
+      associations: [],
+      contextScopeBinding: binding.contextScopeBinding,
+      contextScopeSnapshot: binding.contextScopeSnapshot,
+    })[0] ??
+    null;
   const scaffoldKey = scaffoldAssociation?.scaffoldKey ?? preferredScaffoldKey;
   const fileManager = useScaffoldState<FileManagerState>(
     sessionId,
@@ -341,6 +360,9 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
     readingPaths,
     removeFileFromContext,
     selectOpenFile,
+    // The resolved C17 session this explorer reads from (null when unscoped).
+    // Exposed so callers/tests can observe the context resolution outcome.
+    sessionId,
     syncedPaths: contextOpenPaths,
     syncFileToContext,
     tree: treeResult?.tree ?? null,
@@ -418,6 +440,8 @@ function formatExplorerError(error: unknown): string {
 
 function normalizeExplorerSurfaceInput(input: ExplorerSurfaceStateInput): {
   associations: readonly ScaffoldAssociation[];
+  contextScopeBinding?: ContextScopeBinding;
+  contextScopeSnapshot?: ContextScopeSnapshot;
   preferredScaffoldKey?: string;
 } {
   if (!input) {
@@ -425,6 +449,12 @@ function normalizeExplorerSurfaceInput(input: ExplorerSurfaceStateInput): {
   }
   return {
     associations: input.associations ?? [],
+    ...(input.contextScopeBinding !== undefined
+      ? { contextScopeBinding: input.contextScopeBinding }
+      : {}),
+    ...(input.contextScopeSnapshot !== undefined
+      ? { contextScopeSnapshot: input.contextScopeSnapshot }
+      : {}),
     ...(input.preferredScaffoldKey !== undefined
       ? { preferredScaffoldKey: input.preferredScaffoldKey }
       : {}),

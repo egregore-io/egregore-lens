@@ -14,7 +14,10 @@ export function registerNativePanePickerContributions(): void {
     description: "Browse project files",
     icon: "FileDiff",
     category: "core",
-    open: { surfaceId: "explorer" },
+    open: {
+      surfaceId: "explorer",
+      contextScopeBinding: { source: "active" },
+    },
   });
 
   registerPanePickerContribution({
@@ -24,7 +27,10 @@ export function registerNativePanePickerContributions(): void {
     description: "Start an interactive shell",
     icon: "SquareTerminal",
     category: "core",
-    open: { surfaceId: "shell" },
+    open: {
+      surfaceId: "shell",
+      contextScopeBinding: { source: "active" },
+    },
   });
 
   registerPanePickerContribution({
@@ -44,7 +50,10 @@ export function registerNativePanePickerContributions(): void {
     description: "Open the session notes",
     icon: "NotebookPen",
     category: "core",
-    open: { surfaceId: "events" },
+    open: {
+      surfaceId: "events",
+      contextScopeBinding: { source: "active" },
+    },
   });
 
   registerPanePickerContribution({

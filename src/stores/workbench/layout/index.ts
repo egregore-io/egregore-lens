@@ -18,3 +18,7 @@ export {
   serializeLayout,
   TILING_LAYOUT_STORAGE_KEY,
 } from "./persistence";
+export {
+  contextScopeSnapshotFromLayoutState,
+  useContextScopeSnapshot,
+} from "./contextScopeSnapshot";

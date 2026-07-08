@@ -23,11 +23,13 @@ export function NewChannelModal({
   open: boolean;
   onClose: () => void;
   members: ReturnType<typeof visibleMembers>;
-  mode?: "create" | "add-members";
+  mode?: "create" | "add-members" | "remove-members";
   threadName?: string;
   existingMembers?: readonly string[];
 }) {
   const addMembersMode = mode === "add-members";
+  const removeMembersMode = mode === "remove-members";
+  const threadMemberMode = addMembersMode || removeMembersMode;
   const [name, setName] = useState("");
   const [query, setQuery] = useState("");
   const [searchOpen, setSearchOpen] = useState(false);
@@ -40,10 +42,10 @@ export function NewChannelModal({
     const q = query.trim().toLowerCase();
     const existing = new Set(existingMembers);
     return [...members]
-      .filter((m) => !existing.has(m.name))
+      .filter((m) => removeMembersMode || !existing.has(m.name))
       .filter((m) => !searchOpen || !q || m.name.toLowerCase().includes(q))
       .sort((a, b) => a.name.localeCompare(b.name));
-  }, [members, query, searchOpen, existingMembers]);
+  }, [members, query, searchOpen, existingMembers, removeMembersMode]);
 
   const reset = () => {
     setName("");
@@ -69,14 +71,20 @@ export function NewChannelModal({
   const doSubmit = async () => {
     if (creating) return;
     const selectedMembers = [...selected];
-    if (addMembersMode && (!threadName || selectedMembers.length === 0)) return;
-    if (!addMembersMode && !clean) return;
+    if (threadMemberMode && (!threadName || selectedMembers.length === 0)) {
+      return;
+    }
+    if (!threadMemberMode && !clean) return;
     setCreating(true);
     setError(null);
     try {
       if (addMembersMode) {
         for (const member of selectedMembers) {
           await ui.addThreadMember(threadName!, member);
+        }
+      } else if (removeMembersMode) {
+        for (const member of selectedMembers) {
+          await ui.removeThreadMember(threadName!, member);
         }
       } else {
         await ui.createThread(clean, selectedMembers);
@@ -96,7 +104,13 @@ export function NewChannelModal({
 
   return createPortal(
     <ModalDialog
-      title={addMembersMode ? "Add members" : "New channel"}
+      title={
+        addMembersMode
+          ? "Add members"
+          : removeMembersMode
+            ? "Remove members"
+            : "New channel"
+      }
       onClose={close}
       closeOnOverlayMouseDown
       overlayClassName="nx-modal-overlay"
@@ -116,22 +130,29 @@ export function NewChannelModal({
             type="button"
             className="nx-btn nx-btn-primary"
             disabled={
-              addMembersMode ? selected.size === 0 || creating : !clean || creating
+              threadMemberMode
+                ? selected.size === 0 || creating
+                : !clean || creating
             }
             onClick={() => void doSubmit()}
           >
             {creating
               ? addMembersMode
                 ? "Adding…"
-                : "Creating…"
+                : removeMembersMode
+                  ? "Removing…"
+                  : "Creating…"
               : addMembersMode
                 ? "Add members"
-                : "Create channel"}
+                : removeMembersMode
+                  ? "Remove members"
+                  : "Create channel"
+              }
           </button>
         </div>
       }
     >
-      {!addMembersMode ? (
+      {!threadMemberMode ? (
         <>
           <label className="nx-field-label" htmlFor="nx-new-channel-name">
             Channel name
@@ -154,8 +175,8 @@ export function NewChannelModal({
         <>
           <div className="nx-members-head">
             <span className="nx-field-label nx-members-label">
-              Add members{" "}
-              {!addMembersMode ? (
+              {removeMembersMode ? "Remove members" : "Add members"}{" "}
+              {!threadMemberMode ? (
                 <span className="nx-field-optional">optional</span>
               ) : null}
               {selected.size > 0 ? (

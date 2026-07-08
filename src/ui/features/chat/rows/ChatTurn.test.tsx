@@ -1,9 +1,30 @@
 // @vitest-environment jsdom
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import postcss from "postcss";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { ReactElement } from "react";
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ChatTurn } from "./ChatTurn";
+
+const rowsCss = postcss.parse(
+  readFileSync(
+    join(process.cwd(), "src/ui/features/chat/rows/rows.css"),
+    "utf8",
+  ),
+);
+
+function declarationsFor(selector: string): Map<string, string> {
+  const declarations = new Map<string, string>();
+  rowsCss.walkRules((rule) => {
+    if (rule.selector !== selector) return;
+    rule.walkDecls((declaration) => {
+      declarations.set(declaration.prop, declaration.value);
+    });
+  });
+  return declarations;
+}
 
 describe("ChatTurn", () => {
   afterEach(() => {
@@ -36,6 +57,58 @@ describe("ChatTurn", () => {
     expect(html).toContain("lens-chat-user-media-thumb");
     expect(html).toContain('src="data:image/png;base64,abc123"');
     expect(html).toContain('alt="diagram.png"');
+  });
+
+  it("keeps short user prompts on a readable line instead of square-wrapping", () => {
+    render(<ChatTurn role="user" content="tell me more please" timestamp={1} />);
+
+    const bubble = document.querySelector(".lens-chat-user-bubble");
+    expect(bubble?.className).not.toContain("u-min-w-0");
+
+    const declarations = declarationsFor(".lens-chat-user-bubble");
+    expect(declarations.get("inline-size")).toBe("fit-content");
+    expect(declarations.get("min-inline-size")).toBe("min(85%, 26ch)");
+    expect(declarations.get("max-inline-size")).toBe("min(85%, 42rem)");
+  });
+
+  it("renders sent Nexus attachment blocks as cards instead of raw text", async () => {
+    const readToolImageThumbnail = vi
+      .fn()
+      .mockResolvedValue("data:image/jpeg;base64,AAAA");
+    Object.defineProperty(window, "lensElectron", {
+      configurable: true,
+      value: {
+        readToolImageThumbnail,
+      },
+    });
+
+    render(
+      <ChatTurn
+        role="user"
+        content={[
+          "Attachments:",
+          "- image.png: /tmp/egregore-lens/attachments/image.png",
+          "  thumbnail: /tmp/egregore-lens/attachments/image-thumb.jpg",
+        ].join("\n")}
+        timestamp={1}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(readToolImageThumbnail).toHaveBeenCalledWith(
+        "/tmp/egregore-lens/attachments/image-thumb.jpg",
+      );
+    });
+    expect(screen.queryByText("Attachments:")).toBeNull();
+    expect(
+      screen.queryByText(
+        "- image.png: /tmp/egregore-lens/attachments/image.png",
+      ),
+    ).toBeNull();
+    expect(screen.getByRole("link", { name: /image\.png/u })).toBeTruthy();
+    expect(screen.getByAltText("image.png").getAttribute("src")).toBe(
+      "data:image/jpeg;base64,AAAA",
+    );
   });
 
   it("marks retained assistant text as incomplete after terminal error", () => {
@@ -110,6 +183,68 @@ describe("ChatTurn", () => {
     });
     expect((await screen.findByAltText("diagram.png")).getAttribute("src")).toBe(
       "data:image/png;base64,abc123",
+    );
+  });
+
+  it("renders canonical attachment blocks as attachment cards instead of raw text", async () => {
+    const readToolImageThumbnail = vi
+      .fn()
+      .mockResolvedValue("data:image/jpeg;base64,AAAA");
+    Object.defineProperty(window, "lensElectron", {
+      configurable: true,
+      value: {
+        readToolImageThumbnail,
+      },
+    });
+
+    render(
+      <ChatTurn
+        role="assistant"
+        content={[
+          "please inspect",
+          "",
+          "Attachments:",
+          "- wire.png: /home/developer/Pictures/wire.png",
+          "  thumbnail: /tmp/lens-image-attachments/wire-thumb.jpg",
+        ].join("\n")}
+        timestamp={1}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(readToolImageThumbnail).toHaveBeenCalledWith(
+        "/tmp/lens-image-attachments/wire-thumb.jpg",
+      );
+    });
+    expect(screen.queryByText("Attachments:")).toBeNull();
+    expect(
+      screen.queryByText("- wire.png: /home/developer/Pictures/wire.png"),
+    ).toBeNull();
+    expect(screen.getByText("please inspect")).toBeTruthy();
+    expect(screen.getByRole("link", { name: /wire\.png/u })).toBeTruthy();
+    expect(screen.getByAltText("wire.png").getAttribute("src")).toBe(
+      "data:image/jpeg;base64,AAAA",
+    );
+  });
+
+  it("leaves malformed attachment-looking text untouched", () => {
+    render(
+      <ChatTurn
+        role="assistant"
+        content={[
+          "I wrote this manually:",
+          "",
+          "Attachments:",
+          "- wire.png: /home/developer/Pictures/wire.png",
+          "thumbnail: /tmp/not-canonical.jpg",
+        ].join("\n")}
+        timestamp={1}
+      />,
+    );
+
+    expect(document.body.textContent).toContain("Attachments:");
+    expect(document.body.textContent).toContain(
+      "/home/developer/Pictures/wire.png",
     );
   });
 });

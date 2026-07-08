@@ -13,6 +13,25 @@ import {
   materializePaneContext,
   matchesPaneContextRequirement,
 } from "./paneContextBinding";
+import type {
+  ContextScopeBinding,
+  ContextScopeOpenSpec,
+} from "./contextScopeBinding";
+import {
+  assertContextScopeCompatible,
+  isContextScopeOpenSpec,
+} from "./contextScopeBinding";
+
+export type ContextScopeRequirement = Readonly<{
+  modes?: readonly ContextScopeBinding["mode"][];
+  kinds?: readonly string[];
+  disabledReason?: string;
+}>;
+
+export type PanePickerSnapshot = PaneContextSnapshot &
+  Readonly<{
+    contextScopeBinding?: ContextScopeBinding;
+  }>;
 
 export type PanePickerContribution = Readonly<{
   id: string;
@@ -24,6 +43,8 @@ export type PanePickerContribution = Readonly<{
   capabilities?: readonly string[];
   /** C16: gate this entry on the active pane context (generic exact-match). */
   requiresContext?: PaneContextRequirement;
+  /** C17: gate this entry on the active context scope. */
+  requiresContextScope?: ContextScopeRequirement;
   open: PanePickerOpenSpec;
 }>;
 
@@ -35,17 +56,24 @@ export type PanePickerOpenSpec = Readonly<{
   chatBinding?: ChatPaneBinding;
   /** C16: how to materialize pane context into the resulting open input. */
   paneContext?: PaneContextOpenSpec;
+  /** C17: how to materialize execution/read context into the open input. */
+  contextScopeBinding?: ContextScopeOpenSpec;
 }>;
 
 /** C16: is this contribution selectable given the captured active-context
  * snapshot? Generic exact-match only; no ambient globals. */
 export function isPanePickerEligible(
   contribution: PanePickerContribution,
-  snapshot: PaneContextSnapshot,
+  snapshot: PanePickerSnapshot,
 ): boolean {
-  return contribution.requiresContext === undefined
-    ? true
-    : matchesPaneContextRequirement(snapshot, contribution.requiresContext);
+  const paneEligible =
+    contribution.requiresContext === undefined
+      ? true
+      : matchesPaneContextRequirement(snapshot, contribution.requiresContext);
+  return (
+    paneEligible &&
+    matchesContextScopeRequirement(snapshot, contribution.requiresContextScope)
+  );
 }
 
 const contributions = new Map<string, PanePickerContribution>();
@@ -81,7 +109,7 @@ export function unregisterPanePickerContributionsByOwner(
 
 export function panePickerOpenInput(
   contribution: PanePickerContribution,
-  snapshot?: PaneContextSnapshot,
+  snapshot?: PanePickerSnapshot,
 ): SurfaceOpenInput {
   validatePanePickerContribution(contribution);
   const pluginId = pluginOwnerId(contribution.owner);
@@ -93,12 +121,20 @@ export function panePickerOpenInput(
   const isContextful =
     contribution.requiresContext !== undefined ||
     contribution.open.paneContext !== undefined;
+  const isContextScopeful =
+    contribution.requiresContextScope !== undefined ||
+    contribution.open.contextScopeBinding !== undefined;
+  if ((isContextful || isContextScopeful) && !snapshot) {
+    throw new Error(
+      `Pane picker "${contribution.id}" requires an active-context snapshot to open ` +
+        `(§2.5 rule 2: forced select without context fails loud).`,
+    );
+  }
   let paneContextBinding: PaneContextBinding | undefined;
   if (isContextful) {
     if (!snapshot) {
       throw new Error(
-        `Pane picker "${contribution.id}" requires an active-context snapshot to open ` +
-          `(§2.5 rule 2: forced select without context fails loud).`,
+        `Pane picker "${contribution.id}" requires an active-context snapshot to open.`,
       );
     }
     paneContextBinding = materializePaneContext({
@@ -107,6 +143,18 @@ export function panePickerOpenInput(
       paneContext: contribution.open.paneContext,
     });
   }
+  const contextScopeBinding = isContextScopeful
+    ? materializeContextScopeBinding(
+        contribution.open.contextScopeBinding,
+        snapshot,
+        contribution.requiresContextScope,
+      )
+    : undefined;
+  assertContextScopeCompatible({
+    chatBinding: contribution.open.chatBinding,
+    paneContextBinding,
+    contextScopeBinding,
+  });
   return {
     kind: pluginId ? "extension" : (contribution.open.surfaceId as SurfaceKind),
     title: contribution.title,
@@ -125,7 +173,57 @@ export function panePickerOpenInput(
       ? { chatBinding: contribution.open.chatBinding }
       : {}),
     ...(paneContextBinding ? { paneContextBinding } : {}),
+    ...(contextScopeBinding ? { contextScopeBinding } : {}),
   };
+}
+
+function matchesContextScopeRequirement(
+  snapshot: PanePickerSnapshot,
+  requirement?: ContextScopeRequirement,
+): boolean {
+  if (!requirement) return true;
+  const binding = snapshot.contextScopeBinding;
+  if (!binding) return false;
+  if (requirement.modes && !requirement.modes.includes(binding.mode)) {
+    return false;
+  }
+  const ref = binding.mode === "fixed" ? binding.target : binding.scope;
+  if (requirement.kinds && !requirement.kinds.includes(ref.kind)) {
+    return false;
+  }
+  return true;
+}
+
+function materializeContextScopeBinding(
+  spec: ContextScopeOpenSpec | undefined,
+  snapshot: PanePickerSnapshot | undefined,
+  requirement?: ContextScopeRequirement,
+): ContextScopeBinding | undefined {
+  if (requirement && snapshot && !matchesContextScopeRequirement(snapshot, requirement)) {
+    throw new Error("contextScope requirement not satisfied by active snapshot");
+  }
+  if (!spec || spec.source === "none") {
+    if (requirement && spec?.source === "none") {
+      throw new Error("{source:none} is illegal with requiresContextScope");
+    }
+    return undefined;
+  }
+  if (spec.source === "static") {
+    if (
+      requirement &&
+      !matchesContextScopeRequirement(
+        { sourcePaneId: snapshot?.sourcePaneId ?? "", contextScopeBinding: spec.value },
+        requirement,
+      )
+    ) {
+      throw new Error("static contextScopeBinding incompatible with active scope requirement");
+    }
+    return spec.value;
+  }
+  if (!snapshot) {
+    throw new Error("ContextScopeBinding source:active requires a snapshot");
+  }
+  return snapshot.contextScopeBinding;
 }
 
 function pluginOwnerId(owner: PanePickerContribution["owner"]): string | null {
@@ -178,10 +276,60 @@ function validatePanePickerContribution(
   ) {
     throw new Error("Pane picker paneContext must be a valid, durable PaneContextOpenSpec.");
   }
+  if (
+    contribution.requiresContextScope !== undefined &&
+    !isContextScopeRequirement(contribution.requiresContextScope)
+  ) {
+    throw new Error(
+      "Pane picker requiresContextScope must be a valid ContextScopeRequirement.",
+    );
+  }
+  if (
+    contribution.open.contextScopeBinding !== undefined &&
+    !isContextScopeOpenSpec(contribution.open.contextScopeBinding)
+  ) {
+    throw new Error(
+      "Pane picker contextScopeBinding must be a valid, durable ContextScopeOpenSpec.",
+    );
+  }
+}
+
+function isContextScopeRequirement(
+  value: unknown,
+): value is ContextScopeRequirement {
+  if (!isDurableRecord(value)) return false;
+  if (
+    Object.keys(value).some(
+      (key) => !["modes", "kinds", "disabledReason"].includes(key),
+    )
+  ) {
+    return false;
+  }
+  const modes = value.modes;
+  if (
+    modes !== undefined &&
+    (!Array.isArray(modes) ||
+      modes.some((mode) => mode !== "fixed" && mode !== "scope"))
+  ) {
+    return false;
+  }
+  const kinds = value.kinds;
+  if (
+    kinds !== undefined &&
+    (!Array.isArray(kinds) || kinds.some((kind) => !isNonEmptyStringValue(kind)))
+  ) {
+    return false;
+  }
+  return value.disabledReason === undefined ||
+    typeof value.disabledReason === "string";
 }
 
 function isDurableRecord(value: unknown): value is Readonly<Record<string, unknown>> {
   return isPlainObject(value) && isDurableJsonValue(value, new WeakSet(), true);
+}
+
+function isNonEmptyStringValue(value: unknown): value is string {
+  return typeof value === "string" && value.trim().length > 0;
 }
 
 function isDurableJsonValue(

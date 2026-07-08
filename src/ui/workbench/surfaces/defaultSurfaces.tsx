@@ -15,6 +15,7 @@ const NATIVE_SURFACE_KINDS: SurfaceKind[] = [
   "explorer",
   "context",
   "shell",
+  "terminal",
   "logs",
   "events",
   "token-timeline",

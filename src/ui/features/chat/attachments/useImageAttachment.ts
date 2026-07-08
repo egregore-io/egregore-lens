@@ -23,6 +23,8 @@ export const SVG_UNSUPPORTED_MESSAGE =
   "SVG images can't be read by AI models. Attach a PNG or JPEG screenshot instead.";
 export const UNSUPPORTED_IMAGE_FORMAT_MESSAGE =
   "This image format can't be read by AI models. Attach a PNG or JPEG screenshot instead.";
+const THUMBNAIL_IMAGE_MAX_LONG_SIDE = 360;
+const THUMBNAIL_IMAGE_JPEG_QUALITY = 0.72;
 
 const SUPPORTED_IMAGE_MIME_TYPES = new Set([
   "image/png",
@@ -83,7 +85,7 @@ export function useImageAttachment({
       }
       try {
         const compressed = await compressImageForAttachment(file);
-        const path = await writeCompressedImageAttachment(
+        const storage = await resolveImageAttachmentStorage(
           runtime.windows,
           file,
           compressed,
@@ -96,7 +98,7 @@ export function useImageAttachment({
           media_kind: "image",
           mime_type: compressed.mimeType,
           originalBytes: compressed.originalBytes,
-          path,
+          ...storage,
           previewUrl: previewUrlFromBlob(compressed.blob),
         };
         setAttachmentError(null);
@@ -228,7 +230,12 @@ export function stripComposerAttachment(
     label: attachment.label,
     media_kind: "image",
     mime_type: attachment.mime_type,
+    ...(attachment.copied_path ? { copied_path: attachment.copied_path } : {}),
+    ...(attachment.original_path
+      ? { original_path: attachment.original_path }
+      : {}),
     path: attachment.path,
+    ...(attachment.thumb_path ? { thumb_path: attachment.thumb_path } : {}),
   };
 }
 
@@ -259,9 +266,13 @@ function firstDataTransferImageFile(
   return firstImageFile(data?.files) ?? firstImageItemFile(data?.items);
 }
 
-function firstImageFile(files: FileList | File[] | null | undefined): File | null {
+function firstImageFile(
+  files: FileList | File[] | null | undefined,
+): File | null {
   if (!files) return null;
-  return Array.from(files).find((file) => file.type.startsWith("image/")) ?? null;
+  return (
+    Array.from(files).find((file) => file.type.startsWith("image/")) ?? null
+  );
 }
 
 function firstImageItemFile(
@@ -292,7 +303,9 @@ export function unsupportedImageFormatMessage(file: File): string | null {
   return null;
 }
 
-export function revokeAttachmentPreview(attachment: ComposerImageAttachment): void {
+export function revokeAttachmentPreview(
+  attachment: ComposerImageAttachment,
+): void {
   const url = attachment.previewUrl;
   if (!url?.startsWith("blob:")) return;
   try {
@@ -302,24 +315,66 @@ export function revokeAttachmentPreview(attachment: ComposerImageAttachment): vo
   }
 }
 
-async function writeCompressedImageAttachment(
+type ResolvedImageAttachmentStorage = {
+  path: string;
+  original_path?: string;
+  copied_path?: string;
+  thumb_path?: string;
+};
+
+async function resolveImageAttachmentStorage(
   windows: LensWindowsRuntime,
   originalFile: File,
   compressed: Awaited<ReturnType<typeof compressImageForAttachment>>,
-): Promise<string> {
-  if (windows.writeImageAttachment) {
-    const path = await windows.writeImageAttachment({
-      bytes: await compressed.blob.arrayBuffer(),
-      mimeType: compressed.mimeType,
-      name: compressed.name,
-    });
-    if (path) return path;
+): Promise<ResolvedImageAttachmentStorage> {
+  const originalPath = windows.getPathForFile(originalFile);
+  if (originalPath) {
+    const thumbPath = await writeAttachmentThumbnail(windows, originalFile);
+    if (!thumbPath) {
+      throw new Error("Could not store attachment thumbnail.");
+    }
+    return {
+      original_path: originalPath,
+      path: originalPath,
+      thumb_path: thumbPath,
+    };
   }
-  if (!compressed.compressed) {
-    const originalPath = windows.getPathForFile(originalFile);
-    if (originalPath) return originalPath;
+  const copiedPath = await writeStoredImageAttachment(windows, compressed);
+  const thumbPath = await writeAttachmentThumbnail(windows, originalFile);
+  if (copiedPath && thumbPath) {
+    return {
+      copied_path: copiedPath,
+      path: copiedPath,
+      thumb_path: thumbPath,
+    };
   }
   throw new Error("Could not resolve local file path.");
+}
+
+async function writeAttachmentThumbnail(
+  windows: LensWindowsRuntime,
+  originalFile: File,
+): Promise<string | null> {
+  const thumbnail = await compressImageForAttachment(originalFile, {
+    jpegQuality: THUMBNAIL_IMAGE_JPEG_QUALITY,
+    maxLongSide: THUMBNAIL_IMAGE_MAX_LONG_SIDE,
+    smallPngMaxBytes: -1,
+  });
+  return writeStoredImageAttachment(windows, thumbnail);
+}
+
+async function writeStoredImageAttachment(
+  windows: LensWindowsRuntime,
+  image: Awaited<ReturnType<typeof compressImageForAttachment>>,
+): Promise<string | null> {
+  if (!windows.writeImageAttachment) return null;
+  return (
+    (await windows.writeImageAttachment({
+      bytes: await image.blob.arrayBuffer(),
+      mimeType: image.mimeType,
+      name: image.name,
+    })) ?? null
+  );
 }
 
 function previewUrlFromBlob(blob: Blob): string | null {

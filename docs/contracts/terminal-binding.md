@@ -1,0 +1,156 @@
+# TerminalBinding Contract - standard-contract spec
+
+Status: 🟠 IN BUILD (2026-07-08)
+Tracker row: C18 in ./00-index.md
+Origin: Nexus needs a terminal harness viewer, but terminal rendering must be reusable in any pane or region. A pane binds to a durable, opaque terminal endpoint; the engine and provider are reached through Lens-owned seams so core never imports a terminal engine or names a Nexus endpoint.
+> Hub: [00-index.md](./00-index.md)
+
+## 0. Decision - what owns this seam
+
+A terminal pane is a normal workbench surface carrying a durable
+`TerminalPaneBinding`. It is not the `shell` scaffold and not a rail.
+`TerminalPaneBinding` names an opaque provider-owned endpoint; core carries,
+persists, dedupes, and passes it through but never enumerates provider ids or
+reads endpoint contents.
+
+The first Nexus PTY viewer slice opens the terminal as a normal navigable main
+surface. Later rail or bottom placement must reuse the same pane contract rather
+than inventing a terminal-specific rail or dock.
+
+The terminal engine for C18 is `libghostty-vt` through the Lens
+`TerminalEngineAdapter`. Lens owns the pane, provider registry, endpoint
+lifecycle, local daemon bridge, and rendering host.
+
+It is distinct from C17 `ContextScopeBinding` (execution/read context) and C13
+`ChatPaneBinding` (chat identity). A terminal binding is not chat identity,
+routing, tab/nav title identity, or context scope.
+
+## 1. Binding shape
+
+```ts
+type TerminalEndpointRef = Readonly<{
+  providerId: string;   // namespace-shaped, opaque; core never enumerates it
+  endpointId: string;   // opaque provider data
+  title?: string;
+  writable?: boolean;   // input authority only
+  resizePty?: boolean;  // explicit authority to mutate backing PTY rows/cols
+  metadata?: JsonValue;  // durable JSON only
+}>;
+
+type TerminalPaneBinding = Readonly<{ endpoint: TerminalEndpointRef }>;
+```
+
+- `providerId` is namespace-shaped, for example
+  `lens.plugins.<plugin>.terminal`.
+- Identity is `providerId + endpointId` only. `title`, `writable`,
+  `resizePty`, and `metadata` are descriptive/capability data and are never
+  identity.
+- `writable` is input authority only: keyboard/paste may be forwarded to the
+  endpoint. It does not imply authority to resize the backing PTY.
+- `resizePty` is the separate PTY geometry authority. Omitted means false:
+  resizing the Lens pane changes the local viewport only.
+
+## 2. Carrier law
+
+- `terminalBinding` is carried by `SurfaceOpenInput` (C8 per-open),
+  `SurfaceInstance` (C1 persisted optional structural state), and
+  `WorkbenchPane`.
+- Invalid `terminalBinding` fails loud at materialize and rehydrate. It is never
+  silently stripped.
+- `refreshOpenedSurface` assigns `terminalBinding` unconditionally, so a reused
+  surface reopened without a terminal context clears its stale endpoint.
+- Workbench dedupe compares terminal endpoint identity. Different endpoints are
+  different terminal panes; reopening the same endpoint refocuses the existing
+  pane.
+- Pass-through copies `terminalBinding` through
+  `surfaceOpenInputFromInstance`, `surfaceToPane`, split/float/dock movement,
+  and plugin render props. It must not affect chat routing, context scope,
+  picker provenance, or capability.
+
+## 3. Navigation law
+
+Opening a terminal in the main region is navigation-driven. Direct
+`layout.openSurface({ kind: "terminal", regionAffinity: "main" })` is forbidden
+because it bypasses the main-view provenance gate.
+
+C18 therefore adds a terminal `ViewRef`:
+
+- `viewRefKey` identity is endpoint `providerId + endpointId` only.
+- `deriveViewState` can derive a terminal ref from the active main terminal
+  surface.
+- navigation effects realize terminal refs through the same nav-driven main
+  surface door as other main views.
+- Back/Forward must round-trip terminal refs without changing the endpoint.
+
+## 4. Engine adapter
+
+C18 standardizes the terminal pane API, not Ghostty's API. The adapter boundary
+is:
+
+- `write(bytes)` feeds PTY output into the VT engine.
+- `onData(bytes)` emits encoded input bytes when the endpoint is writable.
+- `onResize(cols, rows)` is optional and emits terminal geometry to the provider
+  only when the endpoint explicitly declares `resizePty: true`.
+- `snapshotText()` is test/debug-only.
+- `dispose()` releases engine/provider resources.
+
+`src/ui/terminal/engine/wtermGhosttyAdapter.ts` is the only module that imports
+`@wterm/*`. It loads Ghostty WASM through an explicit Vite `?url` asset path so
+dev and packaged Electron resolve the actual `.wasm` bytes instead of an HTML
+SPA fallback.
+
+## 5. Provider law
+
+Terminal providers are plugin-owned and registered through the kernel terminal
+plane:
+
+- Plugins need `kernel:terminal` to receive `ctx.terminal`.
+- Providers register once with a namespace-shaped id.
+- `ctx.terminal.open(...)` creates a normal terminal surface carrying a
+  `TerminalPaneBinding`.
+- Missing providers or unsupported endpoints fail loud in the pane; they never
+  produce a blank terminal.
+
+The Nexus provider uses:
+
+- `kernel:terminal` for provider registration/opening.
+- `events:terminal` for the typed kernel event stream.
+- `terminal_attach`, `terminal_input`, `terminal_resize`, and `terminal_detach`
+  backend verbs.
+- `nexus:terminal` native events are owned by the kernel event bridge, not by
+  plugin code.
+
+## 6. Local daemon bridge
+
+C18 does not depend on the Nexus gateway terminal endpoint. Lens talks to the
+local daemon terminal socket directly through the Lens Python backend:
+
+- The backend reads
+  `~/.nexus/terminal-endpoints/{session}.json`.
+- The manifest must contain a matching `session_id`; missing or mismatched
+  manifests fail loud.
+- The backend dials the Unix domain socket, authenticates with the manifest
+  token, sends `HELLO`, and relays:
+  - daemon `OUTPUT` -> `nexus:terminal` event `{ attachId, seq, kind: "output", chunk }`
+  - daemon `ERROR` -> `kind: "error"`
+  - socket close -> `kind: "exit"`
+  - frontend input -> daemon `INPUT`
+  - frontend resize -> daemon `RESIZE` only for endpoints with `resizePty: true`
+- `chunk` is base64 of raw PTY bytes. The Nexus provider decodes it to
+  `Uint8Array`; the renderer never assumes UTF-8 text.
+
+## 7. Nexus entry requirement
+
+Nexus agent brief exposes "Open terminal" through the existing declarative
+Lifecycle storage-row action, gated by
+`runtimeCapabilities(runtime).includes("attach")`. Non-PTY runtimes must not
+show the action.
+
+Selecting the action opens a terminal main pane titled for the selected agent.
+The terminal pane owns its endpoint binding; moving, tabbing, floating, or
+detaching it later must not change the endpoint.
+
+Nexus terminals open as interactive viewports: `writable: true`,
+`resizePty: false`. They can send input and render output, but pane resize and
+font/viewport changes must not mutate the shared PTY winsize or other attached
+terminal viewports.

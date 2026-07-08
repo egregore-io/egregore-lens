@@ -23,6 +23,9 @@ import { makeNexusPane } from "./components/NexusPane";
 import { makeNexusContextPane } from "./components/NexusContextPane";
 import { makeRailSection } from "./components/RailSection";
 import { conversationTitle, NexusUi } from "./runtime";
+import { createNexusTerminalProvider } from "./terminalProvider";
+
+let unregisterTerminalProvider: (() => void) | null = null;
 
 let unregisterChannelMessage: (() => void) | null = null;
 let unregisterChannelMessageActions: (() => void) | null = null;
@@ -139,6 +142,15 @@ const plugin: LensPlugin = {
       window.removeEventListener("lens:nexus-open-lane", onOpenLane);
       window.removeEventListener("lens:session-inspect", onSessionInspect);
     };
+    // Terminal plane (Option A): register the Nexus provider once so
+    // `ctx.terminal.open(...)` from the Agent Brief resolves to a live PTY.
+    if (ctx.terminal && ctx.events) {
+      unregisterTerminalProvider = ctx.terminal.registerProvider(
+        "lens.plugins.nexus.terminal",
+        createNexusTerminalProvider({ backend: ctx.backend, events: ctx.events }),
+      );
+    }
+
     ctx.surfaces.bind("nexus", makeDashboard(ui));
     ctx.surfaces.bind("nexus-archived-threads", makeArchivedThreadsPage(ui));
     ctx.surfaces.bind("nexus-conversation", makeConversation(ui), {
@@ -164,6 +176,8 @@ const plugin: LensPlugin = {
     unregisterConversationResolver = null;
     unlistenOpenLane?.();
     unlistenOpenLane = null;
+    unregisterTerminalProvider?.();
+    unregisterTerminalProvider = null;
   },
 };
 

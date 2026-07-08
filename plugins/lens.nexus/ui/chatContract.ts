@@ -10,7 +10,10 @@ import type {
   ChatPlaneMessage,
   ChatPlaneStreamRow,
 } from "./plugin-api";
-import type { ModelSelection } from "@/ports/chat/ChatPort";
+import type {
+  ChatMediaAttachment,
+  ModelSelection,
+} from "@/ports/chat/ChatPort";
 import type { ToolCallChip, ToolCallGroup } from "@/lib/types";
 import type {
   ConversationMode,
@@ -20,9 +23,6 @@ import type {
 import { NEXUS_CHANNEL_MESSAGE_KIND } from "./channelMessage";
 import { NEXUS_CHANNEL_INTRO_KIND } from "./channelIntro";
 import { hasNexusTag, NEXUS_SIGNAL_KIND } from "./signalTile";
-
-const NEXUS_ATTACHMENTS_UNAVAILABLE =
-  "Nexus conversations do not support image attachments yet.";
 
 export type NexusConversationRow = {
   key: string;
@@ -52,6 +52,8 @@ export type NexusReplyTarget = {
 };
 
 export type NexusSurfaceRole = "main" | "side";
+
+const NEXUS_ATTACHMENT_HEADER = "Attachments:";
 
 /** Session tool row → the house ToolCallChip, so agent-session lanes render
  * the same kind-tinted chips as any Lens chat. toolCallName carries the
@@ -329,17 +331,15 @@ export function buildNexusChatContract(options: {
       inFlight: options.inFlight,
       submit: async (input) => {
         const text = input.text.trim();
-        if (input.attachments?.length) {
-          throw new Error(NEXUS_ATTACHMENTS_UNAVAILABLE);
-        }
-        if (text) await options.onSubmit(text);
+        const body = formatNexusAttachmentBody(text, input.attachments);
+        if (body) await options.onSubmit(body);
       },
     },
     addOns: {
       unavailableReason: "nexus conversations carry no session add-ons",
       attachments: {
-        available: false,
-        reason: NEXUS_ATTACHMENTS_UNAVAILABLE,
+        available: true,
+        kinds: ["image"],
       },
       // Thread mode only: the posting-identity chip + model add-on live in
       // the composer, and only threads HAVE a composer. Synthetic DM threads
@@ -369,6 +369,37 @@ export function buildNexusChatContract(options: {
           : undefined,
     },
   });
+}
+
+export function formatNexusAttachmentBody(
+  text: string,
+  attachments: readonly ChatMediaAttachment[] | null | undefined,
+): string {
+  const lines = text.trim() ? [text.trim()] : [];
+  const refs = (attachments ?? [])
+    .filter(
+      (attachment) => attachment.media_kind === "image" && attachment.path,
+    )
+    .map((attachment) => {
+      const label =
+        attachment.label?.trim() ||
+        fileNameFromPath(attachment.path) ||
+        "image";
+      return [
+        `- ${label}: ${attachment.path}`,
+        attachment.thumb_path ? `  thumbnail: ${attachment.thumb_path}` : null,
+      ].filter((line): line is string => Boolean(line));
+    });
+  if (!refs.length) return lines.join("\n");
+  if (lines.length) lines.push("");
+  lines.push(NEXUS_ATTACHMENT_HEADER);
+  for (const ref of refs) lines.push(...ref);
+  return lines.join("\n");
+}
+
+function fileNameFromPath(path: string): string {
+  const normalized = path.replace(/\\/g, "/");
+  return normalized.split("/").filter(Boolean).pop() ?? path;
 }
 
 function composerPlaceholder(

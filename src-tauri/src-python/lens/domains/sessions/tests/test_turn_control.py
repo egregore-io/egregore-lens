@@ -150,6 +150,8 @@ def test_send_message_maps_image_attachments_to_pact_content(monkeypatch, tmp_pa
                 attachments=[
                     MediaAttachment(
                         path=str(image_path),
+                        original_path=str(image_path),
+                        thumb_path=str(stored_path),
                         media_kind="image",
                         mime_type="image/png",
                         label="chart",
@@ -177,6 +179,30 @@ def test_send_message_maps_image_attachments_to_pact_content(monkeypatch, tmp_pa
     assert dumped["label"] == "chart"
     assert dumped["external_refs"][0]["data"]["stored_path"] == str(stored_path)
     assert captured["kwargs"]["session_id"] == "s-media"
+
+
+def test_media_attachment_preserves_storage_metadata(tmp_path: Path):
+    image_path = tmp_path / "chart.png"
+    thumb_path = tmp_path / "chart-thumb.jpg"
+
+    attachment = MediaAttachment(
+        path=str(image_path),
+        original_path=str(image_path),
+        thumb_path=str(thumb_path),
+        media_kind="image",
+        mime_type="image/png",
+        label="chart",
+    )
+
+    assert attachment.model_dump() == {
+        "path": str(image_path),
+        "media_kind": "image",
+        "mime_type": "image/png",
+        "label": "chart",
+        "original_path": str(image_path),
+        "copied_path": None,
+        "thumb_path": str(thumb_path),
+    }
 
 
 def test_send_message_emits_run_error_when_background_turn_raises(monkeypatch):

@@ -125,7 +125,9 @@ function expectRealNexusBornNativeShape(manifest: PluginManifest) {
     restorableParams: ["target"],
   });
   expect([...manifest.capabilities].sort()).toEqual([
+    "events:terminal",
     "kernel:chat-plane",
+    "kernel:terminal",
     "network:localhost",
     "sidecar",
     "storage",
@@ -536,6 +538,47 @@ describe("registerManifestPlugins", () => {
     await waitFor(() => expect(screen.getByText("ctx:CTX-OK")).toBeTruthy());
   });
 
+  it("forwards WorkbenchPane.contextScopeBinding to the plugin Render props (C17 carrier)", async () => {
+    const SCOPE_PLUGIN: LensPlugin = {
+      activate(ctx) {
+        ctx.surfaces.bind("home", (props) => (
+          <div>
+            scope:
+            {props.contextScopeBinding?.mode === "fixed"
+              ? props.contextScopeBinding.target.id
+              : "none"}
+          </div>
+        ));
+        ctx.surfaces.bind("pane", () => <div>pane-content</div>);
+        ctx.rail.bind("home-section", () => <div>rail-content</div>);
+        ctx.commands.bind("open-home", () => ctx.nav.openSurface("home"));
+      },
+    };
+    registerManifestPlugins({
+      manifests: loadManifests(() => [
+        { folder: "lens.testnexus", raw: NEXUS_LIKE },
+      ]),
+      entries: entriesWith(SCOPE_PLUGIN),
+    });
+    const registered = listRegisteredExtensions().find(
+      (extension) => extension.id === "lens.testnexus",
+    )!;
+    const Render = registered.surfaces.find((s) => s.id === "home")!.Render;
+    render(
+      <Render
+        {...paneProps({
+          contextScopeBinding: {
+            mode: "fixed",
+            target: { kind: "egregore.session", id: "SESSION-OK" },
+          },
+        })}
+      />,
+    );
+    await waitFor(() =>
+      expect(screen.getByText("scope:SESSION-OK")).toBeTruthy(),
+    );
+  });
+
   it("forwards plugin surface title updates through the lazy surface bind", async () => {
     const hostUpdateParams = vi.fn();
     const TITLE_PLUGIN: LensPlugin = {
@@ -828,6 +871,214 @@ describe("registerManifestPlugins", () => {
       composer: { submit: async () => {} },
     });
     expect(contract.core.identity.chatId).toBe("plugin:test");
+  });
+
+  it("exposes ctx.terminal only when the kernel:terminal capability is declared", async () => {
+    const seen: Array<PluginContext["terminal"]> = [];
+    const probe: LensPlugin = {
+      activate(ctx) {
+        seen.push(ctx.terminal);
+        ctx.surfaces.bind("home", () => <div>home</div>);
+        ctx.surfaces.bind("pane", () => <div />);
+        ctx.rail.bind("home-section", () => <div />);
+      },
+    };
+    const raw = structuredClone(NEXUS_LIKE) as Record<string, unknown>;
+    raw.capabilities = ["storage", "kernel:terminal"];
+    registerManifestPlugins({
+      manifests: loadManifests(() => [{ folder: "lens.testnexus", raw }]),
+      entries: entriesWith(probe),
+    });
+    const registered = listRegisteredExtensions().find(
+      (extension) => extension.id === "lens.testnexus",
+    )!;
+    const Render = registered.surfaces.find((surface) => surface.id === "home")!
+      .Render;
+    render(<Render {...paneProps()} />);
+    await screen.findByText("home");
+
+    expect(seen[0]?.registerProvider).toEqual(expect.any(Function));
+    expect(seen[0]?.open).toEqual(expect.any(Function));
+  });
+
+  it("terminal plane rejects registering a provider outside the plugin namespace", async () => {
+    const errors: unknown[] = [];
+    const probe: LensPlugin = {
+      activate(ctx) {
+        try {
+          ctx.terminal?.registerProvider("lens.plugins.other.terminal", {
+            connect: async () => ({
+              onOutput: () => () => undefined,
+              write: () => undefined,
+              resize: () => undefined,
+              close: () => undefined,
+            }),
+          });
+        } catch (error) {
+          errors.push(error);
+        }
+        ctx.surfaces.bind("home", () => <div>home</div>);
+        ctx.surfaces.bind("pane", () => <div />);
+        ctx.rail.bind("home-section", () => <div />);
+      },
+    };
+    const raw = structuredClone(NEXUS_LIKE) as Record<string, unknown>;
+    raw.capabilities = ["storage", "kernel:terminal"];
+    registerManifestPlugins({
+      manifests: loadManifests(() => [{ folder: "lens.testnexus", raw }]),
+      entries: entriesWith(probe),
+    });
+    const registered = listRegisteredExtensions().find(
+      (extension) => extension.id === "lens.testnexus",
+    )!;
+    const Render = registered.surfaces.find((surface) => surface.id === "home")!
+      .Render;
+    render(<Render {...paneProps()} />);
+    await screen.findByText("home");
+
+    expect(String(errors[0])).toMatch(/must be under "lens\.plugins\.testnexus\."/);
+  });
+
+  it("ctx.terminal.open reaches PluginNavBridge and opens a main terminal surface with the binding", async () => {
+    const terminalBinding = {
+      endpoint: {
+        providerId: "lens.plugins.testnexus.terminal",
+        endpointId: "agent:harbor",
+        title: "harbor",
+        writable: true,
+      },
+    };
+    const termPlugin: LensPlugin = {
+      activate(ctx) {
+        ctx.surfaces.bind("home", () => (
+          <div>
+            <button
+              type="button"
+              onClick={() =>
+                ctx.terminal?.open(terminalBinding, {
+                  title: "harbor terminal",
+                  placement: "tab",
+                })
+              }
+            >
+              Open terminal
+            </button>
+          </div>
+        ));
+        ctx.surfaces.bind("pane", () => <div />);
+        ctx.rail.bind("home-section", () => <div />);
+      },
+    };
+    const raw = structuredClone(NEXUS_LIKE) as Record<string, unknown>;
+    raw.capabilities = ["storage", "kernel:terminal"];
+    registerManifestPlugins({
+      manifests: loadManifests(() => [{ folder: "lens.testnexus", raw }]),
+      entries: entriesWith(termPlugin),
+    });
+    const registered = listRegisteredExtensions().find(
+      (extension) => extension.id === "lens.testnexus",
+    )!;
+    const Render = registered.surfaces.find((surface) => surface.id === "home")!
+      .Render;
+    let probe: NavProbe | null = null;
+    const current = () => {
+      if (!probe) throw new Error("probe not mounted");
+      return probe;
+    };
+    const terminalSurface = () =>
+      Object.values(current().layout.state.surfaces).find(
+        (surface) => surface.kind === "terminal",
+      );
+
+    render(
+      <PluginNavWrapper onProbe={(next) => { probe = next; }}>
+        <Render {...paneProps()} />
+      </PluginNavWrapper>,
+    );
+    await screen.findByText("Open terminal");
+
+    fireEvent.click(screen.getByText("Open terminal"));
+
+    await waitFor(() => expect(terminalSurface()).toBeDefined());
+    const surface = terminalSurface()!;
+    expect(surface.terminalBinding).toEqual(terminalBinding);
+    expect(surface.title).toBe("harbor terminal");
+    // opened into the main region as the active surface (placement: "tab")
+    expect(current().layout.state.regions.main.activeSurfaceId).toBe(surface.id);
+  });
+
+  it("terminal main view: Back leaves it and Forward restores it (history round-trip)", async () => {
+    const terminalBinding = {
+      endpoint: {
+        providerId: "lens.plugins.testnexus.terminal",
+        endpointId: "agent:harbor",
+        title: "harbor",
+        writable: true,
+      },
+    };
+    const probePlugin: LensPlugin = {
+      activate(ctx) {
+        ctx.surfaces.bind("home", () => <div>home surface</div>);
+        ctx.surfaces.bind("pane", () => <div />);
+        ctx.rail.bind("home-section", () => <div />);
+      },
+    };
+    const raw = structuredClone(NEXUS_LIKE) as Record<string, unknown>;
+    raw.capabilities = ["storage", "kernel:terminal"];
+    registerManifestPlugins({
+      manifests: loadManifests(() => [{ folder: "lens.testnexus", raw }]),
+      entries: entriesWith(probePlugin),
+    });
+    const registered = listRegisteredExtensions().find(
+      (extension) => extension.id === "lens.testnexus",
+    )!;
+    const Render = registered.surfaces.find((surface) => surface.id === "home")!
+      .Render;
+    let probe: NavProbe | null = null;
+    const current = () => {
+      if (!probe) throw new Error("probe not mounted");
+      return probe;
+    };
+    const activeMain = () => {
+      const id = current().layout.state.regions.main.activeSurfaceId;
+      return id ? current().layout.state.surfaces[id] : undefined;
+    };
+
+    render(
+      <PluginNavWrapper onProbe={(next) => { probe = next; }}>
+        <Render {...paneProps()} />
+      </PluginNavWrapper>,
+    );
+    await screen.findByText("home surface");
+
+    // Establish a non-terminal prior MAIN view.
+    current().navigation.to({
+      kind: "extension-surface",
+      extensionId: "lens.testnexus",
+      extensionSurfaceId: "home",
+      params: {},
+    });
+    await waitFor(() => expect(activeMain()?.extensionSurfaceId).toBe("home"));
+
+    // Navigate to the terminal main view.
+    current().navigation.to({
+      kind: "terminal",
+      terminalBinding,
+      title: "harbor terminal",
+    });
+    await waitFor(() => expect(activeMain()?.kind).toBe("terminal"));
+    expect(activeMain()?.terminalBinding).toEqual(terminalBinding);
+
+    // Back leaves the terminal and restores the prior extension surface.
+    expect(current().navigation.canGoBack).toBe(true);
+    current().navigation.back();
+    await waitFor(() => expect(activeMain()?.extensionSurfaceId).toBe("home"));
+    expect(activeMain()?.kind).not.toBe("terminal");
+
+    // Forward restores the terminal main view with the same binding.
+    current().navigation.forward();
+    await waitFor(() => expect(activeMain()?.kind).toBe("terminal"));
+    expect(activeMain()?.terminalBinding).toEqual(terminalBinding);
   });
 
   it("rejects forced image attachments for default-unavailable plugin chat-plane conversations", async () => {

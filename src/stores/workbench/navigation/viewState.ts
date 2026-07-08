@@ -138,6 +138,19 @@ export function deriveViewState(input: DeriveViewStateInput): ViewState {
     };
   }
 
+  // 4b. terminal — main surface is a terminal pane carrying a binding. Identity is
+  // the endpoint (providerId + endpointId); title is descriptive only.
+  if (surface !== null && surface.kind === "terminal" && surface.terminalBinding) {
+    return {
+      ref: {
+        kind: "terminal",
+        terminalBinding: surface.terminalBinding,
+        ...(surface.title ? { title: surface.title } : {}),
+      },
+      surfaceIds: mainSurfaceIds,
+    };
+  }
+
   // 5. null-equivalent
   return { ref: null, surfaceIds: [] };
 }

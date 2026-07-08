@@ -17,10 +17,12 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-function messageMetadata(options: {
-  replies?: Record<string, unknown> | null;
-  surfaceRole?: "main" | "side";
-} = {}): Record<string, unknown> {
+function messageMetadata(
+  options: {
+    replies?: Record<string, unknown> | null;
+    surfaceRole?: "main" | "side";
+  } = {},
+): Record<string, unknown> {
   return {
     author: {
       id: "s_harbor",
@@ -156,9 +158,7 @@ describe("ChannelMessageTurn social layer", () => {
         screen.getByRole("button", { name: "Open in separate pane" }),
       );
 
-      expect(actions).toEqual([
-        { name: "harbor", placement: "separate-pane" },
-      ]);
+      expect(actions).toEqual([{ name: "harbor", placement: "separate-pane" }]);
     } finally {
       resetActions();
     }
@@ -226,10 +226,84 @@ describe("ChannelMessageTurn social layer", () => {
     );
 
     await waitFor(() =>
-      expect(document.querySelector(".nxw-markdown.markdown-body ul")).toBeTruthy(),
+      expect(
+        document.querySelector(".nxw-markdown.markdown-body ul"),
+      ).toBeTruthy(),
     );
     expect(screen.getByText("first")).toBeTruthy();
     expect(screen.getByText("second")).toBeTruthy();
+  });
+
+  it("renders Nexus attachment thumbnails from attachment body metadata", async () => {
+    const readToolImageThumbnail = vi
+      .fn()
+      .mockResolvedValue("data:image/jpeg;base64,AAAA");
+    window.lensElectron = {
+      readToolImageThumbnail,
+    } as unknown as typeof window.lensElectron;
+
+    render(
+      <ChannelMessageTurn
+        content={[
+          "please inspect",
+          "",
+          "Attachments:",
+          "- wire.png: /home/developer/Pictures/wire.png",
+          "  thumbnail: /tmp/lens-image-attachments/wire-thumb.jpg",
+        ].join("\n")}
+        role="assistant"
+        metadata={messageMetadata()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(readToolImageThumbnail).toHaveBeenCalledWith(
+        "/tmp/lens-image-attachments/wire-thumb.jpg",
+      );
+    });
+    const thumb = await screen.findByAltText("wire.png");
+    expect(thumb.getAttribute("src")).toBe("data:image/jpeg;base64,AAAA");
+    expect(screen.queryByText("Attachments:")).toBeNull();
+    expect(
+      screen.queryByText("- wire.png: /home/developer/Pictures/wire.png"),
+    ).toBeNull();
+    expect(
+      screen.queryByText(
+        "thumbnail: /tmp/lens-image-attachments/wire-thumb.jpg",
+      ),
+    ).toBeNull();
+    expect(screen.getByText("please inspect")).toBeTruthy();
+  });
+
+  it("keeps an attachment affordance when thumbnail loading fails", async () => {
+    const readToolImageThumbnail = vi
+      .fn()
+      .mockRejectedValue(new Error("missing thumbnail"));
+    window.lensElectron = {
+      readToolImageThumbnail,
+    } as unknown as typeof window.lensElectron;
+
+    render(
+      <ChannelMessageTurn
+        content={[
+          "please inspect",
+          "",
+          "Attachments:",
+          "- wire.png: /home/developer/Pictures/wire.png",
+          "  thumbnail: /tmp/lens-image-attachments/wire-thumb.jpg",
+        ].join("\n")}
+        role="assistant"
+        metadata={messageMetadata()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(readToolImageThumbnail).toHaveBeenCalledWith(
+        "/tmp/lens-image-attachments/wire-thumb.jpg",
+      );
+    });
+    expect(screen.queryByText("Attachments:")).toBeNull();
+    expect(screen.getByRole("link", { name: /wire\.png/u })).toBeTruthy();
   });
 
   it("renders reply indicators only when row metadata carries real replies", () => {

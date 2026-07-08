@@ -9,7 +9,7 @@ import { Composer } from "@/ui/features/chat/composer/Composer";
 import type { SurfaceHeaderControls, SurfaceRenderProps } from "../plugin-api";
 import type { NexusUi } from "../runtime";
 import { useNexusSnapshot } from "../hooks";
-import { visibleMembers } from "../model";
+import { visibleMembers, type NexusMember } from "../model";
 import {
   buildNexusChatContract,
   type NexusConversationRow,
@@ -251,24 +251,42 @@ export function makeConversationHeaderRightControls(
     const thread = mode === "thread"
       ? snapshot.threads.find((candidate) => candidate.name === target) ?? null
       : null;
-    const [memberModalOpen, setMemberModalOpen] = useState(false);
+    const [memberModalMode, setMemberModalMode] = useState<
+      "add-members" | "remove-members" | null
+    >(null);
 
     useEffect(() => {
       if (mode === "thread" && !snapshot.status) void ui.store.refresh();
     }, [mode, snapshot.status, ui.store]);
 
     useEffect(() => {
-      if (!active || !thread) setMemberModalOpen(false);
+      if (!active || !thread) setMemberModalMode(null);
     }, [active, thread]);
 
     useEffect(() => {
-      setMemberModalOpen(false);
+      setMemberModalMode(null);
     }, [target]);
 
     if (!active || !thread || !target) return null;
 
     const recentlyActive =
       thread.lastAt !== null && Date.now() - thread.lastAt < 86_400_000;
+    const registeredMembers = visibleMembers(snapshot.members);
+    const removableMembers = thread.members.map<NexusMember>((name) => {
+      const registered = registeredMembers.find(
+        (candidate) => candidate.name === name,
+      );
+      if (registered) return registered;
+      return {
+        agentId: `thread-member:${name}`,
+        name,
+        sessionId: "",
+        agent: "human",
+        role: null,
+        presence: "offline",
+        currentWork: null,
+      };
+    });
 
     return (
       <>
@@ -290,19 +308,35 @@ export function makeConversationHeaderRightControls(
             type="button"
             aria-label="Add member"
             aria-haspopup="dialog"
-            aria-expanded={memberModalOpen}
+            aria-expanded={memberModalMode === "add-members"}
             data-nxw-add-member
-            onClick={() => setMemberModalOpen(true)}
+            onClick={() => setMemberModalMode("add-members")}
           >
             + Add member
+          </button>
+          <button
+            className="nxw-add-member"
+            type="button"
+            aria-label="Remove member"
+            aria-haspopup="dialog"
+            aria-expanded={memberModalMode === "remove-members"}
+            data-nxw-remove-member
+            disabled={thread.members.length === 0}
+            onClick={() => setMemberModalMode("remove-members")}
+          >
+            − Remove member
           </button>
         </div>
         <NewChannelModal
           ui={ui}
-          open={memberModalOpen}
-          onClose={() => setMemberModalOpen(false)}
-          members={visibleMembers(snapshot.members)}
-          mode="add-members"
+          open={memberModalMode !== null}
+          onClose={() => setMemberModalMode(null)}
+          members={
+            memberModalMode === "remove-members"
+              ? removableMembers
+              : registeredMembers
+          }
+          mode={memberModalMode ?? "add-members"}
           threadName={target}
           existingMembers={thread.members}
         />

@@ -212,6 +212,16 @@ export function NavigationProvider({ children }: { children: ReactNode }) {
             navProvenance: markNavDriven("to"),
           });
         },
+        openTerminalSurface: (entry) => {
+          layout.openSurface({
+            kind: "terminal",
+            regionAffinity: "main",
+            placement: "tab",
+            navProvenance: markNavDriven("to"),
+            ...(entry.title ? { title: entry.title } : {}),
+            terminalBinding: entry.terminalBinding,
+          });
+        },
         closePane: () => {
           panes.closeActivePane();
         },

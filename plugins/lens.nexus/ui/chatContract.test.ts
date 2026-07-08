@@ -1,6 +1,10 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import fs from "node:fs";
 import { createChatPlaneContract } from "@/plugin/chat-plane";
+import {
+  parseNexusAttachmentRefs,
+  stripNexusAttachmentBlock,
+} from "@/ui/features/chat/attachments/NexusAttachmentBlock";
 import { buildNexusChatContract } from "./chatContract";
 import { NEXUS_CHANNEL_MESSAGE_KIND } from "./channelMessage";
 import { NEXUS_CHANNEL_INTRO_KIND } from "./channelIntro";
@@ -178,6 +182,53 @@ describe("buildNexusChatContract", () => {
     expect(contract.core.transcript.rows[0]).toMatchObject({
       renderKind: NEXUS_CHANNEL_INTRO_KIND,
     });
+  });
+
+  it("converts image attachments into text references before sending", async () => {
+    const onSubmit = vi.fn().mockResolvedValue(undefined);
+    const contract = buildNexusChatContract({
+      chatPlane,
+      mode: "thread",
+      target: "core-leads",
+      operatorName: "Operator",
+      rows: [],
+      inFlight: false,
+      ...baseOptions(),
+      onSubmit,
+    });
+
+    await contract.core.composer.submit({
+      text: "please inspect",
+      attachments: [
+        {
+          path: "/home/developer/Pictures/wire.png",
+          original_path: "/home/developer/Pictures/wire.png",
+          thumb_path: "/tmp/lens-image-attachments/wire-thumb.jpg",
+          media_kind: "image",
+          mime_type: "image/png",
+          label: "wire.png",
+        },
+      ],
+    });
+
+    expect(onSubmit).toHaveBeenCalledWith(
+      [
+        "please inspect",
+        "",
+        "Attachments:",
+        "- wire.png: /home/developer/Pictures/wire.png",
+        "  thumbnail: /tmp/lens-image-attachments/wire-thumb.jpg",
+      ].join("\n"),
+    );
+    const body = onSubmit.mock.calls[0]?.[0] as string;
+    expect(parseNexusAttachmentRefs(body)).toEqual([
+      {
+        label: "wire.png",
+        path: "/home/developer/Pictures/wire.png",
+        thumbPath: "/tmp/lens-image-attachments/wire-thumb.jpg",
+      },
+    ]);
+    expect(stripNexusAttachmentBlock(body)).toBe("please inspect");
   });
 
   it("session mode leaves rows on the core conversation path", () => {

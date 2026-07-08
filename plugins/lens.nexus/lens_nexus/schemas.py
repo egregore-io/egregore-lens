@@ -159,6 +159,31 @@ class NexusAgentLifecycleArgs(_Camel):
     name: str
 
 
+class NexusTerminalAttachArgs(_Camel):
+    """Attach a live terminal to an agent's PTY-backed runtime by name."""
+
+    name: str
+
+
+class NexusTerminalInputArgs(_Camel):
+    attach_id: str = Field(alias="attachId")
+    data: str  # base64 of raw input bytes
+
+
+class NexusTerminalResizeArgs(_Camel):
+    attach_id: str = Field(alias="attachId")
+    cols: int
+    rows: int
+
+
+class NexusTerminalDetachArgs(_Camel):
+    attach_id: str = Field(alias="attachId")
+
+
+class NexusTerminalAttachResult(_Camel):
+    attach_id: str = Field(alias="attachId")
+
+
 class NexusOkResult(_Camel):
     ok: bool = True
 

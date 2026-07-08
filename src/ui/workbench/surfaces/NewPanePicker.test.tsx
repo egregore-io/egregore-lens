@@ -73,6 +73,25 @@ describe("NewPanePicker", () => {
       title: "Terminal",
     });
   });
+
+  it("native scaffold entries stamp active context scope when the picker carries one", () => {
+    const contextScopeBinding = {
+      mode: "fixed" as const,
+      target: { kind: "egregore.session", id: "session-1" },
+    };
+    registerNativePanePickerContributions();
+
+    render(<NewPanePicker {...renderProps({ contextScopeBinding })} />);
+    fireEvent.click(screen.getByRole("button", { name: /files/i }));
+
+    expect(convertSurface).toHaveBeenCalledWith(
+      "surface-picker",
+      expect.objectContaining({
+        kind: "explorer",
+        contextScopeBinding,
+      }),
+    );
+  });
 });
 
 describe("NewPanePicker context (C16 T9)", () => {
@@ -110,6 +129,64 @@ describe("NewPanePicker context (C16 T9)", () => {
     expect(convertSurface).toHaveBeenCalledWith(
       "surface-picker",
       expect.objectContaining({ paneContextBinding: threadCtx }),
+    );
+  });
+});
+
+describe("NewPanePicker context scope (C17)", () => {
+  beforeEach(() => {
+    clearPanePickerContributionsForTest();
+    resetNativePanePickerContributionsForTest();
+    convertSurface.mockReset();
+  });
+  afterEach(cleanup);
+
+  const projectScope = {
+    mode: "scope" as const,
+    scope: { kind: "lens.project", id: "proj-1" },
+  };
+
+  it("hides a scope-requiring contribution when the picker pane snapshot lacks matching scope", () => {
+    registerPanePickerContribution({
+      id: "test.scope",
+      owner: "core",
+      title: "Scoped files",
+      requiresContextScope: { modes: ["scope"] },
+      open: {
+        surfaceId: "explorer",
+        contextScopeBinding: { source: "active" },
+      },
+    });
+
+    render(<NewPanePicker {...renderProps()} />);
+
+    expect(screen.queryByRole("button", { name: /scoped files/i })).toBeNull();
+  });
+
+  it("shows a scope-requiring contribution and materializes scope from the captured pane snapshot", () => {
+    registerPanePickerContribution({
+      id: "test.scope",
+      owner: "core",
+      title: "Scoped files",
+      requiresContextScope: { modes: ["scope"] },
+      open: {
+        surfaceId: "explorer",
+        defaultRegion: "right",
+        defaultPlacement: "tab",
+        contextScopeBinding: { source: "active" },
+      },
+    });
+
+    render(<NewPanePicker {...renderProps({ contextScopeBinding: projectScope })} />);
+    fireEvent.click(screen.getByRole("button", { name: /scoped files/i }));
+
+    expect(convertSurface).toHaveBeenCalledWith(
+      "surface-picker",
+      expect.objectContaining({
+        contextScopeBinding: projectScope,
+        placement: "tab",
+        regionAffinity: "right",
+      }),
     );
   });
 });

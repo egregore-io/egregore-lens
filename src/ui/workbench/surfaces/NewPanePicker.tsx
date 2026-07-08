@@ -15,7 +15,7 @@ import {
   listPanePickerContributions,
   panePickerOpenInput,
 } from "@/ui/workbench/protocol/panePickerContribution";
-import type { PaneContextSnapshot } from "@/ui/workbench/protocol/paneContextBinding";
+import type { PanePickerSnapshot } from "@/ui/workbench/protocol/panePickerContribution";
 import { useLayoutPort } from "@/stores/workbench/layout";
 import "./new-pane-picker.css";
 
@@ -44,10 +44,13 @@ export function NewPanePicker(props: PaneContributionRenderProps) {
   // frozen render input). We never re-read focus/active-pane globals after this
   // — eligibility and materialization both use this same snapshot (C16 §2.5).
   const sourcePaneId = props.pane.surfaceId ?? props.pane.id;
-  const snapshot: PaneContextSnapshot = {
+  const snapshot: PanePickerSnapshot = {
     sourcePaneId,
     ...(props.pane.paneContextBinding !== undefined
       ? { paneContextBinding: props.pane.paneContextBinding }
+      : {}),
+    ...(props.pane.contextScopeBinding !== undefined
+      ? { contextScopeBinding: props.pane.contextScopeBinding }
       : {}),
   };
   const options = listPanePickerContributions().filter((option) =>

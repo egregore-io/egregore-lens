@@ -13,10 +13,12 @@ states the surfaces render loudly.
 
 from __future__ import annotations
 
+import base64
 import json
 import logging
 import os
 import time
+import uuid
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
@@ -25,9 +27,15 @@ import httpx
 
 from lens.plugin import BackendHost, PluginCommandError
 from lens_nexus.observe import ObserveRegistry
+from lens_nexus.terminal import TerminalAttach, read_terminal_endpoint_manifest
 from lens_nexus.schemas import (
     NexusCreateThreadArgs,
     NexusLoginArgs,
+    NexusTerminalAttachArgs,
+    NexusTerminalAttachResult,
+    NexusTerminalDetachArgs,
+    NexusTerminalInputArgs,
+    NexusTerminalResizeArgs,
     NexusLoginResult,
     NexusAgent,
     NexusAgentArgs,
@@ -190,10 +198,16 @@ def _legacy_config_path() -> Path:
     return root / "nexus.json"
 
 
+#: Frontend `ctx.events.on("terminal", ...)` receives payloads emitted here.
+TERMINAL_EVENT = "nexus:terminal"
+
+
 class NexusBackend:
     def __init__(self, host: BackendHost):
         self._host = host
         self._observers = ObserveRegistry()
+        # Live terminal attaches, keyed by generated attachId.
+        self._terminals: dict[str, TerminalAttach] = {}
 
     # -- config ---------------------------------------------------------------
     async def _resolve_gateway(self) -> tuple[str, str]:
@@ -605,6 +619,19 @@ class NexusBackend:
         )
         return NexusOkResult()
 
+    async def remove_thread_member(
+        self, body: NexusThreadMemberArgs, app_handle: "AppHandle"
+    ) -> NexusOkResult:
+        """Remove a member through the live gateway command route.
+        wire: nexus.remove_thread_member ->
+        DELETE /api/v1/threads/:name/members/:member"""
+        await self._delete_json(
+            "/api/v1/threads/"
+            f"{quote(body.name, safe='')}/members/"
+            f"{quote(body.member, safe='')}"
+        )
+        return NexusOkResult()
+
     async def thread_metadata(
         self, body: NexusThreadMetadataArgs, app_handle: "AppHandle"
     ) -> NexusThreadMetadataResult:
@@ -837,6 +864,79 @@ class NexusBackend:
         return NexusOkResult()
 
 
+    # -- terminal (local daemon UDS bridge) -----------------------------------
+
+    async def _session_id_for_agent(self, name: str) -> str:
+        clean = name.strip()
+        if not clean:
+            raise PluginCommandError("terminal attach requires an agent name")
+        payload = await self._get("/api/v1/members")
+        rows = (
+            payload.get("members", payload) if isinstance(payload, dict) else payload
+        )
+        for row in rows or []:
+            member = NexusMember.model_validate(row)
+            if member.name == clean:
+                return member.session_id
+        raise PluginCommandError(
+            f"{clean} is not a known agent (no session).", kind="not_found"
+        )
+
+    async def terminal_attach(
+        self, body: NexusTerminalAttachArgs, app_handle: "AppHandle"
+    ) -> NexusTerminalAttachResult:
+        """Dial the agent's daemon terminal socket; stream output as events.
+
+        Strict: no manifest (no PTY-backed runtime) -> loud error, never a
+        blank pane. Attaches Lens to the REAL PTY, never observe_tail.
+        """
+        session_id = await self._session_id_for_agent(body.name)
+        endpoint = read_terminal_endpoint_manifest(session_id)
+        if endpoint is None:
+            raise PluginCommandError(
+                f"{body.name} has no live terminal (no PTY-backed runtime).",
+                kind="not_found",
+            )
+        attach_id = uuid.uuid4().hex
+
+        def emit(payload: dict) -> None:
+            app_handle.emit(TERMINAL_EVENT, payload)
+
+        attach = await TerminalAttach.open(endpoint, emit, attach_id)
+        self._terminals[attach_id] = attach
+        return NexusTerminalAttachResult(attach_id=attach_id)
+
+    def _require_attach(self, attach_id: str) -> TerminalAttach:
+        attach = self._terminals.get(attach_id)
+        if attach is None:
+            raise PluginCommandError(
+                f"unknown terminal attach: {attach_id}", kind="not_found"
+            )
+        return attach
+
+    async def terminal_input(
+        self, body: NexusTerminalInputArgs, app_handle: "AppHandle"
+    ) -> NexusOkResult:
+        attach = self._require_attach(body.attach_id)
+        await attach.write_input(base64.b64decode(body.data))
+        return NexusOkResult()
+
+    async def terminal_resize(
+        self, body: NexusTerminalResizeArgs, app_handle: "AppHandle"
+    ) -> NexusOkResult:
+        attach = self._require_attach(body.attach_id)
+        await attach.write_resize(body.cols, body.rows)
+        return NexusOkResult()
+
+    async def terminal_detach(
+        self, body: NexusTerminalDetachArgs, app_handle: "AppHandle"
+    ) -> NexusOkResult:
+        attach = self._terminals.pop(body.attach_id, None)
+        if attach is not None:
+            await attach.close()
+        return NexusOkResult()
+
+
 def register(host: BackendHost) -> None:
     backend = NexusBackend(host)
     host.command(backend.status)
@@ -853,6 +953,7 @@ def register(host: BackendHost) -> None:
     host.command(backend.rename_thread)
     host.command(backend.delete_thread)
     host.command(backend.add_thread_member)
+    host.command(backend.remove_thread_member)
     host.command(backend.thread_metadata)
     host.command(backend.set_thread_description)
     host.command(backend.post)
@@ -866,3 +967,7 @@ def register(host: BackendHost) -> None:
     host.command(backend.dm_history)
     host.command(backend.dm)
     host.command(backend.observe_stop)
+    host.command(backend.terminal_attach)
+    host.command(backend.terminal_input)
+    host.command(backend.terminal_resize)
+    host.command(backend.terminal_detach)

@@ -26,6 +26,11 @@ import {
 import { useNavigation } from "@/stores/workbench/navigation/NavigationProvider";
 import { useLayoutPort } from "@/stores/workbench/layout";
 import type { PaneContextBinding } from "@/ui/workbench/protocol/paneContextBinding";
+import type { TerminalPaneBinding } from "@/ui/workbench/protocol/terminalBinding";
+import {
+  registerTerminalProvider,
+  type TerminalProvider,
+} from "@/ui/terminal/provider/terminalProviderRegistry";
 import {
   buildExtensionSurfaceOpenInputs,
   getExtensionSurface,
@@ -40,6 +45,7 @@ import {
   createPluginBackendInvoke,
   type PluginFailureReporter,
 } from "./runtime/backendInvoke";
+import { createPluginEvents } from "./runtime/pluginEvents";
 import { createChatPlaneContract } from "./chat-plane";
 import { surfaceUserActionError } from "@/stores/userActions/userActionErrors";
 import { wrapInvokeForWireSnapshot } from "@/testing/wire/snapshot";
@@ -232,6 +238,26 @@ function markPluginNavOpenSurfaceHandled(value: unknown): void {
   (value as { handled?: boolean }).handled = true;
 }
 
+const PLUGIN_TERMINAL_OPEN_EVENT = "lens:plugin-terminal-open";
+
+type PluginTerminalOpenEventDetail = {
+  binding: TerminalPaneBinding;
+  placement?: { title?: string; placement?: "tab" | "split" };
+  title?: string;
+  handled?: boolean;
+};
+
+function dispatchTerminalOpen(
+  detail: Omit<PluginTerminalOpenEventDetail, "handled">,
+): boolean {
+  if (typeof window === "undefined") return false;
+  const eventDetail: PluginTerminalOpenEventDetail = { ...detail, handled: false };
+  window.dispatchEvent(
+    new CustomEvent(PLUGIN_TERMINAL_OPEN_EVENT, { detail: eventDetail }),
+  );
+  return eventDetail.handled === true;
+}
+
 /** Mounted ONCE by the app inside the workbench provider tree (App.tsx).
  * Detached/provider-less renders simply have no bridge; plugin nav then
  * surfaces a loud error instead of crashing the tree. */
@@ -286,9 +312,26 @@ export function PluginNavBridge() {
         detail.paneContextBinding,
       );
     };
+    const onOpenTerminal = (event: Event) => {
+      if (!(event instanceof CustomEvent)) return;
+      const detail = event.detail as PluginTerminalOpenEventDetail | undefined;
+      if (!detail?.binding) return;
+      detail.handled = true;
+      // A terminal is a real navigable MAIN view: route through navigation so it
+      // carries nav-driven provenance and a matching nav-head entry (the §5.6.3
+      // invariant). Direct layout.openSurface into main is blocked by the gate.
+      const title = detail.title ?? detail.binding.endpoint.title;
+      navigation.to({
+        kind: "terminal",
+        terminalBinding: detail.binding,
+        ...(title ? { title } : {}),
+      });
+    };
     window.addEventListener(PLUGIN_NAV_OPEN_SURFACE_EVENT, onOpenSurface);
+    window.addEventListener(PLUGIN_TERMINAL_OPEN_EVENT, onOpenTerminal);
     return () => {
       window.removeEventListener(PLUGIN_NAV_OPEN_SURFACE_EVENT, onOpenSurface);
+      window.removeEventListener(PLUGIN_TERMINAL_OPEN_EVENT, onOpenTerminal);
     };
   }, [navigation, layout]);
   return null;
@@ -477,9 +520,43 @@ function buildCtx(manifest: PluginManifest, binds: Binds): PluginContext {
     storage: manifest.capabilities?.includes("storage")
       ? createPluginStorage(manifest.id)
       : undefined,
-    events: undefined, // P1-8 (warden): capability-gated typed streams
+    events: createPluginEvents(manifest.capabilities ?? []),
     chatPlane: manifest.capabilities.includes("kernel:chat-plane")
       ? createChatPlaneContract()
+      : undefined,
+    terminal: manifest.capabilities?.includes("kernel:terminal")
+      ? {
+          registerProvider(providerId: string, provider: TerminalProvider) {
+            const prefix = `lens.plugins.${namespace}.`;
+            if (!providerId.startsWith(prefix)) {
+              throw new Error(
+                `[plugin-gate] ${manifest.id}: terminal provider ${JSON.stringify(providerId)} ` +
+                  `must be under ${JSON.stringify(prefix)}.`,
+              );
+            }
+            return registerTerminalProvider(providerId, provider);
+          },
+          open(
+            binding: TerminalPaneBinding,
+            placement?: { title?: string; placement?: "tab" | "split" },
+          ) {
+            const handled = dispatchTerminalOpen({
+              binding,
+              placement,
+              title: placement?.title,
+            });
+            if (!handled) {
+              surfaceUserActionError(
+                new Error("No terminal host is mounted to open the terminal pane."),
+                {
+                  area: "plugins",
+                  action: `${manifest.id}:terminal.open`,
+                  message: `${manifest.name}: could not open terminal (no host mounted)`,
+                },
+              );
+            }
+          },
+        }
       : undefined,
     fail: (action, error) =>
       surfaceUserActionError(error, {
@@ -682,6 +759,9 @@ function makeLazySurface(
           : {})}
         {...(props.pane.paneContextBinding !== undefined
           ? { paneContextBinding: props.pane.paneContextBinding }
+          : {})}
+        {...(props.pane.contextScopeBinding !== undefined
+          ? { contextScopeBinding: props.pane.contextScopeBinding }
           : {})}
         active={Boolean(props.pane.active)}
         updateParams={(next, options) =>

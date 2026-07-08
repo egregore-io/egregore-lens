@@ -1,4 +1,5 @@
 import type { PaneContextBinding } from "@/ui/workbench/protocol/paneContextBinding";
+import type { TerminalPaneBinding } from "@/ui/workbench/protocol/terminalBinding";
 
 // AppPageId MUST stay identical to AppPaneContributionId
 // (src/ui/workbench/protocol/appPanes.ts). If that union changes, change this.
@@ -34,6 +35,14 @@ export type ViewRef =
       // The original activation params (e.g. projectId/sessionId for coding) so
       // the takeover can be RE-ACTIVATED from history, not just torn down.
       params: Record<string, string | number | boolean>;
+    }
+  | {
+      kind: "terminal";
+      /** The opaque terminal endpoint this main view is bound to. Identity
+       * (viewRefKey) is providerId + endpointId ONLY; title/writable/metadata are
+       * descriptive and deliberately EXCLUDED from nav identity. */
+      terminalBinding: TerminalPaneBinding;
+      title?: string;
     };
 
 function canonicalParams(params: Record<string, string | number | boolean>): string {
@@ -56,6 +65,9 @@ export function viewRefKey(ref: ViewRef): string {
       return `ext:${ref.extensionId}:${ref.extensionSurfaceId}:${canonicalParams(ref.params)}`;
     case "takeover":
       return `take:${ref.viewDefId}:${canonicalParams(ref.params)}`;
+    case "terminal":
+      // Endpoint identity ONLY — title/writable/metadata are descriptive, not identity.
+      return `term:${ref.terminalBinding.endpoint.providerId}:${ref.terminalBinding.endpoint.endpointId}`;
   }
 }
 

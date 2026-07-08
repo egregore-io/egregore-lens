@@ -20,6 +20,21 @@ describe("newPanePickerOpenInput", () => {
     });
   });
 
+  it("carries the active main context scope into the picker", () => {
+    const contextScopeBinding = {
+      mode: "scope" as const,
+      scope: { kind: "lens.project", id: "project-1" },
+    };
+
+    expect(newPanePickerOpenInput({ contextScopeBinding })).toEqual({
+      kind: "picker",
+      title: "New pane",
+      placement: "tab",
+      regionAffinity: "right",
+      contextScopeBinding,
+    });
+  });
+
   it("does not invent context when the active main pane has none", () => {
     expect(newPanePickerOpenInput(null)).toEqual({
       kind: "picker",

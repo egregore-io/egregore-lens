@@ -493,6 +493,26 @@ export class NexusUi {
     }
   }
 
+  async removeThreadMember(name: string, member: string): Promise<void> {
+    const clean = name.trim().replace(/^#+\s*/, "");
+    const cleanMember = member.trim();
+    if (!clean || !cleanMember) return;
+    const thread = this.store
+      .getSnapshot()
+      .threads.find((candidate) => candidate.name === clean);
+    if (!thread?.members.includes(cleanMember)) return;
+    try {
+      await this.ctx.backend.invoke("remove_thread_member", {
+        name: clean,
+        member: cleanMember,
+      });
+      await this.store.refresh();
+    } catch (error) {
+      this.ctx.fail(`nexus.remove_thread_member(${clean})`, error);
+      throw error;
+    }
+  }
+
   async threadDescription(name: string): Promise<string> {
     try {
       const result = await this.ctx.backend.invoke<{

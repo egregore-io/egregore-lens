@@ -112,7 +112,9 @@
     "storage",
     "network:localhost",
     "sidecar",
-    "kernel:chat-plane"
+    "kernel:chat-plane",
+    "kernel:terminal",
+    "events:terminal"
   ],
   "backend": {
     "kind": "python",

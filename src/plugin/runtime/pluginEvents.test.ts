@@ -1,0 +1,43 @@
+import { describe, expect, it, vi } from "vitest";
+
+vi.mock("@/runtime/transports/nativeEvents", () => ({
+  nativeListen: vi.fn(),
+}));
+
+import { nativeListen } from "@/runtime/transports/nativeEvents";
+import { createPluginEvents } from "./pluginEvents";
+
+describe("createPluginEvents", () => {
+  it("is undefined without a wired event capability", () => {
+    expect(createPluginEvents(["storage"])).toBeUndefined();
+  });
+
+  it("on('terminal') listens to nexus:terminal and delivers the payload", async () => {
+    const unlisten = vi.fn();
+    (nativeListen as ReturnType<typeof vi.fn>).mockResolvedValue(unlisten);
+    const events = createPluginEvents(["events:terminal"])!;
+    expect(events).toBeDefined();
+
+    const received: unknown[] = [];
+    const off = events.on("terminal", (e) => received.push(e));
+
+    expect(nativeListen).toHaveBeenCalledWith(
+      "nexus:terminal",
+      expect.any(Function),
+    );
+    const nativeCb = (nativeListen as ReturnType<typeof vi.fn>).mock.calls[0][1];
+    nativeCb({ payload: { attachId: "a1", seq: 1, kind: "output", chunk: "aGk=" } });
+    expect(received).toEqual([
+      { attachId: "a1", seq: 1, kind: "output", chunk: "aGk=" },
+    ]);
+
+    await Promise.resolve();
+    off();
+    expect(unlisten).toHaveBeenCalled();
+  });
+
+  it("fails loud for an unwired stream", () => {
+    const events = createPluginEvents(["events:terminal"])!;
+    expect(() => events.on("session", () => {})).toThrow(/not available/);
+  });
+});

@@ -2,6 +2,11 @@ import { useState } from "react";
 import { Check, Copy } from "lucide-react";
 import { AssistantMarkdown } from "@/ui/features/chat/rendering/xmlRenderers";
 import {
+  NexusAttachmentCards,
+  parseNexusAttachmentRefs,
+  stripNexusAttachmentBlock,
+} from "@/ui/features/chat/attachments/NexusAttachmentBlock";
+import {
   ChatMessageItem,
   chatItemAuthorFromMetadata,
   type ChatItemAuthor,
@@ -69,6 +74,8 @@ export function ChannelMessageTurn({
   const author = chatItemAuthorFromMetadata(metadata);
   const details = nexusAuthorFromMetadata(metadata, author);
   const nexus = nexusRowFromMetadata(metadata, details);
+  const attachmentRefs = parseNexusAttachmentRefs(content);
+  const visibleContent = stripNexusAttachmentBlock(content);
 
   return (
     <div className="nx-channel-row-shell">
@@ -96,9 +103,15 @@ export function ChannelMessageTurn({
         className="nxw-row"
         dataTestId="channel-message"
       >
-        <div className="markdown-body u-min-w-0 nxw-markdown">
-          <AssistantMarkdown content={content} layoutWidth={layoutWidth} />
-        </div>
+        {visibleContent ? (
+          <div className="markdown-body u-min-w-0 nxw-markdown">
+            <AssistantMarkdown
+              content={visibleContent}
+              layoutWidth={layoutWidth}
+            />
+          </div>
+        ) : null}
+        <NexusAttachmentCards attachments={attachmentRefs} />
       </ChatMessageItem>
     </div>
   );

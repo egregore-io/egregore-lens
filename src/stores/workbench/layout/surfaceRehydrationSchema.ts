@@ -1,6 +1,8 @@
 import type { SurfaceInstance } from "@/ui/workbench/protocol";
 import { isChatPaneBinding } from "@/ui/workbench/protocol/chatPaneBinding";
+import { isContextScopeBinding } from "@/ui/workbench/protocol/contextScopeBinding";
 import { isPaneContextBinding } from "@/ui/workbench/protocol/paneContextBinding";
+import { isTerminalPaneBinding } from "@/ui/workbench/protocol/terminalBinding";
 
 export type RehydrationSource =
   | "persisted"
@@ -68,6 +70,8 @@ export const SURFACE_REHYDRATION_FIELDS = {
   sessionId: persisted(false, isString),
   chatBinding: persisted(false, isChatPaneBinding),
   paneContextBinding: persisted(false, isPaneContextBinding),
+  contextScopeBinding: persisted(false, isContextScopeBinding),
+  terminalBinding: persisted(false, isTerminalPaneBinding),
   associations: persisted(false, isArray),
   extensionId: persisted(false, isString),
   extensionSurfaceId: persisted(false, isString),

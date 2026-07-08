@@ -1,5 +1,9 @@
 import type { ScaffoldPanelData } from "@/lib/types";
 import type { SurfaceAssociation } from "@/ui/workbench/protocol";
+import type {
+  ContextScopeBinding,
+  ContextScopeSnapshot,
+} from "@/ui/workbench/protocol/contextScopeBinding";
 
 export type ScaffoldAssociation = Extract<
   SurfaceAssociation,
@@ -14,6 +18,8 @@ export type ScaffoldInvocation = {
 
 export type ScaffoldPortBinding = {
   associations?: readonly ScaffoldAssociation[] | null;
+  contextScopeBinding?: ContextScopeBinding;
+  contextScopeSnapshot?: ContextScopeSnapshot;
   preferredScaffoldKey?: string;
 };
 

@@ -18,6 +18,7 @@ import {
 } from "@/ui/workbench/protocol/panePickerContribution";
 import type { PanePickerSnapshot } from "@/ui/workbench/protocol/panePickerContribution";
 import { useLayoutPort } from "@/stores/workbench/layout";
+import { useNavigation } from "@/stores/workbench/navigation/NavigationProvider";
 import "./new-pane-picker.css";
 
 // Blank-canvas surface opened by the side tab bar's "+": pick what this
@@ -43,6 +44,7 @@ const ICONS: Record<string, ComponentType<SVGProps<SVGSVGElement>>> = {
 
 export function NewPanePicker(props: PaneContributionRenderProps) {
   const layout = useLayoutPort();
+  const navigation = useNavigation();
   // Capture the active-context snapshot ONCE from the picker's own pane (the
   // frozen render input). We never re-read focus/active-pane globals after this
   // — eligibility and materialization both use this same snapshot (C16 §2.5).
@@ -72,14 +74,24 @@ export function NewPanePicker(props: PaneContributionRenderProps) {
               type="button"
               className="lens-new-pane-card u-stack"
               data-testid={PICKER_TESTIDS[kind]}
-              onClick={() =>
+              onClick={() => {
                 // props.paneId is the CONTRIBUTION id ("new_pane"); the layout
                 // needs the surface instance id carried on the pane.
-                layout.convertSurface(
-                  sourcePaneId,
-                  panePickerOpenInput(option, snapshot),
-                )
-              }
+                const input = panePickerOpenInput(option, snapshot);
+                if (
+                  input.kind === "terminal" &&
+                  input.regionAffinity === "main" &&
+                  input.terminalBinding
+                ) {
+                  navigation.to({
+                    kind: "terminal",
+                    terminalBinding: input.terminalBinding,
+                    ...(input.title ? { title: input.title } : {}),
+                  });
+                  return;
+                }
+                layout.convertSurface(sourcePaneId, input);
+              }}
             >
               <Icon className="lens-new-pane-card-icon" />
               <span className="lens-new-pane-card-label">{option.title}</span>

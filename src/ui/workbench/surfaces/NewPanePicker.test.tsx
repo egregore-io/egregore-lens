@@ -13,9 +13,14 @@ import {
 } from "./nativePanePickerContributions";
 
 const convertSurface = vi.fn();
+const navigationTo = vi.fn();
 
 vi.mock("@/stores/workbench/layout", () => ({
   useLayoutPort: () => ({ convertSurface }),
+}));
+
+vi.mock("@/stores/workbench/navigation/NavigationProvider", () => ({
+  useNavigation: () => ({ to: navigationTo }),
 }));
 
 describe("NewPanePicker", () => {
@@ -23,6 +28,7 @@ describe("NewPanePicker", () => {
     clearPanePickerContributionsForTest();
     resetNativePanePickerContributionsForTest();
     convertSurface.mockReset();
+    navigationTo.mockReset();
   });
 
   afterEach(cleanup);
@@ -68,7 +74,7 @@ describe("NewPanePicker", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /terminal/i }));
 
-    expect(convertSurface).toHaveBeenCalledWith("surface-picker", {
+    expect(navigationTo).toHaveBeenCalledWith({
       kind: "terminal",
       title: "Terminal",
       terminalBinding: {
@@ -81,6 +87,7 @@ describe("NewPanePicker", () => {
         },
       },
     });
+    expect(convertSurface).not.toHaveBeenCalled();
   });
 
   it("native scaffold entries stamp active context scope when the picker carries one", () => {
@@ -108,6 +115,7 @@ describe("NewPanePicker context (C16 T9)", () => {
     clearPanePickerContributionsForTest();
     resetNativePanePickerContributionsForTest();
     convertSurface.mockReset();
+    navigationTo.mockReset();
   });
   afterEach(cleanup);
 

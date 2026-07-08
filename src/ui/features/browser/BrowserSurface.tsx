@@ -47,10 +47,6 @@ export function BrowserSurface({
     typeof pane?.params?.activeTabId === "string" ? pane.params.activeTabId : null,
   );
   const activeTab = tabs.find((tab) => tab.id === activeTabId) ?? tabs[0] ?? null;
-  const activeTabRef = useRef<BrowserTab | null>(activeTab);
-  useEffect(() => {
-    activeTabRef.current = activeTab;
-  }, [activeTab]);
 
   function setActiveBrowserTab(
     id: string,
@@ -73,10 +69,17 @@ export function BrowserSurface({
     }
   }
 
-  function updateBrowserTab(nextTab: BrowserTab) {
-    const currentTabs = tabs;
-    const nextTabs = currentTabs.map((tab) => (tab.id === nextTab.id ? nextTab : tab));
-    if (!nextTabs.some((tab) => tab.id === nextTab.id)) nextTabs.push(nextTab);
+  function updateBrowserTab(previousId: string, nextTab: BrowserTab) {
+    replaceBrowserTab(previousId, nextTab);
+  }
+
+  function replaceBrowserTab(previousId: string, nextTab: BrowserTab) {
+    const withoutPrevious = tabs.filter((tab) => tab.id !== previousId);
+    const existingIndex = withoutPrevious.findIndex((tab) => tab.id === nextTab.id);
+    const nextTabs =
+      existingIndex >= 0
+        ? withoutPrevious.map((tab, index) => (index === existingIndex ? nextTab : tab))
+        : [...withoutPrevious, nextTab];
     setLocalTabs(nextTabs);
     setActiveBrowserTab(nextTab.id, nextTabs);
   }
@@ -100,20 +103,13 @@ export function BrowserSurface({
     const normalized = normalizeUrl(value);
     if (!normalized) return;
     const tab = browserTabFromSource(normalized);
-    const nextTab = activeTab
-      ? {
-          ...activeTab,
-          title: tab.title,
-          source: tab.source,
-        }
-      : tab;
-    const nextTabs = activeTab
-      ? tabs.map((existing) => (existing.id === activeTab.id ? nextTab : existing))
-      : tabs.some((existing) => existing.id === tab.id)
-        ? tabs
-        : [...tabs, tab];
+    if (activeTab) {
+      replaceBrowserTab(activeTab.id, tab);
+      return;
+    }
+    const nextTabs = tabs.some((existing) => existing.id === tab.id) ? tabs : [...tabs, tab];
     setLocalTabs(nextTabs);
-    setActiveBrowserTab(nextTab.id, nextTabs);
+    setActiveBrowserTab(tab.id, nextTabs);
   };
 
   return (
@@ -139,9 +135,13 @@ export function BrowserSurface({
           tabs={tabs}
         />
       ) : null}
-      <div className="browser-content">
-        {activeTab ? (
-          <BrowserTabContent onTabChange={updateBrowserTab} tab={activeTab} />
+      <div className="browser-content" data-testid="browser-content">
+        {tabs.length > 0 ? (
+          <BrowserTabContent
+            activeTabId={activeTab?.id ?? null}
+            onTabChange={updateBrowserTab}
+            tabs={tabs}
+          />
         ) : (
           <BrowserEmptyState />
         )}
@@ -281,20 +281,35 @@ function BrowserWebsiteTabs({
 }
 
 function BrowserTabContent({
+  activeTabId,
   onTabChange,
-  tab,
+  tabs,
 }: {
-  onTabChange: (tab: BrowserTab) => void;
-  tab: BrowserTab;
+  activeTabId: string | null;
+  onTabChange: (previousId: string, tab: BrowserTab) => void;
+  tabs: BrowserTab[];
 }) {
-  return <BrowserWebView key={tab.id} onTabChange={onTabChange} tab={tab} />;
+  return (
+    <div className="browser-webview-stack">
+      {tabs.map((tab) => (
+        <BrowserWebView
+          active={tab.id === activeTabId}
+          key={tab.id}
+          onTabChange={onTabChange}
+          tab={tab}
+        />
+      ))}
+    </div>
+  );
 }
 
 function BrowserWebView({
+  active,
   onTabChange,
   tab,
 }: {
-  onTabChange: (tab: BrowserTab) => void;
+  active: boolean;
+  onTabChange: (previousId: string, tab: BrowserTab) => void;
   tab: BrowserTab;
 }) {
   const ref = useRef<BrowserWebviewElement | null>(null);
@@ -306,12 +321,9 @@ function BrowserWebView({
     const commitNavigation = () => {
       const nextUrl = webview.getURL?.();
       if (!nextUrl || !isAllowedBrowserUrl(nextUrl)) return;
-      const nextTitle = webview.getTitle?.() || browserTabFromSource(nextUrl).title;
-      onTabChange({
-        ...tab,
-        title: nextTitle,
-        source: { kind: "url", url: nextUrl },
-      });
+      const nextCanonical = browserTabFromSource(nextUrl);
+      const nextTitle = webview.getTitle?.() || nextCanonical.title;
+      onTabChange(tab.id, { ...nextCanonical, title: nextTitle });
     };
     webview.addEventListener("did-navigate", commitNavigation);
     webview.addEventListener("did-navigate-in-page", commitNavigation);
@@ -327,11 +339,13 @@ function BrowserWebView({
   return (
     <webview
       allowpopups={false}
+      aria-hidden={!active}
       className="browser-webview"
       data-testid="browser-webview"
       partition="persist:lens-browser"
       ref={ref}
       src={tab.source.url}
+      tabIndex={active ? 0 : -1}
     />
   );
 }
@@ -375,6 +389,7 @@ function isBrowserTab(value: unknown): value is BrowserTab {
     (tab.contentType === "url" || tab.contentType === "live") &&
     source?.kind === "url" &&
     typeof source.url === "string" &&
+    isAllowedBrowserUrl(source.url) &&
     typeof tab.mode === "string" &&
     typeof tab.dirty === "boolean" &&
     Boolean(tab.capabilities)

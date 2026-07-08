@@ -6,6 +6,7 @@ const {
   BROWSER_GUEST_PARTITION,
   guardBrowserGuestNavigation,
   hardenWebviewAttach,
+  installBrowserGuestSecurity,
   isAllowedBrowserGuestUrl,
 } = require("../../../electron/browserGuestSecurity.cjs") as {
   BROWSER_GUEST_PARTITION: string;
@@ -17,6 +18,25 @@ const {
     webPreferences: Record<string, unknown>,
     params: Record<string, unknown>,
   ) => boolean;
+  installBrowserGuestSecurity: (
+    win: {
+      webContents?: {
+        on: (event: string, handler: (...args: unknown[]) => void) => void;
+      };
+    },
+    electronSession: {
+      fromPartition: (partition: string) => {
+        setPermissionRequestHandler: (
+          handler: (
+            webContents: unknown,
+            permission: string,
+            callback: (allowed: boolean) => void,
+          ) => void,
+        ) => void;
+        setPermissionCheckHandler?: (handler: () => boolean) => void;
+      };
+    },
+  ) => void;
   isAllowedBrowserGuestUrl: (url: string) => boolean;
 };
 
@@ -64,4 +84,92 @@ describe("Electron browser guest security", () => {
     expect(guardBrowserGuestNavigation(event, "file:///tmp/index.html")).toBe(false);
     expect(event.preventDefaultCalled).toBe(true);
   });
+
+  it("installs default-deny permission handlers for the browser guest partition", () => {
+    const requestHandlers: PermissionRequestHandler[] = [];
+    const checkHandlers: PermissionCheckHandler[] = [];
+    const electronSession = {
+      fromPartition(partition: string) {
+        expect(partition).toBe(BROWSER_GUEST_PARTITION);
+        return {
+          setPermissionRequestHandler(handler: PermissionRequestHandler) {
+            requestHandlers.push(handler);
+          },
+          setPermissionCheckHandler(handler: PermissionCheckHandler) {
+            checkHandlers.push(handler);
+          },
+        };
+      },
+    };
+    const win = {
+      webContents: {
+        on() {},
+      },
+    };
+
+    installBrowserGuestSecurity(win, electronSession);
+
+    let requested = true;
+    requestHandlers[0]?.({}, "media", (allowed: boolean) => {
+      requested = allowed;
+    });
+    expect(requested).toBe(false);
+    expect(checkHandlers[0]?.()).toBe(false);
+  });
+
+  it("prevents unsafe webview attachment and denies guest popups", () => {
+    const handlers = new Map<string, (...args: unknown[]) => void>();
+    const electronSession = {
+      fromPartition() {
+        return {
+          setPermissionRequestHandler() {},
+          setPermissionCheckHandler() {},
+        };
+      },
+    };
+    const win = {
+      webContents: {
+        on(event: string, handler: (...args: unknown[]) => void) {
+          handlers.set(event, handler);
+        },
+      },
+    };
+
+    installBrowserGuestSecurity(win, electronSession);
+
+    const attachEvent = {
+      preventDefaultCalled: false,
+      preventDefault() {
+        this.preventDefaultCalled = true;
+      },
+    };
+    handlers.get("will-attach-webview")?.(
+      attachEvent,
+      {},
+      { src: "file:///tmp/index.html" },
+    );
+    expect(attachEvent.preventDefaultCalled).toBe(true);
+
+    const guestHandlers: string[] = [];
+    const guestContents = {
+      isDestroyed: () => false,
+      on(event: string) {
+        guestHandlers.push(event);
+      },
+      setWindowOpenHandler() {
+        return { action: "deny" };
+      },
+    };
+    handlers.get("did-attach-webview")?.({}, guestContents);
+    expect(guestHandlers).toEqual(["will-navigate", "will-frame-navigate", "will-redirect"]);
+    expect(guestContents.setWindowOpenHandler()).toEqual({ action: "deny" });
+  });
 });
+
+type PermissionRequestHandler = (
+  webContents: unknown,
+  permission: string,
+  callback: (allowed: boolean) => void,
+) => void;
+
+type PermissionCheckHandler = () => boolean;

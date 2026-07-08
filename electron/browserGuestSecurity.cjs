@@ -37,6 +37,7 @@ function installBrowserGuestSecurity(win, electronSession) {
   guestSession.setPermissionRequestHandler((_webContents, _permission, callback) => {
     callback(false);
   });
+  guestSession.setPermissionCheckHandler?.(() => false);
 
   win.webContents.on("will-attach-webview", (event, webPreferences, params) => {
     if (hardenWebviewAttach(webPreferences, params)) return;

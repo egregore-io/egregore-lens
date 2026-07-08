@@ -116,8 +116,15 @@ describe("BrowserSurface", () => {
   });
 
   it("syncs in-page webview navigation back to the shared address bar", async () => {
+    const updateParams = vi.fn();
+    const updatePaneParams = vi.fn();
     render(
       <BrowserSurface
+        contract={{
+          actions: {
+            updateParams,
+          },
+        } as never}
         pane={{
           id: "browser",
           kind: "browser",
@@ -145,6 +152,7 @@ describe("BrowserSurface", () => {
             activeTabId: "url:https://example.com/",
           },
         }}
+        updatePaneParams={updatePaneParams}
       />,
     );
 
@@ -162,6 +170,43 @@ describe("BrowserSurface", () => {
       );
     });
     expect(screen.getByRole("tab", { name: /^docs$/i })).toBeTruthy();
+    expect(screen.queryByRole("tab", { name: /^example\.com$/i })).toBeNull();
+    expect(updateParams).toHaveBeenLastCalledWith({
+      tabs: [
+        {
+          id: "url:https://example.com/docs",
+          title: "Docs",
+          contentType: "url",
+          source: { kind: "url", url: "https://example.com/docs" },
+          mode: "preview",
+          dirty: false,
+          capabilities: {
+            editable: false,
+            annotatable: false,
+            agentDrivable: true,
+          },
+        },
+      ],
+      activeTabId: "url:https://example.com/docs",
+    });
+    expect(updatePaneParams).toHaveBeenLastCalledWith("browser", {
+      tabs: [
+        {
+          id: "url:https://example.com/docs",
+          title: "Docs",
+          contentType: "url",
+          source: { kind: "url", url: "https://example.com/docs" },
+          mode: "preview",
+          dirty: false,
+          capabilities: {
+            editable: false,
+            annotatable: false,
+            agentDrivable: true,
+          },
+        },
+      ],
+      activeTabId: "url:https://example.com/docs",
+    });
   });
 
   it("switches active website tabs through the shared tab strip and persists params", () => {
@@ -238,6 +283,66 @@ describe("BrowserSurface", () => {
     });
   });
 
+  it("keeps all website webviews mounted while switching visibility", () => {
+    const tabs = [
+      {
+        id: "url:https://example.com/",
+        title: "example.com",
+        contentType: "url",
+        source: { kind: "url", url: "https://example.com/" },
+        mode: "preview",
+        dirty: false,
+        capabilities: {
+          editable: false,
+          annotatable: false,
+          agentDrivable: true,
+        },
+      },
+      {
+        id: "url:https://docs.example.com/",
+        title: "docs.example.com",
+        contentType: "url",
+        source: { kind: "url", url: "https://docs.example.com/" },
+        mode: "preview",
+        dirty: false,
+        capabilities: {
+          editable: false,
+          annotatable: false,
+          agentDrivable: true,
+        },
+      },
+    ];
+    render(
+      <BrowserSurface
+        pane={{
+          id: "browser-pane",
+          kind: "browser",
+          slot: "right",
+          chrome: "inspector",
+          title: "Browser",
+          componentId: "browser",
+          active: true,
+          params: {
+            tabs,
+            activeTabId: "url:https://example.com/",
+          },
+        }}
+      />,
+    );
+
+    let webviews = screen.getAllByTestId("browser-webview");
+    expect(webviews).toHaveLength(2);
+    expect(webviews[0].getAttribute("aria-hidden")).toBe("false");
+    expect(webviews[1].getAttribute("aria-hidden")).toBe("true");
+
+    fireEvent.click(screen.getByRole("tab", { name: /docs\.example\.com/i }));
+
+    webviews = screen.getAllByTestId("browser-webview");
+    expect(webviews).toHaveLength(2);
+    expect(webviews[0].getAttribute("aria-hidden")).toBe("true");
+    expect(webviews[1].getAttribute("aria-hidden")).toBe("false");
+  });
+
   it("ignores path-backed tab params", () => {
     render(
       <BrowserSurface
@@ -274,6 +379,55 @@ describe("BrowserSurface", () => {
     expect(screen.getByText("Open a website")).toBeTruthy();
   });
 
+  it("filters unsafe persisted browser tab URLs before rendering webviews", () => {
+    render(
+      <BrowserSurface
+        pane={{
+          id: "browser",
+          kind: "browser",
+          slot: "right",
+          chrome: "inspector",
+          title: "Browser",
+          componentId: "browser",
+          active: true,
+          params: {
+            tabs: [
+              {
+                id: "url:file:///tmp/index.html",
+                title: "index.html",
+                contentType: "url",
+                source: { kind: "url", url: "file:///tmp/index.html" },
+                mode: "preview",
+                dirty: false,
+                capabilities: {
+                  editable: false,
+                  annotatable: false,
+                  agentDrivable: true,
+                },
+              },
+              {
+                id: "url:javascript:alert(1)",
+                title: "script",
+                contentType: "url",
+                source: { kind: "url", url: "javascript:alert(1)" },
+                mode: "preview",
+                dirty: false,
+                capabilities: {
+                  editable: false,
+                  annotatable: false,
+                  agentDrivable: true,
+                },
+              },
+            ],
+          },
+        }}
+      />,
+    );
+
+    expect(screen.queryByTestId("browser-webview")).toBeNull();
+    expect(screen.getByText("Open a website")).toBeTruthy();
+  });
+
   it("renders a keyboard reachable open-in-new-pane affordance for URL tabs", () => {
     const openSurface = vi.fn();
     render(
@@ -297,10 +451,10 @@ describe("BrowserSurface", () => {
           params: {
             tabs: [
               {
-                id: "url:https://example.com",
+                id: "url:https://example.com/",
                 title: "example.com",
                 contentType: "url",
-                source: { kind: "url", url: "https://example.com" },
+                source: { kind: "url", url: "https://example.com/" },
                 mode: "preview",
                 dirty: false,
                 capabilities: {
@@ -324,10 +478,10 @@ describe("BrowserSurface", () => {
       params: {
         tabs: [
           {
-            id: "url:https://example.com",
+            id: "url:https://example.com/",
             title: "example.com",
             contentType: "url",
-            source: { kind: "url", url: "https://example.com" },
+            source: { kind: "url", url: "https://example.com/" },
             mode: "preview",
             dirty: false,
             capabilities: {
@@ -337,7 +491,7 @@ describe("BrowserSurface", () => {
             },
           },
         ],
-        activeTabId: "url:https://example.com",
+        activeTabId: "url:https://example.com/",
       },
     });
   });

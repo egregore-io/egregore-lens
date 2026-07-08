@@ -11,9 +11,16 @@ import {
   ContextMenuTrigger,
 } from "@/ui/design/primitives/overlays";
 import type { WorkspaceFileReadResult } from "@/lib/types";
+import { contentTypeFor, type BrowserContentType } from "./browserTabs";
 
 const CodeMirrorViewer = lazy(() => import("@/ui/features/editor/CodeMirrorViewer"));
 type FileViewMode = "preview" | "source";
+export type LocalhostTrackerEntry = Readonly<{
+  port: number;
+  owner: string;
+  purpose: string;
+  pid?: number | null;
+}>;
 
 export function FileViewer({
   file,
@@ -29,6 +36,7 @@ export function FileViewer({
   onCloseFile,
   syncedPaths,
   readingPaths,
+  localhostEntries = [],
   onSyncFile,
   onRemoveFromContext,
 }: {
@@ -45,11 +53,13 @@ export function FileViewer({
   onCloseFile: (path: string) => void;
   syncedPaths?: Set<string>;
   readingPaths?: Set<string>;
+  localhostEntries?: LocalhostTrackerEntry[];
   onSyncFile?: (path: string) => Promise<void>;
   onRemoveFromContext?: (path: string) => Promise<void>;
 }) {
   const [viewMode, setViewMode] = useState<FileViewMode>("preview");
-  const isMarkdown = useMemo(() => isMarkdownPath(file?.path ?? ""), [file?.path]);
+  const contentType = useMemo(() => contentTypeFor(file?.path ?? ""), [file?.path]);
+  const isMarkdown = contentType === "markdown";
   const activeMode: FileViewMode = file && isMarkdown ? viewMode : "source";
 
   useEffect(() => {
@@ -80,7 +90,9 @@ export function FileViewer({
       />
     );
     mainContent =
-      activeMode === "preview" ? (
+      isStubPreviewType(contentType) ? (
+        <RoutedPreviewStub contentType={contentType} />
+      ) : activeMode === "preview" ? (
           <MarkdownFilePreview contents={file.contents} />
         ) : (
           <Suspense
@@ -126,6 +138,7 @@ export function FileViewer({
         {treeResizeHandle}
         {treePane}
       </div>
+      <LocalhostTracker entries={localhostEntries} />
       <FilePreviewStatus file={file} />
     </div>
   );
@@ -320,8 +333,66 @@ function MarkdownFilePreview({ contents }: { contents: string }) {
   );
 }
 
-function isMarkdownPath(path: string): boolean {
-  return /\.(md|markdown|mdx)$/i.test(path);
+function RoutedPreviewStub({ contentType }: { contentType: BrowserContentType }) {
+  const copy = stubCopy(contentType);
+  return (
+    <div className="routed-preview-stub">
+      <strong>{copy.title}</strong>
+      <span>{copy.body}</span>
+    </div>
+  );
+}
+
+function LocalhostTracker({ entries }: { entries: LocalhostTrackerEntry[] }) {
+  if (entries.length === 0) return null;
+  return (
+    <div className="localhost-tracker" aria-label="Localhost tracker">
+      <strong>Localhost tracker</strong>
+      <div className="localhost-tracker-list">
+        {entries.map((entry) => (
+          <div className="localhost-tracker-row" key={entry.port}>
+            <span className="localhost-tracker-port">:{entry.port}</span>
+            <span>{entry.owner}</span>
+            <span>{entry.purpose}</span>
+            {entry.pid ? <span>pid {entry.pid}</span> : null}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function isStubPreviewType(contentType: BrowserContentType): boolean {
+  return (
+    contentType === "html" ||
+    contentType === "pdf" ||
+    contentType === "document" ||
+    contentType === "spreadsheet" ||
+    contentType === "presentation" ||
+    contentType === "url" ||
+    contentType === "live"
+  );
+}
+
+function stubCopy(contentType: BrowserContentType): { title: string; body: string } {
+  switch (contentType) {
+    case "html":
+      return { title: "HTML preview", body: "scoped localhost preview pending" };
+    case "pdf":
+      return { title: "PDF preview", body: "pdf.js viewer pending" };
+    case "document":
+      return { title: "Document preview", body: "Univer Docs / officecli viewer pending" };
+    case "spreadsheet":
+      return { title: "Spreadsheet preview", body: "Univer Sheets editor pending" };
+    case "presentation":
+      return { title: "Presentation preview", body: "Univer Slides / officecli viewer pending" };
+    case "url":
+      return { title: "URL preview", body: "browser primitive pending" };
+    case "live":
+      return { title: "Live preview", body: "localhost browser primitive pending" };
+    default:
+      return { title: "Preview", body: "preview pending" };
+  }
 }
 
 function fileName(path: string): string {

@@ -6,6 +6,7 @@ const path = require("node:path");
 const readline = require("node:readline");
 const { writeImageAttachmentTemp } = require("./imageAttachmentTemp.cjs");
 const { readImageDataUrl, readToolImageThumbnail } = require("./imageDataUrl.cjs");
+const { createArtifactServerRegistry } = require("./artifactServer.cjs");
 
 const rootDir = path.resolve(__dirname, "..");
 const devUrl = process.env.VITE_DEV_SERVER_URL || "http://localhost:1421";
@@ -143,6 +144,7 @@ class PythonBridge {
 }
 
 const bridge = new PythonBridge();
+const artifactServers = createArtifactServerRegistry();
 
 function sendToWindow(win, channel, payload) {
   if (!win || win.isDestroyed()) return;
@@ -257,6 +259,32 @@ ipcMain.handle("lens:read-image-data-url", async (_event, filePath, mimeType) =>
 
 ipcMain.handle("lens:read-tool-image-thumbnail", async (_event, filePath) => {
   return readToolImageThumbnail(filePath, { maxBytes: maxImageDataUrlBytes });
+});
+
+ipcMain.handle("lens:artifact-server-register-root", async (_event, scope, rootPath) => {
+  const registration = artifactServers.registerRoot(scope, rootPath);
+  await artifactServers.start(scope);
+  return registration;
+});
+
+ipcMain.handle("lens:artifact-server-url-for-path", (_event, scope, filePath) => {
+  return artifactServers.urlForPath(scope, filePath);
+});
+
+ipcMain.handle("lens:artifact-server-list-roots", (_event, scope) => {
+  return artifactServers.listRoots(scope);
+});
+
+ipcMain.handle("lens:localhost-tracker-register", (_event, entry) => {
+  return artifactServers.registerLocalhost(entry || {});
+});
+
+ipcMain.handle("lens:localhost-tracker-unregister", (_event, port) => {
+  artifactServers.unregisterLocalhost(port);
+});
+
+ipcMain.handle("lens:localhost-tracker-list", () => {
+  return artifactServers.listLocalhost();
 });
 
 ipcMain.handle("lens:write-image-attachment", async (_event, input) => {

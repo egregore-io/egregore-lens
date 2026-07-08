@@ -30,4 +30,47 @@ describe("FileViewer skeleton", () => {
     expect(screen.queryByRole("status")).toBeNull();
     expect(screen.getByText("No file open")).toBeTruthy();
   });
+
+  it("renders routed stub tabs for net-new preview types", () => {
+    render(
+      <FileViewer
+        {...baseProps}
+        file={{
+          path: "/repo/report.pdf",
+          contents: "",
+          lines: 0,
+          tokens: 0,
+          size_bytes: 0,
+          truncated: false,
+          binary: true,
+        }}
+        openFiles={[]}
+        activePath="/repo/report.pdf"
+      />,
+    );
+
+    expect(screen.getByText("PDF preview")).toBeTruthy();
+    expect(screen.getByText("pdf.js viewer pending")).toBeTruthy();
+  });
+
+  it("lists tracked localhost processes when provided", () => {
+    render(
+      <FileViewer
+        {...baseProps}
+        localhostEntries={[
+          {
+            port: 5173,
+            owner: "agent",
+            purpose: "vite preview",
+            pid: 1234,
+          },
+        ]}
+      />,
+    );
+
+    expect(screen.getByText("Localhost tracker")).toBeTruthy();
+    expect(screen.getByText(":5173")).toBeTruthy();
+    expect(screen.getByText("agent")).toBeTruthy();
+    expect(screen.getByText("vite preview")).toBeTruthy();
+  });
 });

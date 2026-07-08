@@ -1,4 +1,5 @@
 import {
+  useEffect,
   useMemo,
   useRef,
   useState,
@@ -10,6 +11,7 @@ import { useContextScopeSnapshot } from "@/stores/workbench/layout";
 import { scaffoldAssociationsFromSurfaceAssociations } from "@/ui/workbench/contracts/scaffoldAssociations";
 import { ResizeHandle } from "@/ui/design/patterns";
 import { setPanelDragActive } from "@/ui/workbench/routing";
+import { listLocalhost, type LocalhostTrackerEntry } from "@/runtime/transports/electronArtifactServer";
 import { FileTreePane } from "./FileTreePane";
 import { FileViewer } from "./FileViewer";
 import "./ExplorerSurface.css";
@@ -43,7 +45,24 @@ export function ExplorerSurface({
   const syncedPaths = explorer.syncedPaths;
   const [treeWidthPx, setTreeWidthPx] = useState(TREE_DEFAULT_WIDTH_PX);
   const [treeOpen, setTreeOpen] = useState(false);
+  const [localhostEntries, setLocalhostEntries] = useState<LocalhostTrackerEntry[]>([]);
   const bodyRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    let timer: number | undefined;
+    const refresh = () => {
+      void listLocalhost().then((entries) => {
+        if (!cancelled) setLocalhostEntries(entries);
+      });
+    };
+    refresh();
+    timer = window.setInterval(refresh, 5000);
+    return () => {
+      cancelled = true;
+      if (timer) window.clearInterval(timer);
+    };
+  }, []);
 
   return (
     <section className="explorer-surface">
@@ -64,6 +83,7 @@ export function ExplorerSurface({
           treeOpen={treeOpen}
           syncedPaths={syncedPaths}
           readingPaths={readingPaths}
+          localhostEntries={localhostEntries}
           onSyncFile={syncFileToContext}
           onRemoveFromContext={removeFileFromContext}
           treeResizeHandle={

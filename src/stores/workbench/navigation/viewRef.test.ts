@@ -51,6 +51,58 @@ describe("viewRefKey / viewRefEquals", () => {
   });
 });
 
+describe("viewRefKey terminal identity is endpoint-only", () => {
+  it("ignores title/writable/metadata but changes on providerId/endpointId", () => {
+    const base: ViewRef = {
+      kind: "terminal",
+      terminalBinding: {
+        endpoint: {
+          providerId: "lens.plugins.nexus.terminal",
+          endpointId: "agent:hugo",
+          title: "hugo",
+          writable: true,
+        },
+      },
+    };
+    // title/writable/metadata + ref-level title differ -> SAME identity
+    const descriptiveDiff: ViewRef = {
+      kind: "terminal",
+      title: "a different tab title",
+      terminalBinding: {
+        endpoint: {
+          providerId: "lens.plugins.nexus.terminal",
+          endpointId: "agent:hugo",
+          title: "DIFFERENT",
+          writable: false,
+          metadata: { anything: 1 },
+        },
+      },
+    };
+    expect(viewRefKey(base)).toBe(viewRefKey(descriptiveDiff));
+    expect(viewRefEquals(base, descriptiveDiff)).toBe(true);
+
+    // providerId differs -> DIFFERENT identity
+    expect(
+      viewRefEquals(base, {
+        kind: "terminal",
+        terminalBinding: {
+          endpoint: { providerId: "lens.plugins.other.terminal", endpointId: "agent:hugo" },
+        },
+      }),
+    ).toBe(false);
+
+    // endpointId differs -> DIFFERENT identity
+    expect(
+      viewRefEquals(base, {
+        kind: "terminal",
+        terminalBinding: {
+          endpoint: { providerId: "lens.plugins.nexus.terminal", endpointId: "agent:mona" },
+        },
+      }),
+    ).toBe(false);
+  });
+});
+
 describe("viewRefKey excludes paneContextBinding (C16 A2/I5 at the nav layer)", () => {
   it("two extension-surface refs differing only in paneContextBinding share the same key", () => {
     const base: ViewRef = { kind: "extension-surface", extensionId: "lens.nexus", extensionSurfaceId: "nexus-conversation", params: { mode: "thread", target: "t1" } };

@@ -1,6 +1,7 @@
 import type { NavigationEffects } from "./navigationStore";
 import type { AppPageId, MarketplaceSubViewRef, ViewRef } from "./viewRef";
 import type { PaneContextBinding } from "@/ui/workbench/protocol/paneContextBinding";
+import type { TerminalPaneBinding } from "@/ui/workbench/protocol/terminalBinding";
 
 /**
  * The concrete side-effects the navigation store invokes when entering/exiting a
@@ -28,6 +29,10 @@ export type NavigationEffectDeps = {
     paneContextBinding?: PaneContextBinding;
   }): void;
   openAppPage(page: AppPageId): void;
+  openTerminalSurface(entry: {
+    terminalBinding: TerminalPaneBinding;
+    title?: string;
+  }): void;
   closePane(): void;
   restoreMarketplace(page: "profiles" | "scaffolds", subView: MarketplaceSubViewRef): void;
 };
@@ -75,6 +80,13 @@ export function createNavigationEffects(deps: NavigationEffectDeps): NavigationE
           // Entering a takeover from history (Forward / Back-into) RE-ACTIVATES
           // it with its original params — it does NOT deactivate it.
           deps.activateView(ref.viewDefId, ref.params);
+          return;
+        case "terminal":
+          deps.closePane();
+          deps.openTerminalSurface({
+            terminalBinding: ref.terminalBinding,
+            ...(ref.title ? { title: ref.title } : {}),
+          });
           return;
         default: {
           const _exhaustive: never = ref;

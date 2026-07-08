@@ -10,6 +10,7 @@ function stubDeps(over: Partial<NavigationEffectDeps> = {}): NavigationEffectDep
     loadSession: vi.fn(async () => {}),
     openExtensionSurface: vi.fn(),
     openAppPage: vi.fn(),
+    openTerminalSurface: vi.fn(),
     closePane: vi.fn(),
     restoreMarketplace: vi.fn(),
     ...over,
@@ -28,6 +29,28 @@ describe("createNavigationEffects.enterView", () => {
     effects.enterView(ref);
     expect(deps.activateView).toHaveBeenCalledWith("coding", { projectId: "p1", sessionId: "s1" });
     expect(deps.deactivateView).not.toHaveBeenCalled();
+  });
+
+  it("realizes a terminal via openTerminalSurface (closes panes first)", () => {
+    const deps = stubDeps();
+    const terminalBinding = {
+      endpoint: {
+        providerId: "lens.plugins.nexus.terminal",
+        endpointId: "agent:hugo",
+        title: "hugo",
+        writable: true,
+      },
+    };
+    createNavigationEffects(deps).enterView({
+      kind: "terminal",
+      terminalBinding,
+      title: "hugo terminal",
+    } as ViewRef);
+    expect(deps.closePane).toHaveBeenCalled();
+    expect(deps.openTerminalSurface).toHaveBeenCalledWith({
+      terminalBinding,
+      title: "hugo terminal",
+    });
   });
 
   it("focuses main chat and loads a session", () => {

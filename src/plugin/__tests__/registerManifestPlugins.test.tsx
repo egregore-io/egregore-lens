@@ -937,6 +937,74 @@ describe("registerManifestPlugins", () => {
     expect(String(errors[0])).toMatch(/must be under "lens\.plugins\.testnexus\."/);
   });
 
+  it("ctx.terminal.open reaches PluginNavBridge and opens a main terminal surface with the binding", async () => {
+    const terminalBinding = {
+      endpoint: {
+        providerId: "lens.plugins.testnexus.terminal",
+        endpointId: "agent:hugo",
+        title: "hugo",
+        writable: true,
+      },
+    };
+    const termPlugin: LensPlugin = {
+      activate(ctx) {
+        ctx.surfaces.bind("home", () => (
+          <div>
+            <button
+              type="button"
+              onClick={() =>
+                ctx.terminal?.open(terminalBinding, {
+                  title: "hugo terminal",
+                  placement: "tab",
+                })
+              }
+            >
+              Open terminal
+            </button>
+          </div>
+        ));
+        ctx.surfaces.bind("pane", () => <div />);
+        ctx.rail.bind("home-section", () => <div />);
+      },
+    };
+    const raw = structuredClone(NEXUS_LIKE) as Record<string, unknown>;
+    raw.capabilities = ["storage", "kernel:terminal"];
+    registerManifestPlugins({
+      manifests: loadManifests(() => [{ folder: "lens.testnexus", raw }]),
+      entries: entriesWith(termPlugin),
+    });
+    const registered = listRegisteredExtensions().find(
+      (extension) => extension.id === "lens.testnexus",
+    )!;
+    const Render = registered.surfaces.find((surface) => surface.id === "home")!
+      .Render;
+    let probe: NavProbe | null = null;
+    const current = () => {
+      if (!probe) throw new Error("probe not mounted");
+      return probe;
+    };
+    const terminalSurface = () =>
+      Object.values(current().layout.state.surfaces).find(
+        (surface) => surface.kind === "terminal",
+      );
+
+    render(
+      <PluginNavWrapper onProbe={(next) => { probe = next; }}>
+        <Render {...paneProps()} />
+      </PluginNavWrapper>,
+    );
+    await screen.findByText("Open terminal");
+
+    fireEvent.click(screen.getByText("Open terminal"));
+
+    await waitFor(() => expect(terminalSurface()).toBeDefined());
+    const surface = terminalSurface()!;
+    expect(surface.terminalBinding).toEqual(terminalBinding);
+    expect(surface.title).toBe("hugo terminal");
+    // opened into the main region as the active surface (placement: "tab")
+    expect(current().layout.state.regions.main.activeSurfaceId).toBe(surface.id);
+  });
+
   it("rejects forced image attachments for default-unavailable plugin chat-plane conversations", async () => {
     const seen: Array<PluginContext["chatPlane"]> = [];
     const probe: LensPlugin = {

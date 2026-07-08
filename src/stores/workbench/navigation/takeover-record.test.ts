@@ -25,6 +25,7 @@ function stubDeps(over: Partial<NavigationEffectDeps> = {}): NavigationEffectDep
     loadSession: vi.fn(async () => {}),
     openExtensionSurface: vi.fn(),
     openAppPage: vi.fn(),
+    openTerminalSurface: vi.fn(),
     closePane: vi.fn(),
     restoreMarketplace: vi.fn(),
     ...over,

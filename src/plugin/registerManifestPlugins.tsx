@@ -316,12 +316,14 @@ export function PluginNavBridge() {
       const detail = event.detail as PluginTerminalOpenEventDetail | undefined;
       if (!detail?.binding) return;
       detail.handled = true;
-      layout.openSurface({
+      // A terminal is a real navigable MAIN view: route through navigation so it
+      // carries nav-driven provenance and a matching nav-head entry (the §5.6.3
+      // invariant). Direct layout.openSurface into main is blocked by the gate.
+      const title = detail.title ?? detail.binding.endpoint.title;
+      navigation.to({
         kind: "terminal",
-        regionAffinity: "main",
-        placement: detail.placement?.placement ?? "tab",
-        title: detail.title ?? detail.binding.endpoint.title ?? "Terminal",
         terminalBinding: detail.binding,
+        ...(title ? { title } : {}),
       });
     };
     window.addEventListener(PLUGIN_NAV_OPEN_SURFACE_EVENT, onOpenSurface);
@@ -537,7 +539,21 @@ function buildCtx(manifest: PluginManifest, binds: Binds): PluginContext {
             binding: TerminalPaneBinding,
             placement?: { title?: string; placement?: "tab" | "split" },
           ) {
-            dispatchTerminalOpen({ binding, placement, title: placement?.title });
+            const handled = dispatchTerminalOpen({
+              binding,
+              placement,
+              title: placement?.title,
+            });
+            if (!handled) {
+              surfaceUserActionError(
+                new Error("No terminal host is mounted to open the terminal pane."),
+                {
+                  area: "plugins",
+                  action: `${manifest.id}:terminal.open`,
+                  message: `${manifest.name}: could not open terminal (no host mounted)`,
+                },
+              );
+            }
           },
         }
       : undefined,

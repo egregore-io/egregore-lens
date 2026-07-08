@@ -581,6 +581,7 @@ version = "0.1.0"
 source = { editable = "src-tauri" }
 dependencies = [
     { name = "ag-ui-protocol" },
+    { name = "aiohttp" },
     { name = "anyio" },
     { name = "egregore" },
     { name = "egregore-claude-code" },
@@ -596,6 +597,7 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "ag-ui-protocol", specifier = ">=0.1.19" },
+    { name = "aiohttp", specifier = ">=3.11.0,<4" },
     { name = "anyio", specifier = "==4.*" },
     { name = "egregore", editable = "../egregore-v2" },
     { name = "egregore-claude-code", editable = "../egregore-v2/egregore/providers/claude-code" },

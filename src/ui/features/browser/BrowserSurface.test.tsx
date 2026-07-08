@@ -5,7 +5,10 @@ import { BrowserSurface, browserPaneContribution } from "./BrowserSurface";
 import { BROWSER_SURFACE_ID } from "./browserSurface";
 
 describe("BrowserSurface", () => {
-  afterEach(() => cleanup());
+  afterEach(() => {
+    cleanup();
+    delete window.lensElectron;
+  });
 
   it("registers as a native right-rail browser pane contribution", () => {
     expect(browserPaneContribution).toMatchObject({
@@ -67,6 +70,73 @@ describe("BrowserSurface", () => {
     expect(screen.getByRole("tab", { name: /example\.com/i })).toBeTruthy();
     expect(screen.getByTestId("browser-webview").getAttribute("src")).toBe("https://example.com/");
     expect(screen.queryByText("https://example.com/")).toBeNull();
+  });
+
+  it("resolves webviews through the main BrowserGuestHost and disposes by identity", async () => {
+    const browserResolveGuest = vi.fn().mockResolvedValue({
+      identity: "url:https://example.com/",
+      partition: "persist:lens-browser:host-issued",
+    });
+    const browserDisposeGuest = vi.fn().mockResolvedValue(undefined);
+    window.lensElectron = {
+      browserResolveGuest,
+      browserDisposeGuest,
+    } as never;
+
+    const { unmount } = render(
+      <BrowserSurface
+        pane={{
+          id: "browser-pane",
+          kind: "browser",
+          slot: "right",
+          chrome: "inspector",
+          title: "Browser",
+          componentId: "browser",
+          active: true,
+          params: {
+            tabs: [
+              {
+                id: "url:https://example.com/",
+                title: "example.com",
+                contentType: "url",
+                source: { kind: "url", url: "https://example.com/" },
+                mode: "preview",
+                dirty: false,
+                capabilities: {
+                  editable: false,
+                  annotatable: false,
+                  agentDrivable: true,
+                },
+              },
+            ],
+            activeTabId: "url:https://example.com/",
+          },
+        }}
+      />,
+    );
+
+    await waitFor(() =>
+      expect(screen.getByTestId("browser-webview").getAttribute("partition")).toBe(
+        "persist:lens-browser:host-issued",
+      ),
+    );
+    expect(browserResolveGuest).toHaveBeenCalledWith({
+      surfaceId: "browser-pane:url:https://example.com/",
+      binding: {
+        guest: {
+          source: { kind: "url", url: "https://example.com/" },
+          allowlistScope: "browser:url",
+          agentDrivable: true,
+        },
+      },
+    });
+
+    unmount();
+
+    expect(browserDisposeGuest).toHaveBeenCalledWith({
+      identity: "url:https://example.com/",
+      surfaceId: "browser-pane:url:https://example.com/",
+    });
   });
 
   it("rejects explicit non-http URL schemes instead of coercing them", () => {

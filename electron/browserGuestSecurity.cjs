@@ -10,10 +10,15 @@ function isAllowedBrowserGuestUrl(value) {
   }
 }
 
-function hardenWebviewAttach(webPreferences, params) {
+function hardenWebviewAttach(webPreferences, params, options = {}) {
   const source = params && typeof params.src === "string" ? params.src : "";
   if (!isAllowedBrowserGuestUrl(source)) return false;
-  params.partition = BROWSER_GUEST_PARTITION;
+  const partition = typeof params.partition === "string" ? params.partition : "";
+  if (typeof options.isKnownPartition === "function") {
+    if (!options.isKnownPartition(partition)) return false;
+  } else {
+    params.partition = BROWSER_GUEST_PARTITION;
+  }
   delete webPreferences.preload;
   delete webPreferences.preloadURL;
   webPreferences.nodeIntegration = false;
@@ -31,7 +36,7 @@ function guardBrowserGuestNavigation(event, url) {
   return false;
 }
 
-function installBrowserGuestSecurity(win, electronSession) {
+function installBrowserGuestSecurity(win, electronSession, options = {}) {
   if (!win || !win.webContents) return;
   const guestSession = electronSession.fromPartition(BROWSER_GUEST_PARTITION);
   guestSession.setPermissionRequestHandler((_webContents, _permission, callback) => {
@@ -40,7 +45,7 @@ function installBrowserGuestSecurity(win, electronSession) {
   guestSession.setPermissionCheckHandler?.(() => false);
 
   win.webContents.on("will-attach-webview", (event, webPreferences, params) => {
-    if (hardenWebviewAttach(webPreferences, params)) return;
+    if (hardenWebviewAttach(webPreferences, params, options)) return;
     event.preventDefault();
   });
   win.webContents.on("did-attach-webview", (_event, guestContents) => {

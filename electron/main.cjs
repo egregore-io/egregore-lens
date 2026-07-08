@@ -7,6 +7,7 @@ const readline = require("node:readline");
 const { writeImageAttachmentTemp } = require("./imageAttachmentTemp.cjs");
 const { readImageDataUrl, readToolImageThumbnail } = require("./imageDataUrl.cjs");
 const { createArtifactServerRegistry } = require("./artifactServer.cjs");
+const { createBrowserGuestHost } = require("./browserGuestHost.cjs");
 const { installBrowserGuestSecurity } = require("./browserGuestSecurity.cjs");
 const { createTerminalPtyHost } = require("./terminalPtyHost.cjs");
 
@@ -151,6 +152,10 @@ const artifactServers = createArtifactServerRegistry({
 });
 let terminalHost = null;
 const terminalAttachHandles = new Map();
+const browserGuestHost = createBrowserGuestHost({
+  artifactRoots: {},
+  electronSession: session,
+});
 
 function allowedArtifactOrigins() {
   const origins = new Set(["file://"]);
@@ -246,7 +251,9 @@ function createWindow(routeSearch = "", bounds = null) {
   win.webContents.on("render-process-gone", (_e, details) => {
     process.stdout.write(`[renderer:gone] ${JSON.stringify(details)}\n`);
   });
-  installBrowserGuestSecurity(win, session);
+  installBrowserGuestSecurity(win, session, {
+    isKnownPartition: (partition) => browserGuestHost.isKnownPartition(partition),
+  });
 
   loadAppWindow(win, routeSearch);
 }
@@ -348,6 +355,20 @@ ipcMain.handle("lens:terminal-detach", (_event, attachId) => {
 
 ipcMain.handle("lens:terminal-close", (_event, endpointId) => {
   terminalHost?.close(endpointId);
+});
+
+ipcMain.handle("lens:browser-resolve-guest", (event, input) => {
+  const surfaceId = typeof input?.surfaceId === "string" ? input.surfaceId : "";
+  const handle = browserGuestHost.resolveGuest(input?.binding);
+  handle.attach(surfaceId, null);
+  event.sender.once("destroyed", () => {
+    browserGuestHost.dispose(handle.identity, surfaceId);
+  });
+  return { identity: handle.identity, partition: handle.partition };
+});
+
+ipcMain.handle("lens:browser-dispose-guest", (_event, input) => {
+  browserGuestHost.dispose(input?.identity, input?.surfaceId);
 });
 
 ipcMain.handle("lens:write-image-attachment", async (_event, input) => {

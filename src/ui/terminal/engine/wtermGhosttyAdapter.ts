@@ -6,7 +6,9 @@ import "@wterm/dom/css";
 import ghosttyWasmUrl from "../../../../node_modules/@wterm/ghostty/wasm/ghostty-vt.wasm?url";
 import type {
   TerminalEngineAdapter,
+  TerminalFitResult,
   TerminalEngineOptions,
+  TerminalViewportSize,
 } from "./TerminalEngineAdapter";
 
 /**
@@ -35,6 +37,12 @@ export async function createWtermGhosttyAdapter(
     onTitle: options.onTitle,
   });
   await terminal.init();
+  if (options.autoResize === false) {
+    // WTerm locks an inline row-height-derived height when autoResize is off.
+    // Lens owns pane geometry, so keep the host governed by terminal.css and
+    // resize the VT grid explicitly after pane size settles.
+    host.style.height = "";
+  }
 
   return {
     write(data) {
@@ -42,6 +50,9 @@ export async function createWtermGhosttyAdapter(
     },
     resize(cols, rows) {
       terminal.resize(cols, rows);
+    },
+    resizeToFit(size) {
+      return resizeTerminalToFit(terminal, host, size);
     },
     focus() {
       terminal.focus();
@@ -69,3 +80,73 @@ export async function createWtermGhosttyAdapter(
  * this is currently a no-op kept for a stable test API.
  */
 export function resetGhosttyCoreForTest(): void {}
+
+function resizeTerminalToFit(
+  terminal: WTerm,
+  host: HTMLElement,
+  size: TerminalViewportSize,
+): TerminalFitResult | null {
+  if (
+    !Number.isFinite(size.width) ||
+    !Number.isFinite(size.height) ||
+    size.width <= 0 ||
+    size.height <= 0
+  ) {
+    return null;
+  }
+  const cell = measureTerminalCell(host);
+  if (!cell) return null;
+
+  const content = terminalContentSize(host, size);
+  const cols = Math.max(1, Math.floor(content.width / cell.charWidth));
+  const rows = Math.max(1, Math.floor(content.height / cell.rowHeight));
+  if (terminal.cols !== cols || terminal.rows !== rows) {
+    terminal.resize(cols, rows);
+  }
+  return { cols, rows };
+}
+
+function measureTerminalCell(
+  host: HTMLElement,
+): { charWidth: number; rowHeight: number } | null {
+  const grid = host.querySelector(".term-grid") ?? host;
+  const row = document.createElement("div");
+  row.className = "term-row";
+  row.style.visibility = "hidden";
+  row.style.position = "absolute";
+  const probe = document.createElement("span");
+  probe.textContent = "W";
+  row.append(probe);
+  grid.append(row);
+  const charWidth = probe.getBoundingClientRect().width;
+  const rowHeight = row.getBoundingClientRect().height;
+  row.remove();
+  if (charWidth <= 0 || rowHeight <= 0) return null;
+  return { charWidth, rowHeight };
+}
+
+function terminalContentSize(
+  host: HTMLElement,
+  size: TerminalViewportSize,
+): TerminalViewportSize {
+  const style = getComputedStyle(host);
+  const horizontal =
+    cssPixels(style.paddingLeft) +
+    cssPixels(style.paddingRight) +
+    cssPixels(style.borderLeftWidth) +
+    cssPixels(style.borderRightWidth);
+  const vertical =
+    cssPixels(style.paddingTop) +
+    cssPixels(style.paddingBottom) +
+    cssPixels(style.borderTopWidth) +
+    cssPixels(style.borderBottomWidth);
+  return {
+    width: Math.max(1, size.width - horizontal),
+    height: Math.max(1, size.height - vertical),
+  };
+}
+
+function cssPixels(value: string): number {
+  const parsed = Number.parseFloat(value);
+  return Number.isFinite(parsed) ? parsed : 0;
+}

@@ -1,4 +1,7 @@
-import type { TerminalEngineAdapter } from "./engine/TerminalEngineAdapter";
+import type {
+  TerminalEngineAdapter,
+  TerminalViewportSize,
+} from "./engine/TerminalEngineAdapter";
 import { createWtermGhosttyAdapter } from "./engine/wtermGhosttyAdapter";
 import type { TerminalConnection } from "./provider/terminalProviderRegistry";
 import { connectTerminalEndpoint } from "./provider/terminalProviderRegistry";
@@ -9,6 +12,7 @@ import type {
 
 const DEFAULT_DISPOSE_TTL_MS = 5_000;
 const RESIZE_DEBOUNCE_MS = 75;
+const VISUAL_RESIZE_SETTLE_MS = 75;
 
 type ErrorListener = (error: string | null) => void;
 
@@ -31,8 +35,12 @@ class TerminalSession {
   private refCount = 0;
   private disposeTimer: ReturnType<typeof setTimeout> | null = null;
   private resizeTimer: ReturnType<typeof setTimeout> | null = null;
+  private visualResizeTimer: ReturnType<typeof setTimeout> | null = null;
   private pendingResize: { cols: number; rows: number } | null = null;
+  private pendingViewportSize: TerminalViewportSize | null = null;
   private lastResize: { cols: number; rows: number } | null = null;
+  private resizeObserver: ResizeObserver | null = null;
+  private observedContainer: HTMLElement | null = null;
   private disposed = false;
   private readonly errorListeners = new Set<ErrorListener>();
 
@@ -50,6 +58,7 @@ class TerminalSession {
     if (this.host.parentElement !== container) {
       container.append(this.host);
     }
+    this.observeContainer(container);
     if (!this.initPromise && !this.engine && !this.errorMessage) {
       this.initPromise = this.initialize();
     }
@@ -87,7 +96,7 @@ class TerminalSession {
       this.engine = await createWtermGhosttyAdapter(this.host, {
         cols: 80,
         rows: 24,
-        autoResize: true,
+        autoResize: false,
         writable: Boolean(this.binding.endpoint.writable),
         onData: (data) => {
           if (!this.binding.endpoint.writable) return;
@@ -117,6 +126,8 @@ class TerminalSession {
     this.refCount = Math.max(0, this.refCount - 1);
     if (this.refCount > 0) return;
     this.host.remove();
+    this.disconnectResizeObserver();
+    this.cancelVisualResizeTimer();
     this.cancelResizeTimer();
     this.disposeTimer = setTimeout(() => {
       const current = sessions.get(this.key);
@@ -124,6 +135,56 @@ class TerminalSession {
       sessions.delete(this.key);
       this.dispose();
     }, DEFAULT_DISPOSE_TTL_MS);
+  }
+
+  private observeContainer(container: HTMLElement): void {
+    if (this.observedContainer === container) return;
+    this.disconnectResizeObserver();
+    this.observedContainer = container;
+    if (typeof ResizeObserver === "undefined") return;
+    this.resizeObserver = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        this.scheduleVisualResize({
+          width: entry.contentRect.width,
+          height: entry.contentRect.height,
+        });
+      }
+    });
+    this.resizeObserver.observe(container);
+  }
+
+  private scheduleVisualResize(size: TerminalViewportSize): void {
+    if (
+      !Number.isFinite(size.width) ||
+      !Number.isFinite(size.height) ||
+      size.width <= 0 ||
+      size.height <= 0
+    ) {
+      return;
+    }
+    this.pendingViewportSize = {
+      width: size.width,
+      height: size.height,
+    };
+    if (this.visualResizeTimer) {
+      clearTimeout(this.visualResizeTimer);
+      this.visualResizeTimer = null;
+    }
+    this.visualResizeTimer = setTimeout(() => {
+      this.visualResizeTimer = null;
+      const settledSize = this.pendingViewportSize;
+      this.pendingViewportSize = null;
+      if (!settledSize) return;
+      this.applyVisualResize(settledSize);
+    }, VISUAL_RESIZE_SETTLE_MS);
+  }
+
+  private applyVisualResize(size: TerminalViewportSize): void {
+    if (!this.engine) {
+      this.pendingViewportSize = size;
+      return;
+    }
+    this.engine.resizeToFit(size);
   }
 
   private scheduleResize(cols: number, rows: number): void {
@@ -175,6 +236,19 @@ class TerminalSession {
     this.pendingResize = null;
   }
 
+  private cancelVisualResizeTimer(): void {
+    if (!this.visualResizeTimer) return;
+    clearTimeout(this.visualResizeTimer);
+    this.visualResizeTimer = null;
+    this.pendingViewportSize = null;
+  }
+
+  private disconnectResizeObserver(): void {
+    this.resizeObserver?.disconnect();
+    this.resizeObserver = null;
+    this.observedContainer = null;
+  }
+
   private setError(message: string): void {
     this.errorMessage = message;
     for (const listener of this.errorListeners) listener(message);
@@ -184,6 +258,8 @@ class TerminalSession {
     if (this.disposed) return;
     this.disposed = true;
     this.cancelDisposeTimer();
+    this.disconnectResizeObserver();
+    this.cancelVisualResizeTimer();
     this.cancelResizeTimer();
     this.unsubscribeOutput?.();
     this.unsubscribeOutput = null;

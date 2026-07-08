@@ -14,9 +14,20 @@ export type TerminalEngineOptions = {
   onTitle(title: string): void;
 };
 
+export type TerminalViewportSize = {
+  width: number;
+  height: number;
+};
+
+export type TerminalFitResult = {
+  cols: number;
+  rows: number;
+};
+
 export type TerminalEngineAdapter = {
   write(data: string | Uint8Array): void;
   resize(cols: number, rows: number): void;
+  resizeToFit(size: TerminalViewportSize): TerminalFitResult | null;
   focus(): void;
   dispose(): void;
   /**

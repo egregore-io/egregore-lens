@@ -10,6 +10,17 @@ import {
 import { TerminalPane } from "./TerminalPane";
 import { clearTerminalSessionsForTest } from "./terminalSessionRegistry";
 
+const terminalMockState = vi.hoisted(() => ({
+  engines: [] as Array<{
+    write: (data: string | Uint8Array) => void;
+    resize: ReturnType<typeof vi.fn>;
+    resizeToFit: ReturnType<typeof vi.fn>;
+    focus: ReturnType<typeof vi.fn>;
+    dispose: ReturnType<typeof vi.fn>;
+    snapshotText: () => string;
+  }>,
+}));
+
 // Fake engine. The real Ghostty/WASM engine is proven separately in
 // wtermGhosttyAdapter.test.tsx; here we assert the renderer WIRING (provider output ->
 // engine.write -> host DOM, and input/resize/dispose plumbing) with a fake engine that
@@ -18,18 +29,28 @@ vi.mock("./engine/wtermGhosttyAdapter", () => ({
   createWtermGhosttyAdapter: vi.fn(
     async (
       host: HTMLElement,
-      _options: Parameters<typeof createWtermGhosttyAdapter>[1],
-    ) => ({
+      options: Parameters<typeof createWtermGhosttyAdapter>[1],
+    ) => {
+      const engine = {
       write(data: string | Uint8Array) {
         const text =
           typeof data === "string" ? data : new TextDecoder().decode(data);
         host.append(document.createTextNode(text));
       },
       resize: vi.fn(),
+      resizeToFit: vi.fn((size: { width: number; height: number }) => {
+        const cols = Math.max(1, Math.floor(size.width / 8));
+        const rows = Math.max(1, Math.floor(size.height / 16));
+        options.onResize?.(cols, rows);
+        return { cols, rows };
+      }),
       focus: vi.fn(),
       dispose: vi.fn(),
       snapshotText: () => host.textContent ?? "",
-    }),
+      };
+      terminalMockState.engines.push(engine);
+      return engine;
+    },
   ),
 }));
 
@@ -38,7 +59,9 @@ describe("TerminalPane", () => {
     cleanup();
     clearTerminalSessionsForTest();
     clearTerminalProvidersForTest();
+    terminalMockState.engines = [];
     vi.clearAllMocks();
+    vi.unstubAllGlobals();
   });
 
   const pane = {
@@ -154,7 +177,18 @@ describe("TerminalPane", () => {
     expect(connect).toHaveBeenCalledTimes(1);
   });
 
-  it("lets the terminal engine resize to the mounted pane", async () => {
+  it("keeps WTerm visual resizing frozen until the pane resize settles", async () => {
+    const resizeObservers: ResizeObserverCallback[] = [];
+    class TestResizeObserver {
+      constructor(callback: ResizeObserverCallback) {
+        resizeObservers.push(callback);
+      }
+      observe = vi.fn();
+      disconnect = vi.fn();
+      unobserve = vi.fn();
+    }
+    vi.stubGlobal("ResizeObserver", TestResizeObserver);
+    const resize = vi.fn();
     registerTerminalProvider("lens.plugins.nexus.terminal", {
       async connect() {
         return {
@@ -162,20 +196,74 @@ describe("TerminalPane", () => {
             return () => undefined;
           },
           write: vi.fn(),
-          resize: vi.fn(),
+          resize,
           close: vi.fn(),
         };
       },
     });
 
-    render(<TerminalPane pane={pane} />);
+    render(
+      <TerminalPane
+        pane={{
+          ...pane,
+          terminalBinding: {
+            endpoint: {
+              ...pane.terminalBinding.endpoint,
+              resizePty: true,
+            },
+          },
+        }}
+      />,
+    );
 
     await waitFor(() => {
       expect(createWtermGhosttyAdapter).toHaveBeenCalledWith(
         expect.any(HTMLElement),
-        expect.objectContaining({ autoResize: true }),
+        expect.objectContaining({ autoResize: false }),
       );
     });
+    const engine = terminalMockState.engines.at(-1);
+    expect(engine).toBeTruthy();
+    expect(resizeObservers.length).toBeGreaterThan(0);
+
+    vi.useFakeTimers();
+    try {
+      const observer = resizeObservers.at(-1);
+      observer?.(
+        [
+          {
+            contentRect: { width: 800, height: 400 },
+          } as ResizeObserverEntry,
+        ],
+        {} as ResizeObserver,
+      );
+      observer?.(
+        [
+          {
+            contentRect: { width: 816, height: 416 },
+          } as ResizeObserverEntry,
+        ],
+        {} as ResizeObserver,
+      );
+
+      expect(engine?.resizeToFit).not.toHaveBeenCalled();
+      expect(resize).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(74);
+      expect(engine?.resizeToFit).not.toHaveBeenCalled();
+      expect(resize).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(1);
+      expect(engine?.resizeToFit).toHaveBeenCalledTimes(1);
+      expect(engine?.resizeToFit).toHaveBeenLastCalledWith({
+        width: 816,
+        height: 416,
+      });
+      expect(resize).toHaveBeenCalledTimes(1);
+      expect(resize).toHaveBeenLastCalledWith(102, 26);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("keeps viewport resize local while still allowing input by default", async () => {

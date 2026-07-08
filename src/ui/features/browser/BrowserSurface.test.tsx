@@ -69,6 +69,80 @@ describe("BrowserSurface", () => {
     expect(screen.queryByText("https://example.com/")).toBeNull();
   });
 
+  it("switches active website tabs through the shared tab strip and persists params", () => {
+    const updateParams = vi.fn();
+    const updatePaneParams = vi.fn();
+    const tabs = [
+      {
+        id: "url:https://example.com/",
+        title: "example.com",
+        contentType: "url",
+        source: { kind: "url", url: "https://example.com/" },
+        mode: "preview",
+        dirty: false,
+        capabilities: {
+          editable: false,
+          annotatable: false,
+          agentDrivable: true,
+        },
+      },
+      {
+        id: "url:https://docs.example.com/",
+        title: "docs.example.com",
+        contentType: "url",
+        source: { kind: "url", url: "https://docs.example.com/" },
+        mode: "preview",
+        dirty: false,
+        capabilities: {
+          editable: false,
+          annotatable: false,
+          agentDrivable: true,
+        },
+      },
+    ];
+    render(
+      <BrowserSurface
+        contract={{
+          actions: {
+            updateParams,
+          },
+        } as never}
+        pane={{
+          id: "browser-pane",
+          kind: "browser",
+          slot: "right",
+          chrome: "inspector",
+          title: "Browser",
+          componentId: "browser",
+          active: true,
+          params: {
+            tabs,
+            activeTabId: "url:https://example.com/",
+          },
+        }}
+        updatePaneParams={updatePaneParams}
+      />,
+    );
+
+    const first = screen.getByRole("tab", { name: /^example\.com$/i });
+    const second = screen.getByRole("tab", { name: /docs\.example\.com/i });
+    expect(first.getAttribute("aria-selected")).toBe("true");
+    expect(second.getAttribute("aria-selected")).toBe("false");
+
+    fireEvent.click(second);
+
+    expect(first.getAttribute("aria-selected")).toBe("false");
+    expect(second.getAttribute("aria-selected")).toBe("true");
+    expect(updateParams).toHaveBeenLastCalledWith({
+      tabs,
+      activeTabId: "url:https://docs.example.com/",
+    });
+    expect(updatePaneParams).toHaveBeenLastCalledWith("browser-pane", {
+      tabs,
+      activeTabId: "url:https://docs.example.com/",
+    });
+  });
+
   it("ignores path-backed tab params", () => {
     render(
       <BrowserSurface

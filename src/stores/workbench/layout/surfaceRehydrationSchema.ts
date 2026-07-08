@@ -92,7 +92,6 @@ export const SURFACE_REHYDRATION_STRUCTURAL_ONLY_DENYLIST = [
 ] as const;
 
 export const SURFACE_REHYDRATION_LEGACY_NORMALIZERS = [
-  "pages-surface-to-files",
   "right-default-split-tabs",
   "bottom-shell-only-dock-close",
 ] as const;

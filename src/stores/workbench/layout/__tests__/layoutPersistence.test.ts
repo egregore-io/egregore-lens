@@ -142,7 +142,6 @@ test("surface rehydration schema classifies every SurfaceInstance field", () => 
     "missing-only",
   );
   assert.deepEqual(SURFACE_REHYDRATION_SCHEMA.legacyNormalizers, [
-    "pages-surface-to-files",
     "right-default-split-tabs",
     "bottom-shell-only-dock-close",
   ]);
@@ -219,30 +218,6 @@ test("deserialize normalizes the old default right split into tabs", () => {
       .sort(),
     ["context", "files"],
   );
-});
-
-test("deserialize migrates persisted Pages surfaces to Files", () => {
-  const state = defaultStateWithRight();
-  const filesId = surfaceIdsInTree(state.regions.right.previousTree ?? state.regions.right.tree)
-    .find((surfaceId) => state.surfaces[surfaceId]?.kind === "files");
-  assert.ok(filesId);
-  const oldPagesState = {
-    ...state,
-    surfaces: {
-      ...state.surfaces,
-      [filesId]: {
-        ...state.surfaces[filesId],
-        kind: "pages",
-        title: "Pages",
-      },
-    },
-  } as unknown as WorkbenchLayoutState;
-
-  const restored = deserializeLayout(JSON.stringify(oldPagesState));
-
-  assert.ok(restored);
-  assert.equal(restored.surfaces[filesId]?.kind, "files");
-  assert.equal(restored.surfaces[filesId]?.title, "Files");
 });
 
 test("deserialize closes legacy shell-only bottom dock", () => {

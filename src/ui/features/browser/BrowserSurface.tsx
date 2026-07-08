@@ -1,6 +1,7 @@
 import { ExternalLink, FileText, Globe } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
-import { Button, IconButton } from "@/ui/design/primitives";
+import { IconButton } from "@/ui/design/primitives";
+import { TabStrip, type TabStripItem } from "@/ui/design/patterns/navigation/TabStrip";
 import { AddressBar } from "@/ui/features/explorer/AddressBar";
 import {
   browserTabFromSource,
@@ -31,29 +32,64 @@ export const browserPaneContribution: PaneContribution = {
   Render: BrowserSurface,
 };
 
-export function BrowserSurface({ contract, pane }: Partial<PaneContributionRenderProps>) {
+export function BrowserSurface({
+  contract,
+  pane,
+  updatePaneParams,
+}: Partial<PaneContributionRenderProps>) {
   const paneTabs = browserTabsFromPane(pane?.params);
   const [localTabs, setLocalTabs] = useState<BrowserTab[]>([]);
-  const [activeLocalTabId, setActiveLocalTabId] = useState<string | null>(null);
   const tabs = useMemo(() => mergeTabs(paneTabs, localTabs), [paneTabs, localTabs]);
-  const activeTabId =
-    typeof pane?.params?.activeTabId === "string"
-      ? pane.params.activeTabId
-      : activeLocalTabId ?? tabs[0]?.id ?? null;
+  const [activeTabId, setActiveTabId] = useState<string | null>(() =>
+    typeof pane?.params?.activeTabId === "string" ? pane.params.activeTabId : null,
+  );
   const activeTab = tabs.find((tab) => tab.id === activeTabId) ?? tabs[0] ?? null;
 
+  function setActiveBrowserTab(
+    id: string,
+    nextTabs: BrowserTab[] = tabs,
+    target: {
+      contract?: Partial<PaneContributionRenderProps>["contract"];
+      pane?: Partial<PaneContributionRenderProps>["pane"];
+      updatePaneParams?: Partial<PaneContributionRenderProps>["updatePaneParams"];
+    } = { contract, pane, updatePaneParams },
+  ) {
+    setActiveTabId(id);
+    const params = {
+      ...(target.pane?.params ?? {}),
+      tabs: nextTabs,
+      activeTabId: id,
+    };
+    target.contract?.actions?.updateParams(params);
+    if (target.pane?.id) {
+      target.updatePaneParams?.(target.pane.id, params);
+    }
+  }
+
   useEffect(() => {
-    if (!activeTab && activeLocalTabId) setActiveLocalTabId(null);
-  }, [activeLocalTabId, activeTab]);
+    if (tabs.length === 0) {
+      if (activeTabId) setActiveTabId(null);
+      return;
+    }
+    if (!activeTabId || !tabs.some((tab) => tab.id === activeTabId)) {
+      const nextActiveId =
+        typeof pane?.params?.activeTabId === "string" &&
+        tabs.some((tab) => tab.id === pane.params?.activeTabId)
+          ? pane.params.activeTabId
+          : tabs[0]?.id ?? null;
+      if (nextActiveId) setActiveBrowserTab(nextActiveId, tabs, { contract, pane, updatePaneParams });
+    }
+  }, [activeTabId, contract, pane, tabs, updatePaneParams]);
 
   const openUrl = (value: string) => {
     const normalized = normalizeUrl(value);
     if (!normalized) return;
     const tab = browserTabFromSource(normalized);
+    const nextTabs = tabs.some((existing) => existing.id === tab.id) ? tabs : [...tabs, tab];
     setLocalTabs((current) =>
       current.some((existing) => existing.id === tab.id) ? current : [...current, tab],
     );
-    setActiveLocalTabId(tab.id);
+    setActiveBrowserTab(tab.id, nextTabs);
   };
 
   return (
@@ -67,19 +103,16 @@ export function BrowserSurface({ contract, pane }: Partial<PaneContributionRende
         submitLabel="Open web URL"
         validate={isValidUrlInput}
       />
-      <BrowserMainTabs hasWebTabs={tabs.length > 0} />
+      <BrowserMainTabs hasWebTabs={tabs.length > 0} onSelect={() => {
+        if (activeTab) setActiveBrowserTab(activeTab.id);
+      }} />
       {tabs.length > 0 ? (
-        <div className="file-preview-web-tabs" role="tablist" aria-label="Open websites">
-          {tabs.map((tab) => (
-            <BrowserItemTab
-              active={tab.id === activeTab?.id}
-              contract={contract}
-              key={tab.id}
-              onSelect={() => setActiveLocalTabId(tab.id)}
-              tab={tab}
-            />
-          ))}
-        </div>
+        <BrowserWebsiteTabs
+          activeId={activeTab?.id ?? null}
+          contract={contract}
+          onSelect={(id) => setActiveBrowserTab(id)}
+          tabs={tabs}
+        />
       ) : null}
       <div className="browser-content">
         {activeTab ? <BrowserTabContent tab={activeTab} /> : <BrowserEmptyState />}
@@ -88,58 +121,59 @@ export function BrowserSurface({ contract, pane }: Partial<PaneContributionRende
   );
 }
 
-function BrowserMainTabs({ hasWebTabs }: { hasWebTabs: boolean }) {
-  return (
-    <div className="file-preview-tabs lens-tab-strip" aria-label="Browser items">
-      <div className="file-preview-tab-list" role="tablist" aria-label="Browser items">
-        {hasWebTabs ? (
-          <div className="file-preview-tab-shell">
-            <Button
-              aria-selected="true"
-              className="file-preview-tab lens-button"
-              data-active="true"
-              role="tab"
-              title="Web"
-              type="button"
-              variant="ghost"
-            >
+function BrowserMainTabs({
+  hasWebTabs,
+  onSelect,
+}: {
+  hasWebTabs: boolean;
+  onSelect: () => void;
+}) {
+  const items: TabStripItem[] = hasWebTabs
+    ? [
+        {
+          className: "file-preview-tab lens-button",
+          id: "web",
+          label: (
+            <>
               <Globe size={13} />
               <span>Web</span>
-            </Button>
-          </div>
-        ) : (
-          <span className="browser-tab-empty">No website open</span>
-        )}
-      </div>
+            </>
+          ),
+          shellClassName: "file-preview-tab-shell",
+          title: "Web",
+        },
+      ]
+    : [];
+  return (
+    <div className="file-preview-tabs lens-tab-strip" aria-label="Browser items">
+      {hasWebTabs ? (
+        <TabStrip
+          activeId="web"
+          ariaLabel="Browser items"
+          className="file-preview-tab-list"
+          items={items}
+          onSelect={onSelect}
+        />
+      ) : (
+        <span className="browser-tab-empty">No website open</span>
+      )}
     </div>
   );
 }
 
-function BrowserItemTab({
-  active,
+function BrowserWebsiteTabs({
   contract,
   onSelect,
-  tab,
+  activeId,
+  tabs,
 }: {
-  active: boolean;
   contract?: Partial<PaneContributionRenderProps>["contract"];
-  onSelect: () => void;
-  tab: BrowserTab;
+  onSelect: (id: string) => void;
+  activeId: string | null;
+  tabs: BrowserTab[];
 }) {
-  return (
-    <div className="file-preview-tab-shell browser-web-tab-shell">
-      <Button
-        aria-selected={active}
-        className="file-preview-web-tab lens-button"
-        data-active={active}
-        onClick={onSelect}
-        role="tab"
-        title={tab.source.url}
-        type="button"
-        variant="ghost"
-      >
-        <span>{tab.title}</span>
-      </Button>
+  const items: TabStripItem[] = tabs.map((tab) => ({
+    action: (
       <IconButton
         aria-label={`Open ${tab.title} in new pane`}
         className="file-preview-tab-close browser-page-promote"
@@ -153,7 +187,21 @@ function BrowserItemTab({
       >
         <ExternalLink size={12} />
       </IconButton>
-    </div>
+    ),
+    className: "file-preview-web-tab lens-button",
+    id: tab.id,
+    label: <span>{tab.title}</span>,
+    shellClassName: "file-preview-tab-shell browser-web-tab-shell",
+    title: tab.source.url,
+  }));
+  return (
+    <TabStrip
+      activeId={activeId}
+      ariaLabel="Open websites"
+      className="file-preview-web-tabs"
+      items={items}
+      onSelect={onSelect}
+    />
   );
 }
 

@@ -3,7 +3,8 @@ import { Code2, Eye, FileText, Search, X } from "lucide-react";
 import StreamdownMarkdown from "@/ui/features/chat/rendering/StreamdownMarkdown";
 import { katexMathPlugin } from "@/ui/features/chat/rendering/katexMathPlugin";
 import { EmptyState, LoadingPlaceholder } from "@/ui/design/patterns";
-import { Button, IconButton, Skeleton } from "@/ui/design/primitives";
+import { IconButton, Skeleton } from "@/ui/design/primitives";
+import { TabStrip, type TabStripItem } from "@/ui/design/patterns/navigation/TabStrip";
 import {
   ContextMenu,
   ContextMenuContent,
@@ -267,81 +268,85 @@ function OpenFileTabs({
   onRemoveFromContext?: (path: string) => Promise<void>;
 }) {
   const hasContextMenu = Boolean(syncedPaths && onSyncFile && onRemoveFromContext);
+  const items: TabStripItem[] = files.map((openFile) => {
+    const inContext = Boolean(syncedPaths?.has(openFile.path));
+    const isReading = Boolean(readingPaths?.has(openFile.path));
+    const label = (
+      <>
+        <FileText size={13} />
+        {(inContext || isReading) ? (
+          <span
+            aria-label={isReading ? "Agent is reading" : "In agent context"}
+            className={isReading ? "file-context-eye file-context-eye--reading" : "file-context-eye"}
+            title={isReading ? "Agent is reading" : "In agent context"}
+          >
+            <Eye size={10} aria-hidden="true" />
+          </span>
+        ) : null}
+        <span>{fileName(openFile.path)}</span>
+        <span className="file-preview-tab-meta">{fileExtension(openFile.path)}</span>
+      </>
+    );
+    const action = (
+      <IconButton
+        aria-label={`Close ${fileName(openFile.path)}`}
+        className="file-preview-tab-close"
+        onClick={(event) => {
+          event.stopPropagation();
+          onCloseFile(openFile.path);
+        }}
+        title={`Close ${fileName(openFile.path)}`}
+        type="button"
+        variant="ghost"
+      >
+        <X size={12} />
+      </IconButton>
+    );
+    const item: TabStripItem = {
+      action,
+      className: "file-preview-tab lens-button",
+      id: openFile.path,
+      label,
+      shellClassName: "file-preview-tab-shell",
+      title: openFile.path,
+    };
+    if (!hasContextMenu || !syncedPaths || !onSyncFile || !onRemoveFromContext) {
+      return item;
+    }
+    const synced = syncedPaths.has(openFile.path);
+    return {
+      ...item,
+      wrap: (node) => (
+        <ContextMenu key={openFile.path}>
+          <ContextMenuTrigger asChild>{node}</ContextMenuTrigger>
+          <ContextMenuContent>
+            {synced ? (
+              <ContextMenuItem
+                variant="destructive"
+                onSelect={() => void onRemoveFromContext(openFile.path)}
+              >
+                Remove from context
+              </ContextMenuItem>
+            ) : (
+              <ContextMenuItem onSelect={() => void onSyncFile(openFile.path)}>
+                Sync to context
+              </ContextMenuItem>
+            )}
+          </ContextMenuContent>
+        </ContextMenu>
+      ),
+    };
+  });
 
   return (
-    <>
     <div className="file-preview-tabs lens-tab-strip" aria-label="Open files">
-      <div className="file-preview-tab-list" role="tablist" aria-label="Open files">
-        {files.map((openFile) => {
-          const inContext = Boolean(syncedPaths?.has(openFile.path));
-          const isReading = Boolean(readingPaths?.has(openFile.path));
-          const tabContent = (
-            <div className="file-preview-tab-shell">
-              <Button
-                aria-selected={openFile.path === activePath}
-                className="file-preview-tab lens-button"
-                data-active={openFile.path === activePath}
-                onClick={() => onSelectFile(openFile.path)}
-                role="tab"
-                title={openFile.path}
-                type="button"
-                variant="ghost"
-              >
-                <FileText size={13} />
-                {(inContext || isReading) ? (
-                  <span
-                    aria-label={isReading ? "Agent is reading" : "In agent context"}
-                    className={isReading ? "file-context-eye file-context-eye--reading" : "file-context-eye"}
-                    title={isReading ? "Agent is reading" : "In agent context"}
-                  >
-                    <Eye size={10} aria-hidden="true" />
-                  </span>
-                ) : null}
-                <span>{fileName(openFile.path)}</span>
-                <span className="file-preview-tab-meta">{fileExtension(openFile.path)}</span>
-              </Button>
-              <IconButton
-                aria-label={`Close ${fileName(openFile.path)}`}
-                className="file-preview-tab-close"
-                onClick={(event) => {
-                  event.stopPropagation();
-                  onCloseFile(openFile.path);
-                }}
-                title={`Close ${fileName(openFile.path)}`}
-                type="button"
-                variant="ghost"
-              >
-                <X size={12} />
-              </IconButton>
-            </div>
-          );
-
-          if (!hasContextMenu || !syncedPaths || !onSyncFile || !onRemoveFromContext) {
-            return <div key={openFile.path}>{tabContent}</div>;
-          }
-
-          const synced = syncedPaths.has(openFile.path);
-          return (
-            <ContextMenu key={openFile.path}>
-              <ContextMenuTrigger asChild>{tabContent}</ContextMenuTrigger>
-              <ContextMenuContent>
-                {synced ? (
-                  <ContextMenuItem
-                    variant="destructive"
-                    onSelect={() => void onRemoveFromContext(openFile.path)}
-                  >
-                    Remove from context
-                  </ContextMenuItem>
-                ) : (
-                  <ContextMenuItem onSelect={() => void onSyncFile(openFile.path)}>
-                    Sync to context
-                  </ContextMenuItem>
-                )}
-              </ContextMenuContent>
-            </ContextMenu>
-          );
-        })}
-      </div>
+      <TabStrip
+        activeId={activePath}
+        ariaLabel="Open files"
+        className="file-preview-tab-list"
+        items={items}
+        onSelect={onSelectFile}
+      />
       <div className="file-preview-tab-actions">
         <IconButton
           aria-pressed={treeOpen}
@@ -356,7 +361,6 @@ function OpenFileTabs({
         </IconButton>
       </div>
     </div>
-    </>
   );
 }
 

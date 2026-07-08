@@ -69,6 +69,30 @@ describe("BrowserSurface", () => {
     expect(screen.queryByText("https://example.com/")).toBeNull();
   });
 
+  it("rejects explicit non-http URL schemes instead of coercing them", () => {
+    render(
+      <BrowserSurface
+        pane={{
+          id: "browser",
+          kind: "browser",
+          slot: "right",
+          chrome: "inspector",
+          title: "Browser",
+          componentId: "browser",
+          active: true,
+          params: {},
+        }}
+      />,
+    );
+
+    const urlInput = screen.getByRole("textbox", { name: "Web URL" });
+    fireEvent.change(urlInput, { target: { value: "file:///tmp/index.html" } });
+    fireEvent.submit(urlInput.closest("form")!);
+
+    expect(screen.getByText("Enter a valid URL.")).toBeTruthy();
+    expect(screen.queryByTestId("browser-webview")).toBeNull();
+  });
+
   it("submitting the address bar navigates the active webview tab", async () => {
     render(
       <BrowserSurface

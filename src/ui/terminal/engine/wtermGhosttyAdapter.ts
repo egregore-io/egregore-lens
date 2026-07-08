@@ -1,6 +1,9 @@
 import { WTerm } from "@wterm/dom";
 import { GhosttyCore } from "@wterm/ghostty";
 import "@wterm/dom/css";
+// Resolve the VT WASM through Vite's asset pipeline. The package default URL
+// resolves to an unserved path under Vite/Electron and receives index.html.
+import ghosttyWasmUrl from "../../../../node_modules/@wterm/ghostty/wasm/ghostty-vt.wasm?url";
 import type {
   TerminalEngineAdapter,
   TerminalEngineOptions,
@@ -19,7 +22,7 @@ export async function createWtermGhosttyAdapter(
   host: HTMLElement,
   options: TerminalEngineOptions,
 ): Promise<TerminalEngineAdapter> {
-  const core = await GhosttyCore.load();
+  const core = await GhosttyCore.load({ wasmPath: ghosttyWasmUrl });
   const terminal = new WTerm(host, {
     cols: options.cols,
     rows: options.rows,

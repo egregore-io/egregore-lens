@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { readFile } from "node:fs/promises";
-import { fileURLToPath } from "node:url";
+import path from "node:path";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   createWtermGhosttyAdapter,
@@ -8,11 +8,10 @@ import {
 } from "./wtermGhosttyAdapter";
 
 beforeAll(() => {
-  // Ghostty loads its VT WASM via `fetch(new URL("...ghostty-vt.wasm", import.meta.url))`.
-  // In Electron/Vite that resolves to a real HTTP(S)/asset URL the browser can fetch; in the
-  // headless test runtime it resolves to a file:// URL that node's fetch cannot read. Serve
-  // the REAL committed wasm from disk for file:// URLs only. The WASM binary and the VT parse
-  // are unmodified — this adapts byte delivery for the runtime, it does not mock the engine.
+  // Ghostty loads its VT WASM via fetch(). In Electron/Vite that resolves to a browser-served
+  // asset URL; in the headless test runtime it can be a file:// URL or a Vite asset URL. Serve
+  // the REAL committed wasm from disk for those runtime-only URLs. The WASM binary and the VT
+  // parse are unmodified; this adapts byte delivery, it does not mock the engine.
   const realFetch = globalThis.fetch;
   globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
     const url =
@@ -21,8 +20,16 @@ beforeAll(() => {
         : input instanceof URL
           ? input.href
           : String((input as { url?: string })?.url ?? input);
-    if (url.startsWith("file:") && url.endsWith(".wasm")) {
-      const bytes = await readFile(fileURLToPath(url));
+    if (url.split("?")[0].endsWith(".wasm")) {
+      // Serve the REAL committed wasm regardless of how the adapter's explicit
+      // `?url` wasmPath resolves in this runtime (file://, /@fs/abs, or a bare
+      // asset path). The bytes + VT parse are unmodified; this only adapts byte
+      // delivery for the headless runtime; it does not mock the engine.
+      const wasmOnDisk = path.join(
+        process.cwd(),
+        "node_modules/@wterm/ghostty/wasm/ghostty-vt.wasm",
+      );
+      const bytes = await readFile(wasmOnDisk);
       return new Response(bytes, {
         headers: { "content-type": "application/wasm" },
       });

@@ -209,7 +209,7 @@ describe("TerminalPane", () => {
     expect(resize).not.toHaveBeenCalled();
   });
 
-  it("forwards only settled non-zero resize when the endpoint explicitly owns PTY resize", async () => {
+  it("forwards PTY resize immediately then coalesces to the settled size", async () => {
     const resize = vi.fn();
     registerTerminalProvider("lens.plugins.nexus.terminal", {
       async connect() {
@@ -247,15 +247,26 @@ describe("TerminalPane", () => {
     try {
       options?.onResize?.(0, 0);
       options?.onResize?.(120, 36);
+      expect(resize).toHaveBeenCalledTimes(1);
+      expect(resize).toHaveBeenLastCalledWith(120, 36);
+
       options?.onResize?.(121, 37);
-      expect(resize).not.toHaveBeenCalled();
+      options?.onResize?.(122, 38);
+      expect(resize).toHaveBeenCalledTimes(1);
 
       await vi.advanceTimersByTimeAsync(74);
-      expect(resize).not.toHaveBeenCalled();
+      expect(resize).toHaveBeenCalledTimes(1);
 
       await vi.advanceTimersByTimeAsync(1);
-      expect(resize).toHaveBeenCalledTimes(1);
-      expect(resize).toHaveBeenCalledWith(121, 37);
+      expect(resize).toHaveBeenCalledTimes(2);
+      expect(resize).toHaveBeenLastCalledWith(122, 38);
+
+      options?.onResize?.(123, 39);
+      expect(resize).toHaveBeenCalledTimes(2);
+
+      await vi.advanceTimersByTimeAsync(75);
+      expect(resize).toHaveBeenCalledTimes(3);
+      expect(resize).toHaveBeenLastCalledWith(123, 39);
     } finally {
       vi.useRealTimers();
     }

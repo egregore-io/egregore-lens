@@ -32,6 +32,7 @@ class TerminalSession {
   private disposeTimer: ReturnType<typeof setTimeout> | null = null;
   private resizeTimer: ReturnType<typeof setTimeout> | null = null;
   private pendingResize: { cols: number; rows: number } | null = null;
+  private lastResize: { cols: number; rows: number } | null = null;
   private disposed = false;
   private readonly errorListeners = new Set<ErrorListener>();
 
@@ -129,15 +130,36 @@ class TerminalSession {
     if (!Number.isFinite(cols) || !Number.isFinite(rows) || cols <= 0 || rows <= 0) {
       return;
     }
-    this.pendingResize = { cols: Math.round(cols), rows: Math.round(rows) };
-    this.cancelResizeTimer();
+    const resize = { cols: Math.round(cols), rows: Math.round(rows) };
+    if (!this.resizeTimer) {
+      this.applyResize(resize);
+      this.startResizeThrottle();
+      return;
+    }
+    this.pendingResize = resize;
+  }
+
+  private startResizeThrottle(): void {
     this.resizeTimer = setTimeout(() => {
+      this.resizeTimer = null;
       const resize = this.pendingResize;
       this.pendingResize = null;
-      this.resizeTimer = null;
-      if (!resize || !this.binding.endpoint.resizePty) return;
-      void this.connection?.resize(resize.cols, resize.rows);
+      if (!resize) return;
+      this.applyResize(resize);
+      this.startResizeThrottle();
     }, RESIZE_DEBOUNCE_MS);
+  }
+
+  private applyResize(resize: { cols: number; rows: number }): void {
+    if (!this.binding.endpoint.resizePty) return;
+    if (
+      this.lastResize?.cols === resize.cols &&
+      this.lastResize.rows === resize.rows
+    ) {
+      return;
+    }
+    this.lastResize = resize;
+    void this.connection?.resize(resize.cols, resize.rows);
   }
 
   private cancelDisposeTimer(): void {
@@ -150,6 +172,7 @@ class TerminalSession {
     if (!this.resizeTimer) return;
     clearTimeout(this.resizeTimer);
     this.resizeTimer = null;
+    this.pendingResize = null;
   }
 
   private setError(message: string): void {

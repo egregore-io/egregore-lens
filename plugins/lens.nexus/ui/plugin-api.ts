@@ -29,6 +29,7 @@ export type Capability =
   | "events:turn"
   | "events:nav"
   | "events:fleet"
+  | "events:terminal"
   | "network:localhost"
   | "network:internet"
   | "sidecar"

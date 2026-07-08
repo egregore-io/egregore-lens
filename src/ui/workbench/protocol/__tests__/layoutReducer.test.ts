@@ -878,6 +878,41 @@ test("openSurface dedupe ignores paneContextBinding (I5 / authority A2)", () => 
   assert.equal(leaves(second.regions.main.tree).length, before);
 });
 
+test("openSurface: terminals dedupe on endpoint identity; distinct endpoints stay distinct", () => {
+  const ids = createIdFactory();
+  const open = (state: WorkbenchLayoutState, endpointId: string, title?: string) =>
+    openSurface(
+      state,
+      {
+        kind: "terminal",
+        regionAffinity: "main",
+        placement: "tab",
+        navProvenance: markNavDriven("to"),
+        terminalBinding: {
+          endpoint: {
+            providerId: "lens.plugins.nexus.terminal",
+            endpointId,
+            ...(title ? { title } : {}),
+          },
+        },
+      },
+      ids,
+    ).state;
+
+  const terminals = (s: WorkbenchLayoutState) =>
+    Object.values(s.surfaces).filter((x) => x.kind === "terminal").length;
+
+  const s1 = open(createDefaultLayout(ids), "agent:hugo");
+  assert.equal(terminals(s1), 1);
+  // A DIFFERENT endpoint opens a distinct terminal pane.
+  const s2 = open(s1, "agent:mona");
+  assert.equal(terminals(s2), 2);
+  // The SAME endpoint (even with a different title — identity is endpoint-only)
+  // dedupes/refocuses instead of opening a duplicate.
+  const s3 = open(s2, "agent:hugo", "a different tab title");
+  assert.equal(terminals(s3), 2);
+});
+
 test("openSurface fails loud when paneContextBinding conflicts with chatBinding (I7, §2.3)", () => {
   const ids = createIdFactory();
   assert.throws(() =>

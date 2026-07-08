@@ -105,7 +105,7 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
   // The browsable tree is a VIEW of the filesystem (decoupled from the model's
   // open set, which is `state.files`/the tabs). file_manager carries NO `tree`
   // field, so source it from the workspace command rooted at the agent's
-  // working dir. Unbound browser panes root at the OS home resolved by the
+  // working dir. Unbound files panes root at the OS home resolved by the
   // desktop main process.
   const treeRoot = workingDir ?? activeDirectory ?? userHomePath;
   const [tree, setTree] = useState<FileTreeNode | null>(null);

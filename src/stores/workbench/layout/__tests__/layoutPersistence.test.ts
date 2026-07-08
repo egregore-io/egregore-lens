@@ -27,7 +27,7 @@ function defaultStateWithRight(): WorkbenchLayoutState {
   const ids = createIdFactory();
   const restored = restoreRegion(createDefaultLayout(ids), "right", ids);
   // Context left the default stack; these fixtures model layouts where the
-  // user had explorer+context, so join it back explicitly.
+  // user had files+context, so join it back explicitly.
   return openSurface(
     restored,
     { kind: "context", title: "Context", placement: "tab", regionAffinity: "right" },
@@ -181,20 +181,20 @@ test("deserialize preserves chat pane binding on structural surfaces", () => {
 
 test("deserialize normalizes the old default right split into tabs", () => {
   const state = defaultStateWithRight();
-  const [explorerId, contextId] = surfaceIdsInTree(state.regions.right.tree);
+  const [filesId, contextId] = surfaceIdsInTree(state.regions.right.tree);
   const oldDefaultSplit: WorkbenchLayoutState = {
     ...state,
     regions: {
       ...state.regions,
       right: {
         ...state.regions.right,
-        activeSurfaceId: explorerId,
+        activeSurfaceId: filesId,
         tree: {
           id: "old-default-right-split",
           type: "split",
           direction: "column",
           children: [
-            { id: "old-explorer-leaf", type: "leaf", surfaceId: explorerId },
+            { id: "old-files-leaf", type: "leaf", surfaceId: filesId },
             { id: "old-context-leaf", type: "leaf", surfaceId: contextId },
           ],
           sizes: [0.6, 0.4],
@@ -216,7 +216,7 @@ test("deserialize normalizes the old default right split into tabs", () => {
     surfaceIdsInTree(stashed)
       .map((surfaceId) => restored.surfaces[surfaceId]?.kind ?? "?")
       .sort(),
-    ["context", "explorer"],
+    ["context", "files"],
   );
 });
 
@@ -254,7 +254,7 @@ test("deserialize preserves bottom dock when it contains logs", () => {
   assert.equal(restored.regions.bottom.mode, "open");
   // A surface-driven region open carries ONLY the arriving surface — the
   // default stack (shell) is seeded solely when a user opens an empty rail
-  // by hand (Earl 2026-07-05: no more Explorer/shell tagging along).
+  // by hand (Earl 2026-07-05: no more Files/shell tagging along).
   assert.deepEqual(regionKinds(restored, "bottom"), ["logs"]);
 });
 
@@ -262,12 +262,12 @@ test("deserialize backfills detachable on pre-contract snapshots, preserving exp
   // Snapshots serialized before the window-placement contract carry no
   // `detachable` field. Rehydration must backfill it from the surface kind
   // (mirroring materializeSurface), or restored surfaces never show Detach —
-  // the exact gap a live cold-launch surfaced: a restored explorer had
+  // the exact gap a live cold-launch surfaced: a restored files had
   // detachable === undefined, so onDetach was never wired and the affordance
   // vanished. Explicit values must be preserved (backfill only fills undefined).
   const state = defaultStateWithRight();
   const rightIds = surfaceIdsInTree(state.regions.right.tree);
-  const explorerId = rightIds.find((id) => state.surfaces[id]?.kind === "explorer")!;
+  const filesId = rightIds.find((id) => state.surfaces[id]?.kind === "files")!;
   const contextId = rightIds.find((id) => state.surfaces[id]?.kind === "context")!;
   const aged: WorkbenchLayoutState = {
     ...state,
@@ -290,28 +290,28 @@ test("deserialize backfills detachable on pre-contract snapshots, preserving exp
   // chat (eligible kind, was undefined) -> backfilled true
   const mainChat = Object.values(restored.surfaces).find((s) => s.kind === "chat");
   assert.equal(mainChat?.detachable, true);
-  // explorer (eligible kind, was undefined) -> backfilled true
-  assert.equal(restored.surfaces[explorerId]?.detachable, true);
+  // files (eligible kind, was undefined) -> backfilled true
+  assert.equal(restored.surfaces[filesId]?.detachable, true);
   // context (explicit false) -> preserved, not overwritten by the kind default
   assert.equal(restored.surfaces[contextId]?.detachable, false);
 });
 
 test("deserialize preserves explicit right panes", () => {
   const state = defaultStateWithRight();
-  const [explorerId, contextId] = surfaceIdsInTree(state.regions.right.tree);
+  const [filesId, contextId] = surfaceIdsInTree(state.regions.right.tree);
   const explicitSplit: WorkbenchLayoutState = {
     ...state,
     regions: {
       ...state.regions,
       right: {
         ...state.regions.right,
-        activeSurfaceId: explorerId,
+        activeSurfaceId: filesId,
         tree: {
           id: "explicit-right-split",
           type: "split",
           direction: "column",
           children: [
-            { id: "explicit-explorer-leaf", type: "leaf", surfaceId: explorerId },
+            { id: "explicit-files-leaf", type: "leaf", surfaceId: filesId },
             { id: "explicit-context-leaf", type: "leaf", surfaceId: contextId },
           ],
           sizes: [0.5, 0.5],
@@ -331,7 +331,7 @@ test("deserialize preserves explicit right panes", () => {
     surfaceIdsInTree(stashed)
       .map((surfaceId) => restored.surfaces[surfaceId]?.kind ?? "?")
       .sort(),
-    ["context", "explorer"],
+    ["context", "files"],
   );
 });
 

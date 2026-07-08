@@ -6,7 +6,6 @@ import {
   FileDiff,
   FileJson2,
   FolderTree,
-  Folder,
   Bot,
   ListTodo,
   Network,
@@ -26,7 +25,8 @@ import { ChatHeaderRightControls } from "@/ui/workbench/chrome/header/HeaderMode
 import { NewPanePicker } from "@/ui/workbench/surfaces/NewPanePicker";
 import { registerNativePanePickerContributions } from "@/ui/workbench/surfaces/nativePanePickerContributions";
 import { ProjectsRail } from "@/ui/features/projects";
-import { ExplorerSurface } from "@/ui/features/explorer/ExplorerSurface";
+import { FilesSurface } from "@/ui/features/explorer/ExplorerSurface";
+import { FILES_SURFACE_ID, FILES_SURFACE_TITLE } from "@/ui/features/files/filesSurface";
 import { ContextExplorerSurface } from "@/ui/features/context-explorer";
 import { LogsDockSurface } from "@/ui/features/logs/LogsDockSurface";
 import {
@@ -40,15 +40,16 @@ import {
 import { registerNativeSettingsContributions } from "@/ui/features/app-pages/settings/nativeSettingsContributions";
 import { EgregoreBriefSurface } from "@/ui/features/sessionBrief";
 import { Info } from "lucide-react";
-import { FileManagerSurface } from "./file_manager/FileManagerSurface";
 import { InternalNotesSurface } from "./internal_notes/InternalNotesSurface";
 import { ShellSurface } from "./shell/ShellSurface";
 import { TaskListSurface } from "./task_list/TaskListSurface";
 import { registerTerminalPane } from "@/ui/terminal/register";
+import { registerBrowserPane } from "@/ui/features/browser/register";
 
 registerNativePanePickerContributions();
 registerNativeSettingsContributions();
 registerTerminalPane();
+registerBrowserPane();
 
 // Native panes.
 registerPaneContribution({
@@ -101,20 +102,20 @@ registerPaneContribution({
 });
 
 registerPaneContribution({
-  id: "explorer",
+  id: FILES_SURFACE_ID,
   kind: "native",
-  title: "Explorer",
+  title: FILES_SURFACE_TITLE,
   Icon: FileDiff,
   defaultPane: {
     active: true,
-    kind: "explorer",
+    kind: "files",
     open: true,
     order: 0,
     pinned: true,
     slot: "right",
   },
   detachable: true,
-  Render: ExplorerSurface,
+  Render: FilesSurface,
 });
 
 registerPaneContribution({
@@ -254,19 +255,6 @@ registerPaneContribution({
     slot: "left",
   },
   Render: SettingsNavPane,
-});
-
-// Native panes that READ egregore scaffold data (pane contribution id matches
-// the scaffold name). A scaffold is pure data these surfaces subscribe to via
-// useScaffoldState / useScaffoldPort — never a prerequisite for the pane to
-// mount. With no session bound yet, each renders its own empty state.
-registerPaneContribution({
-  id: "file_manager",
-  kind: "native",
-  title: "Files",
-  Icon: Folder,
-  detachable: true,
-  Render: FileManagerSurface,
 });
 
 registerPaneContribution({

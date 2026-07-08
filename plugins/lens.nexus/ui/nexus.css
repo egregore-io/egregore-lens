@@ -1116,6 +1116,12 @@
 /* nxw-hero (pinned overlay) deleted — the channel hero is the channel_intro
    transcript row (.nx-channel-intro), per the wire's T2 shape. */
 .nxw-hdr-extras { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.lens-app-header .nxw-hdr-extras {
+  position: absolute;
+  left: 50%;
+  pointer-events: none;
+  transform: translateX(-50%);
+}
 .nxw-ch-topic {
   font-size: 12px; color: #9a9aa3; white-space: nowrap; overflow: hidden;
   text-overflow: ellipsis; max-width: 34rem; margin-right: 10px;

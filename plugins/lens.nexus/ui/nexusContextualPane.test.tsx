@@ -77,7 +77,7 @@ describe("Nexus chooser pane — New Pane acceptance", () => {
     fireEvent.click(screen.getByRole("button", { name: /files/i }));
     expect(convertSurface).toHaveBeenCalledWith(
       "surface-picker",
-      expect.objectContaining({ kind: "explorer" }),
+      expect.objectContaining({ kind: "files" }),
     );
   });
 });

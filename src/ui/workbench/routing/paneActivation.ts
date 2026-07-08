@@ -17,6 +17,8 @@ import type {
   WorkbenchPaneState,
   WorkbenchSlotId,
 } from "@/ui/workbench/protocol";
+import { FILES_SURFACE_ID } from "@/ui/features/files/filesSurface";
+import { BROWSER_SURFACE_ID } from "@/ui/features/browser/browserSurface";
 
 const ACTIVATE_PANE_EVENT = "lens:activate-pane";
 const SURFACE_PARAMS_UPDATE_EVENT = "lens:surface-params-update";
@@ -40,13 +42,12 @@ export function requestSurfaceParamsUpdate(
 // Right/bottom render tiled SURFACES, not window panes — panes opened into
 // windows.slots.right/bottom never appear. Contributions that have a surface
 // counterpart route through the surface layer instead (openSurface reopens a
-// closed region, dedupes by kind, and is slot-lock enforced). file_manager
-// maps to the explorer surface: that's the component that consumes
+// closed region, dedupes by kind, and is slot-lock enforced). Files consumes
 // requestExplorerFileOpen and shows the touched file.
 const CONTRIBUTION_SURFACE_ROUTES: Record<string, SurfaceKind> = {
   context_explorer: "context",
-  explorer: "explorer",
-  file_manager: "explorer",
+  [FILES_SURFACE_ID]: "files",
+  [BROWSER_SURFACE_ID]: "browser",
   internal_notes: "events",
   aux_lane: "auxiliary",
   shell: "shell",

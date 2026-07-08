@@ -101,13 +101,13 @@ describe("context scope binding survives real reducer derivation paths", () => {
     const ids = createIdFactory(0);
     const opened = openSurface(
       restoreRegion(createDefaultLayout(ids), "right", ids),
-      { kind: "explorer", regionAffinity: "right", contextScopeBinding: ctx },
+      { kind: "files", regionAffinity: "right", contextScopeBinding: ctx },
       ids,
     );
 
     const reopened = openSurface(
       opened.state,
-      { kind: "explorer", regionAffinity: "right" },
+      { kind: "files", regionAffinity: "right" },
       ids,
     );
 

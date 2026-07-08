@@ -3,6 +3,8 @@ import {
   registerPanePickerContribution,
   unregisterPanePickerContributionsByOwner,
 } from "@/ui/workbench/protocol/panePickerContribution";
+import { FILES_SURFACE_ID, FILES_SURFACE_TITLE } from "@/ui/features/files/filesSurface";
+import { BROWSER_SURFACE_ID, BROWSER_SURFACE_TITLE } from "@/ui/features/browser/browserSurface";
 
 export function registerNativePanePickerContributions(): void {
   if (nativePanePickerContributionsRegistered()) return;
@@ -10,13 +12,30 @@ export function registerNativePanePickerContributions(): void {
   registerPanePickerContribution({
     id: "core.files",
     owner: "core",
-    title: "Files",
-    description: "Browse project files",
+    title: FILES_SURFACE_TITLE,
+    description: "Open files and project paths",
     icon: "FileDiff",
     category: "core",
     open: {
-      surfaceId: "explorer",
+      surfaceId: FILES_SURFACE_ID,
       contextScopeBinding: { source: "active" },
+      defaultRegion: "right",
+      defaultPlacement: "tab",
+    },
+  });
+
+  registerPanePickerContribution({
+    id: "core.browser",
+    owner: "core",
+    title: BROWSER_SURFACE_TITLE,
+    description: "Open websites and live previews",
+    icon: "Globe",
+    category: "core",
+    open: {
+      surfaceId: BROWSER_SURFACE_ID,
+      contextScopeBinding: { source: "active" },
+      defaultRegion: "right",
+      defaultPlacement: "tab",
     },
   });
 

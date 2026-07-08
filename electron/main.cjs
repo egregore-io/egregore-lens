@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, dialog } = require("electron");
+const { app, BrowserWindow, ipcMain, dialog, session } = require("electron");
 const { spawn } = require("node:child_process");
 const fs = require("node:fs");
 const os = require("node:os");
@@ -6,6 +6,8 @@ const path = require("node:path");
 const readline = require("node:readline");
 const { writeImageAttachmentTemp } = require("./imageAttachmentTemp.cjs");
 const { readImageDataUrl, readToolImageThumbnail } = require("./imageDataUrl.cjs");
+const { createArtifactServerRegistry } = require("./artifactServer.cjs");
+const { installBrowserGuestSecurity } = require("./browserGuestSecurity.cjs");
 
 const rootDir = path.resolve(__dirname, "..");
 const devUrl = process.env.VITE_DEV_SERVER_URL || "http://localhost:1421";
@@ -143,6 +145,19 @@ class PythonBridge {
 }
 
 const bridge = new PythonBridge();
+const artifactServers = createArtifactServerRegistry({
+  allowedOrigins: allowedArtifactOrigins(),
+});
+
+function allowedArtifactOrigins() {
+  const origins = new Set(["file://"]);
+  try {
+    origins.add(new URL(devUrl).origin);
+  } catch {
+    // devUrl is controlled by the launcher; ignore malformed overrides here.
+  }
+  return Array.from(origins);
+}
 
 function sendToWindow(win, channel, payload) {
   if (!win || win.isDestroyed()) return;
@@ -209,6 +224,7 @@ function createWindow(routeSearch = "", bounds = null) {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: false,
+      webviewTag: true,
     },
   });
 
@@ -227,6 +243,7 @@ function createWindow(routeSearch = "", bounds = null) {
   win.webContents.on("render-process-gone", (_e, details) => {
     process.stdout.write(`[renderer:gone] ${JSON.stringify(details)}\n`);
   });
+  installBrowserGuestSecurity(win, session);
 
   loadAppWindow(win, routeSearch);
 }
@@ -259,6 +276,32 @@ ipcMain.handle("lens:read-image-data-url", async (_event, filePath, mimeType) =>
 
 ipcMain.handle("lens:read-tool-image-thumbnail", async (_event, filePath) => {
   return readToolImageThumbnail(filePath, { maxBytes: maxImageDataUrlBytes });
+});
+
+ipcMain.handle("lens:artifact-server-register-root", async (_event, scope, rootPath) => {
+  const registration = artifactServers.registerRoot(scope, rootPath);
+  await artifactServers.start(scope);
+  return registration;
+});
+
+ipcMain.handle("lens:artifact-server-url-for-path", (_event, scope, filePath) => {
+  return artifactServers.urlForPath(scope, filePath);
+});
+
+ipcMain.handle("lens:artifact-server-list-roots", (_event, scope) => {
+  return artifactServers.listRoots(scope);
+});
+
+ipcMain.handle("lens:localhost-tracker-register", (_event, entry) => {
+  return artifactServers.registerLocalhost(entry || {});
+});
+
+ipcMain.handle("lens:localhost-tracker-unregister", (_event, port) => {
+  artifactServers.unregisterLocalhost(port);
+});
+
+ipcMain.handle("lens:localhost-tracker-list", () => {
+  return artifactServers.listLocalhost();
 });
 
 ipcMain.handle("lens:write-image-attachment", async (_event, input) => {

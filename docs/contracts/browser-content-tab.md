@@ -1,0 +1,93 @@
+# BrowserContentTab Contract - standard-contract spec
+
+Status: DRAFT (2026-07-08) · author enzo · review Iris (+ Linus/Remy)
+Tracker row: C20 in ./00-index.md
+Origin: the browser/preview surface (internal/research/SPEC-browser-preview-review.md §2) routes every opened item to a content-category tab (pdf, spreadsheet, presentation, document, html, image, url/live). Earl: each category is its own tab type, natively contracted.
+> Hub: [00-index.md](./00-index.md)
+
+## 0. Decision - what owns this seam
+
+A browser content tab is one open item inside a C19 tabbed-surface container,
+typed by content category. The category decides the renderer and capabilities;
+nothing else does. Core owns the category registry and the router
+(`contentTypeFor`); viewers register per-category. The tab container stays C19:
+tabs select visibility only.
+
+## 1. The derived record
+
+> **OWNERSHIP CORRECTION (Earl, 2026-07-08, second ocular): the split is by SOURCE,
+> not content type. A PATH → FILES; a URL → BROWSER. ALL files are owned by Files —
+> pdf, image, document, spreadsheet, presentation, AND .html files. The Browser is
+> web-only. So the only Browser content categories are `url` and `live`; every
+> path-backed view (including the PDF viewer) moves to the Files domain. A localhost
+> dev-server URL still opens in the Browser because it is a URL, not a path.**
+> This §1 record below is pre-correction and is being reshaped — the Browser tab is
+> now url/live only; path-backed file tabs belong to a Files-domain contract.
+
+```ts
+// Browser (post-correction) — web only:
+type BrowserContentCategory = "url" | "live";
+
+// All path-backed categories (pdf, image, document, spreadsheet, presentation, html,
+// code, markdown) are owned by FILES, not the Browser. The router sends every PATH
+// source to the files domain; only URL sources open a Browser tab.
+
+type BrowserContentTab = Readonly<{
+  id: string;
+  title: string;
+  contentType: BrowserContentCategory;
+  source: Readonly<{ kind: "url"; url: string }>;
+  mode: "preview" | "source" | "edit";
+  dirty: boolean;
+  capabilities: Readonly<{ editable: boolean; annotatable: boolean; agentDrivable: boolean }>;
+}>;
+```
+
+## 1.5 Surface shape (Earl, 2026-07-08 — CORRECTED same day)
+
+- **Main tab strip (top):** ONE MAIN TAB PER OPEN ITEM — a pdf is its own main
+  tab, a pptx is its own main tab, an xlsx is its own main tab. This is the C19
+  tab container. Plus one **web** main tab hosting browsing.
+- **Sub-tab strip (bottom):** ONLY the web main tab has sub-tabs — one per open
+  website/page. Document main tabs have NO sub-tab strip.
+
+Earlier "top = capability selector" wording is dead — Earl corrected it: the
+top strip is the open documents themselves; websites are the only nested level.
+
+Neither strip owns context or routing. The browser surface itself is NATIVE — a
+registered pane contribution like the terminal, never a manifest plugin (Earl
+2026-07-08; the spike's plugin form was scaffolding only).
+
+## 2. Derivation rules
+
+- `contentType` is derived ONLY by the registered Browser URL router
+  (`browserContentTypeForUrl`). No caller may pin a category the router would
+  not derive.
+- Any path-backed source is rejected by the Browser open path and routed to the
+  Files domain instead.
+- Localhost detection treats `localhost`, `127.0.0.1`, `::1`, AND bracketed
+  `[::1]` as loopback (`live`), covering IPv6 forms.
+- Capabilities come from the per-category viewer registration, never per-tab
+  ad-hoc.
+
+## 3. Invariants
+
+- I1: every openable category has exactly one registered viewer; opening an
+  unregistered category fails loud at registration/open, never a blank tab.
+- I2: one tab per open item, typed by category — categories do not group items.
+- I3: a tab is NOT context, routing, dedupe, or nav identity (C19 boundary);
+  bindings (C13/C16/C17/C21) travel with the surface, not the tab.
+- I4: every tab renders the open-in-new-pane affordance (C22).
+- I5: `dirty` is derived from the viewer's edit state; a save from either side
+  of a bidirectional pair clears it on both.
+
+## 4. Silent-violation mode this kills
+
+Type-by-caller drift: an open path hardcoding "this is html" and diverging from
+the router (the `[::1]` → `url` misclassification iris caught is the seed
+incident); and blank-pane tabs for unregistered types.
+
+## 5. Out of scope
+
+Tab container mechanics (C19), guest webview lifecycle (C21), pane promotion
+mechanics (C22), viewer implementations.

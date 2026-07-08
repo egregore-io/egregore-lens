@@ -95,6 +95,14 @@ describe("useExplorerSurfaceState", () => {
     });
   });
 
+  it("reads the tree from the scaffold working directory when bound", async () => {
+    renderHook(() => useExplorerSurfaceState());
+
+    await waitFor(() => {
+      expect(mockReadWorkspaceTree).toHaveBeenCalledWith("/repo");
+    });
+  });
+
   it("roots an unbound file tree at the OS home instead of an empty path", async () => {
     mockScaffoldState.working_dir = null;
     mockScaffoldState.active_directory = null;

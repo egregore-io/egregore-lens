@@ -2,6 +2,7 @@ import type {
   ChatPaneBinding,
   SurfaceAssociation,
 } from "@/ui/workbench/protocol";
+import type * as React from "react";
 
 export {};
 
@@ -31,6 +32,50 @@ declare global {
       convertFileSrc(filePath: string): string;
       readImageDataUrl(filePath: string, mimeType?: string | null): Promise<string>;
       readToolImageThumbnail?(filePath: string): Promise<string>;
+      registerArtifactRoot?(
+        scope: "lens" | "project",
+        rootPath: string,
+      ): Promise<{ scope: "lens" | "project"; root: string; port: number }>;
+      artifactUrlForPath?(
+        scope: "lens" | "project",
+        filePath: string,
+      ): Promise<string>;
+      listArtifactRoots?(
+        scope: "lens" | "project",
+      ): Promise<Array<{ scope: "lens" | "project"; root: string; port: number }>>;
+      registerLocalhost?(entry: {
+        port: number;
+        owner: string;
+        purpose: string;
+        pid?: number | null;
+      }): Promise<{
+        port: number;
+        owner: string;
+        purpose: string;
+        pid: number | null;
+      }>;
+      unregisterLocalhost?(port: number): Promise<void>;
+      listLocalhost?(): Promise<Array<{
+        port: number;
+        owner: string;
+        purpose: string;
+        pid: number | null;
+      }>>;
     };
+    lensBrowserWebviews?: Record<string, {
+      goBack?: () => void;
+      goForward?: () => void;
+      reload?: () => void;
+    }>;
+  }
+
+  namespace JSX {
+    interface IntrinsicElements {
+      webview: React.DetailedHTMLProps<React.HTMLAttributes<HTMLElement>, HTMLElement> & {
+        allowpopups?: string;
+        partition?: string;
+        src?: string;
+      };
+    }
   }
 }

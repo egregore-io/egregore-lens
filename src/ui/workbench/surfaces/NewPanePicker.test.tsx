@@ -87,7 +87,7 @@ describe("NewPanePicker", () => {
     expect(convertSurface).toHaveBeenCalledWith(
       "surface-picker",
       expect.objectContaining({
-        kind: "explorer",
+        kind: "files",
         contextScopeBinding,
       }),
     );
@@ -153,7 +153,7 @@ describe("NewPanePicker context scope (C17)", () => {
       title: "Scoped files",
       requiresContextScope: { modes: ["scope"] },
       open: {
-        surfaceId: "explorer",
+        surfaceId: "files",
         contextScopeBinding: { source: "active" },
       },
     });
@@ -170,7 +170,7 @@ describe("NewPanePicker context scope (C17)", () => {
       title: "Scoped files",
       requiresContextScope: { modes: ["scope"] },
       open: {
-        surfaceId: "explorer",
+        surfaceId: "files",
         defaultRegion: "right",
         defaultPlacement: "tab",
         contextScopeBinding: { source: "active" },

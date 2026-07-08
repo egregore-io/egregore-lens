@@ -52,6 +52,26 @@ describe("BrowserSurface", () => {
     expect(screen.getAllByText("report.pdf").length).toBeGreaterThan(0);
   });
 
+  it("points empty browser surfaces to explorer opens", () => {
+    render(
+      <BrowserSurface
+        pane={{
+          id: "browser",
+          kind: "tool-detail",
+          slot: "right",
+          chrome: "inspector",
+          title: "Browser",
+          componentId: "browser",
+          active: true,
+          params: {},
+        }}
+      />,
+    );
+
+    expect(screen.getByText("No browser tab open")).toBeTruthy();
+    expect(screen.getByText("Open browser-owned files from Explorer.")).toBeTruthy();
+  });
+
   it("renders a keyboard reachable open-in-new-pane affordance for every page tab", () => {
     const openSurface = vi.fn();
     render(

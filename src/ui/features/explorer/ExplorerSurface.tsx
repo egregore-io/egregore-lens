@@ -14,7 +14,9 @@ import { setPanelDragActive } from "@/ui/workbench/routing";
 import { listLocalhost, type LocalhostTrackerEntry } from "@/runtime/transports/electronArtifactServer";
 import { FileTreePane } from "./FileTreePane";
 import { FileViewer } from "./FileViewer";
+import { browserTabFromSource, contentTypeFor } from "./browserTabs";
 import "./ExplorerSurface.css";
+import type { FileTreeNode } from "@/lib/types";
 import type { PaneContributionRenderProps } from "@/ui/workbench/protocol";
 
 const TREE_MIN_WIDTH_PX = 180;
@@ -47,6 +49,27 @@ export function ExplorerSurface({
   const [treeOpen, setTreeOpen] = useState(false);
   const [localhostEntries, setLocalhostEntries] = useState<LocalhostTrackerEntry[]>([]);
   const bodyRef = useRef<HTMLDivElement>(null);
+  const openTreeFile = (node: FileTreeNode) => {
+    const route = contentTypeFor(node.path);
+    if (
+      typeof route === "string" &&
+      contract?.capabilities.layout.available === true
+    ) {
+      const tab = browserTabFromSource(node.path);
+      contract.capabilities.layout.openSurface({
+        kind: "browser",
+        title: tab.title,
+        placement: "tab",
+        regionAffinity: "right",
+        params: {
+          tabs: [tab],
+          activeTabId: tab.id,
+        },
+      });
+      return;
+    }
+    explorer.openFile(node);
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -114,7 +137,7 @@ export function ExplorerSurface({
                 loading={explorer.treeLoading}
                 error={explorer.treeError}
                 activePath={explorer.activePath}
-                onOpenFile={explorer.openFile}
+                onOpenFile={openTreeFile}
                 syncedPaths={syncedPaths}
                 readingPaths={readingPaths}
                 onSyncFile={syncFileToContext}

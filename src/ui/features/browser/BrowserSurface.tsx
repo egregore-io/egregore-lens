@@ -93,6 +93,7 @@ function BrowserEmptyState() {
     <div className="browser-placeholder">
       <FileText size={18} />
       <strong>No browser tab open</strong>
+      <span>Open browser-owned files from Explorer.</span>
     </div>
   );
 }

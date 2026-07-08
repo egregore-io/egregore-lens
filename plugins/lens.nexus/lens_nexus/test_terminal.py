@@ -94,6 +94,21 @@ def test_read_manifest_missing_returns_none(tmp_path):
     assert read_terminal_endpoint_manifest("nope", manifest_dir=str(tmp_path)) is None
 
 
+def test_read_manifest_rejects_mismatched_session_id(tmp_path):
+    # stale/crossed manifest: file for s_hugo but session_id says s_other
+    (tmp_path / "s_hugo.json").write_text(
+        json.dumps({"session_id": "s_other", "path": "/tmp/x.sock", "token": "t"})
+    )
+    assert read_terminal_endpoint_manifest("s_hugo", manifest_dir=str(tmp_path)) is None
+
+
+def test_read_manifest_rejects_missing_session_id(tmp_path):
+    (tmp_path / "s_hugo.json").write_text(
+        json.dumps({"path": "/tmp/x.sock", "token": "t"})
+    )
+    assert read_terminal_endpoint_manifest("s_hugo", manifest_dir=str(tmp_path)) is None
+
+
 def test_manifest_dir_honors_env(monkeypatch, tmp_path):
     monkeypatch.setenv("NEXUS_TERMINAL_MANIFEST_DIR", str(tmp_path))
     assert str(terminal_endpoint_manifest_dir()) == str(tmp_path)

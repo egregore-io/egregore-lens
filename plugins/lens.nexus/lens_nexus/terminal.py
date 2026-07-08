@@ -105,16 +105,18 @@ def read_terminal_endpoint_manifest(
         data = json.loads(raw)
     except json.JSONDecodeError:
         return None
+    # Mirror the daemon's strict validation (terminal_socket.rs:175): the
+    # manifest's session_id must be present AND equal the requested session
+    # (raw id, not the safe filename). Reject stale/malformed/crossed manifests
+    # loudly — this path is the authority for local UDS attach.
     sid = data.get("session_id")
+    if not isinstance(sid, str) or sid != session_id:
+        return None
     sock = data.get("path")
     token = data.get("token")
     if not isinstance(sock, str) or not sock or not isinstance(token, str):
         return None
-    return TerminalEndpoint(
-        session_id=sid if isinstance(sid, str) else session_id,
-        path=sock,
-        token=token,
-    )
+    return TerminalEndpoint(session_id=session_id, path=sock, token=token)
 
 
 async def read_frame(reader: asyncio.StreamReader) -> tuple[int, bytes] | None:

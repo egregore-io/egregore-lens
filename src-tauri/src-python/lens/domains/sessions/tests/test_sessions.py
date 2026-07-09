@@ -638,7 +638,13 @@ def test_list_session_tools_projects_system_control_block(
 
     class _SystemControlScaffold:
         type = "system_control"
-        _mounted_ops = {"paging": object(), "rewind": object()}
+        # paging/rewind are by-reference grants; system_control is already on
+        # the op surface and must NOT be re-listed under granted.
+        _mounted_ops = {
+            "paging": object(),
+            "rewind": object(),
+            "system_control": object(),
+        }
 
         def get_tools(self):
             return []

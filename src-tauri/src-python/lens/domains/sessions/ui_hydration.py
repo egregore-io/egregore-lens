@@ -309,7 +309,13 @@ def _system_control_block(scaffold: Any) -> SystemControlBlock | None:
         get_ops = getattr(scaffold, "get_agent_operations", None)
         ops = sorted(str(name) for name in (get_ops() or {})) if callable(get_ops) else []
         mounted = getattr(scaffold, "_mounted_ops", None)
-        granted = sorted(str(name) for name in mounted) if isinstance(mounted, dict) else []
+        # granted = the by-REFERENCE extras (paging, rewind, …); ops already
+        # on the surface are not re-listed as grants.
+        granted = (
+            sorted(str(name) for name in mounted if str(name) not in set(ops))
+            if isinstance(mounted, dict)
+            else []
+        )
         return SystemControlBlock(ops=ops, granted=granted)
     except Exception:
         logger.debug("system_control block projection failed", exc_info=True)

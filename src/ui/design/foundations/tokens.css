@@ -63,18 +63,11 @@
     --lens-rail-sigil-ink: #ffffff;
     --lens-rail-sigil-mask: url("/white-sigil.svg");
     --lens-rail-wordmark-ink: var(--lens-text-primary);
-    /* Rail/side panel edge divider (the "rail handle") — the WHOLE
-       background is the token, so a theme can swap the soft fade for a
-       flat hairline or any gradient (Earl: the fade reads wrong under
-       Dracula). */
-    --lens-rail-handle: linear-gradient(
-      to bottom,
-      transparent,
-      color-mix(in srgb, var(--lens-text-primary) 14%, transparent) 12%,
-      color-mix(in srgb, var(--lens-text-primary) 36%, transparent) 50%,
-      color-mix(in srgb, var(--lens-text-primary) 14%, transparent) 88%,
-      transparent
-    );
+    /* Rail edge divider (the "rail handle") — the WHOLE background is the
+       token, so a theme can paint a flat hairline or any gradient. Default
+       is NONE (Earl: no visible handle; the rail and main backgrounds meet
+       directly). Dracula opts back into a hairline. */
+    --lens-rail-handle: none;
     /* Idle fill of the tile split-handle (the draggable 1px divider between
        regions). Themes may null it (Dracula); the hover glow keeps the drag
        affordance discoverable. */
@@ -86,9 +79,17 @@
     );
     /* Side (right) panel slot backdrop — defaults to chrome. */
     --lens-side-panel-bg: var(--lens-chrome-bg);
-    /* Side panel's left edge — defaults to the rail-handle look; themes
-       that darken the side panel give it a clear hairline instead. */
-    --lens-side-panel-border: var(--lens-rail-handle);
+    /* Side panel's left edge — keeps the soft fade separator (decoupled
+       from the now-none rail handle); themes that darken the side panel
+       give it a clear hairline instead. */
+    --lens-side-panel-border: linear-gradient(
+      to bottom,
+      transparent,
+      color-mix(in srgb, var(--lens-text-primary) 14%, transparent) 12%,
+      color-mix(in srgb, var(--lens-text-primary) 36%, transparent) 50%,
+      color-mix(in srgb, var(--lens-text-primary) 14%, transparent) 88%,
+      transparent
+    );
     /* Active-tile focus ring (tiling frames). */
     --lens-tile-active-border: color-mix(
       in srgb,

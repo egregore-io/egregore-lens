@@ -27,7 +27,7 @@ from urllib.parse import quote
 import httpx
 
 from lens.plugin import BackendHost, PluginCommandError
-from lens_nexus.observe import ObserveRegistry
+from lens_nexus.observe import FLEET_STATUS_TOPIC, ObserveRegistry, TopicEventReader
 from lens_nexus.terminal import TerminalAttach, read_terminal_endpoint_manifest
 from lens_nexus.schemas import (
     NexusCreateThreadArgs,
@@ -204,6 +204,16 @@ def _legacy_config_path() -> Path:
 #: Frontend `ctx.events.on("terminal", ...)` receives payloads emitted here.
 TERMINAL_EVENT = "nexus:terminal"
 
+#: Frontend `ctx.events.on("fleet", ...)` receives EVERY subscribed reserved
+#: `sys.*` developer event verbatim (the generic bus lane — Earl 2026-07-10:
+#: "a proper bus, Lens just consumes"). Consumers route by `kind`; today the
+#: subscription list is `_BUS_TOPICS`, and adding a topic is a one-line append.
+FLEET_EVENT = "nexus:fleet"
+
+#: Reserved topics the plugin subscribes to. sys.fleet.status carries
+#: agent_lifecycle events (rail presence); append more sys.* topics here.
+_BUS_TOPICS = (FLEET_STATUS_TOPIC,)
+
 
 class NexusBackend:
     def __init__(self, host: BackendHost):
@@ -211,6 +221,32 @@ class NexusBackend:
         self._observers = ObserveRegistry()
         # Live terminal attaches, keyed by generated attachId.
         self._terminals: dict[str, TerminalAttach] = {}
+        # Process-wide reserved-topic subscriber (the generic bus lane);
+        # started on the first members read (gateway known + rail exists).
+        self._fleet: TopicEventReader | None = None
+
+    def _ensure_fleet_reader(self, url: str, app_handle: "AppHandle") -> None:
+        """Start (or restart after a gateway move) the bus-topic reader.
+
+        Best-effort: the push lane is an enhancement over the REST snapshot,
+        never a reason to fail the members read itself.
+        """
+        if self._fleet is not None and self._fleet.base_url == url:
+            return
+        if self._fleet is not None:
+            self._fleet.stop()
+        headers: dict[str, str] = {}
+        bearer = self._bearer()
+        if bearer:
+            headers["Authorization"] = f"Bearer {bearer}"
+        cookie = self._host.storage.get("humanCookie")
+        if cookie:
+            headers["Cookie"] = f"nexus_human={cookie}"
+
+        def emit(event: dict[str, Any]) -> None:
+            app_handle.emit(FLEET_EVENT, event)
+
+        self._fleet = TopicEventReader(url, headers, _BUS_TOPICS, emit)
 
     # -- config ---------------------------------------------------------------
     async def _resolve_gateway(self) -> tuple[str, str]:
@@ -392,6 +428,14 @@ class NexusBackend:
         self, body: NexusEmptyArgs, app_handle: "AppHandle"
     ) -> NexusMembersResult:
         payload = await self._get("/api/v1/members")
+        # The rail is live from here on: presence updates arrive as
+        # `nexus:fleet` events (sys.fleet.status), not by re-polling this read.
+        try:
+            url, _source = await self._resolve_gateway()
+            _assert_loopback(url)
+            self._ensure_fleet_reader(url, app_handle)
+        except Exception:  # noqa: BLE001 — push lane is best-effort
+            logger.exception("fleet status reader start failed")
         rows = payload.get("members", payload) if isinstance(payload, dict) else payload
         members = [NexusMember.model_validate(row) for row in rows]
         for member in members:

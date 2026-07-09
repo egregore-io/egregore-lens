@@ -453,3 +453,133 @@ class ObserveRegistry:
             self._readers.clear()
         for reader in readers:
             reader.stop()
+
+
+# -- developer-event bus (reserved sys.* topics over the AG-UI socket) --------
+
+FLEET_STATUS_TOPIC = "sys.fleet.status"
+
+
+def topic_event_from_frame(frame: Any, topics: tuple[str, ...]) -> dict[str, Any] | None:
+    """Extract a subscribed developer event from one WS frame, or None.
+
+    The gateway wraps developer events as
+    ``{"type": "developer.event", "event": {"kind": ..., "topic": ..., ...}}``;
+    everything else on the socket (subscribe.ack, pongs, AG-UI noise) is not a
+    bus event. Kind-agnostic on purpose: the UI routes by ``kind`` so new
+    topics ride this reader without touching it.
+    """
+    if not isinstance(frame, dict) or frame.get("type") != "developer.event":
+        return None
+    event = frame.get("event")
+    if not isinstance(event, dict) or event.get("topic") not in topics:
+        return None
+    return event
+
+
+class TopicEventReader:
+    """One process-wide subscriber for reserved ``sys.*`` developer events.
+
+    This is the plugin's half of the generic event bus (Earl, 2026-07-10:
+    "not just fleet — a proper bus; Lens just consumes"). One socket, one
+    subscribe frame per topic, every event forwarded to ``emit`` verbatim —
+    consumers route by ``kind``. Mirrors ObserveReader's connection
+    discipline (thread-owned asyncio loop, exponential backoff, heartbeat
+    pings) and resubscribes with per-topic ``afterSeq`` so a reconnect
+    replays the gap from the gateway's ring instead of dropping events.
+    """
+
+    def __init__(
+        self,
+        base_url: str,
+        headers: dict[str, str],
+        topics: tuple[str, ...],
+        emit,
+    ) -> None:
+        self.base_url = base_url
+        self.topics = topics
+        self._headers = headers
+        self._emit = emit
+        self._after_seq: dict[str, int] = {topic: 0 for topic in topics}
+        self._stop = threading.Event()
+        self.live = False
+        self._thread = threading.Thread(
+            target=self._run, daemon=True, name="nexus-topic-events",
+        )
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+
+    def _run(self) -> None:
+        backoff = _BACKOFF_BASE_S
+        while not self._stop.is_set():
+            try:
+                asyncio.run(self._run_ws_once())
+                backoff = _BACKOFF_BASE_S
+            except (aiohttp.ClientError, OSError, RuntimeError) as err:
+                self.live = False
+                logger.warning(
+                    "topic event websocket dropped: %s (retry in %.0fs)",
+                    err, backoff,
+                )
+            self.live = False
+            if self._stop.wait(backoff):
+                return
+            backoff = min(backoff * 2, _BACKOFF_MAX_S)
+
+    async def _run_ws_once(self) -> None:
+        url = self._ws_url()
+        async with aiohttp.ClientSession(headers=self._headers) as session:
+            async with session.ws_connect(url, heartbeat=_HEARTBEAT_S) as ws:
+                for topic in self.topics:
+                    await ws.send_json({
+                        "t": "subscribe",
+                        "topic": topic,
+                        "afterSeq": self._after_seq[topic],
+                    })
+                self.live = True
+                async for message in ws:
+                    if self._stop.is_set():
+                        return
+                    if message.type == aiohttp.WSMsgType.TEXT:
+                        self._consume(message.data)
+                    elif message.type in (
+                        aiohttp.WSMsgType.CLOSED,
+                        aiohttp.WSMsgType.CLOSE,
+                        aiohttp.WSMsgType.ERROR,
+                    ):
+                        break
+                self.live = False
+
+    def _consume(self, payload: str) -> None:
+        try:
+            frame = json.loads(payload)
+        except json.JSONDecodeError:
+            return
+        event = topic_event_from_frame(frame, self.topics)
+        if event is None:
+            return
+        topic = event.get("topic")
+        seq = event.get("seq")
+        if (
+            isinstance(topic, str)
+            and isinstance(seq, int)
+            and seq > self._after_seq.get(topic, 0)
+        ):
+            self._after_seq[topic] = seq
+        try:
+            self._emit(event)
+        except Exception:  # noqa: BLE001 — a dead host bridge must not kill the reader
+            logger.exception("topic event emit failed")
+
+    def _ws_url(self) -> str:
+        base = httpx.URL(self.base_url)
+        scheme = "wss" if base.scheme == "https" else "ws"
+        return str(
+            base.copy_with(
+                scheme=scheme,
+                path="/api/agui/ws",
+                query=urlencode({"topic": self.topics[0]}).encode("ascii"),
+            )
+        )

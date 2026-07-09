@@ -139,6 +139,19 @@ export class NexusUi {
 
   constructor(readonly ctx: PluginContext) {
     this.store = new NexusStore(ctx);
+    // The generic bus lane: the backend bridges every subscribed reserved
+    // sys.* developer event onto the "fleet" stream once the first members
+    // read runs; the store routes by kind (agent_lifecycle = rail presence).
+    ctx.events.on("fleet", (event) =>
+      this.store.applyBusEvent(
+        event as {
+          kind?: string;
+          lifecycle?: string;
+          sessionId?: string;
+          data?: { presence?: string };
+        },
+      ),
+    );
   }
 
   /** React glue: surfaces re-render when the operator identity changes

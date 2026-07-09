@@ -115,3 +115,86 @@ describe("NexusStore.refresh", () => {
     expect(seen[seen.length - 1]).toBe(false); // settle commit
   });
 });
+
+describe("NexusStore.applyBusEvent", () => {
+  const memberRow = (sessionId: string, presence: string) => ({
+    agentId: `a_${sessionId}`,
+    identity: `id-${sessionId}`,
+    name: sessionId.replace("s_", ""),
+    sessionId,
+    agent: "claude",
+    role: null,
+    presence,
+    currentWork: null,
+  });
+
+  async function loadedStore(members: unknown[]) {
+    const { ctx } = contextWith({
+      status: CONNECTED,
+      threads: { threads: [] },
+      members: { members },
+    });
+    const store = new NexusStore(ctx);
+    await store.refresh();
+    return { store, ctx };
+  }
+
+  it("patches the matching member's presence on a status event", async () => {
+    const { store } = await loadedStore([
+      memberRow("s_iris", "online"),
+      memberRow("s_otto", "online"),
+    ]);
+    store.applyBusEvent({
+      kind: "agent_lifecycle",
+      lifecycle: "status",
+      sessionId: "s_iris",
+      data: { presence: "offline" },
+    });
+    const members = store.getSnapshot().members;
+    expect(members.find((m) => m.sessionId === "s_iris")?.presence).toBe(
+      "offline",
+    );
+    expect(members.find((m) => m.sessionId === "s_otto")?.presence).toBe(
+      "online",
+    );
+  });
+
+  it("does not commit when nothing changed", async () => {
+    const { store } = await loadedStore([memberRow("s_iris", "online")]);
+    const listener = vi.fn();
+    store.subscribe(listener);
+    store.applyBusEvent({
+      kind: "agent_lifecycle",
+      lifecycle: "status",
+      sessionId: "s_iris",
+      data: { presence: "online" },
+    });
+    store.applyBusEvent({
+      kind: "agent_lifecycle",
+      lifecycle: "status",
+      sessionId: "s_ghost",
+      data: { presence: "offline" },
+    });
+    expect(listener).not.toHaveBeenCalled();
+  });
+
+  it("re-reads the roster on spawned/removed (shape changes)", async () => {
+    const { store, ctx } = await loadedStore([memberRow("s_iris", "online")]);
+    const invoke = ctx.backend.invoke as ReturnType<typeof vi.fn>;
+    invoke.mockClear();
+    store.applyBusEvent({ kind: "agent_lifecycle", lifecycle: "spawned", sessionId: "s_new" });
+    await Promise.resolve();
+    expect(invoke).toHaveBeenCalledWith("status");
+  });
+
+  it("ignores malformed events", async () => {
+    const { store } = await loadedStore([memberRow("s_iris", "online")]);
+    store.applyBusEvent({});
+    store.applyBusEvent({ kind: "agent_lifecycle", lifecycle: "status" });
+    store.applyBusEvent({ kind: "agent_lifecycle", lifecycle: "status", sessionId: "s_iris" });
+    expect(
+      store.getSnapshot().members.find((m) => m.sessionId === "s_iris")
+        ?.presence,
+    ).toBe("online");
+  });
+});

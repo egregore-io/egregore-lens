@@ -57,6 +57,37 @@ export class NexusStore {
     for (const listener of this.listeners) listener();
   }
 
+  /** The generic bus lane: every subscribed reserved `sys.*` developer event
+   * arrives here verbatim (bridged by the backend as `ctx.events.on("fleet")`);
+   * this router keys on `kind`. Today: `agent_lifecycle` (sys.fleet.status) —
+   * `status` patches the matching member's presence in place; `spawned`/
+   * `removed` change the roster's shape, so they trigger ONE re-read —
+   * event-driven, not polled. New kinds = new arms, the transport is done. */
+  applyBusEvent(event: {
+    kind?: string;
+    lifecycle?: string;
+    sessionId?: string;
+    data?: { presence?: string };
+  }): void {
+    if (event.kind !== "agent_lifecycle") return;
+    if (event.lifecycle === "spawned" || event.lifecycle === "removed") {
+      void this.refresh();
+      return;
+    }
+    if (event.lifecycle !== "status") return;
+    const presence = event.data?.presence;
+    if (!event.sessionId || typeof presence !== "string") return;
+    let changed = false;
+    const members = this.snapshot.members.map((member) => {
+      if (member.sessionId !== event.sessionId || member.presence === presence) {
+        return member;
+      }
+      changed = true;
+      return { ...member, presence };
+    });
+    if (changed) this.commit({ members });
+  }
+
   /** One refresh cycle: status first (gateway down = first-class state that
    * short-circuits the rest), then the reads in parallel. */
   async refresh(): Promise<void> {

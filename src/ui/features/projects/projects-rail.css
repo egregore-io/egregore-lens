@@ -1281,7 +1281,7 @@
 
   @keyframes lens-rail-lane-wake {
     0% {
-      background: var(--lens-bg-active);
+      background: var(--lens-row-selected);
     }
     100% {
       background: transparent;

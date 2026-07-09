@@ -123,7 +123,7 @@
   }
 
   .lens-board-view-btn[data-active="false"]:hover {
-    background: var(--lens-bg-hover);
+    background: var(--lens-control-hover);
   }
 
   /* ------------------------------------------------------------------ */
@@ -201,7 +201,7 @@
   /* ------------------------------------------------------------------ */
 
   .lens-board-detail-aside {
-    background: var(--lens-surface-panel-alt);
+    background: var(--lens-panel-quiet);
     border-inline-start: 1px solid var(--lens-border-default);
   }
 
@@ -575,7 +575,7 @@
   }
 
   .lens-board-triage-row[data-selected="true"] {
-    background: var(--lens-bg-active);
+    background: var(--lens-row-selected);
   }
 
   .lens-board-triage-row[data-done="true"] .lens-board-triage-title {
@@ -594,7 +594,7 @@
   }
 
   .lens-board-triage-status:hover {
-    background: var(--lens-bg-hover);
+    background: var(--lens-control-hover);
   }
 
   .lens-board-status-ring {
@@ -806,7 +806,7 @@
   }
 
   .lens-board-action-row[data-selected="true"] {
-    background: var(--lens-bg-active);
+    background: var(--lens-row-selected);
   }
 
   .lens-board-action-check {
@@ -1110,7 +1110,7 @@
   }
 
   .lens-board-kanban-card-status-pip[data-active="true"] {
-    background: var(--lens-bg-active);
+    background: var(--lens-row-selected);
   }
 
   /* ------------------------------------------------------------------ */
@@ -1177,7 +1177,7 @@
     display: grid;
     grid-template-columns: repeat(7, minmax(0, 1fr));
     border-bottom: 1px solid color-mix(in srgb, var(--lens-border-subtle) 80%, transparent);
-    background: var(--lens-surface-panel-alt);
+    background: var(--lens-panel-quiet);
   }
 
   .lens-board-cal-weekday {
@@ -1287,7 +1287,7 @@
 
   .lens-board-cal-item[data-selected="true"] {
     border-color: var(--lens-accent);
-    background: var(--lens-bg-active);
+    background: var(--lens-row-selected);
   }
 
   .lens-board-cal-item-time {
@@ -1362,7 +1362,7 @@
   }
 
   .lens-board-cal-unscheduled-item[data-selected="true"] {
-    background: var(--lens-bg-active);
+    background: var(--lens-row-selected);
   }
 
   .lens-board-cal-unscheduled-icon {

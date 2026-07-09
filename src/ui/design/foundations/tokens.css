@@ -31,6 +31,14 @@
     --lens-accent: #2563eb;
     --lens-accent-hover: #3b82f6;
     --lens-accent-faint: rgba(37, 99, 235, 0.13);
+    /* Semantic component-look variables (Earl, theme-unification P2): the
+       looks that historically drifted off the ladder get their OWN names
+       instead of squatting ladder tokens. Defaults ride the palette vars,
+       so modes and themes flow through; a theme can also target each look
+       directly. */
+    --lens-row-selected: var(--lens-bg-active);
+    --lens-control-hover: var(--lens-bg-hover);
+    --lens-panel-quiet: var(--lens-surface-panel-alt);
     --lens-good: #23c483;
     --lens-danger: #ff5c66;
     --lens-warning: #f59e0b;

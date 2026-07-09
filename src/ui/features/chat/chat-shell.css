@@ -674,7 +674,7 @@
   }
 
   .lens-floating-chat-session-row[data-active="true"] {
-    background: var(--lens-bg-active, var(--lens-bg-hover));
+    background: var(--lens-row-selected, var(--lens-bg-hover));
     color: var(--lens-text-primary);
   }
 

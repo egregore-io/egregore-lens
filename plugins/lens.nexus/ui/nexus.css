@@ -1098,7 +1098,7 @@
 .nx-fm-opt:hover { color: var(--lens-text-normal, #fff); }
 .nx-fm-opt[data-on="true"],
 .nx-fm-opt.on {
-  background: var(--lens-bg-active, rgba(255,255,255,.08));
+  background: var(--lens-row-selected, rgba(255,255,255,.08));
   color: var(--lens-text-normal, #fff); border-color: rgba(255,255,255,.22);
 }
 .nx-chan-row-edit { align-items: center; gap: 7px; cursor: default; }
@@ -1651,7 +1651,7 @@
 }
 .nx-search-btn[data-on="true"] {
   color: var(--lens-text-primary);
-  background: var(--lens-bg-active);
+  background: var(--lens-row-selected);
   border-color: var(--lens-border-subtle);
 }
 .nx-search-input {

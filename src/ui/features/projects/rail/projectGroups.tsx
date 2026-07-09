@@ -1,10 +1,10 @@
 import { useMemo, useState } from "react";
-import { ChevronRight, Folder, FolderOpen, MessageSquarePlus } from "lucide-react";
+import { ChevronRight, Folder, MessageSquarePlus } from "lucide-react";
 import { ProviderLogo } from "@/ui/components/ProviderLogo";
 import { PretextText } from "@/ui/components/PretextText";
 import { Button, IconButton } from "@/ui/design/primitives";
 import type { ProjectMeta, SessionMeta } from "@/ports";
-import { projectAccentStyle, projectIconForValue } from "../projectRailData";
+import { projectAccentStyle } from "../projectRailData";
 import {
   buildSessionTree,
   type SessionGroup as SessionGroupData,
@@ -57,9 +57,11 @@ export function ProjectGroup({
 }) {
   const [open, setOpen] = useState(true);
   const tree = useMemo(() => buildSessionTree(sessions), [sessions]);
-  const ProjectIcon = projectIconForValue(project.icon);
   const accentStyle = projectAccentStyle(project);
 
+  // Rail wire 2a project row: chevron · glowing project-color dot · name ·
+  // session count — the folder glyph is gone; color carries project
+  // identity (the wire's rule).
   return (
     <div className="u-stack">
       <div className="lens-rail-label lens-rail-project-header lens-rail-muted">
@@ -70,20 +72,19 @@ export function ProjectGroup({
           className="lens-rail-project-toggle"
           aria-expanded={open}
         >
-          {open ? (
-            <FolderOpen
-              className="lens-rail-icon-sm u-shrink-0"
-              style={accentStyle}
-            />
-          ) : (
-            <ProjectIcon
-              className="lens-rail-icon-sm u-shrink-0"
-              style={accentStyle}
-            />
-          )}
+          <ChevronRight
+            className="lens-rail-icon-xs lens-rail-project-chev u-shrink-0"
+            data-open={open ? "true" : "false"}
+          />
+          <span
+            aria-hidden="true"
+            className="lens-rail-project-dot u-shrink-0"
+            style={accentStyle}
+          />
           <PretextText className="lens-rail-clip u-min-w-0 u-flex-1">
             {project.name}
           </PretextText>
+          <span className="lens-rail-project-count">{sessions.length}</span>
         </Button>
         <ProjectOverflowMenu onAddFolder={() => onAddProjectFolder(project)} />
         <IconButton

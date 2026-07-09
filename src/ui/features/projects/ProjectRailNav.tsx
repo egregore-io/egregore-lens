@@ -258,32 +258,37 @@ export function PrimaryRailNav({
     );
   }
 
-  // Rail redesign 2a (branding/designs/Rail redesign.dc.html): the primary
-  // action is a prominent MONOCHROME slab — white fill on dark themes, ink
-  // on light; the theme accent never colors it (color carries identity and
-  // runtime state, not chrome). Search is a quiet inset field-look row.
+  // Rail wire 2a: identity header (sigil + wordmark), the primary New-chat
+  // slab — ALWAYS MONOCHROME per Earl (white fill on dark, ink on light;
+  // the theme accent never colors it) — and a field-shaped Search
+  // affordance. Labels and handlers are unchanged.
   return (
-    <div className="lens-rail-top u-stack">
-      <Button
+    <div className="lens-rail-primary">
+      <div className="lens-rail-identity">
+        <span className="lens-rail-sigil" aria-hidden>
+          ◆
+        </span>
+        <span className="lens-rail-wordmark">Egregore Lens</span>
+      </div>
+      <button
         type="button"
+        className="lens-rail-newchat"
         disabled={!ready}
         onClick={onNewChat}
-        className="lens-rail-newchat"
         data-testid="rail-new-chat"
       >
         <MessageSquarePlus className="lens-rail-icon" />
-        New chat
-      </Button>
-      <Button
+        <span>New chat</span>
+      </button>
+      <button
         type="button"
-        variant="ghost"
-        onClick={onSearch}
         className="lens-rail-searchfield"
+        onClick={onSearch}
         data-testid="rail-search"
       >
         <Search className="lens-rail-icon" />
         <span>Search</span>
-      </Button>
+      </button>
     </div>
   );
 }

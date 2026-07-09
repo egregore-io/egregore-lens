@@ -577,7 +577,8 @@
 
   .lens-rail-project-toggle {
     display: grid;
-    grid-template-columns: 1rem minmax(0, 1fr);
+    /* chevron · project dot · name · count (wire 2a) */
+    grid-template-columns: 0.75rem 8px minmax(0, 1fr) auto;
     min-height: 0;
     min-width: 0;
     align-items: center;
@@ -1081,7 +1082,7 @@
     min-height: 1.5rem;
     border-radius: calc(var(--lens-radius-md) - 3px);
     opacity: 0.7;
-    transition: all var(--lens-duration-fast) var(--lens-easing-standard);
+    transition: opacity var(--lens-duration-fast) var(--lens-easing-standard);
   }
 
   .lens-folder-row:hover .lens-folder-remove {
@@ -1138,7 +1139,7 @@
     border-radius: var(--lens-radius-full);
     cursor: pointer;
     box-shadow: 0 0 0 2px transparent;
-    transition: all var(--lens-duration-fast) var(--lens-easing-standard);
+    transition: box-shadow var(--lens-duration-fast) var(--lens-easing-standard);
   }
 
   .lens-create-project-icon-grid {
@@ -1398,14 +1399,14 @@
     padding: 13px 14px; /* lens-style-allow: wire-spec 2a metrics */
     min-width: 0;
     border-radius: var(--lens-radius-lg);
-    border: 1px solid color-mix(in srgb, var(--lens-accent) 22%, transparent);
+    border: 1px solid color-mix(in srgb, var(--lens-glass-tint) 22%, transparent);
     background: linear-gradient(
       158deg,
-      color-mix(in srgb, var(--lens-accent) 17%, transparent),
-      color-mix(in srgb, var(--lens-accent) 4%, transparent)
+      color-mix(in srgb, var(--lens-glass-tint) 17%, transparent),
+      color-mix(in srgb, var(--lens-glass-tint) 4%, transparent)
     );
     box-shadow:
-      0 6px 20px color-mix(in srgb, var(--lens-accent) 11%, transparent),
+      0 6px 20px color-mix(in srgb, var(--lens-glass-tint) 11%, transparent),
       inset 0 1px 0 rgba(255, 255, 255, 0.14); /* lens-style-allow: wire-spec glass top highlight */
     cursor: pointer;
     text-align: start;
@@ -1420,7 +1421,7 @@
     background: linear-gradient(
       90deg,
       transparent,
-      color-mix(in srgb, var(--lens-accent) 45%, white),
+      color-mix(in srgb, var(--lens-glass-tint) 45%, white),
       transparent
     );
     opacity: 0.45;
@@ -1435,20 +1436,20 @@
     font: 600 11px/1 var(--lens-font-code); /* lens-style-allow: wire-spec 2a metrics */
     letter-spacing: 0.14em;
     text-transform: uppercase;
-    color: color-mix(in srgb, var(--lens-accent) 55%, var(--lens-text-secondary));
+    color: color-mix(in srgb, var(--lens-glass-tint) 55%, var(--lens-text-secondary));
   }
 
   .lens-rail-glass-count {
     margin-top: 8px; /* lens-style-allow: wire-spec 2a metrics */
     font: 700 28px/1 var(--lens-font-ui); /* lens-style-allow: wire-spec 2a metrics */
     letter-spacing: -0.02em;
-    color: color-mix(in srgb, var(--lens-accent) 22%, var(--lens-text-primary));
+    color: color-mix(in srgb, var(--lens-glass-tint) 22%, var(--lens-text-primary));
   }
 
   .lens-rail-glass-sub {
     margin-top: 5px; /* lens-style-allow: wire-spec 2a metrics */
     font: 500 11px/1 var(--lens-font-code); /* lens-style-allow: wire-spec 2a metrics */
-    color: color-mix(in srgb, var(--lens-accent) 42%, var(--lens-text-muted));
+    color: color-mix(in srgb, var(--lens-glass-tint) 42%, var(--lens-text-muted));
   }
 
   .lens-rail-glass-bars {
@@ -1463,10 +1464,10 @@
     width: 6px; /* lens-style-allow: wire-spec 2a metrics */
     border-radius: 2px; /* lens-style-allow: wire-spec 2a metrics */
     background: linear-gradient(
-      color-mix(in srgb, var(--lens-accent) 45%, white),
-      var(--lens-accent)
+      color-mix(in srgb, var(--lens-glass-tint) 45%, white),
+      var(--lens-glass-tint)
     );
-    box-shadow: 0 0 6px color-mix(in srgb, var(--lens-accent) 35%, transparent);
+    box-shadow: 0 0 6px color-mix(in srgb, var(--lens-glass-tint) 35%, transparent);
   }
 
   .lens-rail-glass-card[data-live="false"] .lens-rail-glass-bars {
@@ -1527,6 +1528,36 @@
     50% {
       opacity: 0.45;
     }
+  }
+
+  /* Wire 2a project row: chevron rotates open, project color rides a
+     glowing dot (color set inline from project.color; accent fallback),
+     count in mono at the right. */
+  .lens-rail-project-chev {
+    transition: transform var(--lens-duration-fast) var(--lens-easing-standard);
+  }
+
+  .lens-rail-project-chev[data-open="true"] {
+    transform: rotate(90deg);
+  }
+
+  .lens-rail-project-dot {
+    width: 8px; /* lens-style-allow: wire-spec 2a metrics */
+    height: 8px; /* lens-style-allow: wire-spec 2a metrics */
+    border-radius: var(--lens-radius-full);
+    color: var(--lens-accent);
+    background: currentColor;
+    box-shadow: 0 0 7px color-mix(in srgb, currentColor 55%, transparent);
+  }
+
+  .lens-rail-project-count {
+    font: 500 11px/1 var(--lens-font-code); /* lens-style-allow: wire-spec 2a metrics */
+    color: var(--lens-text-muted);
+  }
+
+  /* Wire rail surface: the rail column reads as its own card surface. */
+  .lens-projects-rail {
+    background: var(--lens-bg-secondary);
   }
 
   @media (prefers-reduced-motion: reduce) {

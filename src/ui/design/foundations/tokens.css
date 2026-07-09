@@ -39,6 +39,10 @@
     --lens-row-selected: var(--lens-bg-active);
     --lens-control-hover: var(--lens-bg-hover);
     --lens-panel-quiet: var(--lens-surface-panel-alt);
+    /* Glass-surface tint (rail running card et al). MONOCHROME under
+       Obsidian Void (Earl): the default rides text-primary; the bundled
+       Prism/Nocturne themes override it with their lane color. */
+    --lens-glass-tint: var(--lens-text-primary);
     --lens-good: #23c483;
     --lens-danger: #ff5c66;
     --lens-warning: #f59e0b;

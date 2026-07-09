@@ -6,6 +6,7 @@
   --lens-accent: #82a6e8;
   --lens-accent-hover: color-mix(in srgb, #82a6e8 82%, var(--lens-text-primary));
   --lens-accent-faint: color-mix(in srgb, #82a6e8 13%, transparent);
+  --lens-glass-tint: #82a6e8;
   --lens-row-selected: color-mix(in srgb, #82a6e8 10%, transparent);
 
   --lens-syntax-function: #82a6e8;

@@ -298,7 +298,11 @@ export function AppearancePage() {
                 min={40}
                 max={72}
                 suffix="rem"
-                onChange={(chatWidth) => updateAppearance({ chatWidth })}
+                onChange={(chatWidth) => {
+                  updateAppearance({ chatWidth });
+                  // point the hero at the pane the knob affects
+                  setPreviewTab("chat");
+                }}
               />
             </div>
           </SettingsCard>
@@ -397,7 +401,7 @@ function PreviewHero({
       }
     >
       {tab === "components" ? <ComponentsPreview /> : null}
-      {tab === "chat" ? <ChatPreview /> : null}
+      {tab === "chat" ? <ChatPreview appearance={appearance} /> : null}
       {tab === "code" ? <CodePreview appearance={appearance} /> : null}
     </SettingsCard>
   );
@@ -505,9 +509,14 @@ function ComponentsPreview() {
   );
 }
 
-function ChatPreview() {
+function ChatPreview({ appearance }: { appearance: AppearanceSettings }) {
   return (
-    <div className="lens-settings-preview-chat">
+    // Live chat-width preview: the pane IS the transcript column, so the
+    // slider visibly narrows/widens it (Earl: the knob previewed nothing).
+    <div
+      className="lens-settings-preview-chat"
+      style={{ maxWidth: `${appearance.chatWidth}rem`, marginInline: "auto" }}
+    >
       <div className="lens-settings-preview-bubble">
         Does the accent read well at this size?
       </div>

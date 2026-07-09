@@ -45,15 +45,17 @@
   /* Colorful theme → white New-chat slab (Earl's rail ruling). */
   --lens-rail-primary-bg: #f8f8f2;
   --lens-rail-primary-ink: #282a36;
+  /* Right/side panel matches the left rail card, with a CLEAR border so
+     it never bleeds into main (Earl). */
+  --lens-side-panel-border: #44475a;
+  --lens-side-panel-bg: #21222c;
   --lens-row-selected: color-mix(in srgb, #bd93f9 12%, transparent);
   /* Idle session-dot ring rides the lane color (Earl: per-theme dots). */
   --lens-rail-dot: color-mix(in srgb, #bd93f9 55%, transparent);
-  /* No rail edge divider and no idle split-handle line under Dracula
-     (Earl) — the hover glow still reveals the drag affordance. */
-  --lens-rail-handle: none;
+  /* Quiet flat hairline in Dracula's own slate instead of the white fade;
+     the fully-clean edge treatment is One Dark's (Earl). */
+  --lens-rail-handle: #44475a;
   --lens-split-handle: transparent;
-  --lens-split-handle-hover: transparent;
-  --lens-tile-active-border: transparent;
 
   --lens-syntax-function: #50fa7b;
   --lens-syntax-type: #8be9fd;

@@ -86,12 +86,14 @@
     max-width: var(--lens-chat-bar-max-width);
   }
 
+  /* srgb, NOT oklch: mixing toward transparent in oklch hue-shifts warm on
+     non-black palettes (One Dark's slate faded through burnt red — Earl). */
   .lens-chat-top-occlusion {
     background: linear-gradient(
       to bottom,
       var(--lens-bg-primary) 0%,
-      color-mix(in oklch, var(--lens-bg-primary) 90%, transparent) 56%,
-      color-mix(in oklch, var(--lens-bg-primary) 52%, transparent) 84%,
+      color-mix(in srgb, var(--lens-bg-primary) 90%, transparent) 56%,
+      color-mix(in srgb, var(--lens-bg-primary) 52%, transparent) 84%,
       transparent 100%
     );
   }
@@ -100,8 +102,8 @@
     background: linear-gradient(
       to top,
       var(--lens-bg-primary) 0%,
-      color-mix(in oklch, var(--lens-bg-primary) 90%, transparent) 54%,
-      color-mix(in oklch, var(--lens-bg-primary) 52%, transparent) 82%,
+      color-mix(in srgb, var(--lens-bg-primary) 90%, transparent) 54%,
+      color-mix(in srgb, var(--lens-bg-primary) 52%, transparent) 82%,
       transparent 100%
     );
   }

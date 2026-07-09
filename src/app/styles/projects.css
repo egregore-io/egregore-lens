@@ -57,7 +57,9 @@
      local so tree guides, markdown quotes, and controls do not inherit it. */
   [data-lens-slot="side"] {
     position: relative;
-    background: var(--lens-chrome-bg);
+    /* Theme-owned: One Dark/Dracula point this at their rail-card color so
+       both flanks read as one chrome (Earl: right rail looked off). */
+    background: var(--lens-side-panel-bg);
   }
   [data-lens-slot="rail"] {
     position: relative;
@@ -78,6 +80,10 @@
   }
   [data-lens-slot="side"]::before {
     left: 0;
+    /* Separate token: One Dark keeps the LEFT rail edge clean but needs a
+       CLEAR border on the side panel — its darker backdrop bleeds into the
+       main surface without one (Earl). */
+    background: var(--lens-side-panel-border);
   }
   [data-lens-slot="rail"]::after {
     right: 0;

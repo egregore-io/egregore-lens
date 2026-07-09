@@ -84,6 +84,11 @@
       var(--lens-text-primary) 20%,
       transparent
     );
+    /* Side (right) panel slot backdrop — defaults to chrome. */
+    --lens-side-panel-bg: var(--lens-chrome-bg);
+    /* Side panel's left edge — defaults to the rail-handle look; themes
+       that darken the side panel give it a clear hairline instead. */
+    --lens-side-panel-border: var(--lens-rail-handle);
     /* Active-tile focus ring (tiling frames). */
     --lens-tile-active-border: color-mix(
       in srgb,

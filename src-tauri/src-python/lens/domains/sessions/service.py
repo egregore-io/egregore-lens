@@ -150,7 +150,6 @@ class SessionsService(CommandService):
         from lens.domains.sessions.agent_boot import ensure_session_agent
         from lens.runtime.egregore_adapter import bus_relay, runtime_registry
         from lens.runtime.egregore_adapter.agent_factory import _normalise_lens_send_mode
-        from lens.runtime.events.emitter import EventEmitter, agui_channel
         # Consume egregore's bus (scaffold.state.changed / tool.task.* / control.*) and
         # forward it to the frontend as AG-UI STATE/CUSTOM events. Idempotent.
         bus_relay.attach(app_handle)
@@ -165,15 +164,13 @@ class SessionsService(CommandService):
         agent = ensure_session_agent(session_id, self.store)
         turn_content = _turn_content_from_send_args(body, session_id)
 
-        emitter = EventEmitter(app_handle, channel=agui_channel(session_id))
+        from lens.runtime.egregore_adapter.stream_bridge import attach_agent_stream_bridge
+
+        stream_bridge = attach_agent_stream_bridge(agent, session_id, app_handle)
         mode = _normalise_lens_send_mode(body.mode or "stream")
-        error_emitted = False
 
         def _emit_turn_event(event: Any) -> None:
-            nonlocal error_emitted
-            if type(event).__name__ == "RunErrorEvent":
-                error_emitted = True
-            emitter.emit(event)
+            return None
 
         async def _drive() -> None:
             try:
@@ -192,17 +189,20 @@ class SessionsService(CommandService):
                 )
             except Exception as exc:
                 logger.exception("[sessions] send_message turn failed task=%s", task_id)
-                if not error_emitted:
-                    try:
-                        from ag_ui.core import RunErrorEvent
-                        from lens.runtime.egregore_adapter.turns import friendly_turn_error_message
+                try:
+                    from lens.runtime.egregore_adapter.turns import friendly_turn_error_message
 
-                        _emit_turn_event(RunErrorEvent(message=friendly_turn_error_message(exc)))
-                    except Exception:
-                        logger.exception(
-                            "[sessions] failed to emit fallback run error task=%s",
-                            task_id,
-                        )
+                    stream_bridge.emit_error(
+                        agent_id=str(getattr(agent, "agent_id", session_id or task_id)),
+                        lane_role="main",
+                        turn_id=task_id,
+                        message=friendly_turn_error_message(exc),
+                    )
+                except Exception:
+                    logger.exception(
+                        "[sessions] failed to emit fallback run error task=%s",
+                        task_id,
+                    )
             finally:
                 runtime_registry.clear_active_task(session_id)
 
@@ -445,7 +445,10 @@ class SessionsService(CommandService):
             in_flight,
             len(body.text or ""),
         )
-        ensure_session_agent(str(session_id), self.store)
+        agent = ensure_session_agent(str(session_id), self.store)
+        from lens.runtime.egregore_adapter.stream_bridge import attach_agent_stream_bridge
+
+        attach_agent_stream_bridge(agent, str(session_id), app_handle)
         if not await agent_factory.enqueue_runtime_message(str(session_id), body.text, priority):
             raise RuntimeError("no live session to inject into")
         return InjectMessageResult(queued=True, in_flight=in_flight, priority=priority)

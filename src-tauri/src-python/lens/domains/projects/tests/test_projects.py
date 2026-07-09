@@ -442,7 +442,7 @@ def test_plan_comment_notification_delivers_to_live_runtime(monkeypatch):
     queued = []
     monkeypatch.setattr(
         "lens.runtime.egregore_adapter.agent_factory.notify_runtime_session",
-        lambda session_id, message, *, source, level: calls.append(
+        lambda session_id, message, *, source, level, app_handle=None: calls.append(
             (session_id, message, source, level)
         ) or True,
     )
@@ -510,7 +510,7 @@ def test_code_comment_notification_routes_to_explicit_session(monkeypatch):
     queued = []
     monkeypatch.setattr(
         "lens.runtime.egregore_adapter.agent_factory.notify_runtime_session",
-        lambda session_id, message, *, source, level: calls.append(
+        lambda session_id, message, *, source, level, app_handle=None: calls.append(
             (session_id, message, source, level)
         ) or True,
     )

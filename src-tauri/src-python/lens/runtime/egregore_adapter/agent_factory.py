@@ -431,6 +431,7 @@ def notify_runtime_session(
     source: str,
     level: str = "info",
     appspace_name: str | None = None,
+    app_handle: Any = None,
 ) -> bool:
     """Route Lens notifications through egregore's native notification turn."""
     import lens.appspace as appspace
@@ -470,6 +471,11 @@ def notify_runtime_session(
             len(message or ""),
         )
         return False
+    lens_agent = runtime_registry.agent_for(str(session_id))
+    if app_handle is not None and lens_agent is not None:
+        from lens.runtime.egregore_adapter.stream_bridge import attach_agent_stream_bridge
+
+        attach_agent_stream_bridge(lens_agent, str(session_id), app_handle)
     logger.info(
         "[agent-factory.runtime-notify] session_id=%s route=notify source=%s level=%s message_chars=%d",
         session_id,

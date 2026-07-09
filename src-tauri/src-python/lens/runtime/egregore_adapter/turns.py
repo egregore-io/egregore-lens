@@ -1,12 +1,11 @@
-"""``Turns`` sub-object — the per-turn send loop over egregore's AG-UI seam.
+"""``Turns`` sub-object — the per-turn send loop over egregore's raw stream.
 
 Composition sub-object (reaches shared state via ``self._lens``). The body is the
-AG-UI cutover: ``async with agent.session(...) as s: async for ev in s.send(...):
-emit(tr.feed(ev))`` over ``egregore.interfaces.agui.RunTranslator``.
+send/retry/timeout driver; AG-UI translation is handled by
+``egregore_adapter.stream_bridge`` from egregore's session stream tap.
 
 Ported from ``direct_agent.py:605-865`` (``send`` / ``_send_attempts`` /
-``_count_provider_request``), recast onto the ``RunTranslator`` loop from
-``egregore.interfaces.agui.translate``.
+``_count_provider_request``).
 
 API used: ``egregore.Agent.session(session_id=...)`` returns an async CM yielding
 an ``AgentSession``; ``AgentSession.send(content, mode=..., verbose=True)`` returns
@@ -363,9 +362,9 @@ class Turns:
         queue_kind: str = "message",
         replay_of_turn_id: str | None = None,
     ) -> None:
-        """Drive one turn over the RunTranslator AG-UI loop.
+        """Drive one turn over egregore's raw stream.
 
-        Emits AG-UI events via ``emit``.  Retries on retryable provider errors
+        AG-UI emission is tap-fed by ``stream_bridge``. Retries on retryable provider errors
         (up to LENS_SEND_MAX_ATTEMPTS), but only when no visible output has yet
         been produced (same policy as direct_agent.py:_send_attempts).
 
@@ -375,26 +374,7 @@ class Turns:
 
         API source: egregore-v2/egregore/core/agent/session_controller.py
         """
-        from egregore.interfaces.agui.translate import RunTranslator  # lazy
-
-        from lens.runtime.egregore_adapter.component_dto import component_resolver
-
         egregore_agent = self._lens._agent
-        tr = RunTranslator(
-            thread_id,
-            run_id,
-            mode=mode,
-            resolve_result=_result_resolver(egregore_agent),
-            # Lens-side rich rendering: at each component message-close the translator
-            # asks this resolver for the component's typed DTO and emits it as a
-            # lens.component CUSTOM event keyed by the same component_id (Phase 6b).
-            resolve_component=component_resolver(egregore_agent),
-        )
-
-        # Emit RUN_STARTED immediately.
-        for ev in tr.start():
-            emit(ev)
-
         last_error: BaseException | None = None
 
         for attempt in range(1, LENS_SEND_MAX_ATTEMPTS + 1):
@@ -474,10 +454,7 @@ class Turns:
 
                         self._record_stream_usage(raw, turn_id)
 
-                        # Feed to RunTranslator → emit AG-UI events.
-                        ag_ui_events = tr.feed(raw)
-                        for ag_ev in ag_ui_events:
-                            emit(ag_ev)
+                        if _raw_event_has_visible_output(raw):
                             attempt_had_visible_output = True
 
                         # Detect terminal events so we can break early and
@@ -490,14 +467,10 @@ class Turns:
 
                 # Turn completed cleanly — finish the run.
                 self._persist_session_runtime_meta(session_id)
-                for ev in tr.finish():
-                    emit(ev)
                 return
 
             except asyncio.CancelledError:
                 self._persist_session_runtime_meta(session_id)
-                for ev in tr.finish():
-                    emit(ev)
                 raise
             except Exception as exc:
                 last_error = exc
@@ -519,8 +492,12 @@ class Turns:
 
         # Exhausted attempts or non-retryable error.
         self._persist_session_runtime_meta(session_id)
-        err_msg = friendly_turn_error_message(last_error)
-        for ev in tr.fail(err_msg):
-            emit(ev)
         if last_error is not None:
             raise last_error
+
+
+def _raw_event_has_visible_output(event: Any) -> bool:
+    if type(event).__name__ in {"ContentChunk", "CallStarted", "ResultCommitted"}:
+        return True
+    delta = getattr(event, "delta", None)
+    return isinstance(delta, str) and bool(delta)

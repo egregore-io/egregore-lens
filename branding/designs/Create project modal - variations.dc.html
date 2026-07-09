@@ -1,0 +1,345 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+  <meta name="design_doc_mode" content="canvas">
+  <link rel="stylesheet" href="_ds/egregore-lens-design-system-6b642024-946b-4568-a795-90f01b1363b0/tokens/fonts.css">
+  <link rel="stylesheet" href="_ds/egregore-lens-design-system-6b642024-946b-4568-a795-90f01b1363b0/tokens/colors.css">
+  <link rel="stylesheet" href="_ds/egregore-lens-design-system-6b642024-946b-4568-a795-90f01b1363b0/tokens/typography.css">
+  <link rel="stylesheet" href="_ds/egregore-lens-design-system-6b642024-946b-4568-a795-90f01b1363b0/tokens/spacing.css">
+  <link rel="stylesheet" href="_ds/egregore-lens-design-system-6b642024-946b-4568-a795-90f01b1363b0/tokens/dataviz.css">
+  <link rel="stylesheet" href="_ds/egregore-lens-design-system-6b642024-946b-4568-a795-90f01b1363b0/tokens/base.css">
+  <link rel="stylesheet" href="_ds/egregore-lens-design-system-6b642024-946b-4568-a795-90f01b1363b0/styles.css">
+  <script src="_ds/egregore-lens-design-system-6b642024-946b-4568-a795-90f01b1363b0/_ds_bundle.js"></script>
+  <style>
+    body{margin:0;background:var(--lens-bg-primary);}
+    a{color:var(--lens-text-secondary);text-decoration:none}
+    a:hover{color:var(--lens-text-normal)}
+    input,textarea{font-family:inherit}
+    input::placeholder,textarea::placeholder{color:var(--lens-text-muted)}
+    input:focus-visible,textarea:focus-visible{outline:none;border-color:var(--lens-border-strong);box-shadow:0 0 0 3px var(--lens-focus-halo)}
+  </style>
+</helmet>
+
+<section data-label="Create project modal — 5 variations" style="display:flex;flex-direction:column;gap:30px;padding:44px;min-width:max-content;background:var(--lens-bg-primary);font-family:var(--lens-font-ui)">
+
+  <div style="display:flex;flex-direction:column;gap:14px;max-width:1100px">
+    <span style="font:600 11px/1 var(--lens-font-mono);letter-spacing:0.14em;text-transform:uppercase;color:var(--lens-text-muted)">Egregore Lens · create project · variations</span>
+    <h1 style="margin:0;font:700 32px/1.1 var(--lens-font-display);letter-spacing:-0.02em;color:var(--lens-text-normal)">Create project — five modals</h1>
+    <p style="margin:0;max-width:760px;font:400 16px/1.6 var(--lens-font-ui);color:var(--lens-text-secondary);text-wrap:pretty">Obsidian Void, monochrome chrome, white primary action. No project-icon grid — a project's identity is its <strong style="color:var(--lens-text-readable);font-weight:600">theme color</strong>, drawn from the Prism/Nocturne palette. All five are live: edit the name, pick a swatch, switch tabs.</p>
+    <div style="display:flex;align-items:center;gap:9px;flex-wrap:wrap;margin-top:2px">
+      <span style="font:500 12px/1 var(--lens-font-ui);color:var(--lens-text-muted)">Jump to</span>
+      <a href="#1a" style="display:inline-flex;align-items:center;gap:7px;font:600 12px/1 var(--lens-font-mono);color:var(--lens-text-normal);background:var(--lens-surface-raised);border:1px solid var(--lens-border-strong);border-radius:999px;padding:7px 12px"><span style="width:8px;height:8px;border-radius:50%;background:#c792ea"></span>1a Stacked</a>
+      <a href="#1b" style="display:inline-flex;align-items:center;gap:7px;font:600 12px/1 var(--lens-font-mono);color:var(--lens-text-normal);background:var(--lens-surface-raised);border:1px solid var(--lens-border-strong);border-radius:999px;padding:7px 12px"><span style="width:8px;height:8px;border-radius:50%;background:#4fc8e6"></span>1b Preview-led</a>
+      <a href="#1c" style="display:inline-flex;align-items:center;gap:7px;font:600 12px/1 var(--lens-font-mono);color:var(--lens-text-normal);background:var(--lens-surface-raised);border:1px solid var(--lens-border-strong);border-radius:999px;padding:7px 12px"><span style="width:8px;height:8px;border-radius:50%;background:#6fd6a6"></span>1c Compact</a>
+      <a href="#1d" style="display:inline-flex;align-items:center;gap:7px;font:600 12px/1 var(--lens-font-mono);color:var(--lens-text-normal);background:var(--lens-surface-raised);border:1px solid var(--lens-border-strong);border-radius:999px;padding:7px 12px"><span style="width:8px;height:8px;border-radius:50%;background:#8b8cf2"></span>1d Segmented</a>
+      <a href="#1e" style="display:inline-flex;align-items:center;gap:7px;font:600 12px/1 var(--lens-font-mono);color:var(--lens-text-normal);background:var(--lens-surface-raised);border:1px solid var(--lens-border-strong);border-radius:999px;padding:7px 12px"><span style="width:8px;height:8px;border-radius:50%;background:#e6b662"></span>1e Left-nav</a>
+    </div>
+  </div>
+
+  <div style="display:flex;flex-wrap:wrap;gap:34px;align-items:flex-start;padding-top:4px">
+
+    <!-- ============ 1a — STACKED ============ -->
+    <div id="1a" data-screen-label="1a · Stacked" style="display:flex;flex-direction:column;gap:13px;scroll-margin:40px">
+      <div style="display:flex;align-items:center;gap:10px">
+        <span style="font:700 12px/1 var(--lens-font-mono);color:#000;background:#c792ea;border-radius:6px;padding:5px 8px">1a</span>
+        <span style="font:600 15px/1 var(--lens-font-display);letter-spacing:-0.01em;color:var(--lens-text-normal)">Stacked</span>
+        <span style="font:500 11px/1 var(--lens-font-mono);letter-spacing:0.05em;text-transform:uppercase;color:var(--lens-text-muted)">Refined baseline</span>
+      </div>
+      <div style="width:452px;display:flex;flex-direction:column;background:var(--lens-overlay);border:1px solid var(--lens-border-strong);border-radius:16px;box-shadow:var(--lens-shadow-elevated);overflow:hidden">
+        <div style="display:flex;align-items:center;justify-content:space-between;padding:19px 22px;border-bottom:1px solid var(--lens-border-subtle)">
+          <h2 style="margin:0;font:600 17px/1 var(--lens-font-display);letter-spacing:-0.01em;color:var(--lens-text-normal)">Create project</h2>
+          <button type="button" aria-label="Close" style="width:30px;height:30px;display:grid;place-items:center;border:none;border-radius:8px;background:transparent;color:var(--lens-text-muted);cursor:pointer" style-hover="background:var(--lens-overlay-hover);color:var(--lens-text-normal)">{{ icClose }}</button>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:20px;padding:22px">
+          <div style="display:flex;flex-direction:column;gap:9px">
+            <label style="font:600 13px/1 var(--lens-font-ui);color:var(--lens-text-normal)">Name</label>
+            <input type="text" value="{{ vA.name }}" onChange="{{ vA.onName }}" placeholder="Project name" style="height:40px;padding:0 13px;background:var(--lens-surface-inset);border:1px solid var(--lens-border-subtle);border-radius:8px;color:var(--lens-text-readable);font:400 14px/1 var(--lens-font-ui);width:100%;box-sizing:border-box" />
+          </div>
+          <div style="display:flex;flex-direction:column;gap:9px">
+            <div style="display:flex;align-items:center;justify-content:space-between">
+              <label style="font:600 13px/1 var(--lens-font-ui);color:var(--lens-text-normal)">Folders</label>
+              <button type="button" style="border:none;background:transparent;padding:2px 4px;font:600 12px/1 var(--lens-font-ui);color:var(--lens-text-secondary);cursor:pointer" style-hover="color:var(--lens-text-normal)">Add path</button>
+            </div>
+            <input type="text" placeholder="/path/to/project" style="height:40px;padding:0 13px;background:var(--lens-surface-inset);border:1px solid var(--lens-border-subtle);border-radius:8px;color:var(--lens-text-readable);font:400 13px/1 var(--lens-font-mono);width:100%;box-sizing:border-box" />
+            <textarea rows="3" placeholder="Or paste paths here, one per line…" style="resize:none;padding:11px 13px;background:var(--lens-surface-inset);border:1px solid var(--lens-border-subtle);border-radius:8px;color:var(--lens-text-readable);font:400 13px/1.5 var(--lens-font-mono);width:100%;box-sizing:border-box"></textarea>
+          </div>
+          <div style="display:flex;flex-direction:column;gap:14px;padding-top:18px;border-top:1px solid var(--lens-border-subtle)">
+            <span style="font:600 11px/1 var(--lens-font-mono);letter-spacing:0.14em;text-transform:uppercase;color:var(--lens-text-muted)">Customization</span>
+            <div style="display:flex;flex-direction:column;gap:11px">
+              <label style="font:600 13px/1 var(--lens-font-ui);color:var(--lens-text-normal)">Theme color</label>
+              <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+                <sc-for list="{{ vA.swatches }}" as="o" hint-placeholder-count="7"><button type="button" onClick="{{ o.pick }}" style="width:28px;height:28px;padding:0;border:none;border-radius:50%;display:grid;place-items:center;cursor:pointer;background:transparent;box-shadow:0 0 0 2px {{ o.ring }}"><span style="width:18px;height:18px;border-radius:50%;background:{{ o.c }}"></span></button></sc-for><span style="width:1px;height:20px;background:var(--lens-border-strong);margin:0 2px"></span><label title="Custom color" style="position:relative;width:28px;height:28px;border-radius:50%;cursor:pointer;display:grid;place-items:center;background:conic-gradient(from 90deg,#ff5c66,#e6b662,#7ed492,#4fc8e6,#6cb0ff,#8b8cf2,#c792ea,#ff5c66);box-shadow:0 0 0 2px {{ vA.customRing }}"><span style="width:18px;height:18px;border-radius:50%;background:{{ vA.customFill }}"></span><input type="color" value="{{ vA.customVal }}" onChange="{{ vA.onCustom }}" style="position:absolute;inset:0;width:100%;height:100%;opacity:0;border:none;padding:0;margin:0;cursor:pointer" /></label>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:16px;padding:15px 22px;border-top:1px solid var(--lens-border-subtle);background:var(--lens-header)">
+          <span style="font:400 12.5px/1 var(--lens-font-ui);color:var(--lens-text-muted)">Folders can be added later</span>
+          <div style="display:flex;align-items:center;gap:10px">
+            <button type="button" style="height:36px;padding:0 15px;border:1px solid var(--lens-border-strong);border-radius:8px;background:transparent;color:var(--lens-text-secondary);font:600 13px/1 var(--lens-font-ui);cursor:pointer" style-hover="color:var(--lens-text-normal);border-color:var(--lens-text-muted)">Cancel</button>
+            <button type="button" style="height:36px;padding:0 18px;border:none;border-radius:8px;background:var(--lens-accent);color:var(--lens-text-on-accent);font:600 13px/1 var(--lens-font-ui);cursor:pointer" style-hover="background:var(--lens-accent-hover)">Create project</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ============ 1b — PREVIEW-LED ============ -->
+    <div id="1b" data-screen-label="1b · Preview-led" style="display:flex;flex-direction:column;gap:13px;scroll-margin:40px">
+      <div style="display:flex;align-items:center;gap:10px">
+        <span style="font:700 12px/1 var(--lens-font-mono);color:#000;background:#4fc8e6;border-radius:6px;padding:5px 8px">1b</span>
+        <span style="font:600 15px/1 var(--lens-font-display);letter-spacing:-0.01em;color:var(--lens-text-normal)">Preview-led</span>
+        <span style="font:500 11px/1 var(--lens-font-mono);letter-spacing:0.05em;text-transform:uppercase;color:var(--lens-text-muted)">Live rail-row preview</span>
+      </div>
+      <div style="width:452px;display:flex;flex-direction:column;background:var(--lens-overlay);border:1px solid var(--lens-border-strong);border-radius:16px;box-shadow:var(--lens-shadow-elevated);overflow:hidden">
+        <div style="display:flex;align-items:center;justify-content:space-between;padding:19px 22px;border-bottom:1px solid var(--lens-border-subtle)">
+          <h2 style="margin:0;font:600 17px/1 var(--lens-font-display);letter-spacing:-0.01em;color:var(--lens-text-normal)">Create project</h2>
+          <button type="button" aria-label="Close" style="width:30px;height:30px;display:grid;place-items:center;border:none;border-radius:8px;background:transparent;color:var(--lens-text-muted);cursor:pointer" style-hover="background:var(--lens-overlay-hover);color:var(--lens-text-normal)">{{ icClose }}</button>
+        </div>
+        <div style="padding:18px 22px 0">
+          <div style="display:flex;align-items:center;gap:12px;padding:13px 14px;background:var(--lens-bg-secondary);border:1px solid var(--lens-border-subtle);border-radius:10px">
+            <span style="flex:none;width:11px;height:11px;border-radius:50%;background:{{ vB.sel }};box-shadow:0 0 9px {{ vB.sel }}"></span>
+            <div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:3px">
+              <span style="font:600 13.5px/1 var(--lens-font-ui);color:var(--lens-text-normal);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{{ vB.name }}</span>
+              <span style="font:500 11px/1 var(--lens-font-mono);color:var(--lens-text-muted)">new project · 0 sessions</span>
+            </div>
+            <span style="flex:none;font:600 10px/1 var(--lens-font-mono);letter-spacing:0.1em;text-transform:uppercase;color:var(--lens-text-muted);border:1px solid var(--lens-border-subtle);border-radius:999px;padding:4px 8px">preview</span>
+          </div>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:18px;padding:18px 22px 22px">
+          <div style="display:flex;flex-direction:column;gap:9px">
+            <label style="font:600 13px/1 var(--lens-font-ui);color:var(--lens-text-normal)">Name</label>
+            <input type="text" value="{{ vB.name }}" onChange="{{ vB.onName }}" placeholder="Project name" style="height:40px;padding:0 13px;background:var(--lens-surface-inset);border:1px solid var(--lens-border-subtle);border-radius:8px;color:var(--lens-text-readable);font:400 14px/1 var(--lens-font-ui);width:100%;box-sizing:border-box" />
+          </div>
+          <div style="display:flex;flex-direction:column;gap:11px">
+            <label style="font:600 13px/1 var(--lens-font-ui);color:var(--lens-text-normal)">Theme color</label>
+            <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+              <sc-for list="{{ vB.swatches }}" as="o" hint-placeholder-count="7"><button type="button" onClick="{{ o.pick }}" style="width:28px;height:28px;padding:0;border:none;border-radius:50%;display:grid;place-items:center;cursor:pointer;background:transparent;box-shadow:0 0 0 2px {{ o.ring }}"><span style="width:18px;height:18px;border-radius:50%;background:{{ o.c }}"></span></button></sc-for><span style="width:1px;height:20px;background:var(--lens-border-strong);margin:0 2px"></span><label title="Custom color" style="position:relative;width:28px;height:28px;border-radius:50%;cursor:pointer;display:grid;place-items:center;background:conic-gradient(from 90deg,#ff5c66,#e6b662,#7ed492,#4fc8e6,#6cb0ff,#8b8cf2,#c792ea,#ff5c66);box-shadow:0 0 0 2px {{ vB.customRing }}"><span style="width:18px;height:18px;border-radius:50%;background:{{ vB.customFill }}"></span><input type="color" value="{{ vB.customVal }}" onChange="{{ vB.onCustom }}" style="position:absolute;inset:0;width:100%;height:100%;opacity:0;border:none;padding:0;margin:0;cursor:pointer" /></label>
+            </div>
+          </div>
+          <div style="display:flex;flex-direction:column;gap:9px">
+            <div style="display:flex;align-items:center;justify-content:space-between">
+              <label style="font:600 13px/1 var(--lens-font-ui);color:var(--lens-text-normal)">Folders</label>
+              <button type="button" style="border:none;background:transparent;padding:2px 4px;font:600 12px/1 var(--lens-font-ui);color:var(--lens-text-secondary);cursor:pointer" style-hover="color:var(--lens-text-normal)">Add path</button>
+            </div>
+            <input type="text" placeholder="/path/to/project" style="height:40px;padding:0 13px;background:var(--lens-surface-inset);border:1px solid var(--lens-border-subtle);border-radius:8px;color:var(--lens-text-readable);font:400 13px/1 var(--lens-font-mono);width:100%;box-sizing:border-box" />
+          </div>
+        </div>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:16px;padding:15px 22px;border-top:1px solid var(--lens-border-subtle);background:var(--lens-header)">
+          <span style="font:400 12.5px/1 var(--lens-font-ui);color:var(--lens-text-muted)">Folders can be added later</span>
+          <div style="display:flex;align-items:center;gap:10px">
+            <button type="button" style="height:36px;padding:0 15px;border:1px solid var(--lens-border-strong);border-radius:8px;background:transparent;color:var(--lens-text-secondary);font:600 13px/1 var(--lens-font-ui);cursor:pointer" style-hover="color:var(--lens-text-normal);border-color:var(--lens-text-muted)">Cancel</button>
+            <button type="button" style="height:36px;padding:0 18px;border:none;border-radius:8px;background:var(--lens-accent);color:var(--lens-text-on-accent);font:600 13px/1 var(--lens-font-ui);cursor:pointer" style-hover="background:var(--lens-accent-hover)">Create project</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ============ 1c — COMPACT ============ -->
+    <div id="1c" data-screen-label="1c · Compact" style="display:flex;flex-direction:column;gap:13px;scroll-margin:40px">
+      <div style="display:flex;align-items:center;gap:10px">
+        <span style="font:700 12px/1 var(--lens-font-mono);color:#000;background:#6fd6a6;border-radius:6px;padding:5px 8px">1c</span>
+        <span style="font:600 15px/1 var(--lens-font-display);letter-spacing:-0.01em;color:var(--lens-text-normal)">Compact</span>
+        <span style="font:500 11px/1 var(--lens-font-mono);letter-spacing:0.05em;text-transform:uppercase;color:var(--lens-text-muted)">Two-column</span>
+      </div>
+      <div style="width:560px;display:flex;flex-direction:column;background:var(--lens-overlay);border:1px solid var(--lens-border-strong);border-radius:16px;box-shadow:var(--lens-shadow-elevated);overflow:hidden">
+        <div style="display:flex;align-items:center;justify-content:space-between;padding:18px 22px;border-bottom:1px solid var(--lens-border-subtle)">
+          <h2 style="margin:0;font:600 17px/1 var(--lens-font-display);letter-spacing:-0.01em;color:var(--lens-text-normal)">Create project</h2>
+          <button type="button" aria-label="Close" style="width:30px;height:30px;display:grid;place-items:center;border:none;border-radius:8px;background:transparent;color:var(--lens-text-muted);cursor:pointer" style-hover="background:var(--lens-overlay-hover);color:var(--lens-text-normal)">{{ icClose }}</button>
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:24px;padding:22px">
+          <div style="display:flex;flex-direction:column;gap:20px">
+            <div style="display:flex;flex-direction:column;gap:9px">
+              <label style="font:600 13px/1 var(--lens-font-ui);color:var(--lens-text-normal)">Name</label>
+              <input type="text" value="{{ vC.name }}" onChange="{{ vC.onName }}" placeholder="Project name" style="height:40px;padding:0 13px;background:var(--lens-surface-inset);border:1px solid var(--lens-border-subtle);border-radius:8px;color:var(--lens-text-readable);font:400 14px/1 var(--lens-font-ui);width:100%;box-sizing:border-box" />
+            </div>
+            <div style="display:flex;flex-direction:column;gap:11px">
+              <label style="font:600 13px/1 var(--lens-font-ui);color:var(--lens-text-normal)">Theme color</label>
+              <div style="display:flex;align-items:center;gap:11px;flex-wrap:wrap">
+                <sc-for list="{{ vC.swatches }}" as="o" hint-placeholder-count="7"><button type="button" onClick="{{ o.pick }}" style="width:26px;height:26px;padding:0;border:none;border-radius:50%;display:grid;place-items:center;cursor:pointer;background:transparent;box-shadow:0 0 0 2px {{ o.ring }}"><span style="width:17px;height:17px;border-radius:50%;background:{{ o.c }}"></span></button></sc-for><span style="width:1px;height:19px;background:var(--lens-border-strong);margin:0 2px"></span><label title="Custom color" style="position:relative;width:26px;height:26px;border-radius:50%;cursor:pointer;display:grid;place-items:center;background:conic-gradient(from 90deg,#ff5c66,#e6b662,#7ed492,#4fc8e6,#6cb0ff,#8b8cf2,#c792ea,#ff5c66);box-shadow:0 0 0 2px {{ vC.customRing }}"><span style="width:17px;height:17px;border-radius:50%;background:{{ vC.customFill }}"></span><input type="color" value="{{ vC.customVal }}" onChange="{{ vC.onCustom }}" style="position:absolute;inset:0;width:100%;height:100%;opacity:0;border:none;padding:0;margin:0;cursor:pointer" /></label>
+              </div>
+            </div>
+          </div>
+          <div style="display:flex;flex-direction:column;gap:9px">
+            <div style="display:flex;align-items:center;justify-content:space-between">
+              <label style="font:600 13px/1 var(--lens-font-ui);color:var(--lens-text-normal)">Folders</label>
+              <button type="button" style="border:none;background:transparent;padding:2px 4px;font:600 12px/1 var(--lens-font-ui);color:var(--lens-text-secondary);cursor:pointer" style-hover="color:var(--lens-text-normal)">Add path</button>
+            </div>
+            <input type="text" placeholder="/path/to/project" style="height:40px;padding:0 13px;background:var(--lens-surface-inset);border:1px solid var(--lens-border-subtle);border-radius:8px;color:var(--lens-text-readable);font:400 13px/1 var(--lens-font-mono);width:100%;box-sizing:border-box" />
+            <textarea rows="4" placeholder="Or paste paths here, one per line…" style="resize:none;padding:11px 13px;background:var(--lens-surface-inset);border:1px solid var(--lens-border-subtle);border-radius:8px;color:var(--lens-text-readable);font:400 13px/1.5 var(--lens-font-mono);width:100%;box-sizing:border-box"></textarea>
+          </div>
+        </div>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:16px;padding:15px 22px;border-top:1px solid var(--lens-border-subtle);background:var(--lens-header)">
+          <span style="font:400 12.5px/1 var(--lens-font-ui);color:var(--lens-text-muted)">Folders can be added later</span>
+          <div style="display:flex;align-items:center;gap:10px">
+            <button type="button" style="height:36px;padding:0 15px;border:1px solid var(--lens-border-strong);border-radius:8px;background:transparent;color:var(--lens-text-secondary);font:600 13px/1 var(--lens-font-ui);cursor:pointer" style-hover="color:var(--lens-text-normal);border-color:var(--lens-text-muted)">Cancel</button>
+            <button type="button" style="height:36px;padding:0 18px;border:none;border-radius:8px;background:var(--lens-accent);color:var(--lens-text-on-accent);font:600 13px/1 var(--lens-font-ui);cursor:pointer" style-hover="background:var(--lens-accent-hover)">Create project</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ============ 1d — SEGMENTED ============ -->
+    <div id="1d" data-screen-label="1d · Segmented" style="display:flex;flex-direction:column;gap:13px;scroll-margin:40px">
+      <div style="display:flex;align-items:center;gap:10px">
+        <span style="font:700 12px/1 var(--lens-font-mono);color:#000;background:#8b8cf2;border-radius:6px;padding:5px 8px">1d</span>
+        <span style="font:600 15px/1 var(--lens-font-display);letter-spacing:-0.01em;color:var(--lens-text-normal)">Segmented</span>
+        <span style="font:500 11px/1 var(--lens-font-mono);letter-spacing:0.05em;text-transform:uppercase;color:var(--lens-text-muted)">Tabbed header</span>
+      </div>
+      <div style="width:452px;display:flex;flex-direction:column;background:var(--lens-overlay);border:1px solid var(--lens-border-strong);border-radius:16px;box-shadow:var(--lens-shadow-elevated);overflow:hidden">
+        <div style="display:flex;align-items:center;justify-content:space-between;padding:19px 22px 0">
+          <h2 style="margin:0;font:600 17px/1 var(--lens-font-display);letter-spacing:-0.01em;color:var(--lens-text-normal)">Create project</h2>
+          <button type="button" aria-label="Close" style="width:30px;height:30px;display:grid;place-items:center;border:none;border-radius:8px;background:transparent;color:var(--lens-text-muted);cursor:pointer" style-hover="background:var(--lens-overlay-hover);color:var(--lens-text-normal)">{{ icClose }}</button>
+        </div>
+        <div style="display:flex;gap:22px;padding:14px 22px 0;border-bottom:1px solid var(--lens-border-subtle)">
+          <button type="button" onClick="{{ setTabGeneral }}" style="border:none;background:transparent;padding:0 0 11px;font:600 13px/1 var(--lens-font-ui);cursor:pointer;color:{{ tG.col }};border-bottom:2px solid {{ tG.bd }};margin-bottom:-1px">General</button>
+          <button type="button" onClick="{{ setTabFolders }}" style="border:none;background:transparent;padding:0 0 11px;font:600 13px/1 var(--lens-font-ui);cursor:pointer;color:{{ tF.col }};border-bottom:2px solid {{ tF.bd }};margin-bottom:-1px">Folders</button>
+        </div>
+        <div style="padding:22px;min-height:214px">
+          <sc-if value="{{ tabGeneral }}" hint-placeholder-val="{{ true }}">
+            <div style="display:flex;flex-direction:column;gap:20px">
+              <div style="display:flex;flex-direction:column;gap:9px">
+                <label style="font:600 13px/1 var(--lens-font-ui);color:var(--lens-text-normal)">Name</label>
+                <input type="text" value="{{ vD.name }}" onChange="{{ vD.onName }}" placeholder="Project name" style="height:40px;padding:0 13px;background:var(--lens-surface-inset);border:1px solid var(--lens-border-subtle);border-radius:8px;color:var(--lens-text-readable);font:400 14px/1 var(--lens-font-ui);width:100%;box-sizing:border-box" />
+              </div>
+              <div style="display:flex;flex-direction:column;gap:11px">
+                <label style="font:600 13px/1 var(--lens-font-ui);color:var(--lens-text-normal)">Theme color</label>
+                <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+                  <sc-for list="{{ vD.swatches }}" as="o" hint-placeholder-count="7"><button type="button" onClick="{{ o.pick }}" style="width:28px;height:28px;padding:0;border:none;border-radius:50%;display:grid;place-items:center;cursor:pointer;background:transparent;box-shadow:0 0 0 2px {{ o.ring }}"><span style="width:18px;height:18px;border-radius:50%;background:{{ o.c }}"></span></button></sc-for><span style="width:1px;height:20px;background:var(--lens-border-strong);margin:0 2px"></span><label title="Custom color" style="position:relative;width:28px;height:28px;border-radius:50%;cursor:pointer;display:grid;place-items:center;background:conic-gradient(from 90deg,#ff5c66,#e6b662,#7ed492,#4fc8e6,#6cb0ff,#8b8cf2,#c792ea,#ff5c66);box-shadow:0 0 0 2px {{ vD.customRing }}"><span style="width:18px;height:18px;border-radius:50%;background:{{ vD.customFill }}"></span><input type="color" value="{{ vD.customVal }}" onChange="{{ vD.onCustom }}" style="position:absolute;inset:0;width:100%;height:100%;opacity:0;border:none;padding:0;margin:0;cursor:pointer" /></label>
+                </div>
+              </div>
+            </div>
+          </sc-if>
+          <sc-if value="{{ tabFolders }}" hint-placeholder-val="{{ false }}">
+            <div style="display:flex;flex-direction:column;gap:9px">
+              <div style="display:flex;align-items:center;justify-content:space-between">
+                <label style="font:600 13px/1 var(--lens-font-ui);color:var(--lens-text-normal)">Folder paths</label>
+                <button type="button" style="border:none;background:transparent;padding:2px 4px;font:600 12px/1 var(--lens-font-ui);color:var(--lens-text-secondary);cursor:pointer" style-hover="color:var(--lens-text-normal)">Add path</button>
+              </div>
+              <input type="text" placeholder="/path/to/project" style="height:40px;padding:0 13px;background:var(--lens-surface-inset);border:1px solid var(--lens-border-subtle);border-radius:8px;color:var(--lens-text-readable);font:400 13px/1 var(--lens-font-mono);width:100%;box-sizing:border-box" />
+              <textarea rows="4" placeholder="Or paste paths here, one per line…" style="resize:none;padding:11px 13px;background:var(--lens-surface-inset);border:1px solid var(--lens-border-subtle);border-radius:8px;color:var(--lens-text-readable);font:400 13px/1.5 var(--lens-font-mono);width:100%;box-sizing:border-box"></textarea>
+            </div>
+          </sc-if>
+        </div>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:16px;padding:15px 22px;border-top:1px solid var(--lens-border-subtle);background:var(--lens-header)">
+          <span style="font:400 12.5px/1 var(--lens-font-ui);color:var(--lens-text-muted)">Folders can be added later</span>
+          <div style="display:flex;align-items:center;gap:10px">
+            <button type="button" style="height:36px;padding:0 15px;border:1px solid var(--lens-border-strong);border-radius:8px;background:transparent;color:var(--lens-text-secondary);font:600 13px/1 var(--lens-font-ui);cursor:pointer" style-hover="color:var(--lens-text-normal);border-color:var(--lens-text-muted)">Cancel</button>
+            <button type="button" style="height:36px;padding:0 18px;border:none;border-radius:8px;background:var(--lens-accent);color:var(--lens-text-on-accent);font:600 13px/1 var(--lens-font-ui);cursor:pointer" style-hover="background:var(--lens-accent-hover)">Create project</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ============ 1e — LEFT-NAV ============ -->
+    <div id="1e" data-screen-label="1e · Left-nav" style="display:flex;flex-direction:column;gap:13px;scroll-margin:40px">
+      <div style="display:flex;align-items:center;gap:10px">
+        <span style="font:700 12px/1 var(--lens-font-mono);color:#000;background:#e6b662;border-radius:6px;padding:5px 8px">1e</span>
+        <span style="font:600 15px/1 var(--lens-font-display);letter-spacing:-0.01em;color:var(--lens-text-normal)">Left-nav dialog</span>
+        <span style="font:500 11px/1 var(--lens-font-mono);letter-spacing:0.05em;text-transform:uppercase;color:var(--lens-text-muted)">Section rail</span>
+      </div>
+      <div style="width:620px;display:flex;flex-direction:column;background:var(--lens-overlay);border:1px solid var(--lens-border-strong);border-radius:16px;box-shadow:var(--lens-shadow-elevated);overflow:hidden">
+        <div style="display:flex;align-items:center;justify-content:space-between;padding:19px 22px;border-bottom:1px solid var(--lens-border-subtle)">
+          <h2 style="margin:0;font:600 17px/1 var(--lens-font-display);letter-spacing:-0.01em;color:var(--lens-text-normal)">Create project</h2>
+          <button type="button" aria-label="Close" style="width:30px;height:30px;display:grid;place-items:center;border:none;border-radius:8px;background:transparent;color:var(--lens-text-muted);cursor:pointer" style-hover="background:var(--lens-overlay-hover);color:var(--lens-text-normal)">{{ icClose }}</button>
+        </div>
+        <div style="display:grid;grid-template-columns:172px 1fr;min-height:268px">
+          <div style="display:flex;flex-direction:column;gap:3px;padding:16px 12px;border-right:1px solid var(--lens-border-subtle);background:var(--lens-bg-secondary)">
+            <button type="button" onClick="{{ setNavGeneral }}" style="text-align:left;border:none;border-radius:6px;padding:9px 11px;font:600 13px/1 var(--lens-font-ui);cursor:pointer;background:{{ nG.bg }};color:{{ nG.col }};box-shadow:inset 2px 0 0 {{ nG.bd }}">General</button>
+            <button type="button" onClick="{{ setNavFolders }}" style="text-align:left;border:none;border-radius:6px;padding:9px 11px;font:600 13px/1 var(--lens-font-ui);cursor:pointer;background:{{ nF.bg }};color:{{ nF.col }};box-shadow:inset 2px 0 0 {{ nF.bd }}">Folders</button>
+            <button type="button" onClick="{{ setNavStyle }}" style="text-align:left;border:none;border-radius:6px;padding:9px 11px;font:600 13px/1 var(--lens-font-ui);cursor:pointer;background:{{ nS.bg }};color:{{ nS.col }};box-shadow:inset 2px 0 0 {{ nS.bd }}">Style</button>
+          </div>
+          <div style="padding:22px">
+            <sc-if value="{{ navGeneral }}" hint-placeholder-val="{{ true }}">
+              <div style="display:flex;flex-direction:column;gap:9px">
+                <label style="font:600 13px/1 var(--lens-font-ui);color:var(--lens-text-normal)">Name</label>
+                <input type="text" value="{{ vE.name }}" onChange="{{ vE.onName }}" placeholder="Project name" style="height:40px;padding:0 13px;background:var(--lens-surface-inset);border:1px solid var(--lens-border-subtle);border-radius:8px;color:var(--lens-text-readable);font:400 14px/1 var(--lens-font-ui);width:100%;box-sizing:border-box" />
+                <p style="margin:6px 0 0;font:400 12.5px/1.5 var(--lens-font-ui);color:var(--lens-text-muted)">Names the project across the rail, sessions, and PACT. You can rename it later.</p>
+              </div>
+            </sc-if>
+            <sc-if value="{{ navFolders }}" hint-placeholder-val="{{ false }}">
+              <div style="display:flex;flex-direction:column;gap:9px">
+                <div style="display:flex;align-items:center;justify-content:space-between">
+                  <label style="font:600 13px/1 var(--lens-font-ui);color:var(--lens-text-normal)">Folder paths</label>
+                  <button type="button" style="border:none;background:transparent;padding:2px 4px;font:600 12px/1 var(--lens-font-ui);color:var(--lens-text-secondary);cursor:pointer" style-hover="color:var(--lens-text-normal)">Add path</button>
+                </div>
+                <input type="text" placeholder="/path/to/project" style="height:40px;padding:0 13px;background:var(--lens-surface-inset);border:1px solid var(--lens-border-subtle);border-radius:8px;color:var(--lens-text-readable);font:400 13px/1 var(--lens-font-mono);width:100%;box-sizing:border-box" />
+                <textarea rows="4" placeholder="Or paste paths here, one per line…" style="resize:none;padding:11px 13px;background:var(--lens-surface-inset);border:1px solid var(--lens-border-subtle);border-radius:8px;color:var(--lens-text-readable);font:400 13px/1.5 var(--lens-font-mono);width:100%;box-sizing:border-box"></textarea>
+              </div>
+            </sc-if>
+            <sc-if value="{{ navStyle }}" hint-placeholder-val="{{ false }}">
+              <div style="display:flex;flex-direction:column;gap:11px">
+                <label style="font:600 13px/1 var(--lens-font-ui);color:var(--lens-text-normal)">Theme color</label>
+                <p style="margin:0;font:400 12.5px/1.5 var(--lens-font-ui);color:var(--lens-text-muted)">Sets the project's dot and highlight in the rail.</p>
+                <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-top:2px">
+                  <sc-for list="{{ vE.swatches }}" as="o" hint-placeholder-count="7"><button type="button" onClick="{{ o.pick }}" style="width:30px;height:30px;padding:0;border:none;border-radius:50%;display:grid;place-items:center;cursor:pointer;background:transparent;box-shadow:0 0 0 2px {{ o.ring }}"><span style="width:19px;height:19px;border-radius:50%;background:{{ o.c }}"></span></button></sc-for><span style="width:1px;height:22px;background:var(--lens-border-strong);margin:0 3px"></span><label title="Custom color" style="position:relative;width:30px;height:30px;border-radius:50%;cursor:pointer;display:grid;place-items:center;background:conic-gradient(from 90deg,#ff5c66,#e6b662,#7ed492,#4fc8e6,#6cb0ff,#8b8cf2,#c792ea,#ff5c66);box-shadow:0 0 0 2px {{ vE.customRing }}"><span style="width:19px;height:19px;border-radius:50%;background:{{ vE.customFill }}"></span><input type="color" value="{{ vE.customVal }}" onChange="{{ vE.onCustom }}" style="position:absolute;inset:0;width:100%;height:100%;opacity:0;border:none;padding:0;margin:0;cursor:pointer" /></label>
+                </div>
+              </div>
+            </sc-if>
+          </div>
+        </div>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:16px;padding:15px 22px;border-top:1px solid var(--lens-border-subtle);background:var(--lens-header)">
+          <span style="font:400 12.5px/1 var(--lens-font-ui);color:var(--lens-text-muted)">Folders can be added later</span>
+          <div style="display:flex;align-items:center;gap:10px">
+            <button type="button" style="height:36px;padding:0 15px;border:1px solid var(--lens-border-strong);border-radius:8px;background:transparent;color:var(--lens-text-secondary);font:600 13px/1 var(--lens-font-ui);cursor:pointer" style-hover="color:var(--lens-text-normal);border-color:var(--lens-text-muted)">Cancel</button>
+            <button type="button" style="height:36px;padding:0 18px;border:none;border-radius:8px;background:var(--lens-accent);color:var(--lens-text-on-accent);font:600 13px/1 var(--lens-font-ui);cursor:pointer" style-hover="background:var(--lens-accent-hover)">Create project</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+  </div>
+</section>
+</x-dc>
+<script type="text/x-dc" data-dc-script>
+class Component extends DCLogic {
+  renderVals(){
+    const h = React.createElement;
+    const svg = (kids,s,sw)=>h('svg',{width:s||16,height:s||16,viewBox:'0 0 24 24',fill:'none',stroke:'currentColor',strokeWidth:sw||1.8,strokeLinecap:'round',strokeLinejoin:'round'}, kids.map((k,i)=>React.cloneElement(k,{key:i})));
+    const P=(d)=>h('path',{d});
+    const icClose = svg([P('M6 6l12 12'),P('M18 6l-12 12')],18,1.8);
+
+    const colors=['#c792ea','#8b8cf2','#6cb0ff','#64a8ff','#4fc8e6','#6fd6a6','#7ed492','#e6b662','#f0883e','#ff5c66','#e06c9f','#8f8f8f'];
+    if(!this._sel) this._sel={a:'#c792ea',b:'#4fc8e6',c:'#6fd6a6',d:'#8b8cf2',e:'#e6b662'};
+    if(!this._name) this._name={a:'Egregore Lens',b:'Egregore Lens',c:'Egregore Lens',d:'Egregore Lens',e:'Egregore Lens'};
+    if(!this._custom) this._custom={a:null,b:null,c:null,d:null,e:null};
+    if(!this._tab) this._tab='general';
+    if(!this._nav) this._nav='general';
+
+    const mk=(v)=>({
+      name:this._name[v],
+      sel:this._sel[v],
+      onName:(e)=>{ this._name[v]=e.target.value; this.forceUpdate(); },
+      swatches:colors.map(c=>({ c, ring:this._sel[v]===c?'var(--lens-text-normal)':'transparent', pick:()=>{ this._sel[v]=c; this.forceUpdate(); } })),
+      customFill:this._custom[v] || 'transparent',
+      customVal:this._custom[v] || '#a855c9',
+      customRing:(this._custom[v] && this._sel[v]===this._custom[v]) ? 'var(--lens-text-normal)' : 'transparent',
+      onCustom:(e)=>{ this._custom[v]=e.target.value; this._sel[v]=e.target.value; this.forceUpdate(); },
+    });
+
+    const setTab=(t)=>{ this._tab=t; this.forceUpdate(); };
+    const setNav=(n)=>{ this._nav=n; this.forceUpdate(); };
+    const tabStyle=(on)=>({ col:on?'var(--lens-text-normal)':'var(--lens-text-muted)', bd:on?'var(--lens-text-normal)':'transparent' });
+    const navItem=(on)=>({ bg:on?'var(--lens-overlay-active)':'transparent', col:on?'var(--lens-text-normal)':'var(--lens-text-secondary)', bd:on?'var(--lens-text-normal)':'transparent' });
+
+    return {
+      icClose,
+      vA:mk('a'), vB:mk('b'), vC:mk('c'), vD:mk('d'), vE:mk('e'),
+      setTabGeneral:()=>setTab('general'), setTabFolders:()=>setTab('folders'),
+      tabGeneral:this._tab==='general', tabFolders:this._tab==='folders',
+      tG:tabStyle(this._tab==='general'), tF:tabStyle(this._tab==='folders'),
+      setNavGeneral:()=>setNav('general'), setNavFolders:()=>setNav('folders'), setNavStyle:()=>setNav('style'),
+      navGeneral:this._nav==='general', navFolders:this._nav==='folders', navStyle:this._nav==='style',
+      nG:navItem(this._nav==='general'), nF:navItem(this._nav==='folders'), nS:navItem(this._nav==='style'),
+    };
+  }
+}
+</script>
+</body>
+</html>

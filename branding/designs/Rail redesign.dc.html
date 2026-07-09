@@ -1,0 +1,425 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+  <meta name="design_doc_mode" content="canvas">
+  <link rel="stylesheet" href="_ds/egregore-lens-design-system-6b642024-946b-4568-a795-90f01b1363b0/tokens/fonts.css">
+  <link rel="stylesheet" href="_ds/egregore-lens-design-system-6b642024-946b-4568-a795-90f01b1363b0/tokens/colors.css">
+  <link rel="stylesheet" href="_ds/egregore-lens-design-system-6b642024-946b-4568-a795-90f01b1363b0/tokens/typography.css">
+  <link rel="stylesheet" href="_ds/egregore-lens-design-system-6b642024-946b-4568-a795-90f01b1363b0/tokens/spacing.css">
+  <link rel="stylesheet" href="_ds/egregore-lens-design-system-6b642024-946b-4568-a795-90f01b1363b0/tokens/dataviz.css">
+  <link rel="stylesheet" href="_ds/egregore-lens-design-system-6b642024-946b-4568-a795-90f01b1363b0/tokens/base.css">
+  <link rel="stylesheet" href="_ds/egregore-lens-design-system-6b642024-946b-4568-a795-90f01b1363b0/styles.css">
+  <script src="_ds/egregore-lens-design-system-6b642024-946b-4568-a795-90f01b1363b0/_ds_bundle.js"></script>
+  <style>
+    body{margin:0;background:var(--lens-bg-primary);}
+    a{color:var(--lens-text-accent);text-decoration:none}
+    a:hover{color:var(--lens-accent-hover)}
+    @keyframes lensPulse{0%,100%{opacity:1}50%{opacity:.4}}
+    @media (prefers-reduced-motion: reduce){*{animation:none!important}}
+  </style>
+</helmet>
+
+<section data-label="1d branch — expandable + subtler glass" style="display:flex;flex-direction:column;gap:24px;padding:44px;min-width:max-content;background:var(--lens-bg-primary);font-family:var(--lens-font-ui)">
+  <div style="display:flex;flex-direction:column;gap:12px;max-width:820px">
+    <span style="font:600 11px/1 var(--lens-font-mono);letter-spacing:0.14em;text-transform:uppercase;color:var(--lens-text-muted)">Egregore Lens · rail · branch of <a href="#1d" style="color:var(--lens-text-secondary)">1d</a></span>
+    <h1 style="margin:0;font:700 30px/1.1 var(--lens-font-display);letter-spacing:-0.02em;color:var(--lens-text-normal)">Glass Segments — expandable</h1>
+    <p style="margin:0;max-width:740px;font:400 15px/1.6 var(--lens-font-ui);color:var(--lens-text-secondary);text-wrap:pretty">Branched from <a href="#1d">1d</a>. Each project now expands to reveal its own sessions — click a project row to toggle. The running-sessions glass is dialed back: same cyan vibe, lower glow and contrast so it reads as a calm status, not a spotlight.</p>
+  </div>
+  <div style="display:flex;flex-wrap:wrap;gap:30px;align-items:flex-start">
+    <div id="2a" data-screen-label="2a · Glass Segments expandable" style="display:flex;flex-direction:column;gap:13px;scroll-margin:40px">
+      <div style="display:flex;align-items:center;gap:10px">
+        <span style="font:700 12px/1 var(--lens-font-mono);color:#000;background:#6fd6a6;border-radius:6px;padding:5px 8px">2a</span>
+        <span style="font:600 15px/1 var(--lens-font-display);letter-spacing:-0.01em;color:var(--lens-text-normal)">Glass Segments — expandable</span>
+        <span style="font:500 11px/1 var(--lens-font-mono);letter-spacing:0.05em;text-transform:uppercase;color:var(--lens-text-muted)">Click a project ↓</span>
+      </div>
+      <div style="width:340px;display:flex;flex-direction:column;background:var(--lens-bg-secondary);border:1px solid var(--lens-border-subtle);border-radius:14px;overflow:hidden;box-shadow:var(--lens-shadow-soft)">
+        <div style="padding:15px 14px 13px;display:flex;flex-direction:column;gap:12px">
+          <div style="display:flex;align-items:center;gap:9px">
+            <span style="display:grid;place-items:center;width:22px;height:22px;color:var(--lens-text-normal)">{{ sigil }}</span>
+            <span style="font:600 14px/1 var(--lens-font-display);letter-spacing:-0.01em;color:var(--lens-text-normal)">Egregore Lens</span>
+          </div>
+          <button type="button" style="display:flex;align-items:center;justify-content:center;gap:8px;height:38px;border:none;border-radius:8px;background:var(--lens-accent);color:var(--lens-text-on-accent);font:600 13px/1 var(--lens-font-ui);cursor:pointer"><span style="display:grid;place-items:center">{{ icPlus }}</span>New chat</button>
+          <div style="display:flex;align-items:center;gap:8px;height:34px;padding:0 11px;background:var(--lens-surface-inset);border:1px solid var(--lens-border-subtle);border-radius:8px;color:var(--lens-text-muted)"><span style="display:grid;place-items:center">{{ icSearch }}</span><span style="font:400 13px/1 var(--lens-font-ui)">Search</span></div>
+        </div>
+        <div style="margin:0 14px 13px;padding:13px 14px;border-radius:12px;position:relative;overflow:hidden;background:linear-gradient(158deg,color-mix(in srgb,#4fc8e6 17%,transparent),color-mix(in srgb,#4fc8e6 4%,transparent));border:1px solid color-mix(in srgb,#4fc8e6 22%,transparent);box-shadow:0 6px 20px color-mix(in srgb,#4fc8e6 11%,transparent),inset 0 1px 0 rgba(255,255,255,0.14)">
+          <div style="position:absolute;top:0;left:0;right:0;height:1px;background:linear-gradient(90deg,transparent,rgba(190,240,252,0.45),transparent)"></div>
+          <div style="display:flex;align-items:flex-end;justify-content:space-between">
+            <div>
+              <div style="font:600 11px/1 var(--lens-font-mono);letter-spacing:0.14em;text-transform:uppercase;color:#9fd8e6">Running sessions</div>
+              <div style="margin-top:8px;font:700 28px/1 var(--lens-font-display);letter-spacing:-0.02em;color:#dcf1f8">3</div>
+              <div style="margin-top:5px;font:500 11px/1 var(--lens-font-mono);color:color-mix(in srgb,#9fd8e6 75%,transparent)">live · opencode</div>
+            </div>
+            <div style="display:flex;align-items:flex-end;gap:5px;height:36px;opacity:0.85">
+              <span style="width:6px;height:20px;border-radius:2px;background:linear-gradient(#aadcec,#4fc8e6);box-shadow:0 0 6px color-mix(in srgb,#4fc8e6 35%,transparent)"></span>
+              <span style="width:6px;height:34px;border-radius:2px;background:linear-gradient(#aadcec,#4fc8e6);box-shadow:0 0 6px color-mix(in srgb,#4fc8e6 35%,transparent)"></span>
+              <span style="width:6px;height:14px;border-radius:2px;background:linear-gradient(#aadcec,#4fc8e6);box-shadow:0 0 6px color-mix(in srgb,#4fc8e6 35%,transparent)"></span>
+              <span style="width:6px;height:26px;border-radius:2px;background:linear-gradient(#aadcec,#4fc8e6);box-shadow:0 0 6px color-mix(in srgb,#4fc8e6 35%,transparent)"></span>
+            </div>
+          </div>
+        </div>
+        <div style="padding:2px 12px 8px">
+          <div style="display:flex;align-items:center;justify-content:space-between;padding:0 2px;margin-bottom:6px"><span style="font:600 11px/1 var(--lens-font-mono);letter-spacing:0.13em;text-transform:uppercase;color:var(--lens-text-muted)">Projects</span><span style="color:var(--lens-text-muted);display:grid;place-items:center;cursor:pointer">{{ icAdd }}</span></div>
+          <sc-for list="{{ projectRows }}" as="p" hint-placeholder-count="3">
+            <div style="margin-bottom:1px">
+              <div onClick="{{ p.toggle }}" style="display:flex;align-items:center;gap:9px;height:34px;padding:0 8px;border-radius:6px;cursor:pointer;user-select:none" style-hover="background:var(--lens-overlay-hover)">
+                <span style="width:11px;text-align:center;font:400 9px/1 var(--lens-font-mono);color:var(--lens-text-secondary)">{{ p.chev }}</span>
+                <span style="flex:none;width:8px;height:8px;border-radius:50%;background:{{ p.k }};box-shadow:0 0 7px color-mix(in srgb,{{ p.k }} 55%,transparent)"></span>
+                <span style="flex:1;font:500 13px/1 var(--lens-font-ui);color:var(--lens-text-readable)">{{ p.n }}</span>
+                <span style="font:500 11px/1 var(--lens-font-mono);color:var(--lens-text-muted)">{{ p.c }}</span>
+              </div>
+              <sc-if value="{{ p.open }}" hint-placeholder-val="{{ true }}">
+                <div style="padding:2px 0 6px;margin-left:14px;border-left:1px solid var(--lens-border-subtle)">
+                  <sc-for list="{{ p.sessMap }}" as="s" hint-placeholder-count="3">
+                    <div style="display:flex;align-items:center;gap:10px;height:31px;padding:0 8px 0 13px;border-radius:6px" style-hover="background:var(--lens-overlay-hover)">
+                      <sc-if value="{{ s.run }}" hint-placeholder-val="{{ true }}"><span style="flex:none;width:6px;height:6px;border-radius:50%;background:#4fc8e6;box-shadow:0 0 6px color-mix(in srgb,#4fc8e6 80%,transparent);animation:lensPulse 2s ease-in-out infinite"></span></sc-if>
+                      <sc-if value="{{ s.idle }}" hint-placeholder-val="{{ true }}"><span style="flex:none;width:6px;height:6px;border-radius:50%;border:1.5px solid #333;box-sizing:border-box"></span></sc-if>
+                      <span style="flex:1;min-width:0;font:500 12.5px/1 var(--lens-font-ui);color:var(--lens-text-secondary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{{ s.t }}</span>
+                      <span style="flex:none;font:500 10.5px/1 var(--lens-font-mono);color:var(--lens-text-muted)">{{ s.ago }}</span>
+                    </div>
+                  </sc-for>
+                  <sc-if value="{{ p.empty }}" hint-placeholder-val="{{ true }}"><div style="padding:6px 8px 6px 13px;font:400 12px/1 var(--lens-font-ui);color:var(--lens-text-muted)">No sessions yet.</div></sc-if>
+                </div>
+              </sc-if>
+            </div>
+          </sc-for>
+        </div>
+        <div style="padding:12px 14px 14px;border-top:1px solid var(--lens-border-subtle)">
+          <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:9px"><span style="font:600 11px/1 var(--lens-font-mono);letter-spacing:0.13em;text-transform:uppercase;color:var(--lens-text-muted)">Sessions</span><span style="display:flex;align-items:center;gap:9px;font:500 11px/1 var(--lens-font-mono);color:var(--lens-text-muted)"><span>54</span><span style="color:var(--lens-text-secondary)">Recent ▾</span></span></div>
+          <sc-for list="{{ sessions }}" as="s" hint-placeholder-count="6">
+            <div style="display:flex;align-items:center;gap:11px;height:37px;padding:0 8px;border-radius:6px">
+              <sc-if value="{{ s.run }}" hint-placeholder-val="{{ true }}"><span style="flex:none;width:7px;height:7px;border-radius:50%;background:#4fc8e6;box-shadow:0 0 7px color-mix(in srgb,#4fc8e6 80%,transparent);animation:lensPulse 2s ease-in-out infinite"></span></sc-if>
+              <sc-if value="{{ s.idle }}" hint-placeholder-val="{{ true }}"><span style="flex:none;width:7px;height:7px;border-radius:50%;border:1.5px solid #3d3d3d;box-sizing:border-box"></span></sc-if>
+              <span style="flex:1;min-width:0;font:500 13px/1.2 var(--lens-font-ui);color:var(--lens-text-readable);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{{ s.t }}</span>
+              <span style="flex:none;font:500 11px/1 var(--lens-font-mono);color:var(--lens-text-muted)">{{ s.ago }}</span>
+            </div>
+          </sc-for>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section data-label="Rail redesign — 5 directions" style="display:flex;flex-direction:column;gap:30px;padding:44px;min-width:max-content;background:var(--lens-bg-primary);font-family:var(--lens-font-ui)">
+
+  <div style="display:flex;flex-direction:column;gap:14px;max-width:1200px">
+    <span style="font:600 11px/1 var(--lens-font-mono);letter-spacing:0.14em;text-transform:uppercase;color:var(--lens-text-muted)">Egregore Lens · projects &amp; sessions rail · redesign</span>
+    <h1 style="margin:0;font:700 34px/1.1 var(--lens-font-display);letter-spacing:-0.02em;color:var(--lens-text-normal)">Rail redesign — five directions</h1>
+    <p style="margin:0;max-width:760px;font:400 16px/1.6 var(--lens-font-ui);color:var(--lens-text-secondary);text-wrap:pretty">Same content, five structures. Accents are drawn from the <strong style="color:var(--lens-text-readable);font-weight:600">Prism</strong> (warm) and <strong style="color:var(--lens-text-readable);font-weight:600">Nocturne</strong> (cool) palettes over the Obsidian Void monochrome base — color carries project identity and runtime state, never chrome. The primary action stays a white fill.</p>
+    <div style="display:flex;align-items:center;gap:9px;flex-wrap:wrap;margin-top:2px">
+      <span style="font:500 12px/1 var(--lens-font-ui);color:var(--lens-text-muted)">Jump to</span>
+      <a href="#1a" style="display:inline-flex;align-items:center;gap:7px;font:600 12px/1 var(--lens-font-mono);color:var(--lens-text-normal);background:var(--lens-surface-raised);border:1px solid var(--lens-border-strong);border-radius:999px;padding:7px 12px"><span style="width:8px;height:8px;border-radius:2px;background:#c792ea"></span>1a Prism Spine</a>
+      <a href="#1b" style="display:inline-flex;align-items:center;gap:7px;font:600 12px/1 var(--lens-font-mono);color:var(--lens-text-normal);background:var(--lens-surface-raised);border:1px solid var(--lens-border-strong);border-radius:999px;padding:7px 12px"><span style="width:8px;height:8px;border-radius:2px;background:#4fc8e6"></span>1b Nocturne Sections</a>
+      <a href="#1c" style="display:inline-flex;align-items:center;gap:7px;font:600 12px/1 var(--lens-font-mono);color:var(--lens-text-normal);background:var(--lens-surface-raised);border:1px solid var(--lens-border-strong);border-radius:999px;padding:7px 12px"><span style="width:8px;height:8px;border-radius:2px;background:#e6b662"></span>1c Spectrum Index</a>
+      <a href="#1d" style="display:inline-flex;align-items:center;gap:7px;font:600 12px/1 var(--lens-font-mono);color:var(--lens-text-normal);background:var(--lens-surface-raised);border:1px solid var(--lens-border-strong);border-radius:999px;padding:7px 12px"><span style="width:8px;height:8px;border-radius:2px;background:#6fd6a6"></span>1d Glass Segments</a>
+      <a href="#1e" style="display:inline-flex;align-items:center;gap:7px;font:600 12px/1 var(--lens-font-mono);color:var(--lens-text-normal);background:var(--lens-surface-raised);border:1px solid var(--lens-border-strong);border-radius:999px;padding:7px 12px"><span style="width:8px;height:8px;border-radius:2px;background:#8b8cf2"></span>1e Focus Mono</a>
+    </div>
+  </div>
+
+  <div style="display:flex;flex-wrap:wrap;gap:30px;align-items:flex-start;padding-top:4px">
+
+    <!-- ============ 1a — PRISM SPINE ============ -->
+    <div id="1a" data-screen-label="1a · Prism Spine" style="display:flex;flex-direction:column;gap:13px;scroll-margin:40px">
+      <div style="display:flex;align-items:center;gap:10px">
+        <span style="font:700 12px/1 var(--lens-font-mono);color:#000;background:#c792ea;border-radius:6px;padding:5px 8px">1a</span>
+        <span style="font:600 15px/1 var(--lens-font-display);letter-spacing:-0.01em;color:var(--lens-text-normal)">Prism Spine</span>
+        <span style="font:500 11px/1 var(--lens-font-mono);letter-spacing:0.05em;text-transform:uppercase;color:var(--lens-text-muted)">Warm · violet identity</span>
+      </div>
+      <div style="width:340px;display:flex;flex-direction:column;background:var(--lens-bg-secondary);border:1px solid var(--lens-border-subtle);border-radius:14px;overflow:hidden;box-shadow:var(--lens-shadow-soft)">
+        <div style="padding:15px 14px 12px;display:flex;flex-direction:column;gap:12px">
+          <div style="display:flex;align-items:center;gap:9px">
+            <span style="display:grid;place-items:center;width:22px;height:22px;color:var(--lens-text-normal)">{{ sigil }}</span>
+            <span style="font:600 14px/1 var(--lens-font-display);letter-spacing:-0.01em;color:var(--lens-text-normal)">Egregore Lens</span>
+          </div>
+          <button type="button" style="display:flex;align-items:center;justify-content:center;gap:8px;height:38px;border:none;border-radius:8px;background:var(--lens-accent);color:var(--lens-text-on-accent);font:600 13px/1 var(--lens-font-ui);cursor:pointer"><span style="display:grid;place-items:center">{{ icPlus }}</span>New chat</button>
+          <div style="display:flex;align-items:center;gap:8px;height:34px;padding:0 11px;background:var(--lens-surface-inset);border:1px solid var(--lens-border-subtle);border-radius:8px;color:var(--lens-text-muted)"><span style="display:grid;place-items:center">{{ icSearch }}</span><span style="font:400 13px/1 var(--lens-font-ui)">Search</span></div>
+        </div>
+        <div style="padding:12px 14px;border-top:1px solid var(--lens-border-subtle);display:flex;align-items:center;justify-content:space-between">
+          <span style="font:600 13px/1 var(--lens-font-ui);color:var(--lens-text-normal)">Running sessions</span>
+          <span style="display:inline-flex;align-items:center;gap:7px;padding:3px 9px 3px 8px;border-radius:999px;background:color-mix(in srgb,#c792ea 13%,transparent);border:1px solid color-mix(in srgb,#c792ea 34%,transparent)"><span style="width:6px;height:6px;border-radius:50%;background:#c792ea;box-shadow:0 0 8px color-mix(in srgb,#c792ea 90%,transparent);animation:lensPulse 2s ease-in-out infinite"></span><span style="font:600 12px/1 var(--lens-font-mono);color:#e6c9f7">3</span></span>
+        </div>
+        <div style="padding:12px 14px 14px">
+          <div style="font:600 11px/1 var(--lens-font-mono);letter-spacing:0.13em;text-transform:uppercase;color:var(--lens-text-muted);margin-bottom:9px">Pinned</div>
+          <p style="margin:0;font:400 12.5px/1.5 var(--lens-font-ui);color:var(--lens-text-muted)">Nothing pinned. Hover a session to pin it.</p>
+        </div>
+        <div style="padding:11px 14px 8px;border-top:1px solid var(--lens-border-subtle)">
+          <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px"><span style="font:600 11px/1 var(--lens-font-mono);letter-spacing:0.13em;text-transform:uppercase;color:var(--lens-text-muted)">Projects</span><span style="color:var(--lens-text-muted);display:grid;place-items:center;cursor:pointer">{{ icAdd }}</span></div>
+          <sc-for list="{{ projects }}" as="p" hint-placeholder-count="3">
+            <div style="display:flex;align-items:center;gap:10px;height:34px;padding:0 9px;border-radius:6px;background:{{ p.bg }};box-shadow:inset 2px 0 0 {{ p.spine }};margin-bottom:2px">
+              <span style="width:9px;height:9px;border-radius:2px;transform:rotate(45deg);background:{{ p.w }}"></span>
+              <span style="flex:1;font:500 13px/1 var(--lens-font-ui);color:var(--lens-text-readable)">{{ p.n }}</span>
+              <span style="font:500 11px/1 var(--lens-font-mono);color:var(--lens-text-muted)">{{ p.c }}</span>
+            </div>
+          </sc-for>
+        </div>
+        <div style="padding:12px 14px 12px;border-top:1px solid var(--lens-border-subtle)">
+          <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:9px"><span style="font:600 11px/1 var(--lens-font-mono);letter-spacing:0.13em;text-transform:uppercase;color:var(--lens-text-muted)">Sessions</span><span style="display:flex;align-items:center;gap:9px;font:500 11px/1 var(--lens-font-mono);color:var(--lens-text-muted)"><span>54</span><span style="color:var(--lens-text-secondary)">Recent ▾</span></span></div>
+          <sc-for list="{{ sessions }}" as="s" hint-placeholder-count="6">
+            <div style="display:flex;align-items:center;gap:11px;height:40px;padding:0 9px;border-radius:6px">
+              <sc-if value="{{ s.run }}" hint-placeholder-val="{{ true }}"><span style="flex:none;width:7px;height:7px;border-radius:50%;background:#c792ea;box-shadow:0 0 7px color-mix(in srgb,#c792ea 85%,transparent);animation:lensPulse 2s ease-in-out infinite"></span></sc-if>
+              <sc-if value="{{ s.idle }}" hint-placeholder-val="{{ true }}"><span style="flex:none;width:7px;height:7px;border-radius:50%;border:1.5px solid #3d3d3d;box-sizing:border-box"></span></sc-if>
+              <span style="flex:1;min-width:0;font:500 13px/1.25 var(--lens-font-ui);color:var(--lens-text-readable);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{{ s.t }}</span>
+              <span style="flex:none;font:500 11px/1 var(--lens-font-mono);color:var(--lens-text-muted)">{{ s.ago }}</span>
+            </div>
+          </sc-for>
+        </div>
+      </div>
+    </div>
+
+    <!-- ============ 1b — NOCTURNE SECTIONS ============ -->
+    <div id="1b" data-screen-label="1b · Nocturne Sections" style="display:flex;flex-direction:column;gap:13px;scroll-margin:40px">
+      <div style="display:flex;align-items:center;gap:10px">
+        <span style="font:700 12px/1 var(--lens-font-mono);color:#000;background:#4fc8e6;border-radius:6px;padding:5px 8px">1b</span>
+        <span style="font:600 15px/1 var(--lens-font-display);letter-spacing:-0.01em;color:var(--lens-text-normal)">Nocturne Sections</span>
+        <span style="font:500 11px/1 var(--lens-font-mono);letter-spacing:0.05em;text-transform:uppercase;color:var(--lens-text-muted)">Cool · labeled rules</span>
+      </div>
+      <div style="width:340px;display:flex;flex-direction:column;background:var(--lens-bg-secondary);border:1px solid var(--lens-border-subtle);border-radius:14px;overflow:hidden;box-shadow:var(--lens-shadow-soft)">
+        <div style="padding:15px 14px 12px;display:flex;flex-direction:column;gap:12px">
+          <div style="display:flex;align-items:center;gap:9px">
+            <span style="display:grid;place-items:center;width:22px;height:22px;color:var(--lens-text-normal)">{{ sigil }}</span>
+            <span style="font:600 14px/1 var(--lens-font-display);letter-spacing:-0.01em;color:var(--lens-text-normal)">Egregore Lens</span>
+          </div>
+          <button type="button" style="display:flex;align-items:center;justify-content:center;gap:8px;height:38px;border:none;border-radius:8px;background:var(--lens-accent);color:var(--lens-text-on-accent);font:600 13px/1 var(--lens-font-ui);cursor:pointer"><span style="display:grid;place-items:center">{{ icPlus }}</span>New chat</button>
+          <div style="display:flex;align-items:center;gap:8px;height:34px;padding:0 11px;background:var(--lens-surface-inset);border:1px solid var(--lens-border-subtle);border-radius:8px;color:var(--lens-text-muted)"><span style="display:grid;place-items:center">{{ icSearch }}</span><span style="font:400 13px/1 var(--lens-font-ui)">Search</span></div>
+        </div>
+        <div style="padding:13px 14px 12px;border-top:1px solid var(--lens-border-subtle)">
+          <div style="display:flex;align-items:center;justify-content:space-between;padding-bottom:9px;margin-bottom:0;border-bottom:1px solid color-mix(in srgb,#4fc8e6 28%,transparent)"><span style="font:600 11px/1 var(--lens-font-mono);letter-spacing:0.14em;text-transform:uppercase;color:#82dcef">Running sessions</span><span style="font:600 11px/1 var(--lens-font-mono);color:#000;background:#4fc8e6;border-radius:999px;padding:3px 8px">3</span></div>
+        </div>
+        <div style="padding:2px 14px 14px">
+          <div style="font:600 11px/1 var(--lens-font-mono);letter-spacing:0.14em;text-transform:uppercase;color:#82dcef;padding-bottom:9px;border-bottom:1px solid color-mix(in srgb,#4fc8e6 28%,transparent);margin-bottom:10px">Pinned</div>
+          <p style="margin:0;font:400 12.5px/1.5 var(--lens-font-ui);color:var(--lens-text-muted)">Nothing pinned. Hover a session to pin it.</p>
+        </div>
+        <div style="padding:2px 14px 12px">
+          <div style="display:flex;align-items:center;justify-content:space-between;padding-bottom:9px;border-bottom:1px solid color-mix(in srgb,#4fc8e6 28%,transparent);margin-bottom:8px"><span style="font:600 11px/1 var(--lens-font-mono);letter-spacing:0.14em;text-transform:uppercase;color:#82dcef">Projects</span><span style="color:var(--lens-text-muted);display:grid;place-items:center;cursor:pointer">{{ icAdd }}</span></div>
+          <sc-for list="{{ projects }}" as="p" hint-placeholder-count="3">
+            <div style="display:flex;align-items:center;gap:10px;height:32px;padding:0 6px;border-radius:6px;margin-bottom:1px">
+              <span style="width:7px;height:7px;border-radius:50%;background:{{ p.k }};box-shadow:0 0 7px color-mix(in srgb,{{ p.k }} 55%,transparent)"></span>
+              <span style="flex:1;font:500 13px/1 var(--lens-font-ui);color:var(--lens-text-readable)">{{ p.n }}</span>
+              <span style="font:500 11px/1 var(--lens-font-mono);color:var(--lens-text-muted)">{{ p.c }}</span>
+            </div>
+          </sc-for>
+        </div>
+        <div style="padding:2px 14px 14px">
+          <div style="display:flex;align-items:center;justify-content:space-between;padding-bottom:9px;border-bottom:1px solid color-mix(in srgb,#4fc8e6 28%,transparent);margin-bottom:9px"><span style="font:600 11px/1 var(--lens-font-mono);letter-spacing:0.14em;text-transform:uppercase;color:#82dcef">Sessions</span><span style="display:flex;align-items:center;gap:9px;font:500 11px/1 var(--lens-font-mono);color:var(--lens-text-muted)"><span>54</span><span style="color:var(--lens-text-secondary)">Recent ▾</span></span></div>
+          <sc-for list="{{ sessions }}" as="s" hint-placeholder-count="6">
+            <div style="display:flex;flex-direction:column;gap:5px;padding:8px 8px;border-radius:8px;margin-bottom:3px;background:var(--lens-overlay-hover)">
+              <div style="display:flex;align-items:center;gap:9px">
+                <sc-if value="{{ s.run }}" hint-placeholder-val="{{ true }}"><span style="flex:none;width:7px;height:7px;border-radius:50%;background:#4fc8e6;box-shadow:0 0 7px color-mix(in srgb,#4fc8e6 85%,transparent);animation:lensPulse 2s ease-in-out infinite"></span></sc-if>
+                <sc-if value="{{ s.idle }}" hint-placeholder-val="{{ true }}"><span style="flex:none;width:7px;height:7px;border-radius:50%;border:1.5px solid #3d3d3d;box-sizing:border-box"></span></sc-if>
+                <span style="flex:1;min-width:0;font:500 13px/1.2 var(--lens-font-ui);color:var(--lens-text-readable);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{{ s.t }}</span>
+              </div>
+              <div style="display:flex;align-items:center;gap:8px;padding-left:16px">
+                <span style="font:500 10px/1 var(--lens-font-mono);letter-spacing:0.02em;padding:3px 6px;border-radius:4px;color:{{ s.k }};background:color-mix(in srgb,{{ s.k }} 14%,transparent);border:1px solid color-mix(in srgb,{{ s.k }} 34%,transparent)">{{ s.repo }}</span>
+                <span style="font:500 11px/1 var(--lens-font-mono);color:var(--lens-text-muted)">{{ s.ago }}</span>
+              </div>
+            </div>
+          </sc-for>
+        </div>
+      </div>
+    </div>
+
+    <!-- ============ 1c — SPECTRUM INDEX ============ -->
+    <div id="1c" data-screen-label="1c · Spectrum Index" style="display:flex;flex-direction:column;gap:13px;scroll-margin:40px">
+      <div style="display:flex;align-items:center;gap:10px">
+        <span style="font:700 12px/1 var(--lens-font-mono);color:#000;background:#e6b662;border-radius:6px;padding:5px 8px">1c</span>
+        <span style="font:600 15px/1 var(--lens-font-display);letter-spacing:-0.01em;color:var(--lens-text-normal)">Spectrum Index</span>
+        <span style="font:500 11px/1 var(--lens-font-mono);letter-spacing:0.05em;text-transform:uppercase;color:var(--lens-text-muted)">Dense · color-coded</span>
+      </div>
+      <div style="width:340px;display:flex;flex-direction:column;background:var(--lens-bg-secondary);border:1px solid var(--lens-border-subtle);border-radius:14px;overflow:hidden;box-shadow:var(--lens-shadow-soft)">
+        <div style="padding:15px 14px 12px;display:flex;flex-direction:column;gap:11px">
+          <div style="display:flex;align-items:center;gap:9px">
+            <span style="display:grid;place-items:center;width:22px;height:22px;color:var(--lens-text-normal)">{{ sigil }}</span>
+            <span style="font:600 14px/1 var(--lens-font-display);letter-spacing:-0.01em;color:var(--lens-text-normal)">Egregore Lens</span>
+          </div>
+          <div style="display:flex;gap:8px">
+            <button type="button" style="flex:1;display:flex;align-items:center;justify-content:center;gap:7px;height:34px;border:none;border-radius:8px;background:var(--lens-accent);color:var(--lens-text-on-accent);font:600 12.5px/1 var(--lens-font-ui);cursor:pointer"><span style="display:grid;place-items:center">{{ icPlus }}</span>New chat</button>
+            <div style="width:34px;height:34px;display:grid;place-items:center;background:var(--lens-surface-inset);border:1px solid var(--lens-border-subtle);border-radius:8px;color:var(--lens-text-muted)">{{ icSearch }}</div>
+          </div>
+        </div>
+        <div style="padding:10px 14px 11px;border-top:1px solid var(--lens-border-subtle)">
+          <div style="display:flex;align-items:center;gap:7px;margin-bottom:9px"><span style="color:var(--lens-text-secondary);font:400 10px/1 var(--lens-font-mono)">▾</span><span style="font:600 11px/1 var(--lens-font-mono);letter-spacing:0.13em;text-transform:uppercase;color:var(--lens-text-muted)">Projects</span></div>
+          <div style="display:flex;flex-wrap:wrap;gap:6px">
+            <sc-for list="{{ projects }}" as="p" hint-placeholder-count="3">
+              <span style="display:inline-flex;align-items:center;gap:6px;font:500 11px/1 var(--lens-font-mono);color:var(--lens-text-secondary);background:var(--lens-surface-raised);border:1px solid var(--lens-border-subtle);border-radius:4px;padding:5px 8px"><span style="width:8px;height:8px;border-radius:2px;background:{{ p.w }}"></span>{{ p.n }}<span style="color:var(--lens-text-muted)">{{ p.c }}</span></span>
+            </sc-for>
+          </div>
+        </div>
+        <div style="padding:0 0 4px;border-top:1px solid var(--lens-border-subtle)">
+          <div style="display:flex;align-items:center;gap:7px;padding:11px 14px 8px"><span style="color:var(--lens-text-secondary);font:400 10px/1 var(--lens-font-mono)">▾</span><span style="font:600 11px/1 var(--lens-font-mono);letter-spacing:0.13em;text-transform:uppercase;color:var(--lens-text-muted)">Sessions</span><span style="margin-left:auto;display:flex;align-items:center;gap:9px;font:500 11px/1 var(--lens-font-mono);color:var(--lens-text-muted);padding-right:14px"><span>54</span><span style="color:var(--lens-text-secondary)">Recent ▾</span></span></div>
+          <sc-for list="{{ sessions }}" as="s" hint-placeholder-count="6">
+            <div style="display:flex;align-items:center;gap:10px;height:31px;border-top:1px solid var(--lens-border-subtle);padding-right:14px">
+              <span style="flex:none;width:3px;align-self:stretch;background:{{ s.w }}"></span>
+              <span style="flex:1;min-width:0;font:500 12.5px/1 var(--lens-font-ui);color:var(--lens-text-readable);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{{ s.t }}</span>
+              <span style="flex:none;font:500 10px/1 var(--lens-font-mono);color:var(--lens-text-secondary)">{{ s.repo }}</span>
+              <span style="flex:none;width:34px;text-align:right;font:500 10.5px/1 var(--lens-font-mono);color:var(--lens-text-muted)">{{ s.ago }}</span>
+            </div>
+          </sc-for>
+        </div>
+      </div>
+    </div>
+
+    <!-- ============ 1d — GLASS SEGMENTS ============ -->
+    <div id="1d" data-screen-label="1d · Glass Segments" style="display:flex;flex-direction:column;gap:13px;scroll-margin:40px">
+      <div style="display:flex;align-items:center;gap:10px">
+        <span style="font:700 12px/1 var(--lens-font-mono);color:#000;background:#6fd6a6;border-radius:6px;padding:5px 8px">1d</span>
+        <span style="font:600 15px/1 var(--lens-font-display);letter-spacing:-0.01em;color:var(--lens-text-normal)">Glass Segments</span>
+        <span style="font:500 11px/1 var(--lens-font-mono);letter-spacing:0.05em;text-transform:uppercase;color:var(--lens-text-muted)">Cool · data-viz glass</span>
+      </div>
+      <div style="width:340px;display:flex;flex-direction:column;background:var(--lens-bg-secondary);border:1px solid var(--lens-border-subtle);border-radius:14px;overflow:hidden;box-shadow:var(--lens-shadow-soft)">
+        <div style="padding:15px 14px 13px;display:flex;flex-direction:column;gap:12px">
+          <div style="display:flex;align-items:center;gap:9px">
+            <span style="display:grid;place-items:center;width:22px;height:22px;color:var(--lens-text-normal)">{{ sigil }}</span>
+            <span style="font:600 14px/1 var(--lens-font-display);letter-spacing:-0.01em;color:var(--lens-text-normal)">Egregore Lens</span>
+          </div>
+          <button type="button" style="display:flex;align-items:center;justify-content:center;gap:8px;height:38px;border:none;border-radius:8px;background:var(--lens-accent);color:var(--lens-text-on-accent);font:600 13px/1 var(--lens-font-ui);cursor:pointer"><span style="display:grid;place-items:center">{{ icPlus }}</span>New chat</button>
+          <div style="display:flex;align-items:center;gap:8px;height:34px;padding:0 11px;background:var(--lens-surface-inset);border:1px solid var(--lens-border-subtle);border-radius:8px;color:var(--lens-text-muted)"><span style="display:grid;place-items:center">{{ icSearch }}</span><span style="font:400 13px/1 var(--lens-font-ui)">Search</span></div>
+        </div>
+        <div style="margin:0 14px 13px;padding:14px;border-radius:12px;position:relative;overflow:hidden;background:linear-gradient(158deg,color-mix(in srgb,#4fc8e6 30%,transparent),color-mix(in srgb,#4fc8e6 6%,transparent));border:1px solid color-mix(in srgb,#4fc8e6 34%,transparent);box-shadow:0 10px 34px color-mix(in srgb,#4fc8e6 20%,transparent),inset 0 1px 0 rgba(255,255,255,0.26)">
+          <div style="position:absolute;top:0;left:0;right:0;height:1px;background:linear-gradient(90deg,transparent,rgba(190,240,252,0.75),transparent)"></div>
+          <div style="display:flex;align-items:flex-end;justify-content:space-between">
+            <div>
+              <div style="font:600 11px/1 var(--lens-font-mono);letter-spacing:0.14em;text-transform:uppercase;color:#bdeefa">Running sessions</div>
+              <div style="margin-top:9px;font:700 34px/1 var(--lens-font-display);letter-spacing:-0.02em;color:#eafaff">3</div>
+              <div style="margin-top:5px;font:500 11px/1 var(--lens-font-mono);color:color-mix(in srgb,#bdeefa 80%,transparent)">live · opencode</div>
+            </div>
+            <div style="display:flex;align-items:flex-end;gap:5px;height:44px">
+              <span style="width:7px;height:26px;border-radius:2px;background:linear-gradient(#c9f2fb,#4fc8e6);box-shadow:0 0 10px color-mix(in srgb,#4fc8e6 55%,transparent)"></span>
+              <span style="width:7px;height:44px;border-radius:2px;background:linear-gradient(#c9f2fb,#4fc8e6);box-shadow:0 0 10px color-mix(in srgb,#4fc8e6 55%,transparent)"></span>
+              <span style="width:7px;height:18px;border-radius:2px;background:linear-gradient(#c9f2fb,#4fc8e6);box-shadow:0 0 10px color-mix(in srgb,#4fc8e6 55%,transparent)"></span>
+              <span style="width:7px;height:34px;border-radius:2px;background:linear-gradient(#c9f2fb,#4fc8e6);box-shadow:0 0 10px color-mix(in srgb,#4fc8e6 55%,transparent)"></span>
+            </div>
+          </div>
+        </div>
+        <div style="margin:0 14px 12px;padding:11px 12px;border-radius:10px;background:var(--lens-bg-tertiary);border:1px solid var(--lens-border-hairline)">
+          <div style="font:600 11px/1 var(--lens-font-mono);letter-spacing:0.13em;text-transform:uppercase;color:var(--lens-text-muted);margin-bottom:9px">Projects</div>
+          <sc-for list="{{ projects }}" as="p" hint-placeholder-count="3">
+            <div style="display:flex;align-items:center;gap:10px;height:30px">
+              <span style="width:8px;height:8px;border-radius:50%;background:{{ p.k }};box-shadow:0 0 7px color-mix(in srgb,{{ p.k }} 60%,transparent)"></span>
+              <span style="flex:1;font:500 12.5px/1 var(--lens-font-ui);color:var(--lens-text-readable)">{{ p.n }}</span>
+              <span style="font:500 11px/1 var(--lens-font-mono);color:var(--lens-text-muted)">{{ p.c }}</span>
+            </div>
+          </sc-for>
+        </div>
+        <div style="padding:2px 14px 14px">
+          <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px"><span style="font:600 11px/1 var(--lens-font-mono);letter-spacing:0.13em;text-transform:uppercase;color:var(--lens-text-muted)">Sessions</span><span style="display:flex;align-items:center;gap:9px;font:500 11px/1 var(--lens-font-mono);color:var(--lens-text-muted)"><span>54</span><span style="color:var(--lens-text-secondary)">Recent ▾</span></span></div>
+          <sc-for list="{{ sessions }}" as="s" hint-placeholder-count="6">
+            <div style="display:flex;align-items:center;gap:11px;height:38px;padding:0 8px;border-radius:6px">
+              <sc-if value="{{ s.run }}" hint-placeholder-val="{{ true }}"><span style="flex:none;width:7px;height:7px;border-radius:50%;background:#4fc8e6;box-shadow:0 0 7px color-mix(in srgb,#4fc8e6 85%,transparent);animation:lensPulse 2s ease-in-out infinite"></span></sc-if>
+              <sc-if value="{{ s.idle }}" hint-placeholder-val="{{ true }}"><span style="flex:none;width:7px;height:7px;border-radius:50%;border:1.5px solid #3d3d3d;box-sizing:border-box"></span></sc-if>
+              <span style="flex:1;min-width:0;font:500 13px/1.2 var(--lens-font-ui);color:var(--lens-text-readable);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{{ s.t }}</span>
+              <span style="flex:none;font:500 11px/1 var(--lens-font-mono);color:var(--lens-text-muted)">{{ s.ago }}</span>
+            </div>
+          </sc-for>
+        </div>
+      </div>
+    </div>
+
+    <!-- ============ 1e — FOCUS MONO ============ -->
+    <div id="1e" data-screen-label="1e · Focus Mono" style="display:flex;flex-direction:column;gap:13px;scroll-margin:40px">
+      <div style="display:flex;align-items:center;gap:10px">
+        <span style="font:700 12px/1 var(--lens-font-mono);color:#000;background:#8b8cf2;border-radius:6px;padding:5px 8px">1e</span>
+        <span style="font:600 15px/1 var(--lens-font-display);letter-spacing:-0.01em;color:var(--lens-text-normal)">Focus Mono</span>
+        <span style="font:500 11px/1 var(--lens-font-mono);letter-spacing:0.05em;text-transform:uppercase;color:var(--lens-text-muted)">Mono · single accent</span>
+      </div>
+      <div style="width:340px;display:flex;flex-direction:column;background:var(--lens-bg-secondary);border:1px solid var(--lens-border-subtle);border-radius:14px;overflow:hidden;box-shadow:var(--lens-shadow-soft)">
+        <div style="padding:19px 18px 15px;display:flex;flex-direction:column;gap:15px">
+          <div style="display:flex;align-items:center;gap:10px">
+            <span style="display:grid;place-items:center;width:23px;height:23px;color:var(--lens-text-normal)">{{ sigil }}</span>
+            <span style="font:600 14px/1 var(--lens-font-display);letter-spacing:-0.01em;color:var(--lens-text-normal)">Egregore Lens</span>
+          </div>
+          <button type="button" style="display:flex;align-items:center;justify-content:center;gap:8px;height:40px;border:none;border-radius:8px;background:var(--lens-accent);color:var(--lens-text-on-accent);font:600 13px/1 var(--lens-font-ui);cursor:pointer"><span style="display:grid;place-items:center">{{ icPlus }}</span>New chat</button>
+          <div style="display:flex;align-items:center;gap:8px;height:36px;padding:0 12px;background:var(--lens-surface-inset);border:1px solid var(--lens-border-subtle);border-radius:8px;color:var(--lens-text-muted)"><span style="display:grid;place-items:center">{{ icSearch }}</span><span style="font:400 13px/1 var(--lens-font-ui)">Search</span></div>
+        </div>
+        <div style="padding:16px 18px;border-top:1px solid var(--lens-border-subtle);display:flex;align-items:center;gap:11px">
+          <span style="width:7px;height:7px;border-radius:50%;background:#8b8cf2;box-shadow:0 0 8px color-mix(in srgb,#8b8cf2 90%,transparent);animation:lensPulse 2s ease-in-out infinite"></span>
+          <span style="flex:1;font:500 13px/1 var(--lens-font-ui);color:var(--lens-text-readable)">Running sessions</span>
+          <span style="font:600 13px/1 var(--lens-font-mono);color:var(--lens-text-normal)">3</span>
+        </div>
+        <div style="padding:16px 18px;border-top:1px solid var(--lens-border-subtle)">
+          <div style="font:600 11px/1 var(--lens-font-mono);letter-spacing:0.13em;text-transform:uppercase;color:var(--lens-text-muted);margin-bottom:10px">Pinned</div>
+          <p style="margin:0;font:400 12.5px/1.5 var(--lens-font-ui);color:var(--lens-text-muted)">Nothing pinned. Hover a session to pin it.</p>
+        </div>
+        <div style="padding:16px 18px 8px;border-top:1px solid var(--lens-border-subtle)">
+          <div style="font:600 11px/1 var(--lens-font-mono);letter-spacing:0.13em;text-transform:uppercase;color:var(--lens-text-muted);margin-bottom:11px">Projects</div>
+          <sc-for list="{{ projects }}" as="p" hint-placeholder-count="3">
+            <div style="display:flex;align-items:baseline;gap:0;height:33px">
+              <span style="flex:1;font:500 13.5px/1 var(--lens-font-ui);color:var(--lens-text-readable)">{{ p.n }}</span>
+              <span style="font:500 11px/1 var(--lens-font-mono);color:var(--lens-text-muted)">{{ p.c }}</span>
+            </div>
+          </sc-for>
+        </div>
+        <div style="padding:14px 18px 16px;border-top:1px solid var(--lens-border-subtle)">
+          <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:11px"><span style="font:600 11px/1 var(--lens-font-mono);letter-spacing:0.13em;text-transform:uppercase;color:var(--lens-text-muted)">Sessions</span><span style="display:flex;align-items:center;gap:9px;font:500 11px/1 var(--lens-font-mono);color:var(--lens-text-muted)"><span>54</span><span style="color:var(--lens-text-secondary)">Recent ▾</span></span></div>
+          <sc-for list="{{ sessions }}" as="s" hint-placeholder-count="6">
+            <div style="display:flex;align-items:center;gap:11px;height:44px">
+              <sc-if value="{{ s.run }}" hint-placeholder-val="{{ true }}"><span style="flex:none;width:6px;height:6px;border-radius:50%;background:#8b8cf2;box-shadow:0 0 7px color-mix(in srgb,#8b8cf2 80%,transparent);animation:lensPulse 2s ease-in-out infinite"></span></sc-if>
+              <sc-if value="{{ s.idle }}" hint-placeholder-val="{{ true }}"><span style="flex:none;width:6px;height:6px"></span></sc-if>
+              <span style="flex:1;min-width:0;font:500 13.5px/1.25 var(--lens-font-ui);color:var(--lens-text-readable);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{{ s.t }}</span>
+              <sc-if value="{{ s.run }}" hint-placeholder-val="{{ true }}"><span style="flex:none;font:500 9.5px/1 var(--lens-font-mono);letter-spacing:0.08em;text-transform:uppercase;color:#a9aaf6">running</span></sc-if>
+              <span style="flex:none;font:500 11px/1 var(--lens-font-mono);color:var(--lens-text-muted)">{{ s.ago }}</span>
+            </div>
+          </sc-for>
+        </div>
+      </div>
+    </div>
+
+  </div>
+</section>
+</x-dc>
+<script type="text/x-dc" data-dc-script>
+class Component extends DCLogic {
+  renderVals(){
+    const h = React.createElement;
+    const svg = (kids,s,sw)=>h('svg',{width:s||16,height:s||16,viewBox:'0 0 24 24',fill:'none',stroke:'currentColor',strokeWidth:sw||1.8,strokeLinecap:'round',strokeLinejoin:'round'}, kids.map((k,i)=>React.cloneElement(k,{key:i})));
+    const P=(d)=>h('path',{d});
+    const icPlus   = svg([P('M12 5v14'),P('M5 12h14')],15,2);
+    const icSearch = svg([h('circle',{cx:11,cy:11,r:7}),P('M20 20l-3.4-3.4')],14,1.8);
+    const icAdd    = svg([h('rect',{x:4,y:4,width:16,height:16,rx:3}),P('M12 9v6'),P('M9 12h6')],15,1.5);
+    const sigil    = svg([P('M12 2.5l8 4.6v9.8L12 21.5 4 16.9V7.1z'),P('M12 2.5v19'),P('M4 7.1l8 4.7 8-4.7')],20,1.3);
+
+    const projects=[
+      {n:'egregore',    c:9, w:'#c792ea', k:'#8b8cf2', bg:'var(--lens-overlay-active)', spine:'#c792ea'},
+      {n:'open-design', c:4, w:'#7ed492', k:'#6fd6a6', bg:'transparent', spine:'transparent'},
+      {n:'test',        c:0, w:'#e6b662', k:'#4fc8e6', bg:'transparent', spine:'transparent'},
+    ];
+    const raw=[
+      {t:'Extract brand helpers', repo:'opencode',    ago:'6d',   run:true,  w:'#c792ea', k:'#8b8cf2'},
+      {t:'Rewire server.ts',      repo:'opencode',    ago:'6d',   run:true,  w:'#7ed492', k:'#6fd6a6'},
+      {t:'Rerun the suites',      repo:'opencode',    ago:'6d',   run:true,  w:'#e6b662', k:'#4fc8e6'},
+      {t:'Prefetch brand index',  repo:'open-design', ago:'6/30', run:false, w:'#6cb0ff', k:'#64a8ff'},
+      {t:'Projection tokens',     repo:'open-design', ago:'6/30', run:false, w:'#c792ea', k:'#8b8cf2'},
+      {t:'Context budget pass',   repo:'code-edit',   ago:'6/29', run:false, w:'#7ed492', k:'#6fd6a6'},
+    ];
+    const sessions = raw.map(s=>({...s, idle:!s.run}));
+
+    if(!this._open) this._open = { egregore:true, 'open-design':false, test:false };
+    const pdata=[
+      {n:'egregore', c:9, k:'#8b8cf2', sess:[
+        {t:'Extract brand helpers',ago:'6d',run:true},
+        {t:'Rewire server.ts',ago:'6d',run:true},
+        {t:'Rerun the suites',ago:'6d',run:true},
+        {t:'Projection tokens',ago:'4d',run:false},
+      ]},
+      {n:'open-design', c:4, k:'#6fd6a6', sess:[
+        {t:'Prefetch brand index',ago:'6/30',run:false},
+        {t:'Token map sweep',ago:'6/30',run:false},
+        {t:'Lockup on-white',ago:'6/29',run:false},
+        {t:'Wordmark export',ago:'6/28',run:false},
+      ]},
+      {n:'test', c:0, k:'#4fc8e6', sess:[]},
+    ];
+    const toggle=(name)=>{ this._open[name]=!this._open[name]; this.forceUpdate(); };
+    const projectRows=pdata.map(p=>{ const open=!!this._open[p.n]; return {...p, open, chev: open?'▾':'▸', toggle:()=>toggle(p.n), sessMap:p.sess.map(x=>({...x, idle:!x.run})), empty:p.sess.length===0}; });
+
+    return { icPlus, icSearch, icAdd, sigil, projects, sessions, projectRows };
+  }
+}
+</script>
+</body>
+</html>

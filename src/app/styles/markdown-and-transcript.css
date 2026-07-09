@@ -39,8 +39,21 @@
     font-size: 1.5rem;
   }
 
+  /* Wire: h2 carries a slim accent bar — the lane hue marking structure. */
   .markdown-body h2 {
+    align-items: center;
+    display: flex;
     font-size: 1.25rem;
+    gap: 0.6rem;
+  }
+
+  .markdown-body h2::before {
+    background: var(--lens-md-accent);
+    border-radius: 2px; /* lens-style-allow: wire-spec accent bar cap */
+    content: "";
+    flex: 0 0 auto;
+    height: 1em;
+    width: 3px;
   }
 
   .markdown-body h3 {
@@ -59,7 +72,9 @@
     padding-left: 1.35rem;
   }
 
-  /* Streamdown ships list-none (Tailwind reset); restore real markers. */
+  /* Streamdown ships list-none (Tailwind reset); restore real markers.
+     Wire (dcMarkdownSpec): markers are accent-bearing marks — ▪ bullets and
+     mono ordinal numbers take the lane hue, body copy stays monochrome. */
   .markdown-body ul {
     list-style: disc outside;
   }
@@ -73,22 +88,33 @@
     padding-left: 0.1rem;
   }
 
-  .markdown-body li::marker {
-    color: var(--lens-text-muted);
+  .markdown-body ul > li::marker {
+    content: "▪  ";
+    color: var(--lens-md-accent);
+    font-weight: 700;
+  }
+
+  .markdown-body ol > li::marker {
+    color: var(--lens-md-accent);
+    font-family: var(--lens-font-code);
+    font-size: 0.875em;
+    font-weight: 600;
   }
 
   .markdown-body li > p {
     margin: 0.2rem 0;
   }
 
+  /* Wire: inline code takes the lane's code ink (--lens-md-code) on a
+     raised chip — 500 weight, not bold. */
   .markdown-body code:not(pre code) {
     border-radius: var(--lens-radius-sm);
     background: color-mix(in srgb, var(--lens-bg-tertiary) 86%, var(--lens-chrome-bg));
     border: 1px solid color-mix(in srgb, var(--lens-border-subtle) 88%, transparent);
-    color: var(--lens-text-primary);
+    color: var(--lens-md-code);
     font-family: var(--lens-font-code);
     font-size: var(--lens-font-code-size);
-    font-weight: 650;
+    font-weight: 500;
     padding: 0.08rem 0.38rem;
     white-space: break-spaces;
   }
@@ -107,7 +133,8 @@
   .markdown-body pre code {
     background: transparent;
     border: 0;
-    color: inherit;
+    /* Wire token map: plain code text has its own role ink. */
+    color: var(--lens-syntax-plain);
     display: block;
     font-family: var(--lens-font-code);
     font-size: var(--lens-font-code-size);
@@ -155,22 +182,62 @@
     padding: 0.8rem 1rem;
   }
 
+  /* Wire: blockquote is a 3px accent bar on the left, secondary ink — not
+     a boxed card. */
   .markdown-body blockquote {
-    border: var(--lens-border-width) solid var(--lens-border-subtle);
-    border-radius: var(--lens-radius-md);
-    color: var(--lens-text-muted);
+    border: 0;
+    border-left: 3px solid var(--lens-md-accent);
+    border-radius: 0;
+    color: var(--lens-text-secondary);
     margin: 0.85rem 0;
-    padding: var(--lens-space-2) var(--lens-space-3);
+    padding: 0.25rem 0 0.25rem 1rem;
   }
 
+  /* Wire: tables — mono uppercase headers over an accent-tinted rule,
+     subtle row hairlines, no outer chrome. */
+  .markdown-body table {
+    border-collapse: collapse;
+    margin: 0.85rem 0;
+    width: 100%;
+  }
+
+  .markdown-body th {
+    border-bottom: 1px solid var(--lens-md-accent-line);
+    color: var(--lens-text-muted);
+    font-family: var(--lens-font-code);
+    font-size: 0.7333em; /* wire: 11px at the 15px body */
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    padding: 0.5rem 0.75rem;
+    text-align: left;
+    text-transform: uppercase;
+  }
+
+  .markdown-body td {
+    border-bottom: 1px solid var(--lens-border-subtle);
+    padding: 0.5rem 0.75rem;
+  }
+
+  .markdown-body tbody tr:last-child td {
+    border-bottom: 0;
+  }
+
+  .markdown-body hr {
+    border: 0;
+    border-top: 1px solid var(--lens-border-subtle);
+    margin: 1.25rem 0;
+  }
+
+  /* Wire: links take the lane's link ink with a 45%-mix underline seam,
+     not the monochrome treatment. */
   .markdown-body a,
   .markdown-body [data-streamdown="link"] {
     border-radius: calc(var(--lens-radius-sm) - 2px);
-    color: color-mix(in srgb, var(--lens-text-primary) 82%, transparent);
+    color: var(--lens-md-link);
     text-decoration-line: underline;
     text-decoration-color: color-mix(
       in srgb,
-      var(--lens-text-primary) 24%,
+      var(--lens-md-link) 45%,
       transparent
     );
     text-decoration-thickness: var(--lens-border-width);
@@ -197,13 +264,9 @@
 
   .markdown-body a:hover,
   .markdown-body [data-streamdown="link"]:hover {
-    background: color-mix(in srgb, var(--lens-text-primary) 4%, transparent);
-    color: var(--lens-text-primary);
-    text-decoration-color: color-mix(
-      in srgb,
-      var(--lens-text-primary) 62%,
-      transparent
-    );
+    background: color-mix(in srgb, var(--lens-md-link) 8%, transparent);
+    color: var(--lens-md-link);
+    text-decoration-color: var(--lens-md-link);
   }
 
   .markdown-body a:focus-visible,

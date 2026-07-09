@@ -64,11 +64,20 @@
   --lens-tool-search: #bd93f9;
   --lens-tool-web: #ff79c6;
   --lens-tool-notes: #f1fa8c;
+  /* Canonical Dracula syntax set (full wire 12-role map). */
+  --lens-syntax-keyword: #ff79c6;
   --lens-syntax-function: #50fa7b;
   --lens-syntax-type: #8be9fd;
   --lens-syntax-string: #f1fa8c;
   --lens-syntax-number: #bd93f9;
+  --lens-syntax-const: #bd93f9;
+  --lens-syntax-property: #66d9ef;
+  --lens-syntax-comment: #6272a4;
+  --lens-syntax-punct: #f8f8f2;
+  --lens-syntax-plain: #f8f8f2;
   --lens-syntax-escape: #ff79c6;
+  --lens-md-link: #8be9fd;
+  --lens-md-code: #f1fa8c;
 
   --lens-cat-doc: #ffb86c;
   --lens-cat-screenshot: #8be9fd;

@@ -66,11 +66,20 @@
   --lens-tool-search: #c678dd;
   --lens-tool-web: #56b6c2;
   --lens-tool-notes: #d19a66;
+  /* Canonical One Dark syntax set (full wire 12-role map). */
+  --lens-syntax-keyword: #c678dd;
   --lens-syntax-function: #61afef;
   --lens-syntax-type: #e5c07b;
   --lens-syntax-string: #98c379;
   --lens-syntax-number: #d19a66;
+  --lens-syntax-const: #d19a66;
+  --lens-syntax-property: #e06c75;
+  --lens-syntax-comment: #5c6370;
+  --lens-syntax-punct: #abb2bf;
+  --lens-syntax-plain: #abb2bf;
   --lens-syntax-escape: #56b6c2;
+  --lens-md-link: #61afef;
+  --lens-md-code: #e5c07b;
 
   --lens-cat-doc: #e5c07b;
   --lens-cat-screenshot: #61afef;

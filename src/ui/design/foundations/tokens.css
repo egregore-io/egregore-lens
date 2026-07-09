@@ -117,11 +117,31 @@
     --lens-project-purple: #a855f7;
     --lens-project-pink: #ec4899;
     --lens-font-weight-regular: 400;
-    --lens-syntax-function: var(--lens-accent-hover);
-    --lens-syntax-type: var(--lens-good);
-    --lens-syntax-string: #9ad7ff;
-    --lens-syntax-number: #f9c97a;
+    /* Syntax roles — the wire's 12-token map (dcCode "Token map", Prism
+       finalist as the base look: warm spectrum composed on pure black).
+       Themes swap the set wholesale (Dracula/One Dark/Nocturne). */
+    --lens-syntax-keyword: #c792ea;
+    --lens-syntax-function: #e6b662;
+    --lens-syntax-type: #e6b662;
+    --lens-syntax-string: #7ed492;
+    --lens-syntax-number: #6cb0ff;
+    --lens-syntax-const: #e59866;
+    --lens-syntax-property: #4cc6dc;
+    --lens-syntax-comment: #6b6b6b;
+    --lens-syntax-punct: #9a9a9a;
+    --lens-syntax-tag: var(--lens-syntax-keyword);
+    --lens-syntax-attr: var(--lens-syntax-function);
+    --lens-syntax-plain: #dcdcdc;
     --lens-syntax-escape: #ff9f9f;
+    /* Markdown lane (dcMarkdownSpec): body stays monochrome; only
+       accent-bearing marks (heading bars, list markers, quote bars, task
+       checks, note callouts, table rules) take the lane hue. Links and
+       inline code get their own inks. */
+    --lens-md-accent: var(--lens-accent);
+    --lens-md-accent-bg: color-mix(in srgb, var(--lens-md-accent) 13%, transparent);
+    --lens-md-accent-line: color-mix(in srgb, var(--lens-md-accent) 40%, transparent);
+    --lens-md-link: #4cc6dc;
+    --lens-md-code: #e6b662;
     --lens-file-tree-indent: 16px;
     --lens-scrollbar-thumb: rgb(72 72 72 / 0.62);
     --lens-scrollbar-thumb-border: rgb(14 14 14 / 0.7);
@@ -184,9 +204,19 @@
     /* Syntax colors are hue-matched to the dark set but darkened for
        light-surface contrast — the dark values are pastel and unreadable
        on paper. */
-    --lens-syntax-string: #0e639c;
-    --lens-syntax-number: #9a6700;
+    --lens-syntax-keyword: #8250df;
+    --lens-syntax-function: #9a6700;
+    --lens-syntax-type: #9a6700;
+    --lens-syntax-string: #1a7f37;
+    --lens-syntax-number: #0e639c;
+    --lens-syntax-const: #b35900;
+    --lens-syntax-property: #0e7490;
+    --lens-syntax-comment: #6e7781;
+    --lens-syntax-punct: #57606a;
+    --lens-syntax-plain: #1f2328;
     --lens-syntax-escape: #b3382c;
+    --lens-md-link: #0e7490;
+    --lens-md-code: #9a6700;
     --lens-scrollbar-thumb: rgb(140 140 140 / 0.62);
     --lens-scrollbar-thumb-border: rgb(220 220 218 / 0.7);
     --lens-scrollbar-thumb-hover: rgb(112 112 112 / 0.84);

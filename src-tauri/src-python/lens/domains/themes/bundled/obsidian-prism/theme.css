@@ -15,11 +15,20 @@
   /* Idle session-dot ring rides the lane color (Earl: per-theme dots). */
   --lens-rail-dot: color-mix(in srgb, #c792ea 55%, transparent);
 
-  --lens-syntax-function: #c792ea;
-  --lens-syntax-type: #4cc6dc;
+  /* Prism finalist palette — the wire's warm-spectrum 12-role map. */
+  --lens-syntax-keyword: #c792ea;
+  --lens-syntax-function: #e6b662;
+  --lens-syntax-type: #e6b662;
   --lens-syntax-string: #7ed492;
-  --lens-syntax-number: #e6b662;
+  --lens-syntax-number: #6cb0ff;
+  --lens-syntax-const: #e59866;
+  --lens-syntax-property: #4cc6dc;
+  --lens-syntax-comment: #6b6b6b;
+  --lens-syntax-punct: #9a9a9a;
+  --lens-syntax-plain: #dcdcdc;
   --lens-syntax-escape: #e589b8;
+  --lens-md-link: #4cc6dc;
+  --lens-md-code: #e6b662;
 
   /* Kit categorical lanes (artifact kinds) — theme-scoped extras for
      surfaces that adopt them. */

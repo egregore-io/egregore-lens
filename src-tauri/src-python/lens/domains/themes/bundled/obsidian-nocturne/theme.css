@@ -14,11 +14,20 @@
   /* Idle session-dot ring rides the lane color (Earl: per-theme dots). */
   --lens-rail-dot: color-mix(in srgb, #82a6e8 55%, transparent);
 
-  --lens-syntax-function: #82a6e8;
-  --lens-syntax-type: #4fc8e6;
+  /* Nocturne finalist palette — the wire's cool-spectrum 12-role map. */
+  --lens-syntax-keyword: #8b8cf2;
+  --lens-syntax-function: #4fc8e6;
+  --lens-syntax-type: #4fd2be;
   --lens-syntax-string: #6fd6a6;
-  --lens-syntax-number: #4fd2be;
+  --lens-syntax-number: #64a8ff;
+  --lens-syntax-const: #b3a4f5;
+  --lens-syntax-property: #63d3d8;
+  --lens-syntax-comment: #59637a;
+  --lens-syntax-punct: #7a8698;
+  --lens-syntax-plain: #ccd6e4;
   --lens-syntax-escape: #b3a4f5;
+  --lens-md-link: #8fbcd4;
+  --lens-md-code: #8fbcd4;
 
   --lens-cat-doc: #4fd2be;
   --lens-cat-screenshot: #64a8ff;

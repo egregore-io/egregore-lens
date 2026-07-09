@@ -367,7 +367,7 @@ export function normalizeAppearanceSettings(input: unknown): AppearanceSettings 
       DEFAULT_APPEARANCE.translucentSidebar,
     ),
     contrast: readNumber(candidate.contrast, DEFAULT_APPEARANCE.contrast, 0, 100),
-    uiFontSize: readNumber(candidate.uiFontSize, DEFAULT_APPEARANCE.uiFontSize, 10, 32),
+    uiFontSize: readNumber(candidate.uiFontSize, DEFAULT_APPEARANCE.uiFontSize, 14, 24),
     codeFontSize: readNumber(candidate.codeFontSize, DEFAULT_APPEARANCE.codeFontSize, 6, 96),
     chatWidth: readNumber(
       candidate.chatWidth,

@@ -4,7 +4,9 @@
      rem-authored token and box follows. px stays for borders/hairlines
      and for values driven by their own knob (code font size). */
   :root {
-    font-size: calc(var(--lens-font-ui-size) * 16 / 17);
+    /* Safety clamp: the knob is bounded 14-24 (~0.82x-1.4x zoom); the css
+       clamp guards against wild values from hand-edited records/themes. */
+    font-size: clamp(13.2px, calc(var(--lens-font-ui-size) * 16 / 17), 22.6px);
   }
 
   /* Defaults MUST equal what the appearance defaults ship (appearance.ts

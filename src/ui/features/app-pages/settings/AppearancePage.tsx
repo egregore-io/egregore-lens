@@ -271,8 +271,8 @@ export function AppearancePage() {
               <FontSizeRow
                 label="UI font size"
                 value={appearance.uiFontSize}
-                min={10}
-                max={32}
+                min={14}
+                max={24}
                 suffix="px"
                 onChange={(uiFontSize) => updateAppearance({ uiFontSize })}
               />

@@ -1568,11 +1568,78 @@
     color: var(--lens-accent);
   }
 
-  /* settings-final: identity preset cards — the bundled theme lineup. */
+  /* More-presets modal: bundled extras + community presets.json + user CSS
+     themes as preset cards. */
+  .lens-settings-preset-modal {
+    width: min(720px, 92vw); /* lens-style-allow: settings-final metrics */
+  }
+
+  .lens-settings-preset-modal-titlebar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: var(--lens-space-3) var(--lens-space-4);
+    border-bottom: 1px solid var(--lens-border-subtle);
+    font-size: var(--lens-text-sm);
+    font-weight: 600;
+    color: var(--lens-text-primary);
+  }
+
+  .lens-settings-preset-modal-body {
+    padding: var(--lens-space-4);
+    max-height: 60vh; /* lens-style-allow: settings-final metrics */
+    overflow-y: auto;
+  }
+
+  .lens-settings-preset-modal-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); /* lens-style-allow: settings-final metrics */
+    gap: 12px; /* lens-style-allow: settings-final metrics */
+  }
+
+  .lens-settings-preset-modal-empty {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--lens-space-3);
+    color: var(--lens-text-muted);
+    font-size: var(--lens-text-sm);
+  }
+
+  /* settings-final: bundled theme cards — ONE line (Earl: squeeze them in
+     line); each card shares the row equally and truncates before wrapping. */
   .lens-settings-identity-grid {
     display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 1fr);
     gap: 12px; /* lens-style-allow: settings-final metrics */
+  }
+
+  .lens-settings-identity-advanced {
+    display: flex;
+    flex-direction: column;
+    gap: var(--lens-space-2);
+  }
+
+  .lens-settings-identity-advanced-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--lens-space-2);
+    align-self: flex-start;
+    border: none;
+    background: transparent;
+    padding: 2px 0; /* lens-style-allow: settings-final metrics */
+    cursor: pointer;
+    font: 500 11.5px/1 var(--lens-font-ui); /* lens-style-allow: settings-final metrics */
+    color: var(--lens-text-muted);
+  }
+
+  .lens-settings-identity-advanced-toggle:hover {
+    color: var(--lens-text-primary);
+  }
+
+  .lens-settings-identity-advanced-toggle > span {
+    font-size: 9px; /* lens-style-allow: settings-final metrics */
   }
 
   .lens-settings-identity-card {

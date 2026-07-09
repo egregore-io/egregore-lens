@@ -18,11 +18,13 @@ export interface AppearanceSettings {
   chatWidth: number;
 }
 
-export interface AppearancePreset {
-  id: string;
-  name: string;
-  settings: Pick<
+/** The knob subset a theme/preset JSON entry may carry (bundledThemes.json
+ * and <config>/themes/presets.json). Entries are DELTAS: only the knobs an
+ * entry names get applied. */
+export type AppearanceKnobs = Partial<
+  Pick<
     AppearanceSettings,
+    | "themeMode"
     | "accent"
     | "background"
     | "foreground"
@@ -34,8 +36,8 @@ export interface AppearancePreset {
     | "chatFontSize"
     | "codeFontSize"
     | "chatWidth"
-  >;
-}
+  >
+>;
 
 type AppearancePalette = {
   bgPrimary: string;
@@ -150,29 +152,49 @@ export const LIGHT_APPEARANCE: AppearanceSettings = {
   contrast: 48,
 };
 
-export const APPEARANCE_PRESETS: AppearancePreset[] = [
-  {
-    id: DEFAULT_DARK_THEME.id,
-    name: DEFAULT_DARK_THEME.name,
-    settings: pickPreset(DEFAULT_APPEARANCE),
-  },
-  {
-    id: "ember",
-    name: "Ember",
-    settings: {
-      ...pickPreset(DEFAULT_APPEARANCE),
-      accent: "#d97706",
-      background: "#15140f",
-      foreground: "#faf9f6",
-      contrast: 56,
-    },
-  },
-  {
-    id: "paper",
-    name: "Paper",
-    settings: pickPreset(LIGHT_APPEARANCE),
-  },
-];
+const PRESET_STRING_KNOBS = [
+  "accent",
+  "background",
+  "foreground",
+  "uiFont",
+  "codeFont",
+] as const;
+
+const PRESET_NUMBER_KNOBS = [
+  "contrast",
+  "uiFontSize",
+  "chatFontSize",
+  "codeFontSize",
+  "chatWidth",
+] as const;
+
+/**
+ * Validate the `settings` object of a JSON theme/preset entry into a typed
+ * knob delta. Unknown keys and mistyped values drop silently — community
+ * presets.json must never be able to poison the appearance record.
+ */
+export function normalizePresetKnobs(
+  input: Record<string, unknown> | null | undefined,
+): AppearanceKnobs {
+  if (!input) return {};
+  const knobs: AppearanceKnobs = {};
+  for (const key of PRESET_STRING_KNOBS) {
+    const value = input[key];
+    if (typeof value === "string" && value) knobs[key] = value;
+  }
+  for (const key of PRESET_NUMBER_KNOBS) {
+    const value = input[key];
+    if (typeof value === "number" && Number.isFinite(value)) knobs[key] = value;
+  }
+  if (typeof input.translucentSidebar === "boolean") {
+    knobs.translucentSidebar = input.translucentSidebar;
+  }
+  const mode = input.themeMode;
+  if (mode === "light" || mode === "dark" || mode === "system") {
+    knobs.themeMode = mode;
+  }
+  return knobs;
+}
 
 // Persistence lives in the unified theming record (themingStore.ts) — this
 // module is pure compile/apply.
@@ -399,22 +421,6 @@ function resolveThemeSettings(settings: AppearanceSettings): AppearanceSettings 
     };
   }
   return { ...settings, themeMode: "dark" };
-}
-
-function pickPreset(settings: AppearanceSettings): AppearancePreset["settings"] {
-  return {
-    accent: settings.accent,
-    background: settings.background,
-    foreground: settings.foreground,
-    uiFont: settings.uiFont,
-    codeFont: settings.codeFont,
-    translucentSidebar: settings.translucentSidebar,
-    contrast: settings.contrast,
-    uiFontSize: settings.uiFontSize,
-    chatFontSize: settings.chatFontSize,
-    codeFontSize: settings.codeFontSize,
-    chatWidth: settings.chatWidth,
-  };
 }
 
 /**

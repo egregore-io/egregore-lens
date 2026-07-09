@@ -134,8 +134,11 @@
     background: transparent;
   }
 
+  /* settings-final: the wire's content pane FILLS the surface (padding
+     20/26/40, no column clamp) — the old 46rem clamp left the card grid
+     stranded on the left of wide windows. */
   .lens-settings-content {
-    max-width: 46rem;
+    padding: 20px 26px 40px; /* lens-style-allow: settings-final metrics */
   }
 
   .lens-settings-back,

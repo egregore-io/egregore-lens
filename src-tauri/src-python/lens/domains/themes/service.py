@@ -28,6 +28,7 @@ from lens.schemas.themes import (
     ThemeListArgs,
     ThemeListResult,
     ThemeMeta,
+    ThemePresetMeta,
     ThemesFolderResult,
 )
 
@@ -79,6 +80,34 @@ def _read_css(path: Path) -> str:
     return data.decode("utf-8", errors="replace")
 
 
+def _read_user_presets(path: Path) -> list[ThemePresetMeta]:
+    """Community presets from ``<config>/themes/presets.json`` — the picker's
+    source. Accepts ``{"presets": [...]}``, ``{"themes": [...]}`` or a bare
+    list; bad entries are skipped loudly, never fatal (a hand-edited file must
+    not take the whole discover call down)."""
+    if not path.is_file():
+        return []
+    try:
+        raw = json.loads(path.read_text())
+    except Exception:
+        logger.warning("[themes] unparseable presets.json: %s", path)
+        return []
+    if isinstance(raw, dict):
+        entries = raw.get("presets") or raw.get("themes") or []
+    else:
+        entries = raw
+    if not isinstance(entries, list):
+        logger.warning("[themes] presets.json is not a list: %s", path)
+        return []
+    presets: list[ThemePresetMeta] = []
+    for entry in entries:
+        try:
+            presets.append(ThemePresetMeta.model_validate(entry))
+        except Exception:
+            logger.warning("[themes] bad preset entry skipped in %s: %r", path, entry)
+    return presets
+
+
 class ThemesService(CommandService):
     name = "themes"
 
@@ -114,7 +143,13 @@ class ThemesService(CommandService):
             for entry in sorted(snippets_dir.iterdir())
             if entry.is_file() and entry.suffix == ".css"
         ]
-        return ThemeListResult(themes=themes, snippets=snippets, root=str(_config_root()))
+        presets = _read_user_presets(themes_dir / "presets.json")
+        return ThemeListResult(
+            themes=themes,
+            snippets=snippets,
+            root=str(_config_root()),
+            presets=presets,
+        )
 
     @register_command
     async def read_css(self, body: ThemeAssetArgs, app_handle: "AppHandle") -> ThemeCssResult:

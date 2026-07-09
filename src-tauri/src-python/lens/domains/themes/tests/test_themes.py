@@ -49,3 +49,35 @@ def test_read_css_falls_back_to_bundled(tmp_path, monkeypatch):
     css = _run(svc.read_css(body=ThemeAssetArgs(asset_id="obsidian-nocturne"), app_handle=object()))
     assert "--lens-accent: #82a6e8" in css.css
     assert "!important" not in css.css
+
+
+def test_discover_reads_community_presets_and_skips_bad_entries(tmp_path, monkeypatch):
+    """<config>/themes/presets.json feeds the settings picker; a broken entry
+    is skipped, not fatal (hand-edited community files)."""
+    monkeypatch.setenv("LENS_CONFIG_DIR", str(tmp_path))
+    themes_dir = tmp_path / "themes"
+    themes_dir.mkdir(parents=True)
+    (themes_dir / "presets.json").write_text(json.dumps({
+        "presets": [
+            {
+                "kind": "appearance",
+                "id": "solar",
+                "name": "Solar",
+                "desc": "Community preset",
+                "swatches": ["#fdf6e3", "#b58900", "#073642"],
+                "settings": {"accent": "#b58900", "contrast": 52},
+            },
+            {"kind": "nonsense", "id": "broken"},
+        ]
+    }))
+    svc = ThemesService()
+    res = _run(svc.discover(body=None, app_handle=object()))
+    assert [p.id for p in res.presets] == ["solar"]
+    assert res.presets[0].settings == {"accent": "#b58900", "contrast": 52}
+
+
+def test_discover_without_presets_file_returns_empty_list(tmp_path, monkeypatch):
+    monkeypatch.setenv("LENS_CONFIG_DIR", str(tmp_path))
+    svc = ThemesService()
+    res = _run(svc.discover(body=None, app_handle=object()))
+    assert res.presets == []

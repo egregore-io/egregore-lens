@@ -1,25 +1,25 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { ChevronDown, Copy, Laptop, Moon, RotateCcw, Sun, Upload } from "lucide-react";
 import {
-  APPEARANCE_PRESETS,
   DEFAULT_APPEARANCE,
   exportAppearanceSettings,
   normalizeAppearanceSettings,
+  normalizePresetKnobs,
   resolvedColorKnobs,
-  type AppearancePreset,
+  type AppearanceKnobs,
   type AppearanceSettings,
   type ThemeMode,
 } from "@/lib/appearance";
+import type { ThemePresetMeta } from "@/runtime/implementations/tauriDomains";
+import bundledThemes from "./bundledThemes.json";
 import { Button, Input, Select } from "@/ui/design/primitives";
-import { PromptDialog } from "@/ui/design/patterns";
+import { ModalDialog, PromptDialog } from "@/ui/design/patterns";
 import { useSettings, useThemeLoader } from "@/stores/workbench/appChrome";
 import { fireUserAction } from "@/stores/userActions";
 import {
   FontSizeRow,
   IconAction,
-  SelectRow,
   SettingRow,
-  SettingsGroup,
   SliderRow,
   ToggleRow,
 } from "./controls";
@@ -87,7 +87,6 @@ export function AppearancePage() {
   }, []);
   const [copied, setCopied] = useState(false);
   const [previewTab, setPreviewTab] = useState<PreviewTab>("components");
-  const activePreset = useMemo(() => findPreset(appearance), [appearance]);
   // Color rows display MODE-RESOLVED values (paper defaults in light) —
   // edits still write the raw knob, which then counts as explicitly touched.
   const colorKnobs = useMemo(() => resolvedColorKnobs(appearance), [appearance]);
@@ -100,16 +99,6 @@ export function AppearancePage() {
     // which destroyed user customizations on every switch and kept light
     // mode un-themable (it existed only as JS-written values).
     updateAppearance({ themeMode });
-  };
-
-  const applyPreset = (presetId: string) => {
-    const preset = APPEARANCE_PRESETS.find((item) => item.id === presetId);
-    if (!preset) return;
-    // Presets are starter DELTA-SETS on the spine: paper carries the light
-    // defaults so it compiles to zero deltas in light mode; ember compiles
-    // to its palette deltas. Applying one overwrites exactly the knobs it
-    // names, through the same updateAppearance path as every dropdown.
-    updateAppearance(preset.settings);
   };
 
   const copyTheme = () => {
@@ -172,7 +161,11 @@ export function AppearancePage() {
             tab={previewTab}
             onTab={setPreviewTab}
           />
-          <IdentityPresets loader={loader} />
+          <ThemesCard
+            loader={loader}
+            appearance={appearance}
+            onApplyKnobs={updateAppearance}
+          />
 
           <SettingsCard label="Theme">
             <ThemeChooser value={appearance.themeMode} onChange={setThemeMode} />
@@ -280,11 +273,6 @@ export function AppearancePage() {
                 >
                   {copied ? "Copied" : "Copy theme"}
                 </IconAction>
-                <PresetSelect
-                  activePreset={activePreset}
-                  presets={APPEARANCE_PRESETS}
-                  onChange={applyPreset}
-                />
               </div>
             }
           >
@@ -309,8 +297,6 @@ export function AppearancePage() {
           </SettingsCard>
 
         </div>
-
-        <CommunityThemesSection loader={loader} />
 
         <div className="lens-settings-page-footer">
           <Button
@@ -628,37 +614,6 @@ function PreviewPane({
   );
 }
 
-function PresetSelect({
-  activePreset,
-  presets,
-  onChange,
-}: {
-  activePreset: AppearancePreset | null;
-  presets: AppearancePreset[];
-  onChange: (presetId: string) => void;
-}) {
-  return (
-    <label className="lens-settings-preset-select-wrapper">
-      <span className="lens-settings-preset-label">Aa</span>
-      <Select
-        value={activePreset?.id ?? ""}
-        onChange={(event) => onChange(event.target.value)}
-        title="Theme preset"
-        className="lens-settings-select-padded"
-      >
-        <option value="" disabled>
-          Custom
-        </option>
-        {presets.map((preset) => (
-          <option key={preset.id} value={preset.id}>
-            {preset.name}
-          </option>
-        ))}
-      </Select>
-      <ChevronDown className="lens-settings-select-caret" />
-    </label>
-  );
-}
 
 function ColorRow({
   label,
@@ -756,84 +711,284 @@ function FontFamilyRow({
   );
 }
 
-const IDENTITY_PRESETS = [
-  {
-    id: null,
-    name: "Obsidian Void",
-    desc: "Monochrome base — color carries state, never chrome.",
-    swatches: ["#000000", "#161616", "#2c2c2c"],
-  },
-  {
-    id: "obsidian-prism",
-    name: "Obsidian Prism",
-    desc: "Warm violet identity over the Void base.",
-    swatches: ["#0a0a0a", "#c792ea", "#4cc6dc"],
-  },
-  {
-    id: "obsidian-nocturne",
-    name: "Obsidian Nocturne",
-    desc: "Cool night-blue identity over the Void base.",
-    swatches: ["#0a0a0a", "#82a6e8", "#4fd2be"],
-  },
-] as const;
+/** Bundled theme lineup (bundledThemes.json) — data, not code, so the same
+ * entry shape works for community presets.json. "theme" entries pick a spine
+ * theme by theme_id (null = the foundations Void base); "appearance" entries
+ * apply the knob deltas in `settings`. */
+const BUNDLED_THEMES = (
+  bundledThemes as { themes: ThemePresetMeta[]; presets: ThemePresetMeta[] }
+).themes;
 
-/** settings-final: the bundled theme lineup as first-class cards. Selecting
- * one drives the SAME spine picker as Community themes (theme layer). */
-function IdentityPresets({
-  loader,
+/** Bundled picker-only presets (Dracula, One Dark, …) — seed the More-presets
+ * modal; community presets.json entries append after them. */
+const BUNDLED_PICKER_PRESETS = (
+  bundledThemes as { themes: ThemePresetMeta[]; presets: ThemePresetMeta[] }
+).presets;
+
+const BUNDLED_THEME_IDS = new Set(
+  BUNDLED_THEMES.map((entry) => entry.theme_id).filter(
+    (id): id is string => typeof id === "string",
+  ),
+);
+
+function entryIsActive(
+  entry: ThemePresetMeta,
+  activeThemeId: string | null,
+  appearance: AppearanceSettings,
+): boolean {
+  if (entry.kind === "theme") return (entry.theme_id ?? null) === activeThemeId;
+  const knobs = normalizePresetKnobs(entry.settings);
+  const keys = Object.keys(knobs) as Array<keyof typeof knobs>;
+  return keys.length > 0 && keys.every((key) => appearance[key] === knobs[key]);
+}
+
+function PresetCardButton({
+  entry,
+  active,
+  testid,
+  onClick,
 }: {
-  loader: ReturnType<typeof useThemeLoader>;
+  entry: ThemePresetMeta;
+  active: boolean;
+  testid?: string;
+  onClick: () => void;
 }) {
-  const activeId = loader.activeThemeId ?? null;
-  const activeName =
-    IDENTITY_PRESETS.find((preset) => preset.id === activeId)?.name ?? "Custom";
   return (
-    <SettingsCard
-      label="Identity preset"
-      span2
-      headExtra={
-        <span className="lens-settings-identity-active">{activeName}</span>
-      }
+    <button
+      type="button"
+      className="lens-settings-identity-card"
+      data-active={active ? "true" : "false"}
+      onClick={onClick}
+      data-testid={testid}
     >
-      <div className="lens-settings-identity-grid">
-        {IDENTITY_PRESETS.map((preset) => {
-          const active = activeId === preset.id;
-          return (
-            <button
-              key={preset.name}
-              type="button"
-              className="lens-settings-identity-card"
-              data-active={active ? "true" : "false"}
-              onClick={() => loader.selectTheme(preset.id)}
-              data-testid={`identity-${(preset.id ?? "void").replace("obsidian-", "")}`}
-            >
-              <span className="lens-settings-identity-swatches" aria-hidden="true">
-                {preset.swatches.map((color) => (
-                  <span key={color} style={{ background: color }} />
-                ))}
-              </span>
-              <span className="lens-settings-identity-name">
-                {preset.name}
-                {active ? (
-                  <span className="lens-settings-identity-check">✓</span>
-                ) : null}
-              </span>
-              <span className="lens-settings-identity-desc">{preset.desc}</span>
-            </button>
-          );
-        })}
-      </div>
-    </SettingsCard>
+      <span className="lens-settings-identity-swatches" aria-hidden="true">
+        {(entry.swatches ?? []).map((color) => (
+          <span key={color} style={{ background: color }} />
+        ))}
+      </span>
+      <span className="lens-settings-identity-name">
+        {entry.name}
+        {active ? <span className="lens-settings-identity-check">✓</span> : null}
+      </span>
+      <span className="lens-settings-identity-desc">{entry.desc}</span>
+    </button>
   );
 }
 
-function findPreset(settings: AppearanceSettings): AppearancePreset | null {
+/** More-presets modal: bundled extras (Dracula, One Dark) + community
+ * presets.json entries + user CSS themes, all as preset cards. */
+function PresetPickerModal({
+  open,
+  onClose,
+  presets,
+  userThemes,
+  activeThemeId,
+  appearance,
+  onApply,
+  onPickUserTheme,
+  onOpenFolder,
+}: {
+  open: boolean;
+  onClose: () => void;
+  presets: ThemePresetMeta[];
+  userThemes: ReturnType<typeof useThemeLoader>["themes"];
+  activeThemeId: string | null;
+  appearance: AppearanceSettings;
+  onApply: (entry: ThemePresetMeta) => void;
+  onPickUserTheme: (themeId: string) => void;
+  onOpenFolder: () => void;
+}) {
+  if (!open) return null;
+  const empty = presets.length === 0 && userThemes.length === 0;
   return (
-    APPEARANCE_PRESETS.find((preset) =>
-      (Object.keys(preset.settings) as Array<keyof AppearancePreset["settings"]>).every(
-        (key) => preset.settings[key] === settings[key],
-      ),
-    ) ?? null
+    <ModalDialog
+      title="More presets"
+      onClose={onClose}
+      closeOnOverlayMouseDown
+      overlayClassName="lens-prompt-dialog-overlay"
+      panelClassName="lens-settings-preset-modal"
+      titlebarClassName="lens-settings-preset-modal-titlebar"
+      bodyClassName="lens-settings-preset-modal-body"
+      panelProps={{ "data-testid": "preset-picker-modal" }}
+    >
+      {empty ? (
+        <div className="lens-settings-preset-modal-empty">
+          <p>
+            No extra presets yet. Drop a presets.json or theme folders into
+            the themes folder and reload.
+          </p>
+          <Button type="button" variant="ghost" size="sm" onClick={onOpenFolder}>
+            Open themes folder
+          </Button>
+        </div>
+      ) : (
+        <div className="lens-settings-preset-modal-grid">
+          {presets.map((entry) => (
+            <PresetCardButton
+              key={`preset:${entry.id}`}
+              entry={entry}
+              active={entryIsActive(entry, activeThemeId, appearance)}
+              testid={`preset-${entry.id}`}
+              onClick={() => onApply(entry)}
+            />
+          ))}
+          {userThemes.map((theme) => (
+            <PresetCardButton
+              key={`theme:${theme.id}`}
+              entry={{
+                kind: "theme",
+                id: theme.id,
+                name: theme.name,
+                desc: theme.version
+                  ? `Custom CSS theme · v${theme.version}`
+                  : "Custom CSS theme",
+                theme_id: theme.id,
+              }}
+              active={activeThemeId === theme.id}
+              testid={`preset-theme-${theme.id}`}
+              onClick={() => onPickUserTheme(theme.id)}
+            />
+          ))}
+        </div>
+      )}
+    </ModalDialog>
+  );
+}
+
+/** settings-final: the bundled themes inline on ONE line, a picker for
+ * community presets (<config>/themes/presets.json) + user CSS themes, and
+ * the folded snippets/folder machinery behind Advanced — the one sanctioned
+ * drift from the wire. Bring-your-own-theme eventually belongs to the
+ * plugin system (deferred, low prio). */
+function ThemesCard({
+  loader,
+  appearance,
+  onApplyKnobs,
+}: {
+  loader: ReturnType<typeof useThemeLoader>;
+  appearance: AppearanceSettings;
+  onApplyKnobs: (knobs: AppearanceKnobs) => void;
+}) {
+  const activeThemeId = loader.activeThemeId ?? null;
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const userThemes = loader.themes.filter(
+    (theme) => !BUNDLED_THEME_IDS.has(theme.id),
+  );
+  const activeUserTheme = userThemes.find((theme) => theme.id === activeThemeId);
+  const applyEntry = (entry: ThemePresetMeta) => {
+    if (entry.kind === "theme") loader.selectTheme(entry.theme_id ?? null);
+    else onApplyKnobs(normalizePresetKnobs(entry.settings));
+  };
+  const pickerPresets = [...BUNDLED_PICKER_PRESETS, ...loader.presets];
+  const activeNames = [...BUNDLED_THEMES, ...pickerPresets]
+    .filter((entry) => entryIsActive(entry, activeThemeId, appearance))
+    .map((entry) => entry.name)
+    .join(" + ");
+  const headName = activeUserTheme?.name ?? (activeNames || "Custom");
+  return (
+    <SettingsCard
+      label="Themes"
+      span2
+      headExtra={
+        <div className="lens-settings-card-actions">
+          <span className="lens-settings-identity-active">{headName}</span>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            data-testid="identity-picker"
+            onClick={() => setPickerOpen(true)}
+          >
+            More presets…
+          </Button>
+        </div>
+      }
+    >
+      <PresetPickerModal
+        open={pickerOpen}
+        onClose={() => setPickerOpen(false)}
+        presets={pickerPresets}
+        userThemes={userThemes}
+        activeThemeId={activeThemeId}
+        appearance={appearance}
+        onApply={(entry) => {
+          applyEntry(entry);
+          setPickerOpen(false);
+        }}
+        onPickUserTheme={(themeId) => {
+          loader.selectTheme(themeId);
+          setPickerOpen(false);
+        }}
+        onOpenFolder={loader.openFolder}
+      />
+      <div className="lens-settings-identity-grid">
+        {BUNDLED_THEMES.map((entry) => (
+          <PresetCardButton
+            key={entry.id}
+            entry={entry}
+            active={entryIsActive(entry, activeThemeId, appearance)}
+            testid={`identity-${entry.id.replace("obsidian-", "")}`}
+            onClick={() => applyEntry(entry)}
+          />
+        ))}
+      </div>
+      <div className="lens-settings-identity-advanced">
+        <button
+          type="button"
+          className="lens-settings-identity-advanced-toggle"
+          data-open={advancedOpen ? "true" : "false"}
+          data-testid="identity-advanced-toggle"
+          onClick={() => setAdvancedOpen((open) => !open)}
+        >
+          <span aria-hidden="true">{advancedOpen ? "\u25be" : "\u25b8"}</span>
+          Advanced — your own themes
+        </button>
+        {advancedOpen ? (
+          <div className="lens-settings-card-rows">
+            {loader.snippets.map((snippet) => (
+              <ToggleRow
+                key={snippet.id}
+                label={snippet.name}
+                hint="CSS snippet"
+                checked={loader.enabledSnippets.includes(snippet.id)}
+                onChange={(enabled) => loader.toggleSnippet(snippet.id, enabled)}
+              />
+            ))}
+            <SettingRow
+              label="Themes folder"
+              hint="Drop theme folders, snippet .css files, or a presets.json here."
+            >
+              <div className="lens-settings-card-actions">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={loader.openFolder}
+                >
+                  Open themes folder
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => void loader.reload()}
+                >
+                  Reload
+                </Button>
+              </div>
+            </SettingRow>
+            {loader.error ? (
+              <div className="lens-settings-row">
+                <div className="lens-settings-row-label">
+                  <div className="lens-settings-row-hint">{loader.error}</div>
+                </div>
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
+    </SettingsCard>
   );
 }
 
@@ -846,80 +1001,3 @@ function readableText(hex: string): string {
   return luminance > 0.58 ? "var(--lens-bg-primary)" : "var(--lens-text-primary)";
 }
 
-function CommunityThemesSection({
-  loader,
-}: {
-  loader: ReturnType<typeof useThemeLoader>;
-}) {
-  return (
-    <SettingsGroup
-      title="Community themes"
-      actions={
-        <>
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            onClick={loader.openFolder}
-          >
-            Open themes folder
-          </Button>
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            onClick={() => void loader.reload()}
-          >
-            Reload
-          </Button>
-        </>
-      }
-    >
-        <SelectRow
-          label="Theme"
-          hint={
-            loader.root
-              ? `CSS themes loaded from ${loader.root}/themes`
-              : "CSS themes override every shipped style."
-          }
-          value={loader.activeThemeId ?? ""}
-          options={[
-            { value: "", label: "Default (Obsidian Void)" },
-            ...loader.themes.map((theme) => ({
-              value: theme.id,
-              label: theme.version
-                ? `${theme.name} (${theme.version})`
-                : theme.name,
-            })),
-          ]}
-          onChange={(value) => loader.selectTheme(value || null)}
-        />
-        {loader.snippets.map((snippet) => (
-          <ToggleRow
-            key={snippet.id}
-            label={snippet.name}
-            hint="CSS snippet"
-            checked={loader.enabledSnippets.includes(snippet.id)}
-            onChange={(enabled) => loader.toggleSnippet(snippet.id, enabled)}
-          />
-        ))}
-        {loader.snippets.length === 0 ? (
-          <div className="lens-settings-row">
-            <div className="lens-settings-row-label">
-              <div className="lens-settings-row-hint">
-                Drop .css files into the snippets folder to toggle small
-                tweaks individually.
-              </div>
-            </div>
-          </div>
-        ) : null}
-        {loader.error ? (
-          <div className="lens-settings-row">
-            <div className="lens-settings-row-label">
-              <div className="lens-settings-row-hint">{loader.error}</div>
-            </div>
-          </div>
-        ) : null}
-    </SettingsGroup>
-  );
-}

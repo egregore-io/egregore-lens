@@ -6,7 +6,11 @@ import {
   writeThemingSelection,
   type ThemingSelection,
 } from "@/lib/themingStore";
-import type { SnippetMeta, ThemeMeta } from "@/runtime/implementations/tauriDomains";
+import type {
+  SnippetMeta,
+  ThemeMeta,
+  ThemePresetMeta,
+} from "@/runtime/implementations/tauriDomains";
 
 // Obsidian-style theme/snippet loader. CSS from <config>/themes and
 // <config>/snippets is injected into the lens-theme / lens-user cascade
@@ -33,6 +37,7 @@ export function useThemeLoader() {
   const runtime = useLensRuntime();
   const [themes, setThemes] = useState<ThemeMeta[]>([]);
   const [snippets, setSnippets] = useState<SnippetMeta[]>([]);
+  const [presets, setPresets] = useState<ThemePresetMeta[]>([]);
   const [root, setRoot] = useState<string | null>(null);
   const [selection, setSelection] = useState<ThemeSelection>(readSelection);
   const [error, setError] = useState<string | null>(null);
@@ -73,6 +78,7 @@ export function useThemeLoader() {
       const listed = await runtime.themes.list();
       setThemes(listed.themes);
       setSnippets(listed.snippets);
+      setPresets(listed.presets ?? []);
       setRoot(listed.root);
       const current = readSelection();
       // Drop selections whose files disappeared, then re-apply.
@@ -115,6 +121,7 @@ export function useThemeLoader() {
   return {
     themes,
     snippets,
+    presets,
     root,
     error,
     activeThemeId: selection.themeId,

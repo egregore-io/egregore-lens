@@ -15,16 +15,17 @@
     align-items: stretch;
   }
 
+  /* Wire dcComposer: a SOLID inset card with a strong hairline — every
+     channel is a theme token, so themes restyle the composer wholesale
+     (the old translucent bg-secondary mix ignored them; Earl: "theming is
+     off"). */
   .lens-composer-shell {
     z-index: 10;
     gap: calc(var(--lens-space-1) / 2);
-    /* lens-style-allow: rounded-[22px] legacy docked-composer radius */
-    border-radius: 22px;
-    border: var(--lens-border-width) solid transparent;
-    background: color-mix(in srgb, var(--lens-bg-secondary) 90%, transparent);
+    border-radius: 16px; /* lens-style-allow: wire-spec docked composer card */
+    border: var(--lens-border-width) solid var(--lens-border-strong);
+    background: var(--lens-surface-inset);
     padding: var(--lens-space-3) var(--lens-space-3) calc(var(--lens-space-1) * 1.5);
-    /* lens-style-allow: bespoke docked-composer shadow, no equivalent elevation token */
-    box-shadow: 0 18px 50px -36px rgba(0, 0, 0, 0.9);
     transition:
       background-color var(--lens-duration-fast) var(--lens-easing-standard),
       border-color var(--lens-duration-fast) var(--lens-easing-standard),
@@ -32,8 +33,7 @@
   }
 
   .lens-composer-shell:focus-within {
-    border-color: color-mix(in srgb, var(--lens-border-subtle) 80%, transparent);
-    background: var(--lens-bg-secondary);
+    border-color: var(--lens-border-focus);
   }
 
   /* ── Shared bits (icons, muted text, spinner) ──────────────────────── */
@@ -58,16 +58,26 @@
 
   /* ── ComposerInput.tsx ─────────────────────────────────────────────── */
 
-  .lens-composer-send {
+  /* Wire dcComposer send: the ONE accent-bearing control — a filled accent
+     circle with on-accent ink (themes recolor it through --lens-accent). */
+  .lens-button.lens-composer-action.lens-composer-send {
     display: flex;
     width: var(--lens-space-7);
     height: var(--lens-space-7);
     align-items: center;
     justify-content: center;
+    border-color: transparent;
     border-radius: var(--lens-radius-full);
+    background: var(--lens-accent);
+    color: var(--lens-text-on-accent);
   }
 
-  .lens-composer-send:disabled {
+  .lens-button.lens-composer-action.lens-composer-send:hover:not(:disabled) {
+    background: var(--lens-accent-hover);
+    border-color: transparent;
+  }
+
+  .lens-button.lens-composer-action.lens-composer-send:disabled {
     opacity: 0.4;
   }
 
@@ -104,8 +114,8 @@
     background: transparent;
     padding: var(--lens-space-1) calc(var(--lens-space-1) * 1.5) 0;
     font-size: var(--lens-text-sm);
-    line-height: 1.625;
-    color: var(--lens-text-primary);
+    line-height: 1.6; /* wire: 15px/1.6 */
+    color: var(--lens-text-readable);
     outline: none;
   }
 
@@ -188,26 +198,44 @@
     margin-left: var(--lens-space-1);
   }
 
+  /* Wire dcComposer chips: raised surface + strong hairline, readable ink
+     at 500 — all theme channels. */
   .lens-composer-chip {
     display: flex;
     height: var(--lens-space-7);
     align-items: center;
     gap: calc(var(--lens-space-1) * 1.5);
+    border: var(--lens-border-width) solid var(--lens-border-strong);
     border-radius: calc(var(--lens-radius-md) - 2px);
+    background: var(--lens-surface-raised);
     padding-inline: var(--lens-space-2);
     font-size: var(--lens-text-xs);
+    font-weight: 500;
     line-height: 1.35;
-    color: var(--lens-text-muted);
+    color: var(--lens-text-readable);
+  }
+
+  .lens-composer-chip:hover:not(:disabled) {
+    background: var(--lens-bg-hover);
   }
 
   .lens-composer-chip:disabled {
     opacity: 0.5;
   }
 
+  /* Icon-only affordances (attach, voice) stay quiet ghosts per the wire. */
   .lens-composer-chip[data-icon-only="true"] {
     width: var(--lens-space-7);
     justify-content: center;
     padding-inline: 0;
+    background: transparent;
+    border-color: transparent;
+    color: var(--lens-text-secondary);
+  }
+
+  .lens-composer-chip[data-icon-only="true"]:hover:not(:disabled) {
+    background: var(--lens-bg-hover);
+    color: var(--lens-text-normal);
   }
 
   .lens-composer-effort {

@@ -96,17 +96,20 @@
       opacity 120ms ease;
   }
 
+  /* Quiet reset for composer controls — NO !important (it inverted the
+     layer order and blocked theming; Earl). The chip look itself lives in
+     composer.css (lens-features) and wins by layer. */
   .lens-composer-control {
-    border: 0 !important;
-    background: transparent !important;
-    box-shadow: none !important;
-    outline: 0 !important;
+    border: 0;
+    background: transparent;
+    box-shadow: none;
+    outline: 0;
   }
 
   .lens-composer-control:hover,
   .lens-composer-control:focus-within {
-    background: color-mix(in srgb, var(--lens-text-primary) 5%, transparent) !important;
-    color: var(--lens-text-primary) !important;
+    background: color-mix(in srgb, var(--lens-text-primary) 5%, transparent);
+    color: var(--lens-text-primary);
   }
 
   .lens-composer-select {
@@ -127,20 +130,10 @@
     outline: 0 !important;
   }
 
-  .lens-composer-action {
-    border: 0 !important;
-    background: color-mix(in srgb, var(--lens-text-primary) 8%, transparent) !important;
-    box-shadow: none !important;
-    color: var(--lens-text-primary) !important;
-    outline: 0 !important;
-  }
-
-  .lens-composer-action:hover,
-  .lens-composer-action:focus-visible {
-    background: color-mix(in srgb, var(--lens-text-primary) 14%, transparent) !important;
-    box-shadow: none !important;
-  }
-
+  /* The old .lens-composer-action !important blanket is GONE (Earl:
+     composer theming was off) — !important inverts layer order, so it
+     beat the feature shard AND every theme. Composer actions now ride
+     their Button variants + composer.css (send = accent circle). */
   .lens-bottom-status-bar {
     border-top: 0 !important;
     background: color-mix(in srgb, var(--lens-bg-primary) 92%, transparent);

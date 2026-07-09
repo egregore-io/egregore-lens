@@ -164,7 +164,7 @@
     right: 4px;
     width: 6px;
     height: 6px;
-    border-radius: 999px;
+    border-radius: var(--lens-radius-full);
     /* lens-style-allow: matches .lens-rail-running (no token yet) */
     background: oklch(82.8% 0.111 230.318);
   }

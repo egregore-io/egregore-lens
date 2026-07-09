@@ -286,7 +286,7 @@ export function ProjectsRailSections({
       )}
 
       {bandSet.has("projects") && (
-        <div data-rail-band="projects">
+        <div data-rail-band="projects" data-open={projectsOpen ? "true" : "false"}>
           <SectionHeader
             label="Projects"
             open={projectsOpen}
@@ -360,7 +360,7 @@ export function ProjectsRailSections({
       )}
 
       {bandSet.has("sessions") && (
-        <div data-rail-band="sessions">
+        <div data-rail-band="sessions" data-open={sessionsOpen ? "true" : "false"}>
           <SectionHeader
             label="Sessions"
             open={sessionsOpen}

@@ -1400,7 +1400,7 @@
     padding: 13px 14px; /* lens-style-allow: wire-spec 2a metrics */
     min-width: 0;
     border-radius: var(--lens-radius-lg);
-    border: 1px solid color-mix(in srgb, var(--lens-glass-tint) 22%, transparent);
+    border: 1px solid color-mix(in srgb, var(--lens-glass-tint) 22%, var(--lens-border-strong));
     /* Obsidian glass: a deep near-black pane with the tint as a thin wash
        over it, not a bright fill. */
     background:
@@ -1426,7 +1426,7 @@
     background: linear-gradient(
       90deg,
       transparent,
-      color-mix(in srgb, var(--lens-glass-tint) 45%, white),
+      color-mix(in srgb, var(--lens-glass-ink) 40%, transparent),
       transparent
     );
     opacity: 0.45;
@@ -1441,20 +1441,20 @@
     font: 600 11px/1 var(--lens-font-code); /* lens-style-allow: wire-spec 2a metrics */
     letter-spacing: 0.14em;
     text-transform: uppercase;
-    color: color-mix(in srgb, var(--lens-glass-tint) 55%, var(--lens-text-secondary));
+    color: color-mix(in srgb, var(--lens-glass-ink) 70%, var(--lens-text-muted));
   }
 
   .lens-rail-glass-count {
     margin-top: 8px; /* lens-style-allow: wire-spec 2a metrics */
     font: 700 28px/1 var(--lens-font-ui); /* lens-style-allow: wire-spec 2a metrics */
     letter-spacing: -0.02em;
-    color: color-mix(in srgb, var(--lens-glass-tint) 22%, var(--lens-text-primary));
+    color: color-mix(in srgb, var(--lens-glass-ink) 22%, var(--lens-text-primary));
   }
 
   .lens-rail-glass-sub {
     margin-top: 5px; /* lens-style-allow: wire-spec 2a metrics */
     font: 500 11px/1 var(--lens-font-code); /* lens-style-allow: wire-spec 2a metrics */
-    color: color-mix(in srgb, var(--lens-glass-tint) 42%, var(--lens-text-muted));
+    color: color-mix(in srgb, var(--lens-glass-ink) 42%, var(--lens-text-muted));
   }
 
   .lens-rail-glass-bars {
@@ -1469,8 +1469,8 @@
     width: 6px; /* lens-style-allow: wire-spec 2a metrics */
     border-radius: 2px; /* lens-style-allow: wire-spec 2a metrics */
     background: linear-gradient(
-      color-mix(in srgb, var(--lens-glass-tint) 45%, white),
-      var(--lens-glass-tint)
+      color-mix(in srgb, var(--lens-glass-ink) 45%, white),
+      var(--lens-glass-ink)
     );
     box-shadow: 0 0 6px color-mix(in srgb, var(--lens-glass-tint) 35%, transparent);
   }
@@ -1504,6 +1504,7 @@
     padding: var(--lens-space-2) var(--lens-space-3) var(--lens-space-3);
   }
 
+
   /* Runtime state dot (wire 2a): accent pulse while running, quiet ring
      when idle. Provider identity moved to the mini logo on the right. */
   .lens-rail-state-dot {
@@ -1516,8 +1517,8 @@
 
   .lens-rail-state-dot[data-running="true"] {
     border: none;
-    background: var(--lens-glass-tint);
-    box-shadow: 0 0 7px color-mix(in srgb, var(--lens-glass-tint) 80%, transparent);
+    background: var(--lens-good);
+    box-shadow: 0 0 7px color-mix(in srgb, var(--lens-good) 60%, transparent);
   }
 
   .lens-rail-provider-mini {
@@ -1549,9 +1550,19 @@
     color: var(--lens-text-muted);
   }
 
-  /* Wire rail surface: the rail column reads as its own card surface. */
+  /* Wire rail surface: the rail reads as a floating rounded card inside
+     the panel — border, radius, inset margin — over the app background. */
   .lens-projects-rail {
+    background: var(--lens-bg-primary);
+  }
+
+  .lens-projects-rail > .lens-rail-root {
+    margin: var(--lens-space-2);
+    height: calc(100% - 2 * var(--lens-space-2));
+    border: 1px solid var(--lens-border-subtle);
+    border-radius: var(--lens-radius-lg);
     background: var(--lens-bg-secondary);
+    overflow: hidden;
   }
 
   /* Wire 2a scroll model: the rail column is FIXED — running card, section
@@ -1568,12 +1579,20 @@
     flex: none;
   }
 
+  /* Accordion (Earl): an OPEN section takes an equal share of the free
+     height; a FOLDED one collapses to its header and the others expand
+     into the freed space. */
   .lens-rail-sections-pinned > [data-rail-band="projects"],
   .lens-rail-sections-pinned > [data-rail-band="sessions"] {
     display: flex;
     flex-direction: column;
     flex: 1 1 0;
     min-height: 0;
+  }
+
+  .lens-rail-sections-pinned > [data-rail-band="projects"][data-open="false"],
+  .lens-rail-sections-pinned > [data-rail-band="sessions"][data-open="false"] {
+    flex: none;
   }
 
   .lens-rail-sections-pinned > [data-rail-band="projects"] > .lens-rail-section-body,
@@ -1585,9 +1604,12 @@
     overflow-x: hidden;
   }
 
-  /* Session map under a project: the wire's quiet left rule. */
+  /* Session map under a project: the wire's quiet left rule. The rule
+     REPLACES the legacy indent-step + inner padding (they stacked into a
+     too-deep indent — Earl). */
   .lens-rail-flat-rows {
     margin-left: 14px; /* lens-style-allow: wire-spec 2a metrics */
+    padding-left: 2px; /* lens-style-allow: wire-spec 2a metrics */
     border-left: 1px solid var(--lens-border-subtle);
   }
 

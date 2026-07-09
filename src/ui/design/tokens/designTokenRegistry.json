@@ -1824,6 +1824,18 @@
       "consumerScope": "app-wide"
     },
     {
+      "name": "--lens-glass-ink",
+      "kind": "surface",
+      "source": "foundation",
+      "foundationFiles": [
+        "src/ui/design/foundations/tokens.css"
+      ],
+      "appearanceKeys": [],
+      "runtimeWriter": false,
+      "aliases": [],
+      "consumerScope": "app-wide"
+    },
+    {
       "name": "--lens-surface-inset",
       "kind": "surface",
       "source": "foundation-and-runtime",

@@ -114,7 +114,8 @@
     "sidecar",
     "kernel:chat-plane",
     "kernel:terminal",
-    "events:terminal"
+    "events:terminal",
+    "events:fleet"
   ],
   "backend": {
     "kind": "python",

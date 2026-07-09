@@ -923,7 +923,9 @@ function ThemesCard({
       span2
       headExtra={
         <div className="lens-settings-card-actions">
-          <span className="lens-settings-identity-active">{headName}</span>
+          {headName === "Custom" ? null : (
+            <span className="lens-settings-identity-active">{headName}</span>
+          )}
           <Button
             type="button"
             variant="ghost"

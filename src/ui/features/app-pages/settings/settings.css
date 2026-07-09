@@ -512,6 +512,11 @@
     display: flex;
     flex-direction: column;
     gap: calc(var(--lens-space-4) * 1.75);
+    /* On very wide windows the bento caps at ~2/3 of the screen and
+       centers (Earl); smaller windows keep the full width. */
+    width: 100%;
+    max-width: 1720px; /* lens-style-allow: 2/3 of the reference 2560 screen */
+    margin-inline: auto;
   }
 
   /* ThemeChooser — settings-final mode pills: a segmented control on an

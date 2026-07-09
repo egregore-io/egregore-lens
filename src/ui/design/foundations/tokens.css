@@ -69,9 +69,10 @@
        directly). Dracula opts back into a hairline. */
     --lens-rail-handle: none;
     /* Idle fill of the tile split-handle (the draggable 1px divider between
-       regions). Themes may null it (Dracula); the hover glow keeps the drag
-       affordance discoverable. */
-    --lens-split-handle: var(--lens-border-subtle);
+       regions). Default INVISIBLE (Earl: no handle lines) — the ±4px hit
+       target, resize cursor, and hover glow keep the drag affordance;
+       themes may paint a hairline back in. */
+    --lens-split-handle: transparent;
     --lens-split-handle-hover: color-mix(
       in srgb,
       var(--lens-text-primary) 20%,
@@ -90,12 +91,9 @@
       color-mix(in srgb, var(--lens-text-primary) 14%, transparent) 88%,
       transparent
     );
-    /* Active-tile focus ring (tiling frames). */
-    --lens-tile-active-border: color-mix(
-      in srgb,
-      var(--lens-text-primary) 9%,
-      transparent
-    );
+    /* Active-tile focus ring (tiling frames). Default OFF (Earl: its 1px
+       ring reads as a rail/divider line); themes may re-enable. */
+    --lens-tile-active-border: transparent;
     /* Tool-chip kind lanes — fully themeable (Earl); defaults are the
        shipped hues. */
     --lens-tool-shell: oklch(76.5% 0.177 163.223);

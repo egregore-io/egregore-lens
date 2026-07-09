@@ -10,8 +10,11 @@ import { ingestAgentLaneFact } from "@/stores/session/agentLanes";
 import { SESSION_AGENT_LANE_FACT_PREFIX } from "@/lib/protocol";
 import {
   getRuntimeTurnFactSessionId,
+  getRuntimeTurnFactAgentId,
   isRuntimeTurnFact,
+  RUNTIME_AGENT_TURN_REFRESH_EVENT,
   RUNTIME_TURN_REFRESH_EVENT,
+  runtimeTurnFactTargetsNonMainAgent,
   shouldRefreshFromRuntimeTurnFact,
 } from "./turnStatusEvents";
 
@@ -65,6 +68,20 @@ export function useGlobalAguiBridge(): void {
             if (isRuntimeTurnFact(runtime) && shouldRefreshFromRuntimeTurnFact(runtime)) {
               const sessionId = getRuntimeTurnFactSessionId(runtime);
               if (sessionId) {
+                const agentId = getRuntimeTurnFactAgentId(runtime);
+                if (agentId && runtimeTurnFactTargetsNonMainAgent(runtime)) {
+                  window.dispatchEvent(
+                    new CustomEvent(RUNTIME_AGENT_TURN_REFRESH_EVENT, {
+                      detail: {
+                        agentId,
+                        kind: runtime.kind,
+                        payload: runtime.payload,
+                        sessionId,
+                      },
+                    }),
+                  );
+                  break;
+                }
                 window.dispatchEvent(
                   new CustomEvent(RUNTIME_TURN_REFRESH_EVENT, {
                     detail: {

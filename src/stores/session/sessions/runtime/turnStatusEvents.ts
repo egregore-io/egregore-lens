@@ -10,6 +10,7 @@ import { setTurnStalled } from "./turnStallStore";
 // Cheap + side-effect-only; returns early for every non-turn event.
 
 export const RUNTIME_TURN_REFRESH_EVENT = "lens:runtime-turn-refresh";
+export const RUNTIME_AGENT_TURN_REFRESH_EVENT = "lens:runtime-agent-turn-refresh";
 
 type RuntimeTurnFact = Extract<RuntimeEvent, { payload: Record<string, unknown> }> & {
   kind:
@@ -70,6 +71,32 @@ function normalizedRuntimeField(payload: Record<string, unknown>, key: string): 
   );
 }
 
+function runtimeAgentField(payload: Record<string, unknown>, key: string): string | null {
+  return (
+    stringField(payload, key) ??
+    stringField(asRecord(payload.metadata), key) ??
+    stringField(asRecord(payload.meta), key)
+  );
+}
+
+function runtimeTurnTargetsMainAgent(
+  payload: Record<string, unknown>,
+  mainAgentId: string | null | undefined,
+): boolean {
+  const normalizedMain =
+    typeof mainAgentId === "string" && mainAgentId.trim()
+      ? mainAgentId.trim()
+      : null;
+  if (!normalizedMain) return true;
+  const laneId = runtimeAgentField(payload, "lane_id");
+  const agentId = runtimeAgentField(payload, "agent_id");
+  for (const candidate of [laneId, agentId]) {
+    if (!candidate || candidate === "main") continue;
+    if (candidate !== normalizedMain) return false;
+  }
+  return true;
+}
+
 export function getRuntimeTurnFactSessionId(runtime: RuntimeTurnFact): string | null {
   return (
     stringField(runtime.payload, "session_id") ??
@@ -78,8 +105,37 @@ export function getRuntimeTurnFactSessionId(runtime: RuntimeTurnFact): string | 
   );
 }
 
-export function shouldRefreshFromRuntimeTurnFact(runtime: RuntimeTurnFact): boolean {
+export function getRuntimeTurnFactAgentId(runtime: RuntimeTurnFact): string | null {
+  return (
+    runtimeAgentField(runtime.payload, "agent_id") ??
+    runtimeAgentField(runtime.payload, "lane_id")
+  );
+}
+
+export function runtimeTurnFactTargetsNonMainAgent(
+  runtime: RuntimeTurnFact,
+): boolean {
+  const payload = runtime.payload;
+  if (payload.is_main === true) return false;
+  if (payload.is_main === false) return true;
+  const role =
+    normalizedRuntimeField(payload, "lane_role") ??
+    normalizedRuntimeField(payload, "role");
+  if (role === "main") return false;
+  if (role === "auxiliary" || role === "subagent") return true;
+  const laneId = runtimeAgentField(payload, "lane_id");
+  const agentId = runtimeAgentField(payload, "agent_id");
+  if (!laneId || laneId === "main") return false;
+  if (agentId && agentId !== laneId) return true;
+  return false;
+}
+
+export function shouldRefreshFromRuntimeTurnFact(
+  runtime: RuntimeTurnFact,
+  mainAgentId?: string | null,
+): boolean {
   if (!TERMINAL_RUNTIME_TURN_FACTS.has(runtime.kind)) return false;
+  if (!runtimeTurnTargetsMainAgent(runtime.payload, mainAgentId)) return false;
   const origin = normalizedRuntimeField(runtime.payload, "origin");
   const source = normalizedRuntimeField(runtime.payload, "source");
   const queueSource =

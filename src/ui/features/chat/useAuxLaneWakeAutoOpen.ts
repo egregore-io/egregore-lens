@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 import { useChatPort } from "@/stores/session/sessions";
-import { requestPaneActivation } from "@/ui/workbench/routing";
+import { useSessionAgentLanes } from "@/stores/session/agentLanes";
+import { useLayoutPort } from "@/stores/workbench/layout";
 
 // A live wake is at most this old; anything older is cold hydration replaying
 // history and must not pop the lane surface open.
@@ -11,19 +12,39 @@ const LIVE_WAKE_WINDOW_MS = 20_000;
  * most once; hydrated history never triggers. */
 export function useAuxLaneWakeAutoOpen(): void {
   const chat = useChatPort();
-  const openedWakesRef = useRef<Set<string>>(new Set());
+  const sessionId = chat.sessionId;
+  const lanes = useSessionAgentLanes(sessionId ?? "");
+  const layout = useLayoutPort();
+  const openedAgentsRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
+    if (!sessionId) return;
     const now = Date.now();
-    for (const lane of Object.values(chat.auxLaneState)) {
-      for (const turn of lane.turns) {
-        const key = `${turn.sessionId}:${lane.laneId}:${turn.turnId ?? turn.id}`;
-        if (openedWakesRef.current.has(key)) continue;
-        openedWakesRef.current.add(key);
-        if (now - turn.timestamp > LIVE_WAKE_WINDOW_MS) continue;
-        requestPaneActivation("aux_lane", { slot: "right" });
-        return;
+    for (const lane of Object.values(lanes)) {
+      if (lane.isMain || lane.status !== "running") continue;
+      const key = `${sessionId}:${lane.agentId}`;
+      if (openedAgentsRef.current.has(key)) continue;
+      if (now - lane.updatedAt > LIVE_WAKE_WINDOW_MS) continue;
+      openedAgentsRef.current.add(key);
+      const existing = Object.values(layout.state.surfaces).find(
+        (surface) =>
+          surface.kind === "auxiliary" &&
+          surface.sessionId === sessionId &&
+          surface.params?.agentId === lane.agentId,
+      );
+      if (existing) {
+        layout.focusSurface(existing.id);
+      } else {
+        layout.openSurface({
+          kind: "auxiliary",
+          title: lane.agentId,
+          placement: "split",
+          regionAffinity: "right",
+          sessionId,
+          params: { sessionId, agentId: lane.agentId },
+        });
       }
+      return;
     }
-  }, [chat.auxLaneState]);
+  }, [lanes, layout, sessionId]);
 }

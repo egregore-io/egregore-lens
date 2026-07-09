@@ -161,8 +161,8 @@ export function SessionTreeList({
 //
 // Fed by the `session.agent.lane.*` bus facts (agentLanes store) — every
 // session that has emitted lane facts this app run shows its lanes with live
-// status. Clicking an auxiliary lane opens the AuxLaneSurface bound to that
-// laneId; the main lane opens the session itself.
+// status. Clicking a non-main lane opens an agent chat surface bound to
+// (sessionId, agentId); the main lane opens the session itself.
 function laneOrder(a: AgentLaneEntry, b: AgentLaneEntry): number {
   if (a.isMain !== b.isMain) return a.isMain ? -1 : 1;
   return a.agentId.localeCompare(b.agentId);
@@ -190,7 +190,8 @@ export function SessionLaneList({
       const existing = Object.values(layout.state.surfaces).find(
         (surface) =>
           surface.kind === "auxiliary" &&
-          surface.params?.laneId === lane.agentId,
+          surface.sessionId === sessionId &&
+          surface.params?.agentId === lane.agentId,
       );
       if (existing) {
         layout.focusSurface(existing.id);
@@ -202,7 +203,7 @@ export function SessionLaneList({
         placement: "split",
         regionAffinity: "right",
         sessionId,
-        params: { laneId: lane.agentId },
+        params: { sessionId, agentId: lane.agentId },
       });
     },
     [layout, onOpenSession, sessionId],

@@ -1,23 +1,36 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { applyAguiEvent, type RowSink } from "@/runtime/agui/aguiReader";
-import { listenSessionAguiChannel } from "@/runtime/agui/channels";
-import { decodeAguiFrame } from "@/runtime/agui/types";
 import { useLensRuntimeOptional } from "@/runtime";
 import type { ChatInput } from "@/ports";
-import type { ChatMessage } from "@/lib/types";
+import type { ChatMessage, ToolCallChip } from "@/lib/types";
 import {
   buildChatContract,
   createUnavailableChatAddOns,
   type ChatContract,
 } from "@/ui/workbench/contracts";
 import type { ChatPaneBinding } from "@/ui/workbench/protocol";
-import { loadSessionEventChatMessages } from "@/stores/session/sessions/runtime/stream";
+import {
+  buildLiveResponseSegmentMessage,
+  loadSessionEventChatMessages,
+  withoutLiveResponseSegments,
+} from "@/stores/session/sessions/runtime/stream";
+import { subscribeAguiChannelReader } from "@/stores/session/sessions/runtime/aguiChannelReader";
+import { buildAguiRowSink } from "@/stores/session/sessions/runtime/aguiRowSink";
+import { addAguiComponent } from "@/stores/session/sessions/runtime/aguiComponentStore";
+import { RUNTIME_AGENT_TURN_REFRESH_EVENT } from "@/stores/session/sessions/runtime/turnStatusEvents";
 
 export function sessionIdFromEgregoreBinding(
   binding: ChatPaneBinding | null | undefined,
 ): string | null {
   if (!binding || binding.resolverId !== "egregore.session") return null;
   const value = binding.target.sessionId;
+  return typeof value === "string" && value ? value : null;
+}
+
+export function agentIdFromEgregoreBinding(
+  binding: ChatPaneBinding | null | undefined,
+): string | null {
+  if (!binding || binding.resolverId !== "egregore.session") return null;
+  const value = binding.target.agentId;
   return typeof value === "string" && value ? value : null;
 }
 
@@ -28,12 +41,18 @@ export function useEgregoreSessionChatPane(options: {
 }): ChatContract {
   const runtime = useLensRuntimeOptional();
   const sessionId = sessionIdFromEgregoreBinding(options.binding);
+  const agentId = agentIdFromEgregoreBinding(options.binding);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [toolCalls, setToolCalls] = useState<ToolCallChip[]>([]);
   const [inFlight, setInFlight] = useState(false);
   const [bootError, setBootError] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
     if (!sessionId || !runtime) return null;
+    if (agentId) {
+      setBootError(null);
+      return null;
+    }
     try {
       const next = await loadSessionEventChatMessages(sessionId, runtime);
       setMessages(next);
@@ -43,10 +62,11 @@ export function useEgregoreSessionChatPane(options: {
       setBootError(error instanceof Error ? error.message : String(error));
       return null;
     }
-  }, [runtime, sessionId]);
+  }, [agentId, runtime, sessionId]);
 
   useEffect(() => {
     setMessages([]);
+    setToolCalls([]);
     setBootError(null);
     setInFlight(false);
     void refresh();
@@ -56,27 +76,65 @@ export function useEgregoreSessionChatPane(options: {
     if (!sessionId) return;
     let disposed = false;
     let unlisten: (() => void) | undefined;
-    const sink: RowSink = {
-      onRunStart() {
-        setInFlight(true);
+    const baseSink = buildAguiRowSink({
+      sessionId,
+      upsertLiveResponseSegment: (input) => {
+        setMessages((prev) => {
+          const nextMessage = buildLiveResponseSegmentMessage(
+            input,
+            prev.find((message) => message.id === `response-segment:${input.displayRef}`),
+          );
+          const existingIndex = prev.findIndex(
+            (message) => message.id === nextMessage.id,
+          );
+          if (existingIndex < 0) return [...prev, nextMessage];
+          const next = [...prev];
+          next[existingIndex] = nextMessage;
+          return next;
+        });
       },
-      onRunFinish() {
+      liveResponseSegmentRef: (baseDisplayRef) => baseDisplayRef,
+      updateToolCalls: (updater) => setToolCalls((prev) => updater(prev)),
+      addComponent: addAguiComponent,
+      refreshFromPact: async () => {
+        if (agentId) return false;
+        await refresh();
+        return true;
+      },
+      clearStreaming: () => {
+        setMessages((prev) => withoutLiveResponseSegments(prev));
+      },
+      stripLiveRows: () => {
+        setMessages((prev) => withoutLiveResponseSegments(prev));
+      },
+      markLiveRowsErrored: () => false,
+      appendRunErrorMessage: (message, runId) => {
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: `run-error:${runId ?? Date.now()}`,
+            role: "assistant",
+            content: message ?? "Turn failed before the assistant response committed.",
+            timestamp: Date.now(),
+            renderKind: "notification",
+          },
+        ]);
+      },
+      finalizeTurn() {
         setInFlight(false);
-        void refresh();
       },
-      onTextStart() {},
-      onTextDelta() {},
-      onTextEnd() {},
-      onToolStart() {},
-      onToolArgs() {},
-      onToolEnd() {},
-      onToolResult() {},
-      onComponent() {},
+    });
+    const sink = {
+      ...baseSink,
+      onRunStart(runId: string) {
+        setInFlight(true);
+        baseSink.onRunStart(runId);
+      },
     };
-    void listenSessionAguiChannel(sessionId, (payload) => {
-      for (const event of decodeAguiFrame(payload)) {
-        applyAguiEvent(event, sink);
-      }
+    void subscribeAguiChannelReader({
+      sessionId,
+      agentId,
+      sink,
     }).then((dispose) => {
       if (disposed) dispose();
       else unlisten = dispose;
@@ -85,7 +143,28 @@ export function useEgregoreSessionChatPane(options: {
       disposed = true;
       unlisten?.();
     };
-  }, [refresh, sessionId]);
+  }, [agentId, refresh, sessionId]);
+
+  useEffect(() => {
+    if (!sessionId || !agentId) return;
+    const onRuntimeAgentRefresh = (event: Event) => {
+      const detail = (event as CustomEvent).detail as
+        | { sessionId?: unknown; agentId?: unknown }
+        | undefined;
+      if (detail?.sessionId !== sessionId || detail.agentId !== agentId) return;
+      void refresh();
+    };
+    window.addEventListener(
+      RUNTIME_AGENT_TURN_REFRESH_EVENT,
+      onRuntimeAgentRefresh,
+    );
+    return () => {
+      window.removeEventListener(
+        RUNTIME_AGENT_TURN_REFRESH_EVENT,
+        onRuntimeAgentRefresh,
+      );
+    };
+  }, [agentId, refresh, sessionId]);
 
   const submit = useCallback(
     async (input: ChatInput) => {
@@ -107,7 +186,7 @@ export function useEgregoreSessionChatPane(options: {
   );
 
   const stop = useCallback(async () => {
-      if (!sessionId || !runtime) return;
+    if (!sessionId || !runtime) return;
     await runtime.chat.stopSend(sessionId);
   }, [runtime, sessionId]);
 
@@ -119,6 +198,7 @@ export function useEgregoreSessionChatPane(options: {
             chatId: `egregore.session:${sessionId ?? options.paneId}`,
             scope: "secondary",
             sessionId,
+            agentId,
             surfaceId: options.paneId,
             ...(options.binding !== undefined && options.binding !== null
               ? { chatBinding: options.binding }
@@ -133,7 +213,7 @@ export function useEgregoreSessionChatPane(options: {
               ...message,
               kind: "message" as const,
             })),
-            toolCalls: [],
+            toolCalls,
             snapshot: null,
           },
           composer: {
@@ -175,7 +255,9 @@ export function useEgregoreSessionChatPane(options: {
     [
       bootError,
       inFlight,
+      agentId,
       messages,
+      toolCalls,
       options.binding,
       options.paneId,
       refresh,

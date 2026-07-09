@@ -36,19 +36,43 @@ import {
 import { clearActiveTurnState, type ActiveTurnStateDeps } from "./lifecycle/turnState";
 import { buildAguiRowSink } from "./aguiRowSink";
 import { addAguiComponent } from "./aguiComponentStore";
-import { applyTurnStatusEvent, RUNTIME_TURN_REFRESH_EVENT } from "./turnStatusEvents";
+import {
+  applyTurnStatusEvent,
+  RUNTIME_TURN_REFRESH_EVENT,
+  shouldRefreshFromRuntimeTurnFact,
+} from "./turnStatusEvents";
 import { setTurnStalled } from "./turnStallStore";
-import { applyAguiEvent } from "@/runtime/agui/aguiReader";
-import { listenSessionAguiChannel } from "@/runtime/agui/channels";
-import { decodeAguiFrame } from "@/runtime/agui/types";
+import { subscribeAguiChannelReader } from "./aguiChannelReader";
 import { logInteraction } from "@/lib/interactionLog";
 import { logData } from "@/lib/dataLog";
 
 type Deps = Record<string, any>;
 
+type RuntimeTurnKind =
+  | "session.turn.queued"
+  | "session.turn.started"
+  | "session.turn.completed"
+  | "session.turn.errored"
+  | "session.turn.cancelled";
+
+function isRuntimeTurnKind(value: string): value is RuntimeTurnKind {
+  return (
+    value === "session.turn.queued" ||
+    value === "session.turn.started" ||
+    value === "session.turn.completed" ||
+    value === "session.turn.errored" ||
+    value === "session.turn.cancelled"
+  );
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
 export function useSessionRuntimeEventSubscriptions(deps: Deps) {
   const {
     acceptActiveTurnEventsRef,
+    activeSessionMetaRef,
     activeProfileRef,
     activeTurnOutputStartedRef,
     advanceLiveResponseSegmentAfterTool,
@@ -160,13 +184,18 @@ export function useSessionRuntimeEventSubscriptions(deps: Deps) {
         });
       },
     });
-    void listenSessionAguiChannel(sessionId, (payload) => {
-      if (cancelled) return;
+    void subscribeAguiChannelReader({
+      sessionId,
+      sink,
+      onPayload: (payload) => {
+      if (cancelled) return false;
       // RECV boundary: log the raw frame as it lands (timestamp + full payload),
       // correlated by session, before it's decoded/applied — the ground truth of
       // "what arrived and when" for diagnosing data loss / out-of-order hydration.
       logData("agui", "recv", payload, { corr: sessionId });
-      for (const event of decodeAguiFrame(payload)) {
+      },
+      onEvent: (event) => {
+        if (cancelled) return false;
         // …and each decoded event on a type-tagged channel, so the console
         // stream reads as the turn unfolds (TEXT_MESSAGE_CONTENT deltas,
         // TOOL_CALL_*, RUN_*) and a single type is greppable end-to-end.
@@ -185,8 +214,7 @@ export function useSessionRuntimeEventSubscriptions(deps: Deps) {
           });
         }
         applyTurnStatusEvent(event, sessionId); // stall pill + toast (turn telemetry)
-        applyAguiEvent(event, sink);
-      }
+      },
     }).then((dispose) => {
       if (cancelled) dispose();
       else unlisten = dispose;
@@ -220,13 +248,24 @@ export function useSessionRuntimeEventSubscriptions(deps: Deps) {
     if (!sessionId) return;
     const onRuntimeTurnRefresh = (event: Event) => {
       const detail = (event as CustomEvent).detail as
-        | { sessionId?: unknown; kind?: unknown }
+        | { sessionId?: unknown; kind?: unknown; payload?: unknown }
         | undefined;
       const eventSessionId =
         typeof detail?.sessionId === "string" && detail.sessionId
           ? detail.sessionId
           : null;
       if (!eventSessionId || eventSessionId !== sessionIdRef.current) return;
+      if (
+        typeof detail?.kind === "string" &&
+        isRuntimeTurnKind(detail.kind) &&
+        isRecord(detail.payload) &&
+        !shouldRefreshFromRuntimeTurnFact(
+          { kind: detail.kind, payload: detail.payload },
+          activeSessionMetaRef.current?.agent_id ?? null,
+        )
+      ) {
+        return;
+      }
       const source =
         typeof detail?.kind === "string" ? detail.kind : "runtime-turn-terminal";
       refreshChatFromPactStream(eventSessionId, source);

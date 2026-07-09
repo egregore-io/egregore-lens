@@ -1,21 +1,53 @@
 // @vitest-environment jsdom
-import { act, renderHook } from "@testing-library/react";
+import { act, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   LensRuntimeProvider,
   createTestRuntime,
   type LensRuntimeContract,
 } from "@/runtime";
 import { useEgregoreSessionChatPane } from "./useEgregoreSessionChatPane";
+import { RUNTIME_AGENT_TURN_REFRESH_EVENT } from "@/stores/session/sessions/runtime/turnStatusEvents";
 
-vi.mock("@/stores/session/sessions/runtime/stream", () => ({
+type ListenSessionAguiChannelMock = (
+  sessionId: string,
+  agentId: string | null | undefined,
+  handler: (payload: string) => void,
+) => Promise<() => void>;
+
+const { listenSessionAguiChannel, loadSessionEventChatMessages } = vi.hoisted(() => ({
+  listenSessionAguiChannel: vi.fn<ListenSessionAguiChannelMock>(
+    async () => () => {},
+  ),
   loadSessionEventChatMessages: vi.fn(async () => []),
 }));
 
+vi.mock("@/stores/session/sessions/runtime/stream", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@/stores/session/sessions/runtime/stream")
+    >();
+  return {
+    ...actual,
+    loadSessionEventChatMessages,
+  };
+});
+
 vi.mock("@/runtime/agui/channels", () => ({
-  listenSessionAguiChannel: vi.fn(async () => vi.fn()),
+  listenSessionAguiChannel,
 }));
+
+beforeEach(() => {
+  listenSessionAguiChannel.mockClear();
+  listenSessionAguiChannel.mockResolvedValue(() => {});
+  loadSessionEventChatMessages.mockClear();
+  loadSessionEventChatMessages.mockResolvedValue([]);
+});
+
+function aguiFrame(events: readonly Record<string, unknown>[]): string {
+  return events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join("");
+}
 
 describe("useEgregoreSessionChatPane", () => {
   it("submits to the bound session without relying on global selection", async () => {
@@ -212,5 +244,132 @@ describe("useEgregoreSessionChatPane", () => {
       undefined,
       attachments,
     );
+  });
+
+  it("binds side surfaces to a session and non-main agent channel", () => {
+    const runtime = createTestRuntime({
+      chat: {
+        sendMessage: vi.fn(),
+        stopSend: vi.fn(),
+      } as unknown as LensRuntimeContract["chat"],
+    });
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <LensRuntimeProvider runtime={runtime}>{children}</LensRuntimeProvider>
+    );
+
+    const { result } = renderHook(
+      () =>
+        useEgregoreSessionChatPane({
+          binding: {
+            resolverId: "egregore.session",
+            target: { sessionId: "s_side", agentId: "sub-1234" },
+          },
+          paneId: "pane-side",
+          title: "Subagent",
+        }),
+      { wrapper },
+    );
+
+    expect(result.current.core.identity.sessionId).toBe("s_side");
+    expect(result.current.core.identity.agentId).toBe("sub-1234");
+    expect(listenSessionAguiChannel).toHaveBeenCalledWith(
+      "s_side",
+      "sub-1234",
+      expect.any(Function),
+    );
+  });
+
+  it("live-renders text from the bound non-main agent AG-UI channel", async () => {
+    let channelHandler: ((payload: string) => void) | null = null;
+    listenSessionAguiChannel.mockImplementation(
+      async (
+        _sessionId: string,
+        _agentId: string | null | undefined,
+        handler: (payload: string) => void,
+      ) => {
+        channelHandler = handler;
+        return () => {};
+      },
+    );
+    const runtime = createTestRuntime({
+      chat: {
+        sendMessage: vi.fn(),
+        stopSend: vi.fn(),
+      } as unknown as LensRuntimeContract["chat"],
+    });
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <LensRuntimeProvider runtime={runtime}>{children}</LensRuntimeProvider>
+    );
+
+    const { result } = renderHook(
+      () =>
+        useEgregoreSessionChatPane({
+          binding: {
+            resolverId: "egregore.session",
+            target: { sessionId: "s_side", agentId: "sub-1234" },
+          },
+          paneId: "pane-side",
+          title: "Subagent",
+        }),
+      { wrapper },
+    );
+
+    await waitFor(() => expect(channelHandler).not.toBeNull());
+    loadSessionEventChatMessages.mockClear();
+    act(() => {
+      channelHandler?.(
+        aguiFrame([
+          { type: "RUN_STARTED", runId: "run-1" },
+          { type: "TEXT_MESSAGE_START", messageId: "msg-1" },
+          { type: "TEXT_MESSAGE_CONTENT", messageId: "msg-1", delta: "hello" },
+          { type: "RUN_FINISHED", runId: "run-1" },
+        ]),
+      );
+    });
+
+    expect(result.current.core.transcript.messages).toMatchObject([
+      { role: "assistant", content: "hello" },
+    ]);
+    expect(result.current.core.lifecycle.inFlight).toBe(false);
+    expect(loadSessionEventChatMessages).not.toHaveBeenCalled();
+  });
+
+  it("does not hydrate non-main terminal turn facts from the main session transcript", async () => {
+    const runtime = createTestRuntime({
+      chat: {
+        sendMessage: vi.fn(),
+        stopSend: vi.fn(),
+      } as unknown as LensRuntimeContract["chat"],
+    });
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <LensRuntimeProvider runtime={runtime}>{children}</LensRuntimeProvider>
+    );
+
+    renderHook(
+      () =>
+        useEgregoreSessionChatPane({
+          binding: {
+            resolverId: "egregore.session",
+            target: { sessionId: "s_side", agentId: "sub-1234" },
+          },
+          paneId: "pane-side",
+          title: "Subagent",
+        }),
+      { wrapper },
+    );
+
+    loadSessionEventChatMessages.mockClear();
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent(RUNTIME_AGENT_TURN_REFRESH_EVENT, {
+          detail: {
+            sessionId: "s_side",
+            agentId: "sub-1234",
+          },
+        }),
+      );
+    });
+
+    expect(loadSessionEventChatMessages).not.toHaveBeenCalled();
   });
 });

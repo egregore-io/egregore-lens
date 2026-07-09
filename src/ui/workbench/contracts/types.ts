@@ -507,6 +507,7 @@ export type ChatIdentityContract = {
   scope: ChatScope;
   chatBinding?: ChatPaneBinding;
   sessionId?: string | null;
+  agentId?: string | null;
   surfaceId?: string;
   projectId?: string | null;
   branchId?: string | null;

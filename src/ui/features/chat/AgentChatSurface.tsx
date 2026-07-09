@@ -1,0 +1,82 @@
+import { useMemo } from "react";
+import { Bot } from "lucide-react";
+import { useChatPaneContract } from "@/stores/session/chatPanes/useChatPaneContract";
+import { useSessionAgentLanes } from "@/stores/session/agentLanes";
+import type {
+  ChatPaneBinding,
+  PaneContributionRenderProps,
+  WorkbenchPane,
+} from "@/ui/workbench/protocol";
+import { ChatPanel } from "./ChatPanel";
+
+function stringParam(value: unknown): string | null {
+  return typeof value === "string" && value.trim() ? value.trim() : null;
+}
+
+function agentBinding(sessionId: string | null, agentId: string | null): ChatPaneBinding {
+  return {
+    resolverId: "egregore.session",
+    target: {
+      ...(sessionId ? { sessionId } : {}),
+      ...(agentId ? { agentId } : {}),
+    },
+    bindingRef: {
+      scope: sessionId
+        ? { kind: "egregore.session", id: sessionId, label: sessionId }
+        : undefined,
+      subject: {
+        kind: "egregore.agent",
+        id: agentId ?? "main",
+        label: agentId ?? "Main agent",
+      },
+      title: agentId ?? "Main agent",
+    },
+  };
+}
+
+export function AgentChatSurface({
+  pane,
+  paneId,
+}: PaneContributionRenderProps) {
+  const sessionId =
+    stringParam(pane.sessionId) ?? stringParam(pane.params?.sessionId);
+  const agentId = stringParam(pane.params?.agentId);
+  const lanes = useSessionAgentLanes(sessionId ?? "");
+  const lane = agentId ? lanes[agentId] ?? null : null;
+  const title = lane?.role
+    ? `${agentId ?? "Agent"} (${lane.role})`
+    : agentId ?? "Agent";
+  const boundPane = useMemo<WorkbenchPane>(
+    () => ({
+      ...pane,
+      title,
+      sessionId: sessionId ?? pane.sessionId,
+      chatBinding: agentBinding(sessionId, agentId),
+      params: {
+        ...pane.params,
+        ...(sessionId ? { sessionId } : {}),
+        ...(agentId ? { agentId } : {}),
+      },
+    }),
+    [agentId, pane, sessionId, title],
+  );
+  const contract = useChatPaneContract({ pane: boundPane, paneId });
+
+  return (
+    <ChatPanel
+      contract={contract}
+      surfaceId={paneId}
+      header={
+        <div className="u-row u-gap-3 u-min-w-0">
+          <Bot className="lens-chat-status-icon u-shrink-0" />
+          <div className="u-min-w-0 u-flex-1">
+            <div className="u-truncate">{title}</div>
+            <div className="u-truncate">
+              {lane?.status ?? contract.core.lifecycle.status}
+            </div>
+          </div>
+        </div>
+      }
+    />
+  );
+}

@@ -1138,6 +1138,7 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
     runtime,
     acceptActiveTurnEventsRef,
     activeProfileRef,
+    activeSessionMetaRef,
     activeTurnOutputStartedRef,
     advanceLiveResponseSegmentAfterTool,
     apiModeRef,

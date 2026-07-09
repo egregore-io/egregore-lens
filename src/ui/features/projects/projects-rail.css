@@ -1603,20 +1603,22 @@
     flex-direction: column;
     flex: 0 1 auto;
     min-height: 0;
-    /* Stable accordion boundary (Earl): an open band never claims more
-       than half the section area, so expanding/folding ITEMS inside one
-       band (session lanes, branch subtrees) cannot shove the next
-       section's header around. Only folding a MAIN section moves things. */
+  }
+
+  /* Accordion sizing (Earl, v3): PROJECTS holds its full content height —
+     never shrink-squeezed by the (huge) sessions list — but caps at half
+     the section area so runaway project trees can't bury SESSIONS.
+     SESSIONS is the LAST band: it takes exactly the remaining space down
+     to the rail's bottom edge (no void) and scrolls internally. */
+  .lens-rail-sections-pinned > [data-rail-band="projects"] {
+    flex: 0 0 auto;
     max-height: 50%;
   }
 
-  /* When the sibling main section is folded, the open one may take the
-     freed space — that's the sanctioned "main section folded" reflow. */
+  /* When SESSIONS is folded, PROJECTS may take the freed space — that's
+     the sanctioned "main section folded" reflow. */
   .lens-rail-sections-pinned
-    > [data-rail-band="projects"]:has(~ [data-rail-band="sessions"][data-open="false"]),
-  .lens-rail-sections-pinned
-    > [data-rail-band="projects"][data-open="false"]
-    ~ [data-rail-band="sessions"] {
+    > [data-rail-band="projects"]:has(~ [data-rail-band="sessions"][data-open="false"]) {
     max-height: none;
   }
 

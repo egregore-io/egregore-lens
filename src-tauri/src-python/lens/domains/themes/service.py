@@ -47,6 +47,14 @@ def _config_root() -> Path:
     return Path.home() / ".config" / "egregore-lens"
 
 
+def _bundled_themes_root() -> Path:
+    """Themes shipped WITH the app (Obsidian Prism / Nocturne — Earl's three-
+    theme lineup; Obsidian Void is the foundations default, no theme file).
+    Same ``<id>/theme.css`` shape as user themes; a user theme with the same
+    id shadows the bundled one (Obsidian parity)."""
+    return Path(__file__).parent / "bundled"
+
+
 def _ensure_dirs() -> tuple[Path, Path]:
     root = _config_root()
     themes, snippets = root / "themes", root / "snippets"
@@ -78,26 +86,29 @@ class ThemesService(CommandService):
     async def discover(self, body: ThemeListArgs, app_handle: "AppHandle") -> ThemeListResult:
         """Discover installed themes and snippets.  wire: themes.discover"""
         themes_dir, snippets_dir = _ensure_dirs()
-        themes: list[ThemeMeta] = []
-        for entry in sorted(themes_dir.iterdir()):
-            if not entry.is_dir() or not (entry / "theme.css").is_file():
+        by_id: dict[str, ThemeMeta] = {}
+        for root in (_bundled_themes_root(), themes_dir):
+            if not root.is_dir():
                 continue
-            meta: dict[str, Any] = {}
-            manifest = entry / "manifest.json"
-            if manifest.is_file():
-                try:
-                    meta = json.loads(manifest.read_text())
-                except Exception:
-                    logger.warning("[themes] bad manifest: %s", manifest)
-            themes.append(
-                ThemeMeta(
+            for entry in sorted(root.iterdir()):
+                if not entry.is_dir() or not (entry / "theme.css").is_file():
+                    continue
+                meta: dict[str, Any] = {}
+                manifest = entry / "manifest.json"
+                if manifest.is_file():
+                    try:
+                        meta = json.loads(manifest.read_text())
+                    except Exception:
+                        logger.warning("[themes] bad manifest: %s", manifest)
+                # Later root wins: a user theme shadows a bundled one.
+                by_id[entry.name] = ThemeMeta(
                     id=entry.name,
                     name=str(meta.get("name") or entry.name),
                     version=meta.get("version"),
                     author=meta.get("author"),
                     min_lens_version=meta.get("minLensVersion"),
                 )
-            )
+        themes = sorted(by_id.values(), key=lambda t: t.name.lower())
         snippets = [
             SnippetMeta(id=entry.name, name=entry.stem)
             for entry in sorted(snippets_dir.iterdir())
@@ -107,10 +118,14 @@ class ThemesService(CommandService):
 
     @register_command
     async def read_css(self, body: ThemeAssetArgs, app_handle: "AppHandle") -> ThemeCssResult:
-        """Read one theme's stylesheet by directory id.  wire: themes.read_css"""
+        """Read one theme's stylesheet by directory id (user shadows bundled).
+        wire: themes.read_css"""
         themes_dir, _ = _ensure_dirs()
-        theme_dir = _safe_child(themes_dir, body.asset_id)
-        return ThemeCssResult(css=_read_css(theme_dir / "theme.css"))
+        user_dir = _safe_child(themes_dir, body.asset_id)
+        if (user_dir / "theme.css").is_file():
+            return ThemeCssResult(css=_read_css(user_dir / "theme.css"))
+        bundled_dir = _safe_child(_bundled_themes_root(), body.asset_id)
+        return ThemeCssResult(css=_read_css(bundled_dir / "theme.css"))
 
     @register_command
     async def read_snippet(self, body: ThemeAssetArgs, app_handle: "AppHandle") -> ThemeCssResult:

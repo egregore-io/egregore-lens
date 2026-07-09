@@ -334,6 +334,11 @@ class Turns:
         def update_meta(meta: dict[str, Any]) -> None:
             meta.update(self._lens.provider_request_counters())
             meta.update(self._lens.token_usage_counters())
+            # Context-strip denominator (brief Track B): stamp the model's
+            # window from the catalog when known; unknown models stay absent.
+            from lens.provider_catalog import apply_context_window
+
+            apply_context_window(meta)
 
         try:
             store.update(

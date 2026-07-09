@@ -49,7 +49,8 @@ export function registerNativePanePickerContributions(): void {
     category: "core",
     open: {
       surfaceId: "terminal",
-      defaultRegion: "main",
+      defaultRegion: "right",
+      defaultPlacement: "tab",
       terminalBinding: {
         endpoint: {
           endpointId: "local-shell",

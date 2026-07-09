@@ -74,9 +74,14 @@ describe("NewPanePicker", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /terminal/i }));
 
-    expect(navigationTo).toHaveBeenCalledWith({
+    // The picker lives on the rail: EVERY card (terminal included) converts
+    // the picker pane in place instead of navigating the main view. Main
+    // terminals only open via the plugin terminal plane (PluginNavBridge).
+    expect(convertSurface).toHaveBeenCalledWith("surface-picker", {
       kind: "terminal",
       title: "Terminal",
+      regionAffinity: "right",
+      placement: "tab",
       terminalBinding: {
         endpoint: {
           endpointId: "local-shell",
@@ -87,7 +92,7 @@ describe("NewPanePicker", () => {
         },
       },
     });
-    expect(convertSurface).not.toHaveBeenCalled();
+    expect(navigationTo).not.toHaveBeenCalled();
   });
 
   it("native scaffold entries stamp active context scope when the picker carries one", () => {

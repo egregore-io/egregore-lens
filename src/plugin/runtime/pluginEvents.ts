@@ -3,9 +3,9 @@
  *
  * The KERNEL owns the native listen — plugins call `ctx.events.on(stream, ...)`
  * and never import `nativeListen`/`@tauri-apps/api/event`, keeping the sandbox
- * boundary intact (iris, minimal Option A). Only the `events:terminal` stream is
- * wired in this slice; the full P1-8 stream matrix (session/turn/nav/fleet) is
- * deferred, and requesting an unwired stream fails loud.
+ * boundary intact (iris, minimal Option A). `events:terminal` and
+ * `events:fleet` are wired; the rest of the P1-8 stream matrix (session/turn/
+ * nav) is deferred, and requesting an unwired stream fails loud.
  */
 
 import { nativeListen } from "@/runtime/transports/nativeEvents";
@@ -14,14 +14,20 @@ import type { EventStreamName, PluginEvents, Unsubscribe } from "../events";
 /** Backend emits terminal frames here (see lens_nexus/backend.py TERMINAL_EVENT). */
 const TERMINAL_EVENT = "nexus:terminal";
 
+/** Backend emits reserved sys.* developer events (agent lifecycle / fleet
+ * status) here (see lens_nexus/backend.py FLEET_EVENT). */
+const FLEET_EVENT = "nexus:fleet";
+
 /** stream name -> the native event the backend emits it on. Only wired streams. */
 const STREAM_EVENT: Partial<Record<EventStreamName, string>> = {
   terminal: TERMINAL_EVENT,
+  fleet: FLEET_EVENT,
 };
 
 /** stream name -> the capability that must be declared to subscribe it. */
 const STREAM_CAPABILITY: Partial<Record<EventStreamName, string>> = {
   terminal: "events:terminal",
+  fleet: "events:fleet",
 };
 
 /**

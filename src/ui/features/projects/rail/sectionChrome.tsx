@@ -110,12 +110,6 @@ export function RunningGlassCard({
         <span className="lens-rail-glass-count">{count}</span>
         <span className="lens-rail-glass-sub">{sub}</span>
       </span>
-      <span aria-hidden="true" className="lens-rail-glass-bars">
-        <span />
-        <span />
-        <span />
-        <span />
-      </span>
     </button>
   );
 }

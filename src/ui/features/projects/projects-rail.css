@@ -1437,8 +1437,8 @@
     padding: 13px 14px; /* lens-style-allow: wire-spec 2a metrics */
     min-width: 0;
     border-radius: var(--lens-radius-lg);
-    /* Darker grey base under the tint wash (Earl: quieter chrome on Void). */
-    border: 1px solid color-mix(in srgb, var(--lens-glass-tint) 22%, var(--lens-border-default));
+    /* Same darker grey as the New chat slab (Earl) — no tint in the ring. */
+    border: 1px solid var(--lens-border-default);
     /* Obsidian glass: a deep near-black pane with the tint as a thin wash
        over it, not a bright fill. */
     background:
@@ -1448,26 +1448,27 @@
         color-mix(in srgb, var(--lens-glass-tint) 3%, transparent)
       ),
       var(--lens-surface-inset);
-    box-shadow:
-      0 6px 20px color-mix(in srgb, var(--lens-glass-tint) 11%, transparent),
-      inset 0 1px 0 rgba(255, 255, 255, 0.14); /* lens-style-allow: wire-spec glass top highlight */
+    box-shadow: 0 6px 20px color-mix(in srgb, var(--lens-glass-tint) 11%, transparent);
     cursor: pointer;
     text-align: start;
   }
 
+  /* Glassy sheen (Earl): a crisp top edge plus a shallow light falloff
+     hugging the top of the pane — NOT a full-card wash (v1 diagonal sweep
+     turned the whole card lavender under the tint). Neutral white, never
+     the accent, so it stays glass on every theme. */
   .lens-rail-glass-sheen {
     position: absolute;
-    top: 0;
-    left: 0;
-    right: 0;
-    height: 1px;
+    inset: 0 0 auto 0;
+    height: 34%;
+    pointer-events: none;
+    /* lens-style-allow: glass highlight is neutral white by design, never a theme token */
     background: linear-gradient(
-      90deg,
-      transparent,
-      color-mix(in srgb, var(--lens-glass-ink) 40%, transparent),
+      180deg,
+      rgba(255, 255, 255, 0.06), /* lens-style-allow: glass highlight white */
       transparent
     );
-    opacity: 0.45;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12); /* lens-style-allow: glass top highlight */
   }
 
   .lens-rail-glass-main {
@@ -1495,32 +1496,6 @@
     color: color-mix(in srgb, var(--lens-glass-ink) 42%, var(--lens-text-muted));
   }
 
-  .lens-rail-glass-bars {
-    display: flex;
-    align-items: flex-end;
-    gap: 5px; /* lens-style-allow: wire-spec 2a metrics */
-    height: 36px; /* lens-style-allow: wire-spec 2a metrics */
-    opacity: 0.85;
-  }
-
-  .lens-rail-glass-bars > span {
-    width: 6px; /* lens-style-allow: wire-spec 2a metrics */
-    border-radius: 2px; /* lens-style-allow: wire-spec 2a metrics */
-    background: linear-gradient(
-      color-mix(in srgb, var(--lens-glass-ink) 45%, white),
-      var(--lens-glass-ink)
-    );
-    box-shadow: 0 0 6px color-mix(in srgb, var(--lens-glass-tint) 35%, transparent);
-  }
-
-  .lens-rail-glass-card[data-live="false"] .lens-rail-glass-bars {
-    opacity: 0.25;
-  }
-
-  .lens-rail-glass-card[data-live="false"] .lens-rail-glass-bars > span {
-    box-shadow: none;
-  }
-
   /* Section headers — mono uppercase labeled rules, per the wire. */
   .lens-rail-section-toggle span {
     font-family: var(--lens-font-code);
@@ -1529,12 +1504,6 @@
     letter-spacing: 0.13em;
     text-transform: uppercase;
   }
-
-  /* Wire activity-bar silhouette (static heights; glow carries "live"). */
-  .lens-rail-glass-bars > span:nth-child(1) { height: 20px; } /* lens-style-allow: wire-spec 2a metrics */
-  .lens-rail-glass-bars > span:nth-child(2) { height: 34px; } /* lens-style-allow: wire-spec 2a metrics */
-  .lens-rail-glass-bars > span:nth-child(3) { height: 14px; } /* lens-style-allow: wire-spec 2a metrics */
-  .lens-rail-glass-bars > span:nth-child(4) { height: 26px; } /* lens-style-allow: wire-spec 2a metrics */
 
   /* Primary block at the rail top: New chat + search field. */
   .lens-rail-top {
@@ -1679,9 +1648,4 @@
     padding-left: 0; /* lens-style-allow: wire-spec column alignment — session dots share the project-dot column */
   }
 
-  @media (prefers-reduced-motion: reduce) {
-    .lens-rail-glass-bars > span {
-      box-shadow: none;
-    }
-  }
 }

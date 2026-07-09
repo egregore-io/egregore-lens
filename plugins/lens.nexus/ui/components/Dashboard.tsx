@@ -4,7 +4,13 @@ import { useEffect, useState } from "react";
 import type { SurfaceRenderProps } from "../plugin-api";
 import type { NexusUi } from "../runtime";
 import { useIdentityVersion, useNexusSnapshot } from "../hooks";
-import { harnessKind, shortSession, visibleMembers } from "../model";
+import {
+  harnessKind,
+  shortSession,
+  visibleMembers,
+  type NexusAgentLaunchArgs,
+  type NexusAgentLaunchResult,
+} from "../model";
 import { HARNESS_DESCRIPTORS, type HarnessDescriptor } from "../harnesses";
 import { AgentsGrid } from "./AgentsGrid";
 import { openAgentTerminal } from "../agentBrief";
@@ -358,12 +364,12 @@ function AgentsView({ ui, onBack }: { ui: NexusUi; onBack: () => void }) {
       kind,
       ...(name.trim() ? { name: name.trim() } : {}),
       ...(role.trim() ? { role: role.trim() } : {}),
-    };
+    } satisfies NexusAgentLaunchArgs;
     try {
-      const result = await ui.ctx.backend.invoke<{
-        name: string;
-        sessionId: string;
-      }>("agent_launch", body);
+      const result = await ui.ctx.backend.invoke<NexusAgentLaunchResult>(
+        "agent_launch",
+        body,
+      );
       await ui.store.refresh();
       openAgentTerminal(ui, result.name);
     } catch (err) {

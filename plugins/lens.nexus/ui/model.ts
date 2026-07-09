@@ -56,6 +56,19 @@ export type NexusStatus = {
   error?: string | null;
 };
 
+export type NexusAgentLaunchArgs = {
+  kind: "claude" | "codex" | "opencode";
+  name?: string;
+  role?: string;
+  initialPrompt?: string;
+  cwd?: string;
+};
+
+export type NexusAgentLaunchResult = {
+  name: string;
+  sessionId: string;
+};
+
 export type AgentRailHarnessFilter = "all" | "claude" | "codex" | "opencode";
 export type AgentRailPresenceFilter = "all" | "online";
 export type AgentRailSort = "az" | "za";

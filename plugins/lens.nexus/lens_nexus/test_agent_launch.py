@@ -14,11 +14,14 @@ Pinned launch ingress from read-only nexus sources:
 """
 
 import asyncio
+import json
+import sqlite3
 
 import pytest
 from pydantic import ValidationError
 
 from lens.plugin import PluginCommandError
+from lens_nexus import backend as backend_module
 from lens_nexus.backend import NexusBackend, register
 from lens_nexus.schemas import NexusAgentLaunchArgs
 
@@ -147,3 +150,73 @@ def test_agent_launch_maps_daemon_errors_loudly(monkeypatch):
 
     assert err.value.kind == "conflict"
     assert "name already taken" in str(err.value)
+
+
+def test_command_intent_client_writes_harness_launch_and_polls_result(tmp_path):
+    db = tmp_path / "nexus.db"
+    with sqlite3.connect(db) as conn:
+        conn.execute(
+            "CREATE TABLE command_intents ("
+            "command_id TEXT PRIMARY KEY, kind TEXT NOT NULL, "
+            "status TEXT NOT NULL, project TEXT NOT NULL, "
+            "caller_name TEXT NOT NULL, caller_session_id TEXT, "
+            "caller_agent_id TEXT, caller_runtime_id TEXT, "
+            "caller_client_key TEXT, caller_kind TEXT, caller_tier TEXT, "
+            "idempotency_key TEXT, request_json TEXT NOT NULL, "
+            "result_json TEXT, error_json TEXT, attempts INTEGER NOT NULL, "
+            "created_at INTEGER NOT NULL, claimed_at INTEGER, "
+            "lease_until INTEGER, completed_at INTEGER)"
+        )
+
+    client = backend_module._CommandIntentClient(
+        location=f"file:{db}",
+        auth_token=None,
+        project="lens",
+    )
+
+    async def daemon_worker():
+        while True:
+            with sqlite3.connect(db) as conn:
+                row = conn.execute(
+                    "SELECT command_id, kind, project, caller_kind, "
+                    "caller_tier, request_json FROM command_intents"
+                ).fetchone()
+                if row:
+                    request = json.loads(row[5])
+                    assert row[1] == "harness.launch"
+                    assert row[2] == "lens"
+                    assert row[3] == "human"
+                    assert row[4] == "admin"
+                    assert request["kind"] == "codex"
+                    assert request["headless"] is False
+                    conn.execute(
+                        "UPDATE command_intents SET status = 'done', "
+                        "result_json = ?2 WHERE command_id = ?1",
+                        (row[0], json.dumps({"sessionId": "s_ada"})),
+                    )
+                    conn.commit()
+                    return
+            await asyncio.sleep(0.01)
+
+    async def scenario():
+        worker = asyncio.create_task(daemon_worker())
+        result = await client.command(
+            "harness.launch",
+            {
+                "kind": "codex",
+                "name": "ada",
+                "identityPolicy": "explicitName",
+                "cwd": "/repo",
+                "project": "lens",
+                "role": None,
+                "initialPrompt": None,
+                "resume": None,
+                "harnessArgs": [],
+                "headless": False,
+                "backend": "pty",
+            },
+        )
+        await worker
+        return result
+
+    assert _run(scenario()) == {"sessionId": "s_ada"}

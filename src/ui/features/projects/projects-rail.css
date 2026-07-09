@@ -1342,16 +1342,17 @@
     justify-content: center;
     gap: var(--lens-space-2);
     height: 38px; /* lens-style-allow: wire-spec 2a metrics */
-    border: none;
+    border: 1px solid var(--lens-border-strong);
     border-radius: var(--lens-radius-md);
-    background: var(--lens-text-primary);
-    color: var(--lens-bg-primary);
+    background: var(--lens-bg-primary);
+    color: var(--lens-text-primary);
     font: 600 13px/1 var(--lens-font-ui); /* lens-style-allow: wire-spec 2a metrics */
     cursor: pointer;
   }
 
   .lens-rail-newchat:hover {
-    background: color-mix(in srgb, var(--lens-text-primary) 88%, var(--lens-bg-primary));
+    background: var(--lens-bg-hover);
+    border-color: var(--lens-border-focus);
   }
 
   .lens-rail-newchat:disabled {
@@ -1400,11 +1401,15 @@
     min-width: 0;
     border-radius: var(--lens-radius-lg);
     border: 1px solid color-mix(in srgb, var(--lens-glass-tint) 22%, transparent);
-    background: linear-gradient(
-      158deg,
-      color-mix(in srgb, var(--lens-glass-tint) 17%, transparent),
-      color-mix(in srgb, var(--lens-glass-tint) 4%, transparent)
-    );
+    /* Obsidian glass: a deep near-black pane with the tint as a thin wash
+       over it, not a bright fill. */
+    background:
+      linear-gradient(
+        158deg,
+        color-mix(in srgb, var(--lens-glass-tint) 13%, transparent),
+        color-mix(in srgb, var(--lens-glass-tint) 3%, transparent)
+      ),
+      var(--lens-surface-inset);
     box-shadow:
       0 6px 20px color-mix(in srgb, var(--lens-glass-tint) 11%, transparent),
       inset 0 1px 0 rgba(255, 255, 255, 0.14); /* lens-style-allow: wire-spec glass top highlight */
@@ -1511,23 +1516,12 @@
 
   .lens-rail-state-dot[data-running="true"] {
     border: none;
-    background: var(--lens-accent);
-    box-shadow: 0 0 7px color-mix(in srgb, var(--lens-accent) 80%, transparent);
-    animation: lensRailPulse 2s ease-in-out infinite;
+    background: var(--lens-glass-tint);
+    box-shadow: 0 0 7px color-mix(in srgb, var(--lens-glass-tint) 80%, transparent);
   }
 
   .lens-rail-provider-mini {
     opacity: 0.55;
-  }
-
-  @keyframes lensRailPulse {
-    0%,
-    100% {
-      opacity: 1;
-    }
-    50% {
-      opacity: 0.45;
-    }
   }
 
   /* Wire 2a project row: chevron rotates open, project color rides a
@@ -1560,13 +1554,46 @@
     background: var(--lens-bg-secondary);
   }
 
+  /* Wire 2a scroll model: the rail column is FIXED — running card, section
+     headers and dividers stay pinned; Projects and Sessions bodies scroll
+     internally, splitting the remaining height between them. */
+  .lens-rail-sections-pinned {
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  .lens-rail-sections-pinned > [data-rail-band="running-sessions"],
+  .lens-rail-sections-pinned > [data-rail-band="pinned-sessions"] {
+    flex: none;
+  }
+
+  .lens-rail-sections-pinned > [data-rail-band="projects"],
+  .lens-rail-sections-pinned > [data-rail-band="sessions"] {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 0;
+    min-height: 0;
+  }
+
+  .lens-rail-sections-pinned > [data-rail-band="projects"] > .lens-rail-section-body,
+  .lens-rail-sections-pinned > [data-rail-band="sessions"] > .lens-rail-section-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    max-height: none;
+    overflow-y: auto;
+    overflow-x: hidden;
+  }
+
+  /* Session map under a project: the wire's quiet left rule. */
+  .lens-rail-flat-rows {
+    margin-left: 14px; /* lens-style-allow: wire-spec 2a metrics */
+    border-left: 1px solid var(--lens-border-subtle);
+  }
+
   @media (prefers-reduced-motion: reduce) {
     .lens-rail-glass-bars > span {
       box-shadow: none;
-    }
-
-    .lens-rail-state-dot[data-running="true"] {
-      animation: none;
     }
   }
 }

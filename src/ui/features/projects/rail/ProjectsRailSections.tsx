@@ -165,7 +165,10 @@ export function ProjectsRailSections({
     // section body caps its own height + scrolls internally so a long section
     // (Projects/Sessions) never buries the others — Running/Pinned stay in view
     // (Earl). Two-level: section scroll first, outer scroll for the rest.
-    <ScrollArea className="lens-rail-sections u-min-h-0 u-flex-1" viewportClassName="u-min-h-0">
+    // Wire 2a scroll model (Earl): the rail itself NEVER scrolls — the
+    // running card and section headers stay pinned; Projects and Sessions
+    // each scroll internally.
+    <div className="lens-rail-sections lens-rail-sections-pinned u-min-h-0 u-flex-1">
       {bandSet.has("running-sessions") && (
         <div data-rail-band="running-sessions">
           <RunningGlassCard
@@ -384,7 +387,6 @@ export function ProjectsRailSections({
               ) : view === "recent" ? (
                 <SessionTreeList
                   nodes={sessionTree}
-                  comfortable
                   isPinned={isPinned}
                   onTogglePin={onTogglePin}
                   onRenameSession={onRenameSession}
@@ -434,7 +436,7 @@ export function ProjectsRailSections({
           )}
         </div>
       )}
-    </ScrollArea>
+    </div>
   );
 }
 

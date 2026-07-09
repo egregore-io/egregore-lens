@@ -1920,6 +1920,30 @@
       "consumerScope": "app-wide"
     },
     {
+      "name": "--lens-rail-sigil-mask",
+      "kind": "surface",
+      "source": "foundation",
+      "foundationFiles": [
+        "src/ui/design/foundations/tokens.css"
+      ],
+      "appearanceKeys": [],
+      "runtimeWriter": false,
+      "aliases": [],
+      "consumerScope": "app-wide"
+    },
+    {
+      "name": "--lens-tile-active-border",
+      "kind": "border",
+      "source": "foundation",
+      "foundationFiles": [
+        "src/ui/design/foundations/tokens.css"
+      ],
+      "appearanceKeys": [],
+      "runtimeWriter": false,
+      "aliases": [],
+      "consumerScope": "app-wide"
+    },
+    {
       "name": "--lens-rail-handle",
       "kind": "border",
       "source": "foundation",

@@ -48,10 +48,12 @@
   --lens-row-selected: color-mix(in srgb, #61afef 11%, transparent);
   /* Idle session-dot ring rides the lane color (Earl: per-theme dots). */
   --lens-rail-dot: color-mix(in srgb, #61afef 55%, transparent);
-  /* Identity header: the sigil takes the lane color; wordmark stays default. */
-  --lens-rail-sigil-ink: #61afef;
-  /* Flat hairline divider instead of the default fade. */
-  --lens-rail-handle: #3e4451;
+  /* Quiet boundary (Earl): no edge fade, no idle divider line, no
+     active-tile ring — the surface change separates rail from main;
+     hover still glows the drag handle. */
+  --lens-rail-handle: none;
+  --lens-split-handle: transparent;
+  --lens-tile-active-border: transparent;
 
   --lens-syntax-function: #61afef;
   --lens-syntax-type: #e5c07b;

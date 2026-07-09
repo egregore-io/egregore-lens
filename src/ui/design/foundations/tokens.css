@@ -56,10 +56,12 @@
        stays the quiet border ring; bundled themes tint it with their lane
        color. */
     --lens-rail-dot: var(--lens-border-strong);
-    /* Identity header (sigil + wordmark) — theme property like the New-chat
-       slab (Earl: the logo/wordmark are themeable, people do what they
-       like). The sigil renders through a CSS mask so this ink colors it. */
-    --lens-rail-sigil-ink: var(--lens-text-primary);
+    /* Identity header. The SIGIL stays Earl's mark in MONOCHROME BY MODE —
+       white on dark, black on light — bundled themes must NOT recolor it.
+       The tokens exist so USERS can swap in their own logo (mask url) or
+       wordmark ink, not to tint ours. */
+    --lens-rail-sigil-ink: #ffffff;
+    --lens-rail-sigil-mask: url("/white-sigil.svg");
     --lens-rail-wordmark-ink: var(--lens-text-primary);
     /* Rail/side panel edge divider (the "rail handle") — the WHOLE
        background is the token, so a theme can swap the soft fade for a
@@ -80,6 +82,12 @@
     --lens-split-handle-hover: color-mix(
       in srgb,
       var(--lens-text-primary) 20%,
+      transparent
+    );
+    /* Active-tile focus ring (tiling frames). */
+    --lens-tile-active-border: color-mix(
+      in srgb,
+      var(--lens-text-primary) 9%,
       transparent
     );
     --lens-good: #23c483;
@@ -151,6 +159,7 @@
     --lens-text-muted: color-mix(in srgb, #f6f3ec 44%, #1a1916);
     --lens-text-faint: color-mix(in srgb, #1a1916 45%, transparent);
     --lens-text-on-accent: #ffffff;
+    --lens-rail-sigil-ink: #1a1916;
     --lens-border-subtle: color-mix(in srgb, #1a1916 4%, transparent);
     --lens-border-default: color-mix(in srgb, #1a1916 8%, transparent);
     --lens-border-strong: color-mix(in srgb, #f6f3ec 84%, #1a1916);

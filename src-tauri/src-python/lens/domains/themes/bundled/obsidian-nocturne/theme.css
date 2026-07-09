@@ -13,8 +13,6 @@
   --lens-row-selected: color-mix(in srgb, #82a6e8 10%, transparent);
   /* Idle session-dot ring rides the lane color (Earl: per-theme dots). */
   --lens-rail-dot: color-mix(in srgb, #82a6e8 55%, transparent);
-  /* Identity header: the sigil takes the lane color; wordmark stays default. */
-  --lens-rail-sigil-ink: #82a6e8;
 
   --lens-syntax-function: #82a6e8;
   --lens-syntax-type: #4fc8e6;

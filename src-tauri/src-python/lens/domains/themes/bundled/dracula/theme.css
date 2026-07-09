@@ -48,13 +48,12 @@
   --lens-row-selected: color-mix(in srgb, #bd93f9 12%, transparent);
   /* Idle session-dot ring rides the lane color (Earl: per-theme dots). */
   --lens-rail-dot: color-mix(in srgb, #bd93f9 55%, transparent);
-  /* Identity header: the sigil takes the lane color; wordmark stays default. */
-  --lens-rail-sigil-ink: #bd93f9;
   /* No rail edge divider and no idle split-handle line under Dracula
      (Earl) — the hover glow still reveals the drag affordance. */
   --lens-rail-handle: none;
   --lens-split-handle: transparent;
   --lens-split-handle-hover: transparent;
+  --lens-tile-active-border: transparent;
 
   --lens-syntax-function: #50fa7b;
   --lens-syntax-type: #8be9fd;

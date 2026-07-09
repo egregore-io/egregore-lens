@@ -158,10 +158,6 @@ export function AppearancePage() {
         onSubmit={submitImportTheme}
         onCancel={() => setImportOpen(false)}
       />
-      <header className="lens-settings-page-header">
-        <h1 className="lens-settings-page-title">Appearance</h1>
-      </header>
-
       <div className="lens-settings-stack">
         <SettingsGroup
           title="Theme"

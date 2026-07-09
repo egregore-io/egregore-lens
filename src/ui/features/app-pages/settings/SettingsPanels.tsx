@@ -6,10 +6,6 @@ export function ExperimentalPage() {
 
   return (
     <div>
-      <header className="lens-settings-page-header">
-        <h1 className="lens-settings-page-title">Experimental</h1>
-      </header>
-
       <SettingsGroup title="External tools">
         <TextInputRow
           label="External editor command"
@@ -30,13 +26,6 @@ export function ContextExplorerSettingsPage() {
 
   return (
     <div>
-      <header className="lens-settings-page-header">
-        <h1 className="lens-settings-page-title">Context Explorer</h1>
-        <p className="lens-settings-page-subtitle">
-          Compare the PACT context tree with the last actual provider request.
-        </p>
-      </header>
-
       <SettingsGroup title="Inspector">
         <ToggleRow
           label="Show context comparison"

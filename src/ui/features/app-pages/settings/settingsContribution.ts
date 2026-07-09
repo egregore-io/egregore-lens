@@ -35,6 +35,8 @@ export type SettingsRoute = Readonly<{
 export type SettingsRailEntry = Readonly<{
   label: string;
   icon?: string;
+  /** settings-final design: mono glyph column in the nav (e.g. "\u25a6"). */
+  glyph?: string;
   group?: string;
   order?: number;
 }>;

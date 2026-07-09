@@ -123,11 +123,11 @@ export function runtimeTurnFactTargetsNonMainAgent(
     normalizedRuntimeField(payload, "role");
   if (role === "main") return false;
   if (role === "auxiliary" || role === "subagent") return true;
+  // The runner stamps lane_id=null on worker-lane facts; any non-null lane_id
+  // is a non-main seat. Seat == identity (lane_id == agent_id) is the norm
+  // for auxiliaries and subagents, so id equality must not demote a lane.
   const laneId = runtimeAgentField(payload, "lane_id");
-  const agentId = runtimeAgentField(payload, "agent_id");
-  if (!laneId || laneId === "main") return false;
-  if (agentId && agentId !== laneId) return true;
-  return false;
+  return Boolean(laneId && laneId !== "main");
 }
 
 export function shouldRefreshFromRuntimeTurnFact(

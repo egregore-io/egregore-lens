@@ -184,6 +184,33 @@ describe("runtime turn fact projection", () => {
       }),
     ).toBe(true);
 
+    // Seat == identity is the NORM: auxiliaries default agent_id to their
+    // lane_id and real runner facts carry no lane_role. Equal ids must still
+    // classify as non-main (regression: this fell through to false and
+    // re-projected the main transcript on every pager wake).
+    expect(
+      runtimeTurnFactTargetsNonMainAgent({
+        kind: "session.turn.completed",
+        payload: {
+          session_id: "s",
+          agent_id: "pager",
+          lane_id: "pager",
+        },
+      }),
+    ).toBe(true);
+
+    // Worker-lane facts stamp lane_id=null — never non-main.
+    expect(
+      runtimeTurnFactTargetsNonMainAgent({
+        kind: "session.turn.completed",
+        payload: {
+          session_id: "s",
+          agent_id: "worker-agent",
+          lane_id: null,
+        },
+      }),
+    ).toBe(false);
+
     expect(
       runtimeTurnFactTargetsNonMainAgent({
         kind: "session.turn.completed",

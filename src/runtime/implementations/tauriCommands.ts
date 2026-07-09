@@ -419,6 +419,39 @@ export async function listSessionTools(
   });
 }
 
+export interface SessionArtifactInfo {
+  id: string;
+  name: string;
+  kind: string;
+  path: string;
+  sub?: string | null;
+  turn?: number | null;
+  created_at_ms?: number | null;
+}
+
+export interface SessionArtifactGroup {
+  id: string;
+  label: string;
+  turn?: number | null;
+  artifacts: SessionArtifactInfo[];
+}
+
+export interface SessionArtifactsResult {
+  session_id: string;
+  total: number;
+  groups: SessionArtifactGroup[];
+}
+
+export async function listSessionArtifacts(
+  session_id: string,
+  options: { query?: string; limit?: number } = {},
+): Promise<SessionArtifactsResult> {
+  return invokeBackend<SessionArtifactsResult>(
+    "sessions.list_session_artifacts",
+    { session_id, query: options.query ?? null, limit: options.limit ?? 200 },
+  );
+}
+
 export async function appendSessionEvent(
   event: Omit<SessionEvent, "id" | "seq">,
 ): Promise<SessionEvent> {

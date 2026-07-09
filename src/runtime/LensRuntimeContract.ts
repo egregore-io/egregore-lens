@@ -182,6 +182,7 @@ export interface LensScaffoldsRuntime {
   getState: typeof Ipc.getScaffoldState;
   listStates: typeof Ipc.listScaffoldStates;
   listSessionTools: typeof Ipc.listSessionTools;
+  listSessionArtifacts: typeof Ipc.listSessionArtifacts;
   getSchemas: typeof Domain.getScaffoldSchemas;
   getConfigs: typeof Domain.getScaffoldConfigs;
   updateConfigs: typeof Domain.updateScaffoldConfigs;

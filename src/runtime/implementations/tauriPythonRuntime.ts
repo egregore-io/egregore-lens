@@ -150,6 +150,7 @@ export function createTauriPythonRuntime(): LensRuntimeContract {
       getState: ipc.getScaffoldState,
       listStates: ipc.listScaffoldStates,
       listSessionTools: ipc.listSessionTools,
+      listSessionArtifacts: ipc.listSessionArtifacts,
       getSchemas: domain.getScaffoldSchemas,
       getConfigs: domain.getScaffoldConfigs,
       updateConfigs: domain.updateScaffoldConfigs,

@@ -1399,7 +1399,7 @@
     color: var(--lens-text-muted);
   }
 
-  .lens-settings-section-head {
+  .lens-settings-shell-head {
     display: flex;
     flex-direction: column;
     gap: 3px; /* lens-style-allow: settings-final metrics */
@@ -1407,14 +1407,14 @@
     border-bottom: 1px solid var(--lens-border-subtle);
   }
 
-  .lens-settings-section-title {
+  .lens-settings-shell-title {
     margin: 0;
     font: 700 22px/1.1 var(--lens-font-ui); /* lens-style-allow: settings-final metrics */
     letter-spacing: -0.02em;
     color: var(--lens-text-primary);
   }
 
-  .lens-settings-section-desc {
+  .lens-settings-shell-desc {
     margin: 0;
     font: 400 13px/1.5 var(--lens-font-ui); /* lens-style-allow: settings-final metrics */
     color: var(--lens-text-muted);

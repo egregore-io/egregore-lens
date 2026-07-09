@@ -147,10 +147,10 @@ function SettingsContent({ section }: { section: string }) {
   return (
     <>
       {contribution ? (
-        <header className="lens-settings-section-head">
-          <h1 className="lens-settings-section-title">{contribution.title}</h1>
+        <header className="lens-settings-shell-head">
+          <h1 className="lens-settings-shell-title">{contribution.title}</h1>
           {contribution.description ? (
-            <p className="lens-settings-section-desc">
+            <p className="lens-settings-shell-desc">
               {contribution.description}
             </p>
           ) : null}

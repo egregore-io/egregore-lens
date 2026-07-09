@@ -1247,3 +1247,65 @@
     color: var(--lens-text-muted);
   }
 }
+
+
+@layer lens-features {
+  /* settings-final: identity preset cards — the bundled theme lineup. */
+  .lens-settings-identity-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 12px; /* lens-style-allow: settings-final metrics */
+    padding: var(--lens-space-3);
+  }
+
+  .lens-settings-identity-card {
+    display: flex;
+    flex-direction: column;
+    gap: 11px; /* lens-style-allow: settings-final metrics */
+    padding: 14px; /* lens-style-allow: settings-final metrics */
+    text-align: start;
+    border: 1px solid var(--lens-border-subtle);
+    border-radius: 11px; /* lens-style-allow: settings-final metrics */
+    background: var(--lens-bg-secondary);
+    cursor: pointer;
+  }
+
+  .lens-settings-identity-card:hover {
+    border-color: var(--lens-border-default);
+  }
+
+  .lens-settings-identity-card[data-active="true"] {
+    border-color: color-mix(in srgb, var(--lens-accent) 55%, transparent);
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--lens-accent) 35%, transparent);
+  }
+
+  .lens-settings-identity-swatches {
+    display: flex;
+    gap: 6px; /* lens-style-allow: settings-final metrics */
+  }
+
+  .lens-settings-identity-swatches > span {
+    width: 26px; /* lens-style-allow: settings-final metrics */
+    height: 26px; /* lens-style-allow: settings-final metrics */
+    border-radius: 7px; /* lens-style-allow: settings-final metrics */
+    box-shadow: inset 0 0 0 1px var(--lens-border-default);
+  }
+
+  .lens-settings-identity-name {
+    display: flex;
+    align-items: center;
+    gap: 6px; /* lens-style-allow: settings-final metrics */
+    font: 600 13px/1 var(--lens-font-ui); /* lens-style-allow: settings-final metrics */
+    color: var(--lens-text-primary);
+  }
+
+  .lens-settings-identity-check {
+    font: 400 11px/1 var(--lens-font-code); /* lens-style-allow: settings-final metrics */
+    color: var(--lens-accent);
+  }
+
+  .lens-settings-identity-desc {
+    font: 400 11px/1.4 var(--lens-font-ui); /* lens-style-allow: settings-final metrics */
+    color: var(--lens-text-muted);
+  }
+}

@@ -79,6 +79,12 @@ const CODE_FONT_OPTIONS = [
 
 export function AppearancePage() {
   const { appearance, updateAppearance, replaceAppearance } = useSettings();
+  const loader = useThemeLoader();
+  useEffect(() => {
+    void loader.reload();
+    // reload identity is stable per runtime; run once on mount
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const [copied, setCopied] = useState(false);
   const activePreset = useMemo(() => findPreset(appearance), [appearance]);
   // Color rows display MODE-RESOLVED values (paper defaults in light) —
@@ -159,6 +165,7 @@ export function AppearancePage() {
         onCancel={() => setImportOpen(false)}
       />
       <div className="lens-settings-stack">
+        <IdentityPresets loader={loader} />
         <SettingsGroup
           title="Theme"
           hint="Use light, dark, or match your system"
@@ -275,7 +282,7 @@ export function AppearancePage() {
             />
         </SettingsGroup>
 
-        <CommunityThemesSection />
+        <CommunityThemesSection loader={loader} />
 
         <div className="lens-settings-page-footer">
           <Button
@@ -558,6 +565,69 @@ function FontFamilyRow({
   );
 }
 
+const IDENTITY_PRESETS = [
+  {
+    id: null,
+    name: "Obsidian Void",
+    desc: "Monochrome base — color carries state, never chrome.",
+    swatches: ["#000000", "#161616", "#2c2c2c"],
+  },
+  {
+    id: "obsidian-prism",
+    name: "Obsidian Prism",
+    desc: "Warm violet identity over the Void base.",
+    swatches: ["#0a0a0a", "#c792ea", "#4cc6dc"],
+  },
+  {
+    id: "obsidian-nocturne",
+    name: "Obsidian Nocturne",
+    desc: "Cool night-blue identity over the Void base.",
+    swatches: ["#0a0a0a", "#82a6e8", "#4fd2be"],
+  },
+] as const;
+
+/** settings-final: the bundled theme lineup as first-class cards. Selecting
+ * one drives the SAME spine picker as Community themes (theme layer). */
+function IdentityPresets({
+  loader,
+}: {
+  loader: ReturnType<typeof useThemeLoader>;
+}) {
+  const activeId = loader.activeThemeId ?? null;
+  return (
+    <SettingsGroup title="Identity" hint="The Lens look — one base, three identities">
+      <div className="lens-settings-identity-grid">
+        {IDENTITY_PRESETS.map((preset) => {
+          const active = activeId === preset.id;
+          return (
+            <button
+              key={preset.name}
+              type="button"
+              className="lens-settings-identity-card"
+              data-active={active ? "true" : "false"}
+              onClick={() => loader.selectTheme(preset.id)}
+              data-testid={`identity-${(preset.id ?? "void").replace("obsidian-", "")}`}
+            >
+              <span className="lens-settings-identity-swatches" aria-hidden="true">
+                {preset.swatches.map((color) => (
+                  <span key={color} style={{ background: color }} />
+                ))}
+              </span>
+              <span className="lens-settings-identity-name">
+                {preset.name}
+                {active ? (
+                  <span className="lens-settings-identity-check">✓</span>
+                ) : null}
+              </span>
+              <span className="lens-settings-identity-desc">{preset.desc}</span>
+            </button>
+          );
+        })}
+      </div>
+    </SettingsGroup>
+  );
+}
+
 function findPreset(settings: AppearanceSettings): AppearancePreset | null {
   return (
     APPEARANCE_PRESETS.find((preset) =>
@@ -577,15 +647,11 @@ function readableText(hex: string): string {
   return luminance > 0.58 ? "var(--lens-bg-primary)" : "var(--lens-text-primary)";
 }
 
-function CommunityThemesSection() {
-  const loader = useThemeLoader();
-
-  useEffect(() => {
-    void loader.reload();
-    // reload identity is stable per runtime; run once on mount
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
+function CommunityThemesSection({
+  loader,
+}: {
+  loader: ReturnType<typeof useThemeLoader>;
+}) {
   return (
     <SettingsGroup
       title="Community themes"

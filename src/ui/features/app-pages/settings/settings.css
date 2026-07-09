@@ -504,34 +504,34 @@
     gap: calc(var(--lens-space-4) * 1.75);
   }
 
-  /* ThemeChooser header bar: flex flex-wrap items-center justify-between gap-4 px-3 py-3 */
+  /* ThemeChooser — settings-final mode pills: a segmented control on an
+     inset well, active pill = accent wash + accent ink. */
   .lens-settings-theme-chooser {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    justify-content: space-between;
-    gap: var(--lens-space-4);
-    padding: var(--lens-space-3);
   }
 
-
-  /* flex items-center gap-1 (theme button group) */
   .lens-settings-theme-button-group {
-    display: flex;
+    display: inline-flex;
     align-items: center;
-    gap: var(--lens-space-1);
+    gap: 2px;
+    padding: 3px;
+    background: var(--lens-surface-inset);
+    border: 1px solid var(--lens-border-subtle);
+    border-radius: var(--lens-radius-md);
   }
 
-  /* Theme mode button: flex h-8 items-center gap-1.5 rounded-full px-3 text-sm transition-colors */
   .lens-settings-theme-button {
     display: flex;
-    height: 32px;
+    height: 28px;
     align-items: center;
     gap: calc(var(--lens-space-1) * 1.5);
-    border-radius: var(--lens-radius-full);
+    border-radius: 5px;
     padding-inline: var(--lens-space-3);
-    font-size: var(--lens-text-sm);
-    line-height: 1.45;
+    font-size: var(--lens-text-xs);
+    font-weight: 600;
+    line-height: 1;
     color: var(--lens-text-muted);
     transition:
       background-color var(--lens-duration-fast) var(--lens-easing-standard),
@@ -539,13 +539,12 @@
   }
 
   .lens-settings-theme-button:hover {
-    background: var(--lens-bg-hover);
     color: var(--lens-text-primary);
   }
 
   .lens-settings-theme-button[aria-pressed="true"] {
-    background: var(--lens-bg-hover);
-    color: var(--lens-text-primary);
+    background: var(--lens-accent-faint);
+    color: var(--lens-accent);
   }
 
   /* size-4 icon inside theme button */
@@ -555,25 +554,8 @@
   }
 
   /* ------------------------------------------------------------------ */
-  /* ThemePreview                                                         */
+  /* Preview hero tab panes                                               */
   /* ------------------------------------------------------------------ */
-
-  /* overflow-hidden bg-[var(--lens-surface-inset)]; the divide wrapper
-     draws the separator above it */
-  .lens-settings-theme-preview {
-    overflow: hidden;
-    background: var(--lens-surface-inset);
-  }
-
-  /* Section captions shared by the chat / affordances / code previews. */
-  .lens-settings-preview-section-head {
-    border-bottom: 1px solid var(--lens-border-subtle);
-    padding-inline: var(--lens-space-4);
-    padding-top: var(--lens-space-2);
-    padding-bottom: var(--lens-space-2);
-    font-size: var(--lens-text-tiny);
-    color: var(--lens-text-muted);
-  }
 
   /* Chat preview — one operator bubble + one agent reply, LIVE tokens only:
      the pane shows exactly what the cascade resolved. */
@@ -581,7 +563,8 @@
     display: flex;
     flex-direction: column;
     gap: var(--lens-space-2);
-    border-bottom: 1px solid var(--lens-border-subtle);
+    border: 1px solid var(--lens-border-subtle);
+    border-radius: var(--lens-radius-lg);
     background: var(--lens-bg-primary);
     padding: var(--lens-space-4);
     font-family: var(--lens-font-chat);
@@ -615,18 +598,6 @@
     color: var(--lens-text-muted);
   }
 
-  /* Affordances preview — REAL primitives (Button/Input/Select) plus the
-     row-selected wash, so control chrome previews truthfully. */
-  .lens-settings-preview-affordances {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: var(--lens-space-3);
-    border-bottom: 1px solid var(--lens-border-subtle);
-    padding: var(--lens-space-3) var(--lens-space-4);
-    font-size: var(--lens-font-ui-size);
-  }
-
   .lens-settings-preview-input {
     width: 120px; /* lens-style-allow: fixed preview-strip width */
   }
@@ -646,9 +617,14 @@
     background: var(--lens-row-selected);
   }
 
-  /* font-mono code preview wrapper (dynamic font set inline) */
+  /* Code preview pane (dynamic font set inline) — a self-contained bordered
+     well inside the hero card. */
   .lens-settings-preview-code {
     font-family: monospace;
+    border: 1px solid var(--lens-border-subtle);
+    border-radius: var(--lens-radius-lg);
+    overflow: hidden;
+    background: var(--lens-surface-inset);
   }
 
   /* border-b border-border px-4 py-2 text-[var(--lens-good)] */
@@ -1250,12 +1226,353 @@
 
 
 @layer lens-features {
+  /* ------------------------------------------------------------------ */
+  /* settings-final S2 — appearance card grid                            */
+  /* ------------------------------------------------------------------ */
+
+  .lens-settings-appearance-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 14px; /* lens-style-allow: settings-final metrics */
+  }
+
+  .lens-settings-card {
+    display: flex;
+    flex-direction: column;
+    gap: 13px; /* lens-style-allow: settings-final metrics */
+    padding: 17px; /* lens-style-allow: settings-final metrics */
+    background: var(--lens-bg-tertiary);
+    border: 1px solid var(--lens-border-subtle);
+    border-radius: 12px; /* lens-style-allow: settings-final metrics */
+    min-width: 0;
+  }
+
+  .lens-settings-card[data-span2="true"] {
+    grid-column: span 2;
+  }
+
+  .lens-settings-card-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--lens-space-3);
+  }
+
+  .lens-settings-card-label {
+    font: 600 10.5px/1 var(--lens-font-code); /* lens-style-allow: settings-final metrics */
+    letter-spacing: 0.13em;
+    text-transform: uppercase;
+    color: var(--lens-text-muted);
+  }
+
+  .lens-settings-card-note {
+    font: 500 10.5px/1 var(--lens-font-code); /* lens-style-allow: settings-final metrics */
+    color: var(--lens-text-muted);
+  }
+
+  .lens-settings-card-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--lens-space-2);
+  }
+
+  /* Setting rows inside a card lose the section's inline padding (the card
+     provides it) and keep the divider rhythm. */
+  .lens-settings-card-rows {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .lens-settings-card-rows > * + * {
+    border-top: 1px solid var(--lens-border-subtle);
+  }
+
+  .lens-settings-card-rows .lens-settings-row {
+    min-height: 46px; /* lens-style-allow: settings-final metrics */
+    padding-inline: 0;
+  }
+
+  .lens-settings-card-rows .lens-settings-font-family-row {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+
+  .lens-settings-card-rows .lens-settings-input-wide {
+    width: 150px; /* lens-style-allow: settings-final metrics */
+  }
+
+  /* Preview hero tab switcher */
+  .lens-settings-pvtabs {
+    display: inline-flex;
+    gap: 2px; /* lens-style-allow: settings-final metrics */
+    padding: 2px; /* lens-style-allow: settings-final metrics */
+    background: var(--lens-surface-inset);
+    border: 1px solid var(--lens-border-subtle);
+    border-radius: var(--lens-radius-md);
+  }
+
+  .lens-settings-pvtab {
+    border: none;
+    border-radius: 6px; /* lens-style-allow: settings-final metrics */
+    padding: 7px 13px; /* lens-style-allow: settings-final metrics */
+    font: 600 11.5px/1 var(--lens-font-ui); /* lens-style-allow: settings-final metrics */
+    cursor: pointer;
+    background: transparent;
+    color: var(--lens-text-muted);
+  }
+
+  .lens-settings-pvtab:hover {
+    color: var(--lens-text-primary);
+  }
+
+  .lens-settings-pvtab[data-active="true"] {
+    background: var(--lens-accent-faint);
+    color: var(--lens-accent);
+  }
+
+  /* Components tab — two columns: control specimens | chips + window */
+  .lens-settings-pv-components {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 18px; /* lens-style-allow: settings-final metrics */
+  }
+
+  .lens-settings-pv-col {
+    display: flex;
+    flex-direction: column;
+    gap: 13px; /* lens-style-allow: settings-final metrics */
+    min-width: 0;
+  }
+
+  .lens-settings-pv-rowline {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 9px; /* lens-style-allow: settings-final metrics */
+  }
+
+  .lens-settings-pv-model-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px; /* lens-style-allow: settings-final metrics */
+    height: 32px; /* lens-style-allow: settings-final metrics */
+    padding: 0 11px; /* lens-style-allow: settings-final metrics */
+    border-radius: var(--lens-radius-md);
+    background: var(--lens-surface-raised);
+    border: 1px solid var(--lens-border-strong);
+    color: var(--lens-text-secondary);
+    font: 500 12px/1 var(--lens-font-code); /* lens-style-allow: settings-final metrics */
+  }
+
+  .lens-settings-pv-model-chip > span {
+    color: var(--lens-text-muted);
+  }
+
+  .lens-settings-pv-status {
+    gap: 12px; /* lens-style-allow: settings-final metrics */
+  }
+
+  .lens-settings-pv-state {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px; /* lens-style-allow: settings-final metrics */
+    font: 500 11.5px/1 var(--lens-font-code); /* lens-style-allow: settings-final metrics */
+    color: var(--lens-text-secondary);
+  }
+
+  .lens-settings-pv-dot {
+    width: 7px; /* lens-style-allow: settings-final metrics */
+    height: 7px; /* lens-style-allow: settings-final metrics */
+    border-radius: var(--lens-radius-full);
+    flex: none;
+  }
+
+  .lens-settings-pv-dot[data-tone="good"] {
+    background: var(--lens-good);
+  }
+
+  /* Running = static glow (Earl: glow yes, animation no) */
+  .lens-settings-pv-dot[data-tone="good"][data-glow="true"] {
+    box-shadow: 0 0 8px var(--lens-good);
+  }
+
+  .lens-settings-pv-dot[data-tone="warning"] {
+    background: var(--lens-warning);
+  }
+
+  .lens-settings-pv-dot[data-tone="danger"] {
+    background: var(--lens-danger);
+  }
+
+  .lens-settings-pv-context {
+    display: flex;
+    align-items: center;
+    gap: var(--lens-space-2);
+    font: 500 10.5px/1 var(--lens-font-code); /* lens-style-allow: settings-final metrics */
+    color: var(--lens-text-muted);
+  }
+
+  .lens-settings-pv-meter {
+    flex: 1;
+    max-width: 170px; /* lens-style-allow: settings-final metrics */
+    height: 5px; /* lens-style-allow: settings-final metrics */
+    border-radius: var(--lens-radius-full);
+    background: var(--lens-bg-hover);
+    overflow: hidden;
+  }
+
+  .lens-settings-pv-meter > span {
+    display: block;
+    height: 100%;
+    background: var(--lens-accent);
+  }
+
+  .lens-settings-pv-mini-label {
+    font: 600 9.5px/1 var(--lens-font-code); /* lens-style-allow: settings-final metrics */
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: var(--lens-text-muted);
+  }
+
+  .lens-settings-pv-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--lens-space-2);
+  }
+
+  .lens-settings-pv-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px; /* lens-style-allow: settings-final metrics */
+    height: 27px; /* lens-style-allow: settings-final metrics */
+    padding: 0 9px; /* lens-style-allow: settings-final metrics */
+    border-radius: 6px; /* lens-style-allow: settings-final metrics */
+    background: var(--lens-surface-inset);
+    border: 1px solid var(--lens-border-subtle);
+    font: 500 11px/1 var(--lens-font-code); /* lens-style-allow: settings-final metrics */
+    color: var(--lens-text-secondary);
+    white-space: nowrap;
+  }
+
+  .lens-settings-pv-chip-glyph {
+    color: var(--lens-text-muted);
+  }
+
+  .lens-settings-pv-chip-ok {
+    color: var(--lens-good);
+  }
+
+  .lens-settings-pv-chip[data-tone="danger"] {
+    background: color-mix(in srgb, var(--lens-danger) 10%, transparent);
+    border-color: color-mix(in srgb, var(--lens-danger) 36%, transparent);
+    color: var(--lens-danger);
+  }
+
+  .lens-settings-pv-chip[data-tone="accent"] {
+    background: var(--lens-accent-faint);
+    border-color: color-mix(in srgb, var(--lens-accent) 34%, transparent);
+    color: var(--lens-accent);
+  }
+
+  .lens-settings-pv-window {
+    border: 1px solid var(--lens-border-strong);
+    border-radius: 10px; /* lens-style-allow: settings-final metrics */
+    overflow: hidden;
+    background: var(--lens-surface-raised);
+  }
+
+  .lens-settings-pv-window-head {
+    display: flex;
+    align-items: center;
+    gap: var(--lens-space-2);
+    padding: 8px 11px; /* lens-style-allow: settings-final metrics */
+    border-bottom: 1px solid var(--lens-border-subtle);
+    background: var(--lens-bg-secondary);
+    font: 500 10.5px/1 var(--lens-font-code); /* lens-style-allow: settings-final metrics */
+    color: var(--lens-text-muted);
+  }
+
+  .lens-settings-pv-window-dot {
+    width: 8px; /* lens-style-allow: settings-final metrics */
+    height: 8px; /* lens-style-allow: settings-final metrics */
+    border-radius: var(--lens-radius-full);
+    background: var(--lens-surface-raised);
+    border: 1px solid var(--lens-border-strong);
+  }
+
+  .lens-settings-pv-window-body {
+    padding: 10px 12px; /* lens-style-allow: settings-final metrics */
+    font: 400 12px/1.5 var(--lens-font-ui); /* lens-style-allow: settings-final metrics */
+    color: var(--lens-text-secondary);
+  }
+
+  .lens-settings-pv-window-body code {
+    font: 500 11px/1 var(--lens-font-code); /* lens-style-allow: settings-final metrics */
+    color: var(--lens-text-primary);
+    background: var(--lens-surface-inset);
+    border-radius: 4px; /* lens-style-allow: settings-final metrics */
+    padding: 1px 4px; /* lens-style-allow: settings-final metrics */
+  }
+
+  /* Theme card sample row */
+  .lens-settings-theme-sample {
+    margin-top: auto;
+    display: flex;
+    align-items: center;
+    gap: 10px; /* lens-style-allow: settings-final metrics */
+    padding: 12px 13px; /* lens-style-allow: settings-final metrics */
+    background: var(--lens-bg-primary);
+    border: 1px solid var(--lens-border-subtle);
+    border-radius: 10px; /* lens-style-allow: settings-final metrics */
+  }
+
+  .lens-settings-theme-sample-text {
+    flex: 1;
+    font: 500 12.5px/1.3 var(--lens-font-ui); /* lens-style-allow: settings-final metrics */
+    color: var(--lens-text-secondary);
+  }
+
+  /* Typography card specimen */
+  .lens-settings-type-specimen {
+    display: flex;
+    align-items: center;
+    gap: 13px; /* lens-style-allow: settings-final metrics */
+  }
+
+  .lens-settings-type-aa {
+    font: 700 40px/0.9 var(--lens-font-ui); /* lens-style-allow: settings-final metrics */
+    letter-spacing: -0.03em;
+    color: var(--lens-text-primary);
+  }
+
+  .lens-settings-type-names {
+    display: flex;
+    flex-direction: column;
+    gap: 3px; /* lens-style-allow: settings-final metrics */
+  }
+
+  .lens-settings-type-names > span:first-child {
+    font: 600 12.5px/1 var(--lens-font-ui); /* lens-style-allow: settings-final metrics */
+    color: var(--lens-text-secondary);
+  }
+
+  .lens-settings-type-code-name {
+    font: 500 10.5px/1 var(--lens-font-code); /* lens-style-allow: settings-final metrics */
+    color: var(--lens-text-muted);
+  }
+
+  .lens-settings-identity-active {
+    font: 500 11px/1 var(--lens-font-code); /* lens-style-allow: settings-final metrics */
+    color: var(--lens-accent);
+  }
+
   /* settings-final: identity preset cards — the bundled theme lineup. */
   .lens-settings-identity-grid {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 12px; /* lens-style-allow: settings-final metrics */
-    padding: var(--lens-space-3);
   }
 
   .lens-settings-identity-card {

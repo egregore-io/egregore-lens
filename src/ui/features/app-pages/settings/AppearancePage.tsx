@@ -1,13 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
-import {
-  ChevronDown,
-  Copy,
-  Laptop,
-  Moon,
-  RotateCcw,
-  Sun,
-  Upload,
-} from "lucide-react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { ChevronDown, Copy, Laptop, Moon, RotateCcw, Sun, Upload } from "lucide-react";
 import {
   APPEARANCE_PRESETS,
   DEFAULT_APPEARANCE,
@@ -77,6 +69,14 @@ const CODE_FONT_OPTIONS = [
   { id: "mono", label: "Mono", value: 'ui-monospace, Menlo, Monaco, Consolas, monospace' },
 ];
 
+type PreviewTab = "components" | "chat" | "code";
+
+const PREVIEW_TABS: Array<{ id: PreviewTab; label: string }> = [
+  { id: "components", label: "Components" },
+  { id: "chat", label: "Chat" },
+  { id: "code", label: "Code" },
+];
+
 export function AppearancePage() {
   const { appearance, updateAppearance, replaceAppearance } = useSettings();
   const loader = useThemeLoader();
@@ -86,6 +86,7 @@ export function AppearancePage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   const [copied, setCopied] = useState(false);
+  const [previewTab, setPreviewTab] = useState<PreviewTab>("components");
   const activePreset = useMemo(() => findPreset(appearance), [appearance]);
   // Color rows display MODE-RESOLVED values (paper defaults in light) —
   // edits still write the raw knob, which then counts as explicitly touched.
@@ -165,122 +166,149 @@ export function AppearancePage() {
         onCancel={() => setImportOpen(false)}
       />
       <div className="lens-settings-stack">
-        <IdentityPresets loader={loader} />
-        <SettingsGroup
-          title="Theme"
-          hint="Use light, dark, or match your system"
-        >
-          <ThemeChooser value={appearance.themeMode} onChange={setThemeMode} />
-          <ThemePreview appearance={appearance} />
-        </SettingsGroup>
+        <div className="lens-settings-appearance-grid">
+          <PreviewHero
+            appearance={appearance}
+            tab={previewTab}
+            onTab={setPreviewTab}
+          />
+          <IdentityPresets loader={loader} />
 
-        <SettingsGroup
-          title={`${appearance.themeMode === "light" ? "Light" : "Dark"} theme`}
-          actions={
-            <>
-              <IconAction
-                icon={<Upload className="lens-settings-icon-action-glyph" />}
-                onClick={importTheme}
-              >
-                Import
-              </IconAction>
-              <IconAction
-                icon={<Copy className="lens-settings-icon-action-glyph" />}
-                onClick={copyTheme}
-              >
-                {copied ? "Copied" : "Copy theme"}
-              </IconAction>
-              <PresetSelect
-                activePreset={activePreset}
-                presets={APPEARANCE_PRESETS}
-                onChange={applyPreset}
+          <SettingsCard label="Theme">
+            <ThemeChooser value={appearance.themeMode} onChange={setThemeMode} />
+            <div className="lens-settings-theme-sample">
+              <span className="lens-settings-pv-dot" data-tone="good" />
+              <span className="lens-settings-theme-sample-text">
+                The quick brown fox.
+              </span>
+              <Button type="button" variant="primary" size="sm">
+                Button
+              </Button>
+            </div>
+          </SettingsCard>
+
+          <SettingsCard label="Layout">
+            <div className="lens-settings-card-rows">
+              <ToggleRow
+                label="Translucent sidebar"
+                checked={appearance.translucentSidebar}
+                testid="appearance-translucent-toggle"
+                onChange={(translucentSidebar) =>
+                  updateAppearance({ translucentSidebar })
+                }
               />
-            </>
-          }
-        >
-            <ColorRow
-              label="Accent"
-              value={colorKnobs.accent}
-              testid="appearance-accent-hex"
-              onChange={(accent) => updateAppearance({ accent })}
-            />
-            <ColorRow
-              label="Background"
-              value={colorKnobs.background}
-              onChange={(background) => updateAppearance({ background })}
-            />
-            <ColorRow
-              label="Foreground"
-              value={colorKnobs.foreground}
-              onChange={(foreground) => updateAppearance({ foreground })}
-            />
-            <FontFamilyRow
-              label="UI font"
-              options={UI_FONT_OPTIONS}
-              value={appearance.uiFont}
-              onChange={(uiFont) => updateAppearance({ uiFont })}
-            />
-            <FontFamilyRow
-              label="Code font"
-              options={CODE_FONT_OPTIONS}
-              value={appearance.codeFont}
-              onChange={(codeFont) => updateAppearance({ codeFont })}
-            />
-            <ToggleRow
-              label="Translucent sidebar"
-              checked={appearance.translucentSidebar}
-              testid="appearance-translucent-toggle"
-              onChange={(translucentSidebar) =>
-                updateAppearance({ translucentSidebar })
-              }
-            />
-            <SliderRow
-              label="Contrast"
-              value={colorKnobs.contrast}
-              min={0}
-              max={100}
-              onChange={(contrast) => updateAppearance({ contrast })}
-            />
-        </SettingsGroup>
+              <SliderRow
+                label="Contrast"
+                value={colorKnobs.contrast}
+                min={0}
+                max={100}
+                onChange={(contrast) => updateAppearance({ contrast })}
+              />
+            </div>
+          </SettingsCard>
+          <SettingsCard label="Typography">
+            <div className="lens-settings-type-specimen">
+              <span className="lens-settings-type-aa">Aa</span>
+              <div className="lens-settings-type-names">
+                <span>{fontLabel(UI_FONT_OPTIONS, appearance.uiFont)}</span>
+                <span className="lens-settings-type-code-name">
+                  {fontLabel(CODE_FONT_OPTIONS, appearance.codeFont)} · code
+                </span>
+              </div>
+            </div>
+            <div className="lens-settings-card-rows">
+              <FontFamilyRow
+                label="UI font"
+                options={UI_FONT_OPTIONS}
+                value={appearance.uiFont}
+                onChange={(uiFont) => updateAppearance({ uiFont })}
+              />
+              <FontFamilyRow
+                label="Code font"
+                options={CODE_FONT_OPTIONS}
+                value={appearance.codeFont}
+                onChange={(codeFont) => updateAppearance({ codeFont })}
+              />
+              <FontSizeRow
+                label="UI font size"
+                value={appearance.uiFontSize}
+                min={10}
+                max={32}
+                suffix="px"
+                onChange={(uiFontSize) => updateAppearance({ uiFontSize })}
+              />
+              <FontSizeRow
+                label="Chat font size"
+                value={appearance.chatFontSize}
+                min={10}
+                max={32}
+                suffix="px"
+                onChange={(chatFontSize) => updateAppearance({ chatFontSize })}
+              />
+              <FontSizeRow
+                label="Code font size"
+                value={appearance.codeFontSize}
+                min={6}
+                max={96}
+                suffix="px"
+                onChange={(codeFontSize) => updateAppearance({ codeFontSize })}
+              />
+              <SliderRow
+                label="Chat width"
+                value={appearance.chatWidth}
+                min={40}
+                max={72}
+                suffix="rem"
+                onChange={(chatWidth) => updateAppearance({ chatWidth })}
+              />
+            </div>
+          </SettingsCard>
 
-        <SettingsGroup title="Text & layout">
-            <FontSizeRow
-              label="UI font size"
-              hint="Adjust the Lens UI text scale"
-              value={appearance.uiFontSize}
-              min={10}
-              max={32}
-              suffix="px"
-              onChange={(uiFontSize) => updateAppearance({ uiFontSize })}
-            />
-            <FontSizeRow
-              label="Chat font size"
-              hint="Adjust only the chat transcript text"
-              value={appearance.chatFontSize}
-              min={10}
-              max={32}
-              suffix="px"
-              onChange={(chatFontSize) => updateAppearance({ chatFontSize })}
-            />
-            <SliderRow
-              label="Chat width"
-              hint="Maximum width for the transcript and composer."
-              value={appearance.chatWidth}
-              min={40}
-              max={72}
-              suffix="rem"
-              onChange={(chatWidth) => updateAppearance({ chatWidth })}
-            />
-            <FontSizeRow
-              label="Code font size"
-              hint="Adjust the base size used for code across chats and files"
-              value={appearance.codeFontSize}
-              min={6}
-              max={96}
-              suffix="px"
-              onChange={(codeFontSize) => updateAppearance({ codeFontSize })}
-            />
-        </SettingsGroup>
+          <SettingsCard
+            label="Colors"
+            headExtra={
+              <div className="lens-settings-card-actions">
+                <IconAction
+                  icon={<Upload className="lens-settings-icon-action-glyph" />}
+                  onClick={importTheme}
+                >
+                  Import
+                </IconAction>
+                <IconAction
+                  icon={<Copy className="lens-settings-icon-action-glyph" />}
+                  onClick={copyTheme}
+                >
+                  {copied ? "Copied" : "Copy theme"}
+                </IconAction>
+                <PresetSelect
+                  activePreset={activePreset}
+                  presets={APPEARANCE_PRESETS}
+                  onChange={applyPreset}
+                />
+              </div>
+            }
+          >
+            <div className="lens-settings-card-rows">
+              <ColorRow
+                label="Accent"
+                value={colorKnobs.accent}
+                testid="appearance-accent-hex"
+                onChange={(accent) => updateAppearance({ accent })}
+              />
+              <ColorRow
+                label="Background"
+                value={colorKnobs.background}
+                onChange={(background) => updateAppearance({ background })}
+              />
+              <ColorRow
+                label="Foreground"
+                value={colorKnobs.foreground}
+                onChange={(foreground) => updateAppearance({ foreground })}
+              />
+            </div>
+          </SettingsCard>
+
+        </div>
 
         <CommunityThemesSection loader={loader} />
 
@@ -296,6 +324,238 @@ export function AppearancePage() {
             Reset Appearance
           </Button>
         </div>
+      </div>
+    </div>
+  );
+}
+
+/** settings-final card: small-caps mono label row above the card body. */
+function SettingsCard({
+  label,
+  span2,
+  headExtra,
+  className,
+  children,
+}: {
+  label?: string;
+  span2?: boolean;
+  headExtra?: ReactNode;
+  className?: string;
+  children: ReactNode;
+}) {
+  return (
+    <section
+      className={`lens-settings-card${className ? ` ${className}` : ""}`}
+      data-span2={span2 ? "true" : "false"}
+    >
+      {label || headExtra ? (
+        <div className="lens-settings-card-head">
+          {label ? (
+            <span className="lens-settings-card-label">{label}</span>
+          ) : null}
+          {headExtra}
+        </div>
+      ) : null}
+      {children}
+    </section>
+  );
+}
+
+function fontLabel(
+  options: Array<{ label: string; value: string }>,
+  value: string,
+): string {
+  return options.find((option) => option.value === value)?.label ?? "Custom";
+}
+
+/**
+ * Preview hero — Components / Chat / Code tabs rendered from the LIVE tokens
+ * (var(--lens-…)), never from state-derived inline colors: what these panes
+ * show is exactly what the cascade resolved (theme → appearance deltas →
+ * snippets), which is the only honest preview on the theming spine.
+ */
+function PreviewHero({
+  appearance,
+  tab,
+  onTab,
+}: {
+  appearance: AppearanceSettings;
+  tab: PreviewTab;
+  onTab: (tab: PreviewTab) => void;
+}) {
+  return (
+    <SettingsCard
+      label="Preview"
+      span2
+      headExtra={
+        <>
+          <div className="lens-settings-pvtabs" role="tablist">
+            {PREVIEW_TABS.map((entry) => (
+              <button
+                key={entry.id}
+                type="button"
+                role="tab"
+                aria-selected={tab === entry.id}
+                data-active={tab === entry.id ? "true" : "false"}
+                data-testid={`appearance-preview-tab-${entry.id}`}
+                className="lens-settings-pvtab"
+                onClick={() => onTab(entry.id)}
+              >
+                {entry.label}
+              </button>
+            ))}
+          </div>
+          <span className="lens-settings-card-note">
+            reflects theme + preset live
+          </span>
+        </>
+      }
+    >
+      {tab === "components" ? <ComponentsPreview /> : null}
+      {tab === "chat" ? <ChatPreview /> : null}
+      {tab === "code" ? <CodePreview appearance={appearance} /> : null}
+    </SettingsCard>
+  );
+}
+
+function ComponentsPreview() {
+  return (
+    <div className="lens-settings-pv-components">
+      <div className="lens-settings-pv-col">
+        <div className="lens-settings-pv-rowline">
+          <Button type="button" variant="primary" size="sm">
+            Primary
+          </Button>
+          <Button type="button" variant="outline" size="sm">
+            Outline
+          </Button>
+          <Button type="button" variant="ghost" size="sm">
+            Ghost
+          </Button>
+          <span className="lens-settings-pv-model-chip">
+            deepseek-v4 <span aria-hidden="true">▾</span>
+          </span>
+        </div>
+        <div className="lens-settings-pv-rowline">
+          <Input
+            className="lens-settings-preview-input"
+            placeholder="Filter…"
+            readOnly
+          />
+          <Select
+            className="lens-settings-preview-select"
+            value="one"
+            onChange={() => {}}
+          >
+            <option value="one">Dropdown</option>
+          </Select>
+          <span className="lens-settings-preview-row" data-active="true">
+            Selected row
+          </span>
+        </div>
+        <div className="lens-settings-pv-rowline lens-settings-pv-status">
+          <span className="lens-settings-pv-state">
+            <span
+              className="lens-settings-pv-dot"
+              data-tone="good"
+              data-glow="true"
+            />
+            running
+          </span>
+          <span className="lens-settings-pv-state">
+            <span className="lens-settings-pv-dot" data-tone="warning" />
+            pending
+          </span>
+          <span className="lens-settings-pv-state">
+            <span className="lens-settings-pv-dot" data-tone="danger" />
+            error
+          </span>
+        </div>
+        <div className="lens-settings-pv-context">
+          CONTEXT
+          <span className="lens-settings-pv-meter">
+            {/* 66% is preview copy, not app state */}
+            <span style={{ width: "66%" }} />
+          </span>
+          66%
+        </div>
+      </div>
+      <div className="lens-settings-pv-col">
+        <span className="lens-settings-pv-mini-label">Tool chips</span>
+        <div className="lens-settings-pv-chips">
+          <span className="lens-settings-pv-chip">
+            <span className="lens-settings-pv-chip-glyph">⌗</span>
+            read_file · server.ts
+            <span className="lens-settings-pv-chip-ok">✓</span>
+          </span>
+          <span className="lens-settings-pv-chip">
+            <span className="lens-settings-pv-chip-glyph">$</span>
+            bash · npm test
+            <span
+              className="lens-settings-pv-dot"
+              data-tone="good"
+              data-glow="true"
+            />
+          </span>
+          <span className="lens-settings-pv-chip" data-tone="danger">
+            ✕ spawn EBADF
+          </span>
+          <span className="lens-settings-pv-chip" data-tone="accent">
+            #task-4627
+          </span>
+          <span className="lens-settings-pv-chip">design-review</span>
+        </div>
+        <span className="lens-settings-pv-mini-label">Window</span>
+        <div className="lens-settings-pv-window">
+          <div className="lens-settings-pv-window-head">
+            <span className="lens-settings-pv-window-dot" />
+            inspector · task-4627
+          </div>
+          <div className="lens-settings-pv-window-body">
+            Floating layers use <code>overlay</code> + elevated shadow.
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function ChatPreview() {
+  return (
+    <div className="lens-settings-preview-chat">
+      <div className="lens-settings-preview-bubble">
+        Does the accent read well at this size?
+      </div>
+      <div className="lens-settings-preview-agent">
+        Yes — bubbles, links like{" "}
+        <span className="lens-settings-preview-link">this one</span>, and muted
+        metadata all come from the same palette.
+        <span className="lens-settings-preview-agent-meta">
+          agent · just now
+        </span>
+      </div>
+    </div>
+  );
+}
+
+function CodePreview({ appearance }: { appearance: AppearanceSettings }) {
+  return (
+    <div
+      className="lens-settings-preview-code"
+      style={{
+        fontFamily: appearance.codeFont,
+        fontSize: `${appearance.codeFontSize}px`,
+      }}
+    >
+      <div className="lens-settings-preview-code-head">
+        <span className="lens-settings-preview-code-comment">
+          {"// Code font preview · "}
+        </span>
+        <span>{appearance.codeFontSize}px</span>
+      </div>
+      <div className="lens-settings-preview-grid">
+        <PreviewPane danger appearance={appearance} />
+        <PreviewPane appearance={appearance} />
       </div>
     </div>
   );
@@ -326,75 +586,6 @@ function ThemeChooser({
             <span>{label}</span>
           </Button>
         ))}
-      </div>
-    </div>
-  );
-}
-
-/**
- * Three previews — chat, affordances, code — rendered from the LIVE tokens
- * (var(--lens-…)), never from state-derived inline colors: what these panes
- * show is exactly what the cascade resolved (theme → appearance deltas →
- * snippets), which is the only honest preview on the theming spine.
- */
-function ThemePreview({ appearance }: { appearance: AppearanceSettings }) {
-  return (
-    <div className="lens-settings-theme-preview">
-      <div className="lens-settings-preview-section-head">
-        Chat preview · {appearance.chatFontSize}px
-      </div>
-      <div className="lens-settings-preview-chat">
-        <div className="lens-settings-preview-bubble">
-          Does the accent read well at this size?
-        </div>
-        <div className="lens-settings-preview-agent">
-          Yes — bubbles, links like{" "}
-          <span className="lens-settings-preview-link">this one</span>, and
-          muted metadata all come from the same palette.
-          <span className="lens-settings-preview-agent-meta">
-            agent · just now
-          </span>
-        </div>
-      </div>
-
-      <div className="lens-settings-preview-section-head">
-        Affordances · {appearance.uiFontSize}px
-      </div>
-      <div className="lens-settings-preview-affordances">
-        <Button variant="primary" size="sm">
-          Primary
-        </Button>
-        <Button variant="outline" size="sm">
-          Outline
-        </Button>
-        <Input
-          className="lens-settings-preview-input"
-          placeholder="Filter…"
-          readOnly
-        />
-        <Select className="lens-settings-preview-select" value="one" onChange={() => {}}>
-          <option value="one">Dropdown</option>
-        </Select>
-        <span className="lens-settings-preview-row" data-active="true">
-          Selected row
-        </span>
-      </div>
-
-      <div
-        className="lens-settings-preview-code"
-        style={{
-          fontFamily: appearance.codeFont,
-          fontSize: `${appearance.codeFontSize}px`,
-        }}
-      >
-        <div className="lens-settings-preview-code-head">
-          <span className="lens-settings-preview-code-comment">// Code font preview · </span>
-          <span>{appearance.codeFontSize}px</span>
-        </div>
-        <div className="lens-settings-preview-grid">
-          <PreviewPane danger appearance={appearance} />
-          <PreviewPane appearance={appearance} />
-        </div>
       </div>
     </div>
   );
@@ -594,8 +785,16 @@ function IdentityPresets({
   loader: ReturnType<typeof useThemeLoader>;
 }) {
   const activeId = loader.activeThemeId ?? null;
+  const activeName =
+    IDENTITY_PRESETS.find((preset) => preset.id === activeId)?.name ?? "Custom";
   return (
-    <SettingsGroup title="Identity" hint="The Lens look — one base, three identities">
+    <SettingsCard
+      label="Identity preset"
+      span2
+      headExtra={
+        <span className="lens-settings-identity-active">{activeName}</span>
+      }
+    >
       <div className="lens-settings-identity-grid">
         {IDENTITY_PRESETS.map((preset) => {
           const active = activeId === preset.id;
@@ -624,7 +823,7 @@ function IdentityPresets({
           );
         })}
       </div>
-    </SettingsGroup>
+    </SettingsCard>
   );
 }
 

@@ -1,4 +1,4 @@
-import { FolderPlus, Home, MessageSquarePlus, Repeat2 } from "lucide-react";
+import { FolderPlus, Home, MessageSquarePlus, Repeat2, SquarePlus } from "lucide-react";
 import { Button, IconButton, ScrollArea } from "@/ui/design/primitives";
 import type { ProjectMeta, SessionMeta } from "@/ports";
 import {
@@ -300,7 +300,7 @@ export function ProjectsRailSections({
                 onClick={onCreateProject}
                 className="lens-rail-add-project lens-rail-muted"
               >
-                <FolderPlus className="lens-rail-icon-sm" />
+                <SquarePlus className="lens-rail-icon-sm"/>
               </IconButton>
             }
           />

@@ -692,17 +692,12 @@
     {
       "name": "--lens-font-chat-size",
       "kind": "font-size",
-      "source": "foundation-and-runtime",
+      "source": "foundation",
       "foundationFiles": [
         "src/ui/design/foundations/typography.css"
       ],
-      "appearanceKeys": [
-        "lens.font.chat.size"
-      ],
-      "runtimeWriter": {
-        "file": "/home/user/Projects/egregore-lens/src/lib/appearance.ts",
-        "function": "applyAppearanceSettings"
-      },
+      "appearanceKeys": [],
+      "runtimeWriter": false,
       "aliases": [],
       "consumerScope": "app-wide"
     },
@@ -744,7 +739,9 @@
       "name": "--lens-font-mono",
       "kind": "font",
       "source": "foundation",
-      "foundationFiles": [],
+      "foundationFiles": [
+        "src/ui/design/foundations/typography.css"
+      ],
       "appearanceKeys": [],
       "runtimeWriter": false,
       "aliases": [],
@@ -1968,18 +1965,6 @@
       "consumerScope": "app-wide"
     },
     {
-      "name": "--lens-font-mono",
-      "kind": "font",
-      "source": "foundation",
-      "foundationFiles": [
-        "src/ui/design/foundations/typography.css"
-      ],
-      "appearanceKeys": [],
-      "runtimeWriter": false,
-      "aliases": [],
-      "consumerScope": "app-wide"
-    },
-    {
       "name": "--lens-tool-shell",
       "kind": "text",
       "source": "foundation",
@@ -2277,17 +2262,12 @@
     {
       "name": "--lens-text-base",
       "kind": "font-size",
-      "source": "foundation-and-runtime",
+      "source": "foundation",
       "foundationFiles": [
         "src/ui/design/foundations/typography.css"
       ],
-      "appearanceKeys": [
-        "lens.text.base"
-      ],
-      "runtimeWriter": {
-        "file": "/home/user/Projects/egregore-lens/src/lib/appearance.ts",
-        "function": "applyAppearanceSettings"
-      },
+      "appearanceKeys": [],
+      "runtimeWriter": false,
       "aliases": [],
       "consumerScope": "app-wide"
     },
@@ -2423,17 +2403,12 @@
     {
       "name": "--lens-text-sm",
       "kind": "font-size",
-      "source": "foundation-and-runtime",
+      "source": "foundation",
       "foundationFiles": [
         "src/ui/design/foundations/typography.css"
       ],
-      "appearanceKeys": [
-        "lens.text.sm"
-      ],
-      "runtimeWriter": {
-        "file": "/home/user/Projects/egregore-lens/src/lib/appearance.ts",
-        "function": "applyAppearanceSettings"
-      },
+      "appearanceKeys": [],
+      "runtimeWriter": false,
       "aliases": [],
       "consumerScope": "app-wide"
     },
@@ -2454,34 +2429,24 @@
     {
       "name": "--lens-text-xl",
       "kind": "font-size",
-      "source": "foundation-and-runtime",
+      "source": "foundation",
       "foundationFiles": [
         "src/ui/design/foundations/typography.css"
       ],
-      "appearanceKeys": [
-        "lens.text.xl"
-      ],
-      "runtimeWriter": {
-        "file": "/home/user/Projects/egregore-lens/src/lib/appearance.ts",
-        "function": "applyAppearanceSettings"
-      },
+      "appearanceKeys": [],
+      "runtimeWriter": false,
       "aliases": [],
       "consumerScope": "app-wide"
     },
     {
       "name": "--lens-text-xs",
       "kind": "font-size",
-      "source": "foundation-and-runtime",
+      "source": "foundation",
       "foundationFiles": [
         "src/ui/design/foundations/typography.css"
       ],
-      "appearanceKeys": [
-        "lens.text.xs"
-      ],
-      "runtimeWriter": {
-        "file": "/home/user/Projects/egregore-lens/src/lib/appearance.ts",
-        "function": "applyAppearanceSettings"
-      },
+      "appearanceKeys": [],
+      "runtimeWriter": false,
       "aliases": [],
       "consumerScope": "app-wide"
     },

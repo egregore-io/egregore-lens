@@ -1,16 +1,17 @@
 @layer base {
   :root {
     --lens-space-0: 0;
-    --lens-space-1: 4px;
-    --lens-space-2: 8px;
-    --lens-space-3: 12px;
-    --lens-space-4: 16px;
-    --lens-space-5: 20px;
-    --lens-space-6: 24px;
-    --lens-space-7: 28px;
-    --lens-space-8: 32px;
-    --lens-size-titlebar: 32px;
-    --lens-size-header: 44px;
+    /* rem: scales with the root zoom (type-scaling-root-fix.md). */
+    --lens-space-1: 0.25rem;
+    --lens-space-2: 0.5rem;
+    --lens-space-3: 0.75rem;
+    --lens-space-4: 1rem;
+    --lens-space-5: 1.25rem;
+    --lens-space-6: 1.5rem;
+    --lens-space-7: 1.75rem;
+    --lens-space-8: 2rem;
+    --lens-size-titlebar: 2rem;
+    --lens-size-header: 2.75rem;
     --lens-size-left: 300px;
     --lens-size-right: 560px;
     --lens-size-bottom: 280px;

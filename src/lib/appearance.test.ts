@@ -39,7 +39,6 @@ describe("usesCuratedDarkPalette", () => {
       usesCuratedDarkPalette({
         ...DEFAULT_APPEARANCE,
         uiFontSize: 21,
-        chatFontSize: 13,
         codeFontSize: 18,
         uiFont: "Comic Sans",
         translucentSidebar: true,
@@ -116,11 +115,12 @@ describe("compileAppearanceCss — the lens-appearance delta compiler", () => {
     expect(css).not.toContain("--lens-accent:");
   });
 
-  it("emits ui font size plus its derived text scale", () => {
+  it("emits ONLY the ui-size var — the rem ramp scales via the root (type-scaling root fix)", () => {
     const css = compileAppearanceCss({ ...DEFAULT_APPEARANCE, uiFontSize: 21 });
     expect(css).toContain("--lens-font-ui-size: 21px;");
-    expect(css).toContain("--lens-text-xs: 18px;");
-    expect(css).toContain("--lens-text-xl: 28px;");
+    // No derived px scale: foundations text tokens are rem and follow the
+    // scaled document root.
+    expect(css).not.toContain("--lens-text-xs");
     expect(css).not.toContain("--lens-font-chat-size");
   });
 

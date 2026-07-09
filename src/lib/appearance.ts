@@ -13,7 +13,6 @@ export interface AppearanceSettings {
   translucentSidebar: boolean;
   contrast: number;
   uiFontSize: number;
-  chatFontSize: number;
   codeFontSize: number;
   chatWidth: number;
 }
@@ -33,7 +32,6 @@ export type AppearanceKnobs = Partial<
     | "translucentSidebar"
     | "contrast"
     | "uiFontSize"
-    | "chatFontSize"
     | "codeFontSize"
     | "chatWidth"
   >
@@ -133,7 +131,6 @@ export const DEFAULT_APPEARANCE: AppearanceSettings = {
   translucentSidebar: false,
   contrast: DEFAULT_DARK_THEME.contrast,
   uiFontSize: 17,
-  chatFontSize: 17,
   codeFontSize: 13,
   chatWidth: 56,
 };
@@ -163,7 +160,6 @@ const PRESET_STRING_KNOBS = [
 const PRESET_NUMBER_KNOBS = [
   "contrast",
   "uiFontSize",
-  "chatFontSize",
   "codeFontSize",
   "chatWidth",
 ] as const;
@@ -288,16 +284,10 @@ export function compileAppearanceCss(settings: AppearanceSettings): string {
   if (touched(settings, "uiFont")) vars.push(["--lens-font-ui", settings.uiFont]);
   if (touched(settings, "codeFont")) vars.push(["--lens-font-code", settings.codeFont]);
   if (touched(settings, "uiFontSize")) {
-    vars.push(
-      ["--lens-font-ui-size", `${settings.uiFontSize}px`],
-      ["--lens-text-xs", `${settings.uiFontSize - 3}px`],
-      ["--lens-text-sm", `${settings.uiFontSize - 2}px`],
-      ["--lens-text-base", `${settings.uiFontSize - 1}px`],
-      ["--lens-text-xl", `${settings.uiFontSize + 7}px`],
-    );
-  }
-  if (touched(settings, "chatFontSize")) {
-    vars.push(["--lens-font-chat-size", `${settings.chatFontSize}px`]);
+    // The ONE zoom source: foundations scale the document root from this
+    // var and the rem ramp follows — no derived px scale to emit
+    // (type-scaling-root-fix.md).
+    vars.push(["--lens-font-ui-size", `${settings.uiFontSize}px`]);
   }
   if (touched(settings, "codeFontSize")) {
     vars.push(["--lens-font-code-size", `${settings.codeFontSize}px`]);
@@ -378,12 +368,6 @@ export function normalizeAppearanceSettings(input: unknown): AppearanceSettings 
     ),
     contrast: readNumber(candidate.contrast, DEFAULT_APPEARANCE.contrast, 0, 100),
     uiFontSize: readNumber(candidate.uiFontSize, DEFAULT_APPEARANCE.uiFontSize, 10, 32),
-    chatFontSize: readNumber(
-      candidate.chatFontSize,
-      DEFAULT_APPEARANCE.chatFontSize,
-      10,
-      32,
-    ),
     codeFontSize: readNumber(candidate.codeFontSize, DEFAULT_APPEARANCE.codeFontSize, 6, 96),
     chatWidth: readNumber(
       candidate.chatWidth,

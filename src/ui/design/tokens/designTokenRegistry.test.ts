@@ -53,7 +53,6 @@ function compiledAppearanceTokenWrites(): string[] {
     uiFont: "Test UI Font",
     codeFont: "Test Code Font",
     uiFontSize: 19,
-    chatFontSize: 18,
     codeFontSize: 15,
     chatWidth: 61,
   };

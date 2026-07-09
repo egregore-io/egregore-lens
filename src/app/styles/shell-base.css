@@ -40,12 +40,9 @@
     );
     --lens-header-pill-radius: 7px;
     --lens-right-pane-head-height: 28px;
-    --lens-text-micro: 12px;
-    --lens-text-tiny: 14px;
-    --lens-text-xs: 14px;
-    --lens-text-sm: 15px;
-    --lens-text-base: 16px;
-    --lens-text-xl: 24px;
+    /* Text ramp lives ONLY in foundations (rem, scales with the root —
+       type-scaling-root-fix.md); the px shadow copy that used to sit here
+       silently pinned the scale. */
     --app-ui-font: var(--lens-font-ui);
     --app-code-font: var(--lens-font-code);
     --app-ui-font-size: var(--lens-font-ui-size);

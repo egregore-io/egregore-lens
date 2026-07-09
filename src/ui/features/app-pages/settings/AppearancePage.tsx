@@ -277,14 +277,6 @@ export function AppearancePage() {
                 onChange={(uiFontSize) => updateAppearance({ uiFontSize })}
               />
               <FontSizeRow
-                label="Chat font size"
-                value={appearance.chatFontSize}
-                min={10}
-                max={32}
-                suffix="px"
-                onChange={(chatFontSize) => updateAppearance({ chatFontSize })}
-              />
-              <FontSizeRow
                 label="Code font size"
                 value={appearance.codeFontSize}
                 min={6}

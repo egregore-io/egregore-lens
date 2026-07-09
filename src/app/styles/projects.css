@@ -103,13 +103,14 @@
   }
 
   .lens-settings-page {
-    --lens-font-ui-size: 15px;
-    --lens-text-micro: 11px;
-    --lens-text-tiny: 12px;
-    --lens-text-xs: 13px;
-    --lens-text-sm: 15px;
-    --lens-text-base: 16px;
-    --lens-text-xl: 22px;
+    /* Denser local ramp, in rem so it still scales with the root zoom. */
+    --lens-font-ui-size: 0.9375rem;
+    --lens-text-micro: 0.6875rem;
+    --lens-text-tiny: 0.75rem;
+    --lens-text-xs: 0.8125rem;
+    --lens-text-sm: 0.9375rem;
+    --lens-text-base: 1rem;
+    --lens-text-xl: 1.375rem;
     --text-xs: var(--lens-text-xs);
     --text-sm: var(--lens-text-sm);
     --text-base: var(--lens-text-base);

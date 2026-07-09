@@ -58,13 +58,24 @@
 
   /* ── ComposerInput.tsx ─────────────────────────────────────────────── */
 
+  /* Wire dcComposer send: MONOCHROME primary action — ink arrow on a
+     text-primary fill (white circle/black arrow on dark, flipped on
+     light), same ruling as the rail New-chat slab. No theme accent. */
   .lens-composer-send {
     display: flex;
     width: var(--lens-space-7);
     height: var(--lens-space-7);
     align-items: center;
     justify-content: center;
+    border-color: transparent;
     border-radius: var(--lens-radius-full);
+    background: var(--lens-text-primary);
+    color: var(--lens-bg-primary);
+  }
+
+  .lens-composer-send:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--lens-text-primary) 88%, transparent);
+    border-color: transparent;
   }
 
   .lens-composer-send:disabled {

@@ -1,15 +1,21 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { EmptyState } from "@/ui/design/patterns";
 import { useSessionChromePort } from "@/stores/session/sessionChrome";
 import { useSessionStore } from "@/stores/session/sessions";
 import { useScaffoldStateStore } from "@/stores/ai/scaffolds";
 import { useLensRuntime, type SessionToolInfo } from "@/runtime";
+import type { SessionArtifactGroup } from "@/runtime/implementations/tauriCommands";
 import { useSessionAgentLanes } from "@/stores/session/agentLanes";
+import { RUNTIME_TURN_REFRESH_EVENT } from "@/stores/session/sessions/runtime/turnStatusEvents";
+import { requestExplorerFileOpen } from "@/stores/workbench/explorer";
+import { requestPaneActivation } from "@/ui/workbench/routing";
+import { FILES_SURFACE_ID } from "@/ui/features/files/filesSurface";
 import type { PaneContributionRenderProps } from "@/ui/workbench/protocol";
 import { SessionBrief } from "./SessionBrief";
 import {
   buildEgregoreBriefContract,
   useEgregoreSessionDetails,
+  type EgregoreBriefArtifacts,
 } from "./egregoreBrief";
 import "./session-brief.css";
 
@@ -62,6 +68,77 @@ export function EgregoreBriefSurface({ pane }: PaneContributionRenderProps) {
         : [],
     [scaffoldState.records, sessionId],
   );
+  // Artifact feed (Drill down): fetched from the committed PACT projection and
+  // re-fetched on every turn completion for THIS session — artifacts land in
+  // the brief tray, never as end-of-reply transcript cards (spec ruling #5).
+  const [artifactGroups, setArtifactGroups] = useState<{
+    groups: readonly SessionArtifactGroup[];
+    total: number;
+  } | null>(null);
+  useEffect(() => {
+    if (!sessionId) {
+      setArtifactGroups(null);
+      return;
+    }
+    let cancelled = false;
+    const fetchArtifacts = () => {
+      runtime.scaffolds
+        .listSessionArtifacts(sessionId)
+        .then((result) => {
+          if (!cancelled) {
+            setArtifactGroups({ groups: result.groups, total: result.total });
+          }
+        })
+        .catch(() => {
+          if (!cancelled) setArtifactGroups(null);
+        });
+    };
+    fetchArtifacts();
+    const onTurnRefresh = (event: Event) => {
+      const detail = (event as CustomEvent).detail as
+        | { sessionId?: unknown }
+        | undefined;
+      if (detail?.sessionId === sessionId) fetchArtifacts();
+    };
+    window.addEventListener(RUNTIME_TURN_REFRESH_EVENT, onTurnRefresh);
+    return () => {
+      cancelled = true;
+      window.removeEventListener(RUNTIME_TURN_REFRESH_EVENT, onTurnRefresh);
+    };
+  }, [runtime, sessionId]);
+  // Artifact opens ride the SAME explorer gesture tool-call rows use — files
+  // open in the Lens file pane, never OS-level.
+  const openArtifact = useCallback((path: string) => {
+    requestPaneActivation(FILES_SURFACE_ID);
+    requestExplorerFileOpen(path);
+  }, []);
+  const artifacts = useMemo<EgregoreBriefArtifacts | null>(() => {
+    if (!sessionId || !artifactGroups) return null;
+    return {
+      groups: artifactGroups.groups,
+      total: artifactGroups.total,
+      open: openArtifact,
+      search: async (query: string) => {
+        const result = await runtime.scaffolds.listSessionArtifacts(sessionId, {
+          query,
+        });
+        return result.groups.flatMap((group) =>
+          group.artifacts.map((artifact) => ({
+            id: artifact.id,
+            name: artifact.name,
+            kind: artifact.kind,
+            ...(artifact.turn != null ? { turn: artifact.turn } : {}),
+            ...(artifact.sub ? { sub: artifact.sub } : {}),
+            actions: {
+              primary: "open" as const,
+              revealPath: artifact.path,
+              open: () => openArtifact(artifact.path),
+            },
+          })),
+        );
+      },
+    };
+  }, [artifactGroups, openArtifact, runtime, sessionId]);
   const contract = useMemo(
     () =>
       buildEgregoreBriefContract({
@@ -72,8 +149,9 @@ export function EgregoreBriefSurface({ pane }: PaneContributionRenderProps) {
         sessionId: details?.session_id ?? sessionId,
         tools,
         lanes,
+        artifacts,
       }),
-    [details, directory, meta, scaffoldRecords, sessionId, tools, lanes],
+    [details, directory, meta, scaffoldRecords, sessionId, tools, lanes, artifacts],
   );
   // A DRAFT chat has no session yet (sessions mint on first send): the brief
   // stays unpopulated — one quiet line, no hero/tabs scaffold (Earl).

@@ -3,14 +3,29 @@ import type { SessionDetailsResult } from "@/ports";
 import { useSessionChromePort } from "@/stores/session/sessionChrome";
 import type { ScaffoldStateRecord } from "@/stores/ai/scaffolds";
 import type { SessionToolInfo } from "@/runtime";
+import type {
+  SessionArtifactGroup,
+  SessionArtifactInfo,
+} from "@/runtime/implementations/tauriCommands";
 import type { AgentLaneEntry } from "@/stores/session/agentLanes";
 import type {
+  SessionBriefArtifact,
   SessionBriefContract,
   SessionBriefDetailCard,
   SessionBriefScaffold,
   SessionBriefSection,
   SessionBriefTaskRow,
 } from "./contract";
+
+/** The Drill down feed: turn-grouped artifact groups from
+ * sessions.list_session_artifacts plus the surface's open/search callbacks.
+ * `null` = feed not loaded — the drilldown stays honestly empty. */
+export type EgregoreBriefArtifacts = {
+  groups: readonly SessionArtifactGroup[];
+  total: number;
+  search: (query: string) => Promise<readonly SessionBriefArtifact[]>;
+  open: (path: string) => void;
+};
 
 // Kernel (egregore) lane filler for the shared session brief — REAL fields
 // from get_session_details only. Context numbers render solely when the meta
@@ -83,6 +98,7 @@ export function buildEgregoreBriefContract({
   sessionId,
   tools = null,
   lanes = [],
+  artifacts = null,
 }: {
   directory: string | null;
   meta: Record<string, unknown> | null;
@@ -94,6 +110,8 @@ export function buildEgregoreBriefContract({
   tools?: readonly SessionToolInfo[] | null;
   /** Live agent lanes (main + auxiliaries) from the session.agent.lane facts. */
   lanes?: readonly AgentLaneEntry[];
+  /** Artifact feed via sessions.list_session_artifacts; null = not loaded. */
+  artifacts?: EgregoreBriefArtifacts | null;
 }): SessionBriefContract {
   const currentCycle = numberFromMeta(meta, "current_cycle", "cycle");
   // Every hero field is REAL or ABSENT — never a plausible literal. The old
@@ -323,11 +341,7 @@ export function buildEgregoreBriefContract({
       ...(max != null ? { max } : {}),
       ...(total != null ? { total } : {}),
     },
-    drilldown: {
-      latest: [],
-      history: { initial: [], total: 0 },
-      search: async () => [],
-    },
+    drilldown: buildDrilldown(artifacts),
     tasks: {
       // Auxiliary lanes ARE the session's other agents — the lane facts feed
       // is the real subagent registry projection available today.
@@ -336,6 +350,62 @@ export function buildEgregoreBriefContract({
     },
     session: buildSessionSections({ tools, scaffoldItems }),
     details,
+  };
+}
+
+function briefArtifact(
+  artifact: SessionArtifactInfo,
+  open: (path: string) => void,
+): SessionBriefArtifact {
+  return {
+    id: artifact.id,
+    name: artifact.name,
+    kind: artifact.kind,
+    ...(artifact.turn != null ? { turn: artifact.turn } : {}),
+    ...(artifact.sub ? { sub: artifact.sub } : {}),
+    actions: {
+      primary: "open",
+      revealPath: artifact.path,
+      open: () => open(artifact.path),
+    },
+  };
+}
+
+function buildDrilldown(
+  artifacts: EgregoreBriefArtifacts | null,
+): SessionBriefContract["drilldown"] {
+  if (!artifacts || artifacts.groups.length === 0) {
+    return {
+      latest: [],
+      history: { initial: [], total: 0 },
+      search: artifacts ? artifacts.search : async () => [],
+    };
+  }
+  const [head, ...rest] = artifacts.groups;
+  const latest = head!.artifacts.map((artifact) =>
+    briefArtifact(artifact, artifacts.open),
+  );
+  const latestAt = head!.artifacts
+    .map((artifact) => artifact.created_at_ms)
+    .filter((value): value is number => typeof value === "number")
+    .reduce<number | undefined>(
+      (max, value) => (max == null || value > max ? value : max),
+      undefined,
+    );
+  return {
+    ...(latestAt != null ? { latestAt } : {}),
+    latest,
+    history: {
+      initial: rest.map((group) => ({
+        id: group.id,
+        label: group.label,
+        artifacts: group.artifacts.map((artifact) =>
+          briefArtifact(artifact, artifacts.open),
+        ),
+      })),
+      total: artifacts.total,
+    },
+    search: artifacts.search,
   };
 }
 

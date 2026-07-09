@@ -1309,6 +1309,15 @@
     gap: var(--lens-space-3);
   }
 
+  /* Label + active-name metadata share the head's left side (Earl: the
+     right corner was cluttered with name + More together). */
+  .lens-settings-card-label-row {
+    display: inline-flex;
+    align-items: baseline;
+    gap: var(--lens-space-3);
+    min-width: 0;
+  }
+
   .lens-settings-card-label {
     font: 600 10.5px/1 var(--lens-font-code); /* lens-style-allow: settings-final metrics */
     letter-spacing: 0.13em;

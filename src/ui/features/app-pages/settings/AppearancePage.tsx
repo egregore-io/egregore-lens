@@ -312,12 +312,14 @@ export function AppearancePage() {
 /** settings-final card: small-caps mono label row above the card body. */
 function SettingsCard({
   label,
+  labelExtra,
   span2,
   headExtra,
   className,
   children,
 }: {
   label?: string;
+  labelExtra?: ReactNode;
   span2?: boolean;
   headExtra?: ReactNode;
   className?: string;
@@ -331,7 +333,10 @@ function SettingsCard({
       {label || headExtra ? (
         <div className="lens-settings-card-head">
           {label ? (
-            <span className="lens-settings-card-label">{label}</span>
+            <span className="lens-settings-card-label-row">
+              <span className="lens-settings-card-label">{label}</span>
+              {labelExtra}
+            </span>
           ) : null}
           {headExtra}
         </div>
@@ -921,22 +926,22 @@ function ThemesCard({
     <SettingsCard
       label="Themes"
       span2
+      labelExtra={
+        headName === "Custom" ? null : (
+          <span className="lens-settings-identity-active">{headName}</span>
+        )
+      }
       headExtra={
-        <div className="lens-settings-card-actions">
-          {headName === "Custom" ? null : (
-            <span className="lens-settings-identity-active">{headName}</span>
-          )}
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            className="lens-settings-identity-more"
-            data-testid="identity-picker"
-            onClick={() => setPickerOpen(true)}
-          >
-            More
-          </Button>
-        </div>
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          className="lens-settings-identity-more"
+          data-testid="identity-picker"
+          onClick={() => setPickerOpen(true)}
+        >
+          More
+        </Button>
       }
     >
       <PresetPickerModal

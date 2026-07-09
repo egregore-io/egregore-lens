@@ -731,12 +731,40 @@ const BUNDLED_THEME_IDS = new Set(
   ),
 );
 
+/** The color knobs the lineup owns. Picking ANY entry resets these (and
+ * appearance entries also clear the spine theme) so selection is EXCLUSIVE:
+ * one card, one look, one ✓ — a spine theme and a knob preset must never
+ * stack (Earl: "I can select two themes at once" bug). Fonts/sizes are
+ * personal ergonomics and survive theme switches. */
+const DEFAULT_COLOR_KNOBS: AppearanceKnobs = {
+  // Mode is part of an entry's canonical look: the three Obsidian themes are
+  // dark identities (Paper pins light via its own settings). Without this,
+  // clicking Void in light mode showed paper, not black.
+  themeMode: DEFAULT_APPEARANCE.themeMode,
+  accent: DEFAULT_APPEARANCE.accent,
+  background: DEFAULT_APPEARANCE.background,
+  foreground: DEFAULT_APPEARANCE.foreground,
+  contrast: DEFAULT_APPEARANCE.contrast,
+};
+
+function colorKnobsAtDefault(appearance: AppearanceSettings): boolean {
+  return (
+    Object.keys(DEFAULT_COLOR_KNOBS) as Array<keyof AppearanceKnobs>
+  ).every((key) => appearance[key] === DEFAULT_COLOR_KNOBS[key]);
+}
+
 function entryIsActive(
   entry: ThemePresetMeta,
   activeThemeId: string | null,
   appearance: AppearanceSettings,
 ): boolean {
-  if (entry.kind === "theme") return (entry.theme_id ?? null) === activeThemeId;
+  if (entry.kind === "theme") {
+    return (
+      (entry.theme_id ?? null) === activeThemeId &&
+      colorKnobsAtDefault(appearance)
+    );
+  }
+  if (activeThemeId !== null) return false;
   const knobs = normalizePresetKnobs(entry.settings);
   const keys = Object.keys(knobs) as Array<keyof typeof knobs>;
   return keys.length > 0 && keys.every((key) => appearance[key] === knobs[key]);
@@ -877,8 +905,16 @@ function ThemesCard({
   );
   const activeUserTheme = userThemes.find((theme) => theme.id === activeThemeId);
   const applyEntry = (entry: ThemePresetMeta) => {
-    if (entry.kind === "theme") loader.selectTheme(entry.theme_id ?? null);
-    else onApplyKnobs(normalizePresetKnobs(entry.settings));
+    if (entry.kind === "theme") {
+      loader.selectTheme(entry.theme_id ?? null);
+      onApplyKnobs(DEFAULT_COLOR_KNOBS);
+    } else {
+      loader.selectTheme(null);
+      onApplyKnobs({
+        ...DEFAULT_COLOR_KNOBS,
+        ...normalizePresetKnobs(entry.settings),
+      });
+    }
   };
   const pickerPresets = [...BUNDLED_PICKER_PRESETS, ...loader.presets];
   const activeNames = [...BUNDLED_THEMES, ...pickerPresets]

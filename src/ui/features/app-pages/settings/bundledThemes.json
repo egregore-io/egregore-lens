@@ -1,12 +1,16 @@
 {
-  "$comment": "Bundled theming data for the settings Themes card. `themes` renders inline (the one-line lineup); `presets` seeds the More-presets modal alongside <config>/themes/presets.json (community) entries — all share one shape: kind 'theme' selects a spine theme by theme_id (null = the foundations Void base); kind 'appearance' applies the knob deltas in `settings`. Paper's knob values must stay in lockstep with LIGHT_APPEARANCE (appearance.ts) and the light foundations block (tokens.css).",
+  "$comment": "Bundled theming data for the settings Themes card. `themes` renders inline (the one-line lineup); `presets` seeds the More-presets modal alongside <config>/themes/presets.json (community) entries — all share one shape and selection is EXCLUSIVE (picking one resets the other layer): kind 'theme' selects a spine theme by theme_id (null = the foundations Void base); kind 'appearance' applies the knob deltas in `settings`. Paper's knob values must stay in lockstep with LIGHT_APPEARANCE (appearance.ts) and the light foundations block (tokens.css).",
   "themes": [
     {
       "kind": "theme",
       "id": "obsidian-void",
       "name": "Obsidian Void",
       "desc": "Monochrome base — color carries state, never chrome.",
-      "swatches": ["#000000", "#161616", "#2c2c2c"],
+      "swatches": [
+        "#000000",
+        "#161616",
+        "#2c2c2c"
+      ],
       "theme_id": null
     },
     {
@@ -14,7 +18,11 @@
       "id": "obsidian-prism",
       "name": "Obsidian Prism",
       "desc": "Warm violet identity over the Void base.",
-      "swatches": ["#0a0a0a", "#c792ea", "#4cc6dc"],
+      "swatches": [
+        "#0a0a0a",
+        "#c792ea",
+        "#4cc6dc"
+      ],
       "theme_id": "obsidian-prism"
     },
     {
@@ -22,16 +30,25 @@
       "id": "obsidian-nocturne",
       "name": "Obsidian Nocturne",
       "desc": "Cool night-blue identity over the Void base.",
-      "swatches": ["#0a0a0a", "#82a6e8", "#4fd2be"],
+      "swatches": [
+        "#0a0a0a",
+        "#82a6e8",
+        "#4fd2be"
+      ],
       "theme_id": "obsidian-nocturne"
     },
     {
       "kind": "appearance",
       "id": "ember",
       "name": "Ember",
-      "desc": "Warm amber knobs over the active theme.",
-      "swatches": ["#15140f", "#d97706", "#faf9f6"],
+      "desc": "Warm amber palette on charcoal, as knob deltas.",
+      "swatches": [
+        "#15140f",
+        "#d97706",
+        "#faf9f6"
+      ],
       "settings": {
+        "themeMode": "dark",
         "accent": "#d97706",
         "background": "#15140f",
         "foreground": "#faf9f6",
@@ -43,7 +60,11 @@
       "id": "paper",
       "name": "Paper",
       "desc": "The shipped light look, as knob deltas.",
-      "swatches": ["#f6f3ec", "#2463eb", "#1a1916"],
+      "swatches": [
+        "#f6f3ec",
+        "#2463eb",
+        "#1a1916"
+      ],
       "settings": {
         "themeMode": "light",
         "accent": "#2463eb",
@@ -59,8 +80,13 @@
       "id": "dracula",
       "name": "Dracula",
       "desc": "The classic purple-on-slate palette, as knob deltas.",
-      "swatches": ["#282a36", "#bd93f9", "#ff79c6"],
+      "swatches": [
+        "#282a36",
+        "#bd93f9",
+        "#ff79c6"
+      ],
       "settings": {
+        "themeMode": "dark",
         "accent": "#bd93f9",
         "background": "#282a36",
         "foreground": "#f8f8f2",
@@ -72,8 +98,13 @@
       "id": "one-dark",
       "name": "One Dark",
       "desc": "Atom's One Dark palette, as knob deltas.",
-      "swatches": ["#282c34", "#61afef", "#c678dd"],
+      "swatches": [
+        "#282c34",
+        "#61afef",
+        "#c678dd"
+      ],
       "settings": {
+        "themeMode": "dark",
         "accent": "#61afef",
         "background": "#282c34",
         "foreground": "#abb2bf",

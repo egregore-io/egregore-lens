@@ -31,6 +31,80 @@
     --lens-accent: #2563eb;
     --lens-accent-hover: #3b82f6;
     --lens-accent-faint: rgba(37, 99, 235, 0.13);
+    /* Semantic component-look variables (Earl, theme-unification P2): the
+       looks that historically drifted off the ladder get their OWN names
+       instead of squatting ladder tokens. Defaults ride the palette vars,
+       so modes and themes flow through; a theme can also target each look
+       directly. */
+    --lens-row-selected: var(--lens-bg-active);
+    --lens-control-hover: var(--lens-bg-hover);
+    --lens-panel-quiet: var(--lens-surface-panel-alt);
+    /* Glass surfaces (rail running card et al) split two channels:
+       - glass-tint: the wash/border/glow. Void = BLACK (Earl: the card is
+         just black glass; no whitening, no glow).
+       - glass-ink: label/count/bars chrome. Void = muted monochrome.
+       The bundled Prism/Nocturne themes override both with their lane
+       color. */
+    --lens-glass-tint: #000000;
+    --lens-glass-ink: var(--lens-text-muted);
+    /* Rail primary action (New chat): monochrome always; Void = black
+       slab, the colorful bundled themes flip it to a white slab (Earl). */
+    --lens-rail-primary-bg: var(--lens-bg-primary);
+    --lens-rail-primary-ink: var(--lens-text-primary);
+    /* Idle session-dot ring on the rail — theme-owned (Earl: per theme the
+       inactive dots recolor; running dots keep the --lens-good glow). Void
+       stays the quiet border ring; bundled themes tint it with their lane
+       color. */
+    --lens-rail-dot: var(--lens-border-strong);
+    /* Identity header. The SIGIL stays Earl's mark in MONOCHROME BY MODE —
+       white on dark, black on light — bundled themes must NOT recolor it.
+       The tokens exist so USERS can swap in their own logo (mask url) or
+       wordmark ink, not to tint ours. */
+    --lens-rail-sigil-ink: #ffffff;
+    --lens-rail-sigil-mask: url("/white-sigil.svg");
+    --lens-rail-wordmark-ink: var(--lens-text-primary);
+    /* Rail/side panel edge divider (the "rail handle") — the WHOLE
+       background is the token, so a theme can swap the soft fade for a
+       flat hairline or any gradient (Earl: the fade reads wrong under
+       Dracula). */
+    --lens-rail-handle: linear-gradient(
+      to bottom,
+      transparent,
+      color-mix(in srgb, var(--lens-text-primary) 14%, transparent) 12%,
+      color-mix(in srgb, var(--lens-text-primary) 36%, transparent) 50%,
+      color-mix(in srgb, var(--lens-text-primary) 14%, transparent) 88%,
+      transparent
+    );
+    /* Idle fill of the tile split-handle (the draggable 1px divider between
+       regions). Themes may null it (Dracula); the hover glow keeps the drag
+       affordance discoverable. */
+    --lens-split-handle: var(--lens-border-subtle);
+    --lens-split-handle-hover: color-mix(
+      in srgb,
+      var(--lens-text-primary) 20%,
+      transparent
+    );
+    /* Side (right) panel slot backdrop — defaults to chrome. */
+    --lens-side-panel-bg: var(--lens-chrome-bg);
+    /* Side panel's left edge — defaults to the rail-handle look; themes
+       that darken the side panel give it a clear hairline instead. */
+    --lens-side-panel-border: var(--lens-rail-handle);
+    /* Active-tile focus ring (tiling frames). */
+    --lens-tile-active-border: color-mix(
+      in srgb,
+      var(--lens-text-primary) 9%,
+      transparent
+    );
+    /* Tool-chip kind lanes — fully themeable (Earl); defaults are the
+       shipped hues. */
+    --lens-tool-shell: oklch(76.5% 0.177 163.223);
+    --lens-tool-edit: oklch(79.5% 0.184 86.047);
+    --lens-tool-read: oklch(70.7% 0.165 254.624);
+    --lens-tool-search: oklch(70.9% 0.191 293.541);
+    --lens-tool-web: oklch(78.9% 0.154 211.53);
+    --lens-tool-notes: oklch(74.6% 0.16 232.661);
+    /* Nexus identity hue (D5 ruling) — themeable like the rest. */
+    --lens-tool-nexus: #7c6df2;
     --lens-good: #23c483;
     --lens-danger: #ff5c66;
     --lens-warning: #f59e0b;
@@ -70,5 +144,55 @@
     --lens-z-floating: 90;
     --lens-z-modal: 190;
     --lens-z-popover: 200;
+  }
+
+  /* Light-mode defaults — the derived palette at the light appearance
+     defaults (LIGHT_APPEARANCE = the shipped "Paper" look: bg #f6f3ec,
+     fg #1a1916, contrast 48, accent #2463eb), expressed with the same
+     color-mix formulas the appearance compiler emits for custom palettes.
+     Keep in lockstep with appearance.ts. Before theme unification, light
+     mode existed ONLY as JS-written inline styles; themes could never see
+     or override it. */
+  :root[data-theme="light"] {
+    --lens-bg-primary: #f6f3ec;
+    --lens-bg-secondary: color-mix(in srgb, #f6f3ec 97%, #1a1916);
+    --lens-bg-tertiary: color-mix(in srgb, #f6f3ec 94%, #1a1916);
+    --lens-bg-hover: color-mix(in srgb, #f6f3ec 91%, #1a1916);
+    --lens-bg-active: color-mix(in srgb, #1a1916 6%, transparent);
+    --lens-surface-raised: color-mix(in srgb, #f6f3ec 92%, #1a1916);
+    --lens-surface-inset: color-mix(in srgb, #f6f3ec 99%, #1a1916);
+    --lens-surface-panel: color-mix(in srgb, #f6f3ec 97%, #1a1916);
+    --lens-surface-panel-alt: color-mix(in srgb, #f6f3ec 94%, #1a1916);
+    --lens-surface-control: color-mix(in srgb, #f6f3ec 97%, #1a1916);
+    --lens-surface-control-hover: color-mix(in srgb, #f6f3ec 91%, #1a1916);
+    --lens-surface-subtle: color-mix(in srgb, #f6f3ec 94%, #1a1916);
+    --lens-surface-muted: color-mix(in srgb, #f6f3ec 91%, #1a1916);
+    --lens-surface-selected: color-mix(in srgb, #f6f3ec 84%, #1a1916);
+    --lens-surface-hover-strong: color-mix(in srgb, #f6f3ec 84%, #1a1916);
+    --lens-text-primary: #1a1916;
+    --lens-text-secondary: color-mix(in srgb, #f6f3ec 8%, #1a1916);
+    --lens-text-muted: color-mix(in srgb, #f6f3ec 44%, #1a1916);
+    --lens-text-faint: color-mix(in srgb, #1a1916 45%, transparent);
+    --lens-text-on-accent: #ffffff;
+    --lens-rail-sigil-ink: #1a1916;
+    --lens-border-subtle: color-mix(in srgb, #1a1916 4%, transparent);
+    --lens-border-default: color-mix(in srgb, #1a1916 8%, transparent);
+    --lens-border-strong: color-mix(in srgb, #f6f3ec 84%, #1a1916);
+    --lens-border-focus: color-mix(in srgb, #1a1916 16%, transparent);
+    --lens-accent: #2463eb;
+    --lens-accent-hover: color-mix(in srgb, #2463eb 82%, #1a1916);
+    --lens-accent-faint: color-mix(in srgb, #2463eb 13%, transparent);
+    /* Syntax colors are hue-matched to the dark set but darkened for
+       light-surface contrast — the dark values are pastel and unreadable
+       on paper. */
+    --lens-syntax-string: #0e639c;
+    --lens-syntax-number: #9a6700;
+    --lens-syntax-escape: #b3382c;
+    --lens-scrollbar-thumb: rgb(140 140 140 / 0.62);
+    --lens-scrollbar-thumb-border: rgb(220 220 218 / 0.7);
+    --lens-scrollbar-thumb-hover: rgb(112 112 112 / 0.84);
+    --lens-scrollbar-thumb-hover-border: rgb(96 96 96 / 0.54);
+    --lens-scrollbar-thumb-active: rgb(88 88 88 / 0.9);
+    --lens-scrollbar-thumb-active-border: rgb(72 72 72 / 0.62);
   }
 }

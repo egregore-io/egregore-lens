@@ -1,0 +1,30 @@
+/* Obsidian Prism — the spectrum lane over the Void base.
+   Palette lifted from the Lens component kit (branding/designs), lane P:
+   keyword #c792ea · string #7ed492 · doc #e6b662 · screenshot #6cb0ff ·
+   skill #e589b8 · tool #4cc6dc. Plain token overrides — cascade precedence only;
+   the theming spine (lens-theme layer) does the rest. */
+:root {
+  --lens-accent: #c792ea;
+  --lens-accent-hover: color-mix(in srgb, #c792ea 82%, var(--lens-text-primary));
+  --lens-accent-faint: color-mix(in srgb, #c792ea 13%, transparent);
+  --lens-glass-tint: #c792ea;
+  --lens-glass-ink: #c792ea;
+  --lens-rail-primary-bg: #ffffff;
+  --lens-rail-primary-ink: #0a0a0a;
+  --lens-row-selected: color-mix(in srgb, #c792ea 10%, transparent);
+  /* Idle session-dot ring rides the lane color (Earl: per-theme dots). */
+  --lens-rail-dot: color-mix(in srgb, #c792ea 55%, transparent);
+
+  --lens-syntax-function: #c792ea;
+  --lens-syntax-type: #4cc6dc;
+  --lens-syntax-string: #7ed492;
+  --lens-syntax-number: #e6b662;
+  --lens-syntax-escape: #e589b8;
+
+  /* Kit categorical lanes (artifact kinds) — theme-scoped extras for
+     surfaces that adopt them. */
+  --lens-cat-doc: #e6b662;
+  --lens-cat-screenshot: #6cb0ff;
+  --lens-cat-skill: #e589b8;
+  --lens-cat-tool: #4cc6dc;
+}

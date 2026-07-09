@@ -1,0 +1,77 @@
+/* Dracula — the classic purple-on-slate palette as a FULL Lens theme.
+   Canonical palette (draculatheme.com): bg #282a36 · line #44475a ·
+   fg #f8f8f2 · comment #6272a4 · cyan #8be9fd · green #50fa7b ·
+   orange #ffb86c · pink #ff79c6 · purple #bd93f9 · red #ff5555 ·
+   yellow #f1fa8c.
+   Hand-tuned surface ladder: this started as an appearance knob preset and
+   the two-color palette deriver washed it into grey-blue mush (Earl:
+   "looks awful") — a real identity needs its own ladder. Plain token
+   overrides; the lens-theme cascade layer does the rest. */
+:root {
+  --lens-bg-primary: #282a36;
+  --lens-bg-secondary: #21222c;
+  --lens-bg-tertiary: #2b2d3a;
+  --lens-bg-hover: #343746;
+  --lens-bg-active: rgba(68, 71, 90, 0.55);
+  --lens-surface-raised: #343746;
+  --lens-surface-inset: #1e1f29;
+  --lens-surface-panel: #21222c;
+  --lens-surface-panel-alt: #2b2d3a;
+  --lens-surface-control: #21222c;
+  --lens-surface-control-hover: #343746;
+  --lens-surface-subtle: #21222c;
+  --lens-surface-muted: #343746;
+  --lens-surface-selected: #44475a;
+  --lens-surface-hover-strong: #44475a;
+  --lens-text-primary: #f8f8f2;
+  --lens-text-secondary: #e6e6df;
+  /* Dracula's comment #6272a4, lifted a step for muted-text contrast on
+     the slate surfaces. */
+  --lens-text-muted: #8b93b8;
+  --lens-text-faint: rgba(248, 248, 242, 0.45);
+  --lens-border-subtle: rgba(248, 248, 242, 0.06);
+  --lens-border-default: rgba(248, 248, 242, 0.1);
+  --lens-border-strong: #44475a;
+  --lens-border-focus: rgba(189, 147, 249, 0.45);
+  --lens-accent: #bd93f9;
+  --lens-accent-hover: color-mix(in srgb, #bd93f9 82%, #f8f8f2);
+  --lens-accent-faint: color-mix(in srgb, #bd93f9 14%, transparent);
+  --lens-good: #50fa7b;
+  --lens-danger: #ff5555;
+  --lens-warning: #ffb86c;
+  --lens-warning-faint: color-mix(in srgb, #ffb86c 15%, transparent);
+  --lens-glass-tint: #bd93f9;
+  --lens-glass-ink: #bd93f9;
+  /* Colorful theme → white New-chat slab (Earl's rail ruling). */
+  --lens-rail-primary-bg: #f8f8f2;
+  --lens-rail-primary-ink: #282a36;
+  /* Right/side panel matches the left rail card, with a CLEAR border so
+     it never bleeds into main (Earl). */
+  --lens-side-panel-border: #44475a;
+  --lens-side-panel-bg: #21222c;
+  --lens-row-selected: color-mix(in srgb, #bd93f9 12%, transparent);
+  /* Idle session-dot ring rides the lane color (Earl: per-theme dots). */
+  --lens-rail-dot: color-mix(in srgb, #bd93f9 55%, transparent);
+  /* Quiet flat hairline in Dracula's own slate instead of the white fade;
+     the fully-clean edge treatment is One Dark's (Earl). */
+  --lens-rail-handle: #44475a;
+  --lens-split-handle: transparent;
+
+  /* Tool-chip kind lanes on the palette's own hues. */
+  --lens-tool-shell: #50fa7b;
+  --lens-tool-edit: #ffb86c;
+  --lens-tool-read: #8be9fd;
+  --lens-tool-search: #bd93f9;
+  --lens-tool-web: #ff79c6;
+  --lens-tool-notes: #f1fa8c;
+  --lens-syntax-function: #50fa7b;
+  --lens-syntax-type: #8be9fd;
+  --lens-syntax-string: #f1fa8c;
+  --lens-syntax-number: #bd93f9;
+  --lens-syntax-escape: #ff79c6;
+
+  --lens-cat-doc: #ffb86c;
+  --lens-cat-screenshot: #8be9fd;
+  --lens-cat-skill: #ff79c6;
+  --lens-cat-tool: #50fa7b;
+}

@@ -1,0 +1,27 @@
+/* Obsidian Nocturne — the night lane over the Void base.
+   Palette lifted from the Lens component kit (branding/designs), lane N:
+   keyword #82a6e8 · string #6fd6a6 · doc #4fd2be · screenshot #64a8ff ·
+   skill #b3a4f5 · tool #4fc8e6. Plain token overrides — cascade precedence only. */
+:root {
+  --lens-accent: #82a6e8;
+  --lens-accent-hover: color-mix(in srgb, #82a6e8 82%, var(--lens-text-primary));
+  --lens-accent-faint: color-mix(in srgb, #82a6e8 13%, transparent);
+  --lens-glass-tint: #82a6e8;
+  --lens-glass-ink: #82a6e8;
+  --lens-rail-primary-bg: #ffffff;
+  --lens-rail-primary-ink: #0a0a0a;
+  --lens-row-selected: color-mix(in srgb, #82a6e8 10%, transparent);
+  /* Idle session-dot ring rides the lane color (Earl: per-theme dots). */
+  --lens-rail-dot: color-mix(in srgb, #82a6e8 55%, transparent);
+
+  --lens-syntax-function: #82a6e8;
+  --lens-syntax-type: #4fc8e6;
+  --lens-syntax-string: #6fd6a6;
+  --lens-syntax-number: #4fd2be;
+  --lens-syntax-escape: #b3a4f5;
+
+  --lens-cat-doc: #4fd2be;
+  --lens-cat-screenshot: #64a8ff;
+  --lens-cat-skill: #b3a4f5;
+  --lens-cat-tool: #4fc8e6;
+}

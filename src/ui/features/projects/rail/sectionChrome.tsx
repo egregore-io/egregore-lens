@@ -79,6 +79,47 @@ export function SectionHeader({
   );
 }
 
+/**
+ * Rail redesign 2a: Running sessions renders as a GLASS STAT CARD — accent
+ * gradient wash, big count, provider subline, activity bars — instead of a
+ * plain section header. Accent-driven throughout, so Void/Prism/Nocturne
+ * each tint it their own way. Clicking toggles the running-rows list.
+ */
+export function RunningGlassCard({
+  count,
+  sub,
+  open,
+  onToggle,
+}: {
+  count: number;
+  sub: string;
+  open: boolean;
+  onToggle: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      className="lens-rail-glass-card"
+      aria-expanded={open}
+      data-live={count > 0 ? "true" : "false"}
+      onClick={onToggle}
+    >
+      <span aria-hidden="true" className="lens-rail-glass-sheen" />
+      <span className="lens-rail-glass-main">
+        <span className="lens-rail-glass-label">Running sessions</span>
+        <span className="lens-rail-glass-count">{count}</span>
+        <span className="lens-rail-glass-sub">{sub}</span>
+      </span>
+      <span aria-hidden="true" className="lens-rail-glass-bars">
+        <span />
+        <span />
+        <span />
+        <span />
+      </span>
+    </button>
+  );
+}
+
 export function RunningCount({ count }: { count: number }) {
   if (count === 0) {
     return (

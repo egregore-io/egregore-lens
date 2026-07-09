@@ -1,11 +1,12 @@
 @layer base {
   :root {
-    --lens-radius-xs: 3px;
-    --lens-radius-sm: 5px;
-    --lens-radius-md: 7px;
-    --lens-radius-control: 8px;
-    --lens-radius-lg: 10px;
-    --lens-radius-xl: 12px;
+    /* rem: radii zoom with the root (type-scaling-root-fix.md). */
+    --lens-radius-xs: 0.1875rem;
+    --lens-radius-sm: 0.3125rem;
+    --lens-radius-md: 0.4375rem;
+    --lens-radius-control: 0.5rem;
+    --lens-radius-lg: 0.625rem;
+    --lens-radius-xl: 0.75rem;
     --lens-radius-full: 999px;
   }
 }

@@ -8,6 +8,11 @@ import {
   DESIGN_TOKEN_REGISTRY,
   DESIGN_TOKEN_REGISTRY_DATA,
 } from "./designTokenRegistry";
+import {
+  compileAppearanceCss,
+  DEFAULT_APPEARANCE,
+  type AppearanceSettings,
+} from "@/lib/appearance";
 
 const repoRoot = process.cwd();
 const tokenByName: Map<string, (typeof DESIGN_TOKEN_REGISTRY)[number]> = new Map(
@@ -35,9 +40,24 @@ function cssTokenDefinitions(source: string): string[] {
   return Array.from(source.matchAll(/(--[a-zA-Z0-9-]+)\s*:/g), (match) => match[1]);
 }
 
-function appearanceTokenWrites(source: string): string[] {
+// Behavioral extraction: compile an everything-touched settings object and
+// parse the emitted token names. Source-scanning regexes went vacuous the
+// moment the writer changed shape — the compiler's actual output can't lie.
+function compiledAppearanceTokenWrites(): string[] {
+  const allTouched: AppearanceSettings = {
+    ...DEFAULT_APPEARANCE,
+    accent: "#123456", // lens-style-allow — synthetic compiler-extraction input
+    background: "#101112", // lens-style-allow — synthetic compiler-extraction input
+    foreground: "#fdfcfb", // lens-style-allow — synthetic compiler-extraction input
+    contrast: 33,
+    uiFont: "Test UI Font",
+    codeFont: "Test Code Font",
+    uiFontSize: 19,
+    codeFontSize: 15,
+    chatWidth: 61,
+  };
   return Array.from(
-    source.matchAll(/["'](--[a-zA-Z0-9-]+)["']\s*:/g),
+    compileAppearanceCss(allTouched).matchAll(/(--[a-zA-Z0-9-]+)\s*:/g),
     (match) => match[1],
   );
 }
@@ -78,17 +98,39 @@ describe("design token registry", () => {
     }
   });
 
-  it("is exhaustive over applyAppearanceSettings runtime writes", () => {
-    const writes = appearanceTokenWrites(readRepoFile("src/lib/appearance.ts"));
+  it("is exhaustive over the appearance compiler's emittable tokens — both directions", () => {
+    const writes = compiledAppearanceTokenWrites();
+    expect(writes.length).toBeGreaterThan(30);
     const missing = writes.filter((name) => !tokenByName.has(name));
     expect(missing).toEqual([]);
 
     for (const name of writes) {
-      expect(tokenByName.get(name)?.runtimeWriter).toEqual({
+      expect(tokenByName.get(name)?.runtimeWriter, name).toEqual({
         file: "/home/user/Projects/egregore-lens/src/lib/appearance.ts",
         function: "applyAppearanceSettings",
       });
     }
+
+    // Reverse direction: a registry row claiming the appearance writer for a
+    // token the compiler can no longer emit is a stale claim.
+    const emitted = new Set(writes);
+    const staleClaims = DESIGN_TOKEN_REGISTRY.filter(
+      (token) => token.runtimeWriter !== false && !emitted.has(token.name),
+    ).map((token) => token.name);
+    expect(staleClaims).toEqual([]);
+  });
+
+  it("gives every compiler-emittable token a foundations default to fall through to", () => {
+    const foundationCss = DESIGN_TOKEN_FOUNDATION_ROOTS.flatMap((root) =>
+      listFiles(path.join(repoRoot, root)).filter((file) => file.endsWith(".css")),
+    )
+      .map((file) => readFileSync(file, "utf8"))
+      .join("\n");
+    const defined = new Set(cssTokenDefinitions(foundationCss));
+    const missingDefaults = compiledAppearanceTokenWrites().filter(
+      (name) => !defined.has(name),
+    );
+    expect(missingDefaults).toEqual([]);
   });
 
   it("keeps alias tokens pointed at registered token names", () => {

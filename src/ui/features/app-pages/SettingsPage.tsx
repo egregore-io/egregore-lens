@@ -108,13 +108,24 @@ function SettingsNavigation({
           <SettingsNavItem
             key={contribution.id}
             active={section === contribution.route.pageId}
-            icon={settingsIcon(contribution.rail.icon)}
+            icon={
+              contribution.rail.glyph ? (
+                <span aria-hidden="true" className="lens-settings-nav-glyph">
+                  {contribution.rail.glyph}
+                </span>
+              ) : (
+                settingsIcon(contribution.rail.icon)
+              )
+            }
             label={contribution.rail.label}
             testid={`settings-nav-${contribution.route.pageId}`}
             onClick={() => setSection(contribution.route.pageId)}
           />
         ))}
       </nav>
+      <div className="lens-settings-sidebar-footer">
+        <span>Egregore Lens · {LENS_VERSION}</span>
+      </div>
     </aside>
   );
 }
@@ -134,11 +145,28 @@ function SettingsContent({ section }: { section: string }) {
   const surfaceId = contribution?.render.surfaceId;
 
   return (
-    <div className="lens-settings-content" style={{ marginInline: "auto", width: "100%", paddingInline: 0, paddingBottom: "5rem", paddingTop: "4rem" }}>
-      {Render ? <Render /> : surfaceId ? <SettingsExtensionSurface surfaceId={surfaceId} /> : null}
-    </div>
+    <>
+      {contribution ? (
+        <header className="lens-settings-shell-head">
+          <h1 className="lens-settings-shell-title">{contribution.title}</h1>
+          {contribution.description ? (
+            <p className="lens-settings-shell-desc">
+              {contribution.description}
+            </p>
+          ) : null}
+        </header>
+      ) : null}
+      <div className="lens-settings-content">
+        {Render ? <Render /> : surfaceId ? <SettingsExtensionSurface surfaceId={surfaceId} /> : null}
+      </div>
+    </>
   );
 }
+
+// Injected by Vite from package.json; falls back for non-Vite test runs.
+declare const __LENS_VERSION__: string | undefined;
+const LENS_VERSION =
+  typeof __LENS_VERSION__ === "string" ? __LENS_VERSION__ : "dev";
 
 function useSettingsSection() {
   const settings = useSettings();

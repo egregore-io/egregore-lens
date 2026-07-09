@@ -1379,6 +1379,47 @@
     gap: var(--lens-space-1);
   }
 
+  /* settings-final shell: mono glyph column, version footer, section head. */
+  .lens-settings-nav-glyph {
+    width: 16px; /* lens-style-allow: settings-final metrics */
+    display: grid;
+    place-items: center;
+    font: 400 13px/1 var(--lens-font-code); /* lens-style-allow: settings-final metrics */
+    color: var(--lens-text-muted);
+  }
+
+  .lens-settings-sidebar-footer {
+    margin-top: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 3px; /* lens-style-allow: settings-final metrics */
+    padding: 10px 8px 2px; /* lens-style-allow: settings-final metrics */
+    border-top: 1px solid var(--lens-border-subtle);
+    font: 500 10.5px/1 var(--lens-font-code); /* lens-style-allow: settings-final metrics */
+    color: var(--lens-text-muted);
+  }
+
+  .lens-settings-shell-head {
+    display: flex;
+    flex-direction: column;
+    gap: 3px; /* lens-style-allow: settings-final metrics */
+    padding: 20px 26px 16px; /* lens-style-allow: settings-final metrics */
+    border-bottom: 1px solid var(--lens-border-subtle);
+  }
+
+  .lens-settings-shell-title {
+    margin: 0;
+    font: 700 22px/1.1 var(--lens-font-ui); /* lens-style-allow: settings-final metrics */
+    letter-spacing: -0.02em;
+    color: var(--lens-text-primary);
+  }
+
+  .lens-settings-shell-desc {
+    margin: 0;
+    font: 400 13px/1.5 var(--lens-font-ui); /* lens-style-allow: settings-final metrics */
+    color: var(--lens-text-muted);
+  }
+
   /* ------------------------------------------------------------------ */
   /* MarketplacePage                                                     */
   /* ------------------------------------------------------------------ */

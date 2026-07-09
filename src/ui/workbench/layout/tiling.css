@@ -39,7 +39,10 @@
   position: relative;
   z-index: 3;
   flex: 0 0 auto;
-  background: var(--color-border, var(--lens-border-subtle));
+  /* Theme-owned: --lens-split-handle defaults to the subtle border;
+     a theme can null the idle line entirely (Dracula) — hover glow
+     below keeps the affordance discoverable. */
+  background: var(--color-border, var(--lens-split-handle));
   transition: background-color 120ms ease;
   touch-action: none;
 }
@@ -65,8 +68,9 @@
 
 .lens-tile-split-handle:hover,
 .lens-tile-split-handle:focus-visible {
-  /* DESIGN.md divider hover: subtle white glow, not accent */
-  background: color-mix(in srgb, var(--lens-text-primary) 20%, transparent);
+  /* DESIGN.md divider hover: subtle white glow, not accent. Theme-owned —
+     Dracula nulls it (handle gone entirely; the resize cursor remains). */
+  background: var(--lens-split-handle-hover);
   outline: none;
 }
 
@@ -83,11 +87,9 @@
 }
 
 .lens-tile-frame-active {
-  border-color: color-mix(
-    in srgb,
-    var(--color-foreground, var(--lens-text-primary)) 9%,
-    transparent
-  );
+  /* Theme-owned: the active-tile ring reads as a stray vertical line next
+     to the rail under flat palettes — Dracula nulls it. */
+  border-color: var(--lens-tile-active-border);
 }
 
 .lens-tile-frame-chrome {

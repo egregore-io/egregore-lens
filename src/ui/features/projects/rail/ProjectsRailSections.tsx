@@ -13,7 +13,12 @@ import type {
 import { buildSessionTree } from "../projectRailUtils";
 import type { ActiveProjectRailScope } from "./projectRailScope";
 import { ProjectGroup, SessionGroup } from "./projectGroups";
-import { RunningCount, SectionHeader, SessionViewToggle } from "./sectionChrome";
+import {
+  RunningCount,
+  RunningGlassCard,
+  SectionHeader,
+  SessionViewToggle,
+} from "./sectionChrome";
 import { SessionRow, SessionTreeList } from "./sessionTree";
 import { useProjectProfileNavigation } from "../projectProfileNavigation";
 import type { RailBandKind } from "@/ui/workbench/contracts";
@@ -160,14 +165,29 @@ export function ProjectsRailSections({
     // section body caps its own height + scrolls internally so a long section
     // (Projects/Sessions) never buries the others — Running/Pinned stay in view
     // (Earl). Two-level: section scroll first, outer scroll for the rest.
-    <ScrollArea className="lens-rail-sections u-min-h-0 u-flex-1" viewportClassName="u-min-h-0">
+    // Wire 2a scroll model (Earl): the rail itself NEVER scrolls — the
+    // running card and section headers stay pinned; Projects and Sessions
+    // each scroll internally.
+    <div className="lens-rail-sections lens-rail-sections-pinned u-min-h-0 u-flex-1">
       {bandSet.has("running-sessions") && (
         <div data-rail-band="running-sessions">
-          <SectionHeader
-            label="Running sessions"
+          <RunningGlassCard
+            count={runningSessions.length}
+            sub={
+              runningSessions.length > 0
+                ? `live · ${[
+                    ...new Set(
+                      runningSessions.map(
+                        (s) => s.provider.split(":")[0] || "session",
+                      ),
+                    ),
+                  ]
+                    .slice(0, 2)
+                    .join(" · ")}`
+                : "no live sessions"
+            }
             open={runningOpen}
             onToggle={() => setRunningOpen(!runningOpen)}
-            right={<RunningCount count={runningSessions.length} />}
           />
           {runningOpen && (
             <div className="lens-rail-section-body u-stack">
@@ -266,7 +286,7 @@ export function ProjectsRailSections({
       )}
 
       {bandSet.has("projects") && (
-        <div data-rail-band="projects">
+        <div data-rail-band="projects" data-open={projectsOpen ? "true" : "false"}>
           <SectionHeader
             label="Projects"
             open={projectsOpen}
@@ -340,7 +360,7 @@ export function ProjectsRailSections({
       )}
 
       {bandSet.has("sessions") && (
-        <div data-rail-band="sessions">
+        <div data-rail-band="sessions" data-open={sessionsOpen ? "true" : "false"}>
           <SectionHeader
             label="Sessions"
             open={sessionsOpen}
@@ -367,7 +387,6 @@ export function ProjectsRailSections({
               ) : view === "recent" ? (
                 <SessionTreeList
                   nodes={sessionTree}
-                  comfortable
                   isPinned={isPinned}
                   onTogglePin={onTogglePin}
                   onRenameSession={onRenameSession}
@@ -417,7 +436,7 @@ export function ProjectsRailSections({
           )}
         </div>
       )}
-    </ScrollArea>
+    </div>
   );
 }
 

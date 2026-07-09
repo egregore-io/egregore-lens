@@ -9,10 +9,9 @@ import {
 } from "react";
 import {
   applyAppearanceSettings,
-  readAppearanceSettings,
-  writeAppearanceSettings,
   type AppearanceSettings,
 } from "@/lib/appearance";
+import { readThemingRecord, writeThemingAppearance } from "@/lib/themingStore";
 import {
   readExperimentalSettings,
   writeExperimentalSettings,
@@ -39,8 +38,8 @@ const SettingsStoreContext = createContext<SettingsStoreValue | null>(null);
 
 export function SettingsProvider({ children }: { children: ReactNode }) {
   useApplyPersistedTheme();
-  const [appearance, setAppearance] = useState<AppearanceSettings>(() =>
-    readAppearanceSettings(),
+  const [appearance, setAppearance] = useState<AppearanceSettings>(
+    () => readThemingRecord().appearance,
   );
   const [experimental, setExperimental] = useState<ExperimentalSettings>(() =>
     readExperimentalSettings(),
@@ -49,7 +48,7 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     applyAppearanceSettings(appearance);
-    writeAppearanceSettings(appearance);
+    writeThemingAppearance(appearance);
   }, [appearance]);
 
   useEffect(() => {

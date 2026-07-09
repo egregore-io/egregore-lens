@@ -16,7 +16,6 @@ import {
 import {
   Archive,
   ArchiveRestore,
-  Bot,
   Eye,
   FolderMinus,
   FolderPlus,
@@ -530,31 +529,20 @@ export function SessionRow({
           data-rail-active={isActive ? "true" : "false"}
           data-comfortable={comfortable ? "true" : "false"}
         >
-          <div className="lens-rail-cell-icon u-center">
-            {isAuxiliaryBranch ? (
+          {/* Pin/archive moved to the right-click menu (Earl) — no hover
+              buttons; the cell only marks auxiliary branches now. */}
+          {isAuxiliaryBranch ? (
+            <div className="lens-rail-cell-icon u-center">
               <span
                 title={`${session.auxiliary_kind ?? "Auxiliary"} branch`}
                 className="lens-rail-cell-icon lens-rail-aux-badge u-center"
               >
                 <Eye className="lens-rail-icon-sm" />
               </span>
-            ) : onTogglePin ? (
-              <IconButton
-                variant="ghost"
-                size="icon-xs"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onTogglePin();
-                }}
-                title={pinned ? "Unpin" : "Pin"}
-                aria-label={pinned ? "Unpin session" : "Pin session"}
-                className="lens-rail-row-action lens-rail-row-reveal lens-rail-muted"
-                data-visible={pinned ? "true" : "false"}
-              >
-                {pinned ? <PinOff className="lens-rail-icon-xs" /> : <Pin className="lens-rail-icon-xs" />}
-              </IconButton>
-            ) : null}
-          </div>
+            </div>
+          ) : (
+            <div className="lens-rail-cell-icon u-center" aria-hidden="true" />
+          )}
           <Button
             variant="ghost"
             size="xs"
@@ -562,16 +550,14 @@ export function SessionRow({
             title={`${session.title} · ${providerLabel}`}
             className="lens-rail-session-open"
           >
-            {isRunning && <Spinner size="sm" className="lens-rail-icon-xs lens-projects-spin lens-rail-running u-shrink-0" />}
-            {session.provider ? (
-              <ProviderLogo
-                providerKey={session.provider}
-                size={14}
-                className="lens-rail-muted u-shrink-0"
-              />
-            ) : (
-              <Bot className="lens-rail-icon-sm lens-rail-muted u-shrink-0" />
-            )}
+            {/* Rail redesign 2a: runtime state is a DOT (accent pulse when
+                running, quiet ring when idle); the provider marker moved to
+                a mini logo on the row's right (Earl). */}
+            <span
+              aria-hidden="true"
+              className="lens-rail-state-dot u-shrink-0"
+              data-running={isRunning ? "true" : "false"}
+            />
             <span className="u-stack u-flex-1">
               <PretextText
                 className={`lens-rail-session-title${
@@ -637,45 +623,23 @@ export function SessionRow({
             {generatingName ? (
               <Spinner size="sm" className="lens-rail-icon-xs lens-projects-spin lens-rail-running" />
             ) : (
-              <span
-                className={`lens-rail-meta lens-rail-row-time u-truncate ${
-                  isRunning ? "lens-rail-running" : "lens-rail-muted"
-                }`}
-                data-hide-on-hover={onArchive || onDelete ? "true" : "false"}
-                data-hidden={deleting ? "true" : "false"}
-              >
-                {isRunning ? "running" : formatRelative(session.updated_at)}
-              </span>
-            )}
-            {(onArchive || onDelete) && !generatingName && (
-              <IconButton
-                variant={onArchive ? "ghost" : "destructive"}
-                size="icon-xs"
-                onPointerDown={(e) => {
-                  e.stopPropagation();
-                }}
-                onClick={(e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  if (deleting) return;
-                  if (onArchive) onArchive();
-                  else onDelete?.();
-                }}
-                disabled={deleting}
-                title={onArchive ? "Archive" : "Delete"}
-                aria-label={`${onArchive ? "Archive" : "Delete"} session ${session.title}`}
-                className="lens-rail-row-action lens-rail-row-kill lens-rail-row-reveal lens-rail-muted"
-                data-destructive={onArchive ? "false" : "true"}
-                data-visible={deleting ? "true" : "false"}
-              >
-                {deleting ? (
-                  <Spinner size="sm" className="lens-rail-icon-xs lens-projects-spin" />
-                ) : onArchive ? (
-                  <Archive className="lens-rail-icon-xs" />
-                ) : (
-                  <Trash2 className="lens-rail-icon-xs" />
-                )}
-              </IconButton>
+              <>
+                {session.provider ? (
+                  <ProviderLogo
+                    providerKey={session.provider}
+                    size={12}
+                    className="lens-rail-provider-mini u-shrink-0"
+                  />
+                ) : null}
+                <span
+                  className={`lens-rail-meta lens-rail-row-time u-truncate ${
+                    isRunning ? "lens-rail-running" : "lens-rail-muted"
+                  }`}
+                  data-hidden={deleting ? "true" : "false"}
+                >
+                  {isRunning ? "running" : formatRelative(session.updated_at)}
+                </span>
+              </>
             )}
           </div>
         </div>
@@ -709,6 +673,21 @@ export function SessionRow({
         {((onToggleBranches && branchCount > 0) ||
           (onToggleAuxiliaries && auxiliaryCount > 0)) && (
           <ContextMenuSeparator />
+        )}
+        {onTogglePin && (
+          <ContextMenuItem
+            onSelect={(event) => {
+              event.preventDefault();
+              runMenuAction(onTogglePin);
+            }}
+          >
+            {pinned ? (
+              <PinOff className="lens-rail-icon" />
+            ) : (
+              <Pin className="lens-rail-icon" />
+            )}
+            {pinned ? "Unpin" : "Pin"}
+          </ContextMenuItem>
         )}
         {onRename && (
           <ContextMenuItem

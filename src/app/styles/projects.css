@@ -57,7 +57,9 @@
      local so tree guides, markdown quotes, and controls do not inherit it. */
   [data-lens-slot="side"] {
     position: relative;
-    background: var(--lens-chrome-bg);
+    /* Theme-owned: One Dark/Dracula point this at their rail-card color so
+       both flanks read as one chrome (Earl: right rail looked off). */
+    background: var(--lens-side-panel-bg);
   }
   [data-lens-slot="rail"] {
     position: relative;
@@ -72,17 +74,16 @@
     bottom: 0;
     width: 1px;
     pointer-events: none;
-    background: linear-gradient(
-      to bottom,
-      transparent,
-      color-mix(in srgb, var(--lens-text-primary) 14%, transparent) 12%,
-      color-mix(in srgb, var(--lens-text-primary) 36%, transparent) 50%,
-      color-mix(in srgb, var(--lens-text-primary) 14%, transparent) 88%,
-      transparent
-    );
+    /* Theme-owned: the default soft fade lives in foundations
+       (--lens-rail-handle); themes may swap it wholesale. */
+    background: var(--lens-rail-handle);
   }
   [data-lens-slot="side"]::before {
     left: 0;
+    /* Separate token: One Dark keeps the LEFT rail edge clean but needs a
+       CLEAR border on the side panel — its darker backdrop bleeds into the
+       main surface without one (Earl). */
+    background: var(--lens-side-panel-border);
   }
   [data-lens-slot="rail"]::after {
     right: 0;
@@ -102,13 +103,14 @@
   }
 
   .lens-settings-page {
-    --lens-font-ui-size: 15px;
-    --lens-text-micro: 11px;
-    --lens-text-tiny: 12px;
-    --lens-text-xs: 13px;
-    --lens-text-sm: 15px;
-    --lens-text-base: 16px;
-    --lens-text-xl: 22px;
+    /* Denser local ramp, in rem so it still scales with the root zoom. */
+    --lens-font-ui-size: 0.9375rem;
+    --lens-text-micro: 0.6875rem;
+    --lens-text-tiny: 0.75rem;
+    --lens-text-xs: 0.8125rem;
+    --lens-text-sm: 0.9375rem;
+    --lens-text-base: 1rem;
+    --lens-text-xl: 1.375rem;
     --text-xs: var(--lens-text-xs);
     --text-sm: var(--lens-text-sm);
     --text-base: var(--lens-text-base);
@@ -134,8 +136,11 @@
     background: transparent;
   }
 
+  /* settings-final: the wire's content pane FILLS the surface (padding
+     20/26/40, no column clamp) — the old 46rem clamp left the card grid
+     stranded on the left of wide windows. */
   .lens-settings-content {
-    max-width: 46rem;
+    padding: 20px 26px 40px; /* lens-style-allow: settings-final metrics */
   }
 
   .lens-settings-back,
@@ -157,14 +162,16 @@
     color: var(--lens-text-primary) !important;
   }
 
+  /* settings-final: active nav = accent-soft wash + inset accent bar. */
   .lens-settings-nav-item[data-active="true"] {
-    background: color-mix(
-      in srgb,
-      var(--lens-bg-hover) 86%,
-      transparent
-    ) !important;
+    background: var(--lens-accent-faint) !important;
     color: var(--lens-text-primary) !important;
-    box-shadow: inset 0 1px 0 color-mix(in srgb, var(--lens-text-primary) 3.5%, transparent);
+    font-weight: 600;
+    box-shadow: inset 2px 0 0 var(--lens-accent);
+  }
+
+  .lens-settings-nav-item[data-active="true"] .lens-settings-nav-glyph {
+    color: var(--lens-accent);
   }
 
   .lens-settings-page h1,
@@ -309,7 +316,7 @@
 
   .lens-modal-panel
     button[type="submit"]:not([class*="bg-destructive"]):disabled {
-    background: var(--lens-surface-selected) !important;
+    background: var(--lens-row-selected) !important;
     color: var(--lens-text-muted) !important;
   }
 
@@ -471,7 +478,7 @@
 
   .lens-project-icon-option:hover {
     border-color: var(--lens-border-strong) !important;
-    background: var(--lens-surface-selected);
+    background: var(--lens-row-selected);
     color: var(--lens-text-secondary);
   }
 
@@ -516,7 +523,7 @@
   }
 
   .lens-create-project-submit:hover:not(:disabled) {
-    background: var(--lens-surface-selected) !important;
+    background: var(--lens-row-selected) !important;
     color: var(--lens-text-primary) !important;
   }
 

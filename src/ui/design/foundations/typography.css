@@ -1,20 +1,45 @@
 @layer base {
+  /* THE root fix (Earl): one zoom source. 1rem = 16px at the default 17px
+     UI size; the UI font-size knob scales the document root and every
+     rem-authored token and box follows. px stays for borders/hairlines
+     and for values driven by their own knob (code font size). */
   :root {
-    --lens-font-ui: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui,
-      sans-serif;
+    /* Safety clamp: the knob is bounded 14-24 (~0.82x-1.4x zoom); the css
+       clamp guards against wild values from hand-edited records/themes. */
+    font-size: clamp(13.2px, calc(var(--lens-font-ui-size) * 16 / 17), 22.6px);
+  }
+
+  /* Defaults MUST equal what the appearance defaults ship (appearance.ts
+     DEFAULT_APPEARANCE) — the appearance compiler emits only user DELTAS,
+     so an untouched knob renders from here. Values below were reconciled
+     2026-07-09: the old 15px/Inter-first set had silently drifted behind
+     the JS writer (theme-unification-plan.md P2). */
+  :root {
+    --lens-font-ui: "Google Sans Flex", "Google Sans Text", "Google Sans", Inter,
+      -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
     --lens-font-chat: "Google Sans Flex", "Google Sans Text", "Google Sans", Inter,
       -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
     --lens-font-code: "SFMono-Medium", "JetBrains Mono", Menlo, Monaco, Consolas,
       monospace;
-    --lens-font-ui-size: 15px;
-    --lens-font-chat-size: 15px;
+    /* Mono UI text (chips, ids, meta) — rides the code font, so the
+       Code-font setting reaches every mono surface. Was a GHOST token:
+       ~30 consumers referenced it with ui-monospace fallbacks (chat rows,
+       logs dock, nexus chips) and never saw the setting (Earl). */
+    --lens-font-mono: var(--lens-font-code);
+    --lens-font-ui-size: 17px;
+    /* Chat rides the ONE zoom (Earl: two chat font sizes were one too
+       many); code keeps its own knob. */
+    --lens-font-chat-size: var(--lens-font-ui-size);
     --lens-font-code-size: 13px;
-    --lens-text-micro: 10px;
-    --lens-text-tiny: 12px;
-    --lens-text-xs: 12px;
-    --lens-text-sm: 13px;
-    --lens-text-base: 14px;
-    --lens-text-xl: 22px;
+    /* Text ramp in rem: 1rem = 16px at the default UI size (see the root
+       rule below), so these are pixel-identical to the old px values today
+       and scale with the knob. */
+    --lens-text-micro: 0.75rem;
+    --lens-text-tiny: 0.875rem;
+    --lens-text-xs: 0.875rem;
+    --lens-text-sm: 0.9375rem;
+    --lens-text-base: 1rem;
+    --lens-text-xl: 1.5rem;
     --lens-line-tight: 1.25;
     --lens-line-normal: 1.5;
     --lens-line-relaxed: 1.7;

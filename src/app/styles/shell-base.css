@@ -40,12 +40,9 @@
     );
     --lens-header-pill-radius: 7px;
     --lens-right-pane-head-height: 28px;
-    --lens-text-micro: 12px;
-    --lens-text-tiny: 14px;
-    --lens-text-xs: 14px;
-    --lens-text-sm: 15px;
-    --lens-text-base: 16px;
-    --lens-text-xl: 24px;
+    /* Text ramp lives ONLY in foundations (rem, scales with the root —
+       type-scaling-root-fix.md); the px shadow copy that used to sit here
+       silently pinned the scale. */
     --app-ui-font: var(--lens-font-ui);
     --app-code-font: var(--lens-font-code);
     --app-ui-font-size: var(--lens-font-ui-size);
@@ -86,12 +83,14 @@
     max-width: var(--lens-chat-bar-max-width);
   }
 
+  /* srgb, NOT oklch: mixing toward transparent in oklch hue-shifts warm on
+     non-black palettes (One Dark's slate faded through burnt red — Earl). */
   .lens-chat-top-occlusion {
     background: linear-gradient(
       to bottom,
       var(--lens-bg-primary) 0%,
-      color-mix(in oklch, var(--lens-bg-primary) 90%, transparent) 56%,
-      color-mix(in oklch, var(--lens-bg-primary) 52%, transparent) 84%,
+      color-mix(in srgb, var(--lens-bg-primary) 90%, transparent) 56%,
+      color-mix(in srgb, var(--lens-bg-primary) 52%, transparent) 84%,
       transparent 100%
     );
   }
@@ -100,8 +99,8 @@
     background: linear-gradient(
       to top,
       var(--lens-bg-primary) 0%,
-      color-mix(in oklch, var(--lens-bg-primary) 90%, transparent) 54%,
-      color-mix(in oklch, var(--lens-bg-primary) 52%, transparent) 82%,
+      color-mix(in srgb, var(--lens-bg-primary) 90%, transparent) 54%,
+      color-mix(in srgb, var(--lens-bg-primary) 52%, transparent) 82%,
       transparent 100%
     );
   }

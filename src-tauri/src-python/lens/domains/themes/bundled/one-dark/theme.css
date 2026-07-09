@@ -1,0 +1,79 @@
+/* One Dark — Atom's One Dark palette as a FULL Lens theme.
+   Canonical palette: bg #282c34 · panel #21252b · gutter #181a1f ·
+   cursor-line #2c313a · selection #3e4451 · fg #abb2bf · comment #5c6370 ·
+   blue #61afef · green #98c379 · red #e06c75 · yellow #e5c07b ·
+   orange #d19a66 · purple #c678dd · cyan #56b6c2.
+   Hand-tuned surface ladder: as a knob preset the generic deriver washed
+   this palette flat (Earl: "looks awful for one dork") — the identity
+   needs its own ladder. Plain token overrides on the lens-theme layer. */
+:root {
+  --lens-bg-primary: #282c34;
+  --lens-bg-secondary: #21252b;
+  --lens-bg-tertiary: #2c313a;
+  --lens-bg-hover: #333842;
+  --lens-bg-active: rgba(62, 68, 81, 0.6);
+  --lens-surface-raised: #333842;
+  --lens-surface-inset: #21252b;
+  --lens-surface-panel: #21252b;
+  --lens-surface-panel-alt: #2c313a;
+  --lens-surface-control: #21252b;
+  --lens-surface-control-hover: #333842;
+  --lens-surface-subtle: #21252b;
+  --lens-surface-muted: #2c313a;
+  --lens-surface-selected: #3e4451;
+  --lens-surface-hover-strong: #3e4451;
+  /* Editor fg #abb2bf reads muddy as PRIMARY UI text; One Dark's bright
+     UI text (#d7dae0) takes primary, editor fg takes secondary. */
+  --lens-text-primary: #d7dae0;
+  --lens-text-secondary: #abb2bf;
+  /* Comment #5c6370 lifted a step for muted-text contrast. */
+  --lens-text-muted: #7f848e;
+  --lens-text-faint: rgba(171, 178, 191, 0.45);
+  --lens-border-subtle: rgba(255, 255, 255, 0.05);
+  --lens-border-default: rgba(255, 255, 255, 0.09);
+  --lens-border-strong: #3e4451;
+  --lens-border-focus: rgba(97, 175, 239, 0.45);
+  --lens-accent: #61afef;
+  --lens-accent-hover: color-mix(in srgb, #61afef 82%, #ffffff);
+  --lens-accent-faint: color-mix(in srgb, #61afef 14%, transparent);
+  --lens-good: #98c379;
+  --lens-danger: #e06c75;
+  --lens-warning: #e5c07b;
+  --lens-warning-faint: color-mix(in srgb, #e5c07b 15%, transparent);
+  --lens-glass-tint: #61afef;
+  --lens-glass-ink: #61afef;
+  /* Greyish on-theme slab (Earl: not white — it fights One Dark's feel). */
+  --lens-rail-primary-bg: #3e4451;
+  --lens-rail-primary-ink: #d7dae0;
+  /* Right/side panel matches the left rail card, with a CLEAR border so
+     it never bleeds into main (Earl). */
+  --lens-side-panel-border: #4b5263;
+  --lens-side-panel-bg: #21252b;
+  --lens-row-selected: color-mix(in srgb, #61afef 11%, transparent);
+  /* Idle session-dot ring rides the lane color (Earl: per-theme dots). */
+  --lens-rail-dot: color-mix(in srgb, #61afef 55%, transparent);
+  /* Quiet boundary (Earl): no edge fade, no idle divider line, no
+     active-tile ring — the surface change separates rail from main;
+     hover still glows the drag handle. */
+  --lens-rail-handle: none;
+  --lens-split-handle: transparent;
+  --lens-tile-active-border: transparent;
+
+  /* Tool-chip kind lanes on the palette's own hues. */
+  --lens-tool-shell: #98c379;
+  --lens-tool-edit: #e5c07b;
+  --lens-tool-read: #61afef;
+  --lens-tool-search: #c678dd;
+  --lens-tool-web: #56b6c2;
+  --lens-tool-notes: #d19a66;
+  --lens-syntax-function: #61afef;
+  --lens-syntax-type: #e5c07b;
+  --lens-syntax-string: #98c379;
+  --lens-syntax-number: #d19a66;
+  --lens-syntax-escape: #56b6c2;
+
+  --lens-cat-doc: #e5c07b;
+  --lens-cat-screenshot: #61afef;
+  --lens-cat-skill: #c678dd;
+  --lens-cat-tool: #56b6c2;
+}

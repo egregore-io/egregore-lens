@@ -258,20 +258,38 @@ export function PrimaryRailNav({
     );
   }
 
+  // Rail wire 2a: identity header (sigil + wordmark), the primary New-chat
+  // slab — ALWAYS MONOCHROME per Earl (white fill on dark, ink on light;
+  // the theme accent never colors it) — and a field-shaped Search
+  // affordance. Labels and handlers are unchanged.
   return (
-    <>
-      <NavItem
-        icon={<MessageSquarePlus className="lens-rail-icon" />}
-        label="New chat"
+    <div className="lens-rail-primary">
+      <div className="lens-rail-identity">
+        <span className="lens-rail-sigil" aria-hidden>
+          <span className="lens-rail-sigil-mark" />
+        </span>
+        <span className="lens-rail-wordmark">Egregore Lens</span>
+      </div>
+      <button
+        type="button"
+        className="lens-rail-newchat"
         disabled={!ready}
         onClick={onNewChat}
-      />
-      <NavItem
-        icon={<Search className="lens-rail-icon" />}
-        label="Search"
+        data-testid="rail-new-chat"
+      >
+        <MessageSquarePlus className="lens-rail-icon" />
+        <span>New chat</span>
+      </button>
+      <button
+        type="button"
+        className="lens-rail-searchfield"
         onClick={onSearch}
-      />
-    </>
+        data-testid="rail-search"
+      >
+        <Search className="lens-rail-icon" />
+        <span>Search</span>
+      </button>
+    </div>
   );
 }
 

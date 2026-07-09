@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Literal
+
 from pydantic import BaseModel
 
 
@@ -26,10 +28,28 @@ class SnippetMeta(BaseModel):
     name: str
 
 
+class ThemePresetMeta(BaseModel):
+    """One entry of ``<config>/themes/presets.json`` (community presets).
+
+    Same shape as the bundled lineup in the renderer's ``bundledThemes.json``:
+    ``kind='theme'`` selects a spine theme by ``theme_id`` (None = the
+    foundations Void base); ``kind='appearance'`` applies the knob deltas in
+    ``settings``. The renderer re-validates ``settings`` before applying."""
+
+    kind: Literal["theme", "appearance"]
+    id: str
+    name: str
+    desc: str | None = None
+    swatches: list[str] = []
+    theme_id: str | None = None
+    settings: dict[str, str | int | float | bool] | None = None
+
+
 class ThemeListResult(BaseModel):
     themes: list[ThemeMeta]
     snippets: list[SnippetMeta]
     root: str
+    presets: list[ThemePresetMeta] = []
 
 
 class ThemeCssResult(BaseModel):

@@ -16,7 +16,6 @@ import {
 import {
   Archive,
   ArchiveRestore,
-  Bot,
   Eye,
   FolderMinus,
   FolderPlus,
@@ -562,16 +561,14 @@ export function SessionRow({
             title={`${session.title} · ${providerLabel}`}
             className="lens-rail-session-open"
           >
-            {isRunning && <Spinner size="sm" className="lens-rail-icon-xs lens-projects-spin lens-rail-running u-shrink-0" />}
-            {session.provider ? (
-              <ProviderLogo
-                providerKey={session.provider}
-                size={14}
-                className="lens-rail-muted u-shrink-0"
-              />
-            ) : (
-              <Bot className="lens-rail-icon-sm lens-rail-muted u-shrink-0" />
-            )}
+            {/* Rail redesign 2a: runtime state is a DOT (accent pulse when
+                running, quiet ring when idle); the provider marker moved to
+                a mini logo on the row's right (Earl). */}
+            <span
+              aria-hidden="true"
+              className="lens-rail-state-dot u-shrink-0"
+              data-running={isRunning ? "true" : "false"}
+            />
             <span className="u-stack u-flex-1">
               <PretextText
                 className={`lens-rail-session-title${
@@ -647,6 +644,13 @@ export function SessionRow({
                 {isRunning ? "running" : formatRelative(session.updated_at)}
               </span>
             )}
+            {session.provider ? (
+              <ProviderLogo
+                providerKey={session.provider}
+                size={12}
+                className="lens-rail-provider-mini u-shrink-0"
+              />
+            ) : null}
             {(onArchive || onDelete) && !generatingName && (
               <IconButton
                 variant={onArchive ? "ghost" : "destructive"}

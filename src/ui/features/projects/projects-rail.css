@@ -1331,6 +1331,10 @@
     letter-spacing: -0.01em;
   }
 
+  /* ALWAYS MONOCHROME (Earl ruling, 2026-07-09): the primary action is a
+     white fill on dark themes / ink on light — bound to text-primary so it
+     flips with the mode and NO theme accent ever colors it. Color carries
+     identity and runtime state, never the primary chrome action. */
   .lens-rail-newchat {
     display: flex;
     align-items: center;
@@ -1339,14 +1343,14 @@
     height: 38px; /* lens-style-allow: wire-spec 2a metrics */
     border: none;
     border-radius: var(--lens-radius-md);
-    background: var(--lens-accent);
-    color: var(--lens-text-on-accent);
+    background: var(--lens-text-primary);
+    color: var(--lens-bg-primary);
     font: 600 13px/1 var(--lens-font-ui); /* lens-style-allow: wire-spec 2a metrics */
     cursor: pointer;
   }
 
   .lens-rail-newchat:hover {
-    background: var(--lens-accent-hover);
+    background: color-mix(in srgb, var(--lens-text-primary) 88%, var(--lens-bg-primary));
   }
 
   .lens-rail-newchat:disabled {
@@ -1482,9 +1486,56 @@
     text-transform: uppercase;
   }
 
+  /* Wire activity-bar silhouette (static heights; glow carries "live"). */
+  .lens-rail-glass-bars > span:nth-child(1) { height: 20px; } /* lens-style-allow: wire-spec 2a metrics */
+  .lens-rail-glass-bars > span:nth-child(2) { height: 34px; } /* lens-style-allow: wire-spec 2a metrics */
+  .lens-rail-glass-bars > span:nth-child(3) { height: 14px; } /* lens-style-allow: wire-spec 2a metrics */
+  .lens-rail-glass-bars > span:nth-child(4) { height: 26px; } /* lens-style-allow: wire-spec 2a metrics */
+
+  /* Primary block at the rail top: New chat + search field. */
+  .lens-rail-top {
+    gap: var(--lens-space-2);
+    padding: var(--lens-space-2) var(--lens-space-3) var(--lens-space-3);
+  }
+
+  /* Runtime state dot (wire 2a): accent pulse while running, quiet ring
+     when idle. Provider identity moved to the mini logo on the right. */
+  .lens-rail-state-dot {
+    width: 7px; /* lens-style-allow: wire-spec 2a metrics */
+    height: 7px; /* lens-style-allow: wire-spec 2a metrics */
+    border-radius: var(--lens-radius-full);
+    border: 1.5px solid var(--lens-border-strong); /* lens-style-allow: wire-spec 2a metrics */
+    box-sizing: border-box;
+  }
+
+  .lens-rail-state-dot[data-running="true"] {
+    border: none;
+    background: var(--lens-accent);
+    box-shadow: 0 0 7px color-mix(in srgb, var(--lens-accent) 80%, transparent);
+    animation: lensRailPulse 2s ease-in-out infinite;
+  }
+
+  .lens-rail-provider-mini {
+    opacity: 0.55;
+  }
+
+  @keyframes lensRailPulse {
+    0%,
+    100% {
+      opacity: 1;
+    }
+    50% {
+      opacity: 0.45;
+    }
+  }
+
   @media (prefers-reduced-motion: reduce) {
     .lens-rail-glass-bars > span {
       box-shadow: none;
+    }
+
+    .lens-rail-state-dot[data-running="true"] {
+      animation: none;
     }
   }
 }

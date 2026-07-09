@@ -170,7 +170,19 @@ export function ProjectsRailSections({
         <div data-rail-band="running-sessions">
           <RunningGlassCard
             count={runningSessions.length}
-            harness={runningSessions[0]?.provider ?? null}
+            sub={
+              runningSessions.length > 0
+                ? `live · ${[
+                    ...new Set(
+                      runningSessions.map(
+                        (s) => s.provider.split(":")[0] || "session",
+                      ),
+                    ),
+                  ]
+                    .slice(0, 2)
+                    .join(" · ")}`
+                : "no live sessions"
+            }
             open={runningOpen}
             onToggle={() => setRunningOpen(!runningOpen)}
           />

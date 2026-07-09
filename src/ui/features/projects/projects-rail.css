@@ -1389,6 +1389,15 @@
     cursor: pointer;
   }
 
+  /* Plain typographic + (Earl: no icon) — a touch larger than the label,
+     optically lowered to sit on the text baseline. */
+  .lens-rail-newchat-plus {
+    font-size: 16px; /* lens-style-allow: wire-spec 2a metrics */
+    font-weight: 500;
+    line-height: 1;
+    margin-top: -1px; /* lens-style-allow: optical baseline nudge */
+  }
+
   .lens-rail-newchat:hover {
     filter: brightness(1.12);
     border-color: var(--lens-border-focus);

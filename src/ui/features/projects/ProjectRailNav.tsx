@@ -2,7 +2,6 @@ import {
   ArrowLeft,
   Blocks,
   Bot,
-  MessageSquarePlus,
   Network,
   Pin,
   PinOff,
@@ -277,7 +276,10 @@ export function PrimaryRailNav({
         onClick={onNewChat}
         data-testid="rail-new-chat"
       >
-        <MessageSquarePlus className="lens-rail-icon" />
+        {/* Plain + glyph, not an icon (Earl). */}
+        <span aria-hidden="true" className="lens-rail-newchat-plus">
+          +
+        </span>
         <span>New chat</span>
       </button>
       <button

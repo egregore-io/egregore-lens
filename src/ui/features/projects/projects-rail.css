@@ -562,10 +562,13 @@
   }
 
   .lens-rail-project-header {
+    /* Actions overlay on hover (absolute) — they must NOT reserve width,
+       so the count column lines up with the session-time column exactly
+       (the wire keeps ONE right alignment line). */
+    position: relative;
     display: grid;
-    grid-template-columns: minmax(0, 1fr) auto auto;
+    grid-template-columns: minmax(0, 1fr);
     align-items: center;
-    gap: var(--lens-space-1);
     border-radius: calc(var(--lens-radius-md) - 2px);
     padding: var(--lens-space-1) var(--lens-space-2);
   }
@@ -617,12 +620,31 @@
 
   /* Hover-revealed 20px row action (overflow menu, new chat in project). */
   .lens-rail-project-action {
+    position: absolute;
+    top: 50%;
+    transform: translateY(-50%);
     width: 1.25rem;
     height: 1.25rem;
     min-width: 1.25rem;
     min-height: 1.25rem;
     border-radius: calc(var(--lens-radius-md) - 3px);
+    background: var(--lens-bg-secondary);
     opacity: 0;
+    pointer-events: none;
+  }
+
+  .lens-rail-project-header:hover .lens-rail-project-action,
+  .lens-rail-project-action:focus-visible,
+  .lens-rail-project-action[data-state="open"] {
+    pointer-events: auto;
+  }
+
+  .lens-rail-project-header .lens-rail-project-action:nth-last-child(1) {
+    right: var(--lens-space-2);
+  }
+
+  .lens-rail-project-header .lens-rail-project-action:nth-last-child(2) {
+    right: calc(var(--lens-space-2) + 1.5rem);
   }
 
   .lens-rail-project-header:hover .lens-rail-project-action,

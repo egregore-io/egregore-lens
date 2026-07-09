@@ -155,6 +155,41 @@ class NexusCompactArgs(_Camel):
     name: str
 
 
+# -- structured commands (SPEC-ws-full-command-access v1) ---------------------
+
+
+class NexusCommandArgs(_Camel):
+    """Invoke one catalog command on a session over the AG-UI websocket."""
+
+    name: str  # target session
+    command: str  # catalog command name (e.g. "compact", "model")
+    args: dict[str, str | int | float | bool] | None = None
+    client_command_id: str | None = Field(default=None, alias="clientCommandId")
+
+
+class NexusCommandParam(_Camel):
+    name: str
+    type: str  # "string" | "number" | "boolean"
+    required: bool = False
+    enum: list[str] | None = None
+
+
+class NexusCommandDescriptor(_Camel):
+    name: str
+    command_class: str = Field(alias="class")  # "gateway" | "harness"
+    title: str | None = None
+    description: str | None = None
+    invocation: str  # "structured" | "input-passthrough"
+    needs_turn: bool = Field(default=False, alias="needsTurn")
+    args: list[NexusCommandParam] = Field(default_factory=list)
+
+
+class NexusCommandCatalogResult(_Camel):
+    harness: str | None = None
+    catalog_version: str = Field(alias="catalogVersion")
+    commands: list[NexusCommandDescriptor] = Field(default_factory=list)
+
+
 class NexusAgentLifecycleArgs(_Camel):
     name: str
 

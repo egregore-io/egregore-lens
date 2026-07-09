@@ -10,9 +10,11 @@ from lens_nexus import observe as observe_module
 from lens_nexus.backend import NexusBackend
 from lens_nexus.observe import ObserveReader
 from lens_nexus.schemas import (
+    NexusCommandArgs,
     NexusCompactArgs,
     NexusAgentLifecycleArgs,
     NexusDeleteThreadArgs,
+    NexusObserveArgs,
     NexusPromptArgs,
     NexusThreadMemberArgs,
 )
@@ -204,39 +206,176 @@ def test_prompt_sends_input_over_active_observe_ws(monkeypatch):
     }
 
 
-def test_compact_stays_on_rest_route(monkeypatch):
-    class _CompactStorage:
-        def get(self, key, default=None):
-            if key == "humanCookie":
-                return "h_cookie"
-            return default
+class _CookieStorage:
+    def get(self, key, default=None):
+        if key == "humanCookie":
+            return "h_cookie"
+        return default
 
-    class _CompactHost:
-        storage = _CompactStorage()
 
-    backend = NexusBackend(_CompactHost())
+class _CookieHost:
+    storage = _CookieStorage()
+
+
+class _CommandReader:
+    """Fake reader for the structured command surface: records the envelope
+    and answers with a scripted terminal frame."""
+
+    live = True
+
+    def __init__(self, result=None, catalog=None):
+        self.sent = []
+        self.listed = 0
+        self._result = result
+        self._catalog = catalog
+
+    def send_command(self, command, *, args=None, client_command_id):
+        self.sent.append(
+            {"command": command, "args": args, "clientCommandId": client_command_id}
+        )
+
+    def send_commands_list(self):
+        self.listed += 1
+
+    def command_result(self, client_command_id):
+        result = self._result
+        if result is None:
+            return None
+        return {**result, "clientCommandId": client_command_id}
+
+    def catalog(self):
+        return self._catalog
+
+
+def _command_backend(monkeypatch, reader):
+    backend = NexusBackend(_CookieHost())
 
     async def resolve_gateway():
         return "http://localhost:19999", "test"
 
     monkeypatch.setattr(backend, "_resolve_gateway", resolve_gateway)
-    seen = {}
+    monkeypatch.setattr(
+        backend._observers, "ensure", lambda base_url, headers, name: reader
+    )
+    return backend
 
-    def handler(request):
-        seen["method"] = request.method
-        seen["path"] = request.url.raw_path.decode()
-        seen["body"] = json.loads(request.content)
-        return httpx.Response(200, json={"ok": True})
 
-    _mock_sync_client(monkeypatch, handler)
+def test_command_sends_envelope_and_returns_on_done(monkeypatch):
+    reader = _CommandReader(result={"t": "command.done", "ok": True})
+    backend = _command_backend(monkeypatch, reader)
+
+    result = _run(
+        backend.command(
+            NexusCommandArgs(
+                name="otto",
+                command="model",
+                args={"model": "opus-4-8"},
+                clientCommandId="cc_test",
+            ),
+            object(),
+        )
+    )
+
+    assert result.model_dump()["ok"] is True
+    assert reader.sent == [
+        {
+            "command": "model",
+            "args": {"model": "opus-4-8"},
+            "clientCommandId": "cc_test",
+        }
+    ]
+
+
+def test_command_maps_err_frames_to_plugin_errors(monkeypatch):
+    reader = _CommandReader(
+        result={"t": "command.err", "error": "unknown command: warp",
+                "code": "unknown_command"},
+    )
+    backend = _command_backend(monkeypatch, reader)
+
+    try:
+        _run(
+            backend.command(
+                NexusCommandArgs(name="otto", command="warp"), object()
+            )
+        )
+    except backend_module.PluginCommandError as err:
+        assert "unknown command: warp" in str(err)
+    else:
+        raise AssertionError("command.err must raise PluginCommandError")
+
+
+def test_compact_rides_the_command_envelope(monkeypatch):
+    reader = _CommandReader(result={"t": "command.done", "ok": True})
+    backend = _command_backend(monkeypatch, reader)
+
     result = _run(backend.compact(NexusCompactArgs(name="otto"), object()))
 
     assert result.model_dump()["ok"] is True
-    assert seen == {
-        "method": "POST",
-        "path": "/api/conversation/compact",
-        "body": {"name": "otto"},
+    assert len(reader.sent) == 1
+    assert reader.sent[0]["command"] == "compact"
+    assert reader.sent[0]["args"] is None
+
+
+def test_commands_returns_the_session_catalog(monkeypatch):
+    catalog = {
+        "t": "commands.catalog",
+        "target": "otto",
+        "harness": "claude",
+        "catalogVersion": "v1",
+        "commands": [
+            {
+                "name": "compact", "class": "gateway", "title": "Compact context",
+                "invocation": "structured", "needsTurn": True, "args": [],
+            },
+            {
+                "name": "model", "class": "harness", "title": "Set model",
+                "invocation": "structured", "needsTurn": False,
+                "args": [{"name": "model", "type": "string", "required": True,
+                          "enum": None}],
+            },
+        ],
     }
+    reader = _CommandReader(catalog=catalog)
+    backend = _command_backend(monkeypatch, reader)
+
+    result = _run(backend.commands(NexusObserveArgs(name="otto"), object()))
+
+    dumped = result.model_dump()
+    assert dumped["harness"] == "claude"
+    assert dumped["catalogVersion"] == "v1"
+    assert [c["name"] for c in dumped["commands"]] == ["compact", "model"]
+    assert dumped["commands"][0]["class"] == "gateway"
+    assert dumped["commands"][1]["args"][0]["required"] is True
+    # Cached catalog short-circuits: no re-request needed.
+    assert reader.listed == 0
+
+
+def test_observe_reader_captures_command_frames_off_the_row_pipeline():
+    reader = _bare_observe_reader()
+    reader._catalog = None
+    reader._command_results = {}
+
+    reader._consume_message(json.dumps({
+        "t": "commands.catalog", "target": "otto", "harness": "claude",
+        "catalogVersion": "v1", "commands": [],
+    }))
+    reader._consume_message(json.dumps({
+        "t": "command.ack", "clientCommandId": "cc_1",
+    }))
+    reader._consume_message(json.dumps({
+        "t": "command.done", "clientCommandId": "cc_1", "ok": True,
+    }))
+    reader._consume_message(json.dumps({
+        "t": "command.err", "clientCommandId": "cc_2",
+        "error": "invalid", "code": "invalid_args",
+    }))
+
+    assert reader.catalog()["catalogVersion"] == "v1"
+    assert reader.command_result("cc_1")["ok"] is True
+    assert reader.command_result("cc_2")["code"] == "invalid_args"
+    # None of the control frames become chat rows.
+    assert reader.tail() == []
 
 
 def test_delete_thread_uses_thread_delete_route(monkeypatch):

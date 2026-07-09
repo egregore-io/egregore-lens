@@ -205,3 +205,110 @@ describe("NexusUi session runtime contract", () => {
     );
   });
 });
+
+import { routeComposerText, type NexusCommandCatalog } from "./runtime";
+
+const CLAUDE_CATALOG: NexusCommandCatalog = {
+  harness: "claude",
+  catalogVersion: "v1",
+  commands: [
+    {
+      name: "compact",
+      class: "gateway",
+      invocation: "structured",
+      needsTurn: true,
+      args: [],
+    },
+    {
+      name: "model",
+      class: "harness",
+      invocation: "structured",
+      needsTurn: false,
+      args: [{ name: "model", type: "string", required: true, enum: null }],
+    },
+    {
+      name: "clear",
+      class: "harness",
+      invocation: "structured",
+      needsTurn: false,
+      args: [],
+    },
+  ],
+};
+
+describe("composer command routing (SPEC-ws-full-command-access v1)", () => {
+  it("routes catalog commands as ONE command envelope and nothing else", () => {
+    expect(routeComposerText(CLAUDE_CATALOG, "/compact")).toEqual({
+      kind: "command",
+      name: "compact",
+      args: {},
+    });
+    expect(routeComposerText(CLAUDE_CATALOG, "/model opus-4-8")).toEqual({
+      kind: "command",
+      name: "model",
+      args: { model: "opus-4-8" },
+    });
+  });
+
+  it("passes everything unroutable through as plain input", () => {
+    // No catalog yet (§13.6 pre-catalog window).
+    expect(routeComposerText(null, "/compact")).toEqual({ kind: "input" });
+    // Not slash text.
+    expect(routeComposerText(CLAUDE_CATALOG, "hello")).toEqual({ kind: "input" });
+    // Unknown command → the harness interprets it.
+    expect(routeComposerText(CLAUDE_CATALOG, "/status")).toEqual({ kind: "input" });
+    // More tokens than params → unmappable, let the harness parse it.
+    expect(routeComposerText(CLAUDE_CATALOG, "/compact focus on the api")).toEqual({
+      kind: "input",
+    });
+    // Missing required arg → the harness gives its own UX (claude picker).
+    expect(routeComposerText(CLAUDE_CATALOG, "/model")).toEqual({ kind: "input" });
+  });
+
+  it("sends a structured slash command via nexus.command, never prompt", async () => {
+    const { ctx, invoke } = fakeCtx({
+      ...CONNECTED,
+      commands: CLAUDE_CATALOG,
+      command: { ok: true },
+      prompt: { ok: true },
+    });
+    const ui = new NexusUi(ctx);
+    await ui.store.refresh();
+    ui.ensureCommandCatalog("hugo");
+    await vi.waitFor(() => {
+      expect(ui.commandCatalogFor("hugo")).not.toBeNull();
+    });
+
+    await ui.send("session", "hugo", "/model opus-4-8");
+
+    expect(invoke).toHaveBeenCalledWith("command", {
+      name: "hugo",
+      command: "model",
+      args: { model: "opus-4-8" },
+      clientCommandId: expect.stringMatching(/^lens:nexuscmd:hugo:/),
+    });
+    const promptCalls = invoke.mock.calls.filter(([verb]) => verb === "prompt");
+    expect(promptCalls).toHaveLength(0);
+  });
+
+  it("falls back to passthrough prompt before the catalog has loaded", async () => {
+    const { ctx, invoke } = fakeCtx({
+      ...CONNECTED,
+      commands: new Error("gateway predates the command surface"),
+      prompt: { ok: true },
+    });
+    const ui = new NexusUi(ctx);
+    await ui.store.refresh();
+
+    await ui.send("session", "hugo", "/model opus-4-8");
+
+    expect(invoke).toHaveBeenCalledWith("prompt", expect.objectContaining({
+      name: "hugo",
+      message: "/model opus-4-8",
+    }));
+    const commandCalls = invoke.mock.calls.filter(([verb]) => verb === "command");
+    expect(commandCalls).toHaveLength(0);
+    // Discovery WAS fired (fire-and-forget) even though routing stayed input.
+    expect(invoke).toHaveBeenCalledWith("commands", { name: "hugo" });
+  });
+});

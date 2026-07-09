@@ -57,6 +57,74 @@ type OpenSideChatOptions = {
   placement?: "tab" | "split";
 };
 
+// -- structured commands (SPEC-ws-full-command-access v1) --------------------
+
+export type NexusCommandParam = {
+  name: string;
+  type: "string" | "number" | "boolean";
+  required?: boolean;
+  enum?: readonly string[] | null;
+};
+
+export type NexusCommandDescriptor = {
+  name: string;
+  class: "gateway" | "harness";
+  title?: string | null;
+  description?: string | null;
+  invocation: "structured" | "input-passthrough";
+  needsTurn?: boolean;
+  args: readonly NexusCommandParam[];
+};
+
+export type NexusCommandCatalog = {
+  harness: string | null;
+  catalogVersion: string;
+  commands: readonly NexusCommandDescriptor[];
+};
+
+export type ComposerRoute =
+  | { kind: "input" }
+  | { kind: "command"; name: string; args: Record<string, string> };
+
+/**
+ * One-path determinism for composer text (spec §4/§13.6): slash text whose
+ * first token is a structured catalog command with a clean positional
+ * arg mapping goes out as ONE `command` envelope; everything else — no
+ * catalog yet, unknown token, passthrough command, unmappable args — goes
+ * out as ONE plain input for the harness to interpret. Never both.
+ */
+export function routeComposerText(
+  catalog: NexusCommandCatalog | null | undefined,
+  body: string,
+): ComposerRoute {
+  if (!body.startsWith("/") || !catalog) return { kind: "input" };
+  const tokens = body.trim().split(/\s+/);
+  const name = tokens[0]?.slice(1);
+  if (!name) return { kind: "input" };
+  const descriptor = catalog.commands.find(
+    (command) => command.name === name && command.invocation === "structured",
+  );
+  if (!descriptor) return { kind: "input" };
+  const values = tokens.slice(1);
+  // Conservative mapping: more tokens than params, a non-string param, or a
+  // missing required param → passthrough (the harness gives its own UX,
+  // e.g. a bare /model opens claude's picker).
+  if (values.length > descriptor.args.length) return { kind: "input" };
+  if (descriptor.args.some((param) => param.type !== "string")) {
+    return { kind: "input" };
+  }
+  const args: Record<string, string> = {};
+  descriptor.args.forEach((param, index) => {
+    const value = values[index];
+    if (value !== undefined) args[param.name] = value;
+  });
+  const missingRequired = descriptor.args.some(
+    (param) => param.required && args[param.name] === undefined,
+  );
+  if (missingRequired) return { kind: "input" };
+  return { kind: "command", name, args };
+}
+
 const IDENTITY_KEY = "identity";
 const CONVERSATION_MODELS_KEY = "conversationModels";
 const ARCHIVED_THREADS_KEY = "archivedThreads";
@@ -118,6 +186,9 @@ export class NexusUi {
    * write-only-forever state — stale values hijacked the ⓘ gesture and
    * scoped the members pane to threads no longer on screen. */
   claimLane(mode: ConversationMode, target: string): void {
+    // Session bind is the catalog moment (spec §13.6): warm the command
+    // catalog so slash routing is catalog-driven by the first send.
+    if (mode === "session") this.ensureCommandCatalog(target);
     if (this.lane?.mode === mode && this.lane.target === target) return;
     this.setLane(mode, target);
   }
@@ -541,6 +612,34 @@ export class NexusUi {
     }
   }
 
+  // Discovered command catalogs per session target; null = the gateway
+  // answered nothing (predates the command surface) — stay passthrough.
+  private commandCatalogs = new Map<string, NexusCommandCatalog | null>();
+  private commandCatalogFetches = new Set<string>();
+
+  /** Fire-and-forget discovery (spec §13.6): routing always uses whatever is
+   * loaded RIGHT NOW; a fetch never blocks or queues composer text. */
+  ensureCommandCatalog(target: string): void {
+    if (this.commandCatalogs.has(target)) return;
+    if (this.commandCatalogFetches.has(target)) return;
+    this.commandCatalogFetches.add(target);
+    void this.ctx.backend
+      .invoke<NexusCommandCatalog>("commands", { name: target })
+      .then((catalog) => {
+        this.commandCatalogs.set(target, catalog);
+      })
+      .catch(() => {
+        this.commandCatalogs.set(target, null);
+      })
+      .finally(() => {
+        this.commandCatalogFetches.delete(target);
+      });
+  }
+
+  commandCatalogFor(target: string): NexusCommandCatalog | null {
+    return this.commandCatalogs.get(target) ?? null;
+  }
+
   async send(
     mode: ConversationMode,
     target: string,
@@ -551,6 +650,17 @@ export class NexusUi {
     } else if (mode === "dm") {
       await this.ctx.backend.invoke("dm", { name: target, message: body });
     } else {
+      this.ensureCommandCatalog(target);
+      const routed = routeComposerText(this.commandCatalogs.get(target), body);
+      if (routed.kind === "command") {
+        await this.ctx.backend.invoke("command", {
+          name: target,
+          command: routed.name,
+          ...(Object.keys(routed.args).length > 0 ? { args: routed.args } : {}),
+          clientCommandId: makeClientCommandId(target),
+        });
+        return;
+      }
       const member = this.memberForAgent(target);
       await this.ctx.backend.invoke("prompt", {
         name: target,
@@ -722,6 +832,12 @@ function dedupeObserveEvents<
 
 function makeClientMessageId(target: string): string {
   return `lens:nexus:${target}:${Date.now().toString(36)}:${Math.random()
+    .toString(36)
+    .slice(2, 10)}`;
+}
+
+function makeClientCommandId(target: string): string {
+  return `lens:nexuscmd:${target}:${Date.now().toString(36)}:${Math.random()
     .toString(36)
     .slice(2, 10)}`;
 }

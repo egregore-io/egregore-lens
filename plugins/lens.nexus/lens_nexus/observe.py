@@ -48,6 +48,11 @@ class ObserveReader:
         # (a new row per delta rendered every word as its own turn).
         self._open_messages: dict[str, dict[str, Any]] = {}
         self._input_queue: queue.Queue[dict[str, Any] | None] = queue.Queue()
+        # Structured command surface (SPEC-ws-full-command-access v1): the
+        # last commands.catalog frame, and terminal command replies keyed by
+        # clientCommandId (command.done / command.err) for backend waiters.
+        self._catalog: dict[str, Any] | None = None
+        self._command_results: dict[str, dict[str, Any]] = {}
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self.live = False
@@ -84,6 +89,41 @@ class ObserveReader:
         if agent_id:
             payload["agentId"] = agent_id
         self._input_queue.put(payload)
+
+    def send_commands_list(self) -> None:
+        """Ask the gateway for this session's command catalog."""
+        if self._stop.is_set():
+            raise RuntimeError(f"observe websocket for {self.name} is stopped")
+        self._input_queue.put({"t": "commands.list", "target": self.name})
+
+    def send_command(
+        self,
+        command: str,
+        *,
+        args: dict[str, Any] | None = None,
+        client_command_id: str,
+    ) -> None:
+        """Send one structured command envelope; the terminal reply lands in
+        command_result(client_command_id)."""
+        if self._stop.is_set():
+            raise RuntimeError(f"observe websocket for {self.name} is stopped")
+        payload: dict[str, Any] = {
+            "t": "command",
+            "name": command,
+            "target": self.name,
+            "clientCommandId": client_command_id,
+        }
+        if args:
+            payload["args"] = args
+        self._input_queue.put(payload)
+
+    def catalog(self) -> dict[str, Any] | None:
+        with self._lock:
+            return self._catalog
+
+    def command_result(self, client_command_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            return self._command_results.get(client_command_id)
 
     # -- internals -----------------------------------------------------------
     def _run(self) -> None:
@@ -163,8 +203,29 @@ class ObserveReader:
             event = json.loads(payload)
         except json.JSONDecodeError:
             return
-        if isinstance(event, dict) and event.get("t") in ("pong", "input.ack"):
-            return
+        if isinstance(event, dict) and isinstance(event.get("t"), str):
+            frame_t = event["t"]
+            if frame_t == "commands.catalog":
+                with self._lock:
+                    self._catalog = event
+                return
+            if frame_t in ("command.done", "command.err", "commands.err"):
+                cid = event.get("clientCommandId")
+                if isinstance(cid, str) and cid:
+                    with self._lock:
+                        if len(self._command_results) >= 128:
+                            oldest = next(iter(self._command_results), None)
+                            if oldest is not None:
+                                self._command_results.pop(oldest, None)
+                        self._command_results[cid] = event
+                else:
+                    logger.warning(
+                        "nexus command frame without clientCommandId on %s: %s",
+                        self.name, event,
+                    )
+                return
+            if frame_t in ("pong", "input.ack", "command.ack"):
+                return
         if isinstance(event, dict):
             stream_id = event.get("streamEventId")
             event_key = _event_dedupe_key(event)

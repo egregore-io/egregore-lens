@@ -28,6 +28,19 @@
   --lens-syntax-escape: #b3a4f5;
   --lens-md-link: #8fbcd4;
   --lens-md-code: #8fbcd4;
+  /* Composer affordance lanes — Nocturne column (wire dcComposer). */
+  --lens-acc-sig: #82a6e8;
+  --lens-acc-sig-soft: rgba(130, 166, 232, 0.18);
+  --lens-acc-mention: #82a6e8;
+  --lens-acc-mention-bg: rgba(130, 166, 232, 0.16);
+  --lens-acc-session: #86c5c0;
+  --lens-acc-session-bg: rgba(134, 197, 192, 0.15);
+  --lens-acc-command: #8fbcd4;
+  --lens-acc-command-bg: rgba(143, 188, 212, 0.15);
+  --lens-acc-skill: #9ec8b8;
+  --lens-acc-skill-bg: rgba(158, 200, 184, 0.16);
+  --lens-acc-attach: #86c5c0;
+  --lens-acc-attach-bg: rgba(134, 197, 192, 0.15);
 
   --lens-cat-doc: #4fd2be;
   --lens-cat-screenshot: #64a8ff;

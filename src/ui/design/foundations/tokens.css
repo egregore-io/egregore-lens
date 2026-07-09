@@ -145,6 +145,22 @@
     --lens-md-accent-line: color-mix(in srgb, var(--lens-md-accent) 40%, transparent);
     --lens-md-link: #4cc6dc;
     --lens-md-code: #e6b662;
+    /* Composer affordance lanes (wire dcComposer): chrome stays MONOCHROME;
+       these accents mark TOKENS AND ROUTES only — $skills, /commands,
+       @mentions, session refs, attachments, and the caret/armed sigil.
+       Defaults are the Prism column; themes swap the set. */
+    --lens-acc-sig: #c792ea;
+    --lens-acc-sig-soft: rgba(199, 146, 234, 0.18);
+    --lens-acc-mention: #c792ea;
+    --lens-acc-mention-bg: rgba(199, 146, 234, 0.16);
+    --lens-acc-session: #4cc6dc;
+    --lens-acc-session-bg: rgba(76, 198, 220, 0.15);
+    --lens-acc-command: #e6b662;
+    --lens-acc-command-bg: rgba(230, 182, 98, 0.15);
+    --lens-acc-skill: #e589b8;
+    --lens-acc-skill-bg: rgba(229, 137, 184, 0.16);
+    --lens-acc-attach: #e6b662;
+    --lens-acc-attach-bg: rgba(230, 182, 98, 0.15);
     --lens-file-tree-indent: 16px;
     --lens-scrollbar-thumb: rgb(72 72 72 / 0.62);
     --lens-scrollbar-thumb-border: rgb(14 14 14 / 0.7);

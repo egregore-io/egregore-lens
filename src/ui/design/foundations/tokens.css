@@ -20,6 +20,11 @@
     --lens-surface-selected: #2c2c2c;
     --lens-surface-hover-strong: #2c2c2c;
     --lens-text-primary: #ffffff;
+    /* Wire ink levels (dcMarkdownSpec): NORMAL = strong ink for headings and
+       strong marks; READABLE = body copy, one notch softer so structure
+       reads above prose. */
+    --lens-text-normal: var(--lens-text-primary);
+    --lens-text-readable: color-mix(in srgb, var(--lens-text-primary) 88%, transparent);
     --lens-text-secondary: #eaeaea;
     --lens-text-muted: #8f8f8f;
     --lens-text-faint: rgba(255, 255, 255, 0.45);

@@ -17,6 +17,9 @@
   :root {
     --lens-font-ui: "Google Sans Flex", "Google Sans Text", "Google Sans", Inter,
       -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+    /* Display face for headings (wire dcMarkdownSpec) — same family as UI
+       until a dedicated display face ships; the token keeps wire CSS 1:1. */
+    --lens-font-display: var(--lens-font-ui);
     --lens-font-chat: "Google Sans Flex", "Google Sans Text", "Google Sans", Inter,
       -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
     --lens-font-code: "SFMono-Medium", "JetBrains Mono", Menlo, Monaco, Consolas,

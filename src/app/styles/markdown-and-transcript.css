@@ -1,11 +1,15 @@
 /* Markdown body + transcript rendering rules (chat projection surface).
    Absorbed into feature shards during Phase 2. */
 @layer components {
+  /* ONE-TO-ONE with the wire (dcMarkdownSpec). Wire values are authored at
+     a 15px body; everything below is em-scaled to that base so the chat
+     font-size knob scales the whole system proportionally. */
   .markdown-body {
-    color: var(--lens-text-primary);
+    color: var(--lens-text-readable);
     font-family: var(--lens-font-chat);
     font-size: 1rem;
-    line-height: 1.58;
+    font-weight: 400;
+    line-height: 1.62; /* wire: 15px/1.62 */
     overflow-wrap: anywhere;
     white-space: normal;
   }
@@ -19,7 +23,7 @@
   }
 
   .markdown-body p {
-    margin: 0 0 0.8rem;
+    margin: 0 0 0.9333em; /* wire: 14px at the 15px body */
   }
 
   .markdown-body h1,
@@ -28,23 +32,31 @@
   .markdown-body h4,
   .markdown-body h5,
   .markdown-body h6 {
-    color: var(--lens-text-primary);
-    font-weight: 700;
-    letter-spacing: 0;
-    line-height: 1.2;
-    margin: 1.35rem 0 0.65rem;
+    color: var(--lens-text-normal);
+    font-family: var(--lens-font-display);
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    line-height: 1.25;
+    margin: 1.35em 0 0.65em;
   }
 
+  /* wire h1: 700 27px/1.15, ls -0.02em, margin 0 0 14px */
   .markdown-body h1 {
-    font-size: 1.5rem;
+    font-size: 1.8em;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    line-height: 1.15;
+    margin: 0 0 0.5185em;
   }
 
-  /* Wire: h2 carries a slim accent bar — the lane hue marking structure. */
+  /* wire h2: 600 19px/1.25, ls -0.01em, margin 26px 0 12px, accent bar
+     3x19 r2 with a 10px gap. */
   .markdown-body h2 {
     align-items: center;
     display: flex;
-    font-size: 1.25rem;
-    gap: 0.6rem;
+    font-size: 1.2667em;
+    gap: 0.5263em;
+    margin: 1.3684em 0 0.6316em;
   }
 
   .markdown-body h2::before {
@@ -57,48 +69,89 @@
   }
 
   .markdown-body h3 {
-    font-size: 1.08rem;
+    font-size: 1.08em;
   }
 
   .markdown-body h4,
   .markdown-body h5,
   .markdown-body h6 {
-    font-size: 1rem;
+    font-size: 1em;
   }
 
+  /* wire strong: 600, normal ink (not the browser's 700). */
+  .markdown-body strong {
+    color: var(--lens-text-normal);
+    font-weight: 600;
+  }
+
+  /* wire lists: no native list-style; each item is a marker + copy row —
+     ▪ bullets in the lane hue with an 11px gap, ordinals in accent mono.
+     Markers are absolutely positioned so nested lists and multi-paragraph
+     items flow normally. */
   .markdown-body ul,
   .markdown-body ol {
-    margin: 0 0 0.85rem;
-    padding-left: 1.35rem;
-  }
-
-  /* Streamdown ships list-none (Tailwind reset); restore real markers.
-     Wire (dcMarkdownSpec): markers are accent-bearing marks — ▪ bullets and
-     mono ordinal numbers take the lane hue, body copy stays monochrome. */
-  .markdown-body ul {
-    list-style: disc outside;
+    list-style: none;
+    margin: 0 0 0.9333em; /* wire: 14px */
+    padding: 0;
   }
 
   .markdown-body ol {
-    list-style: decimal outside;
+    counter-reset: lens-md-ol;
   }
 
   .markdown-body li {
-    margin: 0.25rem 0;
-    padding-left: 0.1rem;
+    margin: 0.4667em 0 0; /* wire: 7px row gap */
+    padding-left: 1.4667em; /* marker cell + 11px gap */
+    position: relative;
   }
 
-  .markdown-body ul > li::marker {
-    content: "▪  ";
+  .markdown-body li:first-child {
+    margin-top: 0;
+  }
+
+  .markdown-body ul > li::before {
     color: var(--lens-md-accent);
+    content: "▪";
     font-weight: 700;
+    left: 0;
+    position: absolute;
   }
 
-  .markdown-body ol > li::marker {
+  .markdown-body ol > li {
+    counter-increment: lens-md-ol;
+    padding-left: 1.8em; /* wire: 16px min-width ordinal + 11px gap */
+  }
+
+  .markdown-body ol > li::before {
     color: var(--lens-md-accent);
+    content: counter(lens-md-ol) ".";
     font-family: var(--lens-font-code);
-    font-size: 0.875em;
+    font-size: 0.8667em; /* wire: 13px */
     font-weight: 600;
+    left: 0;
+    line-height: 1.5;
+    min-width: 1.0667em;
+    position: absolute;
+  }
+
+  /* wire task list: the check square carries the lane hue; a completed
+     item's copy strikes through in muted ink. */
+  .markdown-body li > input[type="checkbox"] {
+    accent-color: var(--lens-md-accent);
+    margin-right: 0.4667em;
+  }
+
+  .markdown-body li:has(> input[type="checkbox"])::before {
+    content: none;
+  }
+
+  .markdown-body li:has(> input[type="checkbox"]) {
+    padding-left: 0;
+  }
+
+  .markdown-body li:has(> input[type="checkbox"]:checked) {
+    color: var(--lens-text-muted);
+    text-decoration: line-through;
   }
 
   .markdown-body li > p {
@@ -108,14 +161,14 @@
   /* Wire: inline code takes the lane's code ink (--lens-md-code) on a
      raised chip — 500 weight, not bold. */
   .markdown-body code:not(pre code) {
-    border-radius: var(--lens-radius-sm);
-    background: color-mix(in srgb, var(--lens-bg-tertiary) 86%, var(--lens-chrome-bg));
-    border: 1px solid color-mix(in srgb, var(--lens-border-subtle) 88%, transparent);
+    border-radius: 4px; /* lens-style-allow: wire-spec inline-code chip */
+    background: var(--lens-surface-raised);
+    border: 1px solid var(--lens-border-subtle);
     color: var(--lens-md-code);
     font-family: var(--lens-font-code);
-    font-size: var(--lens-font-code-size);
+    font-size: 0.8667em; /* wire: 13px at the 15px body */
     font-weight: 500;
-    padding: 0.08rem 0.38rem;
+    padding: 1px 6px; /* lens-style-allow: wire-spec inline-code chip */
     white-space: break-spaces;
   }
 
@@ -260,22 +313,25 @@
     padding: 0.8rem 1rem;
   }
 
-  /* Wire: blockquote is a 3px accent bar on the left, secondary ink — not
-     a boxed card. */
+  /* wire blockquote: 3px accent bar, secondary ink, 400 15px/1.55,
+     padding 4px 0 4px 16px, margin 0 0 18px. */
   .markdown-body blockquote {
     border: 0;
     border-left: 3px solid var(--lens-md-accent);
     border-radius: 0;
     color: var(--lens-text-secondary);
-    margin: 0.85rem 0;
-    padding: 0.25rem 0 0.25rem 1rem;
+    line-height: 1.55;
+    margin: 0 0 1.2em;
+    padding: 0.2667em 0 0.2667em 1.0667em;
   }
 
-  /* Wire: tables — mono uppercase headers over an accent-tinted rule,
-     subtle row hairlines, no outer chrome. */
+  /* wire table: 400 13px/1.4, cells padded 8x12, mono small-cap headers
+     over an accent-tinted rule, subtle row hairlines, no outer chrome. */
   .markdown-body table {
     border-collapse: collapse;
-    margin: 0.85rem 0;
+    font-size: 0.8667em; /* wire: 13px at the 15px body */
+    line-height: 1.4;
+    margin: 0 0 1.3846em; /* wire: 18px at the 13px table */
     width: 100%;
   }
 
@@ -283,47 +339,43 @@
     border-bottom: 1px solid var(--lens-md-accent-line);
     color: var(--lens-text-muted);
     font-family: var(--lens-font-code);
-    font-size: 0.7333em; /* wire: 11px at the 15px body */
+    font-size: 0.8462em; /* wire: 11px at the 13px table */
     font-weight: 600;
     letter-spacing: 0.06em;
-    padding: 0.5rem 0.75rem;
+    line-height: 1;
+    padding: 0.6154em 0.9231em; /* wire: 8px 12px */
     text-align: left;
     text-transform: uppercase;
   }
 
   .markdown-body td {
     border-bottom: 1px solid var(--lens-border-subtle);
-    padding: 0.5rem 0.75rem;
+    padding: 0.6154em 0.9231em; /* wire: 8px 12px */
   }
 
   .markdown-body tbody tr:last-child td {
     border-bottom: 0;
   }
 
+  /* wire hr: subtle rule, 20px stack gap. */
   .markdown-body hr {
     border: 0;
     border-top: 1px solid var(--lens-border-subtle);
-    margin: 1.25rem 0;
+    margin: 1.3333em 0;
   }
 
-  /* Wire: links take the lane's link ink with a 45%-mix underline seam,
-     not the monochrome treatment. */
+  /* wire link: link ink, no underline — a 1px bottom seam at a 45% mix
+     carries the affordance. */
   .markdown-body a,
   .markdown-body [data-streamdown="link"] {
-    border-radius: calc(var(--lens-radius-sm) - 2px);
+    border-bottom: 1px solid color-mix(in srgb, var(--lens-md-link) 45%, transparent);
+    border-radius: 0;
     color: var(--lens-md-link);
-    text-decoration-line: underline;
-    text-decoration-color: color-mix(
-      in srgb,
-      var(--lens-md-link) 45%,
-      transparent
-    );
-    text-decoration-thickness: var(--lens-border-width);
-    text-underline-offset: 3px;
+    text-decoration: none;
     transition:
       background-color var(--lens-duration-fast, 120ms) ease,
       color var(--lens-duration-fast, 120ms) ease,
-      text-decoration-color var(--lens-duration-fast, 120ms) ease;
+      border-color var(--lens-duration-fast, 120ms) ease;
   }
 
   /* Streamdown hardens links into <button data-streamdown="link"> (Tailwind
@@ -343,8 +395,8 @@
   .markdown-body a:hover,
   .markdown-body [data-streamdown="link"]:hover {
     background: color-mix(in srgb, var(--lens-md-link) 8%, transparent);
+    border-bottom-color: var(--lens-md-link);
     color: var(--lens-md-link);
-    text-decoration-color: var(--lens-md-link);
   }
 
   .markdown-body a:focus-visible,
@@ -353,20 +405,10 @@
     box-shadow: 0 0 0 2px color-mix(in srgb, var(--lens-text-primary) 10%, transparent);
   }
 
+  /* The whole markdown system is em-scaled off this ONE base — headings,
+     chips, tables all follow the chat-size knob proportionally. */
   .lens-chat-assistant-bounds.markdown-body {
     font-size: var(--lens-font-chat-size);
-  }
-
-  .lens-chat-assistant-bounds.markdown-body h1 {
-    font-size: calc(var(--lens-font-chat-size) * 1.5);
-  }
-
-  .lens-chat-assistant-bounds.markdown-body h2 {
-    font-size: calc(var(--lens-font-chat-size) * 1.25);
-  }
-
-  .lens-chat-assistant-bounds.markdown-body h3 {
-    font-size: calc(var(--lens-font-chat-size) * 1.08);
   }
 
   .lens-chat-assistant-bounds.markdown-body h4,

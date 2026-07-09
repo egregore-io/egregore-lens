@@ -2779,6 +2779,23 @@
       "runtimeWriter": false,
       "aliases": [],
       "consumerScope": "app-wide"
+    },
+    {
+      "name": "--lens-font-display",
+      "kind": "font",
+      "source": "foundation-and-runtime",
+      "foundationFiles": [
+        "src/ui/design/foundations/typography.css"
+      ],
+      "appearanceKeys": [
+        "lens.font.ui"
+      ],
+      "runtimeWriter": {
+        "file": "/home/user/Projects/egregore-lens/src/lib/appearance.ts",
+        "function": "applyAppearanceSettings"
+      },
+      "aliases": [],
+      "consumerScope": "app-wide"
     }
   ]
 }

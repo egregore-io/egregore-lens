@@ -155,6 +155,18 @@ export function AppearancePage() {
         onCancel={() => setImportOpen(false)}
       />
       <div className="lens-settings-stack">
+        <div className="lens-settings-page-toolbar">
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            data-testid="appearance-reset"
+            onClick={() => replaceAppearance(DEFAULT_APPEARANCE)}
+          >
+            <RotateCcw className="lens-settings-glyph-md" />
+            Reset Appearance
+          </Button>
+        </div>
         <div className="lens-settings-appearance-grid">
           <PreviewHero
             appearance={appearance}
@@ -180,63 +192,105 @@ export function AppearancePage() {
             </div>
           </SettingsCard>
 
-          <SettingsCard label="Typography" rowSpan2>
-            <div className="lens-settings-type-specimen">
-              <span className="lens-settings-type-aa">Aa</span>
-              <div className="lens-settings-type-names">
-                <span>{fontLabel(UI_FONT_OPTIONS, appearance.uiFont)}</span>
-                <span className="lens-settings-type-code-name">
-                  {fontLabel(CODE_FONT_OPTIONS, appearance.codeFont)} · code
-                </span>
+          {/* Bento right column: Typography 2/3, Colors squished 1/3 (Earl). */}
+          <div className="lens-settings-bento-right">
+            <SettingsCard label="Typography">
+              <div className="lens-settings-type-specimen">
+                <span className="lens-settings-type-aa">Aa</span>
+                <div className="lens-settings-type-names">
+                  <span>{fontLabel(UI_FONT_OPTIONS, appearance.uiFont)}</span>
+                  <span className="lens-settings-type-code-name">
+                    {fontLabel(CODE_FONT_OPTIONS, appearance.codeFont)} · code
+                  </span>
+                </div>
               </div>
-            </div>
-            <div className="lens-settings-card-rows">
-              <FontFamilyRow
-                label="UI font"
-                options={UI_FONT_OPTIONS}
-                value={appearance.uiFont}
-                onChange={(uiFont) => updateAppearance({ uiFont })}
-              />
-              <FontFamilyRow
-                label="Code font"
-                options={CODE_FONT_OPTIONS}
-                value={appearance.codeFont}
-                onChange={(codeFont) => updateAppearance({ codeFont })}
-              />
-              <FontSizeRow
-                label="UI font size"
-                value={appearance.uiFontSize}
-                min={10}
-                max={32}
-                suffix="px"
-                onChange={(uiFontSize) => updateAppearance({ uiFontSize })}
-              />
-              <FontSizeRow
-                label="Chat font size"
-                value={appearance.chatFontSize}
-                min={10}
-                max={32}
-                suffix="px"
-                onChange={(chatFontSize) => updateAppearance({ chatFontSize })}
-              />
-              <FontSizeRow
-                label="Code font size"
-                value={appearance.codeFontSize}
-                min={6}
-                max={96}
-                suffix="px"
-                onChange={(codeFontSize) => updateAppearance({ codeFontSize })}
-              />
-              <SliderRow
-                label="Chat width"
-                value={appearance.chatWidth}
-                min={40}
-                max={72}
-                suffix="rem"
-                onChange={(chatWidth) => updateAppearance({ chatWidth })}
-              />
-            </div>
-          </SettingsCard>
+              <div className="lens-settings-card-rows">
+                <FontFamilyRow
+                  label="UI font"
+                  options={UI_FONT_OPTIONS}
+                  value={appearance.uiFont}
+                  onChange={(uiFont) => updateAppearance({ uiFont })}
+                />
+                <FontFamilyRow
+                  label="Code font"
+                  options={CODE_FONT_OPTIONS}
+                  value={appearance.codeFont}
+                  onChange={(codeFont) => updateAppearance({ codeFont })}
+                />
+                <FontSizeRow
+                  label="UI font size"
+                  value={appearance.uiFontSize}
+                  min={10}
+                  max={32}
+                  suffix="px"
+                  onChange={(uiFontSize) => updateAppearance({ uiFontSize })}
+                />
+                <FontSizeRow
+                  label="Chat font size"
+                  value={appearance.chatFontSize}
+                  min={10}
+                  max={32}
+                  suffix="px"
+                  onChange={(chatFontSize) => updateAppearance({ chatFontSize })}
+                />
+                <FontSizeRow
+                  label="Code font size"
+                  value={appearance.codeFontSize}
+                  min={6}
+                  max={96}
+                  suffix="px"
+                  onChange={(codeFontSize) => updateAppearance({ codeFontSize })}
+                />
+                <SliderRow
+                  label="Chat width"
+                  value={appearance.chatWidth}
+                  min={40}
+                  max={72}
+                  suffix="rem"
+                  onChange={(chatWidth) => updateAppearance({ chatWidth })}
+                />
+              </div>
+            </SettingsCard>
+
+            <SettingsCard
+              label="Colors"
+              headExtra={
+                <div className="lens-settings-card-actions">
+                  <IconAction
+                    icon={<Upload className="lens-settings-icon-action-glyph" />}
+                    onClick={importTheme}
+                  >
+                    Import
+                  </IconAction>
+                  <IconAction
+                    icon={<Copy className="lens-settings-icon-action-glyph" />}
+                    onClick={copyTheme}
+                  >
+                    {copied ? "Copied" : "Copy theme"}
+                  </IconAction>
+                </div>
+              }
+            >
+              <div className="lens-settings-colors-inline">
+                <ColorRow
+                  label="Accent"
+                  value={colorKnobs.accent}
+                  testid="appearance-accent-hex"
+                  onChange={(accent) => updateAppearance({ accent })}
+                />
+                <ColorRow
+                  label="Background"
+                  value={colorKnobs.background}
+                  onChange={(background) => updateAppearance({ background })}
+                />
+                <ColorRow
+                  label="Foreground"
+                  value={colorKnobs.foreground}
+                  onChange={(foreground) => updateAppearance({ foreground })}
+                />
+              </div>
+            </SettingsCard>
+          </div>
 
           <SettingsCard label="Layout">
             <div className="lens-settings-card-rows">
@@ -258,59 +312,6 @@ export function AppearancePage() {
             </div>
           </SettingsCard>
 
-          <SettingsCard
-            label="Colors"
-            span2
-            headExtra={
-              <div className="lens-settings-card-actions">
-                <IconAction
-                  icon={<Upload className="lens-settings-icon-action-glyph" />}
-                  onClick={importTheme}
-                >
-                  Import
-                </IconAction>
-                <IconAction
-                  icon={<Copy className="lens-settings-icon-action-glyph" />}
-                  onClick={copyTheme}
-                >
-                  {copied ? "Copied" : "Copy theme"}
-                </IconAction>
-              </div>
-            }
-          >
-            <div className="lens-settings-colors-inline">
-              <ColorRow
-                label="Accent"
-                value={colorKnobs.accent}
-                testid="appearance-accent-hex"
-                onChange={(accent) => updateAppearance({ accent })}
-              />
-              <ColorRow
-                label="Background"
-                value={colorKnobs.background}
-                onChange={(background) => updateAppearance({ background })}
-              />
-              <ColorRow
-                label="Foreground"
-                value={colorKnobs.foreground}
-                onChange={(foreground) => updateAppearance({ foreground })}
-              />
-            </div>
-          </SettingsCard>
-
-        </div>
-
-        <div className="lens-settings-page-footer">
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            data-testid="appearance-reset"
-            onClick={() => replaceAppearance(DEFAULT_APPEARANCE)}
-          >
-            <RotateCcw className="lens-settings-glyph-md" />
-            Reset Appearance
-          </Button>
         </div>
       </div>
     </div>
@@ -321,14 +322,12 @@ export function AppearancePage() {
 function SettingsCard({
   label,
   span2,
-  rowSpan2,
   headExtra,
   className,
   children,
 }: {
   label?: string;
   span2?: boolean;
-  rowSpan2?: boolean;
   headExtra?: ReactNode;
   className?: string;
   children: ReactNode;
@@ -337,7 +336,6 @@ function SettingsCard({
     <section
       className={`lens-settings-card${className ? ` ${className}` : ""}`}
       data-span2={span2 ? "true" : "false"}
-      data-rowspan2={rowSpan2 ? "true" : "false"}
     >
       {label || headExtra ? (
         <div className="lens-settings-card-head">

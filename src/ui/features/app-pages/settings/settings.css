@@ -327,21 +327,22 @@
   }
 
   /* absolute left-0 top-1 size-4 rounded-full bg-white transition-transform */
+  /* Thumb fills the track: 20px dot with a 2px inset — the old 16px dot
+     floated in a 4px moat and read undersized (Earl). */
   .lens-settings-toggle-thumb {
     position: absolute;
     left: 0;
-    top: var(--lens-space-1);
-    width: var(--lens-space-4);
-    height: var(--lens-space-4);
+    top: 2px; /* lens-style-allow: settings-final metrics */
+    width: 20px; /* lens-style-allow: settings-final metrics */
+    height: 20px; /* lens-style-allow: settings-final metrics */
     border-radius: var(--lens-radius-full);
     background: white;
     transition: transform var(--lens-duration-fast) var(--lens-easing-standard);
-    transform: translateX(var(--lens-space-1));
+    transform: translateX(2px);
   }
 
-  /* translate-x-5 when checked: 20px = var(--lens-space-5) */
   .lens-settings-toggle[aria-checked="true"] .lens-settings-toggle-thumb {
-    transform: translateX(var(--lens-space-5));
+    transform: translateX(18px); /* lens-style-allow: settings-final metrics */
   }
 
   /* ------------------------------------------------------------------ */
@@ -1260,10 +1261,31 @@
     grid-column: span 2;
   }
 
-  /* Bento (Earl): the tall Typography card owns the right column across
-     two rows while Theme + Layout stack on the left. */
-  .lens-settings-card[data-rowspan2="true"] {
+  /* Bento (Earl): the right column is one grid item spanning both left
+     rows (Theme + Layout); inside it Typography takes two thirds and the
+     squished Colors card the remaining third. */
+  .lens-settings-bento-right {
     grid-row: span 2;
+    display: flex;
+    flex-direction: column;
+    gap: 14px; /* lens-style-allow: settings-final metrics */
+    min-width: 0;
+  }
+
+  .lens-settings-bento-right > .lens-settings-card:first-child {
+    flex: 2 1 auto;
+  }
+
+  /* Squished but never crushed: the Colors card keeps its content height. */
+  .lens-settings-bento-right > .lens-settings-card:last-child {
+    flex: 1 0 auto;
+  }
+
+  /* Page toolbar above the bento (Reset lives top-right, outside the
+     cards — Earl). */
+  .lens-settings-page-toolbar {
+    display: flex;
+    justify-content: flex-end;
   }
 
   /* Squished Colors strip: the three knobs sit side by side in one

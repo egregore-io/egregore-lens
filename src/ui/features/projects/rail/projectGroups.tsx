@@ -72,10 +72,12 @@ export function ProjectGroup({
           className="lens-rail-project-toggle"
           aria-expanded={open}
         >
-          <ChevronRight
-            className="lens-rail-icon-xs lens-rail-project-chev u-shrink-0"
-            data-open={open ? "true" : "false"}
-          />
+          <span
+            aria-hidden="true"
+            className="lens-rail-project-tri u-shrink-0"
+          >
+            {open ? "\u25be" : "\u25b8"}
+          </span>
           <span
             aria-hidden="true"
             className="lens-rail-project-dot u-shrink-0"

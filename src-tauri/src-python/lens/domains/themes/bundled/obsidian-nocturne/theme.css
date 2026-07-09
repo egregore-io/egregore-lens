@@ -8,6 +8,8 @@
   --lens-accent-faint: color-mix(in srgb, #82a6e8 13%, transparent);
   --lens-glass-tint: #82a6e8;
   --lens-glass-ink: #82a6e8;
+  --lens-rail-primary-bg: #ffffff;
+  --lens-rail-primary-ink: #0a0a0a;
   --lens-row-selected: color-mix(in srgb, #82a6e8 10%, transparent);
 
   --lens-syntax-function: #82a6e8;

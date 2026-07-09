@@ -47,6 +47,10 @@
        color. */
     --lens-glass-tint: #000000;
     --lens-glass-ink: var(--lens-text-muted);
+    /* Rail primary action (New chat): monochrome always; Void = black
+       slab, the colorful bundled themes flip it to a white slab (Earl). */
+    --lens-rail-primary-bg: var(--lens-bg-primary);
+    --lens-rail-primary-ink: var(--lens-text-primary);
     --lens-good: #23c483;
     --lens-danger: #ff5c66;
     --lens-warning: #f59e0b;

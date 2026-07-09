@@ -577,8 +577,9 @@
 
   .lens-rail-project-toggle {
     display: grid;
-    /* chevron · project dot · name · count (wire 2a) */
-    grid-template-columns: 0.75rem 8px minmax(0, 1fr) auto;
+    /* triangle · project dot · name · count (wire 2a) */
+    grid-template-columns: 11px 8px minmax(0, 1fr) auto; /* lens-style-allow: wire-spec 2a metrics */
+    column-gap: 9px; /* lens-style-allow: wire-spec 2a metrics */
     min-height: 0;
     min-width: 0;
     align-items: center;
@@ -1364,14 +1365,14 @@
     height: 38px; /* lens-style-allow: wire-spec 2a metrics */
     border: 1px solid var(--lens-border-strong);
     border-radius: var(--lens-radius-md);
-    background: var(--lens-bg-primary);
-    color: var(--lens-text-primary);
+    background: var(--lens-rail-primary-bg);
+    color: var(--lens-rail-primary-ink);
     font: 600 13px/1 var(--lens-font-ui); /* lens-style-allow: wire-spec 2a metrics */
     cursor: pointer;
   }
 
   .lens-rail-newchat:hover {
-    background: var(--lens-bg-hover);
+    filter: brightness(1.12);
     border-color: var(--lens-border-focus);
   }
 
@@ -1538,7 +1539,7 @@
   .lens-rail-state-dot[data-running="true"] {
     border: none;
     background: var(--lens-good);
-    box-shadow: 0 0 7px color-mix(in srgb, var(--lens-good) 60%, transparent);
+    box-shadow: 0 0 8px 1px color-mix(in srgb, var(--lens-good) 70%, transparent); /* lens-style-allow: wire glow */
   }
 
   .lens-rail-provider-mini {
@@ -1548,12 +1549,12 @@
   /* Wire 2a project row: chevron rotates open, project color rides a
      glowing dot (color set inline from project.color; accent fallback),
      count in mono at the right. */
-  .lens-rail-project-chev {
-    transition: transform var(--lens-duration-fast) var(--lens-easing-standard);
-  }
-
-  .lens-rail-project-chev[data-open="true"] {
-    transform: rotate(90deg);
+  /* Wire disclosure marker: a tiny mono TRIANGLE glyph, not a chevron. */
+  .lens-rail-project-tri {
+    width: 11px; /* lens-style-allow: wire-spec 2a metrics */
+    text-align: center;
+    font: 400 9px/1 var(--lens-font-code); /* lens-style-allow: wire-spec 2a metrics */
+    color: var(--lens-text-secondary);
   }
 
   .lens-rail-project-dot {
@@ -1623,13 +1624,32 @@
     overflow-x: hidden;
   }
 
-  /* Session map under a project: the wire's quiet left rule. The rule
-     REPLACES the legacy indent-step + inner padding (they stacked into a
-     too-deep indent — Earl). */
+  /* Session map under a project — wire geometry: 14px rule from the
+     project row's edge, rows padded 13px past it so the session dots land
+     in the SAME COLUMN as the project dot. The pin cell must not reserve
+     width (the wire has no icon gutter — it's what pushed rows too deep);
+     it overlays the rule area on hover instead. */
   .lens-rail-flat-rows {
     margin-left: 14px; /* lens-style-allow: wire-spec 2a metrics */
-    padding-left: 2px; /* lens-style-allow: wire-spec 2a metrics */
+    padding: 2px 0 6px; /* lens-style-allow: wire-spec 2a metrics */
     border-left: 1px solid var(--lens-border-subtle);
+  }
+
+  .lens-rail-flat-rows .lens-rail-cell-icon {
+    position: absolute;
+    left: -7px; /* lens-style-allow: wire-spec 2a metrics — overlays the rule */
+    width: auto;
+    z-index: 1;
+    background: var(--lens-bg-secondary);
+  }
+
+  .lens-rail-flat-rows [data-rail-active],
+  .lens-rail-flat-rows .lens-rail-session-row {
+    position: relative;
+  }
+
+  .lens-rail-flat-rows .lens-rail-session-open {
+    padding-left: 0; /* lens-style-allow: wire-spec column alignment — session dots share the project-dot column */
   }
 
   @media (prefers-reduced-motion: reduce) {

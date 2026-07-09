@@ -1378,7 +1378,8 @@
     justify-content: center;
     gap: var(--lens-space-2);
     height: 38px; /* lens-style-allow: wire-spec 2a metrics */
-    border: 1px solid var(--lens-border-strong);
+    /* Darker grey than the strong ring (Earl: quieter chrome on Void). */
+    border: 1px solid var(--lens-border-default);
     border-radius: var(--lens-radius-md);
     background: var(--lens-rail-primary-bg);
     color: var(--lens-rail-primary-ink);
@@ -1436,7 +1437,8 @@
     padding: 13px 14px; /* lens-style-allow: wire-spec 2a metrics */
     min-width: 0;
     border-radius: var(--lens-radius-lg);
-    border: 1px solid color-mix(in srgb, var(--lens-glass-tint) 22%, var(--lens-border-strong));
+    /* Darker grey base under the tint wash (Earl: quieter chrome on Void). */
+    border: 1px solid color-mix(in srgb, var(--lens-glass-tint) 22%, var(--lens-border-default));
     /* Obsidian glass: a deep near-black pane with the tint as a thin wash
        over it, not a bright fill. */
     background:

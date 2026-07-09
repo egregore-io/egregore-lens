@@ -28,6 +28,12 @@
       drop-shadow(0 -1px 0 color-mix(in srgb, var(--lens-text-muted) 10%, transparent));
   }
 
+  /* Light mode: the dark-tuned mix lands within a whisper of paper —
+     pull toward ink so the sigil stays a visible muted watermark. */
+  :root[data-theme="light"] .lens-chat-shell-watermark {
+    background: color-mix(in srgb, var(--lens-bg-primary) 91%, var(--lens-text-primary) 9%);
+  }
+
   .lens-chat-shell-history {
     position: relative;
     z-index: 2;

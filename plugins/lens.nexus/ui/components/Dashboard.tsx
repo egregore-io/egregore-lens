@@ -1,12 +1,13 @@
 // The Nexus dashboard — the surface the rail item opens (wire-locked shape:
 // label-led nav tiles, registered notification sources, admin rows, wizard).
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import type { SurfaceRenderProps } from "../plugin-api";
 import type { NexusUi } from "../runtime";
 import { useIdentityVersion, useNexusSnapshot } from "../hooks";
 import { harnessKind, shortSession, visibleMembers } from "../model";
 import { HARNESS_DESCRIPTORS, type HarnessDescriptor } from "../harnesses";
 import { AgentsGrid } from "./AgentsGrid";
+import { openAgentTerminal } from "../agentBrief";
 import { StatusBanner } from "./StatusBanner";
 import { Wizard } from "./Wizard";
 import { HarnessMark, Presence } from "../shared";
@@ -344,6 +345,36 @@ function descriptorFor(harness: string): HarnessDescriptor {
 
 function AgentsView({ ui, onBack }: { ui: NexusUi; onBack: () => void }) {
   const snapshot = useNexusSnapshot(ui.store);
+  const [kind, setKind] = useState<"claude" | "codex" | "opencode">("claude");
+  const [name, setName] = useState("");
+  const [role, setRole] = useState("");
+  const [launching, setLaunching] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function launchAgent() {
+    setLaunching(true);
+    setError(null);
+    const body = {
+      kind,
+      ...(name.trim() ? { name: name.trim() } : {}),
+      ...(role.trim() ? { role: role.trim() } : {}),
+    };
+    try {
+      const result = await ui.ctx.backend.invoke<{
+        name: string;
+        sessionId: string;
+      }>("agent_launch", body);
+      await ui.store.refresh();
+      openAgentTerminal(ui, result.name);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      setError(message);
+      ui.ctx.fail("nexus.agent_launch", err);
+    } finally {
+      setLaunching(false);
+    }
+  }
+
   return (
     <div className="nx-dash" data-testid="nexus-agents">
       <div className="nx-dash-sect">
@@ -353,6 +384,53 @@ function AgentsView({ ui, onBack }: { ui: NexusUi; onBack: () => void }) {
           </button>
           Agents — {visibleMembers(snapshot.members).length} on the bus
         </h3>
+        <div className="nx-launch-agent">
+          <label className="nx-launch-field">
+            <span>Harness</span>
+            <select
+              aria-label="Harness"
+              value={kind}
+              onChange={(event) =>
+                setKind(event.target.value as "claude" | "codex" | "opencode")
+              }
+            >
+              <option value="claude">claude</option>
+              <option value="codex">codex</option>
+              <option value="opencode">opencode</option>
+            </select>
+          </label>
+          <label className="nx-launch-field">
+            <span>Agent name</span>
+            <input
+              aria-label="Agent name"
+              value={name}
+              onChange={(event) => setName(event.target.value)}
+              placeholder="optional"
+            />
+          </label>
+          <label className="nx-launch-field">
+            <span>Role</span>
+            <input
+              aria-label="Role"
+              value={role}
+              onChange={(event) => setRole(event.target.value)}
+              placeholder="optional"
+            />
+          </label>
+          <button
+            type="button"
+            className="nx-ghostbtn"
+            disabled={launching}
+            onClick={() => void launchAgent()}
+          >
+            Launch agent
+          </button>
+        </div>
+        {error ? (
+          <div className="nx-error" role="alert">
+            {error}
+          </div>
+        ) : null}
         <AgentsGrid ui={ui} />
       </div>
     </div>

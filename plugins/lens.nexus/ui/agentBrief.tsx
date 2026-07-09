@@ -133,19 +133,7 @@ export function AgentBrief({
         setModel,
         threads: snapshot.threads,
         refreshAfterLifecycle,
-        onAttach: () =>
-          ui.ctx.terminal?.open(
-            {
-              endpoint: {
-                providerId: "lens.plugins.nexus.terminal",
-                endpointId: name,
-                title: name,
-                writable: true,
-                resizePty: false,
-              },
-            },
-            { title: `${name} terminal`, placement: "tab" },
-          ),
+        onAttach: () => openAgentTerminal(ui, name),
       }),
     [
       avatar,
@@ -167,6 +155,21 @@ export function AgentBrief({
       onBack={onBack}
       testId="nexus-agent-brief"
     />
+  );
+}
+
+export function openAgentTerminal(ui: NexusUi, name: string): void {
+  ui.ctx.terminal?.open(
+    {
+      endpoint: {
+        providerId: "lens.plugins.nexus.terminal",
+        endpointId: name,
+        title: name,
+        writable: true,
+        resizePty: false,
+      },
+    },
+    { title: `${name} terminal`, placement: "tab" },
   );
 }
 

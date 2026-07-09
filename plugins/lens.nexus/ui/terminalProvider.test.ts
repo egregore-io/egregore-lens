@@ -1,10 +1,14 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createNexusTerminalProvider,
   type NexusTerminalDeps,
 } from "./terminalProvider";
 
 describe("createNexusTerminalProvider", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it("attaches, decodes base64 output to bytes, and routes input/resize/detach", async () => {
     const invoke = vi.fn(async (verb: string) =>
       verb === "terminal_attach" ? { attachId: "a1" } : {},
@@ -60,5 +64,35 @@ describe("createNexusTerminalProvider", () => {
     await expect(
       provider.connect({ providerId: "x", endpointId: "" }),
     ).rejects.toThrow(/agent endpoint/);
+  });
+
+  it("retries terminal_attach while the launch manifest appears", async () => {
+    vi.useFakeTimers();
+    const invoke = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("hugo has no live terminal"))
+      .mockRejectedValueOnce(new Error("hugo has no live terminal"))
+      .mockResolvedValueOnce({ attachId: "a1" });
+    const events = { on: vi.fn(() => vi.fn()) };
+    const provider = createNexusTerminalProvider({
+      backend: { invoke },
+      events,
+    } as NexusTerminalDeps);
+
+    const connecting = provider.connect({
+      providerId: "lens.plugins.nexus.terminal",
+      endpointId: "hugo",
+    });
+
+    await vi.advanceTimersByTimeAsync(250);
+    await vi.advanceTimersByTimeAsync(500);
+    await expect(connecting).resolves.toBeTruthy();
+    expect(invoke).toHaveBeenCalledTimes(3);
+    expect(invoke).toHaveBeenNthCalledWith(1, "terminal_attach", {
+      name: "hugo",
+    });
+    expect(invoke).toHaveBeenNthCalledWith(3, "terminal_attach", {
+      name: "hugo",
+    });
   });
 });

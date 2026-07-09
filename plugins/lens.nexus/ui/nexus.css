@@ -766,6 +766,48 @@
   letter-spacing: 0.06em;
   color: var(--lens-text-muted);
 }
+.nx-launch-agent {
+  display: grid;
+  grid-template-columns: minmax(120px, 0.8fr) minmax(160px, 1fr) minmax(160px, 1fr) auto;
+  gap: 10px;
+  align-items: end;
+  margin: 0 0 12px;
+  padding: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  border-radius: 8px;
+  background: var(--lens-surface-raised, #0c0c0c);
+}
+.nx-launch-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+.nx-launch-field span {
+  font-size: calc(var(--lens-font-ui-size) * 0.74);
+  color: var(--lens-text-muted);
+}
+.nx-launch-field input,
+.nx-launch-field select {
+  min-width: 0;
+  height: 28px;
+  border: 1px solid var(--lens-border-subtle, #2c2c31);
+  border-radius: 6px;
+  background: var(--lens-surface-inset, #09090b);
+  color: var(--lens-text-normal, #fff);
+  font: inherit;
+  font-size: calc(var(--lens-font-ui-size) * 0.86);
+  padding: 0 8px;
+}
+.nx-error {
+  margin: -4px 0 12px;
+  padding: 8px 10px;
+  border: 1px solid rgba(248, 113, 113, 0.35);
+  border-radius: 8px;
+  background: rgba(127, 29, 29, 0.22);
+  color: #fecaca;
+  font-size: calc(var(--lens-font-ui-size) * 0.86);
+}
 .nx-agent-av {
   width: 34px;
   height: 34px;
@@ -777,6 +819,11 @@
   background: var(--lens-surface-muted, #151519);
   border: 1px solid rgba(255, 255, 255, 0.08);
   overflow: hidden;
+}
+@media (max-width: 820px) {
+  .nx-launch-agent {
+    grid-template-columns: 1fr;
+  }
 }
 
 /* -- nexus pane (members + fired log) ---------------------------------------- */

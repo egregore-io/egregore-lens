@@ -93,6 +93,7 @@ function fakeCtx(
       clear: async () => kv.clear(),
     },
     events: { on: () => () => {} },
+    terminal: { open: vi.fn(), registerProvider: vi.fn(() => vi.fn()) },
     fail: vi.fn(),
     chatPlane:
       overrides.chatPlane === null
@@ -519,6 +520,95 @@ describe("dashboard", () => {
     const banner = await screen.findByRole("alert");
     expect(banner.textContent).toContain("unreachable");
     expect(screen.getByText("Retry connection")).toBeTruthy();
+  });
+
+  it("launches an agent from the Agents view and opens its terminal", async () => {
+    const responses = {
+      ...CONNECTED,
+      agent_launch: { name: "ada", sessionId: "s_ada" },
+    };
+    const { ctx, bound, invoke } = fakeCtx({
+      responses,
+      identity: { name: "Earl Tan" },
+    });
+    plugin.activate(ctx);
+    const Dashboard = bound.surfaces.get("nexus")!;
+    render(
+      <Dashboard
+        params={{ view: "agents" }}
+        updateParams={() => {}}
+        active
+      />,
+    );
+
+    await screen.findByTestId("nexus-agents");
+    fireEvent.change(screen.getByLabelText("Harness"), {
+      target: { value: "codex" },
+    });
+    fireEvent.change(screen.getByLabelText("Agent name"), {
+      target: { value: "ada" },
+    });
+    fireEvent.change(screen.getByLabelText("Role"), {
+      target: { value: "reviewer" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Launch agent" }));
+
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("agent_launch", {
+        kind: "codex",
+        name: "ada",
+        role: "reviewer",
+      }),
+    );
+    await waitFor(() =>
+      expect(
+        invoke.mock.calls.filter(([verb]) => verb === "members"),
+      ).toHaveLength(2),
+    );
+    expect(ctx.terminal?.open).toHaveBeenCalledWith(
+      {
+        endpoint: {
+          providerId: "lens.plugins.nexus.terminal",
+          endpointId: "ada",
+          title: "ada",
+          writable: true,
+          resizePty: false,
+        },
+      },
+      { title: "ada terminal", placement: "tab" },
+    );
+  });
+
+  it("renders launch errors loudly in the Agents view", async () => {
+    const { ctx, bound } = fakeCtx({
+      responses: {
+        ...CONNECTED,
+        agent_launch: new Error("name already taken"),
+      },
+      identity: { name: "Earl Tan" },
+    });
+    plugin.activate(ctx);
+    const Dashboard = bound.surfaces.get("nexus")!;
+    render(
+      <Dashboard
+        params={{ view: "agents" }}
+        updateParams={() => {}}
+        active
+      />,
+    );
+
+    await screen.findByTestId("nexus-agents");
+    fireEvent.change(screen.getByLabelText("Agent name"), {
+      target: { value: "ada" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Launch agent" }));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("name already taken");
+    expect(ctx.fail).toHaveBeenCalledWith(
+      "nexus.agent_launch",
+      expect.any(Error),
+    );
   });
 });
 

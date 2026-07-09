@@ -32,6 +32,7 @@
     "electron:dev": "node scripts/electron-dev.mjs",
     "electron:dev:ui": "VITE_LENS_DEV_LABEL=\"UI Canvas Test\" LENS_DEV_PORT=1452 LENS_DATA_HOME=./data/ui-interface npm run electron:dev",
     "electron:appimage": "node scripts/build-electron-appimage.mjs",
+    "release:patch": "bash scripts/release-latest.sh patch",
     "electron:prealpha": "node scripts/build-electron-prealpha.mjs",
     "electron:start": "electron electron/main.cjs"
   },

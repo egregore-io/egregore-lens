@@ -11,6 +11,11 @@
       -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
     --lens-font-code: "SFMono-Medium", "JetBrains Mono", Menlo, Monaco, Consolas,
       monospace;
+    /* Mono UI text (chips, ids, meta) — rides the code font, so the
+       Code-font setting reaches every mono surface. Was a GHOST token:
+       ~30 consumers referenced it with ui-monospace fallbacks (chat rows,
+       logs dock, nexus chips) and never saw the setting (Earl). */
+    --lens-font-mono: var(--lens-font-code);
     --lens-font-ui-size: 17px;
     --lens-font-chat-size: 17px;
     --lens-font-code-size: 13px;

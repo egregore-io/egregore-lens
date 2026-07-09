@@ -241,25 +241,25 @@
      left edge, and the kind tag. Palette is local to tool chips (same
      pattern as the auxiliary sky tint above). */
   .lens-tool-call-row[data-kind="shell"] {
-    --tool-kind-color: oklch(76.5% 0.177 163.223); /* lens-style-allow: emerald-400 shell tint */
+    --tool-kind-color: var(--lens-tool-shell);
   }
   .lens-tool-call-row[data-kind="edit"] {
-    --tool-kind-color: oklch(79.5% 0.184 86.047); /* lens-style-allow: amber-400 edit tint */
+    --tool-kind-color: var(--lens-tool-edit);
   }
   .lens-tool-call-row[data-kind="read"] {
-    --tool-kind-color: oklch(70.7% 0.165 254.624); /* lens-style-allow: blue-400 read tint */
+    --tool-kind-color: var(--lens-tool-read);
   }
   .lens-tool-call-row[data-kind="search"] {
-    --tool-kind-color: oklch(70.9% 0.191 293.541); /* lens-style-allow: violet-400 search tint */
+    --tool-kind-color: var(--lens-tool-search);
   }
   .lens-tool-call-row[data-kind="web"] {
-    --tool-kind-color: oklch(78.9% 0.154 211.53); /* lens-style-allow: cyan-400 web tint */
+    --tool-kind-color: var(--lens-tool-web);
   }
   .lens-tool-call-row[data-kind="notes"] {
-    --tool-kind-color: oklch(74.6% 0.16 232.661); /* lens-style-allow: sky-400 notes tint */
+    --tool-kind-color: var(--lens-tool-notes);
   }
   .lens-tool-call-row[data-kind="nexus"] {
-    --tool-kind-color: #7c6df2; /* lens-style-allow: nexus identity hue (D5 ruling) */
+    --tool-kind-color: var(--lens-tool-nexus);
   }
 
   /* Kind color lives in the ICONS only (glyph badge + tag) — Earl removed

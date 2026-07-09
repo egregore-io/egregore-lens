@@ -59,6 +59,13 @@
   --lens-split-handle: transparent;
   --lens-tile-active-border: transparent;
 
+  /* Tool-chip kind lanes on the palette's own hues. */
+  --lens-tool-shell: #98c379;
+  --lens-tool-edit: #e5c07b;
+  --lens-tool-read: #61afef;
+  --lens-tool-search: #c678dd;
+  --lens-tool-web: #56b6c2;
+  --lens-tool-notes: #d19a66;
   --lens-syntax-function: #61afef;
   --lens-syntax-type: #e5c07b;
   --lens-syntax-string: #98c379;

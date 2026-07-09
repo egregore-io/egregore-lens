@@ -95,6 +95,16 @@
       var(--lens-text-primary) 9%,
       transparent
     );
+    /* Tool-chip kind lanes — fully themeable (Earl); defaults are the
+       shipped hues. */
+    --lens-tool-shell: oklch(76.5% 0.177 163.223);
+    --lens-tool-edit: oklch(79.5% 0.184 86.047);
+    --lens-tool-read: oklch(70.7% 0.165 254.624);
+    --lens-tool-search: oklch(70.9% 0.191 293.541);
+    --lens-tool-web: oklch(78.9% 0.154 211.53);
+    --lens-tool-notes: oklch(74.6% 0.16 232.661);
+    /* Nexus identity hue (D5 ruling) — themeable like the rest. */
+    --lens-tool-nexus: #7c6df2;
     --lens-good: #23c483;
     --lens-danger: #ff5c66;
     --lens-warning: #f59e0b;

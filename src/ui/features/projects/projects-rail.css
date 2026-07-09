@@ -862,8 +862,10 @@
     overflow: hidden;
   }
 
-  .lens-rail-session-title-comfortable,
-  .lens-rail-flat-rows .lens-rail-session-title {
+  /* ONE size for every session row — tree rows (SESSIONS list) were
+     dropping to the xs button size while flat rows sat at sm, so the two
+     lists disagreed and both read too small (Earl). */
+  .lens-rail-session-title {
     font-size: var(--lens-text-sm);
     line-height: 1.45;
   }
@@ -1231,7 +1233,7 @@
     border-radius: calc(var(--lens-radius-md) - 3px);
     padding: calc(var(--lens-space-1) / 2) var(--lens-space-2);
     color: var(--lens-text-muted);
-    font-size: 0.6875rem;
+    font-size: var(--lens-text-xs); /* was 0.6875rem — unreadably small (Earl) */
     text-align: left;
     cursor: pointer;
   }
@@ -1601,11 +1603,27 @@
     flex-direction: column;
     flex: 0 1 auto;
     min-height: 0;
+    /* Stable accordion boundary (Earl): an open band never claims more
+       than half the section area, so expanding/folding ITEMS inside one
+       band (session lanes, branch subtrees) cannot shove the next
+       section's header around. Only folding a MAIN section moves things. */
+    max-height: 50%;
+  }
+
+  /* When the sibling main section is folded, the open one may take the
+     freed space — that's the sanctioned "main section folded" reflow. */
+  .lens-rail-sections-pinned
+    > [data-rail-band="projects"]:has(~ [data-rail-band="sessions"][data-open="false"]),
+  .lens-rail-sections-pinned
+    > [data-rail-band="projects"][data-open="false"]
+    ~ [data-rail-band="sessions"] {
+    max-height: none;
   }
 
   .lens-rail-sections-pinned > [data-rail-band="projects"][data-open="false"],
   .lens-rail-sections-pinned > [data-rail-band="sessions"][data-open="false"] {
     flex: none;
+    max-height: none;
   }
 
   .lens-rail-sections-pinned > [data-rail-band="projects"] > .lens-rail-section-body,
@@ -1630,12 +1648,14 @@
 
   /* The wire has no reserved icon gutter: the row grid drops to
      content + meta, and the pin cell overlays the rule area on hover. */
-  .lens-rail-flat-rows .lens-rail-session-row {
+  .lens-rail-flat-rows .lens-rail-session-row,
+  [data-rail-band="sessions"] .lens-rail-session-row {
     position: relative;
     grid-template-columns: minmax(0, 1fr) 5.25rem;
   }
 
-  .lens-rail-flat-rows .lens-rail-cell-icon {
+  .lens-rail-flat-rows .lens-rail-cell-icon,
+  [data-rail-band="sessions"] .lens-rail-session-row > .lens-rail-cell-icon {
     position: absolute;
     left: -8px; /* lens-style-allow: wire-spec 2a metrics — overlays the rule */
     top: 50%;

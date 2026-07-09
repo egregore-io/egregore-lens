@@ -69,8 +69,14 @@
 .lens-tile-split-handle:hover,
 .lens-tile-split-handle:focus-visible {
   /* DESIGN.md divider hover: subtle white glow, not accent. Theme-owned —
-     Dracula nulls it (handle gone entirely; the resize cursor remains). */
+     Dracula nulls it (handle gone entirely; the resize cursor remains).
+     Hover-INTENT only (Earl): the ±4px hit area sits in normal mouse-travel
+     lanes, so an undelayed glow flashes on every pass-over. The delay keeps
+     deliberate hovers discoverable and kills the incidental blink. */
   background: var(--lens-split-handle-hover);
+  /* Enter is delayed; leave inherits the base rule's 0ms and clears
+     instantly. */
+  transition-delay: 350ms;
   outline: none;
 }
 

@@ -47,7 +47,7 @@
   --lens-rail-primary-ink: #d7dae0;
   /* Right/side panel matches the left rail card, with a CLEAR border so
      it never bleeds into main (Earl). */
-  --lens-side-panel-border: #3e4451;
+  --lens-side-panel-border: #4b5263;
   --lens-side-panel-bg: #21252b;
   --lens-row-selected: color-mix(in srgb, #61afef 11%, transparent);
   /* Idle session-dot ring rides the lane color (Earl: per-theme dots). */

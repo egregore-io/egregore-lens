@@ -1,4 +1,4 @@
-import { useEffect, useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Identicon } from "../identicon";
 import { useNexusSnapshot } from "../hooks";
 import {
@@ -11,6 +11,7 @@ import { conversationTitle, type ConversationMode, type NexusUi } from "../runti
 import { avatarForMember } from "../store";
 import { HarnessBadge, Presence } from "../shared";
 import { makeSideChat } from "./Conversation";
+import { LaunchAgentForm } from "./LaunchAgentForm";
 
 function selectedChat(params: SurfaceRenderProps["params"]): {
   mode: ConversationMode;
@@ -30,6 +31,7 @@ export function makeNexusContextPane(ui: NexusUi) {
     const snapshot = useNexusSnapshot(ui.store);
     const SideChat = useMemo(() => makeSideChat(ui), [ui]);
     const selected = selectedChat(props.params);
+    const [showLaunch, setShowLaunch] = useState(false);
     useEffect(() => {
       if (!snapshot.status) void ui.store.refresh();
     }, [snapshot.status]);
@@ -101,7 +103,28 @@ export function makeNexusContextPane(ui: NexusUi) {
             <div className="nx-chat-chooser-section-head">
               <h3 id="nexus-agents-heading">Agents</h3>
               <span className="nx-count">{agents.length}</span>
+              <button
+                type="button"
+                className="nx-ghostbtn nx-chat-chooser-launch-toggle"
+                aria-expanded={showLaunch}
+                onClick={() => setShowLaunch((open) => !open)}
+              >
+                + Launch agent
+              </button>
             </div>
+            {showLaunch ? (
+              <LaunchAgentForm
+                ui={ui}
+                submitLabel="Launch"
+                onLaunched={(result) => {
+                  setShowLaunch(false);
+                  props.updateParams(
+                    { mode: "session", target: result.name },
+                    { title: conversationTitle("session", result.name) },
+                  );
+                }}
+              />
+            ) : null}
             <div className="nx-chat-choice-list">
               {agents.map((member) => (
                 <button

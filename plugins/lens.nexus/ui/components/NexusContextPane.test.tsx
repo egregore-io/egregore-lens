@@ -135,4 +135,35 @@ describe("NexusContextPane chat chooser", () => {
     );
     expect(screen.queryByRole("button", { name: /Open thread #egregore-lens/i })).toBeNull();
   });
+
+  it("launches a new agent from the Agents section and opens its conversation", async () => {
+    const updateParams = vi.fn();
+    const invoke = vi.fn().mockResolvedValue({ name: "ada", sessionId: "s_ada" });
+    const { ui, refresh } = makeUi({
+      ctx: {
+        backend: { invoke },
+        fail: vi.fn(),
+      },
+    } as never);
+    const Pane = makeNexusContextPane(ui);
+    render(<Pane {...props} updateParams={updateParams} />);
+
+    // Collapsed by default; the toggle lives in the Agents section head.
+    fireEvent.click(screen.getByRole("button", { name: /Launch agent/i }));
+    fireEvent.change(screen.getByLabelText("Agent name"), {
+      target: { value: "ada" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /^Launch$/i }));
+
+    await screen.findByRole("button", { name: /Launch agent/i });
+    expect(invoke).toHaveBeenCalledWith("agent_launch", {
+      kind: "claude",
+      name: "ada",
+    });
+    expect(refresh).toHaveBeenCalled();
+    expect(updateParams).toHaveBeenCalledWith(
+      { mode: "session", target: "ada" },
+      { title: "ada" },
+    );
+  });
 });

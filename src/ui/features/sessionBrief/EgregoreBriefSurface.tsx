@@ -6,6 +6,7 @@ import { useScaffoldStateStore } from "@/stores/ai/scaffolds";
 import { useLensRuntime, type SessionToolInfo } from "@/runtime";
 import type { SessionArtifactGroup } from "@/runtime/implementations/tauriCommands";
 import { useSessionAgentLanes } from "@/stores/session/agentLanes";
+import { useControlRequests } from "@/stores/controlRequests/controlRequests";
 import { RUNTIME_TURN_REFRESH_EVENT } from "@/stores/session/sessions/runtime/turnStatusEvents";
 import { requestExplorerFileOpen } from "@/stores/workbench/explorer";
 import { requestPaneActivation } from "@/ui/workbench/routing";
@@ -40,25 +41,46 @@ export function EgregoreBriefSurface({ pane }: PaneContributionRenderProps) {
   const lanesMap = useSessionAgentLanes(sessionId ?? "");
   const lanes = useMemo(() => Object.values(lanesMap), [lanesMap]);
   // Live tool registry — real when a runtime is up, honest-empty otherwise.
+  // The same call carries the system_control surface block (Session tab fold).
   const [tools, setTools] = useState<readonly SessionToolInfo[] | null>(null);
+  const [systemControl, setSystemControl] = useState<{
+    ops: readonly string[];
+    granted: readonly string[];
+  } | null>(null);
   useEffect(() => {
     if (!sessionId) {
       setTools(null);
+      setSystemControl(null);
       return;
     }
     let cancelled = false;
     runtime.scaffolds
       .listSessionTools(sessionId)
       .then((result) => {
-        if (!cancelled) setTools(result.tools);
+        if (cancelled) return;
+        setTools(result.tools);
+        setSystemControl(result.system_control ?? null);
       })
       .catch(() => {
-        if (!cancelled) setTools(null);
+        if (cancelled) return;
+        setTools(null);
+        setSystemControl(null);
       });
     return () => {
       cancelled = true;
     };
   }, [runtime, sessionId]);
+  // Pending control request for THIS session — warn-colored in the fold. The
+  // store already ingests control.request/control.resolved facts.
+  const controlEntries = useControlRequests();
+  const controlRequest = useMemo(() => {
+    const pending = controlEntries.find(
+      (entry) => entry.sessionId === sessionId && entry.resolution === null,
+    );
+    return pending
+      ? { purpose: pending.purpose, instructions: pending.instructions }
+      : null;
+  }, [controlEntries, sessionId]);
   const scaffoldRecords = useMemo(
     () =>
       sessionId
@@ -150,8 +172,21 @@ export function EgregoreBriefSurface({ pane }: PaneContributionRenderProps) {
         tools,
         lanes,
         artifacts,
+        systemControl,
+        controlRequest,
       }),
-    [details, directory, meta, scaffoldRecords, sessionId, tools, lanes, artifacts],
+    [
+      details,
+      directory,
+      meta,
+      scaffoldRecords,
+      sessionId,
+      tools,
+      lanes,
+      artifacts,
+      systemControl,
+      controlRequest,
+    ],
   );
   // A DRAFT chat has no session yet (sessions mint on first send): the brief
   // stays unpopulated — one quiet line, no hero/tabs scaffold (Earl).

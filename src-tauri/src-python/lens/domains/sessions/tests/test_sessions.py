@@ -620,6 +620,50 @@ def test_list_session_tools_projects_live_registry(svc: SessionsService, monkeyp
     result = _run(svc.list_session_tools(SessionScopedArgs(session_id="s-live"), handle))
     by_name = {t.name: t.source for t in result.tools}
     assert by_name == {"run_command": "shell", "think": "core"}
+    assert result.system_control is None
+
+
+def test_list_session_tools_projects_system_control_block(
+    svc: SessionsService, monkeypatch
+) -> None:
+    """A live system_control scaffold projects its op surface (the grant) plus
+    granted-by-reference lanes; sessions without one keep the fold hidden."""
+    handle = _AppHandle()
+    from lens.schemas import SessionScopedArgs
+
+    class _Decl:
+        def __init__(self, name: str, desc: str) -> None:
+            self.name = name
+            self.description = desc
+
+    class _SystemControlScaffold:
+        type = "system_control"
+        _mounted_ops = {"paging": object(), "rewind": object()}
+
+        def get_tools(self):
+            return []
+
+        def get_agent_operations(self):
+            return {"system_control": {}, "save_memory": {}, "recall": {}}
+
+    class _Registry:
+        tools = {"system_control": _Decl("system_control", "control ops")}
+
+    class _Inner:
+        tool_registry = _Registry()
+
+    class _LensAgent:
+        _agent = _Inner()
+        runtime = {"scaffolds": [_SystemControlScaffold()]}
+
+    monkeypatch.setattr(
+        "lens.runtime.egregore_adapter.runtime_registry.agent_for",
+        lambda sid: _LensAgent(),
+    )
+    result = _run(svc.list_session_tools(SessionScopedArgs(session_id="s-sc"), handle))
+    assert result.system_control is not None
+    assert result.system_control.ops == ["recall", "save_memory", "system_control"]
+    assert result.system_control.granted == ["paging", "rewind"]
 
 
 # ---------------------------------------------------------------------------

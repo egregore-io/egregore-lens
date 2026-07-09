@@ -406,9 +406,15 @@ export interface SessionToolInfo {
   source: string;
 }
 
+export interface SystemControlBlock {
+  ops: string[];
+  granted: string[];
+}
+
 export interface SessionToolsResult {
   session_id: string;
   tools: SessionToolInfo[];
+  system_control?: SystemControlBlock | null;
 }
 
 export async function listSessionTools(

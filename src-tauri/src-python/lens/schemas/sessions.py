@@ -27,10 +27,20 @@ class SessionToolInfo(BaseModel):
     source: str = "core"
 
 
+class SystemControlBlock(BaseModel):
+    """The live agent's SystemControlScaffold surface: its mounted op names
+    (the grant itself) plus granted-by-reference lanes (paging, rewind, …).
+    Absent when the session has no live system_control scaffold."""
+
+    ops: list[str] = Field(default_factory=list)
+    granted: list[str] = Field(default_factory=list)
+
+
 class SessionToolsResult(BaseModel):
     schema: str = "lens.session_tools.v1"
     session_id: str
     tools: list[SessionToolInfo] = Field(default_factory=list)
+    system_control: SystemControlBlock | None = None
 
 
 class SessionArtifactInfo(BaseModel):

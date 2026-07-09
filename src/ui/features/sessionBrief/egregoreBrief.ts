@@ -27,6 +27,19 @@ export type EgregoreBriefArtifacts = {
   open: (path: string) => void;
 };
 
+/** The live SystemControlScaffold surface via sessions.list_session_tools.
+ * `null` = no live scaffold — the fold hides (presence is contract data). */
+export type EgregoreBriefSystemControl = {
+  ops: readonly string[];
+  granted: readonly string[];
+};
+
+/** The session's pending control request (controlRequests store), if any. */
+export type EgregoreBriefControlRequest = {
+  purpose: string;
+  instructions: string;
+};
+
 // Kernel (egregore) lane filler for the shared session brief — REAL fields
 // from get_session_details only. Context numbers render solely when the meta
 // reports them; the old requests×1600 estimate was invented telemetry and is
@@ -99,6 +112,8 @@ export function buildEgregoreBriefContract({
   tools = null,
   lanes = [],
   artifacts = null,
+  systemControl = null,
+  controlRequest = null,
 }: {
   directory: string | null;
   meta: Record<string, unknown> | null;
@@ -112,6 +127,10 @@ export function buildEgregoreBriefContract({
   lanes?: readonly AgentLaneEntry[];
   /** Artifact feed via sessions.list_session_artifacts; null = not loaded. */
   artifacts?: EgregoreBriefArtifacts | null;
+  /** Live system_control surface; null = none (fold hidden). */
+  systemControl?: EgregoreBriefSystemControl | null;
+  /** Pending control request for THIS session; null = none. */
+  controlRequest?: EgregoreBriefControlRequest | null;
 }): SessionBriefContract {
   const currentCycle = numberFromMeta(meta, "current_cycle", "cycle");
   // Every hero field is REAL or ABSENT — never a plausible literal. The old
@@ -348,7 +367,12 @@ export function buildEgregoreBriefContract({
       subagents: auxLanes.map(laneTaskRow),
       background: [],
     },
-    session: buildSessionSections({ tools, scaffoldItems }),
+    session: buildSessionSections({
+      tools,
+      scaffoldItems,
+      systemControl,
+      controlRequest,
+    }),
     details,
   };
 }
@@ -426,9 +450,13 @@ function laneTaskRow(lane: AgentLaneEntry): SessionBriefTaskRow {
 function buildSessionSections({
   tools,
   scaffoldItems,
+  systemControl,
+  controlRequest,
 }: {
   tools: readonly SessionToolInfo[] | null;
   scaffoldItems: readonly SessionBriefScaffold[];
+  systemControl: EgregoreBriefSystemControl | null;
+  controlRequest: EgregoreBriefControlRequest | null;
 }): SessionBriefSection[] {
   return [
     {
@@ -438,6 +466,27 @@ function buildSessionSections({
       // Every tool the live registry reports is callable right now → on.
       items: (tools ?? []).map((tool) => ({ name: tool.name, on: true })),
     },
+    // System control renders only when a live scaffold reports its surface —
+    // presence is contract data, never lane hardcoding.
+    ...(systemControl
+      ? [
+          {
+            kind: "system-control" as const,
+            id: "system-control",
+            label: "System control",
+            ops: systemControl.ops,
+            granted: systemControl.granted,
+            ...(controlRequest
+              ? {
+                  activeRequest: {
+                    label: controlRequest.purpose,
+                    detail: controlRequest.instructions,
+                  },
+                }
+              : {}),
+          },
+        ]
+      : []),
     ...(scaffoldItems.length > 0
       ? [
           {

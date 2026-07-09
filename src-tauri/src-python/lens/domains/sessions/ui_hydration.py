@@ -25,6 +25,7 @@ from lens.schemas import (
     SessionToolInfo,
     SessionToolsResult,
     SessionUiHydrationResult,
+    SystemControlBlock,
     SessionScopedArgs,
     UpsertSessionUiStateArgs,
     UpsertSurfaceStateArgs,
@@ -264,10 +265,13 @@ def list_session_tools(
     # live scaffolds on the LensAgent runtime dict; each scaffold's ``get_tools``
     # enumerates the names it owns.
     sources: dict[str, str] = {}
+    system_control: SystemControlBlock | None = None
     runtime = getattr(lens_agent, "runtime", {})
     scaffolds = runtime.get("scaffolds", []) if isinstance(runtime, dict) else []
     for scaffold in scaffolds:
         key = str(getattr(scaffold, "type", type(scaffold).__name__))
+        if key == "system_control" and system_control is None:
+            system_control = _system_control_block(scaffold)
         get_tools = getattr(scaffold, "get_tools", None)
         if not callable(get_tools):
             continue
@@ -286,7 +290,24 @@ def list_session_tools(
         for declaration in declarations
     ]
     tools.sort(key=lambda tool: (tool.source != "core", tool.source, tool.name))
-    return SessionToolsResult(session_id=str(session_id), tools=tools)
+    return SessionToolsResult(
+        session_id=str(session_id), tools=tools, system_control=system_control
+    )
+
+
+def _system_control_block(scaffold: Any) -> SystemControlBlock | None:
+    """Project a live SystemControlScaffold: mounted op names (the grant) plus
+    granted-by-reference lanes (wake-granted `_mounted_ops`). None on read
+    failure — the fold hides rather than rendering fiction."""
+    try:
+        get_ops = getattr(scaffold, "get_agent_operations", None)
+        ops = sorted(str(name) for name in (get_ops() or {})) if callable(get_ops) else []
+        mounted = getattr(scaffold, "_mounted_ops", None)
+        granted = sorted(str(name) for name in mounted) if isinstance(mounted, dict) else []
+        return SystemControlBlock(ops=ops, granted=granted)
+    except Exception:
+        logger.debug("system_control block projection failed", exc_info=True)
+        return None
 
 
 def latest_replayable_user_turn(

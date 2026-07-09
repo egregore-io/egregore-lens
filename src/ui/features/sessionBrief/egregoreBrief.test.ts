@@ -117,6 +117,49 @@ describe("buildEgregoreBriefContract (real meta keys)", () => {
   });
 });
 
+describe("buildEgregoreBriefContract system control fold", () => {
+  it("maps the live system_control block into a session section", () => {
+    const contract = buildEgregoreBriefContract({
+      directory: null,
+      meta: null,
+      rawRequestCount: null,
+      sessionId: "s1",
+      systemControl: {
+        ops: ["recall", "save_memory", "system_control"],
+        granted: ["paging", "rewind"],
+      },
+      controlRequest: {
+        purpose: "shell_approval",
+        instructions: "Approve: rm -rf build/",
+      },
+    });
+    const section = contract.session.find(
+      (candidate) => candidate.kind === "system-control",
+    );
+    expect(section).toBeTruthy();
+    if (section?.kind !== "system-control") throw new Error("wrong kind");
+    expect(section.ops).toEqual(["recall", "save_memory", "system_control"]);
+    expect(section.granted).toEqual(["paging", "rewind"]);
+    expect(section.activeRequest).toEqual({
+      label: "shell_approval",
+      detail: "Approve: rm -rf build/",
+    });
+  });
+
+  it("hides the fold when the session reports no system_control surface", () => {
+    const contract = buildEgregoreBriefContract({
+      directory: null,
+      meta: null,
+      rawRequestCount: null,
+      sessionId: "s1",
+      systemControl: null,
+    });
+    expect(
+      contract.session.some((candidate) => candidate.kind === "system-control"),
+    ).toBe(false);
+  });
+});
+
 describe("buildEgregoreBriefContract drilldown (artifact feed)", () => {
   const GROUPS = [
     {

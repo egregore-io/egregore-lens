@@ -12,6 +12,15 @@ import { NewPanePicker } from "@/ui/workbench/surfaces/NewPanePicker";
 const convertSurface = vi.fn();
 vi.mock("@/stores/workbench/layout", () => ({ useLayoutPort: () => ({ convertSurface }) }));
 
+// NewPanePicker now rides the L2 nav door for main-affinity terminal picks
+// (terminal-pty phase 4); this picker-in-isolation test provides the hook the
+// same way it provides the layout port.
+const navigationTo = vi.fn();
+vi.mock("@/stores/workbench/navigation/NavigationProvider", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  useNavigation: () => ({ to: navigationTo }),
+}));
+
 const NEXUS_CHOOSER = {
   id: "plugin:lens.nexus:nexus-context",
   owner: "plugin:lens.nexus" as const,
@@ -43,6 +52,7 @@ describe("Nexus chooser pane — New Pane acceptance", () => {
     registerNativePanePickerContributions();
     registerPanePickerContribution(NEXUS_CHOOSER);
     convertSurface.mockReset();
+    navigationTo.mockReset();
   });
   afterEach(cleanup);
 

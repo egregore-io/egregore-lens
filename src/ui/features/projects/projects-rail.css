@@ -1333,24 +1333,16 @@
     padding: var(--lens-space-4) var(--lens-space-3) var(--lens-space-3);
   }
 
-  .lens-rail-sigil img {
+  /* The sigil renders through a mask so --lens-rail-sigil-ink colors it —
+     the logo is theme property (Earl). Replaces the img + light-mode
+     invert hack, which no token could reach. */
+  .lens-rail-sigil-mark {
     display: block;
     width: 16px; /* lens-style-allow: wire-spec 2a metrics */
     height: 16px; /* lens-style-allow: wire-spec 2a metrics */
-  }
-
-  :root[data-theme="light"] .lens-rail-sigil img {
-    filter: invert(1);
-  }
-
-  .lens-rail-sigil img {
-    display: block;
-    width: 16px; /* lens-style-allow: wire-spec 2a metrics */
-    height: 16px; /* lens-style-allow: wire-spec 2a metrics */
-  }
-
-  :root[data-theme="light"] .lens-rail-sigil img {
-    filter: invert(1);
+    background-color: var(--lens-rail-sigil-ink);
+    -webkit-mask: url("/white-sigil.svg") center / contain no-repeat;
+    mask: url("/white-sigil.svg") center / contain no-repeat;
   }
 
   .lens-rail-identity {
@@ -1373,6 +1365,7 @@
     font-size: 14px; /* lens-style-allow: wire-spec 2a metrics */
     font-weight: 600;
     letter-spacing: -0.01em;
+    color: var(--lens-rail-wordmark-ink);
   }
 
   /* ALWAYS MONOCHROME (Earl ruling, 2026-07-09): the primary action is a
@@ -1554,7 +1547,7 @@
     width: 7px; /* lens-style-allow: wire-spec 2a metrics */
     height: 7px; /* lens-style-allow: wire-spec 2a metrics */
     border-radius: var(--lens-radius-full);
-    border: 1.5px solid var(--lens-border-strong); /* lens-style-allow: wire-spec 2a metrics */
+    border: 1.5px solid var(--lens-rail-dot); /* lens-style-allow: wire-spec 2a metrics */
     box-sizing: border-box;
   }
 
@@ -1621,14 +1614,18 @@
     flex: none;
   }
 
-  /* Accordion (Earl): an OPEN section takes an equal share of the free
-     height; a FOLDED one collapses to its header and the others expand
-     into the freed space. */
+  /* Accordion (Earl): an OPEN section sizes to its CONTENT (shrinking +
+     scrolling internally when space runs out); a FOLDED one collapses to
+     its header. Sections STACK — a folded header always sits directly
+     under the section above it. The old `flex: 1 1 0` force-filled the
+     open band, which shoved a folded SESSIONS header across a dead-space
+     void to the rail's extreme bottom edge, under the status strip =
+     Earl's "fold sessions and it disappears" bug. */
   .lens-rail-sections-pinned > [data-rail-band="projects"],
   .lens-rail-sections-pinned > [data-rail-band="sessions"] {
     display: flex;
     flex-direction: column;
-    flex: 1 1 0;
+    flex: 0 1 auto;
     min-height: 0;
   }
 
@@ -1670,8 +1667,10 @@
     top: 50%;
     transform: translateY(-50%);
     z-index: 1;
-    background: var(--lens-bg-secondary);
-    border-radius: var(--lens-radius-full);
+    /* NO background mask: the old bg-secondary punch-out circle cut a hole
+       through the row's hover/selected wash — invisible under Void (mask ==
+       rail color) but a glaring half-moon under derived palettes (Earl, One
+       Dark). The solid state dot covers its bit of the 1px rule by itself. */
   }
 
   .lens-rail-flat-rows .lens-rail-session-open {

@@ -72,14 +72,9 @@
     bottom: 0;
     width: 1px;
     pointer-events: none;
-    background: linear-gradient(
-      to bottom,
-      transparent,
-      color-mix(in srgb, var(--lens-text-primary) 14%, transparent) 12%,
-      color-mix(in srgb, var(--lens-text-primary) 36%, transparent) 50%,
-      color-mix(in srgb, var(--lens-text-primary) 14%, transparent) 88%,
-      transparent
-    );
+    /* Theme-owned: the default soft fade lives in foundations
+       (--lens-rail-handle); themes may swap it wholesale. */
+    background: var(--lens-rail-handle);
   }
   [data-lens-slot="side"]::before {
     left: 0;

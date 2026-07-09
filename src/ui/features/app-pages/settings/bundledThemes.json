@@ -76,40 +76,28 @@
   ],
   "presets": [
     {
-      "kind": "appearance",
+      "kind": "theme",
       "id": "dracula",
       "name": "Dracula",
-      "desc": "The classic purple-on-slate palette, as knob deltas.",
+      "desc": "The classic purple-on-slate palette — full theme.",
       "swatches": [
         "#282a36",
         "#bd93f9",
         "#ff79c6"
       ],
-      "settings": {
-        "themeMode": "dark",
-        "accent": "#bd93f9",
-        "background": "#282a36",
-        "foreground": "#f8f8f2",
-        "contrast": 55
-      }
+      "theme_id": "dracula"
     },
     {
-      "kind": "appearance",
+      "kind": "theme",
       "id": "one-dark",
       "name": "One Dark",
-      "desc": "Atom's One Dark palette, as knob deltas.",
+      "desc": "Atom's One Dark palette — full theme.",
       "swatches": [
         "#282c34",
         "#61afef",
         "#c678dd"
       ],
-      "settings": {
-        "themeMode": "dark",
-        "accent": "#61afef",
-        "background": "#282c34",
-        "foreground": "#abb2bf",
-        "contrast": 54
-      }
+      "theme_id": "one-dark"
     }
   ]
 }

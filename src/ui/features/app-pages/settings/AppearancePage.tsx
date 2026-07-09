@@ -726,9 +726,9 @@ const BUNDLED_PICKER_PRESETS = (
 ).presets;
 
 const BUNDLED_THEME_IDS = new Set(
-  BUNDLED_THEMES.map((entry) => entry.theme_id).filter(
-    (id): id is string => typeof id === "string",
-  ),
+  [...BUNDLED_THEMES, ...BUNDLED_PICKER_PRESETS]
+    .map((entry) => entry.theme_id)
+    .filter((id): id is string => typeof id === "string"),
 );
 
 /** The color knobs the lineup owns. Picking ANY entry resets these (and

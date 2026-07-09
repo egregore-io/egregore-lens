@@ -39,7 +39,10 @@
   position: relative;
   z-index: 3;
   flex: 0 0 auto;
-  background: var(--color-border, var(--lens-border-subtle));
+  /* Theme-owned: --lens-split-handle defaults to the subtle border;
+     a theme can null the idle line entirely (Dracula) — hover glow
+     below keeps the affordance discoverable. */
+  background: var(--color-border, var(--lens-split-handle));
   transition: background-color 120ms ease;
   touch-action: none;
 }

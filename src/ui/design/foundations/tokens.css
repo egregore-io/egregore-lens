@@ -51,6 +51,32 @@
        slab, the colorful bundled themes flip it to a white slab (Earl). */
     --lens-rail-primary-bg: var(--lens-bg-primary);
     --lens-rail-primary-ink: var(--lens-text-primary);
+    /* Idle session-dot ring on the rail — theme-owned (Earl: per theme the
+       inactive dots recolor; running dots keep the --lens-good glow). Void
+       stays the quiet border ring; bundled themes tint it with their lane
+       color. */
+    --lens-rail-dot: var(--lens-border-strong);
+    /* Identity header (sigil + wordmark) — theme property like the New-chat
+       slab (Earl: the logo/wordmark are themeable, people do what they
+       like). The sigil renders through a CSS mask so this ink colors it. */
+    --lens-rail-sigil-ink: var(--lens-text-primary);
+    --lens-rail-wordmark-ink: var(--lens-text-primary);
+    /* Rail/side panel edge divider (the "rail handle") — the WHOLE
+       background is the token, so a theme can swap the soft fade for a
+       flat hairline or any gradient (Earl: the fade reads wrong under
+       Dracula). */
+    --lens-rail-handle: linear-gradient(
+      to bottom,
+      transparent,
+      color-mix(in srgb, var(--lens-text-primary) 14%, transparent) 12%,
+      color-mix(in srgb, var(--lens-text-primary) 36%, transparent) 50%,
+      color-mix(in srgb, var(--lens-text-primary) 14%, transparent) 88%,
+      transparent
+    );
+    /* Idle fill of the tile split-handle (the draggable 1px divider between
+       regions). Themes may null it (Dracula); the hover glow keeps the drag
+       affordance discoverable. */
+    --lens-split-handle: var(--lens-border-subtle);
     --lens-good: #23c483;
     --lens-danger: #ff5c66;
     --lens-warning: #f59e0b;

@@ -17,13 +17,24 @@ def test_registers_under_themes_namespace():
 
 
 def test_discover_empty_root_serves_the_bundled_lineup(tmp_path, monkeypatch):
-    """A fresh install ships Earl's three-theme lineup: Void is the
-    foundations default (no theme file), Prism and Nocturne are bundled."""
+    """A fresh install ships the bundled lineup: Void is the foundations
+    default (no theme file); Prism/Nocturne (inline cards) and Dracula/
+    One Dark (More-presets modal) are bundled theme dirs."""
     monkeypatch.setenv("LENS_CONFIG_DIR", str(tmp_path))
     svc = ThemesService()
     res = _run(svc.discover(body=None, app_handle=object()))
-    assert [t.id for t in res.themes] == ["obsidian-nocturne", "obsidian-prism"]
-    assert [t.name for t in res.themes] == ["Obsidian Nocturne", "Obsidian Prism"]
+    assert [t.id for t in res.themes] == [
+        "dracula",
+        "obsidian-nocturne",
+        "obsidian-prism",
+        "one-dark",
+    ]
+    assert [t.name for t in res.themes] == [
+        "Dracula",
+        "Obsidian Nocturne",
+        "Obsidian Prism",
+        "One Dark",
+    ]
     assert res.snippets == [] and res.root == str(tmp_path)
 
 

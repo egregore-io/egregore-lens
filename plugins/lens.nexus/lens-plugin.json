@@ -82,6 +82,17 @@
         "restorableParams": [
           "target"
         ]
+      },
+      {
+        "id": "nexus-thread-brief",
+        "label": "Thread brief",
+        "slot": "right",
+        "chrome": "inspector",
+        "presentation": "inspector",
+        "listed": false,
+        "restorableParams": [
+          "target"
+        ]
       }
     ],
     "panePicker": [

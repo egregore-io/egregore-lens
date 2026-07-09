@@ -192,6 +192,7 @@ describe("activate", () => {
         "nexus-conversation",
         "nexus-pane",
         "nexus-side-chat",
+        "nexus-thread-brief",
       ].sort(),
     );
     expect([...bound.rail.keys()]).toEqual(["nexus-section"]);
@@ -929,5 +930,90 @@ describe("harnesses", () => {
       document.querySelector(".nx-admin-agent .nx-agent-av .nx-identicon"),
     ).toBeTruthy();
     expect(document.querySelector(".nx-admin-agent .nx-logo")).toBeNull();
+  });
+});
+
+describe("session inspect claims (thread lane)", () => {
+  function activateWithThread() {
+    const fixture = fakeCtx({
+      responses: {
+        ...CONNECTED,
+        thread_history: { entries: [] },
+      },
+      identity: { name: "Earl Tan" },
+    });
+    plugin.activate(fixture.ctx);
+    return fixture;
+  }
+
+  it("claims session inspect for an active thread lane and opens the thread brief", async () => {
+    const { ctx, bound } = activateWithThread();
+    const Conversation = bound.surfaces.get("nexus-conversation")!;
+    render(
+      <Conversation
+        params={{ mode: "thread", target: "core-leads" }}
+        updateParams={() => {}}
+        active
+      />,
+    );
+    await screen.findByPlaceholderText("Message # core-leads…");
+
+    const event = new CustomEvent("lens:session-inspect", {
+      cancelable: true,
+      detail: { mainContributionId: "nexus-conversation" },
+    });
+    window.dispatchEvent(event);
+
+    expect(event.defaultPrevented).toBe(true);
+    expect(
+      (ctx as unknown as { nav: { openSurface: ReturnType<typeof vi.fn> } }).nav
+        .openSurface,
+    ).toHaveBeenCalledWith(
+      "nexus-thread-brief",
+      { target: "core-leads" },
+      { title: "#core-leads" },
+    );
+  });
+
+  it("keeps agent session inspect opening the agent brief", async () => {
+    const { ctx, bound } = activateWithThread();
+    const Conversation = bound.surfaces.get("nexus-conversation")!;
+    render(
+      <Conversation
+        params={{ mode: "session", target: "hugo" }}
+        updateParams={() => {}}
+        active
+      />,
+    );
+    await waitFor(() => {
+      const event = new CustomEvent("lens:session-inspect", {
+        cancelable: true,
+        detail: { mainContributionId: "nexus-conversation" },
+      });
+      window.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(true);
+    });
+    expect(
+      (ctx as unknown as { nav: { openSurface: ReturnType<typeof vi.fn> } }).nav
+        .openSurface,
+    ).toHaveBeenCalledWith("nexus-agent-brief", { target: "hugo" }, { title: "hugo" });
+  });
+
+  it("does not claim session inspect when main is not nexus-conversation", () => {
+    const { ctx } = activateWithThread();
+    const event = new CustomEvent("lens:session-inspect", {
+      cancelable: true,
+      detail: { mainContributionId: "session_brief" },
+    });
+    window.dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(false);
+    expect(
+      (ctx as unknown as { nav: { openSurface: ReturnType<typeof vi.fn> } }).nav
+        .openSurface,
+    ).not.toHaveBeenCalledWith(
+      "nexus-thread-brief",
+      expect.anything(),
+      expect.anything(),
+    );
   });
 });

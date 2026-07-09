@@ -16,6 +16,7 @@ import {
   makeConversation,
   makeConversationHeaderRightControls,
   makeSideChat,
+  makeThreadBriefSurface,
 } from "./components/Conversation";
 import { makeArchivedThreadsPage } from "./components/ArchivedThreadsPage";
 import { makeDashboard } from "./components/Dashboard";
@@ -131,7 +132,15 @@ const plugin: LensPlugin = {
           : null;
       if (mainId !== "nexus-conversation") return;
       const lane = ui.activeLane();
-      if (!lane || (lane.mode !== "session" && lane.mode !== "dm")) return;
+      if (!lane) return;
+      if (lane.mode === "thread") {
+        // Thread lanes get the THREAD brief — same shared renderer, thread
+        // contract (traffic strip + Members tab), never the agent brief.
+        event.preventDefault();
+        ui.openThreadBrief(lane.target);
+        return;
+      }
+      if (lane.mode !== "session" && lane.mode !== "dm") return;
       event.preventDefault();
       // ⓘ = the session brief (Earl 2026-07-05): a dedicated inspector
       // surface in the right rail, not a view of the side chat.
@@ -158,6 +167,7 @@ const plugin: LensPlugin = {
     });
     ctx.surfaces.bind("nexus-side-chat", makeSideChat(ui));
     ctx.surfaces.bind("nexus-agent-brief", makeAgentBriefSurface(ui));
+    ctx.surfaces.bind("nexus-thread-brief", makeThreadBriefSurface(ui));
     ctx.surfaces.bind("nexus-pane", makeNexusPane(ui));
     ctx.surfaces.bind("nexus-context", makeNexusContextPane(ui));
     ctx.rail.bind("nexus-section", makeRailSection(ui));

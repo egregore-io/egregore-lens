@@ -567,22 +567,6 @@ class SessionsService(CommandService):
             body.session_id or self._current_session_id(),
         )
 
-    @register_command
-    async def get_auxiliary_branch_transcript(
-        self,
-        body: SessionScopedArgs,
-        app_handle: "AppHandle",
-    ) -> dict[str, Any]:
-        """Return the egregore peer-branch transcript for a Lens auxiliary row.
-
-        Resolves the auxiliary's egregore peer session and projects its messages +
-        tool calls straight from the peer pact (artifact reader, no live agent).
-        wire: sessions.get_auxiliary_branch_transcript
-        """
-        return ui_hydration.auxiliary_branch_transcript(
-            body.session_id or self._current_session_id()
-        )
-
     # ------------------------------------------------------------------
     # UI-cache commands
     # ------------------------------------------------------------------

@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Button, Spinner } from "@/ui/design/primitives";
+import { Spinner } from "@/ui/design/primitives";
 import { useChatPort } from "@/stores/session/sessions";
 import { useChatPaneContract } from "@/stores/session/chatPanes/useChatPaneContract";
 import type { PaneContributionRenderProps } from "@/ui/workbench/protocol";
@@ -8,10 +8,8 @@ import { ChatPanel } from "./ChatPanel";
 import { useTurnStalled } from "@/stores/session/sessions/runtime/turnStallStore";
 import { useConciergeWikiMarkdown } from "./conciergeWikiLinks";
 import { Composer } from "./composer/Composer";
-import { Eye } from "lucide-react";
 import { requestPaneActivation } from "@/ui/workbench/routing";
 import { visibleScaffoldNames } from "./scaffoldNames";
-import { useNavigation } from "@/stores/workbench/navigation/NavigationProvider";
 import "./chat-shell.css";
 import {
   DEFAULT_CHAT_WATERMARK_PLACEMENT,
@@ -31,9 +29,7 @@ export function ChatSurface({
     activeSessionMeta,
     chatHydrationStatus,
     overseerStatus,
-    readonlyBranchView,
   } = chat;
-  const navigation = useNavigation();
   const conciergeWikiMarkdown = useConciergeWikiMarkdown(
     isConciergeSession(activeSessionMeta) ? activeSessionMeta?.project_id : null,
   );
@@ -41,7 +37,7 @@ export function ChatSurface({
   // A draft is defined by having NO backend session yet. Once a session id
   // exists, the chat pane is real runtime material and the background sigil
   // gets out of the way.
-  const isEmptyDraft = paneSessionId == null && !readonlyBranchView;
+  const isEmptyDraft = paneSessionId == null;
   const showWatermark = isEmptyDraft;
 
   const lensChatContract = useChatPaneContract({ pane, paneId });
@@ -86,7 +82,7 @@ export function ChatSurface({
       }
       overlays={
         <>
-          {overseerStatus?.active || readonlyBranchView ? (
+          {overseerStatus?.active ? (
             <div
               aria-hidden="true"
               className="lens-chat-shell-overseer-ring u-absolute u-inset-0"
@@ -107,28 +103,7 @@ export function ChatSurface({
         </>
       }
       composer={
-        readonlyBranchView ? (
-          <div className="lens-chat-shell-readonly-banner u-row u-gap-3">
-            <Eye className="lens-chat-shell-readonly-icon u-shrink-0" />
-            <span className="lens-chat-shell-readonly-text u-min-w-0 u-flex-1 u-truncate">
-              Viewing {readonlyBranchView.auxiliaryKind || "auxiliary"} branch
-              (read-only)
-            </span>
-            <Button
-              type="button"
-              size="xs"
-              variant="secondary"
-              onClick={() =>
-                navigation.to({
-                  kind: "session",
-                  sessionId: readonlyBranchView.parentSessionId,
-                })
-              }
-            >
-              Back to main session
-            </Button>
-          </div>
-        ) : sessionBound ? (
+        sessionBound ? (
           <Composer />
         ) : null
       }

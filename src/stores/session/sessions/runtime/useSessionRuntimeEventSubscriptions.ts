@@ -1,8 +1,6 @@
 import { useEffect, useRef } from "react";
 import type { LensRuntimeContract } from "@/runtime";
 import type { ProfileMeta } from "@/runtime/types/profiles";
-import type { SessionEvent } from "@/lib/sessionEvents";
-import type { AuxLaneState } from "./types";
 import { useSubscribe } from "@/lib/useSubscribe";
 import {
   auxiliaryBubbleFromOverseerEvent,
@@ -26,13 +24,6 @@ import {
   upsertProjectedToolCall,
 } from "./tools";
 import { traceToolEvent, traceWorkspace } from "./trace";
-import {
-  auxLaneEntryFromSessionEvent,
-  auxLaneWakeBubble,
-  handleSessionRuntimeEvent,
-  mergeAuxLaneEntry,
-  type AuxLaneEntry,
-} from "./stream";
 import { clearActiveTurnState, type ActiveTurnStateDeps } from "./lifecycle/turnState";
 import { buildAguiRowSink } from "./aguiRowSink";
 import { addAguiComponent } from "./aguiComponentStore";
@@ -81,16 +72,12 @@ export function useSessionRuntimeEventSubscriptions(deps: Deps) {
     clearStreaming,
     hiddenToolStartsRef,
     lastTurnActivityAtRef,
-    liveResponseSegmentEpochRef,
-    liveResponseSegmentHasTextRef,
     liveResponseSegmentRef,
-    markStreamingOpaqueReasoning,
     markLiveRowsErrored,
     appendRunErrorMessage,
     messagesRef,
     mountedRef,
     optimisticUserMessagesRef,
-    recordBackgroundSessionEvent,
     refreshActiveProfile,
     refreshChatFromPactStream,
     runtime: depsRuntime,
@@ -100,13 +87,11 @@ export function useSessionRuntimeEventSubscriptions(deps: Deps) {
     setActiveSessionMeta,
     setApiMode,
     setAuxiliaryBubbles,
-    setAuxLaneState,
     setBootError,
     setInFlight,
     setOverseerStatus,
     setProfiles,
     setReady,
-    setReconciledMessages,
     setSnapshot,
     stripLiveResponseRows,
     staleTurnNotRunningCountRef,
@@ -418,8 +403,7 @@ export function useSessionRuntimeEventSubscriptions(deps: Deps) {
   useEffect(() => {
     setOverseerStatus(null);
     setAuxiliaryBubbles([]);
-    setAuxLaneState({});
-  }, [sessionId, setAuxiliaryBubbles, setAuxLaneState, setOverseerStatus]);
+  }, [sessionId, setAuxiliaryBubbles, setOverseerStatus]);
 
   useEffect(() => {
     let disposed = false;
@@ -539,80 +523,6 @@ export function useSessionRuntimeEventSubscriptions(deps: Deps) {
     updateToolCallsForSession,
   ]);
 
-  useEffect(() => {
-    let disposed = false;
-    let unlisten: (() => void) | undefined;
-    runtime.events.onSessionEvent((event: SessionEvent) => {
-      const auxLaneEntry = recordAuxLaneEvent(
-        event,
-        sessionIdRef.current,
-        setAuxLaneState,
-      );
-      if (auxLaneEntry) {
-        // Leave a durable mark in the worker transcript for the wake.
-        setAuxiliaryBubbles((prev: any[]) =>
-          upsertAuxiliaryBubble(prev, auxLaneWakeBubble(auxLaneEntry)),
-        );
-        return;
-      }
-      handleSessionRuntimeEvent(event, {
-        acceptActiveTurnEventsRef,
-        activeTurnOutputStartedRef,
-        clearStreaming,
-        lastTurnActivityAtRef,
-        liveResponseSegmentEpochRef,
-        liveResponseSegmentHasTextRef,
-        liveResponseSegmentRef,
-        markStreamingOpaqueReasoning,
-        messagesRef,
-        optimisticUserMessagesRef,
-        hiddenToolStartsRef,
-        onBackgroundSessionEvent: recordBackgroundSessionEvent,
-                sessionIdRef,
-        setInFlight,
-        setReconciledMessages,
-        staleTurnNotRunningCountRef,
-        taskIdRef,
-        toolCallAnchorsRef,
-        updateToolCalls,
-        upsertLiveResponseSegment,
-      });
-    }).then((dispose) => {
-      // Race-safe: if the effect was cleaned up before the async subscribe
-      // resolved (StrictMode remount, dep change), dispose IMMEDIATELY —
-      // otherwise the orphaned subscription doubles every event handler.
-      if (disposed) dispose();
-      else unlisten = dispose;
-    });
-    return () => {
-      disposed = true;
-      unlisten?.();
-    };
-  }, [
-    acceptActiveTurnEventsRef,
-    activeTurnOutputStartedRef,
-    clearStreaming,
-    hiddenToolStartsRef,
-    runtime,
-    lastTurnActivityAtRef,
-    liveResponseSegmentEpochRef,
-    liveResponseSegmentHasTextRef,
-    liveResponseSegmentRef,
-    markStreamingOpaqueReasoning,
-    messagesRef,
-    optimisticUserMessagesRef,
-    recordBackgroundSessionEvent,
-    sessionIdRef,
-    setInFlight,
-    setReconciledMessages,
-    setAuxLaneState,
-    staleTurnNotRunningCountRef,
-    taskIdRef,
-    toolCallAnchorsRef,
-    updateToolCalls,
-    upsertLiveResponseSegment,
-  ]);
-
   useSubscribe("profiles_changed", refreshActiveProfile);
   useSubscribe("agent_settings_changed", refreshActiveProfile);
 
@@ -625,18 +535,6 @@ export function useSessionRuntimeEventSubscriptions(deps: Deps) {
   // running at quit is not auto-opened — it stays reachable via the rail.
 }
 
-
-function recordAuxLaneEvent(
-  event: SessionEvent,
-  activeSessionId: string | null,
-  setAuxLaneState: (next: Record<string, AuxLaneState> | ((previous: Record<string, AuxLaneState>) => Record<string, AuxLaneState>)) => void,
-): AuxLaneEntry | null {
-  if (event.session_id !== activeSessionId) return null;
-  const entry = auxLaneEntryFromSessionEvent(event);
-  if (!entry) return null;
-  setAuxLaneState((previous) => mergeAuxLaneEntry(previous, entry));
-  return entry;
-}
 
 function normalizeSendMode(value: unknown) {
   return value === "stream" || value === "astream" ? "stream" : "call";

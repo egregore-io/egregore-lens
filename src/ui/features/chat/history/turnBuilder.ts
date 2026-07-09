@@ -1,5 +1,5 @@
 import type { ChatMessage, ChatStreamRow } from "@/lib/types";
-import type { ChatPort, ChatRewindSnapshotMeta } from "@/ports";
+import type { ChatRewindSnapshotMeta } from "@/ports";
 import type {
   CodexTurn,
   CodexTurnItem,
@@ -71,14 +71,12 @@ export function buildCodexTurns({
   hasItems,
   inFlight,
   ready,
-  readonlyBranchView,
 }: {
   bootError: string | null;
   groupedStream: ChatStreamRow[];
   hasItems: boolean;
   inFlight: boolean;
   ready: boolean;
-  readonlyBranchView: ChatPort["readonlyBranchView"];
 }): CodexTurn[] {
   const turns: CodexTurn[] = [];
   let turnItems: CodexTurnItem[] = [];
@@ -99,7 +97,7 @@ export function buildCodexTurns({
   if (bootError) {
     turns.push({ key: "boot-error", kind: "boot-error", error: bootError });
   }
-  if (!bootError && !readonlyBranchView && !hasItems && !inFlight) {
+  if (!bootError && !hasItems && !inFlight) {
     turns.push({ key: "empty", kind: "empty", booting: !ready });
   }
 

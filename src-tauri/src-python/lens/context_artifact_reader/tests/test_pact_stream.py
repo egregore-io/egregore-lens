@@ -120,8 +120,9 @@ def test_activity_surface_stream_returns_lens_ui_rows_not_engine_rows(
     session_id = "sess-activity"
     _make_session_pact(tmp_path, session_id)
 
-    def fake_projection(sid, *, sessions_root, row_source="pact"):
+    def fake_projection(sid, *, sessions_root, agent_id=None, row_source="pact"):
         assert sid == session_id
+        assert agent_id is None
         return {
             "session_id": sid,
             "cycle": 3,

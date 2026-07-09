@@ -46,7 +46,6 @@ export function useSessionTurnActions(deps: Deps) {
     pendingBranchesRef,
     pendingRef,
     pending,
-    readonlyBranchViewRef,
     runtime,
     sessionIdRef,
     setActiveSessionMeta,
@@ -80,22 +79,6 @@ export function useSessionTurnActions(deps: Deps) {
     return message.id;
   }, []);
 
-  const rejectReadonlyBranchMutation = useCallback((action: string): boolean => {
-    const view = readonlyBranchViewRef.current;
-    if (!view) return false;
-    const session = sessionIdRef.current;
-    traceWorkspace("branchView:send-rejected", {
-      action,
-      sessionId: session,
-      auxiliaryKind: view.auxiliaryKind,
-      parentSessionId: view.parentSessionId,
-    });
-    setBootError(
-      `Viewing ${view.auxiliaryKind} branch. Open the worker branch to send.`,
-    );
-    return true;
-  }, []);
-
   const removeOptimisticUserMessage = useCallback((id: string) => {
     optimisticUserMessagesRef.current = optimisticUserMessagesRef.current.filter(
       (m) => m.id !== id,
@@ -122,7 +105,6 @@ export function useSessionTurnActions(deps: Deps) {
       attachments: ChatMediaAttachment[] = [],
       optimisticOptions: { id?: string; timestamp?: number } = {},
     ) => {
-      if (rejectReadonlyBranchMutation("dispatch")) return;
       let targetSessionId = sessionIdRef.current;
       let turnBaseMessageCount = messagesRef.current.length;
       const turnMode = mode ?? apiMode;
@@ -414,7 +396,6 @@ export function useSessionTurnActions(deps: Deps) {
       clearBackgroundHydrationTimer,
       loadMountedSession,
       removeOptimisticUserMessage,
-      rejectReadonlyBranchMutation,
       runtime,
       applySnapshotToolCalls,
       setReconciledMessages,
@@ -427,7 +408,6 @@ export function useSessionTurnActions(deps: Deps) {
       mode?: SendMode,
       attachments: ChatMediaAttachment[] = [],
     ) => {
-      if (rejectReadonlyBranchMutation("send")) return;
       if (inFlight) {
         traceWorkspace("send:queued-while-in-flight", {
           sessionId: sessionIdRef.current,
@@ -466,11 +446,10 @@ export function useSessionTurnActions(deps: Deps) {
       });
       await dispatch(text, mode, attachments);
     },
-    [inFlight, dispatch, rejectReadonlyBranchMutation],
+    [inFlight, dispatch],
   );
 
   const continueSession = useCallback(async () => {
-    if (rejectReadonlyBranchMutation("continue")) return;
     const targetSessionId = sessionIdRef.current;
     if (!targetSessionId || inFlightRef.current) return;
 
@@ -563,14 +542,12 @@ export function useSessionTurnActions(deps: Deps) {
     activeTurnStateDeps,
     clearBackgroundHydrationTimer,
     loadMountedSession,
-    rejectReadonlyBranchMutation,
     runtime,
     applySnapshotToolCalls,
     setReconciledMessages,
   ]);
 
   const sendNow = useCallback(async (text: string) => {
-    if (rejectReadonlyBranchMutation("send-now")) return;
     traceWorkspace("send-now:inject", {
       sessionId: sessionIdRef.current,
       messageChars: text.length,
@@ -587,10 +564,9 @@ export function useSessionTurnActions(deps: Deps) {
     } catch (e) {
       console.error("inject_message(now) failed", e);
     }
-  }, [rejectReadonlyBranchMutation, runtime]);
+  }, [runtime]);
 
   const sendQueuedNow = useCallback(async (ids?: string[]) => {
-    if (rejectReadonlyBranchMutation("send-queued-now")) return;
     const idSet = ids ? new Set(ids) : null;
     const selected = pendingRef.current.filter(
       (message) => idSet == null || idSet.has(message.id),
@@ -631,7 +607,7 @@ export function useSessionTurnActions(deps: Deps) {
         return;
       }
     }
-  }, [rejectReadonlyBranchMutation, runtime]);
+  }, [runtime]);
 
   const removeQueued = useCallback((id: string) => {
     setPending((prev) => {
@@ -678,7 +654,6 @@ export function useSessionTurnActions(deps: Deps) {
 
   const inject = useCallback(
     async (text: string, priority: "now" | "later" = "later") => {
-      if (rejectReadonlyBranchMutation("inject")) return;
       traceWorkspace("inject:runtime-message", {
         sessionId: sessionIdRef.current,
         priority,
@@ -693,7 +668,7 @@ export function useSessionTurnActions(deps: Deps) {
       }, { corr: sessionIdRef.current ?? undefined });
       await runtime.chat.injectMessage(text, priority, sessionIdRef.current);
     },
-    [rejectReadonlyBranchMutation, runtime],
+    [runtime],
   );
 
   const stop = useCallback(async () => {

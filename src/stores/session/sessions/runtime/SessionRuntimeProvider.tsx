@@ -43,7 +43,6 @@ import {
   ensureActiveProfileMeta,
   normalizeReasoningEffort,
   readRememberedActiveSessionId,
-  readonlyBranchViewFromSession,
   rememberActiveSessionId,
   sessionTerminalIsAssistant,
 } from "./session";
@@ -62,7 +61,6 @@ import {
   mergeUncommittedTailMessages,
   attachCommittedPactIdsToLiveSegments,
   isLiveSegmentCoveredByCommittedMessage,
-  loadAuxLaneHydration,
   loadSessionEventChatMessages,
   mergeLiveResponseSegments,
   pruneCoveredLiveResponseSegments,
@@ -75,14 +73,12 @@ import {
   type LocalSessionResetDeps,
 } from "./lifecycle";
 import type {
-  AuxLaneState,
   ChatHydrationStatus,
   ChatProjectionMode,
   HiddenToolStart,
   OptimisticUserMessage,
   OverseerRuntimeStatus,
   PendingMessage,
-  ReadonlyBranchView,
   ToolCallAnchor,
   WorkspaceContextValue,
 } from "./types";
@@ -199,11 +195,8 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
   const [chatViewport, setChatViewport] = useState<Record<string, unknown> | null>(
     null,
   );
-  const [auxLaneState, setAuxLaneState] = useState<Record<string, AuxLaneState>>({});
   const [overseerStatus, setOverseerStatus] =
     useState<OverseerRuntimeStatus | null>(null);
-  const [readonlyBranchView, setReadonlyBranchView] =
-    useState<ReadonlyBranchView | null>(null);
   const [auxiliaryBubbles, setAuxiliaryBubbles] = useState<
     AuxiliaryChatBubble[]
   >([]);
@@ -266,7 +259,6 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
     null,
   );
   const pendingDraftProjectIdRef = useRef<string | null>(null);
-  const readonlyBranchViewRef = useRef<ReadonlyBranchView | null>(null);
   const taskIdRef = useRef<string | null>(null);
   const inFlightRef = useRef(inFlight);
   const apiModeRef = useRef(apiMode);
@@ -500,9 +492,6 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     activeSessionMetaRef.current = activeSessionMeta;
-    const view = readonlyBranchViewFromSession(activeSessionMeta);
-    readonlyBranchViewRef.current = view;
-    setReadonlyBranchView(view);
   }, [activeSessionMeta]);
 
   useEffect(() => {
@@ -881,20 +870,6 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
             error: String(error),
           });
         }
-        let hydratedAuxWakeMarks: AuxiliaryChatBubble[] = [];
-        try {
-          const auxHydration = await loadAuxLaneHydration(id, runtime);
-          if (projectionRefreshSeqRef.current !== refreshSeq) return false;
-          if (sessionIdRef.current !== id) return false;
-          setAuxLaneState(auxHydration.lanes);
-          hydratedAuxWakeMarks = auxHydration.wakeMarks;
-        } catch (error) {
-          traceWorkspace("session-events:aux-lane-fallback-error", {
-            sessionId: id,
-            source,
-            error: String(error),
-          });
-        }
         const mergedHydratedToolCalls = mergeHydratedToolCalls(
           hydrated.toolCalls,
           eventToolCalls,
@@ -916,15 +891,7 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
             : reconciledMessages,
         );
         updateToolCalls(hydratedToolCalls);
-        setAuxiliaryBubbles(() => {
-          // Lane wake marks derive from persisted events (source of truth);
-          // they win over whatever the row cache replayed for the same id.
-          const merged = new Map(
-            hydrated.auxiliaryBubbles.map((bubble) => [bubble.id, bubble]),
-          );
-          for (const mark of hydratedAuxWakeMarks) merged.set(mark.id, mark);
-          return [...merged.values()];
-        });
+        setAuxiliaryBubbles(hydrated.auxiliaryBubbles);
         setSnapshot((previous) =>
           previous
             ? {
@@ -1167,7 +1134,6 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
     setActiveSessionMeta,
     setApiMode,
     setAuxiliaryBubbles,
-    setAuxLaneState,
     setBootError,
     setChatHydrationStatus,
     setInFlight,
@@ -1255,7 +1221,6 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
     pending,
     pendingDraftProjectIdRef,
     pendingRef,
-    readonlyBranchViewRef,
     sessionIdRef,
     setActiveSessionMeta,
     setBootError,
@@ -1307,7 +1272,6 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
     partialChatHydrationSessionRef,
     pendingBranchesRef,
     pendingDraftProjectIdRef,
-    readonlyBranchViewRef,
     refreshActiveProfile,
     refreshChatFromPactStream,
     sessionIdRef,
@@ -1315,14 +1279,12 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
     setActiveSessionMeta,
     setApiMode,
     setAuxiliaryBubbles,
-    setAuxLaneState,
     setBootError,
     setChatHydrationStatus,
     setInFlight,
     setMessages,
     setOptimisticUserMessages,
     setProfiles,
-    setReadonlyBranchView,
     setReconciledMessages,
     setSnapshot,
     taskIdRef,
@@ -1371,10 +1333,8 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
       chatHydrationStatus,
       chatProjectionMode,
       chatViewport,
-      auxLaneState,
       sessionUiState,
       overseerStatus,
-      readonlyBranchView,
       inFlight,
       pending,
       activeProfile,
@@ -1421,10 +1381,8 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
       chatHydrationStatus,
       chatProjectionMode,
       chatViewport,
-      auxLaneState,
       sessionUiState,
       overseerStatus,
-      readonlyBranchView,
       inFlight,
       pending,
       activeProfile,

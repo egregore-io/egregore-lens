@@ -1,6 +1,6 @@
 import type { ChatStreamRow, ToolCallChip } from "@/lib/types";
 import type { ChatContract } from "@/ui/workbench/contracts";
-import type { ChatInput, ChatRewindSnapshotMeta, ReadonlyBranchView } from "@/ports";
+import type { ChatInput, ChatRewindSnapshotMeta } from "@/ports";
 import { nearestSnapshotForMessage } from "@/ui/features/chat/history/turnBuilder";
 import { requestPaneActivation } from "@/ui/workbench/routing";
 
@@ -24,7 +24,6 @@ export type LensChatViewModel = {
   customAddOns?: ChatContract["addOns"]["custom"];
   ready: boolean;
   readonly: boolean;
-  readonlyBranchView: ReadonlyBranchView | null;
   rows: ChatStreamRow[];
   sessionId: string | null;
   suggestions: LensSuggestion[];
@@ -70,9 +69,6 @@ export function chatContractToViewModel(
     customAddOns: contract.addOns.custom,
     ready: contract.core.lifecycle.ready,
     readonly: contract.core.composer.readonly,
-    readonlyBranchView: contract.addOns.auxiliaries.available
-      ? contract.addOns.auxiliaries.readonlyBranchView
-      : null,
     rows: contract.core.transcript.rows,
     sessionId: contract.core.identity.sessionId ?? null,
     suggestions: options.suggestions ?? [],

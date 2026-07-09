@@ -435,35 +435,6 @@ def _set_session_archived(
         raise
 
 
-def _set_auxiliary_children_archived(
-    parent_session_id: str,
-    archived: bool,
-) -> list[str]:
-    parent_session_id = _validate_cache_session_id(parent_session_id)
-    changed: list[str] = []
-    if not SESSIONS_ROOT.exists():
-        return changed
-    for child in SESSIONS_ROOT.iterdir():
-        if not child.is_dir() or child.name == parent_session_id:
-            continue
-        try:
-            meta = _read_session_meta(child)
-        except Exception:
-            logger.debug("[session-ui] skipping unreadable session meta for %s", child.name)
-            continue
-        if not meta or meta.get("branch_kind") != "auxiliary":
-            continue
-        parent_id = str(meta.get("parent_id") or "")
-        target_id = str(meta.get("target_branch_id") or "")
-        parent_branch_id = str(meta.get("parent_branch_id") or "")
-        if parent_session_id not in {parent_id, target_id, parent_branch_id}:
-            continue
-        title = _session_display_title(child.name, meta, _read_session_ui(child.name))
-        _set_session_archived(child.name, archived, fallback_title=title)
-        changed.append(child.name)
-    return changed
-
-
 def _resolve_session_sidecar_path(session_dir: Path, raw_path: Any) -> Path | None:
     if not raw_path:
         return None
@@ -509,17 +480,6 @@ def _timestamp_ms(value: Any) -> int:
             parsed = parsed.replace(tzinfo=timezone.utc)
         return int(parsed.timestamp() * 1000)
     return 0
-
-
-def _normalise_auxiliary_kind(value: Any) -> str:
-    # Overseers are do-not-port — no overseer-kind classification here; an
-    # auxiliary branch's kind is its own raw label (pager lanes, etc.).
-    raw = str(value or "").strip()
-    return raw.lower() if raw else "auxiliary"
-
-
-def _auxiliary_title(auxiliary_kind: str) -> str:
-    return f"{auxiliary_kind.replace('_', ' ').title()} activity"
 
 
 def _pact_cycle_from_head_info(info: Any) -> int | None:
@@ -786,14 +746,7 @@ def _meta_to_model(
     profile_id = meta.get("profile_id")
     chat_head = meta.get("chat_head")
     branch_kind = str(meta.get("branch_kind")) if meta.get("branch_kind") else None
-    auxiliary_kind = (
-        _normalise_auxiliary_kind(meta.get("auxiliary_kind"))
-        if meta.get("auxiliary_kind")
-        else None
-    )
     title = _session_display_title(session_id, meta, ui)
-    if branch_kind == "auxiliary" and auxiliary_kind:
-        title = _auxiliary_title(auxiliary_kind)
     return SessionMeta(
         id=session_id,
         title=title,
@@ -812,15 +765,13 @@ def _meta_to_model(
             str(meta.get("parent_branch_id")) if meta.get("parent_branch_id") else None
         ),
         branch_kind=branch_kind,
-        auxiliary_kind=auxiliary_kind,
+        auxiliary_kind=(
+            str(meta.get("auxiliary_kind")) if meta.get("auxiliary_kind") else None
+        ),
         target_branch_id=(
             str(meta.get("target_branch_id")) if meta.get("target_branch_id") else None
         ),
         fork_ref=dict(meta.get("fork_ref")) if isinstance(meta.get("fork_ref"), dict) else None,
-        auxiliary_events=[
-            dict(item) for item in meta.get("auxiliary_events", [])
-            if isinstance(item, dict)
-        ] if isinstance(meta.get("auxiliary_events"), list) else [],
         project_id=str(ui.get("project_id")) if ui and ui.get("project_id") else None,
         is_current=(session_id == current_session_id),
         is_running=False,
@@ -901,7 +852,6 @@ def list_sessions(
 ) -> SessionListResult:
     """Browse saved sessions for the sidebar. Sorted by updated_at desc."""
     sessions: list[SessionMeta] = []
-    auxiliary_by_key: dict[tuple[str, str, str], SessionMeta] = {}
     session_ui_by_id = _read_session_ui_map()
     records: list[tuple[str, dict[str, Any]]] = []
     if SESSIONS_ROOT.exists():
@@ -931,17 +881,7 @@ def list_sessions(
             lightweight=True,
             pact_current_cycle=pact_cycles.get(session_id),
         )
-        if session.branch_kind == "auxiliary":
-            parent = session.parent_id or ""
-            target = session.target_branch_id or parent
-            aux = session.auxiliary_kind or "auxiliary"
-            key = (parent, target, aux)
-            previous = auxiliary_by_key.get(key)
-            if previous is None or session.updated_at >= previous.updated_at:
-                auxiliary_by_key[key] = session
-            continue
         sessions.append(session)
-    sessions.extend(auxiliary_by_key.values())
     sessions.sort(key=lambda s: s.updated_at, reverse=True)
     return SessionListResult(
         sessions=sessions,
@@ -1175,10 +1115,7 @@ def archive_session(
         raise RuntimeError(f"session not found: {body.session_id}")
     title = _session_display_title(body.session_id, meta, _read_session_ui(body.session_id))
     _set_session_archived(body.session_id, body.archived, fallback_title=title)
-    auxiliary_ids: list[str] = []
-    if meta.get("branch_kind") != "auxiliary":
-        auxiliary_ids = _set_auxiliary_children_archived(body.session_id, body.archived)
-    return _meta_to_model(body.session_id, meta), auxiliary_ids
+    return _meta_to_model(body.session_id, meta), []
 
 
 async def delete_session(

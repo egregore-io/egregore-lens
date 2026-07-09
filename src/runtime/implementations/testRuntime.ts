@@ -60,7 +60,6 @@ export function createTestRuntime(
       onToolEvent: async () => noopUnsubscribe,
       onOverseerEvent: async () => noopUnsubscribe,
       onSessionUiRowUpsert: async () => noopUnsubscribe,
-      onSessionEvent: async () => noopUnsubscribe,
       onDisplayShapeUpdated: async () => noopUnsubscribe,
       onSnapshot: async () => noopUnsubscribe,
       onTurnComplete: async () => noopUnsubscribe,

@@ -160,8 +160,6 @@ class SessionStreamBridge:
         if isinstance(raw, StreamChunk):
             if raw.channel in {"text", "reasoning"} and raw.delta:
                 self._streamed_text_keys.add(key)
-            if isinstance(raw, (agent_events.Done, agent_events.Error)):
-                self._streamed_text_keys.discard(key)
             return event
         if isinstance(raw, stream_events.ContentChunk):
             if key in self._streamed_text_keys:

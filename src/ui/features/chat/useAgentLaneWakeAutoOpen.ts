@@ -3,14 +3,10 @@ import { useChatPort } from "@/stores/session/sessions";
 import { useSessionAgentLanes } from "@/stores/session/agentLanes";
 import { useLayoutPort } from "@/stores/workbench/layout";
 
-// A live wake is at most this old; anything older is cold hydration replaying
-// history and must not pop the lane surface open.
 const LIVE_WAKE_WINDOW_MS = 20_000;
 
-/** Opens the auxiliary lane surface when an auxiliary actually wakes: a NEW
- * lane turn with a fresh timestamp on the active session. Each wake opens at
- * most once; hydrated history never triggers. */
-export function useAuxLaneWakeAutoOpen(): void {
+/** Opens an agent lane surface when a non-main agent starts running live. */
+export function useAgentLaneWakeAutoOpen(): void {
   const chat = useChatPort();
   const sessionId = chat.sessionId;
   const lanes = useSessionAgentLanes(sessionId ?? "");

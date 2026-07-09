@@ -63,7 +63,6 @@ export function LensMessageView({
     bootError: viewModel.bootError,
     inFlight: viewModel.inFlight,
     ready: viewModel.ready,
-    readonlyBranchView: viewModel.readonlyBranchView,
     rows: viewModel.rows,
   });
 

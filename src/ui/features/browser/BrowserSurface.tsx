@@ -7,6 +7,10 @@ import {
   browserTabFromSource,
   type BrowserTab,
 } from "@/ui/features/explorer/browserTabs";
+import {
+  consumeBrowserUrlOpenRequest,
+  useBrowserUrlOpenRequest,
+} from "@/stores/workbench/browser";
 import type { PaneContribution, PaneContributionRenderProps } from "@/ui/workbench/protocol";
 import { BROWSER_SURFACE_ID, BROWSER_SURFACE_TITLE } from "./browserSurface";
 import "@/ui/features/explorer/ExplorerSurface.css";
@@ -98,6 +102,15 @@ export function BrowserSurface({
       if (nextActiveId) setActiveBrowserTab(nextActiveId, tabs, { contract, pane, updatePaneParams });
     }
   }, [activeTabId, contract, pane, tabs, updatePaneParams]);
+
+  // Markdown links (and other surfaces) open URLs here via the request
+  // store; consume once handled so a remount doesn't replay a stale open.
+  const urlOpenRequest = useBrowserUrlOpenRequest();
+  useEffect(() => {
+    if (!urlOpenRequest) return;
+    if (!consumeBrowserUrlOpenRequest(urlOpenRequest.nonce)) return;
+    openUrl(urlOpenRequest.url);
+  });
 
   const openUrl = (value: string) => {
     const normalized = normalizeUrl(value);

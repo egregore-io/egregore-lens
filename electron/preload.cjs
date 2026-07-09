@@ -13,6 +13,9 @@ contextBridge.exposeInMainWorld("lensElectron", {
     ipcRenderer.on("lens:event", wrapped);
     return () => ipcRenderer.removeListener("lens:event", wrapped);
   },
+  openExternal(url) {
+    return ipcRenderer.invoke("lens:open-external", url);
+  },
   openPaneWindow(args) {
     return ipcRenderer.invoke("lens:open-pane-window", args || {});
   },

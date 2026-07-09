@@ -4,7 +4,7 @@ import {
   type ComponentPropsWithoutRef,
   type ReactNode,
 } from "react";
-import { ExternalLink, FolderOpen } from "lucide-react";
+import { ExternalLink, FolderOpen, Globe } from "lucide-react";
 import {
   Button,
   HoverCard,
@@ -13,8 +13,10 @@ import {
 } from "@/ui/design/primitives";
 import { cn } from "@/lib/utils";
 import { openExternalEditor } from "@/runtime/implementations/tauriCommands";
+import { requestBrowserUrlOpen } from "@/stores/workbench/browser";
 import { requestExplorerFileOpen } from "@/stores/workbench/explorer";
 import { requestPaneActivation } from "@/ui/workbench/routing";
+import { BROWSER_SURFACE_ID } from "@/ui/features/browser/browserSurface";
 import { FILES_SURFACE_ID } from "@/ui/features/files/filesSurface";
 
 export interface LocalFileLinkTarget {
@@ -44,15 +46,83 @@ export function MarkdownPathLink({
   const target = parseLocalFileLink({ href, text: textFromChildren(children) });
 
   if (!target) {
+    const webUrl = parseWebLink(href);
+    if (!webUrl) {
+      return (
+        <a
+          className={cn("lens-markdown-link", className)}
+          href={href}
+          onClick={onClick}
+          {...props}
+        >
+          {children}
+        </a>
+      );
+    }
+    // Web links mirror the local-file affordance (Earl): default click opens
+    // the IN-APP browser surface; the hover card offers both actions.
+    const openInApp = () => {
+      requestPaneActivation(BROWSER_SURFACE_ID);
+      requestBrowserUrlOpen(webUrl);
+    };
+    const openExternal = () => {
+      void window.lensElectron?.openExternal?.(webUrl);
+    };
     return (
-      <a
-        className={cn("lens-markdown-link", className)}
-        href={href}
-        onClick={onClick}
-        {...props}
-      >
-        {children}
-      </a>
+      <HoverCard>
+        <HoverCardTrigger asChild>
+          <a
+            className={cn("lens-markdown-link", className)}
+            href={href}
+            onClick={(event) => {
+              onClick?.(event);
+              if (event.defaultPrevented) return;
+              event.preventDefault();
+              openInApp();
+            }}
+            {...props}
+          >
+            {children}
+          </a>
+        </HoverCardTrigger>
+        <HoverCardContent className="lens-path-link-hovercard">
+          <div className="lens-path-link-hovercard-head">
+            <span className="lens-path-link-hovercard-kicker">Web link</span>
+            <span className="lens-path-link-hovercard-meta">
+              {hostnameOf(webUrl)}
+            </span>
+          </div>
+          <div className="lens-path-link-hovercard-path" title={webUrl}>
+            {webUrl}
+          </div>
+          <div className="lens-path-link-hovercard-actions">
+            <Button
+              className="lens-path-link-hovercard-action"
+              onClick={openInApp}
+              size="xs"
+              variant="secondary"
+            >
+              <Globe
+                aria-hidden="true"
+                className="lens-path-link-hovercard-icon"
+              />
+              Open in app
+            </Button>
+            <Button
+              className="lens-path-link-hovercard-action"
+              onClick={openExternal}
+              size="xs"
+              variant="outline"
+            >
+              <ExternalLink
+                aria-hidden="true"
+                className="lens-path-link-hovercard-icon"
+              />
+              Open external
+            </Button>
+          </div>
+        </HoverCardContent>
+      </HoverCard>
     );
   }
 
@@ -288,4 +358,24 @@ function textFromChildren(children: ReactNode): string {
     }
   });
   return text;
+}
+
+function parseWebLink(href: string | undefined): string | null {
+  const source = href?.trim();
+  if (!source) return null;
+  try {
+    const url = new URL(source);
+    if (url.protocol === "http:" || url.protocol === "https:") return url.href;
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function hostnameOf(url: string): string {
+  try {
+    return new URL(url).hostname;
+  } catch {
+    return "web target";
+  }
 }

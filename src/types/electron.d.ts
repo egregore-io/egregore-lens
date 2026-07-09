@@ -11,6 +11,9 @@ declare global {
     lensElectron?: {
       invoke<T>(command: string, args?: Record<string, unknown>): Promise<T>;
       on<T>(event: string, handler: (payload: T) => void): () => void;
+      /** Open an http(s) URL in the OS default browser (the explicit
+       * "Open external" affordance; in-app browser is the default). */
+      openExternal(url: string): Promise<{ ok: boolean }>;
       openPaneWindow(args: {
         paneId: string;
         title?: string;

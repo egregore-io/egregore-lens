@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, dialog, session } = require("electron");
+const { app, BrowserWindow, ipcMain, dialog, session, shell } = require("electron");
 const { spawn } = require("node:child_process");
 const fs = require("node:fs");
 const os = require("node:os");
@@ -376,6 +376,17 @@ ipcMain.handle("lens:write-image-attachment", async (_event, input) => {
     allowedRoot: lensTempRoot(),
     baseDir: imageAttachmentTempRoot(),
   });
+});
+
+ipcMain.handle("lens:open-external", async (_event, url) => {
+  // Markdown web links: default opens the in-app browser; this is the
+  // explicit "Open external" affordance. http(s) only — no shell schemes.
+  const parsed = new URL(String(url));
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+    throw new Error(`Refusing to open non-http(s) URL externally: ${parsed.protocol}`);
+  }
+  await shell.openExternal(parsed.href);
+  return { ok: true };
 });
 
 ipcMain.handle("lens:open-pane-window", (_event, args) => {

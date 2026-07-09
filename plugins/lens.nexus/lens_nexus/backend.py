@@ -18,6 +18,7 @@ import base64
 import json
 import logging
 import os
+import shutil
 import time
 import uuid
 from pathlib import Path
@@ -40,6 +41,8 @@ from lens_nexus.schemas import (
     NexusLoginResult,
     NexusAgent,
     NexusAgentArgs,
+    NexusAgentLaunchArgs,
+    NexusAgentLaunchResult,
     NexusAgentLifecycleArgs,
     NexusEmptyArgs,
     NexusHistoryArgs,
@@ -80,6 +83,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 _TIMEOUT_S = 5.0
+_LAUNCH_TIMEOUT_S = 15.0
 
 
 _LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1", "[::1]")
@@ -341,6 +345,88 @@ class NexusBackend:
             )
         return response.json()
 
+    def _configured_project(self) -> str:
+        stored = self._host.storage.get("project")
+        if isinstance(stored, str) and stored.strip():
+            return stored.strip()
+        env_project = os.environ.get("NEXUS_PROJECT")
+        if env_project and env_project.strip():
+            return env_project.strip()
+        return "default"
+
+    @staticmethod
+    def _identity_policy_for_name(name: str | None) -> str:
+        if not name:
+            return "implicit"
+        if name.startswith("a_"):
+            return "explicitAgentId"
+        return "explicitName"
+
+    async def _launch_via_cli_parity_ingress(
+        self, spawn_request: dict[str, object | None]
+    ) -> dict[str, str]:
+        nexus = shutil.which("nexus")
+        if nexus is None:
+            raise PluginCommandError(
+                "nexus CLI not found; cannot submit harness.launch command intent",
+                kind="config",
+            )
+
+        args = [
+            nexus,
+            "launch",
+            "--project",
+            str(spawn_request["project"]),
+            "--backend",
+            "pty",
+            "--tui",
+            "--detach",
+        ]
+        cwd = spawn_request.get("cwd")
+        if isinstance(cwd, str) and cwd:
+            args.extend(["--cwd", cwd])
+        name = spawn_request.get("name")
+        if isinstance(name, str) and name:
+            args.extend(["--name", name])
+        role = spawn_request.get("role")
+        if isinstance(role, str) and role:
+            args.extend(["--role", role])
+        initial_prompt = spawn_request.get("initialPrompt")
+        if isinstance(initial_prompt, str) and initial_prompt:
+            args.extend(["--initial-prompt", initial_prompt])
+        args.append(str(spawn_request["kind"]))
+
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *args,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            stdout, stderr = await asyncio.wait_for(
+                proc.communicate(), timeout=_LAUNCH_TIMEOUT_S
+            )
+        except asyncio.TimeoutError as err:
+            raise PluginCommandError(
+                "timed out waiting for nexus launch command intent",
+                kind="upstream",
+            ) from err
+        if proc.returncode != 0:
+            message = stderr.decode(errors="replace").strip() or (
+                stdout.decode(errors="replace").strip()
+            )
+            kind = "conflict" if "already" in message or "taken" in message else "upstream"
+            raise PluginCommandError(
+                f"daemon launch command failed: {message}", kind=kind
+            )
+
+        line = stdout.decode(errors="replace").strip().splitlines()[-1:]
+        if not line or ":" not in line[0]:
+            raise PluginCommandError(
+                "nexus launch returned no agent handle", kind="upstream"
+            )
+        launched_name, session_id = line[0].rsplit(":", 1)
+        return {"name": launched_name, "sessionId": session_id}
+
     # -- commands (wire = nexus.<fn name>, derived by the host) ---------------
     async def status(
         self, body: NexusEmptyArgs, app_handle: "AppHandle"
@@ -460,6 +546,32 @@ class NexusBackend:
         return NexusRuntimesResult(
             runtimes=[NexusRuntime.model_validate(row) for row in rows]
         )
+
+    async def agent_launch(
+        self, body: NexusAgentLaunchArgs, app_handle: "AppHandle"
+    ) -> NexusAgentLaunchResult:
+        project = self._configured_project()
+        spawn_request: dict[str, object | None] = {
+            "kind": body.kind,
+            "name": body.name,
+            "identityPolicy": self._identity_policy_for_name(body.name),
+            "cwd": body.cwd,
+            "project": project,
+            "role": body.role,
+            "initialPrompt": body.initial_prompt,
+            "resume": None,
+            "harnessArgs": [],
+            "headless": False,
+            "backend": "pty",
+        }
+        payload = await self._launch_via_cli_parity_ingress(spawn_request)
+        session_id = payload.get("sessionId")
+        if not session_id:
+            raise PluginCommandError(
+                "daemon launch response missing sessionId", kind="upstream"
+            )
+        name = payload.get("name") or body.name or session_id
+        return NexusAgentLaunchResult(name=name, sessionId=session_id)
 
     async def runtimes(
         self, body: NexusEmptyArgs, app_handle: "AppHandle"
@@ -1006,6 +1118,7 @@ def register(host: BackendHost) -> None:
     host.command(backend.commands)
     host.command(backend.command)
     host.command(backend.compact)
+    host.command(backend.agent_launch)
     host.command(backend.kill_agent)
     host.command(backend.evict_agent)
     host.command(backend.delete_agent)

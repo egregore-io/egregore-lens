@@ -1,0 +1,77 @@
+import {
+  useEffect,
+  useRef,
+  useState,
+  type ComponentProps,
+} from "react";
+import { toast } from "@/stores/toasts";
+
+type ChatMarkdownTableProps = ComponentProps<"table"> & { node?: unknown };
+
+/* Markdown tables in the transcript are copyable (Earl) — the hover chip
+ * serializes the RENDERED table back to a pipe-delimited markdown table,
+ * so it pastes cleanly into docs, issues, and other chats. */
+export function ChatMarkdownTable(props: ChatMarkdownTableProps) {
+  const { children, node, ...tableProps } = props;
+  void node;
+
+  const tableRef = useRef<HTMLTableElement>(null);
+  const [copied, setCopied] = useState(false);
+  const copyTimer = useRef<number | null>(null);
+  useEffect(
+    () => () => {
+      if (copyTimer.current !== null) window.clearTimeout(copyTimer.current);
+    },
+    [],
+  );
+
+  const copyTable = async () => {
+    try {
+      const markdown = tableToMarkdown(tableRef.current);
+      await navigator.clipboard.writeText(markdown);
+      setCopied(true);
+      if (copyTimer.current !== null) window.clearTimeout(copyTimer.current);
+      copyTimer.current = window.setTimeout(() => setCopied(false), 1300);
+    } catch (error) {
+      toast({ kind: "error", message: `Could not copy table. ${String(error)}` });
+    }
+  };
+
+  return (
+    <div className="lens-chat-table">
+      <button
+        className="lens-chat-table__copy"
+        onClick={() => void copyTable()}
+        type="button"
+      >
+        {copied ? "Copied" : "Copy"}
+      </button>
+      <table ref={tableRef} {...tableProps}>
+        {children}
+      </table>
+    </div>
+  );
+}
+
+function tableToMarkdown(table: HTMLTableElement | null): string {
+  if (!table) return "";
+  const rows = [...table.querySelectorAll("tr")].map((tr) =>
+    [...tr.querySelectorAll("th, td")].map((cell) =>
+      (cell.textContent ?? "").trim().replace(/\|/g, "\\|"),
+    ),
+  );
+  if (rows.length === 0) return "";
+  const width = Math.max(...rows.map((row) => row.length));
+  const pad = (row: string[]) =>
+    [...row, ...Array<string>(width - row.length).fill("")];
+  const line = (row: string[]) => `| ${pad(row).join(" | ")} |`;
+  const headerCells = table.querySelector("thead tr")
+    ? rows[0]!
+    : Array<string>(width).fill("");
+  const bodyRows = table.querySelector("thead tr") ? rows.slice(1) : rows;
+  return [
+    line(headerCells),
+    line(Array<string>(width).fill("---")),
+    ...bodyRows.map(line),
+  ].join("\n");
+}

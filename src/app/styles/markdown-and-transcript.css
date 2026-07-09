@@ -158,10 +158,21 @@
   .markdown-body .lens-chat-code__head {
     display: flex;
     align-items: center;
-    gap: 0.4rem;
+    gap: 0.5rem;
     padding: 0.32rem 0.85rem;
     background: var(--lens-surface-raised);
     border-bottom: 1px solid color-mix(in srgb, var(--lens-text-primary) 6%, transparent);
+  }
+
+  /* Wire dcCodeBlock: the glowing accent dot marks the block's lane. */
+  .markdown-body .lens-chat-code__dot {
+    flex: 0 0 auto;
+    width: 8px;
+    height: 8px;
+    /* lens-style-allow: status dot is a circle by definition */
+    border-radius: 50%;
+    background: var(--lens-md-accent);
+    box-shadow: 0 0 6px color-mix(in srgb, var(--lens-md-accent) 55%, transparent);
   }
 
   .markdown-body .lens-chat-code__lang {
@@ -171,6 +182,73 @@
     letter-spacing: 0.07em;
     text-transform: uppercase;
     color: var(--lens-text-faint);
+  }
+
+  .markdown-body .lens-chat-code__copy,
+  .markdown-body .lens-chat-table__copy {
+    appearance: none;
+    background: transparent;
+    border: 0;
+    cursor: pointer;
+    font-family: var(--lens-font-code);
+    font-size: var(--lens-text-micro);
+    font-weight: 600;
+    letter-spacing: 0.07em;
+    text-transform: uppercase;
+    color: var(--lens-text-faint);
+    padding: 0.1rem 0.2rem;
+    border-radius: var(--lens-radius-xs);
+  }
+
+  .markdown-body .lens-chat-code__copy {
+    margin-left: auto;
+  }
+
+  .markdown-body .lens-chat-code__copy:hover,
+  .markdown-body .lens-chat-table__copy:hover {
+    color: var(--lens-text-primary);
+    background: color-mix(in srgb, var(--lens-text-primary) 6%, transparent);
+  }
+
+  /* Numbered gutter on every fenced block (wire dcCodeBlock). Numbers are
+     monochrome, right-aligned, and excluded from selection so drag-copy
+     yields clean code. */
+  .markdown-body .lens-chat-code-line {
+    display: flex;
+  }
+
+  .markdown-body .lens-chat-code-lineno {
+    flex: 0 0 auto;
+    min-width: var(--code-gutter, 2ch);
+    margin-right: 1.1em;
+    text-align: right;
+    color: var(--lens-text-faint);
+    user-select: none;
+  }
+
+  .markdown-body .lens-chat-code-linebody {
+    flex: 1 1 auto;
+    min-width: 0;
+    white-space: pre;
+  }
+
+  /* Copyable transcript tables: the chip floats over the header row and
+     shows on hover. */
+  .markdown-body .lens-chat-table {
+    position: relative;
+  }
+
+  .markdown-body .lens-chat-table__copy {
+    position: absolute;
+    top: 0.3rem;
+    right: 0;
+    opacity: 0;
+    transition: opacity var(--lens-duration-fast, 120ms) ease;
+  }
+
+  .markdown-body .lens-chat-table:hover .lens-chat-table__copy,
+  .markdown-body .lens-chat-table__copy:focus-visible {
+    opacity: 1;
   }
 
   .markdown-body pre.lens-chat-code-block {

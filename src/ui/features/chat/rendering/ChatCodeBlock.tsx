@@ -1,10 +1,14 @@
 import {
   Children,
   isValidElement,
+  useEffect,
+  useRef,
+  useState,
   type ComponentProps,
   type CSSProperties,
   type ReactNode,
 } from "react";
+import { toast } from "@/stores/toasts";
 import { javascript } from "@codemirror/lang-javascript";
 import { markdown } from "@codemirror/lang-markdown";
 import { python } from "@codemirror/lang-python";
@@ -34,8 +38,29 @@ export function ChatCodeBlock(props: ChatCodeBlockProps) {
   } = props;
   void node;
 
+  const [copied, setCopied] = useState(false);
+  const copyTimer = useRef<number | null>(null);
+  useEffect(
+    () => () => {
+      if (copyTimer.current !== null) window.clearTimeout(copyTimer.current);
+    },
+    [],
+  );
+
   const languageName = languageNameFromClass(className);
   const code = childrenToText(children).replace(/\n$/, "");
+
+  const copyCode = async () => {
+    try {
+      await navigator.clipboard.writeText(code);
+      setCopied(true);
+      if (copyTimer.current !== null) window.clearTimeout(copyTimer.current);
+      copyTimer.current = window.setTimeout(() => setCopied(false), 1300);
+    } catch (error) {
+      toast({ kind: "error", message: `Could not copy code. ${String(error)}` });
+    }
+  };
+
   if (!dataBlock && !languageName) {
     return (
       <code className={className} {...codeProps}>
@@ -44,61 +69,106 @@ export function ChatCodeBlock(props: ChatCodeBlockProps) {
     );
   }
 
+  const lines = highlightCodeLines(code, languageName);
+  const gutterDigits = String(lines.length).length;
+
   return (
     <div className="lens-chat-code" data-language={languageName || undefined}>
-      {languageName ? (
-        <div className="lens-chat-code__head">
-          <span className="lens-chat-code__lang">{languageName}</span>
-        </div>
-      ) : null}
+      <div className="lens-chat-code__head">
+        <span aria-hidden="true" className="lens-chat-code__dot" />
+        <span className="lens-chat-code__lang">{languageName || "code"}</span>
+        <button
+          className="lens-chat-code__copy"
+          onClick={() => void copyCode()}
+          type="button"
+        >
+          {copied ? "Copied" : "Copy"}
+        </button>
+      </div>
       <pre className="lens-chat-code-block">
         <code
           className={className}
           data-language={languageName || undefined}
+          style={{ "--code-gutter": `${gutterDigits}ch` } as CSSProperties}
           {...codeProps}
         >
-          {highlightCode(code, languageName)}
+          {lines.map((line, index) => (
+            <span className="lens-chat-code-line" key={index}>
+              <span aria-hidden="true" className="lens-chat-code-lineno">
+                {index + 1}
+              </span>
+              <span className="lens-chat-code-linebody">
+                {line.length > 0 ? line : "\n"}
+              </span>
+            </span>
+          ))}
         </code>
       </pre>
     </div>
   );
 }
 
-function highlightCode(code: string, languageName: string) {
+/* Per-line highlight output: every fenced code-card renders a numbered gutter
+ * (wire dcCodeBlock), so tokens are emitted line by line. A token that
+ * spans a newline (block comments, template strings) is split across the
+ * lines it covers. */
+function highlightCodeLines(code: string, languageName: string): ReactNode[][] {
+  const lines: ReactNode[][] = [[]];
+  let key = 0;
+  const pushText = (text: string, className?: string) => {
+    const parts = text.split("\n");
+    parts.forEach((part, index) => {
+      if (index > 0) lines.push([]);
+      if (!part) return;
+      const line = lines[lines.length - 1]!;
+      line.push(
+        className ? (
+          <span
+            className={className}
+            key={key++}
+            style={styleForTokenClasses(className)}
+          >
+            {part}
+          </span>
+        ) : (
+          part
+        ),
+      );
+    });
+  };
+
   const language = languageForName(languageName);
-  if (!language) return code;
-
   const ranges: HighlightRange[] = [];
-  highlightTree(language.parser.parse(code), classHighlighter, (from, to, className) => {
-    ranges.push({ className, from, to });
-  });
-  if (ranges.length === 0) return code;
+  if (language) {
+    highlightTree(
+      language.parser.parse(code),
+      classHighlighter,
+      (from, to, className) => {
+        ranges.push({ className, from, to });
+      },
+    );
+  }
+  if (ranges.length === 0) {
+    pushText(code);
+    return lines;
+  }
 
-  const nodes: ReactNode[] = [];
   let cursor = 0;
   ranges
     .sort((left, right) => left.from - right.from || right.to - left.to)
-    .forEach((range, index) => {
+    .forEach((range) => {
       if (range.to <= cursor) return;
       const from = Math.max(range.from, cursor);
       if (from > cursor) {
-        nodes.push(code.slice(cursor, from));
+        pushText(code.slice(cursor, from));
       }
-      nodes.push(
-        <span
-          className={range.className}
-          key={`${range.from}:${range.to}:${index}`}
-          style={styleForTokenClasses(range.className)}
-        >
-          {code.slice(from, range.to)}
-        </span>,
-      );
+      pushText(code.slice(from, range.to), range.className);
       cursor = range.to;
     });
   if (cursor < code.length) {
-    nodes.push(code.slice(cursor));
+    pushText(code.slice(cursor));
   }
-  return nodes;
+  return lines;
 }
 
 function childrenToText(children: ReactNode): string {

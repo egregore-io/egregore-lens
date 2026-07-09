@@ -1,6 +1,7 @@
 import { type ComponentProps } from "react";
 import { Streamdown } from "streamdown";
 import { ChatCodeBlock } from "./ChatCodeBlock";
+import { ChatMarkdownTable } from "./ChatMarkdownTable";
 import {
   linkifyBareLocalFilePaths,
   MarkdownPathLink,
@@ -18,6 +19,7 @@ export type StreamdownMarkdownProps = {
 const DEFAULT_MD_COMPONENTS: AssistantMarkdownComponents = {
   a: MarkdownPathLink,
   code: ChatCodeBlock,
+  table: ChatMarkdownTable,
   inlineCode({ children, className, node, ...props }) {
     void node;
     return (

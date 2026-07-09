@@ -220,3 +220,52 @@ def test_command_intent_client_writes_harness_launch_and_polls_result(tmp_path):
         return result
 
     assert _run(scenario()) == {"sessionId": "s_ada"}
+
+
+def test_hrana_pipeline_closes_its_stream(monkeypatch):
+    """Every Hrana pipeline must bundle a `close` request. Without it each
+    call leaves a dangling open stream (non-null baton); sqld later hands a
+    new request a connection abandoned mid-implicit-transaction and its
+    cleanup COMMIT fails with "cannot commit - no transaction is active"
+    (caught live against the real sqld store, 2026-07-10)."""
+    captured: list[dict] = []
+
+    class _Response:
+        status_code = 200
+
+        @staticmethod
+        def json():
+            return {
+                "results": [
+                    {
+                        "type": "ok",
+                        "response": {"type": "execute", "result": {"rows": []}},
+                    }
+                ]
+            }
+
+    class _Client:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def post(self, url, headers=None, json=None):
+            captured.append(json)
+            return _Response()
+
+    monkeypatch.setattr(backend_module.httpx, "AsyncClient", _Client)
+    client = backend_module._CommandIntentClient(
+        location="http://127.0.0.1:4141",
+        auth_token=None,
+        project="lens",
+    )
+    _run(client._hrana_execute("SELECT 1", []))
+
+    assert len(captured) == 1
+    kinds = [request["type"] for request in captured[0]["requests"]]
+    assert kinds == ["execute", "close"]

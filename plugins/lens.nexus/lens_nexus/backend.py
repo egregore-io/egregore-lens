@@ -457,7 +457,17 @@ class _CommandIntentClient:
             response = await client.post(
                 self.location.rstrip("/") + "/v2/pipeline",
                 headers=headers,
-                json={"requests": [{"type": "execute", "stmt": stmt}]},
+                # `close` releases the Hrana stream in the same pipeline. Without
+                # it every call leaves a dangling open stream (non-null baton);
+                # sqld then hands a later request a connection abandoned
+                # mid-implicit-transaction and its cleanup COMMIT fails with
+                # "cannot commit - no transaction is active" (live-gate hit).
+                json={
+                    "requests": [
+                        {"type": "execute", "stmt": stmt},
+                        {"type": "close"},
+                    ]
+                },
             )
         if response.status_code >= 400:
             raise PluginCommandError(

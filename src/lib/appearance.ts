@@ -288,6 +288,32 @@ export function compileAppearanceCss(settings: AppearanceSettings): string {
   return `:root {\n${vars.map(([name, value]) => `  ${name}: ${value};`).join("\n")}\n}`;
 }
 
+/**
+ * The color knobs as the CURRENT MODE resolves them — what the settings form
+ * should display. Untouched knobs show the mode default (paper values in
+ * light, curated dark otherwise), never the raw storage baseline: a black
+ * background chip in light mode is a lie.
+ */
+export function resolvedColorKnobs(
+  settings: AppearanceSettings,
+): Pick<AppearanceSettings, "accent" | "background" | "foreground" | "contrast"> {
+  const resolved = resolveThemeSettings(settings);
+  const modeBaseline =
+    resolved.themeMode === "light" ? LIGHT_APPEARANCE : DEFAULT_APPEARANCE;
+  return {
+    accent:
+      settings.accent === DEFAULT_APPEARANCE.accent
+        ? modeBaseline.accent
+        : settings.accent,
+    background: resolved.background,
+    foreground: resolved.foreground,
+    contrast:
+      settings.contrast === DEFAULT_APPEARANCE.contrast
+        ? modeBaseline.contrast
+        : settings.contrast,
+  };
+}
+
 export function applyAppearanceSettings(settings: AppearanceSettings): void {
   if (typeof document === "undefined") return;
   const resolved = resolveThemeSettings(settings);

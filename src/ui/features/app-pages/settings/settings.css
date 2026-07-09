@@ -565,33 +565,85 @@
     background: var(--lens-surface-inset);
   }
 
-  /* flex min-h-12 items-center gap-3 border-b border-border px-4 */
-  .lens-settings-preview-ui-bar {
+  /* Section captions shared by the chat / affordances / code previews. */
+  .lens-settings-preview-section-head {
+    border-bottom: 1px solid var(--lens-border-subtle);
+    padding-inline: var(--lens-space-4);
+    padding-top: var(--lens-space-2);
+    padding-bottom: var(--lens-space-2);
+    font-size: var(--lens-text-tiny);
+    color: var(--lens-text-muted);
+  }
+
+  /* Chat preview — one operator bubble + one agent reply, LIVE tokens only:
+     the pane shows exactly what the cascade resolved. */
+  .lens-settings-preview-chat {
     display: flex;
-    min-height: 48px;
+    flex-direction: column;
+    gap: var(--lens-space-2);
+    border-bottom: 1px solid var(--lens-border-subtle);
+    background: var(--lens-bg-primary);
+    padding: var(--lens-space-4);
+    font-family: var(--lens-font-chat);
+    font-size: var(--lens-font-chat-size);
+    color: var(--lens-text-primary);
+  }
+
+  .lens-settings-preview-bubble {
+    align-self: flex-end;
+    max-width: 78%;
+    width: fit-content;
+    border-radius: var(--lens-radius-lg);
+    background: var(--lens-surface-raised);
+    padding: var(--lens-space-2) var(--lens-space-3);
+  }
+
+  .lens-settings-preview-agent {
+    align-self: flex-start;
+    max-width: 88%;
+  }
+
+  .lens-settings-preview-link {
+    color: var(--lens-accent);
+    text-decoration: underline;
+  }
+
+  .lens-settings-preview-agent-meta {
+    display: block;
+    margin-top: var(--lens-space-1);
+    font-size: var(--lens-text-tiny);
+    color: var(--lens-text-muted);
+  }
+
+  /* Affordances preview — REAL primitives (Button/Input/Select) plus the
+     row-selected wash, so control chrome previews truthfully. */
+  .lens-settings-preview-affordances {
+    display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: var(--lens-space-3);
     border-bottom: 1px solid var(--lens-border-subtle);
-    padding-inline: var(--lens-space-4);
+    padding: var(--lens-space-3) var(--lens-space-4);
+    font-size: var(--lens-font-ui-size);
   }
 
-  /* size-2 rounded-full (accent dot) */
-  .lens-settings-preview-dot {
-    width: 8px;
-    height: 8px;
-    border-radius: var(--lens-radius-full);
+  .lens-settings-preview-input {
+    width: 120px; /* lens-style-allow: fixed preview-strip width */
   }
 
-  /* ml-auto shrink-0 rounded-md border border-border px-2 py-0.5 (preview button) */
-  .lens-settings-preview-button {
-    margin-left: auto;
-    flex-shrink: 0;
-    border-radius: calc(var(--lens-radius-md) - 2px);
-    border: 1px solid var(--lens-border-subtle);
-    padding-inline: var(--lens-space-2);
-    /* py-0.5 = 2px */
-    padding-top: 2px;
-    padding-bottom: 2px;
+  .lens-settings-preview-select {
+    width: auto;
+  }
+
+  .lens-settings-preview-row {
+    border-radius: var(--lens-radius-md);
+    padding: var(--lens-space-1) var(--lens-space-3);
+    font-size: var(--lens-text-sm);
+    color: var(--lens-text-primary);
+  }
+
+  .lens-settings-preview-row[data-active="true"] {
+    background: var(--lens-row-selected);
   }
 
   /* font-mono code preview wrapper (dynamic font set inline) */
@@ -628,16 +680,15 @@
     padding-bottom: var(--lens-space-3);
   }
 
-  /* danger pane: bg-red-950/35 */
+  /* danger pane tint — mode-aware: a wash of the semantic color over the
+     LIVE surface, instead of the old fixed dark oklch slabs that rendered
+     as murky blocks in light mode. */
   .lens-settings-preview-pane[data-danger="true"] {
-    /* lens-style-allow: bg-red-950/35 preview pane tint, no token */
-    background: color-mix(in srgb, oklch(25.8% 0.092 21.07) 35%, transparent);
+    background: color-mix(in srgb, var(--lens-danger) 12%, var(--lens-surface-inset));
   }
 
-  /* safe pane: bg-green-950/35 */
   .lens-settings-preview-pane[data-danger="false"] {
-    /* lens-style-allow: bg-green-950/35 preview pane tint, no token */
-    background: color-mix(in srgb, oklch(23.7% 0.066 142.495) 35%, transparent);
+    background: color-mix(in srgb, var(--lens-good) 10%, var(--lens-surface-inset));
   }
 
   /* absolute inset-y-0 left-0 w-1 (accent stripe — color set inline) */
@@ -657,25 +708,21 @@
     line-height: 1.5rem;
   }
 
-  /* line number danger color: text-red-400 */
+  /* Line numbers + code text ride the semantic/syntax tokens so both modes
+     stay readable — the fixed pastel oklch values were dark-only. */
   .lens-settings-preview-linenum[data-danger="true"] {
-    /* lens-style-allow: text-red-400 preview line number, no token */
-    color: oklch(70.4% 0.191 22.216);
+    color: var(--lens-danger);
   }
 
-  /* line number safe color: text-emerald-400 */
   .lens-settings-preview-linenum[data-danger="false"] {
-    /* lens-style-allow: text-emerald-400 preview line number, no token */
-    color: oklch(76.5% 0.177 163.223);
+    color: var(--lens-good);
   }
 
-  /* code content: truncate text-orange-300 */
   .lens-settings-preview-code-text {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    /* lens-style-allow: text-orange-300 preview code syntax, no token */
-    color: oklch(82.7% 0.15 70.67);
+    color: var(--lens-syntax-number);
   }
 
   /* ------------------------------------------------------------------ */

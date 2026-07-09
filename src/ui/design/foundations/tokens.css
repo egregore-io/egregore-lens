@@ -115,6 +115,12 @@
     --lens-accent: #2463eb;
     --lens-accent-hover: color-mix(in srgb, #2463eb 82%, #1a1916);
     --lens-accent-faint: color-mix(in srgb, #2463eb 13%, transparent);
+    /* Syntax colors are hue-matched to the dark set but darkened for
+       light-surface contrast — the dark values are pastel and unreadable
+       on paper. */
+    --lens-syntax-string: #0e639c;
+    --lens-syntax-number: #9a6700;
+    --lens-syntax-escape: #b3382c;
     --lens-scrollbar-thumb: rgb(140 140 140 / 0.62);
     --lens-scrollbar-thumb-border: rgb(220 220 218 / 0.7);
     --lens-scrollbar-thumb-hover: rgb(112 112 112 / 0.84);

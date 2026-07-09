@@ -13,6 +13,7 @@ import {
   DEFAULT_APPEARANCE,
   exportAppearanceSettings,
   normalizeAppearanceSettings,
+  resolvedColorKnobs,
   type AppearancePreset,
   type AppearanceSettings,
   type ThemeMode,
@@ -80,6 +81,9 @@ export function AppearancePage() {
   const { appearance, updateAppearance, replaceAppearance } = useSettings();
   const [copied, setCopied] = useState(false);
   const activePreset = useMemo(() => findPreset(appearance), [appearance]);
+  // Color rows display MODE-RESOLVED values (paper defaults in light) —
+  // edits still write the raw knob, which then counts as explicitly touched.
+  const colorKnobs = useMemo(() => resolvedColorKnobs(appearance), [appearance]);
 
   const setThemeMode = (themeMode: ThemeMode) => {
     // Mode is a pure SIGNAL on the theming spine: foundations tokens.css
@@ -193,18 +197,18 @@ export function AppearancePage() {
         >
             <ColorRow
               label="Accent"
-              value={appearance.accent}
+              value={colorKnobs.accent}
               testid="appearance-accent-hex"
               onChange={(accent) => updateAppearance({ accent })}
             />
             <ColorRow
               label="Background"
-              value={appearance.background}
+              value={colorKnobs.background}
               onChange={(background) => updateAppearance({ background })}
             />
             <ColorRow
               label="Foreground"
-              value={appearance.foreground}
+              value={colorKnobs.foreground}
               onChange={(foreground) => updateAppearance({ foreground })}
             />
             <FontFamilyRow
@@ -229,7 +233,7 @@ export function AppearancePage() {
             />
             <SliderRow
               label="Contrast"
-              value={appearance.contrast}
+              value={colorKnobs.contrast}
               min={0}
               max={100}
               onChange={(contrast) => updateAppearance({ contrast })}
@@ -324,34 +328,55 @@ function ThemeChooser({
   );
 }
 
+/**
+ * Three previews — chat, affordances, code — rendered from the LIVE tokens
+ * (var(--lens-…)), never from state-derived inline colors: what these panes
+ * show is exactly what the cascade resolved (theme → appearance deltas →
+ * snippets), which is the only honest preview on the theming spine.
+ */
 function ThemePreview({ appearance }: { appearance: AppearanceSettings }) {
   return (
     <div className="lens-settings-theme-preview">
-      <div
-        className="lens-settings-preview-ui-bar"
-        style={{
-          color: appearance.foreground,
-          fontFamily: appearance.uiFont,
-          fontSize: `${appearance.uiFontSize}px`,
-        }}
-      >
-        <span
-          className="lens-settings-preview-dot"
-          style={{ background: appearance.accent }}
-        />
-        <div className="u-min-w-0">
-          <div className="u-truncate">The quick brown fox jumps over the lazy dog.</div>
-          <div className="u-truncate" style={{ opacity: 0.6, fontSize: "0.82em" }}>
-            UI font preview · {appearance.uiFontSize}px
-          </div>
+      <div className="lens-settings-preview-section-head">
+        Chat preview · {appearance.chatFontSize}px
+      </div>
+      <div className="lens-settings-preview-chat">
+        <div className="lens-settings-preview-bubble">
+          Does the accent read well at this size?
         </div>
-        <span
-          className="lens-settings-preview-button"
-          style={{ fontSize: `${appearance.uiFontSize}px` }}
-        >
-          Button
+        <div className="lens-settings-preview-agent">
+          Yes — bubbles, links like{" "}
+          <span className="lens-settings-preview-link">this one</span>, and
+          muted metadata all come from the same palette.
+          <span className="lens-settings-preview-agent-meta">
+            agent · just now
+          </span>
+        </div>
+      </div>
+
+      <div className="lens-settings-preview-section-head">
+        Affordances · {appearance.uiFontSize}px
+      </div>
+      <div className="lens-settings-preview-affordances">
+        <Button variant="primary" size="sm">
+          Primary
+        </Button>
+        <Button variant="outline" size="sm">
+          Outline
+        </Button>
+        <Input
+          className="lens-settings-preview-input"
+          placeholder="Filter…"
+          readOnly
+        />
+        <Select className="lens-settings-preview-select" value="one" onChange={() => {}}>
+          <option value="one">Dropdown</option>
+        </Select>
+        <span className="lens-settings-preview-row" data-active="true">
+          Selected row
         </span>
       </div>
+
       <div
         className="lens-settings-preview-code"
         style={{

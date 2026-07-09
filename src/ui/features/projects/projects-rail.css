@@ -1635,17 +1635,21 @@
     border-left: 1px solid var(--lens-border-subtle);
   }
 
-  .lens-rail-flat-rows .lens-rail-cell-icon {
-    position: absolute;
-    left: -7px; /* lens-style-allow: wire-spec 2a metrics — overlays the rule */
-    width: auto;
-    z-index: 1;
-    background: var(--lens-bg-secondary);
-  }
-
-  .lens-rail-flat-rows [data-rail-active],
+  /* The wire has no reserved icon gutter: the row grid drops to
+     content + meta, and the pin cell overlays the rule area on hover. */
   .lens-rail-flat-rows .lens-rail-session-row {
     position: relative;
+    grid-template-columns: minmax(0, 1fr) 5.25rem;
+  }
+
+  .lens-rail-flat-rows .lens-rail-cell-icon {
+    position: absolute;
+    left: -8px; /* lens-style-allow: wire-spec 2a metrics — overlays the rule */
+    top: 50%;
+    transform: translateY(-50%);
+    z-index: 1;
+    background: var(--lens-bg-secondary);
+    border-radius: var(--lens-radius-full);
   }
 
   .lens-rail-flat-rows .lens-rail-session-open {

@@ -78,8 +78,13 @@
     border-color: transparent;
   }
 
+  /* Disabled must still READ as the white action (Earl) — a whole-button
+     fade turned it grey on black. Keep the fill solid; dim only the
+     arrow as the cue. */
   .lens-composer-send:disabled {
-    opacity: 0.4;
+    opacity: 1;
+    background: var(--lens-text-primary);
+    color: color-mix(in srgb, var(--lens-bg-primary) 55%, var(--lens-text-primary));
   }
 
   .lens-composer-slim-row {

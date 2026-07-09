@@ -78,3 +78,45 @@ describe("resolveAppearancePalette", () => {
     expect(p.bgHover).toBe("color-mix(in srgb, #000000 89%, #ffffff)");
   });
 });
+
+// eslint-disable-next-line import/first
+import { compileAppearanceCss } from "./appearance";
+
+describe("compileAppearanceCss — the lens-appearance delta compiler", () => {
+  it("emits NOTHING for default settings (foundations + theme own the look)", () => {
+    expect(compileAppearanceCss(DEFAULT_APPEARANCE)).toBe("");
+  });
+
+  it("emits exactly the accent trio when only the accent changes", () => {
+    const css = compileAppearanceCss({ ...DEFAULT_APPEARANCE, accent: "#d97706" });
+    expect(css).toContain("--lens-accent: #d97706;");
+    expect(css).toContain("--lens-accent-hover: color-mix(in srgb, #d97706 82%, #ffffff);");
+    expect(css).toContain("--lens-accent-faint: color-mix(in srgb, #d97706 13%, transparent);");
+    // No palette leakage: untouched surfaces fall through to foundations.
+    expect(css).not.toContain("--lens-bg-primary");
+    expect(css).not.toContain("--lens-font-ui");
+  });
+
+  it("emits the full derived palette once a palette knob is touched", () => {
+    const css = compileAppearanceCss({ ...DEFAULT_APPEARANCE, background: "#101010" });
+    expect(css).toContain("--lens-bg-primary: #101010;");
+    expect(css).toContain("--lens-surface-raised: color-mix(");
+    expect(css).toContain("--lens-border-focus: color-mix(");
+    // Accent untouched -> not emitted even though the palette is.
+    expect(css).not.toContain("--lens-accent:");
+  });
+
+  it("emits ui font size plus its derived text scale", () => {
+    const css = compileAppearanceCss({ ...DEFAULT_APPEARANCE, uiFontSize: 21 });
+    expect(css).toContain("--lens-font-ui-size: 21px;");
+    expect(css).toContain("--lens-text-xs: 18px;");
+    expect(css).toContain("--lens-text-xl: 28px;");
+    expect(css).not.toContain("--lens-font-chat-size");
+  });
+
+  it("light mode with untouched knobs emits nothing — the light foundations block renders", () => {
+    // themeMode is a MODE, not a delta: switching to light must not emit a
+    // dark-default palette over the light foundations.
+    expect(compileAppearanceCss({ ...DEFAULT_APPEARANCE, themeMode: "light" })).toBe("");
+  });
+});

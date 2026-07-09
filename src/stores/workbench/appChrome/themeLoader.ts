@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { useLensRuntime } from "@/runtime";
+import { injectCascadeLayerCss } from "@/lib/cascadeCss";
 import type { SnippetMeta, ThemeMeta } from "@/runtime/implementations/tauriDomains";
 
 // Obsidian-style theme/snippet loader. CSS from <config>/themes and
@@ -41,22 +42,7 @@ function writeSelection(selection: ThemeSelection) {
   }
 }
 
-function setInjectedCss(styleId: string, layer: string, css: string | null) {
-  if (typeof document === "undefined") return;
-  let node = document.getElementById(styleId) as HTMLStyleElement | null;
-  if (!css) {
-    node?.remove();
-    return;
-  }
-  if (!node) {
-    node = document.createElement("style");
-    node.id = styleId;
-    document.head.appendChild(node);
-  }
-  // Wrapping in the layer keeps theme CSS above shipped styles but below
-  // user snippets, with zero specificity games.
-  node.textContent = `@layer ${layer} {\n${css}\n}`;
-}
+const setInjectedCss = injectCascadeLayerCss;
 
 export function useThemeLoader() {
   const runtime = useLensRuntime();

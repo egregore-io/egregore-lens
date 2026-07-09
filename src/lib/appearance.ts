@@ -1,4 +1,5 @@
 import { uiDebug } from "./uiLog";
+import { injectCascadeLayerCss } from "./cascadeCss";
 
 export type ThemeMode = "light" | "dark" | "system";
 
@@ -75,8 +76,6 @@ type AppearanceTheme = {
 const STORAGE_KEY = "lens.appearance.v1";
 const BUNDLED_UI_FONT =
   '"Google Sans Flex", "Google Sans Text", "Google Sans", Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif';
-const GOOGLE_SANS_FLEX_CHAT_FONT =
-  '"Google Sans Flex", "Google Sans Text", "Google Sans", Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif';
 const PRE_PARALLAX_UI_FONT =
   'Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
 const LEGACY_SYSTEM_UI_FONT =
@@ -104,10 +103,14 @@ const DEFAULT_DARK_THEME: AppearanceTheme = {
     surfacePanelAlt: "#121212",
     surfaceControl: "#0a0a0a",
     surfaceControlHover: "#1c1c1c",
-    surfaceSubtle: "#121212",
+    // Ladder values (Earl 4c2ed49d) — kept in sync with foundations
+    // tokens.css, which is what actually renders at default settings.
+    // The drifted looks these used to carry live in their own variables
+    // now (--lens-row-selected / --lens-control-hover / --lens-panel-quiet).
+    surfaceSubtle: "#0a0a0a",
     surfaceMuted: "#1c1c1c",
-    surfaceSelected: "rgba(255, 255, 255, 0.06)",
-    surfaceHoverStrong: "#1c1c1c",
+    surfaceSelected: "#2c2c2c",
+    surfaceHoverStrong: "#2c2c2c",
     textPrimary: "#ffffff",
     textSecondary: "#eaeaea",
     textMuted: "#8f8f8f",
@@ -193,73 +196,132 @@ export function writeAppearanceSettings(settings: AppearanceSettings): void {
   }
 }
 
+const APPEARANCE_STYLE_ID = "lens-appearance-css";
+
+/**
+ * A knob is "touched" iff it differs from the STORAGE baseline
+ * (DEFAULT_APPEARANCE — normalizeAppearanceSettings falls back to it, so an
+ * untouched knob literally equals it). Untouched knobs are NOT emitted: they
+ * fall through the cascade to the foundations defaults (per mode), which a
+ * config-dir theme may override. This is the whole point of the spine —
+ * the simple themer only ever speaks for what the user explicitly set.
+ */
+function touched<K extends keyof AppearanceSettings>(
+  settings: AppearanceSettings,
+  knob: K,
+): boolean {
+  return settings[knob] !== DEFAULT_APPEARANCE[knob];
+}
+
+/**
+ * Compile the user's appearance DELTAS to CSS for the `lens-appearance`
+ * cascade layer. Returns "" when nothing is touched (default look = pure
+ * foundations + theme). Palette knobs (background/foreground/contrast) are
+ * a unit: touching any of them emits the full derived palette, because
+ * every surface/border/text channel is a function of the three.
+ */
+export function compileAppearanceCss(settings: AppearanceSettings): string {
+  const resolved = resolveThemeSettings(settings);
+  const isLight = resolved.themeMode === "light";
+  const vars: Array<[string, string]> = [];
+
+  const paletteTouched =
+    touched(settings, "background") ||
+    touched(settings, "foreground") ||
+    touched(settings, "contrast");
+  // Untouched contrast must derive against the MODE default (52 in light),
+  // exactly as resolveThemeSettings already maps untouched bg/fg.
+  const paletteInputs: AppearanceSettings = {
+    ...resolved,
+    contrast: touched(settings, "contrast")
+      ? settings.contrast
+      : isLight
+        ? LIGHT_APPEARANCE.contrast
+        : DEFAULT_APPEARANCE.contrast,
+  };
+
+  if (paletteTouched) {
+    const palette = resolveAppearancePalette(paletteInputs);
+    vars.push(
+      ["--lens-bg-primary", palette.bgPrimary],
+      ["--lens-bg-secondary", palette.bgSecondary],
+      ["--lens-bg-tertiary", palette.bgTertiary],
+      ["--lens-bg-hover", palette.bgHover],
+      ["--lens-bg-active", palette.bgActive],
+      ["--lens-surface-raised", palette.surfaceRaised],
+      ["--lens-surface-inset", palette.surfaceInset],
+      ["--lens-surface-panel", palette.surfacePanel],
+      ["--lens-surface-panel-alt", palette.surfacePanelAlt],
+      ["--lens-surface-control", palette.surfaceControl],
+      ["--lens-surface-control-hover", palette.surfaceControlHover],
+      ["--lens-surface-subtle", palette.surfaceSubtle],
+      ["--lens-surface-muted", palette.surfaceMuted],
+      ["--lens-surface-selected", palette.surfaceSelected],
+      ["--lens-surface-hover-strong", palette.surfaceHoverStrong],
+      ["--lens-text-primary", palette.textPrimary],
+      ["--lens-text-secondary", palette.textSecondary],
+      ["--lens-text-muted", palette.textMuted],
+      ["--lens-text-faint", palette.textFaint],
+      ["--lens-text-on-accent", palette.textPrimary],
+      ["--lens-border-subtle", palette.borderSubtle],
+      ["--lens-border-default", palette.borderDefault],
+      ["--lens-border-strong", palette.borderStrong],
+      ["--lens-border-focus", palette.borderFocus],
+    );
+  }
+
+  if (touched(settings, "accent")) {
+    vars.push(
+      ["--lens-accent", settings.accent],
+      ["--lens-accent-hover", mix(settings.accent, paletteInputs.foreground, 18)],
+      ["--lens-accent-faint", fade(settings.accent, 13)],
+    );
+  }
+
+  if (touched(settings, "uiFont")) vars.push(["--lens-font-ui", settings.uiFont]);
+  if (touched(settings, "codeFont")) vars.push(["--lens-font-code", settings.codeFont]);
+  if (touched(settings, "uiFontSize")) {
+    vars.push(
+      ["--lens-font-ui-size", `${settings.uiFontSize}px`],
+      ["--lens-text-xs", `${settings.uiFontSize - 3}px`],
+      ["--lens-text-sm", `${settings.uiFontSize - 2}px`],
+      ["--lens-text-base", `${settings.uiFontSize - 1}px`],
+      ["--lens-text-xl", `${settings.uiFontSize + 7}px`],
+    );
+  }
+  if (touched(settings, "chatFontSize")) {
+    vars.push(["--lens-font-chat-size", `${settings.chatFontSize}px`]);
+  }
+  if (touched(settings, "codeFontSize")) {
+    vars.push(["--lens-font-code-size", `${settings.codeFontSize}px`]);
+  }
+  if (touched(settings, "chatWidth")) {
+    vars.push(["--lens-chat-max-width", `${settings.chatWidth}rem`]);
+  }
+
+  if (vars.length === 0) return "";
+  return `:root {\n${vars.map(([name, value]) => `  ${name}: ${value};`).join("\n")}\n}`;
+}
+
 export function applyAppearanceSettings(settings: AppearanceSettings): void {
   if (typeof document === "undefined") return;
   const resolved = resolveThemeSettings(settings);
   const root = document.documentElement;
-  const palette = resolveAppearancePalette(resolved);
 
-  uiDebug(
-    "appearance",
-    `apply mode=${settings.themeMode} resolved=${resolved.themeMode} ` +
-      `bg=${resolved.background} fg=${resolved.foreground} ` +
-      `palette=${usesCuratedDarkPalette(resolved) ? "curated-dark" : "derived"}`,
-  );
-
+  // Mode + chrome flags stay dataset attributes — they are signals the
+  // foundations CSS keys off (`:root[data-theme="light"]`), not tokens.
   root.dataset.theme = resolved.themeMode;
   root.dataset.translucentSidebar = settings.translucentSidebar ? "true" : "false";
 
-  setVars({
-    "--lens-bg-primary": palette.bgPrimary,
-    "--lens-bg-secondary": palette.bgSecondary,
-    "--lens-bg-tertiary": palette.bgTertiary,
-    "--lens-bg-hover": palette.bgHover,
-    "--lens-bg-active": palette.bgActive,
-    "--lens-chrome-bg": palette.bgPrimary,
-    "--lens-surface-raised": palette.surfaceRaised,
-    "--lens-surface-inset": palette.surfaceInset,
-    "--lens-surface-panel": palette.surfacePanel,
-    "--lens-surface-panel-alt": palette.surfacePanelAlt,
-    "--lens-surface-control": palette.surfaceControl,
-    "--lens-surface-control-hover": palette.surfaceControlHover,
-    "--lens-surface-subtle": palette.surfaceSubtle,
-    "--lens-surface-muted": palette.surfaceMuted,
-    "--lens-surface-selected": palette.surfaceSelected,
-    "--lens-surface-hover-strong": palette.surfaceHoverStrong,
-    "--lens-text-primary": palette.textPrimary,
-    "--lens-text-secondary": palette.textSecondary,
-    "--lens-text-muted": palette.textMuted,
-    "--lens-text-faint": palette.textFaint,
-    "--lens-text-on-accent": palette.textPrimary,
-    "--lens-border-subtle": palette.borderSubtle,
-    "--lens-border-default": palette.borderDefault,
-    "--lens-border-strong": palette.borderStrong,
-    "--lens-border-focus": palette.borderFocus,
-    "--lens-accent": resolved.accent,
-    "--lens-accent-hover": mix(resolved.accent, resolved.foreground, 18),
-    "--lens-accent-faint": fade(resolved.accent, 13),
-    "--lens-font-ui": settings.uiFont,
-    "--lens-font-chat": GOOGLE_SANS_FLEX_CHAT_FONT,
-    "--lens-font-code": settings.codeFont,
-    "--lens-font-ui-size": `${settings.uiFontSize}px`,
-    "--lens-font-chat-size": `${settings.chatFontSize}px`,
-    "--lens-font-code-size": `${settings.codeFontSize}px`,
-    "--lens-text-micro": "10px",
-    "--lens-text-tiny": "12px",
-    "--lens-text-xs": `${settings.uiFontSize - 3}px`,
-    "--lens-text-sm": `${settings.uiFontSize - 2}px`,
-    "--lens-text-base": `${settings.uiFontSize - 1}px`,
-    "--lens-text-xl": `${settings.uiFontSize + 7}px`,
-    "--lens-chat-max-width": `${settings.chatWidth}rem`,
-    "--app-ui-font": "var(--lens-font-ui)",
-    "--app-code-font": "var(--lens-font-code)",
-    "--app-ui-font-size": "var(--lens-font-ui-size)",
-    "--app-code-font-size": "var(--lens-font-code-size)",
-    "--font-sans": "var(--lens-font-ui)",
-    "--font-mono": "var(--lens-font-code)",
-    "--default-font-family": "var(--lens-font-ui)",
-    "--default-mono-font-family": "var(--lens-font-code)",
-  });
+  const css = compileAppearanceCss(settings);
+  uiDebug(
+    "appearance",
+    `apply mode=${settings.themeMode} resolved=${resolved.themeMode} ` +
+      `deltas=${css ? css.split("\n").length - 2 : 0}`,
+  );
+  // The ONLY writer for appearance styling; inline setProperty theming is
+  // banned (it beats every cascade layer and silently defeats themes).
+  injectCascadeLayerCss(APPEARANCE_STYLE_ID, "lens-appearance", css || null);
 
   if (typeof window !== "undefined") {
     window.dispatchEvent(
@@ -411,13 +473,6 @@ export function usesCuratedDarkPalette(settings: AppearanceSettings): boolean {
     settings.foreground === DEFAULT_DARK_THEME.foreground &&
     settings.contrast === DEFAULT_DARK_THEME.contrast
   );
-}
-
-function setVars(vars: Record<string, string>): void {
-  const style = document.documentElement.style;
-  for (const [key, value] of Object.entries(vars)) {
-    style.setProperty(key, value);
-  }
 }
 
 function mix(base: string, foreground: string, amount: number): string {

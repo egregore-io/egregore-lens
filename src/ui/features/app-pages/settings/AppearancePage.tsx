@@ -928,10 +928,11 @@ function ThemesCard({
             type="button"
             variant="ghost"
             size="sm"
+            className="lens-settings-identity-more"
             data-testid="identity-picker"
             onClick={() => setPickerOpen(true)}
           >
-            More presets…
+            More
           </Button>
         </div>
       }

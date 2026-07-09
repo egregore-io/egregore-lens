@@ -1270,6 +1270,12 @@
     min-width: 0;
   }
 
+  /* Stack fills the full row height (same size as Typography — Earl);
+     the three cards share the extra space evenly. */
+  .lens-settings-bento-stack > .lens-settings-card {
+    flex: 1 1 auto;
+  }
+
   /* Page toolbar above the bento (Reset lives top-right, outside the
      cards — Earl). */
   .lens-settings-page-toolbar {
@@ -1582,6 +1588,15 @@
   .lens-settings-type-code-name {
     font: 500 10.5px/1 var(--lens-font-code); /* lens-style-allow: settings-final metrics */
     color: var(--lens-text-muted);
+  }
+
+  /* "More" opens the preset modal — accent ink (Earl). */
+  .lens-settings-identity-more {
+    color: var(--lens-accent);
+  }
+
+  .lens-settings-identity-more:hover {
+    color: var(--lens-accent-hover);
   }
 
   .lens-settings-identity-active {

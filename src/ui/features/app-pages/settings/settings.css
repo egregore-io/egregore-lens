@@ -14,8 +14,8 @@
   /* Page scaffold                                                        */
   /* ------------------------------------------------------------------ */
 
-  /* Page-level <header>: mb-10 → 40px margin-bottom (not a spacing token
-     multiple; 10 × 4px = 40px = calc(var(--lens-space-2) * 5)). */
+  /* Page-level <header>: mb-10 → 2.5rem margin-bottom (not a spacing token
+     multiple; 10 × 0.25rem = 2.5rem = calc(var(--lens-space-2) * 5)). */
   .lens-settings-page-header {
     margin-bottom: calc(var(--lens-space-2) * 5);
   }
@@ -130,7 +130,7 @@
   /* grid grid-cols-[minmax(0,1fr)_auto] items-center gap-4 px-4 py-3 */
   .lens-settings-row {
     display: grid;
-    min-height: 52px;
+    min-height: 3.25rem;
     grid-template-columns: minmax(0, 1fr) auto;
     align-items: center;
     gap: var(--lens-space-4);
@@ -162,8 +162,8 @@
   .lens-settings-select-wrapper {
     position: relative;
     display: flex;
-    height: 36px;
-    width: 288px; /* lens-style-allow: w-72 legacy fixed width */
+    height: 2.25rem;
+    width: 18rem; /* lens-style-allow: w-72 legacy fixed width */
     max-width: 100%;
     align-items: center;
   }
@@ -172,8 +172,8 @@
   .lens-settings-preset-select-wrapper {
     position: relative;
     display: flex;
-    height: 36px;
-    min-width: 224px; /* lens-style-allow: min-w-56 legacy fixed width */
+    height: 2.25rem;
+    min-width: 14rem; /* lens-style-allow: min-w-56 legacy fixed width */
     align-items: center;
   }
 
@@ -181,7 +181,7 @@
   .lens-settings-profile-select-wrapper {
     position: relative;
     display: flex;
-    height: 36px;
+    height: 2.25rem;
     width: 100%;
     min-width: 0;
     align-items: center;
@@ -191,14 +191,14 @@
   .lens-settings-select-wrapper-short {
     position: relative;
     display: flex;
-    height: 36px;
-    width: 128px; /* lens-style-allow: w-32 legacy fixed width */
+    height: 2.25rem;
+    width: 8rem; /* lens-style-allow: w-32 legacy fixed width */
     align-items: center;
   }
 
   /* select sizing helpers: h-9 w-full */
   .lens-settings-select {
-    height: 36px;
+    height: 2.25rem;
     width: 100%;
     background: var(--lens-bg-hover);
     font-size: var(--lens-text-sm);
@@ -211,7 +211,7 @@
 
   /* px-10 variant for selects with an icon label on the left */
   .lens-settings-select-padded {
-    height: 36px;
+    height: 2.25rem;
     width: 100%;
     background: var(--lens-bg-hover);
     padding-inline: calc(var(--lens-space-1) * 10);
@@ -221,7 +221,7 @@
 
   /* px-3 variant for short selects in FontFamilyRow */
   .lens-settings-select-px3 {
-    height: 36px;
+    height: 2.25rem;
     width: 100%;
     background: var(--lens-bg-hover);
     padding-inline: var(--lens-space-3);
@@ -244,7 +244,7 @@
   .lens-settings-select-caret-close {
     pointer-events: none;
     position: absolute;
-    /* right-2.5 = 10px = calc(var(--lens-space-1) * 2.5) */
+    /* right-2.5 = 0.625rem = calc(var(--lens-space-1) * 2.5) */
     right: calc(var(--lens-space-1) * 2.5);
     width: var(--lens-space-4);
     height: var(--lens-space-4);
@@ -263,20 +263,20 @@
     color: var(--lens-accent);
   }
 
-  /* ProfilePresetSelect "Ag" badge: absolute left-3 size-5 rounded-md bg-background text-[10px] font-semibold */
+  /* ProfilePresetSelect "Ag" badge: absolute left-3 size-5 rounded-md bg-background text-[0.625rem] font-semibold */
   .lens-settings-profile-badge {
     pointer-events: none;
     position: absolute;
     left: var(--lens-space-3);
     display: flex;
-    width: 20px; /* size-5 */
-    height: 20px;
+    width: 1.25rem; /* size-5 */
+    height: 1.25rem;
     align-items: center;
     justify-content: center;
     border-radius: calc(var(--lens-radius-md) - 2px);
     background: var(--lens-bg-primary);
-    /* lens-style-allow: text-[10px] literal kept; --lens-text-tiny resolves to 14px */
-    font-size: 10px;
+    /* lens-style-allow: text-[0.625rem] literal kept; --lens-text-tiny resolves to 0.875rem */
+    font-size: 0.625rem;
     font-weight: 600;
     color: var(--lens-accent);
   }
@@ -287,8 +287,8 @@
 
   /* h-9 w-72 rounded-lg text-sm */
   .lens-settings-input-wide {
-    height: 36px;
-    width: 288px; /* lens-style-allow: w-72 legacy fixed width */
+    height: 2.25rem;
+    width: 18rem; /* lens-style-allow: w-72 legacy fixed width */
     border-radius: var(--lens-radius-md);
     font-size: var(--lens-text-sm);
     line-height: 1.45;
@@ -296,8 +296,8 @@
 
   /* h-8 w-20 rounded-lg text-center (FontSizeRow number input) */
   .lens-settings-input-font-size {
-    height: 32px;
-    width: 80px; /* lens-style-allow: w-20 legacy fixed width */
+    height: 2rem;
+    width: 5rem; /* lens-style-allow: w-20 legacy fixed width */
     border-radius: var(--lens-radius-md);
     text-align: center;
   }
@@ -309,8 +309,8 @@
   /* relative h-6 w-10 rounded-full transition-colors disabled:cursor-default disabled:opacity-50 */
   .lens-settings-toggle {
     position: relative;
-    height: 24px;
-    width: 40px; /* lens-style-allow: w-10 legacy fixed width */
+    height: 1.5rem;
+    width: 2.5rem; /* lens-style-allow: w-10 legacy fixed width */
     border-radius: var(--lens-radius-full);
     background: var(--lens-bg-hover);
     transition: background-color var(--lens-duration-fast) var(--lens-easing-standard);
@@ -327,22 +327,22 @@
   }
 
   /* absolute left-0 top-1 size-4 rounded-full bg-white transition-transform */
-  /* Thumb fills the track: 20px dot with a 2px inset — the old 16px dot
-     floated in a 4px moat and read undersized (Earl). */
+  /* Thumb fills the track: 1.25rem dot with a 2px inset — the old 1rem dot
+     floated in a 0.25rem moat and read undersized (Earl). */
   .lens-settings-toggle-thumb {
     position: absolute;
     left: 0;
-    top: 2px; /* lens-style-allow: settings-final metrics */
-    width: 20px; /* lens-style-allow: settings-final metrics */
-    height: 20px; /* lens-style-allow: settings-final metrics */
+    top: 0.125rem;
+    width: 1.25rem; /* lens-style-allow: settings-final metrics */
+    height: 1.25rem; /* lens-style-allow: settings-final metrics */
     border-radius: var(--lens-radius-full);
     background: white;
     transition: transform var(--lens-duration-fast) var(--lens-easing-standard);
-    transform: translateX(2px);
+    transform: translateX(0.125rem);
   }
 
   .lens-settings-toggle[aria-checked="true"] .lens-settings-toggle-thumb {
-    transform: translateX(18px); /* lens-style-allow: settings-final metrics */
+    transform: translateX(1.125rem); /* lens-style-allow: settings-final metrics */
   }
 
   /* ------------------------------------------------------------------ */
@@ -355,10 +355,10 @@
      disabled:hover:text-muted-foreground */
   .lens-settings-icon-action {
     display: flex;
-    height: 32px;
+    height: 2rem;
     flex-shrink: 0;
     align-items: center;
-    /* gap-1.5 = 6px = calc(var(--lens-space-1) * 1.5) */
+    /* gap-1.5 = 0.375rem = calc(var(--lens-space-1) * 1.5) */
     gap: calc(var(--lens-space-1) * 1.5);
     white-space: nowrap;
     border-radius: calc(var(--lens-radius-md) - 2px);
@@ -387,10 +387,10 @@
     color: var(--lens-text-muted);
   }
 
-  /* size-3.5 glyph inside IconAction (14px) */
+  /* size-3.5 glyph inside IconAction (0.875rem) */
   .lens-settings-icon-action-glyph {
-    width: 14px;
-    height: 14px;
+    width: 0.875rem;
+    height: 0.875rem;
   }
 
   /* ------------------------------------------------------------------ */
@@ -400,21 +400,21 @@
   /* flex w-52 items-center gap-3 */
   .lens-settings-slider-row {
     display: flex;
-    width: 208px; /* lens-style-allow: w-52 legacy fixed width */
+    width: 13rem; /* lens-style-allow: w-52 legacy fixed width */
     align-items: center;
     gap: var(--lens-space-3);
   }
 
   /* h-2 flex-1 accent-[var(--lens-accent)] */
   .lens-settings-slider {
-    height: 8px;
+    height: 0.5rem;
     flex: 1 1 0%;
     accent-color: var(--lens-accent);
   }
 
   /* w-14 text-right text-sm tabular-nums text-muted-foreground */
   .lens-settings-slider-value {
-    width: 56px; /* lens-style-allow: w-14 legacy fixed width */
+    width: 3.5rem; /* lens-style-allow: w-14 legacy fixed width */
     text-align: right;
     font-size: var(--lens-text-sm);
     line-height: 1.45;
@@ -448,8 +448,8 @@
     display: flex;
     align-items: center;
     gap: var(--lens-space-2);
-    height: 30px; /* lens-style-allow: settings-final metrics */
-    padding: 0 10px 0 8px; /* lens-style-allow: settings-final metrics */
+    height: 1.875rem; /* lens-style-allow: settings-final metrics */
+    padding: 0 0.625rem 0 0.5rem; /* lens-style-allow: settings-final metrics */
     background: var(--lens-surface-inset);
     border: 1px solid var(--lens-border-subtle);
     border-radius: var(--lens-radius-md);
@@ -457,9 +457,9 @@
 
   .lens-settings-color-chip-swatch {
     position: relative;
-    width: 15px; /* lens-style-allow: settings-final metrics */
-    height: 15px; /* lens-style-allow: settings-final metrics */
-    border-radius: 4px; /* lens-style-allow: settings-final metrics */
+    width: 0.9375rem; /* lens-style-allow: settings-final metrics */
+    height: 0.9375rem; /* lens-style-allow: settings-final metrics */
+    border-radius: 0.25rem; /* lens-style-allow: settings-final metrics */
     box-shadow: inset 0 0 0 1px var(--lens-border-strong);
     flex: none;
     cursor: pointer;
@@ -477,12 +477,12 @@
   }
 
   .lens-settings-color-chip-hex {
-    width: 72px; /* lens-style-allow: settings-final metrics */
+    width: 4.5rem; /* lens-style-allow: settings-final metrics */
     height: auto;
     border: 0;
     background: transparent;
     padding: 0;
-    font: 600 11.5px/1 var(--lens-font-code); /* lens-style-allow: settings-final metrics */
+    font: 600 0.71875rem/1 var(--lens-font-code); /* lens-style-allow: settings-final metrics */
     color: var(--lens-text-primary);
     box-shadow: none;
   }
@@ -515,7 +515,7 @@
     /* On very wide windows the bento caps at ~2/3 of the screen and
        centers (Earl); smaller windows keep the full width. */
     width: 100%;
-    max-width: 1720px; /* lens-style-allow: 2/3 of the reference 2560 screen */
+    max-width: 107.5rem; /* lens-style-allow: 2/3 of the reference 2560 screen */
     margin-inline: auto;
   }
 
@@ -531,7 +531,7 @@
     display: inline-flex;
     align-items: center;
     gap: 2px;
-    padding: 3px;
+    padding: 0.1875rem;
     background: var(--lens-surface-inset);
     border: 1px solid var(--lens-border-subtle);
     border-radius: var(--lens-radius-md);
@@ -539,10 +539,10 @@
 
   .lens-settings-theme-button {
     display: flex;
-    height: 28px;
+    height: 1.75rem;
     align-items: center;
     gap: calc(var(--lens-space-1) * 1.5);
-    border-radius: 5px;
+    border-radius: 0.3125rem;
     padding-inline: var(--lens-space-3);
     font-size: var(--lens-text-xs);
     font-weight: 600;
@@ -614,7 +614,7 @@
   }
 
   .lens-settings-preview-input {
-    width: 120px; /* lens-style-allow: fixed preview-strip width */
+    width: 7.5rem; /* lens-style-allow: fixed preview-strip width */
   }
 
   .lens-settings-preview-select {
@@ -655,10 +655,10 @@
     color: var(--lens-text-muted);
   }
 
-  /* grid min-h-[114px] grid-cols-2 */
+  /* grid min-h-[7.125rem] grid-cols-2 */
   .lens-settings-preview-grid {
     display: grid;
-    min-height: 114px; /* lens-style-allow: min-h-[114px] fixed design height */
+    min-height: 7.125rem; /* lens-style-allow: min-h-[7.125rem] fixed design height */
     grid-template-columns: 1fr 1fr;
   }
 
@@ -688,7 +688,7 @@
     top: 0;
     bottom: 0;
     left: 0;
-    width: 4px;
+    width: 0.25rem;
   }
 
   /* grid grid-cols-[2rem_1fr] gap-3 leading-6 */
@@ -735,11 +735,11 @@
     border-top: none;
   }
 
-  /* Session row: grid min-h-[68px] cursor-pointer grid-cols-[minmax(0,1fr)_auto]
+  /* Session row: grid min-h-[4.25rem] cursor-pointer grid-cols-[minmax(0,1fr)_auto]
      items-center gap-4 px-4 py-3 text-left outline-none transition-colors */
   .lens-settings-archived-row {
     display: grid;
-    min-height: 68px; /* lens-style-allow: min-h-[68px] fixed design height */
+    min-height: 4.25rem; /* lens-style-allow: min-h-[4.25rem] fixed design height */
     cursor: pointer;
     grid-template-columns: minmax(0, 1fr) auto;
     align-items: center;
@@ -825,7 +825,7 @@
   /* flex min-h-10 items-center justify-between gap-4 border-b px-3 py-2 text-xs text-muted-foreground */
   .lens-settings-transcript-head {
     display: flex;
-    min-height: 40px;
+    min-height: 2.5rem;
     align-items: center;
     justify-content: space-between;
     gap: var(--lens-space-4);
@@ -836,11 +836,11 @@
     color: var(--lens-text-muted);
   }
 
-  /* flex h-[min(430px,48vh)] min-h-[260px] flex-col */
+  /* flex h-[min(26.875rem,48vh)] min-h-[16.25rem] flex-col */
   .lens-settings-transcript-chat {
     display: flex;
-    height: min(430px, 48vh); /* lens-style-allow: min() clamp design height */
-    min-height: 260px; /* lens-style-allow: fixed design min-height */
+    height: min(26.875rem, 48vh); /* lens-style-allow: min() clamp design height */
+    min-height: 16.25rem; /* lens-style-allow: fixed design min-height */
     flex-direction: column;
   }
 
@@ -865,7 +865,7 @@
   .lens-settings-status-toast {
     position: fixed;
     right: var(--lens-space-6);
-    top: 56px; /* top-14: 14 × 4px = 56px */
+    top: 3.5rem; /* top-14: 14 × 0.25rem = 3.5rem */
     z-index: 100;
     border-radius: calc(var(--lens-radius-md) - 2px);
     border: 1px solid var(--lens-border-subtle);
@@ -876,14 +876,14 @@
     color: var(--lens-text-secondary);
     /* lens-style-allow: shadow-2xl committed design elevation for toast */
     box-shadow:
-      0 25px 50px -12px rgba(0, 0, 0, 0.25),
+      0 1.5625rem 3.125rem -0.75rem rgba(0, 0, 0, 0.25),
       inset 0 1px 0 color-mix(in srgb, var(--lens-text-primary) 3.5%, transparent);
   }
 
   /* loading skeleton: flex min-h-24 items-center gap-2 rounded-lg border bg-card px-4 py-4 text-sm text-muted-foreground */
   .lens-settings-loading-card {
     display: flex;
-    min-height: 96px; /* min-h-24: 24 × 4px = 96px */
+    min-height: 6rem; /* min-h-24: 24 × 0.25rem = 6rem */
     align-items: center;
     gap: var(--lens-space-2);
     border-radius: var(--lens-radius-md);
@@ -898,7 +898,7 @@
   /* Instructions section textarea: min-h-72 w-full resize-y border-0 bg-transparent
      px-4 py-4 font-mono text-sm leading-6 outline-none read-only:cursor-default read-only:opacity-75 */
   .lens-settings-instructions-textarea {
-    min-height: 288px; /* min-h-72: 72 × 4px = 288px */
+    min-height: 18rem; /* min-h-72: 72 × 0.25rem = 18rem */
     width: 100%;
     resize: vertical;
     border: 0;
@@ -919,7 +919,7 @@
   /* ProfileBasicsSection — profile header grid                          */
   /* ------------------------------------------------------------------ */
 
-  /* grid gap-3 border-b px-4 py-3 lg:grid-cols-[minmax(0,1fr)_minmax(220px,260px)] lg:items-center */
+  /* grid gap-3 border-b px-4 py-3 lg:grid-cols-[minmax(0,1fr)_minmax(13.75rem,16.25rem)] lg:items-center */
   .lens-profile-basics-head {
     display: grid;
     gap: var(--lens-space-3);
@@ -927,9 +927,9 @@
     padding: var(--lens-space-3) var(--lens-space-4);
   }
 
-  @media (min-width: 1024px) {
+  @media (min-width: 64rem) {
     .lens-profile-basics-head {
-      grid-template-columns: minmax(0, 1fr) minmax(220px, 260px);
+      grid-template-columns: minmax(0, 1fr) minmax(13.75rem, 16.25rem);
       align-items: center;
     }
   }
@@ -948,16 +948,16 @@
   /* UsedByAgentsSection                                                  */
   /* ------------------------------------------------------------------ */
 
-  /* grid gap-3 px-4 py-3 lg:grid-cols-[minmax(0,1fr)_minmax(220px,320px)] lg:items-start */
+  /* grid gap-3 px-4 py-3 lg:grid-cols-[minmax(0,1fr)_minmax(13.75rem,20rem)] lg:items-start */
   .lens-profile-agents-grid {
     display: grid;
     gap: var(--lens-space-3);
     padding: var(--lens-space-3) var(--lens-space-4);
   }
 
-  @media (min-width: 1024px) {
+  @media (min-width: 64rem) {
     .lens-profile-agents-grid {
-      grid-template-columns: minmax(0, 1fr) minmax(220px, 320px);
+      grid-template-columns: minmax(0, 1fr) minmax(13.75rem, 20rem);
       align-items: start;
     }
   }
@@ -1048,8 +1048,8 @@
   /* flex size-11 shrink-0 items-center justify-center rounded-lg bg-secondary text-foreground */
   .lens-profile-overseer-icon {
     display: flex;
-    width: 44px; /* size-11: 11 × 4px = 44px */
-    height: 44px;
+    width: 2.75rem; /* size-11: 11 × 0.25rem = 2.75rem */
+    height: 2.75rem;
     flex-shrink: 0;
     align-items: center;
     justify-content: center;
@@ -1073,18 +1073,18 @@
   }
 
   /* overseer enabled/disabled badge:
-     rounded-full px-1.5 py-0.5 text-[10px]
+     rounded-full px-1.5 py-0.5 text-[0.625rem]
      enabled: bg-[var(--lens-accent)]/15 text-[var(--lens-accent)]
      disabled: bg-secondary text-muted-foreground */
   .lens-profile-overseer-badge {
     border-radius: var(--lens-radius-full);
-    /* px-1.5 = 6px = calc(var(--lens-space-1) * 1.5) */
+    /* px-1.5 = 0.375rem = calc(var(--lens-space-1) * 1.5) */
     padding-inline: calc(var(--lens-space-1) * 1.5);
     /* py-0.5 = 2px */
     padding-top: 2px;
     padding-bottom: 2px;
-    /* lens-style-allow: text-[10px] literal kept; --lens-text-tiny resolves to 14px */
-    font-size: 10px;
+    /* lens-style-allow: text-[0.625rem] literal kept; --lens-text-tiny resolves to 0.875rem */
+    font-size: 0.625rem;
     line-height: 1.35;
   }
 
@@ -1126,10 +1126,10 @@
     padding-bottom: var(--lens-space-8);
   }
 
-  /* w-full max-w-[420px] border bg-card p-4 */
+  /* w-full max-w-[26.25rem] border bg-card p-4 */
   .lens-settings-modal-panel {
     width: 100%;
-    max-width: 420px; /* lens-style-allow: max-w-[420px] fixed dialog width */
+    max-width: 26.25rem; /* lens-style-allow: max-w-[26.25rem] fixed dialog width */
     border: 1px solid var(--lens-border-subtle);
     background: var(--lens-bg-secondary);
     padding: var(--lens-space-4);
@@ -1179,8 +1179,8 @@
 
   /* size-3.5 animate-spin spinner glyph */
   .lens-settings-spin-md {
-    width: 14px;
-    height: 14px;
+    width: 0.875rem;
+    height: 0.875rem;
     animation: lens-spinner-rotate 1s linear infinite;
   }
 
@@ -1199,8 +1199,8 @@
 
   /* size-3.5 icon */
   .lens-settings-glyph-md {
-    width: 14px;
-    height: 14px;
+    width: 0.875rem;
+    height: 0.875rem;
   }
 
   /* size-4 icon */
@@ -1221,7 +1221,7 @@
   /* empty / loading state rows inside section */
   .lens-settings-state-row {
     display: flex;
-    min-height: 96px; /* min-h-24 */
+    min-height: 6rem; /* min-h-24 */
     align-items: center;
     gap: var(--lens-space-2);
     padding: var(--lens-space-4);
@@ -1248,17 +1248,17 @@
   .lens-settings-appearance-grid {
     display: grid;
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-    gap: 14px; /* lens-style-allow: settings-final metrics */
+    gap: 0.875rem; /* lens-style-allow: settings-final metrics */
   }
 
   .lens-settings-card {
     display: flex;
     flex-direction: column;
-    gap: 13px; /* lens-style-allow: settings-final metrics */
-    padding: 17px; /* lens-style-allow: settings-final metrics */
+    gap: 0.8125rem; /* lens-style-allow: settings-final metrics */
+    padding: 1.0625rem; /* lens-style-allow: settings-final metrics */
     background: var(--lens-bg-tertiary);
     border: 1px solid var(--lens-border-subtle);
-    border-radius: 12px; /* lens-style-allow: settings-final metrics */
+    border-radius: 0.75rem; /* lens-style-allow: settings-final metrics */
     min-width: 0;
   }
 
@@ -1271,7 +1271,7 @@
   .lens-settings-bento-stack {
     display: flex;
     flex-direction: column;
-    gap: 14px; /* lens-style-allow: settings-final metrics */
+    gap: 0.875rem; /* lens-style-allow: settings-final metrics */
     min-width: 0;
   }
 
@@ -1297,7 +1297,7 @@
   }
 
   .lens-settings-colors-inline > .lens-settings-row {
-    min-height: 36px; /* lens-style-allow: settings-final metrics */
+    min-height: 2.25rem; /* lens-style-allow: settings-final metrics */
     padding: 0;
   }
 
@@ -1319,14 +1319,14 @@
   }
 
   .lens-settings-card-label {
-    font: 600 10.5px/1 var(--lens-font-code); /* lens-style-allow: settings-final metrics */
+    font: 600 0.65625rem/1 var(--lens-font-code); /* lens-style-allow: settings-final metrics */
     letter-spacing: 0.13em;
     text-transform: uppercase;
     color: var(--lens-text-muted);
   }
 
   .lens-settings-card-note {
-    font: 500 10.5px/1 var(--lens-font-code); /* lens-style-allow: settings-final metrics */
+    font: 500 0.65625rem/1 var(--lens-font-code); /* lens-style-allow: settings-final metrics */
     color: var(--lens-text-muted);
   }
 
@@ -1349,7 +1349,7 @@
   }
 
   .lens-settings-card-rows .lens-settings-row {
-    min-height: 46px; /* lens-style-allow: settings-final metrics */
+    min-height: 2.875rem; /* lens-style-allow: settings-final metrics */
     padding-inline: 0;
   }
 
@@ -1359,7 +1359,7 @@
   }
 
   .lens-settings-card-rows .lens-settings-input-wide {
-    width: 150px; /* lens-style-allow: settings-final metrics */
+    width: 9.375rem; /* lens-style-allow: settings-final metrics */
   }
 
   /* Preview hero tab switcher */
@@ -1374,9 +1374,9 @@
 
   .lens-settings-pvtab {
     border: none;
-    border-radius: 6px; /* lens-style-allow: settings-final metrics */
-    padding: 7px 13px; /* lens-style-allow: settings-final metrics */
-    font: 600 11.5px/1 var(--lens-font-ui); /* lens-style-allow: settings-final metrics */
+    border-radius: 0.375rem; /* lens-style-allow: settings-final metrics */
+    padding: 0.4375rem 0.8125rem; /* lens-style-allow: settings-final metrics */
+    font: 600 0.71875rem/1 var(--lens-font-ui); /* lens-style-allow: settings-final metrics */
     cursor: pointer;
     background: transparent;
     color: var(--lens-text-muted);
@@ -1395,13 +1395,13 @@
   .lens-settings-pv-components {
     display: grid;
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-    gap: 18px; /* lens-style-allow: settings-final metrics */
+    gap: 1.125rem; /* lens-style-allow: settings-final metrics */
   }
 
   .lens-settings-pv-col {
     display: flex;
     flex-direction: column;
-    gap: 13px; /* lens-style-allow: settings-final metrics */
+    gap: 0.8125rem; /* lens-style-allow: settings-final metrics */
     min-width: 0;
   }
 
@@ -1409,20 +1409,20 @@
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 9px; /* lens-style-allow: settings-final metrics */
+    gap: 0.5625rem; /* lens-style-allow: settings-final metrics */
   }
 
   .lens-settings-pv-model-chip {
     display: inline-flex;
     align-items: center;
-    gap: 7px; /* lens-style-allow: settings-final metrics */
-    height: 32px; /* lens-style-allow: settings-final metrics */
-    padding: 0 11px; /* lens-style-allow: settings-final metrics */
+    gap: 0.4375rem; /* lens-style-allow: settings-final metrics */
+    height: 2rem; /* lens-style-allow: settings-final metrics */
+    padding: 0 0.6875rem; /* lens-style-allow: settings-final metrics */
     border-radius: var(--lens-radius-md);
     background: var(--lens-surface-raised);
     border: 1px solid var(--lens-border-strong);
     color: var(--lens-text-secondary);
-    font: 500 12px/1 var(--lens-font-code); /* lens-style-allow: settings-final metrics */
+    font: 500 0.75rem/1 var(--lens-font-code); /* lens-style-allow: settings-final metrics */
   }
 
   .lens-settings-pv-model-chip > span {
@@ -1430,20 +1430,20 @@
   }
 
   .lens-settings-pv-status {
-    gap: 12px; /* lens-style-allow: settings-final metrics */
+    gap: 0.75rem; /* lens-style-allow: settings-final metrics */
   }
 
   .lens-settings-pv-state {
     display: inline-flex;
     align-items: center;
-    gap: 6px; /* lens-style-allow: settings-final metrics */
-    font: 500 11.5px/1 var(--lens-font-code); /* lens-style-allow: settings-final metrics */
+    gap: 0.375rem; /* lens-style-allow: settings-final metrics */
+    font: 500 0.71875rem/1 var(--lens-font-code); /* lens-style-allow: settings-final metrics */
     color: var(--lens-text-secondary);
   }
 
   .lens-settings-pv-dot {
-    width: 7px; /* lens-style-allow: settings-final metrics */
-    height: 7px; /* lens-style-allow: settings-final metrics */
+    width: 0.4375rem; /* lens-style-allow: settings-final metrics */
+    height: 0.4375rem; /* lens-style-allow: settings-final metrics */
     border-radius: var(--lens-radius-full);
     flex: none;
   }
@@ -1454,7 +1454,7 @@
 
   /* Running = static glow (Earl: glow yes, animation no) */
   .lens-settings-pv-dot[data-tone="good"][data-glow="true"] {
-    box-shadow: 0 0 8px var(--lens-good);
+    box-shadow: 0 0 0.5rem var(--lens-good);
   }
 
   .lens-settings-pv-dot[data-tone="warning"] {
@@ -1469,14 +1469,14 @@
     display: flex;
     align-items: center;
     gap: var(--lens-space-2);
-    font: 500 10.5px/1 var(--lens-font-code); /* lens-style-allow: settings-final metrics */
+    font: 500 0.65625rem/1 var(--lens-font-code); /* lens-style-allow: settings-final metrics */
     color: var(--lens-text-muted);
   }
 
   .lens-settings-pv-meter {
     flex: 1;
-    max-width: 170px; /* lens-style-allow: settings-final metrics */
-    height: 5px; /* lens-style-allow: settings-final metrics */
+    max-width: 10.625rem; /* lens-style-allow: settings-final metrics */
+    height: 0.3125rem; /* lens-style-allow: settings-final metrics */
     border-radius: var(--lens-radius-full);
     background: var(--lens-bg-hover);
     overflow: hidden;
@@ -1489,7 +1489,7 @@
   }
 
   .lens-settings-pv-mini-label {
-    font: 600 9.5px/1 var(--lens-font-code); /* lens-style-allow: settings-final metrics */
+    font: 600 0.59375rem/1 var(--lens-font-code); /* lens-style-allow: settings-final metrics */
     letter-spacing: 0.12em;
     text-transform: uppercase;
     color: var(--lens-text-muted);
@@ -1504,13 +1504,13 @@
   .lens-settings-pv-chip {
     display: inline-flex;
     align-items: center;
-    gap: 7px; /* lens-style-allow: settings-final metrics */
-    height: 27px; /* lens-style-allow: settings-final metrics */
-    padding: 0 9px; /* lens-style-allow: settings-final metrics */
-    border-radius: 6px; /* lens-style-allow: settings-final metrics */
+    gap: 0.4375rem; /* lens-style-allow: settings-final metrics */
+    height: 1.6875rem; /* lens-style-allow: settings-final metrics */
+    padding: 0 0.5625rem; /* lens-style-allow: settings-final metrics */
+    border-radius: 0.375rem; /* lens-style-allow: settings-final metrics */
     background: var(--lens-surface-inset);
     border: 1px solid var(--lens-border-subtle);
-    font: 500 11px/1 var(--lens-font-code); /* lens-style-allow: settings-final metrics */
+    font: 500 0.6875rem/1 var(--lens-font-code); /* lens-style-allow: settings-final metrics */
     color: var(--lens-text-secondary);
     white-space: nowrap;
   }
@@ -1537,7 +1537,7 @@
 
   .lens-settings-pv-window {
     border: 1px solid var(--lens-border-strong);
-    border-radius: 10px; /* lens-style-allow: settings-final metrics */
+    border-radius: 0.625rem; /* lens-style-allow: settings-final metrics */
     overflow: hidden;
     background: var(--lens-surface-raised);
   }
@@ -1546,44 +1546,44 @@
     display: flex;
     align-items: center;
     gap: var(--lens-space-2);
-    padding: 8px 11px; /* lens-style-allow: settings-final metrics */
+    padding: 0.5rem 0.6875rem; /* lens-style-allow: settings-final metrics */
     border-bottom: 1px solid var(--lens-border-subtle);
     background: var(--lens-bg-secondary);
-    font: 500 10.5px/1 var(--lens-font-code); /* lens-style-allow: settings-final metrics */
+    font: 500 0.65625rem/1 var(--lens-font-code); /* lens-style-allow: settings-final metrics */
     color: var(--lens-text-muted);
   }
 
   .lens-settings-pv-window-dot {
-    width: 8px; /* lens-style-allow: settings-final metrics */
-    height: 8px; /* lens-style-allow: settings-final metrics */
+    width: 0.5rem; /* lens-style-allow: settings-final metrics */
+    height: 0.5rem; /* lens-style-allow: settings-final metrics */
     border-radius: var(--lens-radius-full);
     background: var(--lens-surface-raised);
     border: 1px solid var(--lens-border-strong);
   }
 
   .lens-settings-pv-window-body {
-    padding: 10px 12px; /* lens-style-allow: settings-final metrics */
-    font: 400 12px/1.5 var(--lens-font-ui); /* lens-style-allow: settings-final metrics */
+    padding: 0.625rem 0.75rem; /* lens-style-allow: settings-final metrics */
+    font: 400 0.75rem/1.5 var(--lens-font-ui); /* lens-style-allow: settings-final metrics */
     color: var(--lens-text-secondary);
   }
 
   .lens-settings-pv-window-body code {
-    font: 500 11px/1 var(--lens-font-code); /* lens-style-allow: settings-final metrics */
+    font: 500 0.6875rem/1 var(--lens-font-code); /* lens-style-allow: settings-final metrics */
     color: var(--lens-text-primary);
     background: var(--lens-surface-inset);
-    border-radius: 4px; /* lens-style-allow: settings-final metrics */
-    padding: 1px 4px; /* lens-style-allow: settings-final metrics */
+    border-radius: 0.25rem; /* lens-style-allow: settings-final metrics */
+    padding: 1px 0.25rem; /* lens-style-allow: settings-final metrics */
   }
 
   /* Typography card specimen */
   .lens-settings-type-specimen {
     display: flex;
     align-items: center;
-    gap: 13px; /* lens-style-allow: settings-final metrics */
+    gap: 0.8125rem; /* lens-style-allow: settings-final metrics */
   }
 
   .lens-settings-type-aa {
-    font: 700 40px/0.9 var(--lens-font-ui); /* lens-style-allow: settings-final metrics */
+    font: 700 2.5rem/0.9 var(--lens-font-ui); /* lens-style-allow: settings-final metrics */
     letter-spacing: -0.03em;
     color: var(--lens-text-primary);
   }
@@ -1591,16 +1591,16 @@
   .lens-settings-type-names {
     display: flex;
     flex-direction: column;
-    gap: 3px; /* lens-style-allow: settings-final metrics */
+    gap: 0.1875rem; /* lens-style-allow: settings-final metrics */
   }
 
   .lens-settings-type-names > span:first-child {
-    font: 600 12.5px/1 var(--lens-font-ui); /* lens-style-allow: settings-final metrics */
+    font: 600 0.78125rem/1 var(--lens-font-ui); /* lens-style-allow: settings-final metrics */
     color: var(--lens-text-secondary);
   }
 
   .lens-settings-type-code-name {
-    font: 500 10.5px/1 var(--lens-font-code); /* lens-style-allow: settings-final metrics */
+    font: 500 0.65625rem/1 var(--lens-font-code); /* lens-style-allow: settings-final metrics */
     color: var(--lens-text-muted);
   }
 
@@ -1614,14 +1614,14 @@
   }
 
   .lens-settings-identity-active {
-    font: 500 11px/1 var(--lens-font-code); /* lens-style-allow: settings-final metrics */
+    font: 500 0.6875rem/1 var(--lens-font-code); /* lens-style-allow: settings-final metrics */
     color: var(--lens-accent);
   }
 
   /* More-presets modal: bundled extras + community presets.json + user CSS
      themes as preset cards. */
   .lens-settings-preset-modal {
-    width: min(720px, 92vw); /* lens-style-allow: settings-final metrics */
+    width: min(45rem, 92vw); /* lens-style-allow: settings-final metrics */
   }
 
   .lens-settings-preset-modal-titlebar {
@@ -1643,8 +1643,8 @@
 
   .lens-settings-preset-modal-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); /* lens-style-allow: settings-final metrics */
-    gap: 12px; /* lens-style-allow: settings-final metrics */
+    grid-template-columns: repeat(auto-fill, minmax(12.5rem, 1fr)); /* lens-style-allow: settings-final metrics */
+    gap: 0.75rem; /* lens-style-allow: settings-final metrics */
   }
 
   .lens-settings-preset-modal-empty {
@@ -1662,7 +1662,7 @@
     display: grid;
     grid-auto-flow: column;
     grid-auto-columns: minmax(0, 1fr);
-    gap: 12px; /* lens-style-allow: settings-final metrics */
+    gap: 0.75rem; /* lens-style-allow: settings-final metrics */
   }
 
   .lens-settings-identity-advanced {
@@ -1680,7 +1680,7 @@
     background: transparent;
     padding: 2px 0; /* lens-style-allow: settings-final metrics */
     cursor: pointer;
-    font: 500 11.5px/1 var(--lens-font-ui); /* lens-style-allow: settings-final metrics */
+    font: 500 0.71875rem/1 var(--lens-font-ui); /* lens-style-allow: settings-final metrics */
     color: var(--lens-text-muted);
   }
 
@@ -1689,17 +1689,17 @@
   }
 
   .lens-settings-identity-advanced-toggle > span {
-    font-size: 9px; /* lens-style-allow: settings-final metrics */
+    font-size: 0.5625rem; /* lens-style-allow: settings-final metrics */
   }
 
   .lens-settings-identity-card {
     display: flex;
     flex-direction: column;
-    gap: 11px; /* lens-style-allow: settings-final metrics */
-    padding: 14px; /* lens-style-allow: settings-final metrics */
+    gap: 0.6875rem; /* lens-style-allow: settings-final metrics */
+    padding: 0.875rem; /* lens-style-allow: settings-final metrics */
     text-align: start;
     border: 1px solid var(--lens-border-subtle);
-    border-radius: 11px; /* lens-style-allow: settings-final metrics */
+    border-radius: 0.6875rem; /* lens-style-allow: settings-final metrics */
     background: var(--lens-bg-secondary);
     cursor: pointer;
   }
@@ -1715,31 +1715,31 @@
 
   .lens-settings-identity-swatches {
     display: flex;
-    gap: 6px; /* lens-style-allow: settings-final metrics */
+    gap: 0.375rem; /* lens-style-allow: settings-final metrics */
   }
 
   .lens-settings-identity-swatches > span {
-    width: 26px; /* lens-style-allow: settings-final metrics */
-    height: 26px; /* lens-style-allow: settings-final metrics */
-    border-radius: 7px; /* lens-style-allow: settings-final metrics */
+    width: 1.625rem; /* lens-style-allow: settings-final metrics */
+    height: 1.625rem; /* lens-style-allow: settings-final metrics */
+    border-radius: 0.4375rem; /* lens-style-allow: settings-final metrics */
     box-shadow: inset 0 0 0 1px var(--lens-border-default);
   }
 
   .lens-settings-identity-name {
     display: flex;
     align-items: center;
-    gap: 6px; /* lens-style-allow: settings-final metrics */
-    font: 600 13px/1 var(--lens-font-ui); /* lens-style-allow: settings-final metrics */
+    gap: 0.375rem; /* lens-style-allow: settings-final metrics */
+    font: 600 0.8125rem/1 var(--lens-font-ui); /* lens-style-allow: settings-final metrics */
     color: var(--lens-text-primary);
   }
 
   .lens-settings-identity-check {
-    font: 400 11px/1 var(--lens-font-code); /* lens-style-allow: settings-final metrics */
+    font: 400 0.6875rem/1 var(--lens-font-code); /* lens-style-allow: settings-final metrics */
     color: var(--lens-accent);
   }
 
   .lens-settings-identity-desc {
-    font: 400 11px/1.4 var(--lens-font-ui); /* lens-style-allow: settings-final metrics */
+    font: 400 0.6875rem/1.4 var(--lens-font-ui); /* lens-style-allow: settings-final metrics */
     color: var(--lens-text-muted);
   }
 }

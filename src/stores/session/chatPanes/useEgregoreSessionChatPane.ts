@@ -17,6 +17,8 @@ import { subscribeAguiChannelReader } from "@/stores/session/sessions/runtime/ag
 import { buildAguiRowSink } from "@/stores/session/sessions/runtime/aguiRowSink";
 import { addAguiComponent } from "@/stores/session/sessions/runtime/aguiComponentStore";
 import { RUNTIME_AGENT_TURN_REFRESH_EVENT } from "@/stores/session/sessions/runtime/turnStatusEvents";
+import { chatRowsToState } from "@/stores/session/sessions/displayShape/chatRowCache";
+import { loadPactStreamChatRows } from "@/stores/session/sessions/displayShape/pactStreamRows";
 
 export function sessionIdFromEgregoreBinding(
   binding: ChatPaneBinding | null | undefined,
@@ -34,6 +36,13 @@ export function agentIdFromEgregoreBinding(
   return typeof value === "string" && value ? value : null;
 }
 
+function transcriptDurabilityFromBinding(
+  binding: ChatPaneBinding | null | undefined,
+): "durable" | "ephemeral" {
+  const value = binding?.metadata?.transcriptDurability;
+  return value === "durable" ? "durable" : "ephemeral";
+}
+
 export function useEgregoreSessionChatPane(options: {
   binding: ChatPaneBinding | null | undefined;
   paneId: string;
@@ -42,6 +51,8 @@ export function useEgregoreSessionChatPane(options: {
   const runtime = useLensRuntimeOptional();
   const sessionId = sessionIdFromEgregoreBinding(options.binding);
   const agentId = agentIdFromEgregoreBinding(options.binding);
+  const transcriptDurability = transcriptDurabilityFromBinding(options.binding);
+  const hydrateAgentFromPact = Boolean(agentId && transcriptDurability === "durable");
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [toolCalls, setToolCalls] = useState<ToolCallChip[]>([]);
   const [inFlight, setInFlight] = useState(false);
@@ -50,8 +61,26 @@ export function useEgregoreSessionChatPane(options: {
   const refresh = useCallback(async () => {
     if (!sessionId || !runtime) return null;
     if (agentId) {
-      setBootError(null);
-      return null;
+      if (!hydrateAgentFromPact) {
+        setBootError(null);
+        return null;
+      }
+      try {
+        const { rows } = await loadPactStreamChatRows(
+          sessionId,
+          runtime,
+          "activity_surface",
+          agentId,
+        );
+        const hydrated = chatRowsToState(rows);
+        setMessages(hydrated.messages);
+        setToolCalls(hydrated.toolCalls);
+        setBootError(null);
+        return null;
+      } catch (error) {
+        setBootError(error instanceof Error ? error.message : String(error));
+        return null;
+      }
     }
     try {
       const next = await loadSessionEventChatMessages(sessionId, runtime);
@@ -62,7 +91,7 @@ export function useEgregoreSessionChatPane(options: {
       setBootError(error instanceof Error ? error.message : String(error));
       return null;
     }
-  }, [agentId, runtime, sessionId]);
+  }, [agentId, hydrateAgentFromPact, runtime, sessionId]);
 
   useEffect(() => {
     setMessages([]);
@@ -97,7 +126,7 @@ export function useEgregoreSessionChatPane(options: {
       updateToolCalls: (updater) => setToolCalls((prev) => updater(prev)),
       addComponent: addAguiComponent,
       refreshFromPact: async () => {
-        if (agentId) return false;
+        if (agentId && !hydrateAgentFromPact) return false;
         await refresh();
         return true;
       },
@@ -143,7 +172,7 @@ export function useEgregoreSessionChatPane(options: {
       disposed = true;
       unlisten?.();
     };
-  }, [agentId, refresh, sessionId]);
+  }, [agentId, hydrateAgentFromPact, refresh, sessionId]);
 
   useEffect(() => {
     if (!sessionId || !agentId) return;

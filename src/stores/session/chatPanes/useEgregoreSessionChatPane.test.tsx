@@ -372,4 +372,111 @@ describe("useEgregoreSessionChatPane", () => {
 
     expect(loadSessionEventChatMessages).not.toHaveBeenCalled();
   });
+
+  it("hydrates durable non-main agents from their scoped PACT branch", async () => {
+    const getPactStream = vi.fn(async () => ({
+      schema: "pact.stream.v1",
+      session_id: "s_side",
+      branch_id: "sub-1234",
+      surface: "chat",
+      direction: "before",
+      anchor: {},
+      cursors: {},
+      rows: [
+        {
+          row_id: "chat:message:m1",
+          seq: 1,
+          kind: "message",
+          payload: {
+            message: {
+              id: "m1",
+              role: "assistant",
+              content: "durable branch reply",
+              timestamp: 10,
+            },
+          },
+          created_at_ms: 10,
+          updated_at_ms: 10,
+        },
+      ],
+      has_before: false,
+      has_after: false,
+    }));
+    const runtime = createTestRuntime({
+      chat: {
+        sendMessage: vi.fn(),
+        stopSend: vi.fn(),
+      } as unknown as LensRuntimeContract["chat"],
+      sessions: {
+        getPactStream,
+      } as unknown as LensRuntimeContract["sessions"],
+    });
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <LensRuntimeProvider runtime={runtime}>{children}</LensRuntimeProvider>
+    );
+
+    const { result } = renderHook(
+      () =>
+        useEgregoreSessionChatPane({
+          binding: {
+            resolverId: "egregore.session",
+            target: { sessionId: "s_side", agentId: "sub-1234" },
+            metadata: { transcriptDurability: "durable" },
+          },
+          paneId: "pane-side",
+          title: "Subagent",
+        }),
+      { wrapper },
+    );
+
+    await waitFor(() => {
+      expect(result.current.core.transcript.messages).toMatchObject([
+        { role: "assistant", content: "durable branch reply" },
+      ]);
+    });
+    expect(getPactStream).toHaveBeenCalledWith("s_side", {
+      mode: "activity_surface",
+      direction: "before",
+      limit: 500,
+      agent_id: "sub-1234",
+    });
+    expect(loadSessionEventChatMessages).not.toHaveBeenCalled();
+  });
+
+  it("keeps ephemeral non-main agents live-only on cold mount", async () => {
+    const getPactStream = vi.fn(async () => {
+      throw new Error("ephemeral lanes must not read durable PACT");
+    });
+    const runtime = createTestRuntime({
+      chat: {
+        sendMessage: vi.fn(),
+        stopSend: vi.fn(),
+      } as unknown as LensRuntimeContract["chat"],
+      sessions: {
+        getPactStream,
+      } as unknown as LensRuntimeContract["sessions"],
+    });
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <LensRuntimeProvider runtime={runtime}>{children}</LensRuntimeProvider>
+    );
+
+    const { result } = renderHook(
+      () =>
+        useEgregoreSessionChatPane({
+          binding: {
+            resolverId: "egregore.session",
+            target: { sessionId: "s_side", agentId: "pager" },
+            metadata: { transcriptDurability: "ephemeral" },
+          },
+          paneId: "pane-side",
+          title: "Pager",
+        }),
+      { wrapper },
+    );
+
+    await waitFor(() => expect(listenSessionAguiChannel).toHaveBeenCalled());
+    expect(result.current.core.transcript.messages).toEqual([]);
+    expect(getPactStream).not.toHaveBeenCalled();
+    expect(loadSessionEventChatMessages).not.toHaveBeenCalled();
+  });
 });

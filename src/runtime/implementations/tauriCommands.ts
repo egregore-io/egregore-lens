@@ -837,6 +837,7 @@ export async function getLensUiProjectionWindow(
 export async function getPactStream(
   session_id: string,
   options: {
+    agent_id?: string | null;
     mode?: "current_surface" | "activity_surface" | string;
     anchor_row_id?: string | null;
     anchor_seq?: number | null;
@@ -846,6 +847,7 @@ export async function getPactStream(
 ): Promise<LensProjectionWindow> {
   return invokeBackend<LensProjectionWindow>("sessions.get_pact_stream", {
     session_id,
+    agent_id: options.agent_id ?? null,
     mode: options.mode ?? "activity_surface",
     anchor_row_id: options.anchor_row_id ?? null,
     anchor_seq: options.anchor_seq ?? null,

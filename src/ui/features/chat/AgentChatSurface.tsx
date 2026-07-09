@@ -13,7 +13,15 @@ function stringParam(value: unknown): string | null {
   return typeof value === "string" && value.trim() ? value.trim() : null;
 }
 
-function agentBinding(sessionId: string | null, agentId: string | null): ChatPaneBinding {
+function transcriptDurability(role: string | null | undefined): "durable" | "ephemeral" {
+  return !role || role === "main" || role === "subagent" ? "durable" : "ephemeral";
+}
+
+function agentBinding(
+  sessionId: string | null,
+  agentId: string | null,
+  role: string | null | undefined,
+): ChatPaneBinding {
   return {
     resolverId: "egregore.session",
     target: {
@@ -30,6 +38,9 @@ function agentBinding(sessionId: string | null, agentId: string | null): ChatPan
         label: agentId ?? "Main agent",
       },
       title: agentId ?? "Main agent",
+    },
+    metadata: {
+      transcriptDurability: transcriptDurability(role),
     },
   };
 }
@@ -51,14 +62,14 @@ export function AgentChatSurface({
       ...pane,
       title,
       sessionId: sessionId ?? pane.sessionId,
-      chatBinding: agentBinding(sessionId, agentId),
+      chatBinding: agentBinding(sessionId, agentId, lane?.role ?? null),
       params: {
         ...pane.params,
         ...(sessionId ? { sessionId } : {}),
         ...(agentId ? { agentId } : {}),
       },
     }),
-    [agentId, pane, sessionId, title],
+    [agentId, lane?.role, pane, sessionId, title],
   );
   const contract = useChatPaneContract({ pane: boundPane, paneId });
 

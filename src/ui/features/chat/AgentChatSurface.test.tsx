@@ -113,6 +113,9 @@ describe("AgentChatSurface", () => {
             sessionId: "session-1",
             agentId: "sub-1234",
           },
+          metadata: {
+            transcriptDurability: "durable",
+          },
         }),
       }),
     );

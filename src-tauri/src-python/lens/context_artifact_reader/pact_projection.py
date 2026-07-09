@@ -410,6 +410,7 @@ def lens_ui_projection_from_artifacts(
     session_id: str,
     *,
     sessions_root: Path,
+    agent_id: str | None = None,
     row_source: str = "pact",
 ) -> dict[str, Any]:
     """Return the Rust Lens projection envelope for a persisted session."""
@@ -431,6 +432,7 @@ def lens_ui_projection_from_artifacts(
     loaded = _python_lens_ui_projection_from_file(
         pact_path,
         session_id=session_id,
+        branch_id=agent_id,
         row_source=row_source,
         trace_head=trace_head,
     )
@@ -675,6 +677,7 @@ def _python_lens_ui_projection_from_file(
     pact_path: Path,
     *,
     session_id: str,
+    branch_id: str | None = None,
     row_source: str,
     trace_head: dict[str, Any],
 ) -> dict[str, Any]:
@@ -684,7 +687,7 @@ def _python_lens_ui_projection_from_file(
     handle_project = None
     try:
         if handle is not None:
-            handle_project = handle.project()
+            handle_project = _project_pact_handle(handle, branch_id)
     finally:
         if handle is not None:
             _close_pact_read_handle(handle)
@@ -695,10 +698,11 @@ def _python_lens_ui_projection_from_file(
     if not isinstance(pact_tree, dict):
         raise RuntimeError(f"failed to materialize canonical PACT file: {pact_path}")
     pact_ref = trace_head.get("pact_ref") if isinstance(trace_head.get("pact_ref"), dict) else {}
-    branch_id = str(
+    projected_branch_id = str(
         (handle_project or {}).get("branch_id")
         or pact_ref.get("branch_id")
         or trace_head.get("branch_id")
+        or branch_id
         or session_id
     )
     revision = (handle_project or {}).get("revision") or pact_ref.get("revision")
@@ -723,7 +727,7 @@ def _python_lens_ui_projection_from_file(
     return {
         "schema": "lens.ui_projection.v1",
         "session_id": session_id,
-        "branch_id": branch_id,
+        "branch_id": projected_branch_id,
         "cycle": cycle,
         "revision": revision,
         "base": None,
@@ -747,6 +751,7 @@ def pact_stream_from_artifacts(
     session_id: str,
     *,
     sessions_root: Path,
+    agent_id: str | None = None,
     mode: str = "activity_surface",
     anchor_row_id: str | None = None,
     anchor_seq: int | None = None,
@@ -788,6 +793,7 @@ def pact_stream_from_artifacts(
         projection = lens_ui_projection_from_artifacts(
             session_id,
             sessions_root=sessions_root,
+            agent_id=agent_id,
             row_source=row_source,
         )
         rows = project_chat_rows_from_projection(
@@ -818,6 +824,7 @@ def pact_stream_from_artifacts(
             raise RuntimeError("Pact read handle stream capability unavailable")
         raw = handle.stream(
             mode=mode,
+            branch_id=agent_id,
             anchor_row_id=anchor_row_id,
             anchor_seq=anchor_seq,
             direction=direction,
@@ -1148,6 +1155,15 @@ def _read_pact_artifact(path: Path) -> dict[str, Any] | None:
         else:
             logger.exception("[context-artifact] failed to materialize PACT file: %s", path)
         raise
+
+
+def _project_pact_handle(handle: Any, branch_id: str | None = None) -> Any:
+    project = getattr(handle, "project", None)
+    if not callable(project):
+        return None
+    if branch_id:
+        return project(branch_id=branch_id)
+    return project()
 
 
 def _read_pact_projection_artifact(

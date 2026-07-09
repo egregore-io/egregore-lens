@@ -15,6 +15,7 @@ from lens.schemas import (
     AppendSessionEventArgs,
     GetSessionUiHydrationArgs,
     ListSessionEventsArgs,
+    PactStreamArgs,
     UiRowWindowArgs,
     UpsertSessionUiStateArgs,
     SessionDetailsArgs,
@@ -625,6 +626,38 @@ def test_list_session_tools_projects_live_registry(svc: SessionsService, monkeyp
 # ---------------------------------------------------------------------------
 # get_auxiliary_branch_transcript — peer pact projection; empty shape w/o peer
 # ---------------------------------------------------------------------------
+
+def test_get_pact_stream_threads_agent_id_to_branch_projection(
+    svc: SessionsService, monkeypatch
+) -> None:
+    handle = _AppHandle()
+    calls: list[dict[str, object]] = []
+
+    def fake_pact_stream_from_artifacts(session_id: str, **kwargs):
+        calls.append({"session_id": session_id, **kwargs})
+        return {
+            "schema": "pact.stream.v1",
+            "session_id": session_id,
+            "branch_id": kwargs.get("agent_id"),
+            "rows": [],
+        }
+
+    monkeypatch.setattr(
+        "lens.domains.sessions.session_admin.pact_stream_from_artifacts",
+        fake_pact_stream_from_artifacts,
+    )
+
+    result = _run(
+        svc.get_pact_stream(
+            PactStreamArgs(session_id="session-1", agent_id="sub-1234"),
+            handle,
+        )
+    )
+
+    assert result["branch_id"] == "sub-1234"
+    assert calls[0]["session_id"] == "session-1"
+    assert calls[0]["agent_id"] == "sub-1234"
+
 
 def test_auxiliary_branch_transcript_empty_without_peer(
     svc: SessionsService, tmp_path: Path, monkeypatch

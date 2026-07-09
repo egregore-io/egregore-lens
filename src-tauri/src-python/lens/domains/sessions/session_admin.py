@@ -1023,6 +1023,7 @@ def get_pact_stream(
     return pact_stream_from_artifacts(
         str(session_id),
         sessions_root=SESSIONS_ROOT,
+        agent_id=body.agent_id,
         mode=body.mode,
         anchor_row_id=body.anchor_row_id,
         anchor_seq=body.anchor_seq,

@@ -70,6 +70,10 @@ export type LayoutPort = {
 
   openRegion(regionId: OptionalRegionId): void;
   closeRegion(regionId: OptionalRegionId): void;
+  /** Clean-slate reset of the transient regions (right + bottom): close AND
+   * drop their trees including previousTree. New-chat drafts start clean
+   * (Earl 2026-07-09); main and the left rail are untouched. */
+  cleanTransientRegions(): void;
   collapseRegion(regionId: OptionalRegionId): void;
   restoreRegion(regionId: OptionalRegionId): void;
   resizeRegion(regionId: OptionalRegionId, size: number): void;

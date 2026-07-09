@@ -46,6 +46,7 @@ function mockPort(state: WorkbenchLayoutState): LayoutPort {
     restoreMaximizedSurface: noop,
     openRegion: noop,
     closeRegion: noop,
+    cleanTransientRegions: noop,
     collapseRegion: noop,
     restoreRegion: noop,
     resizeRegion: noop,

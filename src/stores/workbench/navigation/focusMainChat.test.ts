@@ -67,6 +67,7 @@ function makeRealLayoutPort(initialState: WorkbenchLayoutState): LayoutPort & {
     restoreMaximizedSurface() {},
     openRegion() {},
     closeRegion() {},
+    cleanTransientRegions() {},
     collapseRegion() {},
     restoreRegion() {},
     resizeRegion() {},

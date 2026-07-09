@@ -1624,6 +1624,43 @@ export function openRegion(
   return restoreRegion(state, regionId, ids);
 }
 
+/** Clean-slate reset of the transient regions (Earl: every new chat is a
+ * clean slate — CLEAN it). Right + bottom close AND drop their trees
+ * INCLUDING previousTree, so a later "Show side panel" starts fresh instead
+ * of resurrecting the previous session's panes. Main and the left rail are
+ * untouched. */
+export function cleanTransientRegions(
+  state: WorkbenchLayoutState,
+): WorkbenchLayoutState {
+  let next = state;
+  for (const regionId of ["right", "bottom"] as const) {
+    const region = next.regions[regionId];
+    if (
+      !region ||
+      (region.mode === "closed" && !region.tree && !region.previousTree)
+    ) {
+      continue;
+    }
+    next = withRegion(next, regionId, {
+      ...cloneRegion(region),
+      mode: "closed",
+      tree: null,
+      previousTree: null,
+      activeSurfaceId: null,
+    });
+  }
+  if (next === state) return state;
+  if (next.activeRegionId === "right" || next.activeRegionId === "bottom") {
+    next = {
+      ...next,
+      activeRegionId: "main",
+      activeSurfaceId:
+        firstSurfaceId(next.regions.main.tree) ?? next.activeSurfaceId,
+    };
+  }
+  return removeUnreferencedSurfaces(next);
+}
+
 export function closeRegion(
   state: WorkbenchLayoutState,
   regionId: OptionalRegionId,

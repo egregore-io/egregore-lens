@@ -131,6 +131,23 @@ export function LayoutMaxProvider({
     [],
   );
 
+  // Clean slate on draft entry (Earl 2026-07-09): every NEW CHAT resets the
+  // transient regions — right/bottom close and DROP their restorable trees,
+  // so no stale brief/panes/dock follow a fresh draft. Fires only when a session
+  // hands over to the draft (boot's initial null doesn't trip it);
+  // any entry path (rail slab, spine, project button, palette) is covered.
+  const lastSessionForCleanSlateRef = useRef<string | null>(null);
+  useEffect(() => {
+    const prev = lastSessionForCleanSlateRef.current;
+    lastSessionForCleanSlateRef.current = sessionId ?? null;
+    if (ephemeral) return;
+    if (!sessionId && prev) {
+      tiledLayoutRef.current.cleanTransientRegions();
+      // The next visit to any session re-applies its own saved layout.
+      restoredSessionRef.current = null;
+    }
+  }, [ephemeral, sessionId]);
+
   useEffect(() => {
     if (ephemeral) return;
     if (!sessionId || restoredSessionRef.current === sessionId) return;

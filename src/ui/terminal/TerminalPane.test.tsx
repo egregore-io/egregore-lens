@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { WorkbenchPane } from "@/ui/workbench/protocol";
 import { createWtermGhosttyAdapter } from "./engine/wtermGhosttyAdapter";
@@ -323,7 +323,17 @@ describe("TerminalPane", () => {
   });
 
   it("renders a loud unsupported endpoint when no provider is registered", async () => {
-    render(<TerminalPane pane={pane} />);
+    // The registry now waits PROVIDER_WAIT_MS for late-registering plugins
+    // (boot-restore race) before failing loudly.
+    vi.useFakeTimers();
+    try {
+      render(<TerminalPane pane={pane} />);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10_000);
+      });
+    } finally {
+      vi.useRealTimers();
+    }
 
     await waitFor(() => {
       expect(screen.getByRole("alert").textContent).toContain(

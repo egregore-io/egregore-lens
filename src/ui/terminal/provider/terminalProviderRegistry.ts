@@ -18,6 +18,13 @@ export type TerminalProvider = {
 };
 
 const providers = new Map<string, TerminalProvider>();
+const waiters = new Map<string, Set<(provider: TerminalProvider) => void>>();
+
+// A persisted terminal pane can restore at boot BEFORE its plugin activates
+// and registers the provider (hit live: a reloaded nexus agent terminal
+// rendered "No terminal provider registered"). Connects wait this long for
+// the registration before failing loudly.
+const PROVIDER_WAIT_MS = 10_000;
 
 export function registerTerminalProvider(
   providerId: string,
@@ -30,21 +37,48 @@ export function registerTerminalProvider(
     throw new Error(`Terminal provider already registered: ${providerId}`);
   }
   providers.set(providerId, provider);
+  const pending = waiters.get(providerId);
+  if (pending) {
+    waiters.delete(providerId);
+    for (const resolve of pending) resolve(provider);
+  }
   return () => {
     if (providers.get(providerId) === provider) providers.delete(providerId);
   };
 }
 
+function waitForProvider(providerId: string): Promise<TerminalProvider | null> {
+  return new Promise((resolve) => {
+    const pending = waiters.get(providerId) ?? new Set();
+    waiters.set(providerId, pending);
+    const entry = (provider: TerminalProvider) => {
+      clearTimeout(timer);
+      resolve(provider);
+    };
+    const timer = setTimeout(() => {
+      pending.delete(entry);
+      resolve(null);
+    }, PROVIDER_WAIT_MS);
+    pending.add(entry);
+  });
+}
+
 export async function connectTerminalEndpoint(
   endpoint: TerminalEndpointRef,
 ): Promise<TerminalConnection> {
-  const provider = providers.get(endpoint.providerId);
+  const provider =
+    providers.get(endpoint.providerId) ??
+    (await waitForProvider(endpoint.providerId));
   if (!provider) {
-    throw new Error(`No terminal provider registered for ${endpoint.providerId}`);
+    throw new Error(
+      `No terminal provider registered for ${endpoint.providerId} ` +
+        `(waited ${PROVIDER_WAIT_MS}ms — plugin not activated?)`,
+    );
   }
   return provider.connect(endpoint);
 }
 
 export function clearTerminalProvidersForTest(): void {
   providers.clear();
+  waiters.clear();
 }

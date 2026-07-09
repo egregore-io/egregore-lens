@@ -666,6 +666,42 @@ def test_list_session_tools_projects_system_control_block(
     assert result.system_control.granted == ["paging", "rewind"]
 
 
+def test_list_session_tools_finds_system_control_on_the_inner_agent(
+    svc: SessionsService, monkeypatch
+) -> None:
+    """egregore appends SystemControlScaffold to the AGENT's declared list at
+    construction — it is not lens-mounted, so the block must be found there."""
+    handle = _AppHandle()
+    from lens.schemas import SessionScopedArgs
+
+    class _SystemControlScaffold:
+        type = "system_control"
+        _mounted_ops: dict = {}
+
+        def get_agent_operations(self):
+            return {"system_control": {}}
+
+    class _Registry:
+        tools = {}
+
+    class _Inner:
+        tool_registry = _Registry()
+        _declared_scaffolds = [_SystemControlScaffold()]
+
+    class _LensAgent:
+        _agent = _Inner()
+        runtime = {"scaffolds": []}
+
+    monkeypatch.setattr(
+        "lens.runtime.egregore_adapter.runtime_registry.agent_for",
+        lambda sid: _LensAgent(),
+    )
+    result = _run(svc.list_session_tools(SessionScopedArgs(session_id="s-sc2"), handle))
+    assert result.system_control is not None
+    assert result.system_control.ops == ["system_control"]
+    assert result.system_control.granted == []
+
+
 # ---------------------------------------------------------------------------
 # get_pact_stream — branch-scoped Pact projection
 # ---------------------------------------------------------------------------

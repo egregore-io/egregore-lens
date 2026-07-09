@@ -268,10 +268,16 @@ def list_session_tools(
     system_control: SystemControlBlock | None = None
     runtime = getattr(lens_agent, "runtime", {})
     scaffolds = runtime.get("scaffolds", []) if isinstance(runtime, dict) else []
-    for scaffold in scaffolds:
+    # egregore APPENDS the SystemControlScaffold to the agent's own scaffold
+    # list at construction (system_control_binding) — it never appears in the
+    # lens-mounted runtime["scaffolds"], so scan the agent's declared list too.
+    agent_scaffolds = list(getattr(inner, "_declared_scaffolds", None) or [])
+    for scaffold in list(scaffolds) + agent_scaffolds:
         key = str(getattr(scaffold, "type", type(scaffold).__name__))
         if key == "system_control" and system_control is None:
             system_control = _system_control_block(scaffold)
+    for scaffold in scaffolds:
+        key = str(getattr(scaffold, "type", type(scaffold).__name__))
         get_tools = getattr(scaffold, "get_tools", None)
         if not callable(get_tools):
             continue

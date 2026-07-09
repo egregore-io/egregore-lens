@@ -20,6 +20,18 @@ export type TerminalProvider = {
 const providers = new Map<string, TerminalProvider>();
 const waiters = new Map<string, Set<(provider: TerminalProvider) => void>>();
 
+// Restored terminal panes mount before lazily-activated plugins register
+// their providers — and nothing else activates a plugin for a bare terminal
+// pane. Plugin infra registers this hint so a connect for a missing provider
+// can trigger the owning plugin's activation (core stays plugin-agnostic).
+let activationHint: ((providerId: string) => void) | null = null;
+
+export function setTerminalProviderActivationHint(
+  hint: ((providerId: string) => void) | null,
+): void {
+  activationHint = hint;
+}
+
 // A persisted terminal pane can restore at boot BEFORE its plugin activates
 // and registers the provider (hit live: a reloaded nexus agent terminal
 // rendered "No terminal provider registered"). Connects wait this long for
@@ -66,9 +78,19 @@ function waitForProvider(providerId: string): Promise<TerminalProvider | null> {
 export async function connectTerminalEndpoint(
   endpoint: TerminalEndpointRef,
 ): Promise<TerminalConnection> {
-  const provider =
-    providers.get(endpoint.providerId) ??
-    (await waitForProvider(endpoint.providerId));
+  let provider = providers.get(endpoint.providerId);
+  if (!provider) {
+    try {
+      activationHint?.(endpoint.providerId);
+    } catch {
+      // The hint is best-effort; the bounded wait below owns the failure.
+    }
+    // The hint may register synchronously — re-check before subscribing.
+    provider =
+      providers.get(endpoint.providerId) ??
+      (await waitForProvider(endpoint.providerId)) ??
+      undefined;
+  }
   if (!provider) {
     throw new Error(
       `No terminal provider registered for ${endpoint.providerId} ` +
@@ -81,4 +103,5 @@ export async function connectTerminalEndpoint(
 export function clearTerminalProvidersForTest(): void {
   providers.clear();
   waiters.clear();
+  activationHint = null;
 }

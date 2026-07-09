@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { TerminalEndpointRef } from "@/ui/workbench/protocol/terminalBinding";
 import {
   clearTerminalProvidersForTest,
+  setTerminalProviderActivationHint,
   connectTerminalEndpoint,
   registerTerminalProvider,
 } from "./terminalProviderRegistry";
@@ -62,6 +63,26 @@ describe("terminalProviderRegistry", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("asks the activation hint for a missing provider, then connects", async () => {
+    // A bare restored terminal pane never activates its plugin; the hint is
+    // how plugin infra gets woken so the provider can register.
+    const connect = vi.fn(async () => ({
+      onOutput: vi.fn(() => () => undefined),
+      write: vi.fn(),
+      resize: vi.fn(),
+      close: vi.fn(),
+    }));
+    const hint = vi.fn((providerId: string) => {
+      registerTerminalProvider(providerId, { connect });
+    });
+    setTerminalProviderActivationHint(hint);
+
+    await connectTerminalEndpoint(endpoint);
+
+    expect(hint).toHaveBeenCalledWith("lens.plugins.nexus.terminal");
+    expect(connect).toHaveBeenCalledWith(endpoint);
   });
 
   it("rejects duplicate providers", () => {

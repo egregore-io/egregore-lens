@@ -1448,7 +1448,10 @@
         color-mix(in srgb, var(--lens-glass-tint) 3%, transparent)
       ),
       var(--lens-surface-inset);
-    box-shadow: 0 6px 20px color-mix(in srgb, var(--lens-glass-tint) 11%, transparent);
+    /* No blurred outer glow: under software raster (agent SwiftShader
+       launches) the big blur re-rasterizes tile-by-tile and reads as a
+       creeping gradient "animation" on the card (Earl). Keep the paint
+       stack cheap: wash + sheen only. */
     cursor: pointer;
     text-align: start;
   }

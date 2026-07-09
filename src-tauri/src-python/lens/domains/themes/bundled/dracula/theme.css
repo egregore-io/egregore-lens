@@ -54,6 +54,7 @@
      (Earl) — the hover glow still reveals the drag affordance. */
   --lens-rail-handle: none;
   --lens-split-handle: transparent;
+  --lens-split-handle-hover: transparent;
 
   --lens-syntax-function: #50fa7b;
   --lens-syntax-type: #8be9fd;

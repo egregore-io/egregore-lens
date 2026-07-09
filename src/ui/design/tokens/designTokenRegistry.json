@@ -1908,6 +1908,18 @@
       "consumerScope": "app-wide"
     },
     {
+      "name": "--lens-split-handle-hover",
+      "kind": "border",
+      "source": "foundation",
+      "foundationFiles": [
+        "src/ui/design/foundations/tokens.css"
+      ],
+      "appearanceKeys": [],
+      "runtimeWriter": false,
+      "aliases": [],
+      "consumerScope": "app-wide"
+    },
+    {
       "name": "--lens-rail-handle",
       "kind": "border",
       "source": "foundation",

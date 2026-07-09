@@ -68,8 +68,9 @@
 
 .lens-tile-split-handle:hover,
 .lens-tile-split-handle:focus-visible {
-  /* DESIGN.md divider hover: subtle white glow, not accent */
-  background: color-mix(in srgb, var(--lens-text-primary) 20%, transparent);
+  /* DESIGN.md divider hover: subtle white glow, not accent. Theme-owned —
+     Dracula nulls it (handle gone entirely; the resize cursor remains). */
+  background: var(--lens-split-handle-hover);
   outline: none;
 }
 

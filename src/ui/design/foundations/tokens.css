@@ -77,6 +77,11 @@
        regions). Themes may null it (Dracula); the hover glow keeps the drag
        affordance discoverable. */
     --lens-split-handle: var(--lens-border-subtle);
+    --lens-split-handle-hover: color-mix(
+      in srgb,
+      var(--lens-text-primary) 20%,
+      transparent
+    );
     --lens-good: #23c483;
     --lens-danger: #ff5c66;
     --lens-warning: #f59e0b;

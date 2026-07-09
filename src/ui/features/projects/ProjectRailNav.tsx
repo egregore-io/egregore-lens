@@ -266,7 +266,7 @@ export function PrimaryRailNav({
     <div className="lens-rail-primary">
       <div className="lens-rail-identity">
         <span className="lens-rail-sigil" aria-hidden>
-          ◆
+          <img src="/white-sigil.svg" alt="" />
         </span>
         <span className="lens-rail-wordmark">Egregore Lens</span>
       </div>

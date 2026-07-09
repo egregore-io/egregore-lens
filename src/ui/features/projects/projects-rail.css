@@ -1310,6 +1310,26 @@
     padding: var(--lens-space-4) var(--lens-space-3) var(--lens-space-3);
   }
 
+  .lens-rail-sigil img {
+    display: block;
+    width: 16px; /* lens-style-allow: wire-spec 2a metrics */
+    height: 16px; /* lens-style-allow: wire-spec 2a metrics */
+  }
+
+  :root[data-theme="light"] .lens-rail-sigil img {
+    filter: invert(1);
+  }
+
+  .lens-rail-sigil img {
+    display: block;
+    width: 16px; /* lens-style-allow: wire-spec 2a metrics */
+    height: 16px; /* lens-style-allow: wire-spec 2a metrics */
+  }
+
+  :root[data-theme="light"] .lens-rail-sigil img {
+    filter: invert(1);
+  }
+
   .lens-rail-identity {
     display: flex;
     align-items: center;
@@ -1550,13 +1570,12 @@
     color: var(--lens-text-muted);
   }
 
-  /* Wire rail surface: the rail reads as a floating rounded card inside
-     the panel — border, radius, inset margin — over the app background. */
-  .lens-projects-rail {
-    background: var(--lens-bg-primary);
-  }
-
-  .lens-projects-rail > .lens-rail-root {
+  /* Wire rail surface: the rail IS .lens-rail-root (same element) — it
+     reads as a floating rounded card: inset margin, subtle border, its own
+     surface over the app background. The bottom inset also keeps a folded
+     section's header clear of the window edge (the "SESSIONS disappeared"
+     bug: the collapsed header sat flush under the status strip). */
+  .lens-projects-rail.lens-rail-root {
     margin: var(--lens-space-2);
     height: calc(100% - 2 * var(--lens-space-2));
     border: 1px solid var(--lens-border-subtle);

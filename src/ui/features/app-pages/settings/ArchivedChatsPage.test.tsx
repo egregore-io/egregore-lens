@@ -76,7 +76,7 @@ describe("archived transcript renders via LensChatHistory", () => {
     ];
     const chat = createMockChatPort({
       sessionId: "arch-1",
-      status: "readonly",
+      status: "ready",
       ready: true,
       messages,
       // rows must be populated so chatRowsToRenderableTurns sees hasItems=true

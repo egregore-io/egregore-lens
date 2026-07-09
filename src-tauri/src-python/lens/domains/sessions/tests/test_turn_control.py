@@ -102,15 +102,10 @@ def test_send_message_maps_image_attachments_to_pact_content(monkeypatch, tmp_pa
         "lens.domains.sessions.agent_boot.ensure_session_agent",
         lambda session_id, _store: _Agent(),
     )
-
-    class _Emitter:
-        def __init__(self, *args, **kwargs):
-            pass
-
-        def emit(self, event):
-            captured.setdefault("events", []).append(event)
-
-    monkeypatch.setattr("lens.runtime.events.emitter.EventEmitter", _Emitter)
+    monkeypatch.setattr(
+        "lens.runtime.egregore_adapter.stream_bridge.attach_agent_stream_bridge",
+        lambda *args, **kwargs: None,
+    )
 
     stored_path = tmp_path / "stored-image.png"
     stored_path.write_bytes(b"stored")
@@ -225,17 +220,16 @@ def test_send_message_emits_run_error_when_background_turn_raises(monkeypatch):
         "lens.domains.sessions.agent_boot.ensure_session_agent",
         lambda session_id, _store: _Agent(),
     )
-
     captured: list[Any] = []
 
-    class _Emitter:
-        def __init__(self, *args, **kwargs):
-            pass
+    class _Bridge:
+        def emit_error(self, **kwargs):
+            captured.append(kwargs)
 
-        def emit(self, event):
-            captured.append(event)
-
-    monkeypatch.setattr("lens.runtime.events.emitter.EventEmitter", _Emitter)
+    monkeypatch.setattr(
+        "lens.runtime.egregore_adapter.stream_bridge.attach_agent_stream_bridge",
+        lambda *args, **kwargs: _Bridge(),
+    )
 
     async def _scenario():
         svc = SessionsService()
@@ -251,8 +245,13 @@ def test_send_message_emits_run_error_when_background_turn_raises(monkeypatch):
 
     assert result.task_id
     assert rr.active_task("s-error") is None
-    assert [(type(event).__name__, getattr(event, "message", None)) for event in captured] == [
-        ("RunErrorEvent", "image turn exploded")
+    assert captured == [
+        {
+            "agent_id": "s-error",
+            "lane_role": "main",
+            "turn_id": result.task_id,
+            "message": "image turn exploded",
+        }
     ]
 
 
@@ -262,6 +261,11 @@ def test_inject_message_now_routes_to_runtime_impose_when_idle(monkeypatch):
     monkeypatch.setattr(
         "lens.domains.sessions.agent_boot.ensure_session_agent",
         lambda session_id, _store: ensured.append(session_id) or object(),
+    )
+    attached = []
+    monkeypatch.setattr(
+        "lens.runtime.egregore_adapter.stream_bridge.attach_agent_stream_bridge",
+        lambda agent, session_id, app_handle: attached.append((agent, session_id, app_handle)),
     )
     calls = []
 
@@ -275,11 +279,12 @@ def test_inject_message_now_routes_to_runtime_impose_when_idle(monkeypatch):
         raising=False,
     )
 
+    app_handle = object()
     svc = SessionsService()
     res = _run(
         svc.inject_message(
             InjectMessageArgs(session_id="s1", text="wake up", priority="now"),
-            object(),
+            app_handle,
         )
     )
 
@@ -287,6 +292,9 @@ def test_inject_message_now_routes_to_runtime_impose_when_idle(monkeypatch):
     assert res.in_flight is False
     assert res.priority == "now"
     assert ensured == ["s1"]
+    assert [(session_id, app_handle) for _agent, session_id, app_handle in attached] == [
+        ("s1", app_handle)
+    ]
     assert calls == [("s1", "wake up", "now")]
 
 
@@ -300,6 +308,11 @@ def test_inject_message_later_routes_to_runtime_dispatch(monkeypatch):
         "lens.domains.sessions.agent_boot.ensure_session_agent",
         lambda session_id, _store: ensured.append(session_id) or object(),
     )
+    attached = []
+    monkeypatch.setattr(
+        "lens.runtime.egregore_adapter.stream_bridge.attach_agent_stream_bridge",
+        lambda agent, session_id, app_handle: attached.append((agent, session_id, app_handle)),
+    )
     calls = []
 
     async def _enqueue(session_id: str, text: str, priority: str) -> bool:
@@ -312,11 +325,12 @@ def test_inject_message_later_routes_to_runtime_dispatch(monkeypatch):
         raising=False,
     )
 
+    app_handle = object()
     svc = SessionsService()
     res = _run(
         svc.inject_message(
             InjectMessageArgs(session_id="s2", text="after this", priority="later"),
-            object(),
+            app_handle,
         )
     )
 
@@ -324,6 +338,9 @@ def test_inject_message_later_routes_to_runtime_dispatch(monkeypatch):
     assert res.in_flight is True
     assert res.priority == "later"
     assert ensured == ["s2"]
+    assert [(session_id, app_handle) for _agent, session_id, app_handle in attached] == [
+        ("s2", app_handle)
+    ]
     assert calls == [("s2", "after this", "later")]
 
 
@@ -487,3 +504,46 @@ def test_notify_runtime_session_materializes_runtime_session_from_cached_agent(m
     assert len(sessions.created) == 1
     assert sessions.created[0][0] == "s5"
     assert sessions.created[0][1] is _LensAgent._agent
+
+
+def test_notify_runtime_session_attaches_stream_bridge_when_app_handle_present(monkeypatch):
+    calls = []
+
+    class _Session:
+        def notify(self, message, *, source, level):
+            calls.append((message, source, level))
+
+    class _Sessions:
+        def get(self, session_id):
+            assert session_id == "s6"
+            return _Session()
+
+    class _LensAgent:
+        _agent = object()
+
+    app_handle = object()
+    attached = []
+    monkeypatch.setattr(
+        "egregore.core.appspace.sessions.resolve_sessions",
+        lambda _name: _Sessions(),
+    )
+    monkeypatch.setattr(
+        "lens.runtime.egregore_adapter.runtime_registry.agent_for",
+        lambda session_id: _LensAgent() if session_id == "s6" else None,
+    )
+    monkeypatch.setattr(
+        "lens.runtime.egregore_adapter.stream_bridge.attach_agent_stream_bridge",
+        lambda agent, session_id, handle: attached.append((agent, session_id, handle)),
+    )
+
+    assert agent_factory.notify_runtime_session(
+        "s6",
+        "comment",
+        source="lens.project_plan_comments",
+        level="info",
+        app_handle=app_handle,
+    ) is True
+    assert calls == [("comment", "lens.project_plan_comments", "info")]
+    assert [(session_id, handle) for _agent, session_id, handle in attached] == [
+        ("s6", app_handle)
+    ]

@@ -81,7 +81,6 @@ export interface LensChatRuntime {
   injectMessage: typeof Ipc.injectMessage;
   getMessages: typeof Ipc.getMessages;
   getContext: typeof Ipc.getContext;
-  getAuxiliaryBranchTranscript: typeof Ipc.getAuxiliaryBranchTranscript;
   getContextExplorerSnapshot: typeof Ipc.getContextExplorerSnapshot;
 }
 
@@ -240,7 +239,6 @@ export interface LensEventsRuntime {
   onToolEvent: typeof Ipc.onToolEvent;
   onOverseerEvent: typeof Ipc.onOverseerEvent;
   onSessionUiRowUpsert: typeof Ipc.onSessionUiRowUpsert;
-  onSessionEvent: typeof Ipc.onSessionEvent;
   onDisplayShapeUpdated: typeof Ipc.onDisplayShapeUpdated;
   onSnapshot: typeof Ipc.onSnapshot;
   onTurnComplete: typeof Ipc.onTurnComplete;

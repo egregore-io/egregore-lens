@@ -16,7 +16,6 @@ import {
 import {
   Archive,
   ArchiveRestore,
-  Eye,
   FolderMinus,
   FolderPlus,
   GitBranch,
@@ -40,7 +39,6 @@ import { useProjectCodingSession } from "@/ui/features/projects/codingModeState"
 import { projectAccentStyle, projectIconForValue } from "../projectRailData";
 import {
   formatRelative,
-  isAuxiliarySession,
   isPrimaryContinuationSession,
   prettyProvider,
   type SessionTreeNode,
@@ -161,8 +159,8 @@ export function SessionTreeList({
 //
 // Fed by the `session.agent.lane.*` bus facts (agentLanes store) — every
 // session that has emitted lane facts this app run shows its lanes with live
-// status. Clicking an auxiliary lane opens the AuxLaneSurface bound to that
-// laneId; the main lane opens the session itself.
+// status. Clicking a non-main lane opens an agent chat surface bound to
+// (sessionId, agentId); the main lane opens the session itself.
 function laneOrder(a: AgentLaneEntry, b: AgentLaneEntry): number {
   if (a.isMain !== b.isMain) return a.isMain ? -1 : 1;
   return a.agentId.localeCompare(b.agentId);
@@ -190,7 +188,8 @@ export function SessionLaneList({
       const existing = Object.values(layout.state.surfaces).find(
         (surface) =>
           surface.kind === "auxiliary" &&
-          surface.params?.laneId === lane.agentId,
+          surface.sessionId === sessionId &&
+          surface.params?.agentId === lane.agentId,
       );
       if (existing) {
         layout.focusSurface(existing.id);
@@ -202,7 +201,7 @@ export function SessionLaneList({
         placement: "split",
         regionAffinity: "right",
         sessionId,
-        params: { laneId: lane.agentId },
+        params: { sessionId, agentId: lane.agentId },
       });
     },
     [layout, onOpenSession, sessionId],
@@ -280,23 +279,16 @@ function SessionTreeItem({
   onOpenSession: (id: string) => void;
 }) {
   const [open, setOpen] = useState(false);
-  const [auxiliariesOpen, setAuxiliariesOpen] = useState(false);
   const { session, children } = node;
   const forkChildren = useMemo(
     () =>
       children.filter(
         (child) =>
-          !isAuxiliarySession(child.session) &&
           !isPrimaryContinuationSession(child.session),
       ),
     [children],
   );
-  const auxiliaryChildren = useMemo(
-    () => children.filter((child) => isAuxiliarySession(child.session)),
-    [children],
-  );
   const hasForkChildren = forkChildren.length > 0;
-  const hasAuxiliaryChildren = auxiliaryChildren.length > 0;
   const hasActiveDescendant = activeAncestorIds.has(session.id);
   const openSession = useCallback(() => {
     onOpenSession(session.id);
@@ -320,14 +312,6 @@ function SessionTreeItem({
           hasActiveBranch={hasActiveDescendant && hasForkChildren}
           onToggleBranches={
             hasForkChildren ? () => setOpen((v) => !v) : undefined
-          }
-          auxiliaryCount={auxiliaryChildren.length}
-          auxiliariesOpen={auxiliariesOpen}
-          hasActiveAuxiliary={hasActiveDescendant && hasAuxiliaryChildren}
-          onToggleAuxiliaries={
-            hasAuxiliaryChildren
-              ? () => setAuxiliariesOpen((v) => !v)
-              : undefined
           }
           onTogglePin={() => onTogglePin(session.id)}
           onRename={() => onRenameSession(session)}
@@ -379,35 +363,6 @@ function SessionTreeItem({
           />
         </div>
       )}
-      {hasAuxiliaryChildren && auxiliariesOpen && (
-        <div className="lens-rail-subtree u-stack u-relative">
-          <div className="lens-rail-tiny lens-rail-aux-heading u-row u-gap-1">
-            <Eye className="lens-rail-icon-xs" />
-            Auxiliaries
-          </div>
-          <SessionTreeList
-            nodes={auxiliaryChildren}
-            connected
-            comfortable={comfortable}
-            isPinned={isPinned}
-            onTogglePin={onTogglePin}
-            onRenameSession={onRenameSession}
-            projectNameById={projectNameById}
-            projectOptions={projectOptions}
-            shouldHighlightSession={shouldHighlightSession}
-            onAddSessionToProject={onAddSessionToProject}
-            onMoveSessionToProject={onMoveSessionToProject}
-            onRemoveSessionFromProject={onRemoveSessionFromProject}
-            onGenerateSessionName={onGenerateSessionName}
-            generatingNameIds={generatingNameIds}
-            onArchiveSession={onArchiveSession}
-            onDeleteSession={onDeleteSession}
-            deletingSessionIds={deletingSessionIds}
-            activeAncestorIds={activeAncestorIds}
-            onOpenSession={onOpenSession}
-          />
-        </div>
-      )}
     </div>
   );
 }
@@ -424,13 +379,9 @@ export function SessionRow({
   branchCount = 0,
   branchesOpen = false,
   hasActiveBranch = false,
-  auxiliaryCount = 0,
-  auxiliariesOpen = false,
-  hasActiveAuxiliary = false,
   onOpen,
   onTogglePin,
   onToggleBranches,
-  onToggleAuxiliaries,
   onRename,
   projectOptions = [],
   onAddToProject,
@@ -452,13 +403,9 @@ export function SessionRow({
   branchCount?: number;
   branchesOpen?: boolean;
   hasActiveBranch?: boolean;
-  auxiliaryCount?: number;
-  auxiliariesOpen?: boolean;
-  hasActiveAuxiliary?: boolean;
   onOpen: () => void;
   onTogglePin?: () => void;
   onToggleBranches?: () => void;
-  onToggleAuxiliaries?: () => void;
   onRename?: () => void;
   projectOptions?: ProjectMeta[];
   onAddToProject?: () => void;
@@ -470,7 +417,6 @@ export function SessionRow({
   onDelete?: () => void;
 }) {
   const isRunning = running || Boolean(session.is_running);
-  const isAuxiliaryBranch = session.branch_kind === "auxiliary";
   const inCodingMode = useProjectCodingSession(session.id);
   const { sessionId: activeSessionId } = useChatPort();
   const isActive =
@@ -529,20 +475,7 @@ export function SessionRow({
           data-rail-active={isActive ? "true" : "false"}
           data-comfortable={comfortable ? "true" : "false"}
         >
-          {/* Pin/archive moved to the right-click menu (Earl) — no hover
-              buttons; the cell only marks auxiliary branches now. */}
-          {isAuxiliaryBranch ? (
-            <div className="lens-rail-cell-icon u-center">
-              <span
-                title={`${session.auxiliary_kind ?? "Auxiliary"} branch`}
-                className="lens-rail-cell-icon lens-rail-aux-badge u-center"
-              >
-                <Eye className="lens-rail-icon-sm" />
-              </span>
-            </div>
-          ) : (
-            <div className="lens-rail-cell-icon u-center" aria-hidden="true" />
-          )}
+          <div className="lens-rail-cell-icon u-center" aria-hidden="true" />
           <Button
             variant="ghost"
             size="xs"
@@ -601,25 +534,6 @@ export function SessionRow({
                 <GitBranch className="lens-rail-icon-xs" />
               </IconButton>
             )}
-            {onToggleAuxiliaries && auxiliaryCount > 0 && (
-              <IconButton
-                variant="ghost"
-                size="icon-xs"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onToggleAuxiliaries();
-                }}
-                title={auxiliariesOpen ? "Hide auxiliaries" : "Show auxiliaries"}
-                aria-label={auxiliariesOpen ? "Hide auxiliaries" : "Show auxiliaries"}
-                className={`lens-rail-row-action u-shrink-0 ${
-                  auxiliariesOpen || hasActiveAuxiliary
-                    ? "lens-rail-aux-active"
-                    : "lens-rail-muted"
-                }`}
-              >
-                <Eye className="lens-rail-icon-xs" />
-              </IconButton>
-            )}
             {generatingName ? (
               <Spinner size="sm" className="lens-rail-icon-xs lens-projects-spin lens-rail-running" />
             ) : (
@@ -659,21 +573,7 @@ export function SessionRow({
             {branchesOpen ? "Hide forks" : "View forks"}
           </ContextMenuItem>
         )}
-        {onToggleAuxiliaries && auxiliaryCount > 0 && (
-          <ContextMenuItem
-            onSelect={(event) => {
-              event.preventDefault();
-              runMenuAction(onToggleAuxiliaries);
-            }}
-          >
-            <Eye className="lens-rail-icon" />
-            {auxiliariesOpen ? "Hide auxiliaries" : "Show auxiliaries"}
-          </ContextMenuItem>
-        )}
-        {((onToggleBranches && branchCount > 0) ||
-          (onToggleAuxiliaries && auxiliaryCount > 0)) && (
-          <ContextMenuSeparator />
-        )}
+        {onToggleBranches && branchCount > 0 && <ContextMenuSeparator />}
         {onTogglePin && (
           <ContextMenuItem
             onSelect={(event) => {

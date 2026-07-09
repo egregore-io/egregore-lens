@@ -41,7 +41,6 @@ vi.mock("@/stores/session/sessions", () => ({
     newChat: mockNewChat,
     chatHydrationStatus: "idle",
     overseerStatus: null,
-    readonlyBranchView: null,
     activeSessionMeta: null,
   }),
 }));

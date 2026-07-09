@@ -323,6 +323,7 @@ class LensProjectionWindowArgs(BaseModel):
 
 class PactStreamArgs(BaseModel):
     session_id: str | None = None
+    agent_id: str | None = None
     mode: str = "activity_surface"
     anchor_row_id: str | None = None
     anchor_seq: int | None = None

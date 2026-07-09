@@ -7,7 +7,6 @@ The service delegates here; the store instances are passed in.
 from __future__ import annotations
 
 import logging
-from pathlib import Path
 from typing import Any, TYPE_CHECKING
 
 from lens.appspace import SESSIONS_ROOT
@@ -31,7 +30,6 @@ from lens.schemas import (
     UpsertSurfaceStateArgs,
     UpsertUiRowArgs,
 )
-from lens.session_meta import SessionMetaStore
 from lens.stores.event_store import SessionEventStore
 from lens.stores.ui_cache import SessionUiCache
 
@@ -289,150 +287,6 @@ def list_session_tools(
     ]
     tools.sort(key=lambda tool: (tool.source != "core", tool.source, tool.name))
     return SessionToolsResult(session_id=str(session_id), tools=tools)
-
-
-def _normalise_auxiliary_kind(value: Any) -> str:
-    # Overseers are do-not-port — no overseer-kind classification here.
-    raw = str(value or "").strip()
-    return raw.lower() if raw else "auxiliary"
-
-
-def _peer_pact_path(peer_dir: Path) -> Path | None:
-    """The peer session's canonical pact file (new ``session.pact``; legacy ``current.pact``)."""
-    for name in ("session.pact", "current.pact"):
-        candidate = peer_dir / "pact" / name
-        if candidate.exists():
-            return candidate
-    return None
-
-
-def _resolve_auxiliary_peer_session_dir(
-    lens_session_id: str,
-    meta: dict[str, Any],
-) -> Path | None:
-    """Find the egregore-owned peer session behind a Lens auxiliary inspection row.
-
-    Walks the auxiliary meta the same way the OLD bridge did: explicit peer ids in
-    ``fork_ref``/meta first, then a glob over the egregore sessions root by parent +
-    auxiliary kind, then the row's own id. Returns the most-recently-written match.
-    """
-    from lens.appspace import EGREGORE_SESSIONS_ROOT
-
-    fork_ref = meta.get("fork_ref") if isinstance(meta.get("fork_ref"), dict) else {}
-    candidates: list[Path] = []
-    for key in ("peer_session_id", "peer_branch_id", "branch_session_id"):
-        raw = fork_ref.get(key) or meta.get(key)
-        if isinstance(raw, str) and raw.strip():
-            candidates.append(EGREGORE_SESSIONS_ROOT / raw.strip())
-
-    parent = (
-        str(meta.get("target_branch_id") or "")
-        or str(meta.get("parent_id") or "")
-        or str(meta.get("parent_branch_id") or "")
-    )
-    auxiliary_kind = _normalise_auxiliary_kind(meta.get("auxiliary_kind"))
-    if parent and EGREGORE_SESSIONS_ROOT.exists():
-        candidates.extend(EGREGORE_SESSIONS_ROOT.glob(f"{parent}*{auxiliary_kind}*peer-*"))
-        candidates.extend(EGREGORE_SESSIONS_ROOT.glob(f"{parent}*peer-*"))
-
-    # A cold row might already share the id of its egregore peer session.
-    candidates.append(EGREGORE_SESSIONS_ROOT / lens_session_id)
-
-    seen: set[str] = set()
-    existing: list[tuple[float, Path]] = []
-    for candidate in candidates:
-        key = str(candidate)
-        if key in seen:
-            continue
-        seen.add(key)
-        if not candidate.is_dir():
-            continue
-        pact_path = _peer_pact_path(candidate)
-        if pact_path is None:
-            continue
-        try:
-            mtime = pact_path.stat().st_mtime
-        except OSError:
-            mtime = 0.0
-        existing.append((mtime, candidate))
-    if not existing:
-        return None
-    existing.sort(key=lambda item: item[0], reverse=True)
-    return existing[0][1]
-
-
-def auxiliary_branch_transcript(
-    session_id: str | None,
-) -> dict[str, Any]:
-    """Return the egregore-owned peer-branch transcript for a Lens auxiliary row.
-
-    Resolves the auxiliary's egregore peer session (``_resolve_auxiliary_peer_session_dir``)
-    and projects its messages + tool calls straight from the peer pact via the new
-    artifact reader (``_read_pact_artifact`` + ``_messages_from_pact`` /
-    ``tool_calls_from_pact``) — the same canonical on-disk source ``get_messages``
-    uses for chat. No live agent. The peer branch is the auxiliary's own transcript,
-    so its tool calls are first-class rows (``row_source="auxiliary_pact"``).
-    """
-    empty: dict[str, Any] = {
-        "episode": 0,
-        "scaffolds": [],
-        "history": [],
-        "active": None,
-        "messages": [],
-        "tool_calls": [],
-    }
-    if not session_id:
-        return empty
-
-    from lens.context_artifact_reader.pact_projection import _read_pact_artifact
-    from lens.context_artifact_reader import _messages_from_pact, tool_calls_from_pact
-
-    session_dir = SESSIONS_ROOT / str(session_id)
-    meta = _read_session_meta_safe(session_dir)
-    peer_dir = _resolve_auxiliary_peer_session_dir(str(session_id), meta)
-    warnings: list[str] = []
-    messages: list[dict[str, Any]] = []
-    tool_calls: list[dict[str, Any]] = []
-    peer_meta: dict[str, Any] = {}
-    if peer_dir is None:
-        warnings.append("No egregore peer PACT branch was found for this auxiliary row.")
-    else:
-        peer_meta = _read_session_meta_safe(peer_dir)
-        pact_path = _peer_pact_path(peer_dir)
-        try:
-            pact_tree = _read_pact_artifact(pact_path) if pact_path is not None else None
-            if isinstance(pact_tree, dict):
-                messages = _messages_from_pact(pact_tree)
-                tool_calls = tool_calls_from_pact(pact_tree, row_source="auxiliary_pact")
-        except Exception:
-            logger.exception("[aux-branch] failed to read peer PACT branch: %s", pact_path)
-            warnings.append(f"Failed to read peer PACT branch: {pact_path}")
-
-    return {
-        "episode": int(peer_meta.get("current_turn_index") or meta.get("current_cycle") or 0),
-        "scaffolds": [],
-        "history": [],
-        "active": None,
-        "provider": meta.get("provider") or peer_meta.get("provider"),
-        "messages": messages,
-        "tool_calls": tool_calls,
-        "context_debug": {
-            "source": "auxiliary_branch",
-            "lens_session_id": str(session_id),
-            "peer_session_id": peer_dir.name if peer_dir is not None else None,
-            "peer_session_dir": str(peer_dir) if peer_dir is not None else None,
-            "target_branch_id": meta.get("target_branch_id") or meta.get("parent_id"),
-            "auxiliary_kind": _normalise_auxiliary_kind(meta.get("auxiliary_kind")),
-            "warnings": warnings,
-        },
-    }
-
-
-def _read_session_meta_safe(session_dir: Path) -> dict[str, Any]:
-    return SessionMetaStore(session_dir.parent).read_safe_dir(
-        session_dir,
-        log_context="aux-branch",
-    )
 
 
 def latest_replayable_user_turn(

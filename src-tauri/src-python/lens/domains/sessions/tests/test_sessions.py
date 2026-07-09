@@ -15,6 +15,7 @@ from lens.schemas import (
     AppendSessionEventArgs,
     GetSessionUiHydrationArgs,
     ListSessionEventsArgs,
+    PactStreamArgs,
     UiRowWindowArgs,
     UpsertSessionUiStateArgs,
     SessionDetailsArgs,
@@ -80,7 +81,6 @@ EXPECTED_WIRE_NAMES = {
     "sessions.list_session_events",
     "sessions.list_session_tool_timeline_events",
     "sessions.list_session_tools",
-    "sessions.get_auxiliary_branch_transcript",
     "sessions.rewind_session",
     "sessions.upsert_session_ui_state",
     "sessions.upsert_session_surface_state",
@@ -623,66 +623,39 @@ def test_list_session_tools_projects_live_registry(svc: SessionsService, monkeyp
 
 
 # ---------------------------------------------------------------------------
-# get_auxiliary_branch_transcript — peer pact projection; empty shape w/o peer
+# get_pact_stream — branch-scoped Pact projection
 # ---------------------------------------------------------------------------
 
-def test_auxiliary_branch_transcript_empty_without_peer(
-    svc: SessionsService, tmp_path: Path, monkeypatch
+def test_get_pact_stream_threads_agent_id_to_branch_projection(
+    svc: SessionsService, monkeypatch
 ) -> None:
-    """No egregore peer branch → canonical empty snapshot shape with a warning."""
     handle = _AppHandle()
-    from lens.schemas import SessionScopedArgs
+    calls: list[dict[str, object]] = []
 
-    sessions_root = tmp_path / "sessions"
-    sessions_root.mkdir()
-    monkeypatch.setattr("lens.domains.sessions.ui_hydration.SESSIONS_ROOT", sessions_root)
-    monkeypatch.setattr("lens.appspace.EGREGORE_SESSIONS_ROOT", sessions_root)
+    def fake_pact_stream_from_artifacts(session_id: str, **kwargs):
+        calls.append({"session_id": session_id, **kwargs})
+        return {
+            "schema": "pact.stream.v1",
+            "session_id": session_id,
+            "branch_id": kwargs.get("agent_id"),
+            "rows": [],
+        }
 
-    result = _run(
-        svc.get_auxiliary_branch_transcript(SessionScopedArgs(session_id="aux-1"), handle)
-    )
-    assert result["messages"] == []
-    assert result["tool_calls"] == []
-    assert result["context_debug"]["peer_session_id"] is None
-    assert result["context_debug"]["warnings"]
-
-
-def test_auxiliary_branch_transcript_reads_peer_pact(
-    svc: SessionsService, tmp_path: Path, monkeypatch
-) -> None:
-    """Resolves the peer session dir and projects messages/tool_calls from its pact."""
-    handle = _AppHandle()
-    from lens.schemas import SessionScopedArgs
-
-    sessions_root = tmp_path / "sessions"
-    # The auxiliary row shares its id with the egregore peer session (cold-row case).
-    peer_dir = sessions_root / "aux-2"
-    (peer_dir / "pact").mkdir(parents=True)
-    (peer_dir / "pact" / "session.pact").write_bytes(b"\x00")  # presence is what's resolved
-    (peer_dir / "meta.json").write_text(json.dumps({"provider": "anthropic"}))
-
-    monkeypatch.setattr("lens.domains.sessions.ui_hydration.SESSIONS_ROOT", sessions_root)
-    monkeypatch.setattr("lens.appspace.EGREGORE_SESSIONS_ROOT", sessions_root)
     monkeypatch.setattr(
-        "lens.context_artifact_reader.pact_projection._read_pact_artifact",
-        lambda path: {"type": "root"},
-    )
-    monkeypatch.setattr(
-        "lens.context_artifact_reader._messages_from_pact",
-        lambda tree: [{"role": "assistant", "content": "peer says hi"}],
-    )
-    monkeypatch.setattr(
-        "lens.context_artifact_reader.tool_calls_from_pact",
-        lambda tree, **kw: [{"tool": "noop", "row_source": kw.get("row_source")}],
+        "lens.domains.sessions.session_admin.pact_stream_from_artifacts",
+        fake_pact_stream_from_artifacts,
     )
 
     result = _run(
-        svc.get_auxiliary_branch_transcript(SessionScopedArgs(session_id="aux-2"), handle)
+        svc.get_pact_stream(
+            PactStreamArgs(session_id="session-1", agent_id="sub-1234"),
+            handle,
+        )
     )
-    assert result["messages"] == [{"role": "assistant", "content": "peer says hi"}]
-    assert result["tool_calls"][0]["row_source"] == "auxiliary_pact"
-    assert result["context_debug"]["peer_session_id"] == "aux-2"
 
+    assert result["branch_id"] == "sub-1234"
+    assert calls[0]["session_id"] == "session-1"
+    assert calls[0]["agent_id"] == "sub-1234"
 
 # ---------------------------------------------------------------------------
 # session lifecycle doors — reserve/rewind gates

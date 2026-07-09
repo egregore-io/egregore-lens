@@ -24,7 +24,6 @@ function turnsOf(rows: ChatStreamRow[], inFlight: boolean): CodexTurn[] {
     hasItems: rows.length > 0,
     inFlight,
     ready: true,
-    readonlyBranchView: null,
   });
 }
 

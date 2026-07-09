@@ -33,7 +33,6 @@ vi.mock("@/stores/session/sessions", () => ({
       },
     },
     activeSessionMeta: chatPortState.activeSessionMeta,
-    auxLaneState: {},
     apiMode: "stream",
     bootError: null,
     chatHydrationStatus: "idle",
@@ -43,7 +42,6 @@ vi.mock("@/stores/session/sessions", () => ({
     messages: [],
     overseerStatus: null,
     pendingMessages: [],
-    readonlyBranchView: null,
     ready: true,
     rows: [],
     selectSession: chatPortState.selectSession,
@@ -94,7 +92,6 @@ vi.mock("./lens-copilot", () => ({
     activeModel: unknown;
     activeProfile: unknown;
     activeSessionMeta: typeof chatPortState.activeSessionMeta;
-    auxLaneState: Record<string, unknown>;
     bootError: string | null;
     chatHydrationStatus: string;
     inFlight: boolean;
@@ -136,9 +133,7 @@ vi.mock("./lens-copilot", () => ({
       attachments: { available: false },
       auxiliaries: {
         available: true,
-        auxLaneState: chat.auxLaneState,
         overseerStatus: chat.overseerStatus,
-        readonlyBranchView: null,
       },
       context: {
         available: true,

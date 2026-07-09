@@ -14,7 +14,6 @@ import {
   ensureActiveProfileMeta,
   forgetRememberedActiveSessionId,
   nearestSnapshotForMessageOrdinal,
-  readonlyBranchViewFromSession,
   rememberActiveSessionId,
 } from "./session";
 import { persistSnapshotCache, snapshotWithScaffolds } from "./scaffolds";
@@ -61,7 +60,6 @@ export function useSessionNavigationActions(deps: Deps) {
     partialChatHydrationSessionRef,
     pendingBranchesRef,
     pendingDraftProjectIdRef,
-    readonlyBranchViewRef,
     refreshActiveProfile,
     refreshChatFromPactStream,
     runtime,
@@ -76,7 +74,6 @@ export function useSessionNavigationActions(deps: Deps) {
     setMessages,
     setOptimisticUserMessages,
     setProfiles,
-    setReadonlyBranchView,
     setReconciledMessages,
     setSnapshot,
     snapshotRef,
@@ -708,45 +705,12 @@ const loadSessionAction = useCallback(async (id: string) => {
       branchKind: selectedSession?.branch_kind ?? null,
       isRunning: selectedSession?.is_running ?? null,
     });
-    const view = readonlyBranchViewFromSession(selectedSession);
-    readonlyBranchViewRef.current = view;
-    setReadonlyBranchView(view);
-    traceWorkspace(view ? "branchView:enter" : "branchView:exit", {
+    traceWorkspace("branchView:exit", {
       sessionId: id,
       branchKind: selectedSession?.branch_kind ?? null,
       auxiliaryKind: selectedSession?.auxiliary_kind ?? null,
       parentSessionId: selectedSession?.parent_id ?? null,
     });
-    if (view) {
-      setMessages([]);
-      toolCallsRef.current = [];
-      updateToolCalls([]);
-      setAuxiliaryBubbles([]);
-      setChatHydrationStatus("pact");
-      try {
-        const auxSnapshot = await runtime.chat.getAuxiliaryBranchTranscript(id);
-        if (navigationEpochRef.current !== epoch || sessionIdRef.current !== id) {
-          return;
-        }
-        const auxiliaryToolCalls = normalizeToolCallChips(auxSnapshot.tool_calls ?? []);
-        setSnapshot(auxSnapshot);
-        toolCallsRef.current = auxiliaryToolCalls;
-        updateToolCalls(auxiliaryToolCalls);
-        setReconciledMessages(auxSnapshot.messages ?? [], {
-          preserveExistingOnEmpty: false,
-        });
-      } catch (error) {
-        traceWorkspace("branchView:transcript-failed", {
-          sessionId: id,
-          error: String(error),
-        });
-      }
-      if (navigationEpochRef.current !== epoch || sessionIdRef.current !== id) {
-        return;
-      }
-      setChatHydrationStatus("idle");
-      return;
-    }
   } catch (error) {
     traceWorkspace("load-session:meta-refresh-failed", {
       sessionId: id,

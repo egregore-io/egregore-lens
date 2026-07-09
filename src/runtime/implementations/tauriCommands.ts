@@ -236,14 +236,6 @@ export async function getContext(session_id?: string | null): Promise<ContextSna
   return invokeBackend<ContextSnapshot>("context.live", { session_id: session_id ?? null });
 }
 
-export async function getAuxiliaryBranchTranscript(
-  session_id?: string | null,
-): Promise<ContextSnapshot> {
-  return invokeBackend<ContextSnapshot>("sessions.get_auxiliary_branch_transcript", {
-    session_id: session_id ?? null,
-  });
-}
-
 export async function getContextExplorerSnapshot(
   selector: number | string = "current",
   session_id?: string | null,
@@ -837,6 +829,7 @@ export async function getLensUiProjectionWindow(
 export async function getPactStream(
   session_id: string,
   options: {
+    agent_id?: string | null;
     mode?: "current_surface" | "activity_surface" | string;
     anchor_row_id?: string | null;
     anchor_seq?: number | null;
@@ -846,19 +839,12 @@ export async function getPactStream(
 ): Promise<LensProjectionWindow> {
   return invokeBackend<LensProjectionWindow>("sessions.get_pact_stream", {
     session_id,
+    agent_id: options.agent_id ?? null,
     mode: options.mode ?? "activity_surface",
     anchor_row_id: options.anchor_row_id ?? null,
     anchor_seq: options.anchor_seq ?? null,
     direction: options.direction ?? "before",
     limit: options.limit ?? 80,
-  });
-}
-
-export async function onSessionEvent(
-  handler: (event: SessionEvent) => void,
-): Promise<UnlistenFn> {
-  return tauriListen<SessionEvent>("session_event", (event) => {
-    handler(event.payload);
   });
 }
 

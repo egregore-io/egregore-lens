@@ -46,6 +46,9 @@ def rebind_draft_as(session_id: str) -> None:
 
 def evict_agent(session_id: str | None) -> None:
     _AGENTS.pop(_key(session_id), None)
+    from lens.runtime.egregore_adapter.stream_bridge import close_stream_bridge
+
+    close_stream_bridge(session_id)
 
 
 # -- active turn task -----------------------------------------------------------
@@ -67,3 +70,6 @@ def reset() -> None:
     """Test hook: clear all live state."""
     _AGENTS.clear()
     _TASKS.clear()
+    from lens.runtime.egregore_adapter.stream_bridge import reset_stream_bridges
+
+    reset_stream_bridges()

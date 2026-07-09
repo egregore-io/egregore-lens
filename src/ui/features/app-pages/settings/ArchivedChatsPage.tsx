@@ -417,7 +417,7 @@ function ArchivedChatTranscript({
         ready: !loading,
         rows,
         sessionId: session.id,
-        status: error ? "error" : loading ? "booting" : "readonly",
+        status: error ? "error" : loading ? "booting" : "ready",
       }),
     [error, loading, messages, rows, session.id],
   );

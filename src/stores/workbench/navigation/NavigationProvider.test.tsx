@@ -58,7 +58,6 @@ const stubRuntime = {
     injectMessage: neverResolve,
     getMessages: neverResolve,
     getContext: neverResolve,
-    getAuxiliaryBranchTranscript: neverResolve,
     getContextExplorerSnapshot: neverResolve,
   },
   sessions: {
@@ -193,7 +192,6 @@ const stubRuntime = {
     onToolEvent: onEventAsync,
     onOverseerEvent: onEventAsync,
     onSessionUiRowUpsert: onEventAsync,
-    onSessionEvent: onEventAsync,
     onDisplayShapeUpdated: onEventAsync,
     onSnapshot: onEventAsync,
     onTurnComplete: onEventAsync,

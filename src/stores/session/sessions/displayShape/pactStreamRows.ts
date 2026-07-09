@@ -52,12 +52,14 @@ export async function loadPactStreamChatRows(
   sessionId: string,
   runtime: LensRuntimeContract,
   mode: "activity_surface" | "live_surface" | "current_surface",
+  agentId: string | null = null,
 ): Promise<{
   rows: ChatUiRow[];
   streamWindow: LensProjectionWindow;
 }> {
   const streamWindow = await runtime.sessions.getPactStream(sessionId, {
     mode,
+    agent_id: agentId,
     direction: "before",
     limit: 500,
   });

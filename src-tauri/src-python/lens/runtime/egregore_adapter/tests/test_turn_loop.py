@@ -1,8 +1,8 @@
-"""Mocked turn-loop test: verify RunTranslator wiring in Turns.run.
+"""Mocked turn-loop tests for Turns.run raw-stream driving.
 
 A scripted async generator replaces the real ``agent.session().send()``
-so the test runs without a provider/API key.  We assert that the AG-UI
-event types arrive in the correct order.
+so the test runs without a provider/API key. AG-UI translation is owned by
+``stream_bridge``; these tests assert the turn loop does not emit directly.
 """
 
 from __future__ import annotations
@@ -154,69 +154,8 @@ def _make_failing_lens_agent(error: BaseException) -> Any:
 # ---------------------------------------------------------------------------
 
 @pytest.mark.asyncio
-async def test_turn_emits_run_started_and_run_finished() -> None:
-    """A scripted turn must open with RUN_STARTED and close with RUN_FINISHED."""
-    from ag_ui.core import RunFinishedEvent, RunStartedEvent
-
-    lens_agent = _make_lens_agent(_scripted_turn_events())
-    thread_id = str(uuid.uuid4())
-    run_id = str(uuid.uuid4())
-    emitted: list[Any] = []
-
-    await lens_agent.turns.run(
-        "Hello",
-        emitted.append,
-        thread_id=thread_id,
-        run_id=run_id,
-        mode="astream",
-    )
-
-    types = [type(ev).__name__ for ev in emitted]
-    assert types[0] == "RunStartedEvent", f"first event must be RunStartedEvent, got {types}"
-    assert types[-1] == "RunFinishedEvent", f"last event must be RunFinishedEvent, got {types}"
-
-
-@pytest.mark.asyncio
-async def test_turn_emits_text_message_events() -> None:
-    """A text delta sequence must yield TextMessageStart → Content(s) → TextMessageEnd."""
-    from ag_ui.core import (
-        RunFinishedEvent,
-        RunStartedEvent,
-        TextMessageContentEvent,
-        TextMessageEndEvent,
-        TextMessageStartEvent,
-    )
-
-    lens_agent = _make_lens_agent(_scripted_turn_events())
-    thread_id = str(uuid.uuid4())
-    run_id = str(uuid.uuid4())
-    emitted: list[Any] = []
-
-    await lens_agent.turns.run(
-        "Hello",
-        emitted.append,
-        thread_id=thread_id,
-        run_id=run_id,
-        mode="astream",
-    )
-
-    types = [type(ev).__name__ for ev in emitted]
-
-    assert "TextMessageStartEvent" in types
-    assert "TextMessageContentEvent" in types
-    assert "TextMessageEndEvent" in types
-
-    # The content events should carry the expected delta text.
-    content_events = [ev for ev in emitted if isinstance(ev, TextMessageContentEvent)]
-    deltas = "".join(ev.delta for ev in content_events)
-    assert deltas == "Hello world", f"expected 'Hello world', got {deltas!r}"
-
-
-@pytest.mark.asyncio
-async def test_turn_event_ordering() -> None:
-    """RUN_STARTED must precede all message events; RUN_FINISHED must be last."""
-    from ag_ui.core import RunFinishedEvent, RunStartedEvent, TextMessageStartEvent
-
+async def test_turn_loop_does_not_emit_agui_events_directly() -> None:
+    """The stream tap bridge is the only AG-UI emitter for raw turn events."""
     lens_agent = _make_lens_agent(_scripted_turn_events())
     emitted: list[Any] = []
 
@@ -228,15 +167,7 @@ async def test_turn_event_ordering() -> None:
         mode="astream",
     )
 
-    assert isinstance(emitted[0], RunStartedEvent)
-    assert isinstance(emitted[-1], RunFinishedEvent)
-
-    start_idx = next(
-        (i for i, ev in enumerate(emitted) if isinstance(ev, TextMessageStartEvent)),
-        None,
-    )
-    assert start_idx is not None, "no TextMessageStartEvent emitted"
-    assert start_idx > 0, "TextMessageStart must come after RunStarted"
+    assert emitted == []
 
 
 @pytest.mark.asyncio
@@ -257,9 +188,9 @@ async def test_turn_updates_provider_request_count() -> None:
 
 
 @pytest.mark.asyncio
-async def test_provider_image_error_emits_plain_english_run_error() -> None:
-    """Provider/image failures should not surface raw 400/API jargon to users."""
-    from ag_ui.core import RunErrorEvent
+async def test_provider_image_error_still_raises_for_command_fallback() -> None:
+    """Command-level fallback owns the friendly AG-UI RunErrorEvent."""
+    from lens.runtime.egregore_adapter.turns import friendly_turn_error_message
 
     raw_error = RuntimeError(
         "Provider error: 400 Bad Request: Invalid image format: image/svg+xml"
@@ -276,14 +207,11 @@ async def test_provider_image_error_emits_plain_english_run_error() -> None:
             mode="astream",
         )
 
-    errors = [event for event in emitted if isinstance(event, RunErrorEvent)]
-    assert len(errors) == 1
-    assert errors[0].message == (
+    assert emitted == []
+    assert friendly_turn_error_message(raw_error) == (
         "The image could not be read by the AI model. "
         "Attach a PNG or JPEG screenshot and try again."
     )
-    assert "400" not in errors[0].message
-    assert "Bad Request" not in errors[0].message
 
 
 @pytest.mark.asyncio
@@ -366,11 +294,8 @@ async def test_turn_records_stream_usage_and_persists_session_meta(
 
 
 @pytest.mark.asyncio
-async def test_empty_stream_still_emits_run_started_and_finished() -> None:
-    """An empty event stream (no events before Done) must still bracket correctly."""
-    from ag_ui.core import RunFinishedEvent, RunStartedEvent
-
-    # Only a Done event — no text at all.
+async def test_empty_stream_completes_without_direct_agui_events() -> None:
+    """An empty event stream is still consumed by the raw turn driver."""
     lens_agent = _make_lens_agent([_make_done_event()])
     emitted: list[Any] = []
 
@@ -382,5 +307,4 @@ async def test_empty_stream_still_emits_run_started_and_finished() -> None:
         mode="astream",
     )
 
-    assert isinstance(emitted[0], RunStartedEvent)
-    assert isinstance(emitted[-1], RunFinishedEvent)
+    assert emitted == []

@@ -232,7 +232,12 @@ TOOL_SPECS: dict[str, ToolSpec] = {
     ),
     "lens_pact_stream": ToolSpec(
         description="Read the session PACT stream projection.",
-        schema=_object_schema({"session_id": {"type": ["string", "null"]}}),
+        schema=_object_schema(
+            {
+                "session_id": {"type": ["string", "null"]},
+                "agent_id": {"type": ["string", "null"]},
+            }
+        ),
         command="sessions.get_pact_stream",
     ),
     "lens_logs_sources": ToolSpec(

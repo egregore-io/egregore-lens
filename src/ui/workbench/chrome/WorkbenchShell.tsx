@@ -26,7 +26,7 @@ import {
 import { FloatingChatOverlay } from "@/ui/features/chat/FloatingChatOverlay";
 import { FloatingChatWindow } from "@/ui/features/chat/FloatingChatWindow";
 import { OverlayHost } from "@/ui/workbench/overlays/OverlayHost";
-import { useAuxLaneWakeAutoOpen } from "@/ui/features/chat/useAuxLaneWakeAutoOpen";
+import { useAgentLaneWakeAutoOpen } from "@/ui/features/chat/useAgentLaneWakeAutoOpen";
 import {
   useFleetChatWindowRequests,
   type FleetChatSessionTarget,
@@ -159,8 +159,8 @@ function WorkbenchShellFrame({
   useWorkbenchViewActivationEvents();
   usePaneActivationEvents();
   useFleetChatWindowRequests(setFloatingChatTarget);
-  // An auxiliary waking on the active session opens its lane surface.
-  useAuxLaneWakeAutoOpen();
+  // A non-main agent waking on the active session opens its lane surface.
+  useAgentLaneWakeAutoOpen();
 
   useEffect(() => {
     if (!floatingChatTarget?.projectId) return;

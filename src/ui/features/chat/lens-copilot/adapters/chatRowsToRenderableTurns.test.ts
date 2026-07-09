@@ -7,7 +7,6 @@ describe("chatRowsToRenderableTurns", () => {
       bootError: null,
       inFlight: false,
       ready: true,
-      readonlyBranchView: null,
       rows: [
         { id: "m1", kind: "message", role: "assistant", content: "Using shell", timestamp: 1 },
         {
@@ -31,7 +30,6 @@ describe("chatRowsToRenderableTurns", () => {
       bootError: null,
       inFlight: true,
       ready: true,
-      readonlyBranchView: null,
       rows: [],
     });
 

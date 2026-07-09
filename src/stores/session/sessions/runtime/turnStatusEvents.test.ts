@@ -8,6 +8,7 @@ vi.mock("@/stores/toasts/toasts", () => ({ toast: toastSpy }));
 import { applyTurnStatusEvent } from "./turnStatusEvents";
 import {
   getRuntimeTurnFactSessionId,
+  runtimeTurnFactTargetsNonMainAgent,
   shouldRefreshFromRuntimeTurnFact,
 } from "./turnStatusEvents";
 import { isTurnStalled, setTurnStalled } from "./turnStallStore";
@@ -122,5 +123,104 @@ describe("runtime turn fact projection", () => {
         payload: { session_id: "s", metadata: { origin: "human" } },
       }),
     ).toBe(false);
+  });
+
+  it("does not refresh the main transcript for non-main agent terminal facts", () => {
+    expect(
+      shouldRefreshFromRuntimeTurnFact(
+        {
+          kind: "session.turn.completed",
+          payload: {
+            session_id: "s",
+            origin: "wake",
+            lane_id: "pager",
+            agent_id: "pager-agent",
+          },
+        },
+        "main-agent",
+      ),
+    ).toBe(false);
+
+    expect(
+      shouldRefreshFromRuntimeTurnFact(
+        {
+          kind: "session.turn.completed",
+          payload: {
+            session_id: "s",
+            origin: "wake",
+            metadata: {
+              lane_id: "main-agent",
+              agent_id: "main-agent",
+            },
+          },
+        },
+        "main-agent",
+      ),
+    ).toBe(true);
+  });
+
+  it("classifies side-agent facts without demoting real main agent ids", () => {
+    expect(
+      runtimeTurnFactTargetsNonMainAgent({
+        kind: "session.turn.completed",
+        payload: {
+          session_id: "s",
+          agent_id: "real-main-agent-id",
+          lane_id: "real-main-agent-id",
+          lane_role: "main",
+        },
+      }),
+    ).toBe(false);
+
+    expect(
+      runtimeTurnFactTargetsNonMainAgent({
+        kind: "session.turn.completed",
+        payload: {
+          session_id: "s",
+          agent_id: "pager-agent",
+          lane_id: "pager",
+          lane_role: "auxiliary",
+        },
+      }),
+    ).toBe(true);
+
+    // Seat == identity is the NORM: auxiliaries default agent_id to their
+    // lane_id and real runner facts carry no lane_role. Equal ids must still
+    // classify as non-main (regression: this fell through to false and
+    // re-projected the main transcript on every pager wake).
+    expect(
+      runtimeTurnFactTargetsNonMainAgent({
+        kind: "session.turn.completed",
+        payload: {
+          session_id: "s",
+          agent_id: "pager",
+          lane_id: "pager",
+        },
+      }),
+    ).toBe(true);
+
+    // Worker-lane facts stamp lane_id=null — never non-main.
+    expect(
+      runtimeTurnFactTargetsNonMainAgent({
+        kind: "session.turn.completed",
+        payload: {
+          session_id: "s",
+          agent_id: "worker-agent",
+          lane_id: null,
+        },
+      }),
+    ).toBe(false);
+
+    expect(
+      runtimeTurnFactTargetsNonMainAgent({
+        kind: "session.turn.completed",
+        payload: {
+          session_id: "s",
+          agent_id: "sub-1234",
+          lane_id: "sub-1234",
+          role: "subagent",
+        },
+      }),
+    ).toBe(true);
   });
 });

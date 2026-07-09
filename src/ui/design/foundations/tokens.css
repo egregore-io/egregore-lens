@@ -73,11 +73,9 @@
        target, resize cursor, and hover glow keep the drag affordance;
        themes may paint a hairline back in. */
     --lens-split-handle: transparent;
-    --lens-split-handle-hover: color-mix(
-      in srgb,
-      var(--lens-text-primary) 20%,
-      transparent
-    );
+    /* Hover glow OFF by default too (Earl): no paint on the divider at all —
+       the col/row-resize cursor is the drag affordance. Themes may glow. */
+    --lens-split-handle-hover: transparent;
     /* Side (right) panel slot backdrop — defaults to chrome. */
     --lens-side-panel-bg: var(--lens-chrome-bg);
     /* Side panel's left edge — keeps the soft fade separator (decoupled

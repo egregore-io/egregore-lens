@@ -309,7 +309,7 @@
 
   .lens-modal-panel
     button[type="submit"]:not([class*="bg-destructive"]):disabled {
-    background: var(--lens-surface-selected) !important;
+    background: var(--lens-bg-active) !important;
     color: var(--lens-text-muted) !important;
   }
 
@@ -471,7 +471,7 @@
 
   .lens-project-icon-option:hover {
     border-color: var(--lens-border-strong) !important;
-    background: var(--lens-surface-selected);
+    background: var(--lens-bg-active);
     color: var(--lens-text-secondary);
   }
 
@@ -516,7 +516,7 @@
   }
 
   .lens-create-project-submit:hover:not(:disabled) {
-    background: var(--lens-surface-selected) !important;
+    background: var(--lens-bg-active) !important;
     color: var(--lens-text-primary) !important;
   }
 

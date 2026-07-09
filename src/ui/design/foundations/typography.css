@@ -1,20 +1,26 @@
 @layer base {
+  /* Defaults MUST equal what the appearance defaults ship (appearance.ts
+     DEFAULT_APPEARANCE) — the appearance compiler emits only user DELTAS,
+     so an untouched knob renders from here. Values below were reconciled
+     2026-07-09: the old 15px/Inter-first set had silently drifted behind
+     the JS writer (theme-unification-plan.md P2). */
   :root {
-    --lens-font-ui: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui,
-      sans-serif;
+    --lens-font-ui: "Google Sans Flex", "Google Sans Text", "Google Sans", Inter,
+      -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
     --lens-font-chat: "Google Sans Flex", "Google Sans Text", "Google Sans", Inter,
       -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
     --lens-font-code: "SFMono-Medium", "JetBrains Mono", Menlo, Monaco, Consolas,
       monospace;
-    --lens-font-ui-size: 15px;
-    --lens-font-chat-size: 15px;
+    --lens-font-ui-size: 17px;
+    --lens-font-chat-size: 17px;
     --lens-font-code-size: 13px;
     --lens-text-micro: 10px;
     --lens-text-tiny: 12px;
-    --lens-text-xs: 12px;
-    --lens-text-sm: 13px;
-    --lens-text-base: 14px;
-    --lens-text-xl: 22px;
+    --lens-text-xs: 14px;
+    --lens-text-sm: 15px;
+    --lens-text-base: 16px;
+    --lens-text-xl: 24px;
+    --lens-chat-max-width: 56rem;
     --lens-line-tight: 1.25;
     --lens-line-normal: 1.5;
     --lens-line-relaxed: 1.7;

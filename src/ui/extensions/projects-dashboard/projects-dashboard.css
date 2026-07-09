@@ -359,7 +359,7 @@
     height: 7px;
     flex: 0 0 auto;
     border-radius: 50%;
-    background: var(--lens-surface-selected, var(--lens-border-subtle));
+    background: var(--lens-bg-active, var(--lens-border-subtle));
   }
 
   .lens-projects-status-dot[data-status="running"],

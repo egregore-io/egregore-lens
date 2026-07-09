@@ -71,4 +71,46 @@
     --lens-z-modal: 190;
     --lens-z-popover: 200;
   }
+
+  /* Light-mode defaults — the derived palette at the light appearance
+     defaults (bg #f7f7f5, fg #171717, contrast 52, accent #0b66c3),
+     expressed with the same color-mix formulas the appearance compiler
+     emits for custom palettes. Before theme unification, light mode
+     existed ONLY as JS-written inline styles; themes could never see or
+     override it. */
+  :root[data-theme="light"] {
+    --lens-bg-primary: #f7f7f5;
+    --lens-bg-secondary: color-mix(in srgb, #f7f7f5 96%, #171717);
+    --lens-bg-tertiary: color-mix(in srgb, #f7f7f5 94%, #171717);
+    --lens-bg-hover: color-mix(in srgb, #f7f7f5 90%, #171717);
+    --lens-bg-active: color-mix(in srgb, #171717 6%, transparent);
+    --lens-surface-raised: color-mix(in srgb, #f7f7f5 92%, #171717);
+    --lens-surface-inset: color-mix(in srgb, #f7f7f5 98%, #171717);
+    --lens-surface-panel: color-mix(in srgb, #f7f7f5 96%, #171717);
+    --lens-surface-panel-alt: color-mix(in srgb, #f7f7f5 94%, #171717);
+    --lens-surface-control: color-mix(in srgb, #f7f7f5 96%, #171717);
+    --lens-surface-control-hover: color-mix(in srgb, #f7f7f5 90%, #171717);
+    --lens-surface-subtle: color-mix(in srgb, #f7f7f5 94%, #171717);
+    --lens-surface-muted: color-mix(in srgb, #f7f7f5 90%, #171717);
+    --lens-surface-selected: color-mix(in srgb, #f7f7f5 84%, #171717);
+    --lens-surface-hover-strong: color-mix(in srgb, #f7f7f5 84%, #171717);
+    --lens-text-primary: #171717;
+    --lens-text-secondary: color-mix(in srgb, #f7f7f5 8%, #171717);
+    --lens-text-muted: color-mix(in srgb, #f7f7f5 44%, #171717);
+    --lens-text-faint: color-mix(in srgb, #171717 45%, transparent);
+    --lens-text-on-accent: #ffffff;
+    --lens-border-subtle: color-mix(in srgb, #171717 4%, transparent);
+    --lens-border-default: color-mix(in srgb, #171717 8%, transparent);
+    --lens-border-strong: color-mix(in srgb, #f7f7f5 84%, #171717);
+    --lens-border-focus: color-mix(in srgb, #171717 16%, transparent);
+    --lens-accent: #0b66c3;
+    --lens-accent-hover: color-mix(in srgb, #0b66c3 82%, #171717);
+    --lens-accent-faint: color-mix(in srgb, #0b66c3 13%, transparent);
+    --lens-scrollbar-thumb: rgb(140 140 140 / 0.62);
+    --lens-scrollbar-thumb-border: rgb(220 220 218 / 0.7);
+    --lens-scrollbar-thumb-hover: rgb(112 112 112 / 0.84);
+    --lens-scrollbar-thumb-hover-border: rgb(96 96 96 / 0.54);
+    --lens-scrollbar-thumb-active: rgb(88 88 88 / 0.9);
+    --lens-scrollbar-thumb-active-border: rgb(72 72 72 / 0.62);
+  }
 }

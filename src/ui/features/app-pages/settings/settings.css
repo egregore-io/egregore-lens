@@ -1261,24 +1261,13 @@
     grid-column: span 2;
   }
 
-  /* Bento (Earl): the right column is one grid item spanning both left
-     rows (Theme + Layout); inside it Typography takes two thirds and the
-     squished Colors card the remaining third. */
-  .lens-settings-bento-right {
-    grid-row: span 2;
+  /* Bento (Earl): Theme · Layout · Colors stack in the left column as one
+     grid item; Typography sits beside them on the right. */
+  .lens-settings-bento-stack {
     display: flex;
     flex-direction: column;
     gap: 14px; /* lens-style-allow: settings-final metrics */
     min-width: 0;
-  }
-
-  .lens-settings-bento-right > .lens-settings-card:first-child {
-    flex: 2 1 auto;
-  }
-
-  /* Squished but never crushed: the Colors card keeps its content height. */
-  .lens-settings-bento-right > .lens-settings-card:last-child {
-    flex: 1 0 auto;
   }
 
   /* Page toolbar above the bento (Reset lives top-right, outside the
@@ -1564,24 +1553,6 @@
     background: var(--lens-surface-inset);
     border-radius: 4px; /* lens-style-allow: settings-final metrics */
     padding: 1px 4px; /* lens-style-allow: settings-final metrics */
-  }
-
-  /* Theme card sample row */
-  .lens-settings-theme-sample {
-    margin-top: auto;
-    display: flex;
-    align-items: center;
-    gap: 10px; /* lens-style-allow: settings-final metrics */
-    padding: 12px 13px; /* lens-style-allow: settings-final metrics */
-    background: var(--lens-bg-primary);
-    border: 1px solid var(--lens-border-subtle);
-    border-radius: 10px; /* lens-style-allow: settings-final metrics */
-  }
-
-  .lens-settings-theme-sample-text {
-    flex: 1;
-    font: 500 12.5px/1.3 var(--lens-font-ui); /* lens-style-allow: settings-final metrics */
-    color: var(--lens-text-secondary);
   }
 
   /* Typography card specimen */

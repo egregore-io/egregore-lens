@@ -439,45 +439,54 @@
   /* ColorRow                                                             */
   /* ------------------------------------------------------------------ */
 
-  /* flex w-36 items-center gap-2 rounded-lg px-2 py-1.5 text-xs
-     (background/color set inline from JS — dynamic theme value) */
-  .lens-settings-color-swatch {
+  /* settings-final Colors rows: a QUIET inset chip — small rounded swatch
+     + mono hex — per the wire; the old full-color slab pills read tacky
+     (Earl). The swatch hosts the native color input as an invisible
+     overlay, so click-to-pick is unchanged. */
+  .lens-settings-color-chip {
     display: flex;
-    width: 144px; /* lens-style-allow: w-36 legacy fixed width */
     align-items: center;
     gap: var(--lens-space-2);
-    border-radius: var(--lens-radius-md);
-    padding: calc(var(--lens-space-1) / 2) var(--lens-space-2);
-    /* py-1.5 = 6px = calc(var(--lens-space-1) * 1.5) */
-    padding-top: calc(var(--lens-space-1) * 1.5);
-    padding-bottom: calc(var(--lens-space-1) * 1.5);
-    font-size: var(--lens-text-xs);
-    line-height: 1.35;
-  }
-
-  /* size-4 shrink-0 rounded-full border bg-transparent p-0 */
-  .lens-settings-color-input {
-    width: var(--lens-space-4);
-    height: var(--lens-space-4);
-    flex-shrink: 0;
-    border-radius: var(--lens-radius-full);
+    height: 30px; /* lens-style-allow: settings-final metrics */
+    padding: 0 10px 0 8px; /* lens-style-allow: settings-final metrics */
+    background: var(--lens-surface-inset);
     border: 1px solid var(--lens-border-subtle);
-    background: transparent;
-    padding: 0;
+    border-radius: var(--lens-radius-md);
   }
 
-  /* hex text input inside the swatch: h-6 border-0 bg-transparent px-0 text-xs */
-  .lens-settings-color-text-input {
-    height: 24px;
+  .lens-settings-color-chip-swatch {
+    position: relative;
+    width: 15px; /* lens-style-allow: settings-final metrics */
+    height: 15px; /* lens-style-allow: settings-final metrics */
+    border-radius: 4px; /* lens-style-allow: settings-final metrics */
+    box-shadow: inset 0 0 0 1px var(--lens-border-strong);
+    flex: none;
+    cursor: pointer;
+  }
+
+  .lens-settings-color-chip-swatch .lens-settings-color-input {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    opacity: 0;
+    padding: 0;
+    border: none;
+    cursor: pointer;
+  }
+
+  .lens-settings-color-chip-hex {
+    width: 72px; /* lens-style-allow: settings-final metrics */
+    height: auto;
     border: 0;
     background: transparent;
-    padding-inline: 0;
-    font-size: var(--lens-text-xs);
-    line-height: 1.35;
+    padding: 0;
+    font: 600 11.5px/1 var(--lens-font-code); /* lens-style-allow: settings-final metrics */
+    color: var(--lens-text-primary);
     box-shadow: none;
   }
 
-  .lens-settings-color-text-input:focus {
+  .lens-settings-color-chip-hex:focus {
     box-shadow: none;
   }
 
@@ -1249,6 +1258,25 @@
 
   .lens-settings-card[data-span2="true"] {
     grid-column: span 2;
+  }
+
+  /* Bento (Earl): the tall Typography card owns the right column across
+     two rows while Theme + Layout stack on the left. */
+  .lens-settings-card[data-rowspan2="true"] {
+    grid-row: span 2;
+  }
+
+  /* Squished Colors strip: the three knobs sit side by side in one
+     full-width card instead of stacked rows. */
+  .lens-settings-colors-inline {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: var(--lens-space-4);
+  }
+
+  .lens-settings-colors-inline > .lens-settings-row {
+    min-height: 36px; /* lens-style-allow: settings-final metrics */
+    padding: 0;
   }
 
   .lens-settings-card-head {

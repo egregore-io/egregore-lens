@@ -180,26 +180,7 @@ export function AppearancePage() {
             </div>
           </SettingsCard>
 
-          <SettingsCard label="Layout">
-            <div className="lens-settings-card-rows">
-              <ToggleRow
-                label="Translucent sidebar"
-                checked={appearance.translucentSidebar}
-                testid="appearance-translucent-toggle"
-                onChange={(translucentSidebar) =>
-                  updateAppearance({ translucentSidebar })
-                }
-              />
-              <SliderRow
-                label="Contrast"
-                value={colorKnobs.contrast}
-                min={0}
-                max={100}
-                onChange={(contrast) => updateAppearance({ contrast })}
-              />
-            </div>
-          </SettingsCard>
-          <SettingsCard label="Typography">
+          <SettingsCard label="Typography" rowSpan2>
             <div className="lens-settings-type-specimen">
               <span className="lens-settings-type-aa">Aa</span>
               <div className="lens-settings-type-names">
@@ -257,8 +238,29 @@ export function AppearancePage() {
             </div>
           </SettingsCard>
 
+          <SettingsCard label="Layout">
+            <div className="lens-settings-card-rows">
+              <ToggleRow
+                label="Translucent sidebar"
+                checked={appearance.translucentSidebar}
+                testid="appearance-translucent-toggle"
+                onChange={(translucentSidebar) =>
+                  updateAppearance({ translucentSidebar })
+                }
+              />
+              <SliderRow
+                label="Contrast"
+                value={colorKnobs.contrast}
+                min={0}
+                max={100}
+                onChange={(contrast) => updateAppearance({ contrast })}
+              />
+            </div>
+          </SettingsCard>
+
           <SettingsCard
             label="Colors"
+            span2
             headExtra={
               <div className="lens-settings-card-actions">
                 <IconAction
@@ -276,7 +278,7 @@ export function AppearancePage() {
               </div>
             }
           >
-            <div className="lens-settings-card-rows">
+            <div className="lens-settings-colors-inline">
               <ColorRow
                 label="Accent"
                 value={colorKnobs.accent}
@@ -319,12 +321,14 @@ export function AppearancePage() {
 function SettingsCard({
   label,
   span2,
+  rowSpan2,
   headExtra,
   className,
   children,
 }: {
   label?: string;
   span2?: boolean;
+  rowSpan2?: boolean;
   headExtra?: ReactNode;
   className?: string;
   children: ReactNode;
@@ -333,6 +337,7 @@ function SettingsCard({
     <section
       className={`lens-settings-card${className ? ` ${className}` : ""}`}
       data-span2={span2 ? "true" : "false"}
+      data-rowspan2={rowSpan2 ? "true" : "false"}
     >
       {label || headExtra ? (
         <div className="lens-settings-card-head">
@@ -634,18 +639,20 @@ function ColorRow({
 
   return (
     <SettingRow label={label}>
-      <div
-        className="lens-settings-color-swatch"
-        style={{ background: value, color: readableText(value) }}
-      >
-        <Input
-          type="color"
-          value={value}
-          onChange={(event) => onChange(event.target.value)}
-          title={`${label} color`}
-          aria-label={`${label} color`}
-          className="lens-settings-color-input"
-        />
+      <div className="lens-settings-color-chip">
+        <span
+          className="lens-settings-color-chip-swatch"
+          style={{ background: value }}
+        >
+          <Input
+            type="color"
+            value={value}
+            onChange={(event) => onChange(event.target.value)}
+            title={`${label} color`}
+            aria-label={`${label} color`}
+            className="lens-settings-color-input"
+          />
+        </span>
         <Input
           value={draft}
           data-testid={testid}
@@ -657,8 +664,7 @@ function ColorRow({
           onBlur={() => {
             if (!/^#[0-9A-F]{6}$/.test(draft)) setDraft(value.toUpperCase());
           }}
-          className="lens-settings-color-text-input"
-          style={{ color: "inherit" }}
+          className="lens-settings-color-chip-hex"
         />
       </div>
     </SettingRow>
@@ -1026,14 +1032,5 @@ function ThemesCard({
       </div>
     </SettingsCard>
   );
-}
-
-function readableText(hex: string): string {
-  const raw = hex.replace("#", "");
-  const r = Number.parseInt(raw.slice(0, 2), 16);
-  const g = Number.parseInt(raw.slice(2, 4), 16);
-  const b = Number.parseInt(raw.slice(4, 6), 16);
-  const luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
-  return luminance > 0.58 ? "var(--lens-bg-primary)" : "var(--lens-text-primary)";
 }
 

@@ -202,12 +202,50 @@
 }
 
 .file-preview {
-  grid-template-rows: auto auto minmax(0, 1fr) auto;
+  grid-template-rows: auto auto auto auto minmax(0, 1fr) auto;
   place-items: stretch;
   height: 100%;
   gap: 0;
   padding: 0;
   background: var(--lens-bg-primary);
+}
+
+.file-path-bar {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: var(--lens-space-2);
+  border-bottom: var(--lens-border-width) solid var(--lens-border-default);
+  background: var(--lens-bg-primary);
+  padding: var(--lens-space-2);
+}
+
+.file-path-bar .lens-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-family: var(--lens-font-code);
+  font-size: var(--lens-text-xs);
+}
+
+.file-path-submit {
+  flex: 0 0 auto;
+  min-width: 34px;
+  min-height: 30px;
+  padding-inline: var(--lens-space-2);
+}
+
+.file-path-submit svg {
+  flex: 0 0 auto;
+}
+
+.file-path-submit span {
+  display: none;
+}
+
+.file-path-error {
+  flex: 0 0 auto;
+  color: var(--lens-danger, var(--lens-text-muted));
+  font-size: var(--lens-text-xs);
 }
 
 .file-preview-body {
@@ -236,13 +274,70 @@
 
 .file-preview-main > .code-editor-viewer,
 .file-preview-main > .code-editor-loading,
-.file-preview-main > .markdown-file-preview {
+.file-preview-main > .markdown-file-preview,
+.file-preview-main > .html-file-preview,
+.file-preview-main > .file-pdf-viewer,
+.file-preview-main > .routed-preview-stub {
   width: 100%;
   height: 100%;
 }
 
 .file-preview-main > .lens-empty-state {
   min-height: 100%;
+}
+
+.routed-preview-stub {
+  display: grid;
+  place-content: center;
+  gap: var(--lens-space-2);
+  padding: var(--lens-space-4);
+  color: var(--lens-text-muted);
+  text-align: center;
+}
+
+.routed-preview-stub strong {
+  color: var(--lens-text-primary);
+  font-size: var(--lens-text-lg);
+}
+
+.localhost-tracker {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: var(--lens-space-3);
+  border-top: var(--lens-border-width) solid var(--lens-border-subtle);
+  background: var(--lens-bg-secondary);
+  padding: var(--lens-space-1) var(--lens-space-3);
+  color: var(--lens-text-muted);
+  font-size: var(--lens-text-xs);
+}
+
+.localhost-tracker strong {
+  flex: 0 0 auto;
+  color: var(--lens-text-secondary);
+}
+
+.localhost-tracker-list {
+  display: flex;
+  min-width: 0;
+  gap: var(--lens-space-2);
+  overflow: hidden;
+}
+
+.localhost-tracker-row {
+  display: inline-flex;
+  min-width: 0;
+  align-items: center;
+  gap: var(--lens-space-2);
+  border: var(--lens-border-width) solid var(--lens-border-subtle);
+  border-radius: var(--lens-radius-sm);
+  padding: 1px var(--lens-space-2);
+  white-space: nowrap;
+}
+
+.localhost-tracker-port {
+  color: var(--lens-accent-hover);
+  font-family: var(--lens-font-code);
 }
 
 .file-preview-tabs {
@@ -267,6 +362,13 @@
   overflow: hidden;
 }
 
+.file-preview-tab-shell {
+  display: inline-flex;
+  min-width: 0;
+  max-width: 164px;
+  align-items: center;
+}
+
 .file-preview-tab-actions {
   display: inline-flex;
   flex: 0 0 auto;
@@ -276,19 +378,46 @@
   margin-left: auto;
 }
 
+.file-preview-web-tabs {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: var(--lens-space-1);
+  border-bottom: var(--lens-border-width) solid var(--lens-border-subtle);
+  background: var(--lens-bg-primary);
+  padding: var(--lens-space-1) var(--lens-space-2);
+}
+
+.file-preview-web-tab {
+  min-width: 0;
+  max-width: 180px;
+  min-height: 24px;
+  border-radius: var(--lens-radius-sm);
+  color: var(--lens-text-muted);
+  font-size: var(--lens-text-xs);
+}
+
+.file-preview-web-tab[data-active="true"] {
+  background: var(--lens-bg-hover);
+  color: var(--lens-text-primary);
+}
+
 .file-preview-tab {
   display: inline-flex;
   align-items: center;
   gap: var(--lens-space-1);
-  max-width: 164px;
+  justify-content: start;
   min-width: 0;
+  max-width: 164px;
   min-height: var(--explorer-head-control-height);
   border: 0;
   border-radius: var(--lens-radius-sm)
     var(--lens-radius-sm) 0 0;
   background: transparent;
   color: var(--lens-text-muted);
+  padding: 0 var(--lens-space-1) 0 var(--lens-space-2);
   overflow: hidden;
+  font-size: var(--lens-text-sm);
 }
 
 .file-preview-tab[data-active="true"],
@@ -297,23 +426,7 @@
   color: var(--lens-text-primary);
 }
 
-.file-preview-tab-button {
-  flex: 1 1 auto;
-  justify-content: start;
-  min-width: 0;
-  min-height: var(--explorer-head-control-height);
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-  padding: 0 var(--lens-space-1) 0 var(--lens-space-2);
-  font-size: var(--lens-text-sm);
-}
-
-.file-preview-tab-button:hover {
-  background: transparent;
-}
-
-.file-preview-tab-button span {
+.file-preview-tab span {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -442,7 +555,9 @@
 
 .code-editor-viewer,
 .code-editor-loading,
-.markdown-file-preview {
+.markdown-file-preview,
+.html-file-preview,
+.file-pdf-viewer {
   min-width: 0;
   min-height: 0;
   overflow: hidden;
@@ -457,6 +572,59 @@
   place-items: center;
   color: var(--lens-text-muted);
   font-size: var(--lens-text-sm);
+}
+
+.html-file-preview {
+  width: 100%;
+  height: 100%;
+}
+
+.file-pdf-viewer {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+}
+
+.file-pdf-toolbar {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--lens-space-2);
+  border-bottom: var(--lens-border-width) solid var(--lens-border-subtle);
+  padding: var(--lens-space-2) var(--lens-space-3);
+  color: var(--lens-text-muted);
+  font-size: var(--lens-text-xs);
+}
+
+.file-pdf-toolbar strong {
+  color: var(--lens-text-secondary);
+}
+
+.file-pdf-stage {
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  padding: var(--lens-space-3);
+}
+
+.file-pdf-page {
+  display: grid;
+  min-height: 320px;
+  place-content: center;
+  gap: var(--lens-space-2);
+  border: var(--lens-border-width) solid var(--lens-border-subtle);
+  border-radius: var(--lens-radius-sm);
+  background: var(--lens-bg-secondary);
+  color: var(--lens-text-muted);
+  text-align: center;
+}
+
+.file-pdf-page small {
+  max-width: 32ch;
+  overflow: hidden;
+  color: var(--lens-text-faint);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .code-editor-viewer .cm-editor {

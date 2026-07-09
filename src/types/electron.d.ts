@@ -2,6 +2,7 @@ import type {
   ChatPaneBinding,
   SurfaceAssociation,
 } from "@/ui/workbench/protocol";
+import type * as React from "react";
 
 export {};
 
@@ -10,6 +11,9 @@ declare global {
     lensElectron?: {
       invoke<T>(command: string, args?: Record<string, unknown>): Promise<T>;
       on<T>(event: string, handler: (payload: T) => void): () => void;
+      /** Open an http(s) URL in the OS default browser (the explicit
+       * "Open external" affordance; in-app browser is the default). */
+      openExternal(url: string): Promise<{ ok: boolean }>;
       openPaneWindow(args: {
         paneId: string;
         title?: string;
@@ -21,6 +25,7 @@ declare global {
       windowCommand(command: "minimize" | "maximize" | "close"): Promise<void>;
       pickFolderPath(): Promise<string | null>;
       pickImageFilePath(): Promise<string | null>;
+      getUserHomePath(): Promise<string | null>;
       getPathForFile(file: File): string;
       writeImageAttachment(input: {
         bytes: ArrayBuffer;
@@ -30,6 +35,81 @@ declare global {
       convertFileSrc(filePath: string): string;
       readImageDataUrl(filePath: string, mimeType?: string | null): Promise<string>;
       readToolImageThumbnail?(filePath: string): Promise<string>;
+      registerArtifactRoot?(
+        scope: "lens" | "project",
+        rootPath: string,
+      ): Promise<{ scope: "lens" | "project"; root: string; port: number }>;
+      artifactUrlForPath?(
+        scope: "lens" | "project",
+        filePath: string,
+      ): Promise<string>;
+      listArtifactRoots?(
+        scope: "lens" | "project",
+      ): Promise<Array<{ scope: "lens" | "project"; root: string; port: number }>>;
+      registerLocalhost?(entry: {
+        port: number;
+        owner: string;
+        purpose: string;
+        pid?: number | null;
+      }): Promise<{
+        port: number;
+        owner: string;
+        purpose: string;
+        pid: number | null;
+      }>;
+      unregisterLocalhost?(port: number): Promise<void>;
+      listLocalhost?(): Promise<Array<{
+        port: number;
+        owner: string;
+        purpose: string;
+        pid: number | null;
+      }>>;
+      terminalAttach?(input: {
+        endpointId: string;
+        writable?: boolean;
+        resizePty?: boolean;
+        command?: string;
+        args?: string[];
+        cwd?: string;
+        env?: Record<string, string>;
+        cols?: number;
+        rows?: number;
+      }): Promise<{ attachId: string }>;
+      terminalInput?(attachId: string, data: string): Promise<void>;
+      terminalResize?(attachId: string, cols: number, rows: number): Promise<void>;
+      terminalDetach?(attachId: string): Promise<void>;
+      terminalClose?(endpointId: string): Promise<void>;
+      browserResolveGuest?(input: {
+        surfaceId: string;
+        binding: {
+          guest: {
+            source:
+              | { kind: "url"; url: string }
+              | { kind: "artifact"; scope: "lens" | "project"; path: string };
+            allowlistScope: string;
+            agentDrivable?: boolean;
+          };
+        };
+      }): Promise<{ identity: string; partition: string }>;
+      browserDisposeGuest?(input: {
+        identity: string;
+        surfaceId: string;
+      }): Promise<void>;
     };
+    lensBrowserWebviews?: Record<string, {
+      goBack?: () => void;
+      goForward?: () => void;
+      reload?: () => void;
+    }>;
+  }
+
+  namespace JSX {
+    interface IntrinsicElements {
+      webview: React.DetailedHTMLProps<React.HTMLAttributes<HTMLElement>, HTMLElement> & {
+        allowpopups?: string;
+        partition?: string;
+        src?: string;
+      };
+    }
   }
 }

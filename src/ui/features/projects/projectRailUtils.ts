@@ -161,6 +161,7 @@ export function collectAncestorSessionIds(
 export function formatRelative(ms: number): string {
   return formatRelativeTime(ms, {
     dateFallbackAfterDays: 7,
+    shortDateFallback: true,
     missingFallback: "--",
     treatZeroAsMissing: true,
   });

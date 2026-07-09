@@ -1098,7 +1098,7 @@
 .nx-fm-opt:hover { color: var(--lens-text-normal, #fff); }
 .nx-fm-opt[data-on="true"],
 .nx-fm-opt.on {
-  background: var(--lens-surface-selected, rgba(255,255,255,.08));
+  background: var(--lens-row-selected, rgba(255,255,255,.08));
   color: var(--lens-text-normal, #fff); border-color: rgba(255,255,255,.22);
 }
 .nx-chan-row-edit { align-items: center; gap: 7px; cursor: default; }
@@ -1116,6 +1116,12 @@
 /* nxw-hero (pinned overlay) deleted — the channel hero is the channel_intro
    transcript row (.nx-channel-intro), per the wire's T2 shape. */
 .nxw-hdr-extras { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.lens-app-header .nxw-hdr-extras {
+  position: absolute;
+  left: 50%;
+  pointer-events: none;
+  transform: translateX(-50%);
+}
 .nxw-ch-topic {
   font-size: 12px; color: #9a9aa3; white-space: nowrap; overflow: hidden;
   text-overflow: ellipsis; max-width: 34rem; margin-right: 10px;
@@ -1645,7 +1651,7 @@
 }
 .nx-search-btn[data-on="true"] {
   color: var(--lens-text-primary);
-  background: var(--lens-surface-selected);
+  background: var(--lens-row-selected);
   border-color: var(--lens-border-subtle);
 }
 .nx-search-input {

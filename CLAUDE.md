@@ -31,9 +31,30 @@ Check `free -h` first; never prefix the launch with `pkill`.
   but it does NOT add `--remote-debugging-port`, so for CDP driving use the raw command
   above with `LENS_PYTHON` set.)
 - **GPU:** hardware GL crashes in this environment (the GPU process gets killed
-  repeatedly → `GPU process isn't usable. Goodbye.` → SIGTRAP, taking the app down). If
-  it won't stay up, add `--use-gl=swiftshader` (software-backed GL — NOT the same as
-  `--disable-gpu`, which the user has asked to avoid).
+  repeatedly → `GPU process isn't usable. Goodbye.` → SIGTRAP, taking the app down).
+  Add `--use-gl=angle --use-angle=swiftshader` (software GL via ANGLE — NOT the same as
+  `--disable-gpu`, which the user has asked to avoid). The old `--use-gl=swiftshader`
+  is SILENTLY IGNORED by current Electron (Chrome 138) — it looks applied but hardware
+  GL stays active and the app still dies (bit us 2026-07-09, took the app down under
+  Owner twice). Verify the flag took: eval a WebGL `UNMASKED_RENDERER_WEBGL` probe over
+  CDP and expect a `SwiftShader` renderer string.
+- **Raster crawl under SwiftShader:** software raster draws invalidated tiles in
+  progressive passes (low-res bright first, then crisp) — reads as a creeping
+  "gradient animation" over cards/washes on every click/hover/accordion toggle
+  (Owner hit this repeatedly 2026-07-09). ALWAYS add
+  `--disable-low-res-tiling --disable-checker-imaging --disable-partial-raster`
+  to SwiftShader launches; verified to make post-interaction frames pixel-stable
+  (frame-diff 0 where it was a multi-second 60→12 decay).
+- **SwiftShader pink-accumulation bug (2026-07-09, later same day):** even with
+  the raster flags, hover-repaints on chrome elements (New chat slab, side tab
+  strip) ACCUMULATED magenta garbage frame over frame ("glows until it's all
+  pink" — Owner) — classic uninitialized-tile compositing under software GL.
+  Resolution: PREFER HARDWARE GL. A flagless `--remote-debugging-port=9222`
+  launch ran hardware GL (AMD radeonsi) stably and survived a 15s hover-stress
+  with zero artifacts and zero GPU-process errors — the "hardware GL always
+  crashes" note above appears stale for plain launches. Order of preference:
+  (1) hardware GL flagless, watch the log ~2min for `GPU process` kills;
+  (2) fall back to SwiftShader + the raster flags only if it actually dies.
 
 ### Vite binds IPv6 only — false "down" readings
 

@@ -13,9 +13,14 @@ import {
 } from "./nativePanePickerContributions";
 
 const convertSurface = vi.fn();
+const navigationTo = vi.fn();
 
 vi.mock("@/stores/workbench/layout", () => ({
   useLayoutPort: () => ({ convertSurface }),
+}));
+
+vi.mock("@/stores/workbench/navigation/NavigationProvider", () => ({
+  useNavigation: () => ({ to: navigationTo }),
 }));
 
 describe("NewPanePicker", () => {
@@ -23,6 +28,7 @@ describe("NewPanePicker", () => {
     clearPanePickerContributionsForTest();
     resetNativePanePickerContributionsForTest();
     convertSurface.mockReset();
+    navigationTo.mockReset();
   });
 
   afterEach(cleanup);
@@ -68,10 +74,25 @@ describe("NewPanePicker", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /terminal/i }));
 
+    // The picker lives on the rail: EVERY card (terminal included) converts
+    // the picker pane in place instead of navigating the main view. Main
+    // terminals only open via the plugin terminal plane (PluginNavBridge).
     expect(convertSurface).toHaveBeenCalledWith("surface-picker", {
-      kind: "shell",
+      kind: "terminal",
       title: "Terminal",
+      regionAffinity: "right",
+      placement: "tab",
+      terminalBinding: {
+        endpoint: {
+          endpointId: "local-shell",
+          providerId: "lens.plugins.local.terminal",
+          resizePty: true,
+          title: "Terminal",
+          writable: true,
+        },
+      },
     });
+    expect(navigationTo).not.toHaveBeenCalled();
   });
 
   it("native scaffold entries stamp active context scope when the picker carries one", () => {
@@ -87,7 +108,7 @@ describe("NewPanePicker", () => {
     expect(convertSurface).toHaveBeenCalledWith(
       "surface-picker",
       expect.objectContaining({
-        kind: "explorer",
+        kind: "files",
         contextScopeBinding,
       }),
     );
@@ -99,6 +120,7 @@ describe("NewPanePicker context (C16 T9)", () => {
     clearPanePickerContributionsForTest();
     resetNativePanePickerContributionsForTest();
     convertSurface.mockReset();
+    navigationTo.mockReset();
   });
   afterEach(cleanup);
 
@@ -153,7 +175,7 @@ describe("NewPanePicker context scope (C17)", () => {
       title: "Scoped files",
       requiresContextScope: { modes: ["scope"] },
       open: {
-        surfaceId: "explorer",
+        surfaceId: "files",
         contextScopeBinding: { source: "active" },
       },
     });
@@ -170,7 +192,7 @@ describe("NewPanePicker context scope (C17)", () => {
       title: "Scoped files",
       requiresContextScope: { modes: ["scope"] },
       open: {
-        surfaceId: "explorer",
+        surfaceId: "files",
         defaultRegion: "right",
         defaultPlacement: "tab",
         contextScopeBinding: { source: "active" },

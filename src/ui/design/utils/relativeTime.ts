@@ -3,6 +3,8 @@ export type RelativeTimeInput = Date | number | string | null | undefined;
 export interface FormatRelativeTimeOptions {
   now?: Date | number;
   dateFallbackAfterDays?: number;
+  /** Compact M/D fallback (rail style); two-digit year only if not current. */
+  shortDateFallback?: boolean;
   invalidFallback?: string | ((input: RelativeTimeInput) => string);
   missingFallback?: string;
   treatZeroAsMissing?: boolean;
@@ -11,6 +13,7 @@ export interface FormatRelativeTimeOptions {
 const MINUTE_MS = 60_000;
 const HOUR_MS = 60 * MINUTE_MS;
 const DAY_MS = 24 * HOUR_MS;
+
 
 export function formatRelativeTime(
   input: RelativeTimeInput,
@@ -39,7 +42,16 @@ export function formatRelativeTime(
     options.dateFallbackAfterDays != null &&
     days >= options.dateFallbackAfterDays
   ) {
-    return new Date(timestamp).toLocaleDateString();
+    const date = new Date(timestamp);
+    if (options.shortDateFallback) {
+      // Compact rail-style date: M/D within the current year; the year is
+      // only shown (two digits) when it differs.
+      const sameYear = date.getFullYear() === new Date(now).getFullYear();
+      return sameYear
+        ? `${date.getMonth() + 1}/${date.getDate()}`
+        : `${date.getMonth() + 1}/${date.getDate()}/${String(date.getFullYear()).slice(-2)}`;
+    }
+    return date.toLocaleDateString();
   }
   return `${days}d`;
 }

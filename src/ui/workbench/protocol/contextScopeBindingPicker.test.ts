@@ -22,10 +22,10 @@ describe("context scope picker materialization", () => {
     const contribution: PanePickerContribution = {
       id: "explorer",
       owner: "core",
-      title: "Files",
-      description: "Browse files",
+      title: "Pages",
+      description: "Browse pages",
       open: {
-        surfaceId: "explorer",
+        surfaceId: "pages",
         defaultRegion: "right",
         defaultPlacement: "tab",
         paneContext: { source: "active" },
@@ -63,11 +63,11 @@ describe("context scope picker materialization", () => {
     const contribution: PanePickerContribution = {
       id: "ctx-only",
       owner: "core",
-      title: "Scoped files",
-      description: "Scoped files",
+      title: "Scoped pages",
+      description: "Scoped pages",
       requiresContextScope: { modes: ["scope"] },
       open: {
-        surfaceId: "explorer",
+        surfaceId: "pages",
         contextScopeBinding: { source: "active" },
       },
     };
@@ -89,7 +89,7 @@ describe("context scope picker materialization", () => {
       owner: "core",
       title: "Bad",
       open: {
-        surfaceId: "explorer",
+        surfaceId: "pages",
         paneContext: {
           source: "static",
           value: { subject: { kind: "egregore.session", id: "session-b" } },
@@ -116,7 +116,7 @@ describe("context scope picker materialization", () => {
         owner: "core",
         title: "Bad",
         requiresContextScope: { modes: ["bogus"] as never },
-        open: { surfaceId: "explorer" },
+        open: { surfaceId: "pages" },
       }),
     ).toThrow(/contextScope/i);
 
@@ -126,7 +126,7 @@ describe("context scope picker materialization", () => {
         owner: "core",
         title: "Bad",
         open: {
-          surfaceId: "explorer",
+          surfaceId: "pages",
           contextScopeBinding: { source: "static", value: new Date() } as never,
         },
       }),

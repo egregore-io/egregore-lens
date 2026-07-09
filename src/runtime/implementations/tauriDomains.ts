@@ -1350,10 +1350,23 @@ export type ThemeMeta = {
 
 export type SnippetMeta = { id: string; name: string };
 
+/** One entry of <config>/themes/presets.json (community presets) — same
+ * shape as the bundled lineup in settings/bundledThemes.json. */
+export type ThemePresetMeta = {
+  kind: "theme" | "appearance";
+  id: string;
+  name: string;
+  desc?: string | null;
+  swatches?: string[];
+  theme_id?: string | null;
+  settings?: Record<string, string | number | boolean> | null;
+};
+
 export type ThemeListResult = {
   themes: ThemeMeta[];
   snippets: SnippetMeta[];
   root: string;
+  presets?: ThemePresetMeta[];
 };
 
 export async function listThemes(): Promise<ThemeListResult> {

@@ -149,6 +149,7 @@ export function TiledLayout({
               <div
                 ref={sideRef}
                 className="lens-tiled-side"
+                data-lens-slot="side"
                 data-region="right-wrap"
                 style={{ flex: `0 0 ${right.size * 100}%` }}
               >

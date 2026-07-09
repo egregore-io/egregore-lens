@@ -1,0 +1,49 @@
+/* Obsidian Nocturne — the night lane over the Void base.
+   Palette lifted from the Lens component kit (branding/designs), lane N:
+   keyword #82a6e8 · string #6fd6a6 · doc #4fd2be · screenshot #64a8ff ·
+   skill #b3a4f5 · tool #4fc8e6. Plain token overrides — cascade precedence only. */
+:root {
+  --lens-accent: #82a6e8;
+  --lens-accent-hover: color-mix(in srgb, #82a6e8 82%, var(--lens-text-primary));
+  --lens-accent-faint: color-mix(in srgb, #82a6e8 13%, transparent);
+  --lens-glass-tint: #82a6e8;
+  --lens-glass-ink: #82a6e8;
+  --lens-rail-primary-bg: #ffffff;
+  --lens-rail-primary-ink: #0a0a0a;
+  --lens-row-selected: color-mix(in srgb, #82a6e8 10%, transparent);
+  /* Idle session-dot ring rides the lane color (Owner: per-theme dots). */
+  --lens-rail-dot: color-mix(in srgb, #82a6e8 55%, transparent);
+
+  /* Nocturne finalist palette — the wire's cool-spectrum 12-role map. */
+  --lens-syntax-keyword: #8b8cf2;
+  --lens-syntax-function: #4fc8e6;
+  --lens-syntax-type: #4fd2be;
+  --lens-syntax-string: #6fd6a6;
+  --lens-syntax-number: #64a8ff;
+  --lens-syntax-const: #b3a4f5;
+  --lens-syntax-property: #63d3d8;
+  --lens-syntax-comment: #59637a;
+  --lens-syntax-punct: #7a8698;
+  --lens-syntax-plain: #ccd6e4;
+  --lens-syntax-escape: #b3a4f5;
+  --lens-md-link: #8fbcd4;
+  --lens-md-code: #8fbcd4;
+  /* Composer affordance lanes — Nocturne column (wire dcComposer). */
+  --lens-acc-sig: #82a6e8;
+  --lens-acc-sig-soft: rgba(130, 166, 232, 0.18);
+  --lens-acc-mention: #82a6e8;
+  --lens-acc-mention-bg: rgba(130, 166, 232, 0.16);
+  --lens-acc-session: #86c5c0;
+  --lens-acc-session-bg: rgba(134, 197, 192, 0.15);
+  --lens-acc-command: #8fbcd4;
+  --lens-acc-command-bg: rgba(143, 188, 212, 0.15);
+  --lens-acc-skill: #9ec8b8;
+  --lens-acc-skill-bg: rgba(158, 200, 184, 0.16);
+  --lens-acc-attach: #86c5c0;
+  --lens-acc-attach-bg: rgba(134, 197, 192, 0.15);
+
+  --lens-cat-doc: #4fd2be;
+  --lens-cat-screenshot: #64a8ff;
+  --lens-cat-skill: #b3a4f5;
+  --lens-cat-tool: #4fc8e6;
+}

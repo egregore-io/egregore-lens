@@ -21,6 +21,10 @@ import {
   assertContextScopeCompatible,
   isContextScopeOpenSpec,
 } from "./contextScopeBinding";
+import {
+  isTerminalPaneBinding,
+  type TerminalPaneBinding,
+} from "./terminalBinding";
 
 export type ContextScopeRequirement = Readonly<{
   modes?: readonly ContextScopeBinding["mode"][];
@@ -54,6 +58,7 @@ export type PanePickerOpenSpec = Readonly<{
   defaultPlacement?: "tab" | "split";
   params?: Readonly<Record<string, unknown>>;
   chatBinding?: ChatPaneBinding;
+  terminalBinding?: TerminalPaneBinding;
   /** C16: how to materialize pane context into the resulting open input. */
   paneContext?: PaneContextOpenSpec;
   /** C17: how to materialize execution/read context into the open input. */
@@ -172,6 +177,9 @@ export function panePickerOpenInput(
     ...(contribution.open.chatBinding
       ? { chatBinding: contribution.open.chatBinding }
       : {}),
+    ...(contribution.open.terminalBinding
+      ? { terminalBinding: contribution.open.terminalBinding }
+      : {}),
     ...(paneContextBinding ? { paneContextBinding } : {}),
     ...(contextScopeBinding ? { contextScopeBinding } : {}),
   };
@@ -261,6 +269,12 @@ function validatePanePickerContribution(
     !isChatPaneBinding(contribution.open.chatBinding)
   ) {
     throw new Error("Pane picker contribution chatBinding must be durable.");
+  }
+  if (
+    contribution.open.terminalBinding !== undefined &&
+    !isTerminalPaneBinding(contribution.open.terminalBinding)
+  ) {
+    throw new Error("Pane picker contribution terminalBinding must be durable.");
   }
   // C16 B3: validate the context fields at REGISTRATION (fail-loud earlier than
   // the materializeSurface open-door backstop), incl. durability of a static value.

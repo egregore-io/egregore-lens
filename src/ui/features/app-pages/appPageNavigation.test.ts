@@ -65,6 +65,7 @@ function makeFakeLayoutPort(initial: WorkbenchLayoutState): {
     restoreMaximizedSurface: vi.fn(),
     openRegion: vi.fn(),
     closeRegion: vi.fn(),
+    cleanTransientRegions: vi.fn(),
     collapseRegion: vi.fn(),
     restoreRegion: vi.fn(),
     resizeRegion: vi.fn(),

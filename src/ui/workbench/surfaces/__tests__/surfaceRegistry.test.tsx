@@ -43,7 +43,7 @@ beforeEach(() => {
 
 test("default native surfaces register and resolve", () => {
   assert.ok(hasSurfaceContribution("chat"));
-  assert.ok(hasSurfaceContribution("explorer"));
+  assert.ok(hasSurfaceContribution("files"));
   assert.ok(hasSurfaceContribution("context"));
   assert.ok(hasSurfaceContribution("shell"));
   assert.ok(hasSurfaceContribution("logs"));
@@ -51,13 +51,13 @@ test("default native surfaces register and resolve", () => {
 
   const chat = getSurfaceContribution("chat");
   assert.equal(chat?.defaultRegion, "main");
-  const explorer = getSurfaceContribution("explorer");
-  assert.equal(explorer?.defaultRegion, "right");
+  const files = getSurfaceContribution("files");
+  assert.equal(files?.defaultRegion, "right");
 });
 
 test("native surface contributions expose correct default regions", () => {
   assert.equal(getSurfaceContribution("chat")?.defaultRegion, "main");
-  assert.equal(getSurfaceContribution("explorer")?.defaultRegion, "right");
+  assert.equal(getSurfaceContribution("files")?.defaultRegion, "right");
   assert.equal(getSurfaceContribution("context")?.defaultRegion, "right");
   assert.equal(getSurfaceContribution("shell")?.defaultRegion, "bottom");
   assert.equal(getSurfaceContribution("logs")?.defaultRegion, "bottom");
@@ -72,18 +72,18 @@ test("surface bridge preserves surface identity while resolving real pane contri
   assert.equal(chat.surfaceId, "surface-chat-1");
   assert.equal(chat.componentId, "chat");
 
-  const explorer = surfaceToPane(
+  const files = surfaceToPane(
     surface({
-      id: "surface-explorer-1",
-      kind: "explorer",
-      title: "Explorer",
+      id: "surface-files-1",
+      kind: "files",
+      title: "Files",
       regionAffinity: "right",
     }),
     false,
   );
-  assert.equal(explorer.id, "surface-explorer-1");
-  assert.equal(explorer.surfaceId, "surface-explorer-1");
-  assert.equal(explorer.componentId, "explorer");
+  assert.equal(files.id, "surface-files-1");
+  assert.equal(files.surfaceId, "surface-files-1");
+  assert.equal(files.componentId, "files");
 
   const context = surfaceToPane(
     surface({

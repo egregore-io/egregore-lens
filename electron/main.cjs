@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, dialog } = require("electron");
+const { app, BrowserWindow, ipcMain, dialog, session, shell } = require("electron");
 const { spawn } = require("node:child_process");
 const fs = require("node:fs");
 const os = require("node:os");
@@ -6,6 +6,10 @@ const path = require("node:path");
 const readline = require("node:readline");
 const { writeImageAttachmentTemp } = require("./imageAttachmentTemp.cjs");
 const { readImageDataUrl, readToolImageThumbnail } = require("./imageDataUrl.cjs");
+const { createArtifactServerRegistry } = require("./artifactServer.cjs");
+const { createBrowserGuestHost } = require("./browserGuestHost.cjs");
+const { installBrowserGuestSecurity } = require("./browserGuestSecurity.cjs");
+const { createTerminalPtyHost } = require("./terminalPtyHost.cjs");
 
 const rootDir = path.resolve(__dirname, "..");
 const devUrl = process.env.VITE_DEV_SERVER_URL || "http://localhost:1421";
@@ -143,6 +147,25 @@ class PythonBridge {
 }
 
 const bridge = new PythonBridge();
+const artifactServers = createArtifactServerRegistry({
+  allowedOrigins: allowedArtifactOrigins(),
+});
+let terminalHost = null;
+const terminalAttachHandles = new Map();
+const browserGuestHost = createBrowserGuestHost({
+  artifactRoots: {},
+  electronSession: session,
+});
+
+function allowedArtifactOrigins() {
+  const origins = new Set(["file://"]);
+  try {
+    origins.add(new URL(devUrl).origin);
+  } catch {
+    // devUrl is controlled by the launcher; ignore malformed overrides here.
+  }
+  return Array.from(origins);
+}
 
 function sendToWindow(win, channel, payload) {
   if (!win || win.isDestroyed()) return;
@@ -209,6 +232,7 @@ function createWindow(routeSearch = "", bounds = null) {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: false,
+      webviewTag: true,
     },
   });
 
@@ -226,6 +250,9 @@ function createWindow(routeSearch = "", bounds = null) {
   });
   win.webContents.on("render-process-gone", (_e, details) => {
     process.stdout.write(`[renderer:gone] ${JSON.stringify(details)}\n`);
+  });
+  installBrowserGuestSecurity(win, session, {
+    isKnownPartition: (partition) => browserGuestHost.isKnownPartition(partition),
   });
 
   loadAppWindow(win, routeSearch);
@@ -246,6 +273,8 @@ ipcMain.handle("lens:window-command", (event, command) => {
   if (command === "close") win.close();
 });
 
+ipcMain.handle("lens:get-user-home-path", () => app.getPath("home"));
+
 ipcMain.handle("lens:read-image-data-url", async (_event, filePath, mimeType) => {
   return readImageDataUrl(filePath, {
     attachmentsRoot: imageAttachmentTempRoot(),
@@ -259,11 +288,105 @@ ipcMain.handle("lens:read-tool-image-thumbnail", async (_event, filePath) => {
   return readToolImageThumbnail(filePath, { maxBytes: maxImageDataUrlBytes });
 });
 
+ipcMain.handle("lens:artifact-server-register-root", async (_event, scope, rootPath) => {
+  const registration = artifactServers.registerRoot(scope, rootPath);
+  await artifactServers.start(scope);
+  return registration;
+});
+
+ipcMain.handle("lens:artifact-server-url-for-path", (_event, scope, filePath) => {
+  return artifactServers.urlForPath(scope, filePath);
+});
+
+ipcMain.handle("lens:artifact-server-list-roots", (_event, scope) => {
+  return artifactServers.listRoots(scope);
+});
+
+ipcMain.handle("lens:localhost-tracker-register", (_event, entry) => {
+  return artifactServers.registerLocalhost(entry || {});
+});
+
+ipcMain.handle("lens:localhost-tracker-unregister", (_event, port) => {
+  artifactServers.unregisterLocalhost(port);
+});
+
+ipcMain.handle("lens:localhost-tracker-list", () => {
+  return artifactServers.listLocalhost();
+});
+
+ipcMain.handle("lens:terminal-attach", (event, input) => {
+  terminalHost ??= createTerminalPtyHost();
+  const attachId = `pty-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+  const handle = terminalHost.attach({
+    ...(input || {}),
+    attachId,
+    onFrame: (frame) => {
+      event.sender.send("lens:event", {
+        event: "terminal:frame",
+        payload: {
+          attachId,
+          ...frame,
+        },
+      });
+    },
+  });
+  terminalAttachHandles.set(attachId, handle);
+  event.sender.once("destroyed", () => {
+    handle.detach();
+    terminalAttachHandles.delete(attachId);
+  });
+  return { attachId };
+});
+
+ipcMain.handle("lens:terminal-input", (_event, attachId, data) => {
+  terminalAttachHandles.get(attachId)?.write(data);
+});
+
+ipcMain.handle("lens:terminal-resize", (_event, attachId, cols, rows) => {
+  terminalAttachHandles.get(attachId)?.resize(cols, rows);
+});
+
+ipcMain.handle("lens:terminal-detach", (_event, attachId) => {
+  const handle = terminalAttachHandles.get(attachId);
+  if (!handle) return;
+  handle.detach();
+  terminalAttachHandles.delete(attachId);
+});
+
+ipcMain.handle("lens:terminal-close", (_event, endpointId) => {
+  terminalHost?.close(endpointId);
+});
+
+ipcMain.handle("lens:browser-resolve-guest", (event, input) => {
+  const surfaceId = typeof input?.surfaceId === "string" ? input.surfaceId : "";
+  const handle = browserGuestHost.resolveGuest(input?.binding);
+  handle.attach(surfaceId, null);
+  event.sender.once("destroyed", () => {
+    browserGuestHost.dispose(handle.identity, surfaceId);
+  });
+  return { identity: handle.identity, partition: handle.partition };
+});
+
+ipcMain.handle("lens:browser-dispose-guest", (_event, input) => {
+  browserGuestHost.dispose(input?.identity, input?.surfaceId);
+});
+
 ipcMain.handle("lens:write-image-attachment", async (_event, input) => {
   return writeImageAttachmentTemp(input, {
     allowedRoot: lensTempRoot(),
     baseDir: imageAttachmentTempRoot(),
   });
+});
+
+ipcMain.handle("lens:open-external", async (_event, url) => {
+  // Markdown web links: default opens the in-app browser; this is the
+  // explicit "Open external" affordance. http(s) only — no shell schemes.
+  const parsed = new URL(String(url));
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+    throw new Error(`Refusing to open non-http(s) URL externally: ${parsed.protocol}`);
+  }
+  await shell.openExternal(parsed.href);
+  return { ok: true };
 });
 
 ipcMain.handle("lens:open-pane-window", (_event, args) => {

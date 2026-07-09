@@ -2,10 +2,20 @@ import { describe, expect, it } from "vitest";
 import {
   DEFAULT_APPEARANCE,
   LIGHT_APPEARANCE,
+  normalizePresetKnobs,
   resolveAppearancePalette,
   usesCuratedDarkPalette,
   type AppearanceSettings,
 } from "./appearance";
+import bundledThemes from "@/ui/features/app-pages/settings/bundledThemes.json";
+
+// Bundled entries are DATA (bundledThemes.json); sourcing the test knobs
+// through normalizePresetKnobs keeps the JSON in lockstep with the compiler.
+function bundledKnobs(id: string) {
+  const entry = bundledThemes.themes.find((theme) => theme.id === id);
+  if (!entry || !("settings" in entry)) throw new Error(`no bundled entry ${id}`);
+  return normalizePresetKnobs(entry.settings as Record<string, unknown>);
+}
 
 // The curated dark palette ships as literal hexes; the derived path emits
 // color-mix() strings. So a literal-hex surface is the unambiguous tell that
@@ -29,7 +39,6 @@ describe("usesCuratedDarkPalette", () => {
       usesCuratedDarkPalette({
         ...DEFAULT_APPEARANCE,
         uiFontSize: 21,
-        chatFontSize: 13,
         codeFontSize: 18,
         uiFont: "Comic Sans",
         translucentSidebar: true,
@@ -76,5 +85,74 @@ describe("resolveAppearancePalette", () => {
     expect(p.bgSecondary).toBe("color-mix(in srgb, #000000 96%, #ffffff)");
     expect(p.surfaceRaised).toBe("color-mix(in srgb, #000000 91%, #ffffff)");
     expect(p.bgHover).toBe("color-mix(in srgb, #000000 89%, #ffffff)");
+  });
+});
+
+// eslint-disable-next-line import/first
+import { compileAppearanceCss } from "./appearance";
+
+describe("compileAppearanceCss — the lens-appearance delta compiler", () => {
+  it("emits NOTHING for default settings (foundations + theme own the look)", () => {
+    expect(compileAppearanceCss(DEFAULT_APPEARANCE)).toBe("");
+  });
+
+  it("emits exactly the accent trio when only the accent changes", () => {
+    const css = compileAppearanceCss({ ...DEFAULT_APPEARANCE, accent: "#d97706" });
+    expect(css).toContain("--lens-accent: #d97706;");
+    expect(css).toContain("--lens-accent-hover: color-mix(in srgb, #d97706 82%, #ffffff);");
+    expect(css).toContain("--lens-accent-faint: color-mix(in srgb, #d97706 13%, transparent);");
+    // No palette leakage: untouched surfaces fall through to foundations.
+    expect(css).not.toContain("--lens-bg-primary");
+    expect(css).not.toContain("--lens-font-ui");
+  });
+
+  it("emits the full derived palette once a palette knob is touched", () => {
+    const css = compileAppearanceCss({ ...DEFAULT_APPEARANCE, background: "#101010" });
+    expect(css).toContain("--lens-bg-primary: #101010;");
+    expect(css).toContain("--lens-surface-raised: color-mix(");
+    expect(css).toContain("--lens-border-focus: color-mix(");
+    // Accent untouched -> not emitted even though the palette is.
+    expect(css).not.toContain("--lens-accent:");
+  });
+
+  it("emits ONLY the ui-size var — the rem ramp scales via the root (type-scaling root fix)", () => {
+    const css = compileAppearanceCss({ ...DEFAULT_APPEARANCE, uiFontSize: 21 });
+    expect(css).toContain("--lens-font-ui-size: 21px;");
+    // No derived px scale: foundations text tokens are rem and follow the
+    // scaled document root.
+    expect(css).not.toContain("--lens-text-xs");
+    expect(css).not.toContain("--lens-font-chat-size");
+  });
+
+  it("light mode with untouched knobs emits nothing — the light foundations block renders", () => {
+    // themeMode is a MODE, not a delta: switching to light must not emit a
+    // dark-default palette over the light foundations.
+    expect(compileAppearanceCss({ ...DEFAULT_APPEARANCE, themeMode: "light" })).toBe("");
+  });
+});
+
+describe("presets on the spine (mode-aware deltas)", () => {
+  it("paper preset in light mode compiles to zero deltas (foundations light IS paper)", () => {
+    const settings: AppearanceSettings = {
+      ...DEFAULT_APPEARANCE,
+      ...bundledKnobs("paper"),
+      themeMode: "light",
+    };
+    expect(compileAppearanceCss(settings)).toBe("");
+  });
+
+  it("ember preset emits its palette + accent deltas in dark mode", () => {
+    const css = compileAppearanceCss({ ...DEFAULT_APPEARANCE, ...bundledKnobs("ember") });
+    expect(css).toContain("--lens-bg-primary: #15140f;");
+    expect(css).toContain("--lens-accent: #d97706;");
+  });
+
+  it("paper's light colors applied while in DARK mode still emit (explicit knobs)", () => {
+    const css = compileAppearanceCss({
+      ...DEFAULT_APPEARANCE,
+      ...bundledKnobs("paper"),
+      themeMode: "dark",
+    });
+    expect(css).toContain("--lens-bg-primary: #f6f3ec;");
   });
 });

@@ -1,0 +1,125 @@
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { TerminalEndpointRef } from "@/ui/workbench/protocol";
+import {
+  createElectronTerminalProvider,
+  LOCAL_ELECTRON_TERMINAL_PROVIDER_ID,
+} from "./electronTerminalProvider";
+
+type TerminalFrame = {
+  attachId: string;
+  kind: string;
+  data?: string;
+};
+
+function installElectronBridge() {
+  const eventHandlers = new Map<string, Set<(payload: TerminalFrame) => void>>();
+  const bridge = {
+    terminalAttach: vi.fn(async () => ({ attachId: "attach-1" })),
+    terminalInput: vi.fn(async () => undefined),
+    terminalResize: vi.fn(async () => undefined),
+    terminalDetach: vi.fn(async () => undefined),
+    on: vi.fn((event: string, handler: (payload: TerminalFrame) => void) => {
+      const handlers = eventHandlers.get(event) ?? new Set();
+      handlers.add(handler);
+      eventHandlers.set(event, handlers);
+      return () => handlers.delete(handler);
+    }),
+  };
+  Object.defineProperty(window, "lensElectron", {
+    configurable: true,
+    value: bridge,
+  });
+  return {
+    bridge,
+    emit(event: string, payload: TerminalFrame) {
+      for (const handler of eventHandlers.get(event) ?? []) handler(payload);
+    },
+  };
+}
+
+describe("electronTerminalProvider", () => {
+  afterEach(() => {
+    delete window.lensElectron;
+  });
+
+  it("adapts the Electron PTY bridge to a terminal connection", async () => {
+    const { bridge, emit } = installElectronBridge();
+    const provider = createElectronTerminalProvider();
+    const endpoint: TerminalEndpointRef = {
+      endpointId: "local-shell",
+      providerId: LOCAL_ELECTRON_TERMINAL_PROVIDER_ID,
+      writable: true,
+      resizePty: true,
+      metadata: {
+        command: "bash",
+        args: ["-l"],
+        cwd: "/repo",
+      },
+    };
+
+    const connection = await provider.connect(endpoint);
+    expect(bridge.terminalAttach).toHaveBeenCalledWith({
+      args: ["-l"],
+      command: "bash",
+      cwd: "/repo",
+      endpointId: "local-shell",
+      resizePty: true,
+      writable: true,
+    });
+
+    const chunks: string[] = [];
+    const off = connection.onOutput((data) => chunks.push(String(data)));
+    emit("terminal:frame", {
+      attachId: "other",
+      kind: "output",
+      data: "ignored",
+    });
+    emit("terminal:frame", {
+      attachId: "attach-1",
+      kind: "output",
+      data: "hello",
+    });
+    expect(chunks).toEqual(["hello"]);
+
+    await connection.write("ls\n");
+    await connection.resize(100, 30);
+    expect(bridge.terminalInput).toHaveBeenCalledWith("attach-1", "ls\n");
+    expect(bridge.terminalResize).toHaveBeenCalledWith("attach-1", 100, 30);
+
+    off();
+    await connection.close();
+    expect(bridge.terminalDetach).toHaveBeenCalledWith("attach-1");
+  });
+
+  it("fails loudly when the Electron terminal bridge is unavailable", async () => {
+    const provider = createElectronTerminalProvider();
+
+    await expect(
+      provider.connect({
+        endpointId: "local-shell",
+        providerId: LOCAL_ELECTRON_TERMINAL_PROVIDER_ID,
+      }),
+    ).rejects.toThrow(/Electron terminal bridge is unavailable/);
+  });
+
+  it("does not forward input or resize without endpoint authority", async () => {
+    const { bridge } = installElectronBridge();
+    const provider = createElectronTerminalProvider();
+
+    const connection = await provider.connect({
+      endpointId: "read-only-shell",
+      providerId: LOCAL_ELECTRON_TERMINAL_PROVIDER_ID,
+      writable: false,
+      resizePty: false,
+    });
+
+    await connection.write("ignored\n");
+    await connection.resize(120, 40);
+    await connection.close();
+
+    expect(bridge.terminalInput).not.toHaveBeenCalled();
+    expect(bridge.terminalResize).not.toHaveBeenCalled();
+    expect(bridge.terminalDetach).toHaveBeenCalledWith("attach-1");
+  });
+});

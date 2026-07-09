@@ -3,6 +3,9 @@ import {
   registerPanePickerContribution,
   unregisterPanePickerContributionsByOwner,
 } from "@/ui/workbench/protocol/panePickerContribution";
+import { FILES_SURFACE_ID, FILES_SURFACE_TITLE } from "@/ui/features/files/filesSurface";
+import { BROWSER_SURFACE_ID, BROWSER_SURFACE_TITLE } from "@/ui/features/browser/browserSurface";
+import { LOCAL_ELECTRON_TERMINAL_PROVIDER_ID } from "@/ui/terminal/provider/electronTerminalProvider";
 
 export function registerNativePanePickerContributions(): void {
   if (nativePanePickerContributionsRegistered()) return;
@@ -10,13 +13,30 @@ export function registerNativePanePickerContributions(): void {
   registerPanePickerContribution({
     id: "core.files",
     owner: "core",
-    title: "Files",
-    description: "Browse project files",
+    title: FILES_SURFACE_TITLE,
+    description: "Open files and project paths",
     icon: "FileDiff",
     category: "core",
     open: {
-      surfaceId: "explorer",
+      surfaceId: FILES_SURFACE_ID,
       contextScopeBinding: { source: "active" },
+      defaultRegion: "right",
+      defaultPlacement: "tab",
+    },
+  });
+
+  registerPanePickerContribution({
+    id: "core.browser",
+    owner: "core",
+    title: BROWSER_SURFACE_TITLE,
+    description: "Open websites and live previews",
+    icon: "Globe",
+    category: "core",
+    open: {
+      surfaceId: BROWSER_SURFACE_ID,
+      contextScopeBinding: { source: "active" },
+      defaultRegion: "right",
+      defaultPlacement: "tab",
     },
   });
 
@@ -28,8 +48,18 @@ export function registerNativePanePickerContributions(): void {
     icon: "SquareTerminal",
     category: "core",
     open: {
-      surfaceId: "shell",
-      contextScopeBinding: { source: "active" },
+      surfaceId: "terminal",
+      defaultRegion: "right",
+      defaultPlacement: "tab",
+      terminalBinding: {
+        endpoint: {
+          endpointId: "local-shell",
+          providerId: LOCAL_ELECTRON_TERMINAL_PROVIDER_ID,
+          resizePty: true,
+          title: "Terminal",
+          writable: true,
+        },
+      },
     },
   });
 

@@ -13,6 +13,7 @@ states the surfaces render loudly.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import logging
@@ -49,6 +50,8 @@ from lens_nexus.schemas import (
     NexusReadMessageResult,
     NexusOkResult,
     NexusPostArgs,
+    NexusCommandArgs,
+    NexusCommandCatalogResult,
     NexusCompactArgs,
     NexusPromptArgs,
     NexusRegisterArgs,
@@ -679,28 +682,16 @@ class NexusBackend:
         )
         return NexusOkResult()
 
-    async def prompt(
-        self, body: NexusPromptArgs, app_handle: "AppHandle"
-    ) -> NexusOkResult:
-        """Inject a turn into an agent session.  wire: nexus.prompt
-
-        POST /api/conversation/prompt {name, text} is SYNCHRONOUS-POLL: it
-        blocks ~30s while the daemon injects the prompt and runs the target
-        agent's turn (harbor). Blocking the composer on that is wrong — the
-        REPLY arrives on the observe SSE (this session lane already tails it).
-        So: FIRE-AND-FORGET on a daemon thread with a 45s timeout; the send
-        returns immediately and the observe tail renders the injected turn +
-        the reply."""
+    async def _session_reader(self, name: str):
+        """The authed observe reader for a session — the shared socket every
+        inbound frame (input, command, commands.list) rides. Requires the
+        human cookie: the gateway rejects cookie-less writes."""
         url, _source = await self._resolve_gateway()
-        headers = {"Content-Type": "application/json"}
+        headers = {}
         bearer = self._bearer()
         if bearer:
             headers["Authorization"] = f"Bearer {bearer}"
         cookie = self._host.storage.get("humanCookie")
-        # FAIL LOUD: injecting a turn requires a human Principal. Without a
-        # stored login cookie the gateway rejects the inject — but as
-        # fire-and-forget that failure was invisible, so the operator saw
-        # "nothing happened". Surface it up front instead.
         if not cookie:
             raise PluginCommandError(
                 "Sign in to message agents — no human identity is stored. "
@@ -708,103 +699,110 @@ class NexusBackend:
                 kind="user",
             )
         headers["Cookie"] = f"nexus_human={cookie}"
-        payload = {"name": body.name, "text": body.message}
-        if body.agent_id:
-            payload["agentId"] = body.agent_id
-        if body.client_message_id:
-            payload["clientMessageId"] = body.client_message_id
+        return self._observers.ensure(url, headers, name)
 
-        # Send the FIRST leg synchronously with a bounded read window. It must
-        # OUTLAST the gateway's 10s command-intent timeout: a dead/unbound
-        # agent session comes back as a 504 at ~10s, and with a shorter window
-        # we'd declare success before the failure arrived (silent message
-        # loss). A read timeout at 15s therefore means the intent was accepted
-        # and the agent's turn is genuinely running — the reply arrives on the
-        # observe tail. 4xx auth/membership rejections still surface fast.
+    async def prompt(
+        self, body: NexusPromptArgs, app_handle: "AppHandle"
+    ) -> NexusOkResult:
+        """Inject a turn into an agent session over the AG-UI websocket."""
         try:
-            with httpx.Client(
-                base_url=url, headers=headers,
-                timeout=httpx.Timeout(20.0, read=15.0),
-            ) as c:
-                resp = c.post("/api/conversation/prompt", json=payload)
-            if 400 <= resp.status_code < 500:
-                raise PluginCommandError(
-                    f"Nexus rejected the message ({resp.status_code}): "
-                    f"{resp.text[:160]}",
-                    kind="user",
-                )
-            if resp.status_code >= 500:
-                raise PluginCommandError(
-                    f"Nexus gateway error ({resp.status_code}) delivering the "
-                    "message.",
-                    kind="upstream",
-                )
-        except httpx.ReadTimeout:
-            # Expected: the agent's turn is running server-side; the reply
-            # streams back on the observe tail. This is the success path.
-            pass
-        except httpx.HTTPError as err:
+            reader = await self._session_reader(body.name)
+            reader.send_input(
+                body.message,
+                client_message_id=body.client_message_id,
+                agent_id=body.agent_id,
+            )
+        except RuntimeError as err:
             raise PluginCommandError(
-                f"Nexus gateway unreachable delivering the message: {err}",
+                f"Nexus observe websocket is not writable for {body.name}: {err}",
                 kind="upstream",
             ) from err
         return NexusOkResult()
+
+    async def commands(
+        self, body: NexusObserveArgs, app_handle: "AppHandle"
+    ) -> NexusCommandCatalogResult:
+        """Discover a session's structured command catalog over the websocket.
+        wire: nexus.commands (SPEC-ws-full-command-access v1 §2). A gateway
+        that predates the command surface never answers — that times out here
+        and the composer stays pure passthrough (§13.6)."""
+        reader = await self._session_reader(body.name)
+        cached = reader.catalog()
+        if cached is not None:
+            # v1 catalog is static per harness — the first answer stays right.
+            return NexusCommandCatalogResult.model_validate(cached)
+        reader.send_commands_list()
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            catalog = reader.catalog()
+            if catalog is not None:
+                return NexusCommandCatalogResult.model_validate(catalog)
+            await asyncio.sleep(0.05)
+        raise PluginCommandError(
+            f"no command catalog for {body.name} — the gateway may predate "
+            "the websocket command surface",
+            kind="upstream",
+        )
+
+    async def command(
+        self, body: NexusCommandArgs, app_handle: "AppHandle"
+    ) -> NexusOkResult:
+        """Invoke one catalog command and wait for its terminal frame.
+        wire: nexus.command (SPEC-ws-full-command-access v1 §3/§13.5).
+        command.err raises; command.done ok=false raises; ok=true returns."""
+        reader = await self._session_reader(body.name)
+        client_command_id = body.client_command_id or uuid.uuid4().hex
+        try:
+            reader.send_command(
+                body.command,
+                args=body.args,
+                client_command_id=client_command_id,
+            )
+        except RuntimeError as err:
+            raise PluginCommandError(
+                f"Nexus observe websocket is not writable for {body.name}: {err}",
+                kind="upstream",
+            ) from err
+        # Outlast the gateway's 10s command-intent timeout so a dead session
+        # surfaces as its real error, not a silent maybe (same window compact
+        # used on REST).
+        deadline = time.monotonic() + 15.0
+        while time.monotonic() < deadline:
+            result = reader.command_result(client_command_id)
+            if result is not None:
+                if result.get("t") == "command.done" and result.get("ok") is True:
+                    return NexusOkResult()
+                error = str(result.get("error") or "command failed")
+                code = str(result.get("code") or "upstream_error")
+                kind = (
+                    "user"
+                    if code in ("unknown_command", "invalid_args", "unauthorized")
+                    else "upstream"
+                )
+                raise PluginCommandError(
+                    f"nexus command /{body.command}: {error}", kind=kind
+                )
+            await asyncio.sleep(0.05)
+        raise PluginCommandError(
+            f"nexus command /{body.command} got no reply within 15s — the "
+            "gateway may predate the websocket command surface",
+            kind="upstream",
+        )
 
     async def compact(
         self, body: NexusCompactArgs, app_handle: "AppHandle"
     ) -> NexusOkResult:
         """Trigger NATIVE context compaction on an agent session.  wire:
-        nexus.compact → POST /api/conversation/compact {name}.
+        nexus.compact → `command` envelope {name:"compact"} on the session's
+        AG-UI websocket (SPEC-ws-full-command-access v1; the direct REST call
+        this replaces hit the same harness.compact intent).
 
         The gateway runs the real per-harness operation (codex app-server
         `thread/compact/start`; headed PTY sessions get the typed `/compact`)
-        and transports without a compaction verb error loudly. This replaces
-        the old text-inject of a literal "/compact" chat message, which only
-        claude-headed sessions ever interpreted."""
-        url, _source = await self._resolve_gateway()
-        headers = {"Content-Type": "application/json"}
-        bearer = self._bearer()
-        if bearer:
-            headers["Authorization"] = f"Bearer {bearer}"
-        cookie = self._host.storage.get("humanCookie")
-        if not cookie:
-            raise PluginCommandError(
-                "Sign in to manage agents — no human identity is stored. "
-                "Complete the Nexus sign-in, then try again.",
-                kind="user",
-            )
-        headers["Cookie"] = f"nexus_human={cookie}"
-        # The intent completes when the transport ACKS the compaction start
-        # (it does not wait for compaction to finish), so the response is
-        # normally fast; the 15s read window outlasts the gateway's 10s
-        # command-intent timeout so a dead/unsupported session surfaces as a
-        # real error instead of a silent maybe.
-        try:
-            with httpx.Client(
-                base_url=url, headers=headers,
-                timeout=httpx.Timeout(20.0, read=15.0),
-            ) as c:
-                resp = c.post(
-                    "/api/conversation/compact", json={"name": body.name}
-                )
-            if 400 <= resp.status_code < 500:
-                raise PluginCommandError(
-                    f"Nexus rejected the compaction ({resp.status_code}): "
-                    f"{resp.text[:160]}",
-                    kind="user",
-                )
-            if resp.status_code >= 500:
-                raise PluginCommandError(
-                    f"Nexus gateway error ({resp.status_code}) starting "
-                    f"compaction: {resp.text[:160]}",
-                    kind="upstream",
-                )
-        except httpx.HTTPError as err:
-            raise PluginCommandError(
-                f"Nexus gateway unreachable starting compaction: {err}",
-                kind="upstream",
-            ) from err
-        return NexusOkResult()
+        and transports without a compaction verb error loudly."""
+        return await self.command(
+            NexusCommandArgs(name=body.name, command="compact"), app_handle
+        )
 
     async def kill_agent(
         self, body: NexusAgentLifecycleArgs, app_handle: "AppHandle"
@@ -850,6 +848,9 @@ class NexusBackend:
         bearer = self._bearer()
         if bearer:
             headers["Authorization"] = f"Bearer {bearer}"
+        cookie = self._host.storage.get("humanCookie")
+        if cookie:
+            headers["Cookie"] = f"nexus_human={cookie}"
         reader = self._observers.ensure(url, headers, body.name)
         return NexusObserveTailResult(
             events=[NexusObserveEvent.model_validate(e) for e in reader.tail()],
@@ -958,6 +959,8 @@ def register(host: BackendHost) -> None:
     host.command(backend.set_thread_description)
     host.command(backend.post)
     host.command(backend.prompt)
+    host.command(backend.commands)
+    host.command(backend.command)
     host.command(backend.compact)
     host.command(backend.kill_agent)
     host.command(backend.evict_agent)

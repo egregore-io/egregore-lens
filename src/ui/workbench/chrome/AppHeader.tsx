@@ -56,6 +56,7 @@ import { useNavigation } from "@/stores/workbench/navigation/NavigationProvider"
 import type { AppPage } from "./header/appPage";
 import { appPageViewRef } from "@/stores/workbench/navigation/appPageViewRef";
 import { newPanePickerOpenInput } from "./newPanePickerOpenInput";
+import { FILES_SURFACE_ID } from "@/ui/features/files/filesSurface";
 import "./chrome.css";
 
 // Window-spanning top bar at the Shell level (above the layout tree). One
@@ -754,7 +755,7 @@ function headerPaneIcon(
   contributionId: string | undefined,
   fallback: ComponentType<SVGProps<SVGSVGElement>> | undefined,
 ) {
-  if (contributionId === "explorer") return FileText;
+  if (contributionId === FILES_SURFACE_ID) return FileText;
   if (contributionId === "context_explorer") return PanelRight;
   return fallback;
 }

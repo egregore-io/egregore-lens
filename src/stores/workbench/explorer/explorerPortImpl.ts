@@ -11,6 +11,7 @@ export function useExplorerPortImpl(): ExplorerPort {
   return useMemo(
     () => ({
       useCurrentSessionId: () => currentSessionId,
+      getUserHomePath: () => runtime.workspace.getUserHomePath(),
       readFile: (path, options = {}) =>
         runtime.workspace.readFile(path, options.cwd ?? null),
       readWorkspaceTree: (path, options = {}) =>

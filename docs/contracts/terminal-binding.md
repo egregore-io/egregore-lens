@@ -19,7 +19,8 @@ than inventing a terminal-specific rail or dock.
 
 The terminal engine for C18 is `libghostty-vt` through the Lens
 `TerminalEngineAdapter`. Lens owns the pane, provider registry, endpoint
-lifecycle, local daemon bridge, and rendering host.
+lifecycle, local Electron PTY host bridge, optional local daemon bridges, and
+rendering host.
 
 It is distinct from C17 `ContextScopeBinding` (execution/read context) and C13
 `ChatPaneBinding` (chat identity). A terminal binding is not chat identity,
@@ -110,6 +111,24 @@ plane:
   `TerminalPaneBinding`.
 - Missing providers or unsupported endpoints fail loud in the pane; they never
   produce a blank terminal.
+- The built-in local Electron host provider uses the reserved local namespace
+  `lens.plugins.local.terminal`. It is provider-backed like any other terminal
+  endpoint; it is not a core special case in `TerminalPane`.
+- `node-pty` is a required dependency for the local Electron host provider. If
+  it is missing or not rebuilt for the Electron ABI, connect fails loud and the
+  pane shows the error. The provider must not fall back to a fake byte stream.
+
+The local Electron host provider uses:
+
+- Electron main-process IPC verbs `terminalAttach`, `terminalInput`,
+  `terminalResize`, `terminalDetach`, and `terminalClose`.
+- A persistent main-process `PtySession` map keyed by opaque endpoint id.
+- A bounded output ring replayed on attach, with live fan-out to every
+  attached renderer.
+- `writable` as the only authority for input and `resizePty` as the only
+  authority for backing PTY resize.
+- An allowlisted shell command policy. Renderer-provided arbitrary commands are
+  rejected before spawn.
 
 The Nexus provider uses:
 
@@ -120,10 +139,22 @@ The Nexus provider uses:
 - `nexus:terminal` native events are owned by the kernel event bridge, not by
   plugin code.
 
-## 6. Local daemon bridge
+## 6. Local bridges
 
-C18 does not depend on the Nexus gateway terminal endpoint. Lens talks to the
-local daemon terminal socket directly through the Lens Python backend:
+C18 does not depend on the Nexus gateway terminal endpoint. Provider
+implementations attach to local PTY bridges behind the provider registry.
+
+The built-in workbench terminal talks to an Electron main-process `node-pty`
+host:
+
+- Main owns the `node-pty` process and output ring; renderer reloads and pane
+  remounts reattach by endpoint id.
+- Attach replays the ring before live fan-out.
+- Pane close detaches; explicit endpoint close kills the PTY.
+- Missing or ABI-broken `node-pty` rejects attach loudly.
+
+The Nexus provider talks to the local daemon terminal socket directly through
+the Lens Python backend:
 
 - The backend reads
   `~/.nexus/terminal-endpoints/{session}.json`.

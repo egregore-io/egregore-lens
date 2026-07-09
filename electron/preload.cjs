@@ -13,6 +13,9 @@ contextBridge.exposeInMainWorld("lensElectron", {
     ipcRenderer.on("lens:event", wrapped);
     return () => ipcRenderer.removeListener("lens:event", wrapped);
   },
+  openExternal(url) {
+    return ipcRenderer.invoke("lens:open-external", url);
+  },
   openPaneWindow(args) {
     return ipcRenderer.invoke("lens:open-pane-window", args || {});
   },
@@ -24,6 +27,9 @@ contextBridge.exposeInMainWorld("lensElectron", {
   },
   pickImageFilePath() {
     return ipcRenderer.invoke("lens:pick-image-file-path");
+  },
+  getUserHomePath() {
+    return ipcRenderer.invoke("lens:get-user-home-path");
   },
   getPathForFile(file) {
     return webUtils.getPathForFile(file);
@@ -40,5 +46,44 @@ contextBridge.exposeInMainWorld("lensElectron", {
   },
   readToolImageThumbnail(filePath) {
     return ipcRenderer.invoke("lens:read-tool-image-thumbnail", filePath);
+  },
+  registerArtifactRoot(scope, rootPath) {
+    return ipcRenderer.invoke("lens:artifact-server-register-root", scope, rootPath);
+  },
+  artifactUrlForPath(scope, filePath) {
+    return ipcRenderer.invoke("lens:artifact-server-url-for-path", scope, filePath);
+  },
+  listArtifactRoots(scope) {
+    return ipcRenderer.invoke("lens:artifact-server-list-roots", scope);
+  },
+  registerLocalhost(entry) {
+    return ipcRenderer.invoke("lens:localhost-tracker-register", entry || {});
+  },
+  unregisterLocalhost(port) {
+    return ipcRenderer.invoke("lens:localhost-tracker-unregister", port);
+  },
+  listLocalhost() {
+    return ipcRenderer.invoke("lens:localhost-tracker-list");
+  },
+  terminalAttach(input) {
+    return ipcRenderer.invoke("lens:terminal-attach", input || {});
+  },
+  terminalInput(attachId, data) {
+    return ipcRenderer.invoke("lens:terminal-input", attachId, data);
+  },
+  terminalResize(attachId, cols, rows) {
+    return ipcRenderer.invoke("lens:terminal-resize", attachId, cols, rows);
+  },
+  terminalDetach(attachId) {
+    return ipcRenderer.invoke("lens:terminal-detach", attachId);
+  },
+  terminalClose(endpointId) {
+    return ipcRenderer.invoke("lens:terminal-close", endpointId);
+  },
+  browserResolveGuest(input) {
+    return ipcRenderer.invoke("lens:browser-resolve-guest", input || {});
+  },
+  browserDisposeGuest(input) {
+    return ipcRenderer.invoke("lens:browser-dispose-guest", input || {});
   },
 });

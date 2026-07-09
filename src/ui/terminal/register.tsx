@@ -1,6 +1,11 @@
 import { SquareTerminal } from "lucide-react";
 import type { PaneContribution } from "@/ui/workbench/protocol";
 import { registerPaneContribution } from "@/ui/workbench/protocol";
+import {
+  createElectronTerminalProvider,
+  LOCAL_ELECTRON_TERMINAL_PROVIDER_ID,
+} from "./provider/electronTerminalProvider";
+import { registerTerminalProvider } from "./provider/terminalProviderRegistry";
 import { TerminalPane } from "./TerminalPane";
 
 /**
@@ -19,4 +24,14 @@ export const terminalPaneContribution: PaneContribution = {
 
 export function registerTerminalPane(): void {
   registerPaneContribution(terminalPaneContribution);
+  try {
+    registerTerminalProvider(
+      LOCAL_ELECTRON_TERMINAL_PROVIDER_ID,
+      createElectronTerminalProvider(),
+    );
+  } catch (error) {
+    if (!String(error).includes("Terminal provider already registered")) {
+      throw error;
+    }
+  }
 }

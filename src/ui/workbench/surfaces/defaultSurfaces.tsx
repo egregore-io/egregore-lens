@@ -12,7 +12,8 @@ import type { SurfaceContribution } from "./types";
 // pane contribution components through the surface->pane bridge (Phase 5).
 const NATIVE_SURFACE_KINDS: SurfaceKind[] = [
   "chat",
-  "explorer",
+  "files",
+  "browser",
   "context",
   "shell",
   "terminal",

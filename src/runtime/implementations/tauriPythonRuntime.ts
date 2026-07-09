@@ -156,6 +156,7 @@ export function createTauriPythonRuntime(): LensRuntimeContract {
       updateConfigs: domain.updateScaffoldConfigs,
     },
     workspace: {
+      getUserHomePath: ipc.getUserHomePath,
       readFile: ipc.readWorkspaceFile,
       readTree: ipc.readWorkspaceTree,
       openExternalEditor: ipc.openExternalEditor,

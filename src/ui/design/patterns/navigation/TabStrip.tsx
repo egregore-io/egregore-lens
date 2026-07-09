@@ -3,12 +3,18 @@ import { Button } from "@/ui/design/primitives";
 import { cn } from "@/lib/utils";
 
 export type TabStripItem = {
+  action?: ReactNode;
+  className?: string;
   id: string;
   label: ReactNode;
   disabled?: boolean;
+  shellClassName?: string;
+  title?: string;
+  wrap?: (node: ReactNode) => ReactNode;
 };
 
 export type TabStripProps = {
+  ariaLabel?: string;
   activeId: string | null;
   className?: string;
   items: TabStripItem[];
@@ -16,25 +22,36 @@ export type TabStripProps = {
 };
 
 export function TabStrip({
+  ariaLabel,
   activeId,
   className,
   items,
   onSelect,
 }: TabStripProps) {
   return (
-    <div className={cn("lens-tab-strip", className)} role="tablist">
-      {items.map((item) => (
-        <Button
-          aria-selected={item.id === activeId}
-          disabled={item.disabled}
-          key={item.id}
-          onClick={() => onSelect(item.id)}
-          role="tab"
-          variant={item.id === activeId ? "primary" : "ghost"}
-        >
-          {item.label}
-        </Button>
-      ))}
+    <div aria-label={ariaLabel} className={cn("lens-tab-strip", className)} role="tablist">
+      {items.map((item) => {
+        const active = item.id === activeId;
+        const node = (
+          <div className={cn("lens-tab-strip-item", item.shellClassName)} key={item.id}>
+            <Button
+              aria-selected={active}
+              className={item.className}
+              data-active={active ? "true" : "false"}
+              disabled={item.disabled}
+              onClick={() => onSelect(item.id)}
+              role="tab"
+              title={item.title}
+              type="button"
+              variant={active ? "primary" : "ghost"}
+            >
+              {item.label}
+            </Button>
+            {item.action}
+          </div>
+        );
+        return item.wrap ? item.wrap(node) : node;
+      })}
     </div>
   );
 }

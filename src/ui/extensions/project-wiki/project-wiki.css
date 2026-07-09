@@ -76,7 +76,7 @@
   .lens-project-wiki-tab[data-active="true"],
   .lens-project-wiki-subtab[data-active="true"] {
     border-color: var(--lens-border-subtle);
-    background: var(--lens-surface-selected);
+    background: var(--lens-row-selected);
   }
 
   .lens-project-wiki-body {
@@ -307,7 +307,7 @@
 
   .lens-project-wiki-thread[data-selected="true"] {
     border-color: color-mix(in srgb, var(--lens-accent) 40%, var(--lens-border-subtle));
-    background: var(--lens-surface-selected);
+    background: var(--lens-row-selected);
   }
 
   .lens-project-wiki-comment-quote {

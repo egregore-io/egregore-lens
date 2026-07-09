@@ -500,14 +500,14 @@
     flex: 1 1 auto;
     height: 4px;
     min-width: 36px;
-    border-radius: 999px;
+    border-radius: var(--lens-radius-full);
     background: var(--lens-surface-raised);
     overflow: hidden;
   }
   .lens-meter > span {
     display: block;
     height: 100%;
-    border-radius: 999px;
+    border-radius: var(--lens-radius-full);
     background: var(--lens-text-primary);
   }
   .lens-meter[data-warn="true"] > span {

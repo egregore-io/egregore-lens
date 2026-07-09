@@ -120,6 +120,7 @@ export function ProjectScopeBar() {
             variant="ghost"
             size="sm"
             className="lens-composer-scope-chip lens-composer-chip"
+            data-scoped={activeProject ? "true" : "false"}
             title={
               activeProject
                 ? `Project: ${activeProject.name}. Click to change.`

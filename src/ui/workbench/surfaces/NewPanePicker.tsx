@@ -1,6 +1,7 @@
 import type { ComponentType, SVGProps } from "react";
 import {
   FileDiff,
+  Globe,
   MessageSquarePlus,
   NotebookPen,
   ScrollText,
@@ -23,7 +24,8 @@ import "./new-pane-picker.css";
 // pane becomes. Every card maps to a REAL surface kind — no dead options
 // (PRODUCT.md bans affordances that don't connect to capability).
 const PICKER_TESTIDS: Partial<Record<SurfaceKind, string>> = {
-  explorer: "newpane-files",
+  files: "newpane-files",
+  browser: "newpane-browser",
   shell: "newpane-terminal",
   chat: "newpane-side-chat",
   events: "newpane-notes",
@@ -32,6 +34,7 @@ const PICKER_TESTIDS: Partial<Record<SurfaceKind, string>> = {
 
 const ICONS: Record<string, ComponentType<SVGProps<SVGSVGElement>>> = {
   FileDiff,
+  Globe,
   MessageSquarePlus,
   NotebookPen,
   ScrollText,
@@ -69,14 +72,15 @@ export function NewPanePicker(props: PaneContributionRenderProps) {
               type="button"
               className="lens-new-pane-card u-stack"
               data-testid={PICKER_TESTIDS[kind]}
-              onClick={() =>
+              onClick={() => {
                 // props.paneId is the CONTRIBUTION id ("new_pane"); the layout
                 // needs the surface instance id carried on the pane.
-                layout.convertSurface(
-                  sourcePaneId,
-                  panePickerOpenInput(option, snapshot),
-                )
-              }
+                // Every card converts the picker pane IN PLACE — the picker
+                // lives on the rail, so what it opens stays on the rail.
+                // (Main terminals still exist: plugin terminal.open — e.g. the
+                // nexus Agent Brief — routes through PluginNavBridge/navigation.)
+                layout.convertSurface(sourcePaneId, panePickerOpenInput(option, snapshot));
+              }}
             >
               <Icon className="lens-new-pane-card-icon" />
               <span className="lens-new-pane-card-label">{option.title}</span>

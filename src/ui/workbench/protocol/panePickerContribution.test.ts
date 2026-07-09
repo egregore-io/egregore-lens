@@ -14,38 +14,38 @@ describe("pane picker contributions", () => {
 
   it("registers and lists durable pane picker contributions", () => {
     registerPanePickerContribution({
-      id: "core.files",
+      id: "core.pages",
       owner: "core",
-      title: "Files",
-      description: "Browse project files",
+      title: "Pages",
+      description: "Browse project pages",
       icon: "FileDiff",
       category: "core",
-      open: { surfaceId: "explorer", defaultRegion: "right" },
+      open: { surfaceId: "pages", defaultRegion: "right" },
     });
 
     expect(listPanePickerContributions()).toEqual([
       expect.objectContaining({
-        id: "core.files",
+        id: "core.pages",
         owner: "core",
-        title: "Files",
+        title: "Pages",
       }),
     ]);
   });
 
   it("fails loud on duplicate contribution ids", () => {
     registerPanePickerContribution({
-      id: "core.files",
+      id: "core.pages",
       owner: "core",
-      title: "Files",
-      open: { surfaceId: "explorer" },
+      title: "Pages",
+      open: { surfaceId: "pages" },
     });
 
     expect(() =>
       registerPanePickerContribution({
-        id: "core.files",
+        id: "core.pages",
         owner: "core",
-        title: "Files again",
-        open: { surfaceId: "explorer" },
+        title: "Pages again",
+        open: { surfaceId: "pages" },
       }),
     ).toThrow(/already registered/i);
   });
@@ -138,7 +138,7 @@ describe("pane picker context (C16 T9)", () => {
   const snapNone: PaneContextSnapshot = { sourcePaneId: "pane-2" };
 
   it("isPanePickerEligible: true when no requiresContext; matches/absent context", () => {
-    const c = registerPanePickerContribution({ id: "core.x", owner: "core", title: "X", open: { surfaceId: "explorer" } });
+    const c = registerPanePickerContribution({ id: "core.x", owner: "core", title: "X", open: { surfaceId: "pages" } });
     expect(isPanePickerEligible(c, snapNone)).toBe(true);
     expect(isPanePickerEligible(c, snapWith)).toBe(true);
   });
@@ -168,7 +168,7 @@ describe("pane picker context (C16 T9)", () => {
   });
 
   it("panePickerOpenInput adds no paneContextBinding when there is no snapshot/requiresContext/paneContext", () => {
-    const c = registerPanePickerContribution({ id: "core.plain", owner: "core", title: "Plain", open: { surfaceId: "explorer" } });
+    const c = registerPanePickerContribution({ id: "core.plain", owner: "core", title: "Plain", open: { surfaceId: "pages" } });
     expect("paneContextBinding" in panePickerOpenInput(c)).toBe(false);
     expect("paneContextBinding" in panePickerOpenInput(c, snapWith)).toBe(false);
   });

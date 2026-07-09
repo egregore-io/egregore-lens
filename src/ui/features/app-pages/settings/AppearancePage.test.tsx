@@ -10,6 +10,7 @@ const { logInteractionMock, toastMock, themeLoader } = vi.hoisted(() => ({
   themeLoader: {
     activeThemeId: null,
     enabledSnippets: [],
+    presets: [],
     error: "",
     openFolder: vi.fn(),
     reload: vi.fn(async () => undefined),

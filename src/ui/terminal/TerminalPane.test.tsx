@@ -177,7 +177,7 @@ describe("TerminalPane", () => {
     expect(connect).toHaveBeenCalledTimes(1);
   });
 
-  it("keeps WTerm visual resizing frozen until the pane resize settles", async () => {
+  it("fits the grid once at mount and installs no resize observer (pane resize is viewport-only)", async () => {
     const resizeObservers: ResizeObserverCallback[] = [];
     class TestResizeObserver {
       constructor(callback: ResizeObserverCallback) {
@@ -188,7 +188,6 @@ describe("TerminalPane", () => {
       unobserve = vi.fn();
     }
     vi.stubGlobal("ResizeObserver", TestResizeObserver);
-    const resize = vi.fn();
     registerTerminalProvider("lens.plugins.nexus.terminal", {
       async connect() {
         return {
@@ -196,25 +195,13 @@ describe("TerminalPane", () => {
             return () => undefined;
           },
           write: vi.fn(),
-          resize,
+          resize: vi.fn(),
           close: vi.fn(),
         };
       },
     });
 
-    render(
-      <TerminalPane
-        pane={{
-          ...pane,
-          terminalBinding: {
-            endpoint: {
-              ...pane.terminalBinding.endpoint,
-              resizePty: true,
-            },
-          },
-        }}
-      />,
-    );
+    render(<TerminalPane pane={pane} />);
 
     await waitFor(() => {
       expect(createWtermGhosttyAdapter).toHaveBeenCalledWith(
@@ -224,46 +211,12 @@ describe("TerminalPane", () => {
     });
     const engine = terminalMockState.engines.at(-1);
     expect(engine).toBeTruthy();
-    expect(resizeObservers.length).toBeGreaterThan(0);
-
-    vi.useFakeTimers();
-    try {
-      const observer = resizeObservers.at(-1);
-      observer?.(
-        [
-          {
-            contentRect: { width: 800, height: 400 },
-          } as ResizeObserverEntry,
-        ],
-        {} as ResizeObserver,
-      );
-      observer?.(
-        [
-          {
-            contentRect: { width: 816, height: 416 },
-          } as ResizeObserverEntry,
-        ],
-        {} as ResizeObserver,
-      );
-
-      expect(engine?.resizeToFit).not.toHaveBeenCalled();
-      expect(resize).not.toHaveBeenCalled();
-
-      await vi.advanceTimersByTimeAsync(74);
-      expect(engine?.resizeToFit).not.toHaveBeenCalled();
-      expect(resize).not.toHaveBeenCalled();
-
-      await vi.advanceTimersByTimeAsync(1);
+    // The grid is fit exactly once, at mount. There is no ongoing observer, so resizing
+    // the pane never reflows the grid — it scrolls the viewport instead.
+    await waitFor(() => {
       expect(engine?.resizeToFit).toHaveBeenCalledTimes(1);
-      expect(engine?.resizeToFit).toHaveBeenLastCalledWith({
-        width: 816,
-        height: 416,
-      });
-      expect(resize).toHaveBeenCalledTimes(1);
-      expect(resize).toHaveBeenLastCalledWith(102, 26);
-    } finally {
-      vi.useRealTimers();
-    }
+    });
+    expect(resizeObservers.length).toBe(0);
   });
 
   it("keeps viewport resize local while still allowing input by default", async () => {
@@ -297,7 +250,7 @@ describe("TerminalPane", () => {
     expect(resize).not.toHaveBeenCalled();
   });
 
-  it("forwards PTY resize immediately then coalesces to the settled size", async () => {
+  it("resizes the pty once at attach when resizePty is granted, and never on pane resize", async () => {
     const resize = vi.fn();
     registerTerminalProvider("lens.plugins.nexus.terminal", {
       async connect() {
@@ -330,33 +283,42 @@ describe("TerminalPane", () => {
       expect(createWtermGhosttyAdapter).toHaveBeenCalled();
     });
 
+    // Lens never drives the pty from pane geometry: no onResize wiring, and the winsize is
+    // set exactly once (at attach, from the fit) and never again.
     const options = vi.mocked(createWtermGhosttyAdapter).mock.calls.at(-1)?.[1];
-    vi.useFakeTimers();
-    try {
-      options?.onResize?.(0, 0);
-      options?.onResize?.(120, 36);
+    expect(options?.onResize).toBeUndefined();
+    await waitFor(() => {
       expect(resize).toHaveBeenCalledTimes(1);
-      expect(resize).toHaveBeenLastCalledWith(120, 36);
+    });
+  });
 
-      options?.onResize?.(121, 37);
-      options?.onResize?.(122, 38);
-      expect(resize).toHaveBeenCalledTimes(1);
+  it("gives each pane its own engine over one shared connection (de-share)", async () => {
+    const connect = vi.fn(async () => ({
+      onOutput(listener: (data: string | Uint8Array) => void) {
+        listener("SHARED\r\n");
+        return () => undefined;
+      },
+      write: vi.fn(),
+      resize: vi.fn(),
+      close: vi.fn(),
+    }));
+    registerTerminalProvider("lens.plugins.nexus.terminal", { connect });
 
-      await vi.advanceTimersByTimeAsync(74);
-      expect(resize).toHaveBeenCalledTimes(1);
+    render(
+      <div>
+        <TerminalPane pane={{ ...pane, id: "term-a" }} />
+        <TerminalPane pane={{ ...pane, id: "term-b" }} />
+      </div>,
+    );
 
-      await vi.advanceTimersByTimeAsync(1);
-      expect(resize).toHaveBeenCalledTimes(2);
-      expect(resize).toHaveBeenLastCalledWith(122, 38);
-
-      options?.onResize?.(123, 39);
-      expect(resize).toHaveBeenCalledTimes(2);
-
-      await vi.advanceTimersByTimeAsync(75);
-      expect(resize).toHaveBeenCalledTimes(3);
-      expect(resize).toHaveBeenLastCalledWith(123, 39);
-    } finally {
-      vi.useRealTimers();
+    // Two panes on the same endpoint => two independent engines (own render + input),
+    // but a single shared connection.
+    await waitFor(() => {
+      expect(terminalMockState.engines.length).toBe(2);
+    });
+    expect(connect).toHaveBeenCalledTimes(1);
+    for (const host of screen.getAllByTestId("terminal-pane")) {
+      expect(host.textContent).toContain("SHARED");
     }
   });
 

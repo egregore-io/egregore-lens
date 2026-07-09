@@ -1,4 +1,5 @@
 import path from "node:path";
+import { readFileSync } from "node:fs";
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import { inspectorPlugin } from "./src/ui/dev/inspector-plugin";
@@ -10,6 +11,12 @@ const preserveLoggingBuild =
 
 // https://vitejs.dev/config/
 export default defineConfig(async () => ({
+  define: {
+    __LENS_VERSION__: JSON.stringify(
+      JSON.parse(readFileSync(new URL("./package.json", import.meta.url), "utf8"))
+        .version ?? "dev",
+    ),
+  },
   base: "./",
   plugins: [react(), inspectorPlugin()],
   build: {

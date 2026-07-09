@@ -19,6 +19,7 @@ import { useExplorerPortImpl } from "@/stores/workbench/explorer/explorerPortImp
 
 export interface ExplorerPort {
   useCurrentSessionId(): string | null;
+  getUserHomePath(): Promise<string | null>;
   readFile(
     path: string,
     options?: { cwd?: string | null; maxBytes?: number | null },

@@ -8,8 +8,12 @@
 
    base/components/utilities are legacy layer names still used by
    pre-consolidation shards; they keep their historical slot until those
-   files are renamed into lens-* layers. lens-theme and lens-user are
-   last so runtime-loaded theme CSS and user snippets override everything
-   shipped without !important. */
+   files are renamed into lens-* layers. The last three layers are the
+   THEMING SPINE (theme-unification-plan.md): lens-theme (config-dir theme
+   CSS) beats everything shipped; lens-appearance (the settings knobs,
+   compiled to CSS deltas) beats the theme only for tokens the user
+   explicitly changed; lens-user (snippets) beats both. All without
+   !important — and nothing may write theme tokens as inline styles. */
 @layer lens-foundations, lens-utilities, lens-primitives, lens-patterns,
-  theme, base, components, utilities, lens-features, lens-theme, lens-user;
+  theme, base, components, utilities, lens-features, lens-theme,
+  lens-appearance, lens-user;

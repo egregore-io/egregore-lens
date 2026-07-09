@@ -189,6 +189,7 @@ export interface LensScaffoldsRuntime {
 }
 
 export interface LensWorkspaceRuntime {
+  getUserHomePath: typeof Ipc.getUserHomePath;
   readFile: typeof Ipc.readWorkspaceFile;
   readTree: typeof Ipc.readWorkspaceTree;
   openExternalEditor: typeof Ipc.openExternalEditor;

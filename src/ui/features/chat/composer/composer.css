@@ -58,17 +58,33 @@
 
   /* ── ComposerInput.tsx ─────────────────────────────────────────────── */
 
+  /* Wire dcComposer send: MONOCHROME primary action — ink arrow on a
+     text-primary fill (white circle/black arrow on dark, flipped on
+     light), same ruling as the rail New-chat slab. No theme accent. */
   .lens-composer-send {
     display: flex;
     width: var(--lens-space-7);
     height: var(--lens-space-7);
     align-items: center;
     justify-content: center;
+    border-color: transparent;
     border-radius: var(--lens-radius-full);
+    background: var(--lens-text-primary);
+    color: var(--lens-bg-primary);
   }
 
+  .lens-composer-send:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--lens-text-primary) 88%, transparent);
+    border-color: transparent;
+  }
+
+  /* Disabled must still READ as the white action (Owner) — a whole-button
+     fade turned it grey on black. Keep the fill solid; dim only the
+     arrow as the cue. */
   .lens-composer-send:disabled {
-    opacity: 0.4;
+    opacity: 1;
+    background: var(--lens-text-primary);
+    color: color-mix(in srgb, var(--lens-bg-primary) 55%, var(--lens-text-primary));
   }
 
   .lens-composer-slim-row {
@@ -139,17 +155,20 @@
     display: none;
   }
 
+  /* Wire dcComposer: attachments are tokens — they ride the attach lane
+     (ink + soft wash), not grey chrome. */
   .lens-composer-attachment-chip {
     display: inline-flex;
     max-width: min(280px, 100%);
     height: var(--lens-space-7);
     align-items: center;
     gap: var(--lens-space-1);
-    border: var(--lens-border-width) solid var(--lens-border-subtle);
+    border: var(--lens-border-width) solid
+      color-mix(in srgb, var(--lens-acc-attach) 30%, transparent);
     border-radius: calc(var(--lens-radius-md) - 2px);
-    background: var(--lens-bg-hover);
+    background: var(--lens-acc-attach-bg);
     padding: 2px var(--lens-space-1);
-    color: var(--lens-text-secondary);
+    color: var(--lens-acc-attach);
     font-size: var(--lens-text-xs);
   }
 
@@ -770,6 +789,14 @@
 
   .lens-composer-scope-no-project {
     color: var(--lens-text-muted);
+  }
+
+  /* Wire dcComposer: a BOUND route is a token — it takes the session lane
+     accent; the unbound chip stays quiet monochrome chrome. */
+  .lens-composer-scope-chip[data-scoped="true"] .lens-composer-scope-icon,
+  .lens-composer-scope-chip[data-scoped="true"] .lens-composer-scope-label {
+    color: var(--lens-acc-session);
+    opacity: 1;
   }
 
   .lens-composer-scope-menu {

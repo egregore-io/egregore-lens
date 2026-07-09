@@ -12,6 +12,7 @@ import type { LayoutPort } from "@/ports";
 import { useLensRuntime } from "@/runtime";
 import {
   closeFloatingSurface as closeFloatingSurfaceOp,
+  cleanTransientRegions as cleanTransientRegionsOp,
   closeRegion as closeRegionOp,
   closeSurface as closeSurfaceOp,
   convertSurface as convertSurfaceOp,
@@ -329,6 +330,11 @@ export function LayoutStoreProvider({
     [commit],
   );
 
+  const cleanTransientRegions = useCallback(() => {
+    uiDebug("layout", "cleanTransientRegions (new-chat clean slate)");
+    commit((prev) => cleanTransientRegionsOp(prev));
+  }, [commit]);
+
   const collapseRegion = useCallback(
     (regionId: OptionalRegionId) => {
       uiDebug("layout", `collapseRegion ${regionId}`);
@@ -442,6 +448,7 @@ export function LayoutStoreProvider({
       maximizeSurface,
       restoreMaximizedSurface,
       openRegion,
+      cleanTransientRegions,
       closeRegion,
       collapseRegion,
       restoreRegion,
@@ -468,6 +475,7 @@ export function LayoutStoreProvider({
       maximizeSurface,
       restoreMaximizedSurface,
       openRegion,
+      cleanTransientRegions,
       closeRegion,
       collapseRegion,
       restoreRegion,

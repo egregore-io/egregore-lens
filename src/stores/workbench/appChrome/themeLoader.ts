@@ -1,67 +1,43 @@
 import { useCallback, useEffect, useState } from "react";
 import { useLensRuntime } from "@/runtime";
-import type { SnippetMeta, ThemeMeta } from "@/runtime/implementations/tauriDomains";
+import { injectCascadeLayerCss } from "@/lib/cascadeCss";
+import {
+  readThemingRecord,
+  writeThemingSelection,
+  type ThemingSelection,
+} from "@/lib/themingStore";
+import type {
+  SnippetMeta,
+  ThemeMeta,
+  ThemePresetMeta,
+} from "@/runtime/implementations/tauriDomains";
 
 // Obsidian-style theme/snippet loader. CSS from <config>/themes and
 // <config>/snippets is injected into the lens-theme / lens-user cascade
 // layers — declared last in src/app/styles.css, so themes override
 // everything shipped without !important.
 
-const STORAGE_KEY = "lens.theme.v1";
 const THEME_STYLE_ID = "lens-theme-css";
 const USER_STYLE_ID = "lens-user-css";
 
-type ThemeSelection = {
-  themeId: string | null;
-  snippets: string[];
-};
+type ThemeSelection = ThemingSelection;
 
+// Selection persists in the unified theming record (themingStore.ts) —
+// one read rebuilds theme + snippets + appearance on cold boot.
 function readSelection(): ThemeSelection {
-  if (typeof window === "undefined") return { themeId: null, snippets: [] };
-  try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) return { themeId: null, snippets: [] };
-    const parsed = JSON.parse(raw) as Partial<ThemeSelection>;
-    return {
-      themeId: typeof parsed.themeId === "string" ? parsed.themeId : null,
-      snippets: Array.isArray(parsed.snippets)
-        ? parsed.snippets.filter((item): item is string => typeof item === "string")
-        : [],
-    };
-  } catch {
-    return { themeId: null, snippets: [] };
-  }
+  const record = readThemingRecord();
+  return { themeId: record.themeId, snippets: record.snippets };
 }
 
-function writeSelection(selection: ThemeSelection) {
-  try {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(selection));
-  } catch {
-    // quota failures are non-fatal; the theme just won't persist
-  }
-}
+const writeSelection = writeThemingSelection;
 
-function setInjectedCss(styleId: string, layer: string, css: string | null) {
-  if (typeof document === "undefined") return;
-  let node = document.getElementById(styleId) as HTMLStyleElement | null;
-  if (!css) {
-    node?.remove();
-    return;
-  }
-  if (!node) {
-    node = document.createElement("style");
-    node.id = styleId;
-    document.head.appendChild(node);
-  }
-  // Wrapping in the layer keeps theme CSS above shipped styles but below
-  // user snippets, with zero specificity games.
-  node.textContent = `@layer ${layer} {\n${css}\n}`;
-}
+const setInjectedCss = injectCascadeLayerCss;
 
 export function useThemeLoader() {
   const runtime = useLensRuntime();
   const [themes, setThemes] = useState<ThemeMeta[]>([]);
   const [snippets, setSnippets] = useState<SnippetMeta[]>([]);
+  const [presets, setPresets] = useState<ThemePresetMeta[]>([]);
   const [root, setRoot] = useState<string | null>(null);
   const [selection, setSelection] = useState<ThemeSelection>(readSelection);
   const [error, setError] = useState<string | null>(null);
@@ -102,6 +78,7 @@ export function useThemeLoader() {
       const listed = await runtime.themes.list();
       setThemes(listed.themes);
       setSnippets(listed.snippets);
+      setPresets(listed.presets ?? []);
       setRoot(listed.root);
       const current = readSelection();
       // Drop selections whose files disappeared, then re-apply.
@@ -144,6 +121,7 @@ export function useThemeLoader() {
   return {
     themes,
     snippets,
+    presets,
     root,
     error,
     activeThemeId: selection.themeId,

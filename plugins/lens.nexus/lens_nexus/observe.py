@@ -1,34 +1,27 @@
-"""The AG-UI observe reader — live session/thread feeds, never polling.
-
-One background reader per observed target: streams
-``GET /api/agui/observe?session=<name>`` (SSE), normalizes events into a ring
-buffer the ``observe_tail`` verb serves. Reconnects with backoff; the buffer
-carries a ``live`` flag so surfaces can render stream state honestly.
-
-Wire shape provenance: the webui's observe consumer (Lane B,
-``front_end/src/routes/agent.$handle.tsx``) — SSE ``data:`` lines carrying
-JSON events. Field mapping is defensive: unknown event shapes are kept as
-opaque text rows rather than dropped, and the exact schema is re-pinned when
-harbor freezes the deploy snapshot.
-"""
+"""The AG-UI WebSocket observe reader — live session feeds, never polling."""
 
 from __future__ import annotations
 
 import hashlib
+import asyncio
 import json
 import logging
+import queue
 import threading
 import time
 from collections import deque
 from typing import Any
+from urllib.parse import urlencode
 
+import aiohttp
 import httpx
 
 logger = logging.getLogger(__name__)
 
 _BUFFER_SIZE = 500
-_BACKOFF_BASE_S = 1.0
-_BACKOFF_MAX_S = 30.0
+_BACKOFF_BASE_S = 0.75
+_BACKOFF_MAX_S = 10.0
+_HEARTBEAT_S = 15.0
 
 
 class ObserveReader:
@@ -54,6 +47,12 @@ class ObserveReader:
         # deltas arrive word-by-word; ONE row per message, grown in place
         # (a new row per delta rendered every word as its own turn).
         self._open_messages: dict[str, dict[str, Any]] = {}
+        self._input_queue: queue.Queue[dict[str, Any] | None] = queue.Queue()
+        # Structured command surface (SPEC-ws-full-command-access v1): the
+        # last commands.catalog frame, and terminal command replies keyed by
+        # clientCommandId (command.done / command.err) for backend waiters.
+        self._catalog: dict[str, Any] | None = None
+        self._command_results: dict[str, dict[str, Any]] = {}
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self.live = False
@@ -64,6 +63,7 @@ class ObserveReader:
 
     def stop(self) -> None:
         self._stop.set()
+        self._input_queue.put(None)
 
     def tail(self, limit: int = 200) -> list[dict[str, Any]]:
         with self._lock:
@@ -74,41 +74,68 @@ class ObserveReader:
             ]
             return rows[-limit:]
 
+    def send_input(
+        self,
+        text: str,
+        *,
+        client_message_id: str | None = None,
+        agent_id: str | None = None,
+    ) -> None:
+        if self._stop.is_set():
+            raise RuntimeError(f"observe websocket for {self.name} is stopped")
+        payload: dict[str, Any] = {"t": "input", "text": text}
+        if client_message_id:
+            payload["clientMessageId"] = client_message_id
+        if agent_id:
+            payload["agentId"] = agent_id
+        self._input_queue.put(payload)
+
+    def send_commands_list(self) -> None:
+        """Ask the gateway for this session's command catalog."""
+        if self._stop.is_set():
+            raise RuntimeError(f"observe websocket for {self.name} is stopped")
+        self._input_queue.put({"t": "commands.list", "target": self.name})
+
+    def send_command(
+        self,
+        command: str,
+        *,
+        args: dict[str, Any] | None = None,
+        client_command_id: str,
+    ) -> None:
+        """Send one structured command envelope; the terminal reply lands in
+        command_result(client_command_id)."""
+        if self._stop.is_set():
+            raise RuntimeError(f"observe websocket for {self.name} is stopped")
+        payload: dict[str, Any] = {
+            "t": "command",
+            "name": command,
+            "target": self.name,
+            "clientCommandId": client_command_id,
+        }
+        if args:
+            payload["args"] = args
+        self._input_queue.put(payload)
+
+    def catalog(self) -> dict[str, Any] | None:
+        with self._lock:
+            return self._catalog
+
+    def command_result(self, client_command_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            return self._command_results.get(client_command_id)
+
     # -- internals -----------------------------------------------------------
     def _run(self) -> None:
         backoff = _BACKOFF_BASE_S
         while not self._stop.is_set():
             try:
-                with httpx.Client(
-                    base_url=self._base_url,
-                    headers=self._headers,
-                    timeout=httpx.Timeout(5.0, read=None),
-                ) as client:
-                    with client.stream(
-                        "GET", "/api/agui/observe",
-                        params={"session": self.name},
-                    ) as response:
-                        response.raise_for_status()
-                        # The gateway REPLAYS history from scratch on every
-                        # connect — start each connection from an empty
-                        # buffer or every reconnect (daemon restart, blip)
-                        # doubles the whole transcript.
-                        with self._lock:
-                            self._events.clear()
-                            self._open_tools.clear()
-                            self._settled_tools.clear()
-                            self._seen_event_keys.clear()
-                            self._open_messages.clear()
-                        self.live = True
-                        backoff = _BACKOFF_BASE_S
-                        for line in response.iter_lines():
-                            if self._stop.is_set():
-                                return
-                            self._consume_line(line)
-            except httpx.HTTPError as err:
+                asyncio.run(self._run_ws_once())
+                backoff = _BACKOFF_BASE_S
+            except (aiohttp.ClientError, OSError, RuntimeError) as err:
                 self.live = False
                 logger.warning(
-                    "observe stream for %s dropped: %s (retry in %.0fs)",
+                    "observe websocket for %s dropped: %s (retry in %.0fs)",
                     self.name, err, backoff,
                 )
             self.live = False
@@ -116,16 +143,89 @@ class ObserveReader:
                 return
             backoff = min(backoff * 2, _BACKOFF_MAX_S)
 
-    def _consume_line(self, line: str) -> None:
-        if not line.startswith("data:"):
-            return
-        payload = line[len("data:"):].strip()
-        if not payload:
-            return
+    async def _run_ws_once(self) -> None:
+        url = self._ws_url()
+        async with aiohttp.ClientSession(headers=self._headers) as session:
+            async with session.ws_connect(url, heartbeat=_HEARTBEAT_S) as ws:
+                self.live = True
+                sender = asyncio.create_task(self._send_inputs(ws))
+                heartbeat = asyncio.create_task(self._send_heartbeats(ws))
+                try:
+                    async for message in ws:
+                        if self._stop.is_set():
+                            return
+                        if message.type == aiohttp.WSMsgType.TEXT:
+                            self._consume_message(message.data)
+                        elif message.type in (
+                            aiohttp.WSMsgType.CLOSED,
+                            aiohttp.WSMsgType.CLOSE,
+                            aiohttp.WSMsgType.ERROR,
+                        ):
+                            break
+                finally:
+                    self.live = False
+                    sender.cancel()
+                    heartbeat.cancel()
+
+    async def _send_inputs(self, ws: aiohttp.ClientWebSocketResponse) -> None:
+        while not self._stop.is_set():
+            try:
+                payload = self._input_queue.get_nowait()
+            except queue.Empty:
+                await asyncio.sleep(0.05)
+                continue
+            if payload is None:
+                return
+            await ws.send_json(payload)
+
+    async def _send_heartbeats(self, ws: aiohttp.ClientWebSocketResponse) -> None:
+        while not self._stop.is_set():
+            await asyncio.sleep(_HEARTBEAT_S)
+            await ws.send_json({"t": "ping"})
+
+    def _ws_url(self) -> str:
+        base = httpx.URL(self._base_url)
+        scheme = "wss" if base.scheme == "https" else "ws"
+        params: dict[str, str] = {"session": self.name}
+        last_stream_id = getattr(self, "_last_stream_id", None)
+        if last_stream_id:
+            params["afterId"] = str(last_stream_id)
+        return str(
+            base.copy_with(
+                scheme=scheme,
+                path="/api/agui/ws",
+                query=urlencode(params).encode("ascii"),
+            )
+        )
+
+    def _consume_message(self, payload: str) -> None:
         try:
             event = json.loads(payload)
         except json.JSONDecodeError:
             return
+        if isinstance(event, dict) and isinstance(event.get("t"), str):
+            frame_t = event["t"]
+            if frame_t == "commands.catalog":
+                with self._lock:
+                    self._catalog = event
+                return
+            if frame_t in ("command.done", "command.err", "commands.err"):
+                cid = event.get("clientCommandId")
+                if isinstance(cid, str) and cid:
+                    with self._lock:
+                        if len(self._command_results) >= 128:
+                            oldest = next(iter(self._command_results), None)
+                            if oldest is not None:
+                                self._command_results.pop(oldest, None)
+                        self._command_results[cid] = event
+                else:
+                    logger.warning(
+                        "nexus command frame without clientCommandId on %s: %s",
+                        self.name, event,
+                    )
+                return
+            if frame_t in ("pong", "input.ack", "command.ack"):
+                return
         if isinstance(event, dict):
             stream_id = event.get("streamEventId")
             event_key = _event_dedupe_key(event)
@@ -162,6 +262,13 @@ class ObserveReader:
         if normalized is not None:
             with self._lock:
                 self._events.append(normalized)
+
+    def _consume_line(self, line: str) -> None:
+        if not line.startswith("data:"):
+            return
+        payload = line[len("data:"):].strip()
+        if payload:
+            self._consume_message(payload)
 
     def _consume_text(self, event: dict[str, Any]) -> None:
         """TEXT_MESSAGE_* → one row per messageId, grown in place as #72

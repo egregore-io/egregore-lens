@@ -648,6 +648,10 @@ export async function readWorkspaceTree(
   });
 }
 
+export async function getUserHomePath(): Promise<string | null> {
+  return window.lensElectron?.getUserHomePath?.() ?? null;
+}
+
 export interface OpenExternalEditorResult {
   ok: boolean;
   target: string;

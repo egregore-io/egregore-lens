@@ -1,5 +1,11 @@
 export { SessionBrief } from "./SessionBrief";
 export { EgregoreBriefSurface } from "./EgregoreBriefSurface";
+export { provideSessionBrief, resolveSessionBrief } from "./provider";
+export type {
+  SessionBriefLane,
+  SessionBriefLaneProps,
+  SessionBriefTarget,
+} from "./provider";
 export {
   buildEgregoreBriefContract,
   useEgregoreSessionDetails,

@@ -11,6 +11,8 @@ import {
 } from "./channelMessage";
 import { makeChannelIntroTurn, NEXUS_CHANNEL_INTRO_KIND } from "./channelIntro";
 import { makeNexusSignalTurn, NEXUS_SIGNAL_KIND } from "./signalTile";
+import { provideSessionBrief } from "@/ui/features/sessionBrief";
+import { AgentBrief } from "./agentBrief";
 import {
   makeAgentBriefSurface,
   makeConversation,
@@ -27,6 +29,7 @@ import { conversationTitle, NexusUi } from "./runtime";
 import { createNexusTerminalProvider } from "./terminalProvider";
 
 let unregisterTerminalProvider: (() => void) | null = null;
+let unregisterBriefLane: (() => void) | null = null;
 
 let unregisterChannelMessage: (() => void) | null = null;
 let unregisterChannelMessageActions: (() => void) | null = null;
@@ -160,6 +163,23 @@ const plugin: LensPlugin = {
       );
     }
 
+    // Provider seam (session-brief Track D): claim agent-name brief targets
+    // on the KERNEL surface — one shared renderer, nexus data. Kernel opens
+    // stamped with an agentName param resolve here instead of the egregore
+    // filler; sessionId-only targets stay kernel-owned.
+    unregisterBriefLane?.();
+    unregisterBriefLane = provideSessionBrief(
+      (target) => Boolean(target.agentName),
+      function NexusAgentBriefLane({ target }) {
+        if (!target.agentName) return null;
+        return (
+          <div className="nx-side" data-testid="nexus-agent-brief-surface">
+            <AgentBrief ui={ui} name={target.agentName} />
+          </div>
+        );
+      },
+    );
+
     ctx.surfaces.bind("nexus", makeDashboard(ui));
     ctx.surfaces.bind("nexus-archived-threads", makeArchivedThreadsPage(ui));
     ctx.surfaces.bind("nexus-conversation", makeConversation(ui), {
@@ -188,6 +208,8 @@ const plugin: LensPlugin = {
     unlistenOpenLane = null;
     unregisterTerminalProvider?.();
     unregisterTerminalProvider = null;
+    unregisterBriefLane?.();
+    unregisterBriefLane = null;
   },
 };
 

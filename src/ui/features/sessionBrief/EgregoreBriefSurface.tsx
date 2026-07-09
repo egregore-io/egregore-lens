@@ -13,6 +13,7 @@ import { requestPaneActivation } from "@/ui/workbench/routing";
 import { FILES_SURFACE_ID } from "@/ui/features/files/filesSurface";
 import type { PaneContributionRenderProps } from "@/ui/workbench/protocol";
 import { SessionBrief } from "./SessionBrief";
+import { resolveSessionBrief } from "./provider";
 import {
   buildEgregoreBriefContract,
   useEgregoreSessionDetails,
@@ -26,6 +27,18 @@ import "./session-brief.css";
 // runtime/chrome session. Fills the contract from REAL sources only:
 // get_session_details meta + the live scaffold-state store for this session.
 export function EgregoreBriefSurface({ pane }: PaneContributionRenderProps) {
+  // Provider seam (Track D): plugin lanes claim their targets FIRST — the
+  // nexus plugin claims agent sessions; unclaimed targets take the kernel
+  // egregore path below. The claimed lane renders the SAME shared renderer.
+  const paneAgentName =
+    typeof pane.params?.agentName === "string" && pane.params.agentName.trim()
+      ? pane.params.agentName
+      : undefined;
+  const claimedSessionId = resolveBriefPaneSessionId(pane) ?? undefined;
+  const ClaimedLane = resolveSessionBrief({
+    sessionId: claimedSessionId,
+    agentName: paneAgentName,
+  });
   const { activeSessionMeta } = useSessionChromePort();
   const scaffoldState = useScaffoldStateStore();
   // The runtime's sessionId is canonical (set on every open path, including
@@ -188,6 +201,14 @@ export function EgregoreBriefSurface({ pane }: PaneContributionRenderProps) {
       controlRequest,
     ],
   );
+  // Claimed target → the plugin lane renders (after hooks: rules-of-hooks).
+  if (ClaimedLane) {
+    return (
+      <ClaimedLane
+        target={{ sessionId: claimedSessionId, agentName: paneAgentName }}
+      />
+    );
+  }
   // A DRAFT chat has no session yet (sessions mint on first send): the brief
   // stays unpopulated — one quiet line, no hero/tabs scaffold (Earl).
   if (!sessionId) {

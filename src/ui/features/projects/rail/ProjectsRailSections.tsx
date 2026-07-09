@@ -13,7 +13,12 @@ import type {
 import { buildSessionTree } from "../projectRailUtils";
 import type { ActiveProjectRailScope } from "./projectRailScope";
 import { ProjectGroup, SessionGroup } from "./projectGroups";
-import { RunningCount, SectionHeader, SessionViewToggle } from "./sectionChrome";
+import {
+  RunningCount,
+  RunningGlassCard,
+  SectionHeader,
+  SessionViewToggle,
+} from "./sectionChrome";
 import { SessionRow, SessionTreeList } from "./sessionTree";
 import { useProjectProfileNavigation } from "../projectProfileNavigation";
 import type { RailBandKind } from "@/ui/workbench/contracts";
@@ -163,11 +168,11 @@ export function ProjectsRailSections({
     <ScrollArea className="lens-rail-sections u-min-h-0 u-flex-1" viewportClassName="u-min-h-0">
       {bandSet.has("running-sessions") && (
         <div data-rail-band="running-sessions">
-          <SectionHeader
-            label="Running sessions"
+          <RunningGlassCard
+            count={runningSessions.length}
+            harness={runningSessions[0]?.provider ?? null}
             open={runningOpen}
             onToggle={() => setRunningOpen(!runningOpen)}
-            right={<RunningCount count={runningSessions.length} />}
           />
           {runningOpen && (
             <div className="lens-rail-section-body u-stack">

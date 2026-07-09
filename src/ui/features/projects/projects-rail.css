@@ -1293,3 +1293,198 @@
       animation: none;
     }
   }
+
+@layer lens-features {
+  /* ==================================================================== */
+  /* Rail wire 2a — "Glass Segments expandable" (branding/designs/        */
+  /* Rail redesign.dc.html). Accent-driven: Void/Prism/Nocturne each      */
+  /* tint the glass through var(--lens-accent); color carries identity     */
+  /* and runtime state, never chrome.                                      */
+  /* ==================================================================== */
+
+  .lens-rail-primary {
+    display: flex;
+    flex-direction: column;
+    gap: var(--lens-space-3);
+    padding: var(--lens-space-4) var(--lens-space-3) var(--lens-space-3);
+  }
+
+  .lens-rail-identity {
+    display: flex;
+    align-items: center;
+    gap: 9px; /* lens-style-allow: wire-spec 2a metrics */
+    color: var(--lens-text-primary);
+  }
+
+  .lens-rail-sigil {
+    display: grid;
+    place-items: center;
+    width: 22px; /* lens-style-allow: wire-spec 2a metrics */
+    height: 22px; /* lens-style-allow: wire-spec 2a metrics */
+    font-size: 15px; /* lens-style-allow: wire-spec 2a metrics */
+  }
+
+  .lens-rail-wordmark {
+    font-family: var(--lens-font-ui);
+    font-size: 14px; /* lens-style-allow: wire-spec 2a metrics */
+    font-weight: 600;
+    letter-spacing: -0.01em;
+  }
+
+  .lens-rail-newchat {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--lens-space-2);
+    height: 38px; /* lens-style-allow: wire-spec 2a metrics */
+    border: none;
+    border-radius: var(--lens-radius-md);
+    background: var(--lens-accent);
+    color: var(--lens-text-on-accent);
+    font: 600 13px/1 var(--lens-font-ui); /* lens-style-allow: wire-spec 2a metrics */
+    cursor: pointer;
+  }
+
+  .lens-rail-newchat:hover {
+    background: var(--lens-accent-hover);
+  }
+
+  .lens-rail-newchat:disabled {
+    opacity: 0.55;
+    cursor: default;
+  }
+
+  .lens-rail-searchfield {
+    display: flex;
+    align-items: center;
+    gap: var(--lens-space-2);
+    height: 34px; /* lens-style-allow: wire-spec 2a metrics */
+    padding: 0 11px; /* lens-style-allow: wire-spec 2a metrics */
+    background: var(--lens-surface-inset);
+    border: 1px solid var(--lens-border-subtle);
+    border-radius: var(--lens-radius-md);
+    color: var(--lens-text-muted);
+    font: 400 13px/1 var(--lens-font-ui); /* lens-style-allow: wire-spec 2a metrics */
+    cursor: pointer;
+    text-align: start;
+  }
+
+  .lens-rail-searchfield:hover {
+    border-color: var(--lens-border-default);
+    color: var(--lens-text-secondary);
+  }
+
+  /* Glass stat card — the running-sessions band lead. The band is a flex
+     column so the card stretches to the rail's real width (percentages
+     resolve against a phantom wider base inside the Radix scroll viewport). */
+  [data-rail-band="running-sessions"] {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+
+  .lens-rail-glass-card {
+    position: relative;
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: var(--lens-space-2);
+    overflow: hidden;
+    margin: 0 var(--lens-space-3) var(--lens-space-3);
+    padding: 13px 14px; /* lens-style-allow: wire-spec 2a metrics */
+    min-width: 0;
+    border-radius: var(--lens-radius-lg);
+    border: 1px solid color-mix(in srgb, var(--lens-accent) 22%, transparent);
+    background: linear-gradient(
+      158deg,
+      color-mix(in srgb, var(--lens-accent) 17%, transparent),
+      color-mix(in srgb, var(--lens-accent) 4%, transparent)
+    );
+    box-shadow:
+      0 6px 20px color-mix(in srgb, var(--lens-accent) 11%, transparent),
+      inset 0 1px 0 rgba(255, 255, 255, 0.14); /* lens-style-allow: wire-spec glass top highlight */
+    cursor: pointer;
+    text-align: start;
+  }
+
+  .lens-rail-glass-sheen {
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 1px;
+    background: linear-gradient(
+      90deg,
+      transparent,
+      color-mix(in srgb, var(--lens-accent) 45%, white),
+      transparent
+    );
+    opacity: 0.45;
+  }
+
+  .lens-rail-glass-main {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .lens-rail-glass-label {
+    font: 600 11px/1 var(--lens-font-code); /* lens-style-allow: wire-spec 2a metrics */
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: color-mix(in srgb, var(--lens-accent) 55%, var(--lens-text-secondary));
+  }
+
+  .lens-rail-glass-count {
+    margin-top: 8px; /* lens-style-allow: wire-spec 2a metrics */
+    font: 700 28px/1 var(--lens-font-ui); /* lens-style-allow: wire-spec 2a metrics */
+    letter-spacing: -0.02em;
+    color: color-mix(in srgb, var(--lens-accent) 22%, var(--lens-text-primary));
+  }
+
+  .lens-rail-glass-sub {
+    margin-top: 5px; /* lens-style-allow: wire-spec 2a metrics */
+    font: 500 11px/1 var(--lens-font-code); /* lens-style-allow: wire-spec 2a metrics */
+    color: color-mix(in srgb, var(--lens-accent) 42%, var(--lens-text-muted));
+  }
+
+  .lens-rail-glass-bars {
+    display: flex;
+    align-items: flex-end;
+    gap: 5px; /* lens-style-allow: wire-spec 2a metrics */
+    height: 36px; /* lens-style-allow: wire-spec 2a metrics */
+    opacity: 0.85;
+  }
+
+  .lens-rail-glass-bars > span {
+    width: 6px; /* lens-style-allow: wire-spec 2a metrics */
+    border-radius: 2px; /* lens-style-allow: wire-spec 2a metrics */
+    background: linear-gradient(
+      color-mix(in srgb, var(--lens-accent) 45%, white),
+      var(--lens-accent)
+    );
+    box-shadow: 0 0 6px color-mix(in srgb, var(--lens-accent) 35%, transparent);
+  }
+
+  .lens-rail-glass-card[data-live="false"] .lens-rail-glass-bars {
+    opacity: 0.25;
+  }
+
+  .lens-rail-glass-card[data-live="false"] .lens-rail-glass-bars > span {
+    box-shadow: none;
+  }
+
+  /* Section headers — mono uppercase labeled rules, per the wire. */
+  .lens-rail-section-toggle span {
+    font-family: var(--lens-font-code);
+    font-size: 11px; /* lens-style-allow: wire-spec 2a metrics */
+    font-weight: 600;
+    letter-spacing: 0.13em;
+    text-transform: uppercase;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .lens-rail-glass-bars > span {
+      box-shadow: none;
+    }
+  }
+}

@@ -79,6 +79,50 @@ export function SectionHeader({
   );
 }
 
+/**
+ * Rail wire 2a "Glass Segments": the Running-sessions band leads with a
+ * glass stat card — gradient tinted by the accent, big count, live sub-line, and
+ * decorative activity bars — instead of a plain section header. Entirely
+ * token-driven (var(--lens-accent)), so Void/Prism/Nocturne each tint it.
+ * The card stays the section toggle.
+ */
+export function RunningGlassCard({
+  count,
+  harness,
+  open,
+  onToggle,
+}: {
+  count: number;
+  harness?: string | null;
+  open: boolean;
+  onToggle: () => void;
+}) {
+  const bars = [20, 34, 14, 26];
+  return (
+    <button
+      type="button"
+      className="lens-rail-glass-card"
+      aria-expanded={open}
+      data-live={count > 0 ? "true" : "false"}
+      onClick={onToggle}
+    >
+      <span className="lens-rail-glass-sheen" aria-hidden />
+      <span className="lens-rail-glass-main">
+        <span className="lens-rail-glass-label">Running sessions</span>
+        <span className="lens-rail-glass-count">{count}</span>
+        <span className="lens-rail-glass-sub">
+          {count > 0 ? `live${harness ? ` · ${harness}` : ""}` : "none live"}
+        </span>
+      </span>
+      <span className="lens-rail-glass-bars" aria-hidden>
+        {bars.map((height, index) => (
+          <span key={index} style={{ height: `${height}px` }} />
+        ))}
+      </span>
+    </button>
+  );
+}
+
 export function RunningCount({ count }: { count: number }) {
   if (count === 0) {
     return (

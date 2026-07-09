@@ -258,20 +258,31 @@ export function PrimaryRailNav({
     );
   }
 
+  // Rail wire 2a: identity header (sigil + wordmark), a full-width accent
+  // New-chat CTA, and a field-shaped Search affordance — replacing the old
+  // two plain nav rows. Labels and handlers are unchanged.
   return (
-    <>
-      <NavItem
-        icon={<MessageSquarePlus className="lens-rail-icon" />}
-        label="New chat"
+    <div className="lens-rail-primary">
+      <div className="lens-rail-identity">
+        <span className="lens-rail-sigil" aria-hidden>
+          ◆
+        </span>
+        <span className="lens-rail-wordmark">Egregore Lens</span>
+      </div>
+      <button
+        type="button"
+        className="lens-rail-newchat"
         disabled={!ready}
         onClick={onNewChat}
-      />
-      <NavItem
-        icon={<Search className="lens-rail-icon" />}
-        label="Search"
-        onClick={onSearch}
-      />
-    </>
+      >
+        <MessageSquarePlus className="lens-rail-icon" />
+        <span>New chat</span>
+      </button>
+      <button type="button" className="lens-rail-searchfield" onClick={onSearch}>
+        <Search className="lens-rail-icon" />
+        <span>Search</span>
+      </button>
+    </div>
   );
 }
 

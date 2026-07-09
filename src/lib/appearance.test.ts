@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  APPEARANCE_PRESETS,
   DEFAULT_APPEARANCE,
   LIGHT_APPEARANCE,
   resolveAppearancePalette,
@@ -118,5 +119,34 @@ describe("compileAppearanceCss — the lens-appearance delta compiler", () => {
     // themeMode is a MODE, not a delta: switching to light must not emit a
     // dark-default palette over the light foundations.
     expect(compileAppearanceCss({ ...DEFAULT_APPEARANCE, themeMode: "light" })).toBe("");
+  });
+});
+
+describe("presets on the spine (mode-aware deltas)", () => {
+  it("paper preset in light mode compiles to zero deltas (foundations light IS paper)", () => {
+    const paper = APPEARANCE_PRESETS.find((p) => p.id === "paper")!;
+    const settings: AppearanceSettings = {
+      ...DEFAULT_APPEARANCE,
+      ...paper.settings,
+      themeMode: "light",
+    };
+    expect(compileAppearanceCss(settings)).toBe("");
+  });
+
+  it("ember preset emits its palette + accent deltas in dark mode", () => {
+    const ember = APPEARANCE_PRESETS.find((p) => p.id === "ember")!;
+    const css = compileAppearanceCss({ ...DEFAULT_APPEARANCE, ...ember.settings });
+    expect(css).toContain("--lens-bg-primary: #15140f;");
+    expect(css).toContain("--lens-accent: #d97706;");
+  });
+
+  it("paper's light colors applied while in DARK mode still emit (explicit knobs)", () => {
+    const paper = APPEARANCE_PRESETS.find((p) => p.id === "paper")!;
+    const css = compileAppearanceCss({
+      ...DEFAULT_APPEARANCE,
+      ...paper.settings,
+      themeMode: "dark",
+    });
+    expect(css).toContain("--lens-bg-primary: #f6f3ec;");
   });
 });

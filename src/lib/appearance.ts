@@ -73,7 +73,6 @@ type AppearanceTheme = {
   palette: AppearancePalette;
 };
 
-const STORAGE_KEY = "lens.appearance.v1";
 const BUNDLED_UI_FONT =
   '"Google Sans Flex", "Google Sans Text", "Google Sans", Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif';
 const PRE_PARALLAX_UI_FONT =
@@ -137,13 +136,18 @@ export const DEFAULT_APPEARANCE: AppearanceSettings = {
   chatWidth: 56,
 };
 
+// THE light default = the "Paper" look users have always gotten from the
+// mode chooser (the old #f7f7f5/#0b66c3 set was a second, never-shipped
+// light default — collapsed here, theme-unification P4). Foundations
+// tokens.css `:root[data-theme="light"]` is computed from exactly these
+// inputs; keep them in lockstep.
 export const LIGHT_APPEARANCE: AppearanceSettings = {
   ...DEFAULT_APPEARANCE,
   themeMode: "light",
-  accent: "#0b66c3",
-  background: "#f7f7f5",
-  foreground: "#171717",
-  contrast: 52,
+  accent: "#2463eb",
+  background: "#f6f3ec",
+  foreground: "#1a1916",
+  contrast: 48,
 };
 
 export const APPEARANCE_PRESETS: AppearancePreset[] = [
@@ -166,35 +170,12 @@ export const APPEARANCE_PRESETS: AppearancePreset[] = [
   {
     id: "paper",
     name: "Paper",
-    settings: {
-      ...pickPreset(LIGHT_APPEARANCE),
-      accent: "#2463eb",
-      background: "#f6f3ec",
-      foreground: "#1a1916",
-      contrast: 48,
-    },
+    settings: pickPreset(LIGHT_APPEARANCE),
   },
 ];
 
-export function readAppearanceSettings(): AppearanceSettings {
-  if (typeof window === "undefined") return DEFAULT_APPEARANCE;
-  try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) return DEFAULT_APPEARANCE;
-    return normalizeAppearanceSettings(JSON.parse(raw));
-  } catch {
-    return DEFAULT_APPEARANCE;
-  }
-}
-
-export function writeAppearanceSettings(settings: AppearanceSettings): void {
-  if (typeof window === "undefined") return;
-  try {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(settings));
-  } catch {
-    // Storage can be disabled or full; keep the in-memory theme applied.
-  }
-}
+// Persistence lives in the unified theming record (themingStore.ts) — this
+// module is pure compile/apply.
 
 const APPEARANCE_STYLE_ID = "lens-appearance-css";
 
@@ -225,20 +206,23 @@ export function compileAppearanceCss(settings: AppearanceSettings): string {
   const isLight = resolved.themeMode === "light";
   const vars: Array<[string, string]> = [];
 
-  const paletteTouched =
-    touched(settings, "background") ||
-    touched(settings, "foreground") ||
-    touched(settings, "contrast");
-  // Untouched contrast must derive against the MODE default (52 in light),
-  // exactly as resolveThemeSettings already maps untouched bg/fg.
+  // Color knobs are judged against the RESOLVED MODE's defaults: knobs left
+  // at the storage baseline map to the mode defaults first (resolveTheme-
+  // Settings does bg/fg; contrast/accent mapped here), then anything equal
+  // to the mode default is untouched. This makes the paper preset compile
+  // to ZERO deltas in light mode and the default preset to zero in dark —
+  // presets are starter delta-sets, not a third mechanism.
+  const modeBaseline = isLight ? LIGHT_APPEARANCE : DEFAULT_APPEARANCE;
   const paletteInputs: AppearanceSettings = {
     ...resolved,
     contrast: touched(settings, "contrast")
       ? settings.contrast
-      : isLight
-        ? LIGHT_APPEARANCE.contrast
-        : DEFAULT_APPEARANCE.contrast,
+      : modeBaseline.contrast,
   };
+  const paletteTouched =
+    paletteInputs.background !== modeBaseline.background ||
+    paletteInputs.foreground !== modeBaseline.foreground ||
+    paletteInputs.contrast !== modeBaseline.contrast;
 
   if (paletteTouched) {
     const palette = resolveAppearancePalette(paletteInputs);
@@ -270,11 +254,12 @@ export function compileAppearanceCss(settings: AppearanceSettings): string {
     );
   }
 
-  if (touched(settings, "accent")) {
+  const accent = touched(settings, "accent") ? settings.accent : modeBaseline.accent;
+  if (accent !== modeBaseline.accent) {
     vars.push(
-      ["--lens-accent", settings.accent],
-      ["--lens-accent-hover", mix(settings.accent, paletteInputs.foreground, 18)],
-      ["--lens-accent-faint", fade(settings.accent, 13)],
+      ["--lens-accent", accent],
+      ["--lens-accent-hover", mix(accent, paletteInputs.foreground, 18)],
+      ["--lens-accent-faint", fade(accent, 13)],
     );
   }
 

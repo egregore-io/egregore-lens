@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useState } from "react";
 import { useLensRuntime } from "@/runtime";
 import { injectCascadeLayerCss } from "@/lib/cascadeCss";
+import {
+  readThemingRecord,
+  writeThemingSelection,
+  type ThemingSelection,
+} from "@/lib/themingStore";
 import type { SnippetMeta, ThemeMeta } from "@/runtime/implementations/tauriDomains";
 
 // Obsidian-style theme/snippet loader. CSS from <config>/themes and
@@ -8,39 +13,19 @@ import type { SnippetMeta, ThemeMeta } from "@/runtime/implementations/tauriDoma
 // layers — declared last in src/app/styles.css, so themes override
 // everything shipped without !important.
 
-const STORAGE_KEY = "lens.theme.v1";
 const THEME_STYLE_ID = "lens-theme-css";
 const USER_STYLE_ID = "lens-user-css";
 
-type ThemeSelection = {
-  themeId: string | null;
-  snippets: string[];
-};
+type ThemeSelection = ThemingSelection;
 
+// Selection persists in the unified theming record (themingStore.ts) —
+// one read rebuilds theme + snippets + appearance on cold boot.
 function readSelection(): ThemeSelection {
-  if (typeof window === "undefined") return { themeId: null, snippets: [] };
-  try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) return { themeId: null, snippets: [] };
-    const parsed = JSON.parse(raw) as Partial<ThemeSelection>;
-    return {
-      themeId: typeof parsed.themeId === "string" ? parsed.themeId : null,
-      snippets: Array.isArray(parsed.snippets)
-        ? parsed.snippets.filter((item): item is string => typeof item === "string")
-        : [],
-    };
-  } catch {
-    return { themeId: null, snippets: [] };
-  }
+  const record = readThemingRecord();
+  return { themeId: record.themeId, snippets: record.snippets };
 }
 
-function writeSelection(selection: ThemeSelection) {
-  try {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(selection));
-  } catch {
-    // quota failures are non-fatal; the theme just won't persist
-  }
-}
+const writeSelection = writeThemingSelection;
 
 const setInjectedCss = injectCascadeLayerCss;
 

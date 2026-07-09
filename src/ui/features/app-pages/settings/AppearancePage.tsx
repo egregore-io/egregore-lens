@@ -19,7 +19,6 @@ import {
 } from "@/lib/appearance";
 import { Button, Input, Select } from "@/ui/design/primitives";
 import { PromptDialog } from "@/ui/design/patterns";
-import { uiWarn } from "@/lib/uiLog";
 import { useSettings, useThemeLoader } from "@/stores/workbench/appChrome";
 import { fireUserAction } from "@/stores/userActions";
 import {
@@ -43,6 +42,13 @@ const THEME_OPTIONS: Array<{
 ];
 
 const UI_FONT_OPTIONS = [
+  {
+    // The spine default: selecting it compiles to zero font deltas, so a
+    // config-dir theme's font choice can show through again.
+    id: "default",
+    label: "Google Sans",
+    value: DEFAULT_APPEARANCE.uiFont,
+  },
   {
     id: "inter",
     label: "Inter",
@@ -76,24 +82,22 @@ export function AppearancePage() {
   const activePreset = useMemo(() => findPreset(appearance), [appearance]);
 
   const setThemeMode = (themeMode: ThemeMode) => {
-    // The dark base preset is "default" — its pre-rename id "codex" was
-    // looked up here for months, silently missing, so switching back to
-    // dark kept the light palette. "system" also uses the dark base: the
-    // applier swaps default colors to light when the OS prefers light.
-    const presetId = themeMode === "light" ? "paper" : "default";
-    const base = APPEARANCE_PRESETS.find((preset) => preset.id === presetId);
-    if (!base) {
-      uiWarn("appearance", `theme base preset "${presetId}" missing — applying mode only`);
-    }
-    updateAppearance({
-      ...(base?.settings ?? {}),
-      themeMode,
-    });
+    // Mode is a pure SIGNAL on the theming spine: foundations tokens.css
+    // carries both mode palettes (`:root[data-theme=…]`) and untouched
+    // knobs fall through to them, so light/dark/system need no knob
+    // writes. The old chooser bulk-applied the paper/default preset here,
+    // which destroyed user customizations on every switch and kept light
+    // mode un-themable (it existed only as JS-written values).
+    updateAppearance({ themeMode });
   };
 
   const applyPreset = (presetId: string) => {
     const preset = APPEARANCE_PRESETS.find((item) => item.id === presetId);
     if (!preset) return;
+    // Presets are starter DELTA-SETS on the spine: paper carries the light
+    // defaults so it compiles to zero deltas in light mode; ember compiles
+    // to its palette deltas. Applying one overwrites exactly the knobs it
+    // names, through the same updateAppearance path as every dropdown.
     updateAppearance(preset.settings);
   };
 

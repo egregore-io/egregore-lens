@@ -176,7 +176,7 @@ describe("AgentBrief", () => {
           resizePty: true,
         },
       },
-      { title: "hugo terminal", placement: "tab" },
+      { title: "hugo — shared terminal", placement: "split" },
     );
   });
 });

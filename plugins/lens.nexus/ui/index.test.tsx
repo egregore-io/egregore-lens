@@ -576,7 +576,7 @@ describe("dashboard", () => {
           resizePty: true,
         },
       },
-      { title: "ada terminal", placement: "tab" },
+      { title: "ada — shared terminal", placement: "split" },
     );
   });
 

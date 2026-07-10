@@ -205,7 +205,11 @@ export function openAgentTerminal(ui: NexusUi, name: string): void {
         resizePty: true,
       },
     },
-    { title: `${name} terminal`, placement: "tab" },
+    // SHARED TERMINAL (Earl 2026-07-11): the name carries the contract —
+    // commands typed here explicitly run in the agent's context (claude:
+    // `! <command>` executes in the agent's session/cwd and lands in its
+    // context). Lens-owned; opens SPLIT so the session stays visible beside it.
+    { title: `${name} — shared terminal`, placement: "split" },
   );
 }
 

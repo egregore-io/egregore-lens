@@ -136,3 +136,29 @@ def test_ws_url_seeds_after_id_from_recorder_cursor(monkeypatch) -> None:
     recorder = FakeRecorder(cursor="123456")
     reader = ObserveReader("http://localhost:19999", {}, "otto", recorder=recorder)
     assert "afterId=123456" in reader._ws_url()
+
+
+def test_input_err_is_surfaced_not_swallowed() -> None:
+    """The gateway answers a rejected send with `input.err` (nexus WS contract);
+    dropping it made denied sends silently vanish from the UI."""
+    reader = ObserveReader.__new__(ObserveReader)
+    reader.name = "t"
+    reader._events = deque(maxlen=8)
+    reader._open_tools = {}
+    reader._settled_tools = set()
+    reader._seen_event_keys = set()
+    reader._open_messages = {}
+    reader._catalog = None
+    reader._command_results = {}
+    reader._input_errors = deque(maxlen=32)
+    reader._lock = threading.Lock()
+    reader._recorder = None
+
+    reader._consume_message(
+        json.dumps({"t": "input.err", "clientMessageId": "m1", "error": "policy denied"})
+    )
+
+    errors = reader.input_errors()
+    assert len(errors) == 1
+    assert errors[0]["clientMessageId"] == "m1"
+    assert "policy denied" in errors[0]["error"]

@@ -73,6 +73,10 @@ class ObserveReader:
         # clientCommandId (command.done / command.err) for backend waiters.
         self._catalog: dict[str, Any] | None = None
         self._command_results: dict[str, dict[str, Any]] = {}
+        # Rejected sends (input.err): the gateway correlates by clientMessageId; dropping
+        # these made a denied/failed send silently vanish from the UI (nexus WS contract
+        # audit, 2026-07-11). Bounded ring for the backend/UI to surface.
+        self._input_errors: deque[dict[str, Any]] = deque(maxlen=32)
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self.live = False
@@ -144,6 +148,11 @@ class ObserveReader:
     def command_result(self, client_command_id: str) -> dict[str, Any] | None:
         with self._lock:
             return self._command_results.get(client_command_id)
+
+    def input_errors(self) -> list[dict[str, Any]]:
+        """Recent gateway-rejected sends (input.err frames), oldest first."""
+        with self._lock:
+            return list(self._input_errors)
 
     # -- internals -----------------------------------------------------------
     def _run(self) -> None:
@@ -243,6 +252,16 @@ class ObserveReader:
                         "nexus command frame without clientCommandId on %s: %s",
                         self.name, event,
                     )
+                return
+            if frame_t == "input.err":
+                logger.warning(
+                    "nexus rejected an input on %s (clientMessageId=%s): %s",
+                    self.name,
+                    event.get("clientMessageId"),
+                    event.get("error"),
+                )
+                with self._lock:
+                    self._input_errors.append(event)
                 return
             if frame_t in ("pong", "input.ack", "command.ack"):
                 return

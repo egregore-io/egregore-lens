@@ -12,7 +12,8 @@ gateway `streamEventId` consumed at settle time → ObserveReader reconnects
 with `afterId`) plus a bounded seen-row tail so at-least-once redelivery
 around a restart cannot double-commit. Multiple Lens instances share one
 data root, so each session dir takes an ADVISORY WRITER LOCK (flock) — the
-first recorder wins; losers observe without writing (C24 L-A discipline).
+first recorder wins; losers buffer finalized rows while observing and retry
+ownership on later rows and flushes (C24 L-A discipline).
 
 PROCESS ISOLATION (2026-07-10, non-negotiable): all commit work runs in a
 CHILD PROCESS. pactree's `seal_staged` is O(tree) per commit and holds the
@@ -65,6 +66,7 @@ class _SessionState:
         self.cursor: str | None = None
         self.seen: list[str] = []
         self.dirty = False
+        self._staged_cleanup_failed = False
         self.backlog: deque[tuple[dict[str, Any], str | None]] = deque(
             maxlen=_HANDOFF_BACKLOG
         )
@@ -123,9 +125,12 @@ class _SessionState:
         self.backlog.append((row, cursor))
 
     def drain_backlog(self, engine: Any) -> bool:
-        if not self.backlog or not self.try_acquire_writer():
+        if self._staged_cleanup_failed:
+            raise RuntimeError("pact staged cleanup failed; session is unsafe")
+        if not self.try_acquire_writer():
             return False
-        count = len(self.backlog)
+        if not self.backlog:
+            return self.dirty
         while self.backlog:
             row, cursor = self.backlog.popleft()
             try:
@@ -136,12 +141,17 @@ class _SessionState:
                     self.session_dir,
                     row,
                 )
-        logger.info(
-            "pact recorder drained %d buffered row(s) for %s",
-            count,
-            self.session_dir,
-        )
-        return True
+                try:
+                    if self.tree is not None and self.tree.has_staged():
+                        self.tree.discard_staged()
+                except Exception:  # noqa: BLE001 — unsafe to continue after cleanup failure
+                    self._staged_cleanup_failed = True
+                    logger.exception(
+                        "pact staged cleanup failed for session %s",
+                        self.session_dir,
+                    )
+                    raise
+        return self.dirty
 
     def ensure_tree(self, engine: Any) -> Any:
         if self.tree is None:
@@ -160,6 +170,8 @@ class _SessionState:
             pass
 
     def save(self) -> bool:
+        if self._staged_cleanup_failed:
+            raise RuntimeError("pact staged cleanup failed; session is unsafe")
         if not self.dirty:
             return False
         self.tree.save(self.pact_path)
@@ -368,7 +380,11 @@ class PactRecorder:
         self._on_commit = callback
 
     def flush(self, timeout: float = 10.0) -> None:
-        """Block until every row enqueued so far is committed and saved."""
+        """Block until every row enqueued so far is processed by the child.
+
+        Rows buffered behind another recorder's writer lock are not durable
+        until this recorder later acquires ownership and saves them.
+        """
         token = uuid.uuid4().hex
         done = threading.Event()
         with self._flush_lock:

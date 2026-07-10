@@ -265,27 +265,109 @@ def test_existing_loser_takes_over_and_dedupes_buffered_rows(tmp_path: Path) -> 
         second.stop()
 
 
-def test_drain_backlog_isolates_per_row_failures(
+def test_drain_backlog_discards_staged_work_from_failed_row(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    engine = pact_recorder_module._default_engine()
     state = pact_recorder_module._SessionState(tmp_path / "s_a")
-    committed: list[str] = []
+    real_commit_row = pact_recorder_module._commit_row
 
-    def commit_row(_engine, _state, row, _cursor) -> None:
+    def commit_row(engine, state, row, cursor) -> None:
         if row["id"] == "bad":
+            state.ensure_tree(engine).add_message(
+                "assistant", engine.components.TextContent("bad staged content")
+            )
             raise RuntimeError("bad buffered row")
-        committed.append(row["id"])
+        real_commit_row(engine, state, row, cursor)
 
     monkeypatch.setattr(pact_recorder_module, "_commit_row", commit_row)
     try:
-        state.buffer({"id": "good1"}, "1")
-        state.buffer({"id": "bad"}, "2")
-        state.buffer({"id": "good2"}, "3")
+        state.buffer(_text_row("good1", "good one"), "1")
+        state.buffer(_text_row("bad", "bad row"), "2")
+        state.buffer(_text_row("good2", "good two"), "3")
 
-        state.drain_backlog(object())
+        state.drain_backlog(engine)
+        state.save()
 
-        assert committed == ["good1", "good2"]
+        texts = [
+            str(row)
+            for row in (_projection(tmp_path, "s_a").get("chat_rows") or [])
+        ]
+        assert sum("good one" in row for row in texts) == 1
+        assert sum("good two" in row for row in texts) == 1
+        assert all("bad staged content" not in row for row in texts)
+        assert not state.tree.has_staged()
         assert not state.backlog
+    finally:
+        state.close()
+
+
+def test_drain_backlog_aborts_session_when_staged_cleanup_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class BrokenTree:
+        def has_staged(self) -> bool:
+            return True
+
+        def discard_staged(self) -> None:
+            raise RuntimeError("cleanup failed")
+
+        def save(self, _path: Path) -> None:
+            raise AssertionError("unsafe tree must not be saved")
+
+    state = pact_recorder_module._SessionState(tmp_path / "s_a")
+    state.tree = BrokenTree()
+    state.dirty = True
+    attempted: list[str] = []
+
+    def commit_row(_engine, _state, row, _cursor) -> None:
+        attempted.append(row["id"])
+        if row["id"] == "bad":
+            raise RuntimeError("bad buffered row")
+
+    monkeypatch.setattr(pact_recorder_module, "_commit_row", commit_row)
+    try:
+        state.buffer({"id": "bad"}, "1")
+        state.buffer({"id": "later"}, "2")
+
+        with pytest.raises(RuntimeError, match="cleanup failed"):
+            state.drain_backlog(object())
+        with pytest.raises(RuntimeError, match="staged cleanup failed"):
+            state.drain_backlog(object())
+        with pytest.raises(RuntimeError, match="staged cleanup failed"):
+            state.save()
+
+        assert attempted == ["bad"]
+        assert [row[0]["id"] for row in state.backlog] == ["later"]
+    finally:
+        state.close()
+
+
+def test_dirty_state_with_empty_backlog_remains_save_candidate(tmp_path: Path) -> None:
+    class FlakyTree:
+        def __init__(self) -> None:
+            self.save_attempts = 0
+
+        def save(self, _path: Path) -> None:
+            self.save_attempts += 1
+            if self.save_attempts == 1:
+                raise OSError("transient save failure")
+
+    state = pact_recorder_module._SessionState(tmp_path / "s_a")
+    tree = FlakyTree()
+    state.tree = tree
+    state.dirty = True
+    try:
+        with pytest.raises(OSError, match="transient save failure"):
+            state.save()
+
+        assert state.dirty
+        assert not state.backlog
+        assert state.drain_backlog(object())
+        assert state.save()
+        assert not state.dirty
+        assert tree.save_attempts == 2
+        assert not state.drain_backlog(object())
     finally:
         state.close()
 

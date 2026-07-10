@@ -33,41 +33,10 @@ export type PendingMessage = {
   timestamp: number;
 };
 
-export type AuxLaneTurn = {
-  id: string;
-  sessionId: string;
-  laneId: string;
-  agentId?: string | null;
-  phase: string;
-  kind: string;
-  turnId?: string | null;
-  timestamp: number;
-  content?: string | null;
-  metadata?: Record<string, unknown>;
-};
-
-export type AuxLaneState = {
-  laneId: string;
-  agentId?: string | null;
-  status: "idle" | "queued" | "running" | "done" | "error" | string;
-  turns: AuxLaneTurn[];
-  messages: ChatMessage[];
-  updatedAt: number;
-};
-
-export type ReadonlyBranchView = {
-  branchKind: "auxiliary";
-  auxiliaryKind: string;
-  parentSessionId: string;
-  targetBranchId?: string | null;
-  forkRef?: Record<string, unknown> | null;
-};
-
 export type ChatSessionStatus =
   | "booting"
   | "ready"
   | "running"
-  | "readonly"
   | "error";
 
 export type ChatInput = {
@@ -136,7 +105,6 @@ export type ChatSessionMeta = {
   auxiliary_kind?: "overseer" | string | null;
   target_branch_id?: string | null;
   fork_ref?: Record<string, unknown> | null;
-  auxiliary_events?: Record<string, unknown>[];
   project_id?: string | null;
   is_current: boolean;
   is_running?: boolean;
@@ -187,7 +155,6 @@ export type ChatPort = {
   readonly activeModel: ModelSelection | null;
   readonly activeProfile: ChatActiveProfile | null;
   readonly activeSessionMeta: ChatSessionMeta | null;
-  readonly auxLaneState: Record<string, AuxLaneState>;
   readonly apiMode: SendMode;
   readonly bootError: string | null;
   readonly chatHydrationStatus: ChatHydrationStatus;
@@ -197,7 +164,6 @@ export type ChatPort = {
   readonly messages: ChatMessage[];
   readonly overseerStatus: OverseerRuntimeStatus | null;
   readonly pendingMessages: PendingMessage[];
-  readonly readonlyBranchView: ReadonlyBranchView | null;
   readonly ready: boolean;
   readonly rows: ChatStreamRow[];
   readonly sessionId: string | null;

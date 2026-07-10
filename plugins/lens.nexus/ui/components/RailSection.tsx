@@ -14,6 +14,7 @@ import {
   type ReactNode,
 } from "react";
 import { Funnel } from "lucide-react";
+import { NewAgentModal } from "./NewAgentModal";
 import { NewChannelModal } from "./NewChannelModal";
 import { useNexusSnapshot } from "../hooks";
 import type { NexusUi } from "../runtime";
@@ -48,6 +49,7 @@ export function makeRailSection(ui: NexusUi) {
   return function NexusRailSection() {
     const snapshot = useNexusSnapshot(ui.store);
     const [modalOpen, setModalOpen] = useState(false);
+    const [launchOpen, setLaunchOpen] = useState(false);
     const [filterMenu, setFilterMenu] = useState<FilterMenu>(null);
     const [channelMenu, setChannelMenu] = useState<ChannelMenu>(null);
     const [, setArchiveRevision] = useState(0);
@@ -137,6 +139,20 @@ export function makeRailSection(ui: NexusUi) {
 
     return (
       <div className="nx-rail-block" data-testid="nexus-rail">
+        {/* Wire dashed ghost, pinned at the TOP of the rail like New chat
+            (Owner 2026-07-10: "New agent should be on top like the one in
+            the new chat"). */}
+        <button
+          type="button"
+          className="nx-rail-newagent"
+          data-testid="nexus-rail-new-agent"
+          onClick={() => setLaunchOpen(true)}
+        >
+          <span className="nx-rail-newagent-plus" aria-hidden="true">
+            +
+          </span>{" "}
+          New agent
+        </button>
         <SectionHead
           label="Channels"
           count={visibleThreads.length}
@@ -219,6 +235,18 @@ export function makeRailSection(ui: NexusUi) {
           label="Agents"
           action={
             <>
+              <button
+                type="button"
+                className="nx-rail-add"
+                title="New agent"
+                aria-label="New agent"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  setLaunchOpen(true);
+                }}
+              >
+                +
+              </button>
               <span className="nx-count">
                 {filteredMembers.length}/{members.length}
               </span>
@@ -261,7 +289,7 @@ export function makeRailSection(ui: NexusUi) {
         <div className="nx-rail-section-body">
             <div className="nx-rail-scroll">
               {filteredMembers.map((member) => (
-                <div className="nx-sess-row" key={member.agentId}>
+                <div className="nx-sess-row" key={member.agentId ?? member.sessionId}>
                   <button
                     type="button"
                     className="nx-sess-open nx-agent-card-row"
@@ -293,6 +321,16 @@ export function makeRailSection(ui: NexusUi) {
               ) : null}
             </div>
         </div>
+        {launchOpen ? (
+          <NewAgentModal
+            ui={ui}
+            onClose={() => setLaunchOpen(false)}
+            onLaunched={(name) => {
+              setLaunchOpen(false);
+              ui.openAgentSession(name);
+            }}
+          />
+        ) : null}
         {channelMenu ? (
           <ChannelContextMenu
             menu={channelMenu}
@@ -348,6 +386,7 @@ export function makeRailSection(ui: NexusUi) {
     );
   };
 }
+
 
 function DeleteChannelModal({
   ui,

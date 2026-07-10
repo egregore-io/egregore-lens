@@ -17,6 +17,7 @@ import {
   type NexusSurfaceRole,
 } from "../chatContract";
 import { AgentBrief } from "../agentBrief";
+import { ThreadBrief } from "../threadBrief";
 import { NewChannelModal } from "./NewChannelModal";
 
 export function makeConversation(
@@ -485,6 +486,35 @@ export function makeAgentBriefSurface(ui: NexusUi) {
     return (
       <div className="nx-side" data-testid="nexus-agent-brief-surface">
         <AgentBrief ui={ui} name={target} />
+      </div>
+    );
+  };
+}
+
+/** Thread brief as a standalone right-rail inspector — the ⓘ gesture for
+ * thread lanes; same shared renderer, thread-lane contract. Retargets live
+ * via the params broadcast, mirroring the agent brief. */
+export function makeThreadBriefSurface(ui: NexusUi) {
+  return function ThreadBriefSurface(props: SurfaceRenderProps) {
+    const [override, setOverride] = useState<SurfaceRenderProps["params"] | null>(
+      null,
+    );
+    const params = override ?? props.params;
+    const target = typeof params.target === "string" ? params.target : "";
+    useEffect(() => {
+      const onParams = (event: Event) => {
+        if (event instanceof CustomEvent && event.detail) {
+          setOverride(event.detail as SurfaceRenderProps["params"]);
+        }
+      };
+      window.addEventListener("lens:nexus-thread-brief-params", onParams);
+      return () =>
+        window.removeEventListener("lens:nexus-thread-brief-params", onParams);
+    }, []);
+    if (!target) return null;
+    return (
+      <div className="nx-side" data-testid="nexus-thread-brief-surface">
+        <ThreadBrief ui={ui} name={target} />
       </div>
     );
   };

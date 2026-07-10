@@ -98,12 +98,12 @@ export function makeNexusPane(ui: NexusUi) {
             // TI-2: operator rows are NOT navigable; agent rows drill into
             // the brief IN PLACE (TI-3).
             return isOperator ? (
-              <div key={member.agentId} className="nx-member">
+              <div key={member.agentId ?? member.sessionId} className="nx-member">
                 {row}
               </div>
             ) : (
               <div
-                key={member.agentId}
+                key={member.agentId ?? member.sessionId}
                 className="nx-member nx-member-link"
                 role="button"
                 tabIndex={0}

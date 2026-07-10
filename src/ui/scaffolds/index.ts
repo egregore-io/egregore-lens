@@ -20,7 +20,7 @@ import {
 } from "lucide-react";
 import { registerPaneContribution } from "@/ui/workbench/protocol";
 import { ChatSurface } from "@/ui/features/chat/ChatSurface";
-import { AuxLaneSurface } from "@/ui/features/chat/AuxLaneSurface";
+import { AgentChatSurface } from "@/ui/features/chat/AgentChatSurface";
 import { ChatHeaderRightControls } from "@/ui/workbench/chrome/header/HeaderModelControls";
 import { NewPanePicker } from "@/ui/workbench/surfaces/NewPanePicker";
 import { registerNativePanePickerContributions } from "@/ui/workbench/surfaces/nativePanePickerContributions";
@@ -83,7 +83,7 @@ registerPaneContribution({
     slot: "right",
   },
   detachable: true,
-  Render: AuxLaneSurface,
+  Render: AgentChatSurface,
 });
 
 registerPaneContribution({

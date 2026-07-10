@@ -22,6 +22,48 @@ def _has_credentials(env_vars: list[str]) -> bool:
     return any(os.environ.get(v) for v in env_vars)
 
 
+def context_window_for_provider(provider: str | None) -> int | None:
+    """The model's context window from the models.dev catalog, or None.
+
+    ``provider`` is the session-meta string ``"<runtime>:<model>"`` (or a bare
+    model id). Windows live on catalog OFFERINGS; prefer the offering whose
+    provider matches the runtime prefix, else the first offering that reports
+    one. None when the catalog doesn't know — the brief renders no denominator
+    rather than a plausible guess.
+    """
+    if not provider:
+        return None
+    runtime_prefix, _, model_segment = provider.partition(":")
+    model_id = model_segment or runtime_prefix
+    if not model_id:
+        return None
+    model = catalog.get_model(model_id)
+    offerings = list(getattr(model, "offerings", None) or []) if model else []
+    if not offerings:
+        return None
+    preferred = [
+        offering
+        for offering in offerings
+        if model_segment and getattr(offering, "provider_id", None) == runtime_prefix
+    ]
+    for offering in preferred + offerings:
+        limit = getattr(offering, "limit_context", None)
+        if isinstance(limit, int) and limit > 0:
+            return limit
+    return None
+
+
+def apply_context_window(meta: dict[str, Any]) -> None:
+    """Stamp ``context_window`` onto a session meta dict when the catalog
+    reports one for its provider. Mutates in place; absent provider or unknown
+    model leaves the meta untouched (honesty rule)."""
+    window = context_window_for_provider(
+        meta.get("provider") if isinstance(meta.get("provider"), str) else None
+    )
+    if window is not None:
+        meta["context_window"] = window
+
+
 def _capability_flags(model_id: str) -> dict[str, bool]:
     """Capability flags for a model from the catalog (consume, don't guess).
 

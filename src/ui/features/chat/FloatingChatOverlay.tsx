@@ -13,7 +13,6 @@ export function FloatingChatOverlay() {
   const { maximized } = useLayoutMax();
   const chat = useChatPort();
   const [open, setOpen] = useState(false);
-  if (chat.readonlyBranchView) return null;
   if (!maximized || maximized === "center") return null;
 
   const contract = chatPortToContract(chat, {

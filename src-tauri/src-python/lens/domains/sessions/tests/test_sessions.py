@@ -15,6 +15,7 @@ from lens.schemas import (
     AppendSessionEventArgs,
     GetSessionUiHydrationArgs,
     ListSessionEventsArgs,
+    PactStreamArgs,
     UiRowWindowArgs,
     UpsertSessionUiStateArgs,
     SessionDetailsArgs,
@@ -80,7 +81,6 @@ EXPECTED_WIRE_NAMES = {
     "sessions.list_session_events",
     "sessions.list_session_tool_timeline_events",
     "sessions.list_session_tools",
-    "sessions.get_auxiliary_branch_transcript",
     "sessions.rewind_session",
     "sessions.upsert_session_ui_state",
     "sessions.upsert_session_surface_state",
@@ -620,69 +620,128 @@ def test_list_session_tools_projects_live_registry(svc: SessionsService, monkeyp
     result = _run(svc.list_session_tools(SessionScopedArgs(session_id="s-live"), handle))
     by_name = {t.name: t.source for t in result.tools}
     assert by_name == {"run_command": "shell", "think": "core"}
+    assert result.system_control is None
 
 
-# ---------------------------------------------------------------------------
-# get_auxiliary_branch_transcript — peer pact projection; empty shape w/o peer
-# ---------------------------------------------------------------------------
-
-def test_auxiliary_branch_transcript_empty_without_peer(
-    svc: SessionsService, tmp_path: Path, monkeypatch
+def test_list_session_tools_projects_system_control_block(
+    svc: SessionsService, monkeypatch
 ) -> None:
-    """No egregore peer branch → canonical empty snapshot shape with a warning."""
+    """A live system_control scaffold projects its op surface (the grant) plus
+    granted-by-reference lanes; sessions without one keep the fold hidden."""
     handle = _AppHandle()
     from lens.schemas import SessionScopedArgs
 
-    sessions_root = tmp_path / "sessions"
-    sessions_root.mkdir()
-    monkeypatch.setattr("lens.domains.sessions.ui_hydration.SESSIONS_ROOT", sessions_root)
-    monkeypatch.setattr("lens.appspace.EGREGORE_SESSIONS_ROOT", sessions_root)
+    class _Decl:
+        def __init__(self, name: str, desc: str) -> None:
+            self.name = name
+            self.description = desc
 
-    result = _run(
-        svc.get_auxiliary_branch_transcript(SessionScopedArgs(session_id="aux-1"), handle)
+    class _SystemControlScaffold:
+        type = "system_control"
+        # paging/rewind are by-reference grants; system_control is already on
+        # the op surface and must NOT be re-listed under granted.
+        _mounted_ops = {
+            "paging": object(),
+            "rewind": object(),
+            "system_control": object(),
+        }
+
+        def get_tools(self):
+            return []
+
+        def get_agent_operations(self):
+            return {"system_control": {}, "save_memory": {}, "recall": {}}
+
+    class _Registry:
+        tools = {"system_control": _Decl("system_control", "control ops")}
+
+    class _Inner:
+        tool_registry = _Registry()
+
+    class _LensAgent:
+        _agent = _Inner()
+        runtime = {"scaffolds": [_SystemControlScaffold()]}
+
+    monkeypatch.setattr(
+        "lens.runtime.egregore_adapter.runtime_registry.agent_for",
+        lambda sid: _LensAgent(),
     )
-    assert result["messages"] == []
-    assert result["tool_calls"] == []
-    assert result["context_debug"]["peer_session_id"] is None
-    assert result["context_debug"]["warnings"]
+    result = _run(svc.list_session_tools(SessionScopedArgs(session_id="s-sc"), handle))
+    assert result.system_control is not None
+    assert result.system_control.ops == ["recall", "save_memory", "system_control"]
+    assert result.system_control.granted == ["paging", "rewind"]
 
 
-def test_auxiliary_branch_transcript_reads_peer_pact(
-    svc: SessionsService, tmp_path: Path, monkeypatch
+def test_list_session_tools_finds_system_control_on_the_inner_agent(
+    svc: SessionsService, monkeypatch
 ) -> None:
-    """Resolves the peer session dir and projects messages/tool_calls from its pact."""
+    """egregore appends SystemControlScaffold to the AGENT's declared list at
+    construction — it is not lens-mounted, so the block must be found there."""
     handle = _AppHandle()
     from lens.schemas import SessionScopedArgs
 
-    sessions_root = tmp_path / "sessions"
-    # The auxiliary row shares its id with the egregore peer session (cold-row case).
-    peer_dir = sessions_root / "aux-2"
-    (peer_dir / "pact").mkdir(parents=True)
-    (peer_dir / "pact" / "session.pact").write_bytes(b"\x00")  # presence is what's resolved
-    (peer_dir / "meta.json").write_text(json.dumps({"provider": "anthropic"}))
+    class _SystemControlScaffold:
+        type = "system_control"
+        _mounted_ops: dict = {}
 
-    monkeypatch.setattr("lens.domains.sessions.ui_hydration.SESSIONS_ROOT", sessions_root)
-    monkeypatch.setattr("lens.appspace.EGREGORE_SESSIONS_ROOT", sessions_root)
+        def get_agent_operations(self):
+            return {"system_control": {}}
+
+    class _Registry:
+        tools = {}
+
+    class _Inner:
+        tool_registry = _Registry()
+        _declared_scaffolds = [_SystemControlScaffold()]
+
+    class _LensAgent:
+        _agent = _Inner()
+        runtime = {"scaffolds": []}
+
     monkeypatch.setattr(
-        "lens.context_artifact_reader.pact_projection._read_pact_artifact",
-        lambda path: {"type": "root"},
+        "lens.runtime.egregore_adapter.runtime_registry.agent_for",
+        lambda sid: _LensAgent(),
     )
+    result = _run(svc.list_session_tools(SessionScopedArgs(session_id="s-sc2"), handle))
+    assert result.system_control is not None
+    assert result.system_control.ops == ["system_control"]
+    assert result.system_control.granted == []
+
+
+# ---------------------------------------------------------------------------
+# get_pact_stream — branch-scoped Pact projection
+# ---------------------------------------------------------------------------
+
+def test_get_pact_stream_threads_agent_id_to_branch_projection(
+    svc: SessionsService, monkeypatch
+) -> None:
+    handle = _AppHandle()
+    calls: list[dict[str, object]] = []
+
+    def fake_pact_stream_from_artifacts(session_id: str, **kwargs):
+        calls.append({"session_id": session_id, **kwargs})
+        return {
+            "schema": "pact.stream.v1",
+            "session_id": session_id,
+            "branch_id": kwargs.get("agent_id"),
+            "rows": [],
+        }
+
     monkeypatch.setattr(
-        "lens.context_artifact_reader._messages_from_pact",
-        lambda tree: [{"role": "assistant", "content": "peer says hi"}],
-    )
-    monkeypatch.setattr(
-        "lens.context_artifact_reader.tool_calls_from_pact",
-        lambda tree, **kw: [{"tool": "noop", "row_source": kw.get("row_source")}],
+        "lens.domains.sessions.session_admin.pact_stream_from_artifacts",
+        fake_pact_stream_from_artifacts,
     )
 
     result = _run(
-        svc.get_auxiliary_branch_transcript(SessionScopedArgs(session_id="aux-2"), handle)
+        svc.get_pact_stream(
+            PactStreamArgs(session_id="session-1", agent_id="sub-1234"),
+            handle,
+        )
     )
-    assert result["messages"] == [{"role": "assistant", "content": "peer says hi"}]
-    assert result["tool_calls"][0]["row_source"] == "auxiliary_pact"
-    assert result["context_debug"]["peer_session_id"] == "aux-2"
 
+    assert result["branch_id"] == "sub-1234"
+    assert calls[0]["session_id"] == "session-1"
+    assert calls[0]["agent_id"] == "sub-1234"
 
 # ---------------------------------------------------------------------------
 # session lifecycle doors — reserve/rewind gates

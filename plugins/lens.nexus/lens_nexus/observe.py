@@ -27,10 +27,30 @@ _HEARTBEAT_S = 15.0
 class ObserveReader:
     """One reader per target; thread-safe tail reads."""
 
-    def __init__(self, base_url: str, headers: dict[str, str], name: str):
+    def __init__(
+        self,
+        base_url: str,
+        headers: dict[str, str],
+        name: str,
+        recorder: Any | None = None,
+    ):
         self._base_url = base_url
         self._headers = headers
         self.name = name
+        # PACT recorder (pact_recorder.PactRecorder) — settled rows only,
+        # NEVER deltas. Its durable cursor seeds afterId so the first connect
+        # replays exactly the gap since the last committed row. (The reader
+        # itself keeps the gateway's default snapshot — the UI transcript is
+        # served from this same socket, so the wire must not go tail-only.)
+        self._recorder = recorder
+        if recorder is not None:
+            try:
+                cursor = recorder.cursor(name)
+            except Exception:  # noqa: BLE001 — a broken sidecar must not block observing
+                logger.exception("pact recorder cursor read failed for %s", name)
+                cursor = None
+            if cursor:
+                self._last_stream_id = str(cursor)
         self._events: deque[dict[str, Any]] = deque(maxlen=_BUFFER_SIZE)
         # Open tool calls by toolCallId — rows are mutated IN PLACE as
         # ARGS/RESULT events land (the deque holds the same dict objects).
@@ -250,13 +270,19 @@ class ObserveReader:
         if isinstance(event, dict) and event.get("type") == "RUN_FINISHED":
             # Turn is over: no RESULT is coming for anything still running —
             # settle those rows instead of leaving eternal "running" chips,
-            # and drop the id map (ids never repeat across turns).
+            # and drop the id map (ids never repeat across turns). Everything
+            # still open is final now, so it all goes to the recorder (rows
+            # already recorded at their own settle point dedupe by id there).
             with self._lock:
-                for open_row in self._open_tools.values():
+                settled = list(self._open_tools.values())
+                for open_row in settled:
                     if open_row["tool"]["status"] == "running":
                         open_row["tool"]["status"] = "done"
                 self._settled_tools.update(self._open_tools)
                 self._open_tools.clear()
+                settled.extend(self._open_messages.values())
+                self._open_messages.clear()
+            self._record_settled(settled)
             return
         normalized = _normalize(event)
         if normalized is not None:
@@ -290,7 +316,9 @@ class ObserveReader:
         with self._lock:
             row = self._open_messages.get(message_id)
             if kind == "TEXT_MESSAGE_END":
-                self._open_messages.pop(message_id, None)
+                settled = self._open_messages.pop(message_id, None)
+                if settled is not None:
+                    self._record_settled([settled])
                 return
             if row is None:
                 stream_event_id = getattr(self, "_last_stream_id", None)
@@ -390,6 +418,26 @@ class ObserveReader:
                 # sometimes emits its placeholder START ("tool") AFTER the
                 # RESULT — popping here let that late START mint a phantom
                 # second chip.
+                self._record_settled([row])
+
+    def _record_settled(self, rows: list[dict[str, Any]]) -> None:
+        """Hand FINALIZED rows to the PACT recorder — the commit-once boundary.
+
+        Snapshots isolate the recorder from later in-place row mutation, and
+        `record()` only enqueues, so this is safe under `self._lock`.
+        """
+        if self._recorder is None or not rows:
+            return
+        cursor = getattr(self, "_last_stream_id", None)
+        for row in rows:
+            snapshot = dict(row)
+            tool = row.get("tool")
+            if isinstance(tool, dict):
+                snapshot["tool"] = dict(tool)
+            try:
+                self._recorder.record(self.name, snapshot, cursor=cursor)
+            except Exception:  # noqa: BLE001 — recording must never break the feed
+                logger.exception("pact recorder emit failed for %s", self.name)
 
 
 def _event_dedupe_key(event: dict[str, Any]) -> str | None:
@@ -427,8 +475,9 @@ def _normalize(event: Any) -> dict[str, Any] | None:
 class ObserveRegistry:
     """Readers keyed by target; one per observed session/thread."""
 
-    def __init__(self) -> None:
+    def __init__(self, recorder: Any | None = None) -> None:
         self._readers: dict[str, ObserveReader] = {}
+        self._recorder = recorder
         self._lock = threading.Lock()
 
     def ensure(
@@ -437,7 +486,9 @@ class ObserveRegistry:
         with self._lock:
             reader = self._readers.get(name)
             if reader is None:
-                reader = ObserveReader(base_url, headers, name)
+                reader = ObserveReader(
+                    base_url, headers, name, recorder=self._recorder
+                )
                 self._readers[name] = reader
             return reader
 
@@ -453,3 +504,151 @@ class ObserveRegistry:
             self._readers.clear()
         for reader in readers:
             reader.stop()
+
+
+# -- developer-event bus (reserved sys.* topics over the AG-UI socket) --------
+
+FLEET_STATUS_TOPIC = "sys.fleet.status"
+
+
+def fresh_socket_subscribe_frames(
+    after_seq: dict[str, int],
+) -> list[dict[str, Any]]:
+    """Reset cursors and build the subscribe frames for a FRESH websocket.
+
+    Topic seqs are boot-scoped on the daemon (a restart resets them to 1), so
+    resubscribing with a stored cursor from an older boot silently drops every
+    event of the new boot — ``seq > afterSeq`` filters on both the gateway and
+    the reader, and no gap frame fires for a cursor AHEAD of the ring. A from-0
+    subscribe replays the bounded retained ring (idempotent patches), a strict
+    superset of gap replay, and survives daemon/gateway restarts. The
+    in-connection cursor still dedupes within one socket.
+    """
+    frames: list[dict[str, Any]] = []
+    for topic in after_seq:
+        after_seq[topic] = 0
+        frames.append({"t": "subscribe", "topic": topic, "afterSeq": 0})
+    return frames
+
+
+def topic_event_from_frame(frame: Any, topics: tuple[str, ...]) -> dict[str, Any] | None:
+    """Extract a subscribed developer event from one WS frame, or None.
+
+    The gateway wraps developer events as
+    ``{"type": "developer.event", "event": {"kind": ..., "topic": ..., ...}}``;
+    everything else on the socket (subscribe.ack, pongs, AG-UI noise) is not a
+    bus event. Kind-agnostic on purpose: the UI routes by ``kind`` so new
+    topics ride this reader without touching it.
+    """
+    if not isinstance(frame, dict) or frame.get("type") != "developer.event":
+        return None
+    event = frame.get("event")
+    if not isinstance(event, dict) or event.get("topic") not in topics:
+        return None
+    return event
+
+
+class TopicEventReader:
+    """One process-wide subscriber for reserved ``sys.*`` developer events.
+
+    This is the plugin's half of the generic event bus (Owner, 2026-07-10:
+    "not just fleet — a proper bus; Lens just consumes"). One socket, one
+    subscribe frame per topic, every event forwarded to ``emit`` verbatim —
+    consumers route by ``kind``. Mirrors ObserveReader's connection
+    discipline (thread-owned asyncio loop, exponential backoff, heartbeat
+    pings) and resubscribes with per-topic ``afterSeq`` so a reconnect
+    replays the gap from the gateway's ring instead of dropping events.
+    """
+
+    def __init__(
+        self,
+        base_url: str,
+        headers: dict[str, str],
+        topics: tuple[str, ...],
+        emit,
+    ) -> None:
+        self.base_url = base_url
+        self.topics = topics
+        self._headers = headers
+        self._emit = emit
+        self._after_seq: dict[str, int] = {topic: 0 for topic in topics}
+        self._stop = threading.Event()
+        self.live = False
+        self._thread = threading.Thread(
+            target=self._run, daemon=True, name="nexus-topic-events",
+        )
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+
+    def _run(self) -> None:
+        backoff = _BACKOFF_BASE_S
+        while not self._stop.is_set():
+            try:
+                asyncio.run(self._run_ws_once())
+                backoff = _BACKOFF_BASE_S
+            except (aiohttp.ClientError, OSError, RuntimeError) as err:
+                self.live = False
+                logger.warning(
+                    "topic event websocket dropped: %s (retry in %.0fs)",
+                    err, backoff,
+                )
+            self.live = False
+            if self._stop.wait(backoff):
+                return
+            backoff = min(backoff * 2, _BACKOFF_MAX_S)
+
+    async def _run_ws_once(self) -> None:
+        url = self._ws_url()
+        async with aiohttp.ClientSession(headers=self._headers) as session:
+            async with session.ws_connect(url, heartbeat=_HEARTBEAT_S) as ws:
+                # Fresh socket -> subscribe from 0 (see fresh_socket_subscribe_frames:
+                # boot-scoped seqs make stored cursors silently drop post-restart events).
+                for frame in fresh_socket_subscribe_frames(self._after_seq):
+                    await ws.send_json(frame)
+                self.live = True
+                async for message in ws:
+                    if self._stop.is_set():
+                        return
+                    if message.type == aiohttp.WSMsgType.TEXT:
+                        self._consume(message.data)
+                    elif message.type in (
+                        aiohttp.WSMsgType.CLOSED,
+                        aiohttp.WSMsgType.CLOSE,
+                        aiohttp.WSMsgType.ERROR,
+                    ):
+                        break
+                self.live = False
+
+    def _consume(self, payload: str) -> None:
+        try:
+            frame = json.loads(payload)
+        except json.JSONDecodeError:
+            return
+        event = topic_event_from_frame(frame, self.topics)
+        if event is None:
+            return
+        topic = event.get("topic")
+        seq = event.get("seq")
+        if (
+            isinstance(topic, str)
+            and isinstance(seq, int)
+            and seq > self._after_seq.get(topic, 0)
+        ):
+            self._after_seq[topic] = seq
+        try:
+            self._emit(event)
+        except Exception:  # noqa: BLE001 — a dead host bridge must not kill the reader
+            logger.exception("topic event emit failed")
+
+    def _ws_url(self) -> str:
+        base = httpx.URL(self.base_url)
+        scheme = "wss" if base.scheme == "https" else "ws"
+        return str(
+            base.copy_with(
+                scheme=scheme,
+                path="/api/agui/ws",
+                query=urlencode({"topic": self.topics[0]}).encode("ascii"),
+            )
+        )

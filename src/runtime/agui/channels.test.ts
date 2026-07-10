@@ -36,4 +36,15 @@ describe("AG-UI runtime channels", () => {
 
     expect(listen).toHaveBeenCalledWith("agui:session-1", expect.any(Function));
   });
+
+  it("subscribes non-main agents to their per-agent AG-UI channel", async () => {
+    listen.mockResolvedValue(vi.fn());
+
+    await listenSessionAguiChannel("session-1", "sub-1234", vi.fn());
+
+    expect(listen).toHaveBeenCalledWith(
+      "agui:session-1:sub-1234",
+      expect.any(Function),
+    );
+  });
 });

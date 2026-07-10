@@ -5,17 +5,8 @@ export function initialWritableSession(
   preferredSessionId?: string | null,
 ): SessionMeta | undefined {
   return (
-    sessions.find(
-      (session) =>
-        session.id === preferredSessionId &&
-        session.branch_kind !== "auxiliary",
-    ) ??
     sessions.find((session) => session.id === preferredSessionId) ??
-    sessions.find(
-      (session) => session.is_current && session.branch_kind !== "auxiliary",
-    ) ??
     sessions.find((session) => session.is_current) ??
-    sessions.find((session) => session.branch_kind !== "auxiliary") ??
     sessions[0]
   );
 }

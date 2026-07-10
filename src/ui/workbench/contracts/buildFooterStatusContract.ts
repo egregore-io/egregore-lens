@@ -1,4 +1,3 @@
-import type { AuxLaneState } from "@/ports/chat/ChatPort";
 import type { ContextSnapshot } from "@/lib/types";
 import type { ChatContract } from "./types";
 
@@ -87,9 +86,6 @@ export function buildFooterStatusContract({
   const contextSnapshot = chat.addOns.context.available
     ? chat.addOns.context.snapshot
     : chat.core.transcript.snapshot;
-  const auxLaneState = chat.addOns.auxiliaries.available
-    ? chat.addOns.auxiliaries.auxLaneState
-    : {};
   const overseerStatus = chat.addOns.auxiliaries.available
     ? chat.addOns.auxiliaries.overseerStatus
     : null;
@@ -134,7 +130,6 @@ export function buildFooterStatusContract({
       : null);
 
   const contextPagerEnabled = isContextPagerEnabled(profile?.bundle.agent_settings);
-  const auxLaneCount = Object.keys(auxLaneState).length;
 
   return {
     branch: "chat",
@@ -164,12 +159,12 @@ export function buildFooterStatusContract({
         }
       : null,
     pager:
-      contextPagerEnabled || auxLaneCount > 0
+      contextPagerEnabled
         ? {
-            state: auxLaneActivity(auxLaneState),
+            state: "idle",
             label: "Pager",
-            count: auxLaneWakeCount(auxLaneState) || null,
-            title: auxLaneTitle(auxLaneState, contextPagerEnabled),
+            count: null,
+            title: "Pager auxiliary enabled for this profile. Open the lane surface.",
             action: { kind: "activate-pane", paneId: "aux_lane", slot: "right" },
           }
         : null,
@@ -245,42 +240,6 @@ function buildLifecycleStatus({
     return { label: "Ready", tone: "ready", indicator: "dot", title: "Ready" };
   }
   return { label: "Booting…", tone: "idle", indicator: "dot", title: "Booting…" };
-}
-
-function auxLaneActivity(
-  lanes: Record<string, Pick<AuxLaneState, "status">>,
-): "active" | "idle" {
-  return Object.values(lanes).some(
-    (lane) => lane.status === "queued" || lane.status === "running",
-  )
-    ? "active"
-    : "idle";
-}
-
-function auxLaneWakeCount(
-  lanes: Record<string, { turns: { turnId?: string | null; id: string }[] }>,
-): number {
-  let count = 0;
-  for (const lane of Object.values(lanes)) {
-    count += new Set(lane.turns.map((turn) => turn.turnId ?? turn.id)).size;
-  }
-  return count;
-}
-
-function auxLaneTitle(
-  lanes: Record<string, Pick<AuxLaneState, "laneId" | "status">>,
-  enabledByProfile: boolean,
-): string {
-  const entries = Object.values(lanes);
-  if (entries.length === 0) {
-    return enabledByProfile
-      ? "Pager auxiliary enabled for this profile; no wakes yet. Open the lane surface."
-      : "Open auxiliary lane";
-  }
-  const summary = entries
-    .map((lane) => `${lane.laneId}: ${lane.status}`)
-    .join("\n");
-  return `Open auxiliary lane\n${summary}`;
 }
 
 function isOverseerEnabled(settings: Record<string, unknown> | undefined): boolean {

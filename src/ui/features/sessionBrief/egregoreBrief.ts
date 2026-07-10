@@ -3,14 +3,42 @@ import type { SessionDetailsResult } from "@/ports";
 import { useSessionChromePort } from "@/stores/session/sessionChrome";
 import type { ScaffoldStateRecord } from "@/stores/ai/scaffolds";
 import type { SessionToolInfo } from "@/runtime";
+import type {
+  SessionArtifactGroup,
+  SessionArtifactInfo,
+} from "@/runtime/implementations/tauriCommands";
 import type { AgentLaneEntry } from "@/stores/session/agentLanes";
 import type {
+  SessionBriefArtifact,
   SessionBriefContract,
   SessionBriefDetailCard,
   SessionBriefScaffold,
   SessionBriefSection,
   SessionBriefTaskRow,
 } from "./contract";
+
+/** The Drill down feed: turn-grouped artifact groups from
+ * sessions.list_session_artifacts plus the surface's open/search callbacks.
+ * `null` = feed not loaded — the drilldown stays honestly empty. */
+export type EgregoreBriefArtifacts = {
+  groups: readonly SessionArtifactGroup[];
+  total: number;
+  search: (query: string) => Promise<readonly SessionBriefArtifact[]>;
+  open: (path: string) => void;
+};
+
+/** The live SystemControlScaffold surface via sessions.list_session_tools.
+ * `null` = no live scaffold — the fold hides (presence is contract data). */
+export type EgregoreBriefSystemControl = {
+  ops: readonly string[];
+  granted: readonly string[];
+};
+
+/** The session's pending control request (controlRequests store), if any. */
+export type EgregoreBriefControlRequest = {
+  purpose: string;
+  instructions: string;
+};
 
 // Kernel (egregore) lane filler for the shared session brief — REAL fields
 // from get_session_details only. Context numbers render solely when the meta
@@ -83,6 +111,9 @@ export function buildEgregoreBriefContract({
   sessionId,
   tools = null,
   lanes = [],
+  artifacts = null,
+  systemControl = null,
+  controlRequest = null,
 }: {
   directory: string | null;
   meta: Record<string, unknown> | null;
@@ -94,6 +125,12 @@ export function buildEgregoreBriefContract({
   tools?: readonly SessionToolInfo[] | null;
   /** Live agent lanes (main + auxiliaries) from the session.agent.lane facts. */
   lanes?: readonly AgentLaneEntry[];
+  /** Artifact feed via sessions.list_session_artifacts; null = not loaded. */
+  artifacts?: EgregoreBriefArtifacts | null;
+  /** Live system_control surface; null = none (fold hidden). */
+  systemControl?: EgregoreBriefSystemControl | null;
+  /** Pending control request for THIS session; null = none. */
+  controlRequest?: EgregoreBriefControlRequest | null;
 }): SessionBriefContract {
   const currentCycle = numberFromMeta(meta, "current_cycle", "cycle");
   // Every hero field is REAL or ABSENT — never a plausible literal. The old
@@ -323,19 +360,76 @@ export function buildEgregoreBriefContract({
       ...(max != null ? { max } : {}),
       ...(total != null ? { total } : {}),
     },
-    drilldown: {
-      latest: [],
-      history: { initial: [], total: 0 },
-      search: async () => [],
-    },
+    drilldown: buildDrilldown(artifacts),
     tasks: {
       // Auxiliary lanes ARE the session's other agents — the lane facts feed
       // is the real subagent registry projection available today.
       subagents: auxLanes.map(laneTaskRow),
       background: [],
     },
-    session: buildSessionSections({ tools, scaffoldItems }),
+    session: buildSessionSections({
+      tools,
+      scaffoldItems,
+      systemControl,
+      controlRequest,
+    }),
     details,
+  };
+}
+
+function briefArtifact(
+  artifact: SessionArtifactInfo,
+  open: (path: string) => void,
+): SessionBriefArtifact {
+  return {
+    id: artifact.id,
+    name: artifact.name,
+    kind: artifact.kind,
+    ...(artifact.turn != null ? { turn: artifact.turn } : {}),
+    ...(artifact.sub ? { sub: artifact.sub } : {}),
+    actions: {
+      primary: "open",
+      revealPath: artifact.path,
+      open: () => open(artifact.path),
+    },
+  };
+}
+
+export function buildDrilldown(
+  artifacts: EgregoreBriefArtifacts | null,
+): SessionBriefContract["drilldown"] {
+  if (!artifacts || artifacts.groups.length === 0) {
+    return {
+      latest: [],
+      history: { initial: [], total: 0 },
+      search: artifacts ? artifacts.search : async () => [],
+    };
+  }
+  const [head, ...rest] = artifacts.groups;
+  const latest = head!.artifacts.map((artifact) =>
+    briefArtifact(artifact, artifacts.open),
+  );
+  const latestAt = head!.artifacts
+    .map((artifact) => artifact.created_at_ms)
+    .filter((value): value is number => typeof value === "number")
+    .reduce<number | undefined>(
+      (max, value) => (max == null || value > max ? value : max),
+      undefined,
+    );
+  return {
+    ...(latestAt != null ? { latestAt } : {}),
+    latest,
+    history: {
+      initial: rest.map((group) => ({
+        id: group.id,
+        label: group.label,
+        artifacts: group.artifacts.map((artifact) =>
+          briefArtifact(artifact, artifacts.open),
+        ),
+      })),
+      total: artifacts.total,
+    },
+    search: artifacts.search,
   };
 }
 
@@ -356,9 +450,13 @@ function laneTaskRow(lane: AgentLaneEntry): SessionBriefTaskRow {
 function buildSessionSections({
   tools,
   scaffoldItems,
+  systemControl,
+  controlRequest,
 }: {
   tools: readonly SessionToolInfo[] | null;
   scaffoldItems: readonly SessionBriefScaffold[];
+  systemControl: EgregoreBriefSystemControl | null;
+  controlRequest: EgregoreBriefControlRequest | null;
 }): SessionBriefSection[] {
   return [
     {
@@ -368,6 +466,27 @@ function buildSessionSections({
       // Every tool the live registry reports is callable right now → on.
       items: (tools ?? []).map((tool) => ({ name: tool.name, on: true })),
     },
+    // System control renders only when a live scaffold reports its surface —
+    // presence is contract data, never lane hardcoding.
+    ...(systemControl
+      ? [
+          {
+            kind: "system-control" as const,
+            id: "system-control",
+            label: "System control",
+            ops: systemControl.ops,
+            granted: systemControl.granted,
+            ...(controlRequest
+              ? {
+                  activeRequest: {
+                    label: controlRequest.purpose,
+                    detail: controlRequest.instructions,
+                  },
+                }
+              : {}),
+          },
+        ]
+      : []),
     ...(scaffoldItems.length > 0
       ? [
           {

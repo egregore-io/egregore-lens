@@ -5,8 +5,8 @@ sync by hand, so change them together.
 
 Two vocabularies live here:
 
-- **UI session events** — what the bridge emits to the frontend as
-  ``session_event`` payloads, and the stream channel names attached to deltas.
+- **UI session events** — durable event-store kinds used for session history,
+  and the stream channel names attached to deltas.
   The channel values must match what egregore stamps into stream-chunk
   metadata (``egregore/core/agent/base/streaming_ops.py``).
 - **Egregore bus facts** — what the runtime publishes on
@@ -25,7 +25,6 @@ SESSION_CREATED = "session_created"
 USER_MESSAGE = "user_message"
 ASSISTANT_DELTA = "assistant_delta"
 ASSISTANT_MESSAGE = "assistant_message"
-AUX_LANE_TURN = "aux_lane_turn"
 SNAPSHOT = "snapshot"
 RUNTIME_STATE = "runtime_state"
 PACT_PROJECTION_UPDATED = "pact_projection_updated"

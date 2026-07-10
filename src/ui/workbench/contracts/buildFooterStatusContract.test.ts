@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import type {
-  AuxLaneState,
   ChatActiveProfile,
   ChatSessionMeta,
   ModelSelection,
@@ -127,9 +126,6 @@ describe("buildFooterStatusContract", () => {
             },
           },
         }),
-        auxLaneState: {
-          laneA: auxLane({ laneId: "laneA", status: "queued", turnCount: 2 }),
-        },
       }),
     });
 
@@ -139,10 +135,10 @@ describe("buildFooterStatusContract", () => {
       title: "Overseer idle\nEnabled for this chat profile; waiting for wake cadence.",
     });
     expect(contract.pager).toEqual({
-      state: "active",
+      state: "idle",
       label: "Pager",
-      count: 2,
-      title: "Open auxiliary lane\nlaneA: queued",
+      count: null,
+      title: "Pager auxiliary enabled for this profile. Open the lane surface.",
       action: { kind: "activate-pane", paneId: "aux_lane", slot: "right" },
     });
   });
@@ -171,7 +167,6 @@ function chatContract({
   activeModel = null,
   activeProfile = profile(),
   activeSessionMeta = session(),
-  auxLaneState = {},
   bootError = null,
   inFlight = false,
   overseerStatus = null,
@@ -181,7 +176,6 @@ function chatContract({
   activeModel?: ModelSelection | null;
   activeProfile?: ChatActiveProfile | null;
   activeSessionMeta?: ChatSessionMeta | null;
-  auxLaneState?: Record<string, AuxLaneState>;
   bootError?: string | null;
   inFlight?: boolean;
   overseerStatus?: OverseerRuntimeStatus | null;
@@ -222,9 +216,7 @@ function chatContract({
       ...createUnavailableChatAddOns(),
       auxiliaries: {
         available: true,
-        auxLaneState,
         overseerStatus,
-        readonlyBranchView: null,
       },
       context: {
         available: true,
@@ -305,30 +297,5 @@ function scaffold({ type, tokens }: { type: string; tokens: number }) {
     status: "ready" as const,
     summary: type,
     type,
-  };
-}
-
-function auxLane({
-  laneId,
-  status,
-  turnCount,
-}: {
-  laneId: string;
-  status: string;
-  turnCount: number;
-}): AuxLaneState {
-  return {
-    laneId,
-    messages: [],
-    status,
-    turns: Array.from({ length: turnCount }, (_, index) => ({
-      id: `turn-${index}`,
-      kind: "wake",
-      laneId,
-      phase: "start",
-      sessionId: "session-1",
-      timestamp: index,
-    })),
-    updatedAt: 1,
   };
 }

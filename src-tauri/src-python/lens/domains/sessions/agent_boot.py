@@ -188,6 +188,20 @@ def resume_session_agent(session_id: str) -> "LensAgent":
     agent_factory.resume_session(session_id, agent, storage_root=SESSIONS_ROOT)
     runtime_registry.bind_agent(session_id, agent)
     _apply_agent_settings(agent, meta)
+    # Older sessions predate the context_window stamp — backfill it on resume
+    # so the brief's context strip has its denominator without waiting for a
+    # turn (the per-turn meta persist keeps it fresh thereafter).
+    from lens.provider_catalog import apply_context_window
+
+    if "context_window" not in meta:
+        stamped = dict(meta)
+        apply_context_window(stamped)
+        if "context_window" in stamped:
+            SessionMetaStore(SESSIONS_ROOT).update(
+                str(session_id),
+                patch={"context_window": stamped["context_window"]},
+                log_context="agent-boot",
+            )
     return agent
 
 

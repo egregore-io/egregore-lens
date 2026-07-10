@@ -1,3 +1,8 @@
+import {
+  hmrCanReplaceRegistrations,
+  warnHmrReplacement,
+} from "@/lib/hmrRegistry";
+
 export type BindingRefNode = Readonly<{
   kind: string;
   id: string;
@@ -40,7 +45,15 @@ export function registerChatPaneBindingResolver(
   const existing = resolvers.get(id);
 
   if (existing) {
-    throw new Error(`Chat pane binding resolver "${id}" is already registered.`);
+    // HMR re-runs plugin activation while this registry survives the swap; the plugin's
+    // own disposer died with its old module instance. Replace (loudly) in dev; the hard
+    // error stays everywhere else — it catches real cross-plugin id collisions.
+    if (!hmrCanReplaceRegistrations()) {
+      throw new Error(
+        `Chat pane binding resolver "${id}" is already registered.`,
+      );
+    }
+    warnHmrReplacement("chat-pane", id);
   }
 
   const registeredResolver = id === resolver.id ? resolver : { ...resolver, id };

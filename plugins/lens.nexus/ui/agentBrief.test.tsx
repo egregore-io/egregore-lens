@@ -117,9 +117,76 @@ describe("AgentBrief", () => {
       screen.queryByRole("button", { name: "Open terminal" }),
     ).toBeNull();
   });
+
+  it("drilldown shows the agent's recorded PACT artifacts via the plugin command", async () => {
+    const { ui } = await fakeUi({
+      sessionArtifacts: {
+        session_id: "harbor",
+        total: 1,
+        groups: [
+          {
+            id: "latest",
+            label: "LATEST",
+            turn: null,
+            artifacts: [
+              {
+                id: "a1",
+                name: "proof.md",
+                path: "/tmp/proof.md",
+                kind: "md",
+                turn: null,
+                created_at_ms: 1_700_000_000_000,
+              },
+            ],
+          },
+        ],
+      },
+    });
+    render(<AgentBrief ui={ui} name="harbor" />);
+    expect(await screen.findByText("proof.md")).toBeTruthy();
+  });
+
+  it("drilldown stays honestly empty when the recording has no artifacts", async () => {
+    const { ui } = await fakeUi();
+    render(<AgentBrief ui={ui} name="harbor" />);
+    expect(await screen.findByTestId("nexus-agent-brief")).toBeTruthy();
+    expect(screen.queryByText("proof.md")).toBeNull();
+  });
+
+  it("opens attach-capable runtimes through the terminal plane", async () => {
+    const { ui, terminalOpen } = await fakeUi({
+      runtime: {
+        transport: "pty",
+        capabilities: ["prompt", "observe", "attach"],
+      },
+    });
+
+    render(<AgentBrief ui={ui} name="harbor" />);
+    expect(await screen.findByTestId("nexus-agent-brief")).toBeTruthy();
+    fireEvent.click(screen.getByRole("tab", { name: "Details" }));
+    fireEvent.click(screen.getByRole("button", { name: "Open terminal" }));
+
+    expect(terminalOpen).toHaveBeenCalledWith(
+      {
+        endpoint: {
+          providerId: "lens.plugins.nexus.terminal",
+          endpointId: "harbor",
+          title: "harbor",
+          writable: true,
+          resizePty: true,
+        },
+      },
+      { title: "harbor terminal", placement: "tab" },
+    );
+  });
 });
 
-async function fakeUi(options: { runtime?: Partial<NexusRuntime> } = {}) {
+async function fakeUi(
+  options: {
+    runtime?: Partial<NexusRuntime>;
+    sessionArtifacts?: unknown;
+  } = {},
+) {
   let killed = false;
   const invoke = vi.fn(async (verb: string) => {
     if (verb === "status") {
@@ -166,6 +233,11 @@ async function fakeUi(options: { runtime?: Partial<NexusRuntime> } = {}) {
         ],
       };
     }
+    if (verb === "session_artifacts") {
+      return (
+        options.sessionArtifacts ?? { session_id: "harbor", total: 0, groups: [] }
+      );
+    }
     if (verb === "compact") return { ok: true };
     if (verb === "kill_agent" || verb === "evict_agent") {
       return { ok: true };
@@ -173,6 +245,7 @@ async function fakeUi(options: { runtime?: Partial<NexusRuntime> } = {}) {
     throw new Error(`unexpected verb ${verb}`);
   });
   const nav = { openSurface: vi.fn() };
+  const terminalOpen = vi.fn();
   const kv = new Map<string, unknown>();
   const ctx = {
     manifest: { id: "lens.nexus", name: "Nexus", version: "0.0.1" },
@@ -191,6 +264,7 @@ async function fakeUi(options: { runtime?: Partial<NexusRuntime> } = {}) {
       clear: async () => kv.clear(),
     },
     events: { on: () => () => {} },
+    terminal: { open: terminalOpen },
     fail: vi.fn(),
   } as unknown as PluginContext;
   const ui = new NexusUi(ctx);
@@ -199,6 +273,7 @@ async function fakeUi(options: { runtime?: Partial<NexusRuntime> } = {}) {
     ui,
     invoke,
     nav,
+    terminalOpen,
     setKilled: () => {
       killed = true;
     },

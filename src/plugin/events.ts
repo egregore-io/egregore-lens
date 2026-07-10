@@ -10,7 +10,13 @@
  */
 
 /** Names of the kernel event streams a plugin can subscribe to. */
-export type EventStreamName = "session" | "nav" | "turn" | "fleet" | "terminal";
+export type EventStreamName =
+  | "session"
+  | "nav"
+  | "turn"
+  | "fleet"
+  | "terminal"
+  | "pact";
 
 /** A typed handle returned by `ctx.events.on`; call to stop listening. */
 export type Unsubscribe = () => void;

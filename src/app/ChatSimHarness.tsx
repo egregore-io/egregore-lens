@@ -2,7 +2,6 @@ import { useMemo } from "react";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { LensRuntimeProvider, createTestRuntime } from "@/runtime";
 import type { LensRuntimeContract } from "@/runtime";
-import type { SessionEvent } from "@/lib/sessionEvents";
 import type { LensProjectionWindow } from "@/lib/types";
 import { SessionStoreProvider } from "@/stores/session/sessions";
 import { WindowStoreProvider } from "@/stores/workbench/windows";
@@ -169,11 +168,6 @@ function createChatSimRuntime(fixture: LensProjectionWindow): LensRuntimeContrac
     } as unknown) as LensRuntimeContract["sessions"],
     events: {
       ...createTestRuntime().events,
-      async onSessionEvent(
-        _handler: (event: SessionEvent) => void,
-      ): Promise<UnlistenFn> {
-        return () => {};
-      },
       async listen<T>(
         _event: string,
         _handler: (payload: T) => void,

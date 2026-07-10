@@ -7,6 +7,7 @@ export type HarnessKind =
   | "codex"
   | "opencode"
   | "hermes"
+  | "pi"
   | "egregore"
   | "human"
   | "other";
@@ -18,7 +19,11 @@ export type NexusThread = {
 };
 
 export type NexusMember = {
-  agentId: string;
+  /** Durable a_* identity from the gateway (sessions.agent_id). NEVER
+   * derived from sessionId — later sessions keep the FIRST session's id, so
+   * a fabricated a_<sessionId> gets prompts hard-rejected by the daemon.
+   * Absent on humans/apps and pre-staged-identity rows. */
+  agentId?: string | null;
   identity?: string | null;
   kind?: string | null;
   name: string;
@@ -56,6 +61,28 @@ export type NexusStatus = {
   error?: string | null;
 };
 
+/** Launchable harnesses. pi is NOT offered — unsupported for now (Owner
+ * 2026-07-10; the daemon has the enum but no working arm: headed → "no TUI
+ * binary", headless → "not found: Pi"). */
+export type LaunchableHarness = "claude" | "codex" | "opencode" | "hermes";
+
+export type NexusAgentLaunchArgs = {
+  kind: LaunchableHarness;
+  name?: string;
+  role?: string;
+  initialPrompt?: string;
+  cwd?: string;
+  /** Overrides the plugin's configured project (wire: Project field). */
+  project?: string;
+  /** Headless = ACP + MCP, no TUI (wire: Mode toggle; default headed PTY). */
+  headless?: boolean;
+};
+
+export type NexusAgentLaunchResult = {
+  name: string;
+  sessionId: string;
+};
+
 export type AgentRailHarnessFilter = "all" | "claude" | "codex" | "opencode";
 export type AgentRailPresenceFilter = "all" | "online";
 export type AgentRailSort = "az" | "za";
@@ -77,6 +104,7 @@ const KNOWN_HARNESSES: readonly HarnessKind[] = [
   "codex",
   "opencode",
   "hermes",
+  "pi",
   "egregore",
   "human",
 ];
@@ -154,4 +182,52 @@ export function agentActivityLine(member: NexusMember): string {
 
 export function shortSession(sessionId: string): string {
   return sessionId.length > 10 ? sessionId.slice(0, 10) : sessionId;
+}
+
+// Mirror of core/crates/nexus/src/names.rs FIRST_NAMES (the daemon no longer
+// auto-names: since "stage unnamed launches" a nameless spawn is a staged
+// a_<session> identity). Lens's conversation layer is name-keyed, so the
+// launch form PREFILLS a roster-unique suggestion — visible and editable,
+// never silently applied.
+const FIRST_NAMES = [
+  "aaron", "ada", "adam", "alan", "alex", "alice", "amber", "amos", "andre",
+  "anna", "aria", "arthur", "asa", "aubrey", "august", "aurora", "ava",
+  "beatrice", "ben", "bianca", "blake", "bruno", "caleb", "cara", "carl",
+  "cecil", "celia", "chloe", "clara", "cody", "cora", "cyrus", "dahlia",
+  "daisy", "dana", "dante", "dara", "dean", "delia", "dexter", "diana",
+  "dora", "dylan", "edith", "edwin", "elena", "eli", "ellie", "elsa", "emil",
+  "emma", "enzo", "esme", "ezra", "fabian", "faye", "felix", "finn", "flora",
+  "ford", "freya", "gabe", "gemma", "glen", "grace", "greta", "hana",
+  "harvey", "hazel", "henry", "hugo", "ida", "igor", "ines", "iris", "isaac",
+  "ivan", "ivy", "jack", "jade", "jasper", "jed", "jenna", "joel", "jonah",
+  "june", "kai", "kara", "kate", "kira", "lana", "leo", "lila", "linus",
+  "liv", "logan", "lola", "louis", "luca", "luna", "mabel", "marcus",
+  "maria", "mason", "maya", "mila", "milo", "mira", "mona", "nadia", "nash",
+  "nell", "neil", "nina", "noah", "nora", "olive", "omar", "opal", "oscar",
+  "otto", "paloma", "pedro", "percy", "piper", "quinn", "rafe", "remy",
+  "rhea", "rita", "roman", "rosa", "rowan", "ruby", "rufus", "sage", "saul",
+  "selma", "silas", "simon", "sofia", "tara", "theo", "tilda", "tobias",
+  "uma", "vera", "victor", "viola", "wade", "willa", "wren", "yara", "yuki",
+  "zane", "zara", "zoe",
+] as const;
+
+/** Suggest a launch name not already on the roster (case-insensitive),
+ * starting from a seed-derived position. Falls back to `<name><n>` only if
+ * the whole pool is taken. */
+export function suggestAgentName(
+  taken: Iterable<string>,
+  seed: number = Date.now(),
+): string {
+  const takenLc = new Set<string>();
+  for (const name of taken) takenLc.add(name.toLowerCase());
+  const start = Math.abs(seed) % FIRST_NAMES.length;
+  for (let i = 0; i < FIRST_NAMES.length; i += 1) {
+    const candidate = FIRST_NAMES[(start + i) % FIRST_NAMES.length] as string;
+    if (!takenLc.has(candidate)) return candidate;
+  }
+  const base = FIRST_NAMES[start] as string;
+  for (let n = 2; ; n += 1) {
+    const candidate = `${base}${n}`;
+    if (!takenLc.has(candidate)) return candidate;
+  }
 }

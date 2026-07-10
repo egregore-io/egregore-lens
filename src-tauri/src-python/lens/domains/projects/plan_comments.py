@@ -296,6 +296,7 @@ def _deliver_project_plan_comment_notification(
     owner: str,
     event: str,
     comment: ProjectPlanComment,
+    app_handle: "AppHandle | None" = None,
 ) -> bool:
     """Deliver a live runtime notification, or persist it for later delivery."""
     message = _project_plan_comment_notification_message(
@@ -313,6 +314,7 @@ def _deliver_project_plan_comment_notification(
             message,
             source="lens.project_code_comments" if kind == "code" else "lens.project_plan_comments",
             level="info",
+            app_handle=app_handle,
         )
     except Exception:
         logger.exception(
@@ -343,6 +345,7 @@ def _route_project_plan_comment_notification(
     comment: ProjectPlanComment,
     event: str,
     session_id: str | None = None,
+    app_handle: "AppHandle | None" = None,
 ) -> None:
     """Route notification to the comment owner when a runtime session is live."""
     if result.kind == "code":
@@ -353,6 +356,7 @@ def _route_project_plan_comment_notification(
             owner=str(session_id or ""),
             event=event,
             comment=comment,
+            app_handle=app_handle,
         )
         return
     if result.kind != "plans":
@@ -374,6 +378,7 @@ def _route_project_plan_comment_notification(
         owner=owner,
         event=event,
         comment=comment,
+        app_handle=app_handle,
     )
 
 
@@ -530,6 +535,7 @@ async def plan_comments_add_impl(
         written.comments[-1],
         "created",
         session_id=body.session_id,
+        app_handle=app_handle,
     )
     from lens.domains.projects.docs import _emit_project_doc_bus_fact
     _emit_project_doc_bus_fact(
@@ -573,6 +579,7 @@ async def plan_comments_reply_impl(
         _find_project_plan_comment(written.comments, body.comment_id),
         "reply",
         session_id=body.session_id,
+        app_handle=app_handle,
     )
     from lens.domains.projects.docs import _emit_project_doc_bus_fact
     _emit_project_doc_bus_fact(

@@ -2,7 +2,6 @@ import type { LensRuntimeContract } from "@/runtime";
 import type { SessionEvent } from "@/lib/sessionEvents";
 import {
   ASSISTANT_MESSAGE,
-  AUX_LANE_TURN,
   SESSION_CREATED,
   TOOL_END,
   TOOL_ERROR,
@@ -148,7 +147,6 @@ function activityLabel(kind: string, toolName?: string | null): string {
   if (kind === SESSION_CREATED) return "Session created";
   if (kind === USER_MESSAGE) return "User message";
   if (kind === ASSISTANT_MESSAGE) return "Assistant response";
-  if (kind === AUX_LANE_TURN) return "Auxiliary turn";
   if (kind === TOOL_START) return toolName ? `Started ${toolName}` : "Tool started";
   if (kind === TOOL_OUTPUT) return toolName ? `${toolName} output` : "Tool output";
   if (kind === TOOL_END) return toolName ? `Finished ${toolName}` : "Tool finished";

@@ -13,11 +13,16 @@ from typing import Any
 AGUI_CHANNEL = "agui"
 
 
-def agui_channel(session_id: str | None) -> str:
+def agui_channel(session_id: str | None, agent_id: str | None = None) -> str:
     """Per-session turn channel — concurrent sessions never interleave on one pipe
     (chat-frontend decision #7/#8). A turn stream rides ``agui:<session_id>``; the
-    global ``agui`` lane carries bus facts (tagged by ``agent_id``/``lane_id``)."""
-    return f"{AGUI_CHANNEL}:{session_id}" if session_id else AGUI_CHANNEL
+    global ``agui`` lane carries bus facts (tagged by ``agent_id``/``lane_id``).
+    Non-main agents get per-agent turn channels."""
+    if not session_id:
+        return AGUI_CHANNEL
+    if agent_id:
+        return f"{AGUI_CHANNEL}:{session_id}:{agent_id}"
+    return f"{AGUI_CHANNEL}:{session_id}"
 
 
 class EventEmitter:

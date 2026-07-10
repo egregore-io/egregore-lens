@@ -1,12 +1,9 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { useLensRuntime } from "@/runtime";
 import type { ProjectDashboardScope } from "@/ui/extensions/host";
 import type { ProjectDetail } from "@/runtime/types/projects";
 import {
-  activityEventMatchesScope,
-  activityItemFromSessionEvent,
   loadBusActivityBackfill,
-  mergeActivityItems,
   type ProjectActivityItem,
   type ProjectActivityState,
 } from "./projectActivity";
@@ -24,10 +21,6 @@ export function useBusActivity(
   const [visibleCount, setVisibleCount] = useState(INITIAL_VISIBLE_COUNT);
   const projectId = scope.kind === "project" ? scope.projectId : null;
   const scopeKey = projectId ? `project:${projectId}` : "home";
-  const sessionIds = useMemo(
-    () => new Set((detail?.sessions ?? []).map((session) => session.id)),
-    [detail?.sessions],
-  );
 
   useEffect(() => {
     let cancelled = false;
@@ -47,28 +40,6 @@ export function useBusActivity(
       cancelled = true;
     };
   }, [detail, projectId, runtime, scopeKey]);
-
-  useEffect(() => {
-    let cancelled = false;
-    let unsubscribe: (() => void) | null = null;
-    runtime.events
-      .onSessionEvent((event) => {
-        if (cancelled) return;
-        if (!activityEventMatchesScope({ event, projectId, sessionIds })) return;
-        setItems((current) =>
-          mergeActivityItems(current, activityItemFromSessionEvent(event)),
-        );
-      })
-      .then((dispose) => {
-        if (cancelled) dispose();
-        else unsubscribe = dispose;
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-      unsubscribe?.();
-    };
-  }, [projectId, runtime, sessionIds]);
 
   return {
     items,

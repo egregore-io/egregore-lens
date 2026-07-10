@@ -124,17 +124,13 @@ function latestSessionTreeTimestamp(node: SessionTreeNode): number {
   );
 }
 
-export function isAuxiliarySession(session: SessionMeta): boolean {
-  return session.branch_kind === "auxiliary";
-}
-
 function forkRefString(session: SessionMeta, key: string): string {
   const value = session.fork_ref?.[key];
   return typeof value === "string" ? value : "";
 }
 
 export function isPrimaryContinuationSession(session: SessionMeta): boolean {
-  if (!session.parent_id || isAuxiliarySession(session)) return false;
+  if (!session.parent_id) return false;
   const kind = forkRefString(session, "kind").toLowerCase();
   if (kind === "edit_rerun" || kind === "undo") return true;
   const reason = forkRefString(session, "reason").toLowerCase();

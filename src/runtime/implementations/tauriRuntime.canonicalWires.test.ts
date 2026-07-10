@@ -23,7 +23,6 @@ import { invokeBackend } from "../transports/nativeBackend";
 import {
   appendSessionEvent,
   continueSession,
-  getAuxiliaryBranchTranscript,
   getLensUiProjection,
   getLensUiProjectionWindow,
   getMessages,
@@ -75,7 +74,6 @@ describe("runtime canonical wire names", () => {
     await stopSend("session-1");
     await respondControl("request-1", "approve", { session_id: "session-1" });
     await injectMessage("queued", "later", "session-1");
-    await getAuxiliaryBranchTranscript("session-1");
     await rewindSession(0, { session_id: "session-1" });
     await getMessages("session-1");
     await listSessionTools("session-1");
@@ -111,7 +109,6 @@ describe("runtime canonical wire names", () => {
       "sessions.stop_send",
       "sessions.respond_control",
       "sessions.inject_message",
-      "sessions.get_auxiliary_branch_transcript",
       "sessions.rewind_session",
       "sessions.get_messages",
       "sessions.list_session_tools",

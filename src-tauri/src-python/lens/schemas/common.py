@@ -29,7 +29,6 @@ class SessionMeta(BaseModel):
     auxiliary_kind: str | None = None
     target_branch_id: str | None = None
     fork_ref: dict[str, Any] | None = None
-    auxiliary_events: list[dict[str, Any]] = []
     project_id: str | None = None
     is_current: bool = False
     is_running: bool = False

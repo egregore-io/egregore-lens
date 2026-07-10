@@ -93,6 +93,7 @@ function fakeCtx(
       clear: async () => kv.clear(),
     },
     events: { on: () => () => {} },
+    terminal: { open: vi.fn(), registerProvider: vi.fn(() => vi.fn()) },
     fail: vi.fn(),
     chatPlane:
       overrides.chatPlane === null
@@ -192,6 +193,7 @@ describe("activate", () => {
         "nexus-conversation",
         "nexus-pane",
         "nexus-side-chat",
+        "nexus-thread-brief",
       ].sort(),
     );
     expect([...bound.rail.keys()]).toEqual(["nexus-section"]);
@@ -519,6 +521,95 @@ describe("dashboard", () => {
     const banner = await screen.findByRole("alert");
     expect(banner.textContent).toContain("unreachable");
     expect(screen.getByText("Retry connection")).toBeTruthy();
+  });
+
+  it("launches an agent from the Agents view and opens its terminal", async () => {
+    const responses = {
+      ...CONNECTED,
+      agent_launch: { name: "alpha", sessionId: "s_alpha" },
+    };
+    const { ctx, bound, invoke } = fakeCtx({
+      responses,
+      identity: { name: "Operator" },
+    });
+    plugin.activate(ctx);
+    const Dashboard = bound.surfaces.get("nexus")!;
+    render(
+      <Dashboard
+        params={{ view: "agents" }}
+        updateParams={() => {}}
+        active
+      />,
+    );
+
+    await screen.findByTestId("nexus-agents");
+    fireEvent.change(screen.getByLabelText("Harness"), {
+      target: { value: "codex" },
+    });
+    fireEvent.change(screen.getByLabelText("Agent name"), {
+      target: { value: "alpha" },
+    });
+    fireEvent.change(screen.getByLabelText("Role"), {
+      target: { value: "reviewer" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Launch agent" }));
+
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("agent_launch", {
+        kind: "codex",
+        name: "alpha",
+        role: "reviewer",
+      }),
+    );
+    await waitFor(() =>
+      expect(
+        invoke.mock.calls.filter(([verb]) => verb === "members"),
+      ).toHaveLength(2),
+    );
+    expect(ctx.terminal?.open).toHaveBeenCalledWith(
+      {
+        endpoint: {
+          providerId: "lens.plugins.nexus.terminal",
+          endpointId: "alpha",
+          title: "alpha",
+          writable: true,
+          resizePty: true,
+        },
+      },
+      { title: "alpha terminal", placement: "tab" },
+    );
+  });
+
+  it("renders launch errors loudly in the Agents view", async () => {
+    const { ctx, bound } = fakeCtx({
+      responses: {
+        ...CONNECTED,
+        agent_launch: new Error("name already taken"),
+      },
+      identity: { name: "Operator" },
+    });
+    plugin.activate(ctx);
+    const Dashboard = bound.surfaces.get("nexus")!;
+    render(
+      <Dashboard
+        params={{ view: "agents" }}
+        updateParams={() => {}}
+        active
+      />,
+    );
+
+    await screen.findByTestId("nexus-agents");
+    fireEvent.change(screen.getByLabelText("Agent name"), {
+      target: { value: "alpha" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Launch agent" }));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("name already taken");
+    expect(ctx.fail).toHaveBeenCalledWith(
+      "nexus.agent_launch",
+      expect.any(Error),
+    );
   });
 });
 
@@ -929,5 +1020,90 @@ describe("harnesses", () => {
       document.querySelector(".nx-admin-agent .nx-agent-av .nx-identicon"),
     ).toBeTruthy();
     expect(document.querySelector(".nx-admin-agent .nx-logo")).toBeNull();
+  });
+});
+
+describe("session inspect claims (thread lane)", () => {
+  function activateWithThread() {
+    const fixture = fakeCtx({
+      responses: {
+        ...CONNECTED,
+        thread_history: { entries: [] },
+      },
+      identity: { name: "Operator" },
+    });
+    plugin.activate(fixture.ctx);
+    return fixture;
+  }
+
+  it("claims session inspect for an active thread lane and opens the thread brief", async () => {
+    const { ctx, bound } = activateWithThread();
+    const Conversation = bound.surfaces.get("nexus-conversation")!;
+    render(
+      <Conversation
+        params={{ mode: "thread", target: "core-leads" }}
+        updateParams={() => {}}
+        active
+      />,
+    );
+    await screen.findByPlaceholderText("Message # core-leads…");
+
+    const event = new CustomEvent("lens:session-inspect", {
+      cancelable: true,
+      detail: { mainContributionId: "nexus-conversation" },
+    });
+    window.dispatchEvent(event);
+
+    expect(event.defaultPrevented).toBe(true);
+    expect(
+      (ctx as unknown as { nav: { openSurface: ReturnType<typeof vi.fn> } }).nav
+        .openSurface,
+    ).toHaveBeenCalledWith(
+      "nexus-thread-brief",
+      { target: "core-leads" },
+      { title: "#core-leads" },
+    );
+  });
+
+  it("keeps agent session inspect opening the agent brief", async () => {
+    const { ctx, bound } = activateWithThread();
+    const Conversation = bound.surfaces.get("nexus-conversation")!;
+    render(
+      <Conversation
+        params={{ mode: "session", target: "harbor" }}
+        updateParams={() => {}}
+        active
+      />,
+    );
+    await waitFor(() => {
+      const event = new CustomEvent("lens:session-inspect", {
+        cancelable: true,
+        detail: { mainContributionId: "nexus-conversation" },
+      });
+      window.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(true);
+    });
+    expect(
+      (ctx as unknown as { nav: { openSurface: ReturnType<typeof vi.fn> } }).nav
+        .openSurface,
+    ).toHaveBeenCalledWith("nexus-agent-brief", { target: "harbor" }, { title: "harbor" });
+  });
+
+  it("does not claim session inspect when main is not nexus-conversation", () => {
+    const { ctx } = activateWithThread();
+    const event = new CustomEvent("lens:session-inspect", {
+      cancelable: true,
+      detail: { mainContributionId: "session_brief" },
+    });
+    window.dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(false);
+    expect(
+      (ctx as unknown as { nav: { openSurface: ReturnType<typeof vi.fn> } }).nav
+        .openSurface,
+    ).not.toHaveBeenCalledWith(
+      "nexus-thread-brief",
+      expect.anything(),
+      expect.anything(),
+    );
   });
 });

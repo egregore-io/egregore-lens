@@ -69,7 +69,6 @@ function viewModel(overrides: Partial<LensChatViewModel> = {}): LensChatViewMode
     messages: [assistantMessage],
     ready: true,
     readonly: false,
-    readonlyBranchView: null,
     rows: [assistantMessage],
     sessionId: "session-1",
     suggestions: [],

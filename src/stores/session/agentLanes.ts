@@ -19,6 +19,7 @@ export interface AgentLaneEntry {
   agentId: string;
   taskId: string | null;
   role: string;
+  lifecycle: string;
   status: string;
   isMain: boolean;
   parentAgentId: string | null;
@@ -46,6 +47,8 @@ export function upsertLane(
       agentId,
       taskId: stringOrNull(payload.task_id) ?? previous?.taskId ?? null,
       role: stringOrNull(payload.role) ?? previous?.role ?? "main",
+      lifecycle:
+        stringOrNull(payload.lifecycle) ?? previous?.lifecycle ?? "resident",
       status: stringOrNull(payload.status) ?? previous?.status ?? "created",
       isMain:
         typeof payload.is_main === "boolean"

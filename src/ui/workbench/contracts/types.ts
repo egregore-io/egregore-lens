@@ -8,7 +8,6 @@ import type {
 } from "@/lib/types";
 import type { SessionMeta } from "@/runtime/types/sessions";
 import type {
-  AuxLaneState,
   ChatActiveProfile,
   ChatHydrationStatus,
   ChatInput,
@@ -19,7 +18,6 @@ import type {
   ModelSelection,
   OverseerRuntimeStatus,
   PendingMessage,
-  ReadonlyBranchView,
   ReasoningEffort,
   RewindSessionOptions,
   SendMode,
@@ -507,6 +505,7 @@ export type ChatIdentityContract = {
   scope: ChatScope;
   chatBinding?: ChatPaneBinding;
   sessionId?: string | null;
+  agentId?: string | null;
   surfaceId?: string;
   projectId?: string | null;
   branchId?: string | null;
@@ -613,9 +612,7 @@ export type ChatControlRequestsAddOnCapability = {
 };
 
 export type ChatAuxiliariesAddOnCapability = {
-  auxLaneState: Record<string, AuxLaneState>;
   overseerStatus: OverseerRuntimeStatus | null;
-  readonlyBranchView: ReadonlyBranchView | null;
 };
 
 export type ChatToolsAddOnCapability = {

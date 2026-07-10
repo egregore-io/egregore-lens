@@ -7,7 +7,7 @@ the cohesive instance state — ``self._agent`` (the egregore agent) + ``self.ru
 shared state via ``self._lens``:
 
     lens.settings   → settings.Settings    (get/update agent settings)
-    lens.turns      → turns.Turns          (the send/turn loop over RunTranslator)
+    lens.turns      → turns.Turns          (the raw send/turn loop)
     lens.scaffolds  → scaffolds.Scaffolds  (scaffold state read + invoke)
 
 Construction (build / restore / save_session + the hydration cache) lives in

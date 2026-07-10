@@ -64,7 +64,6 @@ export interface SessionMeta {
   auxiliary_kind?: "overseer" | string | null;
   target_branch_id?: string | null;
   fork_ref?: Record<string, unknown> | null;
-  auxiliary_events?: Record<string, unknown>[];
   project_id?: string | null;
   is_current: boolean;
   is_running?: boolean;

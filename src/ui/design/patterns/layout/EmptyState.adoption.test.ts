@@ -23,7 +23,6 @@ describe("EmptyState adoption", () => {
       ["src/ui/workbench/chrome/CommandPalette.tsx", "<p data-testid=\"palette-empty\" className=\"lens-shell-palette-empty\""],
       ["src/ui/workbench/chrome/SessionSearchOverlay.tsx", "<p className=\"lens-shell-palette-empty\""],
       ["src/ui/workbench/chrome/header/HeaderScaffoldControls.tsx", "<div className=\"lens-header-notes-empty\""],
-      ["src/ui/features/chat/AuxLaneSurface.tsx", "<div className=\"lens-aux-lane-empty\""],
       ["src/ui/features/chat/dock/ChangesDockRow.tsx", "<div className=\"lens-dock-changes-empty\""],
       ["src/ui/features/app-pages/settings/profile/UsedByAgentsSection.tsx", "<div className=\"lens-profile-agents-empty\""],
       ["src/ui/features/app-pages/AgentsPage.tsx", "function EmptyPreview"],

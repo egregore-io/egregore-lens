@@ -35,8 +35,8 @@ export function chatPortToContract(
       },
       composer: {
         mode: chat.apiMode,
-        readonly: Boolean(chat.readonlyBranchView),
-        disabledReason: chat.readonlyBranchView ? "readonly branch" : null,
+        readonly: false,
+        disabledReason: null,
         submit: chat.sendMessage,
         sendQueued: chat.sendQueuedMessages,
         stop: chat.stop,
@@ -60,9 +60,7 @@ export function chatPortToContract(
       },
       auxiliaries: {
         available: true,
-        auxLaneState: chat.auxLaneState,
         overseerStatus: chat.overseerStatus,
-        readonlyBranchView: chat.readonlyBranchView,
       },
       context: {
         available: true,

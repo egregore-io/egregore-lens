@@ -23,10 +23,15 @@ export type NexusTerminalDeps = {
 type TerminalOutputEvent = {
   attachId: string;
   seq: number;
-  kind: "output" | "exit" | "error";
+  kind: "output" | "resize" | "exit" | "error";
   chunk?: string;
   message?: string;
+  cols?: number;
+  rows?: number;
 };
+
+const ATTACH_RETRY_DELAYS_MS = [250, 500, 1000, 1500, 2000, 2500, 2250];
+const ATTACH_RETRY_MAX_MS = 10_000;
 
 export function createNexusTerminalProvider(
   deps: NexusTerminalDeps,
@@ -34,18 +39,26 @@ export function createNexusTerminalProvider(
   return {
     async connect(endpoint: TerminalEndpointRef): Promise<TerminalConnection> {
       const name = agentFromEndpoint(endpoint.endpointId);
-      const { attachId } = await deps.backend.invoke<{ attachId: string }>(
-        "terminal_attach",
-        { name },
-      );
+      const { attachId } = await attachWithManifestRetry(deps, name);
 
       const outputListeners = new Set<(data: Uint8Array) => void>();
+      const sizeListeners = new Set<(size: { cols: number; rows: number }) => void>();
+      // The daemon declares the pty's authoritative size on attach (before the screen
+      // snapshot). Buffer the latest so a listener subscribing after the frame still sees it.
+      let declaredSize: { cols: number; rows: number } | null = null;
       const off = deps.events.on("terminal", (raw) => {
         const event = raw as TerminalOutputEvent;
         if (event.attachId !== attachId) return;
         if (event.kind === "output" && typeof event.chunk === "string") {
           const bytes = base64ToBytes(event.chunk);
           for (const listener of outputListeners) listener(bytes);
+        } else if (
+          event.kind === "resize" &&
+          typeof event.cols === "number" &&
+          typeof event.rows === "number"
+        ) {
+          declaredSize = { cols: event.cols, rows: event.rows };
+          for (const listener of sizeListeners) listener(declaredSize);
         }
       });
 
@@ -55,6 +68,11 @@ export function createNexusTerminalProvider(
           const wrapped = (data: Uint8Array) => listener(data);
           outputListeners.add(wrapped);
           return () => outputListeners.delete(wrapped);
+        },
+        onSize(listener) {
+          sizeListeners.add(listener);
+          if (declaredSize) listener(declaredSize);
+          return () => sizeListeners.delete(listener);
         },
         write(data: string) {
           if (closed) return;
@@ -76,6 +94,43 @@ export function createNexusTerminalProvider(
       };
     },
   };
+}
+
+async function attachWithManifestRetry(
+  deps: NexusTerminalDeps,
+  name: string,
+): Promise<{ attachId: string }> {
+  let elapsed = 0;
+  let attempt = 0;
+  for (;;) {
+    try {
+      return await deps.backend.invoke<{ attachId: string }>("terminal_attach", {
+        name,
+      });
+    } catch (error) {
+      if (!isMissingManifestError(error) || elapsed >= ATTACH_RETRY_MAX_MS) {
+        throw error;
+      }
+      const delay = Math.min(
+        ATTACH_RETRY_DELAYS_MS[
+          Math.min(attempt, ATTACH_RETRY_DELAYS_MS.length - 1)
+        ]!,
+        ATTACH_RETRY_MAX_MS - elapsed,
+      );
+      attempt += 1;
+      elapsed += delay;
+      await sleep(delay);
+    }
+  }
+}
+
+function isMissingManifestError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return /no live terminal|no PTY-backed runtime|manifest/i.test(message);
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => globalThis.setTimeout(resolve, ms));
 }
 
 /** Endpoint ids are `<agent>` or `agent:<agent>`; resolve the agent name loudly. */

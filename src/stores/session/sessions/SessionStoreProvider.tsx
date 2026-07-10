@@ -51,7 +51,6 @@ export function useChatPort(): ChatPort {
   const status = resolveChatStatus({
     bootError: session.bootError,
     inFlight: session.inFlight,
-    readonly: Boolean(session.readonlyBranchView),
     ready: session.ready,
   });
 
@@ -60,7 +59,6 @@ export function useChatPort(): ChatPort {
       activeModel,
       activeProfile,
       activeSessionMeta: session.activeSessionMeta,
-      auxLaneState: session.auxLaneState,
       apiMode: session.apiMode,
       bootError: session.bootError,
       branchFromMessage: session.actions.branchFromMessage,
@@ -81,7 +79,6 @@ export function useChatPort(): ChatPort {
       newChat: session.actions.newChat,
       overseerStatus: session.overseerStatus,
       pendingMessages: session.pending,
-      readonlyBranchView: session.readonlyBranchView,
       ready: session.ready,
       rememberViewport: session.actions.rememberSurfaceViewport,
       removeQueuedMessage: session.actions.removeQueued,
@@ -112,7 +109,6 @@ export function useChatPort(): ChatPort {
       status,
       activeProfile,
       session.activeSessionMeta,
-      session.auxLaneState,
       session.actions.branchFromMessage,
       session.actions.continueSession,
       session.actions.editMessage,
@@ -142,7 +138,6 @@ export function useChatPort(): ChatPort {
       session.messages,
       session.overseerStatus,
       session.pending,
-      session.readonlyBranchView,
       session.ready,
       session.sessionId,
       session.snapshot,
@@ -155,16 +150,13 @@ export function useChatPort(): ChatPort {
 function resolveChatStatus({
   bootError,
   inFlight,
-  readonly,
   ready,
 }: {
   bootError: string | null;
   inFlight: boolean;
-  readonly: boolean;
   ready: boolean;
 }): ChatSessionStatus {
   if (bootError) return "error";
-  if (readonly) return "readonly";
   if (inFlight) return "running";
   if (ready) return "ready";
   return "booting";

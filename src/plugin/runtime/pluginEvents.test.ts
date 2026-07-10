@@ -41,3 +41,47 @@ describe("createPluginEvents", () => {
     expect(() => events.on("session", () => {})).toThrow(/not available/);
   });
 });
+
+describe("createPluginEvents fleet stream", () => {
+  it("on('fleet') listens to nexus:fleet and delivers the payload", async () => {
+    const handlers = new Map<string, (e: unknown) => void>();
+    vi.mocked(nativeListen).mockImplementation(async (event, handler) => {
+      handlers.set(event as string, handler as (e: unknown) => void);
+      return () => {};
+    });
+    const events = createPluginEvents(["events:fleet"])!;
+    const received: unknown[] = [];
+    events.on("fleet", (e) => received.push(e));
+    await Promise.resolve();
+    handlers.get("nexus:fleet")?.({
+      payload: { kind: "agent_lifecycle", lifecycle: "status" },
+    });
+    expect(received).toEqual([{ kind: "agent_lifecycle", lifecycle: "status" }]);
+  });
+
+  it("gates fleet behind its own capability", () => {
+    const events = createPluginEvents(["events:terminal"])!;
+    expect(() => events.on("fleet", () => {})).toThrow(/events:fleet/);
+  });
+});
+
+describe("createPluginEvents pact stream", () => {
+  it("on('pact') listens to nexus:pact and delivers the commit payload", async () => {
+    const handlers = new Map<string, (e: unknown) => void>();
+    vi.mocked(nativeListen).mockImplementation(async (event, handler) => {
+      handlers.set(event as string, handler as (e: unknown) => void);
+      return () => {};
+    });
+    const events = createPluginEvents(["events:pact"])!;
+    const received: unknown[] = [];
+    events.on("pact", (e) => received.push(e));
+    await Promise.resolve();
+    handlers.get("nexus:pact")?.({ payload: { session: "cody" } });
+    expect(received).toEqual([{ session: "cody" }]);
+  });
+
+  it("gates pact behind its own capability", () => {
+    const events = createPluginEvents(["events:fleet"])!;
+    expect(() => events.on("pact", () => {})).toThrow(/events:pact/);
+  });
+});

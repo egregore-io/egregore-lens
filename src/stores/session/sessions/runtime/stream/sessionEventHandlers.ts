@@ -2,12 +2,11 @@ import type { MutableRefObject } from "react";
 import type { SessionEvent } from "@/lib/sessionEvents";
 import {
   ASSISTANT_MESSAGE,
-  AUX_LANE_TURN,
   PACT_PROJECTION_UPDATED,
   RUNTIME_STATE,
   USER_MESSAGE,
 } from "@/lib/protocol";
-import type { AuxiliaryChatBubble, ChatMessage, ToolCallChip } from "@/lib/types";
+import type { ChatMessage, ToolCallChip } from "@/lib/types";
 import type { LensRuntimeContract } from "@/runtime";
 import type { LiveResponseSegmentInput } from "./liveResponseSegments";
 import { chatMessageFromEventPayload, upsertChatMessage } from "../chat";
@@ -21,8 +20,6 @@ import {
 } from "../tools";
 import type {
   HiddenToolStart,
-  AuxLaneState,
-  AuxLaneTurn,
   OptimisticUserMessage,
   ToolCallAnchor,
 } from "../types";
@@ -131,121 +128,7 @@ export async function loadSessionEventChatMessages(
   return events
     .filter((event) => event.kind === USER_MESSAGE || event.kind === ASSISTANT_MESSAGE)
     .map((event) => chatMessageFromEventPayload(event.payload))
-    .filter((message): message is ChatMessage => (
-      message !== null &&
-      !isAuxLaneChatMessage(message)
-    ));
-}
-
-export async function loadAuxLaneStateFromSessionEvents(
-  sessionId: string,
-  runtime: LensRuntimeContract,
-): Promise<Record<string, AuxLaneState>> {
-  const { lanes } = await loadAuxLaneHydration(sessionId, runtime);
-  return lanes;
-}
-
-/** Cold hydration for auxiliary lanes: lane state plus the durable wake
- * marks that interleave into the worker transcript. Both derive from the
- * same persisted events so reload matches what live streaming produced. */
-export async function loadAuxLaneHydration(
-  sessionId: string,
-  runtime: LensRuntimeContract,
-): Promise<{
-  lanes: Record<string, AuxLaneState>;
-  wakeMarks: AuxiliaryChatBubble[];
-}> {
-  const events = await loadPersistedSessionEvents(sessionId, runtime);
-  const lanes: Record<string, AuxLaneState> = {};
-  const marksById = new Map<string, AuxiliaryChatBubble>();
-  let folded = lanes;
-  for (const event of events) {
-    const entry = auxLaneEntryFromSessionEvent(event);
-    if (!entry) continue;
-    folded = mergeAuxLaneEntry(folded, entry);
-    const mark = auxLaneWakeBubble(entry);
-    const existing = marksById.get(mark.id);
-    marksById.set(
-      mark.id,
-      existing
-        ? { ...existing, ...mark, timestamp: Math.min(existing.timestamp, mark.timestamp) }
-        : mark,
-    );
-  }
-  return { lanes: folded, wakeMarks: [...marksById.values()] };
-}
-
-/** The durable "an auxiliary woke here" mark for the worker transcript.
- * Identity is per wake (lane + turn key), so queued/started/completed phases
- * collapse into one bubble that tracks the wake's lifecycle. */
-export function auxLaneWakeBubble(entry: AuxLaneEntry): AuxiliaryChatBubble {
-  const { laneId, turn } = entry;
-  const name = laneId
-    ? laneId.charAt(0).toUpperCase() + laneId.slice(1)
-    : "Auxiliary";
-  const status: AuxiliaryChatBubble["status"] =
-    turn.phase === "completed"
-      ? "done"
-      : turn.phase === "errored" || turn.phase === "cancelled"
-        ? "error"
-        : "running";
-  const source = stringValue(turn.metadata?.source);
-  return {
-    id: `aux-lane-${laneId}-${turn.turnId ?? turn.id}`,
-    kind: "auxiliary",
-    auxKind: laneId,
-    name,
-    phase: turn.phase,
-    status,
-    summary:
-      status === "done"
-        ? `${name} woke and finished a lane turn.`
-        : status === "error"
-          ? `${name} lane turn failed.`
-          : `${name} woke on its lane.`,
-    reason: source ? `source: ${source}` : null,
-    detail: turn.agentId ? `agent ${turn.agentId}` : null,
-    timestamp: turn.timestamp,
-    // Routes the bubble's Inspect affordance to the lane surface (the
-    // handler opens the aux lane pane; the id is a lane marker, not a
-    // branch session).
-    branchSessionId: `aux-lane:${laneId}`,
-  };
-}
-
-export type AuxLaneEntry = {
-  laneId: string;
-  turn: AuxLaneTurn;
-  message: ChatMessage | null;
-};
-
-// Shared by the cold loader above and the live onSessionEvent interceptor
-// (useSessionRuntimeEventSubscriptions) — both paths must fold events into
-// lane state identically or live and reloaded transcripts drift.
-export function mergeAuxLaneEntry(
-  state: Record<string, AuxLaneState>,
-  entry: AuxLaneEntry,
-): Record<string, AuxLaneState> {
-  const { laneId, turn, message } = entry;
-  const current = state[laneId] ?? {
-    laneId,
-    agentId: turn.agentId,
-    status: "idle" as const,
-    turns: [],
-    messages: [],
-    updatedAt: turn.timestamp,
-  };
-  return {
-    ...state,
-    [laneId]: {
-      ...current,
-      agentId: turn.agentId ?? current.agentId,
-      status: auxLaneStatus(turn.phase),
-      turns: upsertById(current.turns, turn),
-      messages: message ? upsertById(current.messages, message) : current.messages,
-      updatedAt: Math.max(current.updatedAt, turn.timestamp),
-    },
-  };
+    .filter((message): message is ChatMessage => message !== null);
 }
 
 async function loadPersistedSessionEvents(
@@ -269,81 +152,6 @@ async function loadPersistedSessionEvents(
     if (pageEvents.length < pageSize) break;
   }
   return events;
-}
-
-export function auxLaneEntryFromSessionEvent(
-  event: SessionEvent,
-): AuxLaneEntry | null {
-  if (event.kind !== AUX_LANE_TURN && event.kind !== ASSISTANT_MESSAGE) return null;
-  const payload = isRecord(event.payload) ? event.payload : {};
-  const rawMessage = isRecord(payload.message) ? payload.message : null;
-  const metadata = event.kind === ASSISTANT_MESSAGE && isRecord(rawMessage?.metadata)
-    ? rawMessage.metadata
-    : payload;
-  const laneId = stringValue(metadata.lane_id);
-  const agentId = stringValue(metadata.agent_id);
-  if (!laneId || !agentId) return null;
-  const phase = stringValue(metadata.phase) ?? (event.kind === ASSISTANT_MESSAGE ? "completed" : "activity");
-  const turnKey = stringValue(metadata.turn_id)
-    ?? event.turn_id
-    ?? stringValue(metadata.queue_item_id)
-    ?? String(event.seq ?? event.timestamp_ms);
-  const content = stringValue(rawMessage?.content) ?? stringValue(metadata.content);
-  const turn: AuxLaneTurn = {
-    id: `${laneId}:${turnKey}:${phase}`,
-    sessionId: event.session_id,
-    laneId,
-    agentId,
-    phase,
-    kind: String(metadata.kind ?? event.kind),
-    turnId: turnKey,
-    timestamp: event.timestamp_ms || Date.now(),
-    content,
-    metadata: { ...metadata, ...payload },
-  };
-  const message = rawMessage
-    ? ({
-        id: stringValue(rawMessage.id) ?? turn.id,
-        role:
-          rawMessage.role === "user" || rawMessage.role === "system" || rawMessage.role === "tool"
-            ? rawMessage.role
-            : "assistant",
-        content: content ?? "",
-        timestamp: typeof rawMessage.timestamp === "number" ? rawMessage.timestamp : turn.timestamp,
-        metadata: isRecord(rawMessage.metadata) ? rawMessage.metadata : turn.metadata,
-        auxiliarySurface: laneId,
-        chatKind: "auxiliary_chat",
-      } as ChatMessage)
-    : null;
-  return { laneId, turn, message };
-}
-
-function auxLaneStatus(phase: string): AuxLaneState["status"] {
-  if (phase === "queued") return "queued";
-  if (phase === "started") return "running";
-  if (phase === "completed") return "done";
-  if (phase === "errored" || phase === "cancelled") return "error";
-  return "idle";
-}
-
-function isAuxLaneChatMessage(message: ChatMessage): boolean {
-  return (
-    message.chatKind === "auxiliary_chat" ||
-    Boolean(message.auxiliarySurface) ||
-    (isRecord(message.metadata) && stringValue(message.metadata.lane_id) !== null)
-  );
-}
-
-function upsertById<T extends { id: string; timestamp: number }>(items: T[], next: T): T[] {
-  const index = items.findIndex((item) => item.id === next.id);
-  if (index < 0) return [...items, next].sort(sortByTimestamp);
-  const copy = items.slice();
-  copy[index] = { ...copy[index], ...next };
-  return copy.sort(sortByTimestamp);
-}
-
-function sortByTimestamp(left: { timestamp: number }, right: { timestamp: number }) {
-  return left.timestamp - right.timestamp;
 }
 
 function handlePactProjectionUpdated(
@@ -405,10 +213,6 @@ function handleRuntimeState(
       reason === "turn_complete" ? "ok" : "stopped",
     );
   });
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
 
 function stringValue(value: unknown): string | null {

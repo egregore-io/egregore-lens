@@ -11,24 +11,18 @@ import type { ChatMediaAttachment, SendMode } from "@/runtime/types/chat";
 import type { SessionUiState } from "@/lib/sessionEvents";
 import type { ChatMessage, ChatStreamRow, ContextSnapshot, ToolCallChip } from "@/lib/types";
 import type {
-  AuxLaneState,
-  AuxLaneTurn,
   ChatHydrationStatus,
   ChatProjectionMode,
   OverseerRuntimeStatus,
   PendingMessage,
-  ReadonlyBranchView,
   ReasoningEffort,
 } from "@/ports";
 
 export type {
-  AuxLaneState,
-  AuxLaneTurn,
   ChatHydrationStatus,
   ChatProjectionMode,
   OverseerRuntimeStatus,
   PendingMessage,
-  ReadonlyBranchView,
   ReasoningEffort,
 };
 
@@ -69,10 +63,8 @@ export interface WorkspaceState {
   chatHydrationStatus: ChatHydrationStatus;
   chatProjectionMode: ChatProjectionMode;
   chatViewport: Record<string, unknown> | null;
-  auxLaneState: Record<string, AuxLaneState>;
   sessionUiState: SessionUiState | null;
   overseerStatus: OverseerRuntimeStatus | null;
-  readonlyBranchView: ReadonlyBranchView | null;
   inFlight: boolean;
   // Frontend queue. Messages submitted while a turn is in flight pile up
   // here and drain one-at-a-time as each turn completes — each as a fresh

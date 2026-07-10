@@ -55,6 +55,19 @@ Check `free -h` first; never prefix the launch with `pkill`.
   crashes" note above appears stale for plain launches. Order of preference:
   (1) hardware GL flagless, watch the log ~2min for `GPU process` kills;
   (2) fall back to SwiftShader + the raster flags only if it actually dies.
+- **Vulkan beats SwiftShader as the fallback (2026-07-10):** flagless hardware
+  GL died again from an agent launch context (`GPU process exited
+  unexpectedly: exit_code=15` every ~400ms until "Goodbye"), but
+  `--use-angle=vulkan` ran on the REAL GPU (NVIDIA RTX 5060 Ti via Vulkan) —
+  90s zero GPU errors, whole app ~50% of one core. SwiftShader by contrast
+  burned ~10 cores all day: its 16 marl worker threads spin at ~60% each
+  whenever anything produces frames, which starved the machine and false-timed
+  the nexus gateway health probes ("no healthy nexus gateway" while the
+  gateway answered in 2ms). NEW order of preference: (1) hardware GL flagless;
+  (2) `--use-angle=vulkan`; (3) SwiftShader + raster flags as last resort, and
+  treat any always-on animation as a defect while on it. Verify with the
+  WebGL renderer probe: expect an `NVIDIA ... Vulkan` (or radeonsi) string,
+  never `SwiftShader`.
 
 ### Vite binds IPv6 only — false "down" readings
 

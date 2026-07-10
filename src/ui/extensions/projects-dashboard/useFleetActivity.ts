@@ -4,7 +4,6 @@ import type { SessionEvent } from "@/lib/sessionEvents";
 import type { ProjectDetail, ProjectMeta } from "@/runtime/types/projects";
 import type { SessionMeta } from "@/runtime/types/sessions";
 import type { ProjectDashboardScope } from "@/ui/extensions/host";
-import { activityEventMatchesScope } from "./projectActivity";
 import {
   buildFleetActivityBuckets,
   type FleetActivityBucket,
@@ -12,8 +11,6 @@ import {
 
 const BACKFILL_SESSION_LIMIT = 12;
 const BACKFILL_EVENT_LIMIT = 120;
-const LIVE_EVENT_LIMIT = 400;
-
 export type FleetActivityState = {
   buckets: FleetActivityBucket[];
   loading: boolean;
@@ -32,12 +29,7 @@ export function useFleetActivity({
   const [events, setEvents] = useState<SessionEvent[]>([]);
   const [sessions, setSessions] = useState<SessionMeta[]>([]);
   const [loading, setLoading] = useState(false);
-  const projectId = scope.kind === "project" ? scope.projectId : null;
-  const scopeKey = projectId ? `project:${projectId}` : "home";
-  const sessionIds = useMemo(
-    () => new Set((detail?.sessions ?? []).map((session) => session.id)),
-    [detail?.sessions],
-  );
+  const scopeKey = scope.kind === "project" ? `project:${scope.projectId}` : "home";
 
   useEffect(() => {
     let cancelled = false;
@@ -60,26 +52,6 @@ export function useFleetActivity({
       cancelled = true;
     };
   }, [detail, runtime, scope, scopeKey]);
-
-  useEffect(() => {
-    let cancelled = false;
-    let unsubscribe: (() => void) | null = null;
-    runtime.events
-      .onSessionEvent((event) => {
-        if (cancelled) return;
-        if (!activityEventMatchesScope({ event, projectId, sessionIds })) return;
-        setEvents((current) => [event, ...current].slice(0, LIVE_EVENT_LIMIT));
-      })
-      .then((dispose) => {
-        if (cancelled) dispose();
-        else unsubscribe = dispose;
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-      unsubscribe?.();
-    };
-  }, [projectId, runtime, sessionIds]);
 
   const buckets = useMemo(
     () =>

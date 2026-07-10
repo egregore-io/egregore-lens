@@ -14,9 +14,18 @@ export interface ComponentDTO {
   children?: ComponentDTO[];
 }
 
-// Per-session AG-UI channel. Concurrent streams must not interleave on one pipe
-// (locked decision #7/#8), so each session's run is emitted on its own channel.
-export const aguiChannel = (sessionId: string): string => `agui:${sessionId}`;
+// Per-session/per-agent AG-UI channel. The main agent keeps the legacy
+// `agui:<session>` channel; non-main agents stream on `agui:<session>:<agent>`.
+export const aguiChannel = (
+  sessionId: string,
+  agentId?: string | null,
+): string => {
+  const normalizedAgentId =
+    typeof agentId === "string" && agentId.trim() ? agentId.trim() : null;
+  return normalizedAgentId
+    ? `agui:${sessionId}:${normalizedAgentId}`
+    : `agui:${sessionId}`;
+};
 
 // Decode the AG-UI events out of one channel frame. The python
 // `ag_ui.encoder.EventEncoder` emits SSEframing — `data: <json>\n\n` per event —

@@ -478,11 +478,11 @@ export function buildChatStream(
       return byTime !== 0 ? byTime : a.index - b.index;
     })
     .map(({ message }) => message);
-  // Lane wake marks ("an auxiliary woke here") are product chrome and always
-  // render; the other auxiliary bubbles stay behind the debug flag.
+  // Agent wake marks are product chrome and always render; other auxiliary
+  // bubbles stay behind the debug flag.
   const visibleAuxiliaryBubbles = showAuxiliaryDebugSurfaces()
     ? auxiliaryBubbles
-    : auxiliaryBubbles.filter(isAuxLaneWakeMark);
+    : auxiliaryBubbles.filter(isAgentLaneWakeMark);
   const mergeAuxiliaries = (items: ChatStreamItem[]) => {
     if (visibleAuxiliaryBubbles.length === 0) return items;
     return collapseAdjacentAuxiliaryBubbles(
@@ -522,7 +522,7 @@ function showAuxiliaryDebugSurfaces() {
   );
 }
 
-function isAuxLaneWakeMark(bubble: AuxiliaryChatBubble): boolean {
+function isAgentLaneWakeMark(bubble: AuxiliaryChatBubble): boolean {
   return bubble.id.startsWith("aux-lane-");
 }
 

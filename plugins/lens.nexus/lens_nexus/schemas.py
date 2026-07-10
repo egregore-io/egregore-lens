@@ -9,7 +9,7 @@ declare aliases so the bridge passes gateway payloads through unchanged.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -194,6 +194,36 @@ class NexusAgentLifecycleArgs(_Camel):
     name: str
 
 
+class NexusAgentLaunchArgs(_Camel):
+    model_config = ConfigDict(
+        populate_by_name=True, serialize_by_alias=True, extra="forbid"
+    )
+
+    # The launchable harnesses. pi is NOT offered — unsupported for now
+    # (Owner 2026-07-10: daemon enum exists but headed → "no TUI binary",
+    # headless → "not found: Pi").
+    kind: Literal["claude", "codex", "opencode", "hermes"]
+    name: str | None = None
+    role: str | None = None
+    initial_prompt: str | None = Field(default=None, alias="initialPrompt")
+    cwd: str | None = None
+    #: LENS project tag — nexus has no first-class projects (Owner 2026-07-10);
+    #: this rides agent metadata ({"lens":{"project":...}}), never the
+    #: daemon's project namespace.
+    project: str | None = None
+    #: Headless = ACP + MCP, no TUI (wire: Mode toggle; default headed PTY).
+    headless: bool = False
+
+
+class NexusAgentLaunchResult(_Camel):
+    model_config = ConfigDict(
+        populate_by_name=True, serialize_by_alias=True, extra="forbid"
+    )
+
+    name: str
+    session_id: str = Field(alias="sessionId")
+
+
 class NexusTerminalAttachArgs(_Camel):
     """Attach a live terminal to an agent's PTY-backed runtime by name."""
 
@@ -307,3 +337,9 @@ class NexusThreadMetadataResult(_Camel):
 class NexusThreadDescriptionArgs(_Camel):
     name: str
     description: str
+
+
+class NexusSessionArtifactsArgs(_Camel):
+    name: str
+    query: str | None = None
+    limit: int = 200

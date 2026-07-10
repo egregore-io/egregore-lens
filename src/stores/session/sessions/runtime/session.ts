@@ -16,7 +16,7 @@ import {
   type ChatUiRow,
 } from "@/stores/session/sessions/displayShape/chatRowCache";
 import type { SessionUiState } from "@/lib/sessionEvents";
-import type { ReasoningEffort, ReadonlyBranchView } from "./types";
+import type { ReasoningEffort } from "./types";
 import { isRecord, numberFromUnknown, stringFromUnknown } from "./trace";
 
 export function nestedRecord(
@@ -179,19 +179,6 @@ export function sessionTerminalIsAssistant(session: SessionMeta | null | undefin
   return String(role ?? "").toLowerCase() === "assistant";
 }
 
-
-export function readonlyBranchViewFromSession(
-  session: SessionMeta | null | undefined,
-): ReadonlyBranchView | null {
-  if (!session || session.branch_kind !== "auxiliary") return null;
-  return {
-    branchKind: "auxiliary",
-    auxiliaryKind: session.auxiliary_kind ?? "auxiliary",
-    parentSessionId: session.parent_id ?? session.id,
-    targetBranchId: session.target_branch_id ?? null,
-    forkRef: session.fork_ref ?? null,
-  };
-}
 
 export function chatCacheIdentityForRows(
   sessionId: string,

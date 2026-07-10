@@ -52,6 +52,7 @@ function defaultProviders(): LensRuntimeContract["providers"] {
 function defaultScaffolds(): LensRuntimeContract["scaffolds"] {
   return ({
     listSessionTools: async () => ({ tools: [] }),
+    listSessionArtifacts: async () => ({ session_id: "", total: 0, groups: [] }),
     listStates: async () => ({ states: [] }),
   } as unknown) as LensRuntimeContract["scaffolds"];
 }

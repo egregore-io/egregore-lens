@@ -18,16 +18,18 @@ import base64
 import json
 import logging
 import os
+import sqlite3
 import time
 import uuid
 from pathlib import Path
+import tomllib
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 
 import httpx
 
 from lens.plugin import BackendHost, PluginCommandError
-from lens_nexus.observe import ObserveRegistry
+from lens_nexus.observe import FLEET_STATUS_TOPIC, ObserveRegistry, TopicEventReader
 from lens_nexus.terminal import TerminalAttach, read_terminal_endpoint_manifest
 from lens_nexus.schemas import (
     NexusCreateThreadArgs,
@@ -40,6 +42,8 @@ from lens_nexus.schemas import (
     NexusLoginResult,
     NexusAgent,
     NexusAgentArgs,
+    NexusAgentLaunchArgs,
+    NexusAgentLaunchResult,
     NexusAgentLifecycleArgs,
     NexusEmptyArgs,
     NexusHistoryArgs,
@@ -54,6 +58,7 @@ from lens_nexus.schemas import (
     NexusCommandCatalogResult,
     NexusCompactArgs,
     NexusPromptArgs,
+    NexusSessionArtifactsArgs,
     NexusRegisterArgs,
     NexusDeleteThreadArgs,
     NexusRenameThreadArgs,
@@ -80,6 +85,12 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 _TIMEOUT_S = 5.0
+_LAUNCH_TIMEOUT_S = 15.0
+_COMMAND_POLL_INTERVAL_S = 0.05
+_LOCAL_OPERATOR_SESSION_ID = "local-operator"
+_HARNESS_LAUNCH_KIND = "harness.launch"
+_METADATA_SET_KIND = "metadata.set"
+_COMMAND_SEQUENCE = 0
 
 
 _LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1", "[::1]")
@@ -114,8 +125,16 @@ def _gateway_discovery_path() -> Path:
 # = fail loud naming every candidate tried.
 
 _HEALTH_PATH = "/api/v1/capabilities"
-_HEALTH_TIMEOUT_S = 2.0
+# 2.0s bit Owner live 2026-07-10: under SwiftShader the renderer starved the
+# whole process for >2s, one false ConnectTimeout poisoned the cache, and
+# every command in the window failed "no healthy nexus gateway" while the
+# gateway answered in ~2ms. A loopback gateway either answers in milliseconds
+# or refuses instantly — a long timeout costs nothing when healthy.
+_HEALTH_TIMEOUT_S = 10.0
 _HEALTH_TTL_S = 10.0
+# A failed probe is cached far shorter than a healthy one so a single false
+# negative can't blank out commands for a full TTL window.
+_HEALTH_FAIL_TTL_S = 2.0
 _health_cache: dict[str, tuple[float, bool]] = {}
 
 
@@ -132,8 +151,10 @@ async def _probe_gateway_health(url: str) -> bool:
     per ten seconds, not one per invoke (contract §2)."""
     now = time.monotonic()
     cached = _health_cache.get(url)
-    if cached is not None and now - cached[0] < _HEALTH_TTL_S:
-        return cached[1]
+    if cached is not None:
+        ttl = _HEALTH_TTL_S if cached[1] else _HEALTH_FAIL_TTL_S
+        if now - cached[0] < ttl:
+            return cached[1]
     try:
         async with httpx.AsyncClient(timeout=_HEALTH_TIMEOUT_S) as client:
             response = await client.get(url.rstrip("/") + _HEALTH_PATH)
@@ -201,16 +222,380 @@ def _legacy_config_path() -> Path:
     return root / "nexus.json"
 
 
+def _nexus_home() -> Path:
+    configured = os.environ.get("NEXUS_HOME")
+    return Path(configured).expanduser() if configured else Path.home() / ".nexus"
+
+
+def _expand_tilde(value: str) -> str:
+    if value == "~":
+        return str(Path.home())
+    if value.startswith("~/"):
+        return str(Path.home() / value[2:])
+    if value.startswith("file:~/"):
+        return "file:" + str(Path.home() / value[len("file:~/"):])
+    return value
+
+
+def _load_toml(path: Path) -> dict[str, object]:
+    if not path.is_file():
+        return {}
+    try:
+        data = tomllib.loads(path.read_text())
+    except (OSError, tomllib.TOMLDecodeError) as err:
+        logger.error("nexus config unreadable at %s: %s", path, err)
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _nexus_store_config() -> tuple[str, str | None]:
+    config: dict[str, object] = {
+        "db_path": "~/.nexus/nexus.db",
+        "db_url": None,
+        "db_auth_token": "",
+    }
+    config.update(_load_toml(_nexus_home() / "nexus.toml"))
+    config.update(_load_toml(Path("nexus.toml")))
+    if os.environ.get("NEXUS_DB_PATH"):
+        config["db_path"] = os.environ["NEXUS_DB_PATH"]
+    if os.environ.get("NEXUS_DB_URL"):
+        config["db_url"] = os.environ["NEXUS_DB_URL"]
+    if os.environ.get("NEXUS_DB_AUTH_TOKEN"):
+        config["db_auth_token"] = os.environ["NEXUS_DB_AUTH_TOKEN"]
+
+    db_url = config.get("db_url")
+    location = str(db_url).strip() if db_url is not None else ""
+    if not location:
+        location = str(config.get("db_path") or "~/.nexus/nexus.db")
+    location = _expand_tilde(location)
+    if not (
+        location == ":memory:"
+        or location.startswith(("file:", "http://", "https://", "libsql://"))
+    ):
+        location = f"file:{location}"
+    token = str(config.get("db_auth_token") or "").strip() or None
+    return location, token
+
+
+def _local_operator_display_name() -> str:
+    operator_path = _nexus_home() / "operator.json"
+    if operator_path.is_file():
+        try:
+            parsed = json.loads(operator_path.read_text())
+            name = parsed.get("name") if isinstance(parsed, dict) else None
+            if isinstance(name, str) and name.strip():
+                return name.strip()
+        except (OSError, json.JSONDecodeError):
+            pass
+    for key in ("USER", "LOGNAME"):
+        value = os.environ.get(key)
+        if value and value.strip():
+            return value.strip()
+    return "operator"
+
+
+def _now_ms() -> int:
+    return int(time.time() * 1000)
+
+
+def _new_command_id(kind: str) -> str:
+    global _COMMAND_SEQUENCE
+    _COMMAND_SEQUENCE += 1
+    sanitized = kind.replace(".", "_")
+    return f"cmd_{sanitized}_{_now_ms()}_{os.getpid()}_{_COMMAND_SEQUENCE}"
+
+
+def _contract_error_kind(code: str, message: str) -> str:
+    lowered = f"{code} {message}".lower()
+    if "conflict" in lowered or "already" in lowered or "taken" in lowered:
+        return "conflict"
+    if "unauthorized" in lowered:
+        return "unauthorized"
+    if "not_found" in lowered or "not found" in lowered:
+        return "not_found"
+    return "upstream"
+
+
+class _CommandIntentClient:
+    def __init__(
+        self,
+        *,
+        location: str,
+        auth_token: str | None,
+        project: str,
+    ):
+        self.location = location
+        self.auth_token = auth_token
+        self.project = project
+        self.caller_name = _local_operator_display_name()
+
+    async def command(self, kind: str, request: dict[str, object | None]) -> dict:
+        command_id = _new_command_id(kind)
+        request_json = json.dumps(request, separators=(",", ":"))
+        await self._insert_pending(command_id, kind, request_json)
+        return await self._poll_result(command_id)
+
+    async def _insert_pending(
+        self, command_id: str, kind: str, request_json: str
+    ) -> None:
+        params: list[object | None] = [
+            command_id,
+            kind,
+            self.project,
+            self.caller_name,
+            _LOCAL_OPERATOR_SESSION_ID,
+            None,
+            _LOCAL_OPERATOR_SESSION_ID,
+            None,
+            "human",
+            "admin",
+            None,
+            request_json,
+            _now_ms(),
+        ]
+        sql = (
+            "INSERT INTO command_intents (command_id, kind, status, project, "
+            "caller_name, caller_session_id, caller_agent_id, "
+            "caller_runtime_id, caller_client_key, caller_kind, caller_tier, "
+            "idempotency_key, request_json, result_json, error_json, attempts, "
+            "created_at, claimed_at, lease_until, completed_at) VALUES "
+            "(?1, ?2, 'pending', ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, "
+            "?12, NULL, NULL, 0, ?13, NULL, NULL, NULL)"
+        )
+        await self._execute(sql, params)
+
+    async def _poll_result(self, command_id: str) -> dict:
+        deadline = time.monotonic() + _LAUNCH_TIMEOUT_S
+        while time.monotonic() < deadline:
+            row = await self._query_one(
+                "SELECT status, result_json, error_json FROM command_intents "
+                "WHERE command_id = ?1",
+                [command_id],
+            )
+            if row is None:
+                raise PluginCommandError(
+                    f"command intent disappeared: {command_id}",
+                    kind="upstream",
+                )
+            status, result_json, error_json = row
+            if status == "done":
+                if not isinstance(result_json, str) or not result_json:
+                    raise PluginCommandError(
+                        f"command intent completed without result: {command_id}",
+                        kind="upstream",
+                    )
+                parsed = json.loads(result_json)
+                return parsed if isinstance(parsed, dict) else {}
+            if status == "error":
+                parsed_error = (
+                    json.loads(error_json)
+                    if isinstance(error_json, str) and error_json
+                    else {}
+                )
+                code = str(parsed_error.get("code") or "upstream")
+                message = str(parsed_error.get("message") or "daemon launch failed")
+                raise PluginCommandError(
+                    message, kind=_contract_error_kind(code, message)
+                )
+            await asyncio.sleep(_COMMAND_POLL_INTERVAL_S)
+        raise PluginCommandError(
+            f"timed out waiting for command intent: {command_id}", kind="upstream"
+        )
+
+    async def _execute(self, sql: str, params: list[object | None]) -> None:
+        if self.location.startswith(("http://", "https://")):
+            await self._hrana_execute(sql, params)
+            return
+        path = self._sqlite_path()
+        with sqlite3.connect(path, timeout=10) as conn:
+            conn.execute(sql, params)
+            conn.commit()
+
+    async def _query_one(
+        self, sql: str, params: list[object | None]
+    ) -> tuple[object | None, object | None, object | None] | None:
+        if self.location.startswith(("http://", "https://")):
+            return await self._hrana_query_one(sql, params)
+        path = self._sqlite_path()
+        with sqlite3.connect(path, timeout=10) as conn:
+            row = conn.execute(sql, params).fetchone()
+        if row is None:
+            return None
+        return (row[0], row[1], row[2])
+
+    def _sqlite_path(self) -> str:
+        if self.location.startswith("file:"):
+            return _expand_tilde(self.location[len("file:"):])
+        if self.location == ":memory:":
+            return self.location
+        if self.location.startswith("libsql://"):
+            raise PluginCommandError(
+                "libsql:// Nexus stores need the nexus daemon's HTTP db_url "
+                "for plugin command ingress",
+                kind="config",
+            )
+        return _expand_tilde(self.location)
+
+    async def _hrana_execute(self, sql: str, params: list[object | None]) -> None:
+        await self._hrana_pipeline(sql, params, want_rows=False)
+
+    async def _hrana_query_one(
+        self, sql: str, params: list[object | None]
+    ) -> tuple[object | None, object | None, object | None] | None:
+        result = await self._hrana_pipeline(sql, params, want_rows=True)
+        rows = result.get("rows") if isinstance(result, dict) else None
+        if not isinstance(rows, list) or not rows:
+            return None
+        row = rows[0]
+        if not isinstance(row, list):
+            return None
+        values = [_hrana_value(item) for item in row[:3]]
+        while len(values) < 3:
+            values.append(None)
+        return (values[0], values[1], values[2])
+
+    async def _hrana_pipeline(
+        self, sql: str, params: list[object | None], *, want_rows: bool
+    ) -> dict:
+        headers: dict[str, str] = {}
+        if self.auth_token:
+            headers["Authorization"] = f"Bearer {self.auth_token}"
+        stmt = {
+            "sql": sql,
+            "args": [_hrana_arg(param) for param in params],
+            "want_rows": want_rows,
+        }
+        async with httpx.AsyncClient(timeout=_LAUNCH_TIMEOUT_S) as client:
+            response = await client.post(
+                self.location.rstrip("/") + "/v2/pipeline",
+                headers=headers,
+                # `close` releases the Hrana stream in the same pipeline. Without
+                # it every call leaves a dangling open stream (non-null baton);
+                # sqld then hands a later request a connection abandoned
+                # mid-implicit-transaction and its cleanup COMMIT fails with
+                # "cannot commit - no transaction is active" (live-gate hit).
+                json={
+                    "requests": [
+                        {"type": "execute", "stmt": stmt},
+                        {"type": "close"},
+                    ]
+                },
+            )
+        if response.status_code >= 400:
+            raise PluginCommandError(
+                f"nexus store {response.status_code} on command ingress: "
+                f"{response.text[:200]}",
+                kind="upstream",
+            )
+        payload = response.json()
+        results = payload.get("results") if isinstance(payload, dict) else None
+        first = results[0] if isinstance(results, list) and results else None
+        if not isinstance(first, dict) or first.get("type") != "ok":
+            raise PluginCommandError(
+                f"nexus store command ingress failed: {payload}",
+                kind="upstream",
+            )
+        item = first.get("response")
+        if not isinstance(item, dict):
+            return {}
+        result = item.get("result")
+        return result if isinstance(result, dict) else {}
+
+
+def _hrana_arg(value: object | None) -> dict[str, object]:
+    if value is None:
+        return {"type": "null"}
+    if isinstance(value, bool):
+        return {"type": "integer", "value": "1" if value else "0"}
+    if isinstance(value, int):
+        return {"type": "integer", "value": str(value)}
+    if isinstance(value, float):
+        return {"type": "float", "value": value}
+    return {"type": "text", "value": str(value)}
+
+
+def _hrana_value(value: object) -> object | None:
+    if isinstance(value, dict):
+        kind = value.get("type")
+        if kind == "null":
+            return None
+        if kind == "integer":
+            raw = value.get("value")
+            return int(raw) if isinstance(raw, str) and raw.isdigit() else raw
+        return value.get("value")
+    return value
+
+
 #: Frontend `ctx.events.on("terminal", ...)` receives payloads emitted here.
 TERMINAL_EVENT = "nexus:terminal"
+
+#: Frontend `ctx.events.on("fleet", ...)` receives EVERY subscribed reserved
+#: `sys.*` developer event verbatim (the generic bus lane — Owner 2026-07-10:
+#: "a proper bus, Lens just consumes"). Consumers route by `kind`; today the
+#: subscription list is `_BUS_TOPICS`, and adding a topic is a one-line append.
+FLEET_EVENT = "nexus:fleet"
+
+#: Frontend `ctx.events.on("pact", ...)` receives `{"session": <name>}` after
+#: every PACT recorder commit — the reactive refetch signal for artifact feeds
+#: (never polling).
+PACT_EVENT = "nexus:pact"
+
+#: Reserved topics the plugin subscribes to. sys.fleet.status carries
+#: agent_lifecycle events (rail presence); append more sys.* topics here.
+_BUS_TOPICS = (FLEET_STATUS_TOPIC,)
+
+
+def _make_pact_recorder(host: BackendHost):
+    """Durable PACT copy of every observed agent session (see pact_recorder).
+
+    Recordings live in the plugin's DECLARED folder space (contract C23:
+    manifest `dataSpaces: ["sessions"]` → kernel-provisioned
+    `host.space("sessions")`) — never in a kernel root. Best-effort: recording
+    rides the observe feed; without the space the feed must still work, just
+    without the durable copy.
+    """
+    try:
+        from lens_nexus.pact_recorder import PactRecorder
+
+        return PactRecorder(sessions_root=host.space("sessions"), engine=host.pact)
+    except Exception:  # noqa: BLE001
+        logger.exception("nexus pact recorder unavailable — observing without it")
+        return None
 
 
 class NexusBackend:
     def __init__(self, host: BackendHost):
         self._host = host
-        self._observers = ObserveRegistry()
+        self._pact_recorder = _make_pact_recorder(host)
+        self._observers = ObserveRegistry(recorder=self._pact_recorder)
         # Live terminal attaches, keyed by generated attachId.
         self._terminals: dict[str, TerminalAttach] = {}
+        # Process-wide reserved-topic subscriber (the generic bus lane);
+        # started on the first members read (gateway known + rail exists).
+        self._fleet: TopicEventReader | None = None
+
+    def _ensure_fleet_reader(self, url: str, app_handle: "AppHandle") -> None:
+        """Start (or restart after a gateway move) the bus-topic reader.
+
+        Best-effort: the push lane is an enhancement over the REST snapshot,
+        never a reason to fail the members read itself.
+        """
+        if self._fleet is not None and self._fleet.base_url == url:
+            return
+        if self._fleet is not None:
+            self._fleet.stop()
+        headers: dict[str, str] = {}
+        bearer = self._bearer()
+        if bearer:
+            headers["Authorization"] = f"Bearer {bearer}"
+        cookie = self._host.storage.get("humanCookie")
+        if cookie:
+            headers["Cookie"] = f"nexus_human={cookie}"
+
+        def emit(event: dict[str, Any]) -> None:
+            app_handle.emit(FLEET_EVENT, event)
+
+        self._fleet = TopicEventReader(url, headers, _BUS_TOPICS, emit)
 
     # -- config ---------------------------------------------------------------
     async def _resolve_gateway(self) -> tuple[str, str]:
@@ -305,6 +690,40 @@ class NexusBackend:
             )
         return response.json()
 
+    def _configured_project(self) -> str:
+        stored = self._host.storage.get("project")
+        if isinstance(stored, str) and stored.strip():
+            return stored.strip()
+        env_project = os.environ.get("NEXUS_PROJECT")
+        if env_project and env_project.strip():
+            return env_project.strip()
+        return "default"
+
+    @staticmethod
+    def _identity_policy_for_name(name: str | None) -> str:
+        if not name:
+            return "implicit"
+        if name.startswith("a_"):
+            return "explicitAgentId"
+        return "explicitName"
+
+    def _command_intent_client(self, project: str) -> _CommandIntentClient:
+        location, auth_token = _nexus_store_config()
+        return _CommandIntentClient(
+            location=location,
+            auth_token=auth_token,
+            project=project,
+        )
+
+    async def _launch_via_cli_parity_ingress(
+        self, spawn_request: dict[str, object | None]
+    ) -> dict:
+        project = spawn_request.get("project")
+        if not isinstance(project, str) or not project:
+            raise PluginCommandError("agent launch requires a project", kind="config")
+        client = self._command_intent_client(project)
+        return await client.command(_HARNESS_LAUNCH_KIND, spawn_request)
+
     # -- commands (wire = nexus.<fn name>, derived by the host) ---------------
     async def status(
         self, body: NexusEmptyArgs, app_handle: "AppHandle"
@@ -392,14 +811,55 @@ class NexusBackend:
         self, body: NexusEmptyArgs, app_handle: "AppHandle"
     ) -> NexusMembersResult:
         payload = await self._get("/api/v1/members")
+        # The rail is live from here on: presence updates arrive as
+        # `nexus:fleet` events (sys.fleet.status), not by re-polling this read.
+        try:
+            url, _source = await self._resolve_gateway()
+            _assert_loopback(url)
+            self._ensure_fleet_reader(url, app_handle)
+        except Exception:  # noqa: BLE001 — push lane is best-effort
+            logger.exception("fleet status reader start failed")
         rows = payload.get("members", payload) if isinstance(payload, dict) else payload
         members = [NexusMember.model_validate(row) for row in rows]
         for member in members:
-            if member.agent_id is None:
-                member.agent_id = f"a_{member.session_id}"
+            # NEVER fabricate an agent id from the session id: a durable a_*
+            # id keeps the FIRST session's suffix, so a_<currentSession> is
+            # wrong for any re-registered agent — the daemon hard-rejects
+            # prompts carrying it ("agent id does not exist"; bit Owner live
+            # 2026-07-10, "hello pylon"). The gateway now returns the real
+            # sessions.agent_id; when it's absent, leave it absent.
+            # Nameless (staged) agents arrive as name:"" — surface the REAL
+            # a_* handle as the name so rows render and clicks resolve
+            # (gateway prompt + daemon AgentRef both address a_*).
+            if not member.name and member.agent_id:
+                member.name = member.agent_id
             if member.agent is None:
                 member.agent = "human" if member.kind == "human" else "other"
+        self._bind_recorder_emitter(app_handle)
+        # Off the hot path: the roster answer must not wait on N reader spins.
+        asyncio.get_running_loop().create_task(self._autoattach_observers(members))
         return NexusMembersResult(members=members)
+
+    async def _autoattach_observers(self, members: list[NexusMember]) -> None:
+        """Every wired agent gets its observe reader — recorder included — the
+        moment the roster is read; recording must not depend on someone
+        clicking into a session (Owner 2026-07-11). This is the single attach
+        point on purpose: roster-shape changes (spawned/removed lifecycle
+        events) re-trigger the members read, and offline agents attach too
+        (their sockets idle/backoff until the agent speaks). Best-effort per
+        agent; requires the human cookie the observe socket needs anyway."""
+        if self._pact_recorder is None:
+            return
+        if not self._host.storage.get("humanCookie"):
+            logger.info("recorder auto-attach skipped: no human identity yet")
+            return
+        for member in members:
+            if member.kind != "agent" or not member.name:
+                continue
+            try:
+                await self._session_reader(member.name)
+            except Exception:  # noqa: BLE001 — one agent must not block the roster
+                logger.exception("recorder auto-attach failed for %s", member.name)
 
     async def agent_show(
         self, body: NexusAgentArgs, app_handle: "AppHandle"
@@ -416,6 +876,69 @@ class NexusBackend:
         return NexusRuntimesResult(
             runtimes=[NexusRuntime.model_validate(row) for row in rows]
         )
+
+    async def agent_launch(
+        self, body: NexusAgentLaunchArgs, app_handle: "AppHandle"
+    ) -> NexusAgentLaunchResult:
+        # Nexus has NO first-class projects (Owner 2026-07-10): the daemon's
+        # `project` is its namespace, always the configured one. The USER'S
+        # Project input rides agent METADATA instead (metadata.set below).
+        project = self._configured_project()
+        spawn_request: dict[str, object | None] = {
+            "kind": body.kind,
+            "name": body.name,
+            "identityPolicy": self._identity_policy_for_name(body.name),
+            "cwd": body.cwd,
+            "project": project,
+            "role": body.role,
+            "initialPrompt": body.initial_prompt,
+            "resume": None,
+            "harnessArgs": [],
+            "headless": body.headless,
+            # Always the raw pty arm — NO per-harness backend shims. Headed
+            # hermes currently errors here ("requires the tmux gateway
+            # bridge"): that is a DAEMON bug (hermes was supposed to be
+            # decoupled from tmux — Owner 2026-07-10, report filed); Lens
+            # surfaces it loudly rather than papering over it.
+            "backend": "pty",
+        }
+        payload = await self._launch_via_cli_parity_ingress(spawn_request)
+        session_id = payload.get("sessionId")
+        if not session_id:
+            raise PluginCommandError(
+                "daemon launch response missing sessionId", kind="upstream"
+            )
+        # SpawnResponse carries only sessionId. A nameless launch is a staged
+        # a_<session> identity (daemon "stage unnamed launches"); return that
+        # addressable handle — the gateway prompt route and daemon AgentRef
+        # both resolve a_* — never the bare session id.
+        name = payload.get("name") or body.name or f"a_{session_id}"
+        lens_tags = {
+            key: value
+            for key, value in (("project", body.project), ("role", body.role))
+            if value
+        }
+        if lens_tags:
+            # Lens project AND role are METADATA (Owner 2026-07-10: nexus has
+            # no first-class projects; roles are also metadata). Daemon
+            # `metadata.set` arm: opaque JSON, authenticated but ungated.
+            # Best-effort: a failed tag must not orphan a successful launch —
+            # but it fails LOUD in the log, never silently.
+            try:
+                client = self._command_intent_client(project)
+                await client.command(
+                    _METADATA_SET_KIND,
+                    {
+                        "entity": "agent",
+                        "id": name,
+                        "metadata": {"lens": lens_tags},
+                    },
+                )
+            except Exception:  # noqa: BLE001
+                logger.exception(
+                    "lens metadata tag failed for %s (launch OK)", name
+                )
+        return NexusAgentLaunchResult(name=name, sessionId=session_id)
 
     async def runtimes(
         self, body: NexusEmptyArgs, app_handle: "AppHandle"
@@ -682,6 +1205,35 @@ class NexusBackend:
         )
         return NexusOkResult()
 
+    async def session_artifacts(
+        self, body: NexusSessionArtifactsArgs, app_handle: "AppHandle"
+    ) -> dict:
+        """Artifact groups from THIS plugin's recorded copy of an agent
+        session — C23 space for the files, the provided pact engine for the
+        reader (manifest `uses`); no kernel roots, no kernel imports.
+        wire: nexus.session_artifacts"""
+        from lens_nexus.artifacts import session_artifact_groups
+
+        return session_artifact_groups(
+            self._host.pact,
+            self._host.space("sessions"),
+            body.name,
+            query=body.query,
+            limit=body.limit,
+        )
+
+    def _bind_recorder_emitter(self, app_handle: "AppHandle") -> None:
+        """Point the PACT recorder's post-commit notify at the frontend event
+        channel. Idempotent-by-replacement: every call rebinds to the latest
+        AppHandle (recorder emits are worker-thread, same as fleet/terminal)."""
+        if self._pact_recorder is None:
+            return
+
+        def notify(session: str) -> None:
+            app_handle.emit(PACT_EVENT, {"session": session})
+
+        self._pact_recorder.set_on_commit(notify)
+
     async def _session_reader(self, name: str):
         """The authed observe reader for a session — the shared socket every
         inbound frame (input, command, commands.list) rides. Requires the
@@ -842,6 +1394,7 @@ class NexusBackend:
     ) -> NexusObserveTailResult:
         """Tail the AG-UI observe buffer for a session/thread; starts the
         stream reader on first call.  wire: nexus.observe_tail"""
+        self._bind_recorder_emitter(app_handle)
         url, _source = await self._resolve_gateway()
         _assert_loopback(url)
         headers = {}
@@ -962,10 +1515,12 @@ def register(host: BackendHost) -> None:
     host.command(backend.commands)
     host.command(backend.command)
     host.command(backend.compact)
+    host.command(backend.agent_launch)
     host.command(backend.kill_agent)
     host.command(backend.evict_agent)
     host.command(backend.delete_agent)
     host.command(backend.observe_tail)
+    host.command(backend.session_artifacts)
     host.command(backend.read_message)
     host.command(backend.dm_history)
     host.command(backend.dm)

@@ -29,6 +29,7 @@ import type { PaneContextBinding } from "@/ui/workbench/protocol/paneContextBind
 import type { TerminalPaneBinding } from "@/ui/workbench/protocol/terminalBinding";
 import {
   registerTerminalProvider,
+  setTerminalProviderActivationHint,
   type TerminalProvider,
 } from "@/ui/terminal/provider/terminalProviderRegistry";
 import {
@@ -976,6 +977,22 @@ export function registerManifestPlugins(options?: {
     ],
   };
   installDevProofSeam();
+  // Restored terminal panes mount before their lazily-activated plugin
+  // registers its provider — and a bare terminal pane never activates a
+  // plugin. Hand the terminal registry a hint mapping provider ids
+  // (`lens.plugins.<namespace>.<name>`) back to the owning plugin so a
+  // pending connect can trigger activation.
+  setTerminalProviderActivationHint((providerId) => {
+    const prefix = "lens.plugins.";
+    if (!providerId.startsWith(prefix)) return;
+    const namespace = providerId.slice(prefix.length).split(".")[0];
+    for (const { manifest, entries: pluginEntries } of registeredManifests.values()) {
+      if (pluginNamespace(manifest.id) === namespace) {
+        void ensureActivated(manifest, pluginEntries);
+        return;
+      }
+    }
+  });
   return result;
 }
 

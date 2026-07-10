@@ -19,7 +19,7 @@ export function AgentsGrid({ ui }: { ui: NexusUi }) {
       {members.map((member) => {
         const runtime = runtimesByName.get(member.name);
         return (
-          <div className="nx-agent-card" key={member.agentId}>
+          <div className="nx-agent-card" key={member.agentId ?? member.sessionId}>
             <div className="nx-agent-head">
               <span className="nx-agent-av">
                 <Identicon name={avatarForMember(member, snapshot.avatars).seed} />

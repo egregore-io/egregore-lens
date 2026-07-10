@@ -261,6 +261,8 @@ export interface RawPluginManifest {
     env?: Record<string, string>;
   }>;
   activation?: string[];
+  dataSpaces?: Array<{ slug: string; content?: string }>;
+  uses?: string[];
 }
 
 export interface PluginManifest {
@@ -275,6 +277,8 @@ export interface PluginManifest {
   readonly backend?: PluginBackendDeclaration;
   readonly sidecars?: readonly PluginSidecarDeclaration[];
   readonly activation?: readonly ActivationEvent[];
+  readonly dataSpaces?: ReadonlyArray<{ readonly slug: string; readonly content?: string }>;
+  readonly uses?: readonly string[];
 }
 
 export type PluginGateViolation = {
@@ -972,6 +976,11 @@ class SidecarDecl(_Model):
     env: dict[str, str] = Field(default_factory=dict)
 
 
+class DataSpaceDecl(_Model):
+    slug: str
+    content: str = "opaque"
+
+
 class PluginManifest(_Model):
     id: str
     name: str
@@ -984,6 +993,8 @@ class PluginManifest(_Model):
     backend: BackendDecl | None = None
     sidecars: list[SidecarDecl] = Field(default_factory=list)
     activation: list[str] = Field(default_factory=list)
+    data_spaces: list["DataSpaceDecl"] = Field(default_factory=list, alias="dataSpaces")
+    uses: list[str] = Field(default_factory=list)
 
     @property
     def namespace(self) -> str:

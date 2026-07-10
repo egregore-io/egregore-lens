@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
-// SessionLaneList: rail lane rows drive the auxiliary surface. Covers the
-// click contract (open with laneId params / focus existing) and lane-fact
-// rendering from the agentLanes store.
+// SessionLaneList: rail lane rows drive the agent chat surface. Covers the
+// click contract (open with sessionId + agentId params / focus existing) and
+// lane-fact rendering from the agentLanes store.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { SessionLaneList } from "./sessionTree";
@@ -64,7 +64,7 @@ describe("SessionLaneList", () => {
     expect(rows[1]?.textContent).toContain("running");
   });
 
-  it("opens the auxiliary surface bound to the laneId", () => {
+  it("opens the agent surface bound to the session and agent id", () => {
     seedLanes();
     render(<SessionLaneList sessionId="s1" onOpenSession={() => {}} />);
     fireEvent.click(screen.getByText("pager"));
@@ -72,7 +72,7 @@ describe("SessionLaneList", () => {
       expect.objectContaining({
         kind: "auxiliary",
         sessionId: "s1",
-        params: { laneId: "pager" },
+        params: { sessionId: "s1", agentId: "pager" },
       }),
     );
   });
@@ -80,7 +80,12 @@ describe("SessionLaneList", () => {
   it("focuses an already-open lane surface instead of duplicating it", () => {
     seedLanes();
     layoutPort.state.surfaces = {
-      "surface-1": { id: "surface-1", kind: "auxiliary", params: { laneId: "pager" } },
+      "surface-1": {
+        id: "surface-1",
+        kind: "auxiliary",
+        sessionId: "s1",
+        params: { sessionId: "s1", agentId: "pager" },
+      },
     };
     render(<SessionLaneList sessionId="s1" onOpenSession={() => {}} />);
     fireEvent.click(screen.getByText("pager"));

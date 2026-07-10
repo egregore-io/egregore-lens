@@ -81,6 +81,15 @@ async def main() -> None:
     from lens.runtime.app import construct_services
     from lens.runtime.command import _REGISTRY
 
+    # Dev forensics: `kill -USR1 <sidecar pid>` dumps every thread's stack to
+    # stderr (→ the Electron log). ptrace is scoped on this box, so py-spy
+    # can't attach — this is the only way to see where a wedged/pinned
+    # sidecar is spending its time (bit us 2026-07-10: event loop starved,
+    # every invoke hung, zero visibility).
+    import faulthandler
+    import signal
+    faulthandler.register(signal.SIGUSR1, all_threads=True)
+
     construct_services()  # populate the command registry
     logger.info("[electron-bridge] ready — %d commands registered", len(_REGISTRY))
     await read_stdin(ElectronAppHandle())

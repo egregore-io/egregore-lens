@@ -56,7 +56,6 @@ export function createTauriPythonRuntime(): LensRuntimeContract {
       injectMessage: ipc.injectMessage,
       getMessages: ipc.getMessages,
       getContext: ipc.getContext,
-      getAuxiliaryBranchTranscript: ipc.getAuxiliaryBranchTranscript,
       getContextExplorerSnapshot: ipc.getContextExplorerSnapshot,
     },
     sessions: {
@@ -151,6 +150,7 @@ export function createTauriPythonRuntime(): LensRuntimeContract {
       getState: ipc.getScaffoldState,
       listStates: ipc.listScaffoldStates,
       listSessionTools: ipc.listSessionTools,
+      listSessionArtifacts: ipc.listSessionArtifacts,
       getSchemas: domain.getScaffoldSchemas,
       getConfigs: domain.getScaffoldConfigs,
       updateConfigs: domain.updateScaffoldConfigs,
@@ -197,7 +197,6 @@ export function createTauriPythonRuntime(): LensRuntimeContract {
       onToolEvent: ipc.onToolEvent,
       onOverseerEvent: ipc.onOverseerEvent,
       onSessionUiRowUpsert: ipc.onSessionUiRowUpsert,
-      onSessionEvent: ipc.onSessionEvent,
       onDisplayShapeUpdated: ipc.onDisplayShapeUpdated,
       onSnapshot: ipc.onSnapshot,
       onTurnComplete: ipc.onTurnComplete,

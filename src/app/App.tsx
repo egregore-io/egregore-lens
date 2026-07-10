@@ -5,7 +5,6 @@ import "@/ui/features/chat/dock/builtins";
 import "@/ui/extensions/bundled";
 import { WorkbenchShell } from "@/ui/workbench/chrome";
 import { NativePaneWindow } from "@/ui/workbench/chrome/NativePaneWindow";
-import { AuxLaneSmokeHarness } from "@/ui/workbench/AuxLaneSmokeHarness";
 import { TilingSmokeHarness } from "@/ui/workbench/TilingSmokeHarness";
 import { ChatSimHarness } from "@/app/ChatSimHarness";
 import { WireApp } from "@/testing/wire/WireApp";
@@ -40,10 +39,6 @@ export default function App() {
         <TilingSmokeHarness />
       </LensRuntimeProvider>
     );
-  }
-
-  if (search?.get("aux-lane-smoke") === "1") {
-    return <AuxLaneSmokeHarness />;
   }
 
   // Backend-free chat simulator: replays a PACT fixture into LensChatHistory.

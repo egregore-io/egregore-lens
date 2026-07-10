@@ -49,10 +49,62 @@ def test_stream_uses_read_handle_instead_of_native_ext_for_current_surface(
     assert stream_calls == [
         {
             "mode": "current_surface",
+            "branch_id": None,
             "anchor_row_id": "row-0",
             "anchor_seq": 0,
             "direction": "after",
             "limit": 42,
+        }
+    ]
+
+
+def test_stream_scopes_read_handle_to_agent_branch(tmp_path, monkeypatch):
+    session_id = "sess-current"
+    _make_session_pact(tmp_path, session_id)
+    stream_calls: list[dict] = []
+    project_calls: list[dict] = []
+
+    class Handle:
+        def stream(self, **kwargs):
+            stream_calls.append(kwargs)
+            return {
+                "schema": "pact.stream.v1",
+                "mode": "current_surface",
+                "source": "held_tree",
+                "branch_id": kwargs.get("branch_id"),
+                "rows": [{"row_id": "row-1", "seq": 0}],
+                "head": {"pact_path": str(tmp_path / session_id / "pact" / "session.pact")},
+                "position": {"total_rows": 1},
+            }
+
+        def project(self, **kwargs):
+            project_calls.append(kwargs)
+            return {
+                "schema": "pact.projection.v1",
+                "branch_id": kwargs.get("branch_id"),
+                "branch": {"tree": {"componentType": "root", "children": []}},
+            }
+
+    monkeypatch.setattr(pp, "_open_pact_read_handle", lambda _path: Handle())
+
+    stream = pp.pact_stream_from_artifacts(
+        session_id,
+        sessions_root=tmp_path,
+        mode="current_surface",
+        agent_id="sub-1234",
+        direction="before",
+        limit=80,
+    )
+
+    assert stream["branch_id"] == "sub-1234"
+    assert stream_calls == [
+        {
+            "mode": "current_surface",
+            "branch_id": "sub-1234",
+            "anchor_row_id": None,
+            "anchor_seq": None,
+            "direction": "before",
+            "limit": 80,
         }
     ]
 
@@ -68,8 +120,9 @@ def test_activity_surface_stream_returns_lens_ui_rows_not_engine_rows(
     session_id = "sess-activity"
     _make_session_pact(tmp_path, session_id)
 
-    def fake_projection(sid, *, sessions_root, row_source="pact"):
+    def fake_projection(sid, *, sessions_root, agent_id=None, row_source="pact"):
         assert sid == session_id
+        assert agent_id is None
         return {
             "session_id": sid,
             "cycle": 3,

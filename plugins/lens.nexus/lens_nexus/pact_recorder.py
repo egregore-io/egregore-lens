@@ -1,0 +1,218 @@
+"""Durable PACT copy of nexus agent sessions — our own record, in our substrate.
+
+One `.pact` per observed session at `<sessions_root>/<session>/pact/session.pact`,
+written through the same pactree engine egregore uses, in the exact node
+vocabulary the Lens projection reads back (`tool_calls_from_pact`,
+`lens_ui_projection_from_artifacts`). Commits happen ONCE per finalized
+message/tool call — never per streaming delta (Earl, 2026-07-11).
+
+Nexus agents never manipulate their context (no rewind/branch/selectors), so
+every session is a strictly linear append: `add_message` → `seal_staged` →
+`save`. A sidecar (`nexus_recorder.json`) carries the replay cursor (the
+gateway `streamEventId` consumed at settle time → ObserveReader reconnects
+with `afterId`) plus a bounded seen-row tail so at-least-once redelivery
+around a restart cannot double-commit.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import queue
+import threading
+from pathlib import Path
+from typing import Any
+
+logger = logging.getLogger(__name__)
+
+_SEEN_TAIL = 500
+_SIDECAR_NAME = "nexus_recorder.json"
+
+
+def _load_components():
+    from pactree.components import TextContent, ToolCall, ToolResult
+
+    return TextContent, ToolCall, ToolResult
+
+
+class _SessionState:
+    def __init__(self, session_dir: Path) -> None:
+        self.pact_path = session_dir / "pact" / "session.pact"
+        self.sidecar_path = session_dir / _SIDECAR_NAME
+        self.tree: Any = None
+        self.cursor: str | None = None
+        self.seen: list[str] = []
+        self.dirty = False
+        if self.sidecar_path.is_file():
+            try:
+                sidecar = json.loads(self.sidecar_path.read_text())
+                cursor = sidecar.get("cursor")
+                self.cursor = str(cursor) if cursor is not None else None
+                seen = sidecar.get("seen")
+                if isinstance(seen, list):
+                    self.seen = [str(item) for item in seen]
+            except (json.JSONDecodeError, OSError):
+                logger.exception("unreadable recorder sidecar: %s", self.sidecar_path)
+
+    def ensure_tree(self) -> Any:
+        if self.tree is None:
+            from pactree.context.base import ContextTree
+
+            if self.pact_path.is_file():
+                self.tree = ContextTree.from_file(self.pact_path)
+            else:
+                self.pact_path.parent.mkdir(parents=True, exist_ok=True)
+                self.tree = ContextTree.builder().build()
+        return self.tree
+
+    def save(self) -> None:
+        if not self.dirty:
+            return
+        self.tree.save(self.pact_path)
+        payload = json.dumps({"cursor": self.cursor, "seen": self.seen[-_SEEN_TAIL:]})
+        tmp = self.sidecar_path.with_suffix(".json.tmp")
+        tmp.write_text(payload)
+        tmp.replace(self.sidecar_path)
+        self.dirty = False
+
+
+class PactRecorder:
+    """Thread-safe recorder: `record()` enqueues, one worker owns all trees."""
+
+    def __init__(self, sessions_root: Path) -> None:
+        self._sessions_root = Path(sessions_root)
+        self._states: dict[str, _SessionState] = {}
+        self._states_lock = threading.Lock()
+        self._queue: queue.Queue[tuple[str, dict[str, Any], str | None] | None] = queue.Queue()
+        self._worker = threading.Thread(
+            target=self._run, daemon=True, name="nexus-pact-recorder"
+        )
+        self._worker.start()
+
+    # -- public API ------------------------------------------------------------
+    def record(self, session: str, row: dict[str, Any], *, cursor: str | None = None) -> None:
+        """Enqueue one FINALIZED row (text message or settled tool call)."""
+        if not session or not isinstance(row, dict):
+            return
+        self._queue.put((session, dict(row), cursor))
+
+    def cursor(self, session: str) -> str | None:
+        """Last recorded streamEventId for `session` — feed to ws `afterId`."""
+        return self._state(session).cursor
+
+    def flush(self, timeout: float = 10.0) -> None:
+        """Block until every row enqueued so far is committed and saved."""
+        deadline = threading.Event()
+        self._queue.put(("", {"__flush__": deadline}, None))
+        deadline.wait(timeout)
+
+    def stop(self) -> None:
+        self._queue.put(None)
+        self._worker.join(timeout=10.0)
+
+    # -- worker ----------------------------------------------------------------
+    def _state(self, session: str) -> _SessionState:
+        with self._states_lock:
+            state = self._states.get(session)
+            if state is None:
+                state = _SessionState(self._sessions_root / session)
+                self._states[session] = state
+            return state
+
+    def _run(self) -> None:
+        while True:
+            item = self._queue.get()
+            if item is None:
+                return
+            batch = [item]
+            # Drain whatever queued behind (replay catch-up bursts): each row
+            # still commits individually, but the save amortizes per drain.
+            while True:
+                try:
+                    extra = self._queue.get_nowait()
+                except queue.Empty:
+                    break
+                if extra is None:
+                    self._commit_batch(batch)
+                    return
+                batch.append(extra)
+            self._commit_batch(batch)
+
+    def _commit_batch(self, batch: list[tuple[str, dict[str, Any], str | None]]) -> None:
+        touched: dict[str, _SessionState] = {}
+        flush_markers: list[threading.Event] = []
+        for session, row, cursor in batch:
+            marker = row.get("__flush__")
+            if isinstance(marker, threading.Event):
+                flush_markers.append(marker)
+                continue
+            try:
+                state = self._state(session)
+                self._commit_row(state, row, cursor)
+                touched[session] = state
+            except Exception:  # noqa: BLE001 — one bad row must not kill the recorder
+                logger.exception("pact record failed for session %s: %r", session, row)
+        for session, state in touched.items():
+            try:
+                state.save()
+            except Exception:  # noqa: BLE001
+                logger.exception("pact save failed for session %s", session)
+        for marker in flush_markers:
+            marker.set()
+
+    def _commit_row(self, state: _SessionState, row: dict[str, Any], cursor: str | None) -> None:
+        row_id = str(row.get("id") or "")
+        if row_id and row_id in state.seen:
+            return
+
+        tree = state.ensure_tree()
+        TextContent, ToolCall, ToolResult = _load_components()
+
+        tool = row.get("tool")
+        if isinstance(tool, dict):
+            tool_id = str(tool.get("id") or row_id or "")
+            name = str(tool.get("name") or "tool")
+            params = _parse_args(tool.get("args"))
+            components: list[Any] = [
+                ToolCall(tool_call_id=tool_id, tool_name=name, parameters=params)
+            ]
+            result = tool.get("result")
+            status = str(tool.get("status") or "")
+            if isinstance(result, str) or status in ("done", "error"):
+                components.append(
+                    ToolResult(
+                        tool_call_id=tool_id,
+                        tool_name=name,
+                        content=result if isinstance(result, str) else "",
+                        success=status != "error",
+                    )
+                )
+            tree.add_message("assistant", components)
+        else:
+            text = row.get("text")
+            if not isinstance(text, str) or not text:
+                return
+            role = "user" if row.get("role") == "operator" else "assistant"
+            tree.add_message(role, TextContent(text))
+
+        tree.seal_staged()
+        if row_id:
+            state.seen.append(row_id)
+            del state.seen[:-_SEEN_TAIL]
+        if cursor:
+            state.cursor = str(cursor)
+        state.dirty = True
+
+
+def _parse_args(raw: Any) -> dict[str, Any]:
+    if isinstance(raw, dict):
+        return raw
+    if isinstance(raw, str) and raw.strip():
+        try:
+            parsed = json.loads(raw)
+        except json.JSONDecodeError:
+            return {"args": raw}
+        if isinstance(parsed, dict):
+            return parsed
+        return {"args": raw}
+    return {}

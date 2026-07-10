@@ -1,0 +1,164 @@
+"""pact_recorder: finalized ObserveReader rows → per-session .pact commits.
+
+The contract under test is the REAL read path: whatever the recorder writes
+must project back out through lens_ui_projection_from_artifacts and surface
+as artifacts via artifact_groups_from_tool_rows — no bespoke reader anywhere.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from lens_nexus.pact_recorder import PactRecorder
+
+
+def _text_row(mid: str, text: str, *, role: str = "agent", when: int = 1_700_000_000_000):
+    return {
+        "id": mid,
+        "messageId": mid,
+        "role": role,
+        "when": when,
+        "text": text,
+    }
+
+
+def _tool_row(tool_id: str, name: str, args: dict, *, result: str = "ok", status: str = "done"):
+    return {
+        "id": f"tool:{tool_id}",
+        "role": "tool",
+        "when": 1_700_000_000_500,
+        "text": "",
+        "tool": {
+            "id": tool_id,
+            "name": name,
+            "status": status,
+            "args": json.dumps(args),
+            "result": result,
+        },
+    }
+
+
+@pytest.fixture()
+def recorder(tmp_path: Path):
+    rec = PactRecorder(sessions_root=tmp_path)
+    yield rec
+    rec.stop()
+
+
+def _projection(sessions_root: Path, sid: str) -> dict:
+    from lens.context_artifact_reader.pact_projection import (
+        lens_ui_projection_from_artifacts,
+    )
+
+    return lens_ui_projection_from_artifacts(sid, sessions_root=sessions_root)
+
+
+def test_text_row_commits_one_message(recorder: PactRecorder, tmp_path: Path) -> None:
+    recorder.record("s_a", _text_row("m1", "hello from the agent"), cursor="41")
+    recorder.flush()
+
+    pact = tmp_path / "s_a" / "pact" / "session.pact"
+    assert pact.is_file()
+    proj = _projection(tmp_path, "s_a")
+    texts = [str(row) for row in proj.get("chat_rows") or []]
+    assert any("hello from the agent" in t for t in texts)
+
+
+def test_tool_row_projects_as_tool_call_with_params(
+    recorder: PactRecorder, tmp_path: Path
+) -> None:
+    recorder.record(
+        "s_a",
+        _tool_row("call_1", "file_manager_write", {"file_path": "/tmp/x.md", "content": "hi"}),
+        cursor="42",
+    )
+    recorder.flush()
+
+    rows = _projection(tmp_path, "s_a").get("tool_rows") or []
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["name"] == "file_manager_write"
+    assert row["params"]["file_path"] == "/tmp/x.md"
+    assert row["status"] == "done"
+
+
+def test_write_tool_row_surfaces_as_artifact(recorder: PactRecorder, tmp_path: Path) -> None:
+    """THE acceptance contract: a recorded Write lands in the brief's artifact feed."""
+    from lens.context_artifact_reader.artifacts import artifact_groups_from_tool_rows
+
+    recorder.record("s_a", _text_row("m1", "writing your file"), cursor="1")
+    recorder.record(
+        "s_a",
+        _tool_row("call_9", "Write", {"file_path": "/tmp/proof.md", "content": "x"}),
+        cursor="2",
+    )
+    recorder.flush()
+
+    rows = _projection(tmp_path, "s_a").get("tool_rows") or []
+    groups = artifact_groups_from_tool_rows(rows)
+    names = [a.name for g in groups for a in g.artifacts]
+    assert names == ["proof.md"]
+
+
+def test_unparseable_args_stay_honest(recorder: PactRecorder, tmp_path: Path) -> None:
+    row = _tool_row("call_2", "shell", {})
+    row["tool"]["args"] = "not json {"
+    recorder.record("s_a", row, cursor="3")
+    recorder.flush()
+
+    rows = _projection(tmp_path, "s_a").get("tool_rows") or []
+    assert rows[0]["params"] == {"args": "not json {"}
+
+
+def test_duplicate_rows_commit_once(recorder: PactRecorder, tmp_path: Path) -> None:
+    row = _text_row("m1", "only once")
+    recorder.record("s_a", row, cursor="4")
+    recorder.record("s_a", dict(row), cursor="4")
+    recorder.flush()
+
+    texts = [str(r) for r in _projection(tmp_path, "s_a").get("chat_rows") or []]
+    assert sum("only once" in t for t in texts) == 1
+
+
+def test_cursor_survives_restart(tmp_path: Path) -> None:
+    rec = PactRecorder(sessions_root=tmp_path)
+    rec.record("s_a", _text_row("m1", "hi"), cursor="77")
+    rec.flush()
+    rec.stop()
+
+    rec2 = PactRecorder(sessions_root=tmp_path)
+    try:
+        assert rec2.cursor("s_a") == "77"
+        assert rec2.cursor("s_unknown") is None
+    finally:
+        rec2.stop()
+
+
+def test_dedupe_survives_restart(tmp_path: Path) -> None:
+    rec = PactRecorder(sessions_root=tmp_path)
+    rec.record("s_a", _text_row("m1", "hi"), cursor="77")
+    rec.flush()
+    rec.stop()
+
+    rec2 = PactRecorder(sessions_root=tmp_path)
+    try:
+        rec2.record("s_a", _text_row("m1", "hi"), cursor="77")
+        rec2.flush()
+        texts = [str(r) for r in _projection(tmp_path, "s_a").get("chat_rows") or []]
+        assert sum("hi" in t for t in texts) == 1
+    finally:
+        rec2.stop()
+
+
+def test_multiple_sessions_isolated(recorder: PactRecorder, tmp_path: Path) -> None:
+    recorder.record("s_a", _text_row("m1", "session a"), cursor="1")
+    recorder.record("s_b", _text_row("m1", "session b"), cursor="1")
+    recorder.flush()
+
+    assert (tmp_path / "s_a" / "pact" / "session.pact").is_file()
+    assert (tmp_path / "s_b" / "pact" / "session.pact").is_file()
+    texts_a = str(_projection(tmp_path, "s_a").get("chat_rows"))
+    assert "session a" in texts_a and "session b" not in texts_a

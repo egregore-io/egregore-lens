@@ -8,6 +8,10 @@ as artifacts via artifact_groups_from_tool_rows — no bespoke reader anywhere.
 from __future__ import annotations
 
 import json
+import multiprocessing
+import os
+import signal
+import time
 from pathlib import Path
 
 import pytest
@@ -55,6 +59,24 @@ def _projection(sessions_root: Path, sid: str) -> dict:
     )
 
     return lens_ui_projection_from_artifacts(sid, sessions_root=sessions_root)
+
+
+def _abrupt_owner(sessions_root: str, ready) -> None:
+    rec = PactRecorder(sessions_root=Path(sessions_root))
+    rec.record("s_a", _text_row("m1", "before parent death"), cursor="1")
+    rec.flush()
+    ready.put(rec._worker.pid)
+    ready.close()
+    ready.join_thread()
+    os._exit(0)
+
+
+def _pid_exists(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
 
 
 def test_text_row_commits_one_message(recorder: PactRecorder, tmp_path: Path) -> None:
@@ -263,6 +285,47 @@ def test_existing_loser_takes_over_and_dedupes_buffered_rows(tmp_path: Path) -> 
         if first._worker.is_alive():
             first.stop()
         second.stop()
+
+
+def test_worker_exits_and_lock_recovers_after_abrupt_parent_death(
+    tmp_path: Path,
+) -> None:
+    ctx = multiprocessing.get_context("spawn")
+    ready = ctx.Queue()
+    owner = ctx.Process(target=_abrupt_owner, args=(str(tmp_path), ready))
+    worker_pid: int | None = None
+    replacement: PactRecorder | None = None
+    try:
+        owner.start()
+        worker_pid = ready.get(timeout=15.0)
+        owner.join(timeout=10.0)
+        assert owner.exitcode == 0
+
+        replacement = PactRecorder(sessions_root=tmp_path)
+        deadline = time.monotonic() + 6.0
+        texts = ""
+        while time.monotonic() < deadline:
+            replacement.record(
+                "s_a", _text_row("m2", "after parent death"), cursor="2"
+            )
+            replacement.flush(timeout=2.0)
+            texts = str(_projection(tmp_path, "s_a").get("chat_rows"))
+            if "after parent death" in texts:
+                break
+            time.sleep(0.2)
+        assert "after parent death" in texts
+        assert replacement.cursor("s_a") == "2"
+        assert not _pid_exists(worker_pid)
+    finally:
+        if replacement is not None:
+            replacement.stop()
+        if owner.is_alive():
+            owner.terminate()
+            owner.join(timeout=2.0)
+        if worker_pid is not None and _pid_exists(worker_pid):
+            os.kill(worker_pid, signal.SIGTERM)
+        ready.close()
+        ready.join_thread()
 
 
 def test_drain_backlog_discards_staged_work_from_failed_row(

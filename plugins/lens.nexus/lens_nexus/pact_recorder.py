@@ -33,6 +33,7 @@ import json
 import logging
 import multiprocessing
 import os
+import queue
 import threading
 import uuid
 from collections import deque
@@ -44,6 +45,7 @@ logger = logging.getLogger(__name__)
 _SEEN_TAIL = 500
 _HANDOFF_BACKLOG = _SEEN_TAIL
 _SIDECAR_NAME = "nexus_recorder.json"
+_PARENT_POLL_S = 1.0
 
 
 def _default_engine():
@@ -188,7 +190,18 @@ class _SessionState:
 # -- child process -------------------------------------------------------------
 
 
-def _worker_main(sessions_root: str, rows: Any, events: Any) -> None:
+def _parent_is_alive(parent_pid: int) -> bool:
+    """Check the original multiprocessing parent, not its recycled PID."""
+    parent = multiprocessing.parent_process()
+    if parent is None or parent.pid != parent_pid:
+        return False
+    try:
+        return parent.is_alive()
+    except (OSError, ValueError):
+        return False
+
+
+def _worker_main(sessions_root: str, rows: Any, events: Any, parent_pid: int) -> None:
     """Child entry: owns every tree, drains `rows`, reports on `events`.
 
     Runs niced — it is an archivist, never latency-critical.
@@ -247,25 +260,43 @@ def _worker_main(sessions_root: str, rows: Any, events: Any) -> None:
         for token in flush_tokens:
             events.put(("flush_ack", token))
 
-    while True:
-        item = rows.get()
-        if item is None:
-            break
-        batch = [item]
-        # Drain whatever queued behind (replay catch-up bursts): each row
-        # still commits individually, but the save amortizes per drain.
+    try:
         while True:
             try:
-                extra = rows.get_nowait()
-            except Exception:  # queue.Empty (mp raises the queue module's)
+                item = rows.get(timeout=_PARENT_POLL_S)
+            except queue.Empty:
+                if not _parent_is_alive(parent_pid):
+                    logger.warning(
+                        "pact recorder parent %d disappeared; worker exiting",
+                        parent_pid,
+                    )
+                    break
+                continue
+            if item is None:
                 break
-            if extra is None:
-                commit_batch(batch)
-                events.put(None)
-                return
-            batch.append(extra)
-        commit_batch(batch)
-    events.put(None)
+            batch = [item]
+            stop_after_batch = False
+            # Drain whatever queued behind (replay catch-up bursts): each row
+            # still commits individually, but the save amortizes per drain.
+            while True:
+                try:
+                    extra = rows.get_nowait()
+                except queue.Empty:
+                    break
+                if extra is None:
+                    stop_after_batch = True
+                    break
+                batch.append(extra)
+            commit_batch(batch)
+            if stop_after_batch:
+                break
+    finally:
+        for state in states.values():
+            state.close()
+        try:
+            events.put(None)
+        except (ValueError, OSError):
+            pass
 
 
 def _commit_row(
@@ -364,7 +395,7 @@ class PactRecorder:
         self._events: Any = ctx.Queue()
         self._worker = ctx.Process(
             target=_worker_main,
-            args=(str(self._sessions_root), self._rows, self._events),
+            args=(str(self._sessions_root), self._rows, self._events, os.getpid()),
             daemon=True,
             name="nexus-pact-recorder",
         )

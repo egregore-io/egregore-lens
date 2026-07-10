@@ -189,7 +189,9 @@ class _SessionState:
 # -- child process -------------------------------------------------------------
 
 
-def _exit_when_parent_disappears(parent_pid: int) -> None:
+def _exit_when_parent_disappears(
+    parent_pid: int, durability_lock: Any
+) -> None:
     """Release OS-owned locks even if the worker's main thread is wedged.
 
     ``multiprocessing.Queue.get(timeout=...)`` can still block forever after
@@ -200,13 +202,15 @@ def _exit_when_parent_disappears(parent_pid: int) -> None:
     queue finalizers. The kernel closes every file descriptor and flock.
     """
     parent = multiprocessing.parent_process()
-    if parent is None or parent.pid != parent_pid:
+    if parent is not None and parent.pid == parent_pid:
+        try:
+            parent.join()
+        except (OSError, ValueError):
+            pass
+    # Never cut through seal/save. Potentially blocking queue publication is
+    # deliberately outside this lock, so it cannot prevent parent-loss exit.
+    with durability_lock:
         os._exit(0)
-    try:
-        parent.join()
-    except (OSError, ValueError):
-        pass
-    os._exit(0)
 
 
 def _worker_main(sessions_root: str, rows: Any, events: Any, parent_pid: int) -> None:
@@ -218,9 +222,10 @@ def _worker_main(sessions_root: str, rows: Any, events: Any, parent_pid: int) ->
         os.nice(10)
     except OSError:
         pass
+    durability_lock = threading.Lock()
     threading.Thread(
         target=_exit_when_parent_disappears,
-        args=(parent_pid,),
+        args=(parent_pid, durability_lock),
         daemon=True,
         name="nexus-pact-recorder-parent-watchdog",
     ).start()
@@ -235,44 +240,51 @@ def _worker_main(sessions_root: str, rows: Any, events: Any, parent_pid: int) ->
             states[session] = state
         return state
 
-    def commit_batch(batch: list[tuple[str, dict[str, Any], str | None]]) -> None:
-        touched: dict[str, _SessionState] = {}
+    def commit_batch(
+        batch: list[tuple[str, dict[str, Any], str | None]],
+    ) -> tuple[list[str], list[str]]:
+        committed_sessions: list[str] = []
         flush_tokens: list[str] = []
-        for session, row, cursor in batch:
-            token = row.get("__flush__")
-            if isinstance(token, str):
-                flush_tokens.append(token)
-                continue
-            try:
-                state = state_for(session)
-                state.buffer(row, cursor)
-                if state.drain_backlog(engine):
-                    touched[session] = state
-            except Exception:  # noqa: BLE001 — one bad row must not kill the recorder
-                logger.exception("pact record failed for session %s: %r", session, row)
-
-        if flush_tokens:
-            for session, state in states.items():
+        with durability_lock:
+            touched: dict[str, _SessionState] = {}
+            for session, row, cursor in batch:
+                token = row.get("__flush__")
+                if isinstance(token, str):
+                    flush_tokens.append(token)
+                    continue
                 try:
+                    state = state_for(session)
+                    state.buffer(row, cursor)
                     if state.drain_backlog(engine):
                         touched[session] = state
-                except Exception:  # noqa: BLE001
-                    logger.exception("pact takeover retry failed for session %s", session)
+                except Exception:  # noqa: BLE001 — isolate one malformed row
+                    logger.exception(
+                        "pact record failed for session %s: %r", session, row
+                    )
 
-        for session, state in touched.items():
-            try:
-                saved = state.save()
-            except Exception:  # noqa: BLE001
-                logger.exception("pact save failed for session %s", session)
-                continue
-            if saved:
-                # Saved → drop the resident tree: holding every observed agent's
-                # tree grew the recorder to 5.7GB (2026-07-10). ensure_tree
-                # reloads from the .pact on the next settle.
-                state.tree = None
-                events.put(("commit", session))
-        for token in flush_tokens:
-            events.put(("flush_ack", token))
+            if flush_tokens:
+                for session, state in states.items():
+                    try:
+                        if state.drain_backlog(engine):
+                            touched[session] = state
+                    except Exception:  # noqa: BLE001
+                        logger.exception(
+                            "pact takeover retry failed for session %s", session
+                        )
+
+            for session, state in touched.items():
+                try:
+                    saved = state.save()
+                except Exception:  # noqa: BLE001
+                    logger.exception("pact save failed for session %s", session)
+                    continue
+                if saved:
+                    # Saved → drop the resident tree: holding every observed
+                    # agent's tree grew the recorder to 5.7GB (2026-07-10).
+                    # ensure_tree reloads from the .pact on the next settle.
+                    state.tree = None
+                    committed_sessions.append(session)
+        return committed_sessions, flush_tokens
 
     try:
         while True:
@@ -292,7 +304,13 @@ def _worker_main(sessions_root: str, rows: Any, events: Any, parent_pid: int) ->
                     stop_after_batch = True
                     break
                 batch.append(extra)
-            commit_batch(batch)
+            committed_sessions, flush_tokens = commit_batch(batch)
+            # Queue publication may block after the parent disappears. Keep it
+            # outside the durability lock so the watchdog can always hard-exit.
+            for session in committed_sessions:
+                events.put(("commit", session))
+            for token in flush_tokens:
+                events.put(("flush_ack", token))
             if stop_after_batch:
                 break
     finally:

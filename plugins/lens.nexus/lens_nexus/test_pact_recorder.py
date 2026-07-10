@@ -66,7 +66,10 @@ def _abrupt_owner(sessions_root: str, ready) -> None:
     rec = PactRecorder(sessions_root=Path(sessions_root))
     rec.record("s_a", _text_row("m1", "before parent death"), cursor="1")
     rec.flush()
-    ready.put(rec._worker.pid)
+    identity = _pid_identity(rec._worker.pid)
+    if identity is None:
+        os._exit(2)
+    ready.put(identity)
     ready.close()
     ready.join_thread()
     # A multiprocessing Connection timeout only covers waiting for the frame
@@ -96,12 +99,61 @@ def _backpressured_owner(sessions_root: str, ready) -> None:
         time.sleep(0.02)
     if not sidecar.is_file():
         os._exit(2)
-    ready.put(worker.pid)
+    identity = _pid_identity(worker.pid)
+    if identity is None:
+        os._exit(3)
+    ready.put(identity)
     ready.close()
     ready.join_thread()
     # save() completed, so the worker now blocks publishing its commit event
     # into the full queue. There is deliberately no event consumer.
     time.sleep(0.25)
+    os._exit(0)
+
+
+def _slow_worker_main(sessions_root: str, rows, events, parent_pid: int) -> None:
+    root = Path(sessions_root)
+    started = root / "slow-save.started"
+    release = root / "slow-save.release"
+    real_save = pact_recorder_module._SessionState.save
+
+    def slow_save(state) -> bool:
+        started.touch()
+        deadline = time.monotonic() + 15.0
+        while not release.is_file() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        if not release.is_file():
+            raise TimeoutError("slow save was never released")
+        return real_save(state)
+
+    pact_recorder_module._SessionState.save = slow_save
+    pact_recorder_module._worker_main(sessions_root, rows, events, parent_pid)
+
+
+def _slow_save_owner(sessions_root: str, ready) -> None:
+    root = Path(sessions_root)
+    started = root / "slow-save.started"
+    ctx = multiprocessing.get_context("spawn")
+    rows = ctx.Queue()
+    events = ctx.Queue()
+    worker = ctx.Process(
+        target=_slow_worker_main,
+        args=(sessions_root, rows, events, os.getpid()),
+        daemon=True,
+    )
+    worker.start()
+    identity = _pid_identity(worker.pid)
+    if identity is None:
+        os._exit(2)
+    ready.put(identity)
+    ready.close()
+    ready.join_thread()
+    rows.put(("s_a", _text_row("m1", "saved through parent death"), "1"))
+    deadline = time.monotonic() + 10.0
+    while not started.is_file() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    if not started.is_file():
+        os._exit(3)
     os._exit(0)
 
 
@@ -373,9 +425,7 @@ def test_worker_exits_and_lock_recovers_after_abrupt_parent_death(
     replacement: PactRecorder | None = None
     try:
         owner.start()
-        worker_pid = ready.get(timeout=15.0)
-        worker_identity = _pid_identity(worker_pid)
-        assert worker_identity is not None
+        worker_identity = ready.get(timeout=15.0)
         owner.join(timeout=10.0)
         assert owner.exitcode == 0
         assert _wait_for_process_exit(worker_identity, timeout=4.0)
@@ -416,9 +466,7 @@ def test_worker_exits_when_parent_dies_with_backpressured_events(
     replacement: PactRecorder | None = None
     try:
         owner.start()
-        worker_pid = ready.get(timeout=15.0)
-        worker_identity = _pid_identity(worker_pid)
-        assert worker_identity is not None
+        worker_identity = ready.get(timeout=15.0)
         owner.join(timeout=10.0)
         assert owner.exitcode == 0
         assert _wait_for_process_exit(worker_identity, timeout=4.0)
@@ -433,6 +481,63 @@ def test_worker_exits_when_parent_dies_with_backpressured_events(
         assert "after blocked event" in texts
         assert replacement.cursor("s_a") == "2"
     finally:
+        if replacement is not None:
+            replacement.stop()
+        if owner.is_alive():
+            owner.terminate()
+            owner.join(timeout=2.0)
+        if worker_identity is not None:
+            _terminate_verified(worker_identity)
+        ready.close()
+        ready.join_thread()
+
+
+def test_parent_death_waits_for_inflight_save_before_releasing_lock(
+    tmp_path: Path,
+) -> None:
+    ctx = multiprocessing.get_context("spawn")
+    ready = ctx.Queue()
+    owner = ctx.Process(target=_slow_save_owner, args=(str(tmp_path), ready))
+    worker_identity: tuple[int, str] | None = None
+    replacement: PactRecorder | None = None
+    release = tmp_path / "slow-save.release"
+    try:
+        owner.start()
+        worker_identity = ready.get(timeout=15.0)
+        owner.join(timeout=10.0)
+        assert owner.exitcode == 0
+
+        # Parent loss must not hard-exit halfway through a canonical save.
+        assert _process_state(worker_identity) not in (None, "Z")
+        replacement = PactRecorder(sessions_root=tmp_path)
+        replacement.record(
+            "s_a", _text_row("m2", "replacement after durable save"), cursor="2"
+        )
+        replacement.flush()
+        assert replacement.cursor("s_a") is None
+
+        release.touch()
+        assert _wait_for_process_exit(worker_identity, timeout=5.0)
+        durable_before_takeover = str(
+            _projection(tmp_path, "s_a").get("chat_rows")
+        )
+        assert "saved through parent death" in durable_before_takeover
+        assert "replacement after durable save" not in durable_before_takeover
+        assert replacement.cursor("s_a") == "1"
+
+        deadline = time.monotonic() + 6.0
+        texts = ""
+        while time.monotonic() < deadline:
+            replacement.flush(timeout=2.0)
+            texts = str(_projection(tmp_path, "s_a").get("chat_rows"))
+            if "replacement after durable save" in texts:
+                break
+            time.sleep(0.1)
+        assert "saved through parent death" in texts
+        assert "replacement after durable save" in texts
+        assert replacement.cursor("s_a") == "2"
+    finally:
+        release.touch(exist_ok=True)
         if replacement is not None:
             replacement.stop()
         if owner.is_alive():

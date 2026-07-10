@@ -1,12 +1,9 @@
 """Durable PACT copy of nexus agent sessions — our own record, in our substrate.
 
-One `.pact` per observed session at `<sessions_root>/<session>/pact/session.pact`
-(the sessions root is the plugin's DECLARED folder space, contract C23; the
-engine is LENS'S OWN pactree, handed over via the manifest `uses: ["pact"]`
-provision so writer and platform reader never drift versions). Commits happen
-ONCE per finalized message/tool call — never per streaming delta (Earl,
-2026-07-11). Tool calls carry `aux={"when_ms": …}` so the plugin-local
-artifact reader can order without kernel projections.
+One `.pact` per observed session at `<sessions_root>/<session>/pact/session.pact`.
+Commits happen ONCE per finalized message/tool call — never per streaming
+delta (Earl, 2026-07-11). Tool calls carry `aux={"when_ms": …}` so the
+plugin-local artifact reader can order without kernel projections.
 
 Nexus agents never manipulate their context (no rewind/branch/selectors), so
 every session is a strictly linear append: `add_message` → `seal_staged` →
@@ -16,6 +13,16 @@ with `afterId`) plus a bounded seen-row tail so at-least-once redelivery
 around a restart cannot double-commit. Multiple Lens instances share one
 data root, so each session dir takes an ADVISORY WRITER LOCK (flock) — the
 first recorder wins; losers observe without writing (C24 L-A discipline).
+
+PROCESS ISOLATION (2026-07-10, non-negotiable): all commit work runs in a
+CHILD PROCESS. pactree's `seal_staged` is O(tree) per commit and holds the
+GIL for the duration — in-process (even on a thread, even with yields
+between commits) a catch-up burst starved the sidecar's asyncio loop, every
+plugin invoke hung, and daemon errors were silently swallowed ("Launching…"
+forever under Earl, twice). A separate process has a separate GIL; the
+archivist can never outrank the app again. The child builds its own pactree
+via `import pactree` — in this venv that is the same package `host.pact`
+exposes, so writer and platform reader still cannot drift.
 """
 
 from __future__ import annotations
@@ -23,26 +30,23 @@ from __future__ import annotations
 import fcntl
 import json
 import logging
-import queue
+import multiprocessing
+import os
 import threading
-import time
+import uuid
 from pathlib import Path
 from typing import Any
 
 logger = logging.getLogger(__name__)
 
 _SEEN_TAIL = 500
-#: GIL-yield between row commits (see _commit_batch). 10ms/row caps catch-up
-#: at ~100 rows/s — far above live settle rate, low enough that the asyncio
-#: loop always breathes.
-_COMMIT_YIELD_S = 0.01
 _SIDECAR_NAME = "nexus_recorder.json"
 
 
 def _default_engine():
-    """Standalone fallback: a recorder may run without a host provision (the
-    C23/uses contract prefers `host.pact`, but the recorder itself works with
-    any pactree)."""
+    """Standalone engine: the recorder child always imports its own pactree
+    (see PROCESS ISOLATION above — a host-provided engine object cannot cross
+    the process boundary)."""
     import pactree
     import pactree.components
     import pactree.context.base
@@ -111,34 +115,186 @@ class _SessionState:
         self.dirty = False
 
 
+# -- child process -------------------------------------------------------------
+
+
+def _worker_main(sessions_root: str, rows: Any, events: Any) -> None:
+    """Child entry: owns every tree, drains `rows`, reports on `events`.
+
+    Runs niced — it is an archivist, never latency-critical.
+    """
+    try:
+        os.nice(10)
+    except OSError:
+        pass
+    engine = _default_engine()
+    root = Path(sessions_root)
+    states: dict[str, _SessionState] = {}
+
+    def state_for(session: str) -> _SessionState:
+        state = states.get(session)
+        if state is None:
+            state = _SessionState(root / session)
+            states[session] = state
+        return state
+
+    def commit_batch(batch: list[tuple[str, dict[str, Any], str | None]]) -> None:
+        touched: dict[str, _SessionState] = {}
+        flush_tokens: list[str] = []
+        for session, row, cursor in batch:
+            token = row.get("__flush__")
+            if isinstance(token, str):
+                flush_tokens.append(token)
+                continue
+            try:
+                state = state_for(session)
+                _commit_row(engine, state, row, cursor)
+                touched[session] = state
+            except Exception:  # noqa: BLE001 — one bad row must not kill the recorder
+                logger.exception("pact record failed for session %s: %r", session, row)
+        for session, state in touched.items():
+            try:
+                state.save()
+            except Exception:  # noqa: BLE001
+                logger.exception("pact save failed for session %s", session)
+                continue
+            # Saved → drop the resident tree: holding every observed agent's
+            # tree grew the recorder to 5.7GB (2026-07-10). ensure_tree
+            # reloads from the .pact on the next settle.
+            state.tree = None
+            events.put(("commit", session))
+        for token in flush_tokens:
+            events.put(("flush_ack", token))
+
+    while True:
+        item = rows.get()
+        if item is None:
+            break
+        batch = [item]
+        # Drain whatever queued behind (replay catch-up bursts): each row
+        # still commits individually, but the save amortizes per drain.
+        while True:
+            try:
+                extra = rows.get_nowait()
+            except Exception:  # queue.Empty (mp raises the queue module's)
+                break
+            if extra is None:
+                commit_batch(batch)
+                events.put(None)
+                return
+            batch.append(extra)
+        commit_batch(batch)
+    events.put(None)
+
+
+def _commit_row(
+    engine: Any, state: _SessionState, row: dict[str, Any], cursor: str | None
+) -> None:
+    if not state.writer:
+        return  # another Lens instance owns this session's .pact
+    row_id = str(row.get("id") or "")
+    if row_id and row_id in state.seen:
+        return
+
+    tree = state.ensure_tree(engine)
+    components_mod = engine.components
+    TextContent = components_mod.TextContent
+    ToolCall = components_mod.ToolCall
+    ToolResult = components_mod.ToolResult
+    when_ms = row.get("when") if isinstance(row.get("when"), int) else None
+
+    tool = row.get("tool")
+    if isinstance(tool, dict):
+        tool_id = str(tool.get("id") or row_id or "")
+        name = str(tool.get("name") or "tool")
+        params = _parse_args(tool.get("args"))
+        components: list[Any] = [
+            ToolCall(
+                tool_call_id=tool_id,
+                tool_name=name,
+                parameters=params,
+                aux={"when_ms": when_ms} if when_ms else None,
+            )
+        ]
+        result = tool.get("result")
+        status = str(tool.get("status") or "")
+        if isinstance(result, str) or status in ("done", "error"):
+            components.append(
+                ToolResult(
+                    tool_call_id=tool_id,
+                    tool_name=name,
+                    content=result if isinstance(result, str) else "",
+                    success=status != "error",
+                )
+            )
+        tree.add_message("assistant", components)
+    else:
+        text = row.get("text")
+        if not isinstance(text, str) or not text:
+            return
+        role = "user" if row.get("role") == "operator" else "assistant"
+        tree.add_message(role, TextContent(text))
+
+    tree.seal_staged()
+    if row_id:
+        state.seen.append(row_id)
+        del state.seen[:-_SEEN_TAIL]
+    if cursor:
+        state.cursor = str(cursor)
+    state.dirty = True
+
+
+# -- parent-side facade ----------------------------------------------------------
+
+
 class PactRecorder:
-    """Thread-safe recorder: `record()` enqueues, one worker owns all trees."""
+    """Same API as before; all commit work lives in a child process.
+
+    `record()` ships picklable rows over an mp queue; a thin parent listener
+    thread relays the child's commit notifications and flush acks. `cursor()`
+    reads the on-disk sidecar (the durable truth the child writes)."""
 
     def __init__(self, sessions_root: Path, engine: Any | None = None) -> None:
         self._sessions_root = Path(sessions_root)
-        self._engine = engine if engine is not None else _default_engine()
-        self._states: dict[str, _SessionState] = {}
-        # Post-commit notifier (set late, once an AppHandle exists): called
-        # with the session name after its .pact is saved, so the frontend can
-        # refetch the artifact feed reactively instead of polling.
+        if engine is not None:
+            # host.pact cannot cross the process boundary; the child imports
+            # pactree itself (same package in this venv — no version drift).
+            logger.info("pact recorder: host engine noted; child uses its own pactree")
         self._on_commit: Any | None = None
-        self._states_lock = threading.Lock()
-        self._queue: queue.Queue[tuple[str, dict[str, Any], str | None] | None] = queue.Queue()
-        self._worker = threading.Thread(
-            target=self._run, daemon=True, name="nexus-pact-recorder"
+        self._flush_events: dict[str, threading.Event] = {}
+        self._flush_lock = threading.Lock()
+        ctx = multiprocessing.get_context("spawn")
+        self._rows: Any = ctx.Queue()
+        self._events: Any = ctx.Queue()
+        self._worker = ctx.Process(
+            target=_worker_main,
+            args=(str(self._sessions_root), self._rows, self._events),
+            daemon=True,
+            name="nexus-pact-recorder",
         )
         self._worker.start()
+        self._listener = threading.Thread(
+            target=self._listen, daemon=True, name="nexus-pact-recorder-events"
+        )
+        self._listener.start()
 
     # -- public API ------------------------------------------------------------
     def record(self, session: str, row: dict[str, Any], *, cursor: str | None = None) -> None:
         """Enqueue one FINALIZED row (text message or settled tool call)."""
         if not session or not isinstance(row, dict):
             return
-        self._queue.put((session, dict(row), cursor))
+        self._rows.put((session, dict(row), cursor))
 
     def cursor(self, session: str) -> str | None:
-        """Last recorded streamEventId for `session` — feed to ws `afterId`."""
-        return self._state(session).cursor
+        """Last recorded streamEventId for `session` — feed to ws `afterId`.
+        Read from the durable sidecar; the in-memory state lives in the child."""
+        sidecar = self._sessions_root / session / _SIDECAR_NAME
+        try:
+            payload = json.loads(sidecar.read_text())
+        except (OSError, json.JSONDecodeError):
+            return None
+        cursor = payload.get("cursor")
+        return str(cursor) if cursor is not None else None
 
     def set_on_commit(self, callback: Any | None) -> None:
         """Install (or replace) the post-commit notifier: callback(session)."""
@@ -146,140 +302,49 @@ class PactRecorder:
 
     def flush(self, timeout: float = 10.0) -> None:
         """Block until every row enqueued so far is committed and saved."""
-        deadline = threading.Event()
-        self._queue.put(("", {"__flush__": deadline}, None))
-        deadline.wait(timeout)
+        token = uuid.uuid4().hex
+        done = threading.Event()
+        with self._flush_lock:
+            self._flush_events[token] = done
+        self._rows.put(("", {"__flush__": token}, None))
+        done.wait(timeout)
+        with self._flush_lock:
+            self._flush_events.pop(token, None)
 
     def stop(self) -> None:
-        self._queue.put(None)
+        try:
+            self._rows.put(None)
+        except (ValueError, OSError):
+            pass
         self._worker.join(timeout=10.0)
-        with self._states_lock:
-            for state in self._states.values():
-                state.close()
-            self._states.clear()
+        if self._worker.is_alive():
+            self._worker.terminate()
+            self._worker.join(timeout=2.0)
+        self._listener.join(timeout=2.0)
 
-    # -- worker ----------------------------------------------------------------
-    def _state(self, session: str) -> _SessionState:
-        with self._states_lock:
-            state = self._states.get(session)
-            if state is None:
-                state = _SessionState(self._sessions_root / session)
-                self._states[session] = state
-            return state
-
-    def _run(self) -> None:
+    # -- parent listener ---------------------------------------------------------
+    def _listen(self) -> None:
         while True:
-            item = self._queue.get()
-            if item is None:
-                return
-            batch = [item]
-            # Drain whatever queued behind (replay catch-up bursts): each row
-            # still commits individually, but the save amortizes per drain.
-            while True:
-                try:
-                    extra = self._queue.get_nowait()
-                except queue.Empty:
-                    break
-                if extra is None:
-                    self._commit_batch(batch)
-                    return
-                batch.append(extra)
-            self._commit_batch(batch)
-
-    def _commit_batch(self, batch: list[tuple[str, dict[str, Any], str | None]]) -> None:
-        touched: dict[str, _SessionState] = {}
-        flush_markers: list[threading.Event] = []
-        for session, row, cursor in batch:
-            marker = row.get("__flush__")
-            if isinstance(marker, threading.Event):
-                flush_markers.append(marker)
-                continue
             try:
-                state = self._state(session)
-                self._commit_row(state, row, cursor)
-                touched[session] = state
-            except Exception:  # noqa: BLE001 — one bad row must not kill the recorder
-                logger.exception("pact record failed for session %s: %r", session, row)
-            # Yield the GIL between rows. pactree's seal_staged is O(tree) per
-            # commit and runs pure-python: a snapshot catch-up burst (100 turns
-            # × every attached agent) otherwise monopolizes the GIL and starves
-            # the asyncio loop — every plugin invoke hangs, launches look dead
-            # (faulthandler-proven, 2026-07-10). The archivist must never
-            # outrank the app.
-            time.sleep(_COMMIT_YIELD_S)
-        for session, state in touched.items():
-            try:
-                state.save()
-            except Exception:  # noqa: BLE001
-                logger.exception("pact save failed for session %s", session)
-                continue
-            # Saved → drop the in-memory tree. Keeping every observed agent's
-            # tree resident grew the sidecar to 5.7GB (2026-07-10);
-            # ensure_tree reloads from the .pact (Rust parse) on the next
-            # settle, trading a cheap re-read for bounded memory.
-            state.tree = None
-            notify = self._on_commit
-            if notify is not None:
-                try:
-                    notify(session)
-                except Exception:  # noqa: BLE001
-                    logger.exception("pact commit notify failed for %s", session)
-        for marker in flush_markers:
-            marker.set()
-
-    def _commit_row(self, state: _SessionState, row: dict[str, Any], cursor: str | None) -> None:
-        if not state.writer:
-            return  # another Lens instance owns this session's .pact
-        row_id = str(row.get("id") or "")
-        if row_id and row_id in state.seen:
-            return
-
-        tree = state.ensure_tree(self._engine)
-        components_mod = self._engine.components
-        TextContent = components_mod.TextContent
-        ToolCall = components_mod.ToolCall
-        ToolResult = components_mod.ToolResult
-        when_ms = row.get("when") if isinstance(row.get("when"), int) else None
-
-        tool = row.get("tool")
-        if isinstance(tool, dict):
-            tool_id = str(tool.get("id") or row_id or "")
-            name = str(tool.get("name") or "tool")
-            params = _parse_args(tool.get("args"))
-            components: list[Any] = [
-                ToolCall(
-                    tool_call_id=tool_id,
-                    tool_name=name,
-                    parameters=params,
-                    aux={"when_ms": when_ms} if when_ms else None,
-                )
-            ]
-            result = tool.get("result")
-            status = str(tool.get("status") or "")
-            if isinstance(result, str) or status in ("done", "error"):
-                components.append(
-                    ToolResult(
-                        tool_call_id=tool_id,
-                        tool_name=name,
-                        content=result if isinstance(result, str) else "",
-                        success=status != "error",
-                    )
-                )
-            tree.add_message("assistant", components)
-        else:
-            text = row.get("text")
-            if not isinstance(text, str) or not text:
+                event = self._events.get()
+            except (EOFError, OSError):
                 return
-            role = "user" if row.get("role") == "operator" else "assistant"
-            tree.add_message(role, TextContent(text))
-
-        tree.seal_staged()
-        if row_id:
-            state.seen.append(row_id)
-            del state.seen[:-_SEEN_TAIL]
-        if cursor:
-            state.cursor = str(cursor)
-        state.dirty = True
+            if event is None:
+                return
+            kind, value = event
+            if kind == "flush_ack":
+                with self._flush_lock:
+                    marker = self._flush_events.get(value)
+                if marker is not None:
+                    marker.set()
+                continue
+            if kind == "commit":
+                notify = self._on_commit
+                if notify is not None:
+                    try:
+                        notify(value)
+                    except Exception:  # noqa: BLE001
+                        logger.exception("pact commit notify failed for %s", value)
 
 
 def _parse_args(raw: Any) -> dict[str, Any]:

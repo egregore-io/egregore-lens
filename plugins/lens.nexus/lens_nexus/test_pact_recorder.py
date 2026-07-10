@@ -234,22 +234,20 @@ def test_lock_releases_when_winner_stops(tmp_path: Path) -> None:
         second.stop()
 
 
-def test_commit_releases_trees_and_survives_reload(
+def test_commits_across_drains_survive_tree_reload(
     recorder: PactRecorder, tmp_path: Path
 ) -> None:
-    """After a drain saves, the in-memory tree is dropped (5.7GB-resident
-    sidecar, 2026-07-10) and the next settle reloads it from the .pact —
-    rows from both drains must land in one projection."""
+    """The child releases each tree after save (5.7GB-resident recorder,
+    2026-07-10) and reloads from the .pact on the next settle — rows from
+    two separate drains must land in one projection."""
     recorder.record("s_a", _text_row("m1", "first drain row"), cursor="1")
     recorder.flush()
-    state = recorder._states["s_a"]
-    assert state.tree is None  # released after save
-
     recorder.record("s_a", _text_row("m2", "second drain row"), cursor="2")
     recorder.flush()
-    assert state.tree is None
 
     proj = _projection(tmp_path, "s_a")
     texts = [str(row) for row in proj.get("chat_rows") or []]
     assert any("first drain row" in t for t in texts)
     assert any("second drain row" in t for t in texts)
+    # The durable cursor is parent-readable (sidecar file, not child memory).
+    assert recorder.cursor("s_a") == "2"

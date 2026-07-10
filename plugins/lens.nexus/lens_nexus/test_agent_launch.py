@@ -269,3 +269,25 @@ def test_hrana_pipeline_closes_its_stream(monkeypatch):
     assert len(captured) == 1
     kinds = [request["type"] for request in captured[0]["requests"]]
     assert kinds == ["execute", "close"]
+
+
+def test_agent_launch_without_name_returns_the_a_handle(monkeypatch):
+    """SpawnResponse carries only sessionId; a nameless launch is a staged
+    a_<session> identity. The plugin must hand back that ADDRESSABLE handle
+    (gateway prompt + daemon AgentRef both resolve a_*), never the bare
+    session id the UI can't route."""
+    backend = NexusBackend(_Host({"project": "lens"}))
+
+    async def fake_launch(spawn_request):
+        return {"sessionId": "s_generated"}
+
+    monkeypatch.setattr(backend, "_launch_via_cli_parity_ingress", fake_launch)
+
+    result = _run(
+        backend.agent_launch(NexusAgentLaunchArgs(kind="claude"), object())
+    )
+
+    assert result.model_dump(by_alias=True) == {
+        "name": "a_s_generated",
+        "sessionId": "s_generated",
+    }

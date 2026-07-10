@@ -1,7 +1,9 @@
 import { useState } from "react";
-import type {
-  NexusAgentLaunchArgs,
-  NexusAgentLaunchResult,
+import {
+  suggestAgentName,
+  visibleMembers,
+  type NexusAgentLaunchArgs,
+  type NexusAgentLaunchResult,
 } from "../model";
 import type { NexusUi } from "../runtime";
 
@@ -21,8 +23,19 @@ export function LaunchAgentForm({
   submitLabel?: string;
 }) {
   const [kind, setKind] = useState<"claude" | "codex" | "opencode">("claude");
-  const [name, setName] = useState("");
+  // The daemon no longer auto-names: a nameless spawn is a staged a_<session>
+  // identity, and Lens's conversation layer is name-keyed. Prefill a
+  // roster-unique suggestion — the name stays visible and editable (clearing
+  // it launches nameless, explicitly).
+  const [name, setName] = useState(() =>
+    suggestAgentName(
+      visibleMembers(ui.store.getSnapshot().members).map(
+        (member) => member.name,
+      ),
+    ),
+  );
   const [role, setRole] = useState("");
+  const [cwd, setCwd] = useState("");
   const [launching, setLaunching] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -33,6 +46,7 @@ export function LaunchAgentForm({
       kind,
       ...(name.trim() ? { name: name.trim() } : {}),
       ...(role.trim() ? { role: role.trim() } : {}),
+      ...(cwd.trim() ? { cwd: cwd.trim() } : {}),
     } satisfies NexusAgentLaunchArgs;
     try {
       const result = await ui.ctx.backend.invoke<NexusAgentLaunchResult>(
@@ -83,6 +97,19 @@ export function LaunchAgentForm({
             value={role}
             onChange={(event) => setRole(event.target.value)}
             placeholder="optional"
+          />
+        </label>
+        <label className="nx-launch-field">
+          <span>Folder</span>
+          {/* The folder the agent WORKS IN. The daemon applies per-harness
+              policy: claude spawns in a private per-session folder (transcript
+              slug isolation) and is granted this folder via --add-dir; other
+              harnesses spawn here directly. */}
+          <input
+            aria-label="Folder"
+            value={cwd}
+            onChange={(event) => setCwd(event.target.value)}
+            placeholder="optional — folder to work in"
           />
         </label>
         <button

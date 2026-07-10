@@ -788,6 +788,12 @@ class NexusBackend:
         for member in members:
             if member.agent_id is None:
                 member.agent_id = f"a_{member.session_id}"
+            # Nameless (staged) agents arrive as name:"" — the gateway maps a
+            # null sessions.name to the empty string. Lens's conversation
+            # layer is name-keyed, so surface the a_* handle as the name:
+            # rows render and clicks resolve instead of silently no-opping.
+            if not member.name:
+                member.name = member.agent_id
             if member.agent is None:
                 member.agent = "human" if member.kind == "human" else "other"
         return NexusMembersResult(members=members)
@@ -831,7 +837,11 @@ class NexusBackend:
             raise PluginCommandError(
                 "daemon launch response missing sessionId", kind="upstream"
             )
-        name = payload.get("name") or body.name or session_id
+        # SpawnResponse carries only sessionId. A nameless launch is a staged
+        # a_<session> identity (daemon "stage unnamed launches"); return that
+        # addressable handle — the gateway prompt route and daemon AgentRef
+        # both resolve a_* — never the bare session id.
+        name = payload.get("name") or body.name or f"a_{session_id}"
         return NexusAgentLaunchResult(name=name, sessionId=session_id)
 
     async def runtimes(

@@ -45,7 +45,6 @@ logger = logging.getLogger(__name__)
 _SEEN_TAIL = 500
 _HANDOFF_BACKLOG = _SEEN_TAIL
 _SIDECAR_NAME = "nexus_recorder.json"
-_PARENT_POLL_S = 1.0
 
 
 def _default_engine():
@@ -190,15 +189,24 @@ class _SessionState:
 # -- child process -------------------------------------------------------------
 
 
-def _parent_is_alive(parent_pid: int) -> bool:
-    """Check the original multiprocessing parent, not its recycled PID."""
+def _exit_when_parent_disappears(parent_pid: int) -> None:
+    """Release OS-owned locks even if the worker's main thread is wedged.
+
+    ``multiprocessing.Queue.get(timeout=...)`` can still block forever after
+    consuming a frame header whose payload writer dies. Event publication can
+    likewise block when the vanished parent no longer drains its queue. A
+    dedicated thread waits on multiprocessing's original-parent sentinel,
+    which is immune to PID reuse, then exits the whole child without running
+    queue finalizers. The kernel closes every file descriptor and flock.
+    """
     parent = multiprocessing.parent_process()
     if parent is None or parent.pid != parent_pid:
-        return False
+        os._exit(0)
     try:
-        return parent.is_alive()
+        parent.join()
     except (OSError, ValueError):
-        return False
+        pass
+    os._exit(0)
 
 
 def _worker_main(sessions_root: str, rows: Any, events: Any, parent_pid: int) -> None:
@@ -210,6 +218,12 @@ def _worker_main(sessions_root: str, rows: Any, events: Any, parent_pid: int) ->
         os.nice(10)
     except OSError:
         pass
+    threading.Thread(
+        target=_exit_when_parent_disappears,
+        args=(parent_pid,),
+        daemon=True,
+        name="nexus-pact-recorder-parent-watchdog",
+    ).start()
     engine = _default_engine()
     root = Path(sessions_root)
     states: dict[str, _SessionState] = {}
@@ -262,16 +276,7 @@ def _worker_main(sessions_root: str, rows: Any, events: Any, parent_pid: int) ->
 
     try:
         while True:
-            try:
-                item = rows.get(timeout=_PARENT_POLL_S)
-            except queue.Empty:
-                if not _parent_is_alive(parent_pid):
-                    logger.warning(
-                        "pact recorder parent %d disappeared; worker exiting",
-                        parent_pid,
-                    )
-                    break
-                continue
+            item = rows.get()
             if item is None:
                 break
             batch = [item]

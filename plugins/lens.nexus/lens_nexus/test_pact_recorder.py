@@ -11,6 +11,7 @@ import json
 import multiprocessing
 import os
 import signal
+import struct
 import time
 from pathlib import Path
 
@@ -68,15 +69,90 @@ def _abrupt_owner(sessions_root: str, ready) -> None:
     ready.put(rec._worker.pid)
     ready.close()
     ready.join_thread()
+    # A multiprocessing Connection timeout only covers waiting for the frame
+    # header. Once the header is consumed, a missing payload blocks forever.
+    # Leave the worker in exactly that state before killing its parent.
+    rec._rows._wlock.acquire()
+    rec._rows._writer._send(struct.pack("!i", 4096))
+    time.sleep(0.25)
     os._exit(0)
 
 
-def _pid_exists(pid: int) -> bool:
+def _backpressured_owner(sessions_root: str, ready) -> None:
+    ctx = multiprocessing.get_context("spawn")
+    rows = ctx.Queue()
+    events = ctx.Queue(maxsize=1)
+    events.put(("occupied", "slot"))
+    worker = ctx.Process(
+        target=pact_recorder_module._worker_main,
+        args=(sessions_root, rows, events, os.getpid()),
+        daemon=True,
+    )
+    worker.start()
+    rows.put(("s_a", _text_row("m1", "before blocked event"), "1"))
+    sidecar = Path(sessions_root) / "s_a" / "nexus_recorder.json"
+    deadline = time.monotonic() + 10.0
+    while not sidecar.is_file() and time.monotonic() < deadline:
+        time.sleep(0.02)
+    if not sidecar.is_file():
+        os._exit(2)
+    ready.put(worker.pid)
+    ready.close()
+    ready.join_thread()
+    # save() completed, so the worker now blocks publishing its commit event
+    # into the full queue. There is deliberately no event consumer.
+    time.sleep(0.25)
+    os._exit(0)
+
+
+def _proc_record(pid: int) -> tuple[str, str] | None:
     try:
-        os.kill(pid, 0)
+        stat = Path(f"/proc/{pid}/stat").read_text()
+    except OSError:
+        return None
+    close_paren = stat.rfind(")")
+    if close_paren < 0:
+        return None
+    fields = stat[close_paren + 2 :].split()
+    if len(fields) <= 19:
+        return None
+    return fields[19], fields[0]
+
+
+def _pid_identity(pid: int) -> tuple[int, str] | None:
+    record = _proc_record(pid)
+    return (pid, record[0]) if record is not None else None
+
+
+def _process_state(identity: tuple[int, str]) -> str | None:
+    pid, start_time = identity
+    record = _proc_record(pid)
+    if record is None or record[0] != start_time:
+        return None
+    return record[1]
+
+
+def _wait_for_process_exit(identity: tuple[int, str], timeout: float) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        state = _process_state(identity)
+        if state is None or state == "Z":
+            return True
+        time.sleep(0.02)
+    state = _process_state(identity)
+    return state is None or state == "Z"
+
+
+def _terminate_verified(identity: tuple[int, str]) -> None:
+    pid, start_time = identity
+    record = _proc_record(pid)
+    if record is None or record[0] != start_time or record[1] == "Z":
+        return
+    try:
+        os.kill(pid, signal.SIGTERM)
     except ProcessLookupError:
-        return False
-    return True
+        return
+    _wait_for_process_exit(identity, timeout=2.0)
 
 
 def test_text_row_commits_one_message(recorder: PactRecorder, tmp_path: Path) -> None:
@@ -293,13 +369,16 @@ def test_worker_exits_and_lock_recovers_after_abrupt_parent_death(
     ctx = multiprocessing.get_context("spawn")
     ready = ctx.Queue()
     owner = ctx.Process(target=_abrupt_owner, args=(str(tmp_path), ready))
-    worker_pid: int | None = None
+    worker_identity: tuple[int, str] | None = None
     replacement: PactRecorder | None = None
     try:
         owner.start()
         worker_pid = ready.get(timeout=15.0)
+        worker_identity = _pid_identity(worker_pid)
+        assert worker_identity is not None
         owner.join(timeout=10.0)
         assert owner.exitcode == 0
+        assert _wait_for_process_exit(worker_identity, timeout=4.0)
 
         replacement = PactRecorder(sessions_root=tmp_path)
         deadline = time.monotonic() + 6.0
@@ -315,17 +394,64 @@ def test_worker_exits_and_lock_recovers_after_abrupt_parent_death(
             time.sleep(0.2)
         assert "after parent death" in texts
         assert replacement.cursor("s_a") == "2"
-        assert not _pid_exists(worker_pid)
     finally:
         if replacement is not None:
             replacement.stop()
         if owner.is_alive():
             owner.terminate()
             owner.join(timeout=2.0)
-        if worker_pid is not None and _pid_exists(worker_pid):
-            os.kill(worker_pid, signal.SIGTERM)
+        if worker_identity is not None:
+            _terminate_verified(worker_identity)
         ready.close()
         ready.join_thread()
+
+
+def test_worker_exits_when_parent_dies_with_backpressured_events(
+    tmp_path: Path,
+) -> None:
+    ctx = multiprocessing.get_context("spawn")
+    ready = ctx.Queue()
+    owner = ctx.Process(target=_backpressured_owner, args=(str(tmp_path), ready))
+    worker_identity: tuple[int, str] | None = None
+    replacement: PactRecorder | None = None
+    try:
+        owner.start()
+        worker_pid = ready.get(timeout=15.0)
+        worker_identity = _pid_identity(worker_pid)
+        assert worker_identity is not None
+        owner.join(timeout=10.0)
+        assert owner.exitcode == 0
+        assert _wait_for_process_exit(worker_identity, timeout=4.0)
+
+        replacement = PactRecorder(sessions_root=tmp_path)
+        replacement.record(
+            "s_a", _text_row("m2", "after blocked event"), cursor="2"
+        )
+        replacement.flush()
+        texts = str(_projection(tmp_path, "s_a").get("chat_rows"))
+        assert "before blocked event" in texts
+        assert "after blocked event" in texts
+        assert replacement.cursor("s_a") == "2"
+    finally:
+        if replacement is not None:
+            replacement.stop()
+        if owner.is_alive():
+            owner.terminate()
+            owner.join(timeout=2.0)
+        if worker_identity is not None:
+            _terminate_verified(worker_identity)
+        ready.close()
+        ready.join_thread()
+
+
+def test_normal_stop_drains_rows_before_releasing_lock(tmp_path: Path) -> None:
+    rec = PactRecorder(sessions_root=tmp_path)
+    rec.record("s_a", _text_row("m1", "queued before normal stop"), cursor="1")
+    rec.stop()
+
+    texts = str(_projection(tmp_path, "s_a").get("chat_rows"))
+    assert "queued before normal stop" in texts
+    assert rec.cursor("s_a") == "1"
 
 
 def test_drain_backlog_discards_staged_work_from_failed_row(

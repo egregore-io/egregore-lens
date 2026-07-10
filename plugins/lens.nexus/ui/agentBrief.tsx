@@ -128,7 +128,7 @@ export function AgentBrief({
   // observe target — the agent name — recorded into the plugin's OWN
   // sessions space (C23), read back through the plugin's OWN command.
   // Refetch signals: the recorder's commit event (events:pact — fires once
-  // per finalized message) plus roster activity.
+  // after a completed turn's canonical seal/save) plus roster activity.
   const [pactCommits, setPactCommits] = useState(0);
   useEffect(() => {
     const events = ui.ctx.events;

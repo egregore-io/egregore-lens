@@ -9,6 +9,7 @@ import logging
 import queue
 import threading
 import time
+import uuid
 from collections import deque
 from typing import Any
 from urllib.parse import urlencode
@@ -22,6 +23,59 @@ _BUFFER_SIZE = 500
 _BACKOFF_BASE_S = 0.75
 _BACKOFF_MAX_S = 10.0
 _HEARTBEAT_S = 15.0
+_SEEN_EVENT_LIMIT = 8192
+_SETTLED_ID_LIMIT = 2048
+_SEMANTIC_REPLAY_LIMIT = 2048
+_PENDING_INPUT_LIMIT = 128
+
+
+class _InputDeque:
+    """Small thread-safe deque with explicit front-retry semantics.
+
+    Unlike ``queue.Queue``, this transport queue has no unfinished-task
+    accounting: items are complete when dequeued for a socket write, while
+    input acknowledgement is tracked separately in ``_pending_inputs``.
+    """
+
+    def __init__(self) -> None:
+        self._items: deque[dict[str, Any] | None] = deque()
+        self._condition = threading.Condition()
+
+    def put(self, item: dict[str, Any] | None) -> None:
+        with self._condition:
+            self._items.append(item)
+            self._condition.notify()
+
+    def put_front(self, item: dict[str, Any]) -> None:
+        with self._condition:
+            self._items.appendleft(item)
+            self._condition.notify()
+
+    def put_front_many(self, items: list[dict[str, Any]]) -> None:
+        if not items:
+            return
+        with self._condition:
+            for item in reversed(items):
+                self._items.appendleft(item)
+            self._condition.notify_all()
+
+    def get_nowait(self) -> dict[str, Any] | None:
+        with self._condition:
+            if not self._items:
+                raise queue.Empty
+            return self._items.popleft()
+
+    def remove_input(self, client_message_id: str) -> None:
+        with self._condition:
+            self._items = deque(
+                item
+                for item in self._items
+                if not (
+                    isinstance(item, dict)
+                    and item.get("t") == "input"
+                    and item.get("clientMessageId") == client_message_id
+                )
+            )
 
 
 class ObserveReader:
@@ -33,13 +87,15 @@ class ObserveReader:
         headers: dict[str, str],
         name: str,
         recorder: Any | None = None,
+        on_mutation=None,
     ):
         self._base_url = base_url
         self._headers = headers
         self.name = name
+        self._on_mutation = on_mutation
         # PACT recorder (pact_recorder.PactRecorder) — settled rows only,
         # NEVER deltas. Its durable cursor seeds afterId so the first connect
-        # replays exactly the gap since the last committed row. (The reader
+        # replays exactly the gap since the last committed turn. (The reader
         # itself keeps the gateway's default snapshot — the UI transcript is
         # served from this same socket, so the wire must not go tail-only.)
         self._recorder = recorder
@@ -74,11 +130,20 @@ class ObserveReader:
         # for START/CONTENT/END in the same turn, so dedupe exact event
         # payloads rather than treating streamEventId as a unique event id.
         self._seen_event_keys: set[str] = set()
+        # Finalized rows wait for the authoritative RUN_FINISHED/RUN_ERROR
+        # boundary. Nexus remains the live stream store (including partial
+        # redraws); PACT receives one durable transaction per completed turn.
+        self._pending_record_rows: dict[str, dict[str, Any]] = {}
         # Open text messages by messageId — with #72 token streaming, CONTENT
         # deltas arrive word-by-word; ONE row per message, grown in place
         # (a new row per delta rendered every word as its own turn).
         self._open_messages: dict[str, dict[str, Any]] = {}
-        self._input_queue: queue.Queue[dict[str, Any] | None] = queue.Queue()
+        self._input_queue = _InputDeque()
+        # Normal inputs stay pending until their correlated ack/error. A
+        # socket drop requeues the SAME envelope/clientMessageId at the head;
+        # the gateway can therefore dedupe retries without losing the send.
+        self._pending_inputs: dict[str, dict[str, Any]] = {}
+        self._queued_input_ids: set[str] = set()
         # Structured command surface (SPEC-ws-full-command-access v1): the
         # last commands.catalog frame, and terminal command replies keyed by
         # clientCommandId (command.done / command.err) for backend waiters.
@@ -92,6 +157,7 @@ class ObserveReader:
         # these made a denied/failed send silently vanish from the UI (nexus WS contract
         # audit, 2026-07-11). Bounded ring for the backend/UI to surface.
         self._input_errors: deque[dict[str, Any]] = deque(maxlen=32)
+        self._input_results: dict[str, dict[str, Any]] = {}
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self.live = False
@@ -102,6 +168,19 @@ class ObserveReader:
             target=self._run, daemon=True, name=f"nexus-observe:{name}",
         )
         self._thread.start()
+
+    def set_on_mutation(self, callback) -> None:
+        self._on_mutation = callback
+
+    def _emit_mutation(self, mutation: dict[str, Any]) -> None:
+        callback = getattr(self, "_on_mutation", None)
+        if callback is None:
+            return
+        payload = {"session": self.name, **mutation}
+        try:
+            callback(payload)
+        except Exception:  # noqa: BLE001 — UI observation must not kill the socket
+            logger.exception("nexus stream mutation emit failed for %s", self.name)
 
     def stop(self) -> None:
         self._stop.set()
@@ -125,11 +204,32 @@ class ObserveReader:
     ) -> None:
         if self._stop.is_set():
             raise RuntimeError(f"observe websocket for {self.name} is stopped")
-        payload: dict[str, Any] = {"t": "input", "text": text}
-        if client_message_id:
-            payload["clientMessageId"] = client_message_id
+        client_message_id = client_message_id or f"lens:nexus:{uuid.uuid4().hex}"
+        payload: dict[str, Any] = {
+            "t": "input",
+            "text": text,
+            "clientMessageId": client_message_id,
+        }
         if agent_id:
             payload["agentId"] = agent_id
+        with self._lock:
+            pending_inputs = getattr(self, "_pending_inputs", None)
+            if pending_inputs is None:
+                pending_inputs = self._pending_inputs = {}
+            if client_message_id in pending_inputs:
+                raise RuntimeError(
+                    f"input {client_message_id} is already awaiting acknowledgement"
+                )
+            if len(pending_inputs) >= _PENDING_INPUT_LIMIT:
+                raise RuntimeError(
+                    "observe websocket pending-input capacity reached; "
+                    "no unacknowledged input was dropped"
+                )
+            pending_inputs[client_message_id] = payload
+            queued_ids = getattr(self, "_queued_input_ids", None)
+            if queued_ids is None:
+                queued_ids = self._queued_input_ids = set()
+            queued_ids.add(client_message_id)
         self._input_queue.put(payload)
 
     def send_steer(
@@ -224,22 +324,40 @@ class ObserveReader:
                 self.live = True
                 sender = asyncio.create_task(self._send_inputs(ws))
                 heartbeat = asyncio.create_task(self._send_heartbeats(ws))
+                receiver = asyncio.create_task(self._receive_messages(ws))
+                tasks = {sender, heartbeat, receiver}
                 try:
-                    async for message in ws:
-                        if self._stop.is_set():
-                            return
-                        if message.type == aiohttp.WSMsgType.TEXT:
-                            self._consume_message(message.data)
-                        elif message.type in (
-                            aiohttp.WSMsgType.CLOSED,
-                            aiohttp.WSMsgType.CLOSE,
-                            aiohttp.WSMsgType.ERROR,
-                        ):
-                            break
+                    done, _pending = await asyncio.wait(
+                        tasks,
+                        return_when=asyncio.FIRST_COMPLETED,
+                    )
+                    for task in done:
+                        if task.cancelled():
+                            continue
+                        error = task.exception()
+                        if error is not None:
+                            raise error
                 finally:
                     self.live = False
-                    sender.cancel()
-                    heartbeat.cancel()
+                    for task in tasks:
+                        task.cancel()
+                    await asyncio.gather(*tasks, return_exceptions=True)
+                    self._requeue_pending_inputs()
+
+    async def _receive_messages(
+        self, ws: aiohttp.ClientWebSocketResponse
+    ) -> None:
+        async for message in ws:
+            if self._stop.is_set():
+                return
+            if message.type == aiohttp.WSMsgType.TEXT:
+                self._consume_message(message.data)
+            elif message.type in (
+                aiohttp.WSMsgType.CLOSED,
+                aiohttp.WSMsgType.CLOSE,
+                aiohttp.WSMsgType.ERROR,
+            ):
+                return
 
     async def _send_inputs(self, ws: aiohttp.ClientWebSocketResponse) -> None:
         while not self._stop.is_set():
@@ -250,7 +368,43 @@ class ObserveReader:
                 continue
             if payload is None:
                 return
-            await ws.send_json(payload)
+            cid = payload.get("clientMessageId") if payload.get("t") == "input" else None
+            if isinstance(cid, str):
+                with self._lock:
+                    getattr(self, "_queued_input_ids", set()).discard(cid)
+            try:
+                await ws.send_json(payload)
+            except BaseException:
+                if isinstance(cid, str):
+                    self._requeue_input_at_head(payload)
+                raise
+
+    def _requeue_input_at_head(self, payload: dict[str, Any]) -> None:
+        cid = payload.get("clientMessageId")
+        if not isinstance(cid, str) or not cid:
+            return
+        with self._lock:
+            queued_ids = getattr(self, "_queued_input_ids", None)
+            if queued_ids is None:
+                queued_ids = self._queued_input_ids = set()
+            if cid in queued_ids:
+                return
+            queued_ids.add(cid)
+        self._input_queue.put_front(payload)
+
+    def _requeue_pending_inputs(self) -> None:
+        with self._lock:
+            pending = list(getattr(self, "_pending_inputs", {}).items())
+            queued_ids = getattr(self, "_queued_input_ids", None)
+            if queued_ids is None:
+                queued_ids = self._queued_input_ids = set()
+            missing = [payload for cid, payload in pending if cid not in queued_ids]
+            queued_ids.update(
+                str(payload["clientMessageId"]) for payload in missing
+            )
+        if not missing:
+            return
+        self._input_queue.put_front_many(missing)
 
     async def _send_heartbeats(self, ws: aiohttp.ClientWebSocketResponse) -> None:
         while not self._stop.is_set():
@@ -323,8 +477,55 @@ class ObserveReader:
                 )
                 with self._lock:
                     self._input_errors.append(event)
+                    cid = event.get("clientMessageId")
+                    if isinstance(cid, str) and cid:
+                        input_results = getattr(self, "_input_results", None)
+                        if input_results is None:
+                            input_results = self._input_results = {}
+                        if len(input_results) >= 128:
+                            oldest = next(iter(input_results), None)
+                            if oldest is not None:
+                                input_results.pop(oldest, None)
+                        input_results[cid] = event
+                        getattr(self, "_pending_inputs", {}).pop(cid, None)
+                        getattr(self, "_queued_input_ids", set()).discard(cid)
+                if isinstance(cid, str) and cid:
+                    input_queue = getattr(self, "_input_queue", None)
+                    if input_queue is not None:
+                        input_queue.remove_input(cid)
+                self._emit_mutation(
+                    {
+                        "op": "input_error",
+                        "clientMessageId": event.get("clientMessageId"),
+                        "error": str(event.get("error") or "input rejected"),
+                    }
+                )
                 return
-            if frame_t in ("pong", "input.ack", "command.ack"):
+            if frame_t == "input.ack":
+                cid = event.get("clientMessageId")
+                if isinstance(cid, str) and cid:
+                    with self._lock:
+                        input_results = getattr(self, "_input_results", None)
+                        if input_results is None:
+                            input_results = self._input_results = {}
+                        if len(input_results) >= 128:
+                            oldest = next(iter(input_results), None)
+                            if oldest is not None:
+                                input_results.pop(oldest, None)
+                        input_results[cid] = event
+                        getattr(self, "_pending_inputs", {}).pop(cid, None)
+                        getattr(self, "_queued_input_ids", set()).discard(cid)
+                    input_queue = getattr(self, "_input_queue", None)
+                    if input_queue is not None:
+                        input_queue.remove_input(cid)
+                self._emit_mutation(
+                    {
+                        "op": "input_ack",
+                        "clientMessageId": cid,
+                    }
+                )
+                return
+            if frame_t in ("pong", "command.ack"):
                 return
         if isinstance(event, dict):
             stream_id = event.get("streamEventId")
@@ -333,7 +534,9 @@ class ObserveReader:
                 with self._lock:
                     if event_key in self._seen_event_keys:
                         return
-                    self._seen_event_keys.add(event_key)
+                    _bounded_add(
+                        self._seen_event_keys, event_key, _SEEN_EVENT_LIMIT
+                    )
                 self._last_stream_id = str(stream_id)
             # Control/bracket frames such as RUN_FINISHED and
             # TEXT_MESSAGE_END legitimately omit streamEventId. They do not
@@ -342,43 +545,67 @@ class ObserveReader:
         if isinstance(event, dict) and str(event.get("type", "")).startswith(
             "TEXT_MESSAGE"
         ):
-            self._consume_text(event)
+            self._consume_text(event, source_event_id=event_key)
             return
         if isinstance(event, dict) and str(event.get("type", "")).startswith(
             "TOOL_CALL"
         ):
-            self._consume_tool(event)
+            self._consume_tool(event, source_event_id=event_key)
             return
         if isinstance(event, dict) and event.get("type") == "RUN_STARTED":
             self.turn_active = True
+            self._emit_mutation({"op": "turn_active", "turnActive": True})
         if isinstance(event, dict) and event.get("type") in ("RUN_FINISHED", "RUN_ERROR"):
             self.turn_active = False
+            self._emit_mutation({"op": "turn_active", "turnActive": False})
+        if isinstance(event, dict) and event.get("type") == "RUN_ERROR":
+            self._flush_record_batch()
         if isinstance(event, dict) and event.get("type") == "RUN_FINISHED":
             # Turn is over: no RESULT is coming for anything still running —
             # settle those rows instead of leaving eternal "running" chips,
             # and drop the id map (ids never repeat across turns). Everything
-            # still open is final now, so it all goes to the recorder (rows
-            # already recorded at their own settle point dedupe by id there).
+            # still open is final now, so it joins the same completed-turn
+            # recorder batch (earlier result snapshots replace by stable id).
             with self._lock:
                 settled = list(self._open_tools.values())
                 for open_row in settled:
                     if open_row["tool"]["status"] == "running":
                         open_row["tool"]["status"] = "done"
-                self._settled_tools.update(self._open_tools)
+                _bounded_update(
+                    self._settled_tools,
+                    self._open_tools,
+                    _SETTLED_ID_LIMIT,
+                )
                 self._open_tools.clear()
                 settled.extend(
                     row
                     for row in self._open_messages.values()
                     if self._accept_settled_text_locked(row)
                 )
-                self._settled_messages.update(self._open_messages)
+                _bounded_update(
+                    self._settled_messages,
+                    self._open_messages,
+                    _SETTLED_ID_LIMIT,
+                )
                 self._open_messages.clear()
             self._record_settled(settled)
+            self._flush_record_batch()
+            for row in settled:
+                if row.get("tool"):
+                    self._emit_mutation({"op": "upsert", "row": _snapshot_row(row)})
             return
         normalized = _normalize(event)
         if normalized is not None:
             with self._lock:
                 self._events.append(normalized)
+            self._emit_mutation(
+                {
+                    "op": "upsert",
+                    "row": dict(normalized),
+                    "sourceEventId": event_key,
+                    "sourceSeq": getattr(self, "_last_stream_id", None),
+                }
+            )
 
     def _consume_line(self, line: str) -> None:
         if not line.startswith("data:"):
@@ -387,7 +614,12 @@ class ObserveReader:
         if payload:
             self._consume_message(payload)
 
-    def _consume_text(self, event: dict[str, Any]) -> None:
+    def _consume_text(
+        self,
+        event: dict[str, Any],
+        *,
+        source_event_id: str | None = None,
+    ) -> None:
         """TEXT_MESSAGE_* → one row per messageId, grown in place as #72
         token deltas stream in. START opens (or CONTENT implicitly opens for
         history replays that skip START); END settles."""
@@ -404,40 +636,111 @@ class ObserveReader:
             if event.get("role") == "user" or "input" in kind.lower()
             else "agent"
         )
+        mutations: list[dict[str, Any]] = []
         with self._lock:
             if message_id in self._settled_messages:
                 return  # at-least-once redelivery of an already-settled message
             row = self._open_messages.get(message_id)
             if kind == "TEXT_MESSAGE_END":
                 settled = self._open_messages.pop(message_id, None)
-                self._settled_messages.add(message_id)
-                if (
+                _bounded_add(
+                    self._settled_messages,
+                    message_id,
+                    _SETTLED_ID_LIMIT,
+                )
+                accepted = (
                     settled is not None
                     and self._accept_settled_text_locked(settled)
-                ):
+                )
+                if accepted:
                     self._record_settled([settled])
-                return
-            if row is None:
-                stream_event_id = getattr(self, "_last_stream_id", None)
-                row = {
-                    "id": message_id,
-                    "messageId": message_id,
-                    "streamEventId": stream_event_id,
-                    "role": role,
-                    "from": event.get("from"),
-                    "when": when_ms,
-                    "text": "",
-                    "mid": message_id,
-                    "sid": stream_event_id,
-                }
-                if len(self._open_messages) > 64:
-                    self._open_messages.clear()
-                self._open_messages[message_id] = row
-                self._events.append(row)
-            if kind == "TEXT_MESSAGE_CONTENT":
-                delta = event.get("delta") or event.get("text")
-                if isinstance(delta, str):
-                    row["text"] += delta
+                # END redraws from the authoritative accumulated snapshot.
+                # If a disconnect exposed a partial row, replacement by the
+                # stable message id repairs it before the settle marker.
+                if accepted:
+                    settled["sourceSeq"] = getattr(
+                        self, "_last_stream_id", None
+                    )
+                    mutations.append(
+                        {
+                            "op": "upsert",
+                            "row": _snapshot_row(settled),
+                            "sourceEventId": source_event_id,
+                            "sourceSeq": getattr(
+                                self, "_last_stream_id", None
+                            ),
+                        }
+                    )
+                elif settled is not None:
+                    # A reconnect can regenerate the fallback messageId for
+                    # the same durable stream anchor. START/CONTENT may have
+                    # drawn a transient row before its final semantic replay
+                    # identity was knowable; remove it explicitly at END.
+                    mutations.append(
+                        {
+                            "op": "remove",
+                            "rowId": message_id,
+                            "sourceEventId": source_event_id,
+                            "sourceSeq": getattr(
+                                self, "_last_stream_id", None
+                            ),
+                        }
+                    )
+                mutations.append(
+                    {
+                        "op": "settle",
+                        "rowId": message_id,
+                        "sourceEventId": source_event_id,
+                        "sourceSeq": getattr(self, "_last_stream_id", None),
+                    }
+                )
+            else:
+                if row is None:
+                    stream_event_id = getattr(self, "_last_stream_id", None)
+                    row = {
+                        "id": message_id,
+                        "messageId": message_id,
+                        "streamEventId": stream_event_id,
+                        "role": role,
+                        "from": event.get("from"),
+                        "when": when_ms,
+                        "text": "",
+                        "mid": message_id,
+                        "sid": stream_event_id,
+                        "sourceSeq": stream_event_id,
+                    }
+                    if len(self._open_messages) > 64:
+                        self._open_messages.clear()
+                    self._open_messages[message_id] = row
+                    self._events.append(row)
+                    mutations.append(
+                        {
+                            "op": "upsert",
+                            "row": dict(row),
+                            "sourceEventId": source_event_id,
+                            "sourceSeq": stream_event_id,
+                        }
+                    )
+                if kind == "TEXT_MESSAGE_CONTENT":
+                    delta = event.get("delta") or event.get("text")
+                    if isinstance(delta, str):
+                        row["text"] += delta
+                        row["sourceSeq"] = getattr(
+                            self, "_last_stream_id", None
+                        )
+                        mutations.append(
+                            {
+                                "op": "append_text",
+                                "rowId": message_id,
+                                "delta": delta,
+                                "sourceEventId": source_event_id,
+                                "sourceSeq": getattr(
+                                    self, "_last_stream_id", None
+                                ),
+                            }
+                        )
+        for mutation in mutations:
+            self._emit_mutation(mutation)
 
     def _accept_settled_text_locked(self, row: dict[str, Any]) -> bool:
         """Return False for a semantic replay of an already-settled row.
@@ -455,9 +758,7 @@ class ObserveReader:
         key = hashlib.sha1(encoded).hexdigest()
         settled_keys = self._settled_message_keys
         if key not in settled_keys:
-            if len(settled_keys) >= 2048:
-                settled_keys.clear()
-            settled_keys.add(key)
+            _bounded_add(settled_keys, key, _SEMANTIC_REPLAY_LIMIT)
             return True
         self._events = deque(
             (event for event in self._events if event is not row),
@@ -465,7 +766,12 @@ class ObserveReader:
         )
         return False
 
-    def _consume_tool(self, event: dict[str, Any]) -> None:
+    def _consume_tool(
+        self,
+        event: dict[str, Any],
+        *,
+        source_event_id: str | None = None,
+    ) -> None:
         """TOOL_CALL_* → one row per call, appended on START and mutated in
         place as ARGS accumulate and RESULT completes it. Verified live wire
         shape (percy, 2026-07-05): toolCallName carries the literal command
@@ -478,6 +784,7 @@ class ObserveReader:
         when_ms = int(when) if isinstance(when, (int, float)) else int(
             time.time() * 1000
         )
+        mutations: list[dict[str, Any]] = []
         with self._lock:
             row = self._open_tools.get(tool_id)
             if kind == "TOOL_CALL_START":
@@ -499,37 +806,65 @@ class ObserveReader:
                         and row["tool"]["name"] in ("tool", "")
                     ):
                         row["tool"]["name"] = name
-                    return
-                stream_event_id = getattr(self, "_last_stream_id", None)
-                row = {
-                    "id": f"tool:{tool_id}",
-                    "messageId": None,
-                    "streamEventId": stream_event_id,
-                    "role": "tool",
-                    "from": None,
-                    "when": when_ms,
-                    "text": "",
-                    "tool": {
-                        "id": tool_id,
-                        "name": name if isinstance(name, str) and name else "tool",
-                        "status": "running",
-                        "args": "",
-                        "result": "",
-                    },
-                }
-                if len(self._open_tools) > 256:
-                    self._open_tools.clear()
-                self._open_tools[tool_id] = row
-                self._events.append(row)
+                        mutations.append(
+                            {
+                                "op": "upsert",
+                                "row": _snapshot_row(row),
+                                "sourceEventId": source_event_id,
+                                "sourceSeq": getattr(
+                                    self, "_last_stream_id", None
+                                ),
+                            }
+                        )
+                    # Duplicate placeholder START carries no new projection.
+                else:
+                    stream_event_id = getattr(self, "_last_stream_id", None)
+                    row = {
+                        "id": f"tool:{tool_id}",
+                        "messageId": None,
+                        "streamEventId": stream_event_id,
+                        "role": "tool",
+                        "from": None,
+                        "when": when_ms,
+                        "text": "",
+                        "tool": {
+                            "id": tool_id,
+                            "name": name if isinstance(name, str) and name else "tool",
+                            "status": "running",
+                            "args": "",
+                            "result": "",
+                        },
+                        "sourceSeq": stream_event_id,
+                    }
+                    if len(self._open_tools) > 256:
+                        self._open_tools.clear()
+                    self._open_tools[tool_id] = row
+                    self._events.append(row)
+                    mutations.append(
+                        {
+                            "op": "upsert",
+                            "row": _snapshot_row(row),
+                            "sourceEventId": source_event_id,
+                            "sourceSeq": stream_event_id,
+                        }
+                    )
+            elif row is None:
                 return
-            if row is None:
-                return
-            if kind == "TOOL_CALL_ARGS":
+            elif kind == "TOOL_CALL_ARGS":
                 delta = event.get("delta")
                 if isinstance(delta, str):
                     row["tool"]["args"] += delta
-                return
-            if kind in ("TOOL_CALL_END", "TOOL_CALL_RESULT"):
+                    row["sourceSeq"] = getattr(self, "_last_stream_id", None)
+                    mutations.append(
+                        {
+                            "op": "append_tool_args",
+                            "rowId": f"tool:{tool_id}",
+                            "delta": delta,
+                            "sourceEventId": source_event_id,
+                            "sourceSeq": getattr(self, "_last_stream_id", None),
+                        }
+                    )
+            elif kind in ("TOOL_CALL_END", "TOOL_CALL_RESULT"):
                 status = str(event.get("status", ""))
                 row["tool"]["status"] = (
                     "error" if status in ("error", "failed") else "done"
@@ -537,30 +872,63 @@ class ObserveReader:
                 content = event.get("content")
                 if isinstance(content, str):
                     row["tool"]["result"] = content
+                row["sourceSeq"] = getattr(self, "_last_stream_id", None)
                 # Keep the id mapped until RUN_FINISHED: the claude harness
                 # sometimes emits its placeholder START ("tool") AFTER the
                 # RESULT — popping here let that late START mint a phantom
                 # second chip.
                 self._record_settled([row])
+                mutations.append(
+                    {
+                        "op": "upsert",
+                        "row": _snapshot_row(row),
+                        "sourceEventId": source_event_id,
+                        "sourceSeq": getattr(self, "_last_stream_id", None),
+                    }
+                )
+        for mutation in mutations:
+            self._emit_mutation(mutation)
 
     def _record_settled(self, rows: list[dict[str, Any]]) -> None:
-        """Hand FINALIZED rows to the PACT recorder — the commit-once boundary.
+        """Stage FINALIZED rows for the next PACT turn boundary.
 
-        Snapshots isolate the recorder from later in-place row mutation, and
-        `record()` only enqueues, so this is safe under `self._lock`.
+        Snapshots isolate the durable batch from later in-place redraws. Rows
+        with the same stable id replace their earlier snapshot (for example a
+        tool RESULT followed by RUN_FINISHED force-settle) without changing
+        order or creating a duplicate PACT node.
         """
         if self._recorder is None or not rows:
             return
-        cursor = getattr(self, "_last_stream_id", None)
+        pending = getattr(self, "_pending_record_rows", None)
+        if pending is None:
+            pending = self._pending_record_rows = {}
         for row in rows:
             snapshot = dict(row)
             tool = row.get("tool")
             if isinstance(tool, dict):
                 snapshot["tool"] = dict(tool)
-            try:
-                self._recorder.record(self.name, snapshot, cursor=cursor)
-            except Exception:  # noqa: BLE001 — recording must never break the feed
-                logger.exception("pact recorder emit failed for %s", self.name)
+            row_id = str(snapshot.get("id") or "")
+            if row_id:
+                pending[row_id] = snapshot
+
+    def _flush_record_batch(self) -> None:
+        recorder = self._recorder
+        pending = getattr(self, "_pending_record_rows", None)
+        if recorder is None or not pending:
+            return
+        rows = list(pending.values())
+        cursor = getattr(self, "_last_stream_id", None)
+        try:
+            record_batch = getattr(recorder, "record_batch", None)
+            if callable(record_batch):
+                record_batch(self.name, rows, cursor=cursor)
+            else:  # Compatibility for older host/fakes during rolling deploys.
+                for row in rows:
+                    recorder.record(self.name, row, cursor=cursor)
+        except Exception:  # noqa: BLE001 — recording must never break the feed
+            logger.exception("pact recorder batch emit failed for %s", self.name)
+            return
+        pending.clear()
 
 
 def _event_dedupe_key(event: dict[str, Any]) -> str | None:
@@ -571,10 +939,36 @@ def _event_dedupe_key(event: dict[str, Any]) -> str | None:
     return hashlib.sha1(encoded.encode("utf-8")).hexdigest()
 
 
+def _bounded_add(values: set[str], value: str, limit: int) -> None:
+    """Bound long-lived reader dedupe memory with an explicit clear policy."""
+    if len(values) >= limit:
+        values.clear()
+    values.add(value)
+
+
+def _bounded_update(values: set[str], additions, limit: int) -> None:
+    for value in additions:
+        _bounded_add(values, str(value), limit)
+
+
+def _snapshot_row(row: dict[str, Any]) -> dict[str, Any]:
+    """Bounded transport snapshot of one projection row, never the tail."""
+    snapshot = dict(row)
+    tool = row.get("tool")
+    if isinstance(tool, dict):
+        snapshot["tool"] = dict(tool)
+    return snapshot
+
+
 def _normalize(event: Any) -> dict[str, Any] | None:
     """AG-UI event → row: operator-injected input vs agent output text.
     Defensive: anything with readable text survives as an opaque row."""
     if not isinstance(event, dict):
+        return None
+    event_key = _event_dedupe_key(event)
+    if event_key is None:
+        # Live reducer rows require a stable redraw identity. Frames without a
+        # durable stream id remain control/opaque input, not projected rows.
         return None
     kind = str(event.get("type", ""))
     text = (
@@ -588,6 +982,9 @@ def _normalize(event: Any) -> dict[str, Any] | None:
     role = "operator" if "input" in kind or event.get("role") == "user" else "agent"
     when = event.get("timestamp") or event.get("when") or int(time.time() * 1000)
     return {
+        "id": f"event:{event_key}",
+        "messageId": None,
+        "streamEventId": event.get("streamEventId"),
         "role": role,
         "from": event.get("from"),
         "when": int(when),
@@ -601,7 +998,15 @@ class ObserveRegistry:
     def __init__(self, recorder: Any | None = None) -> None:
         self._readers: dict[str, ObserveReader] = {}
         self._recorder = recorder
+        self._on_mutation = None
         self._lock = threading.Lock()
+
+    def set_on_mutation(self, callback) -> None:
+        with self._lock:
+            self._on_mutation = callback
+            readers = list(self._readers.values())
+        for reader in readers:
+            reader.set_on_mutation(callback)
 
     def ensure(
         self, base_url: str, headers: dict[str, str], name: str
@@ -610,7 +1015,11 @@ class ObserveRegistry:
             reader = self._readers.get(name)
             if reader is None:
                 reader = ObserveReader(
-                    base_url, headers, name, recorder=self._recorder
+                    base_url,
+                    headers,
+                    name,
+                    recorder=self._recorder,
+                    on_mutation=self._on_mutation,
                 )
                 self._readers[name] = reader
             return reader

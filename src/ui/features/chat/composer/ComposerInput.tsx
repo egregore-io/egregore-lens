@@ -37,7 +37,11 @@ import {
 import { ProviderLogo } from "@/ui/components/ProviderLogo";
 import type { ProviderUsageResult } from "@/ports";
 import type { ProviderGroup } from "@/lib/types";
-import { buildModelSearchIndex, selectModels } from "./modelPickerFilter";
+import {
+  buildModelSearchIndex,
+  prioritizeProviderGroups,
+  selectModels,
+} from "./modelPickerFilter";
 import { useProviderPort } from "@/stores/ai/providers";
 import { useChatContract } from "../chatContractContext";
 import type { ChatContract } from "@/ui/workbench/contracts";
@@ -649,11 +653,21 @@ function ModelChip() {
   // React re-renders the result list off the typing path.
   const deferredQuery = useDeferredValue(query);
   const normalizedQuery = deferredQuery.trim().toLowerCase();
+  const preferredProviders = profile.available
+    ? profile.preferredProviders
+    : undefined;
+  const orderedGroups = useMemo(
+    () => prioritizeProviderGroups(groups, preferredProviders),
+    [groups, preferredProviders],
+  );
 
   // Precompute search keys once per catalog load; filter + cap on each keystroke.
   // See modelPickerFilter — the cap is what keeps the picker fast (the full
   // ~5k-offering catalog never mounts at once).
-  const searchIndex = useMemo(() => buildModelSearchIndex(groups), [groups]);
+  const searchIndex = useMemo(
+    () => buildModelSearchIndex(orderedGroups),
+    [orderedGroups],
+  );
   const { filteredGroups, totalMatches, shownMatches } = useMemo(
     () => selectModels(searchIndex, normalizedQuery, MODEL_RESULT_CAP),
     [searchIndex, normalizedQuery],

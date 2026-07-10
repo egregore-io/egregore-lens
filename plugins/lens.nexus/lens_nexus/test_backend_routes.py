@@ -81,7 +81,11 @@ def _bare_observe_reader():
     reader._seen_event_keys = set()
     reader._open_messages = {}
     reader._recorder = None
+    reader._input_queue = observe_module._InputDeque()
+    reader._pending_inputs = {}
+    reader._queued_input_ids = set()
     reader._lock = threading.Lock()
+    reader._stop = threading.Event()
     reader.live = True
     return reader
 

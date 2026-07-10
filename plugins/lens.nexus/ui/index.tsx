@@ -37,6 +37,7 @@ let unregisterChannelIntro: (() => void) | null = null;
 let unregisterSignalTile: (() => void) | null = null;
 let unlistenOpenLane: (() => void) | null = null;
 let unregisterConversationResolver: (() => void) | null = null;
+let activeUi: NexusUi | null = null;
 
 const plugin: LensPlugin = {
   activate(ctx) {
@@ -50,7 +51,9 @@ const plugin: LensPlugin = {
       NEXUS_CHANNEL_MESSAGE_KIND,
       ChannelMessageTurn,
     );
+    activeUi?.dispose();
     const ui = new NexusUi(ctx);
+    activeUi = ui;
     unregisterChannelMessageActions?.();
     unregisterChannelMessageActions = configureChannelMessageActions({
       openAuthor: (name) => ui.openConversation("session", name),
@@ -194,6 +197,8 @@ const plugin: LensPlugin = {
     ctx.commands.bind("open-dashboard", () => ctx.nav.openSurface("nexus"));
   },
   deactivate() {
+    activeUi?.dispose();
+    activeUi = null;
     unregisterChannelMessage?.();
     unregisterChannelMessage = null;
     unregisterChannelMessageActions?.();

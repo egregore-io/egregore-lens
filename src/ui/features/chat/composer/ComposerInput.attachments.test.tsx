@@ -98,7 +98,7 @@ import {
   unavailableCapability,
 } from "@/ui/workbench/contracts";
 
-function testContract(): ChatContract {
+function testContract(preferredProviders?: readonly string[]): ChatContract {
   return buildChatContract({
     core: {
       identity: { chatId: "t", scope: "primary" },
@@ -136,6 +136,7 @@ function testContract(): ChatContract {
         activeModel: chatState.activeModel as never,
         activeProfile: chatState.activeProfile as never,
         apiMode: "stream",
+        preferredProviders,
         refreshProfiles() {},
         setApiMode() {},
         setModel() {},
@@ -738,6 +739,59 @@ describe("ComposerInput image attachments", () => {
     );
     expect(screen.queryByText("cat.png")).toBe(null);
     expect(mockSendMessage).not.toHaveBeenCalled();
+  });
+
+  it("seats preferred live provider groups first in the shared model picker", async () => {
+    mockListProviders.mockResolvedValue({
+      groups: [
+        {
+          provider: "openrouter",
+          available: true,
+          models: Array.from({ length: 60 }, (_, index) => ({
+            id: `openrouter:model-${index}`,
+            label: `Model ${index}`,
+            model: `model-${index}`,
+          })),
+        },
+        {
+          provider: "claude-code",
+          available: true,
+          models: [
+            {
+              id: "claude-code:claude-sonnet-5",
+              label: "Claude Sonnet 5",
+              model: "claude-sonnet-5",
+            },
+          ],
+        },
+        {
+          provider: "codex",
+          available: true,
+          models: [
+            {
+              id: "codex:gpt-5.5",
+              label: "GPT-5.5",
+              model: "gpt-5.5",
+            },
+          ],
+        },
+      ],
+    });
+    renderComposerWithContract(testContract(["codex", "claude-code"]));
+
+    const trigger = screen.getByTitle(
+      "Running opencode-go:qwen3.6-plus. Click to switch model.",
+    );
+    fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false });
+    fireEvent.click(trigger);
+
+    expect(await screen.findByText("GPT-5.5")).toBeTruthy();
+    expect(screen.getByText("Claude Sonnet 5")).toBeTruthy();
+    expect(
+      Array.from(
+        document.querySelectorAll(".lens-composer-model-group-label"),
+      ).map((label) => label.textContent?.trim()),
+    ).toEqual(["codex", "claude-code", "openrouter"]);
   });
 
   it("rejects SVG attachments with a plain-English toast and inline error", async () => {

@@ -85,3 +85,21 @@ def test_healthy_probe_cached_for_full_ttl(monkeypatch):
 
     assert _probe_at(monkeypatch, "http://u", at=backend._HEALTH_TTL_S + 0.1) is True
     assert _StubClient.calls == 2
+
+
+def test_concurrent_health_checks_share_one_probe(monkeypatch):
+    monkeypatch.setattr(backend.httpx, "AsyncClient", _StubClient)
+    monkeypatch.setattr(backend, "_health_cache", {})
+    monkeypatch.setattr(backend, "_health_inflight", {})
+    _StubClient.calls = 0
+    _StubClient.status_code = 200
+
+    async def concurrent():
+        return await asyncio.gather(
+            backend._probe_gateway_health("http://u"),
+            backend._probe_gateway_health("http://u"),
+            backend._probe_gateway_health("http://u"),
+        )
+
+    assert _run(concurrent()) == [True, True, True]
+    assert _StubClient.calls == 1

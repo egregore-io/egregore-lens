@@ -2,8 +2,15 @@
 // All modes render through the house ChatPanel. Thread mode may pass a transcript
 // hero into the ChatPanel header slot; the app-header remains the only chrome
 // header. Threads AND sessions live-follow the observe stream. SINGLE RENDERER —
-// no message markup here.
-import { useCallback, useEffect, useMemo, useState } from "react";
+// no message markup here. Session rows are pushed; thread/DM history follows
+// the gateway read projection.
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { ChatPanel } from "@/ui/features/chat/ChatPanel";
 import { Composer } from "@/ui/features/chat/composer/Composer";
 import type { SurfaceHeaderControls, SurfaceRenderProps } from "../plugin-api";
@@ -25,7 +32,7 @@ export function makeConversation(
   ui: NexusUi,
   surfaceRole: NexusSurfaceRole = "main",
 ) {
-  return function NexusConversation({ params }: SurfaceRenderProps) {
+  return function NexusConversation({ params, active }: SurfaceRenderProps) {
     const snapshot = useNexusSnapshot(ui.store);
     const mode =
       params.mode === "session"
@@ -35,6 +42,11 @@ export function makeConversation(
           : "thread";
     const target = typeof params.target === "string" ? params.target : "";
     const viewAs = typeof params.me === "string" ? params.me : undefined;
+    const streamSnapshot = useSyncExternalStore(
+      ui.sessionStream.subscribe,
+      () => ui.sessionStream.getSnapshot(target),
+      () => ui.sessionStream.getSnapshot(target),
+    );
     const [rows, setRows] = useState<readonly NexusConversationRow[] | null>(
       null,
     );
@@ -51,10 +63,10 @@ export function makeConversation(
     // them), navigating away releases it. Stale lanes hijacked the ⓘ gesture
     // and scoped the members pane to threads no longer on screen.
     useEffect(() => {
-      if (!target) return;
+      if (!active || !target) return;
       ui.claimLane(mode, target);
       return () => ui.releaseLane(mode, target);
-    }, [mode, target]);
+    }, [active, mode, target, ui]);
     // Sessions open ON THE TRANSCRIPT in the main lane — the brief rides
     // the right rail (i chip) via openAgentSession (Earl 2026-07-05:
     // clicking an agent must never hide messages/history). Brief-in-main
@@ -81,14 +93,21 @@ export function makeConversation(
       : null;
 
     useEffect(() => {
-      if (mode === "thread" && !snapshot.status) void ui.store.refresh();
-    }, [mode, snapshot.status, ui.store]);
+      if (active && mode === "thread" && !snapshot.status) {
+        void ui.store.refresh();
+      }
+    }, [active, mode, snapshot.status, ui.store]);
 
     useDocumentTitle(mode, target);
 
     const load = useCallback(async () => {
       if (!target) return;
       try {
+        if (mode === "session") {
+          await ui.bootstrapSession(target);
+          setLoadError(null);
+          return;
+        }
         const nextRows = await ui.conversationRows(mode, target, viewAs);
         setRows(nextRows);
         const canonicalMessageIds = new Set(
@@ -126,17 +145,32 @@ export function makeConversation(
       setLoadError(null);
       setReplyTarget(null);
       setActiveModel(ui.modelForConversation(mode, target));
-      void load();
-    }, [load, mode, target, ui]);
+      if (active) void load();
+    }, [active, load, mode, target, ui]);
 
-    // Live-follow, BOTH modes: session lanes tail the observe ring buffer;
-    // threads re-read history — both on a short tick so new posts/replies
-    // appear without a manual refresh (Earl: threads must be realtime).
+    // Thread/DM history still uses the gateway read projection. Session lanes
+    // are event-driven after their one-time bounded observe bootstrap.
     useEffect(() => {
-      if (!target) return;
+      if (!active || !target || mode === "session") return;
       const tick = window.setInterval(() => void load(), 2000);
       return () => window.clearInterval(tick);
-    }, [mode, target, load]);
+    }, [active, mode, target, load]);
+
+    useEffect(() => {
+      if (mode !== "session") return;
+      const canonicalMessageIds = new Set(
+        [...streamSnapshot.rows.values()]
+          .map((row) => row.messageId ?? row.id)
+          .filter((id): id is string => typeof id === "string" && Boolean(id)),
+      );
+      setPendingRows((current) =>
+        current.filter((row) => {
+          if (!row.messageId) return true;
+          if (canonicalMessageIds.has(row.messageId)) return false;
+          return streamSnapshot.inputResults.get(row.messageId)?.ok !== false;
+        }),
+      );
+    }, [mode, streamSnapshot]);
 
     useEffect(() => {
       const onReply = (event: Event) => {
@@ -171,7 +205,10 @@ export function makeConversation(
     }, [mode, target, ui]);
 
     const transcriptRows = useMemo(() => {
-      const canonical = rows ?? [];
+      const canonical =
+        mode === "session"
+          ? ui.sessionConversationRows(target, operator)
+          : (rows ?? []);
       const canonicalMessageIds = new Set(
         canonical
           .map((row) => row.messageId)
@@ -186,7 +223,7 @@ export function makeConversation(
             !row.messageId || !canonicalMessageIds.has(row.messageId),
         ),
       ];
-    }, [pendingRows, rows]);
+    }, [mode, operator, pendingRows, rows, streamSnapshot, target, ui]);
 
     const contract = useMemo(
       () =>
@@ -252,7 +289,7 @@ export function makeConversation(
                 clientMessageId ? { clientMessageId } : undefined,
               );
               setReplyTarget(null);
-              void load();
+              if (mode !== "session") void load();
             } catch (error) {
               if (clientMessageId) {
                 setPendingRows((current) =>

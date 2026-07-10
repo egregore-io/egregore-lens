@@ -148,7 +148,18 @@ def _slow_save_owner(sessions_root: str, ready) -> None:
     ready.put(identity)
     ready.close()
     ready.join_thread()
-    rows.put(("s_a", _text_row("m1", "saved through parent death"), "1"))
+    rows.put(
+        (
+            "s_a",
+            {
+                pact_recorder_module._BATCH_ROWS_KEY: [
+                    _text_row("m1", "saved through parent death"),
+                    _text_row("m1b", "same durable turn"),
+                ]
+            },
+            "1",
+        )
+    )
     deadline = time.monotonic() + 10.0
     while not started.is_file() and time.monotonic() < deadline:
         time.sleep(0.01)
@@ -252,6 +263,131 @@ def test_write_tool_row_surfaces_as_artifact(recorder: PactRecorder, tmp_path: P
     groups = artifact_groups_from_tool_rows(rows)
     names = [a.name for g in groups for a in g.artifacts]
     assert names == ["proof.md"]
+
+
+def test_turn_batch_preserves_projection_order_and_emits_once(tmp_path: Path) -> None:
+    rec = PactRecorder(sessions_root=tmp_path)
+    commits: list[str] = []
+    rec.set_on_commit(commits.append)
+    try:
+        rec.record_batch(
+            "s_a",
+            [
+                _text_row("m1", "operator first", role="operator"),
+                _tool_row("call_batch", "Write", {"file_path": "/work/batch.md"}),
+                _text_row("m2", "agent last"),
+            ],
+            cursor="batch-3",
+        )
+        rec.flush()
+
+        projection = _projection(tmp_path, "s_a")
+        rendered = str(projection)
+        assert rendered.index("operator first") < rendered.index("agent last")
+        assert "call_batch" in rendered
+        assert rec.cursor("s_a") == "batch-3"
+        assert commits == ["s_a"]
+
+        from lens_nexus.artifacts import session_artifact_groups
+
+        groups = session_artifact_groups(
+            pact_recorder_module._default_engine(), tmp_path, "s_a"
+        )
+        assert groups["total"] == 1
+        assert groups["groups"][0]["artifacts"][0]["path"] == "/work/batch.md"
+    finally:
+        rec.stop()
+
+
+def test_turn_batch_dedupes_repeated_row_ids(recorder: PactRecorder, tmp_path: Path) -> None:
+    duplicate = _text_row("m1", "only once in batch")
+    recorder.record_batch("s_a", [duplicate, dict(duplicate)], cursor="2")
+    recorder.flush()
+
+    texts = [str(row) for row in _projection(tmp_path, "s_a").get("chat_rows") or []]
+    assert sum("only once in batch" in row for row in texts) == 1
+
+
+def test_turn_batch_isolates_malformed_row(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    engine = pact_recorder_module._default_engine()
+    state = pact_recorder_module._SessionState(tmp_path / "s_a")
+    real_stage = pact_recorder_module._stage_row
+    ContextTree = engine.context.base.ContextTree
+    real_seal = ContextTree.seal_staged
+    seals = 0
+
+    def stage_row(engine, state, row):
+        if row.get("id") == "bad":
+            raise ValueError("malformed row")
+        return real_stage(engine, state, row)
+
+    def counted_seal(tree, boundary="adhoc"):
+        nonlocal seals
+        seals += 1
+        return real_seal(tree, boundary)
+
+    monkeypatch.setattr(pact_recorder_module, "_stage_row", stage_row)
+    monkeypatch.setattr(ContextTree, "seal_staged", counted_seal)
+    try:
+        state.buffer(
+            {
+                pact_recorder_module._BATCH_ROWS_KEY: [
+                    _text_row("good1", "good one"),
+                    _text_row("bad", "bad one"),
+                    _text_row("good2", "good two"),
+                ]
+            },
+            "3",
+        )
+        state.drain_backlog(engine)
+        state.save()
+
+        rendered = str(_projection(tmp_path, "s_a"))
+        assert "good one" in rendered
+        assert "good two" in rendered
+        assert "bad one" not in rendered
+        assert state.cursor == "3"
+        assert seals == 1
+    finally:
+        state.close()
+
+
+def test_replay_turns_preserve_one_pact_seal_per_turn(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    engine = pact_recorder_module._default_engine()
+    state = pact_recorder_module._SessionState(tmp_path / "s_a")
+    ContextTree = engine.context.base.ContextTree
+    real_seal = ContextTree.seal_staged
+    seals = 0
+
+    def counted_seal(tree, boundary="adhoc"):
+        nonlocal seals
+        seals += 1
+        return real_seal(tree, boundary)
+
+    monkeypatch.setattr(ContextTree, "seal_staged", counted_seal)
+    try:
+        for index in range(3):
+            state.buffer(
+                {
+                    pact_recorder_module._BATCH_ROWS_KEY: [
+                        _text_row(f"m{index}", f"turn {index}")
+                    ]
+                },
+                str(index + 1),
+            )
+        state.drain_backlog(engine)
+        state.save()
+
+        assert seals == 3
+        rendered = str(_projection(tmp_path, "s_a"))
+        assert rendered.index("turn 0") < rendered.index("turn 1") < rendered.index("turn 2")
+        assert state.cursor == "3"
+    finally:
+        state.close()
 
 
 def test_unparseable_args_stay_honest(recorder: PactRecorder, tmp_path: Path) -> None:
@@ -563,6 +699,7 @@ def test_parent_death_waits_for_inflight_save_before_releasing_lock(
             _projection(tmp_path, "s_a").get("chat_rows")
         )
         assert "saved through parent death" in durable_before_takeover
+        assert "same durable turn" in durable_before_takeover
         assert "replacement after durable save" not in durable_before_takeover
         assert replacement.cursor("s_a") == "1"
 
@@ -762,6 +899,39 @@ def test_explicit_flush_retries_transient_worker_save_failure(tmp_path: Path) ->
             for row in (_projection(tmp_path, "s_a").get("chat_rows") or [])
         ]
         assert sum("worker save retry" in row for row in texts) == 1
+    finally:
+        rec.stop()
+
+
+def test_turn_cursor_and_commit_wait_for_canonical_batch_save(tmp_path: Path) -> None:
+    session_dir = tmp_path / "s_a"
+    blocked_tmp = session_dir / "nexus_recorder.json.tmp"
+    blocked_tmp.mkdir(parents=True)
+    rec = PactRecorder(sessions_root=tmp_path)
+    commits: list[str] = []
+    rec.set_on_commit(commits.append)
+    try:
+        rec.record_batch(
+            "s_a",
+            [
+                _text_row("m1", "first finalized row"),
+                _text_row("m2", "second finalized row"),
+            ],
+            cursor="turn-2",
+        )
+        rec.flush()
+
+        assert rec.cursor("s_a") is None
+        assert commits == []
+
+        blocked_tmp.rmdir()
+        rec.flush()
+
+        assert rec.cursor("s_a") == "turn-2"
+        assert commits == ["s_a"]
+        rendered = str(_projection(tmp_path, "s_a"))
+        assert rendered.count("first finalized row") == 1
+        assert rendered.count("second finalized row") == 1
     finally:
         rec.stop()
 

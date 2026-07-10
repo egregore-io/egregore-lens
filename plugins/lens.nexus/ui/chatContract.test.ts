@@ -30,7 +30,7 @@ const chatPlane = createChatPlaneContract();
 
 function baseOptions() {
   return {
-    activeModel: { provider: "gpt-5-codex", reasoningEffort: "auto" as const },
+    activeModel: { provider: "codex:gpt-5.5", reasoningEffort: "auto" as const },
     onModelChange: async () => {},
   };
 }
@@ -340,8 +340,9 @@ describe("buildNexusChatContract (session-lane suite)", () => {
 
     expect(contract.addOns.profile).toMatchObject({
       available: true,
-      activeModel: { provider: "gpt-5-codex", reasoningEffort: "auto" },
+      activeModel: { provider: "codex:gpt-5.5", reasoningEffort: "auto" },
       apiMode: "stream",
+      preferredProviders: ["codex", "claude-code"],
     });
   });
 });

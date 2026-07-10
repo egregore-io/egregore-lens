@@ -23,6 +23,47 @@ function contextWith(
 const CONNECTED = { configured: true, connected: true, gatewayUrl: "http://g" };
 
 describe("NexusStore.refresh", () => {
+  it("singleflights concurrent refresh callers", async () => {
+    const { ctx } = contextWith({
+      status: CONNECTED,
+      threads: { threads: [] },
+      members: { members: [] },
+    });
+    const store = new NexusStore(ctx);
+
+    const first = store.refresh();
+    const second = store.refresh();
+
+    expect(second).toBe(first);
+    await Promise.all([first, second]);
+    expect(
+      (ctx.backend.invoke as ReturnType<typeof vi.fn>).mock.calls.filter(
+        ([verb]) => verb === "status",
+      ),
+    ).toHaveLength(1);
+  });
+
+  it("clears a rejected refresh so a later call can retry", async () => {
+    const { ctx } = contextWith({
+      status: CONNECTED,
+      threads: { threads: [] },
+      members: { members: [] },
+    });
+    const store = new NexusStore(ctx);
+    const unsubscribe = store.subscribe(() => {
+      throw new Error("render listener failed");
+    });
+
+    await expect(store.refresh()).rejects.toThrow("render listener failed");
+    unsubscribe();
+    await expect(store.refresh()).resolves.toBeUndefined();
+    expect(
+      (ctx.backend.invoke as ReturnType<typeof vi.fn>).mock.calls.filter(
+        ([verb]) => verb === "status",
+      ),
+    ).toHaveLength(1);
+  });
+
   it("loads status then reads in parallel", async () => {
     const { ctx } = contextWith({
       status: CONNECTED,
@@ -156,6 +197,75 @@ describe("NexusStore.applyBusEvent", () => {
     );
     expect(members.find((m) => m.sessionId === "s_otto")?.presence).toBe(
       "online",
+    );
+  });
+
+  it("patches presence and top-level current work on a live status event", async () => {
+    const { store } = await loadedStore([memberRow("s_iris", "online")]);
+    store.applyBusEvent({
+      kind: "agent_lifecycle",
+      lifecycle: "status",
+      sessionId: "s_iris",
+      currentWork: "reviewing websocket delivery",
+      data: { presence: "busy" },
+    });
+
+    expect(store.getSnapshot().members[0]).toEqual(
+      expect.objectContaining({
+        presence: "busy",
+        currentWork: "reviewing websocket delivery",
+      }),
+    );
+  });
+
+  it("singleflights ordered resync lifecycle refreshes", async () => {
+    const { store, ctx } = await loadedStore([memberRow("s_iris", "online")]);
+    const invoke = ctx.backend.invoke as ReturnType<typeof vi.fn>;
+    invoke.mockClear();
+
+    store.applyBusEvent({ kind: "agent_lifecycle", lifecycle: "resync" });
+    store.applyBusEvent({ kind: "agent_lifecycle", lifecycle: "resync" });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(invoke.mock.calls.filter(([verb]) => verb === "status")).toHaveLength(1);
+  });
+
+  it("does not let a stale resync response overwrite newer live status", async () => {
+    const { store, ctx } = await loadedStore([memberRow("s_iris", "online")]);
+    const invoke = ctx.backend.invoke as ReturnType<typeof vi.fn>;
+    let resolveMembers!: (value: { members: ReturnType<typeof memberRow>[] }) => void;
+    const pendingMembers = new Promise<{ members: ReturnType<typeof memberRow>[] }>(
+      (resolve) => {
+        resolveMembers = resolve;
+      },
+    );
+    invoke.mockImplementation(async (verb: string) => {
+      if (verb === "status") return CONNECTED;
+      if (verb === "threads") return { threads: [] };
+      if (verb === "members") return pendingMembers;
+      throw new Error(`unexpected ${verb}`);
+    });
+
+    store.applyBusEvent({ kind: "agent_lifecycle", lifecycle: "resync" });
+    await Promise.resolve();
+    await Promise.resolve();
+    store.applyBusEvent({
+      kind: "agent_lifecycle",
+      lifecycle: "status",
+      sessionId: "s_iris",
+      currentWork: "new live work",
+      data: { presence: "busy" },
+    });
+    resolveMembers({ members: [memberRow("s_iris", "offline")] });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(store.getSnapshot().members[0]).toEqual(
+      expect.objectContaining({
+        presence: "busy",
+        currentWork: "new live work",
+      }),
     );
   });
 

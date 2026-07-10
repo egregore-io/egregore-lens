@@ -202,6 +202,7 @@ describe("frozen constants", () => {
     expect(isPluginOpenCapability("plugin:lens.nexus:open")).toBe(true);
     expect(isPluginOpenCapability("plugin:nexus:open")).toBe(false); // bare id rejected
     expect(isCapability("events:fleet")).toBe(true);
+    expect(isCapability("events:session-stream")).toBe(true);
     expect(isCapability("plugin:lens.nexus:open")).toBe(true);
     expect(isCapability("nope")).toBe(false);
   });

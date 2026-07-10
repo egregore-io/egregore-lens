@@ -30,6 +30,8 @@ export type Capability =
   | "events:nav"
   | "events:fleet"
   | "events:terminal"
+  | "events:pact"
+  | "events:session-stream"
   | "network:localhost"
   | "network:internet"
   | "sidecar"
@@ -66,7 +68,8 @@ export type EventStream =
   | "nav"
   | "fleet"
   | "terminal"
-  | "pact";
+  | "pact"
+  | "session-stream";
 
 export interface PluginStorage {
   has(key: string): boolean;

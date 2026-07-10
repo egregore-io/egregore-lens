@@ -10,11 +10,18 @@ const { createArtifactServerRegistry } = require("./artifactServer.cjs");
 const { createBrowserGuestHost } = require("./browserGuestHost.cjs");
 const { installBrowserGuestSecurity } = require("./browserGuestSecurity.cjs");
 const { createTerminalPtyHost } = require("./terminalPtyHost.cjs");
+const { PendingInvokeRegistry } = require("./pendingInvokes.cjs");
 
 const rootDir = path.resolve(__dirname, "..");
 const devUrl = process.env.VITE_DEV_SERVER_URL || "http://localhost:1421";
 const isDev = process.env.NODE_ENV !== "production";
 const maxBridgeLineChars = Number(process.env.LENS_ELECTRON_MAX_LINE_CHARS || 32_000_000);
+const bridgeInvokeTimeoutMs = Number(
+  process.env.LENS_ELECTRON_INVOKE_TIMEOUT_MS || 35_000,
+);
+const maxPendingBridgeInvokes = Number(
+  process.env.LENS_ELECTRON_MAX_PENDING_INVOKES || 96,
+);
 const maxImageDataUrlBytes = Number(
   process.env.LENS_ELECTRON_IMAGE_DATA_URL_MAX_BYTES || 25_000_000,
 );
@@ -42,7 +49,10 @@ function lensSessionsRoot() {
 class PythonBridge {
   constructor() {
     this.nextId = 1;
-    this.pending = new Map();
+    this.pending = new PendingInvokeRegistry({
+      timeoutMs: bridgeInvokeTimeoutMs,
+      maxPending: maxPendingBridgeInvokes,
+    });
     this.child = null;
   }
 
@@ -74,22 +84,19 @@ class PythonBridge {
       process.stderr.write(`[lens-python] ${chunk}`);
     });
     this.child.on("exit", (code, signal) => {
-      for (const { reject } of this.pending.values()) {
-        reject(new Error(`Python bridge exited (${code ?? signal})`));
-      }
-      this.pending.clear();
+      this.pending.rejectAll(new Error(`Python bridge exited (${code ?? signal})`));
       this.child = null;
     });
     this.child.on("error", (error) => {
       process.stderr.write(`[lens-python] failed to start bridge: ${error.message}\n`);
-      for (const { reject } of this.pending.values()) reject(error);
-      this.pending.clear();
+      this.pending.rejectAll(error);
       this.child = null;
     });
   }
 
   stop() {
     if (!this.child) return;
+    this.pending.rejectAll(new Error("Python bridge stopped"));
     this.child.kill();
     this.child = null;
   }
@@ -99,11 +106,10 @@ class PythonBridge {
     const id = this.nextId++;
     const payload = JSON.stringify({ type: "invoke", id, command, args });
     return new Promise((resolve, reject) => {
-      this.pending.set(id, { resolve, reject });
+      if (!this.pending.register(id, command, resolve, reject)) return;
       this.child.stdin.write(`${payload}\n`, "utf8", (error) => {
         if (!error) return;
-        this.pending.delete(id);
-        reject(error);
+        this.pending.reject(id, error);
       });
     });
   }
@@ -116,8 +122,7 @@ class PythonBridge {
       process.stderr.write(
         `[lens-python] ${error.message}; resetting pending invokes\n`,
       );
-      for (const { reject } of this.pending.values()) reject(error);
-      this.pending.clear();
+      this.pending.rejectAll(error);
       return;
     }
     let message;
@@ -128,11 +133,8 @@ class PythonBridge {
       return;
     }
     if (message.type === "response") {
-      const pending = this.pending.get(message.id);
-      if (!pending) return;
-      this.pending.delete(message.id);
-      if (message.ok) pending.resolve(message.result);
-      else pending.reject(new Error(message.error || "Python bridge error"));
+      if (message.ok) this.pending.resolve(message.id, message.result);
+      else this.pending.reject(message.id, new Error(message.error || "Python bridge error"));
       return;
     }
     if (message.type === "event") {

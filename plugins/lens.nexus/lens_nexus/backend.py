@@ -143,6 +143,7 @@ _HEALTH_TTL_S = 10.0
 # negative can't blank out commands for a full TTL window.
 _HEALTH_FAIL_TTL_S = 2.0
 _health_cache: dict[str, tuple[float, bool]] = {}
+_health_inflight: dict[str, asyncio.Task[bool]] = {}
 
 
 def _pid_alive(pid: int) -> bool:
@@ -162,13 +163,25 @@ async def _probe_gateway_health(url: str) -> bool:
         ttl = _HEALTH_TTL_S if cached[1] else _HEALTH_FAIL_TTL_S
         if now - cached[0] < ttl:
             return cached[1]
+    task = _health_inflight.get(url)
+    if task is None or task.get_loop() is not asyncio.get_running_loop():
+        task = asyncio.create_task(_run_gateway_health_probe(url))
+        _health_inflight[url] = task
+    try:
+        return await asyncio.shield(task)
+    finally:
+        if _health_inflight.get(url) is task and task.done():
+            _health_inflight.pop(url, None)
+
+
+async def _run_gateway_health_probe(url: str) -> bool:
     try:
         async with httpx.AsyncClient(timeout=_HEALTH_TIMEOUT_S) as client:
             response = await client.get(url.rstrip("/") + _HEALTH_PATH)
         healthy = response.status_code < 500
     except httpx.HTTPError:
         healthy = False
-    _health_cache[url] = (now, healthy)
+    _health_cache[url] = (time.monotonic(), healthy)
     return healthy
 
 
@@ -546,6 +559,10 @@ FLEET_EVENT = "nexus:fleet"
 #: every PACT recorder commit — the reactive refetch signal for artifact feeds
 #: (never polling).
 PACT_EVENT = "nexus:pact"
+
+#: Bounded, target-scoped live conversation mutations. Durable PACT commit
+#: notifications remain on PACT_EVENT; live projection is a separate contract.
+SESSION_STREAM_EVENT = "nexus:session-stream"
 
 #: Reserved topics the plugin subscribes to. sys.fleet.status carries
 #: agent_lifecycle events (rail presence); append more sys.* topics here.
@@ -1241,6 +1258,14 @@ class NexusBackend:
 
         self._pact_recorder.set_on_commit(notify)
 
+    def _bind_session_stream_emitter(self, app_handle: "AppHandle") -> None:
+        """Bind live ObserveReader mutations to the latest desktop handle."""
+
+        def notify(payload: dict[str, Any]) -> None:
+            app_handle.emit(SESSION_STREAM_EVENT, payload)
+
+        self._observers.set_on_mutation(notify)
+
     async def _session_reader(self, name: str):
         """The authed observe reader for a session — the shared socket every
         inbound frame (input, command, commands.list) rides. Requires the
@@ -1264,6 +1289,7 @@ class NexusBackend:
         self, body: NexusPromptArgs, app_handle: "AppHandle"
     ) -> NexusOkResult:
         """Inject a turn into an agent session over the AG-UI websocket."""
+        self._bind_session_stream_emitter(app_handle)
         try:
             reader = await self._session_reader(body.name)
             reader.send_input(
@@ -1287,6 +1313,7 @@ class NexusBackend:
         WebStream's dedicated ``steer`` frame, which the Nexus daemon maps to
         app-server ``turn/steer``. Normal ``input`` remains Queue.
         """
+        self._bind_session_stream_emitter(app_handle)
         member = await self._member_for_agent(body.name)
         if harness_policies.steers_via_webstream(member.agent):
             try:
@@ -1361,6 +1388,7 @@ class NexusBackend:
         wire: nexus.commands (SPEC-ws-full-command-access v1 §2). A gateway
         that predates the command surface never answers — that times out here
         and the composer stays pure passthrough (§13.6)."""
+        self._bind_session_stream_emitter(app_handle)
         reader = await self._session_reader(body.name)
         cached = reader.catalog()
         if cached is not None:
@@ -1385,6 +1413,7 @@ class NexusBackend:
         """Invoke one catalog command and wait for its terminal frame.
         wire: nexus.command (SPEC-ws-full-command-access v1 §3/§13.5).
         command.err raises; command.done ok=false raises; ok=true returns."""
+        self._bind_session_stream_emitter(app_handle)
         reader = await self._session_reader(body.name)
         client_command_id = body.client_command_id or uuid.uuid4().hex
         try:
@@ -1478,6 +1507,7 @@ class NexusBackend:
         """Tail the AG-UI observe buffer for a session/thread; starts the
         stream reader on first call.  wire: nexus.observe_tail"""
         self._bind_recorder_emitter(app_handle)
+        self._bind_session_stream_emitter(app_handle)
         url, _source = await self._resolve_gateway()
         _assert_loopback(url)
         headers = {}

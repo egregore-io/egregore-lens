@@ -1,9 +1,9 @@
-"""ObserveReader → PactRecorder settle-point emission.
+"""ObserveReader → PactRecorder completed-turn emission.
 
-Commit-once contract: deltas NEVER reach the recorder; exactly one record()
-per finalized message/tool call, at TEXT_MESSAGE_END, TOOL_CALL_RESULT, or
-RUN_FINISHED force-settle. Reconnects carry the recorder's durable cursor
-as `afterId`.
+Commit-once contract: deltas NEVER reach the recorder. Finalized message/tool
+rows wait for RUN_FINISHED/RUN_ERROR, then one record_batch() mirrors the
+canonical PACT turn boundary. Reconnects carry the recorder's durable cursor
+as `afterId`; an incomplete turn remains redrawable from Nexus, not durable.
 """
 
 from __future__ import annotations
@@ -18,10 +18,16 @@ from lens_nexus.observe import ObserveReader
 class FakeRecorder:
     def __init__(self, cursor: str | None = None):
         self.calls: list[tuple[str, dict, str | None]] = []
+        self.batches: list[tuple[str, list[dict], str | None]] = []
         self._cursor = cursor
 
     def record(self, session, row, *, cursor=None):
         self.calls.append((session, row, cursor))
+
+    def record_batch(self, session, rows, *, cursor=None):
+        snapshots = [dict(row) for row in rows]
+        self.batches.append((session, snapshots, cursor))
+        self.calls.extend((session, row, cursor) for row in snapshots)
 
     def cursor(self, session):
         return self._cursor
@@ -38,6 +44,7 @@ def _bare_reader(recorder=None) -> ObserveReader:
     reader._settled_messages = set()
     reader._settled_message_keys = set()
     reader._seen_event_keys = set()
+    reader._pending_record_rows = {}
     reader._open_messages = {}
     reader._steer_results = {}
     reader._lock = threading.Lock()
@@ -51,7 +58,7 @@ def _feed(reader: ObserveReader, *events: dict) -> None:
         reader._consume_message(json.dumps({"streamEventId": f"e{i}", **event}))
 
 
-def test_text_message_records_once_at_end_with_full_text() -> None:
+def test_text_message_records_once_at_turn_end_with_full_text() -> None:
     recorder = FakeRecorder()
     reader = _bare_reader(recorder)
     _feed(
@@ -63,6 +70,8 @@ def test_text_message_records_once_at_end_with_full_text() -> None:
     assert recorder.calls == []  # deltas never commit
 
     _feed(reader, {"type": "TEXT_MESSAGE_END", "messageId": "m1"})
+    assert recorder.calls == []
+    _feed(reader, {"type": "RUN_FINISHED"})
     assert len(recorder.calls) == 1
     session, row, cursor = recorder.calls[0]
     assert session == "otto"
@@ -71,7 +80,7 @@ def test_text_message_records_once_at_end_with_full_text() -> None:
     assert cursor  # the stream id consumed at settle time
 
 
-def test_tool_call_records_once_at_result() -> None:
+def test_tool_call_records_once_at_turn_end() -> None:
     recorder = FakeRecorder()
     reader = _bare_reader(recorder)
     _feed(
@@ -83,6 +92,8 @@ def test_tool_call_records_once_at_result() -> None:
     assert recorder.calls == []
 
     _feed(reader, {"type": "TOOL_CALL_RESULT", "toolCallId": "c1", "content": "ok"})
+    assert recorder.calls == []
+    _feed(reader, {"type": "RUN_FINISHED"})
     assert len(recorder.calls) == 1
     _, row, _ = recorder.calls[0]
     assert row["tool"]["name"] == "Write"
@@ -115,6 +126,7 @@ def test_snapshot_is_isolated_from_later_mutation() -> None:
         reader,
         {"type": "TOOL_CALL_START", "toolCallId": "c1", "toolCallName": "Write"},
         {"type": "TOOL_CALL_RESULT", "toolCallId": "c1", "content": "ok"},
+        {"type": "RUN_FINISHED"},
     )
     recorded_tool = recorder.calls[0][1]["tool"]
     live_row = reader._events[-1]
@@ -132,6 +144,26 @@ def test_no_recorder_means_no_behavior_change() -> None:
         {"type": "RUN_FINISHED"},
     )
     assert [e for e in reader._events if e.get("text")]
+
+
+def test_finished_turn_is_one_ordered_recorder_batch() -> None:
+    recorder = FakeRecorder()
+    reader = _bare_reader(recorder)
+    _feed(
+        reader,
+        {"type": "TEXT_MESSAGE_START", "messageId": "m1", "role": "user"},
+        {"type": "TEXT_MESSAGE_CONTENT", "messageId": "m1", "delta": "do it"},
+        {"type": "TEXT_MESSAGE_END", "messageId": "m1"},
+        {"type": "TOOL_CALL_START", "toolCallId": "c1", "toolCallName": "Write"},
+        {"type": "TOOL_CALL_RESULT", "toolCallId": "c1", "content": "ok"},
+        {"type": "RUN_FINISHED"},
+    )
+
+    assert len(recorder.batches) == 1
+    session, rows, cursor = recorder.batches[0]
+    assert session == "otto"
+    assert [row["id"] for row in rows] == ["m1", "tool:c1"]
+    assert cursor
 
 
 def test_ws_url_seeds_after_id_from_recorder_cursor(monkeypatch) -> None:
@@ -214,6 +246,8 @@ def test_replayed_text_with_regenerated_message_id_is_collapsed() -> None:
             },
         ):
             reader._consume_message(json.dumps(event))
+
+    reader._consume_message(json.dumps({"type": "RUN_FINISHED", "streamEventId": "43"}))
 
     assert [row["text"] for row in reader.tail()] == ["same finalized answer"]
     assert len(recorder.calls) == 1

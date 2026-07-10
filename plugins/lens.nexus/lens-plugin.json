@@ -129,7 +129,8 @@
     "kernel:terminal",
     "events:terminal",
     "events:fleet",
-    "events:pact"
+    "events:pact",
+    "events:session-stream"
   ],
   "backend": {
     "kind": "python",

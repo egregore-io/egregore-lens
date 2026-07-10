@@ -52,6 +52,8 @@ function fakeCtx(
     commands: new Map<string, unknown>(),
   };
   const kv = new Map<string, unknown>();
+  const eventHandlers = new Map<string, Set<(event: unknown) => void>>();
+  const eventUnsubscribers: ReturnType<typeof vi.fn>[] = [];
   if (overrides.identity !== undefined && overrides.identity !== null) {
     kv.set("identity", overrides.identity);
   }
@@ -92,7 +94,16 @@ function fakeCtx(
       keys: () => [...kv.keys()],
       clear: async () => kv.clear(),
     },
-    events: { on: () => () => {} },
+    events: {
+      on: (stream: string, handler: (event: unknown) => void) => {
+        const handlers = eventHandlers.get(stream) ?? new Set();
+        handlers.add(handler);
+        eventHandlers.set(stream, handlers);
+        const unsubscribe = vi.fn(() => handlers.delete(handler));
+        eventUnsubscribers.push(unsubscribe);
+        return unsubscribe;
+      },
+    },
     terminal: { open: vi.fn(), registerProvider: vi.fn(() => vi.fn()) },
     fail: vi.fn(),
     chatPlane:
@@ -100,7 +111,16 @@ function fakeCtx(
         ? undefined
         : (overrides.chatPlane ?? createChatPlaneContract()),
   } as unknown as PluginContext;
-  return { ctx, bound, invoke, kv };
+  return {
+    ctx,
+    bound,
+    invoke,
+    kv,
+    eventUnsubscribers,
+    emitEvent: (stream: string, event: unknown) => {
+      for (const handler of eventHandlers.get(stream) ?? []) handler(event);
+    },
+  };
 }
 
 const CONNECTED = {
@@ -173,6 +193,17 @@ function boundConversationHeader(bound: {
 }
 
 describe("activate", () => {
+  it("disposes both fleet and session-stream subscriptions on deactivate", () => {
+    const { ctx, eventUnsubscribers } = fakeCtx();
+    plugin.activate(ctx);
+
+    expect(eventUnsubscribers).toHaveLength(2);
+    plugin.deactivate?.();
+    expect(eventUnsubscribers.every((unsubscribe) => unsubscribe.mock.calls.length === 1)).toBe(
+      true,
+    );
+  });
+
   it("requires the kernel:chat-plane capability before binding surfaces", () => {
     const { ctx, bound } = fakeCtx({ chatPlane: null });
     expect(() => plugin.activate(ctx)).toThrow(
@@ -643,7 +674,7 @@ describe("conversation", () => {
       document.querySelectorAll('[data-testid="channel-message"]'),
     ).toHaveLength(2);
     expect(
-      screen.getByTitle("Running gpt-5-codex. Click to switch model."),
+      screen.getByTitle("Running codex:gpt-5.5. Click to switch model."),
     ).toBeTruthy();
     fireEvent.change(screen.getByPlaceholderText("Message # core-leads…"), {
       target: { value: "onward" },
@@ -869,7 +900,38 @@ describe("conversation", () => {
   });
 
   it("session mode opens ON the transcript (the brief rides the right rail, not the main lane)", async () => {
-    const { ctx, bound } = fakeCtx({
+    const { ctx, bound, invoke } = fakeCtx({
+      responses: {
+        ...CONNECTED,
+        observe_tail: { events: [], live: true },
+      },
+      identity: { name: "Earl Tan" },
+    });
+    plugin.activate(ctx);
+    const Conversation = bound.surfaces.get("nexus-conversation")!;
+    const intervalSpy = vi.spyOn(window, "setInterval");
+    render(
+      <Conversation
+        params={{ mode: "session", target: "hugo" }}
+        updateParams={() => {}}
+        active
+      />,
+    );
+    // Messages/history stay visible in main: no brief takeover here — the
+    // brief opens separately in the right rail (openAgentSession).
+    await screen.findByTestId("nexus-conversation");
+    expect(screen.queryByTestId("nexus-conversation-brief")).toBeNull();
+    expect(
+      intervalSpy.mock.calls.some(([, delay]) => delay === 2000),
+    ).toBe(false);
+    expect(invoke.mock.calls.filter(([verb]) => verb === "observe_tail")).toHaveLength(
+      1,
+    );
+    intervalSpy.mockRestore();
+  });
+
+  it("does not bootstrap or poll an inactive session pane", async () => {
+    const { ctx, bound, invoke } = fakeCtx({
       responses: {
         ...CONNECTED,
         observe_tail: { events: [], live: true },
@@ -882,13 +944,14 @@ describe("conversation", () => {
       <Conversation
         params={{ mode: "session", target: "hugo" }}
         updateParams={() => {}}
-        active
+        active={false}
       />,
     );
-    // Messages/history stay visible in main: no brief takeover here — the
-    // brief opens separately in the right rail (openAgentSession).
-    await screen.findByTestId("nexus-conversation");
-    expect(screen.queryByTestId("nexus-conversation-brief")).toBeNull();
+    await Promise.resolve();
+
+    expect(invoke.mock.calls.filter(([verb]) => verb === "observe_tail")).toHaveLength(
+      0,
+    );
   });
 
   it("session mode: observe rows + the inject-a-turn composer", async () => {
@@ -946,7 +1009,7 @@ describe("conversation", () => {
       observe_tail: { events: [], live: true },
       prompt,
     };
-    const { ctx, bound, invoke } = fakeCtx({
+    const { ctx, bound, emitEvent, invoke } = fakeCtx({
       responses,
       identity: { name: "Earl Tan" },
     });
@@ -975,20 +1038,19 @@ describe("conversation", () => {
     const promptCall = invoke.mock.calls.find(([verb]) => verb === "prompt");
     const clientMessageId = (promptCall?.[1] as { clientMessageId: string })
       .clientMessageId;
-    responses.observe_tail = {
-      events: [
-        {
-          id: clientMessageId,
-          messageId: clientMessageId,
-          streamEventId: "cursor-pending",
-          role: "operator",
-          from: null,
-          when: Date.now(),
-          text: "carry on",
-        },
-      ],
-      live: true,
-    };
+    emitEvent("session-stream", {
+      session: "hugo",
+      op: "upsert",
+      row: {
+        id: clientMessageId,
+        messageId: clientMessageId,
+        streamEventId: "cursor-pending",
+        role: "operator",
+        from: null,
+        when: Date.now(),
+        text: "carry on",
+      },
+    });
     acceptPrompt({ ok: true });
 
     await waitFor(() => {

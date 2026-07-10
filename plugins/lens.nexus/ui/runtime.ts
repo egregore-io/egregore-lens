@@ -5,7 +5,16 @@ import type { ChatPaneBinding, PluginContext } from "./plugin-api";
 import { NexusStore } from "./store";
 import { nexusPaneContextFromParams } from "./nexusPaneContext";
 import type { ModelSelection } from "@/ports/chat/ChatPort";
-import { COMPOSER_MODEL_DEFAULT, defaultModelForHarness } from "./harnesses";
+import {
+  COMPOSER_MODEL_DEFAULT,
+  currentComposerModel,
+  defaultModelForHarness,
+} from "./harnesses";
+import {
+  NexusSessionStreamStore,
+  type NexusSessionStreamMutation,
+  type NexusStreamRow,
+} from "./sessionStreamStore";
 
 /** "dm" is the SYNTHETIC DM THREAD: the full two-way DM lane with one peer,
  * rendered like a channel (Earl, 2026-07-05). */
@@ -132,27 +141,54 @@ const ARCHIVED_THREADS_KEY = "archivedThreads";
 
 export class NexusUi {
   readonly store: NexusStore;
+  readonly sessionStream = new NexusSessionStreamStore();
   private identityListeners = new Set<() => void>();
   private archiveListeners = new Set<() => void>();
   private messageCache = new Map<string, NexusResolvedMessage>();
   private messageInFlight = new Set<string>();
   private messageFailed = new Set<string>();
+  private eventUnsubscribers: (() => void)[] = [];
+  private sessionBootstraps = new Map<string, Promise<void>>();
 
   constructor(readonly ctx: PluginContext) {
     this.store = new NexusStore(ctx);
     // The generic bus lane: the backend bridges every subscribed reserved
     // sys.* developer event onto the "fleet" stream once the first members
     // read runs; the store routes by kind (agent_lifecycle = rail presence).
-    ctx.events.on("fleet", (event) =>
+    const unsubscribeFleet = ctx.events.on("fleet", (event) =>
       this.store.applyBusEvent(
         event as {
           kind?: string;
           lifecycle?: string;
           sessionId?: string;
+          currentWork?: string | null;
           data?: { presence?: string };
         },
       ),
     );
+    if (typeof unsubscribeFleet === "function") {
+      this.eventUnsubscribers.push(unsubscribeFleet);
+    }
+    const unsubscribeSessionStream = ctx.events.on<NexusSessionStreamMutation>(
+      "session-stream",
+      (mutation) => {
+        this.sessionStream.apply(mutation);
+        if (mutation.op === "input_error" && mutation.error) {
+          this.ctx.fail(
+            `nexus.send(${mutation.session})`,
+            new Error(mutation.error),
+          );
+        }
+      },
+    );
+    if (typeof unsubscribeSessionStream === "function") {
+      this.eventUnsubscribers.push(unsubscribeSessionStream);
+    }
+  }
+
+  dispose(): void {
+    for (const unsubscribe of this.eventUnsubscribers.splice(0)) unsubscribe();
+    this.sessionBootstraps.clear();
   }
 
   /** React glue: surfaces re-render when the operator identity changes
@@ -375,23 +411,42 @@ export class NexusUi {
         replies: normalizeReplies(entry),
       }));
     }
-    // Session mode: rows come from the observe buffer the backend maintains
-    // (the AG-UI observe stream is the session's source of truth).
-    const result = await this.ctx.backend.invoke<{
-      events: {
-        id?: string | null;
-        messageId?: string | null;
-        streamEventId?: string | number | null;
-        role: string;
-        from: string | null;
-        when: number;
-        text: string;
-        tool?: NexusObserveToolCall | null;
-      }[];
-      turnActive?: boolean;
-    }>("observe_tail", { name: target });
-    this._turnActive.set(target, Boolean(result.turnActive));
-    return dedupeObserveEvents(result.events).map((event, index) => ({
+    await this.bootstrapSession(target);
+    return this.sessionConversationRows(target, me);
+  }
+
+  /** Prime one session from the backend's bounded observe buffer exactly once.
+   * Subsequent changes are pushed over the declared session-stream event. */
+  bootstrapSession(target: string): Promise<void> {
+    const existing = this.sessionBootstraps.get(target);
+    if (existing) return existing;
+    const startRevision = this.sessionStream.getSnapshot(target).revision;
+    const pending = this.ctx.backend
+      .invoke<{ events: NexusStreamRow[]; turnActive?: boolean }>("observe_tail", {
+        name: target,
+      })
+      .then((result) => {
+        this.sessionStream.seed(
+          target,
+          result.events,
+          Boolean(result.turnActive),
+          startRevision,
+        );
+      })
+      .catch((error) => {
+        this.sessionBootstraps.delete(target);
+        throw error;
+      });
+    this.sessionBootstraps.set(target, pending);
+    return pending;
+  }
+
+  sessionConversationRows(
+    target: string,
+    me = this.identityName(),
+  ): readonly HistoryRow[] {
+    const events = [...this.sessionStream.getSnapshot(target).rows.values()];
+    return dedupeObserveEvents(events).map((event, index) => ({
       key: observeEventKey(event, index),
       messageId: event.messageId ?? event.id ?? null,
       author: event.role === "operator" ? me : target,
@@ -418,12 +473,10 @@ export class NexusUi {
     }));
   }
 
-  private _turnActive = new Map<string, boolean>();
-
   /** Agent mid-turn (RUN_STARTED..RUN_FINISHED) as of the last session
-   * history read — drives the composer's Queue/Steer fork. */
+   * live stream — drives the composer's Queue/Steer fork. */
   turnActive(target: string): boolean {
-    return this._turnActive.get(target) ?? false;
+    return this.sessionStream.getSnapshot(target).turnActive;
   }
 
   /** Mid-turn STEER: inject into the agent's RUNNING turn over its declared
@@ -733,7 +786,12 @@ export class NexusUi {
 
   modelForConversation(mode: ConversationMode, target: string): ModelSelection {
     const stored = this.modelSelections()[conversationModelKey(mode, target)];
-    if (stored) return stored;
+    if (stored) {
+      return {
+        ...stored,
+        provider: currentComposerModel(stored.provider),
+      };
+    }
     if (mode === "session" || mode === "dm") return this.modelForAuthor(target);
     return { provider: COMPOSER_MODEL_DEFAULT, reasoningEffort: "auto" };
   }

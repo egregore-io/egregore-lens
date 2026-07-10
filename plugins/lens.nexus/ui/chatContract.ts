@@ -377,6 +377,7 @@ export function buildNexusChatContract(options: {
               activeModel: options.activeModel,
               activeProfile: null,
               apiMode: "stream",
+              preferredProviders: ["codex", "claude-code"],
               refreshProfiles() {},
               setApiMode() {},
               setModel: options.onModelChange,

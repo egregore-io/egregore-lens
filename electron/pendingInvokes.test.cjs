@@ -1,0 +1,46 @@
+"use strict";
+
+const assert = require("node:assert/strict");
+const test = require("node:test");
+const { PendingInvokeRegistry } = require("./pendingInvokes.cjs");
+
+test("settling an invoke clears it before its deadline", async () => {
+  const registry = new PendingInvokeRegistry({ timeoutMs: 20, maxPending: 2 });
+  const result = new Promise((resolve, reject) => {
+    assert.equal(registry.register(1, "sessions.list", resolve, reject), true);
+  });
+
+  assert.equal(registry.size, 1);
+  assert.equal(registry.resolve(1, "ok"), true);
+  assert.equal(await result, "ok");
+  assert.equal(registry.size, 0);
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(registry.size, 0);
+});
+
+test("expired invokes reject and are removed", async () => {
+  const registry = new PendingInvokeRegistry({ timeoutMs: 10, maxPending: 2 });
+  const result = new Promise((resolve, reject) => {
+    registry.register(2, "nexus.observe_tail", resolve, reject);
+  });
+
+  await assert.rejects(result, /nexus\.observe_tail timed out after 10ms/);
+  assert.equal(registry.size, 0);
+  assert.equal(registry.resolve(2, "late"), false);
+});
+
+test("pending capacity rejects without retaining another invoke", async () => {
+  const registry = new PendingInvokeRegistry({ timeoutMs: 1_000, maxPending: 1 });
+  const first = new Promise((resolve, reject) => {
+    registry.register(1, "first", resolve, reject);
+  });
+  const overflow = new Promise((resolve, reject) => {
+    assert.equal(registry.register(2, "second", resolve, reject), false);
+  });
+
+  await assert.rejects(overflow, /pending invoke capacity 1 exceeded/);
+  assert.equal(registry.size, 1);
+  registry.rejectAll(new Error("done"));
+  await assert.rejects(first, /done/);
+  assert.equal(registry.size, 0);
+});

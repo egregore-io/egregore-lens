@@ -22,11 +22,15 @@ const FLEET_EVENT = "nexus:fleet";
  * lens_nexus/backend.py PACT_EVENT) — the artifact-feed refetch signal. */
 const PACT_EVENT = "nexus:pact";
 
+/** Backend emits bounded, target-scoped Nexus conversation mutations here. */
+const SESSION_STREAM_EVENT = "nexus:session-stream";
+
 /** stream name -> the native event the backend emits it on. Only wired streams. */
 const STREAM_EVENT: Partial<Record<EventStreamName, string>> = {
   terminal: TERMINAL_EVENT,
   fleet: FLEET_EVENT,
   pact: PACT_EVENT,
+  "session-stream": SESSION_STREAM_EVENT,
 };
 
 /** stream name -> the capability that must be declared to subscribe it. */
@@ -34,6 +38,7 @@ const STREAM_CAPABILITY: Partial<Record<EventStreamName, string>> = {
   terminal: "events:terminal",
   fleet: "events:fleet",
   pact: "events:pact",
+  "session-stream": "events:session-stream",
 };
 
 /**

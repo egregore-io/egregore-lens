@@ -315,6 +315,9 @@ chat internals:
 composer, and lifecycle shape. Optional chat add-ons are explicit
 `Capability<T>` entries, so unavailable profile/history/tool controls stay
 visible to code as `available: false` rather than disappearing from the type.
+Profile add-ons may declare `preferredProviders` to seat relevant live provider
+groups first in the shared model picker; extensions never copy or own the model
+catalog.
 
 This wrapper gives extensions:
 

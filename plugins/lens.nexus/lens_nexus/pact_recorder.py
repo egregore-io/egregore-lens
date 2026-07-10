@@ -1,9 +1,11 @@
 """Durable PACT copy of nexus agent sessions — our own record, in our substrate.
 
 One `.pact` per observed session at `<sessions_root>/<session>/pact/session.pact`.
-Commits happen ONCE per finalized message/tool call — never per streaming
-delta (Earl, 2026-07-11). Tool calls carry `aux={"when_ms": …}` so the
-plugin-local artifact reader can order without kernel projections.
+Commits happen ONCE per finalized turn batch — never per streaming delta or
+per tool hop (Earl, 2026-07-11). Tool calls carry `aux={"when_ms": …}` so the
+plugin-local artifact reader can order without kernel projections. A dropped
+socket leaves the current turn uncommitted; the Nexus stream store redraws it
+and the eventual RUN_FINISHED seals the authoritative batch into PACT.
 
 Nexus agents never manipulate their context (no rewind/branch/selectors), so
 every session is a strictly linear append: `add_message` → `seal_staged` →
@@ -47,6 +49,14 @@ _SEEN_TAIL = 500
 _HANDOFF_BACKLOG = _SEEN_TAIL
 _IDLE_RETRY_S = 1.0
 _SIDECAR_NAME = "nexus_recorder.json"
+_BATCH_ROWS_KEY = "__nexus_batch_rows__"
+
+
+def _row_count(row: dict[str, Any]) -> int:
+    batch = row.get(_BATCH_ROWS_KEY)
+    if isinstance(batch, list):
+        return sum(isinstance(item, dict) for item in batch)
+    return 1
 
 
 def _default_engine():
@@ -70,9 +80,8 @@ class _SessionState:
         self.seen: list[str] = []
         self.dirty = False
         self._staged_cleanup_failed = False
-        self.backlog: deque[tuple[dict[str, Any], str | None]] = deque(
-            maxlen=_HANDOFF_BACKLOG
-        )
+        self.backlog: deque[tuple[dict[str, Any], str | None]] = deque()
+        self._backlog_rows = 0
         self.dropped_backlog_rows = 0
         # Advisory single-writer lock: two Lens instances observing the same
         # agent must not interleave saves on one .pact. First recorder wins;
@@ -118,14 +127,30 @@ class _SessionState:
         return True
 
     def buffer(self, row: dict[str, Any], cursor: str | None) -> None:
-        if len(self.backlog) == self.backlog.maxlen:
-            self.dropped_backlog_rows += 1
+        dropped_before = self.dropped_backlog_rows
+        batch = row.get(_BATCH_ROWS_KEY)
+        row_count = len([item for item in batch if isinstance(item, dict)]) \
+            if isinstance(batch, list) else 1
+        if row_count <= 0:
+            return
+        if row_count > _HANDOFF_BACKLOG:
+            keep = [item for item in batch if isinstance(item, dict)][-_HANDOFF_BACKLOG:]
+            self.dropped_backlog_rows += row_count - len(keep)
+            row = {_BATCH_ROWS_KEY: keep}
+            row_count = len(keep)
+        while self.backlog and self._backlog_rows + row_count > _HANDOFF_BACKLOG:
+            dropped, _ = self.backlog.popleft()
+            dropped_count = _row_count(dropped)
+            self._backlog_rows -= dropped_count
+            self.dropped_backlog_rows += dropped_count
+        if self.dropped_backlog_rows > dropped_before:
             logger.warning(
                 "pact recorder backlog overflow for %s; dropped=%d",
                 self.session_dir,
                 self.dropped_backlog_rows,
             )
         self.backlog.append((row, cursor))
+        self._backlog_rows += row_count
 
     def drain_backlog(self, engine: Any) -> bool:
         if self._staged_cleanup_failed:
@@ -135,9 +160,24 @@ class _SessionState:
         if not self.backlog:
             return self.dirty
         while self.backlog:
-            row, cursor = self.backlog.popleft()
+            row, cursor = self.backlog[0]
+            batch = row.get(_BATCH_ROWS_KEY)
             try:
-                _commit_row(engine, self, row, cursor)
+                if isinstance(batch, list):
+                    valid_rows = [item for item in batch if isinstance(item, dict)]
+                    self.backlog.popleft()
+                    self._backlog_rows -= len(valid_rows)
+                    # One envelope is one completed runtime turn. Preserve that
+                    # canonical boundary while staging every finalized row in
+                    # the turn into a single seal. The cursor names the turn
+                    # boundary, so each member carries it for malformed-row
+                    # isolation without coalescing adjacent turns.
+                    expanded = [(item, cursor) for item in valid_rows]
+                    _commit_rows(engine, self, expanded)
+                else:
+                    self.backlog.popleft()
+                    self._backlog_rows -= 1
+                    _commit_row(engine, self, row, cursor)
             except Exception:  # noqa: BLE001 — isolate malformed buffered rows
                 logger.exception(
                     "pact buffered row failed for session %s: %r",
@@ -146,16 +186,7 @@ class _SessionState:
                 )
                 if self._staged_cleanup_failed:
                     raise
-                try:
-                    if self.tree is not None and self.tree.has_staged():
-                        self.tree.discard_staged()
-                except Exception:  # noqa: BLE001 — unsafe to continue after cleanup failure
-                    self._staged_cleanup_failed = True
-                    logger.exception(
-                        "pact staged cleanup failed for session %s",
-                        self.session_dir,
-                    )
-                    raise
+                _discard_staged_or_fail_closed(self)
         return self.dirty
 
     def ensure_tree(self, engine: Any) -> Any:
@@ -251,6 +282,7 @@ def _worker_main(sessions_root: str, rows: Any, events: Any, parent_pid: int) ->
         flush_tokens: list[str] = []
         with durability_lock:
             touched: dict[str, _SessionState] = {}
+            buffered_states: dict[str, _SessionState] = {}
             for session, row, cursor in batch:
                 token = row.get("__flush__")
                 if isinstance(token, str):
@@ -259,12 +291,18 @@ def _worker_main(sessions_root: str, rows: Any, events: Any, parent_pid: int) ->
                 try:
                     state = state_for(session)
                     state.buffer(row, cursor)
-                    if state.drain_backlog(engine):
-                        touched[session] = state
+                    buffered_states[session] = state
                 except Exception:  # noqa: BLE001 — isolate one malformed row
                     logger.exception(
                         "pact record failed for session %s: %r", session, row
                     )
+
+            for session, state in buffered_states.items():
+                try:
+                    if state.drain_backlog(engine):
+                        touched[session] = state
+                except Exception:  # noqa: BLE001
+                    logger.exception("pact batch failed for session %s", session)
 
             if flush_tokens or retry_all:
                 for session, state in states.items():
@@ -306,8 +344,9 @@ def _worker_main(sessions_root: str, rows: Any, events: Any, parent_pid: int) ->
                 break
             batch = [item]
             stop_after_batch = False
-            # Drain whatever queued behind (replay catch-up bursts): each row
-            # still commits individually, but the save amortizes per drain.
+            # Drain whatever queued behind (replay catch-up bursts). Each
+            # completed-turn envelope keeps its own canonical seal; one save
+            # and one session commit notification are amortized per drain.
             while True:
                 try:
                     extra = rows.get_nowait()
@@ -338,11 +377,103 @@ def _worker_main(sessions_root: str, rows: Any, events: Any, parent_pid: int) ->
 def _commit_row(
     engine: Any, state: _SessionState, row: dict[str, Any], cursor: str | None
 ) -> None:
+    """Compatibility wrapper for one finalized row.
+
+    The recorder hot path calls ``_commit_rows`` with every finalized row from
+    one completed turn. Tests and narrow legacy callers can still exercise a
+    single-row turn through this wrapper.
+    """
+    _commit_rows(engine, state, [(row, cursor)])
+
+
+def _commit_rows(
+    engine: Any,
+    state: _SessionState,
+    rows: list[tuple[dict[str, Any], str | None]],
+) -> None:
+    """Stage finalized rows and seal them as one canonical PACT transaction.
+
+    PACT's public contract deliberately separates authoring from sealing:
+    repeated ``add_message`` calls stage operations, then one ``seal_staged``
+    advances the branch head and persists the whole batch. Sealing every tool
+    hop forced a full ledger reopen/commit per row and pinned the archivist at
+    ~90% CPU on active sessions.
+
+    A malformed authoring row is excluded and the remaining rows are restaged
+    before the one turn seal, so it cannot contaminate later rows or fragment
+    the turn into per-row commits. A late seal failure remains fail-closed: no
+    durable sidecar cursor/seen metadata advances, and an ambiguous in-memory
+    tree is dropped.
+    """
     if not state.writer:
         return  # another Lens instance owns this session's .pact
+    rejected: set[int] = set()
+    while True:
+        accepted: list[tuple[str, str | None]] = []
+        batch_seen = set(state.seen)
+        failed_index: int | None = None
+        try:
+            for index, (row, cursor) in enumerate(rows):
+                if index in rejected:
+                    continue
+                row_id = str(row.get("id") or "")
+                if row_id and row_id in batch_seen:
+                    continue
+                staged = _stage_row(engine, state, row)
+                if staged is not None:
+                    accepted.append((staged, cursor))
+                    if staged:
+                        batch_seen.add(staged)
+        except Exception:  # noqa: BLE001 — isolate one malformed authoring row
+            failed_index = index
+            logger.exception(
+                "pact buffered row excluded from completed turn for session %s: %r",
+                state.session_dir,
+                row,
+            )
+            _discard_staged_or_fail_closed(state)
+
+        if failed_index is None:
+            break
+        rejected.add(failed_index)
+        if len(rejected) >= len(rows):
+            return
+
+    if not accepted:
+        return
+    tree = state.ensure_tree(engine)
+    try:
+        tree.seal_staged("adhoc")
+    except Exception:  # noqa: BLE001 — late seal failure can advance the tree
+        try:
+            still_staged = tree.has_staged()
+        except Exception:  # noqa: BLE001 — an unreadable seal state is unsafe
+            still_staged = False
+        if not still_staged:
+            # A seal can advance the in-memory head before surfacing an error.
+            # With no staged trace left, discard_staged cannot roll it back and
+            # a later save would persist the row without its seen/cursor metadata.
+            # Drop the suspect tree and stop this session until worker restart,
+            # which reloads only durable PACT + sidecar state.
+            state.tree = None
+            state._staged_cleanup_failed = True
+        raise
+
+    for row_id, _cursor in accepted:
+        if row_id:
+            state.seen.append(row_id)
+    if accepted:
+        del state.seen[:-_SEEN_TAIL]
+    for _row_id, cursor in accepted:
+        if cursor:
+            state.cursor = str(cursor)
+    state.dirty = True
+
+
+def _stage_row(engine: Any, state: _SessionState, row: dict[str, Any]) -> str | None:
     row_id = str(row.get("id") or "")
     if row_id and row_id in state.seen:
-        return
+        return None
 
     tree = state.ensure_tree(engine)
     components_mod = engine.components
@@ -376,35 +507,24 @@ def _commit_row(
                 )
             )
         tree.add_message("assistant", components)
-    else:
-        text = row.get("text")
-        if not isinstance(text, str) or not text:
-            return
-        role = "user" if row.get("role") == "operator" else "assistant"
-        tree.add_message(role, TextContent(text))
+        return row_id
 
+    text = row.get("text")
+    if not isinstance(text, str) or not text:
+        return None
+    role = "user" if row.get("role") == "operator" else "assistant"
+    tree.add_message(role, TextContent(text))
+    return row_id
+
+
+def _discard_staged_or_fail_closed(state: _SessionState) -> None:
     try:
-        tree.seal_staged()
-    except Exception:  # noqa: BLE001 — late seal failure can advance the tree
-        try:
-            still_staged = tree.has_staged()
-        except Exception:  # noqa: BLE001 — an unreadable seal state is unsafe
-            still_staged = False
-        if not still_staged:
-            # A seal can advance the in-memory head before surfacing an error.
-            # With no staged trace left, discard_staged cannot roll it back and
-            # a later save would persist the row without its seen/cursor metadata.
-            # Drop the suspect tree and stop this session until worker restart,
-            # which reloads only durable PACT + sidecar state.
-            state.tree = None
-            state._staged_cleanup_failed = True
+        if state.tree is not None and state.tree.has_staged():
+            state.tree.discard_staged()
+    except Exception:  # noqa: BLE001 — unsafe to continue after cleanup failure
+        state._staged_cleanup_failed = True
+        logger.exception("pact staged cleanup failed for session %s", state.session_dir)
         raise
-    if row_id:
-        state.seen.append(row_id)
-        del state.seen[:-_SEEN_TAIL]
-    if cursor:
-        state.cursor = str(cursor)
-    state.dirty = True
 
 
 # -- parent-side facade ----------------------------------------------------------
@@ -447,6 +567,26 @@ class PactRecorder:
         if not session or not isinstance(row, dict):
             return
         self._rows.put((session, dict(row), cursor))
+
+    def record_batch(
+        self,
+        session: str,
+        rows: list[dict[str, Any]],
+        *,
+        cursor: str | None = None,
+    ) -> None:
+        """Enqueue one finalized turn as a canonical PACT transaction.
+
+        The envelope crosses the process queue once, then ``_SessionState``
+        expands it into its 500-row handoff FIFO so lock-loss bounds remain in
+        finalized rows rather than batches.
+        """
+        if not session or not isinstance(rows, list):
+            return
+        snapshots = [dict(row) for row in rows if isinstance(row, dict)]
+        if not snapshots:
+            return
+        self._rows.put((session, {_BATCH_ROWS_KEY: snapshots}, cursor))
 
     def cursor(self, session: str) -> str | None:
         """Last recorded streamEventId for `session` — feed to ws `afterId`.

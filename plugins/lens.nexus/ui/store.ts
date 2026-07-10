@@ -42,6 +42,16 @@ const EMPTY: NexusSnapshot = {
 export class NexusStore {
   private snapshot: NexusSnapshot = EMPTY;
   private listeners = new Set<() => void>();
+  private refreshInFlight: Promise<void> | null = null;
+  private fleetRevision = 0;
+  private memberLivePatches = new Map<
+    string,
+    {
+      revision: number;
+      presence?: string;
+      currentWork?: string | null;
+    }
+  >();
 
   constructor(private readonly ctx: PluginContext) {}
 
@@ -67,6 +77,7 @@ export class NexusStore {
     kind?: string;
     lifecycle?: string;
     sessionId?: string;
+    currentWork?: string | null;
     data?: { presence?: string };
   }): void {
     if (event.kind !== "agent_lifecycle") return;
@@ -82,28 +93,74 @@ export class NexusStore {
       event.lifecycle === "started" ||
       event.lifecycle === "resume" ||
       event.lifecycle === "stopped" ||
-      event.lifecycle === "offline"
+      event.lifecycle === "offline" ||
+      event.lifecycle === "resync"
     ) {
       void this.refresh();
       return;
     }
     if (event.lifecycle !== "status") return;
     const presence = event.data?.presence;
-    if (!event.sessionId || typeof presence !== "string") return;
+    const hasCurrentWork = Object.prototype.hasOwnProperty.call(
+      event,
+      "currentWork",
+    );
+    if (
+      !event.sessionId ||
+      (typeof presence !== "string" && !hasCurrentWork)
+    ) {
+      return;
+    }
+    const revision = ++this.fleetRevision;
+    if (this.memberLivePatches.size >= 2048) this.memberLivePatches.clear();
+    const previousPatch = this.memberLivePatches.get(event.sessionId);
+    this.memberLivePatches.set(event.sessionId, {
+      ...previousPatch,
+      revision,
+      ...(typeof presence === "string" ? { presence } : {}),
+      ...(hasCurrentWork ? { currentWork: event.currentWork ?? null } : {}),
+    });
     let changed = false;
     const members = this.snapshot.members.map((member) => {
-      if (member.sessionId !== event.sessionId || member.presence === presence) {
+      if (member.sessionId !== event.sessionId) {
+        return member;
+      }
+      const nextPresence =
+        typeof presence === "string" ? presence : member.presence;
+      const nextCurrentWork = hasCurrentWork
+        ? (event.currentWork ?? null)
+        : member.currentWork;
+      if (
+        member.presence === nextPresence &&
+        member.currentWork === nextCurrentWork
+      ) {
         return member;
       }
       changed = true;
-      return { ...member, presence };
+      return {
+        ...member,
+        presence: nextPresence,
+        currentWork: nextCurrentWork,
+      };
     });
     if (changed) this.commit({ members });
   }
 
   /** One refresh cycle: status first (gateway down = first-class state that
    * short-circuits the rest), then the reads in parallel. */
-  async refresh(): Promise<void> {
+  refresh(): Promise<void> {
+    if (this.refreshInFlight) return this.refreshInFlight;
+    const pending = this.refreshOnce();
+    this.refreshInFlight = pending;
+    const clear = () => {
+      if (this.refreshInFlight === pending) this.refreshInFlight = null;
+    };
+    void pending.then(clear, clear);
+    return pending;
+  }
+
+  private async refreshOnce(): Promise<void> {
+    const fleetRevisionAtStart = this.fleetRevision;
     this.commit({ loading: true });
     let status: NexusStatus;
     try {
@@ -131,12 +188,24 @@ export class NexusStore {
       this.read<{ threads: NexusThread[] }>("threads", errors),
       this.read<{ members: NexusMember[] }>("members", errors),
     ]);
+    const refreshedMembers = members?.members ?? this.snapshot.members;
+    const reconciledMembers = refreshedMembers.map((member) => {
+      const live = this.memberLivePatches.get(member.sessionId);
+      if (!live || live.revision <= fleetRevisionAtStart) return member;
+      return {
+        ...member,
+        ...(live.presence !== undefined ? { presence: live.presence } : {}),
+        ...(Object.prototype.hasOwnProperty.call(live, "currentWork")
+          ? { currentWork: live.currentWork ?? null }
+          : {}),
+      };
+    });
     this.commit({
       loading: false,
       status,
       threads: threads?.threads ?? this.snapshot.threads,
-      members: members?.members ?? this.snapshot.members,
-      avatars: buildAvatars(members?.members ?? this.snapshot.members),
+      members: reconciledMembers,
+      avatars: buildAvatars(reconciledMembers),
       errors,
     });
   }

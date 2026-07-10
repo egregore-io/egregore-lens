@@ -85,3 +85,23 @@ describe("createPluginEvents pact stream", () => {
     expect(() => events.on("pact", () => {})).toThrow(/events:pact/);
   });
 });
+
+describe("createPluginEvents session stream", () => {
+  it("maps the declared stream to the bounded Nexus live event", async () => {
+    const handlers = new Map<string, (e: unknown) => void>();
+    vi.mocked(nativeListen).mockImplementation(async (event, handler) => {
+      handlers.set(event as string, handler as (e: unknown) => void);
+      return () => {};
+    });
+    const events = createPluginEvents(["events:session-stream"])!;
+    const received: unknown[] = [];
+    events.on("session-stream", (event) => received.push(event));
+    await Promise.resolve();
+    handlers.get("nexus:session-stream")?.({
+      payload: { session: "otto", op: "append_text", rowId: "m1", delta: "x" },
+    });
+    expect(received).toEqual([
+      { session: "otto", op: "append_text", rowId: "m1", delta: "x" },
+    ]);
+  });
+});

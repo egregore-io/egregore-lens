@@ -570,6 +570,9 @@ export type ChatProfileAddOnCapability = {
   activeModel: ModelSelection | null;
   activeProfile: ChatActiveProfile | null;
   apiMode: SendMode;
+  /** Provider groups to seat first in the shared model picker. All groups and
+   * models still come from the provider port's live catalog. */
+  preferredProviders?: readonly string[];
   refreshProfiles(): Promise<void> | void;
   setApiMode(mode: SendMode): Promise<void> | void;
   setModel(model: ModelSelection): Promise<void> | void;

@@ -2,6 +2,7 @@ import { useState } from "react";
 import {
   suggestAgentName,
   visibleMembers,
+  type LaunchableHarness,
   type NexusAgentLaunchArgs,
   type NexusAgentLaunchResult,
 } from "../model";
@@ -22,7 +23,7 @@ export function LaunchAgentForm({
   onLaunched: (result: NexusAgentLaunchResult) => void;
   submitLabel?: string;
 }) {
-  const [kind, setKind] = useState<"claude" | "codex" | "opencode">("claude");
+  const [kind, setKind] = useState<LaunchableHarness>("claude");
   // The daemon no longer auto-names: a nameless spawn is a staged a_<session>
   // identity, and Lens's conversation layer is name-keyed. Prefill a
   // roster-unique suggestion — the name stays visible and editable (clearing
@@ -73,12 +74,14 @@ export function LaunchAgentForm({
             aria-label="Harness"
             value={kind}
             onChange={(event) =>
-              setKind(event.target.value as "claude" | "codex" | "opencode")
+              setKind(event.target.value as LaunchableHarness)
             }
           >
             <option value="claude">claude</option>
             <option value="codex">codex</option>
             <option value="opencode">opencode</option>
+            <option value="hermes">hermes</option>
+            <option value="pi">pi</option>
           </select>
         </label>
         <label className="nx-launch-field">
@@ -118,7 +121,7 @@ export function LaunchAgentForm({
           disabled={launching}
           onClick={() => void launchAgent()}
         >
-          {submitLabel}
+          {launching ? "Launching…" : submitLabel}
         </button>
       </div>
       {error ? (

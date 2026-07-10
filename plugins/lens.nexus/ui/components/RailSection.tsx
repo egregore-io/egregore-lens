@@ -14,7 +14,7 @@ import {
   type ReactNode,
 } from "react";
 import { Funnel } from "lucide-react";
-import { LaunchAgentForm } from "./LaunchAgentForm";
+import { NewAgentModal } from "./NewAgentModal";
 import { NewChannelModal } from "./NewChannelModal";
 import { useNexusSnapshot } from "../hooks";
 import type { NexusUi } from "../runtime";
@@ -139,19 +139,6 @@ export function makeRailSection(ui: NexusUi) {
 
     return (
       <div className="nx-rail-block" data-testid="nexus-rail">
-        {/* Primary launch affordance — mimics the app rail's New-chat slab
-            (same classes, so the always-monochrome ruling flows here too). */}
-        <button
-          type="button"
-          className="lens-rail-newchat nx-rail-newagent"
-          data-testid="nexus-rail-new-agent"
-          onClick={() => setLaunchOpen(true)}
-        >
-          <span aria-hidden="true" className="lens-rail-newchat-plus">
-            +
-          </span>
-          <span>New agent</span>
-        </button>
         <SectionHead
           label="Channels"
           count={visibleThreads.length}
@@ -237,8 +224,8 @@ export function makeRailSection(ui: NexusUi) {
               <button
                 type="button"
                 className="nx-rail-add"
-                title="Launch agent"
-                aria-label="Launch agent"
+                title="New agent"
+                aria-label="New agent"
                 onClick={(event) => {
                   event.stopPropagation();
                   setLaunchOpen(true);
@@ -287,6 +274,19 @@ export function makeRailSection(ui: NexusUi) {
         />
         <div className="nx-rail-section-body">
             <div className="nx-rail-scroll">
+              {/* Wire (variants/nexus-new-agent): dashed ghost affordance
+                  pinned ABOVE the first agent row. */}
+              <button
+                type="button"
+                className="nx-rail-newagent"
+                data-testid="nexus-rail-new-agent"
+                onClick={() => setLaunchOpen(true)}
+              >
+                <span className="nx-rail-newagent-plus" aria-hidden="true">
+                  +
+                </span>{" "}
+                New agent
+              </button>
               {filteredMembers.map((member) => (
                 <div className="nx-sess-row" key={member.agentId ?? member.sessionId}>
                   <button
@@ -321,7 +321,7 @@ export function makeRailSection(ui: NexusUi) {
             </div>
         </div>
         {launchOpen ? (
-          <LaunchAgentModal
+          <NewAgentModal
             ui={ui}
             onClose={() => setLaunchOpen(false)}
             onLaunched={(name) => {
@@ -386,45 +386,6 @@ export function makeRailSection(ui: NexusUi) {
   };
 }
 
-// Rail-launched agents open their session on success — the same destination a
-// rail agent row opens (Earl 2026-07-10: launch reachable from the left rail).
-function LaunchAgentModal({
-  ui,
-  onClose,
-  onLaunched,
-}: {
-  ui: NexusUi;
-  onClose: () => void;
-  onLaunched: (name: string) => void;
-}) {
-  return (
-    <div className="nx-modal-overlay">
-      <div
-        aria-labelledby="nx-launch-agent-title"
-        aria-modal="true"
-        className="nx-modal-panel lens-modal-panel"
-        role="dialog"
-      >
-        <div className="nx-modal-titlebar">
-          <h2 id="nx-launch-agent-title">Launch agent</h2>
-          <button
-            type="button"
-            className="nx-modal-x"
-            aria-label="Close"
-            onClick={onClose}
-          >
-            ✕
-          </button>
-        </div>
-        <LaunchAgentForm
-          ui={ui}
-          submitLabel="Launch"
-          onLaunched={(result) => onLaunched(result.name)}
-        />
-      </div>
-    </div>
-  );
-}
 
 function DeleteChannelModal({
   ui,

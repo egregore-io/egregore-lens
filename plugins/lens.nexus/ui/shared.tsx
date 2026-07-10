@@ -61,6 +61,21 @@ export function HarnessMark({ kind }: { kind: string | null | undefined }) {
           <circle cx="12" cy="7" r="4" />
         </svg>
       );
+    case "hermes":
+      // Wire glyphs (variants/nexus-new-agent): hermes ☿, pi π.
+      return (
+        <span className="nx-logo" style={{ color: "#8b5cf6", fontSize: 12 }}
+          aria-hidden="true">
+          ☿
+        </span>
+      );
+    case "pi":
+      return (
+        <span className="nx-logo" style={{ color: "#38bdf8", fontSize: 12 }}
+          aria-hidden="true">
+          π
+        </span>
+      );
     default:
       return <span className="nx-dot nx-dot-other" aria-hidden="true" />;
   }

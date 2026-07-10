@@ -7,6 +7,7 @@ export type HarnessKind =
   | "codex"
   | "opencode"
   | "hermes"
+  | "pi"
   | "egregore"
   | "human"
   | "other";
@@ -60,12 +61,26 @@ export type NexusStatus = {
   error?: string | null;
 };
 
+/** Launchable harnesses — the daemon's nexus_contracts::Harness minus
+ * `other`. pi has no TUI binary: headed pi is rejected LOUDLY by the daemon
+ * ("Pi has no TUI binary; launch with --headless") — the modal surfaces it. */
+export type LaunchableHarness =
+  | "claude"
+  | "codex"
+  | "opencode"
+  | "hermes"
+  | "pi";
+
 export type NexusAgentLaunchArgs = {
-  kind: "claude" | "codex" | "opencode";
+  kind: LaunchableHarness;
   name?: string;
   role?: string;
   initialPrompt?: string;
   cwd?: string;
+  /** Overrides the plugin's configured project (wire: Project field). */
+  project?: string;
+  /** Headless = ACP + MCP, no TUI (wire: Mode toggle; default headed PTY). */
+  headless?: boolean;
 };
 
 export type NexusAgentLaunchResult = {
@@ -94,6 +109,7 @@ const KNOWN_HARNESSES: readonly HarnessKind[] = [
   "codex",
   "opencode",
   "hermes",
+  "pi",
   "egregore",
   "human",
 ];

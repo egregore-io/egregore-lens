@@ -199,11 +199,18 @@ class NexusAgentLaunchArgs(_Camel):
         populate_by_name=True, serialize_by_alias=True, extra="forbid"
     )
 
-    kind: Literal["claude", "codex", "opencode"]
+    # Mirrors the daemon's nexus_contracts::Harness minus `other`. pi has no
+    # TUI binary — a HEADED pi launch is rejected loudly by the daemon
+    # ("Pi has no TUI binary; launch with --headless"); headless pi is legal.
+    kind: Literal["claude", "codex", "opencode", "hermes", "pi"]
     name: str | None = None
     role: str | None = None
     initial_prompt: str | None = Field(default=None, alias="initialPrompt")
     cwd: str | None = None
+    #: Overrides the plugin's configured project (wire: Project field).
+    project: str | None = None
+    #: Headless = ACP + MCP, no TUI (wire: Mode toggle; default headed PTY).
+    headless: bool = False
 
 
 class NexusAgentLaunchResult(_Camel):

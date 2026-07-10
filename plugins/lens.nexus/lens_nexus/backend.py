@@ -879,7 +879,7 @@ class NexusBackend:
     async def agent_launch(
         self, body: NexusAgentLaunchArgs, app_handle: "AppHandle"
     ) -> NexusAgentLaunchResult:
-        project = self._configured_project()
+        project = body.project or self._configured_project()
         spawn_request: dict[str, object | None] = {
             "kind": body.kind,
             "name": body.name,
@@ -890,7 +890,7 @@ class NexusBackend:
             "initialPrompt": body.initial_prompt,
             "resume": None,
             "harnessArgs": [],
-            "headless": False,
+            "headless": body.headless,
             "backend": "pty",
         }
         payload = await self._launch_via_cli_parity_ingress(spawn_request)

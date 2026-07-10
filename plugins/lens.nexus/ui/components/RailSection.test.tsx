@@ -54,28 +54,29 @@ function makeUi(overrides: Partial<NexusUi> = {}) {
 }
 
 describe("NexusRailSection launch affordance", () => {
-  it("launches an agent from the Agents section head and opens its session", async () => {
+  it("launches an agent from the wire New-agent modal and opens its session", async () => {
     const invoke = vi.fn().mockResolvedValue({ name: "ada", sessionId: "s_ada" });
     const { ui, openAgentSession, refresh } = makeUi();
     (ui.ctx as unknown as { backend: unknown }).backend = { invoke };
     const Rail = makeRailSection(ui);
     render(<Rail />);
 
-    fireEvent.click(screen.getByRole("button", { name: "Launch agent" }));
-    // The modal hosts the ONE shared LaunchAgentForm.
-    expect(
-      screen.getByRole("heading", { name: "Launch agent" }),
-    ).toBeTruthy();
-    fireEvent.change(screen.getByLabelText("Agent name"), {
+    // Wire affordance: dashed ghost row pinned above the first agent.
+    fireEvent.click(screen.getByTestId("nexus-rail-new-agent"));
+    expect(screen.getByRole("heading", { name: "New agent" })).toBeTruthy();
+
+    // Launch is GATED on a name (wire: disabled until typed).
+    const launch = screen.getByRole("button", { name: "Launch agent" });
+    expect((launch as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText("Name"), {
       target: { value: "ada" },
     });
-    fireEvent.change(screen.getByLabelText("Folder"), {
+    expect((launch as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.change(screen.getByLabelText(/Working directory/), {
       target: { value: "/home/earl/Projects/egregore-lens" },
     });
-    fireEvent.click(screen.getByRole("button", { name: /^Launch$/ }));
+    fireEvent.click(launch);
 
-    // Modal closes on success and the new agent's session opens (the same
-    // destination a rail agent row opens).
     await vi.waitFor(() => {
       expect(openAgentSession).toHaveBeenCalledWith("ada");
     });
@@ -85,36 +86,36 @@ describe("NexusRailSection launch affordance", () => {
       cwd: "/home/earl/Projects/egregore-lens",
     });
     expect(refresh).toHaveBeenCalled();
-    expect(screen.queryByRole("heading", { name: "Launch agent" })).toBeNull();
+    expect(screen.queryByRole("heading", { name: "New agent" })).toBeNull();
   });
 
-  it("opens the same launch modal from the New agent slab (New-chat mimic)", () => {
+  it("still opens the modal from the Agents section-head +", () => {
     const invoke = vi.fn();
     const { ui } = makeUi();
     (ui.ctx as unknown as { backend: unknown }).backend = { invoke };
     const Rail = makeRailSection(ui);
     render(<Rail />);
 
-    const slab = screen.getByTestId("nexus-rail-new-agent");
-    // Verbatim New-chat slab: the shared class carries the monochrome look.
-    expect(slab.className).toContain("lens-rail-newchat");
-    fireEvent.click(slab);
-    expect(
-      screen.getByRole("heading", { name: "Launch agent" }),
-    ).toBeTruthy();
+    // Two affordances share the accessible name: the dashed rail row and
+    // the section-head +. This test exercises the section-head one.
+    const sectionHeadAdd = screen
+      .getAllByRole("button", { name: "New agent" })
+      .find((button) => button.classList.contains("nx-rail-add"));
+    fireEvent.click(sectionHeadAdd!);
+    expect(screen.getByRole("heading", { name: "New agent" })).toBeTruthy();
   });
 
-  it("closes the launch modal without launching", () => {
+  it("closes the modal without launching", () => {
     const invoke = vi.fn();
     const { ui } = makeUi();
     (ui.ctx as unknown as { backend: unknown }).backend = { invoke };
     const Rail = makeRailSection(ui);
     render(<Rail />);
 
-    fireEvent.click(screen.getByRole("button", { name: "Launch agent" }));
-    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    fireEvent.click(screen.getByTestId("nexus-rail-new-agent"));
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
 
-    expect(screen.queryByRole("heading", { name: "Launch agent" })).toBeNull();
+    expect(screen.queryByRole("heading", { name: "New agent" })).toBeNull();
     expect(invoke).not.toHaveBeenCalled();
   });
 });

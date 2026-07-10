@@ -109,6 +109,83 @@ def test_agent_launch_sends_cli_parity_spawn_request(monkeypatch):
     ]
 
 
+def test_agent_launch_accepts_hermes(monkeypatch):
+    """hermes has a headed TUI arm in the daemon (harness_program → "hermes");
+    the plugin must not be narrower than the daemon's launchable set."""
+    backend = NexusBackend(_Host({"project": "lens"}))
+    calls = []
+
+    async def fake_launch(spawn_request):
+        calls.append(spawn_request)
+        return {"sessionId": "s_hana"}
+
+    monkeypatch.setattr(backend, "_launch_via_cli_parity_ingress", fake_launch)
+
+    result = _run(
+        backend.agent_launch(
+            NexusAgentLaunchArgs(kind="hermes", name="hana"), object()
+        )
+    )
+
+    assert result.model_dump(by_alias=True) == {
+        "name": "hana",
+        "sessionId": "s_hana",
+    }
+    assert calls[0]["kind"] == "hermes"
+
+
+def test_agent_launch_accepts_every_daemon_harness(monkeypatch):
+    """Earl protocol: one assertion per launchable harness. The plugin's
+    Literal must exactly cover the daemon's launch arms (pi included —
+    headed pi is the DAEMON's loud rejection, not ours to pre-filter)."""
+    backend = NexusBackend(_Host({"project": "lens"}))
+    calls = []
+
+    async def fake_launch(spawn_request):
+        calls.append(spawn_request)
+        return {"sessionId": f"s_{len(calls)}"}
+
+    monkeypatch.setattr(backend, "_launch_via_cli_parity_ingress", fake_launch)
+
+    for kind in ("claude", "codex", "opencode", "hermes", "pi"):
+        _run(
+            backend.agent_launch(
+                NexusAgentLaunchArgs(kind=kind, name=f"t-{kind}"), object()
+            )
+        )
+    assert [call["kind"] for call in calls] == [
+        "claude", "codex", "opencode", "hermes", "pi",
+    ]
+
+
+def test_agent_launch_passes_headless_and_project_override(monkeypatch):
+    backend = NexusBackend(_Host({"project": "lens"}))
+    calls = []
+
+    async def fake_launch(spawn_request):
+        calls.append(spawn_request)
+        return {"sessionId": "s_x"}
+
+    monkeypatch.setattr(backend, "_launch_via_cli_parity_ingress", fake_launch)
+
+    _run(
+        backend.agent_launch(
+            NexusAgentLaunchArgs(
+                kind="pi", name="pia", headless=True, project="wires"
+            ),
+            object(),
+        )
+    )
+    assert calls[0]["headless"] is True
+    assert calls[0]["project"] == "wires"
+
+    _run(
+        backend.agent_launch(NexusAgentLaunchArgs(kind="claude"), object())
+    )
+    assert calls[1]["headless"] is False
+    assert calls[1]["project"] == "lens"  # storage default when not overridden
+
+
 def test_agent_launch_uses_implicit_identity_without_name(monkeypatch):
     backend = NexusBackend(_Host({"project": "lens"}))
     calls = []

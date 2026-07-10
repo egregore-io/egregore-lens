@@ -18,7 +18,11 @@ export type NexusThread = {
 };
 
 export type NexusMember = {
-  agentId: string;
+  /** Durable a_* identity from the gateway (sessions.agent_id). NEVER
+   * derived from sessionId — later sessions keep the FIRST session's id, so
+   * a fabricated a_<sessionId> gets prompts hard-rejected by the daemon.
+   * Absent on humans/apps and pre-staged-identity rows. */
+  agentId?: string | null;
   identity?: string | null;
   kind?: string | null;
   name: string;

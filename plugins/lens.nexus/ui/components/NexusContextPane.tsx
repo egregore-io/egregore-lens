@@ -128,7 +128,7 @@ export function makeNexusContextPane(ui: NexusUi) {
             <div className="nx-chat-choice-list">
               {agents.map((member) => (
                 <button
-                  key={member.agentId}
+                  key={member.agentId ?? member.sessionId}
                   type="button"
                   className="nx-chat-choice nx-chat-choice-agent"
                   aria-label={`Open agent ${member.name}`}

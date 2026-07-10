@@ -275,7 +275,7 @@ export function makeRailSection(ui: NexusUi) {
         <div className="nx-rail-section-body">
             <div className="nx-rail-scroll">
               {filteredMembers.map((member) => (
-                <div className="nx-sess-row" key={member.agentId}>
+                <div className="nx-sess-row" key={member.agentId ?? member.sessionId}>
                   <button
                     type="button"
                     className="nx-sess-open nx-agent-card-row"

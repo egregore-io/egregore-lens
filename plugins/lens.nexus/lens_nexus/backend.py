@@ -811,13 +811,16 @@ class NexusBackend:
         rows = payload.get("members", payload) if isinstance(payload, dict) else payload
         members = [NexusMember.model_validate(row) for row in rows]
         for member in members:
-            if member.agent_id is None:
-                member.agent_id = f"a_{member.session_id}"
-            # Nameless (staged) agents arrive as name:"" — the gateway maps a
-            # null sessions.name to the empty string. Lens's conversation
-            # layer is name-keyed, so surface the a_* handle as the name:
-            # rows render and clicks resolve instead of silently no-opping.
-            if not member.name:
+            # NEVER fabricate an agent id from the session id: a durable a_*
+            # id keeps the FIRST session's suffix, so a_<currentSession> is
+            # wrong for any re-registered agent — the daemon hard-rejects
+            # prompts carrying it ("agent id does not exist"; bit Earl live
+            # 2026-07-10, "hello piper"). The gateway now returns the real
+            # sessions.agent_id; when it's absent, leave it absent.
+            # Nameless (staged) agents arrive as name:"" — surface the REAL
+            # a_* handle as the name so rows render and clicks resolve
+            # (gateway prompt + daemon AgentRef both address a_*).
+            if not member.name and member.agent_id:
                 member.name = member.agent_id
             if member.agent is None:
                 member.agent = "human" if member.kind == "human" else "other"

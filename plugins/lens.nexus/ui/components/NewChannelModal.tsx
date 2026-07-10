@@ -224,7 +224,7 @@ export function NewChannelModal({
               return (
                 <button
                   type="button"
-                  key={member.agentId}
+                  key={member.agentId ?? member.sessionId}
                   className="nx-person-row"
                   data-on={on}
                   role="option"

@@ -256,7 +256,7 @@ function HarnessStatusView({
             <button
               type="button"
               className="nx-admin-row nx-admin-agent"
-              key={member.agentId}
+              key={member.agentId ?? member.sessionId}
               onClick={() => ui.openAgentSession(member.name)}
             >
               <span className="nx-agent-av">

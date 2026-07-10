@@ -124,8 +124,16 @@ def _gateway_discovery_path() -> Path:
 # = fail loud naming every candidate tried.
 
 _HEALTH_PATH = "/api/v1/capabilities"
-_HEALTH_TIMEOUT_S = 2.0
+# 2.0s bit Earl live 2026-07-10: under SwiftShader the renderer starved the
+# whole process for >2s, one false ConnectTimeout poisoned the cache, and
+# every command in the window failed "no healthy nexus gateway" while the
+# gateway answered in ~2ms. A loopback gateway either answers in milliseconds
+# or refuses instantly — a long timeout costs nothing when healthy.
+_HEALTH_TIMEOUT_S = 10.0
 _HEALTH_TTL_S = 10.0
+# A failed probe is cached far shorter than a healthy one so a single false
+# negative can't blank out commands for a full TTL window.
+_HEALTH_FAIL_TTL_S = 2.0
 _health_cache: dict[str, tuple[float, bool]] = {}
 
 
@@ -142,8 +150,10 @@ async def _probe_gateway_health(url: str) -> bool:
     per ten seconds, not one per invoke (contract §2)."""
     now = time.monotonic()
     cached = _health_cache.get(url)
-    if cached is not None and now - cached[0] < _HEALTH_TTL_S:
-        return cached[1]
+    if cached is not None:
+        ttl = _HEALTH_TTL_S if cached[1] else _HEALTH_FAIL_TTL_S
+        if now - cached[0] < ttl:
+            return cached[1]
     try:
         async with httpx.AsyncClient(timeout=_HEALTH_TIMEOUT_S) as client:
             response = await client.get(url.rstrip("/") + _HEALTH_PATH)

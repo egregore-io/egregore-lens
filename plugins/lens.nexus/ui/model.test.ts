@@ -20,15 +20,17 @@ describe("harnessKind", () => {
 describe("runtimeCapabilities", () => {
   it("prefers the declared capabilities array when present", () => {
     expect(
-      runtimeCapabilities({ transport: "acp", capabilities: ["prompt"] }),
+      runtimeCapabilities({ transport: "acp", harness: "claude", capabilities: ["prompt"] }),
     ).toEqual(["prompt"]);
   });
   it("infers attach from pty transport until the declared array lands", () => {
-    expect(runtimeCapabilities({ transport: "pty" })).toContain("attach");
-    expect(runtimeCapabilities({ transport: "acp" })).not.toContain("attach");
-    expect(runtimeCapabilities({ transport: "codex-appserver" })).not.toContain(
-      "attach",
-    );
+    expect(runtimeCapabilities({ transport: "pty", harness: "claude" })).toContain("attach");
+    expect(runtimeCapabilities({ transport: "acp", harness: "claude" })).not.toContain("attach");
+  });
+  it("codex is ALWAYS attachable — its terminal is a hosted `nexus attach` (Earl 2026-07-11)", () => {
+    expect(
+      runtimeCapabilities({ transport: "codex-appserver", harness: "codex" }),
+    ).toContain("attach");
   });
 });
 

@@ -1,3 +1,7 @@
+import {
+  hmrCanReplaceRegistrations,
+  warnHmrReplacement,
+} from "@/lib/hmrRegistry";
 import type { TerminalEndpointRef } from "@/ui/workbench/protocol/terminalBinding";
 
 /**
@@ -53,7 +57,12 @@ export function registerTerminalProvider(
     throw new Error(`Terminal provider id must be plugin-owned: ${providerId}`);
   }
   if (providers.has(providerId)) {
-    throw new Error(`Terminal provider already registered: ${providerId}`);
+    // HMR re-runs plugin activation while this registry survives the swap. Replace
+    // (loudly) in dev; the hard error stays for real double-registrations elsewhere.
+    if (!hmrCanReplaceRegistrations()) {
+      throw new Error(`Terminal provider already registered: ${providerId}`);
+    }
+    warnHmrReplacement("terminal-provider", providerId);
   }
   providers.set(providerId, provider);
   const pending = waiters.get(providerId);

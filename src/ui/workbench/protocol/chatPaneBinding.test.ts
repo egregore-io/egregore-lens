@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { setHmrReplaceableForTest } from "@/lib/hmrRegistry";
 import {
   chatPaneBindingEquals,
   chatPaneBindingKey,
@@ -245,6 +246,38 @@ describe("chat pane binding", () => {
         target: { id: "one" },
       }),
     ).toBeNull();
+  });
+
+  it("replaces (not throws) on duplicate registration under HMR — the dev re-activation path", () => {
+    setHmrReplaceableForTest(true);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      registerChatPaneBindingResolver({
+        id: "lens.test.hmr",
+        resolve(binding) {
+          return { binding, chatId: "before-hmr" };
+        },
+      });
+      // HMR re-runs plugin activation: same id registers again. The registry must
+      // replace — a hard throw here kills the plugin until a manual reload.
+      const dispose = registerChatPaneBindingResolver({
+        id: "lens.test.hmr",
+        resolve(binding) {
+          return { binding, chatId: "after-hmr" };
+        },
+      });
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining("lens.test.hmr"));
+      expect(
+        resolveChatPaneBinding({
+          resolverId: "lens.test.hmr",
+          target: { id: "x" },
+        })?.chatId,
+      ).toBe("after-hmr");
+      dispose();
+    } finally {
+      warn.mockRestore();
+      setHmrReplaceableForTest(false);
+    }
   });
 
   it("registry disposer removes only its own resolver", () => {

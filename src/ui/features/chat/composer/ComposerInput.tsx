@@ -13,6 +13,7 @@ import {
   Search,
   Slash,
   Square,
+  Zap,
   Wrench,
   X,
 } from "lucide-react";
@@ -241,6 +242,32 @@ export function ComposerInput({
     }
   };
 
+  const steer = contract.core.composer.steer;
+  const steerSubmit = async () => {
+    // Mid-turn injection (core generic, Earl 2026-07-11): Enter while a turn
+    // runs QUEUES (default); Steer is the explicit alternate. Only rendered
+    // when the backend declares support.
+    if (!steer) return;
+    const text = draft.trim();
+    if (!text) return;
+    try {
+      await steer({
+        text,
+        ...(outgoingAttachments.length > 0
+          ? { attachments: outgoingAttachments }
+          : {}),
+      });
+      setDraft("");
+      clearAttachments();
+    } catch (error) {
+      surfaceUserActionError(error, {
+        action: "message.steer",
+        area: "composer",
+        message: "Could not steer the running turn.",
+      });
+    }
+  };
+
   const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
@@ -293,17 +320,32 @@ export function ComposerInput({
   ) : null;
 
   const sendButton = !onSubmit && inFlight ? (
-    <IconButton
-      type="button"
-      title="Stop the running turn"
-      aria-label="Stop"
-      variant="secondary"
-      size="icon-sm"
-      onClick={() => void contract.core.composer.stop?.()}
-      className="lens-composer-action lens-composer-send"
-    >
-      <Square className="lens-composer-icon-sm" />
-    </IconButton>
+    <>
+      {steer && draft.trim() ? (
+        <IconButton
+          type="button"
+          title="Steer — inject into the running turn now (Enter queues)"
+          aria-label="Steer"
+          variant="secondary"
+          size="icon-sm"
+          onClick={() => void steerSubmit()}
+          className="lens-composer-action lens-composer-steer"
+        >
+          <Zap className="lens-composer-icon-sm" />
+        </IconButton>
+      ) : null}
+      <IconButton
+        type="button"
+        title="Stop the running turn"
+        aria-label="Stop"
+        variant="secondary"
+        size="icon-sm"
+        onClick={() => void contract.core.composer.stop?.()}
+        className="lens-composer-action lens-composer-send"
+      >
+        <Square className="lens-composer-icon-sm" />
+      </IconButton>
+    </>
   ) : (
     <IconButton
       type="button"

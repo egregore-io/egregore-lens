@@ -151,6 +151,15 @@ class NexusPromptArgs(_Camel):
     client_message_id: str | None = Field(default=None, alias="clientMessageId")
 
 
+class NexusSteerArgs(_Camel):
+    """Mid-turn steer: inject into the agent's live turn WITHOUT waiting for
+    the boundary (the prompt lane is pure queue — verified live 2026-07-11).
+    Per-harness capability; unsupported harnesses reject loudly."""
+
+    name: str
+    message: str
+
+
 class NexusCompactArgs(_Camel):
     name: str
 
@@ -295,6 +304,8 @@ class NexusObserveEvent(_Camel):
 class NexusObserveTailResult(_Camel):
     events: list[NexusObserveEvent]
     live: bool
+    #: Agent mid-turn (RUN_STARTED..RUN_FINISHED) — drives Queue/Steer fork.
+    turn_active: bool = Field(default=False, alias="turnActive")
 
 
 class NexusLoginArgs(_Camel):

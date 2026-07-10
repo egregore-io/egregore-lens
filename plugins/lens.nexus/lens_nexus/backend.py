@@ -64,6 +64,7 @@ from lens_nexus.schemas import (
     NexusCompactArgs,
     NexusPromptArgs,
     NexusSessionArtifactsArgs,
+    NexusSteerArgs,
     NexusRegisterArgs,
     NexusDeleteThreadArgs,
     NexusRenameThreadArgs,
@@ -1276,6 +1277,40 @@ class NexusBackend:
             ) from err
         return NexusOkResult()
 
+    async def steer(
+        self, body: NexusSteerArgs, app_handle: "AppHandle"
+    ) -> NexusOkResult:
+        """Mid-turn steer (Earl 2026-07-11). The harness.prompt lane delivers
+        at TURN BOUNDARIES only (live-verified: the agent finished counting
+        to forty before a mid-turn send arrived). Steering writes the message
+        into the agent's pty — claude's TUI natively treats mid-turn input as
+        steering context. Per-harness policy: harnesses without a pty steer
+        lane reject loudly and the UI disables the control."""
+        member = await self._member_for_agent(body.name)
+        if not harness_policies.steers_via_pty(member.agent):
+            raise PluginCommandError(
+                f"steer is not supported for {member.agent or 'this'} agents"
+                " yet — the message was NOT sent; queue it instead.",
+                kind="unsupported",
+            )
+        endpoint = read_terminal_endpoint_manifest(member.session_id)
+        if endpoint is None:
+            raise PluginCommandError(
+                f"{body.name} has no live pty to steer (runtime down?).",
+                kind="not_found",
+            )
+        text = body.message.rstrip("\n") + "\r"
+
+        def emit(_payload: dict) -> None:
+            return None  # one-shot writer: output keeps flowing to observers
+
+        attach = await TerminalAttach.open(endpoint, emit, uuid.uuid4().hex)
+        try:
+            await attach.write_input(text.encode("utf-8"))
+        finally:
+            await attach.close()
+        return NexusOkResult()
+
     async def commands(
         self, body: NexusObserveArgs, app_handle: "AppHandle"
     ) -> NexusCommandCatalogResult:
@@ -1413,6 +1448,7 @@ class NexusBackend:
         return NexusObserveTailResult(
             events=[NexusObserveEvent.model_validate(e) for e in reader.tail()],
             live=reader.live,
+            turnActive=reader.turn_active,
         )
 
     async def observe_stop(
@@ -1530,6 +1566,7 @@ def register(host: BackendHost) -> None:
     host.command(backend.set_thread_description)
     host.command(backend.post)
     host.command(backend.prompt)
+    host.command(backend.steer)
     host.command(backend.commands)
     host.command(backend.command)
     host.command(backend.compact)

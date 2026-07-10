@@ -30,3 +30,9 @@ def test_hosted_cli_env_drops_agent_identity(monkeypatch):
     assert "NEXUS_AGENT" not in env
     assert "NEXUS_PROJECT" not in env
     assert env.get("NEXUS_HOME") == "/home/x/.nexus"  # non-identity keys stay
+
+
+def test_claude_steers_via_pty_others_do_not():
+    assert harnesses.steers_via_pty("claude") is True
+    for kind in ("codex", "hermes", "opencode", "human", None):
+        assert harnesses.steers_via_pty(kind) is False

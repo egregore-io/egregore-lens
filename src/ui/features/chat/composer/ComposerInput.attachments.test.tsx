@@ -974,3 +974,48 @@ function openAddContentMenu() {
   fireEvent.pointerDown(button, { button: 0, ctrlKey: false });
   fireEvent.click(button);
 }
+
+describe("ComposerInput steer fork (core generic, Earl 2026-07-11)", () => {
+  function contractWithSteer(steer: (input: unknown) => void): ChatContract {
+    const contract = testContract();
+    return buildChatContract({
+      ...contract,
+      core: {
+        ...contract.core,
+        composer: { ...contract.core.composer, steer },
+      },
+    });
+  }
+
+  beforeEach(() => {
+    chatState.inFlight = true;
+  });
+  afterEach(() => {
+    chatState.inFlight = false;
+    cleanup();
+  });
+
+  it("offers Steer beside Stop only when the backend declares it AND a draft exists", () => {
+    const steer = vi.fn();
+    renderComposerWithContract(contractWithSteer(steer));
+
+    // No draft → Stop only (Enter would queue; nothing to steer with).
+    expect(screen.getByRole("button", { name: "Stop" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Steer" })).toBeNull();
+
+    fireEvent.change(screen.getByRole("textbox"), {
+      target: { value: "look at X instead" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Steer" }));
+    expect(steer).toHaveBeenCalledWith({ text: "look at X instead" });
+  });
+
+  it("never offers Steer when the backend does not declare it", () => {
+    renderComposer();
+    fireEvent.change(screen.getByRole("textbox"), {
+      target: { value: "anything" },
+    });
+    expect(screen.queryByRole("button", { name: "Steer" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Stop" })).toBeTruthy();
+  });
+});

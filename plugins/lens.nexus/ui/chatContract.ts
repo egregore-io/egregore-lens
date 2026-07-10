@@ -11,6 +11,7 @@ import type {
   ChatPlaneStreamRow,
 } from "./plugin-api";
 import type {
+  ChatInput,
   ChatMediaAttachment,
   ModelSelection,
 } from "@/ports/chat/ChatPort";
@@ -247,6 +248,9 @@ export function buildNexusChatContract(options: {
   activeModel: ModelSelection;
   onModelChange: (model: ModelSelection) => Promise<void> | void;
   onSubmit: (text: string) => Promise<void>;
+  /** Mid-turn injection (core Queue/Steer fork). Present only when the
+   * target harness supports it — absence hides the Steer control. */
+  onSteer?: (text: string) => Promise<void>;
   resolveMessage?: (id: string) => NexusResolvedMessage | null;
   surfaceRole?: NexusSurfaceRole;
 }) {
@@ -334,6 +338,15 @@ export function buildNexusChatContract(options: {
         const body = formatNexusAttachmentBody(text, input.attachments);
         if (body) await options.onSubmit(body);
       },
+      ...(options.onSteer
+        ? {
+            steer: async (input: ChatInput) => {
+              const text = input.text.trim();
+              const body = formatNexusAttachmentBody(text, input.attachments);
+              if (body) await options.onSteer!(body);
+            },
+          }
+        : {}),
     },
     addOns: {
       unavailableReason: "nexus conversations carry no session add-ons",

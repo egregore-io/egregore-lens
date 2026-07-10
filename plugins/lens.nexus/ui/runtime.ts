@@ -387,7 +387,9 @@ export class NexusUi {
         text: string;
         tool?: NexusObserveToolCall | null;
       }[];
+      turnActive?: boolean;
     }>("observe_tail", { name: target });
+    this._turnActive.set(target, Boolean(result.turnActive));
     return dedupeObserveEvents(result.events).map((event, index) => ({
       key: observeEventKey(event, index),
       author: event.role === "operator" ? me : target,
@@ -412,6 +414,21 @@ export class NexusUi {
           : this.modelForAuthor(target).provider,
       tool: event.tool ?? null,
     }));
+  }
+
+  private _turnActive = new Map<string, boolean>();
+
+  /** Agent mid-turn (RUN_STARTED..RUN_FINISHED) as of the last session
+   * history read — drives the composer's Queue/Steer fork. */
+  turnActive(target: string): boolean {
+    return this._turnActive.get(target) ?? false;
+  }
+
+  /** Mid-turn STEER (core generic, Earl 2026-07-11): inject into the
+   * agent's RUNNING turn. Per-harness capability — the backend rejects
+   * loudly for harnesses without a pty steer lane. */
+  async steerSession(target: string, text: string): Promise<void> {
+    await this.ctx.backend.invoke("steer", { name: target, message: text });
   }
 
   /** Open a conversation as a SIDE CHAT in the right rail (Earl's "side

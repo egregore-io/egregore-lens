@@ -535,6 +535,11 @@ export type ChatComposerContract = {
   readonly: boolean;
   disabledReason?: string | null;
   submit(input: ChatInput): Promise<void> | void;
+  /** Mid-turn injection: redirect the backend WHILE a turn runs, without
+   * waiting for the boundary (submit while inFlight = queue). Optional and
+   * per-backend — absent means the backend can't steer and the UI must not
+   * offer it. (Earl 2026-07-11: hooks/steer are Lens-core generics.) */
+  steer?(input: ChatInput): Promise<void> | void;
   sendQueued?(ids?: string[]): Promise<void> | void;
   stop?(): Promise<void> | void;
   focus?(): void;

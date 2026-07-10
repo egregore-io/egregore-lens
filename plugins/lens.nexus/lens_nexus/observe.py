@@ -86,6 +86,9 @@ class ObserveReader:
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self.live = False
+        # True between RUN_STARTED and RUN_FINISHED/RUN_ERROR — the agent is
+        # mid-turn. Drives the composer's Queue/Steer fork (core generic).
+        self.turn_active = False
         self._thread = threading.Thread(
             target=self._run, daemon=True, name=f"nexus-observe:{name}",
         )
@@ -292,6 +295,10 @@ class ObserveReader:
         ):
             self._consume_tool(event)
             return
+        if isinstance(event, dict) and event.get("type") == "RUN_STARTED":
+            self.turn_active = True
+        if isinstance(event, dict) and event.get("type") in ("RUN_FINISHED", "RUN_ERROR"):
+            self.turn_active = False
         if isinstance(event, dict) and event.get("type") == "RUN_FINISHED":
             # Turn is over: no RESULT is coming for anything still running —
             # settle those rows instead of leaving eternal "running" chips,
@@ -603,6 +610,9 @@ class TopicEventReader:
         self._after_seq: dict[str, int] = {topic: 0 for topic in topics}
         self._stop = threading.Event()
         self.live = False
+        # True between RUN_STARTED and RUN_FINISHED/RUN_ERROR — the agent is
+        # mid-turn. Drives the composer's Queue/Steer fork (core generic).
+        self.turn_active = False
         self._thread = threading.Thread(
             target=self._run, daemon=True, name="nexus-topic-events",
         )

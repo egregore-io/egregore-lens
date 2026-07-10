@@ -171,3 +171,55 @@ def test_terminal_attach_codex_hosts_nexus_attach_cli(monkeypatch):
     )
     assert spawned == [["nexus", "attach", "codey3"]]
     assert result.attach_id in backend._terminals
+
+
+def test_steer_writes_into_claude_pty_and_rejects_unsupported(monkeypatch, tmp_path):
+    """Steer (Earl 2026-07-11): mid-turn injection rides the agent's pty for
+    claude; harnesses without the lane reject LOUDLY (message not sent)."""
+    from lens_nexus import backend as backend_module
+    from lens_nexus.schemas import NexusMember, NexusSteerArgs
+
+    backend = NexusBackend(_Host())
+    writes = []
+
+    async def fake_member_claude(name):
+        return NexusMember(
+            name="peter", sessionId="s_peter", agent="claude", role=None,
+            presence="online", currentWork=None,
+        )
+
+    class _FakeEndpoint:
+        pass
+
+    class _FakeAttachCls:
+        def __init__(self):
+            self.closed = False
+
+        @classmethod
+        async def open(cls, endpoint, emit, attach_id):
+            return cls()
+
+        async def write_input(self, data):
+            writes.append(data)
+
+        async def close(self):
+            self.closed = True
+
+    monkeypatch.setattr(backend, "_member_for_agent", fake_member_claude)
+    monkeypatch.setattr(
+        backend_module, "read_terminal_endpoint_manifest", lambda sid: _FakeEndpoint()
+    )
+    monkeypatch.setattr(backend_module, "TerminalAttach", _FakeAttachCls)
+
+    _run(backend.steer(NexusSteerArgs(name="peter", message="look at X instead"), _AppHandle()))
+    assert writes == [b"look at X instead\r"]
+
+    async def fake_member_codex(name):
+        return NexusMember(
+            name="codey3", sessionId="s_c", agent="codex", role=None,
+            presence="online", currentWork=None,
+        )
+
+    monkeypatch.setattr(backend, "_member_for_agent", fake_member_codex)
+    with pytest.raises(PluginCommandError, match="steer is not supported"):
+        _run(backend.steer(NexusSteerArgs(name="codey3", message="x"), _AppHandle()))

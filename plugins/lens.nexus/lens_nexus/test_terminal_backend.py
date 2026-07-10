@@ -60,10 +60,14 @@ def test_terminal_attach_no_manifest_raises_loud(monkeypatch, tmp_path):
     monkeypatch.setenv("NEXUS_TERMINAL_MANIFEST_DIR", str(tmp_path))  # empty dir
     backend = NexusBackend(_Host())
 
-    async def fake_resolve(name):
-        return "s_hugo"
+    async def fake_member(name):
+        from lens_nexus.schemas import NexusMember
+        return NexusMember(
+            name="hugo", sessionId="s_hugo", agent="claude", role=None,
+            presence="online", currentWork=None,
+        )
 
-    monkeypatch.setattr(backend, "_session_id_for_agent", fake_resolve)
+    monkeypatch.setattr(backend, "_member_for_agent", fake_member)
 
     with pytest.raises(PluginCommandError, match="no live terminal"):
         _run(
@@ -135,3 +139,35 @@ def test_terminal_detach_unknown_is_noop():
         )
     )
     assert result.ok is True
+
+
+def test_terminal_attach_codex_hosts_nexus_attach_cli(monkeypatch):
+    """Per-harness policy (Earl 2026-07-11): codex has no daemon pty — its
+    terminal is a local pty hosting `nexus attach <name>`."""
+    from lens_nexus import backend as backend_module
+    backend = NexusBackend(_Host())
+    spawned = []
+
+    async def fake_member(name):
+        from lens_nexus.schemas import NexusMember
+        return NexusMember(
+            name="codey3", sessionId="s_codey3", agent="codex", role=None,
+            presence="online", currentWork=None,
+        )
+
+    class _FakeSub:
+        attach_id = "sub1"
+
+        @classmethod
+        async def spawn(cls, command, emit, attach_id):
+            spawned.append(command)
+            return cls()
+
+    monkeypatch.setattr(backend, "_member_for_agent", fake_member)
+    monkeypatch.setattr(backend_module, "SubprocessTerminalAttach", _FakeSub)
+
+    result = _run(
+        backend.terminal_attach(NexusTerminalAttachArgs(name="codey3"), _AppHandle())
+    )
+    assert spawned == [["nexus", "attach", "codey3"]]
+    assert result.attach_id in backend._terminals

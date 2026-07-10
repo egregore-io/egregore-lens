@@ -16,8 +16,13 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import fcntl
 import json
 import os
+import pty as pty_module
+import signal
+import struct
+import termios
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Awaitable, Callable
@@ -230,3 +235,112 @@ class TerminalAttach:
             self._writer.close()
         except Exception:  # noqa: BLE001
             pass
+
+
+# -- subprocess-hosted terminal (per-harness policy, Earl 2026-07-11) ---------
+
+#: Agent-identity env that must NOT leak into a hosted CLI: `nexus attach` is
+#: operator/self-gated, and an inherited agent key (e.g. a bus session's
+#: NEXUS_CLIENT_KEY) makes the CLI auth as that agent and get refused — bit
+#: us live 2026-07-10 probing attach as "remy".
+_AGENT_IDENTITY_ENV = ("NEXUS_CLIENT_KEY", "NEXUS_NAME", "NEXUS_AGENT", "NEXUS_PROJECT")
+
+
+def subprocess_env() -> dict[str, str]:
+    """Process env minus agent identity — the hosted CLI runs as the operator."""
+    return {k: v for k, v in os.environ.items() if k not in _AGENT_IDENTITY_ENV}
+
+
+class SubprocessTerminalAttach:
+    """A local pty hosting a CLI (codex policy: `nexus attach <name>`).
+
+    Same emit surface as TerminalAttach (output/error/exit events, base64
+    chunks; resize applied via TIOCSWINSZ), so the renderer cannot tell the
+    lanes apart.
+    """
+
+    def __init__(self, attach_id: str, emit: EmitFn) -> None:
+        self.attach_id = attach_id
+        self._emit = emit
+        self._seq = 0
+        self._pid: int | None = None
+        self._fd: int | None = None
+        self._task: asyncio.Task | None = None
+
+    @classmethod
+    async def spawn(
+        cls, command: list[str], emit: EmitFn, attach_id: str
+    ) -> "SubprocessTerminalAttach":
+        self = cls(attach_id, emit)
+        pid, fd = pty_module.fork()
+        if pid == 0:  # child
+            try:
+                os.execvpe(command[0], command, subprocess_env())
+            except OSError:
+                os._exit(127)
+        self._pid, self._fd = pid, fd
+        os.set_blocking(fd, False)
+        self._task = asyncio.create_task(self._read_loop())
+        return self
+
+    def _next(self, event: dict) -> None:
+        self._seq += 1
+        self._emit({"attachId": self.attach_id, "seq": self._seq, **event})
+
+    async def _read_loop(self) -> None:
+        loop = asyncio.get_running_loop()
+        ready = asyncio.Event()
+        loop.add_reader(self._fd, ready.set)
+        try:
+            while True:
+                await ready.wait()
+                ready.clear()
+                try:
+                    chunk = os.read(self._fd, 65536)
+                except BlockingIOError:
+                    continue
+                except OSError:
+                    break  # pty closed — child exited
+                if not chunk:
+                    break
+                self._next(
+                    {"kind": "output", "chunk": base64.b64encode(chunk).decode("ascii")}
+                )
+        except asyncio.CancelledError:
+            raise
+        except Exception as err:  # noqa: BLE001 — loud, never a silent blank pane
+            self._next({"kind": "error", "message": str(err)})
+        finally:
+            loop.remove_reader(self._fd)
+            self._next({"kind": "exit"})
+
+    async def write_input(self, data: bytes) -> None:
+        os.write(self._fd, data)
+
+    async def write_resize(self, cols: int, rows: int) -> None:
+        fcntl.ioctl(
+            self._fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0)
+        )
+        if self._pid:
+            try:
+                os.kill(self._pid, signal.SIGWINCH)
+            except ProcessLookupError:
+                pass
+
+    async def close(self) -> None:
+        if self._task is not None:
+            self._task.cancel()
+            try:
+                await self._task
+            except asyncio.CancelledError:
+                pass
+        if self._pid:
+            try:
+                os.kill(self._pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+        if self._fd is not None:
+            try:
+                os.close(self._fd)
+            except OSError:
+                pass

@@ -117,12 +117,15 @@ export function harnessKind(raw: string | null | undefined): HarnessKind {
 }
 
 /** Attach is INFERRED from transport until the declared capabilities[]
- * lands on agent.runtimes (hugo's contract note). */
+ * lands on agent.runtimes (hugo's contract note). Per-harness override
+ * (Earl 2026-07-11): codex has NO daemon pty (app-server transport) — its
+ * terminal is a Lens-hosted `nexus attach`, so it is ALWAYS attachable. */
 export function runtimeCapabilities(
-  runtime: Pick<NexusRuntime, "transport" | "capabilities">,
+  runtime: Pick<NexusRuntime, "transport" | "capabilities" | "harness">,
 ): readonly string[] {
   if (runtime.capabilities?.length) return runtime.capabilities;
-  const attachable = runtime.transport === "pty";
+  const attachable =
+    runtime.transport === "pty" || harnessKind(runtime.harness) === "codex";
   return attachable ? ["prompt", "observe", "attach"] : ["prompt", "observe"];
 }
 

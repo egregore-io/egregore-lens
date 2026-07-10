@@ -30,7 +30,12 @@ import httpx
 
 from lens.plugin import BackendHost, PluginCommandError
 from lens_nexus.observe import FLEET_STATUS_TOPIC, ObserveRegistry, TopicEventReader
-from lens_nexus.terminal import TerminalAttach, read_terminal_endpoint_manifest
+from lens_nexus import harnesses as harness_policies
+from lens_nexus.terminal import (
+    SubprocessTerminalAttach,
+    TerminalAttach,
+    read_terminal_endpoint_manifest,
+)
 from lens_nexus.schemas import (
     NexusCreateThreadArgs,
     NexusLoginArgs,
@@ -1420,7 +1425,7 @@ class NexusBackend:
 
     # -- terminal (local daemon UDS bridge) -----------------------------------
 
-    async def _session_id_for_agent(self, name: str) -> str:
+    async def _member_for_agent(self, name: str) -> NexusMember:
         clean = name.strip()
         if not clean:
             raise PluginCommandError("terminal attach requires an agent name")
@@ -1431,10 +1436,13 @@ class NexusBackend:
         for row in rows or []:
             member = NexusMember.model_validate(row)
             if member.name == clean:
-                return member.session_id
+                return member
         raise PluginCommandError(
             f"{clean} is not a known agent (no session).", kind="not_found"
         )
+
+    async def _session_id_for_agent(self, name: str) -> str:
+        return (await self._member_for_agent(name)).session_id
 
     async def terminal_attach(
         self, body: NexusTerminalAttachArgs, app_handle: "AppHandle"
@@ -1444,18 +1452,28 @@ class NexusBackend:
         Strict: no manifest (no PTY-backed runtime) -> loud error, never a
         blank pane. Attaches Lens to the REAL PTY, never observe_tail.
         """
-        session_id = await self._session_id_for_agent(body.name)
-        endpoint = read_terminal_endpoint_manifest(session_id)
-        if endpoint is None:
-            raise PluginCommandError(
-                f"{body.name} has no live terminal (no PTY-backed runtime).",
-                kind="not_found",
-            )
+        member = await self._member_for_agent(body.name)
         attach_id = uuid.uuid4().hex
 
         def emit(payload: dict) -> None:
             app_handle.emit(TERMINAL_EVENT, payload)
 
+        # Per-harness policy (Earl 2026-07-11): some harnesses host their
+        # terminal as a local CLI instead of a daemon pty — codex has no pty
+        # (app-server transport), so its pane runs `nexus attach <name>` and
+        # nexus itself owns the per-transport capability.
+        command = harness_policies.terminal_attach_command(member.agent, body.name)
+        if command is not None:
+            attach = await SubprocessTerminalAttach.spawn(command, emit, attach_id)
+            self._terminals[attach_id] = attach
+            return NexusTerminalAttachResult(attach_id=attach_id)
+
+        endpoint = read_terminal_endpoint_manifest(member.session_id)
+        if endpoint is None:
+            raise PluginCommandError(
+                f"{body.name} has no live terminal (no PTY-backed runtime).",
+                kind="not_found",
+            )
         attach = await TerminalAttach.open(endpoint, emit, attach_id)
         self._terminals[attach_id] = attach
         return NexusTerminalAttachResult(attach_id=attach_id)

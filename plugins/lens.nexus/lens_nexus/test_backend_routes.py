@@ -77,6 +77,7 @@ def _bare_observe_reader():
     reader._settled_tools = set()
     reader._seen_event_keys = set()
     reader._open_messages = {}
+    reader._recorder = None
     reader._lock = threading.Lock()
     reader.live = True
     return reader

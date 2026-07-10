@@ -215,10 +215,27 @@ FLEET_EVENT = "nexus:fleet"
 _BUS_TOPICS = (FLEET_STATUS_TOPIC,)
 
 
+def _make_pact_recorder():
+    """Durable PACT copy of every observed agent session (see pact_recorder).
+
+    Best-effort: recording rides the observe feed; if the lens sessions root
+    is unavailable the feed must still work, just without the durable copy.
+    """
+    try:
+        from lens.appspace import SESSIONS_ROOT
+
+        from lens_nexus.pact_recorder import PactRecorder
+
+        return PactRecorder(sessions_root=SESSIONS_ROOT)
+    except Exception:  # noqa: BLE001
+        logger.exception("nexus pact recorder unavailable — observing without it")
+        return None
+
+
 class NexusBackend:
     def __init__(self, host: BackendHost):
         self._host = host
-        self._observers = ObserveRegistry()
+        self._observers = ObserveRegistry(recorder=_make_pact_recorder())
         # Live terminal attaches, keyed by generated attachId.
         self._terminals: dict[str, TerminalAttach] = {}
         # Process-wide reserved-topic subscriber (the generic bus lane);

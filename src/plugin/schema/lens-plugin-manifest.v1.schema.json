@@ -33,12 +33,21 @@
       "type": "array",
       "items": { "$ref": "#/$defs/activationEvent" },
       "default": []
+    },
+    "dataSpaces": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/dataSpaceSlug" },
+      "default": []
     }
   },
   "$defs": {
     "pluginId": {
       "type": "string",
       "pattern": "^[a-z][a-z0-9-]*(\\.[a-z][a-z0-9-]*)+$"
+    },
+    "dataSpaceSlug": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]*$"
     },
     "pluginOpenCapability": {
       "type": "string",

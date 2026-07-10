@@ -22,7 +22,7 @@ SURFACE_PRESENTATIONS = ("chat", "view", "inspector")
 REGION_CLAIMS = ("shared", "exclusive")
 SIDECAR_RESTART_POLICIES = ("backoff", "never")
 
-TOP_LEVEL_FIELDS = frozenset(("id", "name", "version", "description", "kernel", "contributes", "capabilities", "frontend", "backend", "sidecars", "activation"))
+TOP_LEVEL_FIELDS = frozenset(("id", "name", "version", "description", "kernel", "contributes", "capabilities", "frontend", "backend", "sidecars", "activation", "dataSpaces"))
 CONTRIBUTES_FIELDS = frozenset(("surfaces", "rail", "commands", "agentTools", "settings", "panePicker"))
 SURFACE_FIELDS = frozenset(("id", "label", "slot", "chrome", "headerInset", "headerRightControls", "presentation", "restorableParams", "listed", "regionClaim", "companionOf"))
 RAIL_FIELDS = frozenset(("id", "placement", "label", "defaultCollapsed"))
@@ -443,6 +443,7 @@ class PluginManifest(_Model):
     backend: BackendDecl | None = None
     sidecars: list[SidecarDecl] = Field(default_factory=list)
     activation: list[str] = Field(default_factory=list)
+    data_spaces: list[str] = Field(default_factory=list, alias="dataSpaces")
 
     @property
     def namespace(self) -> str:

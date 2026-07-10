@@ -69,7 +69,8 @@ const TOP_LEVEL_FIELDS = [
   "frontend",
   "backend",
   "sidecars",
-  "activation"
+  "activation",
+  "dataSpaces"
 ] as const;
 const CONTRIBUTES_FIELDS = [
   "surfaces",
@@ -591,6 +592,7 @@ export interface RawPluginManifest {
     env?: Record<string, string>;
   }>;
   activation?: string[];
+  dataSpaces?: string[];
 }
 
 export interface PluginManifest {
@@ -605,6 +607,7 @@ export interface PluginManifest {
   readonly backend?: PluginBackendDeclaration;
   readonly sidecars?: readonly PluginSidecarDeclaration[];
   readonly activation?: readonly ActivationEvent[];
+  readonly dataSpaces?: readonly string[];
 }
 
 export type PluginGateViolation = {

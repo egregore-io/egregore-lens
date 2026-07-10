@@ -261,6 +261,7 @@ export interface RawPluginManifest {
     env?: Record<string, string>;
   }>;
   activation?: string[];
+  dataSpaces?: string[];
 }
 
 export interface PluginManifest {
@@ -275,6 +276,7 @@ export interface PluginManifest {
   readonly backend?: PluginBackendDeclaration;
   readonly sidecars?: readonly PluginSidecarDeclaration[];
   readonly activation?: readonly ActivationEvent[];
+  readonly dataSpaces?: readonly string[];
 }
 
 export type PluginGateViolation = {
@@ -984,6 +986,7 @@ class PluginManifest(_Model):
     backend: BackendDecl | None = None
     sidecars: list[SidecarDecl] = Field(default_factory=list)
     activation: list[str] = Field(default_factory=list)
+    data_spaces: list[str] = Field(default_factory=list, alias="dataSpaces")
 
     @property
     def namespace(self) -> str:

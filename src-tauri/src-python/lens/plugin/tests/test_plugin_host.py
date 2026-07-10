@@ -413,3 +413,43 @@ def test_default_plugins_root_is_the_repo_plugins_dir():
     root = _default_plugins_root()
     assert root == REPO_PLUGINS
     assert (root / "lens.nexus" / "lens-plugin.json").is_file()
+
+
+def test_space_requires_manifest_declaration(tmp_path, monkeypatch):
+    """C23 I1: folder spaces exist only when declared in dataSpaces."""
+    monkeypatch.setenv("LENS_DATA_HOME", str(tmp_path / "data"))
+    host = BackendHost(
+        _manifest_for(tmp_path, "lens.nospace", {"capabilities": ["storage"]})
+    )
+    with pytest.raises(PluginGateError) as err:
+        _ = host.space("sessions")
+    assert "dataSpaces" in str(err.value)
+
+
+def test_space_requires_storage_capability(tmp_path, monkeypatch):
+    monkeypatch.setenv("LENS_DATA_HOME", str(tmp_path / "data"))
+    host = BackendHost(
+        _manifest_for(
+            tmp_path,
+            "lens.nocap",
+            {"capabilities": [], "dataSpaces": ["sessions"]},
+        )
+    )
+    with pytest.raises(PluginGateError) as err:
+        _ = host.space("sessions")
+    assert 'Add "storage"' in str(err.value)
+
+
+def test_space_is_kernel_provisioned_and_plugin_scoped(tmp_path, monkeypatch):
+    """C23 I2: the kernel owns WHERE — plugins never derive data paths."""
+    monkeypatch.setenv("LENS_DATA_HOME", str(tmp_path / "data"))
+    host = BackendHost(
+        _manifest_for(
+            tmp_path,
+            "lens.spaced",
+            {"capabilities": ["storage"], "dataSpaces": ["sessions"]},
+        )
+    )
+    root = host.space("sessions")
+    assert root.is_dir()
+    assert root == tmp_path / "data" / "plugins" / "lens.spaced" / "spaces" / "sessions"

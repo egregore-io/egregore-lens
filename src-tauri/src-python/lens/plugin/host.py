@@ -171,6 +171,23 @@ class BackendHost:
     def storage(self) -> _Storage:
         return _Storage(self.storage_dir / "storage.json")
 
+    # -- folder spaces (contract C23) ---------------------------------------
+    def space(self, slug: str) -> Path:
+        """A kernel-provisioned data folder (C23 I2). Gated twice: the slug
+        must be declared in the manifest's ``dataSpaces`` (I1) and spaces are
+        storage, so the ``storage`` capability must be declared too. The
+        kernel owns WHERE; the contents are the plugin's own (I3)."""
+        if slug not in self.manifest.data_spaces:
+            raise PluginGateError(
+                self.plugin_id, f'space("{slug}")',
+                "folder space is not declared",
+                f'Add "{slug}" to dataSpaces in lens-plugin.json',
+            )
+        self.require_capability("storage")
+        path = _data_root() / "plugins" / self.plugin_id / "spaces" / slug
+        path.mkdir(parents=True, exist_ok=True)
+        return path
+
     # -- events ------------------------------------------------------------
     def subscribe(self, stream: str, handler: Callable) -> Callable[[], None]:
         capability = _STREAM_CAPABILITY.get(stream)

@@ -27,6 +27,9 @@ import { hasNexusTag, NEXUS_SIGNAL_KIND } from "./signalTile";
 
 export type NexusConversationRow = {
   key: string;
+  /** Stable upstream message identity, separate from the render key's stream
+   * cursor prefix. Used to reconcile an optimistic WebStream input echo. */
+  messageId?: string | null;
   author: string;
   authorKind: string;
   sessionId: string | null;

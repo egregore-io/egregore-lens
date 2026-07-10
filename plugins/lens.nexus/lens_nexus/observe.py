@@ -65,6 +65,11 @@ class ObserveReader:
         # duplicate bubbles and Frankenstein rows like "erHello peter"
         # (Earl screenshot, 2026-07-11; the store was clean).
         self._settled_messages: set[str] = set()
+        # A gateway history replay can regenerate a fallback messageId with a
+        # different bracket sequence while retaining the same durable stream
+        # anchor. Collapse that replay at the reader boundary so it never
+        # reaches the transcript or recorder as a second row.
+        self._settled_message_keys: set[str] = set()
         # At-least-once redelivery guard. The gateway can reuse streamEventId
         # for START/CONTENT/END in the same turn, so dedupe exact event
         # payloads rather than treating streamEventId as a unique event id.
@@ -330,8 +335,10 @@ class ObserveReader:
                         return
                     self._seen_event_keys.add(event_key)
                 self._last_stream_id = str(stream_id)
-            else:
-                self._last_stream_id = None
+            # Control/bracket frames such as RUN_FINISHED and
+            # TEXT_MESSAGE_END legitimately omit streamEventId. They do not
+            # invalidate the last durable cursor; clearing it here made every
+            # reconnect request a full-history replay.
         if isinstance(event, dict) and str(event.get("type", "")).startswith(
             "TEXT_MESSAGE"
         ):
@@ -359,7 +366,11 @@ class ObserveReader:
                         open_row["tool"]["status"] = "done"
                 self._settled_tools.update(self._open_tools)
                 self._open_tools.clear()
-                settled.extend(self._open_messages.values())
+                settled.extend(
+                    row
+                    for row in self._open_messages.values()
+                    if self._accept_settled_text_locked(row)
+                )
                 self._settled_messages.update(self._open_messages)
                 self._open_messages.clear()
             self._record_settled(settled)
@@ -400,7 +411,10 @@ class ObserveReader:
             if kind == "TEXT_MESSAGE_END":
                 settled = self._open_messages.pop(message_id, None)
                 self._settled_messages.add(message_id)
-                if settled is not None:
+                if (
+                    settled is not None
+                    and self._accept_settled_text_locked(settled)
+                ):
                     self._record_settled([settled])
                 return
             if row is None:
@@ -424,6 +438,32 @@ class ObserveReader:
                 delta = event.get("delta") or event.get("text")
                 if isinstance(delta, str):
                     row["text"] += delta
+
+    def _accept_settled_text_locked(self, row: dict[str, Any]) -> bool:
+        """Return False for a semantic replay of an already-settled row.
+
+        Must run under ``self._lock``. A stream anchor plus role and finalized
+        text is the durable identity available when gateway materialization
+        regenerates its fallback messageId.
+        """
+        stream_id = row.get("streamEventId")
+        text = row.get("text")
+        if stream_id is None or not isinstance(text, str) or not text:
+            return True
+        normalized = " ".join(text.split())
+        encoded = f"{row.get('role')}\0{stream_id}\0{normalized}".encode("utf-8")
+        key = hashlib.sha1(encoded).hexdigest()
+        settled_keys = self._settled_message_keys
+        if key not in settled_keys:
+            if len(settled_keys) >= 2048:
+                settled_keys.clear()
+            settled_keys.add(key)
+            return True
+        self._events = deque(
+            (event for event in self._events if event is not row),
+            maxlen=self._events.maxlen,
+        )
+        return False
 
     def _consume_tool(self, event: dict[str, Any]) -> None:
         """TOOL_CALL_* → one row per call, appended on START and mutated in

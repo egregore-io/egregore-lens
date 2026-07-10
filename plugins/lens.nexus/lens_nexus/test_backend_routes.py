@@ -77,6 +77,7 @@ def _bare_observe_reader():
     reader._open_tools = {}
     reader._settled_tools = set()
     reader._settled_messages = set()
+    reader._settled_message_keys = set()
     reader._seen_event_keys = set()
     reader._open_messages = {}
     reader._recorder = None

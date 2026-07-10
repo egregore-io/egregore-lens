@@ -36,6 +36,7 @@ def _bare_reader(recorder=None) -> ObserveReader:
     reader._open_tools = {}
     reader._settled_tools = set()
     reader._settled_messages = set()
+    reader._settled_message_keys = set()
     reader._seen_event_keys = set()
     reader._open_messages = {}
     reader._steer_results = {}
@@ -149,6 +150,7 @@ def test_input_err_is_surfaced_not_swallowed() -> None:
     reader._open_tools = {}
     reader._settled_tools = set()
     reader._settled_messages = set()
+    reader._settled_message_keys = set()
     reader._seen_event_keys = set()
     reader._open_messages = {}
     reader._catalog = None
@@ -166,6 +168,55 @@ def test_input_err_is_surfaced_not_swallowed() -> None:
     assert len(errors) == 1
     assert errors[0]["clientMessageId"] == "m1"
     assert "policy denied" in errors[0]["error"]
+
+
+def test_cursor_survives_bracket_frames_without_stream_id() -> None:
+    reader = _bare_reader()
+    reader._consume_message(
+        json.dumps(
+            {
+                "type": "TEXT_MESSAGE_CONTENT",
+                "messageId": "m1",
+                "delta": "done",
+                "streamEventId": "42",
+            }
+        )
+    )
+    reader._consume_message(json.dumps({"type": "TEXT_MESSAGE_END", "messageId": "m1"}))
+    reader._consume_message(json.dumps({"type": "RUN_FINISHED"}))
+
+    assert reader._last_stream_id == "42"
+    assert "afterId=42" in reader._ws_url()
+
+
+def test_replayed_text_with_regenerated_message_id_is_collapsed() -> None:
+    recorder = FakeRecorder()
+    reader = _bare_reader(recorder)
+
+    for message_id in ("s_otto:stream:42:msg:1", "s_otto:stream:42:msg:8"):
+        for event in (
+            {
+                "type": "TEXT_MESSAGE_START",
+                "messageId": message_id,
+                "role": "assistant",
+                "streamEventId": "42",
+            },
+            {
+                "type": "TEXT_MESSAGE_CONTENT",
+                "messageId": message_id,
+                "delta": "same finalized answer",
+                "streamEventId": "42",
+            },
+            {
+                "type": "TEXT_MESSAGE_END",
+                "messageId": message_id,
+                "streamEventId": "42",
+            },
+        ):
+            reader._consume_message(json.dumps(event))
+
+    assert [row["text"] for row in reader.tail()] == ["same finalized answer"]
+    assert len(recorder.calls) == 1
 
 
 def test_steer_reply_is_correlated_for_backend_waiter() -> None:

@@ -87,6 +87,10 @@ describe("NexusUi session runtime contract", () => {
       "cursor-1:m_aaaaaaaaaaaaaaaa",
       "cursor-2:m_bbbbbbbbbbbbbbbb",
     ]);
+    expect(rows.map((row) => row.messageId)).toEqual([
+      "m_aaaaaaaaaaaaaaaa",
+      "m_bbbbbbbbbbbbbbbb",
+    ]);
   });
 
   it("gives distinct observe rows unique keys even when a stream id is reused", async () => {
@@ -190,6 +194,26 @@ describe("NexusUi session runtime contract", () => {
       agentId: "a_hugo",
       message: "carry on",
       clientMessageId: expect.stringMatching(/^lens:nexus:hugo:/),
+    });
+  });
+
+  it("preserves a caller-provided optimistic message id on the prompt envelope", async () => {
+    const { ctx, invoke } = fakeCtx({
+      ...CONNECTED,
+      prompt: { ok: true },
+    });
+    const ui = new NexusUi(ctx);
+    await ui.store.refresh();
+
+    await ui.send("session", "hugo", "carry on", {
+      clientMessageId: "lens:nexus:hugo:pending-1",
+    });
+
+    expect(invoke).toHaveBeenCalledWith("prompt", {
+      name: "hugo",
+      agentId: "a_hugo",
+      message: "carry on",
+      clientMessageId: "lens:nexus:hugo:pending-1",
     });
   });
 

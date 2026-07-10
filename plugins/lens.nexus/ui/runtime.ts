@@ -33,6 +33,7 @@ export type NexusObserveToolCall = {
 
 type HistoryRow = {
   key: string;
+  messageId?: string | null;
   author: string;
   authorKind: string;
   sessionId: string | null;
@@ -392,6 +393,7 @@ export class NexusUi {
     this._turnActive.set(target, Boolean(result.turnActive));
     return dedupeObserveEvents(result.events).map((event, index) => ({
       key: observeEventKey(event, index),
+      messageId: event.messageId ?? event.id ?? null,
       author: event.role === "operator" ? me : target,
       authorKind:
         event.role === "operator" ? "human" : this.kindForAgent(target),
@@ -688,6 +690,7 @@ export class NexusUi {
     mode: ConversationMode,
     target: string,
     body: string,
+    options: { clientMessageId?: string } = {},
   ): Promise<void> {
     if (mode === "thread") {
       await this.ctx.backend.invoke("post", { thread: target, message: body });
@@ -710,9 +713,22 @@ export class NexusUi {
         name: target,
         ...(member?.agentId ? { agentId: member.agentId } : {}),
         message: body,
-        clientMessageId: makeClientMessageId(target),
+        clientMessageId:
+          options.clientMessageId ?? this.createSessionMessageId(target),
       });
     }
+  }
+
+  /** Allocate the identity shared by the optimistic row, gateway input
+   * envelope, and canonical WebStream user echo. */
+  createSessionMessageId(target: string): string {
+    return makeClientMessageId(target);
+  }
+
+  sessionTextUsesPrompt(target: string, body: string): boolean {
+    return (
+      routeComposerText(this.commandCatalogs.get(target), body).kind !== "command"
+    );
   }
 
   modelForConversation(mode: ConversationMode, target: string): ModelSelection {

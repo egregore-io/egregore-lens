@@ -38,6 +38,9 @@ export function makeConversation(
     const [rows, setRows] = useState<readonly NexusConversationRow[] | null>(
       null,
     );
+    const [pendingRows, setPendingRows] = useState<
+      readonly NexusConversationRow[]
+    >([]);
     const [loadError, setLoadError] = useState<{
       message: string;
       detail: string;
@@ -88,6 +91,21 @@ export function makeConversation(
       try {
         const nextRows = await ui.conversationRows(mode, target, viewAs);
         setRows(nextRows);
+        const canonicalMessageIds = new Set(
+          nextRows
+            .map((row) => row.messageId)
+            .filter(
+              (id): id is string => typeof id === "string" && Boolean(id),
+            ),
+        );
+        if (canonicalMessageIds.size > 0) {
+          setPendingRows((current) =>
+            current.filter(
+              (row) =>
+                !row.messageId || !canonicalMessageIds.has(row.messageId),
+            ),
+          );
+        }
         setLoadError(null);
       } catch (error) {
         ui.ctx.fail(`nexus.history(${target})`, error);
@@ -104,6 +122,7 @@ export function makeConversation(
 
     useEffect(() => {
       setRows(null);
+      setPendingRows([]);
       setLoadError(null);
       setReplyTarget(null);
       setActiveModel(ui.modelForConversation(mode, target));
@@ -151,6 +170,24 @@ export function makeConversation(
       };
     }, [mode, target, ui]);
 
+    const transcriptRows = useMemo(() => {
+      const canonical = rows ?? [];
+      const canonicalMessageIds = new Set(
+        canonical
+          .map((row) => row.messageId)
+          .filter(
+            (id): id is string => typeof id === "string" && Boolean(id),
+          ),
+      );
+      return [
+        ...canonical,
+        ...pendingRows.filter(
+          (row) =>
+            !row.messageId || !canonicalMessageIds.has(row.messageId),
+        ),
+      ];
+    }, [pendingRows, rows]);
+
     const contract = useMemo(
       () =>
         buildNexusChatContract({
@@ -158,7 +195,7 @@ export function makeConversation(
           mode,
           target,
           operatorName: operator,
-          rows: rows ?? [],
+          rows: transcriptRows,
           membersCount: thread?.members.length,
           // inFlight = the AGENT's live turn (queue semantics) or our own
           // send round-trip — this is what forks Send into Queue/Steer.
@@ -182,12 +219,46 @@ export function makeConversation(
               }
             : {}),
           onSubmit: async (text) => {
+            const clientMessageId =
+              mode === "session" && ui.sessionTextUsesPrompt(target, text)
+                ? ui.createSessionMessageId(target)
+                : null;
+            if (clientMessageId) {
+              setPendingRows((current) => [
+                ...current,
+                {
+                  key: clientMessageId,
+                  messageId: clientMessageId,
+                  author: operator,
+                  authorKind: "human",
+                  sessionId: ui.sessionForAgent(target),
+                  mine: true,
+                  when: Date.now(),
+                  summary: null,
+                  body: text,
+                  presence: null,
+                  currentWork: null,
+                  model: activeModel.provider,
+                  tool: null,
+                },
+              ]);
+            }
             setSending(true);
             try {
-              await ui.send(mode, target, text);
+              await ui.send(
+                mode,
+                target,
+                text,
+                clientMessageId ? { clientMessageId } : undefined,
+              );
               setReplyTarget(null);
               void load();
             } catch (error) {
+              if (clientMessageId) {
+                setPendingRows((current) =>
+                  current.filter((row) => row.messageId !== clientMessageId),
+                );
+              }
               ui.ctx.fail(`nexus.send(${target})`, error);
               // Rethrow so the composer surfaces the failure and KEEPS the
               // draft — swallowing here made failed sends (e.g. dead agent →
@@ -202,7 +273,7 @@ export function makeConversation(
         mode,
         target,
         operator,
-        rows,
+        transcriptRows,
         thread,
         sending,
         replyTarget,

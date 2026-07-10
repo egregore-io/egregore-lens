@@ -55,7 +55,7 @@ function fakeCtx(
   if (overrides.identity !== undefined && overrides.identity !== null) {
     kv.set("identity", overrides.identity);
   }
-  const invoke = vi.fn(async (verb: string) => {
+  const invoke = vi.fn(async (verb: string, _args?: unknown) => {
     const canned = overrides.responses?.[verb];
     if (canned instanceof Error) throw canned;
     if (canned !== undefined) return canned;
@@ -934,6 +934,66 @@ describe("conversation", () => {
         clientMessageId: expect.stringMatching(/^lens:nexus:hugo:/),
       }),
     );
+  });
+
+  it("posts a session input optimistically and reconciles its WebStream echo", async () => {
+    let acceptPrompt!: (value: { ok: true }) => void;
+    const prompt = new Promise<{ ok: true }>((resolve) => {
+      acceptPrompt = resolve;
+    });
+    const responses: Record<string, unknown> = {
+      ...CONNECTED,
+      observe_tail: { events: [], live: true },
+      prompt,
+    };
+    const { ctx, bound, invoke } = fakeCtx({
+      responses,
+      identity: { name: "Earl Tan" },
+    });
+    plugin.activate(ctx);
+    const Conversation = bound.surfaces.get("nexus-conversation")!;
+    render(
+      <Conversation
+        params={{ mode: "session", target: "hugo", view: "chat" }}
+        updateParams={() => {}}
+        active
+      />,
+    );
+    const input = await screen.findByPlaceholderText(
+      "Prompt session — injects a turn into hugo's session…",
+    );
+    fireEvent.change(input, { target: { value: "carry on" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+
+    // The bubble is local and immediate; gateway/daemon acceptance is still
+    // deliberately unresolved at this point.
+    await waitFor(() => {
+      expect(document.querySelector(".lens-chat-user-text")?.textContent).toBe(
+        "carry on",
+      );
+    });
+    const promptCall = invoke.mock.calls.find(([verb]) => verb === "prompt");
+    const clientMessageId = (promptCall?.[1] as { clientMessageId: string })
+      .clientMessageId;
+    responses.observe_tail = {
+      events: [
+        {
+          id: clientMessageId,
+          messageId: clientMessageId,
+          streamEventId: "cursor-pending",
+          role: "operator",
+          from: null,
+          when: Date.now(),
+          text: "carry on",
+        },
+      ],
+      live: true,
+    };
+    acceptPrompt({ ok: true });
+
+    await waitFor(() => {
+      expect(document.querySelectorAll(".lens-chat-user-text")).toHaveLength(1);
+    });
   });
 });
 

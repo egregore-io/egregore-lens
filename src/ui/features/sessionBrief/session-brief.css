@@ -326,7 +326,11 @@
   }
   .lens-brief-livedot[data-live="true"] {
     background: var(--lens-good);
-    animation: lens-brief-pulse 1.6s infinite;
+    /* steps(), not smooth interpolation: a continuous opacity tween forces a
+     * compositor frame every vsync FOREVER (~40fps at idle, measured) — the
+     * page never idles, and under software GL that snowballed to ~10 cores
+     * (2026-07-10). Discrete steps produce a handful of frames per cycle. */
+    animation: lens-brief-pulse 1.6s steps(2, jump-none) infinite;
   }
   @keyframes lens-brief-pulse {
     50% {

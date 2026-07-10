@@ -1,6 +1,10 @@
 """topic_event_from_frame: only subscribed reserved-topic developer events pass."""
 
-from lens_nexus.observe import FLEET_STATUS_TOPIC, topic_event_from_frame
+from lens_nexus.observe import (
+    FLEET_STATUS_TOPIC,
+    fresh_socket_subscribe_frames,
+    topic_event_from_frame,
+)
 
 TOPICS = (FLEET_STATUS_TOPIC,)
 
@@ -38,3 +42,19 @@ def test_rejects_unsubscribed_topics():
         )
         is None
     )
+
+
+def test_fresh_socket_subscribes_from_zero_not_the_stored_cursor():
+    """Daemon topic seqs are boot-scoped: resubscribing with a cursor from an
+    older boot silently drops every post-restart event (seq > afterSeq filters
+    on both sides, and no gap frame fires for a cursor AHEAD of the ring). A
+    fresh socket must subscribe from 0 and reset its local cursors."""
+    cursors = {FLEET_STATUS_TOPIC: 500, "sys.other.topic": 42}
+
+    frames = fresh_socket_subscribe_frames(cursors)
+
+    assert frames == [
+        {"t": "subscribe", "topic": FLEET_STATUS_TOPIC, "afterSeq": 0},
+        {"t": "subscribe", "topic": "sys.other.topic", "afterSeq": 0},
+    ]
+    assert cursors == {FLEET_STATUS_TOPIC: 0, "sys.other.topic": 0}

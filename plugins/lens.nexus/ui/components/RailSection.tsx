@@ -14,6 +14,7 @@ import {
   type ReactNode,
 } from "react";
 import { Funnel } from "lucide-react";
+import { LaunchAgentForm } from "./LaunchAgentForm";
 import { NewChannelModal } from "./NewChannelModal";
 import { useNexusSnapshot } from "../hooks";
 import type { NexusUi } from "../runtime";
@@ -48,6 +49,7 @@ export function makeRailSection(ui: NexusUi) {
   return function NexusRailSection() {
     const snapshot = useNexusSnapshot(ui.store);
     const [modalOpen, setModalOpen] = useState(false);
+    const [launchOpen, setLaunchOpen] = useState(false);
     const [filterMenu, setFilterMenu] = useState<FilterMenu>(null);
     const [channelMenu, setChannelMenu] = useState<ChannelMenu>(null);
     const [, setArchiveRevision] = useState(0);
@@ -219,6 +221,18 @@ export function makeRailSection(ui: NexusUi) {
           label="Agents"
           action={
             <>
+              <button
+                type="button"
+                className="nx-rail-add"
+                title="Launch agent"
+                aria-label="Launch agent"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  setLaunchOpen(true);
+                }}
+              >
+                +
+              </button>
               <span className="nx-count">
                 {filteredMembers.length}/{members.length}
               </span>
@@ -293,6 +307,16 @@ export function makeRailSection(ui: NexusUi) {
               ) : null}
             </div>
         </div>
+        {launchOpen ? (
+          <LaunchAgentModal
+            ui={ui}
+            onClose={() => setLaunchOpen(false)}
+            onLaunched={(name) => {
+              setLaunchOpen(false);
+              ui.openAgentSession(name);
+            }}
+          />
+        ) : null}
         {channelMenu ? (
           <ChannelContextMenu
             menu={channelMenu}
@@ -347,6 +371,46 @@ export function makeRailSection(ui: NexusUi) {
       </div>
     );
   };
+}
+
+// Rail-launched agents open their session on success — the same destination a
+// rail agent row opens (Earl 2026-07-10: launch reachable from the left rail).
+function LaunchAgentModal({
+  ui,
+  onClose,
+  onLaunched,
+}: {
+  ui: NexusUi;
+  onClose: () => void;
+  onLaunched: (name: string) => void;
+}) {
+  return (
+    <div className="nx-modal-overlay">
+      <div
+        aria-labelledby="nx-launch-agent-title"
+        aria-modal="true"
+        className="nx-modal-panel lens-modal-panel"
+        role="dialog"
+      >
+        <div className="nx-modal-titlebar">
+          <h2 id="nx-launch-agent-title">Launch agent</h2>
+          <button
+            type="button"
+            className="nx-modal-x"
+            aria-label="Close"
+            onClick={onClose}
+          >
+            ✕
+          </button>
+        </div>
+        <LaunchAgentForm
+          ui={ui}
+          submitLabel="Launch"
+          onLaunched={(result) => onLaunched(result.name)}
+        />
+      </div>
+    </div>
+  );
 }
 
 function DeleteChannelModal({

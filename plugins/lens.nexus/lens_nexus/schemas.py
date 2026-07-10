@@ -9,7 +9,7 @@ declare aliases so the bridge passes gateway payloads through unchanged.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -192,6 +192,27 @@ class NexusCommandCatalogResult(_Camel):
 
 class NexusAgentLifecycleArgs(_Camel):
     name: str
+
+
+class NexusAgentLaunchArgs(_Camel):
+    model_config = ConfigDict(
+        populate_by_name=True, serialize_by_alias=True, extra="forbid"
+    )
+
+    kind: Literal["claude", "codex", "opencode"]
+    name: str | None = None
+    role: str | None = None
+    initial_prompt: str | None = Field(default=None, alias="initialPrompt")
+    cwd: str | None = None
+
+
+class NexusAgentLaunchResult(_Camel):
+    model_config = ConfigDict(
+        populate_by_name=True, serialize_by_alias=True, extra="forbid"
+    )
+
+    name: str
+    session_id: str = Field(alias="sessionId")
 
 
 class NexusTerminalAttachArgs(_Camel):

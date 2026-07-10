@@ -25,20 +25,19 @@ export type TerminalSessionHandle = {
 };
 
 /**
- * One attach to a terminal endpoint's PTY. The PTY is a shared thing (people can attach to
- * the same pty id in their own terminal — Lens is a VIEWER, not the size owner), so:
+ * One attach to a terminal endpoint's PTY. A pty has ONE winsize, so viewers follow
+ * tmux-client semantics:
  *
  * - the CONNECTION is shared per endpoint (one attach); input from any view is forwarded;
  * - each pane gets its OWN engine (a `TerminalView`) so multiple panes render + interact
- *   independently — resizing one pane never touches another;
- * - the grid SIZE is fixed once (fit the first view to its container) and then frozen. A raw
- *   pty has one size; all views render at it. Resizing a pane afterwards scrolls the viewport
- *   (terminal.css `overflow: auto`) — it does NOT reflow the grid or resize the pty. Lens only
- *   mutates the pty winsize when the endpoint explicitly grants `resizePty`, and even then only
- *   once at attach, never on pane resize.
- *
- * True per-viewer independent sizing on one shared pty needs a server-side multiplexer
- * (per-client reflow); that is the endpoint/daemon's concern, out of scope here.
+ *   independently;
+ * - the GRID SIZE is the pty's authoritative size. Endpoints that grant `resizePty` let the
+ *   pane being resized DRIVE the pty (fit on mount + debounced pane resize -> pty resize);
+ *   the endpoint owner broadcasts the new size to every attached client (`onSize` frames),
+ *   so all other views adopt it and stay coherent viewports — a smaller pane scrolls
+ *   (terminal.css `overflow: auto`), it never reflows a private grid;
+ * - viewer-only endpoints (no `resizePty`) never mutate the pty: their grid follows the
+ *   declared size frames, with a pane fit only as a provisional guess until one arrives.
  */
 class TerminalConnectionSession {
   private readonly key: string;
@@ -53,7 +52,9 @@ class TerminalConnectionSession {
   private cols = DEFAULT_COLS;
   private rows = DEFAULT_ROWS;
   private sizeSettled = false;
-  private ptyResized = false;
+  private remoteSized = false;
+  private pendingPtySize: { cols: number; rows: number } | null = null;
+  private unsubscribeSize: (() => void) | null = null;
   private readonly replay: OutputChunk[] = [];
   private replayChars = 0;
   private readonly views = new Set<TerminalView>();
@@ -109,9 +110,16 @@ class TerminalConnectionSession {
     return this.replay;
   }
 
+  /** Whether this endpoint lets our panes drive the pty winsize (tmux-client resizer). */
+  get drivesPty(): boolean {
+    return this.binding.endpoint.resizePty === true;
+  }
+
   /**
-   * The first mounted view fixes the shared grid size by fitting its container once, and
-   * (only if authorized) resizes the pty to match a single time. Later views reuse it.
+   * The first mounted view fixes the initial grid by fitting its container once. When the
+   * endpoint grants `resizePty` the fit also drives the pty; otherwise it is only a
+   * provisional grid until the endpoint declares the authoritative size (adoptPtySize) —
+   * rendering a viewer-side fit against a differently-sized pty is exactly what garbles TUIs.
    */
   settleSizeFrom(engine: TerminalEngineAdapter, container: HTMLElement): void {
     if (this.sizeSettled) return;
@@ -120,28 +128,62 @@ class TerminalConnectionSession {
       height: container.clientHeight,
     });
     if (!fit || fit.cols <= 0 || fit.rows <= 0) return;
-    this.cols = fit.cols;
-    this.rows = fit.rows;
     this.sizeSettled = true;
-    this.resizePtyOnce();
+    if (this.drivesPty) {
+      this.applyGridSize(fit.cols, fit.rows);
+      this.sendPtyResize(fit.cols, fit.rows);
+    } else if (!this.remoteSized) {
+      this.cols = fit.cols;
+      this.rows = fit.rows;
+    }
   }
 
   /**
-   * Set the pty winsize a SINGLE time, once both the size is settled and the connection is
-   * live (either can win the race). Only when the endpoint grants `resizePty`; never again —
-   * pane resize is viewport-only. Called from both the size-settle path and connect.
+   * A pane hosting `engine` was resized (debounced): re-fit and drive the pty to match.
+   * Other views (this window and any other attached client) adopt the new size via the
+   * endpoint's size frames — they viewport, they don't fight over the winsize.
    */
-  private resizePtyOnce(): void {
-    if (
-      this.ptyResized ||
-      !this.sizeSettled ||
-      !this.connection ||
-      this.binding.endpoint.resizePty !== true
-    ) {
-      return;
-    }
-    this.ptyResized = true;
-    void this.connection.resize(this.cols, this.rows);
+  driveResizeFrom(engine: TerminalEngineAdapter, container: HTMLElement): void {
+    if (!this.drivesPty) return;
+    const fit = engine.resizeToFit({
+      width: container.clientWidth,
+      height: container.clientHeight,
+    });
+    if (!fit || fit.cols <= 0 || fit.rows <= 0) return;
+    if (fit.cols === this.cols && fit.rows === this.rows) return;
+    this.applyGridSize(fit.cols, fit.rows);
+    this.sendPtyResize(fit.cols, fit.rows);
+  }
+
+  /**
+   * Adopt an endpoint-declared pty size (sent on attach and after ANY viewer resizes).
+   * Always authoritative — the latest frame reflects the pty's real winsize; our own
+   * optimistic resize is confirmed by the frame the daemon broadcasts back.
+   */
+  private adoptPtySize(cols: number, rows: number): void {
+    if (cols <= 0 || rows <= 0) return;
+    this.remoteSized = true;
+    this.applyGridSize(cols, rows);
+  }
+
+  private applyGridSize(cols: number, rows: number): void {
+    if (cols === this.cols && rows === this.rows) return;
+    this.cols = cols;
+    this.rows = rows;
+    for (const view of this.views) view.resizeEngine(cols, rows);
+  }
+
+  /** Queue a pty resize; sent immediately when connected, else flushed on connect. */
+  private sendPtyResize(cols: number, rows: number): void {
+    this.pendingPtySize = { cols, rows };
+    this.flushPendingPtyResize();
+  }
+
+  private flushPendingPtyResize(): void {
+    if (!this.drivesPty || !this.connection || !this.pendingPtySize) return;
+    const { cols, rows } = this.pendingPtySize;
+    this.pendingPtySize = null;
+    void this.connection.resize(cols, rows);
   }
 
   registerView(view: TerminalView): void {
@@ -165,8 +207,12 @@ class TerminalConnectionSession {
         return;
       }
       this.connection = connection;
+      // Subscribe size BEFORE output: the daemon declares the pty size ahead of the screen
+      // snapshot, and the snapshot must paint onto a grid of that size.
+      this.unsubscribeSize =
+        connection.onSize?.((size) => this.adoptPtySize(size.cols, size.rows)) ?? null;
       this.unsubscribeOutput = connection.onOutput((data) => this.broadcast(data));
-      this.resizePtyOnce();
+      this.flushPendingPtyResize();
     } catch (error) {
       this.setError(error instanceof Error ? error.message : String(error));
     }
@@ -216,6 +262,8 @@ class TerminalConnectionSession {
     this.cancelDisposeTimer();
     this.unsubscribeOutput?.();
     this.unsubscribeOutput = null;
+    this.unsubscribeSize?.();
+    this.unsubscribeSize = null;
     for (const view of this.views) view.dispose();
     this.views.clear();
     void this.connection?.close();
@@ -227,12 +275,15 @@ class TerminalConnectionSession {
 /**
  * One pane's own render of a shared terminal. Owns its engine + host DOM; the container
  * scrolls (terminal.css) so a pane smaller than the grid shows a scrollable viewport and a
- * larger pane just has slack — neither reflows the grid.
+ * larger pane just has slack. On `resizePty` endpoints, resizing THIS pane re-fits the grid
+ * and drives the pty (debounced); on viewer endpoints pane resize stays viewport-only.
  */
 class TerminalView {
   readonly host: HTMLElement;
   private engine: TerminalEngineAdapter | null = null;
   private disposed = false;
+  private resizeObserver: ResizeObserver | null = null;
+  private resizeDebounce: ReturnType<typeof setTimeout> | null = null;
 
   constructor(
     private readonly session: TerminalConnectionSession,
@@ -265,8 +316,7 @@ class TerminalView {
       return;
     }
     this.engine = engine;
-    // Fix the shared size from the first view, then match this engine to it. No ongoing
-    // resize observer — pane resize is a viewport scroll, not a grid reflow.
+    // Fix the initial size from the first view, then match this engine to it.
     this.session.settleSizeFrom(engine, this.container);
     const settled = this.session.gridSize();
     engine.resize(settled.cols, settled.rows);
@@ -274,15 +324,39 @@ class TerminalView {
     // output. Synchronous with no await between, so no chunk is missed or doubled.
     for (const chunk of this.session.replaySnapshot()) engine.write(chunk);
     this.session.registerView(this);
+    // Panes that may drive the pty watch their own geometry (debounced — a drag emits a
+    // burst). Viewer panes install no observer: their resize is a viewport scroll only.
+    if (this.session.drivesPty && typeof ResizeObserver !== "undefined") {
+      this.resizeObserver = new ResizeObserver(() => this.scheduleDriveResize());
+      this.resizeObserver.observe(this.container);
+    }
+  }
+
+  private scheduleDriveResize(): void {
+    if (this.resizeDebounce) clearTimeout(this.resizeDebounce);
+    this.resizeDebounce = setTimeout(() => {
+      this.resizeDebounce = null;
+      if (this.disposed || !this.engine) return;
+      this.session.driveResizeFrom(this.engine, this.container);
+    }, 250);
   }
 
   write(data: OutputChunk): void {
     this.engine?.write(data);
   }
 
+  /** Re-size this view's grid to the (endpoint-declared) pty size. Viewport semantics stay. */
+  resizeEngine(cols: number, rows: number): void {
+    this.engine?.resize(cols, rows);
+  }
+
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    if (this.resizeDebounce) clearTimeout(this.resizeDebounce);
+    this.resizeDebounce = null;
+    this.resizeObserver?.disconnect();
+    this.resizeObserver = null;
     this.session.unregisterView(this);
     this.engine?.dispose();
     this.engine = null;

@@ -509,6 +509,26 @@ class ObserveRegistry:
 FLEET_STATUS_TOPIC = "sys.fleet.status"
 
 
+def fresh_socket_subscribe_frames(
+    after_seq: dict[str, int],
+) -> list[dict[str, Any]]:
+    """Reset cursors and build the subscribe frames for a FRESH websocket.
+
+    Topic seqs are boot-scoped on the daemon (a restart resets them to 1), so
+    resubscribing with a stored cursor from an older boot silently drops every
+    event of the new boot — ``seq > afterSeq`` filters on both the gateway and
+    the reader, and no gap frame fires for a cursor AHEAD of the ring. A from-0
+    subscribe replays the bounded retained ring (idempotent patches), a strict
+    superset of gap replay, and survives daemon/gateway restarts. The
+    in-connection cursor still dedupes within one socket.
+    """
+    frames: list[dict[str, Any]] = []
+    for topic in after_seq:
+        after_seq[topic] = 0
+        frames.append({"t": "subscribe", "topic": topic, "afterSeq": 0})
+    return frames
+
+
 def topic_event_from_frame(frame: Any, topics: tuple[str, ...]) -> dict[str, Any] | None:
     """Extract a subscribed developer event from one WS frame, or None.
 
@@ -581,12 +601,10 @@ class TopicEventReader:
         url = self._ws_url()
         async with aiohttp.ClientSession(headers=self._headers) as session:
             async with session.ws_connect(url, heartbeat=_HEARTBEAT_S) as ws:
-                for topic in self.topics:
-                    await ws.send_json({
-                        "t": "subscribe",
-                        "topic": topic,
-                        "afterSeq": self._after_seq[topic],
-                    })
+                # Fresh socket -> subscribe from 0 (see fresh_socket_subscribe_frames:
+                # boot-scoped seqs make stored cursors silently drop post-restart events).
+                for frame in fresh_socket_subscribe_frames(self._after_seq):
+                    await ws.send_json(frame)
                 self.live = True
                 async for message in ws:
                     if self._stop.is_set():

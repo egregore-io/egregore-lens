@@ -174,6 +174,42 @@ def test_attach_handshake_output_exit(tmp_path):
     asyncio.run(scenario())
 
 
+def test_attach_emits_daemon_declared_size_before_snapshot_output(tmp_path):
+    """The daemon declares the pty's authoritative size (a Resize frame) ahead of the
+    screen-snapshot Output on attach; the read loop must surface it, ordered first, so
+    the renderer sizes its grid before painting."""
+
+    async def scenario():
+        sock = str(tmp_path / "t3.sock")
+
+        async def handle(reader, writer):
+            await read_frame(reader)  # auth
+            await read_frame(reader)  # hello
+            writer.write(encode_resize(123, 41))
+            writer.write(encode_frame(FRAME_OUTPUT, b"\x1b[H\x1b[2Jsnapshot"))
+            await writer.drain()
+            await asyncio.sleep(0.2)
+
+        server = await asyncio.start_unix_server(handle, path=sock)
+        emitted = []
+        ep = TerminalEndpoint(session_id="s1", path=sock, token="tok")
+        attach = await TerminalAttach.open(ep, emitted.append, attach_id="a3")
+
+        await _wait_until(
+            lambda: any(e["kind"] == "output" for e in emitted)
+        )
+        kinds = [e["kind"] for e in emitted]
+        assert kinds.index("resize") < kinds.index("output")
+        resize = next(e for e in emitted if e["kind"] == "resize")
+        assert (resize["cols"], resize["rows"]) == (123, 41)
+
+        await attach.close()
+        server.close()
+        await server.wait_closed()
+
+    asyncio.run(scenario())
+
+
 def test_attach_input_and_resize_reach_daemon(tmp_path):
     async def scenario():
         sock = str(tmp_path / "t2.sock")

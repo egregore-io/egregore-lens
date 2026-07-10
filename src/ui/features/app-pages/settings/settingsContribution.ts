@@ -8,6 +8,10 @@ import {
   materializePaneContext,
   matchesPaneContextRequirement,
 } from "@/ui/workbench/protocol/paneContextBinding";
+import {
+  hmrCanReplaceRegistrations,
+  warnHmrReplacement,
+} from "@/lib/hmrRegistry";
 
 export type SettingsContribution = Readonly<{
   id: string;
@@ -58,9 +62,14 @@ export function registerSettingsContribution(
 ): SettingsContribution {
   validateSettingsContribution(contribution);
   if (contributions.has(contribution.id)) {
-    throw new Error(
-      `Settings contribution "${contribution.id}" is already registered.`,
-    );
+    // HMR re-runs manifest/plugin registration while this registry survives the swap.
+    // Replace (loudly) in dev; the hard error stays for real double-registrations.
+    if (!hmrCanReplaceRegistrations()) {
+      throw new Error(
+        `Settings contribution "${contribution.id}" is already registered.`,
+      );
+    }
+    warnHmrReplacement("settings-contribution", contribution.id);
   }
   contributions.set(contribution.id, contribution);
   return contribution;

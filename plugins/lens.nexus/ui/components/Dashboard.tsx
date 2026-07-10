@@ -4,9 +4,15 @@ import { useEffect } from "react";
 import type { SurfaceRenderProps } from "../plugin-api";
 import type { NexusUi } from "../runtime";
 import { useIdentityVersion, useNexusSnapshot } from "../hooks";
-import { harnessKind, shortSession, visibleMembers } from "../model";
+import {
+  harnessKind,
+  shortSession,
+  visibleMembers,
+} from "../model";
 import { HARNESS_DESCRIPTORS, type HarnessDescriptor } from "../harnesses";
 import { AgentsGrid } from "./AgentsGrid";
+import { LaunchAgentForm } from "./LaunchAgentForm";
+import { openAgentTerminal } from "../agentBrief";
 import { StatusBanner } from "./StatusBanner";
 import { Wizard } from "./Wizard";
 import { HarnessMark, Presence } from "../shared";
@@ -344,6 +350,7 @@ function descriptorFor(harness: string): HarnessDescriptor {
 
 function AgentsView({ ui, onBack }: { ui: NexusUi; onBack: () => void }) {
   const snapshot = useNexusSnapshot(ui.store);
+
   return (
     <div className="nx-dash" data-testid="nexus-agents">
       <div className="nx-dash-sect">
@@ -353,6 +360,10 @@ function AgentsView({ ui, onBack }: { ui: NexusUi; onBack: () => void }) {
           </button>
           Agents — {visibleMembers(snapshot.members).length} on the bus
         </h3>
+        <LaunchAgentForm
+          ui={ui}
+          onLaunched={(result) => openAgentTerminal(ui, result.name)}
+        />
         <AgentsGrid ui={ui} />
       </div>
     </div>

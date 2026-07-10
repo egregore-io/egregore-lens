@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { WorkbenchPane } from "@/ui/workbench/protocol";
 import { createWtermGhosttyAdapter } from "./engine/wtermGhosttyAdapter";
@@ -250,7 +250,7 @@ describe("TerminalPane", () => {
     expect(resize).not.toHaveBeenCalled();
   });
 
-  it("resizes the pty once at attach when resizePty is granted, and never on pane resize", async () => {
+  it("drives the pty from the initial fit when resizePty is granted", async () => {
     const resize = vi.fn();
     registerTerminalProvider("lens.plugins.nexus.terminal", {
       async connect() {
@@ -283,12 +283,111 @@ describe("TerminalPane", () => {
       expect(createWtermGhosttyAdapter).toHaveBeenCalled();
     });
 
-    // Lens never drives the pty from pane geometry: no onResize wiring, and the winsize is
-    // set exactly once (at attach, from the fit) and never again.
+    // The engine never auto-resizes itself (no onResize wiring); the SESSION drives the
+    // pty: once at mount from the first view's fit, then on debounced pane resizes.
     const options = vi.mocked(createWtermGhosttyAdapter).mock.calls.at(-1)?.[1];
     expect(options?.onResize).toBeUndefined();
     await waitFor(() => {
       expect(resize).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it("pane resize drives the pty (debounced) on resizePty endpoints — tmux-client semantics", async () => {
+    const observed: Array<{ callback: ResizeObserverCallback; target: Element | null }> = [];
+    class TestResizeObserver {
+      private entry: { callback: ResizeObserverCallback; target: Element | null };
+      constructor(callback: ResizeObserverCallback) {
+        this.entry = { callback, target: null };
+        observed.push(this.entry);
+      }
+      observe = vi.fn((target: Element) => {
+        this.entry.target = target;
+      });
+      disconnect = vi.fn();
+      unobserve = vi.fn();
+    }
+    vi.stubGlobal("ResizeObserver", TestResizeObserver);
+
+    const resize = vi.fn();
+    registerTerminalProvider("lens.plugins.nexus.terminal", {
+      async connect() {
+        return {
+          onOutput() {
+            return () => undefined;
+          },
+          write: vi.fn(),
+          resize,
+          close: vi.fn(),
+        };
+      },
+    });
+
+    render(
+      <TerminalPane
+        pane={{
+          ...pane,
+          terminalBinding: {
+            endpoint: {
+              ...pane.terminalBinding.endpoint,
+              resizePty: true,
+            },
+          },
+        }}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(observed.length).toBe(1);
+    });
+    await waitFor(() => {
+      expect(resize).toHaveBeenCalledTimes(1); // initial fit
+    });
+
+    // The pane grows: the observed container reports a new geometry and the observer fires.
+    const container = observed[0]!.target as HTMLElement;
+    expect(container).toBeTruthy();
+    Object.defineProperty(container, "clientWidth", { value: 800, configurable: true });
+    Object.defineProperty(container, "clientHeight", { value: 480, configurable: true });
+    observed[0]!.callback([], new TestResizeObserver(() => undefined) as never);
+
+    // Debounced (~250ms), then the pty is driven to the new fit (800/8 x 480/16).
+    await waitFor(
+      () => {
+        expect(resize).toHaveBeenCalledTimes(2);
+      },
+      { timeout: 2000 },
+    );
+    expect(resize).toHaveBeenLastCalledWith(100, 30);
+  });
+
+  it("adopts the endpoint-declared pty size as the grid for pure-viewer endpoints", async () => {
+    // The nexus daemon declares the pty's authoritative size on attach (before the screen
+    // snapshot). A viewer (resizePty absent/false) must render at THAT grid, not its pane
+    // fit — a fit-sized grid against a differently-sized pty is the mid-life-attach garble.
+    registerTerminalProvider("lens.plugins.nexus.terminal", {
+      async connect() {
+        return {
+          onOutput(listener: (data: string | Uint8Array) => void) {
+            listener("SNAPSHOT\r\n");
+            return () => undefined;
+          },
+          onSize(listener: (size: { cols: number; rows: number }) => void) {
+            listener({ cols: 123, rows: 41 });
+            return () => undefined;
+          },
+          write: vi.fn(),
+          resize: vi.fn(),
+          close: vi.fn(),
+        };
+      },
+    });
+
+    render(<TerminalPane pane={pane} />);
+
+    await waitFor(() => {
+      const engine = terminalMockState.engines.at(0);
+      expect(engine).toBeDefined();
+      expect(engine!.resize.mock.calls.at(-1)).toEqual([123, 41]);
     });
   });
 
@@ -323,7 +422,17 @@ describe("TerminalPane", () => {
   });
 
   it("renders a loud unsupported endpoint when no provider is registered", async () => {
-    render(<TerminalPane pane={pane} />);
+    // The registry now waits PROVIDER_WAIT_MS for late-registering plugins
+    // (boot-restore race) before failing loudly.
+    vi.useFakeTimers();
+    try {
+      render(<TerminalPane pane={pane} />);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10_000);
+      });
+    } finally {
+      vi.useRealTimers();
+    }
 
     await waitFor(() => {
       expect(screen.getByRole("alert").textContent).toContain(

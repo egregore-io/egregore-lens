@@ -18,9 +18,11 @@ import base64
 import json
 import logging
 import os
+import sqlite3
 import time
 import uuid
 from pathlib import Path
+import tomllib
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 
@@ -40,6 +42,8 @@ from lens_nexus.schemas import (
     NexusLoginResult,
     NexusAgent,
     NexusAgentArgs,
+    NexusAgentLaunchArgs,
+    NexusAgentLaunchResult,
     NexusAgentLifecycleArgs,
     NexusEmptyArgs,
     NexusHistoryArgs,
@@ -81,6 +85,11 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 _TIMEOUT_S = 5.0
+_LAUNCH_TIMEOUT_S = 15.0
+_COMMAND_POLL_INTERVAL_S = 0.05
+_LOCAL_OPERATOR_SESSION_ID = "local-operator"
+_HARNESS_LAUNCH_KIND = "harness.launch"
+_COMMAND_SEQUENCE = 0
 
 
 _LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1", "[::1]")
@@ -200,6 +209,310 @@ def _legacy_config_path() -> Path:
         Path.home() / ".config" / "egregore-lens"
     )
     return root / "nexus.json"
+
+
+def _nexus_home() -> Path:
+    configured = os.environ.get("NEXUS_HOME")
+    return Path(configured).expanduser() if configured else Path.home() / ".nexus"
+
+
+def _expand_tilde(value: str) -> str:
+    if value == "~":
+        return str(Path.home())
+    if value.startswith("~/"):
+        return str(Path.home() / value[2:])
+    if value.startswith("file:~/"):
+        return "file:" + str(Path.home() / value[len("file:~/"):])
+    return value
+
+
+def _load_toml(path: Path) -> dict[str, object]:
+    if not path.is_file():
+        return {}
+    try:
+        data = tomllib.loads(path.read_text())
+    except (OSError, tomllib.TOMLDecodeError) as err:
+        logger.error("nexus config unreadable at %s: %s", path, err)
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _nexus_store_config() -> tuple[str, str | None]:
+    config: dict[str, object] = {
+        "db_path": "~/.nexus/nexus.db",
+        "db_url": None,
+        "db_auth_token": "",
+    }
+    config.update(_load_toml(_nexus_home() / "nexus.toml"))
+    config.update(_load_toml(Path("nexus.toml")))
+    if os.environ.get("NEXUS_DB_PATH"):
+        config["db_path"] = os.environ["NEXUS_DB_PATH"]
+    if os.environ.get("NEXUS_DB_URL"):
+        config["db_url"] = os.environ["NEXUS_DB_URL"]
+    if os.environ.get("NEXUS_DB_AUTH_TOKEN"):
+        config["db_auth_token"] = os.environ["NEXUS_DB_AUTH_TOKEN"]
+
+    db_url = config.get("db_url")
+    location = str(db_url).strip() if db_url is not None else ""
+    if not location:
+        location = str(config.get("db_path") or "~/.nexus/nexus.db")
+    location = _expand_tilde(location)
+    if not (
+        location == ":memory:"
+        or location.startswith(("file:", "http://", "https://", "libsql://"))
+    ):
+        location = f"file:{location}"
+    token = str(config.get("db_auth_token") or "").strip() or None
+    return location, token
+
+
+def _local_operator_display_name() -> str:
+    operator_path = _nexus_home() / "operator.json"
+    if operator_path.is_file():
+        try:
+            parsed = json.loads(operator_path.read_text())
+            name = parsed.get("name") if isinstance(parsed, dict) else None
+            if isinstance(name, str) and name.strip():
+                return name.strip()
+        except (OSError, json.JSONDecodeError):
+            pass
+    for key in ("USER", "LOGNAME"):
+        value = os.environ.get(key)
+        if value and value.strip():
+            return value.strip()
+    return "operator"
+
+
+def _now_ms() -> int:
+    return int(time.time() * 1000)
+
+
+def _new_command_id(kind: str) -> str:
+    global _COMMAND_SEQUENCE
+    _COMMAND_SEQUENCE += 1
+    sanitized = kind.replace(".", "_")
+    return f"cmd_{sanitized}_{_now_ms()}_{os.getpid()}_{_COMMAND_SEQUENCE}"
+
+
+def _contract_error_kind(code: str, message: str) -> str:
+    lowered = f"{code} {message}".lower()
+    if "conflict" in lowered or "already" in lowered or "taken" in lowered:
+        return "conflict"
+    if "unauthorized" in lowered:
+        return "unauthorized"
+    if "not_found" in lowered or "not found" in lowered:
+        return "not_found"
+    return "upstream"
+
+
+class _CommandIntentClient:
+    def __init__(
+        self,
+        *,
+        location: str,
+        auth_token: str | None,
+        project: str,
+    ):
+        self.location = location
+        self.auth_token = auth_token
+        self.project = project
+        self.caller_name = _local_operator_display_name()
+
+    async def command(self, kind: str, request: dict[str, object | None]) -> dict:
+        command_id = _new_command_id(kind)
+        request_json = json.dumps(request, separators=(",", ":"))
+        await self._insert_pending(command_id, kind, request_json)
+        return await self._poll_result(command_id)
+
+    async def _insert_pending(
+        self, command_id: str, kind: str, request_json: str
+    ) -> None:
+        params: list[object | None] = [
+            command_id,
+            kind,
+            self.project,
+            self.caller_name,
+            _LOCAL_OPERATOR_SESSION_ID,
+            None,
+            _LOCAL_OPERATOR_SESSION_ID,
+            None,
+            "human",
+            "admin",
+            None,
+            request_json,
+            _now_ms(),
+        ]
+        sql = (
+            "INSERT INTO command_intents (command_id, kind, status, project, "
+            "caller_name, caller_session_id, caller_agent_id, "
+            "caller_runtime_id, caller_client_key, caller_kind, caller_tier, "
+            "idempotency_key, request_json, result_json, error_json, attempts, "
+            "created_at, claimed_at, lease_until, completed_at) VALUES "
+            "(?1, ?2, 'pending', ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, "
+            "?12, NULL, NULL, 0, ?13, NULL, NULL, NULL)"
+        )
+        await self._execute(sql, params)
+
+    async def _poll_result(self, command_id: str) -> dict:
+        deadline = time.monotonic() + _LAUNCH_TIMEOUT_S
+        while time.monotonic() < deadline:
+            row = await self._query_one(
+                "SELECT status, result_json, error_json FROM command_intents "
+                "WHERE command_id = ?1",
+                [command_id],
+            )
+            if row is None:
+                raise PluginCommandError(
+                    f"command intent disappeared: {command_id}",
+                    kind="upstream",
+                )
+            status, result_json, error_json = row
+            if status == "done":
+                if not isinstance(result_json, str) or not result_json:
+                    raise PluginCommandError(
+                        f"command intent completed without result: {command_id}",
+                        kind="upstream",
+                    )
+                parsed = json.loads(result_json)
+                return parsed if isinstance(parsed, dict) else {}
+            if status == "error":
+                parsed_error = (
+                    json.loads(error_json)
+                    if isinstance(error_json, str) and error_json
+                    else {}
+                )
+                code = str(parsed_error.get("code") or "upstream")
+                message = str(parsed_error.get("message") or "daemon launch failed")
+                raise PluginCommandError(
+                    message, kind=_contract_error_kind(code, message)
+                )
+            await asyncio.sleep(_COMMAND_POLL_INTERVAL_S)
+        raise PluginCommandError(
+            f"timed out waiting for command intent: {command_id}", kind="upstream"
+        )
+
+    async def _execute(self, sql: str, params: list[object | None]) -> None:
+        if self.location.startswith(("http://", "https://")):
+            await self._hrana_execute(sql, params)
+            return
+        path = self._sqlite_path()
+        with sqlite3.connect(path, timeout=10) as conn:
+            conn.execute(sql, params)
+            conn.commit()
+
+    async def _query_one(
+        self, sql: str, params: list[object | None]
+    ) -> tuple[object | None, object | None, object | None] | None:
+        if self.location.startswith(("http://", "https://")):
+            return await self._hrana_query_one(sql, params)
+        path = self._sqlite_path()
+        with sqlite3.connect(path, timeout=10) as conn:
+            row = conn.execute(sql, params).fetchone()
+        if row is None:
+            return None
+        return (row[0], row[1], row[2])
+
+    def _sqlite_path(self) -> str:
+        if self.location.startswith("file:"):
+            return _expand_tilde(self.location[len("file:"):])
+        if self.location == ":memory:":
+            return self.location
+        if self.location.startswith("libsql://"):
+            raise PluginCommandError(
+                "libsql:// Nexus stores need the nexus daemon's HTTP db_url "
+                "for plugin command ingress",
+                kind="config",
+            )
+        return _expand_tilde(self.location)
+
+    async def _hrana_execute(self, sql: str, params: list[object | None]) -> None:
+        await self._hrana_pipeline(sql, params, want_rows=False)
+
+    async def _hrana_query_one(
+        self, sql: str, params: list[object | None]
+    ) -> tuple[object | None, object | None, object | None] | None:
+        result = await self._hrana_pipeline(sql, params, want_rows=True)
+        rows = result.get("rows") if isinstance(result, dict) else None
+        if not isinstance(rows, list) or not rows:
+            return None
+        row = rows[0]
+        if not isinstance(row, list):
+            return None
+        values = [_hrana_value(item) for item in row[:3]]
+        while len(values) < 3:
+            values.append(None)
+        return (values[0], values[1], values[2])
+
+    async def _hrana_pipeline(
+        self, sql: str, params: list[object | None], *, want_rows: bool
+    ) -> dict:
+        headers: dict[str, str] = {}
+        if self.auth_token:
+            headers["Authorization"] = f"Bearer {self.auth_token}"
+        stmt = {
+            "sql": sql,
+            "args": [_hrana_arg(param) for param in params],
+            "want_rows": want_rows,
+        }
+        async with httpx.AsyncClient(timeout=_LAUNCH_TIMEOUT_S) as client:
+            response = await client.post(
+                self.location.rstrip("/") + "/v2/pipeline",
+                headers=headers,
+                # `close` releases the Hrana stream in the same pipeline. Without
+                # it every call leaves a dangling open stream (non-null baton);
+                # sqld then hands a later request a connection abandoned
+                # mid-implicit-transaction and its cleanup COMMIT fails with
+                # "cannot commit - no transaction is active" (live-gate hit).
+                json={
+                    "requests": [
+                        {"type": "execute", "stmt": stmt},
+                        {"type": "close"},
+                    ]
+                },
+            )
+        if response.status_code >= 400:
+            raise PluginCommandError(
+                f"nexus store {response.status_code} on command ingress: "
+                f"{response.text[:200]}",
+                kind="upstream",
+            )
+        payload = response.json()
+        results = payload.get("results") if isinstance(payload, dict) else None
+        first = results[0] if isinstance(results, list) and results else None
+        if not isinstance(first, dict) or first.get("type") != "ok":
+            raise PluginCommandError(
+                f"nexus store command ingress failed: {payload}",
+                kind="upstream",
+            )
+        item = first.get("response")
+        if not isinstance(item, dict):
+            return {}
+        result = item.get("result")
+        return result if isinstance(result, dict) else {}
+
+
+def _hrana_arg(value: object | None) -> dict[str, object]:
+    if value is None:
+        return {"type": "null"}
+    if isinstance(value, bool):
+        return {"type": "integer", "value": "1" if value else "0"}
+    if isinstance(value, int):
+        return {"type": "integer", "value": str(value)}
+    if isinstance(value, float):
+        return {"type": "float", "value": value}
+    return {"type": "text", "value": str(value)}
+
+
+def _hrana_value(value: object) -> object | None:
+    if isinstance(value, dict):
+        kind = value.get("type")
+        if kind == "null":
+            return None
+        if kind == "integer":
+            raw = value.get("value")
+            return int(raw) if isinstance(raw, str) and raw.isdigit() else raw
+        return value.get("value")
+    return value
 
 
 #: Frontend `ctx.events.on("terminal", ...)` receives payloads emitted here.
@@ -366,6 +679,40 @@ class NexusBackend:
             )
         return response.json()
 
+    def _configured_project(self) -> str:
+        stored = self._host.storage.get("project")
+        if isinstance(stored, str) and stored.strip():
+            return stored.strip()
+        env_project = os.environ.get("NEXUS_PROJECT")
+        if env_project and env_project.strip():
+            return env_project.strip()
+        return "default"
+
+    @staticmethod
+    def _identity_policy_for_name(name: str | None) -> str:
+        if not name:
+            return "implicit"
+        if name.startswith("a_"):
+            return "explicitAgentId"
+        return "explicitName"
+
+    def _command_intent_client(self, project: str) -> _CommandIntentClient:
+        location, auth_token = _nexus_store_config()
+        return _CommandIntentClient(
+            location=location,
+            auth_token=auth_token,
+            project=project,
+        )
+
+    async def _launch_via_cli_parity_ingress(
+        self, spawn_request: dict[str, object | None]
+    ) -> dict:
+        project = spawn_request.get("project")
+        if not isinstance(project, str) or not project:
+            raise PluginCommandError("agent launch requires a project", kind="config")
+        client = self._command_intent_client(project)
+        return await client.command(_HARNESS_LAUNCH_KIND, spawn_request)
+
     # -- commands (wire = nexus.<fn name>, derived by the host) ---------------
     async def status(
         self, body: NexusEmptyArgs, app_handle: "AppHandle"
@@ -466,6 +813,12 @@ class NexusBackend:
         for member in members:
             if member.agent_id is None:
                 member.agent_id = f"a_{member.session_id}"
+            # Nameless (staged) agents arrive as name:"" — the gateway maps a
+            # null sessions.name to the empty string. Lens's conversation
+            # layer is name-keyed, so surface the a_* handle as the name:
+            # rows render and clicks resolve instead of silently no-opping.
+            if not member.name:
+                member.name = member.agent_id
             if member.agent is None:
                 member.agent = "human" if member.kind == "human" else "other"
         self._bind_recorder_emitter(app_handle)
@@ -509,6 +862,36 @@ class NexusBackend:
         return NexusRuntimesResult(
             runtimes=[NexusRuntime.model_validate(row) for row in rows]
         )
+
+    async def agent_launch(
+        self, body: NexusAgentLaunchArgs, app_handle: "AppHandle"
+    ) -> NexusAgentLaunchResult:
+        project = self._configured_project()
+        spawn_request: dict[str, object | None] = {
+            "kind": body.kind,
+            "name": body.name,
+            "identityPolicy": self._identity_policy_for_name(body.name),
+            "cwd": body.cwd,
+            "project": project,
+            "role": body.role,
+            "initialPrompt": body.initial_prompt,
+            "resume": None,
+            "harnessArgs": [],
+            "headless": False,
+            "backend": "pty",
+        }
+        payload = await self._launch_via_cli_parity_ingress(spawn_request)
+        session_id = payload.get("sessionId")
+        if not session_id:
+            raise PluginCommandError(
+                "daemon launch response missing sessionId", kind="upstream"
+            )
+        # SpawnResponse carries only sessionId. A nameless launch is a staged
+        # a_<session> identity (daemon "stage unnamed launches"); return that
+        # addressable handle — the gateway prompt route and daemon AgentRef
+        # both resolve a_* — never the bare session id.
+        name = payload.get("name") or body.name or f"a_{session_id}"
+        return NexusAgentLaunchResult(name=name, sessionId=session_id)
 
     async def runtimes(
         self, body: NexusEmptyArgs, app_handle: "AppHandle"
@@ -1085,6 +1468,7 @@ def register(host: BackendHost) -> None:
     host.command(backend.commands)
     host.command(backend.command)
     host.command(backend.compact)
+    host.command(backend.agent_launch)
     host.command(backend.kill_agent)
     host.command(backend.evict_agent)
     host.command(backend.delete_agent)

@@ -152,6 +152,33 @@ describe("AgentBrief", () => {
     expect(await screen.findByTestId("nexus-agent-brief")).toBeTruthy();
     expect(screen.queryByText("proof.md")).toBeNull();
   });
+
+  it("opens attach-capable runtimes through the terminal plane", async () => {
+    const { ui, terminalOpen } = await fakeUi({
+      runtime: {
+        transport: "pty",
+        capabilities: ["prompt", "observe", "attach"],
+      },
+    });
+
+    render(<AgentBrief ui={ui} name="hugo" />);
+    expect(await screen.findByTestId("nexus-agent-brief")).toBeTruthy();
+    fireEvent.click(screen.getByRole("tab", { name: "Details" }));
+    fireEvent.click(screen.getByRole("button", { name: "Open terminal" }));
+
+    expect(terminalOpen).toHaveBeenCalledWith(
+      {
+        endpoint: {
+          providerId: "lens.plugins.nexus.terminal",
+          endpointId: "hugo",
+          title: "hugo",
+          writable: true,
+          resizePty: true,
+        },
+      },
+      { title: "hugo terminal", placement: "tab" },
+    );
+  });
 });
 
 async function fakeUi(
@@ -218,6 +245,7 @@ async function fakeUi(
     throw new Error(`unexpected verb ${verb}`);
   });
   const nav = { openSurface: vi.fn() };
+  const terminalOpen = vi.fn();
   const kv = new Map<string, unknown>();
   const ctx = {
     manifest: { id: "lens.nexus", name: "Nexus", version: "0.0.1" },
@@ -236,6 +264,7 @@ async function fakeUi(
       clear: async () => kv.clear(),
     },
     events: { on: () => () => {} },
+    terminal: { open: terminalOpen },
     fail: vi.fn(),
   } as unknown as PluginContext;
   const ui = new NexusUi(ctx);
@@ -244,6 +273,7 @@ async function fakeUi(
     ui,
     invoke,
     nav,
+    terminalOpen,
     setKilled: () => {
       killed = true;
     },

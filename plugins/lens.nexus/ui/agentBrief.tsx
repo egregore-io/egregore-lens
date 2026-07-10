@@ -165,19 +165,7 @@ export function AgentBrief({
         threads: snapshot.threads,
         artifacts,
         refreshAfterLifecycle,
-        onAttach: () =>
-          ui.ctx.terminal?.open(
-            {
-              endpoint: {
-                providerId: "lens.plugins.nexus.terminal",
-                endpointId: name,
-                title: name,
-                writable: true,
-                resizePty: false,
-              },
-            },
-            { title: `${name} terminal`, placement: "tab" },
-          ),
+        onAttach: () => openAgentTerminal(ui, name),
       }),
     [
       artifacts,
@@ -200,6 +188,24 @@ export function AgentBrief({
       onBack={onBack}
       testId="nexus-agent-brief"
     />
+  );
+}
+
+export function openAgentTerminal(ui: NexusUi, name: string): void {
+  ui.ctx.terminal?.open(
+    {
+      endpoint: {
+        providerId: "lens.plugins.nexus.terminal",
+        endpointId: name,
+        title: name,
+        writable: true,
+        // tmux-client semantics (Earl 2026-07-10): the pane being resized drives the
+        // pty; the daemon broadcasts the new size so every other viewer stays a
+        // coherent viewport instead of rendering a stale grid.
+        resizePty: true,
+      },
+    },
+    { title: `${name} terminal`, placement: "tab" },
   );
 }
 

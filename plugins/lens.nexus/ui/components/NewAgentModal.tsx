@@ -21,7 +21,6 @@ const HARNESSES: readonly LaunchableHarness[] = [
   "codex",
   "opencode",
   "hermes",
-  "pi",
 ];
 
 export function NewAgentModal({

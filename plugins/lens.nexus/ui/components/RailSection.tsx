@@ -139,6 +139,20 @@ export function makeRailSection(ui: NexusUi) {
 
     return (
       <div className="nx-rail-block" data-testid="nexus-rail">
+        {/* Wire dashed ghost, pinned at the TOP of the rail like New chat
+            (Earl 2026-07-10: "New agent should be on top like the one in
+            the new chat"). */}
+        <button
+          type="button"
+          className="nx-rail-newagent"
+          data-testid="nexus-rail-new-agent"
+          onClick={() => setLaunchOpen(true)}
+        >
+          <span className="nx-rail-newagent-plus" aria-hidden="true">
+            +
+          </span>{" "}
+          New agent
+        </button>
         <SectionHead
           label="Channels"
           count={visibleThreads.length}
@@ -274,19 +288,6 @@ export function makeRailSection(ui: NexusUi) {
         />
         <div className="nx-rail-section-body">
             <div className="nx-rail-scroll">
-              {/* Wire (variants/nexus-new-agent): dashed ghost affordance
-                  pinned ABOVE the first agent row. */}
-              <button
-                type="button"
-                className="nx-rail-newagent"
-                data-testid="nexus-rail-new-agent"
-                onClick={() => setLaunchOpen(true)}
-              >
-                <span className="nx-rail-newagent-plus" aria-hidden="true">
-                  +
-                </span>{" "}
-                New agent
-              </button>
               {filteredMembers.map((member) => (
                 <div className="nx-sess-row" key={member.agentId ?? member.sessionId}>
                   <button

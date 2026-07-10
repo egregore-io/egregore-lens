@@ -199,10 +199,10 @@ class NexusAgentLaunchArgs(_Camel):
         populate_by_name=True, serialize_by_alias=True, extra="forbid"
     )
 
-    # Mirrors the daemon's nexus_contracts::Harness minus `other`. pi has no
-    # TUI binary — a HEADED pi launch is rejected loudly by the daemon
-    # ("Pi has no TUI binary; launch with --headless"); headless pi is legal.
-    kind: Literal["claude", "codex", "opencode", "hermes", "pi"]
+    # The launchable harnesses. pi is NOT offered — unsupported for now
+    # (Earl 2026-07-10: daemon enum exists but headed → "no TUI binary",
+    # headless → "not found: Pi").
+    kind: Literal["claude", "codex", "opencode", "hermes"]
     name: str | None = None
     role: str | None = None
     initial_prompt: str | None = Field(default=None, alias="initialPrompt")

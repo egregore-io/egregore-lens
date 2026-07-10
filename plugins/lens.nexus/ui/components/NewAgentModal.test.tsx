@@ -57,7 +57,6 @@ describe("NewAgentModal — per-harness launches", () => {
     "codex",
     "opencode",
     "hermes",
-    "pi",
   ] as const) {
     it(`launches a ${harness} agent with kind=${harness}`, async () => {
       const { ui, invoke } = makeUi();
@@ -187,21 +186,23 @@ describe("NewAgentModal — scenarios", () => {
   it("a daemon rejection surfaces in the modal instead of vanishing", async () => {
     const { ui, invoke } = makeUi();
     invoke.mockRejectedValueOnce(
-      new Error("Pi has no TUI binary; launch with --headless"),
+      new Error(
+        "hermes headed launch requires the tmux gateway bridge; relaunch with --backend tmux",
+      ),
     );
     const { onLaunched } = renderModal(ui);
 
-    fireEvent.click(screen.getByRole("radio", { name: "pi" }));
-    nameAgent("test-pi");
+    fireEvent.click(screen.getByRole("radio", { name: "hermes" }));
+    nameAgent("test-hermes");
     fireEvent.click(launchButton());
 
     await vi.waitFor(() => {
       expect(screen.getByRole("alert").textContent).toContain(
-        "no TUI binary",
+        "tmux gateway bridge",
       );
     });
     expect(onLaunched).not.toHaveBeenCalled();
-    // The modal stays open for a retry (e.g. flipping to Headless).
+    // The modal stays open for a retry.
     expect(screen.getByRole("heading", { name: "New agent" })).toBeTruthy();
   });
 

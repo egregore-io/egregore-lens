@@ -61,15 +61,10 @@ export type NexusStatus = {
   error?: string | null;
 };
 
-/** Launchable harnesses — the daemon's nexus_contracts::Harness minus
- * `other`. pi has no TUI binary: headed pi is rejected LOUDLY by the daemon
- * ("Pi has no TUI binary; launch with --headless") — the modal surfaces it. */
-export type LaunchableHarness =
-  | "claude"
-  | "codex"
-  | "opencode"
-  | "hermes"
-  | "pi";
+/** Launchable harnesses. pi is NOT offered — unsupported for now (Earl
+ * 2026-07-10; the daemon has the enum but no working arm: headed → "no TUI
+ * binary", headless → "not found: Pi"). */
+export type LaunchableHarness = "claude" | "codex" | "opencode" | "hermes";
 
 export type NexusAgentLaunchArgs = {
   kind: LaunchableHarness;

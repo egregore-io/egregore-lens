@@ -854,6 +854,15 @@
   grid-template-columns: 1fr 1fr;
   gap: 10px;
 }
+/* Grid blowout guard: an <input>'s intrinsic min-width otherwise pushes the
+   second column past the panel edge (Earl: "the viewer input is longer"). */
+.nx-newagent-grid2 > div {
+  min-width: 0;
+}
+.nx-newagent-grid2 .nx-input-field {
+  width: 100%;
+  min-width: 0;
+}
 .nx-newagent-modes {
   display: flex;
   gap: 6px;

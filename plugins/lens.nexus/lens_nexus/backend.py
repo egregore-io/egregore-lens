@@ -891,6 +891,11 @@ class NexusBackend:
             "resume": None,
             "harnessArgs": [],
             "headless": body.headless,
+            # Always the raw pty arm — NO per-harness backend shims. Headed
+            # hermes currently errors here ("requires the tmux gateway
+            # bridge"): that is a DAEMON bug (hermes was supposed to be
+            # decoupled from tmux — Earl 2026-07-10, report filed); Lens
+            # surfaces it loudly rather than papering over it.
             "backend": "pty",
         }
         payload = await self._launch_via_cli_parity_ingress(spawn_request)

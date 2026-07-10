@@ -81,7 +81,6 @@ export function LaunchAgentForm({
             <option value="codex">codex</option>
             <option value="opencode">opencode</option>
             <option value="hermes">hermes</option>
-            <option value="pi">pi</option>
           </select>
         </label>
         <label className="nx-launch-field">

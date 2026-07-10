@@ -136,8 +136,8 @@ def test_agent_launch_accepts_hermes(monkeypatch):
 
 def test_agent_launch_accepts_every_daemon_harness(monkeypatch):
     """Earl protocol: one assertion per launchable harness. The plugin's
-    Literal must exactly cover the daemon's launch arms (pi included —
-    headed pi is the DAEMON's loud rejection, not ours to pre-filter)."""
+    Literal must exactly cover the daemon's launch arms (pi excluded —
+    unsupported for now, Earl 2026-07-10)."""
     backend = NexusBackend(_Host({"project": "lens"}))
     calls = []
 
@@ -147,14 +147,14 @@ def test_agent_launch_accepts_every_daemon_harness(monkeypatch):
 
     monkeypatch.setattr(backend, "_launch_via_cli_parity_ingress", fake_launch)
 
-    for kind in ("claude", "codex", "opencode", "hermes", "pi"):
+    for kind in ("claude", "codex", "opencode", "hermes"):
         _run(
             backend.agent_launch(
                 NexusAgentLaunchArgs(kind=kind, name=f"t-{kind}"), object()
             )
         )
     assert [call["kind"] for call in calls] == [
-        "claude", "codex", "opencode", "hermes", "pi",
+        "claude", "codex", "opencode", "hermes",
     ]
 
 
@@ -171,7 +171,7 @@ def test_agent_launch_passes_headless_and_project_override(monkeypatch):
     _run(
         backend.agent_launch(
             NexusAgentLaunchArgs(
-                kind="pi", name="pia", headless=True, project="wires"
+                kind="hermes", name="hana2", headless=True, project="wires"
             ),
             object(),
         )

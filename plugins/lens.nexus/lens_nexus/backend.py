@@ -913,11 +913,17 @@ class NexusBackend:
         # addressable handle — the gateway prompt route and daemon AgentRef
         # both resolve a_* — never the bare session id.
         name = payload.get("name") or body.name or f"a_{session_id}"
-        if body.project:
-            # Lens project → agent metadata (daemon `metadata.set` arm:
-            # opaque JSON, authenticated but ungated). Best-effort: a failed
-            # tag must not orphan a successful launch — but it fails LOUD in
-            # the log, never silently.
+        lens_tags = {
+            key: value
+            for key, value in (("project", body.project), ("role", body.role))
+            if value
+        }
+        if lens_tags:
+            # Lens project AND role are METADATA (Earl 2026-07-10: nexus has
+            # no first-class projects; roles are also metadata). Daemon
+            # `metadata.set` arm: opaque JSON, authenticated but ungated.
+            # Best-effort: a failed tag must not orphan a successful launch —
+            # but it fails LOUD in the log, never silently.
             try:
                 client = self._command_intent_client(project)
                 await client.command(
@@ -925,12 +931,12 @@ class NexusBackend:
                     {
                         "entity": "agent",
                         "id": name,
-                        "metadata": {"lens": {"project": body.project}},
+                        "metadata": {"lens": lens_tags},
                     },
                 )
             except Exception:  # noqa: BLE001
                 logger.exception(
-                    "lens project metadata tag failed for %s (launch OK)", name
+                    "lens metadata tag failed for %s (launch OK)", name
                 )
         return NexusAgentLaunchResult(name=name, sessionId=session_id)
 

@@ -202,11 +202,27 @@ def test_agent_launch_headless_rides_spawn_and_project_rides_metadata(monkeypatc
     ]
 
     _run(
+        backend.agent_launch(
+            NexusAgentLaunchArgs(kind="claude", name="rev", role="reviewer"),
+            object(),
+        )
+    )
+    # Role is ALSO metadata (Earl) — same bag, same intent.
+    assert metadata_commands[1] == (
+        "metadata.set",
+        {
+            "entity": "agent",
+            "id": "rev",
+            "metadata": {"lens": {"role": "reviewer"}},
+        },
+    )
+
+    _run(
         backend.agent_launch(NexusAgentLaunchArgs(kind="claude"), object())
     )
-    assert spawns[1]["headless"] is False
-    assert spawns[1]["project"] == "lens"
-    assert len(metadata_commands) == 1  # no project → no metadata tag
+    assert spawns[-1]["headless"] is False
+    assert spawns[-1]["project"] == "lens"
+    assert len(metadata_commands) == 2  # no project/role → no metadata tag
 
 
 def test_agent_launch_uses_implicit_identity_without_name(monkeypatch):

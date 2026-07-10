@@ -18,6 +18,7 @@ export const PLUGIN_CAPABILITIES = [
   "events:turn",
   "events:fleet",
   "events:terminal",
+  "events:pact",
   "bus:transport",
   "agent:tools",
   "agent:scaffolds",

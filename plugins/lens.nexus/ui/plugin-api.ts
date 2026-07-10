@@ -60,7 +60,13 @@ export type SurfaceBindOptions = {
 export type RailRender = ComponentType<Record<string, never>>;
 export type CommandRun = () => void | Promise<void>;
 
-export type EventStream = "session" | "turn" | "nav" | "fleet" | "terminal";
+export type EventStream =
+  | "session"
+  | "turn"
+  | "nav"
+  | "fleet"
+  | "terminal"
+  | "pact";
 
 export interface PluginStorage {
   has(key: string): boolean;

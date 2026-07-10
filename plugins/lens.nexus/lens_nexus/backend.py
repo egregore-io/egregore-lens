@@ -210,6 +210,11 @@ TERMINAL_EVENT = "nexus:terminal"
 #: subscription list is `_BUS_TOPICS`, and adding a topic is a one-line append.
 FLEET_EVENT = "nexus:fleet"
 
+#: Frontend `ctx.events.on("pact", ...)` receives `{"session": <name>}` after
+#: every PACT recorder commit — the reactive refetch signal for artifact feeds
+#: (never polling).
+PACT_EVENT = "nexus:pact"
+
 #: Reserved topics the plugin subscribes to. sys.fleet.status carries
 #: agent_lifecycle events (rail presence); append more sys.* topics here.
 _BUS_TOPICS = (FLEET_STATUS_TOPIC,)
@@ -235,7 +240,8 @@ def _make_pact_recorder():
 class NexusBackend:
     def __init__(self, host: BackendHost):
         self._host = host
-        self._observers = ObserveRegistry(recorder=_make_pact_recorder())
+        self._pact_recorder = _make_pact_recorder()
+        self._observers = ObserveRegistry(recorder=self._pact_recorder)
         # Live terminal attaches, keyed by generated attachId.
         self._terminals: dict[str, TerminalAttach] = {}
         # Process-wide reserved-topic subscriber (the generic bus lane);
@@ -743,6 +749,18 @@ class NexusBackend:
         )
         return NexusOkResult()
 
+    def _bind_recorder_emitter(self, app_handle: "AppHandle") -> None:
+        """Point the PACT recorder's post-commit notify at the frontend event
+        channel. Idempotent-by-replacement: every call rebinds to the latest
+        AppHandle (recorder emits are worker-thread, same as fleet/terminal)."""
+        if self._pact_recorder is None:
+            return
+
+        def notify(session: str) -> None:
+            app_handle.emit(PACT_EVENT, {"session": session})
+
+        self._pact_recorder.set_on_commit(notify)
+
     async def _session_reader(self, name: str):
         """The authed observe reader for a session — the shared socket every
         inbound frame (input, command, commands.list) rides. Requires the
@@ -903,6 +921,7 @@ class NexusBackend:
     ) -> NexusObserveTailResult:
         """Tail the AG-UI observe buffer for a session/thread; starts the
         stream reader on first call.  wire: nexus.observe_tail"""
+        self._bind_recorder_emitter(app_handle)
         url, _source = await self._resolve_gateway()
         _assert_loopback(url)
         headers = {}

@@ -180,3 +180,16 @@ def test_concatenated_args_fragments_parse(recorder: PactRecorder, tmp_path: Pat
     by_id = {r["toolCallId"]: r for r in rows}
     assert by_id["call_3"]["params"] == {"content": "hi", "filePath": "/tmp/frag.md"}
     assert by_id["call_4"]["params"] == {}
+
+
+def test_on_commit_notifies_per_saved_session(tmp_path: Path) -> None:
+    rec = PactRecorder(sessions_root=tmp_path)
+    try:
+        notified: list[str] = []
+        rec.set_on_commit(notified.append)
+        rec.record("s_a", _text_row("m1", "hi"), cursor="1")
+        rec.record("s_b", _text_row("m1", "ho"), cursor="1")
+        rec.flush()
+        assert sorted(set(notified)) == ["s_a", "s_b"]
+    finally:
+        rec.stop()

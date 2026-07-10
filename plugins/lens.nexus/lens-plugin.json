@@ -126,7 +126,8 @@
     "kernel:chat-plane",
     "kernel:terminal",
     "events:terminal",
-    "events:fleet"
+    "events:fleet",
+    "events:pact"
   ],
   "backend": {
     "kind": "python",

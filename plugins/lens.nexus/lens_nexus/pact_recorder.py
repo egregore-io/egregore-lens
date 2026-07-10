@@ -82,6 +82,10 @@ class PactRecorder:
     def __init__(self, sessions_root: Path) -> None:
         self._sessions_root = Path(sessions_root)
         self._states: dict[str, _SessionState] = {}
+        # Post-commit notifier (set late, once an AppHandle exists): called
+        # with the session name after its .pact is saved, so the frontend can
+        # refetch the artifact feed reactively instead of polling.
+        self._on_commit: Any | None = None
         self._states_lock = threading.Lock()
         self._queue: queue.Queue[tuple[str, dict[str, Any], str | None] | None] = queue.Queue()
         self._worker = threading.Thread(
@@ -99,6 +103,10 @@ class PactRecorder:
     def cursor(self, session: str) -> str | None:
         """Last recorded streamEventId for `session` — feed to ws `afterId`."""
         return self._state(session).cursor
+
+    def set_on_commit(self, callback: Any | None) -> None:
+        """Install (or replace) the post-commit notifier: callback(session)."""
+        self._on_commit = callback
 
     def flush(self, timeout: float = 10.0) -> None:
         """Block until every row enqueued so far is committed and saved."""
@@ -157,6 +165,13 @@ class PactRecorder:
                 state.save()
             except Exception:  # noqa: BLE001
                 logger.exception("pact save failed for session %s", session)
+                continue
+            notify = self._on_commit
+            if notify is not None:
+                try:
+                    notify(session)
+                except Exception:  # noqa: BLE001
+                    logger.exception("pact commit notify failed for %s", session)
         for marker in flush_markers:
             marker.set()
 

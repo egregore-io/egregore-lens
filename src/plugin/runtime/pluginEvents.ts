@@ -18,16 +18,22 @@ const TERMINAL_EVENT = "nexus:terminal";
  * status) here (see lens_nexus/backend.py FLEET_EVENT). */
 const FLEET_EVENT = "nexus:fleet";
 
+/** Backend emits one `{session}` payload per PACT recorder commit here (see
+ * lens_nexus/backend.py PACT_EVENT) — the artifact-feed refetch signal. */
+const PACT_EVENT = "nexus:pact";
+
 /** stream name -> the native event the backend emits it on. Only wired streams. */
 const STREAM_EVENT: Partial<Record<EventStreamName, string>> = {
   terminal: TERMINAL_EVENT,
   fleet: FLEET_EVENT,
+  pact: PACT_EVENT,
 };
 
 /** stream name -> the capability that must be declared to subscribe it. */
 const STREAM_CAPABILITY: Partial<Record<EventStreamName, string>> = {
   terminal: "events:terminal",
   fleet: "events:fleet",
+  pact: "events:pact",
 };
 
 /**

@@ -125,10 +125,19 @@ export function AgentBrief({
 
   // The PACT recorder (plugin backend) keys each observed feed by the
   // observe target — the agent name — so the recorded session lives at
-  // <sessions_root>/<name>. Roster activity is the refetch signal (there is
-  // no kernel turn-refresh event for nexus turns).
+  // <sessions_root>/<name>. Refetch signals: the recorder's own commit event
+  // (events:pact — fires once per finalized message) plus roster activity.
+  const [pactCommits, setPactCommits] = useState(0);
+  useEffect(() => {
+    const events = ui.ctx.events;
+    if (!events) return;
+    return events.on("pact", (event) => {
+      const session = (event as { session?: unknown } | null)?.session;
+      if (session === name) setPactCommits((count) => count + 1);
+    });
+  }, [name, ui.ctx.events]);
   const artifacts = useSessionArtifacts(name, {
-    refresh: `${member?.currentWork ?? ""}·${member?.presence ?? ""}`,
+    refresh: `${pactCommits}·${member?.currentWork ?? ""}·${member?.presence ?? ""}`,
   });
 
   const contract = useMemo(

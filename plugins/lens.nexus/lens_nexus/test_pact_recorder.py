@@ -198,7 +198,7 @@ def test_on_commit_notifies_per_saved_session(tmp_path: Path) -> None:
 def test_second_recorder_on_same_root_yields_writer_lock(tmp_path: Path) -> None:
     """Two Lens instances share one data root: only ONE recorder may write a
     given session's .pact (interleaved multi-process saves corrupt the file).
-    The loser drops rows silently and never touches disk."""
+    The loser buffers rows and never touches disk while the owner is healthy."""
     first = PactRecorder(sessions_root=tmp_path)
     second = PactRecorder(sessions_root=tmp_path)
     try:
@@ -231,6 +231,36 @@ def test_lock_releases_when_winner_stops(tmp_path: Path) -> None:
         texts = str(_projection(tmp_path, "s_a").get("chat_rows"))
         assert "one" in texts and "two" in texts
     finally:
+        second.stop()
+
+
+def test_existing_loser_takes_over_and_dedupes_buffered_rows(tmp_path: Path) -> None:
+    first = PactRecorder(sessions_root=tmp_path)
+    second = PactRecorder(sessions_root=tmp_path)
+    try:
+        first.record("s_a", _text_row("m1", "winner one"), cursor="1")
+        first.flush()
+        second.record("s_a", _text_row("m1", "winner one"), cursor="1")
+        second.record("s_a", _text_row("m2", "shared two"), cursor="2")
+        second.flush()
+        first.record("s_a", _text_row("m2", "shared two"), cursor="2")
+        first.flush()
+        first.stop()
+
+        second.record("s_a", _text_row("m3", "takeover three"), cursor="3")
+        second.flush()
+
+        texts = [
+            str(row)
+            for row in (_projection(tmp_path, "s_a").get("chat_rows") or [])
+        ]
+        assert sum("winner one" in row for row in texts) == 1
+        assert sum("shared two" in row for row in texts) == 1
+        assert sum("takeover three" in row for row in texts) == 1
+        assert second.cursor("s_a") == "3"
+    finally:
+        if first._worker.is_alive():
+            first.stop()
         second.stop()
 
 

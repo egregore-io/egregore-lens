@@ -34,12 +34,14 @@ import multiprocessing
 import os
 import threading
 import uuid
+from collections import deque
 from pathlib import Path
 from typing import Any
 
 logger = logging.getLogger(__name__)
 
 _SEEN_TAIL = 500
+_HANDOFF_BACKLOG = _SEEN_TAIL
 _SIDECAR_NAME = "nexus_recorder.json"
 
 
@@ -56,37 +58,83 @@ def _default_engine():
 
 class _SessionState:
     def __init__(self, session_dir: Path) -> None:
+        self.session_dir = session_dir
         self.pact_path = session_dir / "pact" / "session.pact"
         self.sidecar_path = session_dir / _SIDECAR_NAME
         self.tree: Any = None
         self.cursor: str | None = None
         self.seen: list[str] = []
         self.dirty = False
+        self.backlog: deque[tuple[dict[str, Any], str | None]] = deque(
+            maxlen=_HANDOFF_BACKLOG
+        )
+        self.dropped_backlog_rows = 0
         # Advisory single-writer lock: two Lens instances observing the same
         # agent must not interleave saves on one .pact. First recorder wins;
-        # this state turns read-only (loud, once) when the lock is held
-        # elsewhere.
+        # a loser buffers finalized rows and retries ownership on every row
+        # and flush.
         session_dir.mkdir(parents=True, exist_ok=True)
         self._lock_handle = open(session_dir / ".writer.lock", "a+")
-        try:
-            fcntl.flock(self._lock_handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            self.writer = True
-        except OSError:
-            self.writer = False
+        self.writer = False
+        if not self.try_acquire_writer(initial=True):
             logger.warning(
-                "another recorder holds %s — observing without writing",
+                "another recorder holds %s — buffering while observing",
                 session_dir,
             )
-        if self.sidecar_path.is_file():
-            try:
-                sidecar = json.loads(self.sidecar_path.read_text())
-                cursor = sidecar.get("cursor")
-                self.cursor = str(cursor) if cursor is not None else None
-                seen = sidecar.get("seen")
-                if isinstance(seen, list):
-                    self.seen = [str(item) for item in seen]
-            except (json.JSONDecodeError, OSError):
-                logger.exception("unreadable recorder sidecar: %s", self.sidecar_path)
+        self._reload_sidecar()
+
+    def _reload_sidecar(self) -> None:
+        self.cursor = None
+        self.seen = []
+        if not self.sidecar_path.is_file():
+            return
+        try:
+            sidecar = json.loads(self.sidecar_path.read_text())
+            cursor = sidecar.get("cursor")
+            self.cursor = str(cursor) if cursor is not None else None
+            seen = sidecar.get("seen")
+            if isinstance(seen, list):
+                self.seen = [str(item) for item in seen]
+        except (json.JSONDecodeError, OSError):
+            logger.exception("unreadable recorder sidecar: %s", self.sidecar_path)
+
+    def try_acquire_writer(self, *, initial: bool = False) -> bool:
+        if self.writer:
+            return True
+        try:
+            fcntl.flock(self._lock_handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return False
+        self.writer = True
+        if not initial:
+            self.tree = None
+            self._reload_sidecar()
+            logger.info("pact recorder writer takeover acquired for %s", self.session_dir)
+        return True
+
+    def buffer(self, row: dict[str, Any], cursor: str | None) -> None:
+        if len(self.backlog) == self.backlog.maxlen:
+            self.dropped_backlog_rows += 1
+            logger.warning(
+                "pact recorder backlog overflow for %s; dropped=%d",
+                self.session_dir,
+                self.dropped_backlog_rows,
+            )
+        self.backlog.append((row, cursor))
+
+    def drain_backlog(self, engine: Any) -> bool:
+        if not self.backlog or not self.try_acquire_writer():
+            return False
+        count = len(self.backlog)
+        while self.backlog:
+            row, cursor = self.backlog.popleft()
+            _commit_row(engine, self, row, cursor)
+        logger.info(
+            "pact recorder drained %d buffered row(s) for %s",
+            count,
+            self.session_dir,
+        )
+        return True
 
     def ensure_tree(self, engine: Any) -> Any:
         if self.tree is None:
@@ -104,15 +152,16 @@ class _SessionState:
         except OSError:
             pass
 
-    def save(self) -> None:
+    def save(self) -> bool:
         if not self.dirty:
-            return
+            return False
         self.tree.save(self.pact_path)
         payload = json.dumps({"cursor": self.cursor, "seen": self.seen[-_SEEN_TAIL:]})
         tmp = self.sidecar_path.with_suffix(".json.tmp")
         tmp.write_text(payload)
         tmp.replace(self.sidecar_path)
         self.dirty = False
+        return True
 
 
 # -- child process -------------------------------------------------------------
@@ -148,21 +197,32 @@ def _worker_main(sessions_root: str, rows: Any, events: Any) -> None:
                 continue
             try:
                 state = state_for(session)
-                _commit_row(engine, state, row, cursor)
-                touched[session] = state
+                state.buffer(row, cursor)
+                if state.drain_backlog(engine):
+                    touched[session] = state
             except Exception:  # noqa: BLE001 — one bad row must not kill the recorder
                 logger.exception("pact record failed for session %s: %r", session, row)
+
+        if flush_tokens:
+            for session, state in states.items():
+                try:
+                    if state.drain_backlog(engine):
+                        touched[session] = state
+                except Exception:  # noqa: BLE001
+                    logger.exception("pact takeover retry failed for session %s", session)
+
         for session, state in touched.items():
             try:
-                state.save()
+                saved = state.save()
             except Exception:  # noqa: BLE001
                 logger.exception("pact save failed for session %s", session)
                 continue
-            # Saved → drop the resident tree: holding every observed agent's
-            # tree grew the recorder to 5.7GB (2026-07-10). ensure_tree
-            # reloads from the .pact on the next settle.
-            state.tree = None
-            events.put(("commit", session))
+            if saved:
+                # Saved → drop the resident tree: holding every observed agent's
+                # tree grew the recorder to 5.7GB (2026-07-10). ensure_tree
+                # reloads from the .pact on the next settle.
+                state.tree = None
+                events.put(("commit", session))
         for token in flush_tokens:
             events.put(("flush_ack", token))
 

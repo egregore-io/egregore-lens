@@ -37,6 +37,7 @@ from lens.schemas import (
     InjectMessageResult,
     LensProjectionWindowArgs,
     ListSessionEventsArgs,
+    ListSessionArtifactsArgs,
     ListSessionToolTimelineEventsArgs,
     NavigationArgs,
     PactStreamArgs,
@@ -50,6 +51,7 @@ from lens.schemas import (
     GetAguiHistoryArgs,
     SendArgs,
     SendStartResult,
+    SessionArtifactsResult,
     SessionToolsResult,
     StopSendArgs,
     StopSendResult,
@@ -549,6 +551,24 @@ class SessionsService(CommandService):
         """
         return ui_hydration.list_session_tools(
             body.session_id or self._current_session_id()
+        )
+
+    @register_command
+    async def list_session_artifacts(
+        self,
+        body: ListSessionArtifactsArgs,
+        app_handle: "AppHandle",
+    ) -> SessionArtifactsResult:
+        """Artifacts (durable files) the session's tool calls produced, grouped
+        by turn, newest first — the brief's Drill down feed. Projected from the
+        committed PACT tool rows.  wire: sessions.list_session_artifacts
+        """
+        from lens.context_artifact_reader import artifacts
+
+        return artifacts.list_session_artifacts(
+            body.session_id or self._current_session_id(),
+            query=body.query,
+            limit=body.limit,
         )
 
     @register_command

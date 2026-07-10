@@ -482,6 +482,21 @@ export class NexusUi {
     );
   }
 
+  /** Open a THREAD's brief in the right rail — the ⓘ gesture for thread
+   * lanes. Same inspector pattern as the agent brief: one shared kernel
+   * renderer, thread-lane contract. */
+  openThreadBrief(target: string | undefined): void {
+    if (!target) return;
+    this.ctx.nav.openSurface(
+      "nexus-thread-brief",
+      { target },
+      { title: `#${target}` },
+    );
+    window.dispatchEvent(
+      new CustomEvent("lens:nexus-thread-brief-params", { detail: { target } }),
+    );
+  }
+
   /** Sync cache lookup for a bus message; a miss kicks off the async fetch
    * so the conversation's 2s live-follow tick picks it up next rebuild. */
   resolvedMessage(id: string): NexusResolvedMessage | null {

@@ -118,6 +118,41 @@ describe("AgentBrief", () => {
     ).toBeNull();
   });
 
+  it("drilldown shows the agent's recorded PACT artifacts via the plugin command", async () => {
+    const { ui } = await fakeUi({
+      sessionArtifacts: {
+        session_id: "hugo",
+        total: 1,
+        groups: [
+          {
+            id: "latest",
+            label: "LATEST",
+            turn: null,
+            artifacts: [
+              {
+                id: "a1",
+                name: "proof.md",
+                path: "/tmp/proof.md",
+                kind: "md",
+                turn: null,
+                created_at_ms: 1_700_000_000_000,
+              },
+            ],
+          },
+        ],
+      },
+    });
+    render(<AgentBrief ui={ui} name="hugo" />);
+    expect(await screen.findByText("proof.md")).toBeTruthy();
+  });
+
+  it("drilldown stays honestly empty when the recording has no artifacts", async () => {
+    const { ui } = await fakeUi();
+    render(<AgentBrief ui={ui} name="hugo" />);
+    expect(await screen.findByTestId("nexus-agent-brief")).toBeTruthy();
+    expect(screen.queryByText("proof.md")).toBeNull();
+  });
+
   it("opens attach-capable runtimes through the terminal plane", async () => {
     const { ui, terminalOpen } = await fakeUi({
       runtime: {
@@ -146,7 +181,12 @@ describe("AgentBrief", () => {
   });
 });
 
-async function fakeUi(options: { runtime?: Partial<NexusRuntime> } = {}) {
+async function fakeUi(
+  options: {
+    runtime?: Partial<NexusRuntime>;
+    sessionArtifacts?: unknown;
+  } = {},
+) {
   let killed = false;
   const invoke = vi.fn(async (verb: string) => {
     if (verb === "status") {
@@ -192,6 +232,11 @@ async function fakeUi(options: { runtime?: Partial<NexusRuntime> } = {}) {
           },
         ],
       };
+    }
+    if (verb === "session_artifacts") {
+      return (
+        options.sessionArtifacts ?? { session_id: "hugo", total: 0, groups: [] }
+      );
     }
     if (verb === "compact") return { ok: true };
     if (verb === "kill_agent" || verb === "evict_agent") {

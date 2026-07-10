@@ -14,7 +14,7 @@ PLUGIN_OPEN_CAP_PATTERN_SOURCE = "^plugin:[a-z][a-z0-9-]*(\\.[a-z][a-z0-9-]*)+:o
 PLUGIN_ID_PATTERN = re.compile(PLUGIN_ID_PATTERN_SOURCE)
 PLUGIN_OPEN_CAP_PATTERN = re.compile(PLUGIN_OPEN_CAP_PATTERN_SOURCE)
 
-KNOWN_CAPABILITIES: frozenset[str] = frozenset(("storage", "events:session", "events:nav", "events:turn", "events:fleet", "events:terminal", "bus:transport", "agent:tools", "agent:scaffolds", "network:localhost", "network:internet", "sidecar", "kernel:chat-plane", "kernel:sessions:read", "kernel:terminal"))
+KNOWN_CAPABILITIES: frozenset[str] = frozenset(("storage", "events:session", "events:nav", "events:turn", "events:fleet", "events:terminal", "events:pact", "bus:transport", "agent:tools", "agent:scaffolds", "network:localhost", "network:internet", "sidecar", "kernel:chat-plane", "kernel:sessions:read", "kernel:terminal"))
 PLUGIN_SLOTS = ("main", "left", "right", "bottom")
 PLUGIN_CHROMES = ("main", "inspector", "rail")
 SURFACE_HEADER_INSETS = ("offset", "under")
@@ -22,7 +22,7 @@ SURFACE_PRESENTATIONS = ("chat", "view", "inspector")
 REGION_CLAIMS = ("shared", "exclusive")
 SIDECAR_RESTART_POLICIES = ("backoff", "never")
 
-TOP_LEVEL_FIELDS = frozenset(("id", "name", "version", "description", "kernel", "contributes", "capabilities", "frontend", "backend", "sidecars", "activation"))
+TOP_LEVEL_FIELDS = frozenset(("id", "name", "version", "description", "kernel", "contributes", "capabilities", "frontend", "backend", "sidecars", "activation", "dataSpaces", "uses"))
 CONTRIBUTES_FIELDS = frozenset(("surfaces", "rail", "commands", "agentTools", "settings", "panePicker"))
 SURFACE_FIELDS = frozenset(("id", "label", "slot", "chrome", "headerInset", "headerRightControls", "presentation", "restorableParams", "listed", "regionClaim", "companionOf"))
 RAIL_FIELDS = frozenset(("id", "placement", "label", "defaultCollapsed"))
@@ -431,6 +431,11 @@ class SidecarDecl(_Model):
     env: dict[str, str] = Field(default_factory=dict)
 
 
+class DataSpaceDecl(_Model):
+    slug: str
+    content: str = "opaque"
+
+
 class PluginManifest(_Model):
     id: str
     name: str
@@ -443,6 +448,8 @@ class PluginManifest(_Model):
     backend: BackendDecl | None = None
     sidecars: list[SidecarDecl] = Field(default_factory=list)
     activation: list[str] = Field(default_factory=list)
+    data_spaces: list["DataSpaceDecl"] = Field(default_factory=list, alias="dataSpaces")
+    uses: list[str] = Field(default_factory=list)
 
     @property
     def namespace(self) -> str:

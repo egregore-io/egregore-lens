@@ -11,11 +11,14 @@ import {
 } from "./channelMessage";
 import { makeChannelIntroTurn, NEXUS_CHANNEL_INTRO_KIND } from "./channelIntro";
 import { makeNexusSignalTurn, NEXUS_SIGNAL_KIND } from "./signalTile";
+import { provideSessionBrief } from "@/ui/features/sessionBrief";
+import { AgentBrief } from "./agentBrief";
 import {
   makeAgentBriefSurface,
   makeConversation,
   makeConversationHeaderRightControls,
   makeSideChat,
+  makeThreadBriefSurface,
 } from "./components/Conversation";
 import { makeArchivedThreadsPage } from "./components/ArchivedThreadsPage";
 import { makeDashboard } from "./components/Dashboard";
@@ -26,6 +29,7 @@ import { conversationTitle, NexusUi } from "./runtime";
 import { createNexusTerminalProvider } from "./terminalProvider";
 
 let unregisterTerminalProvider: (() => void) | null = null;
+let unregisterBriefLane: (() => void) | null = null;
 
 let unregisterChannelMessage: (() => void) | null = null;
 let unregisterChannelMessageActions: (() => void) | null = null;
@@ -131,7 +135,15 @@ const plugin: LensPlugin = {
           : null;
       if (mainId !== "nexus-conversation") return;
       const lane = ui.activeLane();
-      if (!lane || (lane.mode !== "session" && lane.mode !== "dm")) return;
+      if (!lane) return;
+      if (lane.mode === "thread") {
+        // Thread lanes get the THREAD brief — same shared renderer, thread
+        // contract (traffic strip + Members tab), never the agent brief.
+        event.preventDefault();
+        ui.openThreadBrief(lane.target);
+        return;
+      }
+      if (lane.mode !== "session" && lane.mode !== "dm") return;
       event.preventDefault();
       // ⓘ = the session brief (Earl 2026-07-05): a dedicated inspector
       // surface in the right rail, not a view of the side chat.
@@ -151,6 +163,23 @@ const plugin: LensPlugin = {
       );
     }
 
+    // Provider seam (session-brief Track D): claim agent-name brief targets
+    // on the KERNEL surface — one shared renderer, nexus data. Kernel opens
+    // stamped with an agentName param resolve here instead of the egregore
+    // filler; sessionId-only targets stay kernel-owned.
+    unregisterBriefLane?.();
+    unregisterBriefLane = provideSessionBrief(
+      (target) => Boolean(target.agentName),
+      function NexusAgentBriefLane({ target }) {
+        if (!target.agentName) return null;
+        return (
+          <div className="nx-side" data-testid="nexus-agent-brief-surface">
+            <AgentBrief ui={ui} name={target.agentName} />
+          </div>
+        );
+      },
+    );
+
     ctx.surfaces.bind("nexus", makeDashboard(ui));
     ctx.surfaces.bind("nexus-archived-threads", makeArchivedThreadsPage(ui));
     ctx.surfaces.bind("nexus-conversation", makeConversation(ui), {
@@ -158,6 +187,7 @@ const plugin: LensPlugin = {
     });
     ctx.surfaces.bind("nexus-side-chat", makeSideChat(ui));
     ctx.surfaces.bind("nexus-agent-brief", makeAgentBriefSurface(ui));
+    ctx.surfaces.bind("nexus-thread-brief", makeThreadBriefSurface(ui));
     ctx.surfaces.bind("nexus-pane", makeNexusPane(ui));
     ctx.surfaces.bind("nexus-context", makeNexusContextPane(ui));
     ctx.rail.bind("nexus-section", makeRailSection(ui));
@@ -178,6 +208,8 @@ const plugin: LensPlugin = {
     unlistenOpenLane = null;
     unregisterTerminalProvider?.();
     unregisterTerminalProvider = null;
+    unregisterBriefLane?.();
+    unregisterBriefLane = null;
   },
 };
 

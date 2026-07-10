@@ -406,9 +406,15 @@ export interface SessionToolInfo {
   source: string;
 }
 
+export interface SystemControlBlock {
+  ops: string[];
+  granted: string[];
+}
+
 export interface SessionToolsResult {
   session_id: string;
   tools: SessionToolInfo[];
+  system_control?: SystemControlBlock | null;
 }
 
 export async function listSessionTools(
@@ -417,6 +423,39 @@ export async function listSessionTools(
   return invokeBackend<SessionToolsResult>("sessions.list_session_tools", {
     session_id,
   });
+}
+
+export interface SessionArtifactInfo {
+  id: string;
+  name: string;
+  kind: string;
+  path: string;
+  sub?: string | null;
+  turn?: number | null;
+  created_at_ms?: number | null;
+}
+
+export interface SessionArtifactGroup {
+  id: string;
+  label: string;
+  turn?: number | null;
+  artifacts: SessionArtifactInfo[];
+}
+
+export interface SessionArtifactsResult {
+  session_id: string;
+  total: number;
+  groups: SessionArtifactGroup[];
+}
+
+export async function listSessionArtifacts(
+  session_id: string,
+  options: { query?: string; limit?: number } = {},
+): Promise<SessionArtifactsResult> {
+  return invokeBackend<SessionArtifactsResult>(
+    "sessions.list_session_artifacts",
+    { session_id, query: options.query ?? null, limit: options.limit ?? 200 },
+  );
 }
 
 export async function appendSessionEvent(

@@ -27,10 +27,28 @@ _HEARTBEAT_S = 15.0
 class ObserveReader:
     """One reader per target; thread-safe tail reads."""
 
-    def __init__(self, base_url: str, headers: dict[str, str], name: str):
+    def __init__(
+        self,
+        base_url: str,
+        headers: dict[str, str],
+        name: str,
+        recorder: Any | None = None,
+    ):
         self._base_url = base_url
         self._headers = headers
         self.name = name
+        # PACT recorder (pact_recorder.PactRecorder) — settled rows only,
+        # NEVER deltas. Its durable cursor seeds afterId so the first connect
+        # replays exactly the gap since the last committed row.
+        self._recorder = recorder
+        if recorder is not None:
+            try:
+                cursor = recorder.cursor(name)
+            except Exception:  # noqa: BLE001 — a broken sidecar must not block observing
+                logger.exception("pact recorder cursor read failed for %s", name)
+                cursor = None
+            if cursor:
+                self._last_stream_id = str(cursor)
         self._events: deque[dict[str, Any]] = deque(maxlen=_BUFFER_SIZE)
         # Open tool calls by toolCallId — rows are mutated IN PLACE as
         # ARGS/RESULT events land (the deque holds the same dict objects).
@@ -250,13 +268,19 @@ class ObserveReader:
         if isinstance(event, dict) and event.get("type") == "RUN_FINISHED":
             # Turn is over: no RESULT is coming for anything still running —
             # settle those rows instead of leaving eternal "running" chips,
-            # and drop the id map (ids never repeat across turns).
+            # and drop the id map (ids never repeat across turns). Everything
+            # still open is final now, so it all goes to the recorder (rows
+            # already recorded at their own settle point dedupe by id there).
             with self._lock:
-                for open_row in self._open_tools.values():
+                settled = list(self._open_tools.values())
+                for open_row in settled:
                     if open_row["tool"]["status"] == "running":
                         open_row["tool"]["status"] = "done"
                 self._settled_tools.update(self._open_tools)
                 self._open_tools.clear()
+                settled.extend(self._open_messages.values())
+                self._open_messages.clear()
+            self._record_settled(settled)
             return
         normalized = _normalize(event)
         if normalized is not None:
@@ -290,7 +314,9 @@ class ObserveReader:
         with self._lock:
             row = self._open_messages.get(message_id)
             if kind == "TEXT_MESSAGE_END":
-                self._open_messages.pop(message_id, None)
+                settled = self._open_messages.pop(message_id, None)
+                if settled is not None:
+                    self._record_settled([settled])
                 return
             if row is None:
                 stream_event_id = getattr(self, "_last_stream_id", None)
@@ -390,6 +416,26 @@ class ObserveReader:
                 # sometimes emits its placeholder START ("tool") AFTER the
                 # RESULT — popping here let that late START mint a phantom
                 # second chip.
+                self._record_settled([row])
+
+    def _record_settled(self, rows: list[dict[str, Any]]) -> None:
+        """Hand FINALIZED rows to the PACT recorder — the commit-once boundary.
+
+        Snapshots isolate the recorder from later in-place row mutation, and
+        `record()` only enqueues, so this is safe under `self._lock`.
+        """
+        if self._recorder is None or not rows:
+            return
+        cursor = getattr(self, "_last_stream_id", None)
+        for row in rows:
+            snapshot = dict(row)
+            tool = row.get("tool")
+            if isinstance(tool, dict):
+                snapshot["tool"] = dict(tool)
+            try:
+                self._recorder.record(self.name, snapshot, cursor=cursor)
+            except Exception:  # noqa: BLE001 — recording must never break the feed
+                logger.exception("pact recorder emit failed for %s", self.name)
 
 
 def _event_dedupe_key(event: dict[str, Any]) -> str | None:
@@ -427,8 +473,9 @@ def _normalize(event: Any) -> dict[str, Any] | None:
 class ObserveRegistry:
     """Readers keyed by target; one per observed session/thread."""
 
-    def __init__(self) -> None:
+    def __init__(self, recorder: Any | None = None) -> None:
         self._readers: dict[str, ObserveReader] = {}
+        self._recorder = recorder
         self._lock = threading.Lock()
 
     def ensure(
@@ -437,7 +484,9 @@ class ObserveRegistry:
         with self._lock:
             reader = self._readers.get(name)
             if reader is None:
-                reader = ObserveReader(base_url, headers, name)
+                reader = ObserveReader(
+                    base_url, headers, name, recorder=self._recorder
+                )
                 self._readers[name] = reader
             return reader
 

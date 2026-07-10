@@ -27,10 +27,52 @@ class SessionToolInfo(BaseModel):
     source: str = "core"
 
 
+class SystemControlBlock(BaseModel):
+    """The live agent's SystemControlScaffold surface: its mounted op names
+    (the grant itself) plus granted-by-reference lanes (paging, rewind, …).
+    Absent when the session has no live system_control scaffold."""
+
+    ops: list[str] = Field(default_factory=list)
+    granted: list[str] = Field(default_factory=list)
+
+
 class SessionToolsResult(BaseModel):
     schema: str = "lens.session_tools.v1"
     session_id: str
     tools: list[SessionToolInfo] = Field(default_factory=list)
+    system_control: SystemControlBlock | None = None
+
+
+class SessionArtifactInfo(BaseModel):
+    id: str
+    name: str
+    kind: str                      # "png" | "diff" | "md" | "log" | "html" | file ext
+    path: str
+    sub: str | None = None
+    turn: int | None = None
+    created_at_ms: int | None = None
+
+
+class SessionArtifactGroup(BaseModel):
+    # label is "TURN <n>" only when a real cycle number exists; otherwise
+    # "EARLIER" — turn numbers are never invented (brief honesty rule).
+    id: str
+    label: str
+    turn: int | None = None
+    artifacts: list[SessionArtifactInfo] = Field(default_factory=list)
+
+
+class SessionArtifactsResult(BaseModel):
+    schema: str = "lens.session_artifacts.v1"
+    session_id: str
+    total: int = 0
+    groups: list[SessionArtifactGroup] = Field(default_factory=list)
+
+
+class ListSessionArtifactsArgs(BaseModel):
+    session_id: str | None = None
+    query: str | None = None
+    limit: int = 200
 
 
 class MediaAttachment(BaseModel):

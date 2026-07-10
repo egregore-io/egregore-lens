@@ -328,3 +328,9 @@ class NexusThreadMetadataResult(_Camel):
 class NexusThreadDescriptionArgs(_Camel):
     name: str
     description: str
+
+
+class NexusSessionArtifactsArgs(_Camel):
+    name: str
+    query: str | None = None
+    limit: int = 200

@@ -82,6 +82,17 @@
         "restorableParams": [
           "target"
         ]
+      },
+      {
+        "id": "nexus-thread-brief",
+        "label": "Thread brief",
+        "slot": "right",
+        "chrome": "inspector",
+        "presentation": "inspector",
+        "listed": false,
+        "restorableParams": [
+          "target"
+        ]
       }
     ],
     "panePicker": [
@@ -108,6 +119,8 @@
       }
     ]
   },
+  "dataSpaces": [{ "slug": "sessions", "content": "pact-sessions" }],
+  "uses": ["pact"],
   "capabilities": [
     "storage",
     "network:localhost",
@@ -115,7 +128,8 @@
     "kernel:chat-plane",
     "kernel:terminal",
     "events:terminal",
-    "events:fleet"
+    "events:fleet",
+    "events:pact"
   ],
   "backend": {
     "kind": "python",

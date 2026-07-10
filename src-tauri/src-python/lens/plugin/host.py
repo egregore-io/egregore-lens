@@ -90,7 +90,8 @@ class _Storage:
 
 
 class KernelReads:
-    """Read-only kernel access (contract §3.2). Writes go through commands."""
+    """Read-only kernel access (contract §3.2 + C25). Writes go through
+    commands. One capability ↔ one door — plugins never import `lens.*`."""
 
     def __init__(self, host: "BackendHost"):
         self._host = host
@@ -101,6 +102,7 @@ class KernelReads:
         from egregore import appspace  # lazy — egregore boots on use
 
         return appspace.current
+
 
 
 def assert_plugin_namespace(namespace: str, plugin_id: str) -> None:
@@ -170,6 +172,47 @@ class BackendHost:
     @property
     def storage(self) -> _Storage:
         return _Storage(self.storage_dir / "storage.json")
+
+    # -- folder spaces (contract C23) ---------------------------------------
+    def space(self, slug: str) -> Path:
+        """A kernel-provisioned data folder (C23 I2). Gated twice: the slug
+        must be declared in the manifest's ``dataSpaces`` (I1) and spaces are
+        storage, so the ``storage`` capability must be declared too. The
+        kernel owns WHERE; the contents are the plugin's own (I3) — UNLESS
+        the declaration names a content type, which grants the kernel the
+        REVERSE read (Earl 2026-07-11: declared `pact-sessions` spaces are
+        what platform-wide session search sweeps)."""
+        if not any(space.slug == slug for space in self.manifest.data_spaces):
+            raise PluginGateError(
+                self.plugin_id, f'space("{slug}")',
+                "folder space is not declared",
+                f'Add {{"slug": "{slug}"}} to dataSpaces in lens-plugin.json',
+            )
+        self.require_capability("storage")
+        path = _data_root() / "plugins" / self.plugin_id / "spaces" / slug
+        path.mkdir(parents=True, exist_ok=True)
+        return path
+
+    # -- provided libraries (manifest `uses`) --------------------------------
+    @property
+    def pact(self) -> Any:
+        """LENS'S OWN pactree engine, handed over on request (manifest
+        `uses: ["pact"]`). Not kernel internals — a shared library provision:
+        the plugin stays decoupled from `lens.*` while running the SAME
+        engine version the kernel writes with (version drift between writer
+        and reader is a real .pact corruption class). A plugin that does not
+        declare it may still bundle its own pactree."""
+        if "pact" not in self.manifest.uses:
+            raise PluginGateError(
+                self.plugin_id, "pact",
+                "provided library is not declared",
+                'Add "pact" to uses in lens-plugin.json',
+            )
+        import pactree
+        import pactree.components
+        import pactree.context.base
+
+        return pactree
 
     # -- events ------------------------------------------------------------
     def subscribe(self, stream: str, handler: Callable) -> Callable[[], None]:

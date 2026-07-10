@@ -14,6 +14,7 @@ from lens_nexus.schemas import (
     NexusCompactArgs,
     NexusAgentLifecycleArgs,
     NexusDeleteThreadArgs,
+    NexusEmptyArgs,
     NexusObserveArgs,
     NexusPromptArgs,
     NexusThreadMemberArgs,
@@ -77,6 +78,7 @@ def _bare_observe_reader():
     reader._settled_tools = set()
     reader._seen_event_keys = set()
     reader._open_messages = {}
+    reader._recorder = None
     reader._lock = threading.Lock()
     reader.live = True
     return reader
@@ -715,3 +717,158 @@ def test_observe_reader_does_not_merge_distinct_agent_messages():
         "This is a real first sentence.",
         "this is a separate second sentence.",
     ]
+
+
+def _member_row(name, kind, presence="online", agent="claude"):
+    row = {"name": name, "sessionId": f"s_{name}", "kind": kind, "tier": kind, "presence": presence}
+    if kind == "agent":
+        row["agent"] = agent
+    return row
+
+
+class _FakeObservers:
+    def __init__(self):
+        self.ensured = []
+
+    def ensure(self, url, headers, name):
+        self.ensured.append((name, headers.get("Cookie")))
+        return object()
+
+
+def _cookie_backend(monkeypatch, tmp_path):
+    import pactree
+    import pactree.components
+    import pactree.context.base
+
+    class _AttachStorage:
+        def get(self, key, default=None):
+            return "h_cookie" if key == "humanCookie" else default
+
+    class _AttachHost:
+        storage = _AttachStorage()
+        pact = pactree
+
+        def space(self, slug):
+            path = tmp_path / "spaces" / slug
+            path.mkdir(parents=True, exist_ok=True)
+            return path
+
+    backend = NexusBackend(_AttachHost())
+
+    async def resolve_gateway():
+        return "http://localhost:19999", "test"
+
+    monkeypatch.setattr(backend, "_resolve_gateway", resolve_gateway)
+    monkeypatch.setattr(backend, "_ensure_fleet_reader", lambda url, app_handle: None)
+    backend._observers = _FakeObservers()
+    return backend
+
+
+def test_members_auto_attaches_recorder_observers_to_every_wired_agent(monkeypatch, tmp_path):
+    """Recording must not depend on someone clicking into a session: the
+    roster read itself attaches an observe reader (recorder included) for
+    every agent — online or not (offline agents reconnect via backoff)."""
+    backend = _cookie_backend(monkeypatch, tmp_path)
+
+    def handler(request):
+        assert request.url.path == "/api/v1/members"
+        return httpx.Response(
+            200,
+            json=[
+                _member_row("aesop", "agent"),
+                _member_row("Earl", "human"),
+                _member_row("cody", "agent", presence="offline", agent="opencode"),
+            ],
+        )
+
+    _mock_async_client(monkeypatch, handler)
+
+    async def scenario():
+        result = await backend.members(NexusEmptyArgs(), app_handle=object())
+        await asyncio.sleep(0.05)  # attach rides a background task now
+        return result
+
+    result = _run(scenario())
+
+    assert [m.name for m in result.members] == ["aesop", "Earl", "cody"]
+    ensured = backend._observers.ensured
+    assert [name for name, _ in ensured] == ["aesop", "cody"]
+    assert all(cookie == "nexus_human=h_cookie" for _, cookie in ensured)
+
+
+def test_members_skips_auto_attach_without_cookie(monkeypatch):
+    backend = _backend(monkeypatch)  # _Host has no cookie
+    monkeypatch.setattr(backend, "_ensure_fleet_reader", lambda url, app_handle: None)
+    backend._observers = _FakeObservers()
+
+    def handler(request):
+        return httpx.Response(200, json=[_member_row("aesop", "agent")])
+
+    _mock_async_client(monkeypatch, handler)
+
+    async def scenario():
+        result = await backend.members(NexusEmptyArgs(), app_handle=object())
+        await asyncio.sleep(0.05)
+        return result
+
+    result = _run(scenario())
+
+    assert [m.name for m in result.members] == ["aesop"]
+    assert backend._observers.ensured == []
+
+
+def test_session_artifacts_reads_the_plugin_space_with_the_provided_engine(tmp_path):
+    """C23 space + `uses: pact` provision end to end: a REAL recorded .pact
+    projects to artifact groups with no kernel involvement."""
+    import pactree
+    import pactree.components
+    import pactree.context.base
+
+    from lens_nexus.pact_recorder import PactRecorder
+    from lens_nexus.schemas import NexusSessionArtifactsArgs
+
+    space = tmp_path / "spaces" / "sessions"
+    space.mkdir(parents=True)
+    recorder = PactRecorder(sessions_root=space, engine=pactree)
+    try:
+        recorder.record(
+            "cody",
+            {
+                "id": "tool:c1",
+                "role": "tool",
+                "when": 1_700_000_111_000,
+                "text": "",
+                "tool": {
+                    "id": "c1",
+                    "name": "write",
+                    "status": "done",
+                    "args": '{"filePath": "/tmp/x.md", "content": "hi"}',
+                    "result": "ok",
+                },
+            },
+            cursor="9",
+        )
+        recorder.flush()
+    finally:
+        recorder.stop()
+
+    class _SpaceHost:
+        storage = _Storage()
+        pact = pactree
+
+        def space(self, slug):
+            assert slug == "sessions"
+            return space
+
+    backend = NexusBackend(_SpaceHost())
+    result = _run(
+        backend.session_artifacts(
+            NexusSessionArtifactsArgs(name="cody"), app_handle=object()
+        )
+    )
+    assert result["session_id"] == "cody"
+    assert result["total"] == 1
+    group = result["groups"][0]
+    assert group["label"] == "LATEST"
+    assert group["artifacts"][0]["name"] == "x.md"
+    assert group["artifacts"][0]["created_at_ms"] == 1_700_000_111_000

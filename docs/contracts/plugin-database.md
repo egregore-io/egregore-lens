@@ -45,10 +45,12 @@ lens.plugins.<plugin-id>.<slug>
   **single-writer discipline** (multiple Lens instances share one data root —
   WAL + busy handling or an advisory writer lock), lifecycle (created on
   first use, deleted with the plugin's data dir), and migrations
-  (plugin-owned, versioned, forward-only). Candidate door:
-  `BackendHost.database(slug)` returning the provisioned, convention-named
-  path + writer lock — kernel owns WHERE and the concurrency guard, plugin
-  owns schema. Disposability should be declarable (a rebuildable projection
+  (plugin-owned, versioned, forward-only). The door is a REQUEST TO LENS:
+  the manifest declares `"databases": [{"slug": …, "rebuildable": …}]` and
+  the KERNEL provisions the database itself (convention-named file, WAL
+  pragmas, writer lock) — handed over as `BackendHost.database(slug)`.
+  Kernel owns creation, location, and the concurrency guard; plugin owns
+  schema and queries. Disposability should be declarable (a rebuildable projection
   the kernel may clear on corruption — the egregore-memory model).
 - **L-B — Kernel databases.** Plugins never open kernel-owned DB files.
   Kernel data reaches plugins only through explicit read doors

@@ -166,7 +166,10 @@ export function openAgentTerminal(ui: NexusUi, name: string): void {
         endpointId: name,
         title: name,
         writable: true,
-        resizePty: false,
+        // tmux-client semantics (Earl 2026-07-10): the pane being resized drives the
+        // pty; the daemon broadcasts the new size so every other viewer stays a
+        // coherent viewport instead of rendering a stale grid.
+        resizePty: true,
       },
     },
     { title: `${name} terminal`, placement: "tab" },

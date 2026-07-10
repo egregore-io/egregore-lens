@@ -138,7 +138,7 @@ describe("AgentBrief", () => {
           endpointId: "hugo",
           title: "hugo",
           writable: true,
-          resizePty: false,
+          resizePty: true,
         },
       },
       { title: "hugo terminal", placement: "tab" },

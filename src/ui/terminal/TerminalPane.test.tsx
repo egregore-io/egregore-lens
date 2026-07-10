@@ -250,7 +250,7 @@ describe("TerminalPane", () => {
     expect(resize).not.toHaveBeenCalled();
   });
 
-  it("resizes the pty once at attach when resizePty is granted, and never on pane resize", async () => {
+  it("drives the pty from the initial fit when resizePty is granted", async () => {
     const resize = vi.fn();
     registerTerminalProvider("lens.plugins.nexus.terminal", {
       async connect() {
@@ -283,13 +283,81 @@ describe("TerminalPane", () => {
       expect(createWtermGhosttyAdapter).toHaveBeenCalled();
     });
 
-    // Lens never drives the pty from pane geometry: no onResize wiring, and the winsize is
-    // set exactly once (at attach, from the fit) and never again.
+    // The engine never auto-resizes itself (no onResize wiring); the SESSION drives the
+    // pty: once at mount from the first view's fit, then on debounced pane resizes.
     const options = vi.mocked(createWtermGhosttyAdapter).mock.calls.at(-1)?.[1];
     expect(options?.onResize).toBeUndefined();
     await waitFor(() => {
       expect(resize).toHaveBeenCalledTimes(1);
     });
+  });
+
+  it("pane resize drives the pty (debounced) on resizePty endpoints — tmux-client semantics", async () => {
+    const observed: Array<{ callback: ResizeObserverCallback; target: Element | null }> = [];
+    class TestResizeObserver {
+      private entry: { callback: ResizeObserverCallback; target: Element | null };
+      constructor(callback: ResizeObserverCallback) {
+        this.entry = { callback, target: null };
+        observed.push(this.entry);
+      }
+      observe = vi.fn((target: Element) => {
+        this.entry.target = target;
+      });
+      disconnect = vi.fn();
+      unobserve = vi.fn();
+    }
+    vi.stubGlobal("ResizeObserver", TestResizeObserver);
+
+    const resize = vi.fn();
+    registerTerminalProvider("lens.plugins.nexus.terminal", {
+      async connect() {
+        return {
+          onOutput() {
+            return () => undefined;
+          },
+          write: vi.fn(),
+          resize,
+          close: vi.fn(),
+        };
+      },
+    });
+
+    render(
+      <TerminalPane
+        pane={{
+          ...pane,
+          terminalBinding: {
+            endpoint: {
+              ...pane.terminalBinding.endpoint,
+              resizePty: true,
+            },
+          },
+        }}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(observed.length).toBe(1);
+    });
+    await waitFor(() => {
+      expect(resize).toHaveBeenCalledTimes(1); // initial fit
+    });
+
+    // The pane grows: the observed container reports a new geometry and the observer fires.
+    const container = observed[0]!.target as HTMLElement;
+    expect(container).toBeTruthy();
+    Object.defineProperty(container, "clientWidth", { value: 800, configurable: true });
+    Object.defineProperty(container, "clientHeight", { value: 480, configurable: true });
+    observed[0]!.callback([], new TestResizeObserver(() => undefined) as never);
+
+    // Debounced (~250ms), then the pty is driven to the new fit (800/8 x 480/16).
+    await waitFor(
+      () => {
+        expect(resize).toHaveBeenCalledTimes(2);
+      },
+      { timeout: 2000 },
+    );
+    expect(resize).toHaveBeenLastCalledWith(100, 30);
   });
 
   it("adopts the endpoint-declared pty size as the grid for pure-viewer endpoints", async () => {

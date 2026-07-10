@@ -572,7 +572,7 @@ describe("dashboard", () => {
           endpointId: "ada",
           title: "ada",
           writable: true,
-          resizePty: false,
+          resizePty: true,
         },
       },
       { title: "ada terminal", placement: "tab" },

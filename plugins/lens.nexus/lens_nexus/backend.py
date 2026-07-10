@@ -466,7 +466,30 @@ class NexusBackend:
                 member.agent_id = f"a_{member.session_id}"
             if member.agent is None:
                 member.agent = "human" if member.kind == "human" else "other"
+        self._bind_recorder_emitter(app_handle)
+        await self._autoattach_observers(members)
         return NexusMembersResult(members=members)
+
+    async def _autoattach_observers(self, members: list[NexusMember]) -> None:
+        """Every wired agent gets its observe reader — recorder included — the
+        moment the roster is read; recording must not depend on someone
+        clicking into a session (Earl 2026-07-11). This is the single attach
+        point on purpose: roster-shape changes (spawned/removed lifecycle
+        events) re-trigger the members read, and offline agents attach too
+        (their sockets idle/backoff until the agent speaks). Best-effort per
+        agent; requires the human cookie the observe socket needs anyway."""
+        if self._pact_recorder is None:
+            return
+        if not self._host.storage.get("humanCookie"):
+            logger.info("recorder auto-attach skipped: no human identity yet")
+            return
+        for member in members:
+            if member.kind != "agent" or not member.name:
+                continue
+            try:
+                await self._session_reader(member.name)
+            except Exception:  # noqa: BLE001 — one agent must not block the roster
+                logger.exception("recorder auto-attach failed for %s", member.name)
 
     async def agent_show(
         self, body: NexusAgentArgs, app_handle: "AppHandle"

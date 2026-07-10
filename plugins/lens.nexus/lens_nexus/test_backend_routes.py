@@ -14,6 +14,7 @@ from lens_nexus.schemas import (
     NexusCompactArgs,
     NexusAgentLifecycleArgs,
     NexusDeleteThreadArgs,
+    NexusEmptyArgs,
     NexusObserveArgs,
     NexusPromptArgs,
     NexusThreadMemberArgs,
@@ -716,3 +717,79 @@ def test_observe_reader_does_not_merge_distinct_agent_messages():
         "This is a real first sentence.",
         "this is a separate second sentence.",
     ]
+
+
+def _member_row(name, kind, presence="online", agent="claude"):
+    row = {"name": name, "sessionId": f"s_{name}", "kind": kind, "tier": kind, "presence": presence}
+    if kind == "agent":
+        row["agent"] = agent
+    return row
+
+
+class _FakeObservers:
+    def __init__(self):
+        self.ensured = []
+
+    def ensure(self, url, headers, name):
+        self.ensured.append((name, headers.get("Cookie")))
+        return object()
+
+
+def _cookie_backend(monkeypatch):
+    class _AttachStorage:
+        def get(self, key, default=None):
+            return "h_cookie" if key == "humanCookie" else default
+
+    class _AttachHost:
+        storage = _AttachStorage()
+
+    backend = NexusBackend(_AttachHost())
+
+    async def resolve_gateway():
+        return "http://localhost:19999", "test"
+
+    monkeypatch.setattr(backend, "_resolve_gateway", resolve_gateway)
+    monkeypatch.setattr(backend, "_ensure_fleet_reader", lambda url, app_handle: None)
+    backend._observers = _FakeObservers()
+    return backend
+
+
+def test_members_auto_attaches_recorder_observers_to_every_wired_agent(monkeypatch):
+    """Recording must not depend on someone clicking into a session: the
+    roster read itself attaches an observe reader (recorder included) for
+    every agent — online or not (offline agents reconnect via backoff)."""
+    backend = _cookie_backend(monkeypatch)
+
+    def handler(request):
+        assert request.url.path == "/api/v1/members"
+        return httpx.Response(
+            200,
+            json=[
+                _member_row("aesop", "agent"),
+                _member_row("Earl", "human"),
+                _member_row("cody", "agent", presence="offline", agent="opencode"),
+            ],
+        )
+
+    _mock_async_client(monkeypatch, handler)
+    result = _run(backend.members(NexusEmptyArgs(), app_handle=object()))
+
+    assert [m.name for m in result.members] == ["aesop", "Earl", "cody"]
+    ensured = backend._observers.ensured
+    assert [name for name, _ in ensured] == ["aesop", "cody"]
+    assert all(cookie == "nexus_human=h_cookie" for _, cookie in ensured)
+
+
+def test_members_skips_auto_attach_without_cookie(monkeypatch):
+    backend = _backend(monkeypatch)  # _Host has no cookie
+    monkeypatch.setattr(backend, "_ensure_fleet_reader", lambda url, app_handle: None)
+    backend._observers = _FakeObservers()
+
+    def handler(request):
+        return httpx.Response(200, json=[_member_row("aesop", "agent")])
+
+    _mock_async_client(monkeypatch, handler)
+    result = _run(backend.members(NexusEmptyArgs(), app_handle=object()))
+
+    assert [m.name for m in result.members] == ["aesop"]
+    assert backend._observers.ensured == []

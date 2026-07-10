@@ -88,6 +88,22 @@ describe("NexusRailSection launch affordance", () => {
     expect(screen.queryByRole("heading", { name: "Launch agent" })).toBeNull();
   });
 
+  it("opens the same launch modal from the New agent slab (New-chat mimic)", () => {
+    const invoke = vi.fn();
+    const { ui } = makeUi();
+    (ui.ctx as unknown as { backend: unknown }).backend = { invoke };
+    const Rail = makeRailSection(ui);
+    render(<Rail />);
+
+    const slab = screen.getByTestId("nexus-rail-new-agent");
+    // Verbatim New-chat slab: the shared class carries the monochrome look.
+    expect(slab.className).toContain("lens-rail-newchat");
+    fireEvent.click(slab);
+    expect(
+      screen.getByRole("heading", { name: "Launch agent" }),
+    ).toBeTruthy();
+  });
+
   it("closes the launch modal without launching", () => {
     const invoke = vi.fn();
     const { ui } = makeUi();

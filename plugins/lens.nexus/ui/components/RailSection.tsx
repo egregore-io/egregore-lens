@@ -139,6 +139,19 @@ export function makeRailSection(ui: NexusUi) {
 
     return (
       <div className="nx-rail-block" data-testid="nexus-rail">
+        {/* Primary launch affordance — mimics the app rail's New-chat slab
+            (same classes, so the always-monochrome ruling flows here too). */}
+        <button
+          type="button"
+          className="lens-rail-newchat nx-rail-newagent"
+          data-testid="nexus-rail-new-agent"
+          onClick={() => setLaunchOpen(true)}
+        >
+          <span aria-hidden="true" className="lens-rail-newchat-plus">
+            +
+          </span>
+          <span>New agent</span>
+        </button>
         <SectionHead
           label="Channels"
           count={visibleThreads.length}

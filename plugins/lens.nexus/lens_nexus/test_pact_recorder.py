@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+from lens_nexus import pact_recorder as pact_recorder_module
 from lens_nexus.pact_recorder import PactRecorder
 
 
@@ -262,6 +263,31 @@ def test_existing_loser_takes_over_and_dedupes_buffered_rows(tmp_path: Path) -> 
         if first._worker.is_alive():
             first.stop()
         second.stop()
+
+
+def test_drain_backlog_isolates_per_row_failures(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state = pact_recorder_module._SessionState(tmp_path / "s_a")
+    committed: list[str] = []
+
+    def commit_row(_engine, _state, row, _cursor) -> None:
+        if row["id"] == "bad":
+            raise RuntimeError("bad buffered row")
+        committed.append(row["id"])
+
+    monkeypatch.setattr(pact_recorder_module, "_commit_row", commit_row)
+    try:
+        state.buffer({"id": "good1"}, "1")
+        state.buffer({"id": "bad"}, "2")
+        state.buffer({"id": "good2"}, "3")
+
+        state.drain_backlog(object())
+
+        assert committed == ["good1", "good2"]
+        assert not state.backlog
+    finally:
+        state.close()
 
 
 def test_commits_across_drains_survive_tree_reload(

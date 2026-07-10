@@ -128,7 +128,14 @@ class _SessionState:
         count = len(self.backlog)
         while self.backlog:
             row, cursor = self.backlog.popleft()
-            _commit_row(engine, self, row, cursor)
+            try:
+                _commit_row(engine, self, row, cursor)
+            except Exception:  # noqa: BLE001 — isolate malformed buffered rows
+                logger.exception(
+                    "pact buffered row failed for session %s: %r",
+                    self.session_dir,
+                    row,
+                )
         logger.info(
             "pact recorder drained %d buffered row(s) for %s",
             count,

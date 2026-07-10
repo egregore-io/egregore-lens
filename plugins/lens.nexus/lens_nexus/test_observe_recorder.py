@@ -35,6 +35,7 @@ def _bare_reader(recorder=None) -> ObserveReader:
     reader._events = deque(maxlen=500)
     reader._open_tools = {}
     reader._settled_tools = set()
+    reader._settled_messages = set()
     reader._seen_event_keys = set()
     reader._open_messages = {}
     reader._lock = threading.Lock()
@@ -146,6 +147,7 @@ def test_input_err_is_surfaced_not_swallowed() -> None:
     reader._events = deque(maxlen=8)
     reader._open_tools = {}
     reader._settled_tools = set()
+    reader._settled_messages = set()
     reader._seen_event_keys = set()
     reader._open_messages = {}
     reader._catalog = None
@@ -162,3 +164,28 @@ def test_input_err_is_surfaced_not_swallowed() -> None:
     assert len(errors) == 1
     assert errors[0]["clientMessageId"] == "m1"
     assert "policy denied" in errors[0]["error"]
+
+
+def test_settled_message_redelivery_never_duplicates_or_mangles(monkeypatch) -> None:
+    """A reconnect whose afterId lands MID-MESSAGE redelivers tail deltas and
+    the settled text for an already-rendered messageId. Without the settled
+    guard this minted a fresh row starting with the tail fragment — Earl's
+    live 'erHello peter' bubbles (2026-07-11; the store was clean)."""
+    monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
+    reader = ObserveReader("http://localhost:19999", {}, "peter")
+    _feed(
+        reader,
+        {"type": "TEXT_MESSAGE_START", "messageId": "m1", "role": "user"},
+        {"type": "TEXT_MESSAGE_CONTENT", "messageId": "m1", "delta": "Hello pet"},
+        {"type": "TEXT_MESSAGE_CONTENT", "messageId": "m1", "delta": "er"},
+        {"type": "TEXT_MESSAGE_END", "messageId": "m1"},
+    )
+    # Reconnect replay: tail delta first, then the full text, then END again.
+    _feed(
+        reader,
+        {"type": "TEXT_MESSAGE_CONTENT", "messageId": "m1", "delta": "er"},
+        {"type": "TEXT_MESSAGE_CONTENT", "messageId": "m1", "delta": "Hello peter"},
+        {"type": "TEXT_MESSAGE_END", "messageId": "m1"},
+    )
+    texts = [e["text"] for e in reader._events if e.get("text")]
+    assert texts == ["Hello peter"]

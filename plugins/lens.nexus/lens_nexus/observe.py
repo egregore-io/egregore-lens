@@ -59,6 +59,12 @@ class ObserveReader:
         # after the turn closed must NOT mint a second row with the same id
         # (dup React keys downstream).
         self._settled_tools: set[str] = set()
+        # Same guard for TEXT messages: a reconnect whose afterId lands
+        # MID-MESSAGE redelivers tail deltas ("er") and the settled text for
+        # an already-rendered messageId — without this, the transcript grew
+        # duplicate bubbles and Frankenstein rows like "erHello peter"
+        # (Earl screenshot, 2026-07-11; the store was clean).
+        self._settled_messages: set[str] = set()
         # At-least-once redelivery guard. The gateway can reuse streamEventId
         # for START/CONTENT/END in the same turn, so dedupe exact event
         # payloads rather than treating streamEventId as a unique event id.
@@ -300,6 +306,7 @@ class ObserveReader:
                 self._settled_tools.update(self._open_tools)
                 self._open_tools.clear()
                 settled.extend(self._open_messages.values())
+                self._settled_messages.update(self._open_messages)
                 self._open_messages.clear()
             self._record_settled(settled)
             return
@@ -333,9 +340,12 @@ class ObserveReader:
             else "agent"
         )
         with self._lock:
+            if message_id in self._settled_messages:
+                return  # at-least-once redelivery of an already-settled message
             row = self._open_messages.get(message_id)
             if kind == "TEXT_MESSAGE_END":
                 settled = self._open_messages.pop(message_id, None)
+                self._settled_messages.add(message_id)
                 if settled is not None:
                     self._record_settled([settled])
                 return

@@ -70,7 +70,20 @@ export class NexusStore {
     data?: { presence?: string };
   }): void {
     if (event.kind !== "agent_lifecycle") return;
-    if (event.lifecycle === "spawned" || event.lifecycle === "removed") {
+    // Presence-bearing transitions. `status` carries the new presence inline and is
+    // patched in place below; the daemon's lifecycle transitions (`started`/`resume`
+    // when a session revives, `stopped`/`offline` when it dies — e.g. the boot
+    // presume-dead pass after a daemon restart) carry NO presence payload, so the
+    // roster must be re-read. Ignoring them froze the rail on stale "offline" rows
+    // after every daemon bounce (2026-07-11) while REST truth said online.
+    if (
+      event.lifecycle === "spawned" ||
+      event.lifecycle === "removed" ||
+      event.lifecycle === "started" ||
+      event.lifecycle === "resume" ||
+      event.lifecycle === "stopped" ||
+      event.lifecycle === "offline"
+    ) {
       void this.refresh();
       return;
     }

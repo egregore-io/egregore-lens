@@ -39,7 +39,9 @@ class ObserveReader:
         self.name = name
         # PACT recorder (pact_recorder.PactRecorder) — settled rows only,
         # NEVER deltas. Its durable cursor seeds afterId so the first connect
-        # replays exactly the gap since the last committed row.
+        # replays exactly the gap since the last committed row. (The reader
+        # itself keeps the gateway's default snapshot — the UI transcript is
+        # served from this same socket, so the wire must not go tail-only.)
         self._recorder = recorder
         if recorder is not None:
             try:

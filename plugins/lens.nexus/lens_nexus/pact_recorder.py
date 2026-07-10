@@ -25,12 +25,17 @@ import json
 import logging
 import queue
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
 logger = logging.getLogger(__name__)
 
 _SEEN_TAIL = 500
+#: GIL-yield between row commits (see _commit_batch). 10ms/row caps catch-up
+#: at ~100 rows/s — far above live settle rate, low enough that the asyncio
+#: loop always breathes.
+_COMMIT_YIELD_S = 0.01
 _SIDECAR_NAME = "nexus_recorder.json"
 
 
@@ -195,12 +200,24 @@ class PactRecorder:
                 touched[session] = state
             except Exception:  # noqa: BLE001 — one bad row must not kill the recorder
                 logger.exception("pact record failed for session %s: %r", session, row)
+            # Yield the GIL between rows. pactree's seal_staged is O(tree) per
+            # commit and runs pure-python: a snapshot catch-up burst (100 turns
+            # × every attached agent) otherwise monopolizes the GIL and starves
+            # the asyncio loop — every plugin invoke hangs, launches look dead
+            # (faulthandler-proven, 2026-07-10). The archivist must never
+            # outrank the app.
+            time.sleep(_COMMIT_YIELD_S)
         for session, state in touched.items():
             try:
                 state.save()
             except Exception:  # noqa: BLE001
                 logger.exception("pact save failed for session %s", session)
                 continue
+            # Saved → drop the in-memory tree. Keeping every observed agent's
+            # tree resident grew the sidecar to 5.7GB (2026-07-10);
+            # ensure_tree reloads from the .pact (Rust parse) on the next
+            # settle, trading a cheap re-read for bounded memory.
+            state.tree = None
             notify = self._on_commit
             if notify is not None:
                 try:

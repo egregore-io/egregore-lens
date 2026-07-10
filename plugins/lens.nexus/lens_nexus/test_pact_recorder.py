@@ -343,6 +343,42 @@ def test_drain_backlog_aborts_session_when_staged_cleanup_fails(
         state.close()
 
 
+def test_drain_backlog_fails_closed_when_seal_advances_then_raises(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    engine = pact_recorder_module._default_engine()
+    state = pact_recorder_module._SessionState(tmp_path / "s_a")
+    ContextTree = engine.context.base.ContextTree
+    real_seal_staged = ContextTree.seal_staged
+    seal_calls = 0
+
+    def late_failing_seal(tree, boundary="adhoc"):
+        nonlocal seal_calls
+        seal_calls += 1
+        commit = real_seal_staged(tree, boundary)
+        if seal_calls == 1:
+            assert not tree.has_staged()
+            raise RuntimeError("late seal failure")
+        return commit
+
+    monkeypatch.setattr(ContextTree, "seal_staged", late_failing_seal)
+    try:
+        state.buffer(_text_row("bad", "sealed without metadata"), "1")
+        state.buffer(_text_row("later", "must not follow unsafe seal"), "2")
+
+        with pytest.raises(RuntimeError, match="late seal failure"):
+            state.drain_backlog(engine)
+
+        assert state._staged_cleanup_failed
+        assert state.tree is None
+        assert [row[0]["id"] for row in state.backlog] == ["later"]
+        with pytest.raises(RuntimeError, match="staged cleanup failed"):
+            state.save()
+        assert not state.pact_path.exists()
+    finally:
+        state.close()
+
+
 def test_dirty_state_with_empty_backlog_remains_save_candidate(tmp_path: Path) -> None:
     class FlakyTree:
         def __init__(self) -> None:
@@ -370,6 +406,29 @@ def test_dirty_state_with_empty_backlog_remains_save_candidate(tmp_path: Path) -
         assert not state.drain_backlog(object())
     finally:
         state.close()
+
+
+def test_explicit_flush_retries_transient_worker_save_failure(tmp_path: Path) -> None:
+    session_dir = tmp_path / "s_a"
+    blocked_tmp = session_dir / "nexus_recorder.json.tmp"
+    blocked_tmp.mkdir(parents=True)
+    rec = PactRecorder(sessions_root=tmp_path)
+    try:
+        rec.record("s_a", _text_row("m1", "worker save retry"), cursor="1")
+        rec.flush()
+        assert rec.cursor("s_a") is None
+
+        blocked_tmp.rmdir()
+        rec.flush()
+
+        assert rec.cursor("s_a") == "1"
+        texts = [
+            str(row)
+            for row in (_projection(tmp_path, "s_a").get("chat_rows") or [])
+        ]
+        assert sum("worker save retry" in row for row in texts) == 1
+    finally:
+        rec.stop()
 
 
 def test_commits_across_drains_survive_tree_reload(

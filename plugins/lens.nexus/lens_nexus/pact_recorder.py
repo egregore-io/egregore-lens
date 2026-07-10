@@ -141,6 +141,8 @@ class _SessionState:
                     self.session_dir,
                     row,
                 )
+                if self._staged_cleanup_failed:
+                    raise
                 try:
                     if self.tree is not None and self.tree.has_staged():
                         self.tree.discard_staged()
@@ -314,7 +316,22 @@ def _commit_row(
         role = "user" if row.get("role") == "operator" else "assistant"
         tree.add_message(role, TextContent(text))
 
-    tree.seal_staged()
+    try:
+        tree.seal_staged()
+    except Exception:  # noqa: BLE001 — late seal failure can advance the tree
+        try:
+            still_staged = tree.has_staged()
+        except Exception:  # noqa: BLE001 — an unreadable seal state is unsafe
+            still_staged = False
+        if not still_staged:
+            # A seal can advance the in-memory head before surfacing an error.
+            # With no staged trace left, discard_staged cannot roll it back and
+            # a later save would persist the row without its seen/cursor metadata.
+            # Drop the suspect tree and stop this session until worker restart,
+            # which reloads only durable PACT + sidecar state.
+            state.tree = None
+            state._staged_cleanup_failed = True
+        raise
     if row_id:
         state.seen.append(row_id)
         del state.seen[:-_SEEN_TAIL]

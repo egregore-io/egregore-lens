@@ -5,6 +5,8 @@ the per-transport capability."""
 
 from __future__ import annotations
 
+STEER_VIA_WEBSTREAM = True
+
 
 def terminal_attach_command(name: str) -> list[str]:
     return ["nexus", "attach", name]

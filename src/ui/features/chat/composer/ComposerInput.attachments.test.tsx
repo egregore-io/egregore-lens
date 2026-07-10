@@ -88,12 +88,14 @@ vi.mock("@/ui/features/chat/attachments/imageCompression", () => ({
 }));
 
 import { ComposerInput } from "./ComposerInput";
+import { AuxiliaryChatBar } from "./AuxiliaryChatBar";
 
 import { ChatContractProvider } from "../chatContractContext";
 import {
   buildChatContract,
   createUnavailableChatAddOns,
   type ChatContract,
+  unavailableCapability,
 } from "@/ui/workbench/contracts";
 
 function testContract(): ChatContract {
@@ -976,7 +978,10 @@ function openAddContentMenu() {
 }
 
 describe("ComposerInput steer fork (core generic, Earl 2026-07-11)", () => {
-  function contractWithSteer(steer: (input: unknown) => void): ChatContract {
+  function contractWithSteer(
+    steer: (input: unknown) => void,
+    options: { auxiliaryBar?: boolean } = {},
+  ): ChatContract {
     const contract = testContract();
     return buildChatContract({
       ...contract,
@@ -984,38 +989,178 @@ describe("ComposerInput steer fork (core generic, Earl 2026-07-11)", () => {
         ...contract.core,
         composer: { ...contract.core.composer, steer },
       },
+      ...(options.auxiliaryBar
+        ? {
+            addOns: {
+              ...contract.addOns,
+              queue: unavailableCapability("Nexus-style test surface"),
+            },
+          }
+        : {}),
+    });
+  }
+
+  function renderComposerWithAuxiliaryBar(contract: ChatContract) {
+    return render(
+      <ChatContractProvider contract={contract}>
+        <AuxiliaryChatBar>
+          <ComposerInput />
+        </AuxiliaryChatBar>
+      </ChatContractProvider>,
+    );
+  }
+
+  function withChatId(contract: ChatContract, chatId: string): ChatContract {
+    return buildChatContract({
+      ...contract,
+      core: {
+        ...contract.core,
+        identity: { ...contract.core.identity, chatId },
+      },
     });
   }
 
   beforeEach(() => {
     chatState.inFlight = true;
+    vi.clearAllMocks();
   });
   afterEach(() => {
     chatState.inFlight = false;
     cleanup();
   });
 
-  it("offers Steer beside Stop only when the backend declares it AND a draft exists", () => {
+  it("keeps Stop for an empty busy composer and turns drafted input into Queue", () => {
     const steer = vi.fn();
     renderComposerWithContract(contractWithSteer(steer));
 
-    // No draft → Stop only (Enter would queue; nothing to steer with).
     expect(screen.getByRole("button", { name: "Stop" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Steer" })).toBeNull();
 
     fireEvent.change(screen.getByRole("textbox"), {
       target: { value: "look at X instead" },
     });
-    fireEvent.click(screen.getByRole("button", { name: "Steer" }));
-    expect(steer).toHaveBeenCalledWith({ text: "look at X instead" });
+    expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Queue message" }));
+
+    expect(mockSendMessage).toHaveBeenCalledWith({ text: "look at X instead" });
+    expect(steer).not.toHaveBeenCalled();
   });
 
-  it("never offers Steer when the backend does not declare it", () => {
+  it("puts the Queue/Steer selector in AuxiliaryChatBar and routes the draft by its mode", () => {
+    const steer = vi.fn();
+    renderComposerWithAuxiliaryBar(
+      contractWithSteer(steer, { auxiliaryBar: true }),
+    );
+
+    const group = screen.getByRole("group", { name: "Follow-up behavior" });
+    const queueOption = screen.getByRole("button", {
+      name: "Use Queue for follow-ups",
+    });
+    const steerOption = screen.getByRole("button", {
+      name: "Use Steer for follow-ups",
+    });
+    expect(group).toBeTruthy();
+    expect(queueOption.getAttribute("aria-pressed")).toBe("true");
+    expect(steerOption.getAttribute("aria-pressed")).toBe("false");
+
+    fireEvent.click(steerOption);
+    fireEvent.change(screen.getByRole("textbox"), {
+      target: { value: "look at X instead" },
+    });
+    const steerSubmit = screen.getByRole("button", { name: "Steer message" });
+    expect(steerSubmit).toBeTruthy();
+    fireEvent.click(steerSubmit!);
+
+    expect(steer).toHaveBeenCalledWith({ text: "look at X instead" });
+    expect(mockSendMessage).not.toHaveBeenCalled();
+  });
+
+  it("uses Ctrl/Cmd+Shift+Enter for the opposite busy-mode action", () => {
+    const steer = vi.fn();
+    renderComposerWithContract(contractWithSteer(steer));
+    const textbox = screen.getByRole("textbox");
+
+    fireEvent.change(textbox, { target: { value: "redirect now" } });
+    fireEvent.keyDown(textbox, {
+      key: "Enter",
+      ctrlKey: true,
+      shiftKey: true,
+    });
+
+    expect(steer).toHaveBeenCalledWith({ text: "redirect now" });
+    expect(mockSendMessage).not.toHaveBeenCalled();
+  });
+
+  it("resets the auxiliary mode to Queue when the chat identity changes", async () => {
+    const steer = vi.fn();
+    const first = withChatId(
+      contractWithSteer(steer, { auxiliaryBar: true }),
+      "chat-one",
+    );
+    const view = renderComposerWithAuxiliaryBar(first);
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Use Steer for follow-ups" }),
+    );
+    expect(
+      screen
+        .getByRole("button", { name: "Use Steer for follow-ups" })
+        .getAttribute("aria-pressed"),
+    ).toBe("true");
+
+    const second = withChatId(
+      contractWithSteer(steer, { auxiliaryBar: true }),
+      "chat-two",
+    );
+    view.rerender(
+      <ChatContractProvider contract={second}>
+        <AuxiliaryChatBar>
+          <ComposerInput />
+        </AuxiliaryChatBar>
+      </ChatContractProvider>,
+    );
+
+    await waitFor(() => {
+      expect(
+        screen
+          .getByRole("button", { name: "Use Queue for follow-ups" })
+          .getAttribute("aria-pressed"),
+      ).toBe("true");
+    });
+  });
+
+  it("keeps the draft and surfaces a steer-specific failure", async () => {
+    const steer = vi.fn(async () => {
+      throw new Error("turn changed");
+    });
+    renderComposerWithAuxiliaryBar(
+      contractWithSteer(steer, { auxiliaryBar: true }),
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Use Steer for follow-ups" }),
+    );
+    const textbox = screen.getByRole("textbox") as HTMLTextAreaElement;
+    fireEvent.change(textbox, { target: { value: "redirect now" } });
+    fireEvent.click(screen.getByRole("button", { name: "Steer message" }));
+
+    await waitFor(() => {
+      expect(mockSurfaceUserActionError).toHaveBeenCalledWith(
+        expect.any(Error),
+        expect.objectContaining({
+          action: "message.steer",
+          message: "Could not steer the running turn.",
+        }),
+      );
+    });
+    expect(textbox.value).toBe("redirect now");
+  });
+
+  it("never offers the fork when the backend does not declare Steer", () => {
     renderComposer();
     fireEvent.change(screen.getByRole("textbox"), {
       target: { value: "anything" },
     });
     expect(screen.queryByRole("button", { name: "Steer" })).toBeNull();
-    expect(screen.getByRole("button", { name: "Stop" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Queue message" })).toBeTruthy();
   });
 });

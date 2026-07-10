@@ -38,6 +38,7 @@ export function chatPortToContract(
         readonly: false,
         disabledReason: null,
         submit: chat.sendMessage,
+        ...(chat.steerMessage ? { steer: chat.steerMessage } : {}),
         sendQueued: chat.sendQueuedMessages,
         stop: chat.stop,
       },

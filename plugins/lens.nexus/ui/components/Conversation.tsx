@@ -7,7 +7,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { ChatPanel } from "@/ui/features/chat/ChatPanel";
 import { Composer } from "@/ui/features/chat/composer/Composer";
 import type { SurfaceHeaderControls, SurfaceRenderProps } from "../plugin-api";
-import { steersViaPty } from "../harnesses";
+import { supportsSteer } from "../harnesses";
 import type { NexusUi } from "../runtime";
 import { useNexusSnapshot } from "../hooks";
 import { visibleMembers, type NexusMember } from "../model";
@@ -172,11 +172,11 @@ export function makeConversation(
           resolveMessage: (id) => ui.resolvedMessage(id),
           surfaceRole,
           ...(mode === "session" &&
-          steersViaPty(ui.store.getSnapshot().members.find((m) => m.name === target)?.agent)
+          supportsSteer(ui.store.getSnapshot().members.find((m) => m.name === target)?.agent)
             ? {
                 onSteer: async (text: string) => {
                   // Rethrow like onSubmit: the composer surfaces the failure
-                  // and keeps the draft (steer-unsupported/no-pty are LOUD).
+                  // and keeps the draft (unsupported/dead lanes are LOUD).
                   await ui.steerSession(target, text);
                 },
               }

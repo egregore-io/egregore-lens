@@ -200,6 +200,8 @@ export type ChatPort = {
   ): Promise<void>;
   sendQueuedMessages(ids?: string[]): Promise<void>;
   sendMessage(input: ChatInput): Promise<void>;
+  /** Inject a follow-up into the running turn at the next safe yield. */
+  steerMessage?(input: ChatInput): Promise<void>;
   selectSession(sessionId: string): Promise<void>;
   refreshContext(): Promise<ContextSnapshot | null>;
   refreshProfiles(): Promise<void>;

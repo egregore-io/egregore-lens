@@ -38,6 +38,7 @@ def _bare_reader(recorder=None) -> ObserveReader:
     reader._settled_messages = set()
     reader._seen_event_keys = set()
     reader._open_messages = {}
+    reader._steer_results = {}
     reader._lock = threading.Lock()
     reader._recorder = recorder
     reader.live = True
@@ -152,6 +153,7 @@ def test_input_err_is_surfaced_not_swallowed() -> None:
     reader._open_messages = {}
     reader._catalog = None
     reader._command_results = {}
+    reader._steer_results = {}
     reader._input_errors = deque(maxlen=32)
     reader._lock = threading.Lock()
     reader._recorder = None
@@ -164,6 +166,28 @@ def test_input_err_is_surfaced_not_swallowed() -> None:
     assert len(errors) == 1
     assert errors[0]["clientMessageId"] == "m1"
     assert "policy denied" in errors[0]["error"]
+
+
+def test_steer_reply_is_correlated_for_backend_waiter() -> None:
+    reader = _bare_reader()
+    reader._consume_message(
+        json.dumps(
+            {
+                "t": "steer.ack",
+                "clientMessageId": "st1",
+                "accepted": True,
+                "delivery": "steered",
+                "turnId": "turn-1",
+            }
+        )
+    )
+    assert reader.steer_result("st1") == {
+        "t": "steer.ack",
+        "clientMessageId": "st1",
+        "accepted": True,
+        "delivery": "steered",
+        "turnId": "turn-1",
+    }
 
 
 def test_settled_message_redelivery_never_duplicates_or_mangles(monkeypatch) -> None:

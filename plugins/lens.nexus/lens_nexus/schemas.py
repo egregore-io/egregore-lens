@@ -153,8 +153,8 @@ class NexusPromptArgs(_Camel):
 
 class NexusSteerArgs(_Camel):
     """Mid-turn steer: inject into the agent's live turn WITHOUT waiting for
-    the boundary (the prompt lane is pure queue — verified live 2026-07-11).
-    Per-harness capability; unsupported harnesses reject loudly."""
+    the boundary. Claude uses pty injection; Codex uses the dedicated Nexus
+    WebStream/native ``turn/steer`` lane. Unsupported harnesses reject loudly."""
 
     name: str
     message: str

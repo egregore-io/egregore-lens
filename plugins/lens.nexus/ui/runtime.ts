@@ -424,9 +424,8 @@ export class NexusUi {
     return this._turnActive.get(target) ?? false;
   }
 
-  /** Mid-turn STEER (core generic, Earl 2026-07-11): inject into the
-   * agent's RUNNING turn. Per-harness capability — the backend rejects
-   * loudly for harnesses without a pty steer lane. */
+  /** Mid-turn STEER: inject into the agent's RUNNING turn over its declared
+   * native lane (Claude pty or Codex WebStream). */
   async steerSession(target: string, text: string): Promise<void> {
     await this.ctx.backend.invoke("steer", { name: target, message: text });
   }

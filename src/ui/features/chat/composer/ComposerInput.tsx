@@ -13,7 +13,6 @@ import {
   Search,
   Slash,
   Square,
-  Zap,
   Wrench,
   X,
 } from "lucide-react";
@@ -53,12 +52,16 @@ import {
   useImageAttachment,
   useImageAttachmentCapability,
 } from "@/ui/features/chat/attachments/useImageAttachment";
+import {
+  useComposerFollowUpMode,
+  type ComposerFollowUpMode,
+} from "./followUpMode";
 
 // Shared composer body. Two presentations:
 //   - default: stacked — multi-line textarea + chrome row underneath. Used
 //     by the docked Composer surface.
-  //   - slim:    single-row pill — + | input | model · mic · send. Used by
-  //     the floating chat overlay where vertical space is precious.
+//   - slim:    single-row pill — + | input | model · mic · send. Used by
+//     the floating chat overlay where vertical space is precious.
 
 export function ComposerInput({
   autoFocus = false,
@@ -84,6 +87,10 @@ export function ComposerInput({
 }) {
   const contract = useChatContract();
   const { inFlight, ready } = contract.core.lifecycle;
+  const steer = contract.core.composer.steer;
+  const configuredFollowUpMode = useComposerFollowUpMode();
+  const followUpMode: ComposerFollowUpMode =
+    inFlight && steer ? configuredFollowUpMode : "queue";
   const modelAcceptsAttachments = useImageAttachmentCapability(
     activeProviderFromContract(contract),
   );
@@ -188,14 +195,17 @@ export function ComposerInput({
     [attachImageFile],
   );
 
-  const submit = async () => {
+  const submit = async (modeOverride?: ComposerFollowUpMode) => {
     const text = draft.trim();
+    const requestedMode =
+      inFlight && steer ? (modeOverride ?? followUpMode) : "queue";
     traceComposer("submit", {
       hasText: Boolean(text),
       attachmentCount: outgoingAttachments.length,
       inFlight,
       ready,
       customSubmit: Boolean(onSubmit),
+      followUpMode: inFlight ? requestedMode : null,
     });
     if (disabled) return;
     if (outgoingAttachments.length > 0 && !canAttachImages) {
@@ -225,61 +235,61 @@ export function ComposerInput({
       return;
     }
     try {
-      await contract.core.composer.submit({
+      const input = {
         text,
         ...(attachmentsToSend.length > 0
           ? { attachments: attachmentsToSend }
           : {}),
-      });
+      };
+      if (requestedMode === "steer" && steer) {
+        await steer(input);
+      } else {
+        await contract.core.composer.submit(input);
+      }
       setDraft("");
       clearAttachments();
     } catch (error) {
       surfaceUserActionError(error, {
-        action: "message.send",
+        action: requestedMode === "steer" ? "message.steer" : "message.send",
         area: "composer",
-        message: "Could not send message.",
-      });
-    }
-  };
-
-  const steer = contract.core.composer.steer;
-  const steerSubmit = async () => {
-    // Mid-turn injection (core generic, Earl 2026-07-11): Enter while a turn
-    // runs QUEUES (default); Steer is the explicit alternate. Only rendered
-    // when the backend declares support.
-    if (!steer) return;
-    const text = draft.trim();
-    if (!text) return;
-    try {
-      await steer({
-        text,
-        ...(outgoingAttachments.length > 0
-          ? { attachments: outgoingAttachments }
-          : {}),
-      });
-      setDraft("");
-      clearAttachments();
-    } catch (error) {
-      surfaceUserActionError(error, {
-        action: "message.steer",
-        area: "composer",
-        message: "Could not steer the running turn.",
+        message:
+          requestedMode === "steer"
+            ? "Could not steer the running turn."
+            : "Could not send message.",
       });
     }
   };
 
   const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (
+      e.key === "Enter" &&
+      e.shiftKey &&
+      !e.altKey &&
+      (e.metaKey || e.ctrlKey) &&
+      inFlight &&
+      steer &&
+      !onSubmit
+    ) {
+      e.preventDefault();
+      void submit(followUpMode === "queue" ? "steer" : "queue");
+      return;
+    }
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
-      submit();
+      void submit();
     }
   };
 
   const ph =
     placeholder ??
     contract.core.composer.placeholder ??
-    (inFlight ? "Type to queue for after current turn…" : "Message Lens…");
+    (inFlight
+      ? followUpMode === "steer"
+        ? "Type to steer the running turn…"
+        : "Type to queue for after current turn…"
+      : "Message Lens…");
   const hasAttachments = attachments.length > 0;
+  const hasDraftContent = Boolean(draft.trim()) || hasAttachments;
   const submitDisabled =
     disabled ||
     (onSubmit
@@ -319,21 +329,7 @@ export function ComposerInput({
     </div>
   ) : null;
 
-  const sendButton = !onSubmit && inFlight ? (
-    <>
-      {steer && draft.trim() ? (
-        <IconButton
-          type="button"
-          title="Steer — inject into the running turn now (Enter queues)"
-          aria-label="Steer"
-          variant="secondary"
-          size="icon-sm"
-          onClick={() => void steerSubmit()}
-          className="lens-composer-action lens-composer-steer"
-        >
-          <Zap className="lens-composer-icon-sm" />
-        </IconButton>
-      ) : null}
+  const sendButton = !onSubmit && inFlight && !hasDraftContent ? (
       <IconButton
         type="button"
         title="Stop the running turn"
@@ -345,15 +341,18 @@ export function ComposerInput({
       >
         <Square className="lens-composer-icon-sm" />
       </IconButton>
-    </>
   ) : (
     <IconButton
       type="button"
-      title={submitLabel}
-      aria-label={submitLabel}
+      title={
+        inFlight ? followUpModeTitle(followUpMode, Boolean(steer)) : submitLabel
+      }
+      aria-label={
+        inFlight ? followUpModeLabel(followUpMode, Boolean(steer)) : submitLabel
+      }
       variant="primary"
       size="icon-sm"
-      onClick={submit}
+      onClick={() => void submit()}
       disabled={submitDisabled}
       className="lens-composer-action lens-composer-send"
     >
@@ -446,6 +445,23 @@ function traceComposer(message: string, details?: Record<string, unknown>) {
     __lensDevTrace?: (level: string, message: string, details?: unknown) => void;
   };
   debugWindow.__lensDevTrace?.("composer", message, details);
+}
+
+function followUpModeLabel(
+  mode: ComposerFollowUpMode,
+  canSteer: boolean,
+): string {
+  return canSteer && mode === "steer" ? "Steer message" : "Queue message";
+}
+
+function followUpModeTitle(
+  mode: ComposerFollowUpMode,
+  canSteer: boolean,
+): string {
+  if (!canSteer) return "Queue after the current turn";
+  return mode === "steer"
+    ? "Steer (Enter) · Queue (Ctrl/Cmd+Shift+Enter)"
+    : "Queue (Enter) · Steer (Ctrl/Cmd+Shift+Enter)";
 }
 
 function ChromeChip({

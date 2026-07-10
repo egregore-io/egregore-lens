@@ -58,9 +58,9 @@ export function modelCatalogForHarness(
   return harnessDescriptor(kind)?.models ?? ["default"];
 }
 
-/** Mid-turn steer support (mirror of lens_nexus/harnesses policy): claude's
- * TUI treats mid-turn pty input as steering context; others have no lane
- * yet, so the composer must not offer the control. */
-export function steersViaPty(kind: string | null | undefined): boolean {
-  return harnessKind(kind) === "claude";
+/** Mid-turn steer support (mirror of lens_nexus/harnesses policy). Claude
+ * uses pty injection; Codex uses Nexus WebStream → native turn/steer. */
+export function supportsSteer(kind: string | null | undefined): boolean {
+  const resolved = harnessKind(kind);
+  return resolved === "claude" || resolved === "codex";
 }

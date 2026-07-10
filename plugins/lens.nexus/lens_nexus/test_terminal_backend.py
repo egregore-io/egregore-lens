@@ -173,9 +173,10 @@ def test_terminal_attach_codex_hosts_nexus_attach_cli(monkeypatch):
     assert result.attach_id in backend._terminals
 
 
-def test_steer_writes_into_claude_pty_and_rejects_unsupported(monkeypatch, tmp_path):
-    """Steer (Earl 2026-07-11): mid-turn injection rides the agent's pty for
-    claude; harnesses without the lane reject LOUDLY (message not sent)."""
+def test_steer_uses_claude_pty_codex_webstream_and_rejects_unsupported(
+    monkeypatch, tmp_path
+):
+    """Every exposed Steer capability reaches its harness-native lane."""
     from lens_nexus import backend as backend_module
     from lens_nexus.schemas import NexusMember, NexusSteerArgs
 
@@ -216,10 +217,87 @@ def test_steer_writes_into_claude_pty_and_rejects_unsupported(monkeypatch, tmp_p
 
     async def fake_member_codex(name):
         return NexusMember(
+            name="codey3", sessionId="s_c", agentId="a_c", agent="codex", role=None,
+            presence="online", currentWork=None,
+        )
+
+    class _FakeWebStream:
+        def __init__(self):
+            self.sent = []
+            self.result = None
+
+        def send_steer(self, text, *, client_message_id, agent_id=None):
+            self.sent.append((text, client_message_id, agent_id))
+            self.result = {
+                "t": "steer.ack",
+                "clientMessageId": client_message_id,
+                "accepted": True,
+                "delivery": "steered",
+                "turnId": "turn-1",
+            }
+
+        def steer_result(self, client_message_id):
+            if self.result and self.result["clientMessageId"] == client_message_id:
+                return self.result
+            return None
+
+    webstream = _FakeWebStream()
+
+    async def fake_session_reader(name):
+        assert name == "codey3"
+        return webstream
+
+    monkeypatch.setattr(backend, "_member_for_agent", fake_member_codex)
+    monkeypatch.setattr(backend, "_session_reader", fake_session_reader)
+    _run(backend.steer(NexusSteerArgs(name="codey3", message="change course"), _AppHandle()))
+    assert len(webstream.sent) == 1
+    assert webstream.sent[0][0] == "change course"
+    assert webstream.sent[0][2] == "a_c"
+
+    async def fake_member_unsupported(name):
+        return NexusMember(
+            name="hermes", sessionId="s_h", agent="hermes", role=None,
+            presence="online", currentWork=None,
+        )
+
+    monkeypatch.setattr(backend, "_member_for_agent", fake_member_unsupported)
+    with pytest.raises(PluginCommandError, match="steer is not supported"):
+        _run(backend.steer(NexusSteerArgs(name="hermes", message="x"), _AppHandle()))
+
+
+def test_codex_webstream_steer_error_stays_loud(monkeypatch):
+    from lens_nexus.schemas import NexusMember, NexusSteerArgs
+
+    backend = NexusBackend(_Host())
+
+    async def fake_member(name):
+        return NexusMember(
             name="codey3", sessionId="s_c", agent="codex", role=None,
             presence="online", currentWork=None,
         )
 
-    monkeypatch.setattr(backend, "_member_for_agent", fake_member_codex)
-    with pytest.raises(PluginCommandError, match="steer is not supported"):
+    class _RejectingWebStream:
+        client_message_id = None
+
+        def send_steer(self, text, *, client_message_id, agent_id=None):
+            self.client_message_id = client_message_id
+
+        def steer_result(self, client_message_id):
+            if client_message_id != self.client_message_id:
+                return None
+            return {
+                "t": "steer.err",
+                "clientMessageId": client_message_id,
+                "status": 409,
+                "error": "active turn changed",
+            }
+
+    reader = _RejectingWebStream()
+
+    async def fake_reader(name):
+        return reader
+
+    monkeypatch.setattr(backend, "_member_for_agent", fake_member)
+    monkeypatch.setattr(backend, "_session_reader", fake_reader)
+    with pytest.raises(PluginCommandError, match="active turn changed"):
         _run(backend.steer(NexusSteerArgs(name="codey3", message="x"), _AppHandle()))

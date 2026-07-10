@@ -79,6 +79,10 @@ class ObserveReader:
         # clientCommandId (command.done / command.err) for backend waiters.
         self._catalog: dict[str, Any] | None = None
         self._command_results: dict[str, dict[str, Any]] = {}
+        # Terminal steer replies keyed by clientMessageId. Codex steer rides
+        # this session socket, but remains a distinct operation from normal
+        # input so Queue and Steer never collapse in the Lens adapter.
+        self._steer_results: dict[str, dict[str, Any]] = {}
         # Rejected sends (input.err): the gateway correlates by clientMessageId; dropping
         # these made a denied/failed send silently vanish from the UI (nexus WS contract
         # audit, 2026-07-11). Bounded ring for the backend/UI to surface.
@@ -123,6 +127,29 @@ class ObserveReader:
             payload["agentId"] = agent_id
         self._input_queue.put(payload)
 
+    def send_steer(
+        self,
+        text: str,
+        *,
+        client_message_id: str,
+        agent_id: str | None = None,
+    ) -> None:
+        if self._stop.is_set():
+            raise RuntimeError(f"observe websocket for {self.name} is stopped")
+        if not self.live:
+            raise RuntimeError(f"observe websocket for {self.name} is not connected")
+        target: str | dict[str, str] = self.name
+        if agent_id:
+            target = {"name": self.name, "agentId": agent_id}
+        self._input_queue.put(
+            {
+                "t": "steer",
+                "target": target,
+                "text": text,
+                "clientMessageId": client_message_id,
+            }
+        )
+
     def send_commands_list(self) -> None:
         """Ask the gateway for this session's command catalog."""
         if self._stop.is_set():
@@ -157,6 +184,10 @@ class ObserveReader:
     def command_result(self, client_command_id: str) -> dict[str, Any] | None:
         with self._lock:
             return self._command_results.get(client_command_id)
+
+    def steer_result(self, client_message_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            return self._steer_results.get(client_message_id)
 
     def input_errors(self) -> list[dict[str, Any]]:
         """Recent gateway-rejected sends (input.err frames), oldest first."""
@@ -260,6 +291,22 @@ class ObserveReader:
                     logger.warning(
                         "nexus command frame without clientCommandId on %s: %s",
                         self.name, event,
+                    )
+                return
+            if frame_t in ("steer.ack", "steer.err"):
+                cid = event.get("clientMessageId")
+                if isinstance(cid, str) and cid:
+                    with self._lock:
+                        if len(self._steer_results) >= 128:
+                            oldest = next(iter(self._steer_results), None)
+                            if oldest is not None:
+                                self._steer_results.pop(oldest, None)
+                        self._steer_results[cid] = event
+                else:
+                    logger.warning(
+                        "nexus steer frame without clientMessageId on %s: %s",
+                        self.name,
+                        event,
                     )
                 return
             if frame_t == "input.err":

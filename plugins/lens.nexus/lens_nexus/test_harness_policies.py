@@ -36,3 +36,11 @@ def test_claude_steers_via_pty_others_do_not():
     assert harnesses.steers_via_pty("claude") is True
     for kind in ("codex", "hermes", "opencode", "human", None):
         assert harnesses.steers_via_pty(kind) is False
+
+
+def test_only_claude_and_codex_expose_steer():
+    assert harnesses.supports_steer("claude") is True
+    assert harnesses.supports_steer("codex") is True
+    assert harnesses.steers_via_webstream("codex") is True
+    for kind in ("hermes", "opencode", "human", None, "other"):
+        assert harnesses.supports_steer(kind) is False

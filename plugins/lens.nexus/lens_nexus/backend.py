@@ -93,6 +93,7 @@ logger = logging.getLogger(__name__)
 _TIMEOUT_S = 5.0
 _LAUNCH_TIMEOUT_S = 15.0
 _COMMAND_POLL_INTERVAL_S = 0.05
+_STEER_TIMEOUT_S = 15.0
 _LOCAL_OPERATOR_SESSION_ID = "local-operator"
 _HARNESS_LAUNCH_KIND = "harness.launch"
 _METADATA_SET_KIND = "metadata.set"
@@ -1280,13 +1281,55 @@ class NexusBackend:
     async def steer(
         self, body: NexusSteerArgs, app_handle: "AppHandle"
     ) -> NexusOkResult:
-        """Mid-turn steer (Earl 2026-07-11). The harness.prompt lane delivers
-        at TURN BOUNDARIES only (live-verified: the agent finished counting
-        to forty before a mid-turn send arrived). Steering writes the message
-        into the agent's pty — claude's TUI natively treats mid-turn input as
-        steering context. Per-harness policy: harnesses without a pty steer
-        lane reject loudly and the UI disables the control."""
+        """Mid-turn steer over the harness's explicit native lane.
+
+        Claude accepts pty input while running. Codex rides the session
+        WebStream's dedicated ``steer`` frame, which the Nexus daemon maps to
+        app-server ``turn/steer``. Normal ``input`` remains Queue.
+        """
         member = await self._member_for_agent(body.name)
+        if harness_policies.steers_via_webstream(member.agent):
+            try:
+                reader = await self._session_reader(body.name)
+                client_message_id = f"steer_{uuid.uuid4().hex}"
+                reader.send_steer(
+                    body.message,
+                    client_message_id=client_message_id,
+                    agent_id=member.agent_id,
+                )
+            except RuntimeError as err:
+                raise PluginCommandError(
+                    f"Nexus WebStream is not writable for {body.name}: {err}",
+                    kind="upstream",
+                ) from err
+            deadline = time.monotonic() + _STEER_TIMEOUT_S
+            while time.monotonic() < deadline:
+                result = reader.steer_result(client_message_id)
+                if result is None:
+                    await asyncio.sleep(_COMMAND_POLL_INTERVAL_S)
+                    continue
+                if result.get("t") == "steer.err":
+                    message = str(result.get("error") or "steer was rejected")
+                    status = result.get("status")
+                    kind = (
+                        "not_found"
+                        if status == 404
+                        else "unsupported"
+                        if status in (405, 422)
+                        else "upstream"
+                    )
+                    raise PluginCommandError(message, kind=kind)
+                if result.get("accepted") is not True:
+                    raise PluginCommandError(
+                        f"Nexus returned an invalid steer acknowledgement for {body.name}",
+                        kind="upstream",
+                    )
+                return NexusOkResult()
+            raise PluginCommandError(
+                f"Nexus timed out steering {body.name}; the message was NOT queued.",
+                kind="upstream",
+            )
+
         if not harness_policies.steers_via_pty(member.agent):
             raise PluginCommandError(
                 f"steer is not supported for {member.agent or 'this'} agents"

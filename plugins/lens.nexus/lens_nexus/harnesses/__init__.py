@@ -6,9 +6,9 @@ Policy surface (grows as divergences appear):
 - ``terminal_attach_command(kind, name)`` — a subprocess command Lens hosts
   in a local pty INSTEAD of the daemon terminal endpoint, or None for the
   default daemon-pty lane.
-- ``steers_via_pty(kind)`` — True when mid-turn STEER works by writing the
-  message into the agent's pty (claude: the TUI treats mid-turn input as
-  steering context). False = steer unsupported; the UI disables the control.
+- ``supports_steer(kind)`` — True when a harness has an explicit mid-turn
+  lane. Claude writes to its pty; Codex uses the Nexus WebStream/native
+  ``turn/steer`` path. Unsupported harnesses never get the affordance.
 """
 
 from __future__ import annotations
@@ -38,3 +38,14 @@ def steers_via_pty(kind: str | None) -> bool:
     """True when this harness accepts mid-turn steering over its pty."""
     module = _MODULES.get(kind or "")
     return bool(getattr(module, "STEER_VIA_PTY", False)) if module else False
+
+
+def steers_via_webstream(kind: str | None) -> bool:
+    """True when this harness steers through the session WebStream."""
+    module = _MODULES.get(kind or "")
+    return bool(getattr(module, "STEER_VIA_WEBSTREAM", False)) if module else False
+
+
+def supports_steer(kind: str | None) -> bool:
+    """True only for harnesses with a real, explicit mid-turn lane."""
+    return steers_via_pty(kind) or steers_via_webstream(kind)

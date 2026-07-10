@@ -33,6 +33,7 @@ function port(overrides: Partial<ChatPort> = {}): ChatPort {
     rewindTo: async () => {},
     selectSession: async () => {},
     sendMessage: async () => {},
+    steerMessage: async () => {},
     sendQueuedMessages: async () => {},
     setApiMode: async () => {},
     setChatProjectionMode: () => {},
@@ -99,5 +100,24 @@ describe("chatPortToContract", () => {
       available: true,
       kinds: ["image"],
     });
+  });
+
+  it("projects the native steer capability into the shared composer", async () => {
+    const steered: unknown[] = [];
+    const contract = chatPortToContract(
+      port({
+        steerMessage: async (input) => {
+          steered.push(input);
+        },
+      }),
+      {
+        chatId: "surface-1",
+        scope: "primary",
+        surfaceId: "surface-1",
+      },
+    );
+
+    await contract.core.composer.steer?.({ text: "change direction" });
+    expect(steered).toEqual([{ text: "change direction" }]);
   });
 });

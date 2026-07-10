@@ -1,9 +1,12 @@
-import { useMemo } from "react";
+import { useEffect, useMemo, type ReactNode } from "react";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { LensRuntimeProvider, createTestRuntime } from "@/runtime";
 import type { LensRuntimeContract } from "@/runtime";
 import type { LensProjectionWindow } from "@/lib/types";
-import { SessionStoreProvider } from "@/stores/session/sessions";
+import {
+  SessionStoreProvider,
+  useSessionStore,
+} from "@/stores/session/sessions";
 import { WindowStoreProvider } from "@/stores/workbench/windows";
 import { WorkbenchEngineProvider } from "@/stores/workbench/engine";
 import { WorkbenchShell } from "@/ui/workbench/chrome";
@@ -86,7 +89,19 @@ const simApplyResult = {
   profile_bundle: simActiveProfile.bundle,
 };
 
-function createChatSimRuntime(fixture: LensProjectionWindow): LensRuntimeContract {
+function createChatSimRuntime(
+  fixture: LensProjectionWindow,
+  options: { running?: boolean } = {},
+): LensRuntimeContract {
+  const running = options.running ?? false;
+  const sessionMeta = {
+    ...simSessionMeta,
+    is_running: running,
+  };
+  const applyResult = {
+    ...simApplyResult,
+    running,
+  };
   const runtime = createTestRuntime({
     capabilities: {
       supportsBackendBridge: true,
@@ -119,7 +134,7 @@ function createChatSimRuntime(fixture: LensProjectionWindow): LensRuntimeContrac
         return simActiveProfile;
       },
       async apply() {
-        return simApplyResult;
+        return applyResult;
       },
       async list() {
         return {
@@ -140,18 +155,32 @@ function createChatSimRuntime(fixture: LensProjectionWindow): LensRuntimeContrac
     sessions: ({
       async list() {
         return {
-          sessions: [simSessionMeta],
+          sessions: [sessionMeta],
           current_session_id: SIM_SESSION_ID,
         };
       },
       async load() {
-        return simApplyResult;
+        return applyResult;
       },
       async listEvents() {
         return { events: [] };
       },
       async listToolTimelineEvents() {
         return { events: [] };
+      },
+      async listRewindSnapshots() {
+        return { snapshots: [] };
+      },
+      async resolveRewindTargetForMessage(messageId: string) {
+        return {
+          target: null,
+          mode: "before" as const,
+          message_id: messageId,
+          message_is_latest_in_first_snapshot: false,
+          message_turn_ids: [],
+          snapshot_count: 0,
+          reason: "chat simulator has no rewind snapshots",
+        };
       },
       async getPactStream() {
         return fixture;
@@ -182,27 +211,46 @@ function createChatSimRuntime(fixture: LensProjectionWindow): LensRuntimeContrac
 const CHAT_SIM_TILING_KEY = "egregore-lens.surface-tiling-layout.v1";
 const CHAT_SIM_WINDOWS_KEY = "egregore-lens.workbench-windows.v1";
 
+function ChatSimSessionBootstrap({ children }: { children: ReactNode }) {
+  const session = useSessionStore();
+
+  useEffect(() => {
+    if (session.sessionId === SIM_SESSION_ID) return;
+    void session.actions.selectSession(SIM_SESSION_ID);
+  }, [session.actions.selectSession, session.sessionId]);
+
+  return children;
+}
+
 export function ChatSimHarness() {
   if (typeof window !== "undefined") {
     window.localStorage.removeItem(CHAT_SIM_TILING_KEY);
     window.localStorage.removeItem(CHAT_SIM_WINDOWS_KEY);
   }
+  const followUpRepro =
+    typeof window !== "undefined" &&
+    new URLSearchParams(window.location.search).get("chat-sim") === "followup";
   const runtime = useMemo(
-    () => createChatSimRuntime(SIMPLE_PACT_CONVERSATION),
-    [],
+    () =>
+      createChatSimRuntime(SIMPLE_PACT_CONVERSATION, {
+        running: followUpRepro,
+      }),
+    [followUpRepro],
   );
   return (
     <LensRuntimeProvider runtime={runtime}>
       <WorkbenchEngineProvider>
         <WindowStoreProvider>
           <SessionStoreProvider>
-            <TooltipProvider>
-              <div data-chat-sim-root="true" className="u-min-h-0 u-flex-1">
-                <WorkbenchShell />
-              </div>
-              <ControlRequestsHost />
-              <ToastHost />
-            </TooltipProvider>
+            <ChatSimSessionBootstrap>
+              <TooltipProvider>
+                <div data-chat-sim-root="true" className="u-min-h-0 u-flex-1">
+                  <WorkbenchShell />
+                </div>
+                <ControlRequestsHost />
+                <ToastHost />
+              </TooltipProvider>
+            </ChatSimSessionBootstrap>
           </SessionStoreProvider>
         </WindowStoreProvider>
       </WorkbenchEngineProvider>

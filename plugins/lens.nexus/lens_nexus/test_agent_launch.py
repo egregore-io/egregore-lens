@@ -158,15 +158,27 @@ def test_agent_launch_accepts_every_daemon_harness(monkeypatch):
     ]
 
 
-def test_agent_launch_passes_headless_and_project_override(monkeypatch):
+def test_agent_launch_headless_rides_spawn_and_project_rides_metadata(monkeypatch):
+    """Nexus has NO first-class projects (Earl 2026-07-10): the spawn always
+    carries the CONFIGURED namespace; the user's Project input becomes an
+    agent `metadata.set` intent ({"lens":{"project":...}}) after launch."""
     backend = NexusBackend(_Host({"project": "lens"}))
-    calls = []
+    spawns = []
+    metadata_commands = []
 
     async def fake_launch(spawn_request):
-        calls.append(spawn_request)
+        spawns.append(spawn_request)
         return {"sessionId": "s_x"}
 
+    class _FakeIntentClient:
+        async def command(self, kind, request):
+            metadata_commands.append((kind, request))
+            return {}
+
     monkeypatch.setattr(backend, "_launch_via_cli_parity_ingress", fake_launch)
+    monkeypatch.setattr(
+        backend, "_command_intent_client", lambda project: _FakeIntentClient()
+    )
 
     _run(
         backend.agent_launch(
@@ -176,14 +188,25 @@ def test_agent_launch_passes_headless_and_project_override(monkeypatch):
             object(),
         )
     )
-    assert calls[0]["headless"] is True
-    assert calls[0]["project"] == "wires"
+    assert spawns[0]["headless"] is True
+    assert spawns[0]["project"] == "lens"  # ALWAYS the configured namespace
+    assert metadata_commands == [
+        (
+            "metadata.set",
+            {
+                "entity": "agent",
+                "id": "hana2",
+                "metadata": {"lens": {"project": "wires"}},
+            },
+        )
+    ]
 
     _run(
         backend.agent_launch(NexusAgentLaunchArgs(kind="claude"), object())
     )
-    assert calls[1]["headless"] is False
-    assert calls[1]["project"] == "lens"  # storage default when not overridden
+    assert spawns[1]["headless"] is False
+    assert spawns[1]["project"] == "lens"
+    assert len(metadata_commands) == 1  # no project → no metadata tag
 
 
 def test_agent_launch_uses_implicit_identity_without_name(monkeypatch):

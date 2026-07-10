@@ -207,7 +207,9 @@ class NexusAgentLaunchArgs(_Camel):
     role: str | None = None
     initial_prompt: str | None = Field(default=None, alias="initialPrompt")
     cwd: str | None = None
-    #: Overrides the plugin's configured project (wire: Project field).
+    #: LENS project tag — nexus has no first-class projects (Earl 2026-07-10);
+    #: this rides agent metadata ({"lens":{"project":...}}), never the
+    #: daemon's project namespace.
     project: str | None = None
     #: Headless = ACP + MCP, no TUI (wire: Mode toggle; default headed PTY).
     headless: bool = False

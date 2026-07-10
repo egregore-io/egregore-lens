@@ -89,6 +89,7 @@ _LAUNCH_TIMEOUT_S = 15.0
 _COMMAND_POLL_INTERVAL_S = 0.05
 _LOCAL_OPERATOR_SESSION_ID = "local-operator"
 _HARNESS_LAUNCH_KIND = "harness.launch"
+_METADATA_SET_KIND = "metadata.set"
 _COMMAND_SEQUENCE = 0
 
 
@@ -879,7 +880,10 @@ class NexusBackend:
     async def agent_launch(
         self, body: NexusAgentLaunchArgs, app_handle: "AppHandle"
     ) -> NexusAgentLaunchResult:
-        project = body.project or self._configured_project()
+        # Nexus has NO first-class projects (Earl 2026-07-10): the daemon's
+        # `project` is its namespace, always the configured one. The USER'S
+        # Project input rides agent METADATA instead (metadata.set below).
+        project = self._configured_project()
         spawn_request: dict[str, object | None] = {
             "kind": body.kind,
             "name": body.name,
@@ -909,6 +913,25 @@ class NexusBackend:
         # addressable handle — the gateway prompt route and daemon AgentRef
         # both resolve a_* — never the bare session id.
         name = payload.get("name") or body.name or f"a_{session_id}"
+        if body.project:
+            # Lens project → agent metadata (daemon `metadata.set` arm:
+            # opaque JSON, authenticated but ungated). Best-effort: a failed
+            # tag must not orphan a successful launch — but it fails LOUD in
+            # the log, never silently.
+            try:
+                client = self._command_intent_client(project)
+                await client.command(
+                    _METADATA_SET_KIND,
+                    {
+                        "entity": "agent",
+                        "id": name,
+                        "metadata": {"lens": {"project": body.project}},
+                    },
+                )
+            except Exception:  # noqa: BLE001
+                logger.exception(
+                    "lens project metadata tag failed for %s (launch OK)", name
+                )
         return NexusAgentLaunchResult(name=name, sessionId=session_id)
 
     async def runtimes(

@@ -395,7 +395,7 @@ function briefArtifact(
   };
 }
 
-function buildDrilldown(
+export function buildDrilldown(
   artifacts: EgregoreBriefArtifacts | null,
 ): SessionBriefContract["drilldown"] {
   if (!artifacts || artifacts.groups.length === 0) {

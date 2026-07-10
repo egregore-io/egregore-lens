@@ -12,6 +12,9 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   SessionBrief,
+  buildDrilldown,
+  useSessionArtifacts,
+  type EgregoreBriefArtifacts,
   type SessionBriefContract,
 } from "@/ui/features/sessionBrief";
 import type { NexusUi } from "./runtime";
@@ -120,6 +123,14 @@ export function AgentBrief({
     [member, name, readRuntimes, runtimes, ui],
   );
 
+  // The PACT recorder (plugin backend) keys each observed feed by the
+  // observe target — the agent name — so the recorded session lives at
+  // <sessions_root>/<name>. Roster activity is the refetch signal (there is
+  // no kernel turn-refresh event for nexus turns).
+  const artifacts = useSessionArtifacts(name, {
+    refresh: `${member?.currentWork ?? ""}·${member?.presence ?? ""}`,
+  });
+
   const contract = useMemo(
     () =>
       buildAgentBriefContract({
@@ -132,6 +143,7 @@ export function AgentBrief({
         model,
         setModel,
         threads: snapshot.threads,
+        artifacts,
         refreshAfterLifecycle,
         onAttach: () =>
           ui.ctx.terminal?.open(
@@ -148,6 +160,7 @@ export function AgentBrief({
           ),
       }),
     [
+      artifacts,
       avatar,
       member,
       model,
@@ -180,6 +193,7 @@ function buildAgentBriefContract({
   model,
   setModel,
   threads,
+  artifacts,
   refreshAfterLifecycle,
   onAttach,
 }: {
@@ -192,6 +206,7 @@ function buildAgentBriefContract({
   model: string;
   setModel: (model: string) => void;
   threads: readonly NexusThread[];
+  artifacts: EgregoreBriefArtifacts | null;
   refreshAfterLifecycle: (verb: LifecycleVerb) => Promise<void>;
   onAttach?: () => void;
 }): SessionBriefContract {
@@ -265,6 +280,10 @@ function buildAgentBriefContract({
       },
     },
     drilldown: {
+      // Artifact feed = the plugin backend's PACT recording of this agent's
+      // observed stream, projected through the SAME kernel command the
+      // egregore brief uses (listSessionArtifacts).
+      ...buildDrilldown(artifacts),
       harnessLink: {
         label: `${descriptor?.name ?? harness} harness · status`,
         open: () =>
@@ -280,9 +299,6 @@ function buildAgentBriefContract({
         online && member?.currentWork
           ? { label: member.currentWork }
           : undefined,
-      latest: [],
-      history: { initial: [], total: 0 },
-      search: async () => [],
     },
     tasks: {
       subagents: [],

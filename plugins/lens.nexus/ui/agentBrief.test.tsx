@@ -5,6 +5,8 @@ import { NexusUi } from "./runtime";
 import { AgentBrief } from "./agentBrief";
 import type { PluginContext } from "./plugin-api";
 import type { NexusRuntime } from "./model";
+import { installLensRuntime } from "@/runtime";
+import type { LensRuntimeContract } from "@/runtime";
 
 afterEach(() => {
   cleanup();
@@ -116,6 +118,50 @@ describe("AgentBrief", () => {
     expect(
       screen.queryByRole("button", { name: "Open terminal" }),
     ).toBeNull();
+  });
+
+  it("drilldown shows the agent's recorded PACT artifacts via the kernel command", async () => {
+    const listSessionArtifacts = vi.fn(async (sessionId: string) => {
+      expect(sessionId).toBe("hugo"); // recorder keys by observe target = agent name
+      return {
+        session_id: sessionId,
+        total: 1,
+        groups: [
+          {
+            id: "turn-3",
+            label: "TURN 3",
+            turn: 3,
+            artifacts: [
+              {
+                id: "a1",
+                name: "proof.md",
+                path: "/tmp/proof.md",
+                kind: "md",
+                turn: 3,
+              },
+            ],
+          },
+        ],
+      };
+    });
+    installLensRuntime({
+      scaffolds: { listSessionArtifacts },
+    } as unknown as LensRuntimeContract);
+    try {
+      const { ui } = await fakeUi();
+      render(<AgentBrief ui={ui} name="hugo" />);
+      expect(await screen.findByText("proof.md")).toBeTruthy();
+      expect(listSessionArtifacts).toHaveBeenCalled();
+    } finally {
+      installLensRuntime(null as unknown as LensRuntimeContract);
+    }
+  });
+
+  it("drilldown stays honestly empty without a runtime", async () => {
+    const { ui } = await fakeUi();
+    render(<AgentBrief ui={ui} name="hugo" />);
+    expect(await screen.findByTestId("nexus-agent-brief")).toBeTruthy();
+    expect(screen.queryByText("proof.md")).toBeNull();
   });
 });
 

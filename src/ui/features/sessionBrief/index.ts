@@ -7,9 +7,12 @@ export type {
   SessionBriefTarget,
 } from "./provider";
 export {
+  buildDrilldown,
   buildEgregoreBriefContract,
   useEgregoreSessionDetails,
 } from "./egregoreBrief";
+export type { EgregoreBriefArtifacts } from "./egregoreBrief";
+export { useSessionArtifacts } from "./useSessionArtifacts";
 export type {
   AsyncSource,
   SessionBriefAction,

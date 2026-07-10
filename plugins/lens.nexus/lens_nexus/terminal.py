@@ -190,6 +190,12 @@ class TerminalAttach:
                             "chunk": base64.b64encode(payload).decode("ascii"),
                         }
                     )
+                elif kind == FRAME_RESIZE:
+                    # Daemon -> client on attach: the pty's authoritative size. The
+                    # renderer sizes its grid to THIS (never the pane fit) so cursor
+                    # addressing from the harness TUI lands on the right cells.
+                    cols, rows = decode_resize(payload)
+                    self._next({"kind": "resize", "cols": cols, "rows": rows})
                 elif kind == FRAME_ERROR:
                     self._next(
                         {
@@ -197,7 +203,7 @@ class TerminalAttach:
                             "message": payload.decode("utf-8", "replace"),
                         }
                     )
-                # other kinds are client->daemon only; ignore inbound.
+                # remaining kinds are client->daemon only; ignore inbound.
         except asyncio.CancelledError:
             raise
         except Exception as err:  # noqa: BLE001 — surface loudly, never silent

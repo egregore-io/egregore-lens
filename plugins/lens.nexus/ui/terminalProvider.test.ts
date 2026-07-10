@@ -56,6 +56,40 @@ describe("createNexusTerminalProvider", () => {
     expect(invoke).toHaveBeenCalledWith("terminal_detach", { attachId: "a1" });
   });
 
+  it("surfaces the daemon-declared pty size via onSize, buffered for late subscribers", async () => {
+    const invoke = vi.fn(async (verb: string) =>
+      verb === "terminal_attach" ? { attachId: "a1" } : {},
+    );
+    let handler: ((e: unknown) => void) | null = null;
+    const events = {
+      on: vi.fn((_s: "terminal", h: (e: unknown) => void) => {
+        handler = h;
+        return vi.fn();
+      }),
+    };
+    const provider = createNexusTerminalProvider({
+      backend: { invoke },
+      events,
+    } as NexusTerminalDeps);
+    const conn = await provider.connect({
+      providerId: "lens.plugins.nexus.terminal",
+      endpointId: "agent:hugo",
+    });
+
+    const sizes: Array<{ cols: number; rows: number }> = [];
+    conn.onSize?.((s) => sizes.push(s));
+    handler!({ attachId: "a1", seq: 1, kind: "resize", cols: 123, rows: 41 });
+    expect(sizes).toEqual([{ cols: 123, rows: 41 }]);
+    // wrong attach id is ignored
+    handler!({ attachId: "other", seq: 2, kind: "resize", cols: 9, rows: 9 });
+    expect(sizes).toHaveLength(1);
+
+    // a listener subscribing AFTER the frame still gets the declared size
+    const late: Array<{ cols: number; rows: number }> = [];
+    conn.onSize?.((s) => late.push(s));
+    expect(late).toEqual([{ cols: 123, rows: 41 }]);
+  });
+
   it("rejects a non-agent endpoint loudly", async () => {
     const provider = createNexusTerminalProvider({
       backend: { invoke: vi.fn() },

@@ -54,6 +54,7 @@ class TerminalConnectionSession {
   private rows = DEFAULT_ROWS;
   private sizeSettled = false;
   private ptyResized = false;
+  private unsubscribeSize: (() => void) | null = null;
   private readonly replay: OutputChunk[] = [];
   private replayChars = 0;
   private readonly views = new Set<TerminalView>();
@@ -112,6 +113,10 @@ class TerminalConnectionSession {
   /**
    * The first mounted view fixes the shared grid size by fitting its container once, and
    * (only if authorized) resizes the pty to match a single time. Later views reuse it.
+   *
+   * When the endpoint does NOT grant `resizePty`, the fit is only a provisional grid — the
+   * endpoint's declared size (adoptPtySize) is the truth and overrides it. Rendering a
+   * viewer-side fit against a differently-sized pty is exactly what garbles TUIs.
    */
   settleSizeFrom(engine: TerminalEngineAdapter, container: HTMLElement): void {
     if (this.sizeSettled) return;
@@ -124,6 +129,20 @@ class TerminalConnectionSession {
     this.rows = fit.rows;
     this.sizeSettled = true;
     this.resizePtyOnce();
+  }
+
+  /**
+   * Adopt the endpoint-declared pty size as the shared grid size (nexus daemon terminals
+   * declare it on attach, before the screen snapshot). Authoritative over any pane fit —
+   * unless we already commanded the pty to OUR size (resizePty endpoints), in which case
+   * the declared attach-time size is stale by construction.
+   */
+  private adoptPtySize(cols: number, rows: number): void {
+    if (cols <= 0 || rows <= 0 || this.ptyResized) return;
+    this.cols = cols;
+    this.rows = rows;
+    this.sizeSettled = true;
+    for (const view of this.views) view.resizeEngine(cols, rows);
   }
 
   /**
@@ -165,6 +184,10 @@ class TerminalConnectionSession {
         return;
       }
       this.connection = connection;
+      // Subscribe size BEFORE output: the daemon declares the pty size ahead of the screen
+      // snapshot, and the snapshot must paint onto a grid of that size.
+      this.unsubscribeSize =
+        connection.onSize?.((size) => this.adoptPtySize(size.cols, size.rows)) ?? null;
       this.unsubscribeOutput = connection.onOutput((data) => this.broadcast(data));
       this.resizePtyOnce();
     } catch (error) {
@@ -216,6 +239,8 @@ class TerminalConnectionSession {
     this.cancelDisposeTimer();
     this.unsubscribeOutput?.();
     this.unsubscribeOutput = null;
+    this.unsubscribeSize?.();
+    this.unsubscribeSize = null;
     for (const view of this.views) view.dispose();
     this.views.clear();
     void this.connection?.close();
@@ -278,6 +303,11 @@ class TerminalView {
 
   write(data: OutputChunk): void {
     this.engine?.write(data);
+  }
+
+  /** Re-size this view's grid to the (endpoint-declared) pty size. Viewport semantics stay. */
+  resizeEngine(cols: number, rows: number): void {
+    this.engine?.resize(cols, rows);
   }
 
   dispose(): void {

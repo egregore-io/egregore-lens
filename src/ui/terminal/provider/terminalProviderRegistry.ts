@@ -8,6 +8,13 @@ import type { TerminalEndpointRef } from "@/ui/workbench/protocol/terminalBindin
  */
 export type TerminalConnection = {
   onOutput(listener: (data: string | Uint8Array) => void): () => void;
+  /**
+   * The endpoint's AUTHORITATIVE pty size, declared by the owning side (the nexus daemon
+   * sends it on attach, before the screen snapshot). Optional — legacy providers never fire
+   * it. When it fires, the render grid must adopt this size: a pane's fit is only a valid
+   * grid size when the endpoint grants `resizePty` so the pty can be resized to match.
+   */
+  onSize?(listener: (size: { cols: number; rows: number }) => void): () => void;
   write(data: string): void | Promise<void>;
   resize(cols: number, rows: number): void | Promise<void>;
   close(): void | Promise<void>;

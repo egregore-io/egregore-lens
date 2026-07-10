@@ -23,9 +23,11 @@ export type NexusTerminalDeps = {
 type TerminalOutputEvent = {
   attachId: string;
   seq: number;
-  kind: "output" | "exit" | "error";
+  kind: "output" | "resize" | "exit" | "error";
   chunk?: string;
   message?: string;
+  cols?: number;
+  rows?: number;
 };
 
 const ATTACH_RETRY_DELAYS_MS = [250, 500, 1000, 1500, 2000, 2500, 2250];
@@ -40,12 +42,23 @@ export function createNexusTerminalProvider(
       const { attachId } = await attachWithManifestRetry(deps, name);
 
       const outputListeners = new Set<(data: Uint8Array) => void>();
+      const sizeListeners = new Set<(size: { cols: number; rows: number }) => void>();
+      // The daemon declares the pty's authoritative size on attach (before the screen
+      // snapshot). Buffer the latest so a listener subscribing after the frame still sees it.
+      let declaredSize: { cols: number; rows: number } | null = null;
       const off = deps.events.on("terminal", (raw) => {
         const event = raw as TerminalOutputEvent;
         if (event.attachId !== attachId) return;
         if (event.kind === "output" && typeof event.chunk === "string") {
           const bytes = base64ToBytes(event.chunk);
           for (const listener of outputListeners) listener(bytes);
+        } else if (
+          event.kind === "resize" &&
+          typeof event.cols === "number" &&
+          typeof event.rows === "number"
+        ) {
+          declaredSize = { cols: event.cols, rows: event.rows };
+          for (const listener of sizeListeners) listener(declaredSize);
         }
       });
 
@@ -55,6 +68,11 @@ export function createNexusTerminalProvider(
           const wrapped = (data: Uint8Array) => listener(data);
           outputListeners.add(wrapped);
           return () => outputListeners.delete(wrapped);
+        },
+        onSize(listener) {
+          sizeListeners.add(listener);
+          if (declaredSize) listener(declaredSize);
+          return () => sizeListeners.delete(listener);
         },
         write(data: string) {
           if (closed) return;

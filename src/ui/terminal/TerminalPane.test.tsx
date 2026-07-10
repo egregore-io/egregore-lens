@@ -292,6 +292,37 @@ describe("TerminalPane", () => {
     });
   });
 
+  it("adopts the endpoint-declared pty size as the grid for pure-viewer endpoints", async () => {
+    // The nexus daemon declares the pty's authoritative size on attach (before the screen
+    // snapshot). A viewer (resizePty absent/false) must render at THAT grid, not its pane
+    // fit — a fit-sized grid against a differently-sized pty is the mid-life-attach garble.
+    registerTerminalProvider("lens.plugins.nexus.terminal", {
+      async connect() {
+        return {
+          onOutput(listener: (data: string | Uint8Array) => void) {
+            listener("SNAPSHOT\r\n");
+            return () => undefined;
+          },
+          onSize(listener: (size: { cols: number; rows: number }) => void) {
+            listener({ cols: 123, rows: 41 });
+            return () => undefined;
+          },
+          write: vi.fn(),
+          resize: vi.fn(),
+          close: vi.fn(),
+        };
+      },
+    });
+
+    render(<TerminalPane pane={pane} />);
+
+    await waitFor(() => {
+      const engine = terminalMockState.engines.at(0);
+      expect(engine).toBeDefined();
+      expect(engine!.resize.mock.calls.at(-1)).toEqual([123, 41]);
+    });
+  });
+
   it("gives each pane its own engine over one shared connection (de-share)", async () => {
     const connect = vi.fn(async () => ({
       onOutput(listener: (data: string | Uint8Array) => void) {

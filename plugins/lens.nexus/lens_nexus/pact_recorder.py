@@ -13,7 +13,8 @@ with `afterId`) plus a bounded seen-row tail so at-least-once redelivery
 around a restart cannot double-commit. Multiple Lens instances share one
 data root, so each session dir takes an ADVISORY WRITER LOCK (flock) — the
 first recorder wins; losers buffer finalized rows while observing and retry
-ownership on later rows and flushes (C24 L-A discipline).
+ownership on later rows, flushes, and one-second idle ticks (C24 L-A
+discipline).
 
 PROCESS ISOLATION (2026-07-10, non-negotiable): all commit work runs in a
 CHILD PROCESS. pactree's `seal_staged` is O(tree) per commit and holds the
@@ -44,6 +45,7 @@ logger = logging.getLogger(__name__)
 
 _SEEN_TAIL = 500
 _HANDOFF_BACKLOG = _SEEN_TAIL
+_IDLE_RETRY_S = 1.0
 _SIDECAR_NAME = "nexus_recorder.json"
 
 
@@ -74,8 +76,8 @@ class _SessionState:
         self.dropped_backlog_rows = 0
         # Advisory single-writer lock: two Lens instances observing the same
         # agent must not interleave saves on one .pact. First recorder wins;
-        # a loser buffers finalized rows and retries ownership on every row
-        # and flush.
+        # a loser buffers finalized rows and retries ownership on every row,
+        # flush, and worker idle tick.
         session_dir.mkdir(parents=True, exist_ok=True)
         self._lock_handle = open(session_dir / ".writer.lock", "a+")
         self.writer = False
@@ -242,6 +244,8 @@ def _worker_main(sessions_root: str, rows: Any, events: Any, parent_pid: int) ->
 
     def commit_batch(
         batch: list[tuple[str, dict[str, Any], str | None]],
+        *,
+        retry_all: bool = False,
     ) -> tuple[list[str], list[str]]:
         committed_sessions: list[str] = []
         flush_tokens: list[str] = []
@@ -262,7 +266,7 @@ def _worker_main(sessions_root: str, rows: Any, events: Any, parent_pid: int) ->
                         "pact record failed for session %s: %r", session, row
                     )
 
-            if flush_tokens:
+            if flush_tokens or retry_all:
                 for session, state in states.items():
                     try:
                         if state.drain_backlog(engine):
@@ -288,7 +292,16 @@ def _worker_main(sessions_root: str, rows: Any, events: Any, parent_pid: int) ->
 
     try:
         while True:
-            item = rows.get()
+            try:
+                # Timeout drives handoff when the backlog's final row has no
+                # later ObserveReader input. The parent-sentinel watchdog is
+                # still required: Queue.get can hang after a partial frame.
+                item = rows.get(timeout=_IDLE_RETRY_S)
+            except queue.Empty:
+                committed_sessions, _ = commit_batch([], retry_all=True)
+                for session in committed_sessions:
+                    events.put(("commit", session))
+                continue
             if item is None:
                 break
             batch = [item]

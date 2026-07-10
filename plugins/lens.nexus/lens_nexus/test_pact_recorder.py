@@ -415,6 +415,47 @@ def test_existing_loser_takes_over_and_dedupes_buffered_rows(tmp_path: Path) -> 
         second.stop()
 
 
+def test_existing_loser_retries_takeover_while_input_is_idle(
+    tmp_path: Path,
+) -> None:
+    first = PactRecorder(sessions_root=tmp_path)
+    second = PactRecorder(sessions_root=tmp_path)
+    committed: list[str] = []
+    second.set_on_commit(committed.append)
+    try:
+        first.record("s_a", _text_row("m1", "winner row"), cursor="1")
+        first.flush()
+
+        second.record("s_a", _text_row("m2", "buffered final row"), cursor="2")
+        # The flush ack proves the second worker processed m2 into its handoff
+        # backlog while the first worker still owned the lock.
+        second.flush()
+        assert "buffered final row" not in str(
+            _projection(tmp_path, "s_a").get("chat_rows")
+        )
+
+        first.stop()
+
+        # Observe durable state only: no later record() or flush() may be
+        # required to trigger ownership retry for the final buffered row.
+        deadline = time.monotonic() + 4.0
+        texts = ""
+        while time.monotonic() < deadline:
+            texts = str(_projection(tmp_path, "s_a").get("chat_rows"))
+            if "buffered final row" in texts and committed:
+                break
+            time.sleep(0.05)
+
+        assert "winner row" in texts
+        assert "buffered final row" in texts
+        assert second.cursor("s_a") == "2"
+        assert committed == ["s_a"]
+    finally:
+        if first._worker.is_alive():
+            first.stop()
+        second.stop()
+
+
 def test_worker_exits_and_lock_recovers_after_abrupt_parent_death(
     tmp_path: Path,
 ) -> None:

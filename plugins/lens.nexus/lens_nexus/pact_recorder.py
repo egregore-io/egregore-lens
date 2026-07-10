@@ -1,21 +1,26 @@
 """Durable PACT copy of nexus agent sessions — our own record, in our substrate.
 
-One `.pact` per observed session at `<sessions_root>/<session>/pact/session.pact`,
-written through the same pactree engine egregore uses, in the exact node
-vocabulary the Lens projection reads back (`tool_calls_from_pact`,
-`lens_ui_projection_from_artifacts`). Commits happen ONCE per finalized
-message/tool call — never per streaming delta (Earl, 2026-07-11).
+One `.pact` per observed session at `<sessions_root>/<session>/pact/session.pact`
+(the sessions root is the plugin's DECLARED folder space, contract C23; the
+engine is LENS'S OWN pactree, handed over via the manifest `uses: ["pact"]`
+provision so writer and platform reader never drift versions). Commits happen
+ONCE per finalized message/tool call — never per streaming delta (Earl,
+2026-07-11). Tool calls carry `aux={"when_ms": …}` so the plugin-local
+artifact reader can order without kernel projections.
 
 Nexus agents never manipulate their context (no rewind/branch/selectors), so
 every session is a strictly linear append: `add_message` → `seal_staged` →
 `save`. A sidecar (`nexus_recorder.json`) carries the replay cursor (the
 gateway `streamEventId` consumed at settle time → ObserveReader reconnects
 with `afterId`) plus a bounded seen-row tail so at-least-once redelivery
-around a restart cannot double-commit.
+around a restart cannot double-commit. Multiple Lens instances share one
+data root, so each session dir takes an ADVISORY WRITER LOCK (flock) — the
+first recorder wins; losers observe without writing (C24 L-A discipline).
 """
 
 from __future__ import annotations
 
+import fcntl
 import json
 import logging
 import queue
@@ -29,10 +34,15 @@ _SEEN_TAIL = 500
 _SIDECAR_NAME = "nexus_recorder.json"
 
 
-def _load_components():
-    from pactree.components import TextContent, ToolCall, ToolResult
+def _default_engine():
+    """Standalone fallback: a recorder may run without a host provision (the
+    C23/uses contract prefers `host.pact`, but the recorder itself works with
+    any pactree)."""
+    import pactree
+    import pactree.components
+    import pactree.context.base
 
-    return TextContent, ToolCall, ToolResult
+    return pactree
 
 
 class _SessionState:
@@ -43,6 +53,21 @@ class _SessionState:
         self.cursor: str | None = None
         self.seen: list[str] = []
         self.dirty = False
+        # Advisory single-writer lock: two Lens instances observing the same
+        # agent must not interleave saves on one .pact. First recorder wins;
+        # this state turns read-only (loud, once) when the lock is held
+        # elsewhere.
+        session_dir.mkdir(parents=True, exist_ok=True)
+        self._lock_handle = open(session_dir / ".writer.lock", "a+")
+        try:
+            fcntl.flock(self._lock_handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.writer = True
+        except OSError:
+            self.writer = False
+            logger.warning(
+                "another recorder holds %s — observing without writing",
+                session_dir,
+            )
         if self.sidecar_path.is_file():
             try:
                 sidecar = json.loads(self.sidecar_path.read_text())
@@ -54,16 +79,21 @@ class _SessionState:
             except (json.JSONDecodeError, OSError):
                 logger.exception("unreadable recorder sidecar: %s", self.sidecar_path)
 
-    def ensure_tree(self) -> Any:
+    def ensure_tree(self, engine: Any) -> Any:
         if self.tree is None:
-            from pactree.context.base import ContextTree
-
+            ContextTree = engine.context.base.ContextTree
             if self.pact_path.is_file():
                 self.tree = ContextTree.from_file(self.pact_path)
             else:
                 self.pact_path.parent.mkdir(parents=True, exist_ok=True)
                 self.tree = ContextTree.builder().build()
         return self.tree
+
+    def close(self) -> None:
+        try:
+            self._lock_handle.close()
+        except OSError:
+            pass
 
     def save(self) -> None:
         if not self.dirty:
@@ -79,8 +109,9 @@ class _SessionState:
 class PactRecorder:
     """Thread-safe recorder: `record()` enqueues, one worker owns all trees."""
 
-    def __init__(self, sessions_root: Path) -> None:
+    def __init__(self, sessions_root: Path, engine: Any | None = None) -> None:
         self._sessions_root = Path(sessions_root)
+        self._engine = engine if engine is not None else _default_engine()
         self._states: dict[str, _SessionState] = {}
         # Post-commit notifier (set late, once an AppHandle exists): called
         # with the session name after its .pact is saved, so the frontend can
@@ -117,6 +148,10 @@ class PactRecorder:
     def stop(self) -> None:
         self._queue.put(None)
         self._worker.join(timeout=10.0)
+        with self._states_lock:
+            for state in self._states.values():
+                state.close()
+            self._states.clear()
 
     # -- worker ----------------------------------------------------------------
     def _state(self, session: str) -> _SessionState:
@@ -176,12 +211,18 @@ class PactRecorder:
             marker.set()
 
     def _commit_row(self, state: _SessionState, row: dict[str, Any], cursor: str | None) -> None:
+        if not state.writer:
+            return  # another Lens instance owns this session's .pact
         row_id = str(row.get("id") or "")
         if row_id and row_id in state.seen:
             return
 
-        tree = state.ensure_tree()
-        TextContent, ToolCall, ToolResult = _load_components()
+        tree = state.ensure_tree(self._engine)
+        components_mod = self._engine.components
+        TextContent = components_mod.TextContent
+        ToolCall = components_mod.ToolCall
+        ToolResult = components_mod.ToolResult
+        when_ms = row.get("when") if isinstance(row.get("when"), int) else None
 
         tool = row.get("tool")
         if isinstance(tool, dict):
@@ -189,7 +230,12 @@ class PactRecorder:
             name = str(tool.get("name") or "tool")
             params = _parse_args(tool.get("args"))
             components: list[Any] = [
-                ToolCall(tool_call_id=tool_id, tool_name=name, parameters=params)
+                ToolCall(
+                    tool_call_id=tool_id,
+                    tool_name=name,
+                    parameters=params,
+                    aux={"when_ms": when_ms} if when_ms else None,
+                )
             ]
             result = tool.get("result")
             status = str(tool.get("status") or "")

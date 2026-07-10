@@ -17,6 +17,7 @@ import {
   type EgregoreBriefArtifacts,
   type SessionBriefContract,
 } from "@/ui/features/sessionBrief";
+import type { SessionArtifactGroup } from "@/runtime/implementations/tauriCommands";
 import type { NexusUi } from "./runtime";
 import { avatarForMember, type NexusAvatar } from "./store";
 import type { NexusMember, NexusRuntime, NexusThread } from "./model";
@@ -124,9 +125,10 @@ export function AgentBrief({
   );
 
   // The PACT recorder (plugin backend) keys each observed feed by the
-  // observe target — the agent name — so the recorded session lives at
-  // <sessions_root>/<name>. Refetch signals: the recorder's own commit event
-  // (events:pact — fires once per finalized message) plus roster activity.
+  // observe target — the agent name — recorded into the plugin's OWN
+  // sessions space (C23), read back through the plugin's OWN command.
+  // Refetch signals: the recorder's commit event (events:pact — fires once
+  // per finalized message) plus roster activity.
   const [pactCommits, setPactCommits] = useState(0);
   useEffect(() => {
     const events = ui.ctx.events;
@@ -136,8 +138,17 @@ export function AgentBrief({
       if (session === name) setPactCommits((count) => count + 1);
     });
   }, [name, ui.ctx.events]);
+  const fetchArtifacts = useCallback(
+    async (query?: string) =>
+      ui.ctx.backend.invoke<{
+        groups: readonly SessionArtifactGroup[];
+        total: number;
+      }>("session_artifacts", query ? { name, query } : { name }),
+    [name, ui.ctx.backend],
+  );
   const artifacts = useSessionArtifacts(name, {
     refresh: `${pactCommits}·${member?.currentWork ?? ""}·${member?.presence ?? ""}`,
+    fetch: fetchArtifacts,
   });
 
   const contract = useMemo(

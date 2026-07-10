@@ -36,7 +36,12 @@
     },
     "dataSpaces": {
       "type": "array",
-      "items": { "$ref": "#/$defs/dataSpaceSlug" },
+      "items": { "$ref": "#/$defs/dataSpace" },
+      "default": []
+    },
+    "uses": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/providedLibrary" },
       "default": []
     }
   },
@@ -48,6 +53,19 @@
     "dataSpaceSlug": {
       "type": "string",
       "pattern": "^[a-z][a-z0-9-]*$"
+    },
+    "dataSpace": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["slug"],
+      "properties": {
+        "slug": { "$ref": "#/$defs/dataSpaceSlug" },
+        "content": { "type": "string", "enum": ["opaque", "pact-sessions"], "default": "opaque" }
+      }
+    },
+    "providedLibrary": {
+      "type": "string",
+      "enum": ["pact"]
     },
     "pluginOpenCapability": {
       "type": "string",

@@ -54,6 +54,7 @@ from lens_nexus.schemas import (
     NexusCommandCatalogResult,
     NexusCompactArgs,
     NexusPromptArgs,
+    NexusSessionArtifactsArgs,
     NexusRegisterArgs,
     NexusDeleteThreadArgs,
     NexusRenameThreadArgs,
@@ -220,18 +221,19 @@ PACT_EVENT = "nexus:pact"
 _BUS_TOPICS = (FLEET_STATUS_TOPIC,)
 
 
-def _make_pact_recorder():
+def _make_pact_recorder(host: BackendHost):
     """Durable PACT copy of every observed agent session (see pact_recorder).
 
-    Best-effort: recording rides the observe feed; if the lens sessions root
-    is unavailable the feed must still work, just without the durable copy.
+    Recordings live in the plugin's DECLARED folder space (contract C23:
+    manifest `dataSpaces: ["sessions"]` → kernel-provisioned
+    `host.space("sessions")`) — never in a kernel root. Best-effort: recording
+    rides the observe feed; without the space the feed must still work, just
+    without the durable copy.
     """
     try:
-        from lens.appspace import SESSIONS_ROOT
-
         from lens_nexus.pact_recorder import PactRecorder
 
-        return PactRecorder(sessions_root=SESSIONS_ROOT)
+        return PactRecorder(sessions_root=host.space("sessions"), engine=host.pact)
     except Exception:  # noqa: BLE001
         logger.exception("nexus pact recorder unavailable — observing without it")
         return None
@@ -240,7 +242,7 @@ def _make_pact_recorder():
 class NexusBackend:
     def __init__(self, host: BackendHost):
         self._host = host
-        self._pact_recorder = _make_pact_recorder()
+        self._pact_recorder = _make_pact_recorder(host)
         self._observers = ObserveRegistry(recorder=self._pact_recorder)
         # Live terminal attaches, keyed by generated attachId.
         self._terminals: dict[str, TerminalAttach] = {}
@@ -467,7 +469,8 @@ class NexusBackend:
             if member.agent is None:
                 member.agent = "human" if member.kind == "human" else "other"
         self._bind_recorder_emitter(app_handle)
-        await self._autoattach_observers(members)
+        # Off the hot path: the roster answer must not wait on N reader spins.
+        asyncio.get_running_loop().create_task(self._autoattach_observers(members))
         return NexusMembersResult(members=members)
 
     async def _autoattach_observers(self, members: list[NexusMember]) -> None:
@@ -772,6 +775,23 @@ class NexusBackend:
         )
         return NexusOkResult()
 
+    async def session_artifacts(
+        self, body: NexusSessionArtifactsArgs, app_handle: "AppHandle"
+    ) -> dict:
+        """Artifact groups from THIS plugin's recorded copy of an agent
+        session — C23 space for the files, the provided pact engine for the
+        reader (manifest `uses`); no kernel roots, no kernel imports.
+        wire: nexus.session_artifacts"""
+        from lens_nexus.artifacts import session_artifact_groups
+
+        return session_artifact_groups(
+            self._host.pact,
+            self._host.space("sessions"),
+            body.name,
+            query=body.query,
+            limit=body.limit,
+        )
+
     def _bind_recorder_emitter(self, app_handle: "AppHandle") -> None:
         """Point the PACT recorder's post-commit notify at the frontend event
         channel. Idempotent-by-replacement: every call rebinds to the latest
@@ -1069,6 +1089,7 @@ def register(host: BackendHost) -> None:
     host.command(backend.evict_agent)
     host.command(backend.delete_agent)
     host.command(backend.observe_tail)
+    host.command(backend.session_artifacts)
     host.command(backend.read_message)
     host.command(backend.dm_history)
     host.command(backend.dm)

@@ -13,6 +13,10 @@ import { requestPaneActivation } from "@/ui/workbench/routing";
 import { FILES_SURFACE_ID } from "@/ui/features/files/filesSurface";
 import type { EgregoreBriefArtifacts } from "./egregoreBrief";
 
+export type SessionArtifactsFetch = (
+  query?: string,
+) => Promise<{ groups: readonly SessionArtifactGroup[]; total: number }>;
+
 export function useSessionArtifacts(
   sessionId: string | null | undefined,
   options?: {
@@ -20,23 +24,30 @@ export function useSessionArtifacts(
      * roster's activity line) — turn-refresh events for the session id
      * always refetch regardless. */
     refresh?: unknown;
+    /** Source override: plugins whose recordings live outside the kernel
+     * sessions root (C23 spaces) supply their own fetch — the tray, search,
+     * and open behavior stay shared. */
+    fetch?: SessionArtifactsFetch;
   },
 ): EgregoreBriefArtifacts | null {
   const runtime = useLensRuntimeOptional();
   const refresh = options?.refresh;
+  const fetchOverride = options?.fetch;
   const [artifactGroups, setArtifactGroups] = useState<{
     groups: readonly SessionArtifactGroup[];
     total: number;
   } | null>(null);
   useEffect(() => {
-    if (!sessionId || !runtime) {
+    if (!sessionId || (!runtime && !fetchOverride)) {
       setArtifactGroups(null);
       return;
     }
     let cancelled = false;
     const fetchArtifacts = () => {
-      runtime.scaffolds
-        .listSessionArtifacts(sessionId)
+      const source = fetchOverride
+        ? fetchOverride()
+        : runtime!.scaffolds.listSessionArtifacts(sessionId);
+      source
         .then((result) => {
           if (!cancelled) {
             setArtifactGroups({ groups: result.groups, total: result.total });
@@ -58,21 +69,23 @@ export function useSessionArtifacts(
       cancelled = true;
       window.removeEventListener(RUNTIME_TURN_REFRESH_EVENT, onTurnRefresh);
     };
-  }, [runtime, sessionId, refresh]);
+  }, [runtime, sessionId, refresh, fetchOverride]);
   const openArtifact = useCallback((path: string) => {
     requestPaneActivation(FILES_SURFACE_ID);
     requestExplorerFileOpen(path);
   }, []);
   return useMemo<EgregoreBriefArtifacts | null>(() => {
-    if (!sessionId || !runtime || !artifactGroups) return null;
+    if (!sessionId || (!runtime && !fetchOverride) || !artifactGroups) return null;
     return {
       groups: artifactGroups.groups,
       total: artifactGroups.total,
       open: openArtifact,
       search: async (query: string) => {
-        const result = await runtime.scaffolds.listSessionArtifacts(sessionId, {
-          query,
-        });
+        const result = fetchOverride
+          ? await fetchOverride(query)
+          : await runtime!.scaffolds.listSessionArtifacts(sessionId, {
+              query,
+            });
         return result.groups.flatMap((group) =>
           group.artifacts.map((artifact) => ({
             id: artifact.id,
@@ -89,5 +102,5 @@ export function useSessionArtifacts(
         );
       },
     };
-  }, [artifactGroups, openArtifact, runtime, sessionId]);
+  }, [artifactGroups, fetchOverride, openArtifact, runtime, sessionId]);
 }

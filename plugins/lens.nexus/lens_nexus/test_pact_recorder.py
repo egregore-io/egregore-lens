@@ -193,3 +193,42 @@ def test_on_commit_notifies_per_saved_session(tmp_path: Path) -> None:
         assert sorted(set(notified)) == ["s_a", "s_b"]
     finally:
         rec.stop()
+
+
+def test_second_recorder_on_same_root_yields_writer_lock(tmp_path: Path) -> None:
+    """Two Lens instances share one data root: only ONE recorder may write a
+    given session's .pact (interleaved multi-process saves corrupt the file).
+    The loser drops rows silently and never touches disk."""
+    first = PactRecorder(sessions_root=tmp_path)
+    second = PactRecorder(sessions_root=tmp_path)
+    try:
+        first.record("s_a", _text_row("m1", "from the winner"), cursor="1")
+        first.flush()
+        second.record("s_a", _text_row("m2", "from the loser"), cursor="2")
+        second.flush()
+
+        texts = str(_projection(tmp_path, "s_a").get("chat_rows"))
+        assert "from the winner" in texts
+        assert "from the loser" not in texts
+        first.record("s_a", _text_row("m3", "winner again"), cursor="3")
+        first.flush()
+        assert "winner again" in str(_projection(tmp_path, "s_a").get("chat_rows"))
+    finally:
+        first.stop()
+        second.stop()
+
+
+def test_lock_releases_when_winner_stops(tmp_path: Path) -> None:
+    first = PactRecorder(sessions_root=tmp_path)
+    first.record("s_a", _text_row("m1", "one"), cursor="1")
+    first.flush()
+    first.stop()
+
+    second = PactRecorder(sessions_root=tmp_path)
+    try:
+        second.record("s_a", _text_row("m2", "two"), cursor="2")
+        second.flush()
+        texts = str(_projection(tmp_path, "s_a").get("chat_rows"))
+        assert "one" in texts and "two" in texts
+    finally:
+        second.stop()

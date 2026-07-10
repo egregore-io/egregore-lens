@@ -432,7 +432,7 @@ def test_space_requires_storage_capability(tmp_path, monkeypatch):
         _manifest_for(
             tmp_path,
             "lens.nocap",
-            {"capabilities": [], "dataSpaces": ["sessions"]},
+            {"capabilities": [], "dataSpaces": [{"slug": "sessions"}]},
         )
     )
     with pytest.raises(PluginGateError) as err:
@@ -447,9 +447,24 @@ def test_space_is_kernel_provisioned_and_plugin_scoped(tmp_path, monkeypatch):
         _manifest_for(
             tmp_path,
             "lens.spaced",
-            {"capabilities": ["storage"], "dataSpaces": ["sessions"]},
+            {"capabilities": ["storage"], "dataSpaces": [{"slug": "sessions"}]},
         )
     )
     root = host.space("sessions")
     assert root.is_dir()
     assert root == tmp_path / "data" / "plugins" / "lens.spaced" / "spaces" / "sessions"
+
+
+
+def test_pact_provision_requires_uses_declaration(tmp_path):
+    host = BackendHost(_manifest_for(tmp_path, "lens.nopact", {"capabilities": []}))
+    with pytest.raises(PluginGateError) as err:
+        _ = host.pact
+    assert 'Add "pact"' in str(err.value)
+
+
+def test_pact_provision_hands_the_kernels_engine(tmp_path):
+    host = BackendHost(_manifest_for(tmp_path, "lens.pactuser", {"uses": ["pact"]}))
+    import pactree
+
+    assert host.pact is pactree

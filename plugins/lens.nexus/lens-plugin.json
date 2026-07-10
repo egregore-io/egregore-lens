@@ -119,6 +119,8 @@
       }
     ]
   },
+  "dataSpaces": [{ "slug": "sessions", "content": "pact-sessions" }],
+  "uses": ["pact"],
   "capabilities": [
     "storage",
     "network:localhost",

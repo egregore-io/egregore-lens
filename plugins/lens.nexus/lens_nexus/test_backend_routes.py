@@ -735,13 +735,23 @@ class _FakeObservers:
         return object()
 
 
-def _cookie_backend(monkeypatch):
+def _cookie_backend(monkeypatch, tmp_path):
+    import pactree
+    import pactree.components
+    import pactree.context.base
+
     class _AttachStorage:
         def get(self, key, default=None):
             return "h_cookie" if key == "humanCookie" else default
 
     class _AttachHost:
         storage = _AttachStorage()
+        pact = pactree
+
+        def space(self, slug):
+            path = tmp_path / "spaces" / slug
+            path.mkdir(parents=True, exist_ok=True)
+            return path
 
     backend = NexusBackend(_AttachHost())
 
@@ -754,11 +764,11 @@ def _cookie_backend(monkeypatch):
     return backend
 
 
-def test_members_auto_attaches_recorder_observers_to_every_wired_agent(monkeypatch):
+def test_members_auto_attaches_recorder_observers_to_every_wired_agent(monkeypatch, tmp_path):
     """Recording must not depend on someone clicking into a session: the
     roster read itself attaches an observe reader (recorder included) for
     every agent — online or not (offline agents reconnect via backoff)."""
-    backend = _cookie_backend(monkeypatch)
+    backend = _cookie_backend(monkeypatch, tmp_path)
 
     def handler(request):
         assert request.url.path == "/api/v1/members"
@@ -772,7 +782,13 @@ def test_members_auto_attaches_recorder_observers_to_every_wired_agent(monkeypat
         )
 
     _mock_async_client(monkeypatch, handler)
-    result = _run(backend.members(NexusEmptyArgs(), app_handle=object()))
+
+    async def scenario():
+        result = await backend.members(NexusEmptyArgs(), app_handle=object())
+        await asyncio.sleep(0.05)  # attach rides a background task now
+        return result
+
+    result = _run(scenario())
 
     assert [m.name for m in result.members] == ["aesop", "Earl", "cody"]
     ensured = backend._observers.ensured
@@ -789,7 +805,70 @@ def test_members_skips_auto_attach_without_cookie(monkeypatch):
         return httpx.Response(200, json=[_member_row("aesop", "agent")])
 
     _mock_async_client(monkeypatch, handler)
-    result = _run(backend.members(NexusEmptyArgs(), app_handle=object()))
+
+    async def scenario():
+        result = await backend.members(NexusEmptyArgs(), app_handle=object())
+        await asyncio.sleep(0.05)
+        return result
+
+    result = _run(scenario())
 
     assert [m.name for m in result.members] == ["aesop"]
     assert backend._observers.ensured == []
+
+
+def test_session_artifacts_reads_the_plugin_space_with_the_provided_engine(tmp_path):
+    """C23 space + `uses: pact` provision end to end: a REAL recorded .pact
+    projects to artifact groups with no kernel involvement."""
+    import pactree
+    import pactree.components
+    import pactree.context.base
+
+    from lens_nexus.pact_recorder import PactRecorder
+    from lens_nexus.schemas import NexusSessionArtifactsArgs
+
+    space = tmp_path / "spaces" / "sessions"
+    space.mkdir(parents=True)
+    recorder = PactRecorder(sessions_root=space, engine=pactree)
+    try:
+        recorder.record(
+            "cody",
+            {
+                "id": "tool:c1",
+                "role": "tool",
+                "when": 1_700_000_111_000,
+                "text": "",
+                "tool": {
+                    "id": "c1",
+                    "name": "write",
+                    "status": "done",
+                    "args": '{"filePath": "/tmp/x.md", "content": "hi"}',
+                    "result": "ok",
+                },
+            },
+            cursor="9",
+        )
+        recorder.flush()
+    finally:
+        recorder.stop()
+
+    class _SpaceHost:
+        storage = _Storage()
+        pact = pactree
+
+        def space(self, slug):
+            assert slug == "sessions"
+            return space
+
+    backend = NexusBackend(_SpaceHost())
+    result = _run(
+        backend.session_artifacts(
+            NexusSessionArtifactsArgs(name="cody"), app_handle=object()
+        )
+    )
+    assert result["session_id"] == "cody"
+    assert result["total"] == 1
+    group = result["groups"][0]
+    assert group["label"] == "LATEST"
+    assert group["artifacts"][0]["name"] == "x.md"
+    assert group["artifacts"][0]["created_at_ms"] == 1_700_000_111_000

@@ -205,14 +205,35 @@ class PactRecorder:
 
 
 def _parse_args(raw: Any) -> dict[str, Any]:
+    """Tool-call args from the accumulated ARGS deltas.
+
+    Harnesses stream args as JSON fragments that CONCATENATE — opencode sends
+    an empty snapshot then the real one ('{}{"filePath":...}'), or literal
+    nulls ('nullnull'). Decode every fragment in sequence and keep the last
+    dict; only a genuinely undecodable string falls back to {"args": raw}.
+    """
     if isinstance(raw, dict):
         return raw
-    if isinstance(raw, str) and raw.strip():
+    if not isinstance(raw, str) or not raw.strip():
+        return {}
+    decoder = json.JSONDecoder()
+    text = raw.strip()
+    index = 0
+    last_dict: dict[str, Any] | None = None
+    decoded_any = False
+    while index < len(text):
         try:
-            parsed = json.loads(raw)
+            value, end = decoder.raw_decode(text, index)
         except json.JSONDecodeError:
+            break
+        decoded_any = True
+        if isinstance(value, dict):
+            last_dict = value
+        while end < len(text) and text[end].isspace():
+            end += 1
+        index = end
+    if index < len(text) or not decoded_any:
+        # Trailing garbage or nothing decodable — keep the raw string honest.
+        if last_dict is None or index < len(text):
             return {"args": raw}
-        if isinstance(parsed, dict):
-            return parsed
-        return {"args": raw}
-    return {}
+    return last_dict if last_dict is not None else {}

@@ -162,3 +162,21 @@ def test_multiple_sessions_isolated(recorder: PactRecorder, tmp_path: Path) -> N
     assert (tmp_path / "s_b" / "pact" / "session.pact").is_file()
     texts_a = str(_projection(tmp_path, "s_a").get("chat_rows"))
     assert "session a" in texts_a and "session b" not in texts_a
+
+
+def test_concatenated_args_fragments_parse(recorder: PactRecorder, tmp_path: Path) -> None:
+    """opencode streams TOOL_CALL_ARGS as fragments that accumulate to
+    '{}{"filePath":...}' or 'nullnull...' — the LAST dict fragment is the
+    real parameters (live wire shape, cody 2026-07-11)."""
+    row = _tool_row("call_3", "write", {})
+    row["tool"]["args"] = '{}{"content":"hi","filePath":"/tmp/frag.md"}'
+    recorder.record("s_a", row, cursor="5")
+    row2 = _tool_row("call_4", "shell", {})
+    row2["tool"]["args"] = "nullnullnull"
+    recorder.record("s_a", row2, cursor="6")
+    recorder.flush()
+
+    rows = _projection(tmp_path, "s_a").get("tool_rows") or []
+    by_id = {r["toolCallId"]: r for r in rows}
+    assert by_id["call_3"]["params"] == {"content": "hi", "filePath": "/tmp/frag.md"}
+    assert by_id["call_4"]["params"] == {}

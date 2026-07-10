@@ -41,7 +41,8 @@ def _kind_for(path: str, *, edit: bool) -> str:
 def _file_path(params: Any) -> str | None:
     if not isinstance(params, dict):
         return None
-    for key in ("file_path", "path"):
+    # filePath is opencode's live wire spelling (recorded nexus sessions).
+    for key in ("file_path", "filePath", "path"):
         value = params.get(key)
         if isinstance(value, str) and value.strip():
             return value

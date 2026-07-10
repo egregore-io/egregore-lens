@@ -6,7 +6,10 @@ Honesty rules under test (session-brief-completion-spec Track A):
   an invented number.
 """
 
-from lens.context_artifact_reader.artifacts import artifact_groups_from_tool_rows
+from lens.context_artifact_reader.artifacts import (
+    artifact_groups_from_tool_rows,
+    artifact_rows_from_tool_rows,
+)
 
 
 def _row(name, params, *, result=None, ts=1000, meta=None):
@@ -75,3 +78,18 @@ def test_missing_or_blank_path_is_skipped():
         [_row("Write", {"file_path": "  "}), _row("Write", {}), _row("Write", None)]
     )
     assert groups == []
+
+
+def test_camel_case_file_path_qualifies() -> None:
+    """opencode's write tool sends filePath (camelCase) — live wire shape."""
+    rows = [
+        {
+            "id": "t9",
+            "kind": "tool_call",
+            "name": "write",
+            "params": {"filePath": "/tmp/live.md", "content": "x"},
+            "status": "done",
+        }
+    ]
+    artifacts = artifact_rows_from_tool_rows(rows)
+    assert [a.path for a in artifacts] == ["/tmp/live.md"]

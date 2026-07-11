@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const {
   mockGetProject,
+  mockListProjects,
   mockOpenSurface,
   mockTo,
   mockUpdateParams,
@@ -12,6 +13,7 @@ const {
   projectIntegrations,
 } = vi.hoisted(() => ({
   mockGetProject: vi.fn(),
+  mockListProjects: vi.fn(),
   mockOpenSurface: vi.fn(),
   mockTo: vi.fn(),
   mockUpdateParams: vi.fn(),
@@ -90,7 +92,7 @@ vi.mock("@/ui/extensions/host", async () => {
       },
     ],
     listRegisteredProjectIntegrations: () => projectIntegrations,
-    listProjects: vi.fn(async () => ({ projects: [] })),
+    listProjects: mockListProjects,
     openProjectWorkspaceFolder: vi.fn(async () => null),
     pickFolderPath: vi.fn(async () => null),
     projectGitChanges: vi.fn(async () => ({ clean: true, files: [] })),
@@ -123,6 +125,18 @@ describe("ProjectsDashboardSurface navigation", () => {
   beforeEach(() => {
     mockGetProject.mockReset();
     mockGetProject.mockResolvedValue(null);
+    mockListProjects.mockReset();
+    mockListProjects.mockResolvedValue({
+      projects: [
+        {
+          id: "project-1",
+          name: "Egregore",
+          session_count: 8,
+          created_at: 1,
+          updated_at: 10,
+        },
+      ],
+    });
     mockOpenSurface.mockReset();
     mockTo.mockReset();
     mockUpdateParams.mockReset();
@@ -217,6 +231,13 @@ describe("ProjectsDashboardSurface navigation", () => {
         updateParams={mockUpdateParams}
       />,
     );
+
+    expect(await screen.findByRole("searchbox", { name: "Search projects" })).toBeTruthy();
+    expect(screen.getByText("Needs attention")).toBeTruthy();
+    expect(screen.getByText("Fleet status")).toBeTruthy();
+    expect(screen.getByText("Aggregate metrics")).toBeTruthy();
+    expect(screen.getByText("Recent activity")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Full" })).toBeNull();
 
     fireEvent.click(await screen.findByTestId("project-tile"));
 

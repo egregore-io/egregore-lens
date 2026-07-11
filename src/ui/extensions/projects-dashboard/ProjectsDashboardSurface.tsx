@@ -6,6 +6,7 @@ import {
   useState,
   useSyncExternalStore,
   type MutableRefObject,
+  type ReactNode,
 } from "react";
 import {
   BookOpen,
@@ -61,7 +62,6 @@ import {
   projectWikiCompositionId,
   type ProjectWikiClosedPayload,
 } from "../project-wiki/projectWikiEvents";
-import { homeDashboardTitle } from "./projectDashboardLabels";
 import { projectsDashboardViewRef } from "./projectsDashboardNavigation";
 import { ProjectIntegrationBento } from "./ProjectIntegrationBento";
 import {
@@ -146,6 +146,7 @@ export function ProjectsDashboardSurface({
   const [statusDigest, setStatusDigest] =
     useState<ProjectStatusDigestResult | null>(null);
   const [actions, setActions] = useState<PersistedActionItem[]>([]);
+  const [actionsUnavailable, setActionsUnavailable] = useState(false);
   const [error, setError] = useState<string>("");
   const [layout, setLayout] = useState<DashboardLayoutItem[]>(() => HOME_LAYOUT);
   const [layoutReady, setLayoutReady] = useState(false);
@@ -185,10 +186,13 @@ export function ProjectsDashboardSurface({
       });
     listActionItems()
       .then((result) => {
-        if (!cancelled) setActions(result.items);
+        if (!cancelled) {
+          setActions(result.items);
+          setActionsUnavailable(false);
+        }
       })
-      .catch((err) => {
-        if (!cancelled) setError(errorMessage(err, "Could not load action items."));
+      .catch(() => {
+        if (!cancelled) setActionsUnavailable(true);
       });
     return () => {
       cancelled = true;
@@ -530,6 +534,18 @@ export function ProjectsDashboardSurface({
 
         {error ? <div className="lens-projects-error">{error}</div> : null}
 
+        {scope.kind === "home" ? (
+          <HomeCommandCenter
+            actions={actions}
+            actionsUnavailable={actionsUnavailable}
+            dashboardWidgets={dashboardWidgets}
+            onOpenProject={openDashboardScope}
+            onOpenSession={openSession}
+            projects={projects}
+            session={contract.capabilities.session}
+          />
+        ) : null}
+
         {scope.kind === "project" && projectDetail ? (
           <RepoStrip
             folderInputRef={folderInputRef}
@@ -593,16 +609,12 @@ export function ProjectsDashboardSurface({
           </>
         ) : null}
 
-        {scope.kind === "home" || dashboardTab === "overview" ? (
+        {scope.kind === "project" && dashboardTab === "overview" ? (
           <WidgetHost
           actions={scopedActions}
           dashboardWidgets={dashboardWidgets}
           detail={projectDetail}
-          layout={
-            scope.kind === "home"
-              ? layout
-              : layout.filter((item) => item.widgetId === "activity")
-          }
+          layout={layout.filter((item) => item.widgetId === "activity")}
           layoutStatus={layoutStatus}
           onHeight={(widgetId, height) =>
             updateLayout((current) => setDashboardWidgetHeight(current, widgetId, height))
@@ -619,9 +631,11 @@ export function ProjectsDashboardSurface({
           scope={scope}
           session={contract.capabilities.session}
           />
-        ) : (
+        ) : null}
+
+        {scope.kind === "project" && dashboardTab === "metrics" ? (
           <ProjectMetrics detail={projectDetail} />
-        )}
+        ) : null}
 
         {scope.kind === "project" && nerveRoot ? (
           <NerveCenterStrip
@@ -635,6 +649,200 @@ export function ProjectsDashboardSurface({
         ) : null}
       </div>
     </div>
+  );
+}
+
+function HomeCommandCenter({
+  actions,
+  actionsUnavailable,
+  dashboardWidgets,
+  onOpenProject,
+  onOpenSession,
+  projects,
+  session,
+}: {
+  actions: PersistedActionItem[];
+  actionsUnavailable: boolean;
+  dashboardWidgets: DashboardWidgetEntry[];
+  onOpenProject(projectId: string): void;
+  onOpenSession(sessionId: string, title?: string): void;
+  projects: ProjectMeta[];
+  session: DashboardSessionCapability;
+}) {
+  const [query, setQuery] = useState("");
+  const filteredProjects = projects.filter((project) =>
+    project.name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()),
+  );
+  const attention = actions
+    .filter((item) => item.status !== "done" && item.status !== "cancelled")
+    .filter(
+      (item) =>
+        item.status === "blocked" ||
+        `${item.metadata?.waiting_on ?? ""}` === "user" ||
+        !item.assignee?.id,
+    )
+    .sort((left, right) => right.updatedAt - left.updatedAt)
+    .slice(0, 5);
+  const fleet = dashboardWidgets.find((entry) => entry.widget.id === "fleet");
+  const activity = dashboardWidgets.find((entry) => entry.widget.id === "activity");
+
+  return (
+    <div className="lens-projects-home-console">
+      <label className="lens-projects-home-search">
+        <span>Search projects</span>
+        <input
+          type="search"
+          aria-label="Search projects"
+          value={query}
+          placeholder="Filter projects"
+          onChange={(event) => setQuery(event.target.value)}
+        />
+      </label>
+
+      <HomeConsolePanel title="Projects" meta={`${filteredProjects.length} shown`}>
+        <div className="lens-projects-home-projects">
+          {filteredProjects.map((project) => (
+            <button
+              key={project.id}
+              type="button"
+              data-testid="project-tile"
+              onClick={() => onOpenProject(project.id)}
+            >
+              <span
+                className="lens-projects-home-monogram"
+                style={{ color: project.color || "var(--lens-text-secondary)" }}
+              >
+                {project.name.slice(0, 2).toLocaleUpperCase()}
+              </span>
+              <span className="lens-projects-home-project-name">{project.name}</span>
+              <span>{project.session_count} sessions</span>
+            </button>
+          ))}
+          {filteredProjects.length === 0 ? (
+            <div className="lens-projects-home-empty">
+              {projects.length === 0 ? "No projects yet." : "No projects match this filter."}
+            </div>
+          ) : null}
+        </div>
+      </HomeConsolePanel>
+
+      <HomeConsolePanel
+        title="Needs attention"
+        meta="unassigned actions · blocked steps"
+        tone="warning"
+      >
+        {actionsUnavailable ? (
+          <div className="lens-projects-home-empty">
+            Action status is unavailable without the desktop bridge.
+          </div>
+        ) : attention.length === 0 ? (
+          <div className="lens-projects-home-empty">Nothing currently needs attention.</div>
+        ) : (
+          <div className="lens-projects-home-rows">
+            {attention.map((item) => (
+              <div key={item.id}>
+                <span data-tone={item.status === "blocked" ? "warning" : "muted"}>
+                  {item.status === "blocked" ? "Blocked" : "Unassigned"}
+                </span>
+                <strong>{item.title || item.description || "Untitled action"}</strong>
+                <small>{item.project || "No project"}</small>
+              </div>
+            ))}
+          </div>
+        )}
+      </HomeConsolePanel>
+
+      <HomeConsolePanel title="Fleet status" meta="all projects · live projection">
+        {fleet ? (
+          <HomeWidgetProjection
+            entry={fleet}
+            actions={actions}
+            onOpenProject={onOpenProject}
+            onOpenSession={onOpenSession}
+            projects={projects}
+            session={session}
+          />
+        ) : (
+          <div className="lens-projects-home-empty">Fleet projection unavailable.</div>
+        )}
+      </HomeConsolePanel>
+
+      <HomeConsolePanel title="Aggregate metrics" meta="runtime-derived only">
+        <div className="lens-projects-home-metrics">
+          <div><span>Tokens · 24h</span><strong>—</strong><small>Not reported</small></div>
+          <div><span>Tool calls</span><strong>—</strong><small>Not reported</small></div>
+          <div><span>Context budget</span><strong>—</strong><small>No active budget feed</small></div>
+        </div>
+      </HomeConsolePanel>
+
+      <HomeConsolePanel title="Recent activity" meta="across projects">
+        {activity ? (
+          <HomeWidgetProjection
+            entry={activity}
+            actions={actions}
+            onOpenProject={onOpenProject}
+            onOpenSession={onOpenSession}
+            projects={projects}
+            session={session}
+          />
+        ) : (
+          <div className="lens-projects-home-empty">Activity projection unavailable.</div>
+        )}
+      </HomeConsolePanel>
+    </div>
+  );
+}
+
+function HomeConsolePanel({
+  children,
+  title,
+  meta,
+  tone = "default",
+}: {
+  children: ReactNode;
+  title: string;
+  meta: string;
+  tone?: "default" | "warning";
+}) {
+  return (
+    <section className="lens-projects-home-panel" data-tone={tone}>
+      <header>
+        <h2>{title}</h2>
+        <span>{meta}</span>
+      </header>
+      {children}
+    </section>
+  );
+}
+
+function HomeWidgetProjection({
+  entry,
+  actions,
+  onOpenProject,
+  onOpenSession,
+  projects,
+  session,
+}: {
+  entry: DashboardWidgetEntry;
+  actions: PersistedActionItem[];
+  onOpenProject(projectId: string): void;
+  onOpenSession(sessionId: string, title?: string): void;
+  projects: ProjectMeta[];
+  session: DashboardSessionCapability;
+}) {
+  const Render = entry.widget.Render;
+  return (
+    <Render
+      actions={actions}
+      detail={null}
+      extension={entry.extension}
+      onOpenProject={onOpenProject}
+      onOpenSession={onOpenSession}
+      projects={projects}
+      scope={{ kind: "home" }}
+      session={session}
+      widget={entry.widget}
+    />
   );
 }
 
@@ -858,7 +1066,7 @@ function HomeHero({
   return (
     <section className="lens-projects-greeting">
       <div className="lens-projects-kicker">Projects</div>
-      <h1 className="lens-projects-title">{homeDashboardTitle()}</h1>
+      <h1 className="lens-projects-title">Projects</h1>
       <p className="lens-projects-subtitle">{digest}</p>
     </section>
   );

@@ -152,12 +152,61 @@ class NexusPromptArgs(_Camel):
 
 
 class NexusSteerArgs(_Camel):
-    """Mid-turn steer: inject into the agent's live turn WITHOUT waiting for
-    the boundary. Claude uses pty injection; Codex uses the dedicated Nexus
-    WebStream/native ``turn/steer`` lane. Unsupported harnesses reject loudly."""
+    """Immediate redirect through the daemon-advertised harness adapter.
+
+    The daemon chooses native steer, atomic interrupt-and-send, or rejects;
+    Lens never writes directly to a harness PTY.
+    """
 
     name: str
     message: str
+    client_message_id: str | None = Field(default=None, alias="clientMessageId")
+
+
+class NexusQueueReceipt(_Camel):
+    command_id: str = Field(alias="commandId")
+    client_message_id: str | None = Field(default=None, alias="clientMessageId")
+    session_id: str | None = Field(default=None, alias="sessionId")
+    state: Literal["queued", "claimed", "started", "completed", "failed", "cancelled"]
+    revision: int
+    seq: int
+
+
+class NexusSteerResult(_Camel):
+    accepted: bool
+    delivery: str
+    turn_id: str | None = Field(default=None, alias="turnId")
+
+
+class NexusQueueExpectedRevision(_Camel):
+    command_id: str = Field(alias="commandId")
+    revision: int
+
+
+class NexusQueueMutationArgs(_Camel):
+    name: str
+    agent_id: str | None = Field(default=None, alias="agentId")
+    action: Literal["cancel", "edit", "reorder", "redirect_now"]
+    client_mutation_id: str = Field(alias="clientMutationId")
+    command_id: str | None = Field(default=None, alias="commandId")
+    expected_revision: int | None = Field(default=None, alias="expectedRevision")
+    text: str | None = None
+    command_ids: list[str] = Field(default_factory=list, alias="commandIds")
+    expected_revisions: list[NexusQueueExpectedRevision] = Field(
+        default_factory=list, alias="expectedRevisions"
+    )
+
+
+class NexusQueueMutationResult(_Camel):
+    client_mutation_id: str = Field(alias="clientMutationId")
+    command_id: str | None = Field(default=None, alias="commandId")
+    session_id: str | None = Field(default=None, alias="sessionId")
+    state: Literal["queued", "claimed", "started", "completed", "failed", "cancelled"]
+    steer_capability: Literal["native_steer", "interrupt_and_send", "none"] = Field(
+        alias="steerCapability"
+    )
+    revision: int | None = None
+    seq: int
 
 
 class NexusCompactArgs(_Camel):
@@ -306,6 +355,7 @@ class NexusObserveTailResult(_Camel):
     live: bool
     #: Agent mid-turn (RUN_STARTED..RUN_FINISHED) — drives Queue/Steer fork.
     turn_active: bool = Field(default=False, alias="turnActive")
+    queue: dict[str, Any] | None = None
 
 
 class NexusLoginArgs(_Camel):

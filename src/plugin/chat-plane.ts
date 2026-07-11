@@ -4,11 +4,13 @@ import type {
   ChatCustomAddOnContract,
   ChatIdentityContract,
   ChatProfileAddOnCapability,
+  ChatQueueAddOnCapability,
 } from "@/ui/workbench/contracts";
 import {
   buildChatContract,
   createUnavailableChatAddOns,
 } from "@/ui/workbench/contracts";
+export type { ChatQueueAddOnCapability } from "@/ui/workbench/contracts";
 import type { ChatMessage, ChatStreamRow } from "@/lib/types";
 import type { ChatInput, ChatSessionStatus } from "@/ports/chat/ChatPort";
 import { registerChatPaneBindingResolver } from "@/ui/workbench/protocol";
@@ -34,6 +36,8 @@ export type ChatPlaneBuildConversationInput = {
     readonly?: boolean;
     inFlight?: boolean;
     submit(input: ChatInput): Promise<void> | void;
+    steer?(input: ChatInput): Promise<void> | void;
+    redirectMode?: "native_steer" | "interrupt_and_send" | "none";
   };
   lifecycle?: {
     status?: ChatSessionStatus;
@@ -45,6 +49,7 @@ export type ChatPlaneBuildConversationInput = {
     attachments?: ChatAddOnsContract["attachments"];
     custom?: ChatPlaneCustomAddOn[];
     profile?: ChatProfileAddOnCapability;
+    queue?: ChatQueueAddOnCapability;
   };
 };
 
@@ -63,11 +68,10 @@ export function createChatPlaneContract(): ChatPlaneContract {
       const attachmentCapability =
         input.addOns?.attachments ?? fallbackAddOns.attachments;
       const submit = async (chatInput: ChatInput) => {
-        const unsupportedAttachmentReason =
-          attachmentCapability.available
-            ? "This conversation cannot send image attachments."
-            : attachmentCapability.reason ??
-              "This conversation cannot send image attachments.";
+        const unsupportedAttachmentReason = attachmentCapability.available
+          ? "This conversation cannot send image attachments."
+          : (attachmentCapability.reason ??
+            "This conversation cannot send image attachments.");
         const hasUnsupportedAttachment =
           chatInput.attachments?.some(
             (attachment) =>
@@ -80,6 +84,26 @@ export function createChatPlaneContract(): ChatPlaneContract {
         }
         return input.composer.submit(chatInput);
       };
+      const steer = input.composer.steer
+        ? async (chatInput: ChatInput) => {
+            const hasUnsupportedAttachment =
+              chatInput.attachments?.some(
+                (attachment) =>
+                  attachment.media_kind === "image" &&
+                  (!attachmentCapability.available ||
+                    !attachmentCapability.kinds.includes("image")),
+              ) ?? false;
+            if (hasUnsupportedAttachment) {
+              throw new Error(
+                attachmentCapability.available
+                  ? "This conversation cannot send image attachments."
+                  : (attachmentCapability.reason ??
+                      "This conversation cannot send image attachments."),
+              );
+            }
+            return input.composer.steer!(chatInput);
+          }
+        : undefined;
       return buildChatContract({
         core: {
           identity: input.identity,
@@ -97,6 +121,10 @@ export function createChatPlaneContract(): ChatPlaneContract {
             readonly: input.composer.readonly ?? false,
             placeholder: input.composer.placeholder,
             submit,
+            ...(steer ? { steer } : {}),
+            ...(input.composer.redirectMode
+              ? { redirectMode: input.composer.redirectMode }
+              : {}),
             stop() {},
           },
           lifecycle: {
@@ -113,6 +141,9 @@ export function createChatPlaneContract(): ChatPlaneContract {
           custom: input.addOns?.custom ?? [],
           ...(input.addOns?.profile
             ? { profile: { available: true, ...input.addOns.profile } }
+            : {}),
+          ...(input.addOns?.queue
+            ? { queue: { available: true, ...input.addOns.queue } }
             : {}),
         },
       });

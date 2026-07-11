@@ -4,7 +4,7 @@
 import type { ChatPaneBinding, PluginContext } from "./plugin-api";
 import { NexusStore } from "./store";
 import { nexusPaneContextFromParams } from "./nexusPaneContext";
-import type { ModelSelection } from "@/ports/chat/ChatPort";
+import type { ModelSelection, PendingMessage } from "@/ports/chat/ChatPort";
 import {
   COMPOSER_MODEL_DEFAULT,
   currentComposerModel,
@@ -12,6 +12,9 @@ import {
 } from "./harnesses";
 import {
   NexusSessionStreamStore,
+  type NexusQueueCommand,
+  type NexusQueueState,
+  type NexusRedirectMode,
   type NexusSessionStreamMutation,
   type NexusStreamRow,
 } from "./sessionStreamStore";
@@ -325,7 +328,9 @@ export class NexusUi {
     await this.unarchiveThread(name);
   }
 
-  private async writeArchivedThreadNames(names: ReadonlySet<string>): Promise<void> {
+  private async writeArchivedThreadNames(
+    names: ReadonlySet<string>,
+  ): Promise<void> {
     await this.ctx.storage.set(ARCHIVED_THREADS_KEY, [...names].sort());
     this.notifyArchive();
   }
@@ -407,13 +412,14 @@ export class NexusUi {
     if (mode === "thread" || mode === "dm") {
       const entries =
         mode === "thread"
-          ? await this.store.threadHistory(target)
+          ? await this.store.threadHistory(target, 200)
           : (
               await this.ctx.backend.invoke<{
                 entries: HistoryEntry[];
               }>("dm_history", {
                 name: target,
                 ...(viewAs ? { me: viewAs } : {}),
+                limit: 200,
               })
             ).entries;
       return entries.map((entry, index) => ({
@@ -442,9 +448,11 @@ export class NexusUi {
     if (existing) return existing;
     const startRevision = this.sessionStream.getSnapshot(target).revision;
     const pending = this.ctx.backend
-      .invoke<{ events: NexusStreamRow[]; turnActive?: boolean }>("observe_tail", {
-        name: target,
-      })
+      .invoke<{
+        events: NexusStreamRow[];
+        turnActive?: boolean;
+        queue?: unknown;
+      }>("observe_tail", { name: target })
       .then((result) => {
         this.sessionStream.seed(
           target,
@@ -452,6 +460,8 @@ export class NexusUi {
           Boolean(result.turnActive),
           startRevision,
         );
+        const queue = normalizeQueueSnapshot(target, result.queue);
+        if (queue) this.sessionStream.apply(queue);
       })
       .catch((error) => {
         this.sessionBootstraps.delete(target);
@@ -499,10 +509,112 @@ export class NexusUi {
     return this.sessionStream.getSnapshot(target).turnActive;
   }
 
-  /** Mid-turn STEER: inject into the agent's RUNNING turn over its declared
-   * native lane (Claude pty or Codex WebStream). */
-  async steerSession(target: string, text: string): Promise<void> {
-    await this.ctx.backend.invoke("steer", { name: target, message: text });
+  queueProjection(target: string): {
+    messages: PendingMessage[];
+    redirectMode: NexusRedirectMode;
+    revision: number;
+    sequence: number;
+  } {
+    const state = this.sessionStream.getSnapshot(target);
+    const commands = state.queueCommands ?? new Map();
+    return {
+      messages: [...commands.values()]
+        .filter(
+          (command) =>
+            command.state !== "completed" && command.state !== "cancelled",
+        )
+        .map((command) => ({
+          id: command.commandId,
+          commandId: command.commandId,
+          ...(command.clientMessageId
+            ? { clientMessageId: command.clientMessageId }
+            : {}),
+          ...(command.sessionId ? { sessionId: command.sessionId } : {}),
+          content: command.text,
+          timestamp: command.createdAt,
+          state: command.state,
+          ...(command.revision !== undefined
+            ? { revision: command.revision }
+            : {}),
+          ...(command.sequence !== undefined
+            ? { sequence: command.sequence }
+            : {}),
+          ...(command.error ? { error: command.error } : {}),
+        })),
+      redirectMode: state.redirectMode ?? "none",
+      revision: state.queueRevision ?? 0,
+      sequence: state.queueSequence ?? 0,
+    };
+  }
+
+  markQueueSaving(target: string, text: string, clientMessageId: string): void {
+    this.sessionStream.apply({
+      session: target,
+      op: "queue_transition",
+      command: {
+        commandId: clientMessageId,
+        clientMessageId,
+        sessionId: this.sessionForAgent(target),
+        text,
+        state: "saving",
+        createdAt: Date.now(),
+      },
+    });
+  }
+
+  markQueueFailed(
+    target: string,
+    text: string,
+    clientMessageId: string,
+    error: unknown,
+  ): void {
+    this.sessionStream.apply({
+      session: target,
+      op: "queue_transition",
+      command: {
+        commandId: clientMessageId,
+        clientMessageId,
+        sessionId: this.sessionForAgent(target),
+        text,
+        state: "failed",
+        createdAt: Date.now(),
+        error: error instanceof Error ? error.message : String(error),
+      },
+    });
+  }
+
+  async mutateQueue(
+    target: string,
+    action: "cancel" | "edit" | "reorder" | "redirect_now",
+    options: {
+      commandId?: string;
+      text?: string;
+      commandIds?: string[];
+      expectedRevision?: number;
+      expectedRevisions?: { commandId: string; revision: number }[];
+    },
+  ): Promise<void> {
+    const member = this.memberForAgent(target);
+    await this.ctx.backend.invoke("queue_mutate", {
+      name: target,
+      ...(member?.agentId ? { agentId: member.agentId } : {}),
+      action,
+      ...options,
+      clientMutationId: makeClientCommandId(target),
+    });
+  }
+
+  /** Immediate redirect through the daemon-advertised adapter. */
+  async steerSession(
+    target: string,
+    text: string,
+    clientMessageId = this.createSessionMessageId(target),
+  ): Promise<void> {
+    await this.ctx.backend.invoke("steer", {
+      name: target,
+      message: text,
+      clientMessageId,
+    });
   }
 
   /** Open a conversation as a SIDE CHAT in the right rail (Earl's "side
@@ -566,7 +678,11 @@ export class NexusUi {
    * are for DMs (Earl 2026-07-05). */
   openAgentBrief(target: string | undefined): void {
     if (!target) return;
-    this.ctx.nav.openSurface("nexus-agent-brief", { target }, { title: target });
+    this.ctx.nav.openSurface(
+      "nexus-agent-brief",
+      { target },
+      { title: target },
+    );
     // Retarget an already-open brief (kernel dedupes by surface identity).
     window.dispatchEvent(
       new CustomEvent("lens:nexus-agent-brief-params", { detail: { target } }),
@@ -716,10 +832,7 @@ export class NexusUi {
     }
   }
 
-  async setThreadDescription(
-    name: string,
-    description: string,
-  ): Promise<void> {
+  async setThreadDescription(name: string, description: string): Promise<void> {
     try {
       await this.ctx.backend.invoke("set_thread_description", {
         name,
@@ -800,7 +913,8 @@ export class NexusUi {
 
   sessionTextUsesPrompt(target: string, body: string): boolean {
     return (
-      routeComposerText(this.commandCatalogs.get(target), body).kind !== "command"
+      routeComposerText(this.commandCatalogs.get(target), body).kind !==
+      "command"
     );
   }
 
@@ -876,7 +990,10 @@ export class NexusUi {
   }
 }
 
-export function conversationTitle(mode: ConversationMode, target: string): string {
+export function conversationTitle(
+  mode: ConversationMode,
+  target: string,
+): string {
   if (mode === "thread") return `# ${target}`;
   if (mode === "dm") return `\u2709 ${target}`;
   return target;
@@ -972,6 +1089,75 @@ function makeClientMessageId(target: string): string {
   return `lens:nexus:${target}:${Date.now().toString(36)}:${Math.random()
     .toString(36)
     .slice(2, 10)}`;
+}
+
+function normalizeQueueSnapshot(
+  target: string,
+  value: unknown,
+): NexusSessionStreamMutation | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const wire = value as Record<string, unknown>;
+  const rawCommands = Array.isArray(wire.commands) ? wire.commands : [];
+  const commands: NexusQueueCommand[] = [];
+  for (const raw of rawCommands.slice(0, 128)) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
+    const command = raw as Record<string, unknown>;
+    if (typeof command.commandId !== "string") continue;
+    if (!isQueueState(command.state)) continue;
+    commands.push({
+      commandId: command.commandId,
+      ...(typeof command.clientMessageId === "string"
+        ? { clientMessageId: command.clientMessageId }
+        : {}),
+      ...(typeof command.sessionId === "string"
+        ? { sessionId: command.sessionId }
+        : {}),
+      text: typeof command.text === "string" ? command.text : "",
+      state: command.state,
+      ...(typeof command.mode === "string" ? { mode: command.mode } : {}),
+      createdAt: finiteNumber(command.createdAt),
+      revision: finiteNumber(command.revision),
+      sequence: finiteNumber(command.seq ?? command.sequence),
+      ...(typeof command.error === "string" ? { error: command.error } : {}),
+    });
+  }
+  const capability = isRedirectMode(wire.steerCapability)
+    ? wire.steerCapability
+    : "none";
+  return {
+    session: target,
+    op: "queue_snapshot",
+    commands,
+    queueRevision: finiteNumber(wire.revision),
+    queueSequence: finiteNumber(wire.seq),
+    redirectMode: capability,
+    turnActive: wire.turnActive === true,
+  };
+}
+
+function finiteNumber(value: unknown): number {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0
+    ? value
+    : 0;
+}
+
+function isQueueState(value: unknown): value is NexusQueueState {
+  return (
+    value === "queued" ||
+    value === "claimed" ||
+    value === "started" ||
+    value === "completed" ||
+    value === "failed" ||
+    value === "cancelled"
+  );
+}
+
+function isRedirectMode(value: unknown): value is NexusRedirectMode {
+  return (
+    value === "native_steer" ||
+    value === "interrupt_and_send" ||
+    value === "none"
+  );
 }
 
 function makeClientCommandId(target: string): string {

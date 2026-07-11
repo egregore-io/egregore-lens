@@ -1,5 +1,11 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { NexusUi } from "./runtime";
 import { AgentBrief } from "./agentBrief";
@@ -20,7 +26,9 @@ describe("AgentBrief", () => {
     expect(screen.getByText("hugo")).toBeTruthy();
     expect(screen.getByText(/deploying/)).toBeTruthy();
     expect(screen.getAllByText("egregore-lens-wt-p17")).toHaveLength(2);
-    expect(document.querySelector(".lens-brief-avatar .nx-identicon")).toBeTruthy();
+    expect(
+      document.querySelector(".lens-brief-avatar .nx-identicon"),
+    ).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: /Claude harness/ }));
     expect(nav.openSurface).toHaveBeenCalledWith(
@@ -97,9 +105,7 @@ describe("AgentBrief", () => {
     render(<AgentBrief ui={ui} name="hugo" />);
     expect(await screen.findByTestId("nexus-agent-brief")).toBeTruthy();
     fireEvent.click(screen.getByRole("tab", { name: "Details" }));
-    expect(
-      screen.getByRole("button", { name: "Open terminal" }),
-    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Open terminal" })).toBeTruthy();
 
     cleanup();
 
@@ -113,9 +119,19 @@ describe("AgentBrief", () => {
     render(<AgentBrief ui={acpUi} name="hugo" />);
     expect(await screen.findByTestId("nexus-agent-brief")).toBeTruthy();
     fireEvent.click(screen.getByRole("tab", { name: "Details" }));
+    expect(screen.queryByRole("button", { name: "Open terminal" })).toBeNull();
+  });
+
+  it("renders busy as a live running lane instead of offline", async () => {
+    const { ui } = await fakeUi({ presence: "busy" });
+
+    render(<AgentBrief ui={ui} name="hugo" />);
+
+    expect(await screen.findByText("busy")).toBeTruthy();
     expect(
-      screen.queryByRole("button", { name: "Open terminal" }),
-    ).toBeNull();
+      document.querySelector('.lens-brief-dot[data-state="running"]'),
+    ).toBeTruthy();
+    expect(screen.queryByText(/offline/)).toBeNull();
   });
 
   it("drilldown shows the agent's recorded PACT artifacts via the plugin command", async () => {
@@ -185,6 +201,7 @@ async function fakeUi(
   options: {
     runtime?: Partial<NexusRuntime>;
     sessionArtifacts?: unknown;
+    presence?: string;
   } = {},
 ) {
   let killed = false;
@@ -209,7 +226,7 @@ async function fakeUi(
             sessionId: "s_hugo",
             agent: "claude",
             role: "verifier",
-            presence: killed ? "offline" : "online",
+            presence: killed ? "offline" : (options.presence ?? "online"),
             currentWork: killed ? null : "deploying",
           },
         ],

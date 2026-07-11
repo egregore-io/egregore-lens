@@ -23,6 +23,7 @@ import {
   agentActivityLine,
   filterAndSortMembers,
   groupThreadsByProject,
+  isLivePresence,
   shortSession,
   visibleMembers,
   type AgentRailFilter,
@@ -106,8 +107,7 @@ export function makeRailSection(ui: NexusUi) {
     const commitRename = async () => {
       if (!renaming || renaming.busy || renameDone.current) return;
       renameDone.current = true;
-      const next =
-        renaming.value.trim().replace(/^#+\s*/, "") || renaming.name;
+      const next = renaming.value.trim().replace(/^#+\s*/, "") || renaming.name;
       if (next === renaming.name) {
         setRenaming(null);
         return;
@@ -180,55 +180,55 @@ export function makeRailSection(ui: NexusUi) {
           members={members}
         />
         <div className="nx-rail-section-body">
-            <div className="nx-rail-scroll">
-              {[...groups.entries()].map(([project, threads]) => (
-                <div key={project}>
-                  <div className="nx-rail-glabel nx-rail-sublabel">
-                    {project}
-                    <span className="nx-count">{threads.length}</span>
-                  </div>
-                  {threads.map((thread) => (
-                    <ChannelRow
-                      key={thread.name}
-                      name={thread.name}
-                      memberCount={thread.members.length}
-                      renaming={renaming}
-                      onOpen={() => ui.openConversation("thread", thread.name)}
-                      onContextMenu={(event) => {
-                        event.preventDefault();
-                        setFilterMenu(null);
-                        setChannelMenu({
-                          name: thread.name,
-                          x: event.clientX,
-                          y: event.clientY,
-                        });
-                      }}
-                      onRenameValue={(value) => {
-                        if (renaming?.name === thread.name) {
-                          setRenaming({ ...renaming, value });
-                        }
-                      }}
-                      onRenameKeyDown={(event) => {
-                        if (event.key === "Enter") {
-                          event.preventDefault();
-                          void commitRename();
-                        } else if (event.key === "Escape") {
-                          event.preventDefault();
-                          renameDone.current = true;
-                          setRenaming(null);
-                        }
-                      }}
-                      onRenameBlur={() => {
-                        void commitRename();
-                      }}
-                    />
-                  ))}
+          <div className="nx-rail-scroll">
+            {[...groups.entries()].map(([project, threads]) => (
+              <div key={project}>
+                <div className="nx-rail-glabel nx-rail-sublabel">
+                  {project}
+                  <span className="nx-count">{threads.length}</span>
                 </div>
-              ))}
-              {groups.size === 0 ? (
-                <div className="nx-rail-empty">No channels yet.</div>
-              ) : null}
-            </div>
+                {threads.map((thread) => (
+                  <ChannelRow
+                    key={thread.name}
+                    name={thread.name}
+                    memberCount={thread.members.length}
+                    renaming={renaming}
+                    onOpen={() => ui.openConversation("thread", thread.name)}
+                    onContextMenu={(event) => {
+                      event.preventDefault();
+                      setFilterMenu(null);
+                      setChannelMenu({
+                        name: thread.name,
+                        x: event.clientX,
+                        y: event.clientY,
+                      });
+                    }}
+                    onRenameValue={(value) => {
+                      if (renaming?.name === thread.name) {
+                        setRenaming({ ...renaming, value });
+                      }
+                    }}
+                    onRenameKeyDown={(event) => {
+                      if (event.key === "Enter") {
+                        event.preventDefault();
+                        void commitRename();
+                      } else if (event.key === "Escape") {
+                        event.preventDefault();
+                        renameDone.current = true;
+                        setRenaming(null);
+                      }
+                    }}
+                    onRenameBlur={() => {
+                      void commitRename();
+                    }}
+                  />
+                ))}
+              </div>
+            ))}
+            {groups.size === 0 ? (
+              <div className="nx-rail-empty">No channels yet.</div>
+            ) : null}
+          </div>
         </div>
 
         <SectionHead
@@ -267,9 +267,7 @@ export function makeRailSection(ui: NexusUi) {
                     setChannelMenu(null);
                     const rect = event.currentTarget.getBoundingClientRect();
                     setFilterMenu((open) =>
-                      open
-                        ? null
-                        : { x: rect.left, y: rect.bottom + 6 },
+                      open ? null : { x: rect.left, y: rect.bottom + 6 },
                     );
                   }}
                 >
@@ -287,39 +285,42 @@ export function makeRailSection(ui: NexusUi) {
           }
         />
         <div className="nx-rail-section-body">
-            <div className="nx-rail-scroll">
-              {filteredMembers.map((member) => (
-                <div className="nx-sess-row" key={member.agentId ?? member.sessionId}>
-                  <button
-                    type="button"
-                    className="nx-sess-open nx-agent-card-row"
-                    title={`${member.name} · ${member.agent} · ${member.sessionId}`}
-                    onClick={() => ui.openAgentSession(member.name)}
-                  >
-                    <span className="nx-agent-ident">
-                      <Identicon name={member.name} />
+          <div className="nx-rail-scroll">
+            {filteredMembers.map((member) => (
+              <div
+                className="nx-sess-row"
+                key={member.agentId ?? member.sessionId}
+              >
+                <button
+                  type="button"
+                  className="nx-sess-open nx-agent-card-row"
+                  title={`${member.name} · ${member.agent} · ${member.sessionId}`}
+                  onClick={() => ui.openAgentSession(member.name)}
+                >
+                  <span className="nx-agent-ident">
+                    <Identicon name={member.name} />
+                  </span>
+                  <span className="nx-sess-stack">
+                    <span className="nx-sess-title">
+                      {member.name}{" "}
+                      <Presence on={isLivePresence(member.presence)} />
                     </span>
-                    <span className="nx-sess-stack">
-                      <span className="nx-sess-title">
-                        {member.name}{" "}
-                        <Presence on={member.presence === "online"} />
-                      </span>
-                      <span className="nx-sess-sub">
-                        {member.agent} / {shortSession(member.sessionId)}
-                      </span>
-                      {member.currentWork?.trim() ? (
-                        <span className="nx-sess-activity">
-                          {agentActivityLine(member)}
-                        </span>
-                      ) : null}
+                    <span className="nx-sess-sub">
+                      {member.agent} / {shortSession(member.sessionId)}
                     </span>
-                  </button>
-                </div>
-              ))}
-              {filteredMembers.length === 0 ? (
-                <div className="nx-rail-empty">No agents match this filter.</div>
-              ) : null}
-            </div>
+                    {member.currentWork?.trim() ? (
+                      <span className="nx-sess-activity">
+                        {agentActivityLine(member)}
+                      </span>
+                    ) : null}
+                  </span>
+                </button>
+              </div>
+            ))}
+            {filteredMembers.length === 0 ? (
+              <div className="nx-rail-empty">No agents match this filter.</div>
+            ) : null}
+          </div>
         </div>
         {launchOpen ? (
           <NewAgentModal
@@ -387,7 +388,6 @@ export function makeRailSection(ui: NexusUi) {
   };
 }
 
-
 function DeleteChannelModal({
   ui,
   state,
@@ -438,7 +438,9 @@ function DeleteChannelModal({
           This removes the channel through the Nexus gateway. The rail refreshes
           from the registry after the command completes.
         </p>
-        {state.error ? <div className="nx-modal-error">{state.error}</div> : null}
+        {state.error ? (
+          <div className="nx-modal-error">{state.error}</div>
+        ) : null}
         <div className="nx-modal-actions">
           <button
             type="button"
@@ -494,9 +496,8 @@ function EditChannelModal({
     setSaving(true);
     setError(null);
     try {
-      const renamed = nextName !== name
-        ? await ui.renameThread(name, nextName)
-        : nextName;
+      const renamed =
+        nextName !== name ? await ui.renameThread(name, nextName) : nextName;
       await ui.setThreadDescription(renamed ?? nextName, topic);
       onClose();
     } catch (err) {
@@ -654,14 +655,8 @@ function ChannelContextMenu({
 }) {
   const width = globalThis.window?.innerWidth ?? 1000;
   const height = globalThis.window?.innerHeight ?? 700;
-  const left = Math.max(
-    8,
-    Math.min(menu.x, width - 188),
-  );
-  const top = Math.max(
-    8,
-    Math.min(menu.y, height - 88),
-  );
+  const left = Math.max(8, Math.min(menu.x, width - 188));
+  const top = Math.max(8, Math.min(menu.y, height - 88));
   return (
     <div
       className="nx-menu"

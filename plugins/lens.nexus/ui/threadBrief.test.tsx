@@ -84,6 +84,28 @@ describe("buildThreadBriefContract", () => {
     expect(openAgentBrief).toHaveBeenCalledWith("hugo");
   });
 
+  it("projects busy members as running instead of offline", () => {
+    const contract = buildThreadBriefContract({
+      thread: { name: "t", members: ["hugo"], lastAt: null },
+      members: [
+        {
+          agentId: "a1",
+          name: "hugo",
+          sessionId: "s1",
+          agent: "claude",
+          role: null,
+          presence: "busy",
+          currentWork: "handling a turn",
+        },
+      ],
+      history: [],
+      openThread: vi.fn(),
+      openAgentBrief: vi.fn(),
+    });
+
+    expect(contract.members?.rows[0]?.presence).toBe("running");
+  });
+
   it("searches thread history by author, summary and body", async () => {
     const contract = buildThreadBriefContract({
       thread: { name: "t", members: [], lastAt: null },

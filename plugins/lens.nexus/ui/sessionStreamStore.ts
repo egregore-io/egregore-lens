@@ -18,6 +18,30 @@ export type NexusStreamRow = {
   sourceSeq?: string | number | null;
 };
 
+export type NexusQueueState =
+  | "saving"
+  | "queued"
+  | "claimed"
+  | "started"
+  | "completed"
+  | "failed"
+  | "cancelled";
+
+export type NexusRedirectMode = "native_steer" | "interrupt_and_send" | "none";
+
+export type NexusQueueCommand = {
+  commandId: string;
+  clientMessageId?: string | null;
+  sessionId?: string | null;
+  text: string;
+  state: NexusQueueState;
+  mode?: string;
+  createdAt: number;
+  revision?: number;
+  sequence?: number;
+  error?: string | null;
+};
+
 export type NexusSessionStreamMutation = {
   session: string;
   op:
@@ -27,12 +51,20 @@ export type NexusSessionStreamMutation = {
     | "remove"
     | "settle"
     | "turn_active"
+    | "lane_state"
+    | "queue_snapshot"
+    | "queue_transition"
     | "input_ack"
     | "input_error";
   row?: NexusStreamRow;
   rowId?: string;
   delta?: string;
   turnActive?: boolean;
+  redirectMode?: NexusRedirectMode;
+  commands?: readonly NexusQueueCommand[];
+  command?: NexusQueueCommand;
+  queueRevision?: number;
+  queueSequence?: number;
   clientMessageId?: string | null;
   error?: string;
   sourceEventId?: string | null;
@@ -44,6 +76,10 @@ export type NexusInputResult = { ok: boolean; error?: string };
 export type NexusSessionStreamState = {
   rows: ReadonlyMap<string, NexusStreamRow>;
   turnActive: boolean;
+  redirectMode: NexusRedirectMode;
+  queueCommands: ReadonlyMap<string, NexusQueueCommand>;
+  queueRevision: number;
+  queueSequence: number;
   inputResults: ReadonlyMap<string, NexusInputResult>;
   seenSourceEvents: ReadonlySet<string>;
   rowRevisions: ReadonlyMap<string, number>;
@@ -54,6 +90,10 @@ export type NexusSessionStreamState = {
 const EMPTY: NexusSessionStreamState = {
   rows: new Map(),
   turnActive: false,
+  redirectMode: "none",
+  queueCommands: new Map(),
+  queueRevision: 0,
+  queueSequence: 0,
   inputResults: new Map(),
   seenSourceEvents: new Set(),
   rowRevisions: new Map(),
@@ -149,6 +189,89 @@ export class NexusSessionStreamStore {
         ...current,
         seenSourceEvents,
         turnActive: Boolean(mutation.turnActive),
+      });
+      return;
+    }
+    if (mutation.op === "lane_state") {
+      this.commit(mutation.session, {
+        ...current,
+        seenSourceEvents,
+        turnActive:
+          mutation.turnActive === undefined
+            ? current.turnActive
+            : mutation.turnActive,
+        redirectMode: mutation.redirectMode ?? current.redirectMode,
+        queueRevision: Math.max(
+          current.queueRevision,
+          mutation.queueRevision ?? 0,
+        ),
+        queueSequence: Math.max(
+          current.queueSequence,
+          mutation.queueSequence ?? 0,
+        ),
+      });
+      return;
+    }
+    if (mutation.op === "queue_snapshot") {
+      const sequence = mutation.queueSequence ?? 0;
+      if (sequence < current.queueSequence) return;
+      const queueCommands = new Map<string, NexusQueueCommand>();
+      for (const command of mutation.commands ?? []) {
+        if (!command.commandId) continue;
+        queueCommands.set(command.commandId, command);
+      }
+      trimQueueCommands(queueCommands);
+      this.commit(mutation.session, {
+        ...current,
+        seenSourceEvents,
+        queueCommands,
+        queueRevision: mutation.queueRevision ?? current.queueRevision,
+        queueSequence: sequence,
+        redirectMode: mutation.redirectMode ?? current.redirectMode,
+        turnActive:
+          mutation.turnActive === undefined
+            ? current.turnActive
+            : mutation.turnActive,
+      });
+      return;
+    }
+    if (mutation.op === "queue_transition" && mutation.command) {
+      const sequence = mutation.queueSequence ?? mutation.command.sequence ?? 0;
+      if (sequence > 0 && sequence <= current.queueSequence) return;
+      const queueCommands = new Map(current.queueCommands);
+      let optimisticId: string | null = null;
+      if (mutation.command.clientMessageId) {
+        for (const [id, queued] of queueCommands) {
+          if (
+            id !== mutation.command.commandId &&
+            queued.clientMessageId === mutation.command.clientMessageId
+          ) {
+            optimisticId = id;
+            queueCommands.delete(id);
+          }
+        }
+      }
+      const previous =
+        queueCommands.get(mutation.command.commandId) ??
+        (optimisticId ? current.queueCommands.get(optimisticId) : undefined);
+      queueCommands.set(mutation.command.commandId, {
+        ...previous,
+        ...mutation.command,
+        text: mutation.command.text || previous?.text || "",
+        createdAt:
+          mutation.command.createdAt || previous?.createdAt || Date.now(),
+      });
+      trimQueueCommands(queueCommands);
+      this.commit(mutation.session, {
+        ...current,
+        seenSourceEvents,
+        queueCommands,
+        queueRevision:
+          mutation.queueRevision ??
+          mutation.command.revision ??
+          current.queueRevision,
+        queueSequence: Math.max(current.queueSequence, sequence),
+        redirectMode: mutation.redirectMode ?? current.redirectMode,
       });
       return;
     }
@@ -257,6 +380,26 @@ export class NexusSessionStreamStore {
 }
 
 export const SESSION_STREAM_ROW_LIMIT = 500;
+export const SESSION_QUEUE_COMMAND_LIMIT = 128;
+
+function trimQueueCommands(commands: Map<string, NexusQueueCommand>): void {
+  if (commands.size <= SESSION_QUEUE_COMMAND_LIMIT) return;
+  for (const [id, command] of commands) {
+    if (
+      command.state === "completed" ||
+      command.state === "failed" ||
+      command.state === "cancelled"
+    ) {
+      commands.delete(id);
+      if (commands.size <= SESSION_QUEUE_COMMAND_LIMIT) return;
+    }
+  }
+  while (commands.size > SESSION_QUEUE_COMMAND_LIMIT) {
+    const oldest = commands.keys().next().value;
+    if (typeof oldest !== "string") return;
+    commands.delete(oldest);
+  }
+}
 
 function trimRows(
   rows: Map<string, NexusStreamRow>,

@@ -23,6 +23,7 @@ const snapshot: NexusSnapshot = {
   ],
   runtimes: [],
   avatars: new Map(),
+  conversationRevisions: {},
   errors: {},
   loading: false,
 };
@@ -37,7 +38,10 @@ function makeUi(overrides: Partial<NexusUi> = {}) {
       refresh,
     },
     ctx: {
-      storage: { get: (_key: string, fallback: unknown) => fallback, set: vi.fn() },
+      storage: {
+        get: (_key: string, fallback: unknown) => fallback,
+        set: vi.fn(),
+      },
       fail: vi.fn(),
     },
     onArchiveChange: () => () => {},
@@ -55,7 +59,9 @@ function makeUi(overrides: Partial<NexusUi> = {}) {
 
 describe("NexusRailSection launch affordance", () => {
   it("launches an agent from the wire New-agent modal and opens its session", async () => {
-    const invoke = vi.fn().mockResolvedValue({ name: "ada", sessionId: "s_ada" });
+    const invoke = vi
+      .fn()
+      .mockResolvedValue({ name: "ada", sessionId: "s_ada" });
     const { ui, openAgentSession, refresh } = makeUi();
     (ui.ctx as unknown as { backend: unknown }).backend = { invoke };
     const Rail = makeRailSection(ui);

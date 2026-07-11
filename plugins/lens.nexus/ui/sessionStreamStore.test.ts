@@ -99,7 +99,12 @@ describe("NexusSessionStreamStore", () => {
       sourceSeq: "10",
     });
 
-    store.seed("otto", [{ ...partialRow, text: "stale" }], false, startRevision);
+    store.seed(
+      "otto",
+      [{ ...partialRow, text: "stale" }],
+      false,
+      startRevision,
+    );
 
     expect([...store.getSnapshot("otto").rows.values()]).toEqual([
       expect.objectContaining({ text: "new live text" }),
@@ -178,6 +183,90 @@ describe("NexusSessionStreamStore", () => {
     expect(results.size).toBe(128);
     expect(results.has("client-0")).toBe(false);
     expect(results.has("client-139")).toBe(true);
+  });
+
+  it("keeps a pushed queue transition newer than reconnect hydration", () => {
+    const store = new NexusSessionStreamStore();
+    const queued = {
+      commandId: "cmd-1",
+      clientMessageId: "client-1",
+      sessionId: "session-1",
+      text: "durable command",
+      state: "queued" as const,
+      createdAt: 1,
+      revision: 3,
+      sequence: 10,
+    };
+    store.apply({
+      session: "otto",
+      op: "queue_snapshot",
+      commands: [queued],
+      queueRevision: 3,
+      queueSequence: 10,
+      redirectMode: "native_steer",
+      turnActive: true,
+    });
+    store.apply({
+      session: "otto",
+      op: "queue_transition",
+      command: { ...queued, state: "claimed", revision: 4, sequence: 11 },
+      queueRevision: 4,
+      queueSequence: 11,
+    });
+    store.apply({
+      session: "otto",
+      op: "queue_snapshot",
+      commands: [queued],
+      queueRevision: 3,
+      queueSequence: 10,
+    });
+
+    const state = store.getSnapshot("otto");
+    expect(state.queueCommands.get("cmd-1")?.state).toBe("claimed");
+    expect(state.queueRevision).toBe(4);
+    expect(state.queueSequence).toBe(11);
+    expect(state.redirectMode).toBe("native_steer");
+    expect(state.turnActive).toBe(true);
+  });
+
+  it("reconciles an optimistic saving row by stable clientMessageId", () => {
+    const store = new NexusSessionStreamStore();
+    store.apply({
+      session: "otto",
+      op: "queue_transition",
+      command: {
+        commandId: "client-1",
+        clientMessageId: "client-1",
+        text: "optimistic",
+        state: "saving",
+        createdAt: 1,
+      },
+    });
+    store.apply({
+      session: "otto",
+      op: "queue_transition",
+      command: {
+        commandId: "cmd-1",
+        clientMessageId: "client-1",
+        sessionId: "session-1",
+        text: "optimistic",
+        state: "queued",
+        createdAt: 1,
+        revision: 1,
+        sequence: 1,
+      },
+      queueRevision: 1,
+      queueSequence: 1,
+    });
+
+    const commands = store.getSnapshot("otto").queueCommands;
+    expect([...commands.keys()]).toEqual(["cmd-1"]);
+    expect(commands.get("cmd-1")).toEqual(
+      expect.objectContaining({
+        clientMessageId: "client-1",
+        state: "queued",
+      }),
+    );
   });
 
   it("removes a regenerated semantic replay row by stable id", () => {

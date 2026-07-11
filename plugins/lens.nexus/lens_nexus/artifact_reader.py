@@ -25,6 +25,7 @@ from typing import Any
 
 _executor: ProcessPoolExecutor | None = None
 _executor_lock = threading.Lock()
+_ERROR_KEY = "__lens_nexus_artifact_error__"
 
 
 def _artifact_executor() -> ProcessPoolExecutor:
@@ -77,23 +78,33 @@ def _read_artifacts_worker(
         os.nice(10)
     except OSError:
         pass
+    try:
+        import pactree
+        import pactree.components  # noqa: F401 — populate the public engine surface
+        import pactree.context.base  # noqa: F401
 
-    import pactree
-    import pactree.components  # noqa: F401 — populate the public engine surface
-    import pactree.context.base  # noqa: F401
+        from lens_nexus.artifacts import session_artifact_groups
 
-    from lens_nexus.artifacts import session_artifact_groups
-
-    return (
-        os.getpid(),
-        session_artifact_groups(
+        result = session_artifact_groups(
             pactree,
             Path(sessions_root),
             session_key,
             query=query,
             limit=limit,
-        ),
-    )
+        )
+        return os.getpid(), result
+    except Exception as exc:  # noqa: BLE001 — native errors are not picklable
+        # pactree's extension exceptions cannot be imported while a spawned
+        # ProcessPool result is unpickled in the bridge. Return plain data so a
+        # corrupt/unsupported artifact file stays an isolated plugin failure
+        # instead of breaking the executor with a misleading pickle error.
+        try:
+            error = f"{type(exc).__name__}: {exc}"
+        except Exception:  # noqa: BLE001 — exception formatting is isolated too
+            error = type(exc).__name__
+        # Keep the historical two-tuple wire shape so an already-running Lens
+        # parent can safely consume a newly spawned worker during a dev update.
+        return os.getpid(), {_ERROR_KEY: error}
 
 
 async def session_artifact_groups_isolated_with_pid(
@@ -111,9 +122,13 @@ async def session_artifact_groups_isolated_with_pid(
         query,
         limit,
     )
-    return await asyncio.get_running_loop().run_in_executor(
+    pid, result = await asyncio.get_running_loop().run_in_executor(
         _artifact_executor(), call
     )
+    error = result.get(_ERROR_KEY)
+    if isinstance(error, str):
+        raise RuntimeError(f"artifact projection failed: {error}")
+    return pid, result
 
 
 async def session_artifact_groups_isolated(

@@ -6,6 +6,7 @@ import type { NexusUi } from "../runtime";
 import { useIdentityVersion, useNexusSnapshot } from "../hooks";
 import {
   harnessKind,
+  isLivePresence,
   shortSession,
   visibleMembers,
 } from "../model";
@@ -28,7 +29,7 @@ export function makeDashboard(ui: NexusUi) {
 
     const view = typeof params.view === "string" ? params.view : "dashboard";
     const members = visibleMembers(snapshot.members);
-    const online = members.filter((m) => m.presence === "online").length;
+    const online = members.filter((m) => isLivePresence(m.presence)).length;
     const sessions = new Set(members.map((m) => m.sessionId)).size;
 
     if (view === "agents") {
@@ -265,9 +266,13 @@ function HarnessStatusView({
               <b>{member.name}</b>
               <code>{shortSession(member.sessionId)}</code>
               <span className="nx-admin-spacer" />
-              <Presence on={member.presence === "online"} />
+              <Presence on={isLivePresence(member.presence)} />
               <span className="nx-state nx-state-active">
-                {member.presence === "online" ? "active" : "idle"}
+                {member.presence === "busy"
+                  ? "busy"
+                  : isLivePresence(member.presence)
+                    ? "active"
+                    : "idle"}
               </span>
             </button>
           ))
@@ -330,7 +335,7 @@ function harnessStats(
   return {
     agents: members.length,
     sessions,
-    status: members.some((member) => member.presence === "online")
+    status: members.some((member) => isLivePresence(member.presence))
       ? ("good" as const)
       : ("idle" as const),
   };

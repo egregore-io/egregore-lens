@@ -7,6 +7,7 @@ as artifacts via artifact_groups_from_tool_rows — no bespoke reader anywhere.
 
 from __future__ import annotations
 
+import fcntl
 import json
 import multiprocessing
 import os
@@ -14,6 +15,7 @@ import signal
 import struct
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -422,6 +424,126 @@ def test_cursor_survives_restart(tmp_path: Path) -> None:
         assert rec2.cursor("s_unknown") is None
     finally:
         rec2.stop()
+
+
+def test_pre_v01_pact_is_archived_before_cursor_replay(tmp_path: Path) -> None:
+    session_dir = tmp_path / "s_a"
+    pact_path = session_dir / "pact" / "session.pact"
+    pact_path.parent.mkdir(parents=True)
+    legacy_bytes = pact_recorder_module._LEGACY_PACT_MAGIC + b"archival-evidence"
+    pact_path.write_bytes(legacy_bytes)
+    sidecar = session_dir / "nexus_recorder.json"
+    sidecar.write_text(json.dumps({"cursor": "legacy-99", "seen": ["old"]}))
+
+    rec = PactRecorder(sessions_root=tmp_path)
+    try:
+        pact_archive = session_dir / "pact" / "session.pre-v0.1.pact"
+        sidecar_archive = session_dir / "nexus_recorder.pre-v0.1.json"
+        assert pact_archive.read_bytes() == legacy_bytes
+        assert json.loads(sidecar_archive.read_text())["cursor"] == "legacy-99"
+        assert not pact_path.exists()
+        assert not sidecar.exists()
+        assert rec.cursor("s_a") is None
+
+        rec.record(
+            "s_a",
+            _text_row("fresh-1", "rebuilt from retained stream"),
+            cursor="current-1",
+        )
+        rec.flush()
+
+        assert pact_path.read_bytes()[:8] == pact_recorder_module._CURRENT_PACT_MAGIC
+        assert rec.cursor("s_a") == "current-1"
+        assert "rebuilt from retained stream" in str(_projection(tmp_path, "s_a"))
+        assert pact_archive.read_bytes() == legacy_bytes
+    finally:
+        rec.stop()
+
+
+def test_pre_v01_rollover_retries_after_writer_takeover(tmp_path: Path) -> None:
+    session_dir = tmp_path / "s_a"
+    pact_path = session_dir / "pact" / "session.pact"
+    pact_path.parent.mkdir(parents=True)
+    pact_path.write_bytes(pact_recorder_module._LEGACY_PACT_MAGIC + b"locked")
+    (session_dir / "nexus_recorder.json").write_text(
+        json.dumps({"cursor": "legacy-4", "seen": ["old"]})
+    )
+    lock_handle = open(session_dir / ".writer.lock", "a+")
+    fcntl.flock(lock_handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    rec = PactRecorder(sessions_root=tmp_path)
+    try:
+        rec.record(
+            "s_a", _text_row("fresh-2", "durable after takeover"), cursor="current-2"
+        )
+        rec.flush()
+        assert pact_path.read_bytes()[:8] == pact_recorder_module._LEGACY_PACT_MAGIC
+
+        fcntl.flock(lock_handle, fcntl.LOCK_UN)
+        lock_handle.close()
+        lock_handle = None
+
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            try:
+                if (
+                    pact_path.read_bytes()[:8]
+                    == pact_recorder_module._CURRENT_PACT_MAGIC
+                    and rec.cursor("s_a") == "current-2"
+                ):
+                    break
+            except OSError:
+                pass
+            time.sleep(0.05)
+
+        assert pact_path.read_bytes()[:8] == pact_recorder_module._CURRENT_PACT_MAGIC
+        assert rec.cursor("s_a") == "current-2"
+        assert "durable after takeover" in str(_projection(tmp_path, "s_a"))
+        assert (session_dir / "pact" / "session.pre-v0.1.pact").is_file()
+    finally:
+        if lock_handle is not None:
+            fcntl.flock(lock_handle, fcntl.LOCK_UN)
+            lock_handle.close()
+        rec.stop()
+
+
+def test_tree_open_failure_is_attempted_once_and_fails_closed(tmp_path: Path) -> None:
+    session_dir = tmp_path / "s_a"
+    pact_path = session_dir / "pact" / "session.pact"
+    pact_path.parent.mkdir(parents=True)
+    pact_path.write_bytes(b"CORRUPT2")
+    attempts = 0
+
+    class BrokenContextTree:
+        @classmethod
+        def from_file(cls, _path):
+            nonlocal attempts
+            attempts += 1
+            raise RuntimeError("broken durable tree")
+
+    engine = SimpleNamespace(
+        context=SimpleNamespace(base=SimpleNamespace(ContextTree=BrokenContextTree))
+    )
+    state = pact_recorder_module._SessionState(session_dir)
+    try:
+        state.buffer(
+            {
+                pact_recorder_module._BATCH_ROWS_KEY: [
+                    _text_row("m1", "one"),
+                    _text_row("m2", "two"),
+                    _text_row("m3", "three"),
+                ]
+            },
+            "3",
+        )
+        with pytest.raises(RuntimeError, match="broken durable tree"):
+            state.drain_backlog(engine)
+        with pytest.raises(RuntimeError, match="session is unsafe"):
+            state.drain_backlog(engine)
+        assert attempts == 1
+        assert state.cursor is None
+    finally:
+        state.close()
 
 
 def test_dedupe_survives_restart(tmp_path: Path) -> None:

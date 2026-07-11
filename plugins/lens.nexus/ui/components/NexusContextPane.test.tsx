@@ -46,6 +46,7 @@ const snapshot: NexusSnapshot = {
   ],
   runtimes: [],
   avatars: new Map(),
+  conversationRevisions: {},
   errors: {},
   loading: false,
 };
@@ -82,10 +83,18 @@ describe("NexusContextPane chat chooser", () => {
     render(<Pane {...props} />);
 
     expect(screen.getByRole("heading", { name: "Nexus" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: /Open thread #egregore-lens/i })).toBeTruthy();
-    expect(screen.getByRole("button", { name: /Open thread #Nexus-lens/i })).toBeTruthy();
-    expect(screen.getByRole("button", { name: /Open agent dexter/i })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: /Open agent internal/i })).toBeNull();
+    expect(
+      screen.getByRole("button", { name: /Open thread #egregore-lens/i }),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: /Open thread #Nexus-lens/i }),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: /Open agent dexter/i }),
+    ).toBeTruthy();
+    expect(
+      screen.queryByRole("button", { name: /Open agent internal/i }),
+    ).toBeNull();
     expect(screen.queryByText(/Spawned from/i)).toBeNull();
   });
 
@@ -95,7 +104,9 @@ describe("NexusContextPane chat chooser", () => {
     const Pane = makeNexusContextPane(ui);
     render(<Pane {...props} updateParams={updateParams} />);
 
-    fireEvent.click(screen.getByRole("button", { name: /Open thread #egregore-lens/i }));
+    fireEvent.click(
+      screen.getByRole("button", { name: /Open thread #egregore-lens/i }),
+    );
 
     expect(openSideChat).not.toHaveBeenCalled();
     expect(updateParams).toHaveBeenCalledWith(
@@ -128,17 +139,23 @@ describe("NexusContextPane chat chooser", () => {
   it("renders the selected chat inside the Nexus pane when params carry a target", () => {
     const { ui } = makeUi();
     const Pane = makeNexusContextPane(ui);
-    render(<Pane {...props} params={{ mode: "thread", target: "egregore-lens" }} />);
+    render(
+      <Pane {...props} params={{ mode: "thread", target: "egregore-lens" }} />,
+    );
 
     expect(screen.getByTestId("mock-side-chat").textContent).toBe(
       "thread:egregore-lens",
     );
-    expect(screen.queryByRole("button", { name: /Open thread #egregore-lens/i })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: /Open thread #egregore-lens/i }),
+    ).toBeNull();
   });
 
   it("launches a new agent from the Agents section and opens its conversation", async () => {
     const updateParams = vi.fn();
-    const invoke = vi.fn().mockResolvedValue({ name: "ada", sessionId: "s_ada" });
+    const invoke = vi
+      .fn()
+      .mockResolvedValue({ name: "ada", sessionId: "s_ada" });
     const { ui, refresh } = makeUi({
       ctx: {
         backend: { invoke },

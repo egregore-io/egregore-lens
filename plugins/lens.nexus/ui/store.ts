@@ -24,6 +24,7 @@ export type NexusSnapshot = {
   members: readonly NexusMember[];
   runtimes: readonly NexusRuntime[];
   avatars: ReadonlyMap<string, NexusAvatar>;
+  conversationRevisions: Readonly<Record<string, number>>;
   /** Load/refresh failures, keyed by read — surfaces render these LOUDLY. */
   errors: Readonly<Record<string, string>>;
   loading: boolean;
@@ -35,6 +36,7 @@ const EMPTY: NexusSnapshot = {
   members: [],
   runtimes: [],
   avatars: new Map(),
+  conversationRevisions: {},
   errors: {},
   loading: false,
 };
@@ -78,8 +80,25 @@ export class NexusStore {
     lifecycle?: string;
     sessionId?: string;
     currentWork?: string | null;
+    thread?: string;
+    dm?: string;
     data?: { presence?: string };
   }): void {
+    if (event.kind === "message") {
+      const key = event.thread
+        ? `thread:${event.thread}`
+        : event.dm
+          ? `dm:${event.dm}`
+          : null;
+      if (!key) return;
+      this.commit({
+        conversationRevisions: {
+          ...this.snapshot.conversationRevisions,
+          [key]: (this.snapshot.conversationRevisions[key] ?? 0) + 1,
+        },
+      });
+      return;
+    }
     if (event.kind !== "agent_lifecycle") return;
     // Presence-bearing transitions. `status` carries the new presence inline and is
     // patched in place below; the daemon's lifecycle transitions (`started`/`resume`
@@ -105,10 +124,7 @@ export class NexusStore {
       event,
       "currentWork",
     );
-    if (
-      !event.sessionId ||
-      (typeof presence !== "string" && !hasCurrentWork)
-    ) {
+    if (!event.sessionId || (typeof presence !== "string" && !hasCurrentWork)) {
       return;
     }
     const revision = ++this.fleetRevision;
@@ -264,7 +280,9 @@ export class NexusStore {
   }
 }
 
-function buildAvatars(members: readonly NexusMember[]): ReadonlyMap<string, NexusAvatar> {
+function buildAvatars(
+  members: readonly NexusMember[],
+): ReadonlyMap<string, NexusAvatar> {
   const avatars = new Map<string, NexusAvatar>();
   for (const member of members) {
     const identity = memberIdentity(member);

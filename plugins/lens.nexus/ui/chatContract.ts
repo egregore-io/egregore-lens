@@ -8,6 +8,7 @@
 import type {
   ChatPlaneContract,
   ChatPlaneMessage,
+  ChatQueueAddOnCapability,
   ChatPlaneStreamRow,
 } from "./plugin-api";
 import type {
@@ -254,6 +255,8 @@ export function buildNexusChatContract(options: {
   /** Mid-turn injection (core Queue/Steer fork). Present only when the
    * target harness supports it — absence hides the Steer control. */
   onSteer?: (text: string) => Promise<void>;
+  redirectMode?: "native_steer" | "interrupt_and_send" | "none";
+  queue?: ChatQueueAddOnCapability;
   resolveMessage?: (id: string) => NexusResolvedMessage | null;
   surfaceRole?: NexusSurfaceRole;
 }) {
@@ -350,6 +353,7 @@ export function buildNexusChatContract(options: {
             },
           }
         : {}),
+      ...(options.redirectMode ? { redirectMode: options.redirectMode } : {}),
     },
     addOns: {
       unavailableReason: "nexus conversations carry no session add-ons",
@@ -357,6 +361,7 @@ export function buildNexusChatContract(options: {
         available: true,
         kinds: ["image"],
       },
+      ...(options.queue ? { queue: options.queue } : {}),
       // Thread mode only: the posting-identity chip + model add-on live in
       // the composer, and only threads HAVE a composer. Synthetic DM threads
       // are a READ view (no composer — Earl 2026-07-05); session lanes are

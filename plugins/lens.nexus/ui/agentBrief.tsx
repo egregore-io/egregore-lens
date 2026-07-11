@@ -23,6 +23,7 @@ import { avatarForMember, type NexusAvatar } from "./store";
 import type { NexusMember, NexusRuntime, NexusThread } from "./model";
 import {
   harnessKind,
+  isLivePresence,
   memberIdentity,
   runtimeCapabilities,
   shortSession,
@@ -48,7 +49,10 @@ export function agentModel(
   if (!member) return "—";
   const live = (runtime as { model?: string | null } | null | undefined)?.model;
   if (typeof live === "string" && live) return live;
-  const stored = ui.ctx.storage?.get<string | null>(MODEL_KEY(member.name), null);
+  const stored = ui.ctx.storage?.get<string | null>(
+    MODEL_KEY(member.name),
+    null,
+  );
   return stored ?? defaultModelForHarness(member.agent);
 }
 
@@ -100,7 +104,7 @@ export function AgentBrief({
   }, [readRuntimes]);
 
   const runtime =
-    runtimes?.find((candidate) => candidate.presence === "online") ??
+    runtimes?.find((candidate) => isLivePresence(candidate.presence)) ??
     runtimes?.[0] ??
     null;
 
@@ -242,9 +246,12 @@ function buildAgentBriefContract({
 }): SessionBriefContract {
   const harness = harnessKind(member?.agent);
   const descriptor = harnessDescriptor(harness);
-  const online = member?.presence === "online";
+  const presence = member?.presence ?? "offline";
+  const live = isLivePresence(presence);
   const lastSeen = runtime?.lastHeartbeat ?? runtime?.startedAt ?? null;
-  const joinedThreads = threads.filter((thread) => thread.members.includes(name));
+  const joinedThreads = threads.filter((thread) =>
+    thread.members.includes(name),
+  );
   const cwd = runtime?.cwd ?? null;
   const capabilities = runtime?.capabilities ?? [];
   const runLifecycle = async (verb: LifecycleVerb) => {
@@ -278,8 +285,13 @@ function buildAgentBriefContract({
         node: <Identicon name={avatar.seed} />,
       },
       status: {
-        state: online ? "online" : "offline",
-        label: online ? "online" : `offline · ${relTime(lastSeen)}`,
+        state: presence === "busy" ? "running" : live ? "online" : "offline",
+        label:
+          presence === "busy"
+            ? "busy"
+            : live
+              ? "online"
+              : `offline · ${relTime(lastSeen)}`,
       },
       model: {
         id: model,
@@ -326,9 +338,7 @@ function buildAgentBriefContract({
       // currentWork is the roster's real activity line; the gateway does not
       // report when the turn started, so no elapsed clock.
       live:
-        online && member?.currentWork
-          ? { label: member.currentWork }
-          : undefined,
+        live && member?.currentWork ? { label: member.currentWork } : undefined,
     },
     tasks: {
       subagents: [],
@@ -362,7 +372,11 @@ function buildAgentBriefContract({
           { label: "Model", value: model, mono: true },
           { label: "Role", value: member?.role ?? "unassigned" },
           { label: "Project", value: projectFromCwd(cwd) },
-          { label: "Identity", value: member ? memberIdentity(member) : name, mono: true },
+          {
+            label: "Identity",
+            value: member ? memberIdentity(member) : name,
+            mono: true,
+          },
           {
             label: "Worktrees",
             value: cwd ? `${worktreeFromCwd(cwd)} · current` : "—",
@@ -436,8 +450,9 @@ async function pollLifecycleProjection({
     const nextRuntimes = await readRuntimes();
     setRuntimes(nextRuntimes);
     const nextMember =
-      ui.store.getSnapshot().members.find((candidate) => candidate.name === name) ??
-      null;
+      ui.store
+        .getSnapshot()
+        .members.find((candidate) => candidate.name === name) ?? null;
     if (
       lifecycleProjectionChanged({
         verb,

@@ -1,10 +1,13 @@
 import { useEffect, useMemo, useState } from "react";
 import type { ReactNode } from "react";
 import {
+  ArrowDown,
+  ArrowUp,
   ChevronRight,
   FileText,
   Forward,
   MoreHorizontal,
+  Pencil,
   Square,
   Terminal,
   Trash2,
@@ -12,11 +15,7 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { formatDuration } from "@/ui/design/utils/duration";
-import {
-  Button,
-  IconButton,
-  Spinner,
-} from "@/ui/design/primitives";
+import { Button, IconButton, Spinner } from "@/ui/design/primitives";
 import { PretextText } from "@/ui/components/PretextText";
 import type { FileBlock, FileManagerState, ToolCallChip } from "@/lib/types";
 import { useChatPort } from "@/stores/session/sessions";
@@ -53,33 +52,51 @@ interface AuxiliaryChatBarProps {
   onToggleTranscript?: () => void;
 }
 
+// TODO(product): rename this surface to ComposerAffordance once the queue
+// contract migration settles; it now owns composer controls, not auxiliary chat.
 export function AuxiliaryChatBar(props: AuxiliaryChatBarProps) {
   // Queue/Steer is a core composer affordance and can appear on native or
   // plugin-backed lanes. The richer queue/files/terminal strips remain native
   // session affordances and never call session hooks for plugin conversations.
   const contract = useChatContract();
   const canSteer = contract.core.composer.steer !== undefined;
+  const redirectMode =
+    contract.core.composer.redirectMode ?? (canSteer ? "native_steer" : "none");
   const inFlight = contract.core.lifecycle.inFlight;
-  const [followUpMode, setFollowUpMode] = useState<ComposerFollowUpMode>("queue");
+  const [followUpMode, setFollowUpMode] = useState<ComposerFollowUpMode>(
+    inFlight && canSteer ? "steer" : "queue",
+  );
 
   useEffect(() => {
-    if (!inFlight || !canSteer) setFollowUpMode("queue");
+    setFollowUpMode(inFlight && canSteer ? "steer" : "queue");
   }, [canSteer, inFlight]);
 
   useEffect(() => {
-    setFollowUpMode("queue");
-  }, [contract.core.identity.chatId]);
+    setFollowUpMode(inFlight && canSteer ? "steer" : "queue");
+  }, [canSteer, contract.core.identity.chatId, inFlight]);
 
   const followUpModeRow =
     inFlight && canSteer ? (
-      <FollowUpModeRow mode={followUpMode} onChange={setFollowUpMode} />
+      <FollowUpModeRow
+        mode={followUpMode}
+        onChange={setFollowUpMode}
+        redirectMode={redirectMode}
+      />
     ) : null;
-  const sessionBacked = contract.addOns.queue.available;
+  const runtimeQueue =
+    contract.addOns.queue.available &&
+    contract.addOns.queue.authority === "runtime"
+      ? contract.addOns.queue
+      : null;
+  const sessionBacked =
+    contract.addOns.queue.available &&
+    contract.addOns.queue.authority !== "runtime";
   if (!sessionBacked) {
     return (
       <ComposerFollowUpModeProvider mode={followUpMode}>
         <div className={cn("lens-composer-auxbar", props.className)}>
           {followUpModeRow}
+          {runtimeQueue ? <DurableQueueRows queue={runtimeQueue} /> : null}
           {props.children}
         </div>
       </ComposerFollowUpModeProvider>
@@ -103,11 +120,7 @@ function SessionAuxiliaryChatBar({
 }: AuxiliaryChatBarProps & { followUpModeRow: ReactNode }) {
   const chat = useChatPort();
   const { sessionId } = chat;
-  const {
-    inFlight,
-    pendingMessages: pending,
-    toolCalls,
-  } = chat;
+  const { inFlight, pendingMessages: pending, toolCalls } = chat;
   const runtime = useLensRuntime();
   const scaffolds = useScaffoldPort();
   const fm = scaffolds.getScaffold("file_manager");
@@ -164,9 +177,7 @@ function SessionAuxiliaryChatBar({
       })
     : null;
   const canShowDetails =
-    runningTerminals.length > 0 ||
-    modifiedFiles.length > 0 ||
-    files.length > 0;
+    runningTerminals.length > 0 || modifiedFiles.length > 0 || files.length > 0;
 
   const sendQueued = async (message: PendingMessage) => {
     await chat.sendQueuedMessages([message.id]);
@@ -256,7 +267,11 @@ function SessionAuxiliaryChatBar({
                     variant="ghost"
                     size="icon-xs"
                     className="lens-composer-auxbar-icon-btn"
-                    title={detailsOpen ? "Hide auxiliary details" : "Show auxiliary details"}
+                    title={
+                      detailsOpen
+                        ? "Hide auxiliary details"
+                        : "Show auxiliary details"
+                    }
                     aria-label="Toggle auxiliary details"
                   >
                     <MoreHorizontal className="lens-composer-icon" />
@@ -269,7 +284,9 @@ function SessionAuxiliaryChatBar({
                     variant="ghost"
                     size="icon-xs"
                     className="lens-composer-auxbar-icon-btn"
-                    title={transcriptOpen ? "Hide transcript" : "Show transcript"}
+                    title={
+                      transcriptOpen ? "Hide transcript" : "Show transcript"
+                    }
                     aria-label="Toggle transcript"
                   >
                     <ChevronRight
@@ -307,10 +324,14 @@ function SessionAuxiliaryChatBar({
 function FollowUpModeRow({
   mode,
   onChange,
+  redirectMode,
 }: {
   mode: ComposerFollowUpMode;
   onChange(mode: ComposerFollowUpMode): void;
+  redirectMode: "native_steer" | "interrupt_and_send" | "none";
 }) {
+  const interruptAndSend = redirectMode === "interrupt_and_send";
+  const immediateLabel = interruptAndSend ? "Interrupt & send" : "Steer";
   return (
     <div className="lens-composer-follow-up-mode u-row">
       <span className="lens-composer-follow-up-label">Next message</span>
@@ -334,23 +355,250 @@ function FollowUpModeRow({
           <span>Queue</span>
         </Button>
         <Button
-          aria-label="Use Steer for follow-ups"
+          aria-label={`Use ${immediateLabel} for follow-ups`}
           aria-pressed={mode === "steer"}
           className="lens-composer-follow-up-option"
           data-active={mode === "steer" ? "true" : "false"}
           onClick={() => onChange("steer")}
           size="xs"
-          title="Steer the running turn now"
+          title={
+            interruptAndSend
+              ? "Interrupt the running turn and send this next"
+              : "Steer the running turn now"
+          }
           type="button"
           variant="ghost"
         >
           <Zap className="lens-composer-icon-sm" />
-          <span>Steer</span>
+          <span>{immediateLabel}</span>
         </Button>
       </div>
       <span className="lens-composer-follow-up-description u-min-w-0 u-truncate">
-        {mode === "queue" ? "After current turn" : "Redirect current turn"}
+        {mode === "queue"
+          ? "After current turn"
+          : interruptAndSend
+            ? "Stop current turn, then send"
+            : "Redirect current turn"}
       </span>
+    </div>
+  );
+}
+
+type RuntimeQueueCapability = Extract<
+  ReturnType<typeof useChatContract>["addOns"]["queue"],
+  { available: true }
+>;
+
+function DurableQueueRows({ queue }: { queue: RuntimeQueueCapability }) {
+  if (queue.pendingMessages.length === 0) return null;
+  // Claimed/started rows stay visible but are no longer queue-mutable. Reorder
+  // only the still-queued subset so a claimed row never enters the runtime CAS.
+  const mutableIds = queue.pendingMessages
+    .filter((message) => (message.state ?? "queued") === "queued")
+    .map((message) => message.id);
+  return (
+    <div
+      className="lens-composer-auxbar-queue u-stack"
+      data-testid="durable-command-queue"
+    >
+      {queue.pendingMessages.map((message) => {
+        const mutableIndex = mutableIds.indexOf(message.id);
+        return (
+          <DurableQueueRow
+            key={message.commandId ?? message.clientMessageId ?? message.id}
+            message={message}
+            redirectMode={queue.redirectMode ?? "none"}
+            onCancel={
+              queue.cancelQueuedMessage
+                ? () => queue.cancelQueuedMessage!(message.id, message.revision)
+                : undefined
+            }
+            onEdit={
+              queue.editQueuedMessage
+                ? (content) =>
+                    queue.editQueuedMessage!(
+                      message.id,
+                      content,
+                      message.revision,
+                    )
+                : undefined
+            }
+            onRedirect={
+              queue.redirectQueuedMessage
+                ? () =>
+                    queue.redirectQueuedMessage!(message.id, message.revision)
+                : undefined
+            }
+            onMove={
+              queue.reorderQueuedMessages && mutableIndex >= 0
+                ? (offset) => {
+                    const target = mutableIndex + offset;
+                    if (target < 0 || target >= mutableIds.length) return;
+                    const reordered = [...mutableIds];
+                    [reordered[mutableIndex], reordered[target]] = [
+                      reordered[target]!,
+                      reordered[mutableIndex]!,
+                    ];
+                    return queue.reorderQueuedMessages!(
+                      reordered,
+                      queue.revision,
+                    );
+                  }
+                : undefined
+            }
+            canMoveUp={mutableIndex > 0}
+            canMoveDown={
+              mutableIndex >= 0 && mutableIndex < mutableIds.length - 1
+            }
+          />
+        );
+      })}
+    </div>
+  );
+}
+
+function DurableQueueRow({
+  message,
+  redirectMode,
+  onCancel,
+  onEdit,
+  onRedirect,
+  onMove,
+  canMoveUp,
+  canMoveDown,
+}: {
+  message: PendingMessage;
+  redirectMode: "native_steer" | "interrupt_and_send" | "none";
+  onCancel?: () => Promise<void> | void;
+  onEdit?: (content: string) => Promise<void> | void;
+  onRedirect?: () => Promise<void> | void;
+  onMove?: (offset: -1 | 1) => Promise<void> | void;
+  canMoveUp: boolean;
+  canMoveDown: boolean;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(message.content);
+  const state = message.state ?? "queued";
+  const mutable = state === "queued";
+  const redirectLabel =
+    redirectMode === "interrupt_and_send" ? "Interrupt & send" : "Steer now";
+  const invoke = (action: () => Promise<void> | void, name: string) => {
+    fireUserAction(action, {
+      area: "composer.queue",
+      action: name,
+      details: { commandId: message.commandId ?? message.id },
+      message: `Could not ${name.replaceAll("_", " ")} queued message.`,
+    });
+  };
+
+  return (
+    <div className="lens-composer-queue-row u-row" data-state={state}>
+      <Forward className="lens-composer-icon-sm lens-composer-muted u-shrink-0" />
+      {editing ? (
+        <input
+          aria-label="Edit queued message"
+          className="lens-composer-queue-text u-min-w-0 u-flex-1"
+          onChange={(event) => setDraft(event.target.value)}
+          value={draft}
+        />
+      ) : (
+        <span
+          className="lens-composer-queue-text u-min-w-0 u-flex-1"
+          title={message.content}
+        >
+          {message.content}
+        </span>
+      )}
+      <span className="lens-composer-auxbar-meta">{state}</span>
+      {editing ? (
+        <>
+          <Button
+            type="button"
+            variant="ghost"
+            size="xs"
+            disabled={!draft.trim()}
+            onClick={() => {
+              const content = draft.trim();
+              if (!content || !onEdit) return;
+              invoke(() => onEdit(content), "edit");
+              setEditing(false);
+            }}
+          >
+            Save
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="xs"
+            onClick={() => {
+              setDraft(message.content);
+              setEditing(false);
+            }}
+          >
+            Discard
+          </Button>
+        </>
+      ) : mutable ? (
+        <>
+          {onMove ? (
+            <>
+              <IconButton
+                aria-label="Move queued message up"
+                disabled={!canMoveUp}
+                onClick={() => invoke(() => onMove(-1), "reorder")}
+                size="icon-xs"
+                type="button"
+                variant="ghost"
+              >
+                <ArrowUp className="lens-composer-icon-sm" />
+              </IconButton>
+              <IconButton
+                aria-label="Move queued message down"
+                disabled={!canMoveDown}
+                onClick={() => invoke(() => onMove(1), "reorder")}
+                size="icon-xs"
+                type="button"
+                variant="ghost"
+              >
+                <ArrowDown className="lens-composer-icon-sm" />
+              </IconButton>
+            </>
+          ) : null}
+          {onEdit ? (
+            <IconButton
+              aria-label="Edit queued message"
+              onClick={() => setEditing(true)}
+              size="icon-xs"
+              type="button"
+              variant="ghost"
+            >
+              <Pencil className="lens-composer-icon-sm" />
+            </IconButton>
+          ) : null}
+          {onRedirect && redirectMode !== "none" ? (
+            <Button
+              type="button"
+              onClick={() => invoke(onRedirect, "redirect")}
+              variant="ghost"
+              size="xs"
+              title={`${redirectLabel} using the runtime's atomic adapter`}
+            >
+              {redirectLabel}
+            </Button>
+          ) : null}
+          {onCancel ? (
+            <IconButton
+              type="button"
+              onClick={() => invoke(onCancel, "cancel")}
+              variant="ghost"
+              size="icon-xs"
+              aria-label="Cancel queued message"
+            >
+              <Trash2 className="lens-composer-icon-sm" />
+            </IconButton>
+          ) : null}
+        </>
+      ) : null}
     </div>
   );
 }
@@ -379,11 +627,7 @@ function ControlRequestRow({
         <span className="lens-composer-auxbar-label u-min-w-0 u-truncate">
           {title}
         </span>
-        {detail && (
-          <span className="lens-composer-auxbar-meta">
-            {detail}
-          </span>
-        )}
+        {detail && <span className="lens-composer-auxbar-meta">{detail}</span>}
       </div>
       <div className="lens-composer-auxbar-control-actions u-row u-shrink-0">
         {userMayAnswer ? (
@@ -398,7 +642,8 @@ function ControlRequestRow({
                 disabled={entry.answering}
                 className={cn(
                   "lens-composer-auxbar-control-btn",
-                  fmt.tone === "danger" && "lens-composer-auxbar-control-btn-danger",
+                  fmt.tone === "danger" &&
+                    "lens-composer-auxbar-control-btn-danger",
                 )}
                 onClick={() => {
                   fireUserAction(
@@ -446,7 +691,8 @@ function ControlRequestRow({
   );
 }
 
-type PrimaryKind = "queued" | "working" | "terminal" | "changes" | "files" | "transcript";
+type PrimaryKind =
+  "queued" | "working" | "terminal" | "changes" | "files" | "transcript";
 
 interface PrimaryState {
   kind: PrimaryKind;
@@ -530,8 +776,10 @@ function AuxIcon({ state }: { state: PrimaryKind }) {
   const cls = "lens-composer-icon lens-composer-muted u-shrink-0";
   if (state === "queued") return <Forward className={cls} />;
   if (state === "terminal") return <Terminal className={cls} />;
-  if (state === "changes" || state === "files") return <FileText className={cls} />;
-  if (state === "working") return <Spinner className={cn(cls, "lens-composer-spin")} />;
+  if (state === "changes" || state === "files")
+    return <FileText className={cls} />;
+  if (state === "working")
+    return <Spinner className={cn(cls, "lens-composer-spin")} />;
   return <ChevronRight className={cls} />;
 }
 
@@ -557,7 +805,10 @@ function AuxDetails({
               className="lens-composer-auxbar-terminal u-row"
               title={terminalLabel(terminal)}
             >
-              <Spinner size="sm" className="lens-composer-icon-sm lens-composer-muted lens-composer-spin u-shrink-0" />
+              <Spinner
+                size="sm"
+                className="lens-composer-icon-sm lens-composer-muted lens-composer-spin u-shrink-0"
+              />
               <span className="u-truncate">{terminalLabel(terminal)}</span>
             </div>
           ))}
@@ -566,9 +817,7 @@ function AuxDetails({
 
       {modifiedFiles.length > 0 && (
         <section className="u-stack u-gap-1">
-          <div className="lens-composer-auxbar-section-title">
-            Changes
-          </div>
+          <div className="lens-composer-auxbar-section-title">Changes</div>
           <FilePillList files={modifiedFiles} />
         </section>
       )}

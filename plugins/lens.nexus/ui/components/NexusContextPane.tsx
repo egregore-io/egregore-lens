@@ -3,11 +3,16 @@ import { Identicon } from "../identicon";
 import { useNexusSnapshot } from "../hooks";
 import {
   agentActivityLine,
+  isLivePresence,
   shortSession,
   visibleMembers,
 } from "../model";
 import type { SurfaceRenderProps } from "../plugin-api";
-import { conversationTitle, type ConversationMode, type NexusUi } from "../runtime";
+import {
+  conversationTitle,
+  type ConversationMode,
+  type NexusUi,
+} from "../runtime";
 import { avatarForMember } from "../store";
 import { HarnessBadge, Presence } from "../shared";
 import { makeSideChat } from "./Conversation";
@@ -18,7 +23,9 @@ function selectedChat(params: SurfaceRenderProps["params"]): {
   target: string;
 } | null {
   const mode =
-    params.mode === "session" || params.mode === "dm" || params.mode === "thread"
+    params.mode === "session" ||
+    params.mode === "dm" ||
+    params.mode === "thread"
       ? params.mode
       : null;
   const target = typeof params.target === "string" ? params.target : "";
@@ -40,7 +47,11 @@ export function makeNexusContextPane(ui: NexusUi) {
       return (
         <SideChat
           {...props}
-          params={{ ...props.params, mode: selected.mode, target: selected.target }}
+          params={{
+            ...props.params,
+            mode: selected.mode,
+            target: selected.target,
+          }}
         />
       );
     }
@@ -53,7 +64,10 @@ export function makeNexusContextPane(ui: NexusUi) {
     );
 
     return (
-      <div className="nexus-context-pane nx-chat-chooser" data-testid="nexus-chat-chooser">
+      <div
+        className="nexus-context-pane nx-chat-chooser"
+        data-testid="nexus-chat-chooser"
+      >
         <header className="nx-chat-chooser-head">
           <span className="nx-chat-chooser-mark" aria-hidden="true">
             ⬡
@@ -65,7 +79,10 @@ export function makeNexusContextPane(ui: NexusUi) {
         </header>
 
         <div className="nx-chat-chooser-body">
-          <section className="nx-chat-chooser-section" aria-labelledby="nexus-threads-heading">
+          <section
+            className="nx-chat-chooser-section"
+            aria-labelledby="nexus-threads-heading"
+          >
             <div className="nx-chat-chooser-section-head">
               <h3 id="nexus-threads-heading">Threads</h3>
               <span className="nx-count">{visibleThreads.length}</span>
@@ -84,22 +101,30 @@ export function makeNexusContextPane(ui: NexusUi) {
                     )
                   }
                 >
-                  <span className="nx-chat-choice-glyph" aria-hidden="true">#</span>
+                  <span className="nx-chat-choice-glyph" aria-hidden="true">
+                    #
+                  </span>
                   <span className="nx-chat-choice-main">
                     <span className="nx-chat-choice-title">{thread.name}</span>
                     <span className="nx-chat-choice-sub">
-                      {thread.members.length} member{thread.members.length === 1 ? "" : "s"}
+                      {thread.members.length} member
+                      {thread.members.length === 1 ? "" : "s"}
                     </span>
                   </span>
                 </button>
               ))}
               {visibleThreads.length === 0 ? (
-                <div className="nx-chat-choice-empty">No threads available.</div>
+                <div className="nx-chat-choice-empty">
+                  No threads available.
+                </div>
               ) : null}
             </div>
           </section>
 
-          <section className="nx-chat-chooser-section" aria-labelledby="nexus-agents-heading">
+          <section
+            className="nx-chat-chooser-section"
+            aria-labelledby="nexus-agents-heading"
+          >
             <div className="nx-chat-chooser-section-head">
               <h3 id="nexus-agents-heading">Agents</h3>
               <span className="nx-count">{agents.length}</span>
@@ -140,12 +165,14 @@ export function makeNexusContextPane(ui: NexusUi) {
                   }
                 >
                   <span className="nx-chat-choice-avatar" aria-hidden="true">
-                    <Identicon name={avatarForMember(member, snapshot.avatars).seed} />
+                    <Identicon
+                      name={avatarForMember(member, snapshot.avatars).seed}
+                    />
                   </span>
                   <span className="nx-chat-choice-main">
                     <span className="nx-chat-choice-title">
                       {member.name}
-                      <Presence on={member.presence === "online"} />
+                      <Presence on={isLivePresence(member.presence)} />
                     </span>
                     <span className="nx-chat-choice-sub">
                       {agentActivityLine(member)}

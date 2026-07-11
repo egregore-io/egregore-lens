@@ -13,6 +13,7 @@ import type { ExtensionHeaderControlsProps } from "@/ports/extensions/ExtensionP
 
 export type {
   ChatPlaneContract,
+  ChatQueueAddOnCapability,
   ChatPaneBinding,
   ChatPaneBindingResolver,
   ChatPlaneMessage,
@@ -63,13 +64,7 @@ export type RailRender = ComponentType<Record<string, never>>;
 export type CommandRun = () => void | Promise<void>;
 
 export type EventStream =
-  | "session"
-  | "turn"
-  | "nav"
-  | "fleet"
-  | "terminal"
-  | "pact"
-  | "session-stream";
+  "session" | "turn" | "nav" | "fleet" | "terminal" | "pact" | "session-stream";
 
 export interface PluginStorage {
   has(key: string): boolean;

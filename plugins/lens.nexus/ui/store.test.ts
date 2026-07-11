@@ -122,7 +122,9 @@ describe("NexusStore.refresh", () => {
     expect(snapshot.status?.connected).toBe(false);
     // no data reads attempted past status
     expect(
-      (ctx.backend.invoke as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]),
+      (ctx.backend.invoke as ReturnType<typeof vi.fn>).mock.calls.map(
+        (c) => c[0],
+      ),
     ).toEqual(["status"]);
   });
 
@@ -152,7 +154,7 @@ describe("NexusStore.refresh", () => {
     const seen: boolean[] = [];
     store.subscribe(() => seen.push(store.getSnapshot().loading));
     await store.refresh();
-    expect(seen[0]).toBe(true);            // loading commit
+    expect(seen[0]).toBe(true); // loading commit
     expect(seen[seen.length - 1]).toBe(false); // settle commit
   });
 });
@@ -218,6 +220,19 @@ describe("NexusStore.applyBusEvent", () => {
     );
   });
 
+  it("invalidates only the thread or DM named by a pushed message fact", async () => {
+    const { store } = await loadedStore([]);
+
+    store.applyBusEvent({ kind: "message", thread: "core-leads" });
+    store.applyBusEvent({ kind: "message", dm: "paul" });
+    store.applyBusEvent({ kind: "message", thread: "core-leads" });
+
+    expect(store.getSnapshot().conversationRevisions).toEqual({
+      "thread:core-leads": 2,
+      "dm:paul": 1,
+    });
+  });
+
   it("singleflights ordered resync lifecycle refreshes", async () => {
     const { store, ctx } = await loadedStore([memberRow("s_iris", "online")]);
     const invoke = ctx.backend.invoke as ReturnType<typeof vi.fn>;
@@ -228,18 +243,22 @@ describe("NexusStore.applyBusEvent", () => {
     await Promise.resolve();
     await Promise.resolve();
 
-    expect(invoke.mock.calls.filter(([verb]) => verb === "status")).toHaveLength(1);
+    expect(
+      invoke.mock.calls.filter(([verb]) => verb === "status"),
+    ).toHaveLength(1);
   });
 
   it("does not let a stale resync response overwrite newer live status", async () => {
     const { store, ctx } = await loadedStore([memberRow("s_iris", "online")]);
     const invoke = ctx.backend.invoke as ReturnType<typeof vi.fn>;
-    let resolveMembers!: (value: { members: ReturnType<typeof memberRow>[] }) => void;
-    const pendingMembers = new Promise<{ members: ReturnType<typeof memberRow>[] }>(
-      (resolve) => {
-        resolveMembers = resolve;
-      },
-    );
+    let resolveMembers!: (value: {
+      members: ReturnType<typeof memberRow>[];
+    }) => void;
+    const pendingMembers = new Promise<{
+      members: ReturnType<typeof memberRow>[];
+    }>((resolve) => {
+      resolveMembers = resolve;
+    });
     invoke.mockImplementation(async (verb: string) => {
       if (verb === "status") return CONNECTED;
       if (verb === "threads") return { threads: [] };
@@ -292,7 +311,11 @@ describe("NexusStore.applyBusEvent", () => {
     const { store, ctx } = await loadedStore([memberRow("s_iris", "online")]);
     const invoke = ctx.backend.invoke as ReturnType<typeof vi.fn>;
     invoke.mockClear();
-    store.applyBusEvent({ kind: "agent_lifecycle", lifecycle: "spawned", sessionId: "s_new" });
+    store.applyBusEvent({
+      kind: "agent_lifecycle",
+      lifecycle: "spawned",
+      sessionId: "s_new",
+    });
     await Promise.resolve();
     expect(invoke).toHaveBeenCalledWith("status");
   });
@@ -303,14 +326,21 @@ describe("NexusStore.applyBusEvent", () => {
     // rail on stale "offline" rows after every daemon restart (2026-07-11) while the
     // REST roster said online.
     for (const lifecycle of ["started", "resume", "stopped", "offline"]) {
-      const { store, ctx } = await loadedStore([memberRow("s_iris", "offline")]);
+      const { store, ctx } = await loadedStore([
+        memberRow("s_iris", "offline"),
+      ]);
       const invoke = ctx.backend.invoke as ReturnType<typeof vi.fn>;
       invoke.mockClear();
-      store.applyBusEvent({ kind: "agent_lifecycle", lifecycle, sessionId: "s_iris" });
+      store.applyBusEvent({
+        kind: "agent_lifecycle",
+        lifecycle,
+        sessionId: "s_iris",
+      });
       await Promise.resolve();
-      expect(invoke, `lifecycle=${lifecycle} must trigger a roster re-read`).toHaveBeenCalledWith(
-        "status",
-      );
+      expect(
+        invoke,
+        `lifecycle=${lifecycle} must trigger a roster re-read`,
+      ).toHaveBeenCalledWith("status");
     }
   });
 
@@ -318,7 +348,11 @@ describe("NexusStore.applyBusEvent", () => {
     const { store } = await loadedStore([memberRow("s_iris", "online")]);
     store.applyBusEvent({});
     store.applyBusEvent({ kind: "agent_lifecycle", lifecycle: "status" });
-    store.applyBusEvent({ kind: "agent_lifecycle", lifecycle: "status", sessionId: "s_iris" });
+    store.applyBusEvent({
+      kind: "agent_lifecycle",
+      lifecycle: "status",
+      sessionId: "s_iris",
+    });
     expect(
       store.getSnapshot().members.find((m) => m.sessionId === "s_iris")
         ?.presence,

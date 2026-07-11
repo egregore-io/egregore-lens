@@ -21,6 +21,7 @@ function messageMetadata(
   options: {
     replies?: Record<string, unknown> | null;
     surfaceRole?: "main" | "side";
+    presence?: string;
   } = {},
 ): Record<string, unknown> {
   return {
@@ -32,7 +33,7 @@ function messageMetadata(
       model: "claude-opus-4.8",
       currentWork: "deploying the route",
       summary: "deploying",
-      presence: "online",
+      presence: options.presence ?? "online",
       lastSeen: Date.now(),
       sessionId: "s_hugo",
       sessionChip: "claude · s_hugo",
@@ -95,6 +96,32 @@ describe("ChannelMessageTurn social layer", () => {
     } finally {
       window.removeEventListener("lens:nexus-open-author", onOpen);
     }
+  });
+
+  it("renders busy authors as live instead of offline", async () => {
+    render(
+      <ChannelMessageTurn
+        content="deploying"
+        role="assistant"
+        metadata={messageMetadata({ presence: "busy" })}
+      />,
+    );
+
+    fireEvent.pointerEnter(screen.getByText("hugo"), {
+      pointerType: "mouse",
+    });
+    await waitFor(() =>
+      expect(document.querySelector(".nx-hovercard")).toBeTruthy(),
+    );
+
+    const hovercard = document.querySelector(".nx-hovercard");
+    expect(hovercard?.textContent).toContain("busy · last seen");
+    expect(hovercard?.querySelector(".nx-presence")?.classList).toContain(
+      "nx-on",
+    );
+    expect(hovercard?.querySelector(".nx-presence")?.classList).not.toContain(
+      "nx-off",
+    );
   });
 
   it("opens the author session to the side from the thread author hovercard", async () => {

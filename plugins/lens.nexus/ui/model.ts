@@ -28,7 +28,7 @@ export type NexusMember = {
   kind?: string | null;
   name: string;
   sessionId: string;
-  agent: string;  // "human" for humans (no harness)
+  agent: string; // "human" for humans (no harness)
   role: string | null;
   presence: string;
   currentWork: string | null;
@@ -60,6 +60,12 @@ export type NexusStatus = {
   capabilitiesVersion?: number | null;
   error?: string | null;
 };
+
+/** Presence values that still represent a connected, event-receiving lane.
+ * `busy` is execution state, never a synonym for offline. */
+export function isLivePresence(presence: string | null | undefined): boolean {
+  return presence === "online" || presence === "busy";
+}
 
 /** Launchable harnesses. pi is NOT offered — unsupported for now (Earl
  * 2026-07-10; the daemon has the enum but no working arm: headed → "no TUI
@@ -145,9 +151,7 @@ export function groupThreadsByProject(
 }
 
 /** Internal egregore agents are NEVER visible in nexus surfaces (locked). */
-export function visibleMembers(
-  members: readonly NexusMember[],
-): NexusMember[] {
+export function visibleMembers(members: readonly NexusMember[]): NexusMember[] {
   return members.filter((member) => harnessKind(member.agent) !== "egregore");
 }
 
@@ -162,7 +166,7 @@ export function filterAndSortMembers(
     ) {
       return false;
     }
-    if (filter.presence === "online" && member.presence !== "online") {
+    if (filter.presence === "online" && !isLivePresence(member.presence)) {
       return false;
     }
     return true;
@@ -178,7 +182,8 @@ export function filterAndSortMembers(
 export function agentActivityLine(member: NexusMember): string {
   const work = member.currentWork?.trim();
   if (work) return work;
-  return member.presence === "online"
+  if (member.presence === "busy") return "Busy, no activity reported";
+  return isLivePresence(member.presence)
     ? "Online, no activity reported"
     : "Offline, no activity reported";
 }
@@ -193,25 +198,163 @@ export function shortSession(sessionId: string): string {
 // launch form PREFILLS a roster-unique suggestion — visible and editable,
 // never silently applied.
 const FIRST_NAMES = [
-  "aaron", "ada", "adam", "alan", "alex", "alice", "amber", "amos", "andre",
-  "anna", "aria", "arthur", "asa", "aubrey", "august", "aurora", "ava",
-  "beatrice", "ben", "bianca", "blake", "bruno", "caleb", "cara", "carl",
-  "cecil", "celia", "chloe", "clara", "cody", "cora", "cyrus", "dahlia",
-  "daisy", "dana", "dante", "dara", "dean", "delia", "dexter", "diana",
-  "dora", "dylan", "edith", "edwin", "elena", "eli", "ellie", "elsa", "emil",
-  "emma", "enzo", "esme", "ezra", "fabian", "faye", "felix", "finn", "flora",
-  "ford", "freya", "gabe", "gemma", "glen", "grace", "greta", "hana",
-  "harvey", "hazel", "henry", "hugo", "ida", "igor", "ines", "iris", "isaac",
-  "ivan", "ivy", "jack", "jade", "jasper", "jed", "jenna", "joel", "jonah",
-  "june", "kai", "kara", "kate", "kira", "lana", "leo", "lila", "linus",
-  "liv", "logan", "lola", "louis", "luca", "luna", "mabel", "marcus",
-  "maria", "mason", "maya", "mila", "milo", "mira", "mona", "nadia", "nash",
-  "nell", "neil", "nina", "noah", "nora", "olive", "omar", "opal", "oscar",
-  "otto", "paloma", "pedro", "percy", "piper", "quinn", "rafe", "remy",
-  "rhea", "rita", "roman", "rosa", "rowan", "ruby", "rufus", "sage", "saul",
-  "selma", "silas", "simon", "sofia", "tara", "theo", "tilda", "tobias",
-  "uma", "vera", "victor", "viola", "wade", "willa", "wren", "yara", "yuki",
-  "zane", "zara", "zoe",
+  "aaron",
+  "ada",
+  "adam",
+  "alan",
+  "alex",
+  "alice",
+  "amber",
+  "amos",
+  "andre",
+  "anna",
+  "aria",
+  "arthur",
+  "asa",
+  "aubrey",
+  "august",
+  "aurora",
+  "ava",
+  "beatrice",
+  "ben",
+  "bianca",
+  "blake",
+  "bruno",
+  "caleb",
+  "cara",
+  "carl",
+  "cecil",
+  "celia",
+  "chloe",
+  "clara",
+  "cody",
+  "cora",
+  "cyrus",
+  "dahlia",
+  "daisy",
+  "dana",
+  "dante",
+  "dara",
+  "dean",
+  "delia",
+  "dexter",
+  "diana",
+  "dora",
+  "dylan",
+  "edith",
+  "edwin",
+  "elena",
+  "eli",
+  "ellie",
+  "elsa",
+  "emil",
+  "emma",
+  "enzo",
+  "esme",
+  "ezra",
+  "fabian",
+  "faye",
+  "felix",
+  "finn",
+  "flora",
+  "ford",
+  "freya",
+  "gabe",
+  "gemma",
+  "glen",
+  "grace",
+  "greta",
+  "hana",
+  "harvey",
+  "hazel",
+  "henry",
+  "hugo",
+  "ida",
+  "igor",
+  "ines",
+  "iris",
+  "isaac",
+  "ivan",
+  "ivy",
+  "jack",
+  "jade",
+  "jasper",
+  "jed",
+  "jenna",
+  "joel",
+  "jonah",
+  "june",
+  "kai",
+  "kara",
+  "kate",
+  "kira",
+  "lana",
+  "leo",
+  "lila",
+  "linus",
+  "liv",
+  "logan",
+  "lola",
+  "louis",
+  "luca",
+  "luna",
+  "mabel",
+  "marcus",
+  "maria",
+  "mason",
+  "maya",
+  "mila",
+  "milo",
+  "mira",
+  "mona",
+  "nadia",
+  "nash",
+  "nell",
+  "neil",
+  "nina",
+  "noah",
+  "nora",
+  "olive",
+  "omar",
+  "opal",
+  "oscar",
+  "otto",
+  "paloma",
+  "pedro",
+  "percy",
+  "piper",
+  "quinn",
+  "rafe",
+  "remy",
+  "rhea",
+  "rita",
+  "roman",
+  "rosa",
+  "rowan",
+  "ruby",
+  "rufus",
+  "sage",
+  "saul",
+  "selma",
+  "silas",
+  "simon",
+  "sofia",
+  "tara",
+  "theo",
+  "tilda",
+  "tobias",
+  "uma",
+  "vera",
+  "victor",
+  "viola",
+  "wade",
+  "willa",
+  "wren",
+  "yara",
+  "yuki",
+  "zane",
+  "zara",
+  "zoe",
 ] as const;
 
 /** Suggest a launch name not already on the roster (case-insensitive),

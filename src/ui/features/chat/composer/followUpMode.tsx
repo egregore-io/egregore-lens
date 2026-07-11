@@ -2,8 +2,9 @@ import { createContext, useContext, type ReactNode } from "react";
 
 export type ComposerFollowUpMode = "queue" | "steer";
 
-const ComposerFollowUpModeContext =
-  createContext<ComposerFollowUpMode | null>(null);
+const ComposerFollowUpModeContext = createContext<ComposerFollowUpMode | null>(
+  null,
+);
 
 export function ComposerFollowUpModeProvider({
   children,
@@ -19,7 +20,7 @@ export function ComposerFollowUpModeProvider({
   );
 }
 
-/** Queue is the safe boundary default when a composer has no auxiliary bar. */
+/** Active steer-capable lanes default to immediate redirection (C26 I9). */
 export function useComposerFollowUpMode(): ComposerFollowUpMode {
-  return useContext(ComposerFollowUpModeContext) ?? "queue";
+  return useContext(ComposerFollowUpModeContext) ?? "steer";
 }

@@ -1,0 +1,90 @@
+# Durable Harness Queue (C26)
+
+**Status:** 🟦 DEFINED · **Authority:** Earl, 2026-07-11 · **Scope:** every
+Nexus/Egregore harness lane exposed through Lens
+
+Lens renders and controls a durable runtime queue. It never creates a second,
+client-only queue for a harness lane. The daemon/session runner is the sole
+queue authority; React state is an optimistic, rebuildable projection.
+
+## Canonical state machine
+
+```text
+Draft
+  ├─ Redirect now → sending → redirected / started / failed
+  └─ Queue → saving → queued → claimed → started → completed
+                              ├─ cancel
+                              ├─ edit
+                              ├─ reorder
+                              └─ redirect_now
+```
+
+Terminal queue states are `completed`, `failed`, and `cancelled`. `saving` and
+`sending` are local presentation states only; every other state is a runtime
+fact keyed by stable identity.
+
+## Invariants
+
+- **I1 — One authority.** Queue membership, order, claims, edits, cancellation,
+  and terminal state live in the runtime command/session queue. Lens may show a
+  draft or an optimistic receipt, but may not retain a separate executable
+  queue.
+- **I2 — Stable identity.** A queue receipt carries `commandId`,
+  `clientMessageId`, `sessionId`, and `state: "queued"`. Retries with the same
+  client identity converge on the same durable command.
+- **I3 — Ordered live facts.** `queued`, `claimed`, `started`, `completed`,
+  `failed`, and `cancelled` transitions are pushed over the lane WebSocket with
+  a monotonic sequence. Reconnect hydrates the current non-terminal queue and
+  resumes after that sequence.
+- **I4 — Subscribe on mount.** A lane subscribes and hydrates when it mounts.
+  Posting is never what starts observation.
+- **I5 — Optimistic reconciliation.** Draft submission renders immediately,
+  then reconciles by `clientMessageId` to the durable `commandId` receipt and
+  subsequent transition facts. A rejection remains visible and editable.
+- **I6 — Atomic redirect.** `redirect_now` is one server operation. It removes
+  a still-queued command and redirects the active lane atomically, or does
+  neither. Lens must never compose cancel + steer/interrupt client-side.
+- **I7 — Pending-only mutation.** Edit, reorder, cancel, and promotion require
+  the expected queue revision and only apply before claim. Races return the
+  current durable state; they never duplicate execution.
+- **I8 — Harness neutral.** The queue state machine and wire contract are the
+  same for Codex, Claude, OpenCode, Hermes, and future harnesses. Each lane
+  advertises `native_steer`, `interrupt_and_send`, or `none`. Codex uses native
+  steer when its live transport supports it. OpenCode and other non-steer
+  transports may use the daemon's atomic interrupt-and-send adapter. Claude
+  advertises only a mode proven safe by its active transport.
+- **I9 — Active-turn default.** While an active lane advertises a redirect
+  mode, the composer defaults to the immediate action and exposes **Queue** as
+  the explicit alternate. Lens labels it **Steer** for `native_steer` and
+  **Interrupt & send** for `interrupt_and_send`; it never presents the latter
+  as native steering. Without a redirect capability, Queue is the only action.
+- **I10 — Presence is orthogonal.** `busy` is live, not offline. Busy lanes keep
+  their queue, stream, and status subscriptions.
+- **I11 — Ownership.** Every operation carries the runtime `sessionId` that owns
+  the turn. UI selection or a renamed display label cannot move queue
+  authority.
+- **I12 — Bounded projection.** Lens keeps a bounded viewport of durable queue
+  rows and transition ids. Full command payloads remain in runtime storage;
+  reconnect can rebuild the projection.
+
+## Required UI
+
+The auxiliary chat bar renders the durable queue above the composer. Pending
+rows expose Edit, Cancel, Reorder, and—when the lane advertises a redirect
+mode—the corresponding **Steer now** or **Interrupt & send** action.
+Claimed/started rows are read-only. The visible label is the durable state,
+never the ambiguous word “delivered.”
+
+## Gates
+
+- Duplicate submit/reconnect produces one `commandId` and one execution.
+- A queue transition received before hydration wins over the older snapshot.
+- Redirect racing claim either redirects once or executes once; never both or
+  neither after a reported success. The interrupt-and-send adapter cancels the
+  active turn and starts the promoted command inside that same daemon
+  transaction.
+- Every harness passes the same queue contract suite; steer-specific cases are
+  capability-gated.
+- A busy lane remains subscribed and renders `busy` while queue transitions
+  continue.
+- Unmount/remount rehydrates server queue state with no client residue.

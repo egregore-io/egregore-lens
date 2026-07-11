@@ -4,6 +4,7 @@ import threading
 from collections import deque
 
 import httpx
+import pytest
 
 from lens_nexus import backend as backend_module
 from lens_nexus import observe as observe_module
@@ -17,6 +18,8 @@ from lens_nexus.schemas import (
     NexusEmptyArgs,
     NexusObserveArgs,
     NexusPromptArgs,
+    NexusQueueMutationArgs,
+    NexusSteerArgs,
     NexusThreadMemberArgs,
 )
 
@@ -45,6 +48,7 @@ def _backend(monkeypatch):
         return "http://localhost:19999", "test"
 
     monkeypatch.setattr(backend, "_resolve_gateway", resolve_gateway)
+    monkeypatch.setattr(backend, "_ensure_fleet_reader", lambda *args: None)
     return backend
 
 
@@ -68,6 +72,32 @@ def _mock_sync_client(monkeypatch, handler):
     monkeypatch.setattr(backend_module.httpx, "Client", factory)
 
 
+def test_conversation_topics_subscribe_on_lane_mount_and_accumulate(monkeypatch):
+    backend = _backend(monkeypatch)
+    subscriptions = []
+    monkeypatch.setattr(
+        backend,
+        "_ensure_fleet_reader",
+        lambda url, app_handle, topics=None: subscriptions.append((url, topics)),
+    )
+
+    _run(
+        backend._ensure_conversation_topic(
+            "sys.message.thread.core-leads", object()
+        )
+    )
+    _run(backend._ensure_conversation_topic("sys.dm.Earl Tan", object()))
+
+    assert subscriptions[-1] == (
+        "http://localhost:19999",
+        (
+            "sys.fleet.status",
+            "sys.message.thread.core-leads",
+            "sys.dm.Earl Tan",
+        ),
+    )
+
+
 def _bare_observe_reader():
     reader = object.__new__(ObserveReader)
     reader.name = "otto"
@@ -80,6 +110,13 @@ def _bare_observe_reader():
     reader._settled_message_keys = set()
     reader._seen_event_keys = set()
     reader._open_messages = {}
+    reader._open_message_chunks = {}
+    reader._open_message_chars = {}
+    reader._open_tool_arg_chunks = {}
+    reader._open_tool_arg_chars = {}
+    reader._pending_record_rows = {}
+    reader._pending_record_turns = deque()
+    reader._recording_stalled = False
     reader._recorder = None
     reader._input_queue = observe_module._InputDeque()
     reader._pending_inputs = {}
@@ -177,6 +214,17 @@ def test_prompt_sends_input_over_active_observe_ws(monkeypatch):
                 "agentId": agent_id,
             }
 
+        def input_result(self, client_message_id):
+            return {
+                "t": "input.ack",
+                "commandId": "cmd_1",
+                "clientMessageId": client_message_id,
+                "sessionId": "s_otto",
+                "state": "queued",
+                "revision": 1,
+                "seq": 7,
+            }
+
     def ensure(base_url, headers, name):
         sent["ensure"] = {
             "base_url": base_url,
@@ -199,7 +247,14 @@ def test_prompt_sends_input_over_active_observe_ws(monkeypatch):
         )
     )
 
-    assert result.model_dump()["ok"] is True
+    assert result.model_dump() == {
+        "commandId": "cmd_1",
+        "clientMessageId": "lens:otto:m1",
+        "sessionId": "s_otto",
+        "state": "queued",
+        "revision": 1,
+        "seq": 7,
+    }
     assert sent == {
         "ensure": {
             "base_url": "http://localhost:19999",
@@ -211,6 +266,119 @@ def test_prompt_sends_input_over_active_observe_ws(monkeypatch):
             "clientMessageId": "lens:otto:m1",
             "agentId": "a_otto",
         },
+    }
+
+
+def test_steer_uses_daemon_adapter_with_stable_client_message_id(monkeypatch):
+    backend = NexusBackend(_CookieHost())
+    sent = {}
+
+    class _Reader:
+        def send_steer(self, text, *, client_message_id, agent_id=None):
+            sent.update(
+                text=text,
+                clientMessageId=client_message_id,
+                agentId=agent_id,
+            )
+
+        def steer_result(self, client_message_id):
+            return {
+                "t": "steer.ack",
+                "clientMessageId": client_message_id,
+                "accepted": True,
+                "delivery": "interrupt_and_send",
+                "turnId": "turn_9",
+            }
+
+    async def session_reader(_name):
+        return _Reader()
+
+    async def member_for_agent(_name):
+        return type("Member", (), {"agent_id": "a_otto"})()
+
+    monkeypatch.setattr(backend, "_session_reader", session_reader)
+    monkeypatch.setattr(backend, "_member_for_agent", member_for_agent)
+
+    result = _run(
+        backend.steer(
+            NexusSteerArgs(
+                name="otto",
+                message="redirect now",
+                clientMessageId="redirect-stable",
+            ),
+            object(),
+        )
+    )
+
+    assert result.model_dump() == {
+        "accepted": True,
+        "delivery": "interrupt_and_send",
+        "turnId": "turn_9",
+    }
+    assert sent == {
+        "text": "redirect now",
+        "clientMessageId": "redirect-stable",
+        "agentId": "a_otto",
+    }
+
+
+def test_queue_mutation_waits_for_correlated_durable_ack(monkeypatch):
+    backend = NexusBackend(_CookieHost())
+    sent = {}
+
+    class _Reader:
+        def send_queue_mutation(self, action, **kwargs):
+            sent.update(action=action, **kwargs)
+
+        def queue_mutation_result(self, client_mutation_id):
+            return {
+                "t": "queue.mutation.ack",
+                "action": "edit",
+                "clientMutationId": client_mutation_id,
+                "commandId": "cmd_1",
+                "sessionId": "s_otto",
+                "state": "queued",
+                "steerCapability": "native_steer",
+                "revision": 3,
+                "seq": 11,
+            }
+
+    async def session_reader(_name):
+        return _Reader()
+
+    monkeypatch.setattr(backend, "_session_reader", session_reader)
+    result = _run(
+        backend.queue_mutate(
+            NexusQueueMutationArgs(
+                name="otto",
+                action="edit",
+                clientMutationId="mutation-stable",
+                commandId="cmd_1",
+                expectedRevision=2,
+                text="revised",
+            ),
+            object(),
+        )
+    )
+
+    assert result.model_dump() == {
+        "clientMutationId": "mutation-stable",
+        "commandId": "cmd_1",
+        "sessionId": "s_otto",
+        "state": "queued",
+        "steerCapability": "native_steer",
+        "revision": 3,
+        "seq": 11,
+    }
+    assert sent == {
+        "action": "edit",
+        "client_mutation_id": "mutation-stable",
+        "agent_id": None,
+        "command_id": "cmd_1",
+        "expected_revision": 2,
+        "text": "revised",
+        "command_ids": [],
+        "expected_revisions": [],
     }
 
 
@@ -925,3 +1093,54 @@ def test_session_artifact_reader_reaps_its_heavy_process_after_each_read(tmp_pat
     assert second_pid != first_pid
     assert first == second
     assert first["groups"][0]["artifacts"][0]["path"] == "/work/proof.md"
+
+
+def test_session_artifact_reader_serializes_native_pact_errors(tmp_path):
+    from lens_nexus.artifact_reader import (
+        session_artifact_groups_isolated_with_pid,
+    )
+
+    space = tmp_path / "spaces" / "sessions"
+    pact = space / "cody" / "pact" / "session.pact"
+    pact.parent.mkdir(parents=True)
+    pact.write_bytes(b"PACTBIN1unsupported")
+
+    with pytest.raises(RuntimeError) as raised:
+        _run(session_artifact_groups_isolated_with_pid(space, "cody"))
+
+    message = str(raised.value)
+    assert message.startswith("artifact projection failed:")
+    assert "PactError:" in message
+    assert "pickle" not in message.lower()
+
+    # A native read error is data, not a broken ProcessPool. The next spawned
+    # reader must still project a valid current PACT.
+    from lens_nexus.pact_recorder import PactRecorder
+
+    recorder = PactRecorder(sessions_root=space)
+    try:
+        recorder.record(
+            "cody",
+            {
+                "id": "tool:recovered",
+                "role": "tool",
+                "when": 1_700_000_222_000,
+                "text": "",
+                "tool": {
+                    "id": "recovered",
+                    "name": "write",
+                    "status": "done",
+                    "args": '{"filePath": "/work/recovered.md"}',
+                    "result": "ok",
+                },
+            },
+            cursor="10",
+        )
+        recorder.flush()
+    finally:
+        recorder.stop()
+
+    _pid, recovered = _run(
+        session_artifact_groups_isolated_with_pid(space, "cody")
+    )
+    assert recovered["groups"][0]["artifacts"][0]["path"] == "/work/recovered.md"

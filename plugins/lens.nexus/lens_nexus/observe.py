@@ -17,6 +17,15 @@ from urllib.parse import urlencode
 import aiohttp
 import httpx
 
+from lens_nexus.payload_bounds import (
+    MAX_TURN_ROWS,
+    TEXT_PREVIEW_CHARS,
+    TOOL_FIELD_PREVIEW_CHARS,
+    bounded_row,
+    bounded_text,
+    bounded_turn_rows,
+)
+
 logger = logging.getLogger(__name__)
 
 _BUFFER_SIZE = 500
@@ -27,6 +36,9 @@ _SEEN_EVENT_LIMIT = 8192
 _SETTLED_ID_LIMIT = 2048
 _SEMANTIC_REPLAY_LIMIT = 2048
 _PENDING_INPUT_LIMIT = 128
+_PENDING_RECORD_TURN_LIMIT = 16
+_QUEUE_COMMAND_LIMIT = 128
+_QUEUE_RESULT_LIMIT = 128
 
 
 class _InputDeque:
@@ -72,8 +84,18 @@ class _InputDeque:
                 for item in self._items
                 if not (
                     isinstance(item, dict)
-                    and item.get("t") == "input"
                     and item.get("clientMessageId") == client_message_id
+                )
+            )
+
+    def remove_mutation(self, client_mutation_id: str) -> None:
+        with self._condition:
+            self._items = deque(
+                item
+                for item in self._items
+                if not (
+                    isinstance(item, dict)
+                    and item.get("clientMutationId") == client_mutation_id
                 )
             )
 
@@ -134,10 +156,18 @@ class ObserveReader:
         # boundary. Nexus remains the live stream store (including partial
         # redraws); PACT receives one durable transaction per completed turn.
         self._pending_record_rows: dict[str, dict[str, Any]] = {}
+        self._pending_record_turns: deque[
+            tuple[list[dict[str, Any]], str | None]
+        ] = deque()
+        self._recording_stalled = False
         # Open text messages by messageId — with #72 token streaming, CONTENT
         # deltas arrive word-by-word; ONE row per message, grown in place
         # (a new row per delta rendered every word as its own turn).
         self._open_messages: dict[str, dict[str, Any]] = {}
+        self._open_message_chunks: dict[str, list[str]] = {}
+        self._open_message_chars: dict[str, int] = {}
+        self._open_tool_arg_chunks: dict[str, list[str]] = {}
+        self._open_tool_arg_chars: dict[str, int] = {}
         self._input_queue = _InputDeque()
         # Normal inputs stay pending until their correlated ack/error. A
         # socket drop requeues the SAME envelope/clientMessageId at the head;
@@ -158,6 +188,22 @@ class ObserveReader:
         # audit, 2026-07-11). Bounded ring for the backend/UI to surface.
         self._input_errors: deque[dict[str, Any]] = deque(maxlen=32)
         self._input_results: dict[str, dict[str, Any]] = {}
+        self._queue_snapshot: dict[str, Any] = {
+            "target": name,
+            "sessionId": None,
+            "turnActive": False,
+            "steerCapability": "none",
+            "seq": 0,
+            "revision": 0,
+            "commands": [],
+        }
+        self._queue_mutation_results: dict[str, dict[str, Any]] = {}
+        # Queue mutations are durable, idempotent commands. Keep the original
+        # envelope until its correlated ack/error so an ack-loss reconnect
+        # retries the SAME clientMutationId instead of inventing a second
+        # cancel/edit/reorder/redirect operation.
+        self._pending_mutations: dict[str, dict[str, Any]] = {}
+        self._queued_mutation_ids: set[str] = set()
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self.live = False
@@ -188,11 +234,20 @@ class ObserveReader:
 
     def tail(self, limit: int = 200) -> list[dict[str, Any]]:
         with self._lock:
-            rows = [
-                event
-                for event in self._events
-                if event.get("tool") or event.get("text")
-            ]
+            rows: list[dict[str, Any]] = []
+            for event in self._events:
+                snapshot = _snapshot_row(event)
+                row_id = str(event.get("id") or "")
+                if row_id in self._open_message_chunks:
+                    snapshot["text"] = "".join(
+                        self._open_message_chunks[row_id]
+                    )
+                tool = snapshot.get("tool")
+                tool_id = tool.get("id") if isinstance(tool, dict) else None
+                if isinstance(tool_id, str) and tool_id in self._open_tool_arg_chunks:
+                    tool["args"] = "".join(self._open_tool_arg_chunks[tool_id])
+                if snapshot.get("tool") or snapshot.get("text"):
+                    rows.append(snapshot)
             return rows[-limit:]
 
     def send_input(
@@ -241,19 +296,81 @@ class ObserveReader:
     ) -> None:
         if self._stop.is_set():
             raise RuntimeError(f"observe websocket for {self.name} is stopped")
-        if not self.live:
-            raise RuntimeError(f"observe websocket for {self.name} is not connected")
         target: str | dict[str, str] = self.name
         if agent_id:
             target = {"name": self.name, "agentId": agent_id}
-        self._input_queue.put(
-            {
-                "t": "steer",
-                "target": target,
-                "text": text,
-                "clientMessageId": client_message_id,
-            }
-        )
+        payload = {
+            "t": "steer",
+            "target": target,
+            "text": text,
+            "clientMessageId": client_message_id,
+        }
+        with self._lock:
+            if client_message_id in self._pending_inputs:
+                raise RuntimeError(
+                    f"redirect {client_message_id} is already awaiting acknowledgement"
+                )
+            if len(self._pending_inputs) >= _PENDING_INPUT_LIMIT:
+                raise RuntimeError(
+                    "observe websocket pending-input capacity reached; "
+                    "no unacknowledged redirect was dropped"
+                )
+            self._pending_inputs[client_message_id] = payload
+            self._queued_input_ids.add(client_message_id)
+        self._input_queue.put(payload)
+
+    def send_queue_mutation(
+        self,
+        action: str,
+        *,
+        client_mutation_id: str,
+        agent_id: str | None = None,
+        command_id: str | None = None,
+        expected_revision: int | None = None,
+        text: str | None = None,
+        command_ids: list[str] | None = None,
+        expected_revisions: list[dict[str, Any]] | None = None,
+    ) -> None:
+        if self._stop.is_set():
+            raise RuntimeError(f"observe websocket for {self.name} is stopped")
+        frame = {
+            "cancel": "queue.cancel",
+            "edit": "queue.edit",
+            "reorder": "queue.reorder",
+            "redirect_now": "queue.redirect",
+        }.get(action)
+        if frame is None:
+            raise ValueError(f"unknown queue action: {action}")
+        payload: dict[str, Any] = {
+            "t": frame,
+            "clientMutationId": client_mutation_id,
+        }
+        if agent_id:
+            payload["agentId"] = agent_id
+        if command_id:
+            payload["commandId"] = command_id
+        if expected_revision is not None:
+            payload["expectedRevision"] = expected_revision
+        if text is not None:
+            payload["text"] = text
+        if command_ids:
+            payload["commandIds"] = command_ids
+        if expected_revisions:
+            payload["expectedRevisions"] = expected_revisions
+        with self._lock:
+            if client_mutation_id in self._pending_mutations:
+                raise RuntimeError(
+                    f"queue mutation {client_mutation_id} is already awaiting "
+                    "acknowledgement"
+                )
+            if len(self._pending_mutations) >= _PENDING_INPUT_LIMIT:
+                raise RuntimeError(
+                    "observe websocket pending-mutation capacity reached; "
+                    "no unacknowledged queue mutation was dropped"
+                )
+            self._pending_mutations[client_mutation_id] = payload
+            self._queued_mutation_ids.add(client_mutation_id)
+        self._input_queue.put(payload)
 
     def send_commands_list(self) -> None:
         """Ask the gateway for this session's command catalog."""
@@ -293,6 +410,26 @@ class ObserveReader:
     def steer_result(self, client_message_id: str) -> dict[str, Any] | None:
         with self._lock:
             return self._steer_results.get(client_message_id)
+
+    def input_result(self, client_message_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            return self._input_results.get(client_message_id)
+
+    def queue_snapshot(self) -> dict[str, Any]:
+        with self._lock:
+            return {
+                **self._queue_snapshot,
+                "commands": [
+                    dict(command)
+                    for command in self._queue_snapshot.get("commands", [])
+                ],
+            }
+
+    def queue_mutation_result(
+        self, client_mutation_id: str
+    ) -> dict[str, Any] | None:
+        with self._lock:
+            return self._queue_mutation_results.get(client_mutation_id)
 
     def input_errors(self) -> list[dict[str, Any]]:
         """Recent gateway-rejected sends (input.err frames), oldest first."""
@@ -343,6 +480,7 @@ class ObserveReader:
                         task.cancel()
                     await asyncio.gather(*tasks, return_exceptions=True)
                     self._requeue_pending_inputs()
+                    self._requeue_pending_mutations()
 
     async def _receive_messages(
         self, ws: aiohttp.ClientWebSocketResponse
@@ -368,15 +506,31 @@ class ObserveReader:
                 continue
             if payload is None:
                 return
-            cid = payload.get("clientMessageId") if payload.get("t") == "input" else None
+            cid = (
+                payload.get("clientMessageId")
+                if payload.get("t") in ("input", "steer")
+                else None
+            )
+            mutation_id = (
+                payload.get("clientMutationId")
+                if str(payload.get("t", "")).startswith("queue.")
+                else None
+            )
             if isinstance(cid, str):
                 with self._lock:
                     getattr(self, "_queued_input_ids", set()).discard(cid)
+            if isinstance(mutation_id, str):
+                with self._lock:
+                    getattr(self, "_queued_mutation_ids", set()).discard(
+                        mutation_id
+                    )
             try:
                 await ws.send_json(payload)
             except BaseException:
                 if isinstance(cid, str):
                     self._requeue_input_at_head(payload)
+                if isinstance(mutation_id, str):
+                    self._requeue_mutation_at_head(payload)
                 raise
 
     def _requeue_input_at_head(self, payload: dict[str, Any]) -> None:
@@ -406,6 +560,36 @@ class ObserveReader:
             return
         self._input_queue.put_front_many(missing)
 
+    def _requeue_mutation_at_head(self, payload: dict[str, Any]) -> None:
+        mutation_id = payload.get("clientMutationId")
+        if not isinstance(mutation_id, str) or not mutation_id:
+            return
+        with self._lock:
+            queued_ids = getattr(self, "_queued_mutation_ids", None)
+            if queued_ids is None:
+                queued_ids = self._queued_mutation_ids = set()
+            if mutation_id in queued_ids:
+                return
+            queued_ids.add(mutation_id)
+        self._input_queue.put_front(payload)
+
+    def _requeue_pending_mutations(self) -> None:
+        with self._lock:
+            pending = list(getattr(self, "_pending_mutations", {}).items())
+            queued_ids = getattr(self, "_queued_mutation_ids", None)
+            if queued_ids is None:
+                queued_ids = self._queued_mutation_ids = set()
+            missing = [
+                payload
+                for mutation_id, payload in pending
+                if mutation_id not in queued_ids
+            ]
+            queued_ids.update(
+                str(payload["clientMutationId"]) for payload in missing
+            )
+        if missing:
+            self._input_queue.put_front_many(missing)
+
     async def _send_heartbeats(self, ws: aiohttp.ClientWebSocketResponse) -> None:
         while not self._stop.is_set():
             await asyncio.sleep(_HEARTBEAT_S)
@@ -433,6 +617,100 @@ class ObserveReader:
             return
         if isinstance(event, dict) and isinstance(event.get("t"), str):
             frame_t = event["t"]
+            if frame_t == "queue.snapshot":
+                snapshot = _normalize_queue_snapshot(event, self.name)
+                with self._lock:
+                    if snapshot["seq"] < _non_negative_int(
+                        self._queue_snapshot.get("seq")
+                    ):
+                        return
+                    self._queue_snapshot = snapshot
+                    self.turn_active = bool(snapshot["turnActive"])
+                self._emit_mutation(
+                    {
+                        "op": "queue_snapshot",
+                        "commands": snapshot["commands"],
+                        "queueRevision": snapshot["revision"],
+                        "queueSequence": snapshot["seq"],
+                        "redirectMode": snapshot["steerCapability"],
+                        "turnActive": snapshot["turnActive"],
+                    }
+                )
+                return
+            if frame_t == "command.transition":
+                with self._lock:
+                    commands = list(self._queue_snapshot.get("commands", []))
+                    incoming_sequence = _non_negative_int(event.get("seq"))
+                    current_sequence = _non_negative_int(
+                        self._queue_snapshot.get("seq")
+                    )
+                    if incoming_sequence and incoming_sequence <= current_sequence:
+                        return
+                    existing_index = next(
+                        (
+                            index
+                            for index, queued in enumerate(commands)
+                            if queued.get("commandId") == event.get("commandId")
+                        ),
+                        None,
+                    )
+                    existing = (
+                        commands[existing_index]
+                        if existing_index is not None
+                        else None
+                    )
+                    command = _normalize_queue_command(event, existing)
+                    if command is None:
+                        return
+                    if existing_index is None:
+                        commands.append(command)
+                    else:
+                        commands[existing_index] = command
+                    self._queue_snapshot = {
+                        **self._queue_snapshot,
+                        "commands": commands[-_QUEUE_COMMAND_LIMIT:],
+                        "seq": max(
+                            int(self._queue_snapshot.get("seq") or 0),
+                            int(command.get("sequence") or 0),
+                        ),
+                        "revision": max(
+                            int(self._queue_snapshot.get("revision") or 0),
+                            int(command.get("sequence") or 0),
+                        ),
+                    }
+                    redirect_mode = self._queue_snapshot.get(
+                        "steerCapability", "none"
+                    )
+                    queue_revision = self._queue_snapshot["revision"]
+                self._emit_mutation(
+                    {
+                        "op": "queue_transition",
+                        "command": command,
+                        "queueRevision": queue_revision,
+                        "queueSequence": command.get("sequence", 0),
+                        "redirectMode": redirect_mode,
+                    }
+                )
+                return
+            if frame_t in ("queue.mutation.ack", "queue.mutation.err"):
+                mutation_id = event.get("clientMutationId")
+                if isinstance(mutation_id, str) and mutation_id:
+                    with self._lock:
+                        if len(self._queue_mutation_results) >= _QUEUE_RESULT_LIMIT:
+                            oldest = next(iter(self._queue_mutation_results), None)
+                            if oldest is not None:
+                                self._queue_mutation_results.pop(oldest, None)
+                        self._queue_mutation_results[mutation_id] = event
+                        self._pending_mutations.pop(mutation_id, None)
+                        self._queued_mutation_ids.discard(mutation_id)
+                    self._input_queue.remove_mutation(mutation_id)
+                else:
+                    logger.warning(
+                        "nexus queue mutation frame without clientMutationId on %s: %s",
+                        self.name,
+                        event,
+                    )
+                return
             if frame_t == "commands.catalog":
                 with self._lock:
                     self._catalog = event
@@ -461,6 +739,31 @@ class ObserveReader:
                             if oldest is not None:
                                 self._steer_results.pop(oldest, None)
                         self._steer_results[cid] = event
+                        getattr(self, "_pending_inputs", {}).pop(cid, None)
+                        getattr(self, "_queued_input_ids", set()).discard(cid)
+                    input_queue = getattr(self, "_input_queue", None)
+                    if input_queue is not None:
+                        input_queue.remove_input(cid)
+                    self._emit_mutation(
+                        {
+                            "op": (
+                                "input_ack"
+                                if frame_t == "steer.ack"
+                                else "input_error"
+                            ),
+                            "clientMessageId": cid,
+                            **(
+                                {}
+                                if frame_t == "steer.ack"
+                                else {
+                                    "error": str(
+                                        event.get("error")
+                                        or "redirect was rejected"
+                                    )
+                                }
+                            ),
+                        }
+                    )
                 else:
                     logger.warning(
                         "nexus steer frame without clientMessageId on %s: %s",
@@ -503,6 +806,7 @@ class ObserveReader:
                 return
             if frame_t == "input.ack":
                 cid = event.get("clientMessageId")
+                pending_payload = None
                 if isinstance(cid, str) and cid:
                     with self._lock:
                         input_results = getattr(self, "_input_results", None)
@@ -513,7 +817,9 @@ class ObserveReader:
                             if oldest is not None:
                                 input_results.pop(oldest, None)
                         input_results[cid] = event
-                        getattr(self, "_pending_inputs", {}).pop(cid, None)
+                        pending_payload = getattr(
+                            self, "_pending_inputs", {}
+                        ).pop(cid, None)
                         getattr(self, "_queued_input_ids", set()).discard(cid)
                     input_queue = getattr(self, "_input_queue", None)
                     if input_queue is not None:
@@ -524,8 +830,33 @@ class ObserveReader:
                         "clientMessageId": cid,
                     }
                 )
+                command = _normalize_queue_command(
+                    {
+                        **event,
+                        "text": (
+                            pending_payload.get("text", "")
+                            if isinstance(pending_payload, dict)
+                            else ""
+                        ),
+                        "mode": "queue",
+                        "createdAt": int(time.time() * 1000),
+                    },
+                    None,
+                )
+                if command is not None:
+                    self._emit_mutation(
+                        {
+                            "op": "queue_transition",
+                            "command": command,
+                            "queueRevision": int(event.get("seq") or 0),
+                            "queueSequence": int(event.get("seq") or 0),
+                        }
+                    )
                 return
-            if frame_t in ("pong", "command.ack"):
+            if frame_t == "pong":
+                self._drain_record_turns()
+                return
+            if frame_t == "command.ack":
                 return
         if isinstance(event, dict):
             stream_id = event.get("streamEventId")
@@ -552,48 +883,16 @@ class ObserveReader:
         ):
             self._consume_tool(event, source_event_id=event_key)
             return
-        if isinstance(event, dict) and event.get("type") == "RUN_STARTED":
+        event_type = event.get("type") if isinstance(event, dict) else None
+        if event_type == "RUN_STARTED":
             self.turn_active = True
             self._emit_mutation({"op": "turn_active", "turnActive": True})
-        if isinstance(event, dict) and event.get("type") in ("RUN_FINISHED", "RUN_ERROR"):
+        if event_type in ("RUN_FINISHED", "RUN_ERROR"):
             self.turn_active = False
             self._emit_mutation({"op": "turn_active", "turnActive": False})
-        if isinstance(event, dict) and event.get("type") == "RUN_ERROR":
-            self._flush_record_batch()
-        if isinstance(event, dict) and event.get("type") == "RUN_FINISHED":
-            # Turn is over: no RESULT is coming for anything still running —
-            # settle those rows instead of leaving eternal "running" chips,
-            # and drop the id map (ids never repeat across turns). Everything
-            # still open is final now, so it joins the same completed-turn
-            # recorder batch (earlier result snapshots replace by stable id).
-            with self._lock:
-                settled = list(self._open_tools.values())
-                for open_row in settled:
-                    if open_row["tool"]["status"] == "running":
-                        open_row["tool"]["status"] = "done"
-                _bounded_update(
-                    self._settled_tools,
-                    self._open_tools,
-                    _SETTLED_ID_LIMIT,
-                )
-                self._open_tools.clear()
-                settled.extend(
-                    row
-                    for row in self._open_messages.values()
-                    if self._accept_settled_text_locked(row)
-                )
-                _bounded_update(
-                    self._settled_messages,
-                    self._open_messages,
-                    _SETTLED_ID_LIMIT,
-                )
-                self._open_messages.clear()
-            self._record_settled(settled)
-            self._flush_record_batch()
-            for row in settled:
-                if row.get("tool"):
-                    self._emit_mutation({"op": "upsert", "row": _snapshot_row(row)})
-            return
+            self._settle_terminal_rows(failed=event_type == "RUN_ERROR")
+            if event_type == "RUN_FINISHED":
+                return
         normalized = _normalize(event)
         if normalized is not None:
             with self._lock:
@@ -606,6 +905,57 @@ class ObserveReader:
                     "sourceSeq": getattr(self, "_last_stream_id", None),
                 }
             )
+
+    def _settle_terminal_rows(self, *, failed: bool) -> None:
+        """Finalize the live overlay at a terminal turn boundary.
+
+        A harness can terminate without TEXT_MESSAGE_END/TOOL_CALL_RESULT.
+        Preserve its bounded partial text as the terminal redraw and in the
+        same canonical PACT turn; a mere socket drop still does neither and is
+        repaired by replay after the durable cursor.
+        """
+        with self._lock:
+            for message_id, open_row in self._open_messages.items():
+                open_row["text"] = "".join(
+                    self._open_message_chunks.get(message_id, [])
+                )
+            for tool_id, open_row in self._open_tools.items():
+                open_row["tool"]["args"] = "".join(
+                    self._open_tool_arg_chunks.get(tool_id, [])
+                )
+            settled = list(self._open_tools.values())
+            for open_row in settled:
+                if open_row["tool"]["status"] == "running":
+                    open_row["tool"]["status"] = "error" if failed else "done"
+            _bounded_update(
+                self._settled_tools,
+                self._open_tools,
+                _SETTLED_ID_LIMIT,
+            )
+            self._open_tools.clear()
+            self._open_tool_arg_chunks.clear()
+            self._open_tool_arg_chars.clear()
+            settled.extend(
+                row
+                for row in self._open_messages.values()
+                if self._accept_settled_text_locked(row)
+            )
+            _bounded_update(
+                self._settled_messages,
+                self._open_messages,
+                _SETTLED_ID_LIMIT,
+            )
+            self._open_messages.clear()
+            self._open_message_chunks.clear()
+            self._open_message_chars.clear()
+        self._record_settled(settled)
+        self._flush_record_batch()
+        for row in settled:
+            snapshot = _snapshot_row(row)
+            self._emit_mutation({"op": "upsert", "row": snapshot})
+            row_id = snapshot.get("id")
+            if isinstance(row_id, str) and row_id:
+                self._emit_mutation({"op": "settle", "rowId": row_id})
 
     def _consume_line(self, line: str) -> None:
         if not line.startswith("data:"):
@@ -643,6 +993,10 @@ class ObserveReader:
             row = self._open_messages.get(message_id)
             if kind == "TEXT_MESSAGE_END":
                 settled = self._open_messages.pop(message_id, None)
+                chunks = self._open_message_chunks.pop(message_id, [])
+                self._open_message_chars.pop(message_id, None)
+                if settled is not None:
+                    settled["text"] = "".join(chunks)
                 _bounded_add(
                     self._settled_messages,
                     message_id,
@@ -711,7 +1065,11 @@ class ObserveReader:
                     }
                     if len(self._open_messages) > 64:
                         self._open_messages.clear()
+                        self._open_message_chunks.clear()
+                        self._open_message_chars.clear()
                     self._open_messages[message_id] = row
+                    self._open_message_chunks[message_id] = []
+                    self._open_message_chars[message_id] = 0
                     self._events.append(row)
                     mutations.append(
                         {
@@ -724,21 +1082,49 @@ class ObserveReader:
                 if kind == "TEXT_MESSAGE_CONTENT":
                     delta = event.get("delta") or event.get("text")
                     if isinstance(delta, str):
-                        row["text"] += delta
+                        chunks = self._open_message_chunks.setdefault(
+                            message_id, []
+                        )
+                        projected, total, replaced = _bounded_delta(
+                            chunks,
+                            delta,
+                            self._open_message_chars.get(message_id, 0),
+                            TEXT_PREVIEW_CHARS,
+                        )
+                        self._open_message_chars[message_id] = total
+                        if projected:
+                            if replaced:
+                                chunks[:] = [projected]
+                            else:
+                                chunks.append(projected)
                         row["sourceSeq"] = getattr(
                             self, "_last_stream_id", None
                         )
-                        mutations.append(
-                            {
-                                "op": "append_text",
-                                "rowId": message_id,
-                                "delta": delta,
-                                "sourceEventId": source_event_id,
-                                "sourceSeq": getattr(
-                                    self, "_last_stream_id", None
-                                ),
-                            }
-                        )
+                        if projected and replaced:
+                            snapshot = dict(row)
+                            snapshot["text"] = "".join(chunks)
+                            mutations.append(
+                                {
+                                    "op": "upsert",
+                                    "row": snapshot,
+                                    "sourceEventId": source_event_id,
+                                    "sourceSeq": getattr(
+                                        self, "_last_stream_id", None
+                                    ),
+                                }
+                            )
+                        elif projected:
+                            mutations.append(
+                                {
+                                    "op": "append_text",
+                                    "rowId": message_id,
+                                    "delta": projected,
+                                    "sourceEventId": source_event_id,
+                                    "sourceSeq": getattr(
+                                        self, "_last_stream_id", None
+                                    ),
+                                }
+                            )
         for mutation in mutations:
             self._emit_mutation(mutation)
 
@@ -838,7 +1224,11 @@ class ObserveReader:
                     }
                     if len(self._open_tools) > 256:
                         self._open_tools.clear()
+                        self._open_tool_arg_chunks.clear()
+                        self._open_tool_arg_chars.clear()
                     self._open_tools[tool_id] = row
+                    self._open_tool_arg_chunks[tool_id] = []
+                    self._open_tool_arg_chars[tool_id] = 0
                     self._events.append(row)
                     mutations.append(
                         {
@@ -853,17 +1243,47 @@ class ObserveReader:
             elif kind == "TOOL_CALL_ARGS":
                 delta = event.get("delta")
                 if isinstance(delta, str):
-                    row["tool"]["args"] += delta
-                    row["sourceSeq"] = getattr(self, "_last_stream_id", None)
-                    mutations.append(
-                        {
-                            "op": "append_tool_args",
-                            "rowId": f"tool:{tool_id}",
-                            "delta": delta,
-                            "sourceEventId": source_event_id,
-                            "sourceSeq": getattr(self, "_last_stream_id", None),
-                        }
+                    chunks = self._open_tool_arg_chunks.setdefault(tool_id, [])
+                    projected, total, replaced = _bounded_delta(
+                        chunks,
+                        delta,
+                        self._open_tool_arg_chars.get(tool_id, 0),
+                        TOOL_FIELD_PREVIEW_CHARS,
                     )
+                    self._open_tool_arg_chars[tool_id] = total
+                    if projected:
+                        if replaced:
+                            chunks[:] = [projected]
+                        else:
+                            chunks.append(projected)
+                    row["sourceSeq"] = getattr(self, "_last_stream_id", None)
+                    if projected and replaced:
+                        snapshot = _snapshot_row(row)
+                        tool = snapshot.get("tool")
+                        if isinstance(tool, dict):
+                            tool["args"] = "".join(chunks)
+                        mutations.append(
+                            {
+                                "op": "upsert",
+                                "row": snapshot,
+                                "sourceEventId": source_event_id,
+                                "sourceSeq": getattr(
+                                    self, "_last_stream_id", None
+                                ),
+                            }
+                        )
+                    elif projected:
+                        mutations.append(
+                            {
+                                "op": "append_tool_args",
+                                "rowId": f"tool:{tool_id}",
+                                "delta": projected,
+                                "sourceEventId": source_event_id,
+                                "sourceSeq": getattr(
+                                    self, "_last_stream_id", None
+                                ),
+                            }
+                        )
             elif kind in ("TOOL_CALL_END", "TOOL_CALL_RESULT"):
                 status = str(event.get("status", ""))
                 row["tool"]["status"] = (
@@ -871,7 +1291,12 @@ class ObserveReader:
                 )
                 content = event.get("content")
                 if isinstance(content, str):
-                    row["tool"]["result"] = content
+                    row["tool"]["result"] = bounded_text(
+                        content, TOOL_FIELD_PREVIEW_CHARS
+                    )
+                row["tool"]["args"] = "".join(
+                    self._open_tool_arg_chunks.get(tool_id, [])
+                )
                 row["sourceSeq"] = getattr(self, "_last_stream_id", None)
                 # Keep the id mapped until RUN_FINISHED: the claude harness
                 # sometimes emits its placeholder START ("tool") AFTER the
@@ -897,46 +1322,217 @@ class ObserveReader:
         tool RESULT followed by RUN_FINISHED force-settle) without changing
         order or creating a duplicate PACT node.
         """
-        if self._recorder is None or not rows:
+        if self._recorder is None or self._recording_stalled or not rows:
             return
         pending = getattr(self, "_pending_record_rows", None)
         if pending is None:
             pending = self._pending_record_rows = {}
         for row in rows:
-            snapshot = dict(row)
-            tool = row.get("tool")
-            if isinstance(tool, dict):
-                snapshot["tool"] = dict(tool)
+            snapshot = bounded_row(row)
             row_id = str(snapshot.get("id") or "")
             if row_id:
+                if row_id not in pending and len(pending) >= MAX_TURN_ROWS:
+                    self._recording_stalled = True
+                    pending.clear()
+                    logger.error(
+                        "pact recorder turn overflow for %s; cursor held for replay",
+                        self.name,
+                    )
+                    return
                 pending[row_id] = snapshot
 
     def _flush_record_batch(self) -> None:
         recorder = self._recorder
         pending = getattr(self, "_pending_record_rows", None)
-        if recorder is None or not pending:
+        if recorder is None:
             return
-        rows = list(pending.values())
-        cursor = getattr(self, "_last_stream_id", None)
-        try:
-            record_batch = getattr(recorder, "record_batch", None)
-            if callable(record_batch):
-                record_batch(self.name, rows, cursor=cursor)
-            else:  # Compatibility for older host/fakes during rolling deploys.
-                for row in rows:
-                    recorder.record(self.name, row, cursor=cursor)
-        except Exception:  # noqa: BLE001 — recording must never break the feed
-            logger.exception("pact recorder batch emit failed for %s", self.name)
+        turns = self._pending_record_turns
+        if pending:
+            if self._recording_stalled:
+                pending.clear()
+                return
+            if len(turns) >= _PENDING_RECORD_TURN_LIMIT:
+                self._recording_stalled = True
+                pending.clear()
+                turns.clear()
+                logger.error(
+                    "pact recorder retry backlog overflow for %s; "
+                    "durable cursor held for reconnect replay",
+                    self.name,
+                )
+                return
+            try:
+                rows = bounded_turn_rows(list(pending.values()))
+            except ValueError:
+                self._recording_stalled = True
+                pending.clear()
+                logger.exception(
+                    "pact recorder rejected completed turn for %s", self.name
+                )
+                return
+            turns.append((rows, getattr(self, "_last_stream_id", None)))
+            pending.clear()
+        self._drain_record_turns()
+
+    def _drain_record_turns(self) -> None:
+        recorder = self._recorder
+        turns = self._pending_record_turns
+        if recorder is None or self._recording_stalled:
             return
-        pending.clear()
+        while turns:
+            rows, cursor = turns[0]
+            try:
+                record_batch = getattr(recorder, "record_batch", None)
+                if callable(record_batch):
+                    record_batch(self.name, rows, cursor=cursor)
+                else:  # Compatibility for older host/fakes during rolling deploys.
+                    for row in rows:
+                        recorder.record(self.name, row, cursor=cursor)
+            except Exception:  # noqa: BLE001 — feed remains live; pong retries
+                logger.exception("pact recorder batch emit failed for %s", self.name)
+                return
+            turns.popleft()
+
+
+def _non_negative_int(value: Any, default: int = 0) -> int:
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        return default
+    return parsed if parsed >= 0 else default
+
+
+def _normalize_queue_command(
+    value: dict[str, Any], fallback: dict[str, Any] | None
+) -> dict[str, Any] | None:
+    command_id = value.get("commandId")
+    state = value.get("state")
+    if not isinstance(command_id, str) or not command_id:
+        return None
+    if state not in (
+        "queued",
+        "claimed",
+        "started",
+        "completed",
+        "failed",
+        "cancelled",
+    ):
+        return None
+    previous = fallback or {}
+    text = value.get("text")
+    if not isinstance(text, str):
+        text = previous.get("text") if isinstance(previous.get("text"), str) else ""
+    client_message_id = value.get("clientMessageId")
+    if not isinstance(client_message_id, str):
+        client_message_id = previous.get("clientMessageId")
+    session_id = value.get("sessionId")
+    if not isinstance(session_id, str):
+        session_id = previous.get("sessionId")
+    error = value.get("error")
+    if not isinstance(error, str):
+        error = previous.get("error")
+    sequence = _non_negative_int(
+        value.get("seq", value.get("sequence")),
+        _non_negative_int(previous.get("sequence")),
+    )
+    return {
+        "commandId": bounded_text(command_id, 4096),
+        **(
+            {"clientMessageId": bounded_text(client_message_id, 4096)}
+            if isinstance(client_message_id, str) and client_message_id
+            else {}
+        ),
+        **(
+            {"sessionId": bounded_text(session_id, 4096)}
+            if isinstance(session_id, str) and session_id
+            else {}
+        ),
+        "text": bounded_text(text, TEXT_PREVIEW_CHARS),
+        "state": state,
+        "mode": str(value.get("mode") or previous.get("mode") or "queue"),
+        "createdAt": _non_negative_int(
+            value.get("createdAt"),
+            _non_negative_int(previous.get("createdAt")),
+        ),
+        "revision": _non_negative_int(
+            value.get("revision"),
+            _non_negative_int(previous.get("revision")),
+        ),
+        "sequence": sequence,
+        **(
+            {"error": bounded_text(error, TOOL_FIELD_PREVIEW_CHARS)}
+            if isinstance(error, str) and error
+            else {}
+        ),
+    }
+
+
+def _normalize_queue_snapshot(
+    value: dict[str, Any], target: str
+) -> dict[str, Any]:
+    commands: list[dict[str, Any]] = []
+    raw_commands = value.get("commands")
+    if isinstance(raw_commands, list):
+        for raw in raw_commands[:_QUEUE_COMMAND_LIMIT]:
+            if not isinstance(raw, dict):
+                continue
+            command = _normalize_queue_command(raw, None)
+            if command is not None:
+                commands.append(command)
+    capability = value.get("steerCapability")
+    if capability not in ("native_steer", "interrupt_and_send", "none"):
+        capability = "none"
+    return {
+        "target": str(value.get("target") or target),
+        "sessionId": (
+            value.get("sessionId")
+            if isinstance(value.get("sessionId"), str)
+            else None
+        ),
+        "turnActive": value.get("turnActive") is True,
+        "steerCapability": capability,
+        "seq": _non_negative_int(value.get("seq")),
+        "revision": _non_negative_int(value.get("revision")),
+        "commands": commands,
+    }
+
+
+def _bounded_delta(
+    chunks: list[str], delta: str, current: int, limit: int
+) -> tuple[str, int, bool]:
+    """Bound a streamed preview, replacing once to preserve its marker."""
+    if current >= limit:
+        return "", current, False
+    remaining = limit - current
+    if len(delta) <= remaining:
+        return delta, current + len(delta), False
+    marker = "\n… [Lens preview truncated; full payload remains in Nexus]"
+    if len(marker) > limit:
+        marker = "… [truncated]"[:limit]
+    keep = max(0, limit - len(marker))
+    # This one-time replacement is bounded by `limit`; never concatenate the
+    # full incoming delta merely to discover its prefix.
+    existing = "".join(chunks)
+    prefix = (existing[:keep] + delta[: max(0, keep - len(existing))])[:keep]
+    return prefix + marker, limit, True
 
 
 def _event_dedupe_key(event: dict[str, Any]) -> str | None:
     stream_id = event.get("streamEventId")
     if not isinstance(stream_id, (int, str)) or not str(stream_id):
         return None
-    encoded = json.dumps(event, sort_keys=True, separators=(",", ":"), default=str)
-    return hashlib.sha1(encoded.encode("utf-8")).hexdigest()
+    digest = hashlib.sha1()
+    try:
+        # iterencode feeds the digest incrementally; constructing one giant
+        # JSON string doubled every large tool-result frame in memory.
+        chunks = json.JSONEncoder(
+            sort_keys=True, separators=(",", ":"), default=str
+        ).iterencode(event)
+        for chunk in chunks:
+            digest.update(chunk.encode("utf-8"))
+    except (TypeError, ValueError):
+        return None
+    return digest.hexdigest()
 
 
 def _bounded_add(values: set[str], value: str, limit: int) -> None:
@@ -953,11 +1549,7 @@ def _bounded_update(values: set[str], additions, limit: int) -> None:
 
 def _snapshot_row(row: dict[str, Any]) -> dict[str, Any]:
     """Bounded transport snapshot of one projection row, never the tail."""
-    snapshot = dict(row)
-    tool = row.get("tool")
-    if isinstance(tool, dict):
-        snapshot["tool"] = dict(tool)
-    return snapshot
+    return bounded_row(row)
 
 
 def _normalize(event: Any) -> dict[str, Any] | None:

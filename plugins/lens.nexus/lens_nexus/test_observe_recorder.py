@@ -45,7 +45,13 @@ def _bare_reader(recorder=None) -> ObserveReader:
     reader._settled_message_keys = set()
     reader._seen_event_keys = set()
     reader._pending_record_rows = {}
+    reader._pending_record_turns = deque()
+    reader._recording_stalled = False
     reader._open_messages = {}
+    reader._open_message_chunks = {}
+    reader._open_message_chars = {}
+    reader._open_tool_arg_chunks = {}
+    reader._open_tool_arg_chars = {}
     reader._steer_results = {}
     reader._lock = threading.Lock()
     reader._recorder = recorder
@@ -119,6 +125,52 @@ def test_run_finished_settles_open_rows() -> None:
     assert reader._open_messages == {}
 
 
+def test_run_error_redraws_and_durably_seals_bounded_partial_rows() -> None:
+    recorder = FakeRecorder()
+    reader = _bare_reader(recorder)
+    mutations: list[dict] = []
+    reader._on_mutation = mutations.append
+    _feed(
+        reader,
+        {
+            "type": "TOOL_CALL_START",
+            "toolCallId": "c1",
+            "toolCallName": "shell",
+        },
+        {
+            "type": "TOOL_CALL_ARGS",
+            "toolCallId": "c1",
+            "delta": "echo partial",
+        },
+        {
+            "type": "TEXT_MESSAGE_START",
+            "messageId": "m1",
+            "role": "assistant",
+        },
+        {
+            "type": "TEXT_MESSAGE_CONTENT",
+            "messageId": "m1",
+            "delta": "partial answer",
+        },
+        {"type": "RUN_ERROR", "message": "transport ended"},
+    )
+
+    assert len(recorder.batches) == 1
+    rows = {row["id"]: row for row in recorder.batches[0][1]}
+    assert rows["tool:c1"]["tool"]["status"] == "error"
+    assert rows["tool:c1"]["tool"]["args"] == "echo partial"
+    assert rows["m1"]["text"] == "partial answer"
+    terminal = mutations[-5:]
+    assert [mutation["op"] for mutation in terminal[:4]] == [
+        "upsert",
+        "settle",
+        "upsert",
+        "settle",
+    ]
+    assert reader._open_tools == {}
+    assert reader._open_messages == {}
+
+
 def test_snapshot_is_isolated_from_later_mutation() -> None:
     recorder = FakeRecorder()
     reader = _bare_reader(recorder)
@@ -164,6 +216,37 @@ def test_finished_turn_is_one_ordered_recorder_batch() -> None:
     assert session == "otto"
     assert [row["id"] for row in rows] == ["m1", "tool:c1"]
     assert cursor
+
+
+def test_recorder_backpressure_retries_the_same_turn_boundary_on_pong() -> None:
+    class BackpressuredRecorder(FakeRecorder):
+        def __init__(self):
+            super().__init__()
+            self.blocked = True
+
+        def record_batch(self, session, rows, *, cursor=None):
+            if self.blocked:
+                self.blocked = False
+                raise RuntimeError("queue full")
+            super().record_batch(session, rows, cursor=cursor)
+
+    recorder = BackpressuredRecorder()
+    reader = _bare_reader(recorder)
+    _feed(
+        reader,
+        {"type": "TEXT_MESSAGE_START", "messageId": "m1", "role": "assistant"},
+        {"type": "TEXT_MESSAGE_CONTENT", "messageId": "m1", "delta": "one"},
+        {"type": "TEXT_MESSAGE_END", "messageId": "m1"},
+        {"type": "RUN_FINISHED"},
+    )
+
+    assert recorder.batches == []
+    assert len(reader._pending_record_turns) == 1
+    reader._consume_message(json.dumps({"t": "pong"}))
+
+    assert len(recorder.batches) == 1
+    assert [row["id"] for row in recorder.batches[0][1]] == ["m1"]
+    assert reader._pending_record_turns == deque()
 
 
 def test_ws_url_seeds_after_id_from_recorder_cursor(monkeypatch) -> None:

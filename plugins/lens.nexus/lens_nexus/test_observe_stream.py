@@ -23,8 +23,27 @@ def _reader(mutations: list[dict]) -> ObserveReader:
     reader._settled_message_keys = set()
     reader._seen_event_keys = set()
     reader._open_messages = {}
+    reader._open_message_chunks = {}
+    reader._open_message_chars = {}
+    reader._open_tool_arg_chunks = {}
+    reader._open_tool_arg_chars = {}
+    reader._pending_record_rows = {}
+    reader._pending_record_turns = deque()
+    reader._recording_stalled = False
     reader._input_errors = deque(maxlen=32)
     reader._input_results = {}
+    reader._queue_snapshot = {
+        "target": "otto",
+        "sessionId": None,
+        "turnActive": False,
+        "steerCapability": "none",
+        "seq": 0,
+        "revision": 0,
+        "commands": [],
+    }
+    reader._queue_mutation_results = {}
+    reader._pending_mutations = {}
+    reader._queued_mutation_ids = set()
     reader._lock = threading.Lock()
     reader._recorder = None
     reader._on_mutation = mutations.append
@@ -79,6 +98,51 @@ def test_emits_bounded_authoritative_redraw_after_text_deltas() -> None:
     assert "events" not in redraw
 
 
+def test_many_text_deltas_use_bounded_chunks_and_stop_projection_amplification(
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(observe, "TEXT_PREVIEW_CHARS", 96)
+    mutations: list[dict] = []
+    reader = _reader(mutations)
+    _feed(
+        reader,
+        {
+            "type": "TEXT_MESSAGE_START",
+            "messageId": "large",
+            "role": "assistant",
+            "streamEventId": "start",
+        },
+    )
+    for index in range(200):
+        _feed(
+            reader,
+            {
+                "type": "TEXT_MESSAGE_CONTENT",
+                "messageId": "large",
+                "delta": "0123456789",
+                "streamEventId": f"delta:{index}",
+            },
+        )
+
+    # The backend retains chunks, not a repeatedly copied accumulated string;
+    # once the bounded preview is full it emits no more React mutations.
+    assert reader._open_messages["large"]["text"] == ""
+    assert len("".join(reader._open_message_chunks["large"])) == 96
+    assert sum(mutation["op"] == "append_text" for mutation in mutations) < 12
+
+    _feed(
+        reader,
+        {
+            "type": "TEXT_MESSAGE_END",
+            "messageId": "large",
+            "streamEventId": "end",
+        },
+    )
+    projected = reader.tail()[0]["text"]
+    assert len(projected) == 96
+    assert "truncated" in projected
+
+
 def test_emits_correlated_input_ack_error_and_turn_state() -> None:
     mutations: list[dict] = []
     reader = _reader(mutations)
@@ -109,6 +173,112 @@ def test_emits_correlated_input_ack_error_and_turn_state() -> None:
         {"session": "otto", "op": "turn_active", "turnActive": True},
         {"session": "otto", "op": "turn_active", "turnActive": False},
     ]
+
+
+def test_queue_snapshot_and_transition_project_daemon_truth_without_losing_text():
+    mutations: list[dict] = []
+    reader = _reader(mutations)
+    _feed(
+        reader,
+        {
+            "t": "queue.snapshot",
+            "target": "otto",
+            "sessionId": "s_otto",
+            "turnActive": True,
+            "steerCapability": "interrupt_and_send",
+            "seq": 4,
+            "revision": 4,
+            "commands": [
+                {
+                    "commandId": "cmd-1",
+                    "clientMessageId": "client-1",
+                    "sessionId": "s_otto",
+                    "text": "keep this body",
+                    "state": "queued",
+                    "mode": "queue",
+                    "revision": 1,
+                    "seq": 4,
+                    "createdAt": 100,
+                },
+                {
+                    "commandId": "cmd-2",
+                    "clientMessageId": "client-2",
+                    "sessionId": "s_otto",
+                    "text": "stay second",
+                    "state": "queued",
+                    "mode": "queue",
+                    "revision": 1,
+                    "seq": 4,
+                    "createdAt": 101,
+                },
+            ],
+        },
+    )
+    _feed(
+        reader,
+        {
+            "t": "command.transition",
+            "commandId": "cmd-1",
+            "clientMessageId": "client-1",
+            "sessionId": "s_otto",
+            "state": "claimed",
+            "mode": "queue",
+            "revision": 2,
+            "seq": 5,
+        },
+    )
+
+    snapshot = reader.queue_snapshot()
+    assert snapshot["turnActive"] is True
+    assert snapshot["steerCapability"] == "interrupt_and_send"
+    assert snapshot["seq"] == 5
+    assert snapshot["commands"] == [
+        {
+            "commandId": "cmd-1",
+            "clientMessageId": "client-1",
+            "sessionId": "s_otto",
+            "text": "keep this body",
+            "state": "claimed",
+            "mode": "queue",
+            "revision": 2,
+            "sequence": 5,
+            "createdAt": 100,
+        },
+        {
+            "commandId": "cmd-2",
+            "clientMessageId": "client-2",
+            "sessionId": "s_otto",
+            "text": "stay second",
+            "state": "queued",
+            "mode": "queue",
+            "revision": 1,
+            "sequence": 4,
+            "createdAt": 101,
+        },
+    ]
+    assert [mutation["op"] for mutation in mutations] == [
+        "queue_snapshot",
+        "queue_transition",
+    ]
+
+    # Older replay cannot rewind the queue after the transition, and updating
+    # cmd-1 did not move it behind cmd-2.
+    _feed(
+        reader,
+        {
+            "t": "queue.snapshot",
+            "target": "otto",
+            "turnActive": False,
+            "steerCapability": "none",
+            "seq": 4,
+            "revision": 4,
+            "commands": [],
+        },
+    )
+    assert reader.queue_snapshot()["seq"] == 5
+    assert [
+        command["commandId"] for command in reader.queue_snapshot()["commands"]
+    ] == ["cmd-1", "cmd-2"]
 
 
 def test_long_lived_reader_dedupe_sets_stay_bounded(monkeypatch) -> None:
@@ -338,6 +508,55 @@ def test_input_write_failure_ends_socket_cycle_for_immediate_reconnect(
     retry = reader._input_queue.get_nowait()
     assert retry["clientMessageId"] == "client-reconnect"
     assert reader.live is False
+
+
+def test_queue_mutation_write_failure_retries_same_id_until_correlated_ack(
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
+    reader = ObserveReader("http://localhost:19999", {}, "otto")
+    reader.send_queue_mutation(
+        "edit",
+        client_mutation_id="mutation-stable",
+        command_id="cmd-1",
+        expected_revision=3,
+        text="edited once",
+    )
+
+    class BrokenSocket:
+        async def send_json(self, payload):
+            assert payload["clientMutationId"] == "mutation-stable"
+            raise OSError("socket dropped after durable mutation")
+
+    with pytest.raises(OSError, match="durable mutation"):
+        asyncio.run(reader._send_inputs(BrokenSocket()))
+
+    retry = reader._input_queue.get_nowait()
+    assert retry is reader._pending_mutations["mutation-stable"]
+    assert retry == {
+        "t": "queue.edit",
+        "clientMutationId": "mutation-stable",
+        "commandId": "cmd-1",
+        "expectedRevision": 3,
+        "text": "edited once",
+    }
+
+    reader._consume_message(
+        json.dumps(
+            {
+                "t": "queue.mutation.ack",
+                "action": "edit",
+                "clientMutationId": "mutation-stable",
+                "commandId": "cmd-1",
+                "state": "queued",
+                "steerCapability": "native_steer",
+                "revision": 4,
+                "seq": 8,
+            }
+        )
+    )
+    assert "mutation-stable" not in reader._pending_mutations
+    assert reader.queue_mutation_result("mutation-stable")["revision"] == 4
 
 
 def test_pending_input_capacity_fails_loud_without_dropping_unacked_inputs(

@@ -1,0 +1,33 @@
+import { describe, expect, it, vi } from "vitest";
+import { createChatPlaneContract } from "./chat-plane";
+
+describe("plugin chat plane steering and durable queue doors", () => {
+  it("forwards plugin steer and queue capabilities into the chat contract", async () => {
+    const submit = vi.fn();
+    const steer = vi.fn();
+    const removeQueuedMessage = vi.fn();
+    const sendQueuedMessages = vi.fn();
+    const plane = createChatPlaneContract();
+
+    const contract = plane.buildConversation({
+      identity: { chatId: "plugin:lane", scope: "primary" },
+      transcript: { messages: [], rows: [] },
+      composer: { submit, steer, inFlight: true },
+      addOns: {
+        queue: {
+          pendingMessages: [
+            { id: "cmd_1", content: "later", timestamp: 1 },
+          ],
+          removeQueuedMessage,
+          sendQueuedMessages,
+        },
+      },
+    });
+
+    await contract.core.composer.steer?.({ text: "redirect" });
+    expect(steer).toHaveBeenCalledWith({ text: "redirect" });
+    expect(contract.addOns.queue.available).toBe(true);
+    if (!contract.addOns.queue.available) throw new Error("queue unavailable");
+    expect(contract.addOns.queue.pendingMessages[0]?.id).toBe("cmd_1");
+  });
+});

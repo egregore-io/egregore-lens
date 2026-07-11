@@ -173,96 +173,86 @@ def test_terminal_attach_codex_hosts_nexus_attach_cli(monkeypatch):
     assert result.attach_id in backend._terminals
 
 
-def test_steer_uses_claude_pty_codex_webstream_and_rejects_unsupported(
-    monkeypatch, tmp_path
-):
-    """Every exposed Steer capability reaches its harness-native lane."""
-    from lens_nexus import backend as backend_module
+def test_redirect_for_every_harness_uses_the_daemon_adapter(monkeypatch):
+    """Lens never guesses harness transport or writes directly to its PTY."""
     from lens_nexus.schemas import NexusMember, NexusSteerArgs
 
     backend = NexusBackend(_Host())
-    writes = []
-
-    async def fake_member_claude(name):
-        return NexusMember(
-            name="peter", sessionId="s_peter", agent="claude", role=None,
-            presence="online", currentWork=None,
-        )
-
-    class _FakeEndpoint:
-        pass
-
-    class _FakeAttachCls:
-        def __init__(self):
-            self.closed = False
-
-        @classmethod
-        async def open(cls, endpoint, emit, attach_id):
-            return cls()
-
-        async def write_input(self, data):
-            writes.append(data)
-
-        async def close(self):
-            self.closed = True
-
-    monkeypatch.setattr(backend, "_member_for_agent", fake_member_claude)
-    monkeypatch.setattr(
-        backend_module, "read_terminal_endpoint_manifest", lambda sid: _FakeEndpoint()
-    )
-    monkeypatch.setattr(backend_module, "TerminalAttach", _FakeAttachCls)
-
-    _run(backend.steer(NexusSteerArgs(name="peter", message="look at X instead"), _AppHandle()))
-    assert writes == [b"look at X instead\r"]
-
-    async def fake_member_codex(name):
-        return NexusMember(
-            name="codey3", sessionId="s_c", agentId="a_c", agent="codex", role=None,
-            presence="online", currentWork=None,
-        )
 
     class _FakeWebStream:
-        def __init__(self):
+        def __init__(self, delivery=None, error=None):
+            self.delivery = delivery
+            self.error = error
             self.sent = []
-            self.result = None
 
         def send_steer(self, text, *, client_message_id, agent_id=None):
             self.sent.append((text, client_message_id, agent_id))
-            self.result = {
+
+        def steer_result(self, client_message_id):
+            if self.error:
+                return {
+                    "t": "steer.err",
+                    "clientMessageId": client_message_id,
+                    "status": 422,
+                    "error": self.error,
+                }
+            return {
                 "t": "steer.ack",
                 "clientMessageId": client_message_id,
                 "accepted": True,
-                "delivery": "steered",
+                "delivery": self.delivery,
                 "turnId": "turn-1",
             }
 
-        def steer_result(self, client_message_id):
-            if self.result and self.result["clientMessageId"] == client_message_id:
-                return self.result
-            return None
+    harnesses = {
+        "codey3": ("codex", "native_steer"),
+        "peter": ("claude", "interrupt_and_send"),
+        "open": ("opencode", "interrupt_and_send"),
+        "hermes": ("hermes", None),
+    }
+    readers = {
+        name: _FakeWebStream(
+            delivery=delivery,
+            error="redirect is not supported" if delivery is None else None,
+        )
+        for name, (_harness, delivery) in harnesses.items()
+    }
 
-    webstream = _FakeWebStream()
-
-    async def fake_session_reader(name):
-        assert name == "codey3"
-        return webstream
-
-    monkeypatch.setattr(backend, "_member_for_agent", fake_member_codex)
-    monkeypatch.setattr(backend, "_session_reader", fake_session_reader)
-    _run(backend.steer(NexusSteerArgs(name="codey3", message="change course"), _AppHandle()))
-    assert len(webstream.sent) == 1
-    assert webstream.sent[0][0] == "change course"
-    assert webstream.sent[0][2] == "a_c"
-
-    async def fake_member_unsupported(name):
+    async def fake_member(name):
+        harness, _delivery = harnesses[name]
         return NexusMember(
-            name="hermes", sessionId="s_h", agent="hermes", role=None,
-            presence="online", currentWork=None,
+            name=name,
+            sessionId=f"s_{name}",
+            agentId=f"a_{name}",
+            agent=harness,
+            role=None,
+            presence="online",
+            currentWork=None,
         )
 
-    monkeypatch.setattr(backend, "_member_for_agent", fake_member_unsupported)
-    with pytest.raises(PluginCommandError, match="steer is not supported"):
-        _run(backend.steer(NexusSteerArgs(name="hermes", message="x"), _AppHandle()))
+    async def fake_session_reader(name):
+        return readers[name]
+
+    monkeypatch.setattr(backend, "_member_for_agent", fake_member)
+    monkeypatch.setattr(backend, "_session_reader", fake_session_reader)
+
+    for name in ("codey3", "peter", "open"):
+        result = _run(
+            backend.steer(
+                NexusSteerArgs(name=name, message="change course"),
+                _AppHandle(),
+            )
+        )
+        assert result.delivery == harnesses[name][1]
+        assert readers[name].sent[0][0] == "change course"
+        assert readers[name].sent[0][2] == f"a_{name}"
+
+    with pytest.raises(PluginCommandError, match="redirect is not supported"):
+        _run(
+            backend.steer(
+                NexusSteerArgs(name="hermes", message="x"), _AppHandle()
+            )
+        )
 
 
 def test_codex_webstream_steer_error_stays_loud(monkeypatch):

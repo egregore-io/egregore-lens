@@ -80,6 +80,7 @@ vi.mock("@/runtime", () => ({
 }));
 
 vi.mock("@/stores/userActions", () => ({
+  fireUserAction: (action: () => unknown) => action(),
   surfaceUserActionError: mockSurfaceUserActionError,
 }));
 
@@ -1034,14 +1035,23 @@ function openAddContentMenu() {
 describe("ComposerInput steer fork (core generic, Earl 2026-07-11)", () => {
   function contractWithSteer(
     steer: (input: unknown) => void,
-    options: { auxiliaryBar?: boolean } = {},
+    options: {
+      auxiliaryBar?: boolean;
+      redirectMode?: "native_steer" | "interrupt_and_send" | "none";
+    } = {},
   ): ChatContract {
     const contract = testContract();
     return buildChatContract({
       ...contract,
       core: {
         ...contract.core,
-        composer: { ...contract.core.composer, steer },
+        composer: {
+          ...contract.core.composer,
+          steer,
+          ...(options.redirectMode
+            ? { redirectMode: options.redirectMode }
+            : {}),
+        },
       },
       ...(options.auxiliaryBar
         ? {
@@ -1083,7 +1093,7 @@ describe("ComposerInput steer fork (core generic, Earl 2026-07-11)", () => {
     cleanup();
   });
 
-  it("keeps Stop for an empty busy composer and turns drafted input into Queue", () => {
+  it("keeps Stop for an empty busy composer and defaults drafted input to Steer", () => {
     const steer = vi.fn();
     renderComposerWithContract(contractWithSteer(steer));
 
@@ -1094,10 +1104,10 @@ describe("ComposerInput steer fork (core generic, Earl 2026-07-11)", () => {
       target: { value: "look at X instead" },
     });
     expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Queue message" }));
+    fireEvent.click(screen.getByRole("button", { name: "Steer message" }));
 
-    expect(mockSendMessage).toHaveBeenCalledWith({ text: "look at X instead" });
-    expect(steer).not.toHaveBeenCalled();
+    expect(steer).toHaveBeenCalledWith({ text: "look at X instead" });
+    expect(mockSendMessage).not.toHaveBeenCalled();
   });
 
   it("puts the Queue/Steer selector in AuxiliaryChatBar and routes the draft by its mode", () => {
@@ -1114,19 +1124,19 @@ describe("ComposerInput steer fork (core generic, Earl 2026-07-11)", () => {
       name: "Use Steer for follow-ups",
     });
     expect(group).toBeTruthy();
-    expect(queueOption.getAttribute("aria-pressed")).toBe("true");
-    expect(steerOption.getAttribute("aria-pressed")).toBe("false");
+    expect(queueOption.getAttribute("aria-pressed")).toBe("false");
+    expect(steerOption.getAttribute("aria-pressed")).toBe("true");
 
-    fireEvent.click(steerOption);
+    fireEvent.click(queueOption);
     fireEvent.change(screen.getByRole("textbox"), {
       target: { value: "look at X instead" },
     });
-    const steerSubmit = screen.getByRole("button", { name: "Steer message" });
-    expect(steerSubmit).toBeTruthy();
-    fireEvent.click(steerSubmit!);
+    const queueSubmit = screen.getByRole("button", { name: "Queue message" });
+    expect(queueSubmit).toBeTruthy();
+    fireEvent.click(queueSubmit!);
 
-    expect(steer).toHaveBeenCalledWith({ text: "look at X instead" });
-    expect(mockSendMessage).not.toHaveBeenCalled();
+    expect(mockSendMessage).toHaveBeenCalledWith({ text: "look at X instead" });
+    expect(steer).not.toHaveBeenCalled();
   });
 
   it("uses Ctrl/Cmd+Shift+Enter for the opposite busy-mode action", () => {
@@ -1141,11 +1151,11 @@ describe("ComposerInput steer fork (core generic, Earl 2026-07-11)", () => {
       shiftKey: true,
     });
 
-    expect(steer).toHaveBeenCalledWith({ text: "redirect now" });
-    expect(mockSendMessage).not.toHaveBeenCalled();
+    expect(mockSendMessage).toHaveBeenCalledWith({ text: "redirect now" });
+    expect(steer).not.toHaveBeenCalled();
   });
 
-  it("resets the auxiliary mode to Queue when the chat identity changes", async () => {
+  it("resets the auxiliary mode to Steer when the chat identity changes", async () => {
     const steer = vi.fn();
     const first = withChatId(
       contractWithSteer(steer, { auxiliaryBar: true }),
@@ -1154,11 +1164,11 @@ describe("ComposerInput steer fork (core generic, Earl 2026-07-11)", () => {
     const view = renderComposerWithAuxiliaryBar(first);
 
     fireEvent.click(
-      screen.getByRole("button", { name: "Use Steer for follow-ups" }),
+      screen.getByRole("button", { name: "Use Queue for follow-ups" }),
     );
     expect(
       screen
-        .getByRole("button", { name: "Use Steer for follow-ups" })
+        .getByRole("button", { name: "Use Queue for follow-ups" })
         .getAttribute("aria-pressed"),
     ).toBe("true");
 
@@ -1177,7 +1187,7 @@ describe("ComposerInput steer fork (core generic, Earl 2026-07-11)", () => {
     await waitFor(() => {
       expect(
         screen
-          .getByRole("button", { name: "Use Queue for follow-ups" })
+          .getByRole("button", { name: "Use Steer for follow-ups" })
           .getAttribute("aria-pressed"),
       ).toBe("true");
     });
@@ -1207,6 +1217,112 @@ describe("ComposerInput steer fork (core generic, Earl 2026-07-11)", () => {
       );
     });
     expect(textbox.value).toBe("redirect now");
+  });
+
+  it("labels an interrupt-and-send adapter honestly", () => {
+    const steer = vi.fn();
+    renderComposerWithAuxiliaryBar(
+      contractWithSteer(steer, {
+        auxiliaryBar: true,
+        redirectMode: "interrupt_and_send",
+      }),
+    );
+
+    expect(
+      screen.getByRole("button", {
+        name: "Use Interrupt & send for follow-ups",
+      }),
+    ).toBeTruthy();
+    expect(screen.getByText("Stop current turn, then send")).toBeTruthy();
+  });
+
+  it("renders and controls a daemon-owned queue without opening the native session queue", () => {
+    const cancelQueuedMessage = vi.fn();
+    const editQueuedMessage = vi.fn();
+    const redirectQueuedMessage = vi.fn();
+    const reorderQueuedMessages = vi.fn();
+    const base = contractWithSteer(vi.fn(), {
+      auxiliaryBar: true,
+      redirectMode: "interrupt_and_send",
+    });
+    const contract = buildChatContract({
+      ...base,
+      addOns: {
+        ...base.addOns,
+        queue: {
+          available: true,
+          authority: "runtime",
+          redirectMode: "interrupt_and_send",
+          revision: 7,
+          pendingMessages: [
+            {
+              id: "cmd-1",
+              commandId: "cmd-1",
+              clientMessageId: "client-1",
+              sessionId: "session-1",
+              content: "first durable command",
+              timestamp: 1,
+              state: "queued",
+              revision: 7,
+            },
+            {
+              id: "cmd-claimed",
+              commandId: "cmd-claimed",
+              content: "already claimed command",
+              timestamp: 2,
+              state: "claimed",
+              revision: 4,
+            },
+            {
+              id: "cmd-2",
+              commandId: "cmd-2",
+              content: "second durable command",
+              timestamp: 3,
+              state: "queued",
+              revision: 7,
+            },
+          ],
+          removeQueuedMessage: vi.fn(),
+          sendQueuedMessages: vi.fn(),
+          cancelQueuedMessage,
+          editQueuedMessage,
+          redirectQueuedMessage,
+          reorderQueuedMessages,
+        },
+      },
+    });
+    renderComposerWithAuxiliaryBar(contract);
+
+    expect(screen.getByTestId("durable-command-queue")).toBeTruthy();
+    fireEvent.click(
+      screen.getAllByRole("button", { name: "Interrupt & send" })[0]!,
+    );
+    expect(redirectQueuedMessage).toHaveBeenCalledWith("cmd-1", 7);
+
+    fireEvent.click(
+      screen.getAllByRole("button", { name: "Edit queued message" })[0]!,
+    );
+    fireEvent.change(
+      screen.getByRole("textbox", { name: "Edit queued message" }),
+      {
+        target: { value: "edited durable command" },
+      },
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(editQueuedMessage).toHaveBeenCalledWith(
+      "cmd-1",
+      "edited durable command",
+      7,
+    );
+
+    fireEvent.click(
+      screen.getAllByRole("button", { name: "Move queued message down" })[0]!,
+    );
+    expect(reorderQueuedMessages).toHaveBeenCalledWith(["cmd-2", "cmd-1"], 7);
+    fireEvent.click(
+      screen.getAllByRole("button", { name: "Cancel queued message" })[0]!,
+    );
+    expect(cancelQueuedMessage).toHaveBeenCalledWith("cmd-1", 7);
   });
 
   it("never offers the fork when the backend does not declare Steer", () => {

@@ -1,6 +1,9 @@
 import type { ChatPort } from "@/ports";
 import type { ChatContract } from "@/ui/workbench/contracts";
-import { buildChatContract, unavailableCapability } from "@/ui/workbench/contracts";
+import {
+  buildChatContract,
+  unavailableCapability,
+} from "@/ui/workbench/contracts";
 
 export function chatPortToContract(
   chat: ChatPort,
@@ -68,7 +71,9 @@ export function chatPortToContract(
         snapshot: chat.snapshot,
         refreshContext: chat.refreshContext,
       },
-      controlRequests: unavailableCapability("control requests are rendered by ControlRequestsHost and composer aux bar"),
+      controlRequests: unavailableCapability(
+        "control requests are rendered by ControlRequestsHost and composer aux bar",
+      ),
       custom: [],
       history: {
         available: true,
@@ -89,6 +94,7 @@ export function chatPortToContract(
       },
       queue: {
         available: true,
+        authority: "client",
         pendingMessages: chat.pendingMessages,
         removeQueuedMessage: chat.removeQueuedMessage,
         sendQueuedMessages: chat.sendQueuedMessages,

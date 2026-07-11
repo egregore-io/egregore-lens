@@ -10,7 +10,7 @@ import {
   type SessionBriefContract,
 } from "@/ui/features/sessionBrief";
 import type { NexusMember, NexusThread } from "./model";
-import { harnessKind, memberIdentity } from "./model";
+import { harnessKind, isLivePresence, memberIdentity } from "./model";
 import type { NexusUi } from "./runtime";
 import { useNexusSnapshot } from "./hooks";
 
@@ -151,7 +151,12 @@ export function buildThreadBriefContract({
         name: member.name,
         handle: harnessKind(member.agent),
         role: member.role ?? undefined,
-        presence: member.presence === "online" ? "online" : "offline",
+        presence:
+          member.presence === "busy"
+            ? "running"
+            : isLivePresence(member.presence)
+              ? "online"
+              : "offline",
         detail: member.currentWork ?? undefined,
         avatarSeed: memberIdentity(member),
         openBrief: () => openAgentBrief(member.name),
@@ -193,7 +198,9 @@ function historyArtifact(entry: ThreadHistoryEntry): SessionBriefArtifact {
   };
 }
 
-function trafficBars(entries: readonly ThreadHistoryEntry[]): readonly number[] {
+function trafficBars(
+  entries: readonly ThreadHistoryEntry[],
+): readonly number[] {
   const buckets = Array.from({ length: 12 }, () => 0);
   const now = Date.now();
   for (const entry of entries) {

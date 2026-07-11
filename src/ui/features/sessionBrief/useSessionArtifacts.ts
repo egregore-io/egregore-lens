@@ -50,7 +50,17 @@ export function useSessionArtifacts(
       source
         .then((result) => {
           if (!cancelled) {
-            setArtifactGroups({ groups: result.groups, total: result.total });
+            if (!Array.isArray(result?.groups)) {
+              setArtifactGroups(null);
+              return;
+            }
+            setArtifactGroups({
+              groups: result.groups,
+              total:
+                typeof result.total === "number"
+                  ? result.total
+                  : result.groups.length,
+            });
           }
         })
         .catch(() => {
@@ -60,8 +70,7 @@ export function useSessionArtifacts(
     fetchArtifacts();
     const onTurnRefresh = (event: Event) => {
       const detail = (event as CustomEvent).detail as
-        | { sessionId?: unknown }
-        | undefined;
+        { sessionId?: unknown } | undefined;
       if (detail?.sessionId === sessionId) fetchArtifacts();
     };
     window.addEventListener(RUNTIME_TURN_REFRESH_EVENT, onTurnRefresh);
@@ -75,7 +84,8 @@ export function useSessionArtifacts(
     requestExplorerFileOpen(path);
   }, []);
   return useMemo<EgregoreBriefArtifacts | null>(() => {
-    if (!sessionId || (!runtime && !fetchOverride) || !artifactGroups) return null;
+    if (!sessionId || (!runtime && !fetchOverride) || !artifactGroups)
+      return null;
     return {
       groups: artifactGroups.groups,
       total: artifactGroups.total,
@@ -86,7 +96,9 @@ export function useSessionArtifacts(
           : await runtime!.scaffolds.listSessionArtifacts(sessionId, {
               query,
             });
-        return result.groups.flatMap((group) =>
+        if (!Array.isArray(result?.groups)) return [];
+        const groups = result.groups as readonly SessionArtifactGroup[];
+        return groups.flatMap((group) =>
           group.artifacts.map((artifact) => ({
             id: artifact.id,
             name: artifact.name,

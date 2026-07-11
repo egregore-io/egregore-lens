@@ -9,12 +9,14 @@ const {
   mockTo,
   mockUpdateParams,
   storageState,
+  projectIntegrations,
 } = vi.hoisted(() => ({
   mockGetProject: vi.fn(),
   mockOpenSurface: vi.fn(),
   mockTo: vi.fn(),
   mockUpdateParams: vi.fn(),
   storageState: new Map<string, unknown>(),
+  projectIntegrations: [] as Array<Record<string, unknown>>,
 }));
 
 vi.mock("@/runtime", () => ({
@@ -46,6 +48,7 @@ vi.mock("@/ui/extensions/host", async () => {
     dashboardWidgets: [],
     dockItems: [],
     modals: [],
+    projectIntegrations: [],
     rail: [],
     surfaces: [],
     toasts: [],
@@ -86,6 +89,7 @@ vi.mock("@/ui/extensions/host", async () => {
         },
       },
     ],
+    listRegisteredProjectIntegrations: () => projectIntegrations,
     listProjects: vi.fn(async () => ({ projects: [] })),
     openProjectWorkspaceFolder: vi.fn(async () => null),
     pickFolderPath: vi.fn(async () => null),
@@ -123,6 +127,73 @@ describe("ProjectsDashboardSurface navigation", () => {
     mockTo.mockReset();
     mockUpdateParams.mockReset();
     storageState.clear();
+    projectIntegrations.splice(0);
+  });
+
+  it("shows Overview/Metrics and keeps only one project bento expanded", async () => {
+    mockGetProject.mockResolvedValue({
+      project: {
+        id: "project-1",
+        name: "Egregore",
+        color: "#6ee7b7",
+        purpose: "Runtime work",
+        description: "",
+        trust_policy: { default_resource_trust: "trusted" },
+      },
+      resources: [],
+      sessions: [],
+    });
+    for (const [id, title, contract, pluginId] of [
+      ["action-board", "Action Board", "lens.project-action-board", "lens.action-board"],
+      ["nexus", "Project threads", "lens.project-nexus", "lens.nexus"],
+    ] as const) {
+      projectIntegrations.push({
+        extension: { id: pluginId },
+        integration: {
+          id,
+          title,
+          contract,
+          version: 1,
+          goToLabel: id === "nexus" ? "Go to thread" : "Go to Action Board",
+          Render: ({ mode }: { mode: string }) =>
+            React.createElement("div", null, `${id}:${mode}`),
+          open: () => ({ extensionId: pluginId, surfaceId: id, params: {} }),
+        },
+      });
+    }
+    const Surface = ProjectsDashboardSurface as React.ComponentType<any>;
+    render(
+      <Surface
+        contract={{
+          actions: { updateParams: mockUpdateParams },
+          bus: { subscribe: vi.fn(() => vi.fn()) },
+          capabilities: {
+            layout: { available: true, openSurface: mockOpenSurface },
+            project: { available: true, projectId: "project-1" },
+            session: { available: false },
+          },
+          params: { projectId: "project-1" },
+        } as any}
+        extension={{ id: "lens.projects" } as any}
+        pane={{ params: { projectId: "project-1" } } as any}
+        updateParams={mockUpdateParams}
+      />,
+    );
+
+    expect(await screen.findByRole("tab", { name: "Overview" })).toBeTruthy();
+    expect(screen.getByRole("tab", { name: "Metrics" })).toBeTruthy();
+    const action = screen.getByRole("button", { name: "Expand Action Board" });
+    const nexus = screen.getByRole("button", { name: "Expand Project threads" });
+    fireEvent.click(action);
+    expect(action.getAttribute("aria-expanded")).toBe("true");
+    fireEvent.click(nexus);
+    expect(action.getAttribute("aria-expanded")).toBe("false");
+    expect(nexus.getAttribute("aria-expanded")).toBe("true");
+    fireEvent.click(screen.getByRole("tab", { name: "Metrics" }));
+    expect(screen.getByText("Tokens")).toBeTruthy();
+    expect(screen.getByText("Tool calls")).toBeTruthy();
+    expect(screen.getByText("Context budget")).toBeTruthy();
+    expect(screen.queryByText("action-board:summary")).toBeNull();
   });
 
   it("opens project tiles through canonical navigation instead of local param mutation", async () => {

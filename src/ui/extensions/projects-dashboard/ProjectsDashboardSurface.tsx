@@ -4,6 +4,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type MutableRefObject,
 } from "react";
 import {
@@ -25,6 +26,7 @@ import {
   getProject,
   listActionItems,
   listProjectDashboardWidgets,
+  listRegisteredProjectIntegrations,
   listProjects,
   openProjectWorkspaceFolder,
   pickFolderPath,
@@ -39,6 +41,9 @@ import {
   type ProjectDashboardWidgetContribution,
   type ProjectDashboardWidgetRenderProps,
   type ProjectMeta,
+  type ProjectIntegrationActivationSnapshot,
+  type ProjectIntegrationId,
+  type ProjectIntegrationOpenTarget,
   type ProjectStatusDigestResult,
   type RegisteredExtension,
   updateProject,
@@ -58,6 +63,20 @@ import {
 } from "../project-wiki/projectWikiEvents";
 import { homeDashboardTitle } from "./projectDashboardLabels";
 import { projectsDashboardViewRef } from "./projectsDashboardNavigation";
+import { ProjectIntegrationBento } from "./ProjectIntegrationBento";
+import {
+  resolveProjectDependency,
+  type OwnedProjectIntegration,
+  type ProjectDependencyLifecycleState,
+} from "./projectDependencyState";
+import {
+  toggleProjectBento,
+  type ExpandedProjectBento,
+} from "./projectBentoState";
+import {
+  projectDashboardTabForScopeChange,
+  type ProjectDashboardTab,
+} from "./projectDashboardTabs";
 import {
   HOME_LAYOUT,
   PROJECT_LAYOUT,
@@ -137,6 +156,23 @@ export function ProjectsDashboardSurface({
   const openExtensionSurface = useOpenExtensionSurface();
   const defaultLayout = scope.kind === "home" ? HOME_LAYOUT : PROJECT_LAYOUT;
   const dashboardWidgets = useMemo(() => listProjectDashboardWidgets(), []);
+  const projectIntegrations = useMemo(
+    () => listRegisteredProjectIntegrations(),
+    [],
+  );
+  const [dashboardTab, setDashboardTab] =
+    useState<ProjectDashboardTab>("overview");
+  const [expandedBento, setExpandedBento] =
+    useState<ExpandedProjectBento>(null);
+  const [selectedActionId, setSelectedActionId] = useState<string | null>(null);
+  const [selectedThreadId, setSelectedThreadId] = useState<string | null>(null);
+
+  useEffect(() => {
+    setDashboardTab(projectDashboardTabForScopeChange());
+    setExpandedBento(null);
+    setSelectedActionId(null);
+    setSelectedThreadId(null);
+  }, [projectId]);
 
   useEffect(() => {
     let cancelled = false;
@@ -503,11 +539,70 @@ export function ProjectsDashboardSurface({
           />
         ) : null}
 
-        <WidgetHost
+        {scope.kind === "project" ? (
+          <ProjectDashboardTabs active={dashboardTab} onChange={setDashboardTab} />
+        ) : null}
+
+        {scope.kind === "project" && dashboardTab === "overview" ? (
+          <>
+            <section className="lens-projects-now" aria-labelledby="project-now-title">
+              <div>
+                <span className="lens-projects-kicker">NOW</span>
+                <h2 id="project-now-title">
+                  {statusDigest?.summary || "Project workspace"}
+                </h2>
+              </div>
+              <span className="lens-projects-muted">
+                {projectDetail?.sessions.length ?? 0} sessions · {scopedActions.length} actions
+              </span>
+            </section>
+            <ProjectIntegrationArea
+              integrations={projectIntegrations}
+              projectId={scope.projectId}
+              expanded={expandedBento}
+              selectedActionId={selectedActionId}
+              selectedThreadId={selectedThreadId}
+              onSelectAction={setSelectedActionId}
+              onSelectThread={setSelectedThreadId}
+              onToggle={(id) =>
+                setExpandedBento((current) => toggleProjectBento(current, id))
+              }
+              onNavigate={(target) =>
+                navigation.to({
+                  kind: "extension-surface",
+                  extensionId: target.extensionId,
+                  extensionSurfaceId: target.surfaceId,
+                  params: target.params,
+                })
+              }
+            />
+            <section className="lens-projects-reference-grid">
+              <article>
+                <span className="lens-projects-kicker">TRACKERS</span>
+                <h3>Project signals</h3>
+                <p>Plan, issue, and external tracker links stay scoped to this project.</p>
+              </article>
+              <article>
+                <span className="lens-projects-kicker">REPOS</span>
+                <h3>
+                  {projectDetail?.resources.filter(isWorkspaceResource).length ?? 0} linked workspaces
+                </h3>
+                <p>Repository and folder trust remains controlled by Projects.</p>
+              </article>
+            </section>
+          </>
+        ) : null}
+
+        {scope.kind === "home" || dashboardTab === "overview" ? (
+          <WidgetHost
           actions={scopedActions}
           dashboardWidgets={dashboardWidgets}
           detail={projectDetail}
-          layout={layout}
+          layout={
+            scope.kind === "home"
+              ? layout
+              : layout.filter((item) => item.widgetId === "activity")
+          }
           layoutStatus={layoutStatus}
           onHeight={(widgetId, height) =>
             updateLayout((current) => setDashboardWidgetHeight(current, widgetId, height))
@@ -523,7 +618,10 @@ export function ProjectsDashboardSurface({
           projects={projects}
           scope={scope}
           session={contract.capabilities.session}
-        />
+          />
+        ) : (
+          <ProjectMetrics detail={projectDetail} />
+        )}
 
         {scope.kind === "project" && nerveRoot ? (
           <NerveCenterStrip
@@ -538,6 +636,133 @@ export function ProjectsDashboardSurface({
       </div>
     </div>
   );
+}
+
+function ProjectDashboardTabs({
+  active,
+  onChange,
+}: {
+  active: ProjectDashboardTab;
+  onChange(tab: ProjectDashboardTab): void;
+}) {
+  return (
+    <div className="lens-projects-tabs" role="tablist" aria-label="Project dashboard">
+      {(["overview", "metrics"] as const).map((tab) => (
+        <button
+          key={tab}
+          type="button"
+          role="tab"
+          aria-selected={active === tab}
+          onClick={() => onChange(tab)}
+        >
+          {tab === "overview" ? "Overview" : "Metrics"}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function ProjectMetrics({ detail }: { detail: ProjectDetail | null }) {
+  const sessions = detail?.sessions ?? [];
+  const totalTokens = sessions.reduce(
+    (sum, session) => sum + (session.total_tokens ?? 0),
+    0,
+  );
+  return (
+    <section className="lens-projects-metrics" aria-label="Project metrics">
+      <article>
+        <span>Tokens</span>
+        <strong>{totalTokens.toLocaleString()}</strong>
+        <small>Across {sessions.length} project sessions</small>
+      </article>
+      <article>
+        <span>Tool calls</span>
+        <strong>—</strong>
+        <small>Not reported by the current session projection</small>
+      </article>
+      <article>
+        <span>Context budget</span>
+        <strong>—</strong>
+        <small>Shown when the active provider reports a budget</small>
+      </article>
+    </section>
+  );
+}
+
+function ProjectIntegrationArea({
+  integrations,
+  projectId,
+  expanded,
+  selectedActionId,
+  selectedThreadId,
+  onSelectAction,
+  onSelectThread,
+  onToggle,
+  onNavigate,
+}: {
+  integrations: readonly OwnedProjectIntegration[];
+  projectId: string;
+  expanded: ExpandedProjectBento;
+  selectedActionId: string | null;
+  selectedThreadId: string | null;
+  onSelectAction(id: string): void;
+  onSelectThread(id: string): void;
+  onToggle(id: ProjectIntegrationId): void;
+  onNavigate(target: ProjectIntegrationOpenTarget): void;
+}) {
+  const actionBoard = useProjectDependency(integrations, "action-board");
+  const nexus = useProjectDependency(integrations, "nexus");
+  return (
+    <section className="lens-projects-integration-grid" aria-label="Project integrations">
+      <ProjectIntegrationBento
+        state={actionBoard}
+        expanded={expanded === "action-board"}
+        projectId={projectId}
+        selectedId={selectedActionId}
+        onSelect={onSelectAction}
+        onToggle={() => onToggle("action-board")}
+        onNavigate={onNavigate}
+      />
+      <ProjectIntegrationBento
+        state={nexus}
+        expanded={expanded === "nexus"}
+        projectId={projectId}
+        selectedId={selectedThreadId}
+        onSelect={onSelectThread}
+        onToggle={() => onToggle("nexus")}
+        onNavigate={onNavigate}
+      />
+    </section>
+  );
+}
+
+const READY_ACTIVATION: ProjectIntegrationActivationSnapshot = { status: "ready" };
+const subscribeNever = () => () => undefined;
+const readReadyActivation = () => READY_ACTIVATION;
+
+function useProjectDependency(
+  integrations: readonly OwnedProjectIntegration[],
+  id: ProjectIntegrationId,
+) {
+  const owned = integrations.find(({ integration }) => integration.id === id);
+  const activation = owned?.integration.activation;
+  const snapshot = useSyncExternalStore(
+    activation?.subscribe ?? subscribeNever,
+    activation?.getSnapshot ?? readReadyActivation,
+    activation?.getSnapshot ?? readReadyActivation,
+  );
+  useEffect(() => {
+    if (snapshot.status === "idle") activation?.activate();
+  }, [activation, snapshot.status]);
+  const lifecycle: ProjectDependencyLifecycleState =
+    snapshot.status === "error"
+      ? {
+          status: "error",
+          message: snapshot.message,
+          retry: () => activation?.retry(),
+        }
+      : { status: snapshot.status };
+  return resolveProjectDependency(integrations, id, lifecycle);
 }
 
 function openProjectWikiSurface({

@@ -119,6 +119,8 @@ export type {
   ProjectDashboardWidgetRegistry,
   ProjectDashboardWidgetRenderProps,
   ProjectIntegrationBinding,
+  ProjectIntegrationActivation,
+  ProjectIntegrationActivationSnapshot,
   ProjectIntegrationContribution,
   ProjectIntegrationContractId,
   ProjectIntegrationId,

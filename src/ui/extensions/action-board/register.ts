@@ -7,6 +7,7 @@ import {
 } from "./ActionBoardSurface";
 import { registerActionBoardDashboardWidget } from "./ActionBoardDashboardWidget";
 import { ActionBoardRail } from "./ActionBoardRail";
+import { createActionBoardProjectIntegration } from "./ActionBoardProjectIntegration";
 
 export const ACTION_BOARD_EXTENSION_META: ExtensionMeta = {
   id: "lens.action-board",
@@ -23,6 +24,7 @@ export const ACTION_BOARD_EXTENSION_META: ExtensionMeta = {
 
 export function registerActionBoardExtension(host: ExtensionHost): void {
   registerActionBoardDashboardWidget(host);
+  host.projectIntegrations.register(createActionBoardProjectIntegration());
   host.rail.register({
     id: "action-board-rail",
     label: "Action Board",

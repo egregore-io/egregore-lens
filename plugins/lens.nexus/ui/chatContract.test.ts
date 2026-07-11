@@ -30,7 +30,7 @@ const chatPlane = createChatPlaneContract();
 
 function baseOptions() {
   return {
-    activeModel: { provider: "gpt-5-codex", reasoningEffort: "auto" as const },
+    activeModel: { provider: "codex:gpt-5.5", reasoningEffort: "auto" as const },
     onModelChange: async () => {},
   };
 }
@@ -76,6 +76,24 @@ describe("buildNexusChatContract", () => {
         target: "core-leads",
         replies: { count: 2, repliers: ["cara", "liv"], lastAt: 900 },
       },
+    });
+  });
+
+  it("publishes canonical message identity separately from the render key", () => {
+    const contract = buildNexusChatContract({
+      chatPlane,
+      mode: "thread",
+      target: "core-leads",
+      operatorName: "Operator",
+      rows: [{ ...ROWS[0], key: "message:m_1", messageId: "m_1" }],
+      inFlight: false,
+      ...baseOptions(),
+      onSubmit: async () => {},
+    });
+
+    expect(contract.core.transcript.messages[0]).toMatchObject({
+      id: "message:m_1",
+      metadata: { nexus: { messageId: "m_1" } },
     });
   });
 
@@ -340,8 +358,9 @@ describe("buildNexusChatContract (session-lane suite)", () => {
 
     expect(contract.addOns.profile).toMatchObject({
       available: true,
-      activeModel: { provider: "gpt-5-codex", reasoningEffort: "auto" },
+      activeModel: { provider: "codex:gpt-5.5", reasoningEffort: "auto" },
       apiMode: "stream",
+      preferredProviders: ["codex", "claude-code"],
     });
   });
 });

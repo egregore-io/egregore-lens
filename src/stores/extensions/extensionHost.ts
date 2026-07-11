@@ -13,6 +13,7 @@ import type {
   ExtensionToastContribution,
   ExtensionViewContribution,
   ProjectDashboardWidgetContribution,
+  ProjectIntegrationContribution,
   RegisteredExtension,
   WindowPort,
 } from "@/ports";
@@ -30,6 +31,40 @@ import {
 } from "@/ui/workbench/contracts/conformanceGate";
 
 const extensionRegistry = new Map<string, RegisteredExtension>();
+const disabledExtensionIds = new Set<string>();
+const extensionRegistryListeners = new Set<() => void>();
+let extensionRegistryRevision = 0;
+
+function publishExtensionRegistry(): void {
+  extensionRegistryRevision += 1;
+  for (const listener of extensionRegistryListeners) listener();
+}
+
+export function subscribeRegisteredExtensions(listener: () => void): () => void {
+  extensionRegistryListeners.add(listener);
+  return () => void extensionRegistryListeners.delete(listener);
+}
+
+export function registeredExtensionsRevision(): number {
+  return extensionRegistryRevision;
+}
+
+export function registeredExtensionIsDisabled(extensionId: string): boolean {
+  return disabledExtensionIds.has(extensionId);
+}
+
+export function setRegisteredExtensionDisabled(
+  extensionId: string,
+  disabled: boolean,
+): void {
+  const changed = disabled
+    ? !disabledExtensionIds.has(extensionId)
+    : disabledExtensionIds.has(extensionId);
+  if (!changed) return;
+  if (disabled) disabledExtensionIds.add(extensionId);
+  else disabledExtensionIds.delete(extensionId);
+  publishExtensionRegistry();
+}
 
 const LEGACY_NON_MANIFEST_EXTENSION_IDS = new Set([
   "lens.action-board",
@@ -56,6 +91,7 @@ export function registerBundledExtension(
   install: ExtensionInstaller,
   options: RegisterBundledExtensionOptions = {},
 ): RegisteredExtension {
+  disabledExtensionIds.delete(meta.id);
   const registrationSource = options.source ?? "direct";
   const isManifestBacked = registrationSource === "manifest";
   const isGrandfatheredLegacy =
@@ -75,6 +111,8 @@ export function registerBundledExtension(
     createCapabilityRegistry<ProjectDashboardWidgetContribution>(meta.id, "dashboardWidgets");
   const dockItems = createCapabilityRegistry<ExtensionDockItemContribution>(meta.id, "dockItems");
   const modals = createCapabilityRegistry<ExtensionModalContribution>(meta.id, "modals");
+  const projectIntegrations =
+    createCapabilityRegistry<ProjectIntegrationContribution>(meta.id, "projectIntegrations");
   const rail = createCapabilityRegistry<ExtensionRailContribution>(meta.id, "rail");
   const surfaces = createCapabilityRegistry<ExtensionSurfaceContribution>(meta.id, "surfaces");
   const toasts = createCapabilityRegistry<ExtensionToastContribution>(meta.id, "toasts");
@@ -116,6 +154,7 @@ export function registerBundledExtension(
     meta,
     modals: modals.registry,
     ports: {},
+    projectIntegrations: projectIntegrations.registry,
     rail: rail.registry,
     surfaces: surfacesRegistry,
     toasts: toasts.registry,
@@ -129,6 +168,7 @@ export function registerBundledExtension(
     dashboardWidgets.clear();
     dockItems.clear();
     modals.clear();
+    projectIntegrations.clear();
     rail.clear();
     surfaces.clear();
     toasts.clear();
@@ -136,7 +176,7 @@ export function registerBundledExtension(
     if (namespaceOwners.get(namespace) === meta.id) {
       namespaceOwners.delete(namespace);
     }
-    extensionRegistry.delete(meta.id);
+    if (extensionRegistry.delete(meta.id)) publishExtensionRegistry();
   },
   };
 
@@ -163,6 +203,7 @@ export function registerBundledExtension(
     dashboardWidgets: host.dashboardWidgets.list(),
     dockItems: host.dockItems.list(),
     modals: host.modals.list(),
+    projectIntegrations: host.projectIntegrations.list(),
     rail: host.rail.list(),
     surfaces: host.surfaces.list(),
     toasts: host.toasts.list(),
@@ -170,6 +211,7 @@ export function registerBundledExtension(
     dispose: host.dispose,
   };
   extensionRegistry.set(meta.id, extension);
+  publishExtensionRegistry();
   return extension;
 }
 
@@ -189,7 +231,7 @@ export async function unregisterExtension(
     for (const pane of panes) windows.closePane(pane.id);
   }
   await extension?.dispose();
-  extensionRegistry.delete(extensionId);
+  if (extensionRegistry.delete(extensionId)) publishExtensionRegistry();
 }
 
 export function getRegisteredExtension(
@@ -238,6 +280,15 @@ export function listRegisteredProjectDashboardWidgets(): Array<{
 }> {
   return listRegisteredExtensions().flatMap((extension) =>
     extension.dashboardWidgets.map((widget) => ({ extension, widget })),
+  );
+}
+
+export function listRegisteredProjectIntegrations(): Array<{
+  extension: RegisteredExtension;
+  integration: ProjectIntegrationContribution;
+}> {
+  return listRegisteredExtensions().flatMap((extension) =>
+    extension.projectIntegrations.map((integration) => ({ extension, integration })),
   );
 }
 

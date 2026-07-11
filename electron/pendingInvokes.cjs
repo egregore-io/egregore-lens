@@ -1,0 +1,75 @@
+"use strict";
+
+class PendingInvokeRegistry {
+  constructor({ timeoutMs = 35_000, maxPending = 96 } = {}) {
+    this.timeoutMs = positiveInteger(timeoutMs, 35_000);
+    this.maxPending = positiveInteger(maxPending, 96);
+    this.entries = new Map();
+  }
+
+  get size() {
+    return this.entries.size;
+  }
+
+  register(id, command, resolve, reject) {
+    if (this.entries.size >= this.maxPending) {
+      reject(
+        new Error(
+          `Python bridge is busy (pending invoke capacity ${this.maxPending} exceeded)`,
+        ),
+      );
+      return false;
+    }
+    const timer = setTimeout(() => {
+      const pending = this.entries.get(id);
+      if (!pending) return;
+      this.entries.delete(id);
+      pending.reject(
+        new Error(
+          `${command || "Python bridge invoke"} timed out after ${this.timeoutMs}ms`,
+        ),
+      );
+    }, this.timeoutMs);
+    timer.unref?.();
+    this.entries.set(id, { resolve, reject, timer });
+    return true;
+  }
+
+  resolve(id, value) {
+    const pending = this.#take(id);
+    if (!pending) return false;
+    pending.resolve(value);
+    return true;
+  }
+
+  reject(id, error) {
+    const pending = this.#take(id);
+    if (!pending) return false;
+    pending.reject(error);
+    return true;
+  }
+
+  rejectAll(error) {
+    const entries = Array.from(this.entries.values());
+    this.entries.clear();
+    for (const pending of entries) {
+      clearTimeout(pending.timer);
+      pending.reject(error);
+    }
+  }
+
+  #take(id) {
+    const pending = this.entries.get(id);
+    if (!pending) return null;
+    this.entries.delete(id);
+    clearTimeout(pending.timer);
+    return pending;
+  }
+}
+
+function positiveInteger(value, fallback) {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : fallback;
+}
+
+module.exports = { PendingInvokeRegistry };

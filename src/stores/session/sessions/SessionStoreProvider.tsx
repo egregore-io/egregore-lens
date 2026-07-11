@@ -87,6 +87,14 @@ export function useChatPort(): ChatPort {
       sendQueuedMessages: session.actions.sendQueuedNow,
       sendMessage: (input: ChatInput) =>
         session.actions.send(input.text, input.mode, input.attachments),
+      steerMessage: async (input: ChatInput) => {
+        const text = input.text.trim();
+        if ((input.attachments?.length ?? 0) > 0) {
+          throw new Error("Steering with attachments is not supported yet.");
+        }
+        if (!text) return;
+        await session.actions.sendNow(text);
+      },
       selectSession: session.actions.selectSession,
       sessionId: session.sessionId,
       refreshContext: session.actions.refreshContext,
@@ -121,6 +129,7 @@ export function useChatPort(): ChatPort {
       session.actions.refreshContext,
       session.actions.refreshProfiles,
       session.actions.send,
+      session.actions.sendNow,
       session.actions.sendQueuedNow,
       session.actions.selectSession,
       session.actions.setApiMode,

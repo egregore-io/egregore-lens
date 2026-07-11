@@ -1,0 +1,473 @@
+export type NexusStreamTool = {
+  id: string;
+  name: string;
+  status: string;
+  args: string;
+  result: string;
+};
+
+export type NexusStreamRow = {
+  id?: string | null;
+  messageId?: string | null;
+  streamEventId?: string | number | null;
+  role: string;
+  from?: string | null;
+  when: number;
+  text: string;
+  tool?: NexusStreamTool | null;
+  sourceSeq?: string | number | null;
+};
+
+export type NexusQueueState =
+  | "saving"
+  | "queued"
+  | "claimed"
+  | "started"
+  | "completed"
+  | "failed"
+  | "cancelled";
+
+export type NexusRedirectMode = "native_steer" | "interrupt_and_send" | "none";
+
+export type NexusQueueCommand = {
+  commandId: string;
+  clientMessageId?: string | null;
+  sessionId?: string | null;
+  text: string;
+  state: NexusQueueState;
+  mode?: string;
+  createdAt: number;
+  revision?: number;
+  sequence?: number;
+  error?: string | null;
+};
+
+export type NexusSessionStreamMutation = {
+  session: string;
+  op:
+    | "upsert"
+    | "append_text"
+    | "append_tool_args"
+    | "remove"
+    | "settle"
+    | "turn_active"
+    | "lane_state"
+    | "queue_snapshot"
+    | "queue_transition"
+    | "input_ack"
+    | "input_error";
+  row?: NexusStreamRow;
+  rowId?: string;
+  delta?: string;
+  turnActive?: boolean;
+  redirectMode?: NexusRedirectMode;
+  commands?: readonly NexusQueueCommand[];
+  command?: NexusQueueCommand;
+  queueRevision?: number;
+  queueSequence?: number;
+  clientMessageId?: string | null;
+  error?: string;
+  sourceEventId?: string | null;
+  sourceSeq?: string | number | null;
+};
+
+export type NexusInputResult = { ok: boolean; error?: string };
+
+export type NexusSessionStreamState = {
+  rows: ReadonlyMap<string, NexusStreamRow>;
+  turnActive: boolean;
+  redirectMode: NexusRedirectMode;
+  queueCommands: ReadonlyMap<string, NexusQueueCommand>;
+  queueRevision: number;
+  queueSequence: number;
+  inputResults: ReadonlyMap<string, NexusInputResult>;
+  seenSourceEvents: ReadonlySet<string>;
+  rowRevisions: ReadonlyMap<string, number>;
+  openRowIds: ReadonlySet<string>;
+  revision: number;
+};
+
+const EMPTY: NexusSessionStreamState = {
+  rows: new Map(),
+  turnActive: false,
+  redirectMode: "none",
+  queueCommands: new Map(),
+  queueRevision: 0,
+  queueSequence: 0,
+  inputResults: new Map(),
+  seenSourceEvents: new Set(),
+  rowRevisions: new Map(),
+  openRowIds: new Set(),
+  revision: 0,
+};
+
+export class NexusSessionStreamStore {
+  private sessions = new Map<string, NexusSessionStreamState>();
+  private listeners = new Set<() => void>();
+  private batchDepth = 0;
+  private batchDirty = false;
+
+  subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  };
+
+  getSnapshot = (session: string): NexusSessionStreamState =>
+    this.sessions.get(session) ?? EMPTY;
+
+  applyBatch(mutations: readonly NexusSessionStreamMutation[]): void {
+    if (mutations.length === 0) return;
+    this.batchDepth += 1;
+    try {
+      for (const mutation of mutations) this.apply(mutation);
+    } finally {
+      this.batchDepth -= 1;
+      if (this.batchDepth === 0 && this.batchDirty) {
+        this.batchDirty = false;
+        this.notify();
+      }
+    }
+  }
+
+  seed(
+    session: string,
+    rows: readonly NexusStreamRow[],
+    turnActive: boolean,
+    startRevision = 0,
+  ): void {
+    const current = this.getSnapshot(session);
+    const nextRows = new Map<string, NexusStreamRow>();
+    const rowRevisions = new Map<string, number>();
+    const openRowIds = new Set<string>();
+    for (const row of rows) {
+      const id = rowIdentity(row);
+      nextRows.set(id, row);
+      rowRevisions.set(id, current.revision + 1);
+      if (row.tool?.status === "running") openRowIds.add(id);
+    }
+    // Events can arrive while the one-time snapshot invoke is in flight. Live
+    // state wins so bootstrap can never rewind a growing row.
+    for (const [id, row] of current.rows) {
+      const snapshot = nextRows.get(id);
+      const changedDuringBootstrap =
+        (current.rowRevisions.get(id) ?? 0) > startRevision;
+      const snapshotIsProvablyNewer =
+        snapshot && isSourceNewer(snapshot.sourceSeq, row.sourceSeq);
+      if (
+        !snapshot ||
+        isSourceNewer(row.sourceSeq, snapshot.sourceSeq) ||
+        (changedDuringBootstrap && !snapshotIsProvablyNewer)
+      ) {
+        nextRows.set(id, row);
+        rowRevisions.set(id, current.rowRevisions.get(id) ?? current.revision);
+        if (current.openRowIds.has(id)) openRowIds.add(id);
+      }
+    }
+    trimRows(nextRows, rowRevisions, openRowIds);
+    this.commit(session, {
+      ...current,
+      rows: nextRows,
+      rowRevisions,
+      openRowIds,
+      turnActive:
+        current.revision > startRevision ? current.turnActive : turnActive,
+    });
+  }
+
+  apply(mutation: NexusSessionStreamMutation): void {
+    if (!mutation.session) return;
+    const current = this.getSnapshot(mutation.session);
+    const sourceIdentity = mutationIdentity(mutation);
+    if (sourceIdentity && current.seenSourceEvents.has(sourceIdentity)) {
+      return;
+    }
+    const seenSourceEvents = sourceIdentity
+      ? boundedSourceSet(current.seenSourceEvents, sourceIdentity)
+      : current.seenSourceEvents;
+    if (mutation.op === "turn_active") {
+      this.commit(mutation.session, {
+        ...current,
+        seenSourceEvents,
+        turnActive: Boolean(mutation.turnActive),
+      });
+      return;
+    }
+    if (mutation.op === "lane_state") {
+      this.commit(mutation.session, {
+        ...current,
+        seenSourceEvents,
+        turnActive:
+          mutation.turnActive === undefined
+            ? current.turnActive
+            : mutation.turnActive,
+        redirectMode: mutation.redirectMode ?? current.redirectMode,
+        queueRevision: Math.max(
+          current.queueRevision,
+          mutation.queueRevision ?? 0,
+        ),
+        queueSequence: Math.max(
+          current.queueSequence,
+          mutation.queueSequence ?? 0,
+        ),
+      });
+      return;
+    }
+    if (mutation.op === "queue_snapshot") {
+      const sequence = mutation.queueSequence ?? 0;
+      if (sequence < current.queueSequence) return;
+      const queueCommands = new Map<string, NexusQueueCommand>();
+      for (const command of mutation.commands ?? []) {
+        if (!command.commandId) continue;
+        queueCommands.set(command.commandId, command);
+      }
+      trimQueueCommands(queueCommands);
+      this.commit(mutation.session, {
+        ...current,
+        seenSourceEvents,
+        queueCommands,
+        queueRevision: mutation.queueRevision ?? current.queueRevision,
+        queueSequence: sequence,
+        redirectMode: mutation.redirectMode ?? current.redirectMode,
+        turnActive:
+          mutation.turnActive === undefined
+            ? current.turnActive
+            : mutation.turnActive,
+      });
+      return;
+    }
+    if (mutation.op === "queue_transition" && mutation.command) {
+      const sequence = mutation.queueSequence ?? mutation.command.sequence ?? 0;
+      if (sequence > 0 && sequence <= current.queueSequence) return;
+      const queueCommands = new Map(current.queueCommands);
+      let optimisticId: string | null = null;
+      if (mutation.command.clientMessageId) {
+        for (const [id, queued] of queueCommands) {
+          if (
+            id !== mutation.command.commandId &&
+            queued.clientMessageId === mutation.command.clientMessageId
+          ) {
+            optimisticId = id;
+            queueCommands.delete(id);
+          }
+        }
+      }
+      const previous =
+        queueCommands.get(mutation.command.commandId) ??
+        (optimisticId ? current.queueCommands.get(optimisticId) : undefined);
+      queueCommands.set(mutation.command.commandId, {
+        ...previous,
+        ...mutation.command,
+        text: mutation.command.text || previous?.text || "",
+        createdAt:
+          mutation.command.createdAt || previous?.createdAt || Date.now(),
+      });
+      trimQueueCommands(queueCommands);
+      this.commit(mutation.session, {
+        ...current,
+        seenSourceEvents,
+        queueCommands,
+        queueRevision:
+          mutation.queueRevision ??
+          mutation.command.revision ??
+          current.queueRevision,
+        queueSequence: Math.max(current.queueSequence, sequence),
+        redirectMode: mutation.redirectMode ?? current.redirectMode,
+      });
+      return;
+    }
+    if (mutation.op === "input_ack" || mutation.op === "input_error") {
+      if (!mutation.clientMessageId) return;
+      const inputResults = new Map(current.inputResults);
+      if (
+        inputResults.size >= 128 &&
+        !inputResults.has(mutation.clientMessageId)
+      ) {
+        const oldest = inputResults.keys().next().value;
+        if (typeof oldest === "string") inputResults.delete(oldest);
+      }
+      inputResults.set(mutation.clientMessageId, {
+        ok: mutation.op === "input_ack",
+        ...(mutation.error ? { error: mutation.error } : {}),
+      });
+      this.commit(mutation.session, {
+        ...current,
+        seenSourceEvents,
+        inputResults,
+      });
+      return;
+    }
+    if (mutation.op === "settle") {
+      const openRowIds = new Set(current.openRowIds);
+      if (mutation.rowId) openRowIds.delete(mutation.rowId);
+      this.commit(mutation.session, {
+        ...current,
+        seenSourceEvents,
+        openRowIds,
+      });
+      return;
+    }
+
+    const rows = new Map(current.rows);
+    const rowRevisions = new Map(current.rowRevisions);
+    const openRowIds = new Set(current.openRowIds);
+    if (mutation.op === "remove" && mutation.rowId) {
+      rows.delete(mutation.rowId);
+      rowRevisions.delete(mutation.rowId);
+      openRowIds.delete(mutation.rowId);
+    } else if (mutation.op === "upsert" && mutation.row) {
+      const id = rowIdentity(mutation.row);
+      const previous = rows.get(id);
+      const incomingSourceSeq = mutation.sourceSeq ?? mutation.row.sourceSeq;
+      if (!previous || !isSourceNewer(previous.sourceSeq, incomingSourceSeq)) {
+        // Upsert is an authoritative row snapshot, not a delta. Reconnect and
+        // settled replays redraw incomplete rows by stable message/tool id.
+        rows.set(id, {
+          ...mutation.row,
+          sourceSeq: incomingSourceSeq,
+        });
+        rowRevisions.set(id, current.revision + 1);
+        if (
+          mutation.row.tool?.status === "running" ||
+          (Boolean(mutation.row.messageId) && mutation.row.text === "")
+        ) {
+          openRowIds.add(id);
+        } else if (mutation.row.tool) {
+          openRowIds.delete(id);
+        }
+      }
+    } else if (mutation.rowId && typeof mutation.delta === "string") {
+      const existing = rows.get(mutation.rowId) ?? fallbackRow(mutation.rowId);
+      if (mutation.op === "append_text") {
+        rows.set(mutation.rowId, {
+          ...existing,
+          text: existing.text + mutation.delta,
+          sourceSeq: mutation.sourceSeq ?? existing.sourceSeq,
+        });
+        rowRevisions.set(mutation.rowId, current.revision + 1);
+        openRowIds.add(mutation.rowId);
+      } else if (mutation.op === "append_tool_args" && existing.tool) {
+        rows.set(mutation.rowId, {
+          ...existing,
+          sourceSeq: mutation.sourceSeq ?? existing.sourceSeq,
+          tool: { ...existing.tool, args: existing.tool.args + mutation.delta },
+        });
+        rowRevisions.set(mutation.rowId, current.revision + 1);
+        openRowIds.add(mutation.rowId);
+      }
+    }
+    trimRows(rows, rowRevisions, openRowIds);
+    this.commit(mutation.session, {
+      ...current,
+      seenSourceEvents,
+      rows,
+      rowRevisions,
+      openRowIds,
+    });
+  }
+
+  private commit(session: string, state: NexusSessionStreamState): void {
+    this.sessions.set(session, { ...state, revision: state.revision + 1 });
+    if (this.batchDepth > 0) {
+      this.batchDirty = true;
+      return;
+    }
+    this.notify();
+  }
+
+  private notify(): void {
+    for (const listener of this.listeners) listener();
+  }
+}
+
+export const SESSION_STREAM_ROW_LIMIT = 500;
+export const SESSION_QUEUE_COMMAND_LIMIT = 128;
+
+function trimQueueCommands(commands: Map<string, NexusQueueCommand>): void {
+  if (commands.size <= SESSION_QUEUE_COMMAND_LIMIT) return;
+  for (const [id, command] of commands) {
+    if (
+      command.state === "completed" ||
+      command.state === "failed" ||
+      command.state === "cancelled"
+    ) {
+      commands.delete(id);
+      if (commands.size <= SESSION_QUEUE_COMMAND_LIMIT) return;
+    }
+  }
+  while (commands.size > SESSION_QUEUE_COMMAND_LIMIT) {
+    const oldest = commands.keys().next().value;
+    if (typeof oldest !== "string") return;
+    commands.delete(oldest);
+  }
+}
+
+function trimRows(
+  rows: Map<string, NexusStreamRow>,
+  rowRevisions: Map<string, number>,
+  openRowIds: Set<string>,
+): void {
+  while (rows.size > SESSION_STREAM_ROW_LIMIT) {
+    const settled = [...rows.keys()].find((id) => !openRowIds.has(id));
+    const oldest = settled ?? rows.keys().next().value;
+    if (typeof oldest !== "string") return;
+    rows.delete(oldest);
+    rowRevisions.delete(oldest);
+    openRowIds.delete(oldest);
+  }
+}
+
+export function rowIdentity(row: NexusStreamRow): string {
+  if (row.messageId) return row.messageId;
+  if (row.tool?.id) return `tool:${row.tool.id}`;
+  if (row.id) return row.id;
+  return `row:${row.when}:${row.role}`;
+}
+
+function boundedSourceSet(
+  current: ReadonlySet<string>,
+  sourceEventId: string,
+): ReadonlySet<string> {
+  const next = new Set(current);
+  if (next.size >= 2048) next.clear();
+  next.add(sourceEventId);
+  return next;
+}
+
+function mutationIdentity(mutation: NexusSessionStreamMutation): string | null {
+  if (!mutation.sourceEventId) return null;
+  const rowId =
+    mutation.rowId ?? (mutation.row ? rowIdentity(mutation.row) : "");
+  return `${mutation.sourceEventId}:${mutation.op}:${rowId}`;
+}
+
+function isSourceNewer(
+  candidate: string | number | null | undefined,
+  baseline: string | number | null | undefined,
+): boolean {
+  if (candidate == null || baseline == null) return false;
+  const candidateNumber = Number(candidate);
+  const baselineNumber = Number(baseline);
+  if (Number.isFinite(candidateNumber) && Number.isFinite(baselineNumber)) {
+    return candidateNumber > baselineNumber;
+  }
+  return String(candidate) > String(baseline);
+}
+
+function fallbackRow(id: string): NexusStreamRow {
+  return {
+    id,
+    messageId: id.startsWith("tool:") ? null : id,
+    role: id.startsWith("tool:") ? "tool" : "agent",
+    when: Date.now(),
+    text: "",
+    tool: id.startsWith("tool:")
+      ? {
+          id: id.slice(5),
+          name: "tool",
+          status: "running",
+          args: "",
+          result: "",
+        }
+      : null,
+  };
+}

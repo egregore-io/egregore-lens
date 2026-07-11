@@ -13,10 +13,15 @@ export {
   getRegisteredExtension,
   getRegisteredExtensionSurface,
   listRegisteredProjectDashboardWidgets,
+  listRegisteredProjectIntegrations,
   listRegisteredExtensionRailContributions,
   listRegisteredExtensions,
   listRegisteredExtensionSurfaces,
   registerBundledExtension,
+  registeredExtensionsRevision,
+  registeredExtensionIsDisabled,
+  setRegisteredExtensionDisabled,
+  subscribeRegisteredExtensions,
   unregisterExtension,
 } from "./extensionHost";
 export {

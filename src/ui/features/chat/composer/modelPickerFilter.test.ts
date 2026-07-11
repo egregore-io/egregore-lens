@@ -1,6 +1,10 @@
 import { test } from "vitest";
 import assert from "node:assert/strict";
-import { buildModelSearchIndex, selectModels } from "./modelPickerFilter";
+import {
+  buildModelSearchIndex,
+  prioritizeProviderGroups,
+  selectModels,
+} from "./modelPickerFilter";
 import type { ProviderGroup } from "@/lib/types";
 
 function makeGroup(provider: string, count: number, prefix = "model"): ProviderGroup {
@@ -54,4 +58,21 @@ test("no matches yields empty groups and zero counts", () => {
   assert.equal(sel.totalMatches, 0);
   assert.equal(sel.shownMatches, 0);
   assert.equal(sel.filteredGroups.length, 0);
+});
+
+test("prioritizes requested live provider groups without changing model order", () => {
+  const groups = [
+    makeGroup("openrouter", 2),
+    makeGroup("claude-code", 2, "claude"),
+    makeGroup("codex", 2, "gpt"),
+    makeGroup("ollama", 2),
+  ];
+
+  const prioritized = prioritizeProviderGroups(groups, ["codex", "claude-code"]);
+
+  assert.deepEqual(
+    prioritized.map((group) => group.provider),
+    ["codex", "claude-code", "openrouter", "ollama"],
+  );
+  assert.deepEqual(prioritized[0]?.models, groups[2]?.models);
 });

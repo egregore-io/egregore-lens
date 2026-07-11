@@ -559,11 +559,7 @@ export function useSessionTurnActions(deps: Deps) {
       messageChars: text.length,
       inFlight: inFlightRef.current,
     }, { corr: sessionIdRef.current ?? undefined });
-    try {
-      await runtime.chat.injectMessage(text, "now", sessionIdRef.current);
-    } catch (e) {
-      console.error("inject_message(now) failed", e);
-    }
+    await runtime.chat.injectMessage(text, "now", sessionIdRef.current);
   }, [runtime]);
 
   const sendQueuedNow = useCallback(async (ids?: string[]) => {

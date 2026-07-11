@@ -1,9 +1,11 @@
 """Durable PACT copy of nexus agent sessions — our own record, in our substrate.
 
 One `.pact` per observed session at `<sessions_root>/<session>/pact/session.pact`.
-Commits happen ONCE per finalized message/tool call — never per streaming
-delta (Owner, 2026-07-11). Tool calls carry `aux={"when_ms": …}` so the
-plugin-local artifact reader can order without kernel projections.
+Commits happen ONCE per finalized turn batch — never per streaming delta or
+per tool hop (Owner, 2026-07-11). Tool calls carry `aux={"when_ms": …}` so the
+plugin-local artifact reader can order without kernel projections. A dropped
+socket leaves the current turn uncommitted; the Nexus stream store redraws it
+and the eventual RUN_FINISHED seals the authoritative batch into PACT.
 
 Nexus agents never manipulate their context (no rewind/branch/selectors), so
 every session is a strictly linear append: `add_message` → `seal_staged` →
@@ -12,7 +14,17 @@ gateway `streamEventId` consumed at settle time → ObserveReader reconnects
 with `afterId`) plus a bounded seen-row tail so at-least-once redelivery
 around a restart cannot double-commit. Multiple Lens instances share one
 data root, so each session dir takes an ADVISORY WRITER LOCK (flock) — the
-first recorder wins; losers observe without writing (C24 L-A discipline).
+first recorder wins; losers buffer finalized rows while observing and retry
+ownership on later rows, flushes, and one-second idle ticks (C24 L-A
+discipline).
+
+PACT v0.1 deliberately rejects pre-v0.1 (`PACTBIN1`) files instead of
+shipping a decoder or migration path. On recorder startup, an unsupported
+file and its cursor sidecar are retired under the session writer lock. The
+original bytes remain as archival evidence; ObserveReader then replays
+retained Nexus stream rows into a fresh current (`PACTBIN2`) file. This keeps
+the stream store rebuildable without repeatedly opening an unsupported ledger
+in the recorder child.
 
 PROCESS ISOLATION (2026-07-10, non-negotiable): all commit work runs in a
 CHILD PROCESS. pactree's `seal_staged` is O(tree) per commit and holds the
@@ -32,15 +44,137 @@ import json
 import logging
 import multiprocessing
 import os
+import queue
 import threading
 import uuid
+from collections import deque
 from pathlib import Path
 from typing import Any
+
+from lens_nexus.payload_bounds import bounded_row, bounded_turn_rows
 
 logger = logging.getLogger(__name__)
 
 _SEEN_TAIL = 500
+_HANDOFF_BACKLOG = _SEEN_TAIL
+_IDLE_RETRY_S = 1.0
+_PARENT_QUEUE_MAX = 32
+_CHILD_DRAIN_MAX = 8
 _SIDECAR_NAME = "nexus_recorder.json"
+_BATCH_ROWS_KEY = "__nexus_batch_rows__"
+_LEGACY_PACT_MAGIC = b"PACTBIN1"
+_CURRENT_PACT_MAGIC = b"PACTBIN2"
+_LEGACY_ARCHIVE_MARKER = "pre-v0.1"
+
+
+def _next_archive_path(source: Path) -> Path:
+    """Return a non-destructive archival name beside ``source``."""
+    candidate = source.with_name(
+        f"{source.stem}.{_LEGACY_ARCHIVE_MARKER}{source.suffix}"
+    )
+    serial = 1
+    while candidate.exists():
+        candidate = source.with_name(
+            f"{source.stem}.{_LEGACY_ARCHIVE_MARKER}.{serial}{source.suffix}"
+        )
+        serial += 1
+    return candidate
+
+
+def _rollover_unsupported_pact_locked(session_dir: Path) -> Path | None:
+    """Retire one pre-v0.1 PACT while the caller owns ``.writer.lock``."""
+    pact_path = session_dir / "pact" / "session.pact"
+    if not pact_path.is_file():
+        return None
+    with pact_path.open("rb") as handle:
+        magic = handle.read(len(_LEGACY_PACT_MAGIC))
+    if magic != _LEGACY_PACT_MAGIC:
+        return None
+
+    sidecar_path = session_dir / _SIDECAR_NAME
+    pact_archive = _next_archive_path(pact_path)
+    sidecar_archive = (
+        _next_archive_path(sidecar_path) if sidecar_path.is_file() else None
+    )
+
+    pact_path.replace(pact_archive)
+    try:
+        if sidecar_archive is not None:
+            sidecar_path.replace(sidecar_archive)
+    except OSError:
+        # The PACT/cursor pair is one replay boundary. If the second rename
+        # fails, restore the first so startup cannot combine a fresh ledger
+        # with a stale settled cursor.
+        pact_archive.replace(pact_path)
+        raise
+
+    logger.warning(
+        "retired unsupported pre-v0.1 PACT for %s to %s; "
+        "retained Nexus rows will rebuild %s",
+        session_dir.name,
+        pact_archive,
+        pact_path,
+    )
+    return pact_archive
+
+
+def _rollover_unsupported_pacts(sessions_root: Path) -> list[str]:
+    """Retire known pre-v0.1 PACT files before replay cursors are read.
+
+    Pactree's production contract rejects ``PACTBIN1`` and explicitly has no
+    migration decoder. Reopening one for every finalized row is both futile
+    and extremely expensive. Preserve the file and its sidecar under archival
+    names, then let normal stream replay create current-format durable truth.
+
+    The same advisory lock used by the worker makes rollover single-owner. If
+    another Lens instance owns a session, that instance remains authoritative
+    and this startup leaves its files untouched.
+    """
+    root = Path(sessions_root)
+    if not root.is_dir():
+        return []
+
+    retired: list[str] = []
+    for session_dir in sorted(root.iterdir(), key=lambda item: item.name):
+        if not session_dir.is_dir():
+            continue
+        if not (session_dir / "pact" / "session.pact").is_file():
+            continue
+
+        lock_handle = None
+        try:
+            lock_handle = open(session_dir / ".writer.lock", "a+")
+            fcntl.flock(lock_handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            if lock_handle is not None:
+                lock_handle.close()
+            logger.info(
+                "pact format rollover skipped; writer lock held for %s",
+                session_dir,
+            )
+            continue
+
+        try:
+            if _rollover_unsupported_pact_locked(session_dir) is not None:
+                retired.append(session_dir.name)
+        except OSError:
+            logger.exception(
+                "could not retire unsupported PACT for %s", session_dir
+            )
+        finally:
+            try:
+                fcntl.flock(lock_handle, fcntl.LOCK_UN)
+            except OSError:
+                pass
+            lock_handle.close()
+    return retired
+
+
+def _row_count(row: dict[str, Any]) -> int:
+    batch = row.get(_BATCH_ROWS_KEY)
+    if isinstance(batch, list):
+        return sum(isinstance(item, dict) for item in batch)
+    return 1
 
 
 def _default_engine():
@@ -56,43 +190,149 @@ def _default_engine():
 
 class _SessionState:
     def __init__(self, session_dir: Path) -> None:
+        self.session_dir = session_dir
         self.pact_path = session_dir / "pact" / "session.pact"
         self.sidecar_path = session_dir / _SIDECAR_NAME
         self.tree: Any = None
         self.cursor: str | None = None
         self.seen: list[str] = []
         self.dirty = False
+        self._staged_cleanup_failed = False
+        self.backlog: deque[tuple[dict[str, Any], str | None]] = deque()
+        self._backlog_rows = 0
+        self.dropped_backlog_rows = 0
         # Advisory single-writer lock: two Lens instances observing the same
         # agent must not interleave saves on one .pact. First recorder wins;
-        # this state turns read-only (loud, once) when the lock is held
-        # elsewhere.
+        # a loser buffers finalized rows and retries ownership on every row,
+        # flush, and worker idle tick.
         session_dir.mkdir(parents=True, exist_ok=True)
         self._lock_handle = open(session_dir / ".writer.lock", "a+")
-        try:
-            fcntl.flock(self._lock_handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            self.writer = True
-        except OSError:
-            self.writer = False
+        self.writer = False
+        if not self.try_acquire_writer(initial=True):
             logger.warning(
-                "another recorder holds %s — observing without writing",
+                "another recorder holds %s — buffering while observing",
                 session_dir,
             )
-        if self.sidecar_path.is_file():
+        self._reload_sidecar()
+
+    def _reload_sidecar(self) -> None:
+        self.cursor = None
+        self.seen = []
+        if not self.sidecar_path.is_file():
+            return
+        try:
+            sidecar = json.loads(self.sidecar_path.read_text())
+            cursor = sidecar.get("cursor")
+            self.cursor = str(cursor) if cursor is not None else None
+            seen = sidecar.get("seen")
+            if isinstance(seen, list):
+                self.seen = [str(item) for item in seen]
+        except (json.JSONDecodeError, OSError):
+            logger.exception("unreadable recorder sidecar: %s", self.sidecar_path)
+
+    def try_acquire_writer(self, *, initial: bool = False) -> bool:
+        if self.writer:
+            return True
+        try:
+            fcntl.flock(self._lock_handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return False
+        try:
+            retired = _rollover_unsupported_pact_locked(self.session_dir)
+        except OSError:
+            logger.exception(
+                "pact recorder cannot safely take over %s", self.session_dir
+            )
             try:
-                sidecar = json.loads(self.sidecar_path.read_text())
-                cursor = sidecar.get("cursor")
-                self.cursor = str(cursor) if cursor is not None else None
-                seen = sidecar.get("seen")
-                if isinstance(seen, list):
-                    self.seen = [str(item) for item in seen]
-            except (json.JSONDecodeError, OSError):
-                logger.exception("unreadable recorder sidecar: %s", self.sidecar_path)
+                fcntl.flock(self._lock_handle, fcntl.LOCK_UN)
+            except OSError:
+                pass
+            return False
+        self.writer = True
+        if retired is not None:
+            self.tree = None
+        if not initial:
+            self.tree = None
+            self._reload_sidecar()
+            logger.info("pact recorder writer takeover acquired for %s", self.session_dir)
+        return True
+
+    def buffer(self, row: dict[str, Any], cursor: str | None) -> None:
+        dropped_before = self.dropped_backlog_rows
+        batch = row.get(_BATCH_ROWS_KEY)
+        row_count = len([item for item in batch if isinstance(item, dict)]) \
+            if isinstance(batch, list) else 1
+        if row_count <= 0:
+            return
+        if row_count > _HANDOFF_BACKLOG:
+            keep = [item for item in batch if isinstance(item, dict)][-_HANDOFF_BACKLOG:]
+            self.dropped_backlog_rows += row_count - len(keep)
+            row = {_BATCH_ROWS_KEY: keep}
+            row_count = len(keep)
+        while self.backlog and self._backlog_rows + row_count > _HANDOFF_BACKLOG:
+            dropped, _ = self.backlog.popleft()
+            dropped_count = _row_count(dropped)
+            self._backlog_rows -= dropped_count
+            self.dropped_backlog_rows += dropped_count
+        if self.dropped_backlog_rows > dropped_before:
+            logger.warning(
+                "pact recorder backlog overflow for %s; dropped=%d",
+                self.session_dir,
+                self.dropped_backlog_rows,
+            )
+        self.backlog.append((row, cursor))
+        self._backlog_rows += row_count
+
+    def drain_backlog(self, engine: Any) -> bool:
+        if self._staged_cleanup_failed:
+            raise RuntimeError("pact staged cleanup failed; session is unsafe")
+        if not self.try_acquire_writer():
+            return False
+        if not self.backlog:
+            return self.dirty
+        while self.backlog:
+            row, cursor = self.backlog[0]
+            batch = row.get(_BATCH_ROWS_KEY)
+            try:
+                if isinstance(batch, list):
+                    valid_rows = [item for item in batch if isinstance(item, dict)]
+                    self.backlog.popleft()
+                    self._backlog_rows -= len(valid_rows)
+                    # One envelope is one completed runtime turn. Preserve that
+                    # canonical boundary while staging every finalized row in
+                    # the turn into a single seal. The cursor names the turn
+                    # boundary, so each member carries it for malformed-row
+                    # isolation without coalescing adjacent turns.
+                    expanded = [(item, cursor) for item in valid_rows]
+                    _commit_rows(engine, self, expanded)
+                else:
+                    self.backlog.popleft()
+                    self._backlog_rows -= 1
+                    _commit_row(engine, self, row, cursor)
+            except Exception:  # noqa: BLE001 — isolate malformed buffered rows
+                logger.exception(
+                    "pact buffered row failed for session %s: %r",
+                    self.session_dir,
+                    row,
+                )
+                if self._staged_cleanup_failed:
+                    raise
+                _discard_staged_or_fail_closed(self)
+        return self.dirty
 
     def ensure_tree(self, engine: Any) -> Any:
         if self.tree is None:
             ContextTree = engine.context.base.ContextTree
             if self.pact_path.is_file():
-                self.tree = ContextTree.from_file(self.pact_path)
+                try:
+                    self.tree = ContextTree.from_file(self.pact_path)
+                except Exception:
+                    # Opening durable state is a SESSION failure, never a
+                    # malformed-row failure. Stop this state after one attempt
+                    # so a corrupt/unsupported file cannot be reopened once
+                    # per row on every idle retry.
+                    self._staged_cleanup_failed = True
+                    raise
             else:
                 self.pact_path.parent.mkdir(parents=True, exist_ok=True)
                 self.tree = ContextTree.builder().build()
@@ -104,21 +344,48 @@ class _SessionState:
         except OSError:
             pass
 
-    def save(self) -> None:
+    def save(self) -> bool:
+        if self._staged_cleanup_failed:
+            raise RuntimeError("pact staged cleanup failed; session is unsafe")
         if not self.dirty:
-            return
+            return False
         self.tree.save(self.pact_path)
         payload = json.dumps({"cursor": self.cursor, "seen": self.seen[-_SEEN_TAIL:]})
         tmp = self.sidecar_path.with_suffix(".json.tmp")
         tmp.write_text(payload)
         tmp.replace(self.sidecar_path)
         self.dirty = False
+        return True
 
 
 # -- child process -------------------------------------------------------------
 
 
-def _worker_main(sessions_root: str, rows: Any, events: Any) -> None:
+def _exit_when_parent_disappears(
+    parent_pid: int, durability_lock: Any
+) -> None:
+    """Release OS-owned locks even if the worker's main thread is wedged.
+
+    ``multiprocessing.Queue.get(timeout=...)`` can still block forever after
+    consuming a frame header whose payload writer dies. Event publication can
+    likewise block when the vanished parent no longer drains its queue. A
+    dedicated thread waits on multiprocessing's original-parent sentinel,
+    which is immune to PID reuse, then exits the whole child without running
+    queue finalizers. The kernel closes every file descriptor and flock.
+    """
+    parent = multiprocessing.parent_process()
+    if parent is not None and parent.pid == parent_pid:
+        try:
+            parent.join()
+        except (OSError, ValueError):
+            pass
+    # Never cut through seal/save. Potentially blocking queue publication is
+    # deliberately outside this lock, so it cannot prevent parent-loss exit.
+    with durability_lock:
+        os._exit(0)
+
+
+def _worker_main(sessions_root: str, rows: Any, events: Any, parent_pid: int) -> None:
     """Child entry: owns every tree, drains `rows`, reports on `events`.
 
     Runs niced — it is an archivist, never latency-critical.
@@ -127,6 +394,13 @@ def _worker_main(sessions_root: str, rows: Any, events: Any) -> None:
         os.nice(10)
     except OSError:
         pass
+    durability_lock = threading.Lock()
+    threading.Thread(
+        target=_exit_when_parent_disappears,
+        args=(parent_pid, durability_lock),
+        daemon=True,
+        name="nexus-pact-recorder-parent-watchdog",
+    ).start()
     engine = _default_engine()
     root = Path(sessions_root)
     states: dict[str, _SessionState] = {}
@@ -138,63 +412,211 @@ def _worker_main(sessions_root: str, rows: Any, events: Any) -> None:
             states[session] = state
         return state
 
-    def commit_batch(batch: list[tuple[str, dict[str, Any], str | None]]) -> None:
-        touched: dict[str, _SessionState] = {}
+    def commit_batch(
+        batch: list[tuple[str, dict[str, Any], str | None]],
+        *,
+        retry_all: bool = False,
+    ) -> tuple[list[str], list[str]]:
+        committed_sessions: list[str] = []
         flush_tokens: list[str] = []
-        for session, row, cursor in batch:
-            token = row.get("__flush__")
-            if isinstance(token, str):
-                flush_tokens.append(token)
-                continue
-            try:
-                state = state_for(session)
-                _commit_row(engine, state, row, cursor)
-                touched[session] = state
-            except Exception:  # noqa: BLE001 — one bad row must not kill the recorder
-                logger.exception("pact record failed for session %s: %r", session, row)
-        for session, state in touched.items():
-            try:
-                state.save()
-            except Exception:  # noqa: BLE001
-                logger.exception("pact save failed for session %s", session)
-                continue
-            # Saved → drop the resident tree: holding every observed agent's
-            # tree grew the recorder to 5.7GB (2026-07-10). ensure_tree
-            # reloads from the .pact on the next settle.
-            state.tree = None
-            events.put(("commit", session))
-        for token in flush_tokens:
-            events.put(("flush_ack", token))
+        with durability_lock:
+            touched: dict[str, _SessionState] = {}
+            buffered_states: dict[str, _SessionState] = {}
+            for session, row, cursor in batch:
+                token = row.get("__flush__")
+                if isinstance(token, str):
+                    flush_tokens.append(token)
+                    continue
+                try:
+                    state = state_for(session)
+                    state.buffer(row, cursor)
+                    buffered_states[session] = state
+                except Exception:  # noqa: BLE001 — isolate one malformed row
+                    logger.exception(
+                        "pact record failed for session %s: %r", session, row
+                    )
 
-    while True:
-        item = rows.get()
-        if item is None:
-            break
-        batch = [item]
-        # Drain whatever queued behind (replay catch-up bursts): each row
-        # still commits individually, but the save amortizes per drain.
+            for session, state in buffered_states.items():
+                try:
+                    if state.drain_backlog(engine):
+                        touched[session] = state
+                except Exception:  # noqa: BLE001
+                    logger.exception("pact batch failed for session %s", session)
+
+            if flush_tokens or retry_all:
+                for session, state in states.items():
+                    try:
+                        if state.drain_backlog(engine):
+                            touched[session] = state
+                    except Exception:  # noqa: BLE001
+                        logger.exception(
+                            "pact takeover retry failed for session %s", session
+                        )
+
+            for session, state in touched.items():
+                try:
+                    saved = state.save()
+                except Exception:  # noqa: BLE001
+                    logger.exception("pact save failed for session %s", session)
+                    continue
+                if saved:
+                    # Saved → drop the resident tree: holding every observed
+                    # agent's tree grew the recorder to 5.7GB (2026-07-10).
+                    # ensure_tree reloads from the .pact on the next settle.
+                    state.tree = None
+                    committed_sessions.append(session)
+        return committed_sessions, flush_tokens
+
+    try:
         while True:
             try:
-                extra = rows.get_nowait()
-            except Exception:  # queue.Empty (mp raises the queue module's)
+                # Timeout drives handoff when the backlog's final row has no
+                # later ObserveReader input. The parent-sentinel watchdog is
+                # still required: Queue.get can hang after a partial frame.
+                item = rows.get(timeout=_IDLE_RETRY_S)
+            except queue.Empty:
+                committed_sessions, _ = commit_batch([], retry_all=True)
+                for session in committed_sessions:
+                    events.put(("commit", session))
+                continue
+            if item is None:
                 break
-            if extra is None:
-                commit_batch(batch)
-                events.put(None)
-                return
-            batch.append(extra)
-        commit_batch(batch)
-    events.put(None)
+            batch = [item]
+            stop_after_batch = False
+            # Drain whatever queued behind (replay catch-up bursts). Each
+            # completed-turn envelope keeps its own canonical seal; one save
+            # and one session commit notification are amortized per drain.
+            while len(batch) < _CHILD_DRAIN_MAX:
+                try:
+                    extra = rows.get_nowait()
+                except queue.Empty:
+                    break
+                if extra is None:
+                    stop_after_batch = True
+                    break
+                batch.append(extra)
+            committed_sessions, flush_tokens = commit_batch(batch)
+            # Queue publication may block after the parent disappears. Keep it
+            # outside the durability lock so the watchdog can always hard-exit.
+            for session in committed_sessions:
+                events.put(("commit", session))
+            for token in flush_tokens:
+                events.put(("flush_ack", token))
+            if stop_after_batch:
+                break
+    finally:
+        for state in states.values():
+            state.close()
+        try:
+            events.put(None)
+        except (ValueError, OSError):
+            pass
 
 
 def _commit_row(
     engine: Any, state: _SessionState, row: dict[str, Any], cursor: str | None
 ) -> None:
+    """Compatibility wrapper for one finalized row.
+
+    The recorder hot path calls ``_commit_rows`` with every finalized row from
+    one completed turn. Tests and narrow legacy callers can still exercise a
+    single-row turn through this wrapper.
+    """
+    _commit_rows(engine, state, [(row, cursor)])
+
+
+def _commit_rows(
+    engine: Any,
+    state: _SessionState,
+    rows: list[tuple[dict[str, Any], str | None]],
+) -> None:
+    """Stage finalized rows and seal them as one canonical PACT transaction.
+
+    PACT's public contract deliberately separates authoring from sealing:
+    repeated ``add_message`` calls stage operations, then one ``seal_staged``
+    advances the branch head and persists the whole batch. Sealing every tool
+    hop forced a full ledger reopen/commit per row and pinned the archivist at
+    ~90% CPU on active sessions.
+
+    A malformed authoring row is excluded and the remaining rows are restaged
+    before the one turn seal, so it cannot contaminate later rows or fragment
+    the turn into per-row commits. A late seal failure remains fail-closed: no
+    durable sidecar cursor/seen metadata advances, and an ambiguous in-memory
+    tree is dropped.
+    """
     if not state.writer:
         return  # another Lens instance owns this session's .pact
+    # Fail fast at the session/storage boundary. If this open fails,
+    # ``ensure_tree`` marks the state unsafe and callers stop retrying it; the
+    # per-row isolation loop below is reserved for authoring-row failures.
+    state.ensure_tree(engine)
+    rejected: set[int] = set()
+    while True:
+        accepted: list[tuple[str, str | None]] = []
+        batch_seen = set(state.seen)
+        failed_index: int | None = None
+        try:
+            for index, (row, cursor) in enumerate(rows):
+                if index in rejected:
+                    continue
+                row_id = str(row.get("id") or "")
+                if row_id and row_id in batch_seen:
+                    continue
+                staged = _stage_row(engine, state, row)
+                if staged is not None:
+                    accepted.append((staged, cursor))
+                    if staged:
+                        batch_seen.add(staged)
+        except Exception:  # noqa: BLE001 — isolate one malformed authoring row
+            failed_index = index
+            logger.exception(
+                "pact buffered row excluded from completed turn for session %s: %r",
+                state.session_dir,
+                row,
+            )
+            _discard_staged_or_fail_closed(state)
+
+        if failed_index is None:
+            break
+        rejected.add(failed_index)
+        if len(rejected) >= len(rows):
+            return
+
+    if not accepted:
+        return
+    tree = state.ensure_tree(engine)
+    try:
+        tree.seal_staged("adhoc")
+    except Exception:  # noqa: BLE001 — late seal failure can advance the tree
+        try:
+            still_staged = tree.has_staged()
+        except Exception:  # noqa: BLE001 — an unreadable seal state is unsafe
+            still_staged = False
+        if not still_staged:
+            # A seal can advance the in-memory head before surfacing an error.
+            # With no staged trace left, discard_staged cannot roll it back and
+            # a later save would persist the row without its seen/cursor metadata.
+            # Drop the suspect tree and stop this session until worker restart,
+            # which reloads only durable PACT + sidecar state.
+            state.tree = None
+            state._staged_cleanup_failed = True
+        raise
+
+    for row_id, _cursor in accepted:
+        if row_id:
+            state.seen.append(row_id)
+    if accepted:
+        del state.seen[:-_SEEN_TAIL]
+    for _row_id, cursor in accepted:
+        if cursor:
+            state.cursor = str(cursor)
+    state.dirty = True
+
+
+def _stage_row(engine: Any, state: _SessionState, row: dict[str, Any]) -> str | None:
     row_id = str(row.get("id") or "")
     if row_id and row_id in state.seen:
-        return
+        return None
 
     tree = state.ensure_tree(engine)
     components_mod = engine.components
@@ -228,20 +650,24 @@ def _commit_row(
                 )
             )
         tree.add_message("assistant", components)
-    else:
-        text = row.get("text")
-        if not isinstance(text, str) or not text:
-            return
-        role = "user" if row.get("role") == "operator" else "assistant"
-        tree.add_message(role, TextContent(text))
+        return row_id
 
-    tree.seal_staged()
-    if row_id:
-        state.seen.append(row_id)
-        del state.seen[:-_SEEN_TAIL]
-    if cursor:
-        state.cursor = str(cursor)
-    state.dirty = True
+    text = row.get("text")
+    if not isinstance(text, str) or not text:
+        return None
+    role = "user" if row.get("role") == "operator" else "assistant"
+    tree.add_message(role, TextContent(text))
+    return row_id
+
+
+def _discard_staged_or_fail_closed(state: _SessionState) -> None:
+    try:
+        if state.tree is not None and state.tree.has_staged():
+            state.tree.discard_staged()
+    except Exception:  # noqa: BLE001 — unsafe to continue after cleanup failure
+        state._staged_cleanup_failed = True
+        logger.exception("pact staged cleanup failed for session %s", state.session_dir)
+        raise
 
 
 # -- parent-side facade ----------------------------------------------------------
@@ -256,6 +682,10 @@ class PactRecorder:
 
     def __init__(self, sessions_root: Path, engine: Any | None = None) -> None:
         self._sessions_root = Path(sessions_root)
+        # This must precede cursor() and worker startup: retiring the matching
+        # sidecar forces ObserveReader to replay retained stream truth into the
+        # fresh current-format ledger instead of skipping already-seen rows.
+        _rollover_unsupported_pacts(self._sessions_root)
         if engine is not None:
             # host.pact cannot cross the process boundary; the child imports
             # pactree itself (same package in this venv — no version drift).
@@ -264,11 +694,11 @@ class PactRecorder:
         self._flush_events: dict[str, threading.Event] = {}
         self._flush_lock = threading.Lock()
         ctx = multiprocessing.get_context("spawn")
-        self._rows: Any = ctx.Queue()
+        self._rows: Any = ctx.Queue(maxsize=_PARENT_QUEUE_MAX)
         self._events: Any = ctx.Queue()
         self._worker = ctx.Process(
             target=_worker_main,
-            args=(str(self._sessions_root), self._rows, self._events),
+            args=(str(self._sessions_root), self._rows, self._events, os.getpid()),
             daemon=True,
             name="nexus-pact-recorder",
         )
@@ -283,7 +713,41 @@ class PactRecorder:
         """Enqueue one FINALIZED row (text message or settled tool call)."""
         if not session or not isinstance(row, dict):
             return
-        self._rows.put((session, dict(row), cursor))
+        try:
+            self._rows.put_nowait((session, bounded_row(row), cursor))
+        except queue.Full as error:
+            raise RuntimeError(
+                "pact recorder queue capacity reached; durable cursor not advanced"
+            ) from error
+
+    def record_batch(
+        self,
+        session: str,
+        rows: list[dict[str, Any]],
+        *,
+        cursor: str | None = None,
+    ) -> None:
+        """Enqueue one finalized turn as a canonical PACT transaction.
+
+        The envelope crosses the process queue once, then ``_SessionState``
+        expands it into its 500-row handoff FIFO so lock-loss bounds remain in
+        finalized rows rather than batches.
+        """
+        if not session or not isinstance(rows, list):
+            return
+        snapshots = bounded_turn_rows(
+            [row for row in rows if isinstance(row, dict)]
+        )
+        if not snapshots:
+            return
+        try:
+            self._rows.put_nowait(
+                (session, {_BATCH_ROWS_KEY: snapshots}, cursor)
+            )
+        except queue.Full as error:
+            raise RuntimeError(
+                "pact recorder queue capacity reached; durable cursor not advanced"
+            ) from error
 
     def cursor(self, session: str) -> str | None:
         """Last recorded streamEventId for `session` — feed to ws `afterId`.
@@ -301,20 +765,29 @@ class PactRecorder:
         self._on_commit = callback
 
     def flush(self, timeout: float = 10.0) -> None:
-        """Block until every row enqueued so far is committed and saved."""
+        """Block until every row enqueued so far is processed by the child.
+
+        Rows buffered behind another recorder's writer lock are not durable
+        until this recorder later acquires ownership and saves them.
+        """
         token = uuid.uuid4().hex
         done = threading.Event()
         with self._flush_lock:
             self._flush_events[token] = done
-        self._rows.put(("", {"__flush__": token}, None))
+        try:
+            self._rows.put(("", {"__flush__": token}, None), timeout=timeout)
+        except queue.Full as error:
+            with self._flush_lock:
+                self._flush_events.pop(token, None)
+            raise RuntimeError("pact recorder queue did not drain") from error
         done.wait(timeout)
         with self._flush_lock:
             self._flush_events.pop(token, None)
 
     def stop(self) -> None:
         try:
-            self._rows.put(None)
-        except (ValueError, OSError):
+            self._rows.put(None, timeout=5.0)
+        except (queue.Full, ValueError, OSError):
             pass
         self._worker.join(timeout=10.0)
         if self._worker.is_alive():

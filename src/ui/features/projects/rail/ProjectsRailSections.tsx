@@ -1,4 +1,5 @@
-import { FolderPlus, Home, MessageSquarePlus, Repeat2, SquarePlus } from "lucide-react";
+import { useState } from "react";
+import { FolderPlus, Home, MessageSquarePlus, Repeat2, Search, SquarePlus } from "lucide-react";
 import { Button, IconButton, ScrollArea } from "@/ui/design/primitives";
 import type { ProjectMeta, SessionMeta } from "@/ports";
 import {
@@ -67,10 +68,13 @@ type ProjectsRailSectionsProps = {
   projectNameById: Map<string, string>;
   projects: ProjectMeta[];
   projectsError: string | null;
+  projectsHomeActive: boolean;
   projectsOpen: boolean;
   runningOpen: boolean;
   runningSessions: SessionMeta[];
   sessionSectionSessions: SessionMeta[];
+  sessionSectionSummary: string | null;
+  sessionSourceById: ReadonlyMap<string, "N" | "E">;
   sessionTree: SessionTreeNode[];
   sessionsError: string | null;
   sessionsLoading: boolean;
@@ -114,10 +118,13 @@ export function ProjectsRailSections({
   projectNameById,
   projects,
   projectsError,
+  projectsHomeActive,
   projectsOpen,
   runningOpen,
   runningSessions,
   sessionSectionSessions,
+  sessionSectionSummary,
+  sessionSourceById,
   sessionTree,
   sessionsError,
   sessionsLoading,
@@ -130,7 +137,9 @@ export function ProjectsRailSections({
   shouldHighlightSession,
   view,
 }: ProjectsRailSectionsProps) {
-  const bandSet = new Set(bands);
+  const bandSet = new Set(
+    projectsHomeActive ? (["projects", "sessions"] as const) : bands,
+  );
 
   if (projectRailScope) {
     return (
@@ -156,6 +165,7 @@ export function ProjectsRailSections({
         projects={projects}
         scope={projectRailScope}
         shouldHighlightSession={shouldHighlightSession}
+        sessionSourceById={sessionSourceById}
       />
     );
   }
@@ -317,7 +327,12 @@ export function ProjectsRailSections({
                       {projectsError}
                     </div>
                   )}
-                  {projectGroups.length === 0 ? (
+                  {projectsHomeActive ? (
+                    <ProjectHomeIndex
+                      groups={projectGroups}
+                      onOpenProjectDashboard={onOpenProjectDashboard}
+                    />
+                  ) : projectGroups.length === 0 ? (
                     <div className="lens-rail-meta lens-rail-note lens-rail-muted">
                       No projects yet.
                     </div>
@@ -368,7 +383,9 @@ export function ProjectsRailSections({
             right={
               <div className="lens-rail-section-tools u-row">
                 <span className="lens-rail-tiny lens-rail-plain lens-rail-muted">
-                  {sessionsLoading ? "loading" : sessionSectionSessions.length}
+                  {sessionsLoading
+                    ? "loading"
+                    : sessionSectionSummary ?? sessionSectionSessions.length}
                 </span>
                 <SessionViewToggle view={view} onChange={setView} />
               </div>
@@ -405,6 +422,7 @@ export function ProjectsRailSections({
                   deletingSessionIds={deletingSessionIds}
                   activeAncestorIds={activeAncestorIds}
                   onOpenSession={onOpenSession}
+                  sourceMarkerBySessionId={sessionSourceById}
                 />
               ) : (
                 profileGroups.map((group) => (
@@ -440,6 +458,66 @@ export function ProjectsRailSections({
   );
 }
 
+function ProjectHomeIndex({
+  groups,
+  onOpenProjectDashboard,
+}: {
+  groups: ProjectSessionGroup[];
+  onOpenProjectDashboard(projectId: string | null): void;
+}) {
+  const [query, setQuery] = useState("");
+  const normalized = query.trim().toLocaleLowerCase();
+  const visible = groups.filter(({ project }) =>
+    project.name.toLocaleLowerCase().includes(normalized),
+  );
+  return (
+    <div className="lens-projects-home-rail-index">
+      <label className="lens-projects-home-rail-search">
+        <Search className="lens-rail-icon-sm" />
+        <input
+          aria-label="Search projects"
+          onChange={(event) => setQuery(event.target.value)}
+          placeholder="Search projects…"
+          type="search"
+          value={query}
+        />
+      </label>
+      <button
+        className="lens-projects-home-rail-row"
+        data-kind="home"
+        onClick={() => onOpenProjectDashboard(null)}
+        type="button"
+      >
+        <span className="lens-projects-home-rail-monogram">⊞</span>
+        <strong>Projects</strong>
+        <small>{groups.length}</small>
+      </button>
+      {visible.map(({ project, sessions }) => (
+        <button
+          key={project.id}
+          className="lens-projects-home-rail-row"
+          onClick={() => onOpenProjectDashboard(project.id)}
+          type="button"
+        >
+          <span
+            className="lens-projects-home-rail-monogram"
+            style={projectAccentStyle(project)}
+          >
+            {project.name.slice(0, 2).toLocaleUpperCase()}
+          </span>
+          <strong>{project.name}</strong>
+          <small>{sessions.length}</small>
+        </button>
+      ))}
+      {visible.length === 0 ? (
+        <span className="lens-rail-meta lens-rail-note lens-rail-muted">
+          No projects match.
+        </span>
+      ) : null}
+    </div>
+  );
+}
+
 function ProjectScopedRail({
   activeAncestorIds,
   deletingSessionIds,
@@ -462,6 +540,7 @@ function ProjectScopedRail({
   projects,
   scope,
   shouldHighlightSession,
+  sessionSourceById,
 }: {
   activeAncestorIds: Set<string>;
   deletingSessionIds: Set<string>;
@@ -487,6 +566,7 @@ function ProjectScopedRail({
     session: SessionMeta,
     section: "running" | "pinned" | "project" | "sessions",
   ) => boolean;
+  sessionSourceById: ReadonlyMap<string, "N" | "E">;
 }) {
   const { openProjectProfile } = useProjectProfileNavigation();
   const ProjectIcon = projectIconForValue(scope.project.icon);
@@ -574,7 +654,14 @@ function ProjectScopedRail({
         )}
       </div>
 
-      <SectionHeader label="Project sessions" />
+      <SectionHeader
+        label="Project sessions"
+        right={
+          <span className="lens-rail-tiny lens-rail-plain lens-rail-muted">
+            {scope.sessions.length} in project
+          </span>
+        }
+      />
       <div className="lens-rail-section-body u-stack">
         {scope.sessions.length === 0 ? (
           <div className="lens-rail-meta lens-rail-note lens-rail-muted">
@@ -601,6 +688,7 @@ function ProjectScopedRail({
             deletingSessionIds={deletingSessionIds}
             activeAncestorIds={activeAncestorIds}
             onOpenSession={onOpenSession}
+            sourceMarkerBySessionId={sessionSourceById}
           />
         )}
       </div>

@@ -2,8 +2,16 @@
 // All modes render through the house ChatPanel. Thread mode may pass a transcript
 // hero into the ChatPanel header slot; the app-header remains the only chrome
 // header. Threads AND sessions live-follow the observe stream. SINGLE RENDERER —
-// no message markup here.
-import { useCallback, useEffect, useMemo, useState } from "react";
+// no message markup here. Session rows are pushed; thread/DM history follows
+// the gateway read projection.
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { ChatPanel } from "@/ui/features/chat/ChatPanel";
 import { Composer } from "@/ui/features/chat/composer/Composer";
 import type { SurfaceHeaderControls, SurfaceRenderProps } from "../plugin-api";
@@ -24,7 +32,7 @@ export function makeConversation(
   ui: NexusUi,
   surfaceRole: NexusSurfaceRole = "main",
 ) {
-  return function NexusConversation({ params }: SurfaceRenderProps) {
+  return function NexusConversation({ params, active }: SurfaceRenderProps) {
     const snapshot = useNexusSnapshot(ui.store);
     const mode =
       params.mode === "session"
@@ -34,9 +42,17 @@ export function makeConversation(
           : "thread";
     const target = typeof params.target === "string" ? params.target : "";
     const viewAs = typeof params.me === "string" ? params.me : undefined;
+    const streamSnapshot = useSyncExternalStore(
+      ui.sessionStream.subscribe,
+      () => ui.sessionStream.getSnapshot(target),
+      () => ui.sessionStream.getSnapshot(target),
+    );
     const [rows, setRows] = useState<readonly NexusConversationRow[] | null>(
       null,
     );
+    const [pendingRows, setPendingRows] = useState<
+      readonly NexusConversationRow[]
+    >([]);
     const [loadError, setLoadError] = useState<{
       message: string;
       detail: string;
@@ -47,10 +63,10 @@ export function makeConversation(
     // them), navigating away releases it. Stale lanes hijacked the ⓘ gesture
     // and scoped the members pane to threads no longer on screen.
     useEffect(() => {
-      if (!target) return;
+      if (!active || !target) return;
       ui.claimLane(mode, target);
       return () => ui.releaseLane(mode, target);
-    }, [mode, target]);
+    }, [active, mode, target, ui]);
     // Sessions open ON THE TRANSCRIPT in the main lane — the brief rides
     // the right rail (i chip) via openAgentSession (Owner 2026-07-05:
     // clicking an agent must never hide messages/history). Brief-in-main
@@ -72,21 +88,54 @@ export function makeConversation(
       ui.modelForConversation(mode, target),
     );
     const operator = ui.identityName();
-    const thread = mode === "thread"
-      ? snapshot.threads.find((candidate) => candidate.name === target) ?? null
-      : null;
+    const thread =
+      mode === "thread"
+        ? (snapshot.threads.find((candidate) => candidate.name === target) ??
+          null)
+        : null;
+    const conversationRevision =
+      mode === "session"
+        ? 0
+        : (snapshot.conversationRevisions[`${mode}:${target}`] ?? 0);
+    const seenConversationRevisions = useRef(new Map<string, number>());
+    const queueProjection = useMemo(
+      () => (mode === "session" ? ui.queueProjection(target) : null),
+      [mode, streamSnapshot, target, ui],
+    );
 
     useEffect(() => {
-      if (mode === "thread" && !snapshot.status) void ui.store.refresh();
-    }, [mode, snapshot.status, ui.store]);
+      if (active && mode === "thread" && !snapshot.status) {
+        void ui.store.refresh();
+      }
+    }, [active, mode, snapshot.status, ui.store]);
 
     useDocumentTitle(mode, target);
 
     const load = useCallback(async () => {
       if (!target) return;
       try {
+        if (mode === "session") {
+          await ui.bootstrapSession(target);
+          setLoadError(null);
+          return;
+        }
         const nextRows = await ui.conversationRows(mode, target, viewAs);
         setRows(nextRows);
+        const canonicalMessageIds = new Set(
+          nextRows
+            .map((row) => row.messageId)
+            .filter(
+              (id): id is string => typeof id === "string" && Boolean(id),
+            ),
+        );
+        if (canonicalMessageIds.size > 0) {
+          setPendingRows((current) =>
+            current.filter(
+              (row) =>
+                !row.messageId || !canonicalMessageIds.has(row.messageId),
+            ),
+          );
+        }
         setLoadError(null);
       } catch (error) {
         ui.ctx.fail(`nexus.history(${target})`, error);
@@ -103,20 +152,49 @@ export function makeConversation(
 
     useEffect(() => {
       setRows(null);
+      setPendingRows([]);
       setLoadError(null);
       setReplyTarget(null);
       setActiveModel(ui.modelForConversation(mode, target));
-      void load();
-    }, [load, mode, target, ui]);
+      if (active) void load();
+    }, [active, load, mode, target, ui]);
 
-    // Live-follow, BOTH modes: session lanes tail the observe ring buffer;
-    // threads re-read history — both on a short tick so new posts/replies
-    // appear without a manual refresh (Owner: threads must be realtime).
+    // Thread/DM bodies use a bounded read projection invalidated by their
+    // mount-time sys.message/sys.dm socket. Posting is never the refresh
+    // trigger; inbound traffic updates an already-mounted lane immediately.
+    // Collapse retained-message replay into one bounded history read instead
+    // of one read per replayed notification.
     useEffect(() => {
-      if (!target) return;
-      const tick = window.setInterval(() => void load(), 2000);
-      return () => window.clearInterval(tick);
-    }, [mode, target, load]);
+      if (!target || mode === "session") return;
+      const key = `${mode}:${target}`;
+      const previous = seenConversationRevisions.current.get(key);
+      seenConversationRevisions.current.set(key, conversationRevision);
+      if (
+        !active ||
+        previous === undefined ||
+        conversationRevision <= previous
+      ) {
+        return;
+      }
+      const timer = window.setTimeout(() => void load(), 16);
+      return () => window.clearTimeout(timer);
+    }, [active, conversationRevision, mode, target, load]);
+
+    useEffect(() => {
+      if (mode !== "session") return;
+      const canonicalMessageIds = new Set(
+        [...streamSnapshot.rows.values()]
+          .map((row) => row.messageId ?? row.id)
+          .filter((id): id is string => typeof id === "string" && Boolean(id)),
+      );
+      setPendingRows((current) =>
+        current.filter((row) => {
+          if (!row.messageId) return true;
+          if (canonicalMessageIds.has(row.messageId)) return false;
+          return streamSnapshot.inputResults.get(row.messageId)?.ok !== false;
+        }),
+      );
+    }, [mode, streamSnapshot]);
 
     useEffect(() => {
       const onReply = (event: Event) => {
@@ -150,6 +228,24 @@ export function makeConversation(
       };
     }, [mode, target, ui]);
 
+    const transcriptRows = useMemo(() => {
+      const canonical =
+        mode === "session"
+          ? ui.sessionConversationRows(target, operator)
+          : (rows ?? []);
+      const canonicalMessageIds = new Set(
+        canonical
+          .map((row) => row.messageId)
+          .filter((id): id is string => typeof id === "string" && Boolean(id)),
+      );
+      return [
+        ...canonical,
+        ...pendingRows.filter(
+          (row) => !row.messageId || !canonicalMessageIds.has(row.messageId),
+        ),
+      ];
+    }, [mode, operator, pendingRows, rows, streamSnapshot, target, ui]);
+
     const contract = useMemo(
       () =>
         buildNexusChatContract({
@@ -157,9 +253,11 @@ export function makeConversation(
           mode,
           target,
           operatorName: operator,
-          rows: rows ?? [],
+          rows: transcriptRows,
           membersCount: thread?.members.length,
-          inFlight: sending,
+          // inFlight = the AGENT's live turn (queue semantics) or our own
+          // send round-trip — this is what forks Send into Queue/Steer.
+          inFlight: sending || streamSnapshot.turnActive,
           replyTarget,
           activeModel,
           onModelChange: async (model) => {
@@ -168,13 +266,139 @@ export function makeConversation(
           },
           resolveMessage: (id) => ui.resolvedMessage(id),
           surfaceRole,
+          ...(mode === "session" && queueProjection
+            ? {
+                redirectMode: queueProjection.redirectMode,
+                queue: {
+                  authority: "runtime" as const,
+                  redirectMode: queueProjection.redirectMode,
+                  revision: queueProjection.revision,
+                  sequence: queueProjection.sequence,
+                  pendingMessages: queueProjection.messages,
+                  cancelQueuedMessage: (
+                    commandId: string,
+                    expectedRevision?: number,
+                  ) =>
+                    ui.mutateQueue(target, "cancel", {
+                      commandId,
+                      expectedRevision,
+                    }),
+                  editQueuedMessage: (
+                    commandId: string,
+                    content: string,
+                    expectedRevision?: number,
+                  ) =>
+                    ui.mutateQueue(target, "edit", {
+                      commandId,
+                      text: content,
+                      expectedRevision,
+                    }),
+                  reorderQueuedMessages: (commandIds: string[]) =>
+                    ui.mutateQueue(target, "reorder", {
+                      commandIds,
+                      expectedRevisions: commandIds.map((commandId) => ({
+                        commandId,
+                        revision:
+                          queueProjection.messages.find(
+                            (message) => message.commandId === commandId,
+                          )?.revision ?? 0,
+                      })),
+                    }),
+                  redirectQueuedMessage: (
+                    commandId: string,
+                    expectedRevision?: number,
+                  ) =>
+                    ui.mutateQueue(target, "redirect_now", {
+                      commandId,
+                      expectedRevision,
+                    }),
+                },
+              }
+            : {}),
+          ...(mode === "session" && queueProjection?.redirectMode !== "none"
+            ? {
+                onSteer: async (text: string) => {
+                  const clientMessageId = ui.createSessionMessageId(target);
+                  ui.markQueueSaving(target, text, clientMessageId);
+                  setPendingRows((current) => [
+                    ...current,
+                    {
+                      key: clientMessageId,
+                      messageId: clientMessageId,
+                      author: operator,
+                      authorKind: "human",
+                      sessionId: ui.sessionForAgent(target),
+                      mine: true,
+                      when: Date.now(),
+                      summary: null,
+                      body: text,
+                      presence: null,
+                      currentWork: null,
+                      model: activeModel.provider,
+                      tool: null,
+                    },
+                  ]);
+                  setSending(true);
+                  try {
+                    await ui.steerSession(target, text, clientMessageId);
+                  } catch (error) {
+                    ui.markQueueFailed(target, text, clientMessageId, error);
+                    setPendingRows((current) =>
+                      current.filter(
+                        (row) => row.messageId !== clientMessageId,
+                      ),
+                    );
+                    ui.ctx.fail(`nexus.steer(${target})`, error);
+                    // Keep the draft and make a rejected redirect explicit.
+                    throw error;
+                  } finally {
+                    setSending(false);
+                  }
+                },
+              }
+            : {}),
           onSubmit: async (text) => {
+            const clientMessageId =
+              mode === "session" && ui.sessionTextUsesPrompt(target, text)
+                ? ui.createSessionMessageId(target)
+                : null;
+            if (clientMessageId) {
+              ui.markQueueSaving(target, text, clientMessageId);
+              setPendingRows((current) => [
+                ...current,
+                {
+                  key: clientMessageId,
+                  messageId: clientMessageId,
+                  author: operator,
+                  authorKind: "human",
+                  sessionId: ui.sessionForAgent(target),
+                  mine: true,
+                  when: Date.now(),
+                  summary: null,
+                  body: text,
+                  presence: null,
+                  currentWork: null,
+                  model: activeModel.provider,
+                  tool: null,
+                },
+              ]);
+            }
             setSending(true);
             try {
-              await ui.send(mode, target, text);
+              await ui.send(
+                mode,
+                target,
+                text,
+                clientMessageId ? { clientMessageId } : undefined,
+              );
               setReplyTarget(null);
-              void load();
             } catch (error) {
+              if (clientMessageId) {
+                ui.markQueueFailed(target, text, clientMessageId, error);
+                setPendingRows((current) =>
+                  current.filter((row) => row.messageId !== clientMessageId),
+                );
+              }
               ui.ctx.fail(`nexus.send(${target})`, error);
               // Rethrow so the composer surfaces the failure and KEEPS the
               // draft — swallowing here made failed sends (e.g. dead agent →
@@ -189,9 +413,10 @@ export function makeConversation(
         mode,
         target,
         operator,
-        rows,
+        transcriptRows,
         thread,
         sending,
+        queueProjection,
         replyTarget,
         activeModel,
         load,
@@ -249,9 +474,11 @@ export function makeConversationHeaderRightControls(
     const params = pane.params ?? {};
     const mode = params.mode === "thread" ? "thread" : null;
     const target = typeof params.target === "string" ? params.target : "";
-    const thread = mode === "thread"
-      ? snapshot.threads.find((candidate) => candidate.name === target) ?? null
-      : null;
+    const thread =
+      mode === "thread"
+        ? (snapshot.threads.find((candidate) => candidate.name === target) ??
+          null)
+        : null;
     const [memberModalMode, setMemberModalMode] = useState<
       "add-members" | "remove-members" | null
     >(null);
@@ -367,9 +594,10 @@ export function makeSideChat(ui: NexusUi) {
     // opens the AGENT BRIEF for this lane's agent, in place (Owner's access
     // point for AB — the ⬡✉agent tab). "← Chat" returns to the transcript.
     const params = props.params;
-    const mode = params.mode === "session" || params.mode === "dm"
-      ? params.mode
-      : "thread";
+    const mode =
+      params.mode === "session" || params.mode === "dm"
+        ? params.mode
+        : "thread";
     const target = typeof params.target === "string" ? params.target : "";
     // view:"brief" in the surface params opens straight onto the agent brief
     // (the header ⓘ path) — works for a fresh mount and a live retarget.
@@ -383,7 +611,9 @@ export function makeSideChat(ui: NexusUi) {
     const [briefFromChat, setBriefFromChat] = useState(false);
     useEffect(() => {
       setBrief(
-        params.view === "brief" && (mode === "dm" || mode === "session") && target
+        params.view === "brief" &&
+          (mode === "dm" || mode === "session") &&
+          target
           ? target
           : null,
       );
@@ -427,7 +657,14 @@ export function makeSideChat(ui: NexusUi) {
       window.addEventListener("lens:pane-tab-inspect", onInspect);
       return () =>
         window.removeEventListener("lens:pane-tab-inspect", onInspect);
-    }, [mode, params.me, params.mode, params.target, props.chatBinding, target]);
+    }, [
+      mode,
+      params.me,
+      params.mode,
+      params.target,
+      props.chatBinding,
+      target,
+    ]);
     useEffect(() => {
       // The header ⓘ (kernel "session inspect" gesture): when this side chat
       // shows an agent lane, claim the event and FORCE the brief open (no
@@ -467,9 +704,9 @@ export function makeSideChat(ui: NexusUi) {
  * represents + highlights it). Retargets live via the params broadcast. */
 export function makeAgentBriefSurface(ui: NexusUi) {
   return function AgentBriefSurface(props: SurfaceRenderProps) {
-    const [override, setOverride] = useState<SurfaceRenderProps["params"] | null>(
-      null,
-    );
+    const [override, setOverride] = useState<
+      SurfaceRenderProps["params"] | null
+    >(null);
     const params = override ?? props.params;
     const target = typeof params.target === "string" ? params.target : "";
     useEffect(() => {
@@ -496,9 +733,9 @@ export function makeAgentBriefSurface(ui: NexusUi) {
  * via the params broadcast, mirroring the agent brief. */
 export function makeThreadBriefSurface(ui: NexusUi) {
   return function ThreadBriefSurface(props: SurfaceRenderProps) {
-    const [override, setOverride] = useState<SurfaceRenderProps["params"] | null>(
-      null,
-    );
+    const [override, setOverride] = useState<
+      SurfaceRenderProps["params"] | null
+    >(null);
     const params = override ?? props.params;
     const target = typeof params.target === "string" ? params.target : "";
     useEffect(() => {

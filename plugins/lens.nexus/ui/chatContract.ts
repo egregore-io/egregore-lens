@@ -8,9 +8,11 @@
 import type {
   ChatPlaneContract,
   ChatPlaneMessage,
+  ChatQueueAddOnCapability,
   ChatPlaneStreamRow,
 } from "./plugin-api";
 import type {
+  ChatInput,
   ChatMediaAttachment,
   ModelSelection,
 } from "@/ports/chat/ChatPort";
@@ -26,6 +28,9 @@ import { hasNexusTag, NEXUS_SIGNAL_KIND } from "./signalTile";
 
 export type NexusConversationRow = {
   key: string;
+  /** Stable upstream message identity, separate from the render key's stream
+   * cursor prefix. Used to reconcile an optimistic WebStream input echo. */
+  messageId?: string | null;
   author: string;
   authorKind: string;
   sessionId: string | null;
@@ -227,7 +232,7 @@ export function toChatMessage(
               mode,
               target: laneOwner ?? null,
               surfaceRole,
-              messageId: row.key,
+              messageId: row.messageId ?? row.key,
               summary,
               replies: replyPayload,
             },
@@ -247,6 +252,11 @@ export function buildNexusChatContract(options: {
   activeModel: ModelSelection;
   onModelChange: (model: ModelSelection) => Promise<void> | void;
   onSubmit: (text: string) => Promise<void>;
+  /** Mid-turn injection (core Queue/Steer fork). Present only when the
+   * target harness supports it — absence hides the Steer control. */
+  onSteer?: (text: string) => Promise<void>;
+  redirectMode?: "native_steer" | "interrupt_and_send" | "none";
+  queue?: ChatQueueAddOnCapability;
   resolveMessage?: (id: string) => NexusResolvedMessage | null;
   surfaceRole?: NexusSurfaceRole;
 }) {
@@ -334,6 +344,16 @@ export function buildNexusChatContract(options: {
         const body = formatNexusAttachmentBody(text, input.attachments);
         if (body) await options.onSubmit(body);
       },
+      ...(options.onSteer
+        ? {
+            steer: async (input: ChatInput) => {
+              const text = input.text.trim();
+              const body = formatNexusAttachmentBody(text, input.attachments);
+              if (body) await options.onSteer!(body);
+            },
+          }
+        : {}),
+      ...(options.redirectMode ? { redirectMode: options.redirectMode } : {}),
     },
     addOns: {
       unavailableReason: "nexus conversations carry no session add-ons",
@@ -341,6 +361,7 @@ export function buildNexusChatContract(options: {
         available: true,
         kinds: ["image"],
       },
+      ...(options.queue ? { queue: options.queue } : {}),
       // Thread mode only: the posting-identity chip + model add-on live in
       // the composer, and only threads HAVE a composer. Synthetic DM threads
       // are a READ view (no composer — Owner 2026-07-05); session lanes are
@@ -361,6 +382,7 @@ export function buildNexusChatContract(options: {
               activeModel: options.activeModel,
               activeProfile: null,
               apiMode: "stream",
+              preferredProviders: ["codex", "claude-code"],
               refreshProfiles() {},
               setApiMode() {},
               setModel: options.onModelChange,

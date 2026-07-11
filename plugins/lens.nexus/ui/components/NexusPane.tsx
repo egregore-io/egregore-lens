@@ -8,7 +8,7 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { useNexusSnapshot } from "../hooks";
 import type { NexusUi } from "../runtime";
-import { harnessKind, visibleMembers } from "../model";
+import { harnessKind, isLivePresence, visibleMembers } from "../model";
 import { HarnessBadge, Presence } from "../shared";
 import { Identicon } from "../identicon";
 import { AgentBrief } from "../agentBrief";
@@ -46,8 +46,9 @@ export function makeNexusPane(ui: NexusUi) {
 
     const thread =
       lane?.mode === "thread"
-        ? snapshot.threads.find((candidate) => candidate.name === lane.target) ??
-          null
+        ? (snapshot.threads.find(
+            (candidate) => candidate.name === lane.target,
+          ) ?? null)
         : null;
     const roster = visibleMembers(snapshot.members);
     const members = thread
@@ -87,7 +88,7 @@ export function makeNexusPane(ui: NexusUi) {
                     ) : (
                       <HarnessBadge kind={member.agent} />
                     )}
-                    <Presence on={member.presence === "online"} />
+                    <Presence on={isLivePresence(member.presence)} />
                   </span>
                   <span className="nx-member-meta">
                     {thread ? "in this thread" : "on the bus"}
@@ -98,7 +99,10 @@ export function makeNexusPane(ui: NexusUi) {
             // TI-2: operator rows are NOT navigable; agent rows drill into
             // the brief IN PLACE (TI-3).
             return isOperator ? (
-              <div key={member.agentId ?? member.sessionId} className="nx-member">
+              <div
+                key={member.agentId ?? member.sessionId}
+                className="nx-member"
+              >
                 {row}
               </div>
             ) : (

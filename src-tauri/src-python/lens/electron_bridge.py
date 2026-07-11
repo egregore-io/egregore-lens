@@ -19,6 +19,7 @@ import logging
 import os
 import sys
 import traceback
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from pydantic import BaseModel
@@ -33,6 +34,25 @@ MAX_BRIDGE_LIST_ITEMS = int(os.getenv("LENS_BRIDGE_MAX_LIST_ITEMS", "2000"))
 MAX_BRIDGE_DEPTH = int(os.getenv("LENS_BRIDGE_MAX_DEPTH", "24"))
 
 
+def _positive_int_env(name: str, default: int) -> int:
+    try:
+        return max(1, int(os.getenv(name, str(default))))
+    except (TypeError, ValueError):
+        return default
+
+
+def _positive_float_env(name: str, default: float) -> float:
+    try:
+        return max(0.001, float(os.getenv(name, str(default))))
+    except (TypeError, ValueError):
+        return default
+
+
+MAX_INVOKE_CONCURRENCY = _positive_int_env("LENS_BRIDGE_MAX_INVOKE_CONCURRENCY", 4)
+MAX_INVOKE_QUEUE = _positive_int_env("LENS_BRIDGE_MAX_INVOKE_QUEUE", 64)
+INVOKE_TIMEOUT_SECONDS = _positive_float_env("LENS_BRIDGE_INVOKE_TIMEOUT_SECONDS", 30.0)
+
+
 class ElectronAppHandle:
     """Stands in for pytauri's AppHandle: commands call ``app_handle.emit`` and we
     forward the event to the Electron main process as a stdout line."""
@@ -41,7 +61,19 @@ class ElectronAppHandle:
         write_line({"type": "event", "event": event, "payload": payload})
 
 
-async def invoke(message: dict[str, Any], app_handle: ElectronAppHandle) -> None:
+def _error_response(message: dict[str, Any], error: str) -> dict[str, Any]:
+    command = str(message.get("command") or "")
+    return {
+        "type": "response",
+        "id": message.get("id"),
+        "ok": False,
+        "error": f"{command}: {error}" if command else error,
+    }
+
+
+async def _invoke_response(
+    message: dict[str, Any], app_handle: ElectronAppHandle
+) -> dict[str, Any]:
     from lens.runtime.command import dispatch
 
     request_id = message.get("id")
@@ -49,32 +81,205 @@ async def invoke(message: dict[str, Any], app_handle: ElectronAppHandle) -> None
     args = message.get("args") or {}
     try:
         result = await dispatch(command, args, app_handle)
-        write_line({"type": "response", "id": request_id, "ok": True, "result": serialize(result)})
+        return {
+            "type": "response",
+            "id": request_id,
+            "ok": True,
+            "result": serialize(result),
+        }
     except Exception as exc:
         logger.exception("Electron bridge command failed: %s", command)
-        write_line(
-            {
-                "type": "response",
-                "id": request_id,
-                "ok": False,
-                "error": f"{command}: {exc}" if command else str(exc),
-            }
+        return _error_response(message, str(exc))
+
+
+async def invoke(message: dict[str, Any], app_handle: ElectronAppHandle) -> None:
+    """Execute one invoke and emit exactly one terminal response.
+
+    Kept as the direct-call facade for tests and diagnostics; the stdio loop
+    routes through :class:`InvokeScheduler` so concurrency, queueing, and the
+    overall deadline are bounded.
+    """
+    write_line(await _invoke_response(message, app_handle))
+
+
+InvokeHandler = Callable[
+    [dict[str, Any], ElectronAppHandle], Awaitable[dict[str, Any]]
+]
+
+
+class InvokeScheduler:
+    """Bounded worker queue for Electron invokes.
+
+    The deadline starts when a line is accepted, not when a worker eventually
+    reaches it. This prevents a saturated queue from turning a 30-second
+    command deadline into minutes of invisible waiting.
+    """
+
+    def __init__(
+        self,
+        app_handle: ElectronAppHandle,
+        *,
+        max_concurrency: int = MAX_INVOKE_CONCURRENCY,
+        max_queue: int = MAX_INVOKE_QUEUE,
+        timeout_seconds: float = INVOKE_TIMEOUT_SECONDS,
+        handler: InvokeHandler = _invoke_response,
+    ) -> None:
+        self._app_handle = app_handle
+        self._max_concurrency = max(1, int(max_concurrency))
+        self._queue: asyncio.Queue[tuple[dict[str, Any], float]] = asyncio.Queue(
+            maxsize=max(1, int(max_queue))
         )
+        self._timeout_seconds = max(0.001, float(timeout_seconds))
+        self._handler = handler
+        self._workers: list[asyncio.Task[None]] = []
+        self._closed = False
+
+    def start(self) -> None:
+        if self._workers:
+            return
+        self._workers = [
+            asyncio.create_task(self._worker(), name=f"electron-invoke:{index}")
+            for index in range(self._max_concurrency)
+        ]
+
+    def submit(self, message: dict[str, Any]) -> bool:
+        if self._closed:
+            write_line(_error_response(message, "Electron bridge is shutting down"))
+            return False
+        if not self._workers:
+            self.start()
+        deadline = asyncio.get_running_loop().time() + self._timeout_seconds
+        try:
+            self._queue.put_nowait((message, deadline))
+        except asyncio.QueueFull:
+            logger.error(
+                "Electron bridge invoke queue full: command=%s active=%d queued=%d",
+                message.get("command"),
+                self._max_concurrency,
+                self._queue.qsize(),
+            )
+            write_line(
+                _error_response(
+                    message,
+                    "Electron bridge is busy (invoke queue capacity exceeded)",
+                )
+            )
+            return False
+        return True
+
+    async def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        while True:
+            try:
+                message, _deadline = self._queue.get_nowait()
+            except asyncio.QueueEmpty:
+                break
+            write_line(_error_response(message, "Electron bridge is shutting down"))
+            self._queue.task_done()
+        workers, self._workers = self._workers, []
+        for worker in workers:
+            worker.cancel()
+        if workers:
+            await asyncio.gather(*workers, return_exceptions=True)
+
+    async def _worker(self) -> None:
+        while True:
+            message, deadline = await self._queue.get()
+            task: asyncio.Task[dict[str, Any]] | None = None
+            terminal_sent = False
+            try:
+                remaining = deadline - asyncio.get_running_loop().time()
+                if remaining <= 0:
+                    write_line(self._timeout_response(message))
+                    terminal_sent = True
+                    continue
+                task = asyncio.create_task(self._handler(message, self._app_handle))
+                done, _pending = await asyncio.wait({task}, timeout=remaining)
+                if task in done:
+                    if task.cancelled():
+                        write_line(
+                            _error_response(
+                                message, "Electron bridge invoke was cancelled"
+                            )
+                        )
+                        terminal_sent = True
+                        continue
+                    write_line(task.result())
+                    terminal_sent = True
+                    continue
+                task.cancel()
+                write_line(self._timeout_response(message))
+                terminal_sent = True
+                # A handler may suppress CancelledError. Keep this worker slot
+                # occupied until that handler really exits so timed-out work
+                # cannot escape the configured concurrency bound. Shield only
+                # lets scheduler.close() cancel the worker promptly; close then
+                # re-cancels/detaches the handler because the process is ending.
+                try:
+                    await asyncio.shield(task)
+                except asyncio.CancelledError:
+                    current = asyncio.current_task()
+                    if current is not None and current.cancelling():
+                        raise
+                    # The handler honored cancellation; its cancelled result is
+                    # expected after the timeout response already went out.
+                except Exception:
+                    logger.debug(
+                        "Timed-out Electron invoke exited with an error: %s",
+                        message.get("command"),
+                        exc_info=True,
+                    )
+            except asyncio.CancelledError:
+                if task is not None and not task.done():
+                    task.cancel()
+                    task.add_done_callback(_consume_task_result)
+                if not terminal_sent:
+                    write_line(
+                        _error_response(message, "Electron bridge is shutting down")
+                    )
+                raise
+            except Exception as exc:
+                logger.exception(
+                    "Electron bridge invoke worker failed: %s", message.get("command")
+                )
+                write_line(_error_response(message, str(exc)))
+            finally:
+                self._queue.task_done()
+
+    def _timeout_response(self, message: dict[str, Any]) -> dict[str, Any]:
+        return _error_response(
+            message,
+            f"Electron bridge invoke timed out after {self._timeout_seconds:g}s",
+        )
+
+
+def _consume_task_result(task: asyncio.Task[Any]) -> None:
+    try:
+        task.result()
+    except (asyncio.CancelledError, Exception):
+        pass
 
 
 async def read_stdin(app_handle: ElectronAppHandle) -> None:
     loop = asyncio.get_running_loop()
-    while True:
-        line = await loop.run_in_executor(None, sys.stdin.readline)
-        if line == "":
-            return
-        try:
-            message = json.loads(line)
-        except Exception:
-            logger.exception("Bad bridge message: %r", line)
-            continue
-        if message.get("type") == "invoke":
-            asyncio.create_task(invoke(message, app_handle))
+    scheduler = InvokeScheduler(app_handle)
+    scheduler.start()
+    try:
+        while True:
+            line = await loop.run_in_executor(None, sys.stdin.readline)
+            if line == "":
+                return
+            try:
+                message = json.loads(line)
+            except Exception:
+                logger.exception("Bad bridge message: %r", line)
+                continue
+            if message.get("type") == "invoke":
+                scheduler.submit(message)
+    finally:
+        await scheduler.close()
 
 
 async def main() -> None:

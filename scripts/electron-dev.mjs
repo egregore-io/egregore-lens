@@ -4,8 +4,9 @@ import fs from "node:fs";
 import path from "node:path";
 import process from "node:process";
 
-const root = process.cwd();
+const root = fs.realpathSync(process.cwd());
 const requestedPort = Number(process.env.LENS_DEV_PORT || 1421);
+const explicitPort = Boolean(process.env.LENS_DEV_PORT);
 const lensPython = resolveLensPython();
 // Optional Chromium switches, opt-in via env so a normal launch is untouched:
 //   LENS_REMOTE_DEBUG_PORT=9222  attach Playwright/CDP to the live renderer
@@ -57,57 +58,83 @@ function resolveLensPython() {
 }
 
 function devUrlFor(port) {
-  return `http://localhost:${port}`;
+  return `http://127.0.0.1:${port}`;
 }
 
-// True ONLY when a real Vite dev server is actually serving on the port. Two
-// deliberate choices kill two old finicky failures:
-//   - probe over HTTP via `localhost` (Vite binds IPv6-only [::1] here, and a raw
-//     127.0.0.1 TCP connect would miss it; a half-booted Vite also accepts the
-//     socket before it serves, so a connect check would false-positive).
-//   - require Vite's injected `/@vite/client` marker, so a non-Vite squatter that
-//     happens to answer 200 is NOT mistaken for our dev server (which used to make
-//     Electron load a stranger's page → white screen).
-async function viteServing(port) {
+// A Vite is reusable only when its config-published real root matches THIS
+// worktree. Port-only reuse made main Electron load a different worktree on
+// 127.0.0.1 while another Vite owned [::1], producing stale HMR and duplicate
+// React modules. Pinning IPv4 plus an identity endpoint closes both splits.
+async function viteStatus(port) {
   try {
     const res = await fetch(devUrlFor(port), {
       method: "GET",
       signal: AbortSignal.timeout(1500),
     });
-    if (!res.ok) return false;
+    if (!res.ok) return "absent";
     const body = await res.text();
-    return body.includes("/@vite/client");
+    if (!body.includes("/@vite/client")) return "foreign";
+    const identity = await fetch(`${devUrlFor(port)}/__lens_dev_identity`, {
+      cache: "no-store",
+      signal: AbortSignal.timeout(1500),
+    });
+    if (!identity.ok) return "foreign";
+    const payload = await identity.json();
+    return payload?.root === root ? "ours" : "foreign";
   } catch {
-    return false;
+    return "absent";
   }
 }
 
-// Guarantee exactly one healthy Vite on `port` — never the old "scan for the next
-// free port" that spawned 1421 -> 1422 -> 1423 ... and orphaned each. Reuse a server
-// already serving; otherwise spawn ours and wait until it serves OR dies. If it dies
-// during boot (almost always: the port is held by something else, since Vite uses
-// strictPort), fail LOUD with a fixable message instead of a cryptic strictPort stack
-// or a silent half-start, and never blind-spawn onto a bound port (the suicide race).
-async function ensureVite(port) {
-  if (await viteServing(port)) {
-    log(`reusing the Vite already serving ${devUrlFor(port)}`);
-    return null;
+// Reuse only this worktree. An explicit port collision fails loud; the default
+// port may fall forward to the first empty port because the direct child is
+// reaped with Electron and cannot create the old orphaned-server chain.
+async function ensureVite(requested) {
+  let port = requested;
+  let status = await viteStatus(port);
+  if (status === "ours") {
+    log(`reusing this worktree's Vite at ${devUrlFor(port)}`);
+    return { port, vite: null };
+  }
+  if (status === "foreign") {
+    if (explicitPort) {
+      throw new Error(
+        `${devUrlFor(port)} is a Vite from another worktree. Stop it or choose ` +
+          `a different LENS_DEV_PORT; Electron will not load foreign source.`,
+      );
+    }
+    for (let candidate = requested + 1; candidate < requested + 100; candidate += 1) {
+      status = await viteStatus(candidate);
+      if (status === "ours") {
+        log(`reusing this worktree's Vite at ${devUrlFor(candidate)}`);
+        return { port: candidate, vite: null };
+      }
+      if (status === "absent") {
+        port = candidate;
+        break;
+      }
+    }
+    log(
+      `${devUrlFor(requested)} belongs to another worktree; using ${devUrlFor(port)}`,
+    );
   }
 
   log(`starting Vite on ${devUrlFor(port)}`);
-  const vite = spawn(viteBin, [], {
-    cwd: root,
-    // Spawn the Vite binary DIRECTLY, not via `npm run dev`. Through npm the child
-    // handle is the npm process, so vite.kill() on shutdown only signals npm and the
-    // real server orphans to init, holding the port forever. As a direct child,
-    // kill() actually stops Vite, so Electron's exit takes Vite down with it.
-    stdio: ["ignore", "inherit", "inherit"],
-    env: {
-      ...process.env,
-      LENS_VITE_USE_POLLING: process.env.LENS_VITE_USE_POLLING ?? "1",
-      LENS_DEV_PORT: String(port),
+  const vite = spawn(
+    viteBin,
+    ["--host", "127.0.0.1", "--port", String(port), "--strictPort"],
+    {
+      cwd: root,
+      // Spawn Vite DIRECTLY, not through npm, so shutdown reaps the actual
+      // server process instead of leaving a port-owning grandchild behind.
+      stdio: ["ignore", "inherit", "inherit"],
+      env: {
+        ...process.env,
+        LENS_VITE_USE_POLLING: process.env.LENS_VITE_USE_POLLING ?? "1",
+        LENS_DEV_PORT: String(port),
+      },
     },
-  });
+  );
 
   let exit = null;
   vite.on("exit", (code, signal) => {
@@ -120,9 +147,9 @@ async function ensureVite(port) {
     if (exit) {
       // Our Vite died before it served. If a healthy Vite is nonetheless on the port,
       // another launcher won the race — reuse it. Otherwise it's a real conflict.
-      if (await viteServing(port)) {
+      if ((await viteStatus(port)) === "ours") {
         log(`our Vite exited but a healthy server holds ${devUrlFor(port)} — reusing it`);
-        return null;
+        return { port, vite: null };
       }
       throw new Error(
         `Vite exited during startup (code ${exit.code}, signal ${exit.signal}). ` +
@@ -130,20 +157,19 @@ async function ensureVite(port) {
           `Free it, or relaunch with a different LENS_DEV_PORT.`,
       );
     }
-    if (await viteServing(port)) {
+    if ((await viteStatus(port)) === "ours") {
       log(`Vite ready on ${devUrlFor(port)}`);
-      return vite;
+      return { port, vite };
     }
     await new Promise((resolve) => setTimeout(resolve, 250));
   }
   throw new Error(`Timed out waiting for Vite to serve ${devUrlFor(port)} (60s).`);
 }
 
-const port = requestedPort;
-const url = devUrlFor(port);
-
 log(`python: ${lensPython ?? "(electron/main.cjs default)"}`);
-const vite = await ensureVite(port);
+const ensured = await ensureVite(requestedPort);
+const { port, vite } = ensured;
+const url = devUrlFor(port);
 
 // Once Electron is up, a Vite hiccup must NOT tear the whole app down — that aggressive
 // exit-then-process.exit() was a big source of "it just died on me". Log it loudly and

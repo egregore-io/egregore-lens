@@ -18,6 +18,7 @@ export type ActionOrigin = {
   type: "user" | "agent" | "plan" | "comment" | "autopilot";
   id: string;
 };
+export type ActionMetadataValue = string | number | boolean | null;
 export type ActionView = "list" | "kanban" | "calendar";
 export type CaptureMode = "idle" | "chooser" | "aided";
 export type ActionFilter =
@@ -70,7 +71,7 @@ export interface ActionItem {
   createdAt: number;
   updatedAt: number;
   completedAt: number | null;
-  metadata: Record<string, unknown>;
+  metadata: Record<string, ActionMetadataValue>;
 }
 
 export type DraftAction = Omit<ActionItem, "id" | "createdAt" | "updatedAt">;
@@ -271,9 +272,11 @@ export function normalizeOrigin(value: unknown): ActionOrigin {
   };
 }
 
-function normalizeFlatMetadata(value: unknown): Record<string, unknown> {
+function normalizeFlatMetadata(
+  value: unknown,
+): Record<string, ActionMetadataValue> {
   if (!value || typeof value !== "object" || Array.isArray(value)) return {};
-  const out: Record<string, unknown> = {};
+  const out: Record<string, ActionMetadataValue> = {};
   for (const [key, item] of Object.entries(value)) {
     if (
       item === null ||

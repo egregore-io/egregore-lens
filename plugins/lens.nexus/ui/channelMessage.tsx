@@ -13,6 +13,7 @@ import {
 } from "@/ui/features/chat/rows/ChatMessageItem";
 import type { SpecialChatRowRendererProps } from "@/ui/features/chat/rendering/chatRenderTypes";
 import { Identicon } from "./identicon";
+import { isLivePresence } from "./model";
 import { HarnessBadge, Presence } from "./shared";
 import type { ConversationMode } from "./runtime";
 
@@ -265,9 +266,13 @@ function AuthorHovercard({
           (isOperator ? "Operator — steering the fleet" : "No recent activity")}
       </div>
       <div className="nx-hc-meta">
-        <Presence on={author.presence === "online"} />
-        {author.presence === "online" ? "online" : "offline"} · last seen{" "}
-        {relativeTime(author.lastSeen)}
+        <Presence on={isLivePresence(author.presence)} />
+        {author.presence === "busy"
+          ? "busy"
+          : isLivePresence(author.presence)
+            ? "online"
+            : "offline"}{" "}
+        · last seen {relativeTime(author.lastSeen)}
         {author.sessionId ? (
           <>
             {" "}

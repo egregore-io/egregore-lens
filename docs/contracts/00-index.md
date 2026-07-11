@@ -70,7 +70,7 @@ Reference implementation of the pattern: the **header contract**
 | View slot locks | views protocol | `viewSlotPolicies` + header I4 |
 | ViewRef address space + restorableParams | `viewRef.ts` (typed, fail-closed) | type-level + `restorableParams.ts` tests |
 | Nav head invariant | record-at-navigation | `navHeadInvariant` (DEV assert, test-mode throw) |
-| ChatContract | `buildChatContract` | contract type + adapter tests |
+| ChatContract | `buildChatContract` | contract type + adapter tests; shared live-catalog model picker supports generic provider priority |
 | Titlebar chip | `docs/contracts/titlebar-chip.md` (I1–I7) | `buildTitlebarContract.ts` + tests; `TitleBar` consumes `TitlebarContract` only |
 | Footer/status-bar seating | `docs/contracts/footer-seating.md` (I1–I8) | `buildFooterStatusContract.ts` + tests; `ChatPanel` consumes `FooterStatusContract`, no arbitrary footer slots |
 | Session lifecycle (reserve/rewind/fork) | `docs/contracts/session-lifecycle.md` (I1–I9) | `session_admin.py` lifecycle records + `test_sessions.py`; FE in-flight guard preservation tests |
@@ -112,6 +112,7 @@ Reference implementation of the pattern: the **header contract**
 | C23 | Plugin folder space (dataSpaces) | [plugin-folder-space.md](./plugin-folder-space.md) | enzo | enzo | 🟠 IN BUILD | Manifest-declared named data folders; kernel provisions `<data>/plugins/<id>/spaces/<slug>` behind `BackendHost.space()` (gate: declared slug + storage capability). Replaces the nexus recorder's kernel-root reach-in; python backend API contract recorded as tracked debt. |
 | C24 | Plugin database (naming + lanes) | [plugin-database.md](./plugin-database.md) | enzo | unassigned | ⚪ DRAFT | DB names ride the id-as-namespace law: `lens.plugins.<plugin-id>.<slug>` (files in C23 spaces; mandatory on flat server namespaces); lanes: local file (single-writer + migrations), kernel DBs (never opened by plugins), upstream service DBs (command-API writes, the nexus/sqld pattern written down). |
 | C25 | Kernel internals doors (`kernel:*`) | [kernel-internals-doors.md](./kernel-internals-doors.md) | enzo | enzo | 🟠 IN BUILD | Lens internals reachable ONLY via declared `kernel:*` capabilities backed by typed `host.kernel` doors (KernelReads pattern); adds `kernel:pact:read`; forbidden list recorded (no `lens.*`/`egregore.*` imports in shipped plugin code). |
+| C26 | Durable harness queue | [durable-harness-queue.md](./durable-harness-queue.md) | Owner | lenskeeper | 🟦 DEFINED | Runtime/daemon-owned queue for every harness; stable receipt + ordered transitions + reconnect hydration; atomic redirect via native steer or interrupt-and-send; active redirect-capable lanes default immediate delivery with Queue alternate; no client-only Lens queue. |
 | L1 | Titlebar chip identity | [titlebar-chip.md](./titlebar-chip.md) | beatrice | beatrice | 🟩 DONE | 🟩 ENFORCED — `buildTitlebarContract` + prop-shape gate; pixel-identical (fa68367) |
 | L2 | Navigation door (main-view provenance) | [navigation-door.md](./navigation-door.md) | oscar | percy | 🟩 ENFORCED | 🟩 ENFORCED — branded `NavProvenance` in `/home/developer/Projects/egregore-lens/src/ui/workbench/contracts/conformanceGate.ts`; main-region `layout.openSurface` door + bypass/roundtrip tests |
 | L3 | Footer/status seating | [footer-seating.md](./footer-seating.md) | beatrice | beatrice | 🟩 DONE | 🟩 ENFORCED — buildFooterStatusContract + FooterStatusBar; ChatPanel raw slots removed (I1/I8); no port reads in footer render (I2); pixel-identical live gate |
@@ -126,7 +127,9 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 ## Update log
 
+- 2026-07-11 — plugin event capability set adds `events:session-stream`: bounded stable-id upsert/redraw mutations, turn activity, and correlated input ack/error state. Nexus is the provisional live stream; only finalized rows cross the completed-turn boundary into one canonical PACT seal. The event stream and React store remain disposable projections.
 - 2026-07-11 — C25 kernel-internals doors IN BUILD + C24 reframed as a provision REQUEST (Owner: three plugin lanes — database, storage, internals; no SDK, manifest+doors are the mechanism).
+- 2026-07-11 — C26 durable harness queue DEFINED (Owner directive): one runtime-owned queue contract across every harness; ordered WebSocket lifecycle, atomic native-steer/interrupt-and-send redirect adapter, reconnect hydration, and no Lens-only executable queue.
 - 2026-07-11 — C24 plugin database DRAFT (enzo, Owner directive): naming convention `lens.plugins.<id>.<slug>`, three lanes (local file / kernel / upstream service), open ratification questions on the door shape.
 - 2026-07-11 — C23 plugin folder space IN BUILD (enzo, Owner directive): `dataSpaces` manifest field (shared schema regenerated both sides), `BackendHost.space(slug)` door with declared-slug + storage gates; first consumer is the nexus PACT recorder's `sessions` space.
 - 2026-07-09 — C20/C21 DEFINED (enzo spec, Luca review): Browser source ownership is absolute (`url`/`live` only; path/artifact sources stay Files), and Browser guests now have the single main-owned `resolveGuest(binding)`/`dispose(identity)` door with host-canonical identity, host-issued partition, refcounted TTL lifetime, and no renderer-chosen partition.

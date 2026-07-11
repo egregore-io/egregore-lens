@@ -17,6 +17,29 @@ export interface ModelSearchIndex {
   rows: ModelSearchRow[];
 }
 
+export function prioritizeProviderGroups(
+  groups: readonly ProviderGroup[],
+  preferredProviders: readonly string[] = [],
+): ProviderGroup[] {
+  const priorities = new Map<string, number>();
+  preferredProviders.forEach((provider, index) => {
+    if (!priorities.has(provider)) priorities.set(provider, index);
+  });
+
+  return groups
+    .map((group, index) => ({
+      group,
+      index,
+      priority: priorities.get(group.provider) ?? preferredProviders.length,
+    }))
+    .sort((left, right) =>
+      left.priority === right.priority
+        ? left.index - right.index
+        : left.priority - right.priority,
+    )
+    .map(({ group }) => group);
+}
+
 export function buildModelSearchIndex(groups: ProviderGroup[]): ModelSearchIndex[] {
   return groups.map((group) => ({
     group,

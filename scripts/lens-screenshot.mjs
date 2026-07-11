@@ -3,7 +3,8 @@
 import { chromium } from "playwright";
 
 const out = process.argv[2] ?? "/tmp/lens-screenshot.png";
-const browser = await chromium.connectOverCDP("http://127.0.0.1:9222");
+const cdpPort = process.env.LENS_CDP_PORT ?? "9222";
+const browser = await chromium.connectOverCDP(`http://127.0.0.1:${cdpPort}`);
 const page = browser.contexts()[0]?.pages()[0];
 if (!page) {
   console.error("NO_PAGE");

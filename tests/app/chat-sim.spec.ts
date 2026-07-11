@@ -46,3 +46,23 @@ test("chat-sim renders polished markdown affordances", async ({ page }) => {
   await expect(link).toHaveText("link");
   await expect(link).toHaveCSS("text-decoration-line", "underline");
 });
+
+test("chat-sim renders the busy Queue/Steer affordance in the auxiliary bar", async ({
+  page,
+}) => {
+  await page.addInitScript(() => window.localStorage.clear());
+  await page.goto("/?chat-sim=followup");
+
+  const followUp = page.getByRole("group", { name: "Follow-up behavior" });
+  await expect(followUp).toBeVisible();
+  await expect(
+    followUp.getByRole("button", { name: "Use Queue for follow-ups" }),
+  ).toHaveAttribute("aria-pressed", "true");
+
+  const composer = page.locator("textarea").last();
+  await composer.fill("Redirect the active turn");
+  await followUp
+    .getByRole("button", { name: "Use Steer for follow-ups" })
+    .click();
+  await expect(page.getByRole("button", { name: "Steer message" })).toBeVisible();
+});

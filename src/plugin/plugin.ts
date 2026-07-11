@@ -11,7 +11,7 @@ export interface LensPlugin {
   /** Bind renderers + command bodies to manifest-declared ids. The gate
    *  cross-checks both directions: undeclared renderer -> error; declared
    *  surface left unbound -> error. */
-  activate(ctx: PluginContext): void;
+  activate(ctx: PluginContext): void | Promise<void>;
   /** Optional cleanup; contributions auto-unregister, so rarely needed. */
-  deactivate?(ctx: PluginContext): void;
+  deactivate?(): void | Promise<void>;
 }

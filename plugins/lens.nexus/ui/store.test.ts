@@ -23,6 +23,47 @@ function contextWith(
 const CONNECTED = { configured: true, connected: true, gatewayUrl: "http://g" };
 
 describe("NexusStore.refresh", () => {
+  it("singleflights concurrent refresh callers", async () => {
+    const { ctx } = contextWith({
+      status: CONNECTED,
+      threads: { threads: [] },
+      members: { members: [] },
+    });
+    const store = new NexusStore(ctx);
+
+    const first = store.refresh();
+    const second = store.refresh();
+
+    expect(second).toBe(first);
+    await Promise.all([first, second]);
+    expect(
+      (ctx.backend.invoke as ReturnType<typeof vi.fn>).mock.calls.filter(
+        ([verb]) => verb === "status",
+      ),
+    ).toHaveLength(1);
+  });
+
+  it("clears a rejected refresh so a later call can retry", async () => {
+    const { ctx } = contextWith({
+      status: CONNECTED,
+      threads: { threads: [] },
+      members: { members: [] },
+    });
+    const store = new NexusStore(ctx);
+    const unsubscribe = store.subscribe(() => {
+      throw new Error("render listener failed");
+    });
+
+    await expect(store.refresh()).rejects.toThrow("render listener failed");
+    unsubscribe();
+    await expect(store.refresh()).resolves.toBeUndefined();
+    expect(
+      (ctx.backend.invoke as ReturnType<typeof vi.fn>).mock.calls.filter(
+        ([verb]) => verb === "status",
+      ),
+    ).toHaveLength(1);
+  });
+
   it("loads status then reads in parallel", async () => {
     const { ctx } = contextWith({
       status: CONNECTED,
@@ -81,7 +122,9 @@ describe("NexusStore.refresh", () => {
     expect(snapshot.status?.connected).toBe(false);
     // no data reads attempted past status
     expect(
-      (ctx.backend.invoke as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]),
+      (ctx.backend.invoke as ReturnType<typeof vi.fn>).mock.calls.map(
+        (c) => c[0],
+      ),
     ).toEqual(["status"]);
   });
 
@@ -111,7 +154,7 @@ describe("NexusStore.refresh", () => {
     const seen: boolean[] = [];
     store.subscribe(() => seen.push(store.getSnapshot().loading));
     await store.refresh();
-    expect(seen[0]).toBe(true);            // loading commit
+    expect(seen[0]).toBe(true); // loading commit
     expect(seen[seen.length - 1]).toBe(false); // settle commit
   });
 });
@@ -159,6 +202,92 @@ describe("NexusStore.applyBusEvent", () => {
     );
   });
 
+  it("patches presence and top-level current work on a live status event", async () => {
+    const { store } = await loadedStore([memberRow("s_indigo", "online")]);
+    store.applyBusEvent({
+      kind: "agent_lifecycle",
+      lifecycle: "status",
+      sessionId: "s_indigo",
+      currentWork: "reviewing websocket delivery",
+      data: { presence: "busy" },
+    });
+
+    expect(store.getSnapshot().members[0]).toEqual(
+      expect.objectContaining({
+        presence: "busy",
+        currentWork: "reviewing websocket delivery",
+      }),
+    );
+  });
+
+  it("invalidates only the thread or DM named by a pushed message fact", async () => {
+    const { store } = await loadedStore([]);
+
+    store.applyBusEvent({ kind: "message", thread: "core-leads" });
+    store.applyBusEvent({ kind: "message", dm: "prism" });
+    store.applyBusEvent({ kind: "message", thread: "core-leads" });
+
+    expect(store.getSnapshot().conversationRevisions).toEqual({
+      "thread:core-leads": 2,
+      "dm:prism": 1,
+    });
+  });
+
+  it("singleflights ordered resync lifecycle refreshes", async () => {
+    const { store, ctx } = await loadedStore([memberRow("s_indigo", "online")]);
+    const invoke = ctx.backend.invoke as ReturnType<typeof vi.fn>;
+    invoke.mockClear();
+
+    store.applyBusEvent({ kind: "agent_lifecycle", lifecycle: "resync" });
+    store.applyBusEvent({ kind: "agent_lifecycle", lifecycle: "resync" });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(
+      invoke.mock.calls.filter(([verb]) => verb === "status"),
+    ).toHaveLength(1);
+  });
+
+  it("does not let a stale resync response overwrite newer live status", async () => {
+    const { store, ctx } = await loadedStore([memberRow("s_indigo", "online")]);
+    const invoke = ctx.backend.invoke as ReturnType<typeof vi.fn>;
+    let resolveMembers!: (value: {
+      members: ReturnType<typeof memberRow>[];
+    }) => void;
+    const pendingMembers = new Promise<{
+      members: ReturnType<typeof memberRow>[];
+    }>((resolve) => {
+      resolveMembers = resolve;
+    });
+    invoke.mockImplementation(async (verb: string) => {
+      if (verb === "status") return CONNECTED;
+      if (verb === "threads") return { threads: [] };
+      if (verb === "members") return pendingMembers;
+      throw new Error(`unexpected ${verb}`);
+    });
+
+    store.applyBusEvent({ kind: "agent_lifecycle", lifecycle: "resync" });
+    await Promise.resolve();
+    await Promise.resolve();
+    store.applyBusEvent({
+      kind: "agent_lifecycle",
+      lifecycle: "status",
+      sessionId: "s_indigo",
+      currentWork: "new live work",
+      data: { presence: "busy" },
+    });
+    resolveMembers({ members: [memberRow("s_indigo", "offline")] });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(store.getSnapshot().members[0]).toEqual(
+      expect.objectContaining({
+        presence: "busy",
+        currentWork: "new live work",
+      }),
+    );
+  });
+
   it("does not commit when nothing changed", async () => {
     const { store } = await loadedStore([memberRow("s_indigo", "online")]);
     const listener = vi.fn();
@@ -182,16 +311,48 @@ describe("NexusStore.applyBusEvent", () => {
     const { store, ctx } = await loadedStore([memberRow("s_indigo", "online")]);
     const invoke = ctx.backend.invoke as ReturnType<typeof vi.fn>;
     invoke.mockClear();
-    store.applyBusEvent({ kind: "agent_lifecycle", lifecycle: "spawned", sessionId: "s_new" });
+    store.applyBusEvent({
+      kind: "agent_lifecycle",
+      lifecycle: "spawned",
+      sessionId: "s_new",
+    });
     await Promise.resolve();
     expect(invoke).toHaveBeenCalledWith("status");
+  });
+
+  it("re-reads the roster on revive/death transitions (started/resume/stopped/offline)", async () => {
+    // The daemon's revival path emits `started`/`resume` and its death path
+    // `stopped`/`offline` — none carry a presence payload. Ignoring them froze the
+    // rail on stale "offline" rows after every daemon restart (2026-07-11) while the
+    // REST roster said online.
+    for (const lifecycle of ["started", "resume", "stopped", "offline"]) {
+      const { store, ctx } = await loadedStore([
+        memberRow("s_indigo", "offline"),
+      ]);
+      const invoke = ctx.backend.invoke as ReturnType<typeof vi.fn>;
+      invoke.mockClear();
+      store.applyBusEvent({
+        kind: "agent_lifecycle",
+        lifecycle,
+        sessionId: "s_indigo",
+      });
+      await Promise.resolve();
+      expect(
+        invoke,
+        `lifecycle=${lifecycle} must trigger a roster re-read`,
+      ).toHaveBeenCalledWith("status");
+    }
   });
 
   it("ignores malformed events", async () => {
     const { store } = await loadedStore([memberRow("s_indigo", "online")]);
     store.applyBusEvent({});
     store.applyBusEvent({ kind: "agent_lifecycle", lifecycle: "status" });
-    store.applyBusEvent({ kind: "agent_lifecycle", lifecycle: "status", sessionId: "s_indigo" });
+    store.applyBusEvent({
+      kind: "agent_lifecycle",
+      lifecycle: "status",
+      sessionId: "s_indigo",
+    });
     expect(
       store.getSnapshot().members.find((m) => m.sessionId === "s_indigo")
         ?.presence,

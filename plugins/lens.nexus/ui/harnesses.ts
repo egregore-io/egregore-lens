@@ -35,7 +35,14 @@ export const HARNESS_DESCRIPTORS: readonly HarnessDescriptor[] = [
   },
 ];
 
-export const COMPOSER_MODEL_DEFAULT = "gpt-5-codex";
+export const COMPOSER_MODEL_DEFAULT = "codex:gpt-5.5";
+const LEGACY_COMPOSER_MODEL_DEFAULTS = new Set(["gpt-5-codex"]);
+
+export function currentComposerModel(model: string): string {
+  return LEGACY_COMPOSER_MODEL_DEFAULTS.has(model)
+    ? COMPOSER_MODEL_DEFAULT
+    : model;
+}
 
 export function harnessDescriptor(
   kind: string | null | undefined,
@@ -56,4 +63,11 @@ export function modelCatalogForHarness(
   kind: string | null | undefined,
 ): readonly string[] {
   return harnessDescriptor(kind)?.models ?? ["default"];
+}
+
+/** Mid-turn steer support (mirror of lens_nexus/harnesses policy). Claude
+ * uses pty injection; Codex uses Nexus WebStream → native turn/steer. */
+export function supportsSteer(kind: string | null | undefined): boolean {
+  const resolved = harnessKind(kind);
+  return resolved === "claude" || resolved === "codex";
 }

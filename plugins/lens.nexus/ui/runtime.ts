@@ -4,8 +4,20 @@
 import type { ChatPaneBinding, PluginContext } from "./plugin-api";
 import { NexusStore } from "./store";
 import { nexusPaneContextFromParams } from "./nexusPaneContext";
-import type { ModelSelection } from "@/ports/chat/ChatPort";
-import { COMPOSER_MODEL_DEFAULT, defaultModelForHarness } from "./harnesses";
+import type { ModelSelection, PendingMessage } from "@/ports/chat/ChatPort";
+import {
+  COMPOSER_MODEL_DEFAULT,
+  currentComposerModel,
+  defaultModelForHarness,
+} from "./harnesses";
+import {
+  NexusSessionStreamStore,
+  type NexusQueueCommand,
+  type NexusQueueState,
+  type NexusRedirectMode,
+  type NexusSessionStreamMutation,
+  type NexusStreamRow,
+} from "./sessionStreamStore";
 
 /** "dm" is the SYNTHETIC DM THREAD: the full two-way DM lane with one peer,
  * rendered like a channel (Owner, 2026-07-05). */
@@ -33,6 +45,7 @@ export type NexusObserveToolCall = {
 
 type HistoryRow = {
   key: string;
+  messageId?: string | null;
   author: string;
   authorKind: string;
   sessionId: string | null;
@@ -131,27 +144,74 @@ const ARCHIVED_THREADS_KEY = "archivedThreads";
 
 export class NexusUi {
   readonly store: NexusStore;
+  readonly sessionStream = new NexusSessionStreamStore();
   private identityListeners = new Set<() => void>();
   private archiveListeners = new Set<() => void>();
   private messageCache = new Map<string, NexusResolvedMessage>();
   private messageInFlight = new Set<string>();
   private messageFailed = new Set<string>();
+  private eventUnsubscribers: (() => void)[] = [];
+  private sessionBootstraps = new Map<string, Promise<void>>();
+  private pendingSessionMutations: NexusSessionStreamMutation[] = [];
+  private sessionMutationFlush: number | null = null;
 
   constructor(readonly ctx: PluginContext) {
     this.store = new NexusStore(ctx);
     // The generic bus lane: the backend bridges every subscribed reserved
     // sys.* developer event onto the "fleet" stream once the first members
     // read runs; the store routes by kind (agent_lifecycle = rail presence).
-    ctx.events.on("fleet", (event) =>
+    const unsubscribeFleet = ctx.events.on("fleet", (event) =>
       this.store.applyBusEvent(
         event as {
           kind?: string;
           lifecycle?: string;
           sessionId?: string;
+          currentWork?: string | null;
           data?: { presence?: string };
         },
       ),
     );
+    if (typeof unsubscribeFleet === "function") {
+      this.eventUnsubscribers.push(unsubscribeFleet);
+    }
+    const unsubscribeSessionStream = ctx.events.on<NexusSessionStreamMutation>(
+      "session-stream",
+      (mutation) => {
+        this.pendingSessionMutations.push(mutation);
+        if (this.sessionMutationFlush !== null) return;
+        this.sessionMutationFlush = window.setTimeout(
+          () => this.flushSessionMutations(),
+          16,
+        );
+      },
+    );
+    if (typeof unsubscribeSessionStream === "function") {
+      this.eventUnsubscribers.push(unsubscribeSessionStream);
+    }
+  }
+
+  dispose(): void {
+    if (this.sessionMutationFlush !== null) {
+      window.clearTimeout(this.sessionMutationFlush);
+      this.sessionMutationFlush = null;
+    }
+    this.pendingSessionMutations = [];
+    for (const unsubscribe of this.eventUnsubscribers.splice(0)) unsubscribe();
+    this.sessionBootstraps.clear();
+  }
+
+  private flushSessionMutations(): void {
+    this.sessionMutationFlush = null;
+    const mutations = this.pendingSessionMutations.splice(0);
+    this.sessionStream.applyBatch(mutations);
+    for (const mutation of mutations) {
+      if (mutation.op === "input_error" && mutation.error) {
+        this.ctx.fail(
+          `nexus.send(${mutation.session})`,
+          new Error(mutation.error),
+        );
+      }
+    }
   }
 
   /** React glue: surfaces re-render when the operator identity changes
@@ -268,7 +328,9 @@ export class NexusUi {
     await this.unarchiveThread(name);
   }
 
-  private async writeArchivedThreadNames(names: ReadonlySet<string>): Promise<void> {
+  private async writeArchivedThreadNames(
+    names: ReadonlySet<string>,
+  ): Promise<void> {
     await this.ctx.storage.set(ARCHIVED_THREADS_KEY, [...names].sort());
     this.notifyArchive();
   }
@@ -350,46 +412,82 @@ export class NexusUi {
     if (mode === "thread" || mode === "dm") {
       const entries =
         mode === "thread"
-          ? await this.store.threadHistory(target)
+          ? await this.store.threadHistory(target, 200)
           : (
               await this.ctx.backend.invoke<{
                 entries: HistoryEntry[];
               }>("dm_history", {
                 name: target,
                 ...(viewAs ? { me: viewAs } : {}),
+                limit: 200,
               })
             ).entries;
-      return entries.map((entry, index) => ({
-        key: `${entry.when}-${index}`,
-        author: entry.from,
-        authorKind: this.kindForAgent(entry.from),
-        sessionId: this.sessionForAgent(entry.from),
-        mine: entry.from === me,
-        when: entry.when,
-        summary: entry.summary ?? null,
-        body: entry.body,
-        presence: this.memberForAgent(entry.from)?.presence ?? null,
-        currentWork: this.memberForAgent(entry.from)?.currentWork ?? null,
-        model: this.modelForAuthor(entry.from).provider,
-        replies: normalizeReplies(entry),
-      }));
+      const seen = new Set<string>();
+      return entries.flatMap((entry) => {
+        const key = historyEntryKey(entry);
+        if (seen.has(key)) return [];
+        seen.add(key);
+        return [
+          {
+            key,
+            messageId: entry.messageId ?? null,
+            author: entry.from,
+            authorKind: this.kindForAgent(entry.from),
+            sessionId: this.sessionForAgent(entry.from),
+            mine: entry.from === me,
+            when: entry.when,
+            summary: entry.summary ?? null,
+            body: entry.body,
+            presence: this.memberForAgent(entry.from)?.presence ?? null,
+            currentWork: this.memberForAgent(entry.from)?.currentWork ?? null,
+            model: this.modelForAuthor(entry.from).provider,
+            replies: normalizeReplies(entry),
+          },
+        ];
+      });
     }
-    // Session mode: rows come from the observe buffer the backend maintains
-    // (the AG-UI observe stream is the session's source of truth).
-    const result = await this.ctx.backend.invoke<{
-      events: {
-        id?: string | null;
-        messageId?: string | null;
-        streamEventId?: string | number | null;
-        role: string;
-        from: string | null;
-        when: number;
-        text: string;
-        tool?: NexusObserveToolCall | null;
-      }[];
-    }>("observe_tail", { name: target });
-    return dedupeObserveEvents(result.events).map((event, index) => ({
+    await this.bootstrapSession(target);
+    return this.sessionConversationRows(target, me);
+  }
+
+  /** Prime one session from the backend's bounded observe buffer exactly once.
+   * Subsequent changes are pushed over the declared session-stream event. */
+  bootstrapSession(target: string): Promise<void> {
+    const existing = this.sessionBootstraps.get(target);
+    if (existing) return existing;
+    const startRevision = this.sessionStream.getSnapshot(target).revision;
+    const pending = this.ctx.backend
+      .invoke<{
+        events: NexusStreamRow[];
+        turnActive?: boolean;
+        queue?: unknown;
+      }>("observe_tail", { name: target })
+      .then((result) => {
+        this.sessionStream.seed(
+          target,
+          result.events,
+          Boolean(result.turnActive),
+          startRevision,
+        );
+        const queue = normalizeQueueSnapshot(target, result.queue);
+        if (queue) this.sessionStream.apply(queue);
+      })
+      .catch((error) => {
+        this.sessionBootstraps.delete(target);
+        throw error;
+      });
+    this.sessionBootstraps.set(target, pending);
+    return pending;
+  }
+
+  sessionConversationRows(
+    target: string,
+    me = this.identityName(),
+  ): readonly HistoryRow[] {
+    const events = [...this.sessionStream.getSnapshot(target).rows.values()];
+    return dedupeObserveEvents(events).map((event, index) => ({
       key: observeEventKey(event, index),
+      messageId: event.messageId ?? event.id ?? null,
       author: event.role === "operator" ? me : target,
       authorKind:
         event.role === "operator" ? "human" : this.kindForAgent(target),
@@ -412,6 +510,120 @@ export class NexusUi {
           : this.modelForAuthor(target).provider,
       tool: event.tool ?? null,
     }));
+  }
+
+  /** Agent mid-turn (RUN_STARTED..RUN_FINISHED) as of the last session
+   * live stream — drives the composer's Queue/Steer fork. */
+  turnActive(target: string): boolean {
+    return this.sessionStream.getSnapshot(target).turnActive;
+  }
+
+  queueProjection(target: string): {
+    messages: PendingMessage[];
+    redirectMode: NexusRedirectMode;
+    revision: number;
+    sequence: number;
+  } {
+    const state = this.sessionStream.getSnapshot(target);
+    const commands = state.queueCommands ?? new Map();
+    return {
+      messages: [...commands.values()]
+        .filter(
+          (command) =>
+            command.state !== "completed" && command.state !== "cancelled",
+        )
+        .map((command) => ({
+          id: command.commandId,
+          commandId: command.commandId,
+          ...(command.clientMessageId
+            ? { clientMessageId: command.clientMessageId }
+            : {}),
+          ...(command.sessionId ? { sessionId: command.sessionId } : {}),
+          content: command.text,
+          timestamp: command.createdAt,
+          state: command.state,
+          ...(command.revision !== undefined
+            ? { revision: command.revision }
+            : {}),
+          ...(command.sequence !== undefined
+            ? { sequence: command.sequence }
+            : {}),
+          ...(command.error ? { error: command.error } : {}),
+        })),
+      redirectMode: state.redirectMode ?? "none",
+      revision: state.queueRevision ?? 0,
+      sequence: state.queueSequence ?? 0,
+    };
+  }
+
+  markQueueSaving(target: string, text: string, clientMessageId: string): void {
+    this.sessionStream.apply({
+      session: target,
+      op: "queue_transition",
+      command: {
+        commandId: clientMessageId,
+        clientMessageId,
+        sessionId: this.sessionForAgent(target),
+        text,
+        state: "saving",
+        createdAt: Date.now(),
+      },
+    });
+  }
+
+  markQueueFailed(
+    target: string,
+    text: string,
+    clientMessageId: string,
+    error: unknown,
+  ): void {
+    this.sessionStream.apply({
+      session: target,
+      op: "queue_transition",
+      command: {
+        commandId: clientMessageId,
+        clientMessageId,
+        sessionId: this.sessionForAgent(target),
+        text,
+        state: "failed",
+        createdAt: Date.now(),
+        error: error instanceof Error ? error.message : String(error),
+      },
+    });
+  }
+
+  async mutateQueue(
+    target: string,
+    action: "cancel" | "edit" | "reorder" | "redirect_now",
+    options: {
+      commandId?: string;
+      text?: string;
+      commandIds?: string[];
+      expectedRevision?: number;
+      expectedRevisions?: { commandId: string; revision: number }[];
+    },
+  ): Promise<void> {
+    const member = this.memberForAgent(target);
+    await this.ctx.backend.invoke("queue_mutate", {
+      name: target,
+      ...(member?.agentId ? { agentId: member.agentId } : {}),
+      action,
+      ...options,
+      clientMutationId: makeClientCommandId(target),
+    });
+  }
+
+  /** Immediate redirect through the daemon-advertised adapter. */
+  async steerSession(
+    target: string,
+    text: string,
+    clientMessageId = this.createSessionMessageId(target),
+  ): Promise<void> {
+    await this.ctx.backend.invoke("steer", {
+      name: target,
+      message: text,
+      clientMessageId,
+    });
   }
 
   /** Open a conversation as a SIDE CHAT in the right rail (Owner's "side
@@ -475,7 +687,11 @@ export class NexusUi {
    * are for DMs (Owner 2026-07-05). */
   openAgentBrief(target: string | undefined): void {
     if (!target) return;
-    this.ctx.nav.openSurface("nexus-agent-brief", { target }, { title: target });
+    this.ctx.nav.openSurface(
+      "nexus-agent-brief",
+      { target },
+      { title: target },
+    );
     // Retarget an already-open brief (kernel dedupes by surface identity).
     window.dispatchEvent(
       new CustomEvent("lens:nexus-agent-brief-params", { detail: { target } }),
@@ -625,10 +841,7 @@ export class NexusUi {
     }
   }
 
-  async setThreadDescription(
-    name: string,
-    description: string,
-  ): Promise<void> {
+  async setThreadDescription(name: string, description: string): Promise<void> {
     try {
       await this.ctx.backend.invoke("set_thread_description", {
         name,
@@ -672,6 +885,7 @@ export class NexusUi {
     mode: ConversationMode,
     target: string,
     body: string,
+    options: { clientMessageId?: string } = {},
   ): Promise<void> {
     if (mode === "thread") {
       await this.ctx.backend.invoke("post", { thread: target, message: body });
@@ -694,14 +908,33 @@ export class NexusUi {
         name: target,
         ...(member?.agentId ? { agentId: member.agentId } : {}),
         message: body,
-        clientMessageId: makeClientMessageId(target),
+        clientMessageId:
+          options.clientMessageId ?? this.createSessionMessageId(target),
       });
     }
   }
 
+  /** Allocate the identity shared by the optimistic row, gateway input
+   * envelope, and canonical WebStream user echo. */
+  createSessionMessageId(target: string): string {
+    return makeClientMessageId(target);
+  }
+
+  sessionTextUsesPrompt(target: string, body: string): boolean {
+    return (
+      routeComposerText(this.commandCatalogs.get(target), body).kind !==
+      "command"
+    );
+  }
+
   modelForConversation(mode: ConversationMode, target: string): ModelSelection {
     const stored = this.modelSelections()[conversationModelKey(mode, target)];
-    if (stored) return stored;
+    if (stored) {
+      return {
+        ...stored,
+        provider: currentComposerModel(stored.provider),
+      };
+    }
     if (mode === "session" || mode === "dm") return this.modelForAuthor(target);
     return { provider: COMPOSER_MODEL_DEFAULT, reasoningEffort: "auto" };
   }
@@ -746,12 +979,6 @@ export class NexusUi {
     return member.agent ?? "other";
   }
 
-  /** nexus project ↔ Lens project mapping: lands with the projects-store
-   * read on the platform ctx; until then everything is "global"/untagged. */
-  projectForThread(_name: string): string | null {
-    return null;
-  }
-
   projectForAgent(_name: string): string | null {
     return null;
   }
@@ -766,7 +993,10 @@ export class NexusUi {
   }
 }
 
-export function conversationTitle(mode: ConversationMode, target: string): string {
+export function conversationTitle(
+  mode: ConversationMode,
+  target: string,
+): string {
   if (mode === "thread") return `# ${target}`;
   if (mode === "dm") return `\u2709 ${target}`;
   return target;
@@ -785,6 +1015,7 @@ function nexusBindingLabel(mode: ConversationMode, target: string): string {
 }
 
 type HistoryEntry = {
+  messageId?: string | null;
   from: string;
   when: number;
   summary?: string | null;
@@ -799,6 +1030,31 @@ type HistoryEntry = {
   last_reply_at?: unknown;
   lastAt?: unknown;
 };
+
+function historyEntryKey(entry: HistoryEntry): string {
+  if (entry.messageId) return `message:${entry.messageId}`;
+  const identity = JSON.stringify([
+    entry.from,
+    entry.when,
+    entry.summary ?? null,
+    entry.body,
+  ]);
+  return [
+    "history",
+    identity.length.toString(36),
+    hashString(identity, 2166136261),
+    hashString(identity, 0x9e3779b9),
+  ].join(":");
+}
+
+function hashString(value: string, seed: number): string {
+  let hash = seed;
+  for (let index = 0; index < value.length; index += 1) {
+    hash ^= value.charCodeAt(index);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0).toString(36);
+}
 
 function conversationModelKey(mode: ConversationMode, target: string): string {
   return `${mode}:${target}`;
@@ -862,6 +1118,75 @@ function makeClientMessageId(target: string): string {
   return `lens:nexus:${target}:${Date.now().toString(36)}:${Math.random()
     .toString(36)
     .slice(2, 10)}`;
+}
+
+function normalizeQueueSnapshot(
+  target: string,
+  value: unknown,
+): NexusSessionStreamMutation | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const wire = value as Record<string, unknown>;
+  const rawCommands = Array.isArray(wire.commands) ? wire.commands : [];
+  const commands: NexusQueueCommand[] = [];
+  for (const raw of rawCommands.slice(0, 128)) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
+    const command = raw as Record<string, unknown>;
+    if (typeof command.commandId !== "string") continue;
+    if (!isQueueState(command.state)) continue;
+    commands.push({
+      commandId: command.commandId,
+      ...(typeof command.clientMessageId === "string"
+        ? { clientMessageId: command.clientMessageId }
+        : {}),
+      ...(typeof command.sessionId === "string"
+        ? { sessionId: command.sessionId }
+        : {}),
+      text: typeof command.text === "string" ? command.text : "",
+      state: command.state,
+      ...(typeof command.mode === "string" ? { mode: command.mode } : {}),
+      createdAt: finiteNumber(command.createdAt),
+      revision: finiteNumber(command.revision),
+      sequence: finiteNumber(command.seq ?? command.sequence),
+      ...(typeof command.error === "string" ? { error: command.error } : {}),
+    });
+  }
+  const capability = isRedirectMode(wire.steerCapability)
+    ? wire.steerCapability
+    : "none";
+  return {
+    session: target,
+    op: "queue_snapshot",
+    commands,
+    queueRevision: finiteNumber(wire.revision),
+    queueSequence: finiteNumber(wire.seq),
+    redirectMode: capability,
+    turnActive: wire.turnActive === true,
+  };
+}
+
+function finiteNumber(value: unknown): number {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0
+    ? value
+    : 0;
+}
+
+function isQueueState(value: unknown): value is NexusQueueState {
+  return (
+    value === "queued" ||
+    value === "claimed" ||
+    value === "started" ||
+    value === "completed" ||
+    value === "failed" ||
+    value === "cancelled"
+  );
+}
+
+function isRedirectMode(value: unknown): value is NexusRedirectMode {
+  return (
+    value === "native_steer" ||
+    value === "interrupt_and_send" ||
+    value === "none"
+  );
 }
 
 function makeClientCommandId(target: string): string {

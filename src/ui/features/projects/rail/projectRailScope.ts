@@ -20,6 +20,27 @@ export function projectDashboardProjectId(
     : null;
 }
 
+export function projectsDashboardHomeActive(
+  surface: SurfaceInstance | null,
+): boolean {
+  return Boolean(
+    surface?.kind === "extension" &&
+      surface.extensionId === "lens.projects" &&
+      surface.extensionSurfaceId === "projects-dashboard" &&
+      !projectDashboardProjectId(surface),
+  );
+}
+
+export function recentProjectSessionsForRail(
+  sessions: readonly SessionMeta[],
+): { limit: number; total: number; visible: SessionMeta[] } {
+  const limit = 5;
+  const all = sessions
+    .filter((session) => Boolean(session.project_id) && !session.archived_at)
+    .sort((left, right) => right.updated_at - left.updated_at);
+  return { limit, total: all.length, visible: all.slice(0, limit) };
+}
+
 /** The project "view" is sticky: it holds while the active main surface is
  * a project-scoped extension surface (dashboard, coding mode) OR a chat on
  * one of the project's sessions, so diving into a session keeps the rail

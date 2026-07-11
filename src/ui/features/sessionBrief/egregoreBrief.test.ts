@@ -71,10 +71,9 @@ describe("buildEgregoreBriefContract (real meta keys)", () => {
     const tools = contract.session.find(
       (section) => section.kind === "chips" && section.id === "tools",
     );
-    expect(tools && tools.kind === "chips" ? tools.items.map((i) => i.name) : []).toEqual([
-      "shell_execute",
-      "system_control",
-    ]);
+    expect(
+      tools && tools.kind === "chips" ? tools.items.map((i) => i.name) : [],
+    ).toEqual(["shell_execute", "system_control"]);
   });
 
   it("lists meta scaffolds even without live state records, attributing tools", () => {
@@ -244,6 +243,24 @@ describe("buildEgregoreBriefContract drilldown (artifact feed)", () => {
     expect(contract.drilldown.history.total).toBe(0);
   });
 
+  it("fails an older or malformed artifact payload closed instead of crashing the region", () => {
+    const contract = buildEgregoreBriefContract({
+      directory: null,
+      meta: null,
+      rawRequestCount: null,
+      sessionId: "s1",
+      artifacts: {
+        groups: undefined,
+        total: 0,
+        search: async () => [],
+        open: vi.fn(),
+      } as never,
+    });
+
+    expect(contract.drilldown.latest).toEqual([]);
+    expect(contract.drilldown.history.total).toBe(0);
+  });
+
   // Parent-spec ruling #5: artifacts land in the brief, NEVER as end-of-reply
   // cards in the transcript. The brief contract is the ONLY artifact surface;
   // this guards the mapping stays here (chat rows carry no artifact kind).
@@ -251,7 +268,9 @@ describe("buildEgregoreBriefContract drilldown (artifact feed)", () => {
     const { contract } = buildWithArtifacts();
     expect(contract.tasks.subagents).toEqual([]);
     expect(
-      contract.session.every((section) => section.kind !== ("artifacts" as never)),
+      contract.session.every(
+        (section) => section.kind !== ("artifacts" as never),
+      ),
     ).toBe(true);
   });
 });

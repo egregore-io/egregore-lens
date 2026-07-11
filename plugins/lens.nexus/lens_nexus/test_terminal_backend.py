@@ -60,10 +60,14 @@ def test_terminal_attach_no_manifest_raises_loud(monkeypatch, tmp_path):
     monkeypatch.setenv("NEXUS_TERMINAL_MANIFEST_DIR", str(tmp_path))  # empty dir
     backend = NexusBackend(_Host())
 
-    async def fake_resolve(name):
-        return "s_harbor"
+    async def fake_member(name):
+        from lens_nexus.schemas import NexusMember
+        return NexusMember(
+            name="harbor", sessionId="s_harbor", agent="claude", role=None,
+            presence="online", currentWork=None,
+        )
 
-    monkeypatch.setattr(backend, "_session_id_for_agent", fake_resolve)
+    monkeypatch.setattr(backend, "_member_for_agent", fake_member)
 
     with pytest.raises(PluginCommandError, match="no live terminal"):
         _run(
@@ -135,3 +139,155 @@ def test_terminal_detach_unknown_is_noop():
         )
     )
     assert result.ok is True
+
+
+def test_terminal_attach_codex_hosts_nexus_attach_cli(monkeypatch):
+    """Per-harness policy (Owner 2026-07-11): codex has no daemon pty — its
+    terminal is a local pty hosting `nexus attach <name>`."""
+    from lens_nexus import backend as backend_module
+    backend = NexusBackend(_Host())
+    spawned = []
+
+    async def fake_member(name):
+        from lens_nexus.schemas import NexusMember
+        return NexusMember(
+            name="codey3", sessionId="s_codey3", agent="codex", role=None,
+            presence="online", currentWork=None,
+        )
+
+    class _FakeSub:
+        attach_id = "sub1"
+
+        @classmethod
+        async def spawn(cls, command, emit, attach_id):
+            spawned.append(command)
+            return cls()
+
+    monkeypatch.setattr(backend, "_member_for_agent", fake_member)
+    monkeypatch.setattr(backend_module, "SubprocessTerminalAttach", _FakeSub)
+
+    result = _run(
+        backend.terminal_attach(NexusTerminalAttachArgs(name="codey3"), _AppHandle())
+    )
+    assert spawned == [["nexus", "attach", "codey3"]]
+    assert result.attach_id in backend._terminals
+
+
+def test_redirect_for_every_harness_uses_the_daemon_adapter(monkeypatch):
+    """Lens never guesses harness transport or writes directly to its PTY."""
+    from lens_nexus.schemas import NexusMember, NexusSteerArgs
+
+    backend = NexusBackend(_Host())
+
+    class _FakeWebStream:
+        def __init__(self, delivery=None, error=None):
+            self.delivery = delivery
+            self.error = error
+            self.sent = []
+
+        def send_steer(self, text, *, client_message_id, agent_id=None):
+            self.sent.append((text, client_message_id, agent_id))
+
+        def steer_result(self, client_message_id):
+            if self.error:
+                return {
+                    "t": "steer.err",
+                    "clientMessageId": client_message_id,
+                    "status": 422,
+                    "error": self.error,
+                }
+            return {
+                "t": "steer.ack",
+                "clientMessageId": client_message_id,
+                "accepted": True,
+                "delivery": self.delivery,
+                "turnId": "turn-1",
+            }
+
+    harnesses = {
+        "codey3": ("codex", "native_steer"),
+        "peter": ("claude", "interrupt_and_send"),
+        "open": ("opencode", "interrupt_and_send"),
+        "hermes": ("hermes", None),
+    }
+    readers = {
+        name: _FakeWebStream(
+            delivery=delivery,
+            error="redirect is not supported" if delivery is None else None,
+        )
+        for name, (_harness, delivery) in harnesses.items()
+    }
+
+    async def fake_member(name):
+        harness, _delivery = harnesses[name]
+        return NexusMember(
+            name=name,
+            sessionId=f"s_{name}",
+            agentId=f"a_{name}",
+            agent=harness,
+            role=None,
+            presence="online",
+            currentWork=None,
+        )
+
+    async def fake_session_reader(name):
+        return readers[name]
+
+    monkeypatch.setattr(backend, "_member_for_agent", fake_member)
+    monkeypatch.setattr(backend, "_session_reader", fake_session_reader)
+
+    for name in ("codey3", "peter", "open"):
+        result = _run(
+            backend.steer(
+                NexusSteerArgs(name=name, message="change course"),
+                _AppHandle(),
+            )
+        )
+        assert result.delivery == harnesses[name][1]
+        assert readers[name].sent[0][0] == "change course"
+        assert readers[name].sent[0][2] == f"a_{name}"
+
+    with pytest.raises(PluginCommandError, match="redirect is not supported"):
+        _run(
+            backend.steer(
+                NexusSteerArgs(name="hermes", message="x"), _AppHandle()
+            )
+        )
+
+
+def test_codex_webstream_steer_error_stays_loud(monkeypatch):
+    from lens_nexus.schemas import NexusMember, NexusSteerArgs
+
+    backend = NexusBackend(_Host())
+
+    async def fake_member(name):
+        return NexusMember(
+            name="codey3", sessionId="s_c", agent="codex", role=None,
+            presence="online", currentWork=None,
+        )
+
+    class _RejectingWebStream:
+        client_message_id = None
+
+        def send_steer(self, text, *, client_message_id, agent_id=None):
+            self.client_message_id = client_message_id
+
+        def steer_result(self, client_message_id):
+            if client_message_id != self.client_message_id:
+                return None
+            return {
+                "t": "steer.err",
+                "clientMessageId": client_message_id,
+                "status": 409,
+                "error": "active turn changed",
+            }
+
+    reader = _RejectingWebStream()
+
+    async def fake_reader(name):
+        return reader
+
+    monkeypatch.setattr(backend, "_member_for_agent", fake_member)
+    monkeypatch.setattr(backend, "_session_reader", fake_reader)
+    with pytest.raises(PluginCommandError, match="active turn changed"):
+        _run(backend.steer(NexusSteerArgs(name="codey3", message="x"), _AppHandle()))

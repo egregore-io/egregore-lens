@@ -27,6 +27,7 @@ import type { ContextScopeBinding } from "@/ui/workbench/protocol/contextScopeBi
 import type { PaneContextBinding } from "@/ui/workbench/protocol/paneContextBinding";
 import type { SurfaceUpdateOptions } from "@/ui/workbench/protocol";
 import type { TerminalPlaneContract } from "./terminal-plane";
+import type { ProjectIntegrationBinding } from "@/ports";
 
 /** Surface params — the restorable identity keys declared in the manifest. */
 export type Params = Readonly<Record<string, unknown>>;
@@ -111,6 +112,9 @@ export interface PluginContext {
   };
   rail: { bind(id: string, render: RailRender): void };
   commands: { bind(id: string, run: CommandRun): void };
+  projectIntegrations: {
+    bind(id: string, contribution: ProjectIntegrationBinding): void;
+  };
 
   /** Canonical nav only — self-realization is not expressible. */
   nav: PluginNav;

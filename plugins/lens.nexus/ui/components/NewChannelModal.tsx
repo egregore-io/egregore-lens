@@ -7,7 +7,7 @@ import { useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import { ModalDialog } from "@/ui/design/patterns/frames";
 import type { NexusUi } from "../runtime";
-import { visibleMembers } from "../model";
+import { isLivePresence, visibleMembers } from "../model";
 import { HarnessMark, Presence } from "../shared";
 
 export function NewChannelModal({
@@ -146,8 +146,7 @@ export function NewChannelModal({
                 ? "Add members"
                 : removeMembersMode
                   ? "Remove members"
-                  : "Create channel"
-              }
+                  : "Create channel"}
           </button>
         </div>
       }
@@ -195,9 +194,26 @@ export function NewChannelModal({
                 if (searchOpen) setQuery("");
               }}
             >
-              <svg width="13" height="13" viewBox="0 0 13 13" fill="none" aria-hidden="true">
-                <circle cx="5.5" cy="5.5" r="3.6" stroke="currentColor" strokeWidth="1.3" />
-                <path d="M8.3 8.3L11 11" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
+              <svg
+                width="13"
+                height="13"
+                viewBox="0 0 13 13"
+                fill="none"
+                aria-hidden="true"
+              >
+                <circle
+                  cx="5.5"
+                  cy="5.5"
+                  r="3.6"
+                  stroke="currentColor"
+                  strokeWidth="1.3"
+                />
+                <path
+                  d="M8.3 8.3L11 11"
+                  stroke="currentColor"
+                  strokeWidth="1.3"
+                  strokeLinecap="round"
+                />
               </svg>
             </button>
           </div>
@@ -234,7 +250,7 @@ export function NewChannelModal({
                   <span className="nx-person-check" aria-hidden="true" />
                   <HarnessMark kind={member.agent} />
                   <span className="nx-person-name">{member.name}</span>
-                  <Presence on={member.presence === "online"} />
+                  <Presence on={isLivePresence(member.presence)} />
                 </button>
               );
             })}

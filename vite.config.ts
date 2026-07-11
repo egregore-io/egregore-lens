@@ -1,6 +1,6 @@
 import path from "node:path";
-import { readFileSync } from "node:fs";
-import { defineConfig } from "vite";
+import { readFileSync, realpathSync } from "node:fs";
+import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import { inspectorPlugin } from "./src/ui/dev/inspector-plugin";
 
@@ -9,16 +9,36 @@ const preserveLoggingBuild =
   process.env.LENS_PRESERVE_LOGGING === "1" ||
   process.env.LENS_BUILD_FLAVOR === "prealpha-dev";
 
+function lensDevIdentityPlugin(): Plugin {
+  const root = realpathSync(__dirname);
+  return {
+    name: "lens-dev-identity",
+    configureServer(server) {
+      server.middlewares.use((request, response, next) => {
+        if (request.url?.split("?", 1)[0] !== "/__lens_dev_identity") {
+          next();
+          return;
+        }
+        response.statusCode = 200;
+        response.setHeader("content-type", "application/json; charset=utf-8");
+        response.setHeader("cache-control", "no-store");
+        response.end(JSON.stringify({ root, pid: process.pid }));
+      });
+    },
+  };
+}
+
 // https://vitejs.dev/config/
 export default defineConfig(async () => ({
   define: {
     __LENS_VERSION__: JSON.stringify(
-      JSON.parse(readFileSync(new URL("./package.json", import.meta.url), "utf8"))
-        .version ?? "dev",
+      JSON.parse(
+        readFileSync(new URL("./package.json", import.meta.url), "utf8"),
+      ).version ?? "dev",
     ),
   },
   base: "./",
-  plugins: [react(), inspectorPlugin()],
+  plugins: [lensDevIdentityPlugin(), react(), inspectorPlugin()],
   build: {
     minify: preserveLoggingBuild ? false : "esbuild",
     sourcemap: preserveLoggingBuild,

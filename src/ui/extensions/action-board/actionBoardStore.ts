@@ -28,7 +28,7 @@ export function usePersistentActionItems() {
 
   useEffect(() => {
     let cancelled = false;
-    void loadPersistedItems().then((loaded) => {
+    void refreshActionBoardItems().then((loaded) => {
       if (!cancelled) replaceItems(loaded);
     });
     const refresh = () => replaceItems(readCachedItems());
@@ -125,7 +125,7 @@ function writeCachedItems(items: ActionItem[]) {
   actionBoardStorage.writeJson(ITEMS_CACHE_KEY, items);
 }
 
-async function loadPersistedItems(): Promise<ActionItem[]> {
+export async function refreshActionBoardItems(): Promise<ActionItem[]> {
   const legacy = readStoredItems();
   try {
     const result = await listActionItems();
@@ -151,7 +151,7 @@ async function loadPersistedItems(): Promise<ActionItem[]> {
 }
 
 export const __actionBoardStoreTest = {
-  loadPersistedItems,
+  loadPersistedItems: refreshActionBoardItems,
 };
 
 async function persistItemDelta(previous: ActionItem[], next: ActionItem[]) {

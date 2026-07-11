@@ -27,6 +27,7 @@ import { makeNexusContextPane } from "./components/NexusContextPane";
 import { makeRailSection } from "./components/RailSection";
 import { conversationTitle, NexusUi } from "./runtime";
 import { createNexusTerminalProvider } from "./terminalProvider";
+import { createProjectNexusIntegrationBinding } from "./ProjectNexusIntegration";
 
 let unregisterTerminalProvider: (() => void) | null = null;
 let unregisterBriefLane: (() => void) | null = null;
@@ -37,6 +38,7 @@ let unregisterChannelIntro: (() => void) | null = null;
 let unregisterSignalTile: (() => void) | null = null;
 let unlistenOpenLane: (() => void) | null = null;
 let unregisterConversationResolver: (() => void) | null = null;
+let activeUi: NexusUi | null = null;
 
 const plugin: LensPlugin = {
   activate(ctx) {
@@ -50,7 +52,9 @@ const plugin: LensPlugin = {
       NEXUS_CHANNEL_MESSAGE_KIND,
       ChannelMessageTurn,
     );
+    activeUi?.dispose();
     const ui = new NexusUi(ctx);
+    activeUi = ui;
     unregisterChannelMessageActions?.();
     unregisterChannelMessageActions = configureChannelMessageActions({
       openAuthor: (name) => ui.openConversation("session", name),
@@ -192,8 +196,14 @@ const plugin: LensPlugin = {
     ctx.surfaces.bind("nexus-context", makeNexusContextPane(ui));
     ctx.rail.bind("nexus-section", makeRailSection(ui));
     ctx.commands.bind("open-dashboard", () => ctx.nav.openSurface("nexus"));
+    ctx.projectIntegrations.bind(
+      "nexus",
+      createProjectNexusIntegrationBinding(ui),
+    );
   },
   deactivate() {
+    activeUi?.dispose();
+    activeUi = null;
     unregisterChannelMessage?.();
     unregisterChannelMessage = null;
     unregisterChannelMessageActions?.();

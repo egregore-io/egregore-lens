@@ -42,7 +42,7 @@ export default function App() {
   }
 
   // Backend-free chat simulator: replays a PACT fixture into LensChatHistory.
-  if (search?.get("chat-sim") === "1") {
+  if (search?.has("chat-sim")) {
     return <ChatSimHarness />;
   }
 

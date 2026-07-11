@@ -8,7 +8,8 @@ process.stdin.setEncoding("utf8");
 for await (const chunk of process.stdin) src += chunk;
 if (!src.trim()) src = "({})";
 
-const browser = await chromium.connectOverCDP("http://127.0.0.1:9222");
+const cdpPort = process.env.LENS_CDP_PORT ?? "9222";
+const browser = await chromium.connectOverCDP(`http://127.0.0.1:${cdpPort}`);
 const ctx = browser.contexts()[0];
 const page = ctx?.pages()[0]; // the EXISTING Lens renderer — same window
 if (!page) {

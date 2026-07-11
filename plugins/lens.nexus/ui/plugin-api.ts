@@ -10,9 +10,11 @@ import type { ContextScopeBinding } from "@/ui/workbench/protocol/contextScopeBi
 import type { PaneContextBinding } from "@/ui/workbench/protocol/paneContextBinding";
 import type { SurfaceUpdateOptions } from "@/ui/workbench/protocol";
 import type { ExtensionHeaderControlsProps } from "@/ports/extensions/ExtensionPort";
+import type { PersistedActionItem } from "@/runtime/types/projects";
 
 export type {
   ChatPlaneContract,
+  ChatQueueAddOnCapability,
   ChatPaneBinding,
   ChatPaneBindingResolver,
   ChatPlaneMessage,
@@ -30,6 +32,8 @@ export type Capability =
   | "events:nav"
   | "events:fleet"
   | "events:terminal"
+  | "events:pact"
+  | "events:session-stream"
   | "network:localhost"
   | "network:internet"
   | "sidecar"
@@ -59,14 +63,39 @@ export type SurfaceBindOptions = {
 };
 export type RailRender = ComponentType<Record<string, never>>;
 export type CommandRun = () => void | Promise<void>;
+export type ProjectIntegrationRenderProps = {
+  mode: "summary" | "expanded";
+  projectId: string;
+  runtimeLinks: readonly Readonly<{
+    id: string;
+    project_id: string;
+    kind: string;
+    target_id: string;
+    role: string;
+    created_at: number;
+    updated_at: number;
+    metadata: Record<string, unknown>;
+  }>[];
+  selectedId: string | null;
+  onSelect(id: string): void;
+};
+export type ProjectIntegrationBinding = {
+  Render: ComponentType<ProjectIntegrationRenderProps>;
+  actionItems?: {
+    getSnapshot(): readonly PersistedActionItem[];
+    subscribe(listener: () => void): () => void;
+    refresh(): Promise<readonly PersistedActionItem[]>;
+  };
+  open(input: { projectId: string; selectedId: string | null }): {
+    extensionId: string;
+    surfaceId: string;
+    params: Record<string, string>;
+  };
+  sessionProvenance?(sessionIds: readonly string[]): ReadonlySet<string>;
+};
 
 export type EventStream =
-  | "session"
-  | "turn"
-  | "nav"
-  | "fleet"
-  | "terminal"
-  | "pact";
+  "session" | "turn" | "nav" | "fleet" | "terminal" | "pact" | "session-stream";
 
 export interface PluginStorage {
   has(key: string): boolean;
@@ -85,6 +114,9 @@ export interface PluginContext {
   };
   rail: { bind(id: string, render: RailRender): void };
   commands: { bind(id: string, run: CommandRun): void };
+  projectIntegrations: {
+    bind(id: string, contribution: ProjectIntegrationBinding): void;
+  };
   nav: {
     openSurface(
       id: string,

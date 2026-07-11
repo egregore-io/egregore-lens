@@ -36,7 +36,8 @@
         "restorableParams": [
           "mode",
           "target",
-          "me"
+          "me",
+          "projectId"
         ]
       },
       {
@@ -117,6 +118,15 @@
         "id": "open-dashboard",
         "title": "Nexus: Open dashboard"
       }
+    ],
+    "projectIntegrations": [
+      {
+        "id": "nexus",
+        "contract": "lens.project-nexus",
+        "version": 1,
+        "title": "Project threads",
+        "goToLabel": "Go to thread"
+      }
     ]
   },
   "dataSpaces": [{ "slug": "sessions", "content": "pact-sessions" }],
@@ -129,7 +139,8 @@
     "kernel:terminal",
     "events:terminal",
     "events:fleet",
-    "events:pact"
+    "events:pact",
+    "events:session-stream"
   ],
   "backend": {
     "kind": "python",

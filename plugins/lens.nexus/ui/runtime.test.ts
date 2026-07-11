@@ -51,6 +51,83 @@ const CONNECTED = {
 };
 
 describe("NexusUi session runtime contract", () => {
+  it("preserves same-content history rows with distinct canonical message ids", async () => {
+    const { ctx } = fakeCtx({
+      thread_history: {
+        entries: [
+          {
+            messageId: "m_1",
+            from: "harbor",
+            when: 1,
+            summary: "same",
+            body: "Same body",
+          },
+          {
+            messageId: "m_2",
+            from: "harbor",
+            when: 1,
+            summary: "same",
+            body: "Same body",
+          },
+        ],
+      },
+    });
+    const ui = new NexusUi(ctx);
+
+    const rows = await ui.conversationRows("thread", "core-leads");
+
+    expect(rows.map((row) => row.key)).toEqual(["message:m_1", "message:m_2"]);
+  });
+
+  it("dedupes replay carrying the same canonical message id", async () => {
+    const entry = {
+      messageId: "m_replayed",
+      from: "harbor",
+      when: 1,
+      summary: "same",
+      body: "Same body",
+    };
+    const { ctx } = fakeCtx({
+      thread_history: { entries: [entry, { ...entry }] },
+    });
+    const ui = new NexusUi(ctx);
+
+    const rows = await ui.conversationRows("thread", "core-leads");
+
+    expect(rows.map((row) => row.key)).toEqual(["message:m_replayed"]);
+  });
+
+  it("keys gateway history by stable content and dedupes replay across reordering", async () => {
+    const responses: Record<string, unknown> = {
+      thread_history: {
+        entries: [
+          { from: "harbor", when: 1, summary: "one", body: "First" },
+          { from: "harbor", when: 1, summary: "one", body: "First" },
+          { from: "harbor", when: 1, summary: "two", body: "Second" },
+        ],
+      },
+    };
+    const { ctx } = fakeCtx(responses);
+    const ui = new NexusUi(ctx);
+
+    const first = await ui.conversationRows("thread", "core-leads");
+    responses.thread_history = {
+      entries: [
+        { from: "harbor", when: 1, summary: "two", body: "Second" },
+        { from: "harbor", when: 1, summary: "one", body: "First" },
+        { from: "harbor", when: 1, summary: "one", body: "First" },
+      ],
+    };
+    const replay = await ui.conversationRows("thread", "core-leads");
+
+    expect(first).toHaveLength(2);
+    expect(replay).toHaveLength(2);
+    expect(Object.fromEntries(first.map((row) => [row.body, row.key]))).toEqual(
+      Object.fromEntries(replay.map((row) => [row.body, row.key])),
+    );
+    expect(new Set(first.map((row) => row.key)).size).toBe(2);
+  });
+
   it("keys session observe rows by stable AG-UI stream ids", async () => {
     const { ctx } = fakeCtx({
       ...CONNECTED,
@@ -86,6 +163,10 @@ describe("NexusUi session runtime contract", () => {
     expect(rows.map((row) => row.key)).toEqual([
       "cursor-1:m_aaaaaaaaaaaaaaaa",
       "cursor-2:m_bbbbbbbbbbbbbbbb",
+    ]);
+    expect(rows.map((row) => row.messageId)).toEqual([
+      "m_aaaaaaaaaaaaaaaa",
+      "m_bbbbbbbbbbbbbbbb",
     ]);
   });
 
@@ -190,6 +271,26 @@ describe("NexusUi session runtime contract", () => {
       agentId: "a_harbor",
       message: "carry on",
       clientMessageId: expect.stringMatching(/^lens:nexus:hugo:/),
+    });
+  });
+
+  it("preserves a caller-provided optimistic message id on the prompt envelope", async () => {
+    const { ctx, invoke } = fakeCtx({
+      ...CONNECTED,
+      prompt: { ok: true },
+    });
+    const ui = new NexusUi(ctx);
+    await ui.store.refresh();
+
+    await ui.send("session", "harbor", "carry on", {
+      clientMessageId: "lens:nexus:harbor:pending-1",
+    });
+
+    expect(invoke).toHaveBeenCalledWith("prompt", {
+      name: "harbor",
+      agentId: "a_harbor",
+      message: "carry on",
+      clientMessageId: "lens:nexus:harbor:pending-1",
     });
   });
 

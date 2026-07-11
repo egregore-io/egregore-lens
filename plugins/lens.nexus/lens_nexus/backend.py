@@ -30,7 +30,12 @@ import httpx
 
 from lens.plugin import BackendHost, PluginCommandError
 from lens_nexus.observe import FLEET_STATUS_TOPIC, ObserveRegistry, TopicEventReader
-from lens_nexus.terminal import TerminalAttach, read_terminal_endpoint_manifest
+from lens_nexus import harnesses as harness_policies
+from lens_nexus.terminal import (
+    SubprocessTerminalAttach,
+    TerminalAttach,
+    read_terminal_endpoint_manifest,
+)
 from lens_nexus.schemas import (
     NexusCreateThreadArgs,
     NexusLoginArgs,
@@ -58,7 +63,12 @@ from lens_nexus.schemas import (
     NexusCommandCatalogResult,
     NexusCompactArgs,
     NexusPromptArgs,
+    NexusQueueMutationArgs,
+    NexusQueueMutationResult,
+    NexusQueueReceipt,
     NexusSessionArtifactsArgs,
+    NexusSteerArgs,
+    NexusSteerResult,
     NexusRegisterArgs,
     NexusDeleteThreadArgs,
     NexusRenameThreadArgs,
@@ -87,6 +97,7 @@ logger = logging.getLogger(__name__)
 _TIMEOUT_S = 5.0
 _LAUNCH_TIMEOUT_S = 15.0
 _COMMAND_POLL_INTERVAL_S = 0.05
+_STEER_TIMEOUT_S = 15.0
 _LOCAL_OPERATOR_SESSION_ID = "local-operator"
 _HARNESS_LAUNCH_KIND = "harness.launch"
 _METADATA_SET_KIND = "metadata.set"
@@ -136,6 +147,7 @@ _HEALTH_TTL_S = 10.0
 # negative can't blank out commands for a full TTL window.
 _HEALTH_FAIL_TTL_S = 2.0
 _health_cache: dict[str, tuple[float, bool]] = {}
+_health_inflight: dict[str, asyncio.Task[bool]] = {}
 
 
 def _pid_alive(pid: int) -> bool:
@@ -155,13 +167,25 @@ async def _probe_gateway_health(url: str) -> bool:
         ttl = _HEALTH_TTL_S if cached[1] else _HEALTH_FAIL_TTL_S
         if now - cached[0] < ttl:
             return cached[1]
+    task = _health_inflight.get(url)
+    if task is None or task.get_loop() is not asyncio.get_running_loop():
+        task = asyncio.create_task(_run_gateway_health_probe(url))
+        _health_inflight[url] = task
+    try:
+        return await asyncio.shield(task)
+    finally:
+        if _health_inflight.get(url) is task and task.done():
+            _health_inflight.pop(url, None)
+
+
+async def _run_gateway_health_probe(url: str) -> bool:
     try:
         async with httpx.AsyncClient(timeout=_HEALTH_TIMEOUT_S) as client:
             response = await client.get(url.rstrip("/") + _HEALTH_PATH)
         healthy = response.status_code < 500
     except httpx.HTTPError:
         healthy = False
-    _health_cache[url] = (now, healthy)
+    _health_cache[url] = (time.monotonic(), healthy)
     return healthy
 
 
@@ -540,6 +564,10 @@ FLEET_EVENT = "nexus:fleet"
 #: (never polling).
 PACT_EVENT = "nexus:pact"
 
+#: Bounded, target-scoped live conversation mutations. Durable PACT commit
+#: notifications remain on PACT_EVENT; live projection is a separate contract.
+SESSION_STREAM_EVENT = "nexus:session-stream"
+
 #: Reserved topics the plugin subscribes to. sys.fleet.status carries
 #: agent_lifecycle events (rail presence); append more sys.* topics here.
 _BUS_TOPICS = (FLEET_STATUS_TOPIC,)
@@ -573,14 +601,25 @@ class NexusBackend:
         # Process-wide reserved-topic subscriber (the generic bus lane);
         # started on the first members read (gateway known + rail exists).
         self._fleet: TopicEventReader | None = None
+        self._bus_topics: tuple[str, ...] = _BUS_TOPICS
 
-    def _ensure_fleet_reader(self, url: str, app_handle: "AppHandle") -> None:
+    def _ensure_fleet_reader(
+        self,
+        url: str,
+        app_handle: "AppHandle",
+        topics: tuple[str, ...] | None = None,
+    ) -> None:
         """Start (or restart after a gateway move) the bus-topic reader.
 
         Best-effort: the push lane is an enhancement over the REST snapshot,
         never a reason to fail the members read itself.
         """
-        if self._fleet is not None and self._fleet.base_url == url:
+        desired_topics = topics or self._bus_topics
+        if (
+            self._fleet is not None
+            and self._fleet.base_url == url
+            and self._fleet.topics == desired_topics
+        ):
             return
         if self._fleet is not None:
             self._fleet.stop()
@@ -595,7 +634,17 @@ class NexusBackend:
         def emit(event: dict[str, Any]) -> None:
             app_handle.emit(FLEET_EVENT, event)
 
-        self._fleet = TopicEventReader(url, headers, _BUS_TOPICS, emit)
+        self._fleet = TopicEventReader(url, headers, desired_topics, emit)
+
+    async def _ensure_conversation_topic(
+        self, topic: str, app_handle: "AppHandle"
+    ) -> None:
+        """Mount-time subscription for one thread/DM metadata lane."""
+        if topic not in self._bus_topics:
+            self._bus_topics = (*self._bus_topics, topic)
+        url, _source = await self._resolve_gateway()
+        _assert_loopback(url)
+        self._ensure_fleet_reader(url, app_handle, self._bus_topics)
 
     # -- config ---------------------------------------------------------------
     async def _resolve_gateway(self) -> tuple[str, str]:
@@ -760,6 +809,12 @@ class NexusBackend:
     async def thread_history(
         self, body: NexusHistoryArgs, app_handle: "AppHandle"
     ) -> NexusHistoryResult:
+        try:
+            await self._ensure_conversation_topic(
+                f"sys.message.thread.{body.name}", app_handle
+            )
+        except Exception:  # noqa: BLE001 — bounded read still serves history
+            logger.exception("thread push subscription failed for %s", body.name)
         params: dict[str, Any] = {}
         if body.limit is not None:
             params["limit"] = body.limit
@@ -777,6 +832,12 @@ class NexusBackend:
         """Full two-way DM lane with one peer — feeds the SYNTHETIC DM
         THREAD (a DM conversation renders like a channel).
         wire: nexus.dm_history → GET /api/v1/dms/:name/history"""
+        try:
+            await self._ensure_conversation_topic(
+                f"sys.dm.{body.me or _local_operator_display_name()}", app_handle
+            )
+        except Exception:  # noqa: BLE001 — bounded read still serves history
+            logger.exception("dm push subscription failed for %s", body.name)
         params: dict[str, Any] = {}
         if body.limit is not None:
             params["limit"] = body.limit
@@ -1209,13 +1270,13 @@ class NexusBackend:
         self, body: NexusSessionArtifactsArgs, app_handle: "AppHandle"
     ) -> dict:
         """Artifact groups from THIS plugin's recorded copy of an agent
-        session — C23 space for the files, the provided pact engine for the
-        reader (manifest `uses`); no kernel roots, no kernel imports.
+        session — C23 space for the files and the manifest-provided pactree
+        package, read in a one-task child so legacy trees cannot block or pin
+        memory in the Electron bridge; no kernel roots, no kernel imports.
         wire: nexus.session_artifacts"""
-        from lens_nexus.artifacts import session_artifact_groups
+        from lens_nexus.artifact_reader import session_artifact_groups_isolated
 
-        return session_artifact_groups(
-            self._host.pact,
+        return await session_artifact_groups_isolated(
             self._host.space("sessions"),
             body.name,
             query=body.query,
@@ -1233,6 +1294,14 @@ class NexusBackend:
             app_handle.emit(PACT_EVENT, {"session": session})
 
         self._pact_recorder.set_on_commit(notify)
+
+    def _bind_session_stream_emitter(self, app_handle: "AppHandle") -> None:
+        """Bind live ObserveReader mutations to the latest desktop handle."""
+
+        def notify(payload: dict[str, Any]) -> None:
+            app_handle.emit(SESSION_STREAM_EVENT, payload)
+
+        self._observers.set_on_mutation(notify)
 
     async def _session_reader(self, name: str):
         """The authed observe reader for a session — the shared socket every
@@ -1255,13 +1324,15 @@ class NexusBackend:
 
     async def prompt(
         self, body: NexusPromptArgs, app_handle: "AppHandle"
-    ) -> NexusOkResult:
-        """Inject a turn into an agent session over the AG-UI websocket."""
+    ) -> NexusQueueReceipt:
+        """Queue a durable turn and return only after its correlated receipt."""
+        self._bind_session_stream_emitter(app_handle)
+        client_message_id = body.client_message_id or f"input_{uuid.uuid4().hex}"
+        reader = await self._session_reader(body.name)
         try:
-            reader = await self._session_reader(body.name)
             reader.send_input(
                 body.message,
-                client_message_id=body.client_message_id,
+                client_message_id=client_message_id,
                 agent_id=body.agent_id,
             )
         except RuntimeError as err:
@@ -1269,7 +1340,138 @@ class NexusBackend:
                 f"Nexus observe websocket is not writable for {body.name}: {err}",
                 kind="upstream",
             ) from err
-        return NexusOkResult()
+        deadline = time.monotonic() + _STEER_TIMEOUT_S
+        while time.monotonic() < deadline:
+            result = reader.input_result(client_message_id)
+            if result is None:
+                await asyncio.sleep(_COMMAND_POLL_INTERVAL_S)
+                continue
+            if result.get("t") == "input.err":
+                status = result.get("status")
+                raise PluginCommandError(
+                    str(result.get("error") or "queue receipt was rejected"),
+                    kind=(
+                        "not_found"
+                        if status == 404
+                        else "user"
+                        if status in (400, 409, 422)
+                        else "upstream"
+                    ),
+                )
+            try:
+                return NexusQueueReceipt.model_validate(result)
+            except Exception as err:  # noqa: BLE001 — malformed upstream wire
+                raise PluginCommandError(
+                    f"Nexus returned an invalid durable queue receipt for {body.name}",
+                    kind="upstream",
+                ) from err
+        raise PluginCommandError(
+            f"Nexus did not confirm the durable queue receipt for {body.name}; "
+            "retrying the same client message id is safe.",
+            kind="upstream",
+        )
+
+    async def steer(
+        self, body: NexusSteerArgs, app_handle: "AppHandle"
+    ) -> NexusSteerResult:
+        """Redirect now through the daemon-advertised harness adapter."""
+        self._bind_session_stream_emitter(app_handle)
+        member = await self._member_for_agent(body.name)
+        reader = await self._session_reader(body.name)
+        client_message_id = (
+            body.client_message_id or f"redirect_{uuid.uuid4().hex}"
+        )
+        try:
+            reader.send_steer(
+                body.message,
+                client_message_id=client_message_id,
+                agent_id=member.agent_id,
+            )
+        except RuntimeError as err:
+            raise PluginCommandError(
+                f"Nexus WebStream is not writable for {body.name}: {err}",
+                kind="upstream",
+            ) from err
+        deadline = time.monotonic() + _STEER_TIMEOUT_S
+        while time.monotonic() < deadline:
+            result = reader.steer_result(client_message_id)
+            if result is None:
+                await asyncio.sleep(_COMMAND_POLL_INTERVAL_S)
+                continue
+            if result.get("t") == "steer.err":
+                status = result.get("status")
+                raise PluginCommandError(
+                    str(result.get("error") or "redirect was rejected"),
+                    kind=(
+                        "not_found"
+                        if status == 404
+                        else "unsupported"
+                        if status in (405, 409, 422)
+                        else "upstream"
+                    ),
+                )
+            try:
+                return NexusSteerResult.model_validate(result)
+            except Exception as err:  # noqa: BLE001 — malformed upstream wire
+                raise PluginCommandError(
+                    f"Nexus returned an invalid redirect acknowledgement for {body.name}",
+                    kind="upstream",
+                ) from err
+        raise PluginCommandError(
+            f"Nexus did not confirm the redirect for {body.name}; retrying "
+            "the same client message id is safe.",
+            kind="upstream",
+        )
+
+    async def queue_mutate(
+        self, body: NexusQueueMutationArgs, app_handle: "AppHandle"
+    ) -> NexusQueueMutationResult:
+        """Apply one compare-and-set queue mutation over the mounted lane socket."""
+        self._bind_session_stream_emitter(app_handle)
+        reader = await self._session_reader(body.name)
+        reader.send_queue_mutation(
+            body.action,
+            client_mutation_id=body.client_mutation_id,
+            agent_id=body.agent_id,
+            command_id=body.command_id,
+            expected_revision=body.expected_revision,
+            text=body.text,
+            command_ids=body.command_ids,
+            expected_revisions=[
+                revision.model_dump(by_alias=True)
+                for revision in body.expected_revisions
+            ],
+        )
+        deadline = time.monotonic() + _STEER_TIMEOUT_S
+        while time.monotonic() < deadline:
+            result = reader.queue_mutation_result(body.client_mutation_id)
+            if result is None:
+                await asyncio.sleep(_COMMAND_POLL_INTERVAL_S)
+                continue
+            if result.get("t") == "queue.mutation.err":
+                status = result.get("status")
+                raise PluginCommandError(
+                    str(result.get("error") or "queue mutation was rejected"),
+                    kind=(
+                        "not_found"
+                        if status == 404
+                        else "user"
+                        if status in (400, 409, 422)
+                        else "upstream"
+                    ),
+                )
+            try:
+                return NexusQueueMutationResult.model_validate(result)
+            except Exception as err:  # noqa: BLE001 — malformed upstream wire
+                raise PluginCommandError(
+                    "Nexus returned an invalid queue mutation acknowledgement",
+                    kind="upstream",
+                ) from err
+        raise PluginCommandError(
+            "Nexus did not confirm the queue mutation; reconnect hydration "
+            "will reconcile its durable state.",
+            kind="upstream",
+        )
 
     async def commands(
         self, body: NexusObserveArgs, app_handle: "AppHandle"
@@ -1278,6 +1480,7 @@ class NexusBackend:
         wire: nexus.commands (SPEC-ws-full-command-access v1 §2). A gateway
         that predates the command surface never answers — that times out here
         and the composer stays pure passthrough (§13.6)."""
+        self._bind_session_stream_emitter(app_handle)
         reader = await self._session_reader(body.name)
         cached = reader.catalog()
         if cached is not None:
@@ -1302,6 +1505,7 @@ class NexusBackend:
         """Invoke one catalog command and wait for its terminal frame.
         wire: nexus.command (SPEC-ws-full-command-access v1 §3/§13.5).
         command.err raises; command.done ok=false raises; ok=true returns."""
+        self._bind_session_stream_emitter(app_handle)
         reader = await self._session_reader(body.name)
         client_command_id = body.client_command_id or uuid.uuid4().hex
         try:
@@ -1395,6 +1599,7 @@ class NexusBackend:
         """Tail the AG-UI observe buffer for a session/thread; starts the
         stream reader on first call.  wire: nexus.observe_tail"""
         self._bind_recorder_emitter(app_handle)
+        self._bind_session_stream_emitter(app_handle)
         url, _source = await self._resolve_gateway()
         _assert_loopback(url)
         headers = {}
@@ -1408,6 +1613,8 @@ class NexusBackend:
         return NexusObserveTailResult(
             events=[NexusObserveEvent.model_validate(e) for e in reader.tail()],
             live=reader.live,
+            turnActive=reader.turn_active,
+            queue=reader.queue_snapshot(),
         )
 
     async def observe_stop(
@@ -1420,7 +1627,7 @@ class NexusBackend:
 
     # -- terminal (local daemon UDS bridge) -----------------------------------
 
-    async def _session_id_for_agent(self, name: str) -> str:
+    async def _member_for_agent(self, name: str) -> NexusMember:
         clean = name.strip()
         if not clean:
             raise PluginCommandError("terminal attach requires an agent name")
@@ -1431,10 +1638,13 @@ class NexusBackend:
         for row in rows or []:
             member = NexusMember.model_validate(row)
             if member.name == clean:
-                return member.session_id
+                return member
         raise PluginCommandError(
             f"{clean} is not a known agent (no session).", kind="not_found"
         )
+
+    async def _session_id_for_agent(self, name: str) -> str:
+        return (await self._member_for_agent(name)).session_id
 
     async def terminal_attach(
         self, body: NexusTerminalAttachArgs, app_handle: "AppHandle"
@@ -1444,18 +1654,28 @@ class NexusBackend:
         Strict: no manifest (no PTY-backed runtime) -> loud error, never a
         blank pane. Attaches Lens to the REAL PTY, never observe_tail.
         """
-        session_id = await self._session_id_for_agent(body.name)
-        endpoint = read_terminal_endpoint_manifest(session_id)
-        if endpoint is None:
-            raise PluginCommandError(
-                f"{body.name} has no live terminal (no PTY-backed runtime).",
-                kind="not_found",
-            )
+        member = await self._member_for_agent(body.name)
         attach_id = uuid.uuid4().hex
 
         def emit(payload: dict) -> None:
             app_handle.emit(TERMINAL_EVENT, payload)
 
+        # Per-harness policy (Owner 2026-07-11): some harnesses host their
+        # terminal as a local CLI instead of a daemon pty — codex has no pty
+        # (app-server transport), so its pane runs `nexus attach <name>` and
+        # nexus itself owns the per-transport capability.
+        command = harness_policies.terminal_attach_command(member.agent, body.name)
+        if command is not None:
+            attach = await SubprocessTerminalAttach.spawn(command, emit, attach_id)
+            self._terminals[attach_id] = attach
+            return NexusTerminalAttachResult(attach_id=attach_id)
+
+        endpoint = read_terminal_endpoint_manifest(member.session_id)
+        if endpoint is None:
+            raise PluginCommandError(
+                f"{body.name} has no live terminal (no PTY-backed runtime).",
+                kind="not_found",
+            )
         attach = await TerminalAttach.open(endpoint, emit, attach_id)
         self._terminals[attach_id] = attach
         return NexusTerminalAttachResult(attach_id=attach_id)
@@ -1512,6 +1732,8 @@ def register(host: BackendHost) -> None:
     host.command(backend.set_thread_description)
     host.command(backend.post)
     host.command(backend.prompt)
+    host.command(backend.steer)
+    host.command(backend.queue_mutate)
     host.command(backend.commands)
     host.command(backend.command)
     host.command(backend.compact)

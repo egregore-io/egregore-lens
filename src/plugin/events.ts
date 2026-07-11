@@ -16,7 +16,8 @@ export type EventStreamName =
   | "turn"
   | "fleet"
   | "terminal"
-  | "pact";
+  | "pact"
+  | "session-stream";
 
 /** A typed handle returned by `ctx.events.on`; call to stop listening. */
 export type Unsubscribe = () => void;

@@ -5,6 +5,7 @@ export * from "./chrome/AppChromePort";
 export * from "./chrome/LayoutStatePort";
 export * from "./explorer/ExplorerPort";
 export * from "./extensions/ExtensionPort";
+export * from "./extensions/ProjectIntegrationPort";
 export * from "./layout/LayoutPort";
 export * from "./profiles/ProfileManagerPort";
 export * from "./profiles/ProfilePort";

@@ -80,6 +80,19 @@ describe("Projects extension registration", () => {
     ).toBe("Actions");
   });
 
+  it("registers the official Action Board project integration", () => {
+    const actionBoard = bundledExtensions.find(
+      (item) => item.id === "lens.action-board",
+    );
+    expect(actionBoard?.projectIntegrations).toMatchObject([
+      {
+        id: "action-board",
+        contract: "lens.project-action-board",
+        version: 1,
+      },
+    ]);
+  });
+
   it("registers Coding Mode as a composed takeover that morphs the left rail", () => {
     const view = getWorkbenchView("coding");
     const composition = view ? viewCompositionForView(view) : null;

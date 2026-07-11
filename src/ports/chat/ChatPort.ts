@@ -1,4 +1,9 @@
-import type { ChatMessage, ChatStreamRow, ContextSnapshot, ToolCallChip } from "@/lib/types";
+import type {
+  ChatMessage,
+  ChatStreamRow,
+  ContextSnapshot,
+  ToolCallChip,
+} from "@/lib/types";
 import type { ScaffoldInvocation } from "@/ports/scaffolds/ScaffoldPort";
 
 export type SendMode = "call" | "stream";
@@ -6,13 +11,7 @@ export type ChatHydrationStatus = "idle" | "pact";
 export type ChatProjectionMode = "activity_surface" | "current_surface";
 type StoredCallMode = SendMode | "acall" | "astream" | "events";
 export type ReasoningEffort =
-  | "none"
-  | "minimal"
-  | "low"
-  | "medium"
-  | "high"
-  | "xhigh"
-  | "auto";
+  "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "auto";
 
 export type OverseerRuntimeStatus = {
   phase: "start" | "end" | "skip" | "error" | string;
@@ -31,13 +30,24 @@ export type PendingMessage = {
   content: string;
   attachments?: ChatMediaAttachment[];
   timestamp: number;
+  /** Durable queue identity. Legacy native-session drafts may omit these. */
+  commandId?: string;
+  clientMessageId?: string;
+  sessionId?: string;
+  state?:
+    | "saving"
+    | "queued"
+    | "claimed"
+    | "started"
+    | "completed"
+    | "failed"
+    | "cancelled";
+  revision?: number;
+  sequence?: number;
+  error?: string;
 };
 
-export type ChatSessionStatus =
-  | "booting"
-  | "ready"
-  | "running"
-  | "error";
+export type ChatSessionStatus = "booting" | "ready" | "running" | "error";
 
 export type ChatInput = {
   attachments?: ChatMediaAttachment[];
@@ -200,6 +210,8 @@ export type ChatPort = {
   ): Promise<void>;
   sendQueuedMessages(ids?: string[]): Promise<void>;
   sendMessage(input: ChatInput): Promise<void>;
+  /** Inject a follow-up into the running turn at the next safe yield. */
+  steerMessage?(input: ChatInput): Promise<void>;
   selectSession(sessionId: string): Promise<void>;
   refreshContext(): Promise<ContextSnapshot | null>;
   refreshProfiles(): Promise<void>;

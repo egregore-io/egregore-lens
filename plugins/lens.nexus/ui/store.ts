@@ -24,6 +24,7 @@ export type NexusSnapshot = {
   members: readonly NexusMember[];
   runtimes: readonly NexusRuntime[];
   avatars: ReadonlyMap<string, NexusAvatar>;
+  conversationRevisions: Readonly<Record<string, number>>;
   /** Load/refresh failures, keyed by read — surfaces render these LOUDLY. */
   errors: Readonly<Record<string, string>>;
   loading: boolean;
@@ -35,6 +36,7 @@ const EMPTY: NexusSnapshot = {
   members: [],
   runtimes: [],
   avatars: new Map(),
+  conversationRevisions: {},
   errors: {},
   loading: false,
 };
@@ -42,6 +44,16 @@ const EMPTY: NexusSnapshot = {
 export class NexusStore {
   private snapshot: NexusSnapshot = EMPTY;
   private listeners = new Set<() => void>();
+  private refreshInFlight: Promise<void> | null = null;
+  private fleetRevision = 0;
+  private memberLivePatches = new Map<
+    string,
+    {
+      revision: number;
+      presence?: string;
+      currentWork?: string | null;
+    }
+  >();
 
   constructor(private readonly ctx: PluginContext) {}
 
@@ -67,30 +79,104 @@ export class NexusStore {
     kind?: string;
     lifecycle?: string;
     sessionId?: string;
+    currentWork?: string | null;
+    thread?: string;
+    dm?: string;
     data?: { presence?: string };
   }): void {
+    if (event.kind === "message") {
+      const key = event.thread
+        ? `thread:${event.thread}`
+        : event.dm
+          ? `dm:${event.dm}`
+          : null;
+      if (!key) return;
+      this.commit({
+        conversationRevisions: {
+          ...this.snapshot.conversationRevisions,
+          [key]: (this.snapshot.conversationRevisions[key] ?? 0) + 1,
+        },
+      });
+      return;
+    }
     if (event.kind !== "agent_lifecycle") return;
-    if (event.lifecycle === "spawned" || event.lifecycle === "removed") {
+    // Presence-bearing transitions. `status` carries the new presence inline and is
+    // patched in place below; the daemon's lifecycle transitions (`started`/`resume`
+    // when a session revives, `stopped`/`offline` when it dies — e.g. the boot
+    // presume-dead pass after a daemon restart) carry NO presence payload, so the
+    // roster must be re-read. Ignoring them froze the rail on stale "offline" rows
+    // after every daemon bounce (2026-07-11) while REST truth said online.
+    if (
+      event.lifecycle === "spawned" ||
+      event.lifecycle === "removed" ||
+      event.lifecycle === "started" ||
+      event.lifecycle === "resume" ||
+      event.lifecycle === "stopped" ||
+      event.lifecycle === "offline" ||
+      event.lifecycle === "resync"
+    ) {
       void this.refresh();
       return;
     }
     if (event.lifecycle !== "status") return;
     const presence = event.data?.presence;
-    if (!event.sessionId || typeof presence !== "string") return;
+    const hasCurrentWork = Object.prototype.hasOwnProperty.call(
+      event,
+      "currentWork",
+    );
+    if (!event.sessionId || (typeof presence !== "string" && !hasCurrentWork)) {
+      return;
+    }
+    const revision = ++this.fleetRevision;
+    if (this.memberLivePatches.size >= 2048) this.memberLivePatches.clear();
+    const previousPatch = this.memberLivePatches.get(event.sessionId);
+    this.memberLivePatches.set(event.sessionId, {
+      ...previousPatch,
+      revision,
+      ...(typeof presence === "string" ? { presence } : {}),
+      ...(hasCurrentWork ? { currentWork: event.currentWork ?? null } : {}),
+    });
     let changed = false;
     const members = this.snapshot.members.map((member) => {
-      if (member.sessionId !== event.sessionId || member.presence === presence) {
+      if (member.sessionId !== event.sessionId) {
+        return member;
+      }
+      const nextPresence =
+        typeof presence === "string" ? presence : member.presence;
+      const nextCurrentWork = hasCurrentWork
+        ? (event.currentWork ?? null)
+        : member.currentWork;
+      if (
+        member.presence === nextPresence &&
+        member.currentWork === nextCurrentWork
+      ) {
         return member;
       }
       changed = true;
-      return { ...member, presence };
+      return {
+        ...member,
+        presence: nextPresence,
+        currentWork: nextCurrentWork,
+      };
     });
     if (changed) this.commit({ members });
   }
 
   /** One refresh cycle: status first (gateway down = first-class state that
    * short-circuits the rest), then the reads in parallel. */
-  async refresh(): Promise<void> {
+  refresh(): Promise<void> {
+    if (this.refreshInFlight) return this.refreshInFlight;
+    const pending = this.refreshOnce();
+    this.refreshInFlight = pending;
+    const clear = () => {
+      if (this.refreshInFlight === pending) this.refreshInFlight = null;
+    };
+    void pending.then(clear, clear);
+    return pending;
+  }
+
+  private async refreshOnce(): Promise<void> {
+    const fleetRevisionAtStart = this.fleetRevision;
     this.commit({ loading: true });
     let status: NexusStatus;
     try {
@@ -118,12 +204,24 @@ export class NexusStore {
       this.read<{ threads: NexusThread[] }>("threads", errors),
       this.read<{ members: NexusMember[] }>("members", errors),
     ]);
+    const refreshedMembers = members?.members ?? this.snapshot.members;
+    const reconciledMembers = refreshedMembers.map((member) => {
+      const live = this.memberLivePatches.get(member.sessionId);
+      if (!live || live.revision <= fleetRevisionAtStart) return member;
+      return {
+        ...member,
+        ...(live.presence !== undefined ? { presence: live.presence } : {}),
+        ...(Object.prototype.hasOwnProperty.call(live, "currentWork")
+          ? { currentWork: live.currentWork ?? null }
+          : {}),
+      };
+    });
     this.commit({
       loading: false,
       status,
       threads: threads?.threads ?? this.snapshot.threads,
-      members: members?.members ?? this.snapshot.members,
-      avatars: buildAvatars(members?.members ?? this.snapshot.members),
+      members: reconciledMembers,
+      avatars: buildAvatars(reconciledMembers),
       errors,
     });
   }
@@ -133,6 +231,7 @@ export class NexusStore {
     limit?: number,
   ): Promise<
     readonly {
+      messageId?: string | null;
       from: string;
       when: number;
       summary: string | null;
@@ -150,6 +249,7 @@ export class NexusStore {
   > {
     const result = await this.ctx.backend.invoke<{
       entries: {
+        messageId?: string | null;
         from: string;
         when: number;
         summary: string | null;
@@ -182,7 +282,9 @@ export class NexusStore {
   }
 }
 
-function buildAvatars(members: readonly NexusMember[]): ReadonlyMap<string, NexusAvatar> {
+function buildAvatars(
+  members: readonly NexusMember[],
+): ReadonlyMap<string, NexusAvatar> {
   const avatars = new Map<string, NexusAvatar>();
   for (const member of members) {
     const identity = memberIdentity(member);

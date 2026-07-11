@@ -46,7 +46,12 @@ import type {
   WorkbenchLayoutState,
 } from "../protocol/tiling";
 
-export type { RegionExit, WorkbenchViewId, RegionExitPorts, RegionClaimContext } from "./regionExit";
+export type {
+  RegionExit,
+  WorkbenchViewId,
+  RegionExitPorts,
+  RegionClaimContext,
+} from "./regionExit";
 import type { RegionExit } from "./regionExit";
 
 export type CapabilityUnavailable = {
@@ -55,8 +60,7 @@ export type CapabilityUnavailable = {
 };
 
 export type Capability<TCapability extends object = object> =
-  | CapabilityUnavailable
-  | ({ available: true } & TCapability);
+  CapabilityUnavailable | ({ available: true } & TCapability);
 
 export type CapabilityGroupId =
   | "layout"
@@ -249,9 +253,9 @@ export type CompositionCapabilities = WorkbenchCapabilityMap;
 export type SurfaceCapabilities = WorkbenchCapabilityMap;
 export type RailCapabilities = WorkbenchCapabilityMap;
 
-export function unavailableCapability<
-  TCapability extends object = object,
->(reason?: string): Capability<TCapability> {
+export function unavailableCapability<TCapability extends object = object>(
+  reason?: string,
+): Capability<TCapability> {
   return reason ? { available: false, reason } : { available: false };
 }
 
@@ -535,6 +539,13 @@ export type ChatComposerContract = {
   readonly: boolean;
   disabledReason?: string | null;
   submit(input: ChatInput): Promise<void> | void;
+  /** Mid-turn injection: redirect the backend WHILE a turn runs, without
+   * waiting for the boundary (submit while inFlight = queue). Optional and
+   * per-backend — absent means the backend can't steer and the UI must not
+   * offer it. (Owner 2026-07-11: hooks/steer are Lens-core generics.) */
+  steer?(input: ChatInput): Promise<void> | void;
+  /** Honest adapter semantics for the immediate active-turn action. */
+  redirectMode?: "native_steer" | "interrupt_and_send" | "none";
   sendQueued?(ids?: string[]): Promise<void> | void;
   stop?(): Promise<void> | void;
   focus?(): void;
@@ -565,6 +576,9 @@ export type ChatProfileAddOnCapability = {
   activeModel: ModelSelection | null;
   activeProfile: ChatActiveProfile | null;
   apiMode: SendMode;
+  /** Provider groups to seat first in the shared model picker. All groups and
+   * models still come from the provider port's live catalog. */
+  preferredProviders?: readonly string[];
   refreshProfiles(): Promise<void> | void;
   setApiMode(mode: SendMode): Promise<void> | void;
   setModel(model: ModelSelection): Promise<void> | void;
@@ -602,9 +616,32 @@ export type ChatHistoryAddOnCapability = {
 };
 
 export type ChatQueueAddOnCapability = {
+  /** Runtime means these rows are a projection of daemon/session-runner truth.
+   * Client is the legacy local Lens queue and must never be used by plugins. */
+  authority?: "runtime" | "client";
+  redirectMode?: "native_steer" | "interrupt_and_send" | "none";
+  revision?: number;
+  sequence?: number;
   pendingMessages: PendingMessage[];
-  removeQueuedMessage(id: string): void;
-  sendQueuedMessages(ids?: string[]): Promise<void> | void;
+  removeQueuedMessage?(id: string): Promise<void> | void;
+  sendQueuedMessages?(ids?: string[]): Promise<void> | void;
+  cancelQueuedMessage?(
+    id: string,
+    expectedRevision?: number,
+  ): Promise<void> | void;
+  editQueuedMessage?(
+    id: string,
+    content: string,
+    expectedRevision?: number,
+  ): Promise<void> | void;
+  reorderQueuedMessages?(
+    ids: string[],
+    expectedRevision?: number,
+  ): Promise<void> | void;
+  redirectQueuedMessage?(
+    id: string,
+    expectedRevision?: number,
+  ): Promise<void> | void;
 };
 
 export type ChatControlRequestsAddOnCapability = {
@@ -654,9 +691,7 @@ export type ChatAddOnsContract = {
   custom: ChatCustomAddOnContract[];
 };
 
-export type ChatCustomAddOnContract<
-  TCapability extends object = object,
-> = {
+export type ChatCustomAddOnContract<TCapability extends object = object> = {
   id: string;
   label: string;
   capability: Capability<TCapability>;
@@ -764,11 +799,7 @@ export type ContainerActions = {
 };
 
 export type CommandScope =
-  | "app"
-  | "window"
-  | "composition"
-  | "surface"
-  | "session";
+  "app" | "window" | "composition" | "surface" | "session";
 
 export type CommandContextContract = {
   host?: WorkbenchHostContract;

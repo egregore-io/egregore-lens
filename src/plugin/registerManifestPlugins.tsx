@@ -21,6 +21,7 @@ import { useEffect, useSyncExternalStore, type ComponentType } from "react";
 import {
   listRegisteredExtensions,
   registerBundledExtension,
+  setRegisteredExtensionDisabled,
   unregisterExtension,
 } from "@/stores/extensions/extensionHost";
 import { useNavigation } from "@/stores/workbench/navigation/NavigationProvider";
@@ -41,6 +42,12 @@ import type {
   ExtensionRailRenderProps,
   ExtensionSurfaceRenderProps,
 } from "@/ports/extensions/ExtensionPort";
+import type {
+  ProjectIntegrationBinding,
+  ProjectActionItemsSource,
+  ProjectIntegrationContribution,
+  ProjectIntegrationRenderProps,
+} from "@/ports";
 import type { PluginStorage } from "./storage";
 import {
   createPluginBackendInvoke,
@@ -73,6 +80,12 @@ import {
   unregisterPanePickerContributionsByOwner,
 } from "@/ui/workbench/protocol/panePickerContribution";
 import { registerSettingsContribution } from "@/ui/features/app-pages/settings/settingsContribution";
+import {
+  getPluginActivationSnapshot,
+  publishPluginActivation,
+  resetPluginActivationSnapshots,
+  subscribePluginActivation,
+} from "./activationState";
 
 // --- plugin code entries (wave-1: build-time glob; wave-2 seam mirrors
 // ManifestSource) ------------------------------------------------------------
@@ -140,11 +153,12 @@ type Binds = {
   >;
   rail: Map<string, RailRender>;
   commands: Map<string, CommandRun>;
+  projectIntegrations: Map<string, ProjectIntegrationBinding>;
 };
 
 type Activation =
   | { status: "idle" | "loading" }
-  | { status: "ready"; binds: Binds }
+  | { status: "ready"; binds: Binds; plugin: LensPlugin }
   | { status: "error"; error: string };
 
 const activations = new Map<string, Activation>();
@@ -156,6 +170,12 @@ const IDLE_ACTIVATION: Activation = { status: "idle" };
 
 function setActivation(pluginId: string, next: Activation): void {
   activations.set(pluginId, next);
+  publishPluginActivation(
+    pluginId,
+    next.status === "error"
+      ? { status: "error", message: next.error }
+      : { status: next.status },
+  );
   for (const listener of listeners) listener();
 }
 
@@ -445,6 +465,11 @@ function buildCtx(manifest: PluginManifest, binds: Binds): PluginContext {
   const declaredCommands = new Set(
     (manifest.contributes?.commands ?? []).map((command) => command.id),
   );
+  const declaredProjectIntegrations = new Set(
+    (manifest.contributes?.projectIntegrations ?? []).map(
+      (integration) => integration.id,
+    ),
+  );
   const bindErrors: string[] = [];
   const assertDeclared = (plane: string, declared: Set<string>, id: string) => {
     if (!declared.has(id)) {
@@ -480,6 +505,16 @@ function buildCtx(manifest: PluginManifest, binds: Binds): PluginContext {
       bind: (id, run) => {
         assertDeclared("commands", declaredCommands, id);
         binds.commands.set(id, run);
+      },
+    },
+    projectIntegrations: {
+      bind: (id, contribution) => {
+        assertDeclared(
+          "projectIntegrations",
+          declaredProjectIntegrations,
+          id,
+        );
+        binds.projectIntegrations.set(id, contribution);
       },
     },
     nav: {
@@ -581,6 +616,7 @@ async function ensureActivated(
     surfaces: new Map(),
     rail: new Map(),
     commands: new Map(),
+    projectIntegrations: new Map(),
   };
   try {
     const loader = entries[manifest.id];
@@ -592,7 +628,7 @@ async function ensureActivated(
     }
     const module = await loader();
     const ctx = buildCtx(manifest, binds);
-    module.default.activate(ctx);
+    await module.default.activate(ctx);
     const errors = (ctx as PluginContext & { __bindErrors: string[] })
       .__bindErrors;
     // Cross-check the other direction: declared surfaces/rail must be bound.
@@ -623,12 +659,34 @@ async function ensureActivated(
         );
       }
     }
+    for (const integration of manifest.contributes?.projectIntegrations ?? []) {
+      if (!binds.projectIntegrations.has(integration.id)) {
+        errors.push(
+          `[plugin-gate] ${manifest.id}: project integration "${integration.id}" is declared` +
+            ` in the manifest but activate() never bound it.` +
+            ` Call ctx.projectIntegrations.bind(${JSON.stringify(integration.id)}, contribution).`,
+        );
+      }
+    }
     if (errors.length > 0) throw new Error(errors.join("\n"));
-    setActivation(manifest.id, { status: "ready", binds });
+    setActivation(manifest.id, { status: "ready", binds, plugin: module.default });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     console.error(`[plugin-gate] ${manifest.id}: activation failed`, error);
     setActivation(manifest.id, { status: "error", error: message });
+  }
+}
+
+async function deactivateManifestPlugin(pluginId: string): Promise<void> {
+  const activation = getActivation(pluginId);
+  try {
+    if (activation.status === "ready") {
+      await activation.plugin.deactivate?.();
+    }
+  } finally {
+    activations.delete(pluginId);
+    publishPluginActivation(pluginId, { status: "idle" });
+    for (const listener of listeners) listener();
   }
 }
 
@@ -656,6 +714,7 @@ function installDevProofSeam(): void {
     },
     async disablePlugin(pluginId: string): Promise<boolean> {
       if (!registeredManifests.has(pluginId)) return false;
+      setRegisteredExtensionDisabled(pluginId, true);
       await unregisterExtension(pluginId);
       activations.delete(pluginId);
       for (const listener of listeners) listener();
@@ -664,6 +723,7 @@ function installDevProofSeam(): void {
     enablePlugin(pluginId: string): boolean {
       const entry = registeredManifests.get(pluginId);
       if (!entry) return false;
+      setRegisteredExtensionDisabled(pluginId, false);
       const result = registerManifestPlugins({
         manifests: [
           {
@@ -807,6 +867,124 @@ function makeLazyRail(
   };
 }
 
+function makeLazyProjectIntegration(
+  manifest: PluginManifest,
+  integration: NonNullable<PluginManifest["contributes"]["projectIntegrations"]>[number],
+  entries: PluginEntries,
+): ProjectIntegrationContribution {
+  const firstSurfaceId = manifest.contributes?.surfaces?.[0]?.id ?? integration.id;
+
+  function ManifestProjectIntegration(props: ProjectIntegrationRenderProps) {
+    const activation = useActivation(manifest, entries);
+    if (activation.status === "error") {
+      return <GateErrorPanel pluginId={manifest.id} error={activation.error} />;
+    }
+    if (activation.status !== "ready") return null;
+    const binding = activation.binds.projectIntegrations.get(integration.id);
+    if (!binding) return null;
+    return <binding.Render {...props} />;
+  }
+
+  return {
+    id: integration.id,
+    contract: integration.contract,
+    version: integration.version,
+    title: integration.title,
+    goToLabel: integration.goToLabel,
+    activation: {
+      getSnapshot: () => getPluginActivationSnapshot(manifest.id),
+      subscribe: (listener) => subscribePluginActivation(manifest.id, listener),
+      activate: () => void ensureActivated(manifest, entries),
+      retry: () => {
+        activations.delete(manifest.id);
+        publishPluginActivation(manifest.id, { status: "idle" });
+        void ensureActivated(manifest, entries);
+      },
+    },
+    actionItems: makeLazyProjectActionItems(manifest, integration.id, entries),
+    Render: ManifestProjectIntegration,
+    open: (input) => {
+      const activation = getActivation(manifest.id);
+      if (activation.status === "ready") {
+        const target = activation.binds.projectIntegrations
+          .get(integration.id)
+          ?.open(input);
+        if (target) return target;
+      }
+      return {
+        extensionId: manifest.id,
+        surfaceId: firstSurfaceId,
+        params: {
+          projectId: input.projectId,
+          ...(input.selectedId ? { target: input.selectedId } : {}),
+        },
+      };
+    },
+    sessionProvenance: (sessionIds) => {
+      const activation = getActivation(manifest.id);
+      if (activation.status !== "ready") return new Set();
+      return (
+        activation.binds.projectIntegrations
+          .get(integration.id)
+          ?.sessionProvenance?.(sessionIds) ?? new Set()
+      );
+    },
+  };
+}
+
+const EMPTY_PROJECT_ACTION_ITEMS = [] as const;
+
+function boundProjectActionItems(
+  pluginId: string,
+  integrationId: string,
+): ProjectActionItemsSource | undefined {
+  const activation = getActivation(pluginId);
+  if (activation.status !== "ready") return undefined;
+  return activation.binds.projectIntegrations.get(integrationId)?.actionItems;
+}
+
+function makeLazyProjectActionItems(
+  manifest: PluginManifest,
+  integrationId: string,
+  entries: PluginEntries,
+): ProjectActionItemsSource {
+  return {
+    getSnapshot: () =>
+      boundProjectActionItems(manifest.id, integrationId)?.getSnapshot() ??
+      EMPTY_PROJECT_ACTION_ITEMS,
+    refresh: async () => {
+      await ensureActivated(manifest, entries);
+      return (
+        (await boundProjectActionItems(
+          manifest.id,
+          integrationId,
+        )?.refresh()) ?? EMPTY_PROJECT_ACTION_ITEMS
+      );
+    },
+    subscribe: (listener) => {
+      let source: ProjectActionItemsSource | undefined;
+      let unsubscribeSource: () => void = () => undefined;
+      const bindSource = () => {
+        const next = boundProjectActionItems(manifest.id, integrationId);
+        if (next === source) return;
+        unsubscribeSource();
+        source = next;
+        unsubscribeSource = next?.subscribe(listener) ?? (() => undefined);
+        listener();
+      };
+      const unsubscribeActivation = subscribePluginActivation(
+        manifest.id,
+        bindSource,
+      );
+      bindSource();
+      return () => {
+        unsubscribeSource();
+        unsubscribeActivation();
+      };
+    },
+  };
+}
+
 function PluginGlyph({
   className,
   ...rest
@@ -887,7 +1065,7 @@ export function registerManifestPlugins(options?: {
     const manifest = item.manifest;
     try {
       validateSettingsSurfaceRefs(manifest);
-      registerBundledExtension(
+      const registeredExtension = registerBundledExtension(
         {
           id: manifest.id,
           name: manifest.name,
@@ -948,10 +1126,20 @@ export function registerManifestPlugins(options?: {
               },
             });
           }
+          for (const integration of manifest.contributes?.projectIntegrations ?? []) {
+            host.projectIntegrations.register(
+              makeLazyProjectIntegration(manifest, integration, entries),
+            );
+          }
           registerManifestPanePickerContributions(manifest);
         },
         { source: "manifest" },
       );
+      const disposeHost = registeredExtension.dispose;
+      registeredExtension.dispose = async () => {
+        await deactivateManifestPlugin(manifest.id);
+        await disposeHost();
+      };
       registerManifestSettingsContributions(manifest);
       result.registered.push(manifest.id);
       registeredManifests.set(manifest.id, { manifest, entries });
@@ -999,4 +1187,5 @@ export function registerManifestPlugins(options?: {
 /** Test-only: reset activation state between cases. */
 export function __resetPluginActivations(): void {
   activations.clear();
+  resetPluginActivationSnapshots();
 }

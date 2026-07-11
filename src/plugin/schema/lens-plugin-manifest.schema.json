@@ -81,6 +81,7 @@
         "events:fleet",
         "events:terminal",
         "events:pact",
+        "events:session-stream",
         "bus:transport",
         "agent:tools",
         "agent:scaffolds",
@@ -124,6 +125,11 @@
         "commands": {
           "type": "array",
           "items": { "$ref": "#/$defs/command" },
+          "default": []
+        },
+        "projectIntegrations": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/projectIntegration" },
           "default": []
         },
         "agentTools": {
@@ -235,6 +241,21 @@
       "properties": {
         "id": { "type": "string", "minLength": 1 },
         "title": { "type": "string", "minLength": 1 }
+      }
+    },
+    "projectIntegration": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "contract", "version", "title", "goToLabel"],
+      "properties": {
+        "id": { "type": "string", "enum": ["action-board", "nexus"] },
+        "contract": {
+          "type": "string",
+          "enum": ["lens.project-action-board", "lens.project-nexus"]
+        },
+        "version": { "type": "integer", "minimum": 1 },
+        "title": { "type": "string", "minLength": 1 },
+        "goToLabel": { "type": "string", "minLength": 1 }
       }
     },
     "agentTool": {

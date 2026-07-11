@@ -212,6 +212,7 @@ function registeredExtension(
     dashboardWidgets: [],
     dockItems: [],
     modals: [],
+    projectIntegrations: [],
     rail: [rail],
     surfaces: [
       {

@@ -77,7 +77,12 @@ export {
 } from "@/ui/features/projects/codingModeState";
 export {
   listRegisteredProjectDashboardWidgets,
+  listRegisteredProjectIntegrations,
+  registeredExtensionsRevision,
+  registeredExtensionIsDisabled,
   registerBundledExtension,
+  setRegisteredExtensionDisabled,
+  subscribeRegisteredExtensions,
   unregisterExtension,
 } from "@/stores/extensions/extensionHost";
 export type {
@@ -117,6 +122,15 @@ export type {
   ProjectDashboardWidgetContribution,
   ProjectDashboardWidgetRegistry,
   ProjectDashboardWidgetRenderProps,
+  ProjectIntegrationBinding,
+  ProjectIntegrationActivation,
+  ProjectIntegrationActivationSnapshot,
+  ProjectIntegrationContribution,
+  ProjectIntegrationContractId,
+  ProjectIntegrationId,
+  ProjectIntegrationOpenTarget,
+  ProjectIntegrationRegistry,
+  ProjectIntegrationRenderProps,
   RegisteredExtension,
 } from "@/ports";
 

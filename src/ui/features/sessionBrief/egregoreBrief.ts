@@ -45,7 +45,9 @@ export type EgregoreBriefControlRequest = {
 // reports them; the old requests×1600 estimate was invented telemetry and is
 // gone (wire rule: unreported beats plausible).
 
-export function useEgregoreSessionDetails(sessionId: string | null | undefined): {
+export function useEgregoreSessionDetails(
+  sessionId: string | null | undefined,
+): {
   details: SessionDetailsResult | null;
   directory: string | null;
   meta: Record<string, unknown> | null;
@@ -158,11 +160,7 @@ export function buildEgregoreBriefContract({
     "current_context_tokens",
     "last_total_tokens",
   );
-  const max = numberFromMeta(
-    meta,
-    "context_window",
-    "max_context_tokens",
-  );
+  const max = numberFromMeta(meta, "context_window", "max_context_tokens");
   const total = numberFromMeta(meta, "total_tokens", "cumulative_tokens");
   const requests = numberFromMeta(
     meta,
@@ -187,7 +185,9 @@ export function buildEgregoreBriefContract({
     on: record.status !== "error",
     config: [
       { label: "Status", value: record.status },
-      ...(record.appspace ? [{ label: "Appspace", value: record.appspace, mono: true }] : []),
+      ...(record.appspace
+        ? [{ label: "Appspace", value: record.appspace, mono: true }]
+        : []),
       ...(record.revision != null
         ? [{ label: "Revision", value: record.revision }]
         : []),
@@ -230,7 +230,11 @@ export function buildEgregoreBriefContract({
       title: "Profile",
       tag: sessionId ? "egregore session" : "no session",
       rows: [
-        { label: "Session", value: sessionId ?? "No active session", mono: true },
+        {
+          label: "Session",
+          value: sessionId ?? "No active session",
+          mono: true,
+        },
         ...(providerRuntime
           ? [{ label: "Provider", value: providerRuntime, mono: true }]
           : []),
@@ -398,14 +402,24 @@ function briefArtifact(
 export function buildDrilldown(
   artifacts: EgregoreBriefArtifacts | null,
 ): SessionBriefContract["drilldown"] {
-  if (!artifacts || artifacts.groups.length === 0) {
+  // HMR and plugin IPC can briefly retain an older payload shape. Artifact
+  // projection failure must empty this optional tray, never crash its region.
+  const groups: readonly SessionArtifactGroup[] = Array.isArray(
+    artifacts?.groups,
+  )
+    ? artifacts.groups
+    : [];
+  if (!artifacts || groups.length === 0) {
     return {
       latest: [],
       history: { initial: [], total: 0 },
-      search: artifacts ? artifacts.search : async () => [],
+      search:
+        artifacts && typeof artifacts.search === "function"
+          ? artifacts.search
+          : async () => [],
     };
   }
-  const [head, ...rest] = artifacts.groups;
+  const [head, ...rest] = groups;
   const latest = head!.artifacts.map((artifact) =>
     briefArtifact(artifact, artifacts.open),
   );

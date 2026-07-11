@@ -1,4 +1,12 @@
-import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import {
+  useCallback,
+  useDeferredValue,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+} from "react";
 import {
   AtSign,
   ArrowUp,
@@ -37,7 +45,11 @@ import {
 import { ProviderLogo } from "@/ui/components/ProviderLogo";
 import type { ProviderUsageResult } from "@/ports";
 import type { ProviderGroup } from "@/lib/types";
-import { buildModelSearchIndex, selectModels } from "./modelPickerFilter";
+import {
+  buildModelSearchIndex,
+  prioritizeProviderGroups,
+  selectModels,
+} from "./modelPickerFilter";
 import { useProviderPort } from "@/stores/ai/providers";
 import { useChatContract } from "../chatContractContext";
 import type { ChatContract } from "@/ui/workbench/contracts";
@@ -52,12 +64,16 @@ import {
   useImageAttachment,
   useImageAttachmentCapability,
 } from "@/ui/features/chat/attachments/useImageAttachment";
+import {
+  useComposerFollowUpMode,
+  type ComposerFollowUpMode,
+} from "./followUpMode";
 
 // Shared composer body. Two presentations:
 //   - default: stacked — multi-line textarea + chrome row underneath. Used
 //     by the docked Composer surface.
-  //   - slim:    single-row pill — + | input | model · mic · send. Used by
-  //     the floating chat overlay where vertical space is precious.
+//   - slim:    single-row pill — + | input | model · mic · send. Used by
+//     the floating chat overlay where vertical space is precious.
 
 export function ComposerInput({
   autoFocus = false,
@@ -83,6 +99,12 @@ export function ComposerInput({
 }) {
   const contract = useChatContract();
   const { inFlight, ready } = contract.core.lifecycle;
+  const steer = contract.core.composer.steer;
+  const interruptAndSend =
+    contract.core.composer.redirectMode === "interrupt_and_send";
+  const configuredFollowUpMode = useComposerFollowUpMode();
+  const followUpMode: ComposerFollowUpMode =
+    inFlight && steer ? configuredFollowUpMode : "queue";
   const modelAcceptsAttachments = useImageAttachmentCapability(
     activeProviderFromContract(contract),
   );
@@ -90,21 +112,19 @@ export function ComposerInput({
   const surfaceAcceptsImages =
     surfaceAttachmentCapability.available &&
     surfaceAttachmentCapability.kinds.includes("image");
-  const imageAttachmentUnavailableReason =
-    !surfaceAcceptsImages
-      ? surfaceAttachmentCapability.available
-        ? "This conversation cannot send image attachments."
-        : surfaceAttachmentCapability.reason ??
-          "This conversation cannot send image attachments."
-      : modelAcceptsAttachments === false
-        ? MODEL_CANNOT_READ_IMAGES
-        : null;
-  const imageAttachmentActionReason =
-    !surfaceAcceptsImages
-      ? imageAttachmentUnavailableReason
-      : modelAcceptsAttachments === false
-        ? "This model doesn't support images"
-        : null;
+  const imageAttachmentUnavailableReason = !surfaceAcceptsImages
+    ? surfaceAttachmentCapability.available
+      ? "This conversation cannot send image attachments."
+      : (surfaceAttachmentCapability.reason ??
+        "This conversation cannot send image attachments.")
+    : modelAcceptsAttachments === false
+      ? MODEL_CANNOT_READ_IMAGES
+      : null;
+  const imageAttachmentActionReason = !surfaceAcceptsImages
+    ? imageAttachmentUnavailableReason
+    : modelAcceptsAttachments === false
+      ? "This model doesn't support images"
+      : null;
   const canAttachImages =
     surfaceAcceptsImages && modelAcceptsAttachments !== false;
   const attachTitle = "Add content";
@@ -128,7 +148,8 @@ export function ComposerInput({
     canAttachImages,
     unsupportedActionReason: imageAttachmentActionReason,
     unavailableReason: imageAttachmentUnavailableReason,
-    onAttached: () => window.requestAnimationFrame(() => textareaRef.current?.focus()),
+    onAttached: () =>
+      window.requestAnimationFrame(() => textareaRef.current?.focus()),
   });
   const setDraft = useCallback(
     (next: string) => {
@@ -187,14 +208,17 @@ export function ComposerInput({
     [attachImageFile],
   );
 
-  const submit = async () => {
+  const submit = async (modeOverride?: ComposerFollowUpMode) => {
     const text = draft.trim();
+    const requestedMode =
+      inFlight && steer ? (modeOverride ?? followUpMode) : "queue";
     traceComposer("submit", {
       hasText: Boolean(text),
       attachmentCount: outgoingAttachments.length,
       inFlight,
       ready,
       customSubmit: Boolean(onSubmit),
+      followUpMode: inFlight ? requestedMode : null,
     });
     if (disabled) return;
     if (outgoingAttachments.length > 0 && !canAttachImages) {
@@ -218,41 +242,75 @@ export function ComposerInput({
       return;
     }
     if (!text && outgoingAttachments.length === 0) {
-      if (contract.addOns.queue.available) {
+      if (
+        contract.addOns.queue.available &&
+        contract.addOns.queue.authority !== "runtime" &&
+        contract.addOns.queue.sendQueuedMessages
+      ) {
         await contract.addOns.queue.sendQueuedMessages();
       }
       return;
     }
     try {
-      await contract.core.composer.submit({
+      const input = {
         text,
         ...(attachmentsToSend.length > 0
           ? { attachments: attachmentsToSend }
           : {}),
-      });
+      };
+      if (requestedMode === "steer" && steer) {
+        await steer(input);
+      } else {
+        await contract.core.composer.submit(input);
+      }
       setDraft("");
       clearAttachments();
     } catch (error) {
       surfaceUserActionError(error, {
-        action: "message.send",
+        action: requestedMode === "steer" ? "message.steer" : "message.send",
         area: "composer",
-        message: "Could not send message.",
+        message:
+          requestedMode === "steer"
+            ? interruptAndSend
+              ? "Could not interrupt and send to the running lane."
+              : "Could not steer the running turn."
+            : "Could not send message.",
       });
     }
   };
 
   const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (
+      e.key === "Enter" &&
+      e.shiftKey &&
+      !e.altKey &&
+      (e.metaKey || e.ctrlKey) &&
+      inFlight &&
+      steer &&
+      !onSubmit
+    ) {
+      e.preventDefault();
+      void submit(followUpMode === "queue" ? "steer" : "queue");
+      return;
+    }
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
-      submit();
+      void submit();
     }
   };
 
   const ph =
     placeholder ??
     contract.core.composer.placeholder ??
-    (inFlight ? "Type to queue for after current turn…" : "Message Lens…");
+    (inFlight
+      ? followUpMode === "steer"
+        ? interruptAndSend
+          ? "Type to interrupt this turn and send next…"
+          : "Type to steer the running turn…"
+        : "Type to queue for after current turn…"
+      : "Message Lens…");
   const hasAttachments = attachments.length > 0;
+  const hasDraftContent = Boolean(draft.trim()) || hasAttachments;
   const submitDisabled =
     disabled ||
     (onSubmit
@@ -284,7 +342,10 @@ export function ComposerInput({
 
   const attachmentPreview =
     attachments.length > 0 ? (
-      <AttachmentPreview attachments={attachments} onRemove={removeAttachment} />
+      <AttachmentPreview
+        attachments={attachments}
+        onRemove={removeAttachment}
+      />
     ) : null;
   const attachmentErrorRow = attachmentError ? (
     <div className="lens-composer-attachment-error" role="alert">
@@ -292,32 +353,41 @@ export function ComposerInput({
     </div>
   ) : null;
 
-  const sendButton = !onSubmit && inFlight ? (
-    <IconButton
-      type="button"
-      title="Stop the running turn"
-      aria-label="Stop"
-      variant="secondary"
-      size="icon-sm"
-      onClick={() => void contract.core.composer.stop?.()}
-      className="lens-composer-action lens-composer-send"
-    >
-      <Square className="lens-composer-icon-sm" />
-    </IconButton>
-  ) : (
-    <IconButton
-      type="button"
-      title={submitLabel}
-      aria-label={submitLabel}
-      variant="primary"
-      size="icon-sm"
-      onClick={submit}
-      disabled={submitDisabled}
-      className="lens-composer-action lens-composer-send"
-    >
-      <ArrowUp className="lens-composer-icon" />
-    </IconButton>
-  );
+  const sendButton =
+    !onSubmit && inFlight && !hasDraftContent ? (
+      <IconButton
+        type="button"
+        title="Stop the running turn"
+        aria-label="Stop"
+        variant="secondary"
+        size="icon-sm"
+        onClick={() => void contract.core.composer.stop?.()}
+        className="lens-composer-action lens-composer-send"
+      >
+        <Square className="lens-composer-icon-sm" />
+      </IconButton>
+    ) : (
+      <IconButton
+        type="button"
+        title={
+          inFlight
+            ? followUpModeTitle(followUpMode, Boolean(steer))
+            : submitLabel
+        }
+        aria-label={
+          inFlight
+            ? followUpModeLabel(followUpMode, Boolean(steer))
+            : submitLabel
+        }
+        variant="primary"
+        size="icon-sm"
+        onClick={() => void submit()}
+        disabled={submitDisabled}
+        className="lens-composer-action lens-composer-send"
+      >
+        <ArrowUp className="lens-composer-icon" />
+      </IconButton>
+    );
 
   if (slim) {
     return (
@@ -401,9 +471,30 @@ export function ComposerInput({
 
 function traceComposer(message: string, details?: Record<string, unknown>) {
   const debugWindow = window as typeof window & {
-    __lensDevTrace?: (level: string, message: string, details?: unknown) => void;
+    __lensDevTrace?: (
+      level: string,
+      message: string,
+      details?: unknown,
+    ) => void;
   };
   debugWindow.__lensDevTrace?.("composer", message, details);
+}
+
+function followUpModeLabel(
+  mode: ComposerFollowUpMode,
+  canSteer: boolean,
+): string {
+  return canSteer && mode === "steer" ? "Steer message" : "Queue message";
+}
+
+function followUpModeTitle(
+  mode: ComposerFollowUpMode,
+  canSteer: boolean,
+): string {
+  if (!canSteer) return "Queue after the current turn";
+  return mode === "steer"
+    ? "Steer (Enter) · Queue (Ctrl/Cmd+Shift+Enter)"
+    : "Queue (Enter) · Steer (Ctrl/Cmd+Shift+Enter)";
 }
 
 function ChromeChip({
@@ -445,8 +536,7 @@ function AttachmentMenu({
   onPickImage: () => void | Promise<void>;
   title: string;
 }) {
-  const attachmentNote =
-    unavailableReason ?? "PNG, JPEG, WebP, or GIF";
+  const attachmentNote = unavailableReason ?? "PNG, JPEG, WebP, or GIF";
   const attachmentTitle = unavailableReason ?? SUPPORTED_IMAGE_TOOLTIP;
 
   return (
@@ -591,11 +681,21 @@ function ModelChip() {
   // React re-renders the result list off the typing path.
   const deferredQuery = useDeferredValue(query);
   const normalizedQuery = deferredQuery.trim().toLowerCase();
+  const preferredProviders = profile.available
+    ? profile.preferredProviders
+    : undefined;
+  const orderedGroups = useMemo(
+    () => prioritizeProviderGroups(groups, preferredProviders),
+    [groups, preferredProviders],
+  );
 
   // Precompute search keys once per catalog load; filter + cap on each keystroke.
   // See modelPickerFilter — the cap is what keeps the picker fast (the full
   // ~5k-offering catalog never mounts at once).
-  const searchIndex = useMemo(() => buildModelSearchIndex(groups), [groups]);
+  const searchIndex = useMemo(
+    () => buildModelSearchIndex(orderedGroups),
+    [orderedGroups],
+  );
   const { filteredGroups, totalMatches, shownMatches } = useMemo(
     () => selectModels(searchIndex, normalizedQuery, MODEL_RESULT_CAP),
     [searchIndex, normalizedQuery],
@@ -632,10 +732,7 @@ function ModelChip() {
           <ChevronDown className="lens-composer-icon-sm u-shrink-0" />
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent
-        align="start"
-        className="lens-composer-model-menu"
-      >
+      <DropdownMenuContent align="start" className="lens-composer-model-menu">
         <div
           className="lens-composer-model-search u-relative"
           onKeyDown={(event) => {
@@ -666,7 +763,9 @@ function ModelChip() {
             </IconButton>
           )}
         </div>
-        {loading && <DropdownMenuItem disabled>Loading models...</DropdownMenuItem>}
+        {loading && (
+          <DropdownMenuItem disabled>Loading models...</DropdownMenuItem>
+        )}
         {!loading && !hasModels && (
           <DropdownMenuItem disabled>No models available</DropdownMenuItem>
         )}
@@ -675,73 +774,90 @@ function ModelChip() {
         )}
         {!loading && hasMatchingModels && (
           <>
-          <div className="lens-composer-model-list u-scroll-y">
-            {filteredGroups.map((group, groupIndex) => {
-              if (group.models.length === 0) return null;
-              return (
-                <div key={group.provider}>
-                  {groupIndex > 0 && <DropdownMenuSeparator />}
-                  <DropdownMenuLabel className="lens-composer-model-group-label">
-                    <ProviderLogo providerKey={group.provider} size={13} />
-                    <span>{group.provider}</span>
-                    {!group.available && (
-                      <span className="lens-composer-model-group-note">(no key)</span>
-                    )}
-                  </DropdownMenuLabel>
-                  {group.models.map((model) => (
-                    <DropdownMenuCheckboxItem
-                      key={model.id}
-                      checked={model.id === provider}
-                      disabled={inFlight || !group.available}
-                      onCheckedChange={() => {
-                        if (model.id !== provider) {
-                          fireUserAction(
-                            () =>
-                              profile.available
-                                ? profile.setModel({
-                                    provider: model.id,
-                                    reasoningEffort,
-                                  })
-                                : undefined,
-                            {
-                              area: "composer",
-                              action: "model.change",
-                              details: {
-                                provider: model.id,
-                                reasoningEffort,
-                              },
-                              message: `Could not change model to ${model.label}.`,
-                            },
-                          );
-                        }
-                      }}
-                    >
-                      <span className="u-stack">
-                        <span className="lens-composer-model-name u-truncate">{model.label}</span>
-                        <span className="lens-composer-model-id u-truncate">
-                          {model.id}
+            <div className="lens-composer-model-list u-scroll-y">
+              {filteredGroups.map((group, groupIndex) => {
+                if (group.models.length === 0) return null;
+                return (
+                  <div key={group.provider}>
+                    {groupIndex > 0 && <DropdownMenuSeparator />}
+                    <DropdownMenuLabel className="lens-composer-model-group-label">
+                      <ProviderLogo providerKey={group.provider} size={13} />
+                      <span>{group.provider}</span>
+                      {!group.available && (
+                        <span className="lens-composer-model-group-note">
+                          (no key)
                         </span>
-                        {(model.attachment || model.reasoning || model.tool_call) && (
-                          <span className="lens-composer-model-id u-row">
-                            {model.attachment && (
-                              <Paperclip size={11} aria-label="Accepts image / file attachments" />
-                            )}
-                            {model.reasoning && <Brain size={11} aria-label="Reasoning model" />}
-                            {model.tool_call && <Wrench size={11} aria-label="Supports tool calling" />}
+                      )}
+                    </DropdownMenuLabel>
+                    {group.models.map((model) => (
+                      <DropdownMenuCheckboxItem
+                        key={model.id}
+                        checked={model.id === provider}
+                        disabled={inFlight || !group.available}
+                        onCheckedChange={() => {
+                          if (model.id !== provider) {
+                            fireUserAction(
+                              () =>
+                                profile.available
+                                  ? profile.setModel({
+                                      provider: model.id,
+                                      reasoningEffort,
+                                    })
+                                  : undefined,
+                              {
+                                area: "composer",
+                                action: "model.change",
+                                details: {
+                                  provider: model.id,
+                                  reasoningEffort,
+                                },
+                                message: `Could not change model to ${model.label}.`,
+                              },
+                            );
+                          }
+                        }}
+                      >
+                        <span className="u-stack">
+                          <span className="lens-composer-model-name u-truncate">
+                            {model.label}
                           </span>
-                        )}
-                      </span>
-                    </DropdownMenuCheckboxItem>
-                  ))}
-                </div>
-              );
-            })}
-          </div>
-          {totalMatches > shownMatches && (
-            <DropdownMenuItem disabled>
-              Showing first {shownMatches} of {totalMatches} models. Type to narrow.
-            </DropdownMenuItem>
-          )}
+                          <span className="lens-composer-model-id u-truncate">
+                            {model.id}
+                          </span>
+                          {(model.attachment ||
+                            model.reasoning ||
+                            model.tool_call) && (
+                            <span className="lens-composer-model-id u-row">
+                              {model.attachment && (
+                                <Paperclip
+                                  size={11}
+                                  aria-label="Accepts image / file attachments"
+                                />
+                              )}
+                              {model.reasoning && (
+                                <Brain size={11} aria-label="Reasoning model" />
+                              )}
+                              {model.tool_call && (
+                                <Wrench
+                                  size={11}
+                                  aria-label="Supports tool calling"
+                                />
+                              )}
+                            </span>
+                          )}
+                        </span>
+                      </DropdownMenuCheckboxItem>
+                    ))}
+                  </div>
+                );
+              })}
+            </div>
+            {totalMatches > shownMatches && (
+              <DropdownMenuItem disabled>
+                Showing first {shownMatches} of {totalMatches} models. Type to
+                narrow.
+              </DropdownMenuItem>
+            )}
           </>
         )}
       </DropdownMenuContent>
@@ -873,7 +989,9 @@ function UsageRing() {
       <PopoverContent align="end" className="lens-composer-usage-popover">
         <div className="lens-composer-usage-body u-stack u-gap-2">
           <div className="lens-composer-usage-head u-row">
-            <span className="lens-composer-usage-plan">{usage.plan ?? "Subscription"}</span>
+            <span className="lens-composer-usage-plan">
+              {usage.plan ?? "Subscription"}
+            </span>
             <span className="lens-composer-muted">{usage.provider}</span>
           </div>
           <div className="lens-composer-usage-buckets u-stack">
@@ -948,7 +1066,9 @@ function usageMatchesProvider(
 }
 
 function usageCacheKey(providerId: string): string | null {
-  return providerId ? `${USAGE_CACHE_PREFIX}${encodeURIComponent(providerId)}` : null;
+  return providerId
+    ? `${USAGE_CACHE_PREFIX}${encodeURIComponent(providerId)}`
+    : null;
 }
 
 function clearCachedUsage(providerId: string): void {
@@ -1051,8 +1171,16 @@ const REASONING_OPTIONS: Array<{
   { value: "low", label: "Low", hint: "Lower reasoning budget" },
   { value: "medium", label: "Medium", hint: "Balanced reasoning budget" },
   { value: "high", label: "High", hint: "Higher reasoning budget" },
-  { value: "xhigh", label: "Extra High", hint: "Maximum exposed reasoning budget" },
-  { value: "minimal", label: "Minimal", hint: "Minimal reasoning where supported" },
+  {
+    value: "xhigh",
+    label: "Extra High",
+    hint: "Maximum exposed reasoning budget",
+  },
+  {
+    value: "minimal",
+    label: "Minimal",
+    hint: "Minimal reasoning where supported",
+  },
   { value: "none", label: "None", hint: "Disable reasoning where supported" },
 ];
 
@@ -1063,7 +1191,9 @@ function ReasoningEffortSelect() {
   const activeModel = profile.available ? profile.activeModel : null;
   const provider = activeModel?.provider;
   const reasoningEffort = activeModel?.reasoningEffort ?? "auto";
-  const selected = REASONING_OPTIONS.find((option) => option.value === reasoningEffort);
+  const selected = REASONING_OPTIONS.find(
+    (option) => option.value === reasoningEffort,
+  );
   const disabled = inFlight || !provider;
   return (
     <DropdownMenu>
@@ -1076,7 +1206,9 @@ function ReasoningEffortSelect() {
           className="lens-composer-control lens-composer-chip lens-composer-effort"
           title={`Thinking budget · ${selected?.hint ?? reasoningEffort}`}
         >
-          <span className="u-truncate">{selected?.label ?? reasoningEffort}</span>
+          <span className="u-truncate">
+            {selected?.label ?? reasoningEffort}
+          </span>
           <ChevronDown className="lens-composer-icon-sm u-shrink-0" />
         </Button>
       </DropdownMenuTrigger>

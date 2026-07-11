@@ -147,20 +147,17 @@ export function ActionBoardProjectIntegrationView({
                 <button type="button" onClick={() => onSelect(row.id)}>
                   {actionDisplayTitle(row)}
                 </button>
-                <label>
-                  <span className="sr-only">Move {actionDisplayTitle(row)}</span>
-                  <select
-                    aria-label={`Move ${actionDisplayTitle(row)}`}
-                    value={row.stage}
-                    onChange={(event) => move(row, event.target.value as ProjectActionStage)}
-                  >
-                    {STAGE_ORDER.map((target) => (
-                      <option key={target} value={target}>
-                        {STAGE_LABEL[target]}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                <select
+                  aria-label={`Move ${actionDisplayTitle(row)}`}
+                  value={row.stage}
+                  onChange={(event) => move(row, event.target.value as ProjectActionStage)}
+                >
+                  {STAGE_ORDER.map((target) => (
+                    <option key={target} value={target}>
+                      {STAGE_LABEL[target]}
+                    </option>
+                  ))}
+                </select>
               </article>
             ))}
         </section>

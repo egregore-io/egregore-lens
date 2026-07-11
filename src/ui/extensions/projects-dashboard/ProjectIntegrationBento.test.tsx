@@ -5,7 +5,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ProjectIntegrationContribution } from "@/ports";
 import { ProjectIntegrationBento } from "./ProjectIntegrationBento";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
 
 describe("ProjectIntegrationBento", () => {
   it("forwards the current project's runtime links to the integration", () => {
@@ -113,6 +116,67 @@ describe("ProjectIntegrationBento", () => {
       key: "Escape",
     });
     expect(onToggle).toHaveBeenCalledOnce();
+  });
+
+  it("restores focus to the expand control when Escape collapses content", () => {
+    const onToggle = vi.fn();
+    render(
+      <ProjectIntegrationBento
+        state={{
+          status: "ready",
+          pluginId: "lens.action-board",
+          version: "1",
+          contract: {
+            ...integration,
+            Render: () => <button type="button">Inside contribution</button>,
+          },
+        }}
+        expanded
+        projectId="project-7"
+        runtimeLinks={[]}
+        selectedId={null}
+        onSelect={() => undefined}
+        onToggle={onToggle}
+        onNavigate={() => undefined}
+      />,
+    );
+    const inside = screen.getByRole("button", { name: "Inside contribution" });
+    inside.focus();
+
+    fireEvent.keyDown(inside, { key: "Escape" });
+
+    expect(document.activeElement).toBe(
+      screen.getByRole("button", { name: "Collapse Action Board" }),
+    );
+    expect(onToggle).toHaveBeenCalledOnce();
+  });
+
+  it("contains a contribution render failure inside its own bento", () => {
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const ThrowingRender = () => {
+      throw new Error("provider exploded");
+    };
+    render(
+      <ProjectIntegrationBento
+        state={{
+          status: "ready",
+          pluginId: "lens.action-board",
+          version: "1",
+          contract: { ...integration, Render: ThrowingRender },
+        }}
+        expanded={false}
+        projectId="project-7"
+        runtimeLinks={[]}
+        selectedId={null}
+        onSelect={() => undefined}
+        onToggle={() => undefined}
+        onNavigate={() => undefined}
+      />,
+    );
+
+    expect(screen.getByRole("alert").textContent).toContain("provider exploded");
+    expect(screen.getByRole("button", { name: "Expand Action Board" })).toBeTruthy();
+    consoleError.mockRestore();
   });
 });
 

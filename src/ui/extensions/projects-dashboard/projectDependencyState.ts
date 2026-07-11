@@ -48,16 +48,28 @@ const OFFICIAL = {
   },
 } as const;
 
+export function officialProjectIntegration(
+  registered: readonly OwnedProjectIntegration[],
+  id: ProjectIntegrationId,
+): OwnedProjectIntegration | undefined {
+  const expected = OFFICIAL[id];
+  return registered.find(
+    ({ extension, integration }) =>
+      extension.id === expected.pluginId && integration.id === id,
+  );
+}
+
+export function officialProjectPluginId(id: ProjectIntegrationId): string {
+  return OFFICIAL[id].pluginId;
+}
+
 export function resolveProjectDependency(
   registered: readonly OwnedProjectIntegration[],
   id: ProjectIntegrationId,
   lifecycle: ProjectDependencyLifecycleState = { status: "ready" },
 ): ProjectDependencyState {
   const expected = OFFICIAL[id];
-  const owned = registered.find(
-    ({ extension, integration }) =>
-      extension.id === expected.pluginId && integration.id === id,
-  );
+  const owned = officialProjectIntegration(registered, id);
 
   if (!owned) {
     if (lifecycle.status === "disabled") {

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import React from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -12,6 +12,7 @@ const {
   storageState,
   projectIntegrations,
   mockActionSourceRefresh,
+  extensionRegistry,
 } = vi.hoisted(() => ({
   mockGetProject: vi.fn(),
   mockListProjects: vi.fn(),
@@ -21,6 +22,10 @@ const {
   storageState: new Map<string, unknown>(),
   projectIntegrations: [] as Array<Record<string, unknown>>,
   mockActionSourceRefresh: vi.fn(),
+  extensionRegistry: {
+    revision: 0,
+    listeners: new Set<() => void>(),
+  },
 }));
 
 vi.mock("@/runtime", () => ({
@@ -100,7 +105,13 @@ vi.mock("@/ui/extensions/host", async () => {
     projectGitChanges: vi.fn(async () => ({ clean: true, files: [] })),
     projectStatusDigest: vi.fn(async () => null),
     readProjectDashboardLayout: vi.fn(async () => ({ content: null, path: "" })),
+    registeredExtensionsRevision: () => extensionRegistry.revision,
+    registeredExtensionIsDisabled: () => false,
     requestFleetChatWindow: vi.fn(async () => null),
+    subscribeRegisteredExtensions: (listener: () => void) => {
+      extensionRegistry.listeners.add(listener);
+      return () => extensionRegistry.listeners.delete(listener);
+    },
     updateProject: vi.fn(async () => null),
     useNavigation: () => ({
       to: mockTo,
@@ -143,6 +154,8 @@ describe("ProjectsDashboardSurface navigation", () => {
     mockTo.mockReset();
     mockUpdateParams.mockReset();
     mockActionSourceRefresh.mockReset();
+    extensionRegistry.revision = 0;
+    extensionRegistry.listeners.clear();
     storageState.clear();
     projectIntegrations.splice(0);
   });
@@ -288,7 +301,7 @@ describe("ProjectsDashboardSurface navigation", () => {
           actions: { updateParams: mockUpdateParams },
           bus: { subscribe: vi.fn(() => vi.fn()) },
           capabilities: {
-            layout: { available: true },
+            layout: { available: true, openSurface: mockOpenSurface },
             project: { available: false },
             session: { available: false },
           },
@@ -302,6 +315,67 @@ describe("ProjectsDashboardSurface navigation", () => {
 
     expect(await screen.findByText("Review canonical contract")).toBeTruthy();
     expect(mockActionSourceRefresh).toHaveBeenCalledOnce();
+  });
+
+  it("updates mounted dependency bentos when the extension registry changes", async () => {
+    mockGetProject.mockResolvedValue({
+      project: {
+        id: "project-1",
+        name: "Egregore",
+        description: "",
+        trust_policy: { default_resource_trust: "trusted" },
+      },
+      resources: [],
+      runtime_links: [],
+      sessions: [],
+    });
+    const Surface = ProjectsDashboardSurface as React.ComponentType<any>;
+    render(
+      <Surface
+        contract={{
+          actions: { updateParams: mockUpdateParams },
+          bus: { subscribe: vi.fn(() => vi.fn()) },
+          capabilities: {
+            layout: { available: true, openSurface: mockOpenSurface },
+            project: { available: true, projectId: "project-1" },
+            session: { available: false },
+          },
+          params: { projectId: "project-1" },
+        } as any}
+        extension={{ id: "lens.projects" } as any}
+        pane={{ params: { projectId: "project-1" } } as any}
+        updateParams={mockUpdateParams}
+      />,
+    );
+    expect(
+      (
+        await screen.findByRole("button", { name: "Expand Project threads" })
+      ) as HTMLButtonElement,
+    ).toHaveProperty("disabled", true);
+
+    projectIntegrations.push({
+      extension: { id: "lens.nexus" },
+      integration: {
+        id: "nexus",
+        contract: "lens.project-nexus",
+        version: 1,
+        title: "Project threads",
+        goToLabel: "Go to thread",
+        Render: () => React.createElement("div", null, "Live Nexus integration"),
+        open: () => ({ extensionId: "lens.nexus", surfaceId: "nexus", params: {} }),
+      },
+    });
+    act(() => {
+      extensionRegistry.revision += 1;
+      for (const listener of extensionRegistry.listeners) listener();
+    });
+
+    expect(
+      (
+        await screen.findByRole("button", { name: "Expand Project threads" })
+      ) as HTMLButtonElement,
+    ).toHaveProperty("disabled", false);
+    expect(screen.getByText("Live Nexus integration")).toBeTruthy();
   });
 
   it("reopens a remembered-closed Project Wiki from project detail", async () => {

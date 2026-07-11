@@ -7,6 +7,7 @@ import {
   resolveProjectDependency,
   type OwnedProjectIntegration,
 } from "./projectDependencyState";
+import * as dependencyState from "./projectDependencyState";
 
 function integration(
   overrides: Partial<ProjectIntegrationContribution> = {},
@@ -54,6 +55,20 @@ describe("resolveProjectDependency", () => {
     });
   });
 
+  it("selects lifecycle only from the official contribution owner", () => {
+    const officialProjectIntegration = (
+      dependencyState as unknown as Record<string, unknown>
+    ).officialProjectIntegration;
+    expect(typeof officialProjectIntegration).toBe("function");
+    if (typeof officialProjectIntegration !== "function") return;
+    const thirdParty = owned("other.board");
+    const official = owned("lens.action-board");
+
+    expect(officialProjectIntegration([thirdParty, official], "action-board")).toBe(
+      official,
+    );
+  });
+
   it("reports the official plugin's incompatible contract", () => {
     expect(
       resolveProjectDependency(
@@ -65,6 +80,19 @@ describe("resolveProjectDependency", () => {
       pluginId: "lens.action-board",
       expected: "lens.project-action-board@1",
       actual: "lens.project-nexus@1",
+    });
+  });
+
+  it("reports a newer official contract version as incompatible", () => {
+    expect(
+      resolveProjectDependency(
+        [owned("lens.action-board", integration({ version: 2 }))],
+        "action-board",
+      ),
+    ).toMatchObject({
+      status: "incompatible",
+      expected: "lens.project-action-board@1",
+      actual: "lens.project-action-board@2",
     });
   });
 

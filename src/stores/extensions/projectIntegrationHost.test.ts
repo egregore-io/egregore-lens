@@ -1,5 +1,5 @@
 import type { ComponentType } from "react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
   ExtensionMeta,
   ProjectIntegrationContribution,
@@ -9,6 +9,7 @@ import {
   listRegisteredProjectIntegrations,
   registerBundledExtension,
 } from "./extensionHost";
+import * as extensionHost from "./extensionHost";
 
 const Icon: ComponentType<{ className?: string }> = () => null;
 
@@ -70,5 +71,40 @@ describe("project integration host", () => {
     expect(listRegisteredProjectIntegrations()).toHaveLength(1);
     await extension.dispose();
     expect(listRegisteredProjectIntegrations()).toEqual([]);
+  });
+
+  it("notifies mounted consumers when integration ownership changes", async () => {
+    const subscribeRegisteredExtensions = (
+      extensionHost as unknown as Record<string, unknown>
+    ).subscribeRegisteredExtensions;
+    expect(typeof subscribeRegisteredExtensions).toBe("function");
+    if (typeof subscribeRegisteredExtensions !== "function") return;
+    const listener = vi.fn();
+    const unsubscribe = subscribeRegisteredExtensions(listener) as () => void;
+    const extension = registerBundledExtension(meta, (host) => {
+      host.projectIntegrations.register(actionBoardIntegration);
+    });
+
+    expect(listener).toHaveBeenCalledTimes(1);
+    await extension.dispose();
+    expect(listener).toHaveBeenCalledTimes(2);
+    unsubscribe();
+  });
+
+  it("tracks disabled extensions separately from missing extensions", () => {
+    const host = extensionHost as unknown as Record<string, unknown>;
+    expect(typeof host.setRegisteredExtensionDisabled).toBe("function");
+    expect(typeof host.registeredExtensionIsDisabled).toBe("function");
+    if (
+      typeof host.setRegisteredExtensionDisabled !== "function" ||
+      typeof host.registeredExtensionIsDisabled !== "function"
+    ) {
+      return;
+    }
+
+    host.setRegisteredExtensionDisabled("lens.action-board", true);
+    expect(host.registeredExtensionIsDisabled("lens.action-board")).toBe(true);
+    host.setRegisteredExtensionDisabled("lens.action-board", false);
+    expect(host.registeredExtensionIsDisabled("lens.action-board")).toBe(false);
   });
 });

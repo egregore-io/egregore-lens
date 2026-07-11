@@ -253,7 +253,7 @@
           "type": "string",
           "enum": ["lens.project-action-board", "lens.project-nexus"]
         },
-        "version": { "type": "integer", "const": 1 },
+        "version": { "type": "integer", "minimum": 1 },
         "title": { "type": "string", "minLength": 1 },
         "goToLabel": { "type": "string", "minLength": 1 }
       }

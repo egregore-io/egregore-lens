@@ -385,7 +385,7 @@ class CommandContribution(_Model):
 class ProjectIntegrationContribution(_Model):
     id: Literal["action-board", "nexus"]
     contract: Literal["lens.project-action-board", "lens.project-nexus"]
-    version: Literal[1]
+    version: int = Field(ge=1)
     title: str
     go_to_label: str = Field(alias="goToLabel")
 
@@ -790,7 +790,8 @@ def schema_violation_for_raw(folder: str, raw: object) -> GateViolation | None:
             )
             if integration_record.get("contract") != expected_contract:
                 return _gate(folder, f"{locus}.contract", "projectIntegrationContractInvalid")
-            if integration_record.get("version") != 1:
+            version = integration_record.get("version")
+            if not isinstance(version, int) or isinstance(version, bool) or version < 1:
                 return _gate(folder, f"{locus}.version", "projectIntegrationVersionInvalid")
             if not _string(integration_record.get("title")):
                 return _gate(folder, f"{locus}.title", "projectIntegrationTitleMissing")

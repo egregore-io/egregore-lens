@@ -47,7 +47,7 @@ export type ProjectIntegrationActivation = {
 export type ProjectIntegrationContribution = {
   id: ProjectIntegrationId;
   contract: ProjectIntegrationContractId;
-  version: 1;
+  version: number;
   title: string;
   goToLabel: string;
   activation?: ProjectIntegrationActivation;

@@ -1,9 +1,11 @@
 import { ArrowUpRight, ChevronDown } from "lucide-react";
+import { useRef } from "react";
 import type {
   ProjectIntegrationOpenTarget,
   ProjectIntegrationRuntimeLink,
 } from "@/ports";
 import type { ProjectDependencyState } from "./projectDependencyState";
+import { RegionErrorBoundary } from "@/ui/workbench/layout/RegionErrorBoundary";
 
 export type ProjectIntegrationBentoProps = {
   state: ProjectDependencyState;
@@ -26,6 +28,7 @@ export function ProjectIntegrationBento({
   onToggle,
   onNavigate,
 }: ProjectIntegrationBentoProps) {
+  const expandRef = useRef<HTMLButtonElement | null>(null);
   const title =
     state.status === "ready"
       ? state.contract.title
@@ -40,11 +43,16 @@ export function ProjectIntegrationBento({
       data-status={state.status}
       data-testid="project-integration-bento"
       onKeyDown={(event) => {
-        if (event.key === "Escape" && expanded) onToggle();
+        if (event.key === "Escape" && expanded) {
+          event.preventDefault();
+          expandRef.current?.focus();
+          onToggle();
+        }
       }}
     >
       <header className="lens-project-integration-header">
         <button
+          ref={expandRef}
           type="button"
           className="lens-project-integration-expand"
           aria-expanded={expanded}
@@ -70,13 +78,18 @@ export function ProjectIntegrationBento({
       </header>
       <div className="lens-project-integration-body">
         {state.status === "ready" ? (
-          <state.contract.Render
-            mode={expanded ? "expanded" : "summary"}
-            projectId={projectId}
-            runtimeLinks={runtimeLinks}
-            selectedId={selectedId}
-            onSelect={onSelect}
-          />
+          <RegionErrorBoundary
+            label={`${title} integration`}
+            resetKey={`${projectId}:${selectedId ?? ""}:${expanded}`}
+          >
+            <state.contract.Render
+              mode={expanded ? "expanded" : "summary"}
+              projectId={projectId}
+              runtimeLinks={runtimeLinks}
+              selectedId={selectedId}
+              onSelect={onSelect}
+            />
+          </RegionErrorBoundary>
         ) : (
           <DependencyState state={state} />
         )}

@@ -496,7 +496,7 @@ export interface PluginCommandContribution {
 export interface PluginProjectIntegrationContribution {
   id: "action-board" | "nexus";
   contract: "lens.project-action-board" | "lens.project-nexus";
-  version: 1;
+  version: number;
   title: string;
   goToLabel: string;
 }
@@ -1043,7 +1043,11 @@ export function validateRawPluginManifest(
       if (integration.contract !== expectedContract) {
         return fail(folder, `${locus}.contract`, "projectIntegrationContractInvalid");
       }
-      if (integration.version !== 1) {
+      if (
+        typeof integration.version !== "number" ||
+        !Number.isInteger(integration.version) ||
+        integration.version < 1
+      ) {
         return fail(folder, `${locus}.version`, "projectIntegrationVersionInvalid");
       }
       if (!stringValue(integration.title)) {

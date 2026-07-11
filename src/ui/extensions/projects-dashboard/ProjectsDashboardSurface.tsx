@@ -31,7 +31,10 @@ import {
   projectGitChanges,
   projectStatusDigest,
   readProjectDashboardLayout,
+  registeredExtensionIsDisabled,
+  registeredExtensionsRevision,
   requestFleetChatWindow,
+  subscribeRegisteredExtensions,
   PROJECT_CODING_WORKBENCH_VIEW_ID,
   type ExtensionSurfaceRenderProps,
   type PersistedActionItem,
@@ -61,6 +64,8 @@ import {
 import { projectsDashboardViewRef } from "./projectsDashboardNavigation";
 import { ProjectIntegrationBento } from "./ProjectIntegrationBento";
 import {
+  officialProjectIntegration,
+  officialProjectPluginId,
   resolveProjectDependency,
   type OwnedProjectIntegration,
   type ProjectDependencyLifecycleState,
@@ -138,9 +143,14 @@ export function ProjectsDashboardSurface({
   const sessionId = sessionCapability?.sessionId ?? null;
   const openExtensionSurface = useOpenExtensionSurface();
   const dashboardWidgets = useMemo(() => listProjectDashboardWidgets(), []);
+  const extensionRegistryRevision = useSyncExternalStore(
+    subscribeRegisteredExtensions,
+    registeredExtensionsRevision,
+    registeredExtensionsRevision,
+  );
   const projectIntegrations = useMemo(
     () => listRegisteredProjectIntegrations(),
-    [],
+    [extensionRegistryRevision],
   );
   const actionItemsSource = projectIntegrations.find(
     ({ extension: owner, integration }) =>
@@ -925,7 +935,7 @@ function useProjectDependency(
   integrations: readonly OwnedProjectIntegration[],
   id: ProjectIntegrationId,
 ) {
-  const owned = integrations.find(({ integration }) => integration.id === id);
+  const owned = officialProjectIntegration(integrations, id);
   const activation = owned?.integration.activation;
   const snapshot = useSyncExternalStore(
     activation?.subscribe ?? subscribeNever,
@@ -935,8 +945,10 @@ function useProjectDependency(
   useEffect(() => {
     if (snapshot.status === "idle") activation?.activate();
   }, [activation, snapshot.status]);
-  const lifecycle: ProjectDependencyLifecycleState =
-    snapshot.status === "error"
+  const lifecycle: ProjectDependencyLifecycleState = !owned &&
+    registeredExtensionIsDisabled(officialProjectPluginId(id))
+    ? { status: "disabled" }
+    : snapshot.status === "error"
       ? {
           status: "error",
           message: snapshot.message,

@@ -229,7 +229,7 @@ beforeEach(() => {
 });
 
 describe("promoteManifest", () => {
-  it("rejects unsupported project integration versions", () => {
+  it("preserves newer project integration versions for incompatibility UI", () => {
     const raw = structuredClone(NEXUS_LIKE) as Record<string, unknown>;
     (raw.contributes as Record<string, unknown>).projectIntegrations = [
       {
@@ -242,8 +242,10 @@ describe("promoteManifest", () => {
     ];
 
     const result = promoteManifest("lens.testnexus", raw);
-    expect(result.manifest).toBeNull();
-    expect(result.error).toContain("contract version 1");
+    expect(result.error).toBeNull();
+    expect(
+      result.manifest?.contributes?.projectIntegrations?.[0]?.version,
+    ).toBe(2);
   });
 
   it("rejects a main surface without headerInset, naming the exact fix", () => {
@@ -378,6 +380,7 @@ describe("plugin settings contributions", () => {
 
 describe("registerManifestPlugins", () => {
   it("registers and lazily binds a manifest-declared project integration", async () => {
+    const refreshActionItems = vi.fn(async () => []);
     const raw = structuredClone(NEXUS_LIKE) as Record<string, unknown>;
     (raw.contributes as Record<string, unknown>).projectIntegrations = [
       {
@@ -395,6 +398,11 @@ describe("registerManifestPlugins", () => {
         ctx.rail.bind("home-section", () => <div />);
         ctx.commands.bind("open-home", () => undefined);
         ctx.projectIntegrations.bind("nexus", {
+          actionItems: {
+            getSnapshot: () => [],
+            subscribe: () => () => undefined,
+            refresh: refreshActionItems,
+          },
           Render: ({ projectId }) => <div>threads:{projectId}</div>,
           open: ({ projectId, selectedId }) => ({
             extensionId: "lens.testnexus",
@@ -438,6 +446,10 @@ describe("registerManifestPlugins", () => {
     expect(registered.projectIntegrations[0]!.activation?.getSnapshot()).toEqual({
       status: "ready",
     });
+    await expect(
+      registered.projectIntegrations[0]!.actionItems?.refresh(),
+    ).resolves.toEqual([]);
+    expect(refreshActionItems).toHaveBeenCalledOnce();
   });
 
   it("fails activation when projectIntegrations.bind uses an undeclared id", async () => {
@@ -1487,6 +1499,31 @@ describe("dev proof seam (window.__lensPluginProof)", () => {
       listRegisteredExtensions().some((e) => e.id === "lens.testnexus"),
     ).toBe(true);
     expect(await seam().disablePlugin("unknown.plugin")).toBe(false);
+  });
+
+  it("runs activated plugin teardown before disable removes the host", async () => {
+    const deactivate = vi.fn();
+    const plugin: LensPlugin = {
+      ...GOOD_PLUGIN,
+      deactivate,
+    };
+    registerManifestPlugins({
+      manifests: loadManifests(() => [
+        { folder: "lens.testnexus", raw: NEXUS_LIKE },
+      ]),
+      entries: entriesWith(plugin),
+    });
+    const registered = listRegisteredExtensions().find(
+      (extension) => extension.id === "lens.testnexus",
+    )!;
+    const Render = registered.surfaces.find((surface) => surface.id === "home")!
+      .Render;
+    render(<Render {...paneProps()} />);
+    await screen.findByText("home-surface-content");
+
+    await seam().disablePlugin("lens.testnexus");
+
+    expect(deactivate).toHaveBeenCalledOnce();
   });
 
   it("forceBackendFailure makes ctx invoke reject and routes through fail", async () => {

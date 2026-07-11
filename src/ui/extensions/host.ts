@@ -78,7 +78,11 @@ export {
 export {
   listRegisteredProjectDashboardWidgets,
   listRegisteredProjectIntegrations,
+  registeredExtensionsRevision,
+  registeredExtensionIsDisabled,
   registerBundledExtension,
+  setRegisteredExtensionDisabled,
+  subscribeRegisteredExtensions,
   unregisterExtension,
 } from "@/stores/extensions/extensionHost";
 export type {

@@ -18,6 +18,10 @@ export {
   listRegisteredExtensions,
   listRegisteredExtensionSurfaces,
   registerBundledExtension,
+  registeredExtensionsRevision,
+  registeredExtensionIsDisabled,
+  setRegisteredExtensionDisabled,
+  subscribeRegisteredExtensions,
   unregisterExtension,
 } from "./extensionHost";
 export {

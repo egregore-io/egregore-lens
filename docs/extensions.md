@@ -342,6 +342,72 @@ For full chat surfaces, extensions should still route through Lens sessions and
 workspace surfaces. The extension assistant component is for compact,
 task-shaped assistant entrypoints, not a second chat runtime.
 
+## Versioned Project Integrations
+
+Projects is the reference consumer for cross-plugin capabilities. It renders a
+useful core surface on its own, then resolves two official versioned contracts
+for its full command-center view:
+
+- `lens.action-board` provides `lens.project-action-board@1`;
+- `lens.nexus` provides `lens.project-nexus@1`.
+
+The declaration is neutral manifest data:
+
+```json
+{
+  "contributes": {
+    "projectIntegrations": [
+      {
+        "id": "nexus",
+        "contract": "lens.project-nexus",
+        "version": 1,
+        "title": "Project threads",
+        "goToLabel": "Go to thread"
+      }
+    ]
+  }
+}
+```
+
+Plugin code binds behavior during activation:
+
+```tsx
+ctx.projectIntegrations.bind("nexus", {
+  Render: ProjectThreads,
+  open: ({ projectId, selectedId }) => ({
+    extensionId: "lens.nexus",
+    surfaceId: "nexus-conversation",
+    params: {
+      mode: "thread",
+      projectId,
+      ...(selectedId ? { target: selectedId } : {}),
+    },
+  }),
+});
+```
+
+Projects resolves through the host. It never imports Action Board or Nexus
+stores, routes, or backend adapters. Resolution is explicit: missing, disabled,
+activating, incompatible, error, or ready. The bento keeps working in reduced
+states, and only shows Install/Enable/Update/Retry when the lifecycle layer
+provides a real action.
+
+Identity and contract compatibility are separate gates. A third-party plugin
+may copy this pattern and build its own interoperating plugin suite, but it
+cannot impersonate `lens.action-board` or `lens.nexus` inside the official
+Projects plugin. Official Projects accepts those contracts only from their
+official plugin ids and expected contract versions.
+
+The provider owns its data, live subscription, mutation behavior, and target
+surface. Projects owns the bento frame, one-expanded-at-a-time state, and the
+separate Go-to affordance. Expanding inline never navigates; Go-to always routes
+through canonical workbench navigation.
+
+The Sessions rail is not a project integration. It remains core workbench UI.
+Projects only supplies scope and optional provenance decoration: aggregate
+Projects shows the five most recently active project sessions, while a selected
+project shows all of its sessions with running sessions first.
+
 ## Structured Assistant Pattern
 
 Extensions can expose aided UI through real Lens agents.

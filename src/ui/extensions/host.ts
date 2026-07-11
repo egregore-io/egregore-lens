@@ -122,6 +122,7 @@ export type {
   ProjectIntegrationContribution,
   ProjectIntegrationContractId,
   ProjectIntegrationId,
+  ProjectIntegrationOpenTarget,
   ProjectIntegrationRegistry,
   ProjectIntegrationRenderProps,
   RegisteredExtension,

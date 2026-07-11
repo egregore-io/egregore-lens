@@ -27,7 +27,11 @@ const actionBoardIntegration: ProjectIntegrationContribution = {
   title: "Action Board",
   goToLabel: "Go to Action Board",
   Render: () => null,
-  open: () => undefined,
+  open: () => ({
+    extensionId: "lens.action-board",
+    surfaceId: "action-board",
+    params: {},
+  }),
 };
 
 const registered: RegisteredExtension[] = [];

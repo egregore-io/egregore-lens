@@ -14,6 +14,12 @@ export type ProjectIntegrationRenderProps = {
   onSelect(id: string): void;
 };
 
+export type ProjectIntegrationOpenTarget = {
+  extensionId: string;
+  surfaceId: string;
+  params: Record<string, string>;
+};
+
 export type ProjectIntegrationContribution = {
   id: ProjectIntegrationId;
   contract: ProjectIntegrationContractId;
@@ -21,7 +27,10 @@ export type ProjectIntegrationContribution = {
   title: string;
   goToLabel: string;
   Render: ComponentType<ProjectIntegrationRenderProps>;
-  open(input: { projectId: string; selectedId: string | null }): void;
+  open(input: {
+    projectId: string;
+    selectedId: string | null;
+  }): ProjectIntegrationOpenTarget;
   sessionProvenance?(sessionIds: readonly string[]): ReadonlySet<string>;
 };
 

@@ -18,7 +18,11 @@ function integration(
     title: "Action Board",
     goToLabel: "Go to Action Board",
     Render: () => null,
-    open: () => undefined,
+    open: () => ({
+      extensionId: "lens.action-board",
+      surfaceId: "action-board",
+      params: {},
+    }),
     ...overrides,
   };
 }

@@ -50,6 +50,7 @@ function fakeCtx(
     surfaceOptions: new Map<string, unknown>(),
     rail: new Map<string, unknown>(),
     commands: new Map<string, unknown>(),
+    projectIntegrations: new Map<string, unknown>(),
   };
   const kv = new Map<string, unknown>();
   const eventHandlers = new Map<string, Set<(event: unknown) => void>>();
@@ -83,6 +84,10 @@ function fakeCtx(
     },
     rail: { bind: (id: string, r: unknown) => bound.rail.set(id, r) },
     commands: { bind: (id: string, r: unknown) => bound.commands.set(id, r) },
+    projectIntegrations: {
+      bind: (id: string, contribution: unknown) =>
+        bound.projectIntegrations.set(id, contribution),
+    },
     nav: { openSurface: vi.fn() },
     backend: { invoke },
     storage: {

@@ -62,6 +62,21 @@ export type SurfaceBindOptions = {
 };
 export type RailRender = ComponentType<Record<string, never>>;
 export type CommandRun = () => void | Promise<void>;
+export type ProjectIntegrationRenderProps = {
+  mode: "summary" | "expanded";
+  projectId: string;
+  selectedId: string | null;
+  onSelect(id: string): void;
+};
+export type ProjectIntegrationBinding = {
+  Render: ComponentType<ProjectIntegrationRenderProps>;
+  open(input: { projectId: string; selectedId: string | null }): {
+    extensionId: string;
+    surfaceId: string;
+    params: Record<string, string>;
+  };
+  sessionProvenance?(sessionIds: readonly string[]): ReadonlySet<string>;
+};
 
 export type EventStream =
   "session" | "turn" | "nav" | "fleet" | "terminal" | "pact" | "session-stream";
@@ -83,6 +98,9 @@ export interface PluginContext {
   };
   rail: { bind(id: string, render: RailRender): void };
   commands: { bind(id: string, run: CommandRun): void };
+  projectIntegrations: {
+    bind(id: string, contribution: ProjectIntegrationBinding): void;
+  };
   nav: {
     openSurface(
       id: string,

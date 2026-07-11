@@ -27,6 +27,7 @@ import { makeNexusContextPane } from "./components/NexusContextPane";
 import { makeRailSection } from "./components/RailSection";
 import { conversationTitle, NexusUi } from "./runtime";
 import { createNexusTerminalProvider } from "./terminalProvider";
+import { createProjectNexusIntegrationBinding } from "./ProjectNexusIntegration";
 
 let unregisterTerminalProvider: (() => void) | null = null;
 let unregisterBriefLane: (() => void) | null = null;
@@ -195,6 +196,10 @@ const plugin: LensPlugin = {
     ctx.surfaces.bind("nexus-context", makeNexusContextPane(ui));
     ctx.rail.bind("nexus-section", makeRailSection(ui));
     ctx.commands.bind("open-dashboard", () => ctx.nav.openSurface("nexus"));
+    ctx.projectIntegrations.bind(
+      "nexus",
+      createProjectNexusIntegrationBinding(ui),
+    );
   },
   deactivate() {
     activeUi?.dispose();

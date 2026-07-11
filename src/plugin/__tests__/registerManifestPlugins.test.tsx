@@ -103,7 +103,7 @@ function expectRealNexusBornNativeShape(manifest: PluginManifest) {
     headerRightControls: true,
     presentation: "chat",
     listed: false,
-    restorableParams: ["mode", "target", "me"],
+    restorableParams: ["mode", "target", "me", "projectId"],
   });
   expect(byId.get("nexus-pane")).toMatchObject({
     slot: "right",

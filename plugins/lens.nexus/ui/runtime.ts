@@ -141,6 +141,7 @@ export function routeComposerText(
 const IDENTITY_KEY = "identity";
 const CONVERSATION_MODELS_KEY = "conversationModels";
 const ARCHIVED_THREADS_KEY = "archivedThreads";
+const THREAD_PROJECTS_KEY = "threadProjects";
 
 export class NexusUi {
   readonly store: NexusStore;
@@ -972,8 +973,13 @@ export class NexusUi {
 
   /** nexus project ↔ Lens project mapping: lands with the projects-store
    * read on the platform ctx; until then everything is "global"/untagged. */
-  projectForThread(_name: string): string | null {
-    return null;
+  projectForThread(name: string): string | null {
+    const mapping = this.ctx.storage.get<Record<string, string>>(
+      THREAD_PROJECTS_KEY,
+      {},
+    );
+    const projectId = mapping[name];
+    return typeof projectId === "string" && projectId ? projectId : null;
   }
 
   projectForAgent(_name: string): string | null {

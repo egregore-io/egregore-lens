@@ -285,6 +285,20 @@ describe("ProjectWikiSurface silent-failure surfacing", () => {
     });
   });
 
+  it("matches the Projects wiki rail with an explicit page search", async () => {
+    renderWiki({
+      contractParams: { projectId: "project-1", kind: "plans" },
+      paneParams: { projectId: "project-1", kind: "plans" },
+    });
+
+    expect(await screen.findByText("Roadmap")).toBeTruthy();
+    const search = screen.getByRole("searchbox", { name: "Search wiki pages" });
+    fireEvent.change(search, { target: { value: "missing page" } });
+
+    expect(screen.queryByText("Roadmap")).toBeNull();
+    expect(screen.getByText("No pages match this search.")).toBeTruthy();
+  });
+
   it("surfaces Action Board sync failures instead of logging only to debug", async () => {
     listActionItemsMock.mockRejectedValueOnce(new Error("action board down"));
 

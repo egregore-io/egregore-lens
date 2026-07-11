@@ -101,6 +101,7 @@ function fakeUi(): ProjectNexusUi {
     ],
     runtimes: [],
     avatars: new Map(),
+    conversationRevisions: {},
     errors: {},
     loading: false,
   };

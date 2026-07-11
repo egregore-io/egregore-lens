@@ -12,6 +12,7 @@ import {
   Pin,
   RefreshCw,
   Reply,
+  Search,
   X,
 } from "lucide-react";
 import { Button } from "@/ui/design/primitives";
@@ -203,6 +204,7 @@ export function ProjectWikiSurface({
   const navigationRef = useRef(navigation);
   navigationRef.current = navigation;
   const [activeKind, setActiveKind] = useState<ProjectWikiKind>(initialKind);
+  const [wikiQuery, setWikiQuery] = useState("");
   const [views, setViews] = useState<Record<ProjectWikiKind, ProjectWikiView>>({
     plans: initialKind === "plans" && initialSlug ? { mode: "doc", slug: initialSlug } : { mode: "index" },
     docs: initialKind === "docs" && initialSlug ? { mode: "doc", slug: initialSlug } : { mode: "index" },
@@ -610,6 +612,19 @@ export function ProjectWikiSurface({
         <div className="lens-project-wiki-error">{docsState.error}</div>
       ) : null}
 
+      {activeView.mode === "index" ? (
+        <label className="lens-project-wiki-search">
+          <Search className="lens-project-wiki-button-icon" />
+          <input
+            aria-label="Search wiki pages"
+            onChange={(event) => setWikiQuery(event.target.value)}
+            placeholder="Search pages…"
+            type="search"
+            value={wikiQuery}
+          />
+        </label>
+      ) : null}
+
       <main ref={scrollerRef} className="lens-project-wiki-body">
         {activeView.mode === "index" ? (
           <WikiIndex
@@ -622,6 +637,7 @@ export function ProjectWikiSurface({
             planCommentCounts={planCommentCounts}
             planIndex={docsState.planIndex}
             promotingSlug={promotingSlug}
+            query={wikiQuery}
           />
         ) : (
           <WikiDocView
@@ -653,6 +669,7 @@ function WikiIndex({
   planCommentCounts,
   planIndex,
   promotingSlug,
+  query,
 }: {
   docs: ProjectDocSummary[];
   inboxDocs: ProjectDocSummary[];
@@ -663,8 +680,17 @@ function WikiIndex({
   planCommentCounts: ProjectWikiPlanCommentCounts;
   planIndex: ProjectDocIndexResult | null;
   promotingSlug: string;
+  query: string;
 }) {
   const [planSubtab, setPlanSubtab] = useState<"recent" | "category" | "repo">("recent");
+  const normalizedQuery = query.trim().toLocaleLowerCase();
+  const matchesQuery = (doc: ProjectDocSummary) =>
+    !normalizedQuery ||
+    `${doc.title} ${doc.slug} ${doc.category ?? ""} ${doc.repo ?? ""}`
+      .toLocaleLowerCase()
+      .includes(normalizedQuery);
+  const visibleDocs = docs.filter(matchesQuery);
+  const visibleInboxDocs = inboxDocs.filter(matchesQuery);
   if (loading) {
     return (
       <LoadingPlaceholder
@@ -673,8 +699,12 @@ function WikiIndex({
       />
     );
   }
-  if (!docs.length && !(kind === "reports" && inboxDocs.length)) {
-    return <div className="lens-project-wiki-empty">No {kind} written yet.</div>;
+  if (!visibleDocs.length && !(kind === "reports" && visibleInboxDocs.length)) {
+    return (
+      <div className="lens-project-wiki-empty">
+        {normalizedQuery ? "No pages match this search." : `No ${kind} written yet.`}
+      </div>
+    );
   }
   if (kind === "plans") {
     return (
@@ -698,7 +728,7 @@ function WikiIndex({
         {planSubtab === "recent" ? (
           <DocRows
             commentCounts={planCommentCounts}
-            docs={planIndex?.plans ?? docs}
+            docs={(planIndex?.plans ?? docs).filter(matchesQuery)}
             kind={kind}
             onOpenDoc={onOpenDoc}
           />
@@ -709,10 +739,14 @@ function WikiIndex({
               planSubtab === "category"
                 ? planIndex
                   ? groupsFromProjectDocRecord(planIndex.by_category)
-                  : groupProjectDocs(docs, "category")
+                      .map((group) => ({ ...group, docs: group.docs.filter(matchesQuery) }))
+                      .filter((group) => group.docs.length > 0)
+                  : groupProjectDocs(visibleDocs, "category")
                 : planIndex
                   ? groupsFromProjectDocRecord(planIndex.by_repo)
-                  : groupProjectDocs(docs, "repo")
+                      .map((group) => ({ ...group, docs: group.docs.filter(matchesQuery) }))
+                      .filter((group) => group.docs.length > 0)
+                  : groupProjectDocs(visibleDocs, "repo")
             }
             kind={kind}
             onOpenDoc={onOpenDoc}
@@ -723,13 +757,13 @@ function WikiIndex({
   }
   return (
     <div className="lens-project-wiki-index">
-      {kind === "reports" && inboxDocs.length ? (
+      {kind === "reports" && visibleInboxDocs.length ? (
         <section className="lens-project-wiki-inbox">
           <div className="lens-project-wiki-index-header">
             <span className="lens-project-wiki-path">inbox arrivals</span>
           </div>
           <DocRows
-            docs={inboxDocs}
+            docs={visibleInboxDocs}
             kind={kind}
             newFlag
             onOpenDoc={onOpenDoc}
@@ -738,7 +772,7 @@ function WikiIndex({
           />
         </section>
       ) : null}
-      <DocRows docs={docs} kind={kind} onOpenDoc={onOpenDoc} />
+      <DocRows docs={visibleDocs} kind={kind} onOpenDoc={onOpenDoc} />
     </div>
   );
 }

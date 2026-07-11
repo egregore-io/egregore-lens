@@ -1583,6 +1583,84 @@
     color: var(--lens-text-muted);
   }
 
+  .lens-projects-home-rail-index {
+    display: grid;
+    gap: 3px;
+    padding: 4px;
+  }
+
+  .lens-projects-home-rail-search {
+    display: flex;
+    align-items: center;
+    gap: var(--lens-space-2);
+    height: 32px;
+    margin-bottom: var(--lens-space-2);
+    border: 1px solid var(--lens-border-subtle);
+    border-radius: var(--lens-radius-md);
+    background: var(--lens-surface-inset);
+    padding: 0 var(--lens-space-2);
+    color: var(--lens-text-faint);
+  }
+
+  .lens-projects-home-rail-search input {
+    min-width: 0;
+    flex: 1;
+    border: 0;
+    outline: 0;
+    background: transparent;
+    color: var(--lens-text-primary);
+    font: 400 var(--lens-text-xs)/1 var(--lens-font-ui);
+  }
+
+  .lens-projects-home-rail-row {
+    display: grid;
+    grid-template-columns: 28px minmax(0, 1fr) auto;
+    min-height: 42px;
+    align-items: center;
+    gap: var(--lens-space-2);
+    border: 0;
+    border-radius: var(--lens-radius-md);
+    background: transparent;
+    padding: 0 var(--lens-space-2);
+    color: var(--lens-text-muted);
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .lens-projects-home-rail-row:hover,
+  .lens-projects-home-rail-row:focus-visible,
+  .lens-projects-home-rail-row[data-kind="home"] {
+    background: var(--lens-bg-hover);
+  }
+
+  .lens-projects-home-rail-row strong {
+    overflow: hidden;
+    color: var(--lens-text-secondary);
+    font-size: var(--lens-text-xs);
+    font-weight: 600;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .lens-projects-home-rail-row small {
+    color: var(--lens-text-faint);
+    font-family: var(--lens-font-mono);
+    font-size: var(--lens-text-xs);
+  }
+
+  .lens-projects-home-rail-monogram {
+    display: grid;
+    width: 28px;
+    height: 28px;
+    place-items: center;
+    border: 1px solid var(--lens-border-subtle);
+    border-radius: var(--lens-radius-md);
+    color: var(--lens-text-secondary);
+    font-family: var(--lens-font-mono);
+    font-size: var(--lens-text-xs);
+    font-weight: 700;
+  }
+
   /* Wire rail surface: the rail IS .lens-rail-root (same element) — it
      reads as a floating rounded card: inset margin, subtle border, its own
      surface over the app background. The bottom inset also keeps a folded

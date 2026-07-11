@@ -13,9 +13,7 @@ import {
   Code2,
   FolderKanban,
   FolderOpen,
-  GripVertical,
   ListTodo,
-  Maximize2,
   MessageSquarePlus,
   Pencil,
 } from "lucide-react";
@@ -50,7 +48,6 @@ import {
   updateProject,
   useNavigation,
   useOpenExtensionSurface,
-  writeProjectDashboardLayout,
 } from "@/ui/extensions/host";
 import type {
   PaneParams,
@@ -77,17 +74,7 @@ import {
   projectDashboardTabForScopeChange,
   type ProjectDashboardTab,
 } from "./projectDashboardTabs";
-import {
-  HOME_LAYOUT,
-  PROJECT_LAYOUT,
-  dashboardLayoutPayload,
-  moveDashboardWidgetTo,
-  normalizeDashboardLayout,
-  setDashboardWidgetHeight,
-  toggleDashboardWidgetSpan,
-  type DashboardLayoutItem,
-  type DashboardWidgetId,
-} from "./dashboardLayout";
+import type { DashboardWidgetId } from "./dashboardLayout";
 import "./projects-dashboard.css";
 
 type DashboardScope = { kind: "home" } | { kind: "project"; projectId: string };
@@ -98,7 +85,6 @@ type DashboardWidgetEntry = {
   widget: ProjectDashboardWidgetContribution;
 };
 const dashboardStorage = createExtensionStorage("projects-dashboard");
-const HOME_LAYOUT_KEY = "dashboard-layout:home";
 const CLOSED_WIKI_PROJECTS_KEY = "project-wiki:closed:v1";
 type OpenExtensionSurface = ReturnType<typeof useOpenExtensionSurface>;
 
@@ -148,14 +134,10 @@ export function ProjectsDashboardSurface({
   const [actions, setActions] = useState<PersistedActionItem[]>([]);
   const [actionsUnavailable, setActionsUnavailable] = useState(false);
   const [error, setError] = useState<string>("");
-  const [layout, setLayout] = useState<DashboardLayoutItem[]>(() => HOME_LAYOUT);
-  const [layoutReady, setLayoutReady] = useState(false);
-  const [layoutStatus, setLayoutStatus] = useState("");
   const [nerveRoot, setNerveRoot] = useState("");
   const autoOpenedWikiProjects = useRef<Set<string>>(new Set());
   const sessionId = sessionCapability?.sessionId ?? null;
   const openExtensionSurface = useOpenExtensionSurface();
-  const defaultLayout = scope.kind === "home" ? HOME_LAYOUT : PROJECT_LAYOUT;
   const dashboardWidgets = useMemo(() => listProjectDashboardWidgets(), []);
   const projectIntegrations = useMemo(
     () => listRegisteredProjectIntegrations(),
@@ -238,12 +220,7 @@ export function ProjectsDashboardSurface({
 
   useEffect(() => {
     let cancelled = false;
-    setLayoutReady(false);
-    setLayoutStatus("");
     if (scope.kind === "home") {
-      const stored = dashboardStorage.readJson<unknown>(HOME_LAYOUT_KEY, null);
-      setLayout(normalizeDashboardLayout(stored, HOME_LAYOUT));
-      setLayoutReady(true);
       setNerveRoot("");
       return () => {
         cancelled = true;
@@ -252,43 +229,18 @@ export function ProjectsDashboardSurface({
     readProjectDashboardLayout(scope.projectId)
       .then((result) => {
         if (!cancelled) {
-          setLayout(normalizeDashboardLayout(result.content, PROJECT_LAYOUT));
-          setLayoutReady(true);
           setNerveRoot(nerveCenterRoot(result.path));
         }
       })
-      .catch((err) => {
+      .catch(() => {
         if (!cancelled) {
-          setLayout(PROJECT_LAYOUT);
-          setLayoutReady(true);
-          setLayoutStatus(errorMessage(err, "Using default project layout."));
+          setNerveRoot("");
         }
       });
     return () => {
       cancelled = true;
     };
   }, [scope.kind, scope.kind === "project" ? scope.projectId : ""]);
-
-  useEffect(() => {
-    if (!layoutReady) return;
-    const payload = dashboardLayoutPayload(layout);
-    if (scope.kind === "home") {
-      dashboardStorage.writeJson(HOME_LAYOUT_KEY, payload);
-      setLayoutStatus("Layout saved locally.");
-      return;
-    }
-    let cancelled = false;
-    writeProjectDashboardLayout(scope.projectId, payload)
-      .then(() => {
-        if (!cancelled) setLayoutStatus("Layout saved to project nerve center.");
-      })
-      .catch((err) => {
-        if (!cancelled) setLayoutStatus(errorMessage(err, "Layout save failed."));
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [layout, layoutReady, scope.kind, scope.kind === "project" ? scope.projectId : ""]);
 
   useEffect(() => {
     if (scope.kind !== "project") return;
@@ -327,13 +279,6 @@ export function ProjectsDashboardSurface({
       },
     );
   }, [contract.bus, scope.kind, scope.kind === "project" ? scope.projectId : ""]);
-
-  const updateLayout = useCallback(
-    (updater: (current: DashboardLayoutItem[]) => DashboardLayoutItem[]) => {
-      setLayout((current) => normalizeDashboardLayout(updater(current), defaultLayout));
-    },
-    [defaultLayout],
-  );
 
   const selectedProject =
     projectDetail?.project ?? projects.find((project) => project.id === projectId);
@@ -509,9 +454,7 @@ export function ProjectsDashboardSurface({
   return (
     <div className="lens-projects-dashboard">
       <div className="lens-projects-dashboard-inner">
-        {scope.kind === "home" ? (
-          <HomeHero projects={projects} actions={actions} />
-        ) : (
+        {scope.kind === "home" ? null : (
           <ProjectHero
             autoEdit={editRequested}
             detail={projectDetail}
@@ -610,26 +553,15 @@ export function ProjectsDashboardSurface({
         ) : null}
 
         {scope.kind === "project" && dashboardTab === "overview" ? (
-          <WidgetHost
-          actions={scopedActions}
-          dashboardWidgets={dashboardWidgets}
-          detail={projectDetail}
-          layout={layout.filter((item) => item.widgetId === "activity")}
-          layoutStatus={layoutStatus}
-          onHeight={(widgetId, height) =>
-            updateLayout((current) => setDashboardWidgetHeight(current, widgetId, height))
-          }
-          onOpenProject={openDashboardScope}
-          onOpenSession={openSession}
-          onReorder={(widgetId, targetId) =>
-            updateLayout((current) => moveDashboardWidgetTo(current, widgetId, targetId))
-          }
-          onToggleSpan={(widgetId) =>
-            updateLayout((current) => toggleDashboardWidgetSpan(current, widgetId))
-          }
-          projects={projects}
-          scope={scope}
-          session={contract.capabilities.session}
+          <ProjectActivity
+            actions={scopedActions}
+            dashboardWidgets={dashboardWidgets}
+            detail={projectDetail}
+            onOpenProject={openDashboardScope}
+            onOpenSession={openSession}
+            projects={projects}
+            scope={scope}
+            session={contract.capabilities.session}
           />
         ) : null}
 
@@ -669,10 +601,6 @@ function HomeCommandCenter({
   projects: ProjectMeta[];
   session: DashboardSessionCapability;
 }) {
-  const [query, setQuery] = useState("");
-  const filteredProjects = projects.filter((project) =>
-    project.name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()),
-  );
   const attention = actions
     .filter((item) => item.status !== "done" && item.status !== "cancelled")
     .filter(
@@ -688,43 +616,11 @@ function HomeCommandCenter({
 
   return (
     <div className="lens-projects-home-console">
-      <label className="lens-projects-home-search">
-        <span>Search projects</span>
-        <input
-          type="search"
-          aria-label="Search projects"
-          value={query}
-          placeholder="Filter projects"
-          onChange={(event) => setQuery(event.target.value)}
-        />
-      </label>
-
-      <HomeConsolePanel title="Projects" meta={`${filteredProjects.length} shown`}>
-        <div className="lens-projects-home-projects">
-          {filteredProjects.map((project) => (
-            <button
-              key={project.id}
-              type="button"
-              data-testid="project-tile"
-              onClick={() => onOpenProject(project.id)}
-            >
-              <span
-                className="lens-projects-home-monogram"
-                style={{ color: project.color || "var(--lens-text-secondary)" }}
-              >
-                {project.name.slice(0, 2).toLocaleUpperCase()}
-              </span>
-              <span className="lens-projects-home-project-name">{project.name}</span>
-              <span>{project.session_count} sessions</span>
-            </button>
-          ))}
-          {filteredProjects.length === 0 ? (
-            <div className="lens-projects-home-empty">
-              {projects.length === 0 ? "No projects yet." : "No projects match this filter."}
-            </div>
-          ) : null}
-        </div>
-      </HomeConsolePanel>
+      <div className="lens-projects-home-scope">
+        <span>scope: all projects</span>
+        <small>ContextBinding · sessionless</small>
+      </div>
+      <HomeHero projects={projects} actions={actions} />
 
       <HomeConsolePanel
         title="Needs attention"
@@ -752,7 +648,7 @@ function HomeCommandCenter({
         )}
       </HomeConsolePanel>
 
-      <HomeConsolePanel title="Fleet status" meta="all projects · live projection">
+      <HomeConsolePanel title="Fleet" meta="all projects · live projection">
         {fleet ? (
           <HomeWidgetProjection
             entry={fleet}
@@ -767,15 +663,13 @@ function HomeCommandCenter({
         )}
       </HomeConsolePanel>
 
-      <HomeConsolePanel title="Aggregate metrics" meta="runtime-derived only">
-        <div className="lens-projects-home-metrics">
-          <div><span>Tokens · 24h</span><strong>—</strong><small>Not reported</small></div>
-          <div><span>Tool calls</span><strong>—</strong><small>Not reported</small></div>
-          <div><span>Context budget</span><strong>—</strong><small>No active budget feed</small></div>
-        </div>
-      </HomeConsolePanel>
+      <div className="lens-projects-home-metric-grid">
+        <HomeMetricPanel title="Tokens · 24h" note="all projects" />
+        <HomeMetricPanel title="Tool calls" note="runtime-derived" />
+        <HomeMetricPanel title="Context budget" note="per session" />
+      </div>
 
-      <HomeConsolePanel title="Recent activity" meta="across projects">
+      <HomeConsolePanel title="Across projects" meta="live">
         {activity ? (
           <HomeWidgetProjection
             entry={activity}
@@ -790,6 +684,19 @@ function HomeCommandCenter({
         )}
       </HomeConsolePanel>
     </div>
+  );
+}
+
+function HomeMetricPanel({ title, note }: { title: string; note: string }) {
+  return (
+    <section className="lens-projects-home-metric">
+      <header>
+        <h2>{title}</h2>
+        <span>{note}</span>
+      </header>
+      <strong>—</strong>
+      <small>Not reported</small>
+    </section>
   );
 }
 
@@ -843,6 +750,45 @@ function HomeWidgetProjection({
       session={session}
       widget={entry.widget}
     />
+  );
+}
+
+function ProjectActivity({
+  actions,
+  dashboardWidgets,
+  detail,
+  onOpenProject,
+  onOpenSession,
+  projects,
+  scope,
+  session,
+}: {
+  actions: PersistedActionItem[];
+  dashboardWidgets: DashboardWidgetEntry[];
+  detail: ProjectDetail | null;
+  onOpenProject(projectId: string): void;
+  onOpenSession(sessionId: string, title?: string): void;
+  projects: ProjectMeta[];
+  scope: Extract<DashboardScope, { kind: "project" }>;
+  session: DashboardSessionCapability;
+}) {
+  const entry = dashboardWidgets.find(({ widget }) => widget.id === "activity") ?? null;
+  return (
+    <div className="lens-projects-project-activity">
+      <HomeConsolePanel title="Activity" meta="project scope">
+        <WidgetBody
+          actions={actions}
+          detail={detail}
+          entry={entry}
+          fallbackWidget={fallbackWidget("activity")}
+          onOpenProject={onOpenProject}
+          onOpenSession={onOpenSession}
+          projects={projects}
+          scope={scope}
+          session={session}
+        />
+      </HomeConsolePanel>
+    </div>
   );
 }
 
@@ -1065,7 +1011,6 @@ function HomeHero({
   ].join(" · ");
   return (
     <section className="lens-projects-greeting">
-      <div className="lens-projects-kicker">Projects</div>
       <h1 className="lens-projects-title">Projects</h1>
       <p className="lens-projects-subtitle">{digest}</p>
     </section>
@@ -1141,8 +1086,10 @@ function ProjectHero({
     <section className="lens-projects-hero" data-project="true">
       <span
         className="lens-projects-hero-dot"
-        style={{ background: project?.color || "var(--lens-accent)" }}
-      />
+        style={{ color: project?.color || "var(--lens-accent)" }}
+      >
+        {(project?.name ?? fallbackName).slice(0, 2).toLocaleUpperCase()}
+      </span>
       <div className="u-min-w-0 u-flex-1">
         <h1 className="lens-projects-title">{project?.name ?? fallbackName}</h1>
         {editing ? (
@@ -1299,163 +1246,6 @@ function RepoStrip({
         tabIndex={-1}
       />
     </section>
-  );
-}
-
-function WidgetHost({
-  actions,
-  dashboardWidgets,
-  detail,
-  layout,
-  layoutStatus,
-  onHeight,
-  onOpenProject,
-  onOpenSession,
-  onReorder,
-  onToggleSpan,
-  projects,
-  scope,
-  session,
-}: {
-  actions: PersistedActionItem[];
-  dashboardWidgets: DashboardWidgetEntry[];
-  detail: ProjectDetail | null;
-  layout: DashboardLayoutItem[];
-  layoutStatus: string;
-  onHeight: (widgetId: DashboardWidgetId, height: number) => void;
-  onOpenProject: (projectId: string) => void;
-  onOpenSession: (sessionId: string, title?: string) => void;
-  onReorder: (widgetId: DashboardWidgetId, targetId: DashboardWidgetId) => void;
-  onToggleSpan: (widgetId: DashboardWidgetId) => void;
-  projects: ProjectMeta[];
-  scope: DashboardScope;
-  session: DashboardSessionCapability;
-}) {
-  const [draggedWidget, setDraggedWidget] = useState<DashboardWidgetId | null>(null);
-  const [dragOverWidget, setDragOverWidget] = useState<DashboardWidgetId | null>(null);
-  const widgetsById = useMemo(
-    () => new Map(dashboardWidgets.map((entry) => [entry.widget.id, entry])),
-    [dashboardWidgets],
-  );
-  return (
-    <div className="lens-projects-widget-host">
-      {layoutStatus ? (
-        <div className="lens-projects-layout-status">{layoutStatus}</div>
-      ) : null}
-      <section className="lens-projects-widget-grid">
-        {layout.map((item) => {
-          const widgetEntry = widgetsById.get(item.widgetId) ?? null;
-          const widget = widgetEntry?.widget ?? fallbackWidget(item.widgetId);
-          return (
-            <article
-              key={item.widgetId}
-              className="lens-projects-widget"
-              data-drag-over={dragOverWidget === item.widgetId ? "true" : "false"}
-              data-dragging={draggedWidget === item.widgetId ? "true" : "false"}
-              data-span={item.span}
-              draggable
-              onDragOver={(event) => {
-                event.preventDefault();
-                event.dataTransfer.dropEffect = "move";
-              }}
-              onDragEnter={() => {
-                if (draggedWidget && draggedWidget !== item.widgetId) {
-                  setDragOverWidget(item.widgetId);
-                }
-              }}
-              onDragStart={(event) => {
-                const target = event.target as HTMLElement | null;
-                if (!target?.closest("[data-dashboard-drag-handle='true']")) {
-                  event.preventDefault();
-                  return;
-                }
-                setDraggedWidget(item.widgetId);
-                event.dataTransfer.effectAllowed = "move";
-                event.dataTransfer.setData("text/plain", item.widgetId);
-              }}
-              onDrop={(event) => {
-                event.preventDefault();
-                const dropped = event.dataTransfer.getData("text/plain") as DashboardWidgetId;
-                if (dropped) onReorder(dropped, item.widgetId);
-                setDraggedWidget(null);
-                setDragOverWidget(null);
-              }}
-              onDragEnd={() => {
-                setDraggedWidget(null);
-                setDragOverWidget(null);
-              }}
-              onPointerUp={(event) => {
-                // The widget resizes via native CSS `resize: vertical`; the
-                // browser writes an inline height while dragging the corner.
-                // Persist it into the layout once the pointer lifts.
-                const inline = Number.parseInt(
-                  event.currentTarget.style.height || "",
-                  10,
-                );
-                if (Number.isFinite(inline) && inline !== (item.height ?? 0)) {
-                  onHeight(item.widgetId, inline);
-                }
-              }}
-              style={item.height ? { height: `${item.height}px` } : undefined}
-            >
-              <WidgetHeader
-                item={item}
-                widget={widget}
-                onToggleSpan={onToggleSpan}
-              />
-              <WidgetBody
-                actions={actions}
-                detail={detail}
-                entry={widgetEntry}
-                fallbackWidget={widget}
-                onOpenProject={onOpenProject}
-                onOpenSession={onOpenSession}
-                projects={projects}
-                scope={scope}
-                session={session}
-              />
-            </article>
-          );
-        })}
-      </section>
-    </div>
-  );
-}
-
-function WidgetHeader({
-  item,
-  onToggleSpan,
-  widget,
-}: {
-  item: DashboardLayoutItem;
-  onToggleSpan: (widgetId: DashboardWidgetId) => void;
-  widget: ProjectDashboardWidgetContribution;
-}) {
-  const Icon = widget.Icon ?? FolderKanban;
-  return (
-    <div className="lens-projects-widget-header">
-      <span
-        className="lens-projects-grip-handle"
-        data-dashboard-drag-handle="true"
-        title="Drag to reorder"
-      >
-        <GripVertical className="lens-projects-grip" />
-      </span>
-      <Icon className="lens-projects-widget-icon" />
-      <h2 className="lens-projects-widget-title">{widget.title}</h2>
-      <div className="lens-projects-widget-controls">
-        <Button
-          type="button"
-          variant="ghost"
-          size="xs"
-          title="Toggle half / full width"
-          onClick={() => onToggleSpan(item.widgetId)}
-        >
-          <Maximize2 className="lens-projects-button-icon" />
-          {item.span === "full" ? "Half" : "Full"}
-        </Button>
-      </div>
-    </div>
   );
 }
 

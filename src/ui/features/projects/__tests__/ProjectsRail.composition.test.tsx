@@ -5,7 +5,10 @@ import { Blocks } from "lucide-react";
 import { ProjectsRail } from "../ProjectsRail";
 import type { ProjectRailSlotContribution } from "../projectRailSlots";
 import type { WorkbenchLayoutState } from "@/ui/workbench/protocol";
-import { resetRailShellForTests } from "@/stores/workbench/railShell";
+import {
+  resetRailShellForTests,
+  setRailDomain,
+} from "@/stores/workbench/railShell";
 
 const railModel = vi.hoisted(() => ({ current: null as any }));
 const inlineSections = vi.hoisted(() => ({ current: [] as any[] }));
@@ -61,6 +64,39 @@ describe("ProjectsRail collapsible-spine contract", () => {
     const { container } = render(<ProjectsRail />);
 
     expect(container.textContent).toContain("Recent 5 · 12 total");
+  });
+
+  it("switches the official Projects console to its project/session rail", () => {
+    setRailDomain("extensions");
+    railModel.current = makeRailModel({
+      projectsHomeActive: true,
+      projectGroups: [
+        {
+          project: { id: "p1", name: "Egregore", color: null },
+          sessions: [],
+        },
+      ],
+    });
+    layoutPort.current = makeLayoutPort({
+      id: "projects-main",
+      kind: "extension",
+      extensionId: "lens.projects",
+      extensionSurfaceId: "projects-dashboard",
+      regionAffinity: "main",
+      title: "Projects",
+    });
+
+    const { container, getByRole, getByText, queryByText } = render(<ProjectsRail />);
+
+    expect(container.querySelector('[data-rail-domain="sessions"]')).not.toBeNull();
+    const projectSearch = getByRole("searchbox", { name: "Search projects" });
+    expect(projectSearch).toBeTruthy();
+    expect(getByText("Egregore")).toBeTruthy();
+    fireEvent.change(projectSearch, { target: { value: "missing" } });
+    expect(queryByText("Egregore")).toBeNull();
+    expect(getByText("No projects match.")).toBeTruthy();
+    expect(container.querySelector('[data-rail-band="running-sessions"]')).toBeNull();
+    expect(container.querySelector('[data-rail-band="pinned-sessions"]')).toBeNull();
   });
 
   it("spine icons swap the panel domain in place", () => {
@@ -270,6 +306,7 @@ function makeRailModel(overrides: Record<string, unknown> = {}) {
     ],
     profileGroups: [],
     projectGroups: [],
+    projectsHomeActive: false,
     projectNameById: new Map<string, string>(),
     projects: [],
     projectsError: null,
@@ -305,21 +342,23 @@ function makeRailModel(overrides: Record<string, unknown> = {}) {
   };
 }
 
-function makeLayoutPort() {
+function makeLayoutPort(activeSurface?: Record<string, unknown>) {
+  const active = activeSurface ?? {
+    closePolicy: "locked",
+    id: "chat-main",
+    kind: "chat",
+    regionAffinity: "main",
+    title: "Chat",
+  };
+  const activeId = String(active.id);
   const state = {
-    activeSurfaceId: "chat-main",
+    activeSurfaceId: activeId,
     regions: {
       left: { mode: "open" },
-      main: { activeSurfaceId: "chat-main" },
+      main: { activeSurfaceId: activeId },
     },
     surfaces: {
-      "chat-main": {
-        closePolicy: "locked",
-        id: "chat-main",
-        kind: "chat",
-        regionAffinity: "main",
-        title: "Chat",
-      },
+      [activeId]: active,
     },
   } as unknown as WorkbenchLayoutState;
 

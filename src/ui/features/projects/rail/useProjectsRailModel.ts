@@ -718,6 +718,7 @@ export function useProjectsRailModel() {
     pinnedSessions,
     profileGroups,
     projectGroups,
+    projectsHomeActive,
     projectNameById,
     projects,
     projectsError,

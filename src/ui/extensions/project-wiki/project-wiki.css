@@ -3,17 +3,18 @@
     display: flex;
     min-height: 100%;
     flex-direction: column;
-    background: var(--lens-bg-primary);
+    background: var(--lens-bg-secondary);
     color: var(--lens-text-primary);
   }
 
   .lens-project-wiki-header {
     display: flex;
     gap: var(--lens-space-3);
-    align-items: flex-start;
+    align-items: center;
     justify-content: space-between;
     border-bottom: 1px solid var(--lens-border-subtle);
-    padding: var(--lens-space-3);
+    min-height: 42px;
+    padding: 0 var(--lens-space-3);
   }
 
   .lens-project-wiki-kicker,
@@ -27,8 +28,8 @@
   }
 
   .lens-project-wiki-title {
-    margin: var(--lens-space-1) 0 0;
-    font-size: var(--lens-text-lg);
+    margin: 2px 0 0;
+    font-size: var(--lens-text-sm);
     line-height: 1.2;
     font-weight: 650;
     letter-spacing: 0;
@@ -48,6 +49,30 @@
   .lens-project-wiki-tabs {
     border-bottom: 1px solid var(--lens-border-subtle);
     padding: var(--lens-space-2) var(--lens-space-3);
+  }
+
+  .lens-project-wiki-search {
+    display: flex;
+    align-items: center;
+    gap: var(--lens-space-2);
+    height: 34px;
+    margin: var(--lens-space-3) var(--lens-space-3) 0;
+    border: 1px solid var(--lens-border-subtle);
+    border-radius: var(--lens-radius-md);
+    background: var(--lens-surface-inset);
+    padding: 0 var(--lens-space-3);
+    color: var(--lens-text-faint);
+  }
+
+  .lens-project-wiki-search input {
+    min-width: 0;
+    flex: 1;
+    border: 0;
+    outline: 0;
+    background: transparent;
+    color: var(--lens-text-primary);
+    font: inherit;
+    font-size: var(--lens-text-xs);
   }
 
   .lens-project-wiki-tab,
@@ -83,7 +108,7 @@
     min-height: 0;
     flex: 1 1 auto;
     overflow: auto;
-    padding: var(--lens-space-3);
+    padding: var(--lens-space-3) var(--lens-space-4) var(--lens-space-6);
   }
 
   .lens-project-wiki-index-header {
@@ -107,14 +132,21 @@
     line-height: 1.35;
   }
 
+  .lens-project-wiki-group {
+    border-left: 1px solid var(--lens-border-subtle);
+    padding-left: var(--lens-space-2);
+  }
+
   .lens-project-wiki-row {
     display: flex;
     width: 100%;
     align-items: center;
     gap: var(--lens-space-2);
-    border-color: var(--lens-border-subtle);
-    background: var(--lens-surface);
-    padding: var(--lens-space-2);
+    min-height: 30px;
+    border-color: transparent;
+    border-left: 2px solid transparent;
+    background: transparent;
+    padding: var(--lens-space-1) var(--lens-space-2);
   }
 
   .lens-project-wiki-row-open {
@@ -128,7 +160,7 @@
   }
 
   .lens-project-wiki-row:hover {
-    border-color: color-mix(in srgb, var(--lens-accent) 45%, var(--lens-border-subtle));
+    border-left-color: var(--lens-border-strong);
     background: var(--lens-bg-hover);
   }
 

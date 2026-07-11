@@ -111,18 +111,28 @@ export function ProjectsRail({
   const ActiveRailRender = rail.activeRailRender;
   const inlineRailSections = listInlineRailSections();
   const activeOwnerId = rail.activeRailSlot?.ownerId ?? null;
+  const activeMainSurfaceId = layout.state.regions.main.activeSurfaceId;
+  const activeMainSurface = activeMainSurfaceId
+    ? layout.state.surfaces[activeMainSurfaceId]
+    : null;
+  const projectsConsoleActive =
+    activeMainSurface?.kind === "extension" &&
+    activeMainSurface.extensionId === "lens.projects" &&
+    activeMainSurface.extensionSurfaceId === "projects-dashboard";
 
   // The panel follows extension takeovers: an extension surface active in main
   // points the panel at that extension's rail (nexus channels stay up while a
   // conversation is open); leaving it falls back to sessions. Never a trap —
   // every spine icon stays clickable throughout.
   useEffect(() => {
-    if (activeOwnerId) {
+    if (projectsConsoleActive) {
+      setRailDomain("sessions");
+    } else if (activeOwnerId) {
       setRailDomain(`ext:${activeOwnerId}`);
     } else if (getRailShellState().domain.startsWith("ext:")) {
       setRailDomain("sessions");
     }
-  }, [activeOwnerId]);
+  }, [activeOwnerId, projectsConsoleActive]);
 
   const collapseStep = () => {
     if (shell.mode === "expanded") {
@@ -170,6 +180,7 @@ export function ProjectsRail({
       projects={rail.projects}
       projectsError={rail.projectsError}
       projectsOpen={rail.projectsOpen}
+      projectsHomeActive={rail.projectsHomeActive}
       runningOpen={rail.runningOpen}
       runningSessions={rail.runningSessions}
       sessionSectionSessions={rail.sessionSectionSessions}

@@ -32,7 +32,11 @@
   }
 
   .lens-projects-hero[data-project="true"] {
-    min-height: 148px;
+    min-height: auto;
+    align-items: center;
+    border: 0;
+    border-radius: 0;
+    padding: var(--lens-space-2) 0;
   }
 
   .lens-projects-widget-icon,
@@ -41,11 +45,17 @@
   }
 
   .lens-projects-hero-dot {
-    width: 12px;
-    height: 12px;
-    margin-top: 8px;
+    display: grid;
+    width: 36px;
+    height: 36px;
+    place-items: center;
     flex: 0 0 auto;
-    border-radius: 3px;
+    border: 1px solid color-mix(in srgb, currentColor 30%, transparent);
+    border-radius: var(--lens-radius-md);
+    background: color-mix(in srgb, currentColor 13%, transparent);
+    font-family: var(--lens-font-mono);
+    font-size: var(--lens-text-xs);
+    font-weight: 700;
   }
 
   .lens-projects-kicker {
@@ -201,59 +211,44 @@
     margin-top: var(--lens-space-4);
   }
 
+  .lens-projects-project-activity {
+    margin-top: var(--lens-space-3);
+  }
+
   .lens-projects-home-console {
     display: grid;
-    width: min(100%, 880px);
-    margin: var(--lens-space-5) auto 0;
+    width: min(88%, 2200px);
+    margin: 0 auto;
     gap: var(--lens-space-3);
   }
 
-  .lens-projects-home-search {
-    display: grid;
-    grid-template-columns: 8rem minmax(0, 1fr);
+  .lens-projects-home-scope {
+    display: flex;
     align-items: center;
-    border: 1px solid var(--lens-border-subtle);
-    background: var(--lens-bg-primary);
-    padding: var(--lens-space-2) var(--lens-space-3);
-    color: var(--lens-text-muted);
+    gap: var(--lens-space-2);
+    color: var(--lens-text-faint);
     font-family: var(--lens-font-mono);
     font-size: var(--lens-text-xs);
-    letter-spacing: 0.04em;
-    text-transform: uppercase;
   }
 
-  .lens-projects-home-search input {
-    min-width: 0;
-    border: 0;
-    outline: 0;
-    background: transparent;
-    color: var(--lens-text-primary);
-    font: inherit;
-    letter-spacing: 0;
-    text-transform: none;
-  }
-
-  .lens-projects-home-search:focus-within {
-    border-color: color-mix(in srgb, var(--lens-accent) 62%, var(--lens-border-subtle));
+  .lens-projects-home-scope > span {
+    border: 1px solid var(--lens-border-subtle);
+    border-radius: var(--lens-radius-sm);
+    padding: 5px var(--lens-space-2);
   }
 
   .lens-projects-home-panel {
     border: 1px solid var(--lens-border-subtle);
-    background: transparent;
-  }
-
-  .lens-projects-home-panel[data-tone="warning"] {
-    border-color: color-mix(in srgb, var(--lens-warning) 34%, var(--lens-border-subtle));
+    border-radius: var(--lens-radius-lg);
+    background: var(--lens-bg-tertiary);
+    padding: 13px 16px;
   }
 
   .lens-projects-home-panel > header {
     display: flex;
-    min-height: 36px;
     align-items: center;
-    justify-content: space-between;
-    gap: var(--lens-space-3);
-    border-bottom: 1px solid var(--lens-border-subtle);
-    padding: 0 var(--lens-space-3);
+    gap: var(--lens-space-2);
+    margin-bottom: var(--lens-space-1);
   }
 
   .lens-projects-home-panel > header h2,
@@ -271,57 +266,21 @@
     text-transform: uppercase;
   }
 
+  .lens-projects-home-panel[data-tone="warning"] > header h2 {
+    color: var(--lens-warning);
+  }
+
   .lens-projects-home-panel > header span {
     color: var(--lens-text-faint);
   }
 
-  .lens-projects-home-projects,
   .lens-projects-home-rows {
     display: grid;
   }
 
-  .lens-projects-home-projects > button {
-    display: grid;
-    grid-template-columns: 2.4rem minmax(0, 1fr) auto;
-    min-height: 48px;
-    align-items: center;
-    gap: var(--lens-space-2);
-    border: 0;
-    border-bottom: 1px solid var(--lens-border-subtle);
-    background: transparent;
-    padding: 0 var(--lens-space-3);
-    color: var(--lens-text-muted);
-    font: inherit;
-    font-size: var(--lens-text-xs);
-    text-align: left;
-    cursor: pointer;
-  }
-
-  .lens-projects-home-projects > button:last-child {
-    border-bottom: 0;
-  }
-
-  .lens-projects-home-projects > button:hover,
-  .lens-projects-home-projects > button:focus-visible {
-    background: color-mix(in srgb, var(--lens-text-primary) 4%, transparent);
-  }
-
-  .lens-projects-home-monogram {
-    font-family: var(--lens-font-mono);
-    font-size: var(--lens-text-xs);
-    font-weight: 700;
-    letter-spacing: 0.08em;
-  }
-
-  .lens-projects-home-project-name {
-    color: var(--lens-text-primary);
-    font-size: var(--lens-text-sm);
-    font-weight: 600;
-  }
-
   .lens-projects-home-empty {
     min-height: 54px;
-    padding: var(--lens-space-3);
+    padding: var(--lens-space-3) 2px var(--lens-space-1);
     color: var(--lens-text-faint);
     font-size: var(--lens-text-sm);
   }
@@ -332,12 +291,8 @@
     align-items: center;
     gap: var(--lens-space-3);
     min-height: 42px;
-    border-bottom: 1px solid var(--lens-border-subtle);
-    padding: 0 var(--lens-space-3);
-  }
-
-  .lens-projects-home-rows > div:last-child {
-    border-bottom: 0;
+    border-top: 1px solid var(--lens-border-subtle);
+    padding: 0 2px;
   }
 
   .lens-projects-home-rows span,
@@ -359,31 +314,48 @@
     white-space: nowrap;
   }
 
-  .lens-projects-home-metrics {
+  .lens-projects-home-metric-grid {
     display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr));
+    gap: var(--lens-space-3);
   }
 
-  .lens-projects-home-metrics > div {
+  .lens-projects-home-metric {
     display: grid;
-    min-height: 86px;
+    min-height: 132px;
     align-content: center;
-    gap: 2px;
-    border-right: 1px solid var(--lens-border-subtle);
-    padding: var(--lens-space-3);
+    gap: var(--lens-space-1);
+    border: 1px solid var(--lens-border-subtle);
+    border-radius: var(--lens-radius-lg);
+    background: var(--lens-bg-tertiary);
+    padding: 13px 16px;
   }
 
-  .lens-projects-home-metrics > div:last-child {
-    border-right: 0;
+  .lens-projects-home-metric > header {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--lens-space-2);
+    align-items: baseline;
+    margin-bottom: var(--lens-space-4);
   }
 
-  .lens-projects-home-metrics span,
-  .lens-projects-home-metrics small {
+  .lens-projects-home-metric h2,
+  .lens-projects-home-metric span,
+  .lens-projects-home-metric small {
+    margin: 0;
     color: var(--lens-text-faint);
+    font-family: var(--lens-font-mono);
     font-size: var(--lens-text-xs);
   }
 
-  .lens-projects-home-metrics strong {
+  .lens-projects-home-metric h2 {
+    color: var(--lens-text-secondary);
+    font-weight: 650;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+  }
+
+  .lens-projects-home-metric strong {
     color: var(--lens-text-primary);
     font-family: var(--lens-font-mono);
     font-size: var(--lens-text-lg);
@@ -1514,7 +1486,7 @@
     min-width: 0;
     border: 1px solid var(--lens-border-subtle);
     border-radius: var(--lens-radius-lg);
-    background: transparent;
+    background: var(--lens-bg-tertiary);
   }
 
   .lens-project-integration-bento[data-expanded="true"] {
@@ -1618,6 +1590,8 @@
     gap: var(--lens-space-4);
     margin-top: var(--lens-space-4);
     border: 1px solid var(--lens-border-subtle);
+    border-radius: var(--lens-radius-lg);
+    background: var(--lens-bg-tertiary);
     padding: var(--lens-space-4);
   }
 
@@ -1630,7 +1604,7 @@
   .lens-projects-integration-grid,
   .lens-projects-reference-grid {
     display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr));
     gap: var(--lens-space-3);
     margin-top: var(--lens-space-3);
   }
@@ -1638,6 +1612,8 @@
   .lens-projects-reference-grid article {
     min-width: 0;
     border: 1px solid var(--lens-border-subtle);
+    border-radius: var(--lens-radius-lg);
+    background: var(--lens-bg-tertiary);
     padding: var(--lens-space-4);
   }
 
@@ -1649,7 +1625,7 @@
 
   .lens-projects-metrics {
     display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr));
     gap: var(--lens-space-3);
     margin-top: var(--lens-space-4);
   }
@@ -1658,6 +1634,8 @@
     display: grid;
     gap: var(--lens-space-2);
     border: 1px solid var(--lens-border-subtle);
+    border-radius: var(--lens-radius-lg);
+    background: var(--lens-bg-tertiary);
     padding: var(--lens-space-4);
   }
 
@@ -1751,6 +1729,10 @@
   @media (max-width: 860px) {
     .lens-projects-dashboard-inner {
       padding: var(--lens-space-3);
+    }
+
+    .lens-projects-home-console {
+      width: 100%;
     }
 
     .lens-projects-hero {

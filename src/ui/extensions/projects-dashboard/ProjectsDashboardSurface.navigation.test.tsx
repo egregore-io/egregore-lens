@@ -210,7 +210,7 @@ describe("ProjectsDashboardSurface navigation", () => {
     expect(screen.queryByText("action-board:summary")).toBeNull();
   });
 
-  it("opens project tiles through canonical navigation instead of local param mutation", async () => {
+  it("renders the Concept B aggregate without the legacy widget host", async () => {
     const Surface = ProjectsDashboardSurface as React.ComponentType<any>;
     render(
       <Surface
@@ -232,24 +232,16 @@ describe("ProjectsDashboardSurface navigation", () => {
       />,
     );
 
-    expect(await screen.findByRole("searchbox", { name: "Search projects" })).toBeTruthy();
+    expect(await screen.findByText("scope: all projects")).toBeTruthy();
     expect(screen.getByText("Needs attention")).toBeTruthy();
-    expect(screen.getByText("Fleet status")).toBeTruthy();
-    expect(screen.getByText("Aggregate metrics")).toBeTruthy();
-    expect(screen.getByText("Recent activity")).toBeTruthy();
+    expect(screen.getByText("Fleet")).toBeTruthy();
+    expect(screen.getByText("Tokens · 24h")).toBeTruthy();
+    expect(screen.getByText("Tool calls")).toBeTruthy();
+    expect(screen.getByText("Context budget")).toBeTruthy();
+    expect(screen.getByText("Across projects")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Full" })).toBeNull();
 
-    fireEvent.click(await screen.findByTestId("project-tile"));
-
-    await waitFor(() =>
-      expect(mockTo).toHaveBeenCalledWith({
-        kind: "extension-surface",
-        extensionId: "lens.projects",
-        extensionSurfaceId: "projects-dashboard",
-        params: { projectId: "project-1" },
-      }),
-    );
-    expect(mockUpdateParams).not.toHaveBeenCalledWith({ projectId: "project-1" });
+    expect(screen.queryByTestId("project-tile")).toBeNull();
   });
 
   it("reopens a remembered-closed Project Wiki from project detail", async () => {

@@ -24,6 +24,10 @@ import type {
   ProjectDetail,
   ProjectMeta,
 } from "@/runtime/types/projects";
+import type {
+  ProjectIntegrationContribution,
+  ProjectIntegrationRegistry,
+} from "./ProjectIntegrationPort";
 
 export type ExtensionStatus = "installed" | "planned";
 
@@ -246,6 +250,7 @@ export type RegisteredExtension = ExtensionMeta & {
   dashboardWidgets: ProjectDashboardWidgetContribution[];
   dockItems: ExtensionDockItemContribution[];
   modals: ExtensionModalContribution[];
+  projectIntegrations: ProjectIntegrationContribution[];
   rail: ExtensionRailContribution[];
   surfaces: ExtensionSurfaceContribution[];
   toasts: ExtensionToastContribution[];
@@ -299,6 +304,7 @@ export type ExtensionHost = {
   meta: ExtensionMeta;
   modals: ExtensionModalRegistry;
   ports: ExtensionPorts;
+  projectIntegrations: ProjectIntegrationRegistry;
   rail: ExtensionRailRegistry;
   surfaces: ExtensionSurfaceRegistry;
   toasts: ExtensionToastRegistry;

@@ -1079,6 +1079,7 @@ const unavailableWidgetExtension: RegisteredExtension = {
   dashboardWidgets: [],
   dockItems: [],
   modals: [],
+  projectIntegrations: [],
   rail: [],
   surfaces: [],
   toasts: [],

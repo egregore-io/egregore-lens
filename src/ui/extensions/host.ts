@@ -77,6 +77,7 @@ export {
 } from "@/ui/features/projects/codingModeState";
 export {
   listRegisteredProjectDashboardWidgets,
+  listRegisteredProjectIntegrations,
   registerBundledExtension,
   unregisterExtension,
 } from "@/stores/extensions/extensionHost";
@@ -117,6 +118,12 @@ export type {
   ProjectDashboardWidgetContribution,
   ProjectDashboardWidgetRegistry,
   ProjectDashboardWidgetRenderProps,
+  ProjectIntegrationBinding,
+  ProjectIntegrationContribution,
+  ProjectIntegrationContractId,
+  ProjectIntegrationId,
+  ProjectIntegrationRegistry,
+  ProjectIntegrationRenderProps,
   RegisteredExtension,
 } from "@/ports";
 

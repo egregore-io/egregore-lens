@@ -13,6 +13,7 @@ import type {
   ExtensionToastContribution,
   ExtensionViewContribution,
   ProjectDashboardWidgetContribution,
+  ProjectIntegrationContribution,
   RegisteredExtension,
   WindowPort,
 } from "@/ports";
@@ -75,6 +76,8 @@ export function registerBundledExtension(
     createCapabilityRegistry<ProjectDashboardWidgetContribution>(meta.id, "dashboardWidgets");
   const dockItems = createCapabilityRegistry<ExtensionDockItemContribution>(meta.id, "dockItems");
   const modals = createCapabilityRegistry<ExtensionModalContribution>(meta.id, "modals");
+  const projectIntegrations =
+    createCapabilityRegistry<ProjectIntegrationContribution>(meta.id, "projectIntegrations");
   const rail = createCapabilityRegistry<ExtensionRailContribution>(meta.id, "rail");
   const surfaces = createCapabilityRegistry<ExtensionSurfaceContribution>(meta.id, "surfaces");
   const toasts = createCapabilityRegistry<ExtensionToastContribution>(meta.id, "toasts");
@@ -116,6 +119,7 @@ export function registerBundledExtension(
     meta,
     modals: modals.registry,
     ports: {},
+    projectIntegrations: projectIntegrations.registry,
     rail: rail.registry,
     surfaces: surfacesRegistry,
     toasts: toasts.registry,
@@ -129,6 +133,7 @@ export function registerBundledExtension(
     dashboardWidgets.clear();
     dockItems.clear();
     modals.clear();
+    projectIntegrations.clear();
     rail.clear();
     surfaces.clear();
     toasts.clear();
@@ -163,6 +168,7 @@ export function registerBundledExtension(
     dashboardWidgets: host.dashboardWidgets.list(),
     dockItems: host.dockItems.list(),
     modals: host.modals.list(),
+    projectIntegrations: host.projectIntegrations.list(),
     rail: host.rail.list(),
     surfaces: host.surfaces.list(),
     toasts: host.toasts.list(),
@@ -238,6 +244,15 @@ export function listRegisteredProjectDashboardWidgets(): Array<{
 }> {
   return listRegisteredExtensions().flatMap((extension) =>
     extension.dashboardWidgets.map((widget) => ({ extension, widget })),
+  );
+}
+
+export function listRegisteredProjectIntegrations(): Array<{
+  extension: RegisteredExtension;
+  integration: ProjectIntegrationContribution;
+}> {
+  return listRegisteredExtensions().flatMap((extension) =>
+    extension.projectIntegrations.map((integration) => ({ extension, integration })),
   );
 }
 

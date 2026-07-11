@@ -1,6 +1,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import fs from "node:fs";
+import { createServer } from "node:net";
 import path from "node:path";
 import process from "node:process";
 
@@ -61,6 +62,17 @@ function devUrlFor(port) {
   return `http://127.0.0.1:${port}`;
 }
 
+function portIsAvailable(port) {
+  return new Promise((resolve) => {
+    const probe = createServer();
+    probe.unref();
+    probe.once("error", () => resolve(false));
+    probe.listen({ host: "127.0.0.1", port, exclusive: true }, () => {
+      probe.close(() => resolve(true));
+    });
+  });
+}
+
 // A Vite is reusable only when its config-published real root matches THIS
 // worktree. Port-only reuse made main Electron load a different worktree on
 // 127.0.0.1 while another Vite owned [::1], producing stale HMR and duplicate
@@ -71,18 +83,26 @@ async function viteStatus(port) {
       method: "GET",
       signal: AbortSignal.timeout(1500),
     });
-    if (!res.ok) return "absent";
+    if (!res.ok) return "foreign";
     const body = await res.text();
     if (!body.includes("/@vite/client")) return "foreign";
-    const identity = await fetch(`${devUrlFor(port)}/__lens_dev_identity`, {
-      cache: "no-store",
-      signal: AbortSignal.timeout(1500),
-    });
-    if (!identity.ok) return "foreign";
-    const payload = await identity.json();
-    return payload?.root === root ? "ours" : "foreign";
+    try {
+      const identity = await fetch(`${devUrlFor(port)}/__lens_dev_identity`, {
+        cache: "no-store",
+        signal: AbortSignal.timeout(1500),
+      });
+      if (!identity.ok) return "foreign";
+      const payload = await identity.json();
+      return payload?.root === root ? "ours" : "foreign";
+    } catch {
+      // A server already answered on this port, but it did not publish our
+      // identity contract (old/foreign Vite, invalid JSON, or a stalled route).
+      return "foreign";
+    }
   } catch {
-    return "absent";
+    // Fetch failure alone does not prove a port is free: a bound service can
+    // time out or reset HTTP. Never launch over an occupied foreign socket.
+    return (await portIsAvailable(port)) ? "absent" : "foreign";
   }
 }
 
@@ -103,6 +123,7 @@ async function ensureVite(requested) {
           `a different LENS_DEV_PORT; Electron will not load foreign source.`,
       );
     }
+    let fallbackPort = null;
     for (let candidate = requested + 1; candidate < requested + 100; candidate += 1) {
       status = await viteStatus(candidate);
       if (status === "ours") {
@@ -110,10 +131,16 @@ async function ensureVite(requested) {
         return { port: candidate, vite: null };
       }
       if (status === "absent") {
-        port = candidate;
+        fallbackPort = candidate;
         break;
       }
     }
+    if (fallbackPort === null) {
+      throw new Error(
+        `No free Lens dev port found from ${requested + 1} through ${requested + 99}.`,
+      );
+    }
+    port = fallbackPort;
     log(
       `${devUrlFor(requested)} belongs to another worktree; using ${devUrlFor(port)}`,
     );
@@ -184,7 +211,13 @@ vite?.on("exit", (code, signal) => {
 });
 
 const electronArgs = [];
-if (glBackend) electronArgs.push(`--use-gl=${glBackend}`);
+if (glBackend === "swiftshader") {
+  // Chromium/Electron 37 no longer accepts `--use-gl=swiftshader`; it enters
+  // a GPU respawn loop and then SIGTRAPs. SwiftShader is an ANGLE backend.
+  electronArgs.push("--use-gl=angle", "--use-angle=swiftshader");
+} else if (glBackend) {
+  electronArgs.push(`--use-gl=${glBackend}`);
+}
 if (remoteDebugPort) electronArgs.push(`--remote-debugging-port=${remoteDebugPort}`);
 electronArgs.push("electron/main.cjs");
 

@@ -76,6 +76,9 @@ export default defineConfig(async () => ({
         "**/.git/**",
         "**/.impeccable/**",
         "**/.venv/**",
+        // Git worktrees under the repo are separate source roots. Polling
+        // them multiplied one dev server into tens of thousands of stat jobs.
+        "**/.worktrees/**",
         "**/dist/**",
         "**/node_modules/**",
         "**/prototypes/**",

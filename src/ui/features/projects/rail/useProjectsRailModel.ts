@@ -202,7 +202,7 @@ export function useProjectsRailModel() {
     [activeSessions, projectsHomeActive, recentProjectSessions],
   );
   const sessionSectionSummary = projectsHomeActive
-    ? `Recent ${recentProjectSessions.visible.length} · ${recentProjectSessions.total} total`
+    ? `Recent ${recentProjectSessions.limit} · ${recentProjectSessions.total} total`
     : null;
   const nexusIntegration = listRegisteredProjectIntegrations().find(
     ({ extension, integration }) =>

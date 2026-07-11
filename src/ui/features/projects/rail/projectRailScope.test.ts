@@ -36,6 +36,7 @@ describe("project rail scope", () => {
       session({ id: "archived", project_id: "p1", archived_at: 1, updated_at: 200 }),
     ]);
 
+    expect(projected.limit).toBe(5);
     expect(projected.total).toBe(7);
     expect(projected.visible.map((item) => item.id)).toEqual([
       "p6",

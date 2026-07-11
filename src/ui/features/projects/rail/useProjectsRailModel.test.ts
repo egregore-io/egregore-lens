@@ -164,7 +164,7 @@ vi.mock("./projectRailScope", () => ({
   activeProjectIdForRail: () => null,
   buildActiveProjectRailScope: () => null,
   projectsDashboardHomeActive: () => false,
-  recentProjectSessionsForRail: () => ({ total: 0, visible: [] }),
+  recentProjectSessionsForRail: () => ({ limit: 5, total: 0, visible: [] }),
 }));
 
 // ── mock useNavigation ─────────────────────────────────────────────────────────

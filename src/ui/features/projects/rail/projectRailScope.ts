@@ -33,11 +33,12 @@ export function projectsDashboardHomeActive(
 
 export function recentProjectSessionsForRail(
   sessions: readonly SessionMeta[],
-): { total: number; visible: SessionMeta[] } {
+): { limit: number; total: number; visible: SessionMeta[] } {
+  const limit = 5;
   const all = sessions
     .filter((session) => Boolean(session.project_id) && !session.archived_at)
     .sort((left, right) => right.updated_at - left.updated_at);
-  return { total: all.length, visible: all.slice(0, 5) };
+  return { limit, total: all.length, visible: all.slice(0, limit) };
 }
 
 /** The project "view" is sticky: it holds while the active main surface is

@@ -78,6 +78,7 @@ const CONTRIBUTES_FIELDS = [
   "surfaces",
   "rail",
   "commands",
+  "projectIntegrations",
   "agentTools",
   "settings",
   "panePicker"
@@ -104,6 +105,13 @@ const RAIL_FIELDS = [
 const COMMAND_FIELDS = [
   "id",
   "title"
+] as const;
+const PROJECT_INTEGRATION_FIELDS = [
+  "id",
+  "contract",
+  "version",
+  "title",
+  "goToLabel"
 ] as const;
 const AGENT_TOOL_FIELDS = [
   "id",
@@ -321,6 +329,30 @@ const GATE_FIXES = {
     "violation": "missing title",
     "fix": "Add a command title"
   },
+  "projectIntegrationObject": {
+    "violation": "project integration contribution must be an object",
+    "fix": "Use a project integration contribution object"
+  },
+  "projectIntegrationIdInvalid": {
+    "violation": "project integration id is invalid",
+    "fix": "Use \"action-board\" or \"nexus\""
+  },
+  "projectIntegrationContractInvalid": {
+    "violation": "project integration contract is invalid",
+    "fix": "Use the official contract paired with the contribution id"
+  },
+  "projectIntegrationVersionInvalid": {
+    "violation": "project integration version is unsupported",
+    "fix": "Use contract version 1"
+  },
+  "projectIntegrationTitleMissing": {
+    "violation": "project integration title is missing",
+    "fix": "Add a title"
+  },
+  "projectIntegrationGoToLabelMissing": {
+    "violation": "project integration Go-to label is missing",
+    "fix": "Add goToLabel"
+  },
   "settingObject": {
     "violation": "settings contribution must be an object",
     "fix": "Use a settings contribution object"
@@ -461,6 +493,14 @@ export interface PluginCommandContribution {
   title: string;
 }
 
+export interface PluginProjectIntegrationContribution {
+  id: "action-board" | "nexus";
+  contract: "lens.project-action-board" | "lens.project-nexus";
+  version: 1;
+  title: string;
+  goToLabel: string;
+}
+
 export interface PluginAgentToolContribution {
   id: string;
   description?: string;
@@ -532,6 +572,7 @@ export interface PluginContributes {
   surfaces?: readonly PluginSurfaceContribution[];
   rail?: readonly PluginRailContribution[];
   commands?: readonly PluginCommandContribution[];
+  projectIntegrations?: readonly PluginProjectIntegrationContribution[];
   agentTools?: readonly PluginAgentToolContribution[];
   settings?: readonly PluginSettingContribution[];
   panePicker?: readonly PluginPanePickerContribution[];
@@ -579,6 +620,7 @@ export interface RawPluginManifest {
       defaultCollapsed?: boolean;
     }>;
     commands?: Array<{ id: string; title?: string }>;
+    projectIntegrations?: PluginProjectIntegrationContribution[];
     agentTools?: PluginAgentToolContribution[];
     settings?: PluginSettingContribution[];
     panePicker?: PluginPanePickerContribution[];
@@ -979,6 +1021,36 @@ export function validateRawPluginManifest(
       if (!stringValue(command.id)) return fail(folder, locus, "commandIdMissing");
       if (!stringValue(command.title)) {
         return fail(folder, `${locus}.title`, "commandTitleMissing");
+      }
+    }
+
+    const seenProjectIntegrationIds = new Set<string>();
+    for (const [index, integration] of ((raw.contributes.projectIntegrations ?? []) as unknown[]).entries()) {
+      const locus = `lens-plugin.json#contributes.projectIntegrations[${index}]`;
+      if (!isRecord(integration)) return fail(folder, locus, "projectIntegrationObject");
+      const extra = firstExtraKey(integration, PROJECT_INTEGRATION_FIELDS);
+      if (extra) return fail(folder, `${locus}.${extra}`, "extraField");
+      if (integration.id !== "action-board" && integration.id !== "nexus") {
+        return fail(folder, `${locus}.id`, "projectIntegrationIdInvalid");
+      }
+      if (seenProjectIntegrationIds.has(integration.id)) {
+        return fail(folder, locus, "surfaceDuplicateId", `duplicate project integration id "${integration.id}"`);
+      }
+      seenProjectIntegrationIds.add(integration.id);
+      const expectedContract = integration.id === "action-board"
+        ? "lens.project-action-board"
+        : "lens.project-nexus";
+      if (integration.contract !== expectedContract) {
+        return fail(folder, `${locus}.contract`, "projectIntegrationContractInvalid");
+      }
+      if (integration.version !== 1) {
+        return fail(folder, `${locus}.version`, "projectIntegrationVersionInvalid");
+      }
+      if (!stringValue(integration.title)) {
+        return fail(folder, `${locus}.title`, "projectIntegrationTitleMissing");
+      }
+      if (!stringValue(integration.goToLabel)) {
+        return fail(folder, `${locus}.goToLabel`, "projectIntegrationGoToLabelMissing");
       }
     }
 

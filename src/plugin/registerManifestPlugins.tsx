@@ -41,6 +41,11 @@ import type {
   ExtensionRailRenderProps,
   ExtensionSurfaceRenderProps,
 } from "@/ports/extensions/ExtensionPort";
+import type {
+  ProjectIntegrationBinding,
+  ProjectIntegrationContribution,
+  ProjectIntegrationRenderProps,
+} from "@/ports";
 import type { PluginStorage } from "./storage";
 import {
   createPluginBackendInvoke,
@@ -73,6 +78,12 @@ import {
   unregisterPanePickerContributionsByOwner,
 } from "@/ui/workbench/protocol/panePickerContribution";
 import { registerSettingsContribution } from "@/ui/features/app-pages/settings/settingsContribution";
+import {
+  getPluginActivationSnapshot,
+  publishPluginActivation,
+  resetPluginActivationSnapshots,
+  subscribePluginActivation,
+} from "./activationState";
 
 // --- plugin code entries (wave-1: build-time glob; wave-2 seam mirrors
 // ManifestSource) ------------------------------------------------------------
@@ -140,6 +151,7 @@ type Binds = {
   >;
   rail: Map<string, RailRender>;
   commands: Map<string, CommandRun>;
+  projectIntegrations: Map<string, ProjectIntegrationBinding>;
 };
 
 type Activation =
@@ -156,6 +168,12 @@ const IDLE_ACTIVATION: Activation = { status: "idle" };
 
 function setActivation(pluginId: string, next: Activation): void {
   activations.set(pluginId, next);
+  publishPluginActivation(
+    pluginId,
+    next.status === "error"
+      ? { status: "error", message: next.error }
+      : { status: next.status },
+  );
   for (const listener of listeners) listener();
 }
 
@@ -445,6 +463,11 @@ function buildCtx(manifest: PluginManifest, binds: Binds): PluginContext {
   const declaredCommands = new Set(
     (manifest.contributes?.commands ?? []).map((command) => command.id),
   );
+  const declaredProjectIntegrations = new Set(
+    (manifest.contributes?.projectIntegrations ?? []).map(
+      (integration) => integration.id,
+    ),
+  );
   const bindErrors: string[] = [];
   const assertDeclared = (plane: string, declared: Set<string>, id: string) => {
     if (!declared.has(id)) {
@@ -480,6 +503,16 @@ function buildCtx(manifest: PluginManifest, binds: Binds): PluginContext {
       bind: (id, run) => {
         assertDeclared("commands", declaredCommands, id);
         binds.commands.set(id, run);
+      },
+    },
+    projectIntegrations: {
+      bind: (id, contribution) => {
+        assertDeclared(
+          "projectIntegrations",
+          declaredProjectIntegrations,
+          id,
+        );
+        binds.projectIntegrations.set(id, contribution);
       },
     },
     nav: {
@@ -581,6 +614,7 @@ async function ensureActivated(
     surfaces: new Map(),
     rail: new Map(),
     commands: new Map(),
+    projectIntegrations: new Map(),
   };
   try {
     const loader = entries[manifest.id];
@@ -620,6 +654,15 @@ async function ensureActivated(
         errors.push(
           `[plugin-gate] ${manifest.id}: rail "${rail.id}" is declared but` +
             ` never bound. Call ctx.rail.bind(${JSON.stringify(rail.id)}, Render).`,
+        );
+      }
+    }
+    for (const integration of manifest.contributes?.projectIntegrations ?? []) {
+      if (!binds.projectIntegrations.has(integration.id)) {
+        errors.push(
+          `[plugin-gate] ${manifest.id}: project integration "${integration.id}" is declared` +
+            ` in the manifest but activate() never bound it.` +
+            ` Call ctx.projectIntegrations.bind(${JSON.stringify(integration.id)}, contribution).`,
         );
       }
     }
@@ -807,6 +850,70 @@ function makeLazyRail(
   };
 }
 
+function makeLazyProjectIntegration(
+  manifest: PluginManifest,
+  integration: NonNullable<PluginManifest["contributes"]["projectIntegrations"]>[number],
+  entries: PluginEntries,
+): ProjectIntegrationContribution {
+  const firstSurfaceId = manifest.contributes?.surfaces?.[0]?.id ?? integration.id;
+
+  function ManifestProjectIntegration(props: ProjectIntegrationRenderProps) {
+    const activation = useActivation(manifest, entries);
+    if (activation.status === "error") {
+      return <GateErrorPanel pluginId={manifest.id} error={activation.error} />;
+    }
+    if (activation.status !== "ready") return null;
+    const binding = activation.binds.projectIntegrations.get(integration.id);
+    if (!binding) return null;
+    return <binding.Render {...props} />;
+  }
+
+  return {
+    id: integration.id,
+    contract: integration.contract,
+    version: integration.version,
+    title: integration.title,
+    goToLabel: integration.goToLabel,
+    activation: {
+      getSnapshot: () => getPluginActivationSnapshot(manifest.id),
+      subscribe: (listener) => subscribePluginActivation(manifest.id, listener),
+      activate: () => void ensureActivated(manifest, entries),
+      retry: () => {
+        activations.delete(manifest.id);
+        publishPluginActivation(manifest.id, { status: "idle" });
+        void ensureActivated(manifest, entries);
+      },
+    },
+    Render: ManifestProjectIntegration,
+    open: (input) => {
+      const activation = getActivation(manifest.id);
+      if (activation.status === "ready") {
+        const target = activation.binds.projectIntegrations
+          .get(integration.id)
+          ?.open(input);
+        if (target) return target;
+      }
+      return {
+        extensionId: manifest.id,
+        surfaceId: firstSurfaceId,
+        params: {
+          projectId: input.projectId,
+          ...(input.selectedId ? { target: input.selectedId } : {}),
+        },
+      };
+    },
+    sessionProvenance: (sessionIds) => {
+      const activation = getActivation(manifest.id);
+      if (activation.status !== "ready") return new Set();
+      return (
+        activation.binds.projectIntegrations
+          .get(integration.id)
+          ?.sessionProvenance?.(sessionIds) ?? new Set()
+      );
+    },
+  };
+}
+
 function PluginGlyph({
   className,
   ...rest
@@ -948,6 +1055,11 @@ export function registerManifestPlugins(options?: {
               },
             });
           }
+          for (const integration of manifest.contributes?.projectIntegrations ?? []) {
+            host.projectIntegrations.register(
+              makeLazyProjectIntegration(manifest, integration, entries),
+            );
+          }
           registerManifestPanePickerContributions(manifest);
         },
         { source: "manifest" },
@@ -999,4 +1111,5 @@ export function registerManifestPlugins(options?: {
 /** Test-only: reset activation state between cases. */
 export function __resetPluginActivations(): void {
   activations.clear();
+  resetPluginActivationSnapshots();
 }

@@ -49,6 +49,7 @@ const context = {
   surfaceFields: fieldNames(defs.surface),
   railFields: fieldNames(defs.rail),
   commandFields: fieldNames(defs.command),
+  projectIntegrationFields: fieldNames(defs.projectIntegration),
   agentToolFields: fieldNames(defs.agentTool),
   panePickerFields: fieldNames(defs.panePicker),
   panePickerRegions: enumValues("panePickerRegion"),
@@ -90,6 +91,7 @@ const CONTRIBUTES_FIELDS = ${json(c.contributesFields)} as const;
 const SURFACE_FIELDS = ${json(c.surfaceFields)} as const;
 const RAIL_FIELDS = ${json(c.railFields)} as const;
 const COMMAND_FIELDS = ${json(c.commandFields)} as const;
+const PROJECT_INTEGRATION_FIELDS = ${json(c.projectIntegrationFields)} as const;
 const AGENT_TOOL_FIELDS = ${json(c.agentToolFields)} as const;
 const PANE_PICKER_FIELDS = ${json(c.panePickerFields)} as const;
 const SETTING_FIELDS = ${json(c.settingFields)} as const;
@@ -126,6 +128,14 @@ export interface PluginRailContribution {
 export interface PluginCommandContribution {
   id: string;
   title: string;
+}
+
+export interface PluginProjectIntegrationContribution {
+  id: "action-board" | "nexus";
+  contract: "lens.project-action-board" | "lens.project-nexus";
+  version: 1;
+  title: string;
+  goToLabel: string;
 }
 
 export interface PluginAgentToolContribution {
@@ -199,6 +209,7 @@ export interface PluginContributes {
   surfaces?: readonly PluginSurfaceContribution[];
   rail?: readonly PluginRailContribution[];
   commands?: readonly PluginCommandContribution[];
+  projectIntegrations?: readonly PluginProjectIntegrationContribution[];
   agentTools?: readonly PluginAgentToolContribution[];
   settings?: readonly PluginSettingContribution[];
   panePicker?: readonly PluginPanePickerContribution[];
@@ -246,6 +257,7 @@ export interface RawPluginManifest {
       defaultCollapsed?: boolean;
     }>;
     commands?: Array<{ id: string; title?: string }>;
+    projectIntegrations?: PluginProjectIntegrationContribution[];
     agentTools?: PluginAgentToolContribution[];
     settings?: PluginSettingContribution[];
     panePicker?: PluginPanePickerContribution[];
@@ -649,6 +661,36 @@ export function validateRawPluginManifest(
       }
     }
 
+    const seenProjectIntegrationIds = new Set<string>();
+    for (const [index, integration] of ((raw.contributes.projectIntegrations ?? []) as unknown[]).entries()) {
+      const locus = \`lens-plugin.json#contributes.projectIntegrations[\${index}]\`;
+      if (!isRecord(integration)) return fail(folder, locus, "projectIntegrationObject");
+      const extra = firstExtraKey(integration, PROJECT_INTEGRATION_FIELDS);
+      if (extra) return fail(folder, \`\${locus}.\${extra}\`, "extraField");
+      if (integration.id !== "action-board" && integration.id !== "nexus") {
+        return fail(folder, \`\${locus}.id\`, "projectIntegrationIdInvalid");
+      }
+      if (seenProjectIntegrationIds.has(integration.id)) {
+        return fail(folder, locus, "surfaceDuplicateId", \`duplicate project integration id "\${integration.id}"\`);
+      }
+      seenProjectIntegrationIds.add(integration.id);
+      const expectedContract = integration.id === "action-board"
+        ? "lens.project-action-board"
+        : "lens.project-nexus";
+      if (integration.contract !== expectedContract) {
+        return fail(folder, \`\${locus}.contract\`, "projectIntegrationContractInvalid");
+      }
+      if (integration.version !== 1) {
+        return fail(folder, \`\${locus}.version\`, "projectIntegrationVersionInvalid");
+      }
+      if (!stringValue(integration.title)) {
+        return fail(folder, \`\${locus}.title\`, "projectIntegrationTitleMissing");
+      }
+      if (!stringValue(integration.goToLabel)) {
+        return fail(folder, \`\${locus}.goToLabel\`, "projectIntegrationGoToLabelMissing");
+      }
+    }
+
     for (const [index, tool] of ((raw.contributes.agentTools ?? []) as unknown[]).entries()) {
       const locus = \`lens-plugin.json#contributes.agentTools[\${index}]\`;
       if (!isRecord(tool)) {
@@ -843,6 +885,7 @@ CONTRIBUTES_FIELDS = frozenset(${pyTuple(c.contributesFields)})
 SURFACE_FIELDS = frozenset(${pyTuple(c.surfaceFields)})
 RAIL_FIELDS = frozenset(${pyTuple(c.railFields)})
 COMMAND_FIELDS = frozenset(${pyTuple(c.commandFields)})
+PROJECT_INTEGRATION_FIELDS = frozenset(${pyTuple(c.projectIntegrationFields)})
 AGENT_TOOL_FIELDS = frozenset(${pyTuple(c.agentToolFields)})
 PANE_PICKER_FIELDS = frozenset(${pyTuple(c.panePickerFields)})
 SETTING_FIELDS = frozenset(${pyTuple(c.settingFields)})
@@ -902,6 +945,14 @@ class CommandContribution(_Model):
     title: str
 
 
+class ProjectIntegrationContribution(_Model):
+    id: Literal["action-board", "nexus"]
+    contract: Literal["lens.project-action-board", "lens.project-nexus"]
+    version: Literal[1]
+    title: str
+    go_to_label: str = Field(alias="goToLabel")
+
+
 class AgentToolContribution(_Model):
     id: str
     description: str | None = None
@@ -948,6 +999,9 @@ class Contributions(_Model):
     surfaces: list[SurfaceContribution] = Field(default_factory=list)
     rail: list[RailContribution] = Field(default_factory=list)
     commands: list[CommandContribution] = Field(default_factory=list)
+    project_integrations: list[ProjectIntegrationContribution] = Field(
+        default_factory=list, alias="projectIntegrations"
+    )
     agent_tools: list[AgentToolContribution] = Field(
         default_factory=list, alias="agentTools"
     )
@@ -1271,6 +1325,40 @@ def schema_violation_for_raw(folder: str, raw: object) -> GateViolation | None:
                 return _gate(folder, locus, "commandIdMissing")
             if not _string(command_record.get("title")):
                 return _gate(folder, f"{locus}.title", "commandTitleMissing")
+
+        seen_project_integration_ids: set[str] = set()
+        for index, integration in enumerate(contributes_record.get("projectIntegrations", [])):
+            locus = f"lens-plugin.json#contributes.projectIntegrations[{index}]"
+            integration_record = _record(integration)
+            if integration_record is None:
+                return _gate(folder, locus, "projectIntegrationObject")
+            extra = _extra_key(integration_record, PROJECT_INTEGRATION_FIELDS)
+            if extra:
+                return _gate(folder, f"{locus}.{extra}", "extraField")
+            integration_id = integration_record.get("id")
+            if integration_id not in ("action-board", "nexus"):
+                return _gate(folder, f"{locus}.id", "projectIntegrationIdInvalid")
+            if integration_id in seen_project_integration_ids:
+                return _gate(
+                    folder,
+                    locus,
+                    "surfaceDuplicateId",
+                    f'duplicate project integration id "{integration_id}"',
+                )
+            seen_project_integration_ids.add(integration_id)
+            expected_contract = (
+                "lens.project-action-board"
+                if integration_id == "action-board"
+                else "lens.project-nexus"
+            )
+            if integration_record.get("contract") != expected_contract:
+                return _gate(folder, f"{locus}.contract", "projectIntegrationContractInvalid")
+            if integration_record.get("version") != 1:
+                return _gate(folder, f"{locus}.version", "projectIntegrationVersionInvalid")
+            if not _string(integration_record.get("title")):
+                return _gate(folder, f"{locus}.title", "projectIntegrationTitleMissing")
+            if not _string(integration_record.get("goToLabel")):
+                return _gate(folder, f"{locus}.goToLabel", "projectIntegrationGoToLabelMissing")
 
         for index, tool in enumerate(contributes_record.get("agentTools", [])):
             locus = f"lens-plugin.json#contributes.agentTools[{index}]"

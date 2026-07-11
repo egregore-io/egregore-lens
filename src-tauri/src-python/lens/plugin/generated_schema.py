@@ -23,10 +23,11 @@ REGION_CLAIMS = ("shared", "exclusive")
 SIDECAR_RESTART_POLICIES = ("backoff", "never")
 
 TOP_LEVEL_FIELDS = frozenset(("id", "name", "version", "description", "kernel", "contributes", "capabilities", "frontend", "backend", "sidecars", "activation", "dataSpaces", "uses"))
-CONTRIBUTES_FIELDS = frozenset(("surfaces", "rail", "commands", "agentTools", "settings", "panePicker"))
+CONTRIBUTES_FIELDS = frozenset(("surfaces", "rail", "commands", "projectIntegrations", "agentTools", "settings", "panePicker"))
 SURFACE_FIELDS = frozenset(("id", "label", "slot", "chrome", "headerInset", "headerRightControls", "presentation", "restorableParams", "listed", "regionClaim", "companionOf"))
 RAIL_FIELDS = frozenset(("id", "placement", "label", "defaultCollapsed"))
 COMMAND_FIELDS = frozenset(("id", "title"))
+PROJECT_INTEGRATION_FIELDS = frozenset(("id", "contract", "version", "title", "goToLabel"))
 AGENT_TOOL_FIELDS = frozenset(("id", "description"))
 PANE_PICKER_FIELDS = frozenset(("id", "title", "description", "icon", "category", "capabilities", "surfaceId", "defaultRegion", "defaultPlacement", "params", "requiresContext", "paneContext"))
 SETTING_FIELDS = frozenset(("id", "title", "description", "category", "surfaceId", "keywords", "rail", "dataBoundary"))
@@ -196,6 +197,30 @@ GATE_FIXES = {
     "violation": "missing title",
     "fix": "Add a command title"
   },
+  "projectIntegrationObject": {
+    "violation": "project integration contribution must be an object",
+    "fix": "Use a project integration contribution object"
+  },
+  "projectIntegrationIdInvalid": {
+    "violation": "project integration id is invalid",
+    "fix": "Use \"action-board\" or \"nexus\""
+  },
+  "projectIntegrationContractInvalid": {
+    "violation": "project integration contract is invalid",
+    "fix": "Use the official contract paired with the contribution id"
+  },
+  "projectIntegrationVersionInvalid": {
+    "violation": "project integration version is unsupported",
+    "fix": "Use contract version 1"
+  },
+  "projectIntegrationTitleMissing": {
+    "violation": "project integration title is missing",
+    "fix": "Add a title"
+  },
+  "projectIntegrationGoToLabelMissing": {
+    "violation": "project integration Go-to label is missing",
+    "fix": "Add goToLabel"
+  },
   "settingObject": {
     "violation": "settings contribution must be an object",
     "fix": "Use a settings contribution object"
@@ -357,6 +382,14 @@ class CommandContribution(_Model):
     title: str
 
 
+class ProjectIntegrationContribution(_Model):
+    id: Literal["action-board", "nexus"]
+    contract: Literal["lens.project-action-board", "lens.project-nexus"]
+    version: Literal[1]
+    title: str
+    go_to_label: str = Field(alias="goToLabel")
+
+
 class AgentToolContribution(_Model):
     id: str
     description: str | None = None
@@ -403,6 +436,9 @@ class Contributions(_Model):
     surfaces: list[SurfaceContribution] = Field(default_factory=list)
     rail: list[RailContribution] = Field(default_factory=list)
     commands: list[CommandContribution] = Field(default_factory=list)
+    project_integrations: list[ProjectIntegrationContribution] = Field(
+        default_factory=list, alias="projectIntegrations"
+    )
     agent_tools: list[AgentToolContribution] = Field(
         default_factory=list, alias="agentTools"
     )
@@ -726,6 +762,40 @@ def schema_violation_for_raw(folder: str, raw: object) -> GateViolation | None:
                 return _gate(folder, locus, "commandIdMissing")
             if not _string(command_record.get("title")):
                 return _gate(folder, f"{locus}.title", "commandTitleMissing")
+
+        seen_project_integration_ids: set[str] = set()
+        for index, integration in enumerate(contributes_record.get("projectIntegrations", [])):
+            locus = f"lens-plugin.json#contributes.projectIntegrations[{index}]"
+            integration_record = _record(integration)
+            if integration_record is None:
+                return _gate(folder, locus, "projectIntegrationObject")
+            extra = _extra_key(integration_record, PROJECT_INTEGRATION_FIELDS)
+            if extra:
+                return _gate(folder, f"{locus}.{extra}", "extraField")
+            integration_id = integration_record.get("id")
+            if integration_id not in ("action-board", "nexus"):
+                return _gate(folder, f"{locus}.id", "projectIntegrationIdInvalid")
+            if integration_id in seen_project_integration_ids:
+                return _gate(
+                    folder,
+                    locus,
+                    "surfaceDuplicateId",
+                    f'duplicate project integration id "{integration_id}"',
+                )
+            seen_project_integration_ids.add(integration_id)
+            expected_contract = (
+                "lens.project-action-board"
+                if integration_id == "action-board"
+                else "lens.project-nexus"
+            )
+            if integration_record.get("contract") != expected_contract:
+                return _gate(folder, f"{locus}.contract", "projectIntegrationContractInvalid")
+            if integration_record.get("version") != 1:
+                return _gate(folder, f"{locus}.version", "projectIntegrationVersionInvalid")
+            if not _string(integration_record.get("title")):
+                return _gate(folder, f"{locus}.title", "projectIntegrationTitleMissing")
+            if not _string(integration_record.get("goToLabel")):
+                return _gate(folder, f"{locus}.goToLabel", "projectIntegrationGoToLabelMissing")
 
         for index, tool in enumerate(contributes_record.get("agentTools", [])):
             locus = f"lens-plugin.json#contributes.agentTools[{index}]"

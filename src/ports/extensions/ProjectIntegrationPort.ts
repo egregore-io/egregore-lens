@@ -20,12 +20,24 @@ export type ProjectIntegrationOpenTarget = {
   params: Record<string, string>;
 };
 
+export type ProjectIntegrationActivationSnapshot =
+  | { status: "idle" | "loading" | "ready" }
+  | { status: "error"; message: string };
+
+export type ProjectIntegrationActivation = {
+  getSnapshot(): ProjectIntegrationActivationSnapshot;
+  subscribe(listener: () => void): () => void;
+  activate(): void;
+  retry(): void;
+};
+
 export type ProjectIntegrationContribution = {
   id: ProjectIntegrationId;
   contract: ProjectIntegrationContractId;
   version: 1;
   title: string;
   goToLabel: string;
+  activation?: ProjectIntegrationActivation;
   Render: ComponentType<ProjectIntegrationRenderProps>;
   open(input: {
     projectId: string;

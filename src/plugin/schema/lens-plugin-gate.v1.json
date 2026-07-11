@@ -159,6 +159,30 @@
       "violation": "missing title",
       "fix": "Add a command title"
     },
+    "projectIntegrationObject": {
+      "violation": "project integration contribution must be an object",
+      "fix": "Use a project integration contribution object"
+    },
+    "projectIntegrationIdInvalid": {
+      "violation": "project integration id is invalid",
+      "fix": "Use \"action-board\" or \"nexus\""
+    },
+    "projectIntegrationContractInvalid": {
+      "violation": "project integration contract is invalid",
+      "fix": "Use the official contract paired with the contribution id"
+    },
+    "projectIntegrationVersionInvalid": {
+      "violation": "project integration version is unsupported",
+      "fix": "Use contract version 1"
+    },
+    "projectIntegrationTitleMissing": {
+      "violation": "project integration title is missing",
+      "fix": "Add a title"
+    },
+    "projectIntegrationGoToLabelMissing": {
+      "violation": "project integration Go-to label is missing",
+      "fix": "Add goToLabel"
+    },
     "settingObject": {
       "violation": "settings contribution must be an object",
       "fix": "Use a settings contribution object"

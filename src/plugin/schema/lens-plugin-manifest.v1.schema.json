@@ -127,6 +127,11 @@
           "items": { "$ref": "#/$defs/command" },
           "default": []
         },
+        "projectIntegrations": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/projectIntegration" },
+          "default": []
+        },
         "agentTools": {
           "type": "array",
           "items": { "$ref": "#/$defs/agentTool" },
@@ -236,6 +241,21 @@
       "properties": {
         "id": { "type": "string", "minLength": 1 },
         "title": { "type": "string", "minLength": 1 }
+      }
+    },
+    "projectIntegration": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "contract", "version", "title", "goToLabel"],
+      "properties": {
+        "id": { "type": "string", "enum": ["action-board", "nexus"] },
+        "contract": {
+          "type": "string",
+          "enum": ["lens.project-action-board", "lens.project-nexus"]
+        },
+        "version": { "type": "integer", "const": 1 },
+        "title": { "type": "string", "minLength": 1 },
+        "goToLabel": { "type": "string", "minLength": 1 }
       }
     },
     "agentTool": {

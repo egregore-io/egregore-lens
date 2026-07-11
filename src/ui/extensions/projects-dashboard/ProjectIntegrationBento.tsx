@@ -1,11 +1,15 @@
 import { ArrowUpRight, ChevronDown } from "lucide-react";
-import type { ProjectIntegrationOpenTarget } from "@/ports";
+import type {
+  ProjectIntegrationOpenTarget,
+  ProjectIntegrationRuntimeLink,
+} from "@/ports";
 import type { ProjectDependencyState } from "./projectDependencyState";
 
 export type ProjectIntegrationBentoProps = {
   state: ProjectDependencyState;
   expanded: boolean;
   projectId: string;
+  runtimeLinks: readonly ProjectIntegrationRuntimeLink[];
   selectedId: string | null;
   onSelect(id: string): void;
   onToggle(): void;
@@ -16,6 +20,7 @@ export function ProjectIntegrationBento({
   state,
   expanded,
   projectId,
+  runtimeLinks,
   selectedId,
   onSelect,
   onToggle,
@@ -68,6 +73,7 @@ export function ProjectIntegrationBento({
           <state.contract.Render
             mode={expanded ? "expanded" : "summary"}
             projectId={projectId}
+            runtimeLinks={runtimeLinks}
             selectedId={selectedId}
             onSelect={onSelect}
           />

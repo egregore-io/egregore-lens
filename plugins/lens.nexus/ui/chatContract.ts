@@ -232,7 +232,7 @@ export function toChatMessage(
               mode,
               target: laneOwner ?? null,
               surfaceRole,
-              messageId: row.key,
+              messageId: row.messageId ?? row.key,
               summary,
               replies: replyPayload,
             },

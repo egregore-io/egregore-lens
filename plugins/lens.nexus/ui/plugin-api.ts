@@ -65,6 +65,16 @@ export type CommandRun = () => void | Promise<void>;
 export type ProjectIntegrationRenderProps = {
   mode: "summary" | "expanded";
   projectId: string;
+  runtimeLinks: readonly Readonly<{
+    id: string;
+    project_id: string;
+    kind: string;
+    target_id: string;
+    role: string;
+    created_at: number;
+    updated_at: number;
+    metadata: Record<string, unknown>;
+  }>[];
   selectedId: string | null;
   onSelect(id: string): void;
 };

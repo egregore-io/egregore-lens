@@ -518,6 +518,7 @@ export function ProjectsDashboardSurface({
             <ProjectIntegrationArea
               integrations={projectIntegrations}
               projectId={scope.projectId}
+              runtimeLinks={projectDetail?.runtime_links ?? []}
               expanded={expandedBento}
               selectedActionId={selectedActionId}
               selectedThreadId={selectedThreadId}
@@ -846,6 +847,7 @@ function ProjectMetrics({ detail }: { detail: ProjectDetail | null }) {
 function ProjectIntegrationArea({
   integrations,
   projectId,
+  runtimeLinks,
   expanded,
   selectedActionId,
   selectedThreadId,
@@ -856,6 +858,7 @@ function ProjectIntegrationArea({
 }: {
   integrations: readonly OwnedProjectIntegration[];
   projectId: string;
+  runtimeLinks: readonly ProjectDetail["runtime_links"][number][];
   expanded: ExpandedProjectBento;
   selectedActionId: string | null;
   selectedThreadId: string | null;
@@ -872,6 +875,7 @@ function ProjectIntegrationArea({
         state={actionBoard}
         expanded={expanded === "action-board"}
         projectId={projectId}
+        runtimeLinks={runtimeLinks}
         selectedId={selectedActionId}
         onSelect={onSelectAction}
         onToggle={() => onToggle("action-board")}
@@ -881,6 +885,7 @@ function ProjectIntegrationArea({
         state={nexus}
         expanded={expanded === "nexus"}
         projectId={projectId}
+        runtimeLinks={runtimeLinks}
         selectedId={selectedThreadId}
         onSelect={onSelectThread}
         onToggle={() => onToggle("nexus")}

@@ -2,9 +2,10 @@
 // domain panel of the collapsible-spine rail (Earl 2026-07-05). The spine icon
 // IS the "Nexus" grouping, so the old chevron folds are gone: both sections
 // are always open and scroll INDEPENDENTLY (threads and agents get their own
-// scrollbar), splitting the full panel height. Channels are grouped by project
-// and searchable; each Agent row opens the agent's SESSION (the operator's
-// direct line; there are no DMs).
+// scrollbar), splitting the full panel height. Until canonical project runtime
+// links are passed into this rail contribution, channels stay in the truthful
+// global group. Each Agent row opens the agent's SESSION (the operator's direct
+// line; there are no DMs).
 import {
   useEffect,
   useRef,
@@ -22,7 +23,7 @@ import {
   DEFAULT_AGENT_RAIL_FILTER,
   agentActivityLine,
   filterAndSortMembers,
-  groupThreadsByProject,
+  groupUnlinkedThreads,
   isLivePresence,
   shortSession,
   visibleMembers,
@@ -133,9 +134,7 @@ export function makeRailSection(ui: NexusUi) {
     const visibleThreads = snapshot.threads.filter(
       (thread) => !archivedThreadNames.has(thread.name),
     );
-    const groups = groupThreadsByProject(visibleThreads, (name) =>
-      ui.projectForThread(name),
-    );
+    const groups = groupUnlinkedThreads(visibleThreads);
 
     return (
       <div className="nx-rail-block" data-testid="nexus-rail">

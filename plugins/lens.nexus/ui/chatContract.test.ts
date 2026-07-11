@@ -79,6 +79,24 @@ describe("buildNexusChatContract", () => {
     });
   });
 
+  it("publishes canonical message identity separately from the render key", () => {
+    const contract = buildNexusChatContract({
+      chatPlane,
+      mode: "thread",
+      target: "core-leads",
+      operatorName: "Earl Tan",
+      rows: [{ ...ROWS[0], key: "message:m_1", messageId: "m_1" }],
+      inFlight: false,
+      ...baseOptions(),
+      onSubmit: async () => {},
+    });
+
+    expect(contract.core.transcript.messages[0]).toMatchObject({
+      id: "message:m_1",
+      metadata: { nexus: { messageId: "m_1" } },
+    });
+  });
+
   it("stamps side-chat row context for context-aware author affordances", () => {
     const contract = buildNexusChatContract({
       chatPlane,

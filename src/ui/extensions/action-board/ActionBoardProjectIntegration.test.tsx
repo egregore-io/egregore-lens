@@ -60,6 +60,7 @@ describe("Action Board project integration", () => {
         items={items}
         mode="summary"
         projectId="project-7"
+        runtimeLinks={[]}
         selectedId={null}
         onSelect={() => undefined}
       />,
@@ -72,6 +73,7 @@ describe("Action Board project integration", () => {
         items={items}
         mode="expanded"
         projectId="project-7"
+        runtimeLinks={[]}
         selectedId={null}
         onSelect={() => undefined}
       />,

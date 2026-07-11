@@ -231,6 +231,7 @@ export class NexusStore {
     limit?: number,
   ): Promise<
     readonly {
+      messageId?: string | null;
       from: string;
       when: number;
       summary: string | null;
@@ -248,6 +249,7 @@ export class NexusStore {
   > {
     const result = await this.ctx.backend.invoke<{
       entries: {
+        messageId?: string | null;
         from: string;
         when: number;
         summary: string | null;

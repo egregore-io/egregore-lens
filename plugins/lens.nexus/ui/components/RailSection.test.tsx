@@ -46,7 +46,6 @@ function makeUi(overrides: Partial<NexusUi> = {}) {
     },
     onArchiveChange: () => () => {},
     archivedThreadNames: () => new Set<string>(),
-    projectForThread: () => "egregore",
     openConversation: vi.fn(),
     openAgentSession,
     ...overrides,
@@ -58,6 +57,15 @@ function makeUi(overrides: Partial<NexusUi> = {}) {
 }
 
 describe("NexusRailSection launch affordance", () => {
+  it("groups threads truthfully as global without canonical project links", () => {
+    const { ui } = makeUi();
+    const Rail = makeRailSection(ui);
+    render(<Rail />);
+
+    expect(screen.getByText("global")).toBeTruthy();
+    expect(screen.queryByText("egregore")).toBeNull();
+  });
+
   it("launches an agent from the wire New-agent modal and opens its session", async () => {
     const invoke = vi
       .fn()

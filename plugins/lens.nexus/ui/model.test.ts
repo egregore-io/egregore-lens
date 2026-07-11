@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   agentActivityLine,
   filterAndSortMembers,
-  groupThreadsByProject,
+  groupUnlinkedThreads,
   harnessKind,
   isLivePresence,
   runtimeCapabilities,
@@ -53,17 +53,18 @@ describe("runtimeCapabilities", () => {
   });
 });
 
-describe("groupThreadsByProject", () => {
-  it("groups by linked project with global fallback", () => {
+describe("groupUnlinkedThreads", () => {
+  it("keeps every rail thread in the truthful global group", () => {
     const threads = [
       { name: "egregore-lens execs", members: [], lastAt: null },
       { name: "Team Leaders", members: [], lastAt: null },
     ];
-    const groups = groupThreadsByProject(threads, (name) =>
-      name.startsWith("egregore") ? "Egregore" : null,
-    );
-    expect([...groups.keys()]).toEqual(["Egregore", "global"]);
-    expect(groups.get("global")![0].name).toBe("Team Leaders");
+    const groups = groupUnlinkedThreads(threads);
+    expect([...groups.keys()]).toEqual(["global"]);
+    expect(groups.get("global")!.map((thread) => thread.name)).toEqual([
+      "egregore-lens execs",
+      "Team Leaders",
+    ]);
   });
 });
 

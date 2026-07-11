@@ -141,7 +141,6 @@ export function routeComposerText(
 const IDENTITY_KEY = "identity";
 const CONVERSATION_MODELS_KEY = "conversationModels";
 const ARCHIVED_THREADS_KEY = "archivedThreads";
-const THREAD_PROJECTS_KEY = "threadProjects";
 
 export class NexusUi {
   readonly store: NexusStore;
@@ -423,20 +422,29 @@ export class NexusUi {
                 limit: 200,
               })
             ).entries;
-      return entries.map((entry, index) => ({
-        key: `${entry.when}-${index}`,
-        author: entry.from,
-        authorKind: this.kindForAgent(entry.from),
-        sessionId: this.sessionForAgent(entry.from),
-        mine: entry.from === me,
-        when: entry.when,
-        summary: entry.summary ?? null,
-        body: entry.body,
-        presence: this.memberForAgent(entry.from)?.presence ?? null,
-        currentWork: this.memberForAgent(entry.from)?.currentWork ?? null,
-        model: this.modelForAuthor(entry.from).provider,
-        replies: normalizeReplies(entry),
-      }));
+      const seen = new Set<string>();
+      return entries.flatMap((entry) => {
+        const key = historyEntryKey(entry);
+        if (seen.has(key)) return [];
+        seen.add(key);
+        return [
+          {
+            key,
+            messageId: entry.messageId ?? null,
+            author: entry.from,
+            authorKind: this.kindForAgent(entry.from),
+            sessionId: this.sessionForAgent(entry.from),
+            mine: entry.from === me,
+            when: entry.when,
+            summary: entry.summary ?? null,
+            body: entry.body,
+            presence: this.memberForAgent(entry.from)?.presence ?? null,
+            currentWork: this.memberForAgent(entry.from)?.currentWork ?? null,
+            model: this.modelForAuthor(entry.from).provider,
+            replies: normalizeReplies(entry),
+          },
+        ];
+      });
     }
     await this.bootstrapSession(target);
     return this.sessionConversationRows(target, me);
@@ -971,17 +979,6 @@ export class NexusUi {
     return member.agent ?? "other";
   }
 
-  /** nexus project ↔ Lens project mapping: lands with the projects-store
-   * read on the platform ctx; until then everything is "global"/untagged. */
-  projectForThread(name: string): string | null {
-    const mapping = this.ctx.storage.get<Record<string, string>>(
-      THREAD_PROJECTS_KEY,
-      {},
-    );
-    const projectId = mapping[name];
-    return typeof projectId === "string" && projectId ? projectId : null;
-  }
-
   projectForAgent(_name: string): string | null {
     return null;
   }
@@ -1018,6 +1015,7 @@ function nexusBindingLabel(mode: ConversationMode, target: string): string {
 }
 
 type HistoryEntry = {
+  messageId?: string | null;
   from: string;
   when: number;
   summary?: string | null;
@@ -1032,6 +1030,31 @@ type HistoryEntry = {
   last_reply_at?: unknown;
   lastAt?: unknown;
 };
+
+function historyEntryKey(entry: HistoryEntry): string {
+  if (entry.messageId) return `message:${entry.messageId}`;
+  const identity = JSON.stringify([
+    entry.from,
+    entry.when,
+    entry.summary ?? null,
+    entry.body,
+  ]);
+  return [
+    "history",
+    identity.length.toString(36),
+    hashString(identity, 2166136261),
+    hashString(identity, 0x9e3779b9),
+  ].join(":");
+}
+
+function hashString(value: string, seed: number): string {
+  let hash = seed;
+  for (let index = 0; index < value.length; index += 1) {
+    hash ^= value.charCodeAt(index);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0).toString(36);
+}
 
 function conversationModelKey(mode: ConversationMode, target: string): string {
   return `${mode}:${target}`;

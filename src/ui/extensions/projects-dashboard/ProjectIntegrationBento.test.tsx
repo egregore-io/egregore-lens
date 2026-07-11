@@ -8,6 +8,38 @@ import { ProjectIntegrationBento } from "./ProjectIntegrationBento";
 afterEach(cleanup);
 
 describe("ProjectIntegrationBento", () => {
+  it("forwards the current project's runtime links to the integration", () => {
+    const Render = vi.fn(() => null);
+    render(
+      <ProjectIntegrationBento
+        state={{
+          status: "ready",
+          pluginId: "lens.action-board",
+          version: "1",
+          contract: { ...integration, Render },
+        }}
+        expanded={false}
+        projectId="project-7"
+        runtimeLinks={[
+          runtimeLink("nexus-thread", "thread-one"),
+        ]}
+        selectedId={null}
+        onSelect={() => undefined}
+        onToggle={() => undefined}
+        onNavigate={() => undefined}
+      />,
+    );
+
+    expect(Render).toHaveBeenCalledWith(
+      expect.objectContaining({
+        runtimeLinks: [
+          runtimeLink("nexus-thread", "thread-one"),
+        ],
+      }),
+      expect.anything(),
+    );
+  });
+
   it("separates inline expansion from explicit navigation", () => {
     const onToggle = vi.fn();
     const onNavigate = vi.fn();
@@ -21,6 +53,7 @@ describe("ProjectIntegrationBento", () => {
         }}
         expanded={false}
         projectId="project-7"
+        runtimeLinks={[]}
         selectedId={null}
         onSelect={() => undefined}
         onToggle={onToggle}
@@ -49,6 +82,7 @@ describe("ProjectIntegrationBento", () => {
         state={{ status: "activating", pluginId: "lens.nexus" }}
         expanded={false}
         projectId="project-7"
+        runtimeLinks={[]}
         selectedId={null}
         onSelect={() => undefined}
         onToggle={onToggle}
@@ -68,6 +102,7 @@ describe("ProjectIntegrationBento", () => {
         }}
         expanded
         projectId="project-7"
+        runtimeLinks={[]}
         selectedId={null}
         onSelect={() => undefined}
         onToggle={onToggle}
@@ -94,3 +129,16 @@ const integration: ProjectIntegrationContribution = {
     params: { projectId, ...(selectedId ? { detail: selectedId } : {}) },
   }),
 };
+
+function runtimeLink(kind: string, target_id: string) {
+  return {
+    id: `link-${target_id}`,
+    project_id: "project-7",
+    kind,
+    target_id,
+    role: "related",
+    created_at: 1,
+    updated_at: 1,
+    metadata: {},
+  };
+}

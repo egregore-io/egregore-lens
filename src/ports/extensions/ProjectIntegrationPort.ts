@@ -1,4 +1,5 @@
 import type { ComponentType } from "react";
+import type { ProjectRuntimeLink } from "@/runtime/types/projects";
 import type { ExtensionCapabilityRegistry } from "./ExtensionPort";
 
 export type ProjectIntegrationId = "action-board" | "nexus";
@@ -7,9 +8,12 @@ export type ProjectIntegrationContractId =
   | "lens.project-action-board"
   | "lens.project-nexus";
 
+export type ProjectIntegrationRuntimeLink = Readonly<ProjectRuntimeLink>;
+
 export type ProjectIntegrationRenderProps = {
   mode: "summary" | "expanded";
   projectId: string;
+  runtimeLinks: readonly ProjectIntegrationRuntimeLink[];
   selectedId: string | null;
   onSelect(id: string): void;
 };

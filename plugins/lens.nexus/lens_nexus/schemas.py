@@ -58,6 +58,7 @@ class NexusHistoryArgs(_Camel):
 
 
 class NexusHistoryEntry(_Camel):
+    message_id: str | None = Field(default=None, alias="messageId")
     from_: str = Field(alias="from")
     when: int
     summary: str | None = None

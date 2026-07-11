@@ -429,6 +429,7 @@ describe("registerManifestPlugins", () => {
       <Render
         mode="summary"
         projectId="project-7"
+        runtimeLinks={[]}
         selectedId={null}
         onSelect={() => undefined}
       />,
@@ -475,6 +476,7 @@ describe("registerManifestPlugins", () => {
       <Render
         mode="summary"
         projectId="project-7"
+        runtimeLinks={[]}
         selectedId={null}
         onSelect={() => undefined}
       />,
@@ -508,6 +510,7 @@ describe("registerManifestPlugins", () => {
       <Render
         mode="summary"
         projectId="project-7"
+        runtimeLinks={[]}
         selectedId={null}
         onSelect={() => undefined}
       />,

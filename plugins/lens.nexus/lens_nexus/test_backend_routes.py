@@ -16,6 +16,7 @@ from lens_nexus.schemas import (
     NexusAgentLifecycleArgs,
     NexusDeleteThreadArgs,
     NexusEmptyArgs,
+    NexusHistoryArgs,
     NexusObserveArgs,
     NexusPromptArgs,
     NexusQueueMutationArgs,
@@ -125,6 +126,44 @@ def _bare_observe_reader():
     reader._stop = threading.Event()
     reader.live = True
     return reader
+
+
+def test_thread_history_preserves_canonical_message_id(monkeypatch):
+    backend = _backend(monkeypatch)
+
+    async def ensure_topic(*_args, **_kwargs):
+        return None
+
+    async def get_history(path, **_kwargs):
+        assert path == "/api/v1/threads/core-leads/history"
+        return {
+            "entries": [
+                {
+                    "messageId": "m_gateway_1",
+                    "from": "hugo",
+                    "when": 1,
+                    "summary": "Status",
+                    "body": "Ready",
+                }
+            ]
+        }
+
+    monkeypatch.setattr(backend, "_ensure_conversation_topic", ensure_topic)
+    monkeypatch.setattr(backend, "_get", get_history)
+
+    result = _run(
+        backend.thread_history(NexusHistoryArgs(name="core-leads"), object())
+    )
+
+    assert result.model_dump(by_alias=True)["entries"] == [
+        {
+            "messageId": "m_gateway_1",
+            "from": "hugo",
+            "when": 1,
+            "summary": "Status",
+            "body": "Ready",
+        }
+    ]
 
 
 def test_observe_reader_connects_to_agui_ws_with_cookie_and_after_id(monkeypatch):

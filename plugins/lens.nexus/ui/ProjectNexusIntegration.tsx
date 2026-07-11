@@ -19,7 +19,6 @@ export type ProjectNexusUi = {
     subscribe(listener: () => void): () => void;
     refresh(): Promise<void>;
   };
-  projectForThread(name: string): string | null;
   conversationRows(
     mode: "thread",
     target: string,
@@ -28,11 +27,15 @@ export type ProjectNexusUi = {
 
 export function projectThreads(
   threads: readonly NexusThread[],
-  projectId: string,
-  resolveProject: (name: string) => string | null,
+  runtimeLinks: ProjectIntegrationRenderProps["runtimeLinks"],
 ): NexusThread[] {
+  const linkedThreadNames = new Set(
+    runtimeLinks
+      .filter((link) => link.kind === "nexus-thread")
+      .map((link) => link.target_id),
+  );
   return threads
-    .filter((thread) => resolveProject(thread.name) === projectId)
+    .filter((thread) => linkedThreadNames.has(thread.name))
     .sort((a, b) => (b.lastAt ?? 0) - (a.lastAt ?? 0));
 }
 
@@ -69,7 +72,7 @@ export function createProjectNexusIntegrationBinding(
 export function ProjectNexusIntegrationView({
   ui,
   mode,
-  projectId,
+  runtimeLinks,
   selectedId,
   onSelect,
 }: ProjectIntegrationRenderProps & { ui: ProjectNexusUi }) {
@@ -78,19 +81,24 @@ export function ProjectNexusIntegrationView({
     ui.store.getSnapshot,
     ui.store.getSnapshot,
   );
-  const threads = projectThreads(snapshot.threads, projectId, (name) =>
-    ui.projectForThread(name),
-  );
+  const threads = projectThreads(snapshot.threads, runtimeLinks);
   const selected =
     threads.find((thread) => thread.name === selectedId)?.name ??
     threads[0]?.name ??
     null;
   const [messages, setMessages] = useState<readonly ProjectThreadMessage[]>([]);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const conversationRevision = selected
+    ? (snapshot.conversationRevisions[`thread:${selected}`] ?? 0)
+    : 0;
 
   useEffect(() => {
     if (!snapshot.status && !snapshot.loading) void ui.store.refresh();
   }, [snapshot.loading, snapshot.status, ui]);
+
+  useEffect(() => {
+    if (selected && selected !== selectedId) onSelect(selected);
+  }, [onSelect, selected, selectedId]);
 
   useEffect(() => {
     if (mode !== "expanded" || !selected) {
@@ -111,7 +119,7 @@ export function ProjectNexusIntegrationView({
     return () => {
       cancelled = true;
     };
-  }, [mode, selected, ui]);
+  }, [conversationRevision, mode, selected, ui]);
 
   if (threads.length === 0) {
     return (
@@ -132,7 +140,7 @@ export function ProjectNexusIntegrationView({
             onClick={() => onSelect(thread.name)}
           >
             <span>{thread.name}</span>
-            <span>{thread.members.length}</span>
+            {mode === "expanded" ? <span>{thread.members.length}</span> : null}
           </button>
         ))}
       </div>

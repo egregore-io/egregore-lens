@@ -135,19 +135,14 @@ export function runtimeCapabilities(
   return attachable ? ["prompt", "observe", "attach"] : ["prompt", "observe"];
 }
 
-/** Channels group by their linked Lens project; unmatched → "global". */
-export function groupThreadsByProject(
+/** Rail threads have no canonical project-link input yet, so their only
+ * truthful grouping is the default/global bucket. */
+export function groupUnlinkedThreads(
   threads: readonly NexusThread[],
-  projectForThread: (name: string) => string | null,
 ): Map<string, NexusThread[]> {
-  const groups = new Map<string, NexusThread[]>();
-  for (const thread of threads) {
-    const key = projectForThread(thread.name) ?? "global";
-    const bucket = groups.get(key);
-    if (bucket) bucket.push(thread);
-    else groups.set(key, [thread]);
-  }
-  return groups;
+  return threads.length > 0
+    ? new Map([["global", [...threads]]])
+    : new Map();
 }
 
 /** Internal egregore agents are NEVER visible in nexus surfaces (locked). */

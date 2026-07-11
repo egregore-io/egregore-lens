@@ -1,6 +1,17 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import type { ProjectMeta, SessionMeta } from "@/ports";
-import { getExtensionSurface, useOpenExtensionSurface } from "@/stores/extensions";
+import {
+  getExtensionSurface,
+  listRegisteredProjectIntegrations,
+  useOpenExtensionSurface,
+} from "@/stores/extensions";
 import {
   surfaceContributionIsExclusive,
   runRailSurfaceOpen,
@@ -34,6 +45,8 @@ import { useProjectRailData } from "./useProjectRailData";
 import {
   activeProjectIdForRail,
   buildActiveProjectRailScope,
+  projectsDashboardHomeActive,
+  recentProjectSessionsForRail,
 } from "./projectRailScope";
 import { useNavigation } from "@/stores/workbench/navigation/NavigationProvider";
 import { appPageViewRef } from "@/stores/workbench/navigation/appPageViewRef";
@@ -41,6 +54,9 @@ import { markNavDriven } from "@/ui/workbench/contracts/conformanceGate";
 import type { WorkbenchPane } from "@/ui/workbench/protocol";
 
 const DELETE_UNDO_WINDOW_MS = 5000;
+const READY_PROJECT_INTEGRATION = { status: "ready" } as const;
+const subscribeNever = () => () => undefined;
+const readReadyProjectIntegration = () => READY_PROJECT_INTEGRATION;
 type NavigationParam = string | number | boolean;
 type ExtensionSurfaceMatch = NonNullable<ReturnType<typeof getExtensionSurface>>;
 
@@ -162,6 +178,7 @@ export function useProjectsRailModel() {
     sessions,
     surface: mainSurface,
   });
+  const projectsHomeActive = projectsDashboardHomeActive(mainSurface);
   const activePaneContributionId =
     mainPageContributionId ?? activePaneContributionIdForState(windows);
 
@@ -173,10 +190,45 @@ export function useProjectsRailModel() {
     () => sortedFlat.filter((session) => !session.archived_at),
     [sortedFlat],
   );
-  const sessionSectionSessions = useMemo(
-    () => activeSessions.filter((session) => !session.project_id),
+  const recentProjectSessions = useMemo(
+    () => recentProjectSessionsForRail(activeSessions),
     [activeSessions],
   );
+  const sessionSectionSessions = useMemo(
+    () =>
+      projectsHomeActive
+        ? recentProjectSessions.visible
+        : activeSessions.filter((session) => !session.project_id),
+    [activeSessions, projectsHomeActive, recentProjectSessions],
+  );
+  const sessionSectionSummary = projectsHomeActive
+    ? `Recent ${recentProjectSessions.visible.length} · ${recentProjectSessions.total} total`
+    : null;
+  const nexusIntegration = listRegisteredProjectIntegrations().find(
+    ({ extension, integration }) =>
+      extension.id === "lens.nexus" && integration.id === "nexus",
+  )?.integration;
+  const nexusActivation = nexusIntegration?.activation;
+  const nexusActivationStatus = useSyncExternalStore(
+    nexusActivation?.subscribe ?? subscribeNever,
+    nexusActivation?.getSnapshot ?? readReadyProjectIntegration,
+    nexusActivation?.getSnapshot ?? readReadyProjectIntegration,
+  );
+  const sessionSourceById = useMemo(() => {
+    const projectSessions = activeSessions.filter((session) => session.project_id);
+    const nexusIds =
+      nexusActivationStatus.status === "ready"
+        ? nexusIntegration?.sessionProvenance?.(
+            projectSessions.map((session) => session.id),
+          ) ?? new Set<string>()
+        : new Set<string>();
+    return new Map(
+      projectSessions.map((session) => [
+        session.id,
+        nexusIds.has(session.id) ? "N" : "E",
+      ] as const),
+    );
+  }, [activeSessions, nexusActivationStatus, nexusIntegration]);
   const activeAncestorIds = useMemo(
     () => collectAncestorSessionIds(sessions, activeSessionId),
     [sessions, activeSessionId],
@@ -674,6 +726,8 @@ export function useProjectsRailModel() {
     runningOpen,
     runningSessions,
     sessionSectionSessions,
+    sessionSectionSummary,
+    sessionSourceById,
     sessionTree,
     sessionsError,
     sessionsLoading,

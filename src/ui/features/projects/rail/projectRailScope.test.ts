@@ -3,9 +3,49 @@ import type { ProjectMeta, SessionMeta } from "@/ports";
 import {
   buildActiveProjectRailScope,
   projectDashboardProjectId,
+  projectsDashboardHomeActive,
+  recentProjectSessionsForRail,
 } from "./projectRailScope";
 
 describe("project rail scope", () => {
+  it("detects the aggregate Projects home surface", () => {
+    expect(
+      projectsDashboardHomeActive({
+        id: "surface",
+        kind: "extension",
+        title: "Projects",
+        closePolicy: "close-leaf",
+        regionAffinity: "main",
+        extensionId: "lens.projects",
+        extensionSurfaceId: "projects-dashboard",
+        params: {},
+      }),
+    ).toBe(true);
+  });
+
+  it("returns the five newest non-archived project sessions and total", () => {
+    const projected = recentProjectSessionsForRail([
+      ...Array.from({ length: 7 }, (_, index) =>
+        session({
+          id: `p${index}`,
+          project_id: "p1",
+          updated_at: index,
+        }),
+      ),
+      session({ id: "unscoped", updated_at: 100 }),
+      session({ id: "archived", project_id: "p1", archived_at: 1, updated_at: 200 }),
+    ]);
+
+    expect(projected.total).toBe(7);
+    expect(projected.visible.map((item) => item.id)).toEqual([
+      "p6",
+      "p5",
+      "p4",
+      "p3",
+      "p2",
+    ]);
+  });
+
   it("detects active project dashboard surfaces", () => {
     expect(
       projectDashboardProjectId({

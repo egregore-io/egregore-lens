@@ -71,6 +71,8 @@ type ProjectsRailSectionsProps = {
   runningOpen: boolean;
   runningSessions: SessionMeta[];
   sessionSectionSessions: SessionMeta[];
+  sessionSectionSummary: string | null;
+  sessionSourceById: ReadonlyMap<string, "N" | "E">;
   sessionTree: SessionTreeNode[];
   sessionsError: string | null;
   sessionsLoading: boolean;
@@ -118,6 +120,8 @@ export function ProjectsRailSections({
   runningOpen,
   runningSessions,
   sessionSectionSessions,
+  sessionSectionSummary,
+  sessionSourceById,
   sessionTree,
   sessionsError,
   sessionsLoading,
@@ -156,6 +160,7 @@ export function ProjectsRailSections({
         projects={projects}
         scope={projectRailScope}
         shouldHighlightSession={shouldHighlightSession}
+        sessionSourceById={sessionSourceById}
       />
     );
   }
@@ -368,7 +373,9 @@ export function ProjectsRailSections({
             right={
               <div className="lens-rail-section-tools u-row">
                 <span className="lens-rail-tiny lens-rail-plain lens-rail-muted">
-                  {sessionsLoading ? "loading" : sessionSectionSessions.length}
+                  {sessionsLoading
+                    ? "loading"
+                    : sessionSectionSummary ?? sessionSectionSessions.length}
                 </span>
                 <SessionViewToggle view={view} onChange={setView} />
               </div>
@@ -405,6 +412,7 @@ export function ProjectsRailSections({
                   deletingSessionIds={deletingSessionIds}
                   activeAncestorIds={activeAncestorIds}
                   onOpenSession={onOpenSession}
+                  sourceMarkerBySessionId={sessionSourceById}
                 />
               ) : (
                 profileGroups.map((group) => (
@@ -462,6 +470,7 @@ function ProjectScopedRail({
   projects,
   scope,
   shouldHighlightSession,
+  sessionSourceById,
 }: {
   activeAncestorIds: Set<string>;
   deletingSessionIds: Set<string>;
@@ -487,6 +496,7 @@ function ProjectScopedRail({
     session: SessionMeta,
     section: "running" | "pinned" | "project" | "sessions",
   ) => boolean;
+  sessionSourceById: ReadonlyMap<string, "N" | "E">;
 }) {
   const { openProjectProfile } = useProjectProfileNavigation();
   const ProjectIcon = projectIconForValue(scope.project.icon);
@@ -574,7 +584,14 @@ function ProjectScopedRail({
         )}
       </div>
 
-      <SectionHeader label="Project sessions" />
+      <SectionHeader
+        label="Project sessions"
+        right={
+          <span className="lens-rail-tiny lens-rail-plain lens-rail-muted">
+            {scope.sessions.length} in project
+          </span>
+        }
+      />
       <div className="lens-rail-section-body u-stack">
         {scope.sessions.length === 0 ? (
           <div className="lens-rail-meta lens-rail-note lens-rail-muted">
@@ -601,6 +618,7 @@ function ProjectScopedRail({
             deletingSessionIds={deletingSessionIds}
             activeAncestorIds={activeAncestorIds}
             onOpenSession={onOpenSession}
+            sourceMarkerBySessionId={sessionSourceById}
           />
         )}
       </div>

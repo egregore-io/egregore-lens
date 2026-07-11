@@ -64,6 +64,7 @@ export function SessionTreeList({
   deletingSessionIds,
   activeAncestorIds,
   onOpenSession,
+  sourceMarkerBySessionId,
 }: {
   nodes: SessionTreeNode[];
   connected?: boolean;
@@ -84,6 +85,7 @@ export function SessionTreeList({
   deletingSessionIds: Set<string>;
   activeAncestorIds: Set<string>;
   onOpenSession: (id: string) => void;
+  sourceMarkerBySessionId?: ReadonlyMap<string, string>;
 }) {
   const hasActiveListPath = nodes.some(
     (node) =>
@@ -147,6 +149,7 @@ export function SessionTreeList({
               deletingSessionIds={deletingSessionIds}
               activeAncestorIds={activeAncestorIds}
               onOpenSession={onOpenSession}
+              sourceMarkerBySessionId={sourceMarkerBySessionId}
             />
           </div>
         );
@@ -258,6 +261,7 @@ function SessionTreeItem({
   deletingSessionIds,
   activeAncestorIds,
   onOpenSession,
+  sourceMarkerBySessionId,
 }: {
   node: SessionTreeNode;
   comfortable?: boolean;
@@ -277,6 +281,7 @@ function SessionTreeItem({
   deletingSessionIds: Set<string>;
   activeAncestorIds: Set<string>;
   onOpenSession: (id: string) => void;
+  sourceMarkerBySessionId?: ReadonlyMap<string, string>;
 }) {
   const [open, setOpen] = useState(false);
   const { session, children } = node;
@@ -335,6 +340,7 @@ function SessionTreeItem({
           }
           deleting={deletingSessionIds.has(session.id)}
           onOpen={openSession}
+          sourceMarker={sourceMarkerBySessionId?.get(session.id)}
         />
       </div>
       <SessionLaneList sessionId={session.id} onOpenSession={onOpenSession} />
@@ -360,6 +366,7 @@ function SessionTreeItem({
             deletingSessionIds={deletingSessionIds}
             activeAncestorIds={activeAncestorIds}
             onOpenSession={onOpenSession}
+            sourceMarkerBySessionId={sourceMarkerBySessionId}
           />
         </div>
       )}
@@ -376,6 +383,7 @@ export function SessionRow({
   highlightActive = true,
   comfortable = false,
   projectName,
+  sourceMarker,
   branchCount = 0,
   branchesOpen = false,
   hasActiveBranch = false,
@@ -400,6 +408,7 @@ export function SessionRow({
   highlightActive?: boolean;
   comfortable?: boolean;
   projectName?: string;
+  sourceMarker?: string;
   branchCount?: number;
   branchesOpen?: boolean;
   hasActiveBranch?: boolean;
@@ -538,6 +547,15 @@ export function SessionRow({
               <Spinner size="sm" className="lens-rail-icon-xs lens-projects-spin lens-rail-running" />
             ) : (
               <>
+                {sourceMarker ? (
+                  <span
+                    className="lens-rail-source-marker u-center"
+                    title={sourceMarker === "N" ? "Nexus session" : "Egregore session"}
+                    aria-label={sourceMarker === "N" ? "Nexus session" : "Egregore session"}
+                  >
+                    {sourceMarker}
+                  </span>
+                ) : null}
                 {session.provider ? (
                   <ProviderLogo
                     providerKey={session.provider}

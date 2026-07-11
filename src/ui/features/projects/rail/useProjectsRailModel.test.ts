@@ -78,6 +78,7 @@ vi.mock("@/stores/workbench/windows", () => ({
 
 vi.mock("@/stores/extensions", () => ({
   getExtensionSurface: extensionSpies.getExtensionSurface,
+  listRegisteredProjectIntegrations: () => [],
   useOpenExtensionSurface: () => extensionSpies.openExtensionSurface,
 }));
 
@@ -162,6 +163,8 @@ vi.mock("../projectRailUtils", () => ({
 vi.mock("./projectRailScope", () => ({
   activeProjectIdForRail: () => null,
   buildActiveProjectRailScope: () => null,
+  projectsDashboardHomeActive: () => false,
+  recentProjectSessionsForRail: () => ({ total: 0, visible: [] }),
 }));
 
 // ── mock useNavigation ─────────────────────────────────────────────────────────

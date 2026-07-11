@@ -173,6 +173,8 @@ export function ProjectsRail({
       runningOpen={rail.runningOpen}
       runningSessions={rail.runningSessions}
       sessionSectionSessions={rail.sessionSectionSessions}
+      sessionSectionSummary={rail.sessionSectionSummary}
+      sessionSourceById={rail.sessionSourceById}
       sessionTree={rail.sessionTree}
       sessionsError={rail.sessionsError}
       sessionsLoading={rail.sessionsLoading}

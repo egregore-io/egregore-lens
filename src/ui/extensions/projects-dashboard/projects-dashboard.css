@@ -1435,7 +1435,7 @@
   .lens-projects-now h2,
   .lens-projects-reference-grid h3 {
     margin: var(--lens-space-1) 0 0;
-    font-size: var(--lens-text-md);
+    font-size: var(--lens-text-lg);
   }
 
   .lens-projects-integration-grid,

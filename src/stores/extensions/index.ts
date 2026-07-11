@@ -13,6 +13,7 @@ export {
   getRegisteredExtension,
   getRegisteredExtensionSurface,
   listRegisteredProjectDashboardWidgets,
+  listRegisteredProjectIntegrations,
   listRegisteredExtensionRailContributions,
   listRegisteredExtensions,
   listRegisteredExtensionSurfaces,

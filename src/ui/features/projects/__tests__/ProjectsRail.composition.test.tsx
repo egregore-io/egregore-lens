@@ -54,6 +54,15 @@ describe("ProjectsRail collapsible-spine contract", () => {
     expect(container.textContent).not.toContain("Back to chat");
   });
 
+  it("labels the aggregate Projects sessions list as the recent five", () => {
+    railModel.current = makeRailModel({
+      sessionSectionSummary: "Recent 5 · 12 total",
+    });
+    const { container } = render(<ProjectsRail />);
+
+    expect(container.textContent).toContain("Recent 5 · 12 total");
+  });
+
   it("spine icons swap the panel domain in place", () => {
     const { container, getByLabelText } = render(<ProjectsRail />);
 
@@ -270,6 +279,8 @@ function makeRailModel(overrides: Record<string, unknown> = {}) {
     runningSessions: [],
     sessionPrompt: null,
     sessionSectionSessions: [],
+    sessionSectionSummary: null,
+    sessionSourceById: new Map<string, "N" | "E">(),
     sessionTree: [],
     sessionsError: null,
     sessionsLoading: false,

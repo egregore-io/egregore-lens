@@ -1666,9 +1666,9 @@
   }
 
   .lens-project-action-rows button {
-    display: flex;
+    display: grid;
+    grid-template-columns: minmax(10rem, 1fr) repeat(4, minmax(0, auto));
     align-items: center;
-    justify-content: space-between;
     gap: var(--lens-space-3);
     border: 0;
     background: var(--lens-bg-primary);
@@ -1682,15 +1682,21 @@
     font-size: var(--lens-text-xs);
   }
 
+  .lens-project-action-title {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
   .lens-project-action-board {
     display: grid;
-    grid-template-columns: repeat(4, minmax(9rem, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(12rem, 100%), 1fr));
     gap: var(--lens-space-2);
-    overflow-x: auto;
+    overflow-x: visible;
   }
 
   .lens-project-action-column {
-    min-width: 9rem;
+    min-width: 0;
     border-left: 1px solid var(--lens-border-subtle);
     padding-left: var(--lens-space-2);
   }

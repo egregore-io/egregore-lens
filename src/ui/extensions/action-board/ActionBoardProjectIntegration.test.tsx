@@ -82,6 +82,32 @@ describe("Action Board project integration", () => {
       expect(screen.getByRole("heading", { name: heading })).toBeTruthy();
     }
   });
+
+  it("shows owner, age, and tracker linkage in summary rows", () => {
+    render(
+      <ActionBoardProjectIntegrationView
+        items={[
+          action({
+            id: "a1",
+            title: "Ship integration",
+            owner: "agent",
+            assignee: { type: "profile", id: "builder" },
+            linearKey: "LENS-42",
+            updatedAt: Date.now() - 60_000,
+          }),
+        ]}
+        mode="summary"
+        projectId="project-7"
+        runtimeLinks={[]}
+        selectedId={null}
+        onSelect={() => undefined}
+      />,
+    );
+
+    expect(screen.getByText("builder")).toBeTruthy();
+    expect(screen.getByText("LENS-42")).toBeTruthy();
+    expect(screen.getByText(/1m/)).toBeTruthy();
+  });
 });
 
 function action(patch: Partial<ActionItem> = {}): ActionItem {

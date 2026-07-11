@@ -11,6 +11,7 @@ const {
   mockUpdateParams,
   storageState,
   projectIntegrations,
+  mockActionSourceRefresh,
 } = vi.hoisted(() => ({
   mockGetProject: vi.fn(),
   mockListProjects: vi.fn(),
@@ -19,6 +20,7 @@ const {
   mockUpdateParams: vi.fn(),
   storageState: new Map<string, unknown>(),
   projectIntegrations: [] as Array<Record<string, unknown>>,
+  mockActionSourceRefresh: vi.fn(),
 }));
 
 vi.mock("@/runtime", () => ({
@@ -140,6 +142,7 @@ describe("ProjectsDashboardSurface navigation", () => {
     mockOpenSurface.mockReset();
     mockTo.mockReset();
     mockUpdateParams.mockReset();
+    mockActionSourceRefresh.mockReset();
     storageState.clear();
     projectIntegrations.splice(0);
   });
@@ -242,6 +245,63 @@ describe("ProjectsDashboardSurface navigation", () => {
     expect(screen.queryByRole("button", { name: "Full" })).toBeNull();
 
     expect(screen.queryByTestId("project-tile")).toBeNull();
+  });
+
+  it("reads aggregate actions only through the official Action Board integration", async () => {
+    const persistedAction = {
+      id: "action-1",
+      title: "Review canonical contract",
+      description: "",
+      status: "blocked",
+      project: "Egregore",
+      assignee: { type: "user", id: "" },
+      metadata: {},
+      updatedAt: 20,
+    };
+    mockActionSourceRefresh.mockResolvedValue([persistedAction]);
+    projectIntegrations.push({
+      extension: { id: "lens.action-board" },
+      integration: {
+        id: "action-board",
+        contract: "lens.project-action-board",
+        version: 1,
+        title: "Action Board",
+        goToLabel: "Go to Action Board",
+        Render: () => null,
+        open: () => ({
+          extensionId: "lens.action-board",
+          surfaceId: "action-board",
+          params: {},
+        }),
+        actionItems: {
+          getSnapshot: () => [],
+          subscribe: () => () => undefined,
+          refresh: mockActionSourceRefresh,
+        },
+      },
+    });
+    const Surface = ProjectsDashboardSurface as React.ComponentType<any>;
+
+    render(
+      <Surface
+        contract={{
+          actions: { updateParams: mockUpdateParams },
+          bus: { subscribe: vi.fn(() => vi.fn()) },
+          capabilities: {
+            layout: { available: true },
+            project: { available: false },
+            session: { available: false },
+          },
+          params: {},
+        } as any}
+        extension={{ id: "lens.projects" } as any}
+        pane={{ params: {} } as any}
+        updateParams={mockUpdateParams}
+      />,
+    );
+
+    expect(await screen.findByText("Review canonical contract")).toBeTruthy();
+    expect(mockActionSourceRefresh).toHaveBeenCalledOnce();
   });
 
   it("reopens a remembered-closed Project Wiki from project detail", async () => {

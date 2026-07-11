@@ -23,7 +23,6 @@ import {
   ensureProjectConciergeSession,
   enterProjectCodingMode,
   getProject,
-  listActionItems,
   listProjectDashboardWidgets,
   listRegisteredProjectIntegrations,
   listProjects,
@@ -143,6 +142,10 @@ export function ProjectsDashboardSurface({
     () => listRegisteredProjectIntegrations(),
     [],
   );
+  const actionItemsSource = projectIntegrations.find(
+    ({ extension: owner, integration }) =>
+      owner.id === "lens.action-board" && integration.id === "action-board",
+  )?.integration.actionItems;
   const [dashboardTab, setDashboardTab] =
     useState<ProjectDashboardTab>("overview");
   const [expandedBento, setExpandedBento] =
@@ -166,20 +169,39 @@ export function ProjectsDashboardSurface({
       .catch((err) => {
         if (!cancelled) setError(errorMessage(err, "Could not load projects."));
       });
-    listActionItems()
-      .then((result) => {
-        if (!cancelled) {
-          setActions(result.items);
-          setActionsUnavailable(false);
-        }
-      })
-      .catch(() => {
-        if (!cancelled) setActionsUnavailable(true);
-      });
     return () => {
       cancelled = true;
     };
   }, []);
+
+  useEffect(() => {
+    if (!actionItemsSource) {
+      setActions([]);
+      setActionsUnavailable(true);
+      return;
+    }
+    let cancelled = false;
+    const syncSnapshot = () => {
+      if (!cancelled) setActions([...actionItemsSource.getSnapshot()]);
+    };
+    const unsubscribe = actionItemsSource.subscribe(syncSnapshot);
+    syncSnapshot();
+    void actionItemsSource.refresh().then(
+      (items) => {
+        if (!cancelled) {
+          setActions([...items]);
+          setActionsUnavailable(false);
+        }
+      },
+      () => {
+        if (!cancelled) setActionsUnavailable(true);
+      },
+    );
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
+  }, [actionItemsSource]);
 
   useEffect(() => {
     if (scope.kind !== "project") {

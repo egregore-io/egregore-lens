@@ -10,6 +10,7 @@ import type { ContextScopeBinding } from "@/ui/workbench/protocol/contextScopeBi
 import type { PaneContextBinding } from "@/ui/workbench/protocol/paneContextBinding";
 import type { SurfaceUpdateOptions } from "@/ui/workbench/protocol";
 import type { ExtensionHeaderControlsProps } from "@/ports/extensions/ExtensionPort";
+import type { PersistedActionItem } from "@/runtime/types/projects";
 
 export type {
   ChatPlaneContract,
@@ -80,6 +81,11 @@ export type ProjectIntegrationRenderProps = {
 };
 export type ProjectIntegrationBinding = {
   Render: ComponentType<ProjectIntegrationRenderProps>;
+  actionItems?: {
+    getSnapshot(): readonly PersistedActionItem[];
+    subscribe(listener: () => void): () => void;
+    refresh(): Promise<readonly PersistedActionItem[]>;
+  };
   open(input: { projectId: string; selectedId: string | null }): {
     extensionId: string;
     surfaceId: string;

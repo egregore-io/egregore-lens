@@ -1,5 +1,8 @@
 import type { ComponentType } from "react";
-import type { ProjectRuntimeLink } from "@/runtime/types/projects";
+import type {
+  PersistedActionItem,
+  ProjectRuntimeLink,
+} from "@/runtime/types/projects";
 import type { ExtensionCapabilityRegistry } from "./ExtensionPort";
 
 export type ProjectIntegrationId = "action-board" | "nexus";
@@ -9,6 +12,12 @@ export type ProjectIntegrationContractId =
   | "lens.project-nexus";
 
 export type ProjectIntegrationRuntimeLink = Readonly<ProjectRuntimeLink>;
+
+export type ProjectActionItemsSource = {
+  getSnapshot(): readonly PersistedActionItem[];
+  subscribe(listener: () => void): () => void;
+  refresh(): Promise<readonly PersistedActionItem[]>;
+};
 
 export type ProjectIntegrationRenderProps = {
   mode: "summary" | "expanded";
@@ -42,6 +51,7 @@ export type ProjectIntegrationContribution = {
   title: string;
   goToLabel: string;
   activation?: ProjectIntegrationActivation;
+  actionItems?: ProjectActionItemsSource;
   Render: ComponentType<ProjectIntegrationRenderProps>;
   open(input: {
     projectId: string;

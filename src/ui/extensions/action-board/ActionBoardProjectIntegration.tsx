@@ -1,15 +1,29 @@
-import { useEffect, useMemo, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  type Dispatch,
+  type SetStateAction,
+} from "react";
 import {
   surfaceUserActionError,
   updateActionItem,
   type ProjectIntegrationContribution,
   type ProjectIntegrationRenderProps,
 } from "@/ui/extensions/host";
-import { actionDisplayTitle, type ActionItem, type ActionStatus } from "./actionBoardModel";
+import {
+  actionDisplayTitle,
+  assigneeLabel,
+  type ActionItem,
+  type ActionStatus,
+} from "./actionBoardModel";
 import {
   readActionBoardItems,
+  refreshActionBoardItems,
   subscribeActionBoardItems,
 } from "./actionBoardStore";
+import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
 
 export type ProjectActionStage = "staged" | "doing" | "blocked" | "done";
 
@@ -47,6 +61,11 @@ export function createActionBoardProjectIntegration(): ProjectIntegrationContrib
     version: 1,
     title: "Action Board",
     goToLabel: "Go to Action Board",
+    actionItems: {
+      getSnapshot: readActionBoardItems,
+      subscribe: subscribeActionBoardItems,
+      refresh: refreshActionBoardItems,
+    },
     Render: ActionBoardProjectIntegration,
     open: ({ projectId, selectedId }) => ({
       extensionId: "lens.action-board",
@@ -61,13 +80,27 @@ export function createActionBoardProjectIntegration(): ProjectIntegrationContrib
 
 function ActionBoardProjectIntegration(props: ProjectIntegrationRenderProps) {
   const [items, setItems] = useState<ActionItem[]>(readActionBoardItems);
+  const refresh = useCallback(async () => {
+    const loaded = await refreshActionBoardItems();
+    setItems(loaded);
+    return loaded;
+  }, []);
 
-  useEffect(
-    () => subscribeActionBoardItems(() => setItems(readActionBoardItems())),
-    [],
+  useEffect(() => {
+    const unsubscribe = subscribeActionBoardItems(() =>
+      setItems(readActionBoardItems()),
+    );
+    void refresh();
+    return unsubscribe;
+  }, [refresh]);
+
+  return (
+    <ActionBoardProjectIntegrationView
+      {...props}
+      items={items}
+      onRefresh={refresh}
+    />
   );
-
-  return <ActionBoardProjectIntegrationView {...props} items={items} />;
 }
 
 export function ActionBoardProjectIntegrationView({
@@ -76,7 +109,11 @@ export function ActionBoardProjectIntegrationView({
   projectId,
   selectedId,
   onSelect,
-}: ProjectIntegrationRenderProps & { items: readonly ActionItem[] }) {
+  onRefresh,
+}: ProjectIntegrationRenderProps & {
+  items: readonly ActionItem[];
+  onRefresh?: () => Promise<readonly ActionItem[]>;
+}) {
   const [optimisticStages, setOptimisticStages] = useState<
     ReadonlyMap<string, ProjectActionStage>
   >(() => new Map());
@@ -90,17 +127,25 @@ export function ActionBoardProjectIntegrationView({
   );
 
   const move = (row: ProjectActionRow, stage: ProjectActionStage) => {
-    const previousStage = row.stage;
     setOptimisticStages((current) => new Map(current).set(row.id, stage));
-    void updateActionItem(row.id, { status: statusForStage(stage) }).catch((error) => {
-      setOptimisticStages((current) => new Map(current).set(row.id, previousStage));
-      surfaceUserActionError(error, {
-        area: "projects.action-board",
-        action: "move",
-        message: "Could not move the action.",
-        details: { actionId: row.id, projectId, stage },
-      });
-    });
+    void updateActionItem(row.id, { status: statusForStage(stage) }).then(
+      async () => {
+        try {
+          await onRefresh?.();
+        } finally {
+          clearOptimisticStage(setOptimisticStages, row.id);
+        }
+      },
+      (error) => {
+        clearOptimisticStage(setOptimisticStages, row.id);
+        surfaceUserActionError(error, {
+          area: "projects.action-board",
+          action: "move",
+          message: "Could not move the action.",
+          details: { actionId: row.id, projectId, stage },
+        });
+      },
+    );
   };
 
   if (rows.length === 0) {
@@ -126,7 +171,12 @@ export function ActionBoardProjectIntegrationView({
               aria-pressed={selectedId === row.id}
               onClick={() => onSelect(row.id)}
             >
-              <span>{actionDisplayTitle(row)}</span>
+              <span className="lens-project-action-title">
+                {actionDisplayTitle(row)}
+              </span>
+              <span>{actionOwnerLabel(row)}</span>
+              <span>{actionTrackerLabel(row)}</span>
+              <span>{formatRelativeTime(row.updatedAt)}</span>
               <span>{STAGE_LABEL[row.stage]}</span>
             </button>
           ))}
@@ -164,6 +214,28 @@ export function ActionBoardProjectIntegrationView({
       ))}
     </div>
   );
+}
+
+function clearOptimisticStage(
+  setStages: Dispatch<
+    SetStateAction<ReadonlyMap<string, ProjectActionStage>>
+  >,
+  actionId: string,
+) {
+  setStages((current) => {
+    if (!current.has(actionId)) return current;
+    const next = new Map(current);
+    next.delete(actionId);
+    return next;
+  });
+}
+
+function actionOwnerLabel(row: ActionItem): string {
+  return assigneeLabel(row.assignee) || row.owner || "Unassigned";
+}
+
+function actionTrackerLabel(row: ActionItem): string {
+  return row.linearKey || row.linkedIssue || row.externalId || "—";
 }
 
 function projectActionStage(status: ActionStatus): ProjectActionStage {

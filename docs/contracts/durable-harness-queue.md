@@ -66,6 +66,16 @@ fact keyed by stable identity.
 - **I12 — Bounded projection.** Lens keeps a bounded viewport of durable queue
   rows and transition ids. Full command payloads remain in runtime storage;
   reconnect can rebuild the projection.
+- **I13 — Accepted receipt wins immediately.** Lens applies a successful queue
+  mutation receipt to that same `commandId` before another row action is
+  enabled. An accepted `redirect_now` is projected as `mode: "redirect"` and
+  becomes read-only; a later stale-revision rejection cannot replace that
+  success with a false failure.
+- **I14 — Intent-shaped composer.** A busy lane with no draft or attachment
+  shows Stop, not a vacant Queue/Steer choice. The choice appears with composer
+  intent. Submission clears the accepted draft immediately, permits only one
+  in-flight submit, and restores the text on rejection without overwriting a
+  newer draft.
 
 ## Required UI
 
@@ -73,7 +83,8 @@ The auxiliary chat bar renders the durable queue above the composer. Pending
 rows expose Edit, Cancel, Reorder, and—when the lane advertises a redirect
 mode—the corresponding **Steer now** or **Interrupt & send** action.
 Claimed/started rows are read-only. The visible label is the durable state,
-never the ambiguous word “delivered.”
+never the ambiguous word “delivered.” An accepted redirect row is shown as
+**steering** and exposes no further mutation controls.
 
 ## Gates
 
@@ -88,3 +99,9 @@ never the ambiguous word “delivered.”
 - A busy lane remains subscribed and renders `busy` while queue transitions
   continue.
 - Unmount/remount rehydrates server queue state with no client residue.
+- Double-clicking one row action emits one mutation. Its successful receipt is
+  visible before controls re-enable, and a stale retry cannot surface a false
+  error.
+- Empty busy composer shows Stop only. Drafting reveals the Queue/redirect
+  choice; accepted submit clears immediately and rejected submit restores the
+  draft.

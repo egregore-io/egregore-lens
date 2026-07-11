@@ -384,11 +384,16 @@ export function buildEgregoreBriefContract({
 function briefArtifact(
   artifact: SessionArtifactInfo,
   open: (path: string) => void,
+  recency: SessionBriefArtifact["recency"],
 ): SessionBriefArtifact {
   return {
     id: artifact.id,
     name: artifact.name,
     kind: artifact.kind,
+    recency,
+    ...(artifact.created_at_ms != null
+      ? { createdAt: artifact.created_at_ms }
+      : {}),
     ...(artifact.turn != null ? { turn: artifact.turn } : {}),
     ...(artifact.sub ? { sub: artifact.sub } : {}),
     actions: {
@@ -421,7 +426,7 @@ export function buildDrilldown(
   }
   const [head, ...rest] = groups;
   const latest = head!.artifacts.map((artifact) =>
-    briefArtifact(artifact, artifacts.open),
+    briefArtifact(artifact, artifacts.open, "latest"),
   );
   const latestAt = head!.artifacts
     .map((artifact) => artifact.created_at_ms)
@@ -438,7 +443,7 @@ export function buildDrilldown(
         id: group.id,
         label: group.label,
         artifacts: group.artifacts.map((artifact) =>
-          briefArtifact(artifact, artifacts.open),
+          briefArtifact(artifact, artifacts.open, "earlier"),
         ),
       })),
       total: artifacts.total,

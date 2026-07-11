@@ -237,4 +237,39 @@ describe("LensMessageView autoscroll", () => {
 
     expect(geometry.scrollTop).toBe(1240);
   });
+
+  it("loads a durable page near the top and preserves the visual anchor", async () => {
+    const loadBefore = vi.fn(async () => {});
+    const { rerender } = render(
+      <LensMessageView
+        viewModel={viewModel({
+          pagination: { hasBefore: true, loadingBefore: false, loadBefore },
+        })}
+      />,
+    );
+    const scroller = messagesElement();
+    const geometry = scrollGeometry(scroller, {
+      scrollHeight: 1000,
+      clientHeight: 400,
+      scrollTop: 50,
+    });
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+
+    fireEvent.scroll(scroller);
+    expect(loadBefore).toHaveBeenCalledTimes(1);
+
+    geometry.scrollHeight = 1300;
+    const older = { ...assistantMessage, id: "a0", timestamp: 0 };
+    rerender(
+      <LensMessageView
+        viewModel={viewModel({
+          messages: [older, assistantMessage],
+          rows: [older, assistantMessage],
+          pagination: { hasBefore: false, loadingBefore: false, loadBefore },
+        })}
+      />,
+    );
+
+    await waitFor(() => expect(geometry.scrollTop).toBe(350));
+  });
 });

@@ -78,7 +78,11 @@ export function SessionBrief({
   }
 
   return (
-    <section className="lens-session-brief" data-testid={testId}>
+    <section
+      className="lens-session-brief"
+      data-tab={tab}
+      data-testid={testId}
+    >
       {onBack && backLabel ? (
         <div className="lens-brief-tbar">
           <Button variant="outline" size="sm" onClick={onBack}>
@@ -320,6 +324,11 @@ function DrilldownTab({
 
   useEffect(() => {
     let cancelled = false;
+    // The contract can redraw from a cached head projection to a complete
+    // PACT projection without remounting this tab. Mirror that new canonical
+    // baseline immediately; otherwise the first (often empty) history remains
+    // trapped in local state even though the backend returned Earlier rows.
+    setHistory(drilldown.history.initial);
     void drilldown.history.load?.().then((loaded) => {
       if (!cancelled) setHistory(loaded);
     });
@@ -373,7 +382,8 @@ function DrilldownTab({
             data-live={drilldown.live ? "true" : "false"}
             aria-hidden="true"
           />
-          <span className="lens-brief-micro">Latest reply</span>
+          <span className="lens-brief-micro">Latest</span>
+          <span className="lens-brief-current-scope">current turn</span>
           {drilldown.latestAt != null ? (
             <span className="lens-brief-when">{ago(drilldown.latestAt)}</span>
           ) : null}
@@ -404,28 +414,30 @@ function DrilldownTab({
         />
       </div>
 
-      {results ? (
-        <>
-          <SectionHeader className="lens-brief-artgroup-label">
-            Results · {results.length}
-          </SectionHeader>
-          <ArtifactCards artifacts={results} empty="No matching artifacts." />
-        </>
-      ) : (
-        <>
-          {history.map((group) => (
-            <ArtifactGroup key={group.id} group={group} />
-          ))}
-          {history.length === 0 ? (
-            <EmptyState className="lens-brief-empty" body="No earlier artifacts." />
-          ) : null}
-          {moreCount > 0 ? (
-            <div className="lens-brief-more">
-              + {moreCount} more — scroll or search
-            </div>
-          ) : null}
-        </>
-      )}
+      <div className="lens-brief-artifact-scroll" data-testid="artifact-history-scroll">
+        {results ? (
+          <>
+            <SectionHeader className="lens-brief-artgroup-label">
+              Results · {results.length}
+            </SectionHeader>
+            <ArtifactCards artifacts={results} empty="No matching artifacts." />
+          </>
+        ) : (
+          <>
+            {history.map((group) => (
+              <ArtifactGroup key={group.id} group={group} />
+            ))}
+            {history.length === 0 ? (
+              <EmptyState className="lens-brief-empty" body="No earlier artifacts." />
+            ) : null}
+            {moreCount > 0 ? (
+              <div className="lens-brief-more">
+                + {moreCount} more, scroll or search
+              </div>
+            ) : null}
+          </>
+        )}
+      </div>
     </div>
   );
 }
@@ -434,7 +446,8 @@ function ArtifactGroup({ group }: { group: SessionBriefArtifactGroup }) {
   return (
     <>
       <SectionHeader className="lens-brief-artgroup-label">
-        {group.label}
+        <span>{group.label}</span>
+        <span className="lens-brief-artgroup-count">{group.artifacts.length}</span>
       </SectionHeader>
       <ArtifactCards artifacts={group.artifacts} empty="No artifacts." />
     </>
@@ -469,6 +482,23 @@ function ArtifactCards({
                 {artifact.turn != null ? ` · turn ${artifact.turn}` : ""}
               </span>
             </div>
+            {artifact.recency ? (
+              <span
+                className="lens-brief-card-recency"
+                data-recency={artifact.recency}
+              >
+                {artifact.recency}
+              </span>
+            ) : null}
+            {artifact.createdAt != null ? (
+              <time
+                className="lens-brief-card-time"
+                dateTime={new Date(artifact.createdAt).toISOString()}
+                title={new Date(artifact.createdAt).toLocaleString()}
+              >
+                {ago(artifact.createdAt)}
+              </time>
+            ) : null}
             {artifact.actions.reveal ? (
               <Button variant="outline" size="xs" onClick={artifact.actions.reveal}>
                 Reveal
@@ -1071,7 +1101,13 @@ function elapsed(startedAt: number): string {
   if (seconds < 60) return `${seconds}s`;
   const minutes = Math.round(seconds / 60);
   if (minutes < 60) return `${minutes}m`;
-  return `${Math.round(minutes / 60)}h`;
+  const hours = Math.round(minutes / 60);
+  if (hours < 24) return `${hours}h`;
+  const days = Math.round(hours / 24);
+  if (days < 30) return `${days}d`;
+  const months = Math.round(days / 30);
+  if (months < 12) return `${months}mo`;
+  return `${Math.round(days / 365)}y`;
 }
 
 function duration(value: number | undefined): string {

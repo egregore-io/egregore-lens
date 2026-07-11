@@ -150,14 +150,20 @@ export function makeConversation(
       }
     }, [mode, target, viewAs]);
 
+    // Identity changes invalidate local history. A mere focus change does not:
+    // opening a right-rail side chat makes the still-visible main thread
+    // inactive, and clearing here blanked that main transcript.
     useEffect(() => {
       setRows(null);
       setPendingRows([]);
       setLoadError(null);
       setReplyTarget(null);
       setActiveModel(ui.modelForConversation(mode, target));
+    }, [mode, target, ui]);
+
+    useEffect(() => {
       if (active) void load();
-    }, [active, load, mode, target, ui]);
+    }, [active, load]);
 
     // Thread/DM bodies use a bounded read projection invalidated by their
     // mount-time sys.message/sys.dm socket. Posting is never the refresh
@@ -170,15 +176,13 @@ export function makeConversation(
       const previous = seenConversationRevisions.current.get(key);
       seenConversationRevisions.current.set(key, conversationRevision);
       if (
-        !active ||
-        previous === undefined ||
-        conversationRevision <= previous
+        previous === undefined || conversationRevision <= previous
       ) {
         return;
       }
       const timer = window.setTimeout(() => void load(), 16);
       return () => window.clearTimeout(timer);
-    }, [active, conversationRevision, mode, target, load]);
+    }, [conversationRevision, mode, target, load]);
 
     useEffect(() => {
       if (mode !== "session") return;
@@ -266,6 +270,15 @@ export function makeConversation(
           },
           resolveMessage: (id) => ui.resolvedMessage(id),
           surfaceRole,
+          ...(mode === "session"
+            ? {
+                pagination: {
+                  hasBefore: streamSnapshot.hasBefore,
+                  loadingBefore: streamSnapshot.loadingBefore,
+                  loadBefore: () => ui.loadEarlierSessionPage(target),
+                },
+              }
+            : {}),
           ...(mode === "session" && queueProjection
             ? {
                 redirectMode: queueProjection.redirectMode,

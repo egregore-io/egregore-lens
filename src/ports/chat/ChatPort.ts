@@ -42,6 +42,9 @@ export type PendingMessage = {
     | "completed"
     | "failed"
     | "cancelled";
+  /** Daemon delivery lane. A queued redirect is already atomically promoted
+   * and must not expose queue mutation controls again. */
+  mode?: "queue" | "redirect";
   revision?: number;
   sequence?: number;
   error?: string;

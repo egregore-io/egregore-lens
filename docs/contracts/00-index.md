@@ -127,6 +127,7 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 ## Update log
 
+- 2026-07-11 — Nexus session projection now hydrates from bounded PACT v1 cursor pages, reconciles the live WebStream by stable row ID, and invalidates cached artifact history on canonical commits. Electron ocular passed current-turn Latest, historical search, redraw caching, bounded Drill down scrolling, and persisted-maximize recovery.
 - 2026-07-11 — plugin event capability set adds `events:session-stream`: bounded stable-id upsert/redraw mutations, turn activity, and correlated input ack/error state. Nexus is the provisional live stream; only finalized rows cross the completed-turn boundary into one canonical PACT seal. The event stream and React store remain disposable projections.
 - 2026-07-11 — C25 kernel-internals doors IN BUILD + C24 reframed as a provision REQUEST (Earl: three plugin lanes — database, storage, internals; no SDK, manifest+doors are the mechanism).
 - 2026-07-11 — C26 durable harness queue DEFINED (Earl directive): one runtime-owned queue contract across every harness; ordered WebSocket lifecycle, atomic native-steer/interrupt-and-send redirect adapter, reconnect hydration, and no Lens-only executable queue.

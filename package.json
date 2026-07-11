@@ -8,6 +8,7 @@
     "build": "tsc && vite build",
     "test": "vitest run",
     "test:watch": "vitest",
+    "test:layout": "node scripts/test-file-layout-gate.mjs",
     "smoke": "playwright test",
     "test:app": "playwright test --config=playwright.app.config.ts",
     "test:ci": "tsc --noEmit && vitest run && npm run check:ui-styles && npm run check:ui-architecture && npm run check:plugin-schema && playwright test --config=playwright.app.config.ts",

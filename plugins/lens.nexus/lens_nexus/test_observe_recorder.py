@@ -12,6 +12,7 @@ import json
 import threading
 from collections import deque
 
+from lens_nexus import observe
 from lens_nexus.observe import ObserveReader
 
 
@@ -254,6 +255,13 @@ def test_ws_url_seeds_after_id_from_recorder_cursor(monkeypatch) -> None:
     recorder = FakeRecorder(cursor="123456")
     reader = ObserveReader("http://localhost:19999", {}, "otto", recorder=recorder)
     assert "afterId=123456" in reader._ws_url()
+    assert "historyTurns" not in reader._ws_url()
+
+
+def test_cursorless_ws_url_requests_a_bounded_visible_history(monkeypatch) -> None:
+    monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
+    reader = ObserveReader("http://localhost:19999", {}, "otto")
+    assert f"historyTurns={observe._INITIAL_HISTORY_TURNS}" in reader._ws_url()
 
 
 def test_input_err_is_surfaced_not_swallowed() -> None:

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import {
   ArrowDown,
@@ -21,7 +21,7 @@ import type { FileBlock, FileManagerState, ToolCallChip } from "@/lib/types";
 import { useChatPort } from "@/stores/session/sessions";
 import { useChatContract } from "../chatContractContext";
 import { useScaffoldPort } from "@/stores/ai/scaffolds";
-import { fireUserAction } from "@/stores/userActions";
+import { fireUserAction, runUserAction } from "@/stores/userActions";
 import type { PendingMessage } from "@/ports";
 import {
   respondToControlRequest,
@@ -63,20 +63,17 @@ export function AuxiliaryChatBar(props: AuxiliaryChatBarProps) {
   const redirectMode =
     contract.core.composer.redirectMode ?? (canSteer ? "native_steer" : "none");
   const inFlight = contract.core.lifecycle.inFlight;
+  const [hasComposerIntent, setHasComposerIntent] = useState(false);
   const [followUpMode, setFollowUpMode] = useState<ComposerFollowUpMode>(
     inFlight && canSteer ? "steer" : "queue",
   );
 
   useEffect(() => {
     setFollowUpMode(inFlight && canSteer ? "steer" : "queue");
-  }, [canSteer, inFlight]);
-
-  useEffect(() => {
-    setFollowUpMode(inFlight && canSteer ? "steer" : "queue");
   }, [canSteer, contract.core.identity.chatId, inFlight]);
 
   const followUpModeRow =
-    inFlight && canSteer ? (
+    inFlight && canSteer && hasComposerIntent ? (
       <FollowUpModeRow
         mode={followUpMode}
         onChange={setFollowUpMode}
@@ -93,7 +90,10 @@ export function AuxiliaryChatBar(props: AuxiliaryChatBarProps) {
     contract.addOns.queue.authority !== "runtime";
   if (!sessionBacked) {
     return (
-      <ComposerFollowUpModeProvider mode={followUpMode}>
+      <ComposerFollowUpModeProvider
+        mode={followUpMode}
+        onIntentChange={setHasComposerIntent}
+      >
         <div className={cn("lens-composer-auxbar", props.className)}>
           {followUpModeRow}
           {runtimeQueue ? <DurableQueueRows queue={runtimeQueue} /> : null}
@@ -103,7 +103,10 @@ export function AuxiliaryChatBar(props: AuxiliaryChatBarProps) {
     );
   }
   return (
-    <ComposerFollowUpModeProvider mode={followUpMode}>
+    <ComposerFollowUpModeProvider
+      mode={followUpMode}
+      onIntentChange={setHasComposerIntent}
+    >
       <SessionAuxiliaryChatBar {...props} followUpModeRow={followUpModeRow} />
     </ComposerFollowUpModeProvider>
   );
@@ -394,7 +397,11 @@ function DurableQueueRows({ queue }: { queue: RuntimeQueueCapability }) {
   // Claimed/started rows stay visible but are no longer queue-mutable. Reorder
   // only the still-queued subset so a claimed row never enters the runtime CAS.
   const mutableIds = queue.pendingMessages
-    .filter((message) => (message.state ?? "queued") === "queued")
+    .filter(
+      (message) =>
+        (message.state ?? "queued") === "queued" &&
+        message.mode !== "redirect",
+    )
     .map((message) => message.id);
   return (
     <div
@@ -478,21 +485,32 @@ function DurableQueueRow({
 }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(message.content);
+  const [pendingAction, setPendingAction] = useState<string | null>(null);
+  const pendingActionRef = useRef(false);
   const state = message.state ?? "queued";
-  const mutable = state === "queued";
+  const redirected = state === "queued" && message.mode === "redirect";
+  const displayState =
+    pendingAction === "redirect" || redirected ? "steering" : state;
+  const mutable = state === "queued" && !redirected;
   const redirectLabel =
     redirectMode === "interrupt_and_send" ? "Interrupt & send" : "Steer now";
   const invoke = (action: () => Promise<void> | void, name: string) => {
-    fireUserAction(action, {
+    if (pendingActionRef.current) return;
+    pendingActionRef.current = true;
+    setPendingAction(name);
+    void runUserAction(action, {
       area: "composer.queue",
       action: name,
       details: { commandId: message.commandId ?? message.id },
       message: `Could not ${name.replaceAll("_", " ")} queued message.`,
+    }).finally(() => {
+      pendingActionRef.current = false;
+      setPendingAction(null);
     });
   };
 
   return (
-    <div className="lens-composer-queue-row u-row" data-state={state}>
+    <div className="lens-composer-queue-row u-row" data-state={displayState}>
       <Forward className="lens-composer-icon-sm lens-composer-muted u-shrink-0" />
       {editing ? (
         <input
@@ -510,11 +528,11 @@ function DurableQueueRow({
         </span>
       )}
       <span
-        aria-label={`Queue state: ${state}`}
+        aria-label={`Queue state: ${displayState}`}
         className="lens-composer-auxbar-meta lens-composer-queue-state"
-        title={message.error ?? state}
+        title={message.error ?? displayState}
       >
-        {state}
+        {displayState}
       </span>
       {editing ? (
         <>
@@ -522,7 +540,7 @@ function DurableQueueRow({
             type="button"
             variant="ghost"
             size="xs"
-            disabled={!draft.trim()}
+            disabled={pendingAction !== null || !draft.trim()}
             onClick={() => {
               const content = draft.trim();
               if (!content || !onEdit) return;
@@ -536,6 +554,7 @@ function DurableQueueRow({
             type="button"
             variant="ghost"
             size="xs"
+            disabled={pendingAction !== null}
             onClick={() => {
               setDraft(message.content);
               setEditing(false);
@@ -550,7 +569,7 @@ function DurableQueueRow({
             <>
               <IconButton
                 aria-label="Move queued message up"
-                disabled={!canMoveUp}
+                disabled={pendingAction !== null || !canMoveUp}
                 onClick={() => invoke(() => onMove(-1), "reorder")}
                 size="icon-xs"
                 type="button"
@@ -560,7 +579,7 @@ function DurableQueueRow({
               </IconButton>
               <IconButton
                 aria-label="Move queued message down"
-                disabled={!canMoveDown}
+                disabled={pendingAction !== null || !canMoveDown}
                 onClick={() => invoke(() => onMove(1), "reorder")}
                 size="icon-xs"
                 type="button"
@@ -573,6 +592,7 @@ function DurableQueueRow({
           {onEdit ? (
             <IconButton
               aria-label="Edit queued message"
+              disabled={pendingAction !== null}
               onClick={() => setEditing(true)}
               size="icon-xs"
               type="button"
@@ -584,6 +604,7 @@ function DurableQueueRow({
           {onRedirect && redirectMode !== "none" ? (
             <Button
               type="button"
+              disabled={pendingAction !== null}
               onClick={() => invoke(onRedirect, "redirect")}
               variant="ghost"
               size="xs"
@@ -596,6 +617,7 @@ function DurableQueueRow({
             <IconButton
               type="button"
               onClick={() => invoke(onCancel, "cancel")}
+              disabled={pendingAction !== null}
               variant="ghost"
               size="icon-xs"
               aria-label="Cancel queued message"

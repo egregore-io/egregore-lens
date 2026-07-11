@@ -109,6 +109,10 @@ export type SessionBriefArtifact = {
   id: string;
   name: string;
   kind: "png" | "diff" | "md" | "log" | "html" | string;
+  /** Canonical temporal group, retained when a result leaves its list. */
+  recency?: "latest" | "earlier";
+  /** Original PACT/WebStream creation time, milliseconds since epoch. */
+  createdAt?: number;
   turn?: number;
   sub?: string;
   actions: {

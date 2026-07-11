@@ -9,14 +9,24 @@
 // Pending gateway feeds (fill these the moment the verb lands):
 // - context usage per agent session  -> contract.context.used/max/total
 // - artifact + task feeds            -> drilldown/tasks
-import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import {
   SessionBrief,
   buildDrilldown,
   useSessionArtifacts,
   type EgregoreBriefArtifacts,
+  type SessionBriefArtifact,
   type SessionBriefContract,
 } from "@/ui/features/sessionBrief";
+import { requestExplorerFileOpen } from "@/stores/workbench/explorer";
+import { FILES_SURFACE_ID } from "@/ui/features/files/filesSurface";
+import { requestPaneActivation } from "@/ui/workbench/routing";
 import type { SessionArtifactGroup } from "@/runtime/implementations/tauriCommands";
 import type { NexusUi } from "./runtime";
 import { avatarForMember, type NexusAvatar } from "./store";
@@ -35,6 +45,10 @@ import {
   harnessDescriptor,
   modelCatalogForHarness,
 } from "./harnesses";
+import {
+  latestArtifactsFromStream,
+  overlayLatestArtifacts,
+} from "./liveArtifacts";
 
 const MODEL_KEY = (agent: string) => `model:${agent}`;
 type LifecycleVerb = "kill_agent" | "evict_agent" | "delete_agent";
@@ -131,8 +145,10 @@ export function AgentBrief({
   // The PACT recorder (plugin backend) keys each observed feed by the
   // observe target — the agent name — recorded into the plugin's OWN
   // sessions space (C23), read back through the plugin's OWN command.
-  // Refetch signals: the recorder's commit event (events:pact — fires once
-  // after a completed turn's canonical seal/save) plus roster activity.
+  // Refetch signal: the recorder's commit event (events:pact — fires once
+  // after a completed turn's canonical seal/save). Roster churn does not
+  // reopen PACT; useSessionArtifacts retains the last good projection until
+  // this canonical update arrives.
   const [pactCommits, setPactCommits] = useState(0);
   useEffect(() => {
     const events = ui.ctx.events;
@@ -143,17 +159,59 @@ export function AgentBrief({
     });
   }, [name, ui.ctx.events]);
   const fetchArtifacts = useCallback(
-    async (query?: string) =>
-      ui.ctx.backend.invoke<{
+    async (query?: string) => {
+      const args = query
+        ? { name, query, limit: 200 }
+        : { name, limit: 200 };
+      const read = () => ui.ctx.backend.invoke<{
         groups: readonly SessionArtifactGroup[];
         total: number;
-      }>("session_artifacts", query ? { name, query } : { name }),
+      }>("session_artifacts", args);
+      const result = await read();
+      if (query) return result;
+      const retained = result.groups.reduce(
+        (count, group) => count + group.artifacts.length,
+        0,
+      );
+      // A rolling backend/HMR handoff can return a total from the full PACT
+      // selection with only the head group serialized. Never cache that torn
+      // projection as if Earlier were empty; retry the same bounded read once.
+      if (retained < Math.min(result.total, 200)) {
+        const retry = await read();
+        const retried = retry.groups.reduce(
+          (count, group) => count + group.artifacts.length,
+          0,
+        );
+        return retried >= retained ? retry : result;
+      }
+      return result;
+    },
     [name, ui.ctx.backend],
   );
   const artifacts = useSessionArtifacts(name, {
-    refresh: `${pactCommits}·${member?.currentWork ?? ""}·${member?.presence ?? ""}`,
+    refresh: pactCommits,
     fetch: fetchArtifacts,
+    cacheScope: ui.ctx.backend,
   });
+  const liveArtifactRevision = useSyncExternalStore(
+    ui.sessionStream.subscribe,
+    () => ui.sessionStream.getArtifactRevision(name),
+    () => ui.sessionStream.getArtifactRevision(name),
+  );
+  const openLiveArtifact = useCallback((path: string) => {
+    requestPaneActivation(FILES_SURFACE_ID);
+    requestExplorerFileOpen(path);
+  }, []);
+  const liveArtifactProjection = useMemo(() => {
+    const stream = ui.sessionStream.getSnapshot(name);
+    return {
+      artifacts: latestArtifactsFromStream(
+        [...stream.rows.values()],
+        openLiveArtifact,
+      ),
+      turnActive: stream.turnActive,
+    };
+  }, [liveArtifactRevision, name, openLiveArtifact, ui.sessionStream]);
 
   const contract = useMemo(
     () =>
@@ -168,6 +226,8 @@ export function AgentBrief({
         setModel,
         threads: snapshot.threads,
         artifacts,
+        liveArtifacts: liveArtifactProjection.artifacts,
+        turnActive: liveArtifactProjection.turnActive,
         refreshAfterLifecycle,
         onAttach: () => openAgentTerminal(ui, name),
       }),
@@ -177,6 +237,7 @@ export function AgentBrief({
       member,
       model,
       name,
+      liveArtifactProjection,
       refreshAfterLifecycle,
       runtime,
       runtimes,
@@ -228,6 +289,8 @@ function buildAgentBriefContract({
   setModel,
   threads,
   artifacts,
+  liveArtifacts,
+  turnActive,
   refreshAfterLifecycle,
   onAttach,
 }: {
@@ -241,6 +304,8 @@ function buildAgentBriefContract({
   setModel: (model: string) => void;
   threads: readonly NexusThread[];
   artifacts: EgregoreBriefArtifacts | null;
+  liveArtifacts: readonly SessionBriefArtifact[];
+  turnActive: boolean;
   refreshAfterLifecycle: (verb: LifecycleVerb) => Promise<void>;
   onAttach?: () => void;
 }): SessionBriefContract {
@@ -325,7 +390,11 @@ function buildAgentBriefContract({
       // Artifact feed = the plugin backend's PACT recording of this agent's
       // observed stream, projected through the SAME kernel command the
       // egregore brief uses (listSessionArtifacts).
-      ...buildDrilldown(artifacts),
+      ...overlayLatestArtifacts(
+        buildDrilldown(artifacts),
+        liveArtifacts,
+        turnActive,
+      ),
       harnessLink: {
         label: `${descriptor?.name ?? harness} harness · status`,
         open: () =>

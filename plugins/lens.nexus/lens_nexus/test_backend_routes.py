@@ -20,6 +20,7 @@ from lens_nexus.schemas import (
     NexusPromptArgs,
     NexusQueueMutationArgs,
     NexusSteerArgs,
+    NexusSessionTranscriptArgs,
     NexusThreadMemberArgs,
 )
 
@@ -171,7 +172,8 @@ def test_observe_reader_connects_to_agui_ws_with_cookie_and_after_id(monkeypatch
 
     monkeypatch.setattr(observe_module.aiohttp, "ClientSession", _Session)
 
-    asyncio.run(reader._run_ws_once())
+    with pytest.raises(RuntimeError, match="observe websocket ended"):
+        asyncio.run(reader._run_ws_once())
 
     assert seen == {
         "session_headers": {
@@ -1048,6 +1050,146 @@ def test_session_artifacts_reads_the_plugin_space_with_the_pact_engine(tmp_path)
     assert group["artifacts"][0]["created_at_ms"] == 1_700_000_111_000
 
 
+def test_session_transcript_reads_canonical_pact_in_an_isolated_child(tmp_path):
+    import os
+
+    from lens_nexus.artifact_reader import (
+        session_transcript_rows_isolated_with_pid,
+    )
+    from lens_nexus.pact_recorder import PactRecorder
+
+    space = tmp_path / "spaces" / "sessions"
+    space.mkdir(parents=True)
+    recorder = PactRecorder(sessions_root=space)
+    try:
+        recorder.record_batch(
+            "cody",
+            [
+                {
+                    "id": "message-1",
+                    "messageId": "message-1",
+                    "streamEventId": "stream-1",
+                    "sourceSeq": "1",
+                    "role": "agent",
+                    "when": 1_700_000_111_000,
+                    "text": "persisted answer",
+                }
+            ],
+            cursor="1",
+        )
+        recorder.flush()
+    finally:
+        recorder.stop()
+
+    child_pid, direct = _run(
+        session_transcript_rows_isolated_with_pid(space, "cody")
+    )
+    assert child_pid != os.getpid()
+    assert direct["events"][0]["messageId"] == "message-1"
+
+    class _SpaceHost:
+        storage = _Storage()
+
+        def space(self, slug):
+            assert slug == "sessions"
+            return space
+
+    backend = NexusBackend(_SpaceHost())
+    result = _run(
+        backend.session_transcript(
+            NexusSessionTranscriptArgs(name="cody"), app_handle=object()
+        )
+    )
+    assert result["total"] == 1
+    assert result["events"][0]["text"] == "persisted answer"
+
+
+def test_blocking_artifact_projection_cannot_delay_transcript_hydration(
+    tmp_path, monkeypatch
+):
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+
+    import lens_nexus.artifact_reader as reader
+
+    space = tmp_path / "spaces" / "sessions"
+    pact = space / "cody" / "pact" / "session.pact"
+    pact.parent.mkdir(parents=True)
+    pact.write_bytes(b"PACTBIN1fixture")
+    artifact_executor = ThreadPoolExecutor(max_workers=1)
+    transcript_executor = ThreadPoolExecutor(max_workers=1)
+    monkeypatch.setattr(reader, "_artifact_process_executor", artifact_executor)
+    monkeypatch.setattr(reader, "_transcript_process_executor", transcript_executor)
+
+    def slow_artifacts(*_args):
+        time.sleep(0.25)
+        return 101, {"session_id": "cody", "total": 0, "groups": []}
+
+    def fast_transcript(*_args):
+        return 202, {
+            "session_id": "cody",
+            "total": 1,
+            "events": [{"messageId": "m1", "text": "ready"}],
+        }
+
+    monkeypatch.setattr(reader, "_read_artifacts_worker", slow_artifacts)
+    monkeypatch.setattr(reader, "_read_transcript_worker", fast_transcript)
+
+    async def scenario():
+        artifacts = asyncio.create_task(
+            reader.session_artifact_groups_streamed(space, "cody")
+        )
+        await asyncio.sleep(0.02)
+        transcript = await asyncio.wait_for(
+            reader.session_transcript_rows_streamed(space, "cody"), timeout=0.1
+        )
+        return transcript, await artifacts
+
+    transcript, artifacts = _run(scenario())
+    assert transcript["events"][0]["text"] == "ready"
+    assert artifacts["groups"] == []
+    artifact_executor.shutdown()
+    transcript_executor.shutdown()
+
+
+def test_artifact_projection_cache_survives_remount_until_pact_invalidation(
+    tmp_path, monkeypatch
+):
+    from concurrent.futures import ThreadPoolExecutor
+
+    import lens_nexus.artifact_reader as reader
+
+    space = tmp_path / "spaces" / "sessions"
+    pact = space / "cody" / "pact" / "session.pact"
+    pact.parent.mkdir(parents=True)
+    pact.write_bytes(b"PACTBIN1fixture")
+    executor = ThreadPoolExecutor(max_workers=1)
+    monkeypatch.setattr(reader, "_artifact_process_executor", executor)
+    calls = 0
+
+    def artifacts(*_args):
+        nonlocal calls
+        calls += 1
+        return 100 + calls, {
+            "session_id": "cody",
+            "total": 1,
+            "groups": [{"id": "latest", "artifacts": [{"id": str(calls)}]}],
+        }
+
+    monkeypatch.setattr(reader, "_read_artifacts_worker", artifacts)
+
+    first = _run(reader.session_artifact_groups_streamed(space, "cody"))
+    second = _run(reader.session_artifact_groups_streamed(space, "cody"))
+    assert first == second
+    assert calls == 1
+
+    reader.invalidate_session_projection(space, "cody")
+    third = _run(reader.session_artifact_groups_streamed(space, "cody"))
+    assert third != second
+    assert calls == 2
+    executor.shutdown()
+
+
 def test_session_artifact_reader_reaps_its_heavy_process_after_each_read(tmp_path):
     import os
 
@@ -1095,7 +1237,7 @@ def test_session_artifact_reader_reaps_its_heavy_process_after_each_read(tmp_pat
     assert first["groups"][0]["artifacts"][0]["path"] == "/work/proof.md"
 
 
-def test_session_artifact_reader_serializes_native_pact_errors(tmp_path):
+def test_session_artifact_reader_excludes_experimental_pact_and_recovers(tmp_path):
     from lens_nexus.artifact_reader import (
         session_artifact_groups_isolated_with_pid,
     )
@@ -1103,18 +1245,15 @@ def test_session_artifact_reader_serializes_native_pact_errors(tmp_path):
     space = tmp_path / "spaces" / "sessions"
     pact = space / "cody" / "pact" / "session.pact"
     pact.parent.mkdir(parents=True)
-    pact.write_bytes(b"PACTBIN1unsupported")
+    pact.write_bytes(b"PACTBIN2unsupported")
 
-    with pytest.raises(RuntimeError) as raised:
-        _run(session_artifact_groups_isolated_with_pid(space, "cody"))
+    _pid, excluded = _run(
+        session_artifact_groups_isolated_with_pid(space, "cody")
+    )
+    assert excluded == {"session_id": "cody", "total": 0, "groups": []}
 
-    message = str(raised.value)
-    assert message.startswith("artifact projection failed:")
-    assert "PactError:" in message
-    assert "pickle" not in message.lower()
-
-    # A native read error is data, not a broken ProcessPool. The next spawned
-    # reader must still project a valid current PACT.
+    # Recorder startup preserves the experimental bytes under an archival
+    # name and rebuilds a canonical v1 current ledger.
     from lens_nexus.pact_recorder import PactRecorder
 
     recorder = PactRecorder(sessions_root=space)

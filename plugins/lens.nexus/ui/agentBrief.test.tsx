@@ -135,7 +135,7 @@ describe("AgentBrief", () => {
   });
 
   it("drilldown shows the agent's recorded PACT artifacts via the plugin command", async () => {
-    const { ui } = await fakeUi({
+    const { ui, invoke } = await fakeUi({
       sessionArtifacts: {
         session_id: "hugo",
         total: 1,
@@ -160,6 +160,19 @@ describe("AgentBrief", () => {
     });
     render(<AgentBrief ui={ui} name="hugo" />);
     expect(await screen.findByText("proof.md")).toBeTruthy();
+    expect(
+      document.querySelector(
+        '.lens-brief-card-recency[data-recency="latest"]',
+      ),
+    ).toBeTruthy();
+
+    fireEvent.change(screen.getByPlaceholderText(/Search artifacts/), {
+      target: { value: "proof" },
+    });
+    expect(await screen.findByText("Results · 1")).toBeTruthy();
+    expect(
+      invoke.mock.calls.filter(([verb]) => verb === "session_artifacts"),
+    ).toHaveLength(1);
   });
 
   it("drilldown stays honestly empty when the recording has no artifacts", async () => {
@@ -167,6 +180,102 @@ describe("AgentBrief", () => {
     render(<AgentBrief ui={ui} name="hugo" />);
     expect(await screen.findByTestId("nexus-agent-brief")).toBeTruthy();
     expect(screen.queryByText("proof.md")).toBeNull();
+  });
+
+  it("retries a torn head-only projection instead of caching false empty history", async () => {
+    const row = (id: string) => ({
+      id,
+      name: `${id}.md`,
+      path: `/work/${id}.md`,
+      kind: "md",
+      turn: null,
+      created_at_ms: 1_700_000_000_000,
+    });
+    const { ui, invoke } = await fakeUi({
+      artifactResponses: [
+        {
+          session_id: "hugo",
+          total: 3,
+          groups: [
+            { id: "latest", label: "LATEST", turn: null, artifacts: [row("head")] },
+          ],
+        },
+        {
+          session_id: "hugo",
+          total: 3,
+          groups: [
+            { id: "latest", label: "LATEST", turn: null, artifacts: [row("head")] },
+            {
+              id: "earlier",
+              label: "EARLIER",
+              turn: null,
+              artifacts: [row("older-a"), row("older-b")],
+            },
+          ],
+        },
+      ],
+    });
+
+    render(<AgentBrief ui={ui} name="hugo" />);
+
+    await waitFor(() =>
+      expect(
+        invoke.mock.calls.filter(([verb]) => verb === "session_artifacts"),
+      ).toHaveLength(2),
+    );
+    expect(await screen.findByText("older-a.md")).toBeTruthy();
+    expect(screen.getByText("older-b.md")).toBeTruthy();
+    expect(
+      invoke.mock.calls.filter(([verb]) => verb === "session_artifacts"),
+    ).toHaveLength(2);
+  });
+
+  it("retains the last artifact projection until a PACT update replaces it", async () => {
+    const artifact = (name: string) => ({
+      session_id: "hugo",
+      total: 1,
+      groups: [
+        {
+          id: "latest",
+          label: "LATEST",
+          turn: null,
+          artifacts: [
+            {
+              id: name,
+              name,
+              path: `/tmp/${name}`,
+              kind: "md",
+              turn: null,
+              created_at_ms: 1_700_000_000_000,
+            },
+          ],
+        },
+      ],
+    });
+    const { ui, invoke, emit } = await fakeUi({
+      artifactResponses: [
+        artifact("cached.md"),
+        new Error("transient reader failure"),
+        artifact("updated.md"),
+      ],
+    });
+
+    const first = render(<AgentBrief ui={ui} name="hugo" />);
+    expect(await screen.findByText("cached.md")).toBeTruthy();
+    first.unmount();
+
+    render(<AgentBrief ui={ui} name="hugo" />);
+    expect(screen.getByText("cached.md")).toBeTruthy();
+    await waitFor(() =>
+      expect(
+        invoke.mock.calls.filter(([verb]) => verb === "session_artifacts"),
+      ).toHaveLength(2),
+    );
+    expect(screen.getByText("cached.md")).toBeTruthy();
+
+    emit("pact", { session: "hugo" });
+    expect(await screen.findByText("updated.md")).toBeTruthy();
+    expect(screen.queryByText("cached.md")).toBeNull();
   });
 
   it("opens attach-capable runtimes through the terminal plane", async () => {
@@ -201,6 +310,7 @@ async function fakeUi(
   options: {
     runtime?: Partial<NexusRuntime>;
     sessionArtifacts?: unknown;
+    artifactResponses?: Array<unknown | Error>;
     presence?: string;
   } = {},
 ) {
@@ -251,6 +361,9 @@ async function fakeUi(
       };
     }
     if (verb === "session_artifacts") {
+      const response = options.artifactResponses?.shift();
+      if (response instanceof Error) throw response;
+      if (response !== undefined) return response;
       return (
         options.sessionArtifacts ?? { session_id: "hugo", total: 0, groups: [] }
       );
@@ -264,6 +377,7 @@ async function fakeUi(
   const nav = { openSurface: vi.fn() };
   const terminalOpen = vi.fn();
   const kv = new Map<string, unknown>();
+  const eventHandlers = new Map<string, Set<(event: unknown) => void>>();
   const ctx = {
     manifest: { id: "lens.nexus", name: "Nexus", version: "0.0.1" },
     surfaces: { bind: vi.fn() },
@@ -280,7 +394,14 @@ async function fakeUi(
       keys: () => [...kv.keys()],
       clear: async () => kv.clear(),
     },
-    events: { on: () => () => {} },
+    events: {
+      on: (stream: string, handler: (event: unknown) => void) => {
+        const handlers = eventHandlers.get(stream) ?? new Set();
+        handlers.add(handler);
+        eventHandlers.set(stream, handlers);
+        return () => handlers.delete(handler);
+      },
+    },
     terminal: { open: terminalOpen },
     fail: vi.fn(),
   } as unknown as PluginContext;
@@ -291,6 +412,9 @@ async function fakeUi(
     invoke,
     nav,
     terminalOpen,
+    emit: (stream: string, event: unknown) => {
+      for (const handler of eventHandlers.get(stream) ?? []) handler(event);
+    },
     setKilled: () => {
       killed = true;
     },

@@ -195,11 +195,11 @@ function boundConversationHeader(bound: {
 }
 
 describe("activate", () => {
-  it("disposes both fleet and session-stream subscriptions on deactivate", () => {
+  it("disposes fleet, session-stream, and PACT subscriptions on deactivate", () => {
     const { ctx, eventUnsubscribers } = fakeCtx();
     plugin.activate(ctx);
 
-    expect(eventUnsubscribers).toHaveLength(2);
+    expect(eventUnsubscribers).toHaveLength(3);
     plugin.deactivate?.();
     expect(
       eventUnsubscribers.every(
@@ -729,6 +729,47 @@ describe("conversation", () => {
       invoke.mock.calls.filter(([verb]) => verb === "thread_history"),
     ).toHaveLength(readsAfterSinglePush + 1);
     intervalSpy.mockRestore();
+  });
+
+  it("keeps a visible main thread hydrated when a side pane takes focus", async () => {
+    const { ctx, bound, invoke } = fakeCtx({
+      responses: {
+        ...CONNECTED,
+        thread_history: {
+          entries: [
+            { from: "hugo", when: 1000, summary: null, body: "stay visible" },
+          ],
+        },
+      },
+      identity: { name: "Earl Tan" },
+    });
+    plugin.activate(ctx);
+    const Conversation = bound.surfaces.get("nexus-conversation")!;
+    const view = render(
+      <Conversation
+        params={{ mode: "thread", target: "core-leads" }}
+        updateParams={() => {}}
+        active
+      />,
+    );
+
+    await screen.findByText("stay visible");
+    const reads = invoke.mock.calls.filter(
+      ([verb]) => verb === "thread_history",
+    ).length;
+
+    view.rerender(
+      <Conversation
+        params={{ mode: "thread", target: "core-leads" }}
+        updateParams={() => {}}
+        active={false}
+      />,
+    );
+
+    expect(screen.getByText("stay visible")).toBeTruthy();
+    expect(
+      invoke.mock.calls.filter(([verb]) => verb === "thread_history"),
+    ).toHaveLength(reads);
   });
 
   it("DM mode refreshes from pushed message facts without polling or posting", async () => {

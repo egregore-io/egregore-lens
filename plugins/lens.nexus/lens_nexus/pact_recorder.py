@@ -18,13 +18,11 @@ first recorder wins; losers buffer finalized rows while observing and retry
 ownership on later rows, flushes, and one-second idle ticks (C24 L-A
 discipline).
 
-PACT v0.1 deliberately rejects pre-v0.1 (`PACTBIN1`) files instead of
-shipping a decoder or migration path. On recorder startup, an unsupported
-file and its cursor sidecar are retired under the session writer lock. The
-original bytes remain as archival evidence; ObserveReader then replays
-retained Nexus stream rows into a fresh current (`PACTBIN2`) file. This keeps
-the stream store rebuildable without repeatedly opening an unsupported ledger
-in the recorder child.
+The production Pact v1 substrate is `PACTBIN1`. The experimental one-spine
+`PACTBIN2` format is deliberately rejected rather than treated as production
+truth. On recorder startup, experimental bytes and their cursor sidecar are
+retired under the session writer lock. The originals remain archival evidence;
+ObserveReader then replays retained Nexus rows into a fresh v1 ledger.
 
 PROCESS ISOLATION (2026-07-10, non-negotiable): all commit work runs in a
 CHILD PROCESS. pactree's `seal_staged` is O(tree) per commit and holds the
@@ -40,6 +38,7 @@ exposes, so writer and platform reader still cannot drift.
 from __future__ import annotations
 
 import fcntl
+import hashlib
 import json
 import logging
 import multiprocessing
@@ -50,6 +49,7 @@ import uuid
 from collections import deque
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from lens_nexus.payload_bounds import bounded_row, bounded_turn_rows
 
@@ -62,33 +62,120 @@ _PARENT_QUEUE_MAX = 32
 _CHILD_DRAIN_MAX = 8
 _SIDECAR_NAME = "nexus_recorder.json"
 _BATCH_ROWS_KEY = "__nexus_batch_rows__"
-_LEGACY_PACT_MAGIC = b"PACTBIN1"
-_CURRENT_PACT_MAGIC = b"PACTBIN2"
-_LEGACY_ARCHIVE_MARKER = "pre-v0.1"
+_UNSUPPORTED_PACT_MAGIC = b"PACTBIN2"
+_CURRENT_PACT_MAGIC = b"PACTBIN1"
+_UNSUPPORTED_ARCHIVE_MARKER = "experimental-v01"
+
+_ARTIFACT_ACTION_BY_TOOL = {
+    "read": "read",
+    "read_file": "read",
+    "file_manager_read": "read",
+    "view_image": "read",
+    "write": "write",
+    "write_file": "write",
+    "create_file": "write",
+    "file_manager_write": "write",
+    "edit": "edit",
+    "multi_edit": "edit",
+    "multiedit": "edit",
+    "file_manager_edit": "edit",
+}
+_ARTIFACT_ROLE_BY_ACTION = {
+    "read": "opened_file",
+    "write": "written_file",
+    "edit": "edited_file",
+}
+_ARTIFACT_PATH_KEYS = ("file_path", "filePath", "path")
+
+
+def _normalized_tool_name(name: str) -> str:
+    normalized = str(name or "").strip().replace("-", "_").lower()
+    for separator in (".", ":", "__"):
+        if separator in normalized:
+            normalized = normalized.rsplit(separator, 1)[-1]
+    return normalized
+
+
+def _explicit_file_paths(params: Any) -> list[str]:
+    """Return only paths carried in typed tool input — never result prose."""
+    found: list[str] = []
+
+    def visit(value: Any) -> None:
+        if isinstance(value, list):
+            for item in value:
+                visit(item)
+            return
+        if not isinstance(value, dict):
+            return
+        for key in _ARTIFACT_PATH_KEYS:
+            path = value.get(key)
+            if isinstance(path, str) and path.strip():
+                found.append(path.strip())
+                break
+        for key in ("artifacts", "changes", "files"):
+            if key in value:
+                visit(value[key])
+
+    visit(params)
+    return list(dict.fromkeys(found))
+
+
+def _artifact_external_refs(
+    engine: Any, tool_name: str, params: Any
+) -> tuple[str | None, list[dict[str, Any]]]:
+    action = _ARTIFACT_ACTION_BY_TOOL.get(_normalized_tool_name(tool_name))
+    if action is None:
+        return None, []
+    paths = _explicit_file_paths(params)
+    if not paths:
+        return action, []
+    ref_factory = getattr(engine, "external_ref", None)
+    role = _ARTIFACT_ROLE_BY_ACTION[action]
+    refs: list[dict[str, Any]] = []
+    for path in paths:
+        if "://" in path:
+            uri = path
+        elif path.startswith("/"):
+            uri = f"file://{quote(path, safe='/')}"
+        else:
+            uri = f"workspace:///{quote(path.lstrip('./'), safe='/')}"
+        metadata = {
+            "kind": "workspace_file",
+            "role": role,
+            "path": path,
+        }
+        ref = (
+            ref_factory(uri, **metadata)
+            if callable(ref_factory)
+            else {"uri": uri, **metadata}
+        )
+        if isinstance(ref, dict):
+            refs.append(ref)
+    return action, refs
 
 
 def _next_archive_path(source: Path) -> Path:
     """Return a non-destructive archival name beside ``source``."""
     candidate = source.with_name(
-        f"{source.stem}.{_LEGACY_ARCHIVE_MARKER}{source.suffix}"
+        f"{source.stem}.{_UNSUPPORTED_ARCHIVE_MARKER}{source.suffix}"
     )
     serial = 1
     while candidate.exists():
         candidate = source.with_name(
-            f"{source.stem}.{_LEGACY_ARCHIVE_MARKER}.{serial}{source.suffix}"
+            f"{source.stem}.{_UNSUPPORTED_ARCHIVE_MARKER}.{serial}{source.suffix}"
         )
         serial += 1
     return candidate
 
 
 def _rollover_unsupported_pact_locked(session_dir: Path) -> Path | None:
-    """Retire one pre-v0.1 PACT while the caller owns ``.writer.lock``."""
+    """Retire one experimental PACT while the caller owns ``.writer.lock``."""
     pact_path = session_dir / "pact" / "session.pact"
     if not pact_path.is_file():
         return None
     with pact_path.open("rb") as handle:
-        magic = handle.read(len(_LEGACY_PACT_MAGIC))
-    if magic != _LEGACY_PACT_MAGIC:
+        magic = handle.read(len(_UNSUPPORTED_PACT_MAGIC))
+    if magic != _UNSUPPORTED_PACT_MAGIC:
         return None
 
     sidecar_path = session_dir / _SIDECAR_NAME
@@ -109,7 +196,7 @@ def _rollover_unsupported_pact_locked(session_dir: Path) -> Path | None:
         raise
 
     logger.warning(
-        "retired unsupported pre-v0.1 PACT for %s to %s; "
+        "retired unsupported experimental PACT for %s to %s; "
         "retained Nexus rows will rebuild %s",
         session_dir.name,
         pact_archive,
@@ -119,12 +206,11 @@ def _rollover_unsupported_pact_locked(session_dir: Path) -> Path | None:
 
 
 def _rollover_unsupported_pacts(sessions_root: Path) -> list[str]:
-    """Retire known pre-v0.1 PACT files before replay cursors are read.
+    """Retire known experimental PACT files before replay cursors are read.
 
-    Pactree's production contract rejects ``PACTBIN1`` and explicitly has no
-    migration decoder. Reopening one for every finalized row is both futile
-    and extremely expensive. Preserve the file and its sidecar under archival
-    names, then let normal stream replay create current-format durable truth.
+    Pact v1's production contract is ``PACTBIN1``. Preserve incompatible
+    experimental bytes and their sidecar under archival names, then let normal
+    stream replay recreate production durable truth.
 
     The same advisory lock used by the worker makes rollover single-owner. If
     another Lens instance owns a session, that instance remains authoritative
@@ -349,7 +435,12 @@ class _SessionState:
             raise RuntimeError("pact staged cleanup failed; session is unsafe")
         if not self.dirty:
             return False
-        self.tree.save(self.pact_path)
+        # ContextTree.from_file() binds the resolver to this path, so the
+        # completed seal above already persisted it. Calling save_file again
+        # is both redundant and rejected by newer PACT identity guards. A new
+        # in-memory tree still needs its one initial create-and-bind save.
+        if not self.pact_path.is_file():
+            self.tree.save(self.pact_path)
         payload = json.dumps({"cursor": self.cursor, "seen": self.seen[-_SEEN_TAIL:]})
         tmp = self.sidecar_path.with_suffix(".json.tmp")
         tmp.write_text(payload)
@@ -551,6 +642,7 @@ def _commit_rows(
     # per-row isolation loop below is reserved for authoring-row failures.
     state.ensure_tree(engine)
     rejected: set[int] = set()
+    turn_key = _completed_turn_key(rows)
     while True:
         accepted: list[tuple[str, str | None]] = []
         batch_seen = set(state.seen)
@@ -562,7 +654,12 @@ def _commit_rows(
                 row_id = str(row.get("id") or "")
                 if row_id and row_id in batch_seen:
                     continue
-                staged = _stage_row(engine, state, row)
+                staged = _stage_row(
+                    engine,
+                    state,
+                    row,
+                    turn_key=turn_key,
+                )
                 if staged is not None:
                     accepted.append((staged, cursor))
                     if staged:
@@ -613,7 +710,48 @@ def _commit_rows(
     state.dirty = True
 
 
-def _stage_row(engine: Any, state: _SessionState, row: dict[str, Any]) -> str | None:
+def _completed_turn_key(rows: list[tuple[dict[str, Any], str | None]]) -> str:
+    """Return one replay-stable identity for a completed-turn PACT seal."""
+    cursor = next((str(value) for _row, value in rows if value), None)
+    if cursor:
+        return f"cursor:{cursor}"
+    digest = hashlib.sha1()
+    for index, (row, _cursor) in enumerate(rows):
+        digest.update(str(row.get("id") or f"row:{index}").encode("utf-8"))
+        digest.update(b"\0")
+    return f"rows:{digest.hexdigest()}"
+
+
+def _row_pact_aux(
+    row: dict[str, Any],
+    *,
+    when_ms: int | None,
+    turn_key: str,
+) -> dict[str, Any]:
+    """Metadata needed for PACT-first/WebStream-tail reconciliation."""
+    aux: dict[str, Any] = {"turn_id": turn_key}
+    if when_ms is not None:
+        aux["when_ms"] = when_ms
+    for wire_key, pact_key in (
+        ("id", "source_row_id"),
+        ("messageId", "message_id"),
+        ("streamEventId", "stream_event_id"),
+        ("sourceSeq", "source_seq"),
+        ("from", "source_from"),
+    ):
+        value = row.get(wire_key)
+        if isinstance(value, (str, int)) and str(value):
+            aux[pact_key] = value
+    return aux
+
+
+def _stage_row(
+    engine: Any,
+    state: _SessionState,
+    row: dict[str, Any],
+    *,
+    turn_key: str = "legacy",
+) -> str | None:
     row_id = str(row.get("id") or "")
     if row_id and row_id in state.seen:
         return None
@@ -624,22 +762,34 @@ def _stage_row(engine: Any, state: _SessionState, row: dict[str, Any]) -> str | 
     ToolCall = components_mod.ToolCall
     ToolResult = components_mod.ToolResult
     when_ms = row.get("when") if isinstance(row.get("when"), int) else None
+    row_aux = _row_pact_aux(row, when_ms=when_ms, turn_key=turn_key)
 
     tool = row.get("tool")
     if isinstance(tool, dict):
         tool_id = str(tool.get("id") or row_id or "")
         name = str(tool.get("name") or "tool")
         params = _parse_args(tool.get("args"))
+        status = str(tool.get("status") or "").lower()
+        artifact_action, artifact_refs = (
+            (None, [])
+            if status in {"error", "failed", "cancelled", "canceled"}
+            else _artifact_external_refs(engine, name, params)
+        )
         components: list[Any] = [
             ToolCall(
                 tool_call_id=tool_id,
                 tool_name=name,
                 parameters=params,
-                aux={"when_ms": when_ms} if when_ms else None,
+                tags=(
+                    ["artifact", f"artifact:{artifact_action}"]
+                    if artifact_refs and artifact_action
+                    else None
+                ),
+                aux=row_aux,
+                external_refs=artifact_refs or None,
             )
         ]
         result = tool.get("result")
-        status = str(tool.get("status") or "")
         if isinstance(result, str) or status in ("done", "error"):
             components.append(
                 ToolResult(
@@ -647,6 +797,7 @@ def _stage_row(engine: Any, state: _SessionState, row: dict[str, Any]) -> str | 
                     tool_name=name,
                     content=result if isinstance(result, str) else "",
                     success=status != "error",
+                    aux=row_aux,
                 )
             )
         tree.add_message("assistant", components)
@@ -656,7 +807,7 @@ def _stage_row(engine: Any, state: _SessionState, row: dict[str, Any]) -> str | 
     if not isinstance(text, str) or not text:
         return None
     role = "user" if row.get("role") == "operator" else "assistant"
-    tree.add_message(role, TextContent(text))
+    tree.add_message(role, TextContent(text, aux=row_aux))
     return row_id
 
 
@@ -820,22 +971,24 @@ class PactRecorder:
                         logger.exception("pact commit notify failed for %s", value)
 
 
-def _parse_args(raw: Any) -> dict[str, Any]:
+def _parse_args(raw: Any) -> Any:
     """Tool-call args from the accumulated ARGS deltas.
 
     Harnesses stream args as JSON fragments that CONCATENATE — opencode sends
     an empty snapshot then the real one ('{}{"filePath":...}'), or literal
     nulls ('nullnull'). Decode every fragment in sequence and keep the last
-    dict; only a genuinely undecodable string falls back to {"args": raw}.
+    structured JSON value. Codex fileChange/edit uses a LIST of explicit path
+    records; discarding it to {} makes Session Brief artifacts impossible.
+    Only a genuinely undecodable string falls back to {"args": raw}.
     """
-    if isinstance(raw, dict):
+    if isinstance(raw, (dict, list)):
         return raw
     if not isinstance(raw, str) or not raw.strip():
         return {}
     decoder = json.JSONDecoder()
     text = raw.strip()
     index = 0
-    last_dict: dict[str, Any] | None = None
+    last_structured: dict[str, Any] | list[Any] | None = None
     decoded_any = False
     while index < len(text):
         try:
@@ -843,13 +996,13 @@ def _parse_args(raw: Any) -> dict[str, Any]:
         except json.JSONDecodeError:
             break
         decoded_any = True
-        if isinstance(value, dict):
-            last_dict = value
+        if isinstance(value, (dict, list)):
+            last_structured = value
         while end < len(text) and text[end].isspace():
             end += 1
         index = end
     if index < len(text) or not decoded_any:
         # Trailing garbage or nothing decodable — keep the raw string honest.
-        if last_dict is None or index < len(text):
+        if last_structured is None or index < len(text):
             return {"args": raw}
-    return last_dict if last_dict is not None else {}
+    return last_structured if last_structured is not None else {}

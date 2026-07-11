@@ -67,6 +67,7 @@ from lens_nexus.schemas import (
     NexusQueueMutationResult,
     NexusQueueReceipt,
     NexusSessionArtifactsArgs,
+    NexusSessionTranscriptArgs,
     NexusSteerArgs,
     NexusSteerResult,
     NexusRegisterArgs,
@@ -1274,12 +1275,33 @@ class NexusBackend:
         package, read in a one-task child so legacy trees cannot block or pin
         memory in the Electron bridge; no kernel roots, no kernel imports.
         wire: nexus.session_artifacts"""
-        from lens_nexus.artifact_reader import session_artifact_groups_isolated
+        from lens_nexus.artifact_reader import session_artifact_groups_streamed
 
-        return await session_artifact_groups_isolated(
+        return await session_artifact_groups_streamed(
             self._host.space("sessions"),
             body.name,
             query=body.query,
+            limit=body.limit,
+        )
+
+    async def session_transcript(
+        self, body: NexusSessionTranscriptArgs, app_handle: "AppHandle"
+    ) -> dict:
+        """Canonical settled history from this plugin's v1 PACT recording.
+
+        The renderer reconciles this bounded durable window with the already-
+        subscribed WebStream tail. Native PACT work stays in a disposable child
+        so hydration cannot block the bridge loop or retain its allocator peak.
+        wire: nexus.session_transcript
+        """
+        from lens_nexus.artifact_reader import session_transcript_rows_streamed
+
+        return await session_transcript_rows_streamed(
+            self._host.space("sessions"),
+            body.name,
+            anchor_row_id=body.anchor_row_id,
+            anchor_seq=body.anchor_seq,
+            direction=body.direction,
             limit=body.limit,
         )
 
@@ -1291,6 +1313,9 @@ class NexusBackend:
             return
 
         def notify(session: str) -> None:
+            from lens_nexus.artifact_reader import invalidate_session_projection
+
+            invalidate_session_projection(self._host.space("sessions"), session)
             app_handle.emit(PACT_EVENT, {"session": session})
 
         self._pact_recorder.set_on_commit(notify)
@@ -1743,6 +1768,7 @@ def register(host: BackendHost) -> None:
     host.command(backend.delete_agent)
     host.command(backend.observe_tail)
     host.command(backend.session_artifacts)
+    host.command(backend.session_transcript)
     host.command(backend.read_message)
     host.command(backend.dm_history)
     host.command(backend.dm)

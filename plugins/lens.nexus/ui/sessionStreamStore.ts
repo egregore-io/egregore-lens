@@ -18,6 +18,20 @@ export type NexusStreamRow = {
   sourceSeq?: string | number | null;
 };
 
+export type NexusStreamCursor = {
+  rowId: string;
+  seq?: number | null;
+};
+
+export type NexusTranscriptPageMeta = {
+  hasBefore: boolean;
+  hasAfter?: boolean;
+  beforeCursor: NexusStreamCursor | null;
+  afterCursor?: NexusStreamCursor | null;
+  headRootId?: string | null;
+  headRevision?: number | null;
+};
+
 export type NexusQueueState =
   | "saving"
   | "queued"
@@ -75,6 +89,11 @@ export type NexusInputResult = { ok: boolean; error?: string };
 
 export type NexusSessionStreamState = {
   rows: ReadonlyMap<string, NexusStreamRow>;
+  hasBefore: boolean;
+  loadingBefore: boolean;
+  beforeCursor: NexusStreamCursor | null;
+  pactRootId: string | null;
+  pactRevision: number | null;
   turnActive: boolean;
   redirectMode: NexusRedirectMode;
   queueCommands: ReadonlyMap<string, NexusQueueCommand>;
@@ -89,6 +108,11 @@ export type NexusSessionStreamState = {
 
 const EMPTY: NexusSessionStreamState = {
   rows: new Map(),
+  hasBefore: false,
+  loadingBefore: false,
+  beforeCursor: null,
+  pactRootId: null,
+  pactRevision: null,
   turnActive: false,
   redirectMode: "none",
   queueCommands: new Map(),
@@ -103,6 +127,7 @@ const EMPTY: NexusSessionStreamState = {
 
 export class NexusSessionStreamStore {
   private sessions = new Map<string, NexusSessionStreamState>();
+  private artifactRevisions = new Map<string, number>();
   private listeners = new Set<() => void>();
   private batchDepth = 0;
   private batchDirty = false;
@@ -114,6 +139,12 @@ export class NexusSessionStreamStore {
 
   getSnapshot = (session: string): NexusSessionStreamState =>
     this.sessions.get(session) ?? EMPTY;
+
+  /** Narrow subscription token for Session Brief's live artifact overlay.
+   * Text deltas do not change it, so the brief does not rescan a long
+   * transcript on every streamed token. */
+  getArtifactRevision = (session: string): number =>
+    this.artifactRevisions.get(session) ?? 0;
 
   applyBatch(mutations: readonly NexusSessionStreamMutation[]): void {
     if (mutations.length === 0) return;
@@ -134,6 +165,7 @@ export class NexusSessionStreamStore {
     rows: readonly NexusStreamRow[],
     turnActive: boolean,
     startRevision = 0,
+    page?: NexusTranscriptPageMeta,
   ): void {
     const current = this.getSnapshot(session);
     const nextRows = new Map<string, NexusStreamRow>();
@@ -153,25 +185,84 @@ export class NexusSessionStreamStore {
         (current.rowRevisions.get(id) ?? 0) > startRevision;
       const snapshotIsProvablyNewer =
         snapshot && isSourceNewer(snapshot.sourceSeq, row.sourceSeq);
+      const sameLedger =
+        !page?.headRootId ||
+        !current.pactRootId ||
+        page.headRootId === current.pactRootId;
       if (
-        !snapshot ||
-        isSourceNewer(row.sourceSeq, snapshot.sourceSeq) ||
-        (changedDuringBootstrap && !snapshotIsProvablyNewer)
+        (sameLedger || changedDuringBootstrap || current.openRowIds.has(id)) &&
+        (!snapshot ||
+          isSourceNewer(row.sourceSeq, snapshot.sourceSeq) ||
+          (changedDuringBootstrap && !snapshotIsProvablyNewer))
       ) {
         nextRows.set(id, row);
         rowRevisions.set(id, current.rowRevisions.get(id) ?? current.revision);
         if (current.openRowIds.has(id)) openRowIds.add(id);
       }
     }
-    trimRows(nextRows, rowRevisions, openRowIds);
+    const orderedRows = sortRowsChronologically(nextRows);
+    trimRows(orderedRows, rowRevisions, openRowIds);
+    this.bumpArtifactRevision(session);
     this.commit(session, {
       ...current,
-      rows: nextRows,
+      rows: orderedRows,
       rowRevisions,
       openRowIds,
+      hasBefore: page ? page.hasBefore : current.hasBefore,
+      loadingBefore: false,
+      beforeCursor: page ? page.beforeCursor : current.beforeCursor,
+      pactRootId: page ? (page.headRootId ?? null) : current.pactRootId,
+      pactRevision: page ? (page.headRevision ?? null) : current.pactRevision,
       turnActive:
         current.revision > startRevision ? current.turnActive : turnActive,
     });
+  }
+
+  setHistoryLoading(session: string, loadingBefore: boolean): void {
+    const current = this.getSnapshot(session);
+    if (current.loadingBefore === loadingBefore) return;
+    this.commit(session, { ...current, loadingBefore });
+  }
+
+  prependPage(
+    session: string,
+    rows: readonly NexusStreamRow[],
+    page: NexusTranscriptPageMeta,
+  ): boolean {
+    const current = this.getSnapshot(session);
+    if (
+      current.pactRootId &&
+      page.headRootId &&
+      current.pactRootId !== page.headRootId
+    ) {
+      this.commit(session, { ...current, loadingBefore: false });
+      return false;
+    }
+    const combined = new Map<string, NexusStreamRow>();
+    const rowRevisions = new Map(current.rowRevisions);
+    const openRowIds = new Set(current.openRowIds);
+    for (const row of rows) {
+      const id = rowIdentity(row);
+      combined.set(id, row);
+      rowRevisions.set(id, current.revision + 1);
+      if (row.tool?.status === "running") openRowIds.add(id);
+    }
+    // The already-mounted WebStream/current page is the authoritative overlay.
+    for (const [id, row] of current.rows) combined.set(id, row);
+    const orderedRows = sortRowsChronologically(combined);
+    trimRows(orderedRows, rowRevisions, openRowIds);
+    this.commit(session, {
+      ...current,
+      rows: orderedRows,
+      rowRevisions,
+      openRowIds,
+      hasBefore: page.hasBefore,
+      loadingBefore: false,
+      beforeCursor: page.beforeCursor,
+      pactRootId: page.headRootId ?? current.pactRootId,
+      pactRevision: page.headRevision ?? current.pactRevision,
+    });
+    return true;
   }
 
   apply(mutation: NexusSessionStreamMutation): void {
@@ -185,6 +276,9 @@ export class NexusSessionStreamStore {
       ? boundedSourceSet(current.seenSourceEvents, sourceIdentity)
       : current.seenSourceEvents;
     if (mutation.op === "turn_active") {
+      if (current.turnActive !== Boolean(mutation.turnActive)) {
+        this.bumpArtifactRevision(mutation.session);
+      }
       this.commit(mutation.session, {
         ...current,
         seenSourceEvents,
@@ -193,6 +287,12 @@ export class NexusSessionStreamStore {
       return;
     }
     if (mutation.op === "lane_state") {
+      if (
+        mutation.turnActive !== undefined &&
+        mutation.turnActive !== current.turnActive
+      ) {
+        this.bumpArtifactRevision(mutation.session);
+      }
       this.commit(mutation.session, {
         ...current,
         seenSourceEvents,
@@ -221,6 +321,12 @@ export class NexusSessionStreamStore {
         queueCommands.set(command.commandId, command);
       }
       trimQueueCommands(queueCommands);
+      if (
+        mutation.turnActive !== undefined &&
+        mutation.turnActive !== current.turnActive
+      ) {
+        this.bumpArtifactRevision(mutation.session);
+      }
       this.commit(mutation.session, {
         ...current,
         seenSourceEvents,
@@ -310,7 +416,9 @@ export class NexusSessionStreamStore {
     const rows = new Map(current.rows);
     const rowRevisions = new Map(current.rowRevisions);
     const openRowIds = new Set(current.openRowIds);
+    let artifactsChanged = false;
     if (mutation.op === "remove" && mutation.rowId) {
+      artifactsChanged = Boolean(rows.get(mutation.rowId)?.tool);
       rows.delete(mutation.rowId);
       rowRevisions.delete(mutation.rowId);
       openRowIds.delete(mutation.rowId);
@@ -334,6 +442,7 @@ export class NexusSessionStreamStore {
         } else if (mutation.row.tool) {
           openRowIds.delete(id);
         }
+        artifactsChanged = Boolean(mutation.row.tool);
       }
     } else if (mutation.rowId && typeof mutation.delta === "string") {
       const existing = rows.get(mutation.rowId) ?? fallbackRow(mutation.rowId);
@@ -353,9 +462,11 @@ export class NexusSessionStreamStore {
         });
         rowRevisions.set(mutation.rowId, current.revision + 1);
         openRowIds.add(mutation.rowId);
+        artifactsChanged = true;
       }
     }
     trimRows(rows, rowRevisions, openRowIds);
+    if (artifactsChanged) this.bumpArtifactRevision(mutation.session);
     this.commit(mutation.session, {
       ...current,
       seenSourceEvents,
@@ -374,12 +485,16 @@ export class NexusSessionStreamStore {
     this.notify();
   }
 
+  private bumpArtifactRevision(session: string): void {
+    this.artifactRevisions.set(session, this.getArtifactRevision(session) + 1);
+  }
+
   private notify(): void {
     for (const listener of this.listeners) listener();
   }
 }
 
-export const SESSION_STREAM_ROW_LIMIT = 500;
+export const SESSION_STREAM_ROW_LIMIT = 5_000;
 export const SESSION_QUEUE_COMMAND_LIMIT = 128;
 
 function trimQueueCommands(commands: Map<string, NexusQueueCommand>): void {
@@ -414,6 +529,16 @@ function trimRows(
     rowRevisions.delete(oldest);
     openRowIds.delete(oldest);
   }
+}
+
+function sortRowsChronologically(
+  rows: ReadonlyMap<string, NexusStreamRow>,
+): Map<string, NexusStreamRow> {
+  return new Map(
+    [...rows.entries()].sort((left, right) => {
+      return Number(left[1].when || 0) - Number(right[1].when || 0);
+    }),
+  );
 }
 
 export function rowIdentity(row: NexusStreamRow): string {

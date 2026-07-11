@@ -111,6 +111,30 @@ describe("FileViewer skeleton", () => {
     expect(screen.getByLabelText("Loading editor...")).toBeTruthy();
   });
 
+  it("renders markdown files through the shared themeable markdown surface", () => {
+    const { container } = render(
+      <FileViewer
+        {...baseProps}
+        file={{
+          path: "/repo/theme.md",
+          contents: "# Theme\n\n[Link](https://example.com) and `code`.",
+          lines: 3,
+          tokens: 8,
+          size_bytes: 48,
+          truncated: false,
+          binary: false,
+        }}
+        openFiles={[]}
+        activePath="/repo/theme.md"
+      />,
+    );
+
+    const preview = container.querySelector(".markdown-file-preview");
+    expect(preview?.classList.contains("markdown-body")).toBe(true);
+    expect(preview?.querySelector("h1")?.textContent).toBe("Theme");
+    expect(preview?.querySelector("code")?.textContent).toBe("code");
+  });
+
   it("opens absolute paths from the shared path bar and keeps invalid paths inline", () => {
     const onOpenPath = vi.fn();
     render(<FileViewer {...baseProps} onOpenPath={onOpenPath} />);

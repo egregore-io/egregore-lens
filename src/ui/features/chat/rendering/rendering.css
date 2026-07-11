@@ -125,18 +125,18 @@
   .markdown-body [data-lens-local-path-link="true"] {
     display: inline;
     border: var(--lens-border-width) solid
-      color-mix(in srgb, var(--lens-border-default) 84%, transparent);
+      color-mix(in srgb, var(--lens-md-link) 38%, transparent);
     border-radius: calc(var(--lens-radius-md) - 2px);
-    background: color-mix(in srgb, var(--lens-surface-inset) 78%, transparent);
+    background: color-mix(in srgb, var(--lens-md-link) 8%, transparent);
     box-decoration-break: clone;
-    color: var(--lens-text-primary);
+    color: var(--lens-md-link);
     font-family: var(--lens-font-code);
     font-size: var(--lens-font-code-size);
     padding: 0.05rem 0.32rem;
     text-decoration-thickness: var(--lens-border-width);
     text-decoration-color: color-mix(
       in srgb,
-      var(--lens-text-primary) 30%,
+      var(--lens-md-link) 45%,
       transparent
     );
     text-underline-offset: 4px;
@@ -144,11 +144,12 @@
 
   .markdown-body a[data-lens-local-path-link="true"]:hover,
   .markdown-body [data-lens-local-path-link="true"]:hover {
-    border-color: color-mix(in srgb, var(--lens-text-primary) 16%, transparent);
-    background: color-mix(in srgb, var(--lens-text-primary) 6%, transparent);
+    border-color: color-mix(in srgb, var(--lens-md-link) 62%, transparent);
+    background: color-mix(in srgb, var(--lens-md-link) 13%, transparent);
+    color: var(--lens-md-link);
     text-decoration-color: color-mix(
       in srgb,
-      var(--lens-text-primary) 70%,
+      var(--lens-md-link) 75%,
       transparent
     );
   }

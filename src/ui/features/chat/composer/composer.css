@@ -22,7 +22,8 @@
     border-radius: 22px;
     border: var(--lens-border-width) solid transparent;
     background: color-mix(in srgb, var(--lens-bg-secondary) 90%, transparent);
-    padding: var(--lens-space-3) var(--lens-space-3) calc(var(--lens-space-1) * 1.5);
+    padding: var(--lens-space-3) var(--lens-space-3)
+      calc(var(--lens-space-1) * 1.5);
     /* lens-style-allow: bespoke docked-composer shadow, no equivalent elevation token */
     box-shadow: 0 18px 50px -36px rgba(0, 0, 0, 0.9);
     transition:
@@ -32,7 +33,11 @@
   }
 
   .lens-composer-shell:focus-within {
-    border-color: color-mix(in srgb, var(--lens-border-subtle) 80%, transparent);
+    border-color: color-mix(
+      in srgb,
+      var(--lens-border-subtle) 80%,
+      transparent
+    );
     background: var(--lens-bg-secondary);
   }
 
@@ -84,7 +89,11 @@
   .lens-composer-send:disabled {
     opacity: 1;
     background: var(--lens-text-primary);
-    color: color-mix(in srgb, var(--lens-bg-primary) 55%, var(--lens-text-primary));
+    color: color-mix(
+      in srgb,
+      var(--lens-bg-primary) 55%,
+      var(--lens-text-primary)
+    );
   }
 
   .lens-composer-slim-row {
@@ -476,7 +485,9 @@
       color-mix(in srgb, var(--lens-border-subtle) 70%, transparent);
     background: color-mix(in srgb, var(--lens-bg-secondary) 80%, transparent);
     /* lens-style-allow: bespoke auxiliary-bar shadow + ring-black/25, no equivalent elevation token */
-    box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.25), 0 -18px 38px -24px rgba(0, 0, 0, 0.9);
+    box-shadow:
+      0 0 0 1px rgba(0, 0, 0, 0.25),
+      0 -18px 38px -24px rgba(0, 0, 0, 0.9);
     backdrop-filter: blur(24px);
   }
 
@@ -518,7 +529,8 @@
     align-items: center;
     gap: var(--lens-space-1);
     border-radius: calc(
-      var(--lens-radius-md) - var(--lens-border-width) - var(--lens-border-width)
+      var(--lens-radius-md) - var(--lens-border-width) -
+        var(--lens-border-width)
     );
     padding-inline: calc(var(--lens-space-1) * 1.5);
     color: var(--lens-text-muted);
@@ -697,7 +709,25 @@
 
   .lens-composer-queue-text {
     overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
     color: color-mix(in srgb, var(--lens-text-primary) 90%, transparent);
+  }
+
+  /* Queue lifecycle is runtime truth, so it remains visible even when the
+     generic auxiliary metadata collapses in a narrow side-chat composer. */
+  .lens-composer-queue-state {
+    display: inline;
+    font-size: var(--lens-text-tiny);
+  }
+
+  .lens-composer-queue-row[data-state="claimed"] .lens-composer-queue-state,
+  .lens-composer-queue-row[data-state="started"] .lens-composer-queue-state {
+    color: var(--lens-text-primary);
+  }
+
+  .lens-composer-queue-row[data-state="failed"] .lens-composer-queue-state {
+    color: var(--lens-danger);
   }
 
   .lens-composer-queue-send {

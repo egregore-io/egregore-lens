@@ -509,7 +509,13 @@ function DurableQueueRow({
           {message.content}
         </span>
       )}
-      <span className="lens-composer-auxbar-meta">{state}</span>
+      <span
+        aria-label={`Queue state: ${state}`}
+        className="lens-composer-auxbar-meta lens-composer-queue-state"
+        title={message.error ?? state}
+      >
+        {state}
+      </span>
       {editing ? (
         <>
           <Button

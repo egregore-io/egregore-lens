@@ -1294,6 +1294,7 @@ describe("ComposerInput steer fork (core generic, Earl 2026-07-11)", () => {
     renderComposerWithAuxiliaryBar(contract);
 
     expect(screen.getByTestId("durable-command-queue")).toBeTruthy();
+    expect(screen.getByLabelText("Queue state: claimed")).toBeTruthy();
     fireEvent.click(
       screen.getAllByRole("button", { name: "Interrupt & send" })[0]!,
     );

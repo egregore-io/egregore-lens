@@ -192,6 +192,7 @@ export interface LensWorkspaceRuntime {
   getUserHomePath: typeof Ipc.getUserHomePath;
   readFile: typeof Ipc.readWorkspaceFile;
   readTree: typeof Ipc.readWorkspaceTree;
+  openDefaultApplication: typeof Ipc.openDefaultApplication;
   openExternalEditor: typeof Ipc.openExternalEditor;
   exportConversation: typeof Ipc.exportConversation;
 }

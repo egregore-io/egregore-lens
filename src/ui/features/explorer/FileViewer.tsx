@@ -38,6 +38,7 @@ export function FileViewer({
   onSelectFile,
   onCloseFile,
   onOpenPath,
+  onOpenDefault,
   syncedPaths,
   readingPaths,
   localhostEntries = [],
@@ -56,6 +57,7 @@ export function FileViewer({
   onSelectFile: (path: string) => void;
   onCloseFile: (path: string) => void;
   onOpenPath?: (path: string) => void;
+  onOpenDefault?: (path: string) => Promise<void> | void;
   syncedPaths?: Set<string>;
   readingPaths?: Set<string>;
   localhostEntries?: LocalhostTrackerEntry[];
@@ -75,7 +77,6 @@ export function FileViewer({
   };
 
   let mainContent: ReactNode;
-  let header: ReactNode = null;
   let status: ReactNode = null;
 
   if (loading) {
@@ -90,14 +91,6 @@ export function FileViewer({
   } else if (error) {
     mainContent = <EmptyState title="Could not open file" body={error} />;
   } else if (file) {
-    header = (
-      <FilePreviewHeader
-        file={file}
-        canPreview={hasPreviewMode}
-        viewMode={activeMode}
-        onViewModeChange={setActiveViewMode}
-      />
-    );
     mainContent =
       fileType === "pdf" ? (
         <PdfFileViewer file={file} />
@@ -146,15 +139,6 @@ export function FileViewer({
 
   return (
     <div className="file-viewer file-preview">
-      <AddressBar
-        ariaLabel="File path"
-        errorMessage="Enter an absolute path."
-        initialValue={activePath ?? file?.path ?? ""}
-        onSubmit={(path) => onOpenPath?.(path)}
-        placeholder="File path"
-        submitLabel="Open file path"
-        validate={isAbsolutePath}
-      />
       <OpenFileTabs
         files={openFiles}
         activePath={activePath}
@@ -167,7 +151,27 @@ export function FileViewer({
         onSyncFile={onSyncFile}
         onRemoveFromContext={onRemoveFromContext}
       />
-      {header}
+      <AddressBar
+        ariaLabel="File path"
+        copiedLabel="File path copied"
+        copyLabel="Copy file path"
+        errorMessage="Enter an absolute path."
+        initialValue={activePath ?? file?.path ?? ""}
+        onOpenDefault={onOpenDefault}
+        onSubmit={(path) => onOpenPath?.(path)}
+        openDefaultLabel="Open file in default application"
+        placeholder="File path"
+        submitLabel="Open file path"
+        trailing={
+          file && hasPreviewMode ? (
+            <FileViewModeToggle
+              viewMode={activeMode}
+              onViewModeChange={setActiveViewMode}
+            />
+          ) : null
+        }
+        validate={isAbsolutePath}
+      />
       <div
         className="file-preview-body"
         data-file-tree-open={treeOpen ? "true" : "false"}
@@ -182,49 +186,30 @@ export function FileViewer({
   );
 }
 
-function FilePreviewHeader({
-  file,
-  canPreview = false,
-  viewMode = "source",
+function FileViewModeToggle({
+  viewMode,
   onViewModeChange,
 }: {
-  file?: WorkspaceFileReadResult | null;
-  canPreview?: boolean;
-  viewMode?: FileViewMode;
-  onViewModeChange?: (mode: FileViewMode) => void;
+  viewMode: FileViewMode;
+  onViewModeChange: (mode: FileViewMode) => void;
 }) {
   return (
-    <div className="file-preview-header">
-      <div className="file-preview-title">
-        {file ? (
-          <>
-            <strong title={file.path}>{file.path}</strong>
-          </>
-        ) : (
-          <span className="file-preview-title-placeholder">No file selected</span>
-        )}
-      </div>
-      <div className="file-preview-actions">
-        {canPreview && onViewModeChange ? (
-          <IconButton
-            aria-label={
-              viewMode === "preview" ? "Switch to source view" : "Switch to preview"
-            }
-            className="file-preview-mode-toggle"
-            onClick={() => onViewModeChange(viewMode === "preview" ? "source" : "preview")}
-            title={viewMode === "preview" ? "Switch to source view" : "Switch to preview"}
-            type="button"
-            variant="ghost"
-          >
-            {viewMode === "preview" ? (
-              <Code2 className="file-preview-mode-glyph" />
-            ) : (
-              <FileText className="file-preview-mode-glyph" />
-            )}
-          </IconButton>
-        ) : null}
-      </div>
-    </div>
+    <IconButton
+      aria-label={
+        viewMode === "preview" ? "Switch to source view" : "Switch to preview"
+      }
+      className="file-preview-mode-toggle"
+      onClick={() => onViewModeChange(viewMode === "preview" ? "source" : "preview")}
+      title={viewMode === "preview" ? "Switch to source view" : "Switch to preview"}
+      type="button"
+      variant="ghost"
+    >
+      {viewMode === "preview" ? (
+        <Code2 className="file-preview-mode-glyph" />
+      ) : (
+        <FileText className="file-preview-mode-glyph" />
+      )}
+    </IconButton>
   );
 }
 

@@ -38,9 +38,10 @@ fact keyed by stable identity.
   resumes after that sequence.
 - **I4 — Subscribe on mount.** A lane subscribes and hydrates when it mounts.
   Posting is never what starts observation.
-- **I5 — Optimistic reconciliation.** Draft submission renders immediately,
-  then reconciles by `clientMessageId` to the durable `commandId` receipt and
-  subsequent transition facts. A rejection remains visible and editable.
+- **I5 — Optimistic reconciliation.** Draft submission renders immediately in
+  the durable queue projection, then reconciles by `clientMessageId` to the
+  durable `commandId` receipt and subsequent transition facts. A rejection
+  remains visible and editable.
 - **I6 — Atomic redirect.** `redirect_now` is one server operation. It removes
   a still-queued command and redirects the active lane atomically, or does
   neither. Lens must never compose cancel + steer/interrupt client-side.
@@ -76,6 +77,11 @@ fact keyed by stable identity.
   intent. Submission clears the accepted draft immediately, permits only one
   in-flight submit, and restores the text on rejection without overwriting a
   newer draft.
+- **I15 — Queue is not transcript.** `saving`, `queued`, and `claimed` commands
+  render only in the queue projection. A human transcript row becomes eligible
+  at `started` and reconciles with the canonical WebStream/Pact row by stable
+  `clientMessageId`; `failed` and `cancelled` commands never render as sent
+  chat bubbles. A queue receipt is durable acceptance, not delivery.
 
 ## Required UI
 
@@ -105,3 +111,6 @@ never the ambiguous word “delivered.” An accepted redirect row is shown as
 - Empty busy composer shows Stop only. Drafting reveals the Queue/redirect
   choice; accepted submit clears immediately and rejected submit restores the
   draft.
+- A queued/claimed command is visible in the durable queue and absent from the
+  transcript; `started` projects once, canonical echo remains exactly once,
+  and failed/cancelled commands never appear as sent.

@@ -16,6 +16,7 @@ import {
   registerArtifactRoot,
   type LocalhostTrackerEntry,
 } from "@/runtime/transports/electronArtifactServer";
+import { useLensRuntime } from "@/runtime";
 import { FileTreePane } from "./FileTreePane";
 import { FileViewer } from "./FileViewer";
 import { contentTypeFor } from "./browserTabs";
@@ -32,6 +33,7 @@ export function ExplorerSurface({
   contract,
   pane,
 }: Partial<PaneContributionRenderProps>) {
+  const runtime = useLensRuntime();
   const paneAssociations = useMemo(
     () => scaffoldAssociationsFromSurfaceAssociations(pane?.associations),
     [pane?.associations],
@@ -155,6 +157,9 @@ export function ExplorerSurface({
           onSelectFile={explorer.selectOpenFile}
           onCloseFile={explorer.closeOpenFile}
           onOpenPath={openPath}
+          onOpenDefault={(path) =>
+            runtime.workspace.openDefaultApplication(path).then(() => undefined)
+          }
         />
       </div>
     </section>

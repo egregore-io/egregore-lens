@@ -58,6 +58,7 @@ class OpenExternalEditorArgs(BaseModel):
     path: str
     cwd: str | None = None
     command: str | None = None
+    use_default_application: bool = False
 
 
 class OpenExternalEditorResult(BaseModel):

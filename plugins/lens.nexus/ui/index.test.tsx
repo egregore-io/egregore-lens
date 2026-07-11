@@ -1115,9 +1115,23 @@ describe("conversation", () => {
     );
   });
 
-  it("posts a session input optimistically and reconciles its WebStream echo", async () => {
-    let acceptPrompt!: (value: { ok: true }) => void;
-    const prompt = new Promise<{ ok: true }>((resolve) => {
+  it("keeps queued input out of the transcript until the daemon starts it", async () => {
+    let acceptPrompt!: (value: {
+      commandId: string;
+      clientMessageId: string;
+      sessionId: string;
+      state: "started";
+      revision: number;
+      seq: number;
+    }) => void;
+    const prompt = new Promise<{
+      commandId: string;
+      clientMessageId: string;
+      sessionId: string;
+      state: "started";
+      revision: number;
+      seq: number;
+    }>((resolve) => {
       acceptPrompt = resolve;
     });
     const responses: Record<string, unknown> = {
@@ -1144,16 +1158,66 @@ describe("conversation", () => {
     fireEvent.change(input, { target: { value: "carry on" } });
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
 
-    // The bubble is local and immediate; gateway/daemon acceptance is still
-    // deliberately unresolved at this point.
+    await screen.findByTestId("durable-command-queue");
+    expect(document.querySelectorAll(".lens-chat-user-text")).toHaveLength(0);
+    const promptCall = invoke.mock.calls.find(([verb]) => verb === "prompt");
+    const clientMessageId = (promptCall?.[1] as { clientMessageId: string })
+      .clientMessageId;
+
+    // The live gateway can echo the operator row as soon as it accepts the
+    // durable command. Queue state still wins until execution actually starts.
+    emitEvent("session-stream", {
+      session: "hugo",
+      op: "upsert",
+      row: {
+        id: clientMessageId,
+        messageId: clientMessageId,
+        streamEventId: "cursor-accepted",
+        role: "operator",
+        from: null,
+        when: Date.now(),
+        text: "carry on",
+      },
+    });
+    expect(document.querySelectorAll(".lens-chat-user-text")).toHaveLength(0);
+
+    const transition = (
+      state: "queued" | "claimed" | "started",
+      sequence: number,
+    ) => {
+      emitEvent("session-stream", {
+        session: "hugo",
+        op: "queue_transition",
+        command: {
+          commandId: "cmd-1",
+          clientMessageId,
+          sessionId: "s_hugo",
+          text: "carry on",
+          state,
+          createdAt: Date.now(),
+          revision: sequence,
+          sequence,
+        },
+        queueRevision: sequence,
+        queueSequence: sequence,
+      });
+    };
+
+    transition("queued", 1);
+    await screen.findByLabelText("Queue state: queued");
+    expect(document.querySelectorAll(".lens-chat-user-text")).toHaveLength(0);
+
+    transition("claimed", 2);
+    await screen.findByLabelText("Queue state: claimed");
+    expect(document.querySelectorAll(".lens-chat-user-text")).toHaveLength(0);
+
+    transition("started", 3);
     await waitFor(() => {
       expect(document.querySelector(".lens-chat-user-text")?.textContent).toBe(
         "carry on",
       );
     });
-    const promptCall = invoke.mock.calls.find(([verb]) => verb === "prompt");
-    const clientMessageId = (promptCall?.[1] as { clientMessageId: string })
-      .clientMessageId;
+
     emitEvent("session-stream", {
       session: "hugo",
       op: "upsert",
@@ -1167,11 +1231,97 @@ describe("conversation", () => {
         text: "carry on",
       },
     });
-    acceptPrompt({ ok: true });
+    acceptPrompt({
+      commandId: "cmd-1",
+      clientMessageId,
+      sessionId: "s_hugo",
+      state: "started",
+      revision: 3,
+      seq: 3,
+    });
 
     await waitFor(() => {
       expect(document.querySelectorAll(".lens-chat-user-text")).toHaveLength(1);
     });
+
+    emitEvent("session-stream", {
+      session: "hugo",
+      op: "queue_transition",
+      command: {
+        commandId: "cmd-1",
+        clientMessageId,
+        sessionId: "s_hugo",
+        text: "carry on",
+        state: "completed",
+        createdAt: Date.now(),
+        revision: 4,
+        sequence: 4,
+      },
+      queueRevision: 4,
+      queueSequence: 4,
+    });
+    await waitFor(() =>
+      expect(screen.queryByTestId("durable-command-queue")).toBeNull(),
+    );
+    expect(document.querySelectorAll(".lens-chat-user-text")).toHaveLength(1);
+  });
+
+  it("never projects failed or cancelled queue commands as sent bubbles", async () => {
+    const { ctx, bound } = fakeCtx({
+      responses: {
+        ...CONNECTED,
+        observe_tail: {
+          events: [],
+          live: true,
+          queue: {
+            target: "hugo",
+            sessionId: "s_hugo",
+            turnActive: false,
+            steerCapability: "native_steer",
+            seq: 2,
+            revision: 2,
+            commands: [
+              {
+                commandId: "cmd-failed",
+                clientMessageId: "client-failed",
+                sessionId: "s_hugo",
+                text: "failed draft",
+                state: "failed",
+                createdAt: 1,
+                revision: 1,
+                seq: 1,
+                error: "rejected",
+              },
+              {
+                commandId: "cmd-cancelled",
+                clientMessageId: "client-cancelled",
+                sessionId: "s_hugo",
+                text: "cancelled draft",
+                state: "cancelled",
+                createdAt: 2,
+                revision: 2,
+                seq: 2,
+              },
+            ],
+          },
+        },
+      },
+      identity: { name: "Earl Tan" },
+    });
+    plugin.activate(ctx);
+    const Conversation = bound.surfaces.get("nexus-conversation")!;
+    render(
+      <Conversation
+        params={{ mode: "session", target: "hugo", view: "chat" }}
+        updateParams={() => {}}
+        active
+      />,
+    );
+
+    await screen.findByLabelText("Queue state: failed");
+    expect(screen.getByText("failed draft")).toBeTruthy();
+    expect(screen.queryByText("cancelled draft")).toBeNull();
+    expect(document.querySelectorAll(".lens-chat-user-text")).toHaveLength(0);
   });
 
   it("steers an active lane optimistically with one stable client message id", async () => {
@@ -1229,6 +1379,7 @@ describe("conversation", () => {
       expect(document.querySelector(".lens-chat-user-text")?.textContent).toBe(
         "look here next",
       );
+      expect(screen.queryByTestId("durable-command-queue")).toBeNull();
     });
   });
 });

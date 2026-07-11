@@ -113,6 +113,15 @@ export type ComposerRoute =
   | { kind: "input" }
   | { kind: "command"; name: string; args: Record<string, string> };
 
+type NexusQueueReceipt = {
+  commandId: string;
+  clientMessageId?: string | null;
+  sessionId?: string | null;
+  state: Exclude<NexusQueueState, "saving">;
+  revision: number;
+  seq: number;
+};
+
 /**
  * One-path determinism for composer text (spec §4/§13.6): slash text whose
  * first token is a structured catalog command with a clean positional
@@ -1065,13 +1074,35 @@ export class NexusUi {
         return;
       }
       const member = this.memberForAgent(target);
-      await this.ctx.backend.invoke("prompt", {
+      const clientMessageId =
+        options.clientMessageId ?? this.createSessionMessageId(target);
+      const receipt = await this.ctx.backend.invoke<NexusQueueReceipt>("prompt", {
         name: target,
         ...(member?.agentId ? { agentId: member.agentId } : {}),
         message: body,
-        clientMessageId:
-          options.clientMessageId ?? this.createSessionMessageId(target),
+        clientMessageId,
       });
+      if (isQueueReceipt(receipt)) {
+        const current = this.sessionStream
+          .getSnapshot(target)
+          .queueCommands.get(clientMessageId);
+        this.sessionStream.apply({
+          session: target,
+          op: "queue_transition",
+          command: {
+            commandId: receipt.commandId,
+            clientMessageId: receipt.clientMessageId ?? clientMessageId,
+            sessionId: receipt.sessionId ?? this.sessionForAgent(target),
+            text: body,
+            state: receipt.state,
+            createdAt: current?.createdAt ?? Date.now(),
+            revision: receipt.revision,
+            sequence: receipt.seq,
+          },
+          queueRevision: receipt.revision,
+          queueSequence: receipt.seq,
+        });
+      }
     }
   }
 
@@ -1316,6 +1347,20 @@ function isQueueState(value: unknown): value is NexusQueueState {
     value === "completed" ||
     value === "failed" ||
     value === "cancelled"
+  );
+}
+
+function isQueueReceipt(value: unknown): value is NexusQueueReceipt {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const receipt = value as Record<string, unknown>;
+  return (
+    typeof receipt.commandId === "string" &&
+    isQueueState(receipt.state) &&
+    receipt.state !== "saving" &&
+    typeof receipt.revision === "number" &&
+    Number.isFinite(receipt.revision) &&
+    typeof receipt.seq === "number" &&
+    Number.isFinite(receipt.seq)
   );
 }
 

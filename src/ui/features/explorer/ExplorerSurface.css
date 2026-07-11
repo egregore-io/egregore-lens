@@ -1,7 +1,6 @@
 .explorer-surface {
   --explorer-head-height: 32px;
   --explorer-head-control-height: 28px;
-  --explorer-preview-header-height: 36px;
   display: grid;
   height: 100%;
   min-height: 0;
@@ -202,7 +201,7 @@
 }
 
 .file-preview {
-  grid-template-rows: auto auto auto auto minmax(0, 1fr) auto;
+  grid-template-rows: auto auto minmax(0, 1fr) auto auto;
   place-items: stretch;
   height: 100%;
   gap: 0;
@@ -240,6 +239,10 @@
 
 .file-path-submit span {
   display: none;
+}
+
+.file-path-action {
+  flex: 0 0 auto;
 }
 
 .file-path-error {
@@ -455,59 +458,6 @@
 .file-preview-tab-close:hover {
   background: var(--lens-bg-active);
   color: var(--lens-text-primary);
-}
-
-.file-preview-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--lens-space-1);
-  min-width: 0;
-  min-height: var(--explorer-preview-header-height);
-  padding: var(--lens-space-2) var(--lens-space-3);
-  border-bottom: var(--lens-border-width) solid
-    var(--lens-border-default);
-  background: var(--lens-bg-primary);
-  color: var(--lens-text-secondary);
-}
-
-.file-preview-title {
-  display: flex;
-  align-items: center;
-  min-width: 0;
-  gap: var(--lens-space-3);
-}
-
-.file-preview-actions {
-  display: inline-flex;
-  flex: 0 0 auto;
-  align-items: center;
-  gap: var(--lens-space-2);
-  min-width: 0;
-}
-
-.file-preview-title strong,
-.file-preview-title span {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.file-preview-title span {
-  color: var(--lens-text-muted);
-  font-size: var(--lens-text-xs);
-}
-
-.file-preview-title-placeholder {
-  color: var(--lens-text-faint) !important;
-}
-
-.file-preview-title strong {
-  font-family: var(--lens-font-code);
-  font-size: var(--lens-text-xs);
-  font-weight: var(--lens-font-weight-regular);
-  color: var(--lens-text-muted);
 }
 
 .file-preview-status-bar {

@@ -27,6 +27,7 @@ import {
   hydratePactViewport,
   indexDisplayShape,
   listRewindSnapshots,
+  openDefaultApplication,
   openExternalEditor,
   readWorkspaceFile,
   readWorkspaceTree,
@@ -56,6 +57,20 @@ describe("final runtime canonical wire names", () => {
       "workspace.read_workspace_tree",
       "workspace.open_external_editor",
     ]);
+  });
+
+  it("requests the OS default application through the canonical workspace opener", async () => {
+    await openDefaultApplication("/repo/report.pdf", "/repo");
+
+    expect(vi.mocked(invokeBackend)).toHaveBeenCalledWith(
+      "workspace.open_external_editor",
+      {
+        command: null,
+        cwd: "/repo",
+        path: "/repo/report.pdf",
+        use_default_application: true,
+      },
+    );
   });
 
   it("uses canonical display_shape wire names", async () => {

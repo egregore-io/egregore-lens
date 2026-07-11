@@ -382,7 +382,14 @@ describe("NexusUi session runtime contract", () => {
   it("preserves a caller-provided optimistic message id on the prompt envelope", async () => {
     const { ctx, invoke } = fakeCtx({
       ...CONNECTED,
-      prompt: { ok: true },
+      prompt: {
+        commandId: "cmd-1",
+        clientMessageId: "lens:nexus:hugo:pending-1",
+        sessionId: "s_hugo",
+        state: "queued",
+        revision: 1,
+        seq: 7,
+      },
     });
     const ui = new NexusUi(ctx);
     await ui.store.refresh();
@@ -397,6 +404,14 @@ describe("NexusUi session runtime contract", () => {
       message: "carry on",
       clientMessageId: "lens:nexus:hugo:pending-1",
     });
+    expect(ui.queueProjection("hugo").messages).toEqual([
+      expect.objectContaining({
+        commandId: "cmd-1",
+        clientMessageId: "lens:nexus:hugo:pending-1",
+        state: "queued",
+        content: "carry on",
+      }),
+    ]);
   });
 
   it("reconciles a successful redirect receipt before another queue action", async () => {

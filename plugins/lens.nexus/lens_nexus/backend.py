@@ -1233,13 +1233,13 @@ class NexusBackend:
         self, body: NexusSessionArtifactsArgs, app_handle: "AppHandle"
     ) -> dict:
         """Artifact groups from THIS plugin's recorded copy of an agent
-        session — C23 space for the files, the provided pact engine for the
-        reader (manifest `uses`); no kernel roots, no kernel imports.
+        session — C23 space for the files and the manifest-provided pactree
+        package, read in a one-task child so legacy trees cannot block or pin
+        memory in the Electron bridge; no kernel roots, no kernel imports.
         wire: nexus.session_artifacts"""
-        from lens_nexus.artifacts import session_artifact_groups
+        from lens_nexus.artifact_reader import session_artifact_groups_isolated
 
-        return session_artifact_groups(
-            self._host.pact,
+        return await session_artifact_groups_isolated(
             self._host.space("sessions"),
             body.name,
             query=body.query,

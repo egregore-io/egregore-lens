@@ -64,6 +64,8 @@ const EMPTY: NexusSessionStreamState = {
 export class NexusSessionStreamStore {
   private sessions = new Map<string, NexusSessionStreamState>();
   private listeners = new Set<() => void>();
+  private batchDepth = 0;
+  private batchDirty = false;
 
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
@@ -72,6 +74,20 @@ export class NexusSessionStreamStore {
 
   getSnapshot = (session: string): NexusSessionStreamState =>
     this.sessions.get(session) ?? EMPTY;
+
+  applyBatch(mutations: readonly NexusSessionStreamMutation[]): void {
+    if (mutations.length === 0) return;
+    this.batchDepth += 1;
+    try {
+      for (const mutation of mutations) this.apply(mutation);
+    } finally {
+      this.batchDepth -= 1;
+      if (this.batchDepth === 0 && this.batchDirty) {
+        this.batchDirty = false;
+        this.notify();
+      }
+    }
+  }
 
   seed(
     session: string,
@@ -228,6 +244,14 @@ export class NexusSessionStreamStore {
 
   private commit(session: string, state: NexusSessionStreamState): void {
     this.sessions.set(session, { ...state, revision: state.revision + 1 });
+    if (this.batchDepth > 0) {
+      this.batchDirty = true;
+      return;
+    }
+    this.notify();
+  }
+
+  private notify(): void {
     for (const listener of this.listeners) listener();
   }
 }

@@ -149,6 +149,8 @@ export class NexusUi {
   private messageFailed = new Set<string>();
   private eventUnsubscribers: (() => void)[] = [];
   private sessionBootstraps = new Map<string, Promise<void>>();
+  private pendingSessionMutations: NexusSessionStreamMutation[] = [];
+  private sessionMutationFlush: number | null = null;
 
   constructor(readonly ctx: PluginContext) {
     this.store = new NexusStore(ctx);
@@ -172,13 +174,12 @@ export class NexusUi {
     const unsubscribeSessionStream = ctx.events.on<NexusSessionStreamMutation>(
       "session-stream",
       (mutation) => {
-        this.sessionStream.apply(mutation);
-        if (mutation.op === "input_error" && mutation.error) {
-          this.ctx.fail(
-            `nexus.send(${mutation.session})`,
-            new Error(mutation.error),
-          );
-        }
+        this.pendingSessionMutations.push(mutation);
+        if (this.sessionMutationFlush !== null) return;
+        this.sessionMutationFlush = window.setTimeout(
+          () => this.flushSessionMutations(),
+          16,
+        );
       },
     );
     if (typeof unsubscribeSessionStream === "function") {
@@ -187,8 +188,27 @@ export class NexusUi {
   }
 
   dispose(): void {
+    if (this.sessionMutationFlush !== null) {
+      window.clearTimeout(this.sessionMutationFlush);
+      this.sessionMutationFlush = null;
+    }
+    this.pendingSessionMutations = [];
     for (const unsubscribe of this.eventUnsubscribers.splice(0)) unsubscribe();
     this.sessionBootstraps.clear();
+  }
+
+  private flushSessionMutations(): void {
+    this.sessionMutationFlush = null;
+    const mutations = this.pendingSessionMutations.splice(0);
+    this.sessionStream.applyBatch(mutations);
+    for (const mutation of mutations) {
+      if (mutation.op === "input_error" && mutation.error) {
+        this.ctx.fail(
+          `nexus.send(${mutation.session})`,
+          new Error(mutation.error),
+        );
+      }
+    }
   }
 
   /** React glue: surfaces re-render when the operator identity changes

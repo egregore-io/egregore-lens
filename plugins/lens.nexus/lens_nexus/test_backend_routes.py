@@ -823,7 +823,7 @@ def test_members_skips_auto_attach_without_cookie(monkeypatch):
     assert backend._observers.ensured == []
 
 
-def test_session_artifacts_reads_the_plugin_space_with_the_provided_engine(tmp_path):
+def test_session_artifacts_reads_the_plugin_space_with_the_pact_engine(tmp_path):
     """C23 space + `uses: pact` provision end to end: a REAL recorded .pact
     projects to artifact groups with no kernel involvement."""
     import pactree
@@ -878,3 +878,50 @@ def test_session_artifacts_reads_the_plugin_space_with_the_provided_engine(tmp_p
     assert group["label"] == "LATEST"
     assert group["artifacts"][0]["name"] == "x.md"
     assert group["artifacts"][0]["created_at_ms"] == 1_700_000_111_000
+
+
+def test_session_artifact_reader_reaps_its_heavy_process_after_each_read(tmp_path):
+    import os
+
+    from lens_nexus.artifact_reader import (
+        session_artifact_groups_isolated_with_pid,
+    )
+    from lens_nexus.pact_recorder import PactRecorder
+
+    space = tmp_path / "spaces" / "sessions"
+    space.mkdir(parents=True)
+    recorder = PactRecorder(sessions_root=space)
+    try:
+        recorder.record(
+            "cody",
+            {
+                "id": "tool:c1",
+                "role": "tool",
+                "when": 1_700_000_111_000,
+                "text": "",
+                "tool": {
+                    "id": "c1",
+                    "name": "write",
+                    "status": "done",
+                    "args": '{"filePath": "/work/proof.md"}',
+                    "result": "ok",
+                },
+            },
+            cursor="9",
+        )
+        recorder.flush()
+    finally:
+        recorder.stop()
+
+    first_pid, first = _run(
+        session_artifact_groups_isolated_with_pid(space, "cody")
+    )
+    second_pid, second = _run(
+        session_artifact_groups_isolated_with_pid(space, "cody")
+    )
+
+    assert first_pid != os.getpid()
+    assert second_pid != os.getpid()
+    assert second_pid != first_pid
+    assert first == second
+    assert first["groups"][0]["artifacts"][0]["path"] == "/work/proof.md"

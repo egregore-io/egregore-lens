@@ -16,6 +16,38 @@ const partialRow = {
 };
 
 describe("NexusSessionStreamStore", () => {
+  it("folds a replay batch with one React notification", () => {
+    const store = new NexusSessionStreamStore();
+    let notifications = 0;
+    store.subscribe(() => {
+      notifications += 1;
+    });
+
+    store.applyBatch([
+      { session: "otto", op: "upsert", row: partialRow },
+      {
+        session: "otto",
+        op: "append_text",
+        rowId: "m1",
+        delta: "world",
+        sourceEventId: "event-11",
+        sourceSeq: "11",
+      },
+      {
+        session: "otto",
+        op: "settle",
+        rowId: "m1",
+        sourceEventId: "event-12",
+        sourceSeq: "12",
+      },
+    ]);
+
+    expect(notifications).toBe(1);
+    expect([...store.getSnapshot("otto").rows.values()]).toEqual([
+      expect.objectContaining({ text: "Hello world" }),
+    ]);
+  });
+
   it("dedupes replayed deltas by source event identity", () => {
     const store = new NexusSessionStreamStore();
     store.apply({ session: "otto", op: "upsert", row: partialRow });

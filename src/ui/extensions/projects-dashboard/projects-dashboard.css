@@ -1583,6 +1583,10 @@
     content: "";
   }
 
+  .lens-projects-tab-panel {
+    display: flow-root;
+  }
+
   .lens-projects-now {
     display: flex;
     align-items: center;

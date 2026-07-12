@@ -217,6 +217,23 @@ describe("ProjectWikiSurface silent-failure surfacing", () => {
     );
   });
 
+  it("exposes roving accessible tabs and a labelled tab panel", async () => {
+    renderWiki({ paneParams: { projectId: "project-1", kind: "plans" } });
+    const plans = await screen.findByRole("tab", { name: /Plans/ });
+    const docs = screen.getByRole("tab", { name: /Docs/ });
+    expect(plans.getAttribute("aria-selected")).toBe("true");
+    expect(plans.getAttribute("tabindex")).toBe("0");
+    expect(docs.getAttribute("tabindex")).toBe("-1");
+
+    fireEvent.keyDown(plans, { key: "ArrowRight" });
+
+    expect(docs.getAttribute("aria-selected")).toBe("true");
+    expect(document.activeElement).toBe(docs);
+    expect(screen.getByRole("tabpanel").getAttribute("aria-labelledby")).toBe(
+      "project-wiki-tab-docs",
+    );
+  });
+
   it("preserves reply drafts and surfaces failed plan-comment replies", async () => {
     replyProjectPlanCommentMock.mockRejectedValueOnce(new Error("reply bridge down"));
 

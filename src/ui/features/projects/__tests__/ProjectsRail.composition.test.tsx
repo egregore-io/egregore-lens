@@ -73,7 +73,19 @@ describe("ProjectsRail collapsible-spine contract", () => {
       projectGroups: [
         {
           project: { id: "p1", name: "Egregore", color: null },
-          sessions: [],
+          sessions: [
+            {
+              id: "s1",
+              title: "Live work",
+              provider: "test",
+              scaffolds: [],
+              created_at: Date.now() - 120_000,
+              updated_at: Date.now() - 60_000,
+              is_current: false,
+              is_running: true,
+              project_id: "p1",
+            },
+          ],
         },
       ],
     });
@@ -86,12 +98,16 @@ describe("ProjectsRail collapsible-spine contract", () => {
       title: "Projects",
     });
 
-    const { container, getByRole, getByText, queryByText } = render(<ProjectsRail />);
+    const { container, getByRole, getByText, getByTitle, queryByText } = render(
+      <ProjectsRail />,
+    );
 
     expect(container.querySelector('[data-rail-domain="sessions"]')).not.toBeNull();
     const projectSearch = getByRole("searchbox", { name: "Search projects" });
     expect(projectSearch).toBeTruthy();
     expect(getByText("Egregore")).toBeTruthy();
+    expect(getByTitle("1 running")).toBeTruthy();
+    expect(getByTitle(/Last activity/)).toBeTruthy();
     fireEvent.change(projectSearch, { target: { value: "missing" } });
     expect(queryByText("Egregore")).toBeNull();
     expect(getByText("No projects match.")).toBeTruthy();

@@ -11,7 +11,7 @@ import type {
   SessionGroup as ProviderSessionGroup,
   SessionTreeNode,
 } from "../projectRailUtils";
-import { buildSessionTree } from "../projectRailUtils";
+import { buildSessionTree, formatRelative } from "../projectRailUtils";
 import type { ActiveProjectRailScope } from "./projectRailScope";
 import { ProjectGroup, SessionGroup } from "./projectGroups";
 import {
@@ -492,23 +492,33 @@ function ProjectHomeIndex({
         <strong>Projects</strong>
         <small>{groups.length}</small>
       </button>
-      {visible.map(({ project, sessions }) => (
-        <button
-          key={project.id}
-          className="lens-projects-home-rail-row"
-          onClick={() => onOpenProjectDashboard(project.id)}
-          type="button"
-        >
-          <span
-            className="lens-projects-home-rail-monogram"
-            style={projectAccentStyle(project)}
+      {visible.map(({ project, sessions }) => {
+        const running = sessions.filter((session) => session.is_running).length;
+        const lastActivity = sessions.reduce(
+          (latest, session) => Math.max(latest, session.updated_at),
+          0,
+        );
+        return (
+          <button
+            key={project.id}
+            className="lens-projects-home-rail-row"
+            onClick={() => onOpenProjectDashboard(project.id)}
+            type="button"
           >
-            {project.name.slice(0, 2).toLocaleUpperCase()}
-          </span>
-          <strong>{project.name}</strong>
-          <small>{sessions.length}</small>
-        </button>
-      ))}
+            <span
+              className="lens-projects-home-rail-monogram"
+              style={projectAccentStyle(project)}
+            >
+              {project.name.slice(0, 2).toLocaleUpperCase()}
+            </span>
+            <strong>{project.name}</strong>
+            <small title={`${running} running`}>{running > 0 ? `${running}›` : "—"}</small>
+            <small title={`Last activity ${formatRelative(lastActivity)}`}>
+              {formatRelative(lastActivity)}
+            </small>
+          </button>
+        );
+      })}
       {visible.length === 0 ? (
         <span className="lens-rail-meta lens-rail-note lens-rail-muted">
           No projects match.

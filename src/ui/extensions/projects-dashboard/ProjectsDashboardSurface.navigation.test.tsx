@@ -171,7 +171,19 @@ describe("ProjectsDashboardSurface navigation", () => {
         trust_policy: { default_resource_trust: "trusted" },
       },
       resources: [],
-      sessions: [],
+      runtime_links: [],
+      sessions: [
+        {
+          id: "s1",
+          title: "Session",
+          provider: "test",
+          scaffolds: [],
+          created_at: 1,
+          updated_at: 2,
+          is_current: false,
+          total_tokens: 999,
+        },
+      ],
     });
     for (const [id, title, contract, pluginId] of [
       ["action-board", "Action Board", "lens.project-action-board", "lens.action-board"],
@@ -210,8 +222,14 @@ describe("ProjectsDashboardSurface navigation", () => {
       />,
     );
 
-    expect(await screen.findByRole("tab", { name: "Overview" })).toBeTruthy();
-    expect(screen.getByRole("tab", { name: "Metrics" })).toBeTruthy();
+    const overviewTab = await screen.findByRole("tab", { name: "Overview" });
+    const metricsTab = screen.getByRole("tab", { name: "Metrics" });
+    expect(overviewTab.getAttribute("tabindex")).toBe("0");
+    expect(metricsTab.getAttribute("tabindex")).toBe("-1");
+    fireEvent.keyDown(overviewTab, { key: "ArrowRight" });
+    expect(metricsTab.getAttribute("aria-selected")).toBe("true");
+    expect(document.activeElement).toBe(metricsTab);
+    fireEvent.click(overviewTab);
     const action = screen.getByRole("button", { name: "Expand Action Board" });
     const nexus = screen.getByRole("button", { name: "Expand Project threads" });
     fireEvent.click(action);
@@ -220,9 +238,12 @@ describe("ProjectsDashboardSurface navigation", () => {
     expect(action.getAttribute("aria-expanded")).toBe("false");
     expect(nexus.getAttribute("aria-expanded")).toBe("true");
     fireEvent.click(screen.getByRole("tab", { name: "Metrics" }));
-    expect(screen.getByText("Tokens")).toBeTruthy();
+    expect(screen.getByText("Tokens · 24h")).toBeTruthy();
     expect(screen.getByText("Tool calls")).toBeTruthy();
     expect(screen.getByText("Context budget")).toBeTruthy();
+    const metrics = screen.getByLabelText("Project metrics");
+    expect(metrics.textContent).toContain("24-hour token usage unavailable");
+    expect(metrics.textContent).not.toContain("999");
     expect(screen.queryByText("action-board:summary")).toBeNull();
   });
 

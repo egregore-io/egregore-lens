@@ -233,6 +233,7 @@ export function ProjectWikiSurface({
     docs: 0,
     reports: 0,
   });
+  const lastSurfaceSelectionRef = useRef("");
   const scrollerRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -339,20 +340,22 @@ export function ProjectWikiSurface({
     const nextKind = wikiKindValue(surfaceKindParam) ?? "plans";
     const rawSlug = typeof surfaceSlugParam === "string" ? surfaceSlugParam : "";
     const nextSlug = normalizeWikiTarget(rawSlug);
+    const selectionKey = `${projectId}\u0000${nextKind}\u0000${nextSlug}`;
+    const surfaceSelectionChanged = lastSurfaceSelectionRef.current !== selectionKey;
+    lastSurfaceSelectionRef.current = selectionKey;
     if (!nextSlug) {
-      setActiveKind(nextKind);
-      setViews((current) => ({ ...current, [nextKind]: { mode: "index" } }));
+      if (surfaceSelectionChanged) {
+        setActiveKind(nextKind);
+        setViews((current) => ({ ...current, [nextKind]: { mode: "index" } }));
+      }
       return;
     }
-    const match = lookup.get(nextSlug);
-    const resolvedKind = match?.kind ?? nextKind;
-    const resolvedSlug = match?.doc.slug ?? nextSlug;
-    setActiveKind(resolvedKind);
+    setActiveKind(nextKind);
     setViews((current) => ({
       ...current,
-      [resolvedKind]: { mode: "doc", slug: resolvedSlug },
+      [nextKind]: { mode: "doc", slug: nextSlug },
     }));
-  }, [lookup, surfaceKindParam, surfaceSlugParam, projectId]);
+  }, [surfaceKindParam, surfaceSlugParam, projectId]);
 
   useEffect(() => {
     if (!projectId || !activePlanSlug) {
@@ -590,14 +593,42 @@ export function ProjectWikiSurface({
         </Button>
       </header>
 
-      <nav className="lens-project-wiki-tabs" aria-label="Project wiki tabs">
-        {WIKI_TABS.map(({ kind, label, Icon }) => (
+      <nav
+        aria-label="Project wiki tabs"
+        className="lens-project-wiki-tabs"
+        role="tablist"
+      >
+        {WIKI_TABS.map(({ kind, label, Icon }, index) => (
           <button
             key={kind}
+            aria-controls="project-wiki-panel"
+            aria-selected={activeKind === kind}
             className="lens-project-wiki-tab"
             data-active={activeKind === kind ? "true" : "false"}
-            type="button"
+            data-project-wiki-tab={kind}
+            id={`project-wiki-tab-${kind}`}
             onClick={() => selectKind(kind)}
+            onKeyDown={(event) => {
+              let nextIndex: number | null = null;
+              if (event.key === "ArrowRight") {
+                nextIndex = (index + 1) % WIKI_TABS.length;
+              }
+              if (event.key === "ArrowLeft") {
+                nextIndex = (index - 1 + WIKI_TABS.length) % WIKI_TABS.length;
+              }
+              if (event.key === "Home") nextIndex = 0;
+              if (event.key === "End") nextIndex = WIKI_TABS.length - 1;
+              if (nextIndex === null) return;
+              event.preventDefault();
+              const next = WIKI_TABS[nextIndex].kind;
+              selectKind(next);
+              event.currentTarget.parentElement
+                ?.querySelector<HTMLButtonElement>(`[data-project-wiki-tab="${next}"]`)
+                ?.focus();
+            }}
+            role="tab"
+            tabIndex={activeKind === kind ? 0 : -1}
+            type="button"
           >
             <Icon className="lens-project-wiki-button-icon" />
             <span>{label}</span>
@@ -625,7 +656,13 @@ export function ProjectWikiSurface({
         </label>
       ) : null}
 
-      <main ref={scrollerRef} className="lens-project-wiki-body">
+      <main
+        aria-labelledby={`project-wiki-tab-${activeKind}`}
+        className="lens-project-wiki-body"
+        id="project-wiki-panel"
+        ref={scrollerRef}
+        role="tabpanel"
+      >
         {activeView.mode === "index" ? (
           <WikiIndex
             docs={docsState.docs[activeKind]}

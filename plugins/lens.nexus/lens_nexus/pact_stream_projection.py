@@ -1,0 +1,284 @@
+"""Bounded projections over the plugin's canonical Pact v1 ledgers.
+
+Transcript hydration reads exactly one ``pact.stream.v1`` cursor page. Artifact
+hydration has an independent paged traversal so a long artifact search can
+never delay chat history. The WebStream remains the live tail that Lens
+overlays on these settled PACT facts.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any, Iterator
+
+from lens_nexus.artifacts import (
+    _v1_pact_paths,
+    artifact_groups_from_component_sources,
+)
+from lens_nexus.pact_recorder import (
+    _ARTIFACT_ACTION_BY_TOOL,
+    _normalized_tool_name,
+)
+from lens_nexus.session_projection import _turn_rows
+
+_TRANSCRIPT_PAGE_LIMIT = 80
+_ARTIFACT_PAGE_LIMIT = 500
+
+
+def _mapping(value: Any) -> dict[str, Any]:
+    if isinstance(value, dict):
+        return value
+    to_dict = getattr(value, "to_dict", None)
+    if callable(to_dict):
+        converted = to_dict()
+        if isinstance(converted, dict):
+            return converted
+    if isinstance(value, str):
+        parsed = json.loads(value)
+        if isinstance(parsed, dict):
+            return parsed
+    raise TypeError(
+        f"Pact stream returned {type(value).__name__}, expected an object"
+    )
+
+
+def _stream_page(
+    engine: Any,
+    path: Path,
+    *,
+    anchor_row_id: str | None = None,
+    anchor_seq: int | None = None,
+    direction: str = "before",
+    limit: int = _TRANSCRIPT_PAGE_LIMIT,
+) -> dict[str, Any]:
+    reader = getattr(engine, "stream_page", None)
+    if not callable(reader):
+        reader = getattr(getattr(engine, "file", None), "stream_page", None)
+    if not callable(reader):
+        raise RuntimeError("provided Pact v1 engine has no bounded stream_page API")
+    page = _mapping(
+        reader(
+            path,
+            mode="current_surface",
+            anchor_row_id=anchor_row_id,
+            anchor_seq=anchor_seq,
+            direction=direction,
+            limit=min(max(1, int(limit)), 500),
+        )
+    )
+    if page.get("schema") != "pact.stream.v1":
+        raise RuntimeError("Pact v1 stream returned an unsupported schema")
+    return page
+
+
+def _turn_payloads(page: dict[str, Any]) -> Iterator[dict[str, Any]]:
+    for row in page.get("rows") or []:
+        if not isinstance(row, dict):
+            continue
+        payload = row.get("payload")
+        if (
+            row.get("kind") != "node"
+            or row.get("node_type") != "message_turn"
+            or not isinstance(payload, dict)
+            or payload.get("id") == "active"
+        ):
+            continue
+        yield payload
+
+
+def _cursor(page: dict[str, Any], side: str) -> dict[str, Any] | None:
+    cursors = page.get("cursors")
+    value = cursors.get(side) if isinstance(cursors, dict) else None
+    if not isinstance(value, dict) or not isinstance(value.get("row_id"), str):
+        return None
+    return value
+
+
+def _head(page: dict[str, Any]) -> dict[str, Any] | None:
+    value = page.get("head")
+    return value if isinstance(value, dict) else None
+
+
+def _position(page: dict[str, Any]) -> dict[str, Any]:
+    value = page.get("position")
+    return value if isinstance(value, dict) else {}
+
+
+def _empty_transcript(session_key: str) -> dict[str, Any]:
+    return {
+        "session_id": session_key,
+        "total": 0,
+        "events": [],
+        "has_before": False,
+        "has_after": False,
+        "cursors": {"before": None, "after": None},
+        "head": None,
+        "source": "none",
+        "fallback_used": False,
+    }
+
+
+def session_transcript_page(
+    engine: Any,
+    sessions_root: Path,
+    session_key: str,
+    *,
+    anchor_row_id: str | None = None,
+    anchor_seq: int | None = None,
+    direction: str = "before",
+    limit: int = _TRANSCRIPT_PAGE_LIMIT,
+) -> dict[str, Any]:
+    """Return one bounded page of canonical settled transcript rows."""
+    pact_paths = _v1_pact_paths(Path(sessions_root) / session_key)
+    if not pact_paths:
+        return _empty_transcript(session_key)
+
+    # The current ledger is the transcript authority. Preserved archives are
+    # searched by Session Brief, not concatenated into the live conversation.
+    current_path = next(
+        (path for path, archived in pact_paths if not archived), pact_paths[0][0]
+    )
+    page = _stream_page(
+        engine,
+        current_path,
+        anchor_row_id=anchor_row_id,
+        anchor_seq=anchor_seq,
+        direction=direction,
+        limit=limit,
+    )
+    events: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for turn in _turn_payloads(page):
+        for event in _turn_rows(turn):
+            tool = event.get("tool")
+            identity = (
+                f"tool:{tool.get('id')}"
+                if isinstance(tool, dict) and tool.get("id")
+                else str(event.get("messageId") or event.get("id") or "")
+            )
+            if not identity or identity in seen:
+                continue
+            seen.add(identity)
+            events.append(event)
+
+    position = _position(page)
+    return {
+        "session_id": session_key,
+        "total": int(position.get("total_rows") or 0),
+        "events": events,
+        "has_before": bool(page.get("has_before")),
+        "has_after": bool(page.get("has_after")),
+        "cursors": {
+            "before": _cursor(page, "before"),
+            "after": _cursor(page, "after"),
+        },
+        "position": position,
+        "head": _head(page),
+        "source": str(page.get("source") or "unknown"),
+        "fallback_used": bool(page.get("fallback_used")),
+    }
+
+
+def _artifact_tagged(component: dict[str, Any]) -> bool:
+    tags = component.get("tags")
+    return isinstance(tags, list) and any(
+        isinstance(tag, str) and (tag == "artifact" or tag.startswith("artifact:"))
+        for tag in tags
+    )
+
+
+def _artifact_candidate(component: dict[str, Any], *, archived: bool) -> bool:
+    if component.get("componentType") != "tool_call":
+        return False
+    if _artifact_tagged(component):
+        return True
+    return archived and _normalized_tool_name(
+        str(component.get("tool_name") or "")
+    ) in _ARTIFACT_ACTION_BY_TOOL
+
+
+def _logical_turn_id(turn: dict[str, Any]) -> str | None:
+    aux = turn.get("aux")
+    if isinstance(aux, dict) and aux.get("turn_id") is not None:
+        return str(aux["turn_id"])
+    for child in turn.get("children") or []:
+        child_aux = child.get("aux") if isinstance(child, dict) else None
+        if isinstance(child_aux, dict) and child_aux.get("turn_id") is not None:
+            return str(child_aux["turn_id"])
+    value = turn.get("id")
+    return str(value) if value is not None and str(value) else None
+
+
+def _paged_turns(engine: Any, path: Path) -> Iterator[dict[str, Any]]:
+    anchor: str | None = None
+    while True:
+        page = _stream_page(
+            engine,
+            path,
+            anchor_row_id=anchor,
+            direction="after",
+            limit=_ARTIFACT_PAGE_LIMIT,
+        )
+        yield from _turn_payloads(page)
+        if not page.get("has_after"):
+            return
+        after = _cursor(page, "after")
+        next_anchor = after.get("row_id") if after else None
+        if not isinstance(next_anchor, str) or next_anchor == anchor:
+            raise RuntimeError("Pact artifact stream cursor did not advance")
+        anchor = next_anchor
+
+
+def session_artifact_groups_paged(
+    engine: Any,
+    sessions_root: Path,
+    session_key: str,
+    *,
+    query: str | None = None,
+    limit: int = 200,
+) -> dict[str, Any]:
+    """Search artifacts across every canonical v1 page and archive."""
+    pact_paths = _v1_pact_paths(Path(sessions_root) / session_key)
+    if not pact_paths:
+        return {"session_id": session_key, "total": 0, "groups": []}
+
+    sources: list[tuple[dict[str, Any], dict[str, Any] | None, bool, str]] = []
+    latest_turn_id: str | None = None
+    for pact_path, archived in pact_paths:
+        source_prefix = pact_path.name if archived else "current"
+        try:
+            for turn in _paged_turns(engine, pact_path):
+                if not archived:
+                    latest_turn_id = _logical_turn_id(turn)
+                children = [
+                    child
+                    for child in turn.get("children") or []
+                    if isinstance(child, dict)
+                ]
+                failed_tool_ids = {
+                    str(child.get("tool_call_id"))
+                    for child in children
+                    if child.get("componentType") == "tool_result"
+                    and child.get("success") is False
+                    and child.get("tool_call_id")
+                }
+                for child in children:
+                    tool_id = str(child.get("tool_call_id") or "")
+                    if (
+                        _artifact_candidate(child, archived=archived)
+                        and tool_id not in failed_tool_ids
+                    ):
+                        sources.append((child, turn, archived, source_prefix))
+        except Exception:
+            if archived:
+                continue
+            raise
+
+    return artifact_groups_from_component_sources(
+        session_key,
+        sources,
+        query=query,
+        limit=min(max(1, int(limit)), 1_000),
+        latest_turn_id=latest_turn_id,
+    )

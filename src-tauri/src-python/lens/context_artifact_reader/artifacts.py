@@ -5,8 +5,8 @@ Derives from PACT tool rows (the ``tool_calls_from_pact`` row shape) — an
 artifact is a tool call that wrote a durable file.
 
 Honesty rules (load-bearing, tested):
-- only explicit file paths from Write/Edit params qualify — nothing is guessed
-  from result prose;
+- only explicit file paths from Write/Edit params qualify — including Codex's
+  list-shaped edit records; nothing is guessed from result prose;
 - turn numbers come only from real cycle metadata; rows without one group
   under EARLIER rather than getting an invented number.
 """
@@ -38,15 +38,28 @@ def _kind_for(path: str, *, edit: bool) -> str:
     return ext if ext in _KNOWN_KINDS else (ext or "file")
 
 
-def _file_path(params: Any) -> str | None:
-    if not isinstance(params, dict):
-        return None
-    # filePath is opencode's live wire spelling (recorded nexus sessions).
-    for key in ("file_path", "filePath", "path"):
-        value = params.get(key)
-        if isinstance(value, str) and value.strip():
-            return value
-    return None
+def _file_paths(params: Any) -> list[str]:
+    found: list[str] = []
+
+    def visit(value: Any) -> None:
+        if isinstance(value, list):
+            for item in value:
+                visit(item)
+            return
+        if not isinstance(value, dict):
+            return
+        # filePath is opencode's live wire spelling; path is Codex fileChange.
+        for key in ("file_path", "filePath", "path"):
+            path = value.get(key)
+            if isinstance(path, str) and path.strip():
+                found.append(path)
+                break
+        for key in ("artifacts", "changes", "files"):
+            if key in value:
+                visit(value[key])
+
+    visit(params)
+    return list(dict.fromkeys(found))
 
 
 def _turn_of(row: dict[str, Any]) -> int | None:
@@ -72,21 +85,23 @@ def artifact_rows_from_tool_rows(
         edit = name in _EDIT_TOOLS
         if name not in _WRITE_TOOLS and not edit:
             continue
-        path = _file_path(row.get("params"))
-        if path is None:
+        paths = _file_paths(row.get("params"))
+        if not paths:
             continue
         ts = row.get("timestamp")
-        artifacts.append(
-            SessionArtifactInfo(
-                id=str(row.get("id") or f"artifact-{len(artifacts)}"),
-                name=os.path.basename(path),
-                kind=_kind_for(path, edit=edit),
-                path=path,
-                sub="edit" if edit else None,
-                turn=_turn_of(row),
-                created_at_ms=ts if isinstance(ts, int) else None,
+        row_id = str(row.get("id") or f"artifact-{len(artifacts)}")
+        for index, path in enumerate(paths):
+            artifacts.append(
+                SessionArtifactInfo(
+                    id=row_id if len(paths) == 1 else f"{row_id}:{index}",
+                    name=os.path.basename(path),
+                    kind=_kind_for(path, edit=edit),
+                    path=path,
+                    sub="edit" if edit else None,
+                    turn=_turn_of(row),
+                    created_at_ms=ts if isinstance(ts, int) else None,
+                )
             )
-        )
     return artifacts
 
 

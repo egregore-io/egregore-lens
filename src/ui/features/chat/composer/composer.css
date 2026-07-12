@@ -721,8 +721,9 @@
     font-size: var(--lens-text-tiny);
   }
 
-  .lens-composer-queue-row[data-state="claimed"] .lens-composer-queue-state,
-  .lens-composer-queue-row[data-state="started"] .lens-composer-queue-state {
+.lens-composer-queue-row[data-state="claimed"] .lens-composer-queue-state,
+.lens-composer-queue-row[data-state="started"] .lens-composer-queue-state,
+.lens-composer-queue-row[data-state="steering"] .lens-composer-queue-state {
     color: var(--lens-text-primary);
   }
 

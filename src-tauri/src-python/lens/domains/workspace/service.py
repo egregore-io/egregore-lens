@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING
 from lens.bridge_defaults import DEFAULT_STARTING_CWD
 from lens.appspace import LENS_DATA_HOME
 from lens.domains.workspace.files import (
+    default_application_command,
     external_editor_command,
     launch_external_editor,
     read_workspace_file,
@@ -97,7 +98,11 @@ class WorkspaceService(CommandService):
     ) -> OpenExternalEditorResult:
         """Open a file in the user's configured external editor/opener.  wire: workspace.open_external_editor"""
         target = resolve_workspace_file_target(body.path, body.cwd, DEFAULT_STARTING_CWD)
-        command = external_editor_command(target, body.command)
+        command = (
+            default_application_command(target)
+            if body.use_default_application
+            else external_editor_command(target, body.command)
+        )
         launch_external_editor(target, command)
         logger.info("[external-editor] launched %s", " ".join(command))
         return OpenExternalEditorResult(ok=True, target=str(target), command=command)

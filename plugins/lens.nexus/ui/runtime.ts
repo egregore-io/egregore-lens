@@ -12,11 +12,13 @@ import {
 } from "./harnesses";
 import {
   NexusSessionStreamStore,
+  rowIdentity,
   type NexusQueueCommand,
   type NexusQueueState,
   type NexusRedirectMode,
   type NexusSessionStreamMutation,
   type NexusStreamRow,
+  type NexusTranscriptPageMeta,
 } from "./sessionStreamStore";
 
 /** "dm" is the SYNTHETIC DM THREAD: the full two-way DM lane with one peer,
@@ -60,6 +62,18 @@ type HistoryRow = {
   tool?: NexusObserveToolCall | null;
 };
 
+type NexusTranscriptPageWire = {
+  events: NexusStreamRow[];
+  total?: number;
+  has_before?: boolean;
+  has_after?: boolean;
+  cursors?: {
+    before?: { row_id?: string; seq?: number | null } | null;
+    after?: { row_id?: string; seq?: number | null } | null;
+  };
+  head?: { root_id?: string | null; revision?: number | null } | null;
+};
+
 export type NexusReplyInfo = {
   count: number;
   repliers: readonly string[];
@@ -98,6 +112,15 @@ export type NexusCommandCatalog = {
 export type ComposerRoute =
   | { kind: "input" }
   | { kind: "command"; name: string; args: Record<string, string> };
+
+type NexusQueueReceipt = {
+  commandId: string;
+  clientMessageId?: string | null;
+  sessionId?: string | null;
+  state: Exclude<NexusQueueState, "saving">;
+  revision: number;
+  seq: number;
+};
 
 /**
  * One-path determinism for composer text (spec §4/§13.6): slash text whose
@@ -151,7 +174,15 @@ export class NexusUi {
   private messageInFlight = new Set<string>();
   private messageFailed = new Set<string>();
   private eventUnsubscribers: (() => void)[] = [];
-  private sessionBootstraps = new Map<string, Promise<void>>();
+  private sessionBootstraps = new Map<
+    string,
+    { generation: number; promise: Promise<void> }
+  >();
+  private sessionPactGenerations = new Map<string, number>();
+  private sessionPageLoads = new Map<
+    string,
+    { generation: number; cursor: string; promise: Promise<void> }
+  >();
   private pendingSessionMutations: NexusSessionStreamMutation[] = [];
   private sessionMutationFlush: number | null = null;
 
@@ -188,6 +219,29 @@ export class NexusUi {
     if (typeof unsubscribeSessionStream === "function") {
       this.eventUnsubscribers.push(unsubscribeSessionStream);
     }
+    const unsubscribePact = ctx.events.on<{ session?: string }>(
+      "pact",
+      (event) => {
+        const session = event?.session;
+        if (!session) return;
+        const shouldRefresh =
+          this.sessionBootstraps.has(session) ||
+          this.sessionStream.getSnapshot(session).rows.size > 0;
+        this.sessionPactGenerations.set(
+          session,
+          (this.sessionPactGenerations.get(session) ?? 0) + 1,
+        );
+        this.sessionBootstraps.delete(session);
+        if (shouldRefresh) {
+          void this.bootstrapSession(session).catch((error) =>
+            this.ctx.fail(`nexus.session_transcript(${session})`, error),
+          );
+        }
+      },
+    );
+    if (typeof unsubscribePact === "function") {
+      this.eventUnsubscribers.push(unsubscribePact);
+    }
   }
 
   dispose(): void {
@@ -198,6 +252,8 @@ export class NexusUi {
     this.pendingSessionMutations = [];
     for (const unsubscribe of this.eventUnsubscribers.splice(0)) unsubscribe();
     this.sessionBootstraps.clear();
+    this.sessionPactGenerations.clear();
+    this.sessionPageLoads.clear();
   }
 
   private flushSessionMutations(): void {
@@ -450,33 +506,122 @@ export class NexusUi {
     return this.sessionConversationRows(target, me);
   }
 
-  /** Prime one session from the backend's bounded observe buffer exactly once.
-   * Subsequent changes are pushed over the declared session-stream event. */
+  /** Hydrate canonical settled PACT history, then reconcile the already-live
+   * WebStream tail. The successful projection is cached until the recorder's
+   * next PACT commit invalidates this session generation. */
   bootstrapSession(target: string): Promise<void> {
+    const generation = this.sessionPactGenerations.get(target) ?? 0;
     const existing = this.sessionBootstraps.get(target);
-    if (existing) return existing;
+    if (existing?.generation === generation) return existing.promise;
     const startRevision = this.sessionStream.getSnapshot(target).revision;
-    const pending = this.ctx.backend
-      .invoke<{
+    // Start observe first. Posting is never the operation that wakes this lane;
+    // live mutations can arrive while the isolated PACT reader hydrates.
+    const observe = this.ctx.backend.invoke<{
         events: NexusStreamRow[];
         turnActive?: boolean;
         queue?: unknown;
-      }>("observe_tail", { name: target })
-      .then((result) => {
+      }>("observe_tail", { name: target });
+    const pact = this.ctx.backend.invoke<NexusTranscriptPageWire>(
+      "session_transcript",
+      { name: target, direction: "before", limit: 80 },
+    );
+    const pending = Promise.allSettled([pact, observe])
+      .then(([pactResult, observeResult]) => {
+        if ((this.sessionPactGenerations.get(target) ?? 0) !== generation) {
+          return;
+        }
+        if (pactResult.status === "rejected" && observeResult.status === "rejected") {
+          throw observeResult.reason ?? pactResult.reason;
+        }
+        const durableRows =
+          pactResult.status === "fulfilled" ? pactResult.value.events : [];
+        const tailRows =
+          observeResult.status === "fulfilled" ? observeResult.value.events : [];
+        const rows = reconcilePactAndLiveRows(durableRows, tailRows);
         this.sessionStream.seed(
           target,
-          result.events,
-          Boolean(result.turnActive),
+          rows,
+          observeResult.status === "fulfilled"
+            ? Boolean(observeResult.value.turnActive)
+            : false,
           startRevision,
+          pactResult.status === "fulfilled"
+            ? transcriptPageMeta(pactResult.value)
+            : undefined,
         );
-        const queue = normalizeQueueSnapshot(target, result.queue);
+        const queue = normalizeQueueSnapshot(
+          target,
+          observeResult.status === "fulfilled"
+            ? observeResult.value.queue
+            : null,
+        );
         if (queue) this.sessionStream.apply(queue);
       })
       .catch((error) => {
-        this.sessionBootstraps.delete(target);
+        if (this.sessionBootstraps.get(target)?.promise === pending) {
+          this.sessionBootstraps.delete(target);
+        }
         throw error;
       });
-    this.sessionBootstraps.set(target, pending);
+    this.sessionBootstraps.set(target, { generation, promise: pending });
+    return pending;
+  }
+
+  loadEarlierSessionPage(target: string): Promise<void> {
+    const state = this.sessionStream.getSnapshot(target);
+    const cursor = state.beforeCursor;
+    if (!state.hasBefore || !cursor) {
+      return Promise.resolve();
+    }
+    const generation = this.sessionPactGenerations.get(target) ?? 0;
+    const existing = this.sessionPageLoads.get(target);
+    if (
+      existing?.generation === generation &&
+      existing.cursor === cursor.rowId
+    ) {
+      return existing.promise;
+    }
+    if (state.loadingBefore) return Promise.resolve();
+    this.sessionStream.setHistoryLoading(target, true);
+    const pending = this.ctx.backend
+      .invoke<NexusTranscriptPageWire>("session_transcript", {
+        name: target,
+        anchorRowId: cursor.rowId,
+        ...(cursor.seq !== null && cursor.seq !== undefined
+          ? { anchorSeq: cursor.seq }
+          : {}),
+        direction: "before",
+        limit: 80,
+      })
+      .then((page) => {
+        if ((this.sessionPactGenerations.get(target) ?? 0) !== generation) {
+          this.sessionStream.setHistoryLoading(target, false);
+          return;
+        }
+        const applied = this.sessionStream.prependPage(
+          target,
+          page.events ?? [],
+          transcriptPageMeta(page),
+        );
+        if (!applied) {
+          this.sessionBootstraps.delete(target);
+          void this.bootstrapSession(target);
+        }
+      })
+      .catch((error) => {
+        this.sessionStream.setHistoryLoading(target, false);
+        throw error;
+      })
+      .finally(() => {
+        if (this.sessionPageLoads.get(target)?.promise === pending) {
+          this.sessionPageLoads.delete(target);
+        }
+      });
+    this.sessionPageLoads.set(target, {
+      generation,
+      cursor: cursor.rowId,
+      promise: pending,
+    });
     return pending;
   }
 
@@ -485,8 +630,8 @@ export class NexusUi {
     me = this.identityName(),
   ): readonly HistoryRow[] {
     const events = [...this.sessionStream.getSnapshot(target).rows.values()];
-    return dedupeObserveEvents(events).map((event, index) => ({
-      key: observeEventKey(event, index),
+    return events.map((event) => ({
+      key: observeEventKey(event),
       messageId: event.messageId ?? event.id ?? null,
       author: event.role === "operator" ? me : target,
       authorKind:
@@ -542,6 +687,9 @@ export class NexusUi {
           content: command.text,
           timestamp: command.createdAt,
           state: command.state,
+          ...(command.mode === "queue" || command.mode === "redirect"
+            ? { mode: command.mode }
+            : {}),
           ...(command.revision !== undefined
             ? { revision: command.revision }
             : {}),
@@ -604,13 +752,44 @@ export class NexusUi {
     },
   ): Promise<void> {
     const member = this.memberForAgent(target);
-    await this.ctx.backend.invoke("queue_mutate", {
+    const receipt = await this.ctx.backend.invoke<{
+      commandId?: string | null;
+      sessionId?: string | null;
+      state: NexusQueueState;
+      steerCapability: NexusRedirectMode;
+      revision?: number | null;
+      seq: number;
+    }>("queue_mutate", {
       name: target,
       ...(member?.agentId ? { agentId: member.agentId } : {}),
       action,
       ...options,
       clientMutationId: makeClientCommandId(target),
     });
+    const commandId = receipt.commandId ?? options.commandId;
+    const current = commandId
+      ? this.sessionStream.getSnapshot(target).queueCommands.get(commandId)
+      : null;
+    if (current && commandId) {
+      this.sessionStream.apply({
+        session: target,
+        op: "queue_transition",
+        command: {
+          ...current,
+          commandId,
+          state: receipt.state,
+          ...(action === "edit" && options.text ? { text: options.text } : {}),
+          ...(action === "redirect_now" ? { mode: "redirect" } : {}),
+          ...(receipt.revision !== null && receipt.revision !== undefined
+            ? { revision: receipt.revision }
+            : {}),
+          sequence: receipt.seq,
+        },
+        queueRevision: receipt.seq,
+        queueSequence: receipt.seq,
+        redirectMode: receipt.steerCapability,
+      });
+    }
   }
 
   /** Immediate redirect through the daemon-advertised adapter. */
@@ -904,13 +1083,35 @@ export class NexusUi {
         return;
       }
       const member = this.memberForAgent(target);
-      await this.ctx.backend.invoke("prompt", {
+      const clientMessageId =
+        options.clientMessageId ?? this.createSessionMessageId(target);
+      const receipt = await this.ctx.backend.invoke<NexusQueueReceipt>("prompt", {
         name: target,
         ...(member?.agentId ? { agentId: member.agentId } : {}),
         message: body,
-        clientMessageId:
-          options.clientMessageId ?? this.createSessionMessageId(target),
+        clientMessageId,
       });
+      if (isQueueReceipt(receipt)) {
+        const current = this.sessionStream
+          .getSnapshot(target)
+          .queueCommands.get(clientMessageId);
+        this.sessionStream.apply({
+          session: target,
+          op: "queue_transition",
+          command: {
+            commandId: receipt.commandId,
+            clientMessageId: receipt.clientMessageId ?? clientMessageId,
+            sessionId: receipt.sessionId ?? this.sessionForAgent(target),
+            text: body,
+            state: receipt.state,
+            createdAt: current?.createdAt ?? Date.now(),
+            revision: receipt.revision,
+            sequence: receipt.seq,
+          },
+          queueRevision: receipt.revision,
+          queueSequence: receipt.seq,
+        });
+      }
     }
   }
 
@@ -1060,15 +1261,7 @@ function conversationModelKey(mode: ConversationMode, target: string): string {
   return `${mode}:${target}`;
 }
 
-function observeEventKey(
-  event: {
-    id?: string | null;
-    messageId?: string | null;
-    streamEventId?: string | number | null;
-    when: number;
-  },
-  index: number,
-): string {
+function observeEventKey(event: NexusStreamRow): string {
   const streamEventId = event.streamEventId;
   const rowId = event.id ?? event.messageId;
   if (
@@ -1078,40 +1271,45 @@ function observeEventKey(
   ) {
     return rowId !== null && rowId !== undefined && String(rowId)
       ? `${String(streamEventId)}:${String(rowId)}`
-      : `${String(streamEventId)}:${index}`;
+      : `stream:${String(streamEventId)}`;
   }
   if (rowId !== null && rowId !== undefined && String(rowId)) {
-    return `${String(rowId)}:${index}`;
+    return String(rowId);
   }
-  return `${event.when}-${index}`;
+  return rowIdentity(event);
 }
 
-function dedupeObserveEvents<
-  T extends {
-    role: string;
-    streamEventId?: string | number | null;
-    text: string;
-    tool?: NexusObserveToolCall | null;
-  },
->(events: readonly T[]): T[] {
-  const seen = new Set<string>();
-  const rows: T[] = [];
-  for (const event of events) {
-    const streamEventId = event.streamEventId;
-    const text = event.text.trim().replace(/\s+/g, " ");
-    if (
-      !event.tool &&
-      streamEventId !== null &&
-      streamEventId !== undefined &&
-      text
-    ) {
-      const key = `${event.role}:${String(streamEventId)}:${text}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-    }
-    rows.push(event);
-  }
-  return rows;
+function transcriptPageMeta(
+  page: NexusTranscriptPageWire,
+): NexusTranscriptPageMeta {
+  const before = page.cursors?.before;
+  const after = page.cursors?.after;
+  return {
+    hasBefore: Boolean(page.has_before),
+    hasAfter: Boolean(page.has_after),
+    beforeCursor:
+      before && typeof before.row_id === "string"
+        ? { rowId: before.row_id, seq: before.seq ?? null }
+        : null,
+    afterCursor:
+      after && typeof after.row_id === "string"
+        ? { rowId: after.row_id, seq: after.seq ?? null }
+        : null,
+    headRootId: page.head?.root_id ?? null,
+    headRevision: page.head?.revision ?? null,
+  };
+}
+
+function reconcilePactAndLiveRows(
+  durableRows: readonly NexusStreamRow[],
+  liveRows: readonly NexusStreamRow[],
+): NexusStreamRow[] {
+  const rows = new Map<string, NexusStreamRow>();
+  for (const row of durableRows) rows.set(rowIdentity(row), row);
+  // WebStream is the authoritative in-flight/newer overlay. Map replacement
+  // keeps the durable row's chronological slot while applying the live redraw.
+  for (const row of liveRows) rows.set(rowIdentity(row), row);
+  return [...rows.values()];
 }
 
 function makeClientMessageId(target: string): string {
@@ -1178,6 +1376,20 @@ function isQueueState(value: unknown): value is NexusQueueState {
     value === "completed" ||
     value === "failed" ||
     value === "cancelled"
+  );
+}
+
+function isQueueReceipt(value: unknown): value is NexusQueueReceipt {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const receipt = value as Record<string, unknown>;
+  return (
+    typeof receipt.commandId === "string" &&
+    isQueueState(receipt.state) &&
+    receipt.state !== "saving" &&
+    typeof receipt.revision === "number" &&
+    Number.isFinite(receipt.revision) &&
+    typeof receipt.seq === "number" &&
+    Number.isFinite(receipt.seq)
   );
 }
 

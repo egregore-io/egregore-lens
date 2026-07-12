@@ -32,6 +32,10 @@ _BUFFER_SIZE = 500
 _BACKOFF_BASE_S = 0.75
 _BACKOFF_MAX_S = 10.0
 _HEARTBEAT_S = 15.0
+# A cursor-less reader serves both the visible transcript and the recorder.
+# Keep a useful newest window without asking sqld for the old unbounded
+# 100-turn default; later reconnects resume strictly after the durable cursor.
+_INITIAL_HISTORY_TURNS = 20
 _SEEN_EVENT_LIMIT = 8192
 _SETTLED_ID_LIMIT = 2048
 _SEMANTIC_REPLAY_LIMIT = 2048
@@ -118,8 +122,8 @@ class ObserveReader:
         # PACT recorder (pact_recorder.PactRecorder) — settled rows only,
         # NEVER deltas. Its durable cursor seeds afterId so the first connect
         # replays exactly the gap since the last committed turn. (The reader
-        # itself keeps the gateway's default snapshot — the UI transcript is
-        # served from this same socket, so the wire must not go tail-only.)
+        # itself keeps a bounded initial snapshot — the UI transcript is served
+        # from this same socket, so the wire must not go tail-only.)
         self._recorder = recorder
         if recorder is not None:
             try:
@@ -495,7 +499,15 @@ class ObserveReader:
                 aiohttp.WSMsgType.CLOSE,
                 aiohttp.WSMsgType.ERROR,
             ):
-                return
+                raise RuntimeError(
+                    "observe websocket closed "
+                    f"(code {getattr(ws, 'close_code', None) or 'unknown'})"
+                )
+        if not self._stop.is_set():
+            raise RuntimeError(
+                "observe websocket ended "
+                f"(code {getattr(ws, 'close_code', None) or 'unknown'})"
+            )
 
     async def _send_inputs(self, ws: aiohttp.ClientWebSocketResponse) -> None:
         while not self._stop.is_set():
@@ -602,6 +614,8 @@ class ObserveReader:
         last_stream_id = getattr(self, "_last_stream_id", None)
         if last_stream_id:
             params["afterId"] = str(last_stream_id)
+        else:
+            params["historyTurns"] = str(_INITIAL_HISTORY_TURNS)
         return str(
             base.copy_with(
                 scheme=scheme,
@@ -1745,7 +1759,15 @@ class TopicEventReader:
                         aiohttp.WSMsgType.CLOSE,
                         aiohttp.WSMsgType.ERROR,
                     ):
-                        break
+                        raise RuntimeError(
+                            "topic event websocket closed "
+                            f"(code {getattr(ws, 'close_code', None) or 'unknown'})"
+                        )
+                if not self._stop.is_set():
+                    raise RuntimeError(
+                        "topic event websocket ended "
+                        f"(code {getattr(ws, 'close_code', None) or 'unknown'})"
+                    )
                 self.live = False
 
     def _consume(self, payload: str) -> None:

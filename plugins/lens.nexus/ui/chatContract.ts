@@ -257,6 +257,11 @@ export function buildNexusChatContract(options: {
   onSteer?: (text: string) => Promise<void>;
   redirectMode?: "native_steer" | "interrupt_and_send" | "none";
   queue?: ChatQueueAddOnCapability;
+  pagination?: {
+    hasBefore: boolean;
+    loadingBefore: boolean;
+    loadBefore(): Promise<void> | void;
+  };
   resolveMessage?: (id: string) => NexusResolvedMessage | null;
   surfaceRole?: NexusSurfaceRole;
 }) {
@@ -331,6 +336,7 @@ export function buildNexusChatContract(options: {
     transcript: {
       messages,
       rows,
+      ...(options.pagination ? { pagination: options.pagination } : {}),
     },
     composer: {
       placeholder: composerPlaceholder(

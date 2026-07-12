@@ -30,6 +30,11 @@ export type ChatPlaneBuildConversationInput = {
   transcript: {
     messages: ChatPlaneMessage[];
     rows: ChatPlaneStreamRow[];
+    pagination?: {
+      hasBefore: boolean;
+      loadingBefore: boolean;
+      loadBefore(): Promise<void> | void;
+    };
   };
   composer: {
     placeholder?: string;
@@ -115,6 +120,9 @@ export function createChatPlaneContract(): ChatPlaneContract {
             rows: input.transcript.rows,
             toolCalls: [],
             snapshot: null,
+            ...(input.transcript.pagination
+              ? { pagination: input.transcript.pagination }
+              : {}),
           },
           composer: {
             mode: "stream",

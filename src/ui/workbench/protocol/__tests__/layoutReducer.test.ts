@@ -358,6 +358,39 @@ test("maximize snapshots the region and restore clears it", () => {
   assert.deepEqual(logicalKindsInRegion(restored, "right").sort(), ["context", "files"]);
 });
 
+test("opening another surface reveals it from beneath a maximized region", () => {
+  const { state, ids } = mkStateWithRight();
+  const files = firstKind(state, "files");
+  const context = firstKind(state, "context");
+  const maximized = maximizeSurface(state, files);
+
+  const opened = openSurface(
+    maximized,
+    { kind: "context", title: "Context", placement: "tab", regionAffinity: "right" },
+    ids,
+  );
+
+  assert.equal(opened.surfaceId, context);
+  assert.equal(opened.state.maximized, null);
+  assert.equal(opened.state.regions.right.activeSurfaceId, context);
+});
+
+test("reopening the maximized surface preserves maximize", () => {
+  const { state, ids } = mkStateWithRight();
+  const files = firstKind(state, "files");
+  const maximized = maximizeSurface(state, files);
+
+  const opened = openSurface(
+    maximized,
+    { kind: "files", title: "Files", placement: "tab", regionAffinity: "right" },
+    ids,
+  );
+
+  assert.equal(opened.surfaceId, files);
+  assert.equal(opened.state.maximized?.surfaceId, files);
+  assert.equal(opened.state.maximized?.regionId, "right");
+});
+
 // --- Adversarial: numeric edge cases (from reducer audit) -------------------
 
 test("resizeSplit survives extreme magnitude ratios without collapsing to zero", () => {

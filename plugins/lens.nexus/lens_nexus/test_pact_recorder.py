@@ -16,6 +16,7 @@ import struct
 import time
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -33,7 +34,7 @@ def _text_row(mid: str, text: str, *, role: str = "agent", when: int = 1_700_000
     }
 
 
-def _tool_row(tool_id: str, name: str, args: dict, *, result: str = "ok", status: str = "done"):
+def _tool_row(tool_id: str, name: str, args: Any, *, result: str = "ok", status: str = "done"):
     return {
         "id": f"tool:{tool_id}",
         "role": "tool",
@@ -267,6 +268,271 @@ def test_write_tool_row_surfaces_as_artifact(recorder: PactRecorder, tmp_path: P
     assert names == ["proof.md"]
 
 
+def test_codex_edit_list_surfaces_every_path_and_is_searchable(
+    recorder: PactRecorder, tmp_path: Path
+) -> None:
+    """Real Codex fileChange uses a list, not synthetic {file_path: ...}."""
+    from lens_nexus.artifacts import session_artifact_groups
+
+    recorder.record_batch(
+        "s_codex",
+        [
+            _tool_row(
+                "call_edit",
+                "edit",
+                [
+                    {"path": "/work/src/app.ts", "kind": {"type": "update"}},
+                    {"path": "/work/docs/notes.md", "kind": {"type": "create"}},
+                ],
+            )
+        ],
+        cursor="edit-turn",
+    )
+    recorder.flush()
+
+    all_groups = session_artifact_groups(
+        pact_recorder_module._default_engine(), tmp_path, "s_codex"
+    )
+    assert [
+        artifact["path"]
+        for group in all_groups["groups"]
+        for artifact in group["artifacts"]
+    ] == ["/work/src/app.ts", "/work/docs/notes.md"]
+
+    searched = session_artifact_groups(
+        pact_recorder_module._default_engine(),
+        tmp_path,
+        "s_codex",
+        query="notes",
+    )
+    assert searched["total"] == 1
+    assert searched["groups"][0]["artifacts"][0]["name"] == "notes.md"
+
+
+def test_read_tool_is_marked_as_a_searchable_pact_artifact_ref(
+    recorder: PactRecorder, tmp_path: Path
+) -> None:
+    from lens_nexus.artifacts import session_artifact_groups
+
+    recorder.record_batch(
+        "s_claude",
+        [_tool_row("call_read", "Read", {"file_path": "/work/docs/design.md"})],
+        cursor="read-turn",
+    )
+    recorder.flush()
+
+    result = session_artifact_groups(
+        pact_recorder_module._default_engine(),
+        tmp_path,
+        "s_claude",
+        query="design",
+    )
+
+    assert result["total"] == 1
+    artifact = result["groups"][0]["artifacts"][0]
+    assert artifact["path"] == "/work/docs/design.md"
+    assert artifact["sub"] == "read"
+
+
+def test_failed_file_tool_is_not_marked_as_an_artifact(
+    recorder: PactRecorder, tmp_path: Path
+) -> None:
+    from lens_nexus.artifacts import session_artifact_groups
+
+    recorder.record_batch(
+        "s_failed",
+        [
+            _tool_row(
+                "call_failed",
+                "Write",
+                {"file_path": "/work/not-created.md"},
+                result="permission denied",
+                status="error",
+            )
+        ],
+        cursor="failed-turn",
+    )
+    recorder.flush()
+
+    assert session_artifact_groups(
+        pact_recorder_module._default_engine(), tmp_path, "s_failed"
+    )["total"] == 0
+
+
+def test_session_artifacts_union_current_with_historical_v1_and_search_it(
+    recorder: PactRecorder, tmp_path: Path
+) -> None:
+    """Archives use v1's native .tool_call selector, including untagged rows."""
+    from lens_nexus.artifacts import session_artifact_groups
+
+    recorder.record_batch(
+        "s_history",
+        [_tool_row("call_current", "Write", {"file_path": "/work/current.md"})],
+        cursor="current-turn",
+    )
+    recorder.flush()
+
+    engine = pact_recorder_module._default_engine()
+    tree = engine.context.base.ContextTree.builder().build()
+    tree.add_message(
+        "assistant",
+        [
+            engine.components.ToolCall(
+                tool_call_id="call_historical",
+                tool_name="Edit",
+                parameters={"file_path": "/work/archive/history.md"},
+                aux={"when_ms": 1_600_000_000_000},
+            ),
+            engine.components.ToolResult(
+                tool_call_id="call_historical",
+                tool_name="Edit",
+                content="done",
+                success=True,
+            ),
+        ],
+    )
+    tree.seal_staged("adhoc")
+    pact_dir = tmp_path / "s_history" / "pact"
+    tree.save(pact_dir / "session.pre-v0.1.pact")
+    (pact_dir / "session.experimental-v01.pact").write_bytes(
+        b"PACTBIN2excluded-experiment"
+    )
+
+    result = session_artifact_groups(engine, tmp_path, "s_history")
+    assert [group["label"] for group in result["groups"]] == [
+        "LATEST",
+        "EARLIER",
+    ]
+    assert [
+        artifact["name"]
+        for group in result["groups"]
+        for artifact in group["artifacts"]
+    ] == ["current.md", "history.md"]
+
+    searched = session_artifact_groups(
+        engine, tmp_path, "s_history", query="history"
+    )
+    assert searched["total"] == 1
+    assert searched["groups"][0]["artifacts"] == []
+    assert searched["groups"][1]["artifacts"][0]["path"] == (
+        "/work/archive/history.md"
+    )
+
+
+def test_latest_artifacts_are_the_full_last_completed_turn(
+    recorder: PactRecorder, tmp_path: Path
+) -> None:
+    from lens_nexus.artifacts import session_artifact_groups
+
+    first = _tool_row("old", "Write", {"file_path": "/work/old.md"})
+    first["when"] = 1_700_000_000_000
+    latest_a = _tool_row("new-a", "Edit", {"file_path": "/work/new-a.ts"})
+    latest_a["when"] = 1_700_000_100_000
+    latest_b = _tool_row("new-b", "Write", {"file_path": "/work/new-b.md"})
+    latest_b["when"] = 1_700_000_101_000
+
+    recorder.record_batch("s_turns", [first], cursor="turn-1")
+    recorder.record_batch("s_turns", [latest_a, latest_b], cursor="turn-2")
+    recorder.flush()
+
+    result = session_artifact_groups(
+        pact_recorder_module._default_engine(), tmp_path, "s_turns"
+    )
+
+    assert [artifact["name"] for artifact in result["groups"][0]["artifacts"]] == [
+        "new-b.md",
+        "new-a.ts",
+    ]
+    assert [artifact["name"] for artifact in result["groups"][1]["artifacts"]] == [
+        "old.md"
+    ]
+
+
+def test_pact_transcript_preserves_webstream_identity_and_completed_turn(
+    recorder: PactRecorder, tmp_path: Path
+) -> None:
+    from lens_nexus.session_projection import session_transcript_rows
+
+    text = _text_row("message-1", "durable text", role="operator", when=1234)
+    text.update({"streamEventId": "stream-8", "sourceSeq": "8", "from": "Earl"})
+    tool = _tool_row("call-1", "Read", {"file_path": "/work/a.md"})
+    tool.update({"streamEventId": "stream-9", "sourceSeq": "9"})
+    recorder.record_batch("s_rows", [text, tool], cursor="turn-8")
+    recorder.flush()
+
+    result = session_transcript_rows(
+        pact_recorder_module._default_engine(), tmp_path, "s_rows"
+    )
+
+    assert result["total"] == 2
+    assert result["events"][0] == {
+        "id": "message-1",
+        "messageId": "message-1",
+        "streamEventId": "stream-8",
+        "sourceSeq": "8",
+        "role": "operator",
+        "from": "Earl",
+        "when": 1234,
+        "text": "durable text",
+        "tool": None,
+    }
+    projected_tool = result["events"][1]
+    assert projected_tool["id"] == "tool:call-1"
+    assert projected_tool["sourceSeq"] == "9"
+    assert projected_tool["tool"]["id"] == "call-1"
+    assert projected_tool["tool"]["status"] == "done"
+
+
+def test_pact_transcript_window_retains_text_before_newest_tool_details() -> None:
+    from lens_nexus.session_projection import _bounded_transcript_rows
+
+    rows: list[dict] = []
+    for index in range(12):
+        if index in {1, 5, 8}:
+            rows.append(
+                {
+                    "id": f"message-{index}",
+                    "messageId": f"message-{index}",
+                    "text": f"turn {index}",
+                    "tool": None,
+                }
+            )
+        else:
+            rows.append(
+                {
+                    "id": f"tool-{index}",
+                    "messageId": None,
+                    "text": "",
+                    "tool": {"id": f"call-{index}"},
+                }
+            )
+
+    retained = _bounded_transcript_rows(rows, 5)
+
+    assert [row["id"] for row in retained] == [
+        "message-1",
+        "message-5",
+        "message-8",
+        "tool-10",
+        "tool-11",
+    ]
+
+
+def test_pact_transcript_window_bounds_text_only_history_to_newest_messages() -> None:
+    from lens_nexus.session_projection import _bounded_transcript_rows
+
+    rows = [
+        {"id": f"message-{index}", "text": str(index), "tool": None}
+        for index in range(8)
+    ]
+
+    assert [row["id"] for row in _bounded_transcript_rows(rows, 3)] == [
+        "message-5",
+        "message-6",
+        "message-7",
+    ]
+
+
 def test_turn_batch_preserves_projection_order_and_emits_once(tmp_path: Path) -> None:
     rec = PactRecorder(sessions_root=tmp_path)
     commits: list[str] = []
@@ -320,10 +586,10 @@ def test_turn_batch_isolates_malformed_row(
     real_seal = ContextTree.seal_staged
     seals = 0
 
-    def stage_row(engine, state, row):
+    def stage_row(engine, state, row, *, turn_key="legacy"):
         if row.get("id") == "bad":
             raise ValueError("malformed row")
-        return real_stage(engine, state, row)
+        return real_stage(engine, state, row, turn_key=turn_key)
 
     def counted_seal(tree, boundary="adhoc"):
         nonlocal seals
@@ -426,20 +692,41 @@ def test_cursor_survives_restart(tmp_path: Path) -> None:
         rec2.stop()
 
 
-def test_pre_v01_pact_is_archived_before_cursor_replay(tmp_path: Path) -> None:
+def test_completed_turn_appends_after_recorder_restart(tmp_path: Path) -> None:
+    """A bound PACT seal is already durable; redundant save must not reject it."""
+    first = PactRecorder(sessions_root=tmp_path)
+    first.record_batch("s_a", [_text_row("m1", "before restart")], cursor="1")
+    first.flush()
+    first.stop()
+
+    second = PactRecorder(sessions_root=tmp_path)
+    try:
+        second.record_batch("s_a", [_text_row("m2", "after restart")], cursor="2")
+        second.flush()
+        rendered = str(_projection(tmp_path, "s_a").get("chat_rows") or [])
+        assert "before restart" in rendered
+        assert "after restart" in rendered
+        assert second.cursor("s_a") == "2"
+    finally:
+        second.stop()
+
+
+def test_experimental_pact_is_archived_before_cursor_replay(tmp_path: Path) -> None:
     session_dir = tmp_path / "s_a"
     pact_path = session_dir / "pact" / "session.pact"
     pact_path.parent.mkdir(parents=True)
-    legacy_bytes = pact_recorder_module._LEGACY_PACT_MAGIC + b"archival-evidence"
-    pact_path.write_bytes(legacy_bytes)
+    experimental_bytes = (
+        pact_recorder_module._UNSUPPORTED_PACT_MAGIC + b"archival-evidence"
+    )
+    pact_path.write_bytes(experimental_bytes)
     sidecar = session_dir / "nexus_recorder.json"
     sidecar.write_text(json.dumps({"cursor": "legacy-99", "seen": ["old"]}))
 
     rec = PactRecorder(sessions_root=tmp_path)
     try:
-        pact_archive = session_dir / "pact" / "session.pre-v0.1.pact"
-        sidecar_archive = session_dir / "nexus_recorder.pre-v0.1.json"
-        assert pact_archive.read_bytes() == legacy_bytes
+        pact_archive = session_dir / "pact" / "session.experimental-v01.pact"
+        sidecar_archive = session_dir / "nexus_recorder.experimental-v01.json"
+        assert pact_archive.read_bytes() == experimental_bytes
         assert json.loads(sidecar_archive.read_text())["cursor"] == "legacy-99"
         assert not pact_path.exists()
         assert not sidecar.exists()
@@ -455,16 +742,16 @@ def test_pre_v01_pact_is_archived_before_cursor_replay(tmp_path: Path) -> None:
         assert pact_path.read_bytes()[:8] == pact_recorder_module._CURRENT_PACT_MAGIC
         assert rec.cursor("s_a") == "current-1"
         assert "rebuilt from retained stream" in str(_projection(tmp_path, "s_a"))
-        assert pact_archive.read_bytes() == legacy_bytes
+        assert pact_archive.read_bytes() == experimental_bytes
     finally:
         rec.stop()
 
 
-def test_pre_v01_rollover_retries_after_writer_takeover(tmp_path: Path) -> None:
+def test_experimental_rollover_retries_after_writer_takeover(tmp_path: Path) -> None:
     session_dir = tmp_path / "s_a"
     pact_path = session_dir / "pact" / "session.pact"
     pact_path.parent.mkdir(parents=True)
-    pact_path.write_bytes(pact_recorder_module._LEGACY_PACT_MAGIC + b"locked")
+    pact_path.write_bytes(pact_recorder_module._UNSUPPORTED_PACT_MAGIC + b"locked")
     (session_dir / "nexus_recorder.json").write_text(
         json.dumps({"cursor": "legacy-4", "seen": ["old"]})
     )
@@ -477,7 +764,10 @@ def test_pre_v01_rollover_retries_after_writer_takeover(tmp_path: Path) -> None:
             "s_a", _text_row("fresh-2", "durable after takeover"), cursor="current-2"
         )
         rec.flush()
-        assert pact_path.read_bytes()[:8] == pact_recorder_module._LEGACY_PACT_MAGIC
+        assert (
+            pact_path.read_bytes()[:8]
+            == pact_recorder_module._UNSUPPORTED_PACT_MAGIC
+        )
 
         fcntl.flock(lock_handle, fcntl.LOCK_UN)
         lock_handle.close()
@@ -499,7 +789,7 @@ def test_pre_v01_rollover_retries_after_writer_takeover(tmp_path: Path) -> None:
         assert pact_path.read_bytes()[:8] == pact_recorder_module._CURRENT_PACT_MAGIC
         assert rec.cursor("s_a") == "current-2"
         assert "durable after takeover" in str(_projection(tmp_path, "s_a"))
-        assert (session_dir / "pact" / "session.pre-v0.1.pact").is_file()
+        assert (session_dir / "pact" / "session.experimental-v01.pact").is_file()
     finally:
         if lock_handle is not None:
             fcntl.flock(lock_handle, fcntl.LOCK_UN)

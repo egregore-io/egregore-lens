@@ -66,6 +66,156 @@ describe("FileViewer skeleton", () => {
     ).toBe("true");
   });
 
+  it("keeps multiple files as independently selectable tabs", () => {
+    const onSelectFile = vi.fn();
+    render(
+      <FileViewer
+        {...baseProps}
+        file={{
+          path: "/repo/first.md",
+          contents: "# First",
+          lines: 1,
+          tokens: 2,
+          size_bytes: 7,
+          truncated: false,
+          binary: false,
+        }}
+        openFiles={[
+          {
+            path: "/repo/first.md",
+            contents: "# First",
+            lines: 1,
+            tokens: 2,
+            size_bytes: 7,
+            truncated: false,
+            binary: false,
+          },
+          {
+            path: "/repo/second.ts",
+            contents: "export {};",
+            lines: 1,
+            tokens: 2,
+            size_bytes: 10,
+            truncated: false,
+            binary: false,
+          },
+        ]}
+        activePath="/repo/first.md"
+        onSelectFile={onSelectFile}
+      />,
+    );
+
+    expect(screen.getAllByRole("tab")).toHaveLength(2);
+    fireEvent.click(screen.getByRole("tab", { name: /second.ts/i }));
+    expect(onSelectFile).toHaveBeenCalledWith("/repo/second.ts");
+  });
+
+  it("opens a focused path draft without discarding existing file tabs", () => {
+    const onNewTab = vi.fn();
+    const onSelectFile = vi.fn();
+    const onCloseFile = vi.fn();
+    const files = [
+      {
+        path: "/repo/first.md",
+        contents: "# First",
+        lines: 1,
+        tokens: 2,
+        size_bytes: 7,
+        truncated: false,
+        binary: false,
+      },
+      {
+        path: "/repo/second.ts",
+        contents: "export {};",
+        lines: 1,
+        tokens: 2,
+        size_bytes: 10,
+        truncated: false,
+        binary: false,
+      },
+    ];
+    const view = render(
+      <FileViewer
+        {...baseProps}
+        file={files[0]}
+        openFiles={files}
+        activePath="/repo/first.md"
+        onSelectFile={onSelectFile}
+        onCloseFile={onCloseFile}
+        onNewTab={onNewTab}
+      />,
+    );
+
+    const add = screen.getByRole("button", { name: "New file tab" });
+    expect(add.getAttribute("title")).toBe("New file tab");
+    fireEvent.click(add);
+    expect(onNewTab).toHaveBeenCalledTimes(1);
+    expect(screen.getAllByRole("tab")).toHaveLength(2);
+    expect(onSelectFile).not.toHaveBeenCalled();
+    expect(onCloseFile).not.toHaveBeenCalled();
+
+    view.rerender(
+      <FileViewer
+        {...baseProps}
+        file={null}
+        openFiles={files}
+        activePath={null}
+        onSelectFile={onSelectFile}
+        onCloseFile={onCloseFile}
+        newFileTabActive
+        onNewTab={onNewTab}
+      />,
+    );
+
+    const pathInput = screen.getByRole("textbox", { name: "File path" });
+    expect((pathInput as HTMLInputElement).value).toBe("");
+    expect(document.activeElement).toBe(pathInput);
+    expect(screen.getAllByRole("tab")).toHaveLength(2);
+    expect(
+      screen.getAllByRole("tab").every((tab) => tab.getAttribute("aria-selected") === "false"),
+    ).toBe(true);
+  });
+
+  it("places one canonical editable path row below the file tabs", () => {
+    const onOpenDefault = vi.fn(async () => undefined);
+    const { container } = render(
+      <FileViewer
+        {...baseProps}
+        file={{
+          path: "/repo/report.md",
+          contents: "# Report",
+          lines: 1,
+          tokens: 2,
+          size_bytes: 8,
+          truncated: false,
+          binary: false,
+        }}
+        openFiles={[]}
+        activePath="/repo/report.md"
+        onOpenDefault={onOpenDefault}
+      />,
+    );
+
+    const preview = container.querySelector(".file-preview");
+    expect(preview?.querySelectorAll('.file-path-bar input[aria-label="File path"]'))
+      .toHaveLength(1);
+    expect(Array.from(preview?.children ?? []).slice(0, 2).map((element) => element.className))
+      .toEqual([
+        "file-preview-tabs lens-tab-strip",
+        "file-path-bar",
+      ]);
+    expect(container.querySelector(".file-preview-header")).toBeNull();
+    expect(screen.getByRole("button", { name: "Copy file path" })).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "Open file in default application" }),
+    ).toBeTruthy();
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Open file in default application" }),
+    );
+    expect(onOpenDefault).toHaveBeenCalledWith("/repo/report.md");
+  });
+
   it("renders pdf files with the Files pdf.js viewer", () => {
     render(
       <FileViewer
@@ -109,6 +259,30 @@ describe("FileViewer skeleton", () => {
     expect(screen.getByTitle("index.html HTML preview")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Switch to source view" }));
     expect(screen.getByLabelText("Loading editor...")).toBeTruthy();
+  });
+
+  it("renders markdown files through the shared themeable markdown surface", () => {
+    const { container } = render(
+      <FileViewer
+        {...baseProps}
+        file={{
+          path: "/repo/theme.md",
+          contents: "# Theme\n\n[Link](https://example.com) and `code`.",
+          lines: 3,
+          tokens: 8,
+          size_bytes: 48,
+          truncated: false,
+          binary: false,
+        }}
+        openFiles={[]}
+        activePath="/repo/theme.md"
+      />,
+    );
+
+    const preview = container.querySelector(".markdown-file-preview");
+    expect(preview?.classList.contains("markdown-body")).toBe(true);
+    expect(preview?.querySelector("h1")?.textContent).toBe("Theme");
+    expect(preview?.querySelector("code")?.textContent).toBe("code");
   });
 
   it("opens absolute paths from the shared path bar and keeps invalid paths inline", () => {

@@ -1,0 +1,16 @@
+{
+  "schema": "lens.pact-comparison-fixture.v1",
+  "source": "internal/testing/pact-cpu/lenskeeper-repacked-v01.pact",
+  "source_sha256": "b4983f9fe06c91cf88eb4d202c73129f5984057d05c7b4e2489f502f5e55c326",
+  "revision": 604,
+  "component_count": 2588,
+  "playback_rows": 940,
+  "selector_counts": {
+    ".tool_call": 705,
+    ".tool_result": 705,
+    ".text_content": 235,
+    ".message_turn": 940
+  },
+  "text_content_chars": 53911,
+  "nonempty_tool_results": 647
+}

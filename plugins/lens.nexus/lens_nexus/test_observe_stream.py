@@ -559,6 +559,26 @@ def test_queue_mutation_write_failure_retries_same_id_until_correlated_ack(
     assert reader.queue_mutation_result("mutation-stable")["revision"] == 4
 
 
+def test_server_close_is_a_failure_so_reconnect_backoff_does_not_reset() -> None:
+    reader = _reader([])
+    reader._stop = threading.Event()
+
+    class ClosedSocket:
+        close_code = 1011
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            if getattr(self, "yielded", False):
+                raise StopAsyncIteration
+            self.yielded = True
+            return type("Message", (), {"type": observe.aiohttp.WSMsgType.CLOSE})()
+
+    with pytest.raises(RuntimeError, match="1011"):
+        asyncio.run(reader._receive_messages(ClosedSocket()))
+
+
 def test_pending_input_capacity_fails_loud_without_dropping_unacked_inputs(
     monkeypatch,
 ) -> None:

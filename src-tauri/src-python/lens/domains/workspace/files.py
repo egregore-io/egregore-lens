@@ -84,6 +84,12 @@ def external_editor_command(target: Path, command_override: str | None) -> list[
             return [part.replace("{path}", target_arg) for part in parts]
         return [*parts, target_arg]
 
+    return default_application_command(target)
+
+
+def default_application_command(target: Path) -> list[str]:
+    """Return the platform opener without consulting editor overrides."""
+
     if sys.platform == "darwin":
         return ["open", str(target)]
     if os.name == "nt":

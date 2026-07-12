@@ -169,6 +169,86 @@ describe("NexusSessionStreamStore", () => {
     ]);
   });
 
+  it("prepends a durable cursor page without replacing the live overlay", () => {
+    const store = new NexusSessionStreamStore();
+    store.seed(
+      "otto",
+      [
+        { ...partialRow, id: "m2", messageId: "m2", when: 2, text: "tail" },
+        { ...partialRow, id: "m3", messageId: "m3", when: 3, text: "partial" },
+      ],
+      true,
+      0,
+      {
+        hasBefore: true,
+        beforeCursor: { rowId: "turn-2", seq: 2 },
+        headRootId: "root-1",
+        headRevision: 3,
+      },
+    );
+    store.apply({
+      session: "otto",
+      op: "upsert",
+      row: {
+        ...partialRow,
+        id: "m3",
+        messageId: "m3",
+        when: 3,
+        text: "complete live redraw",
+        sourceSeq: "12",
+      },
+    });
+    store.setHistoryLoading("otto", true);
+
+    expect(
+      store.prependPage(
+        "otto",
+        [
+          { ...partialRow, id: "m1", messageId: "m1", when: 1, text: "old" },
+          { ...partialRow, id: "m3", messageId: "m3", when: 3, text: "stale" },
+        ],
+        {
+          hasBefore: false,
+          beforeCursor: { rowId: "turn-1", seq: 1 },
+          headRootId: "root-1",
+          headRevision: 3,
+        },
+      ),
+    ).toBe(true);
+
+    const snapshot = store.getSnapshot("otto");
+    expect([...snapshot.rows.values()].map((row) => row.text)).toEqual([
+      "old",
+      "tail",
+      "complete live redraw",
+    ]);
+    expect(snapshot.hasBefore).toBe(false);
+    expect(snapshot.loadingBefore).toBe(false);
+    expect(snapshot.beforeCursor?.rowId).toBe("turn-1");
+  });
+
+  it("rejects an older page from a replaced PACT ledger", () => {
+    const store = new NexusSessionStreamStore();
+    store.seed("otto", [partialRow], false, 0, {
+      hasBefore: true,
+      beforeCursor: { rowId: "turn-1" },
+      headRootId: "root-new",
+      headRevision: 2,
+    });
+    store.setHistoryLoading("otto", true);
+
+    expect(
+      store.prependPage("otto", [], {
+        hasBefore: false,
+        beforeCursor: null,
+        headRootId: "root-old",
+        headRevision: 1,
+      }),
+    ).toBe(false);
+    expect(store.getSnapshot("otto").loadingBefore).toBe(false);
+    expect(store.getSnapshot("otto").pactRootId).toBe("root-new");
+  });
+
   it("bounds correlated input results for long-lived sessions", () => {
     const store = new NexusSessionStreamStore();
     for (let index = 0; index < 140; index += 1) {

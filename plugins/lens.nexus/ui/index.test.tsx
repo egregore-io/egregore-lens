@@ -1380,18 +1380,18 @@ describe("conversation", () => {
     expect(document.querySelectorAll(".lens-chat-user-text")).toHaveLength(0);
   });
 
-  it("waits for the canonical session stream before rendering an accepted steer", async () => {
+  it("uses WebSocket active-turn state to auto-steer without submit-time polling", async () => {
     const { ctx, bound, emitEvent, invoke } = fakeCtx({
       responses: {
         ...CONNECTED,
         observe_tail: {
           events: [],
           live: true,
-          turnActive: true,
+          turnActive: false,
           queue: {
             target: "hugo",
             sessionId: "s_hugo",
-            turnActive: true,
+            turnActive: false,
             steerCapability: "native_steer",
             seq: 3,
             revision: 3,
@@ -1417,13 +1417,22 @@ describe("conversation", () => {
     );
 
     const input = await screen.findByRole("textbox");
+    const observeCallsBefore = invoke.mock.calls.filter(
+      ([verb]) => verb === "observe_tail",
+    ).length;
+    emitEvent("session-stream", {
+      session: "hugo",
+      op: "turn_active",
+      turnActive: true,
+      sourceEventId: "ws-tool-loop-active",
+    });
+    await screen.findByRole("button", { name: "Stop" });
     fireEvent.change(input, { target: { value: "look here next" } });
     expect(
       screen.queryByRole("group", { name: "Staged message delivery" }),
     ).toBeNull();
-    fireEvent.click(await screen.findByRole("button", { name: "Send" }));
     fireEvent.click(
-      await screen.findByRole("button", { name: "Steer staged message" }),
+      await screen.findByRole("button", { name: "Steer message" }),
     );
 
     await waitFor(() => {
@@ -1438,6 +1447,9 @@ describe("conversation", () => {
       ]);
       expect(screen.queryByTestId("durable-command-queue")).toBeNull();
     });
+    expect(
+      invoke.mock.calls.filter(([verb]) => verb === "observe_tail").length,
+    ).toBe(observeCallsBefore);
     expect(document.querySelectorAll(".lens-chat-user-text")).toHaveLength(0);
 
     const steerCall = invoke.mock.calls.find(([verb]) => verb === "steer");

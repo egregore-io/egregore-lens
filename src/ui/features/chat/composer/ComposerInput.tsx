@@ -64,10 +64,6 @@ import {
   useImageAttachment,
   useImageAttachmentCapability,
 } from "@/ui/features/chat/attachments/useImageAttachment";
-import {
-  ComposerFollowUpDecision,
-  type ComposerFollowUpMode,
-} from "./followUpMode";
 
 // Shared composer body. Two presentations:
 //   - default: stacked — multi-line textarea + chrome row underneath. Used
@@ -100,11 +96,8 @@ export function ComposerInput({
   const contract = useChatContract();
   const { inFlight, ready } = contract.core.lifecycle;
   const steer = contract.core.composer.steer;
-  const canSteer = Boolean(steer);
   const interruptAndSend =
     contract.core.composer.redirectMode === "interrupt_and_send";
-  const redirectMode =
-    contract.core.composer.redirectMode ?? (steer ? "native_steer" : "none");
   const modelAcceptsAttachments = useImageAttachmentCapability(
     activeProviderFromContract(contract),
   );
@@ -130,7 +123,6 @@ export function ComposerInput({
   const attachTitle = "Add content";
   const controlled = value !== undefined;
   const [internalDraft, setInternalDraft] = useState("");
-  const [followUpDecisionPending, setFollowUpDecisionPending] = useState(false);
   const draft = controlled ? value : internalDraft;
   const draftRef = useRef(draft);
   const submitInFlightRef = useRef(false);
@@ -169,14 +161,6 @@ export function ComposerInput({
   useEffect(() => {
     draftRef.current = draft;
   }, [draft]);
-
-  useEffect(() => {
-    setFollowUpDecisionPending(false);
-  }, [canSteer, contract.core.identity.chatId, inFlight]);
-
-  useEffect(() => {
-    if (!hasDraftContent) setFollowUpDecisionPending(false);
-  }, [hasDraftContent]);
 
   useEffect(() => {
     if (!autoFocus) return;
@@ -227,7 +211,7 @@ export function ComposerInput({
     [attachImageFile],
   );
 
-  const submit = async (modeOverride?: ComposerFollowUpMode) => {
+  const submit = async (modeOverride?: "queue" | "steer") => {
     const text = draft.trim();
     const requestedMode =
       inFlight && steer ? (modeOverride ?? "steer") : "queue";
@@ -257,12 +241,6 @@ export function ComposerInput({
       return;
     }
 
-    if (!onSubmit && inFlight && steer && modeOverride === undefined) {
-      setFollowUpDecisionPending(true);
-      return;
-    }
-
-    setFollowUpDecisionPending(false);
     submitInFlightRef.current = true;
     setSubmitting(true);
     if (text) setDraft("");
@@ -329,7 +307,9 @@ export function ComposerInput({
     contract.core.composer.placeholder ??
     (inFlight
       ? steer
-        ? "Stage a follow-up for this running session…"
+        ? interruptAndSend
+          ? "Type to interrupt this turn and send next…"
+          : "Type to steer the running turn…"
         : "Type to queue for after current turn…"
       : "Message Lens…");
   const submitDisabled =
@@ -374,13 +354,6 @@ export function ComposerInput({
       {attachmentError}
     </div>
   ) : null;
-  const followUpDecisionRow = followUpDecisionPending ? (
-    <ComposerFollowUpDecision
-      onChoose={(mode) => void submit(mode)}
-      redirectMode={redirectMode}
-    />
-  ) : null;
-
   const sendButton =
     !onSubmit && inFlight && !hasDraftContent ? (
       <IconButton
@@ -400,23 +373,25 @@ export function ComposerInput({
         title={
           inFlight
             ? steer
-              ? followUpDecisionPending
-                ? "Choose Queue or Steer above"
-                : "Choose delivery for this staged message"
+              ? interruptAndSend
+                ? "Interrupt & send (Enter) · Queue (Ctrl/Cmd+Shift+Enter)"
+                : "Steer (Enter) · Queue (Ctrl/Cmd+Shift+Enter)"
               : "Queue after the current turn"
             : submitLabel
         }
         aria-label={
           inFlight
             ? steer
-              ? "Send"
+              ? interruptAndSend
+                ? "Interrupt & send message"
+                : "Steer message"
               : "Queue message"
             : submitLabel
         }
         variant="primary"
         size="icon-sm"
         onClick={() => void submit()}
-        disabled={submitDisabled || followUpDecisionPending}
+        disabled={submitDisabled}
         className="lens-composer-action lens-composer-send"
       >
         <ArrowUp className="lens-composer-icon" />
@@ -426,7 +401,6 @@ export function ComposerInput({
   if (slim) {
     return (
       <>
-        {followUpDecisionRow}
         {imageFileInput}
         {attachmentPreview}
         {attachmentErrorRow}
@@ -461,7 +435,6 @@ export function ComposerInput({
 
   return (
     <>
-      {followUpDecisionRow}
       {imageFileInput}
       <Textarea
         ref={textareaRef}

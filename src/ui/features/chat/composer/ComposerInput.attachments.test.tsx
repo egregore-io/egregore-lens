@@ -2,7 +2,6 @@
 import type React from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  act,
   cleanup,
   fireEvent,
   render,
@@ -1083,27 +1082,16 @@ describe("ComposerInput steer fork (core generic, Earl 2026-07-11)", () => {
     );
   }
 
-  function withChatId(contract: ChatContract, chatId: string): ChatContract {
-    return buildChatContract({
-      ...contract,
-      core: {
-        ...contract.core,
-        identity: { ...contract.core.identity, chatId },
-      },
-    });
-  }
-
   beforeEach(() => {
     chatState.inFlight = true;
     vi.clearAllMocks();
   });
   afterEach(() => {
-    vi.useRealTimers();
     chatState.inFlight = false;
     cleanup();
   });
 
-  it("keeps Stop for an empty busy composer and stages before choosing Steer", () => {
+  it("keeps Stop for an empty busy composer and auto-steers on submit", () => {
     const steer = vi.fn();
     renderComposerWithContract(contractWithSteer(steer));
 
@@ -1117,18 +1105,13 @@ describe("ComposerInput steer fork (core generic, Earl 2026-07-11)", () => {
     expect(
       screen.queryByRole("group", { name: "Staged message delivery" }),
     ).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Send" }));
-    expect(steer).not.toHaveBeenCalled();
-    fireEvent.click(
-      screen.getByRole("button", { name: "Steer staged message" }),
-    );
+    fireEvent.click(screen.getByRole("button", { name: "Steer message" }));
 
     expect(steer).toHaveBeenCalledWith({ text: "look at X instead" });
     expect(mockSendMessage).not.toHaveBeenCalled();
   });
 
-  it("never reveals Queue/Steer while typing and routes only after submit", () => {
-    vi.useFakeTimers();
+  it("never reveals a pre-send choice and keeps Queue as the explicit shortcut", () => {
     const steer = vi.fn();
     renderComposerWithAuxiliaryBar(
       contractWithSteer(steer, { auxiliaryBar: true }),
@@ -1142,36 +1125,27 @@ describe("ComposerInput steer fork (core generic, Earl 2026-07-11)", () => {
       target: { value: "look at X instead" },
     });
 
-    act(() => vi.advanceTimersByTime(5_000));
     expect(
       screen.queryByRole("group", { name: "Staged message delivery" }),
     ).toBeNull();
     expect(mockSendMessage).not.toHaveBeenCalled();
     expect(steer).not.toHaveBeenCalled();
 
-    fireEvent.click(screen.getByRole("button", { name: "Send" }));
-    const group = screen.getByRole("group", {
-      name: "Staged message delivery",
+    fireEvent.keyDown(screen.getByRole("textbox"), {
+      key: "Enter",
+      ctrlKey: true,
+      shiftKey: true,
     });
-    const queueOption = screen.getByRole("button", {
-      name: "Queue staged message",
-    });
-    const steerOption = screen.getByRole("button", {
-      name: "Steer staged message",
-    });
-    expect(group).toBeTruthy();
-    expect(steerOption).toBeTruthy();
-
-    fireEvent.click(queueOption);
 
     expect(mockSendMessage).toHaveBeenCalledWith({ text: "look at X instead" });
     expect(steer).not.toHaveBeenCalled();
     expect(screen.getByRole("textbox")).toHaveProperty("value", "");
   });
 
-  it("removes Queue/Steer when a TUI draft handoff clears", async () => {
+  it("keeps a TUI draft local until the user submits it", () => {
+    const steer = vi.fn();
     renderComposerWithAuxiliaryBar(
-      contractWithSteer(vi.fn(), { auxiliaryBar: true }),
+      contractWithSteer(steer, { auxiliaryBar: true }),
     );
 
     fireEvent(
@@ -1183,10 +1157,8 @@ describe("ComposerInput steer fork (core generic, Earl 2026-07-11)", () => {
     expect(
       screen.queryByRole("group", { name: "Staged message delivery" }),
     ).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Send" }));
-    expect(
-      screen.getByRole("group", { name: "Staged message delivery" }),
-    ).toBeTruthy();
+    expect(steer).not.toHaveBeenCalled();
+    expect(mockSendMessage).not.toHaveBeenCalled();
 
     fireEvent(
       window,
@@ -1194,62 +1166,7 @@ describe("ComposerInput steer fork (core generic, Earl 2026-07-11)", () => {
         detail: { text: "" },
       }),
     );
-    await waitFor(() =>
-      expect(
-        screen.queryByRole("group", { name: "Staged message delivery" }),
-      ).toBeNull(),
-    );
-  });
-
-  it("uses Ctrl/Cmd+Shift+Enter for an explicit queue action", () => {
-    const steer = vi.fn();
-    renderComposerWithContract(contractWithSteer(steer));
-    const textbox = screen.getByRole("textbox");
-
-    fireEvent.change(textbox, { target: { value: "redirect now" } });
-    fireEvent.keyDown(textbox, {
-      key: "Enter",
-      ctrlKey: true,
-      shiftKey: true,
-    });
-
-    expect(mockSendMessage).toHaveBeenCalledWith({ text: "redirect now" });
-    expect(steer).not.toHaveBeenCalled();
-  });
-
-  it("discards a staged delivery choice when the chat identity changes", async () => {
-    const steer = vi.fn();
-    const first = withChatId(
-      contractWithSteer(steer, { auxiliaryBar: true }),
-      "chat-one",
-    );
-    const view = renderComposerWithAuxiliaryBar(first);
-
-    fireEvent.change(screen.getByRole("textbox"), {
-      target: { value: "keep this draft across lanes" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "Send" }));
-    expect(
-      screen.getByRole("group", { name: "Staged message delivery" }),
-    ).toBeTruthy();
-
-    const second = withChatId(
-      contractWithSteer(steer, { auxiliaryBar: true }),
-      "chat-two",
-    );
-    view.rerender(
-      <ChatContractProvider contract={second}>
-        <AuxiliaryChatBar>
-          <ComposerInput />
-        </AuxiliaryChatBar>
-      </ChatContractProvider>,
-    );
-
-    await waitFor(() => {
-      expect(
-        screen.queryByRole("group", { name: "Staged message delivery" }),
-      ).toBeNull();
-    });
+    expect(screen.getByRole("textbox")).toHaveProperty("value", "");
     expect(steer).not.toHaveBeenCalled();
     expect(mockSendMessage).not.toHaveBeenCalled();
   });
@@ -1267,10 +1184,7 @@ describe("ComposerInput steer fork (core generic, Earl 2026-07-11)", () => {
     );
     const textbox = screen.getByRole("textbox") as HTMLTextAreaElement;
     fireEvent.change(textbox, { target: { value: "redirect now" } });
-    fireEvent.click(screen.getByRole("button", { name: "Send" }));
-    fireEvent.click(
-      screen.getByRole("button", { name: "Steer staged message" }),
-    );
+    fireEvent.click(screen.getByRole("button", { name: "Steer message" }));
 
     expect(steer).toHaveBeenCalledTimes(1);
     expect(textbox.value).toBe("");
@@ -1306,13 +1220,11 @@ describe("ComposerInput steer fork (core generic, Earl 2026-07-11)", () => {
     expect(
       screen.queryByRole("group", { name: "Staged message delivery" }),
     ).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Send" }));
-    expect(
-      await screen.findByRole("button", { name: "Interrupt & send staged message" }),
-    ).toBeTruthy();
-    expect(
-      screen.getByText(/Queue after turn · interrupt and send/),
-    ).toBeTruthy();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Interrupt & send message" }),
+    );
+    expect(steer).toHaveBeenCalledWith({ text: "send this after interruption" });
+    expect(mockSendMessage).not.toHaveBeenCalled();
   });
 
   it("renders and controls a daemon-owned queue without opening the native session queue", async () => {

@@ -98,4 +98,76 @@ describe("ComposerInput submit boundary", () => {
     expect(queue).not.toHaveBeenCalled();
     expect(steer).not.toHaveBeenCalled();
   });
+
+  it("keeps active-turn typing local, then steers the complete draft once on Enter", async () => {
+    const transport = vi.fn(async (_input: { text: string }) => undefined);
+    const submit = vi.fn(async () => undefined);
+    const steer = vi.fn(async (input: { text: string }) => transport(input));
+    const queue = vi.fn(async () => undefined);
+    const unavailable = createUnavailableChatAddOns("submit boundary test");
+    const contract = buildChatContract({
+      core: {
+        identity: { chatId: "active-submit-boundary", scope: "primary" },
+        transcript: {
+          hydrationStatus: "idle",
+          projectionMode: "activity_surface",
+          viewport: null,
+          messages: [],
+          rows: [],
+          toolCalls: [],
+          snapshot: null,
+        },
+        composer: {
+          mode: "stream",
+          readonly: false,
+          submit,
+          steer,
+          redirectMode: "native_steer",
+        },
+        lifecycle: {
+          status: "ready",
+          ready: true,
+          inFlight: true,
+          bootError: null,
+          activeSessionMeta: null,
+        },
+      },
+      addOns: {
+        ...unavailable,
+        queue: {
+          available: true,
+          authority: "runtime",
+          pendingMessages: [],
+          sendQueuedMessages: queue,
+        },
+      },
+    });
+
+    render(
+      <ChatContractProvider contract={contract}>
+        <ComposerInput />
+      </ChatContractProvider>,
+    );
+
+    const textbox = screen.getByRole("textbox") as HTMLTextAreaElement;
+    const completeDraft = "steer with this complete payload";
+    for (let index = 1; index <= completeDraft.length; index += 1) {
+      fireEvent.change(textbox, {
+        target: { value: completeDraft.slice(0, index) },
+      });
+      expect(submit).not.toHaveBeenCalled();
+      expect(queue).not.toHaveBeenCalled();
+      expect(steer).not.toHaveBeenCalled();
+      expect(transport).not.toHaveBeenCalled();
+    }
+
+    fireEvent.keyDown(textbox, { key: "Enter", code: "Enter" });
+
+    await waitFor(() => expect(transport).toHaveBeenCalledTimes(1));
+    expect(steer).toHaveBeenCalledTimes(1);
+    expect(steer).toHaveBeenCalledWith({ text: completeDraft });
+    expect(transport).toHaveBeenCalledWith({ text: completeDraft });
+    expect(submit).not.toHaveBeenCalled();
+    expect(queue).not.toHaveBeenCalled();
+  });
 });

@@ -10,13 +10,15 @@ queue authority; React state is an optimistic, rebuildable projection.
 ## Canonical state machine
 
 ```text
-Draft → submit → staged
-                  ├─ Redirect now → sending → redirected / started / failed
-                  └─ Queue → saving → queued → claimed → started → completed
-                                              ├─ cancel
-                                              ├─ edit
-                                              ├─ reorder
-                                              └─ redirect_now
+Draft (local) → Enter → WebSocket runtime-state gate
+                            ├─ idle → prompt → started / failed
+                            ├─ active + redirect → steer → redirected / failed
+                            └─ active + no redirect, or explicit Queue
+                                  → saving → queued → claimed → started → completed
+                                                       ├─ cancel
+                                                       ├─ edit
+                                                       ├─ reorder
+                                                       └─ redirect_now
 ```
 
 Terminal queue states are `completed`, `failed`, and `cancelled`. `saving` and
@@ -38,10 +40,10 @@ fact keyed by stable identity.
   resumes after that sequence.
 - **I4 — Subscribe on mount.** A lane subscribes and hydrates when it mounts.
   Posting is never what starts observation.
-- **I5 — Optimistic reconciliation.** Draft submission renders immediately in
-  the durable queue projection, then reconciles by `clientMessageId` to the
-  durable `commandId` receipt and subsequent transition facts. A rejection
-  remains visible and editable.
+- **I5 — Optimistic reconciliation.** An explicit Queue submission renders
+  immediately in the durable queue projection, then reconciles by
+  `clientMessageId` to the durable `commandId` receipt and subsequent
+  transition facts. A rejection remains visible and editable.
 - **I6 — Atomic redirect.** `redirect_now` is one server operation. It removes
   a still-queued command and redirects the active lane atomically, or does
   neither. Lens must never compose cancel + steer/interrupt client-side.
@@ -54,13 +56,13 @@ fact keyed by stable identity.
   steer when its live transport supports it. OpenCode and other non-steer
   transports may use the daemon's atomic interrupt-and-send adapter. Claude
   advertises only a mode proven safe by its active transport.
-- **I9 — Active-turn delivery choice.** Typing stays a local draft and exposes
-  no delivery affordance. Submitting during an active redirect-capable turn
-  stages that message locally, then exposes the immediate action and **Queue**
-  as explicit choices. Lens labels the immediate action **Steer** for
-  `native_steer` and **Interrupt & send** for `interrupt_and_send`; it never
-  presents the latter as native steering. Without a redirect capability, Queue
-  is the only action.
+- **I9 — WebSocket-gated automatic delivery.** Typing stays a local draft.
+  The lane subscribes before composition, and its pushed runtime state selects
+  one complete operation on Enter: idle sends `harness.prompt`; active sends
+  `harness.steer` through the advertised `native_steer` or
+  `interrupt_and_send` adapter. A tool loop remains active and steerable.
+  Without a redirect capability, an active lane uses the durable queue. Lens
+  does not poll on submit and does not render a pre-send Queue/Steer chooser.
 - **I10 — Presence is orthogonal.** `busy` is live, not offline. Busy lanes keep
   their queue, stream, and status subscriptions.
 - **I11 — Ownership.** Every operation carries the runtime `sessionId` that owns
@@ -75,11 +77,11 @@ fact keyed by stable identity.
   becomes read-only; a later stale-revision rejection cannot replace that
   success with a false failure.
 - **I14 — Submit-shaped composer.** A busy lane shows Stop until draft or
-  attachment intent exists, but typing alone never reveals Queue/Steer.
-  Submission creates one local, non-executable staged message and only then
-  reveals the delivery choice. Choosing Queue or redirect clears the accepted
-  draft immediately, permits only one in-flight submit, and restores the text
-  on rejection without overwriting a newer draft.
+  attachment intent exists. Enter submits exactly once through the latest
+  pushed runtime-state gate, clears an accepted draft immediately, permits only
+  one in-flight submit, and restores the text on rejection without overwriting
+  a newer draft. `ACTIVE_TURN_REQUIRED` refreshes runtime state and retains the
+  draft; it never silently converts a stale steer into a new prompt.
 - **I15 — Queue is not transcript.** `saving`, `queued`, and `claimed` commands
   render only in the queue projection. Queue state never synthesizes a chat
   row, including historical `started`/`completed` ledger entries. Human
@@ -110,15 +112,17 @@ exposes no further mutation controls.
   transaction.
 - Every harness passes the same queue contract suite; steer-specific cases are
   capability-gated.
+- WebSocket `turn_active` selects prompt versus steer without a submit-time
+  `observe_tail` poll; tool-loop activity follows the active route.
 - A busy lane remains subscribed and renders `busy` while queue transitions
   continue.
 - Unmount/remount rehydrates server queue state with no client residue.
 - Double-clicking one row action emits one mutation. Its successful receipt is
   visible before controls re-enable, and a stale retry cannot surface a false
   error.
-- Empty busy composer shows Stop only. Drafting reveals no delivery choice;
-  submitting stages once and reveals Queue/redirect. The chosen accepted action
-  clears immediately and a rejected action restores the draft.
+- Empty busy composer shows Stop only. Drafting reveals no delivery chooser;
+  Enter automatically prompts or steers from pushed runtime state. An accepted
+  action clears immediately and a rejected action restores the draft.
 - A queued/claimed command is visible in the durable queue and absent from the
   transcript; `started` alone does not fabricate a bubble, a canonical
   WebStream/PACT row appears exactly once once started, and terminal queue

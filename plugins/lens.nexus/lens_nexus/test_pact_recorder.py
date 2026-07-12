@@ -711,90 +711,54 @@ def test_completed_turn_appends_after_recorder_restart(tmp_path: Path) -> None:
         second.stop()
 
 
-def test_experimental_pact_is_archived_before_cursor_replay(tmp_path: Path) -> None:
+def test_recorder_startup_never_renames_engine_owned_pact_bytes(tmp_path: Path) -> None:
     session_dir = tmp_path / "s_a"
     pact_path = session_dir / "pact" / "session.pact"
     pact_path.parent.mkdir(parents=True)
-    experimental_bytes = (
-        pact_recorder_module._UNSUPPORTED_PACT_MAGIC + b"archival-evidence"
-    )
-    pact_path.write_bytes(experimental_bytes)
+    pactbin2_bytes = b"PACTBIN2engine-owned-evidence"
+    pact_path.write_bytes(pactbin2_bytes)
     sidecar = session_dir / "nexus_recorder.json"
     sidecar.write_text(json.dumps({"cursor": "legacy-99", "seen": ["old"]}))
 
     rec = PactRecorder(sessions_root=tmp_path)
     try:
-        pact_archive = session_dir / "pact" / "session.experimental-v01.pact"
-        sidecar_archive = session_dir / "nexus_recorder.experimental-v01.json"
-        assert pact_archive.read_bytes() == experimental_bytes
-        assert json.loads(sidecar_archive.read_text())["cursor"] == "legacy-99"
-        assert not pact_path.exists()
-        assert not sidecar.exists()
-        assert rec.cursor("s_a") is None
-
-        rec.record(
-            "s_a",
-            _text_row("fresh-1", "rebuilt from retained stream"),
-            cursor="current-1",
-        )
-        rec.flush()
-
-        assert pact_path.read_bytes()[:8] == pact_recorder_module._CURRENT_PACT_MAGIC
-        assert rec.cursor("s_a") == "current-1"
-        assert "rebuilt from retained stream" in str(_projection(tmp_path, "s_a"))
-        assert pact_archive.read_bytes() == experimental_bytes
+        assert pact_path.read_bytes() == pactbin2_bytes
+        assert json.loads(sidecar.read_text())["cursor"] == "legacy-99"
+        assert rec.cursor("s_a") == "legacy-99"
     finally:
         rec.stop()
 
 
-def test_experimental_rollover_retries_after_writer_takeover(tmp_path: Path) -> None:
+def test_writer_takeover_preserves_pact_and_cursor_pair(tmp_path: Path) -> None:
     session_dir = tmp_path / "s_a"
     pact_path = session_dir / "pact" / "session.pact"
     pact_path.parent.mkdir(parents=True)
-    pact_path.write_bytes(pact_recorder_module._UNSUPPORTED_PACT_MAGIC + b"locked")
-    (session_dir / "nexus_recorder.json").write_text(
+    pactbin2_bytes = b"PACTBIN2locked"
+    pact_path.write_bytes(pactbin2_bytes)
+    sidecar = session_dir / "nexus_recorder.json"
+    sidecar.write_text(
         json.dumps({"cursor": "legacy-4", "seen": ["old"]})
     )
     lock_handle = open(session_dir / ".writer.lock", "a+")
     fcntl.flock(lock_handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
-    rec = PactRecorder(sessions_root=tmp_path)
+    state = pact_recorder_module._SessionState(session_dir)
     try:
-        rec.record(
-            "s_a", _text_row("fresh-2", "durable after takeover"), cursor="current-2"
-        )
-        rec.flush()
-        assert (
-            pact_path.read_bytes()[:8]
-            == pact_recorder_module._UNSUPPORTED_PACT_MAGIC
-        )
+        assert state.writer is False
+        assert pact_path.read_bytes() == pactbin2_bytes
 
         fcntl.flock(lock_handle, fcntl.LOCK_UN)
         lock_handle.close()
         lock_handle = None
 
-        deadline = time.monotonic() + 5.0
-        while time.monotonic() < deadline:
-            try:
-                if (
-                    pact_path.read_bytes()[:8]
-                    == pact_recorder_module._CURRENT_PACT_MAGIC
-                    and rec.cursor("s_a") == "current-2"
-                ):
-                    break
-            except OSError:
-                pass
-            time.sleep(0.05)
-
-        assert pact_path.read_bytes()[:8] == pact_recorder_module._CURRENT_PACT_MAGIC
-        assert rec.cursor("s_a") == "current-2"
-        assert "durable after takeover" in str(_projection(tmp_path, "s_a"))
-        assert (session_dir / "pact" / "session.experimental-v01.pact").is_file()
+        assert state.try_acquire_writer() is True
+        assert pact_path.read_bytes() == pactbin2_bytes
+        assert json.loads(sidecar.read_text())["cursor"] == "legacy-4"
     finally:
         if lock_handle is not None:
             fcntl.flock(lock_handle, fcntl.LOCK_UN)
             lock_handle.close()
-        rec.stop()
+        state.close()
 
 
 def test_tree_open_failure_is_attempted_once_and_fails_closed(tmp_path: Path) -> None:

@@ -115,7 +115,7 @@ def _read_artifacts_worker(
     try:
         import pactree
 
-        from lens_nexus.pact_stream_projection import session_artifact_groups_paged
+        from lens_nexus.pact_projection import session_artifact_groups_paged
 
         result = session_artifact_groups_paged(
             pactree,
@@ -146,7 +146,7 @@ def _read_transcript_worker(
     try:
         import pactree
 
-        from lens_nexus.pact_stream_projection import session_transcript_page
+        from lens_nexus.pact_projection import session_transcript_page
 
         result = session_transcript_page(
             pactree,

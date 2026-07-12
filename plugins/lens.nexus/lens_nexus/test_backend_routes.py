@@ -1276,7 +1276,7 @@ def test_session_artifact_reader_reaps_its_heavy_process_after_each_read(tmp_pat
     assert first["groups"][0]["artifacts"][0]["path"] == "/work/proof.md"
 
 
-def test_session_artifact_reader_excludes_experimental_pact_and_recovers(tmp_path):
+def test_session_artifact_reader_fails_loud_without_mutating_unreadable_pact(tmp_path):
     from lens_nexus.artifact_reader import (
         session_artifact_groups_isolated_with_pid,
     )
@@ -1286,39 +1286,6 @@ def test_session_artifact_reader_excludes_experimental_pact_and_recovers(tmp_pat
     pact.parent.mkdir(parents=True)
     pact.write_bytes(b"PACTBIN2unsupported")
 
-    _pid, excluded = _run(
-        session_artifact_groups_isolated_with_pid(space, "cody")
-    )
-    assert excluded == {"session_id": "cody", "total": 0, "groups": []}
-
-    # Recorder startup preserves the experimental bytes under an archival
-    # name and rebuilds a canonical v1 current ledger.
-    from lens_nexus.pact_recorder import PactRecorder
-
-    recorder = PactRecorder(sessions_root=space)
-    try:
-        recorder.record(
-            "cody",
-            {
-                "id": "tool:recovered",
-                "role": "tool",
-                "when": 1_700_000_222_000,
-                "text": "",
-                "tool": {
-                    "id": "recovered",
-                    "name": "write",
-                    "status": "done",
-                    "args": '{"filePath": "/work/recovered.md"}',
-                    "result": "ok",
-                },
-            },
-            cursor="10",
-        )
-        recorder.flush()
-    finally:
-        recorder.stop()
-
-    _pid, recovered = _run(
-        session_artifact_groups_isolated_with_pid(space, "cody")
-    )
-    assert recovered["groups"][0]["artifacts"][0]["path"] == "/work/recovered.md"
+    with pytest.raises(RuntimeError, match="artifact projection failed"):
+        _run(session_artifact_groups_isolated_with_pid(space, "cody"))
+    assert pact.read_bytes() == b"PACTBIN2unsupported"

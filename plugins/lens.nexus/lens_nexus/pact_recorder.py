@@ -18,11 +18,11 @@ first recorder wins; losers buffer finalized rows while observing and retry
 ownership on later rows, flushes, and one-second idle ticks (C24 L-A
 discipline).
 
-The production Pact v1 substrate is `PACTBIN1`. The experimental one-spine
-`PACTBIN2` format is deliberately rejected rather than treated as production
-truth. On recorder startup, experimental bytes and their cursor sidecar are
-retired under the session writer lock. The originals remain archival evidence;
-ObserveReader then replays retained Nexus rows into a fresh v1 ledger.
+PACT storage bytes are engine-owned runtime truth. Lens recognizes both the
+pre-v0.1 `PACTBIN1` ledger and the v0.1 `PACTBIN2` ledger, but never renames or
+replays either based only on its magic. The installed Pactree engine opens the
+file or the recorder fails closed without advancing the durable cursor. Legacy
+conversion is an explicit, offline, atomically verified operation.
 
 PROCESS ISOLATION (2026-07-10, non-negotiable): all commit work runs in a
 CHILD PROCESS. pactree's `seal_staged` is O(tree) per commit and holds the
@@ -62,9 +62,6 @@ _PARENT_QUEUE_MAX = 32
 _CHILD_DRAIN_MAX = 8
 _SIDECAR_NAME = "nexus_recorder.json"
 _BATCH_ROWS_KEY = "__nexus_batch_rows__"
-_UNSUPPORTED_PACT_MAGIC = b"PACTBIN2"
-_CURRENT_PACT_MAGIC = b"PACTBIN1"
-_UNSUPPORTED_ARCHIVE_MARKER = "experimental-v01"
 
 _ARTIFACT_ACTION_BY_TOOL = {
     "read": "read",
@@ -154,108 +151,6 @@ def _artifact_external_refs(
     return action, refs
 
 
-def _next_archive_path(source: Path) -> Path:
-    """Return a non-destructive archival name beside ``source``."""
-    candidate = source.with_name(
-        f"{source.stem}.{_UNSUPPORTED_ARCHIVE_MARKER}{source.suffix}"
-    )
-    serial = 1
-    while candidate.exists():
-        candidate = source.with_name(
-            f"{source.stem}.{_UNSUPPORTED_ARCHIVE_MARKER}.{serial}{source.suffix}"
-        )
-        serial += 1
-    return candidate
-
-
-def _rollover_unsupported_pact_locked(session_dir: Path) -> Path | None:
-    """Retire one experimental PACT while the caller owns ``.writer.lock``."""
-    pact_path = session_dir / "pact" / "session.pact"
-    if not pact_path.is_file():
-        return None
-    with pact_path.open("rb") as handle:
-        magic = handle.read(len(_UNSUPPORTED_PACT_MAGIC))
-    if magic != _UNSUPPORTED_PACT_MAGIC:
-        return None
-
-    sidecar_path = session_dir / _SIDECAR_NAME
-    pact_archive = _next_archive_path(pact_path)
-    sidecar_archive = (
-        _next_archive_path(sidecar_path) if sidecar_path.is_file() else None
-    )
-
-    pact_path.replace(pact_archive)
-    try:
-        if sidecar_archive is not None:
-            sidecar_path.replace(sidecar_archive)
-    except OSError:
-        # The PACT/cursor pair is one replay boundary. If the second rename
-        # fails, restore the first so startup cannot combine a fresh ledger
-        # with a stale settled cursor.
-        pact_archive.replace(pact_path)
-        raise
-
-    logger.warning(
-        "retired unsupported experimental PACT for %s to %s; "
-        "retained Nexus rows will rebuild %s",
-        session_dir.name,
-        pact_archive,
-        pact_path,
-    )
-    return pact_archive
-
-
-def _rollover_unsupported_pacts(sessions_root: Path) -> list[str]:
-    """Retire known experimental PACT files before replay cursors are read.
-
-    Pact v1's production contract is ``PACTBIN1``. Preserve incompatible
-    experimental bytes and their sidecar under archival names, then let normal
-    stream replay recreate production durable truth.
-
-    The same advisory lock used by the worker makes rollover single-owner. If
-    another Lens instance owns a session, that instance remains authoritative
-    and this startup leaves its files untouched.
-    """
-    root = Path(sessions_root)
-    if not root.is_dir():
-        return []
-
-    retired: list[str] = []
-    for session_dir in sorted(root.iterdir(), key=lambda item: item.name):
-        if not session_dir.is_dir():
-            continue
-        if not (session_dir / "pact" / "session.pact").is_file():
-            continue
-
-        lock_handle = None
-        try:
-            lock_handle = open(session_dir / ".writer.lock", "a+")
-            fcntl.flock(lock_handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
-            if lock_handle is not None:
-                lock_handle.close()
-            logger.info(
-                "pact format rollover skipped; writer lock held for %s",
-                session_dir,
-            )
-            continue
-
-        try:
-            if _rollover_unsupported_pact_locked(session_dir) is not None:
-                retired.append(session_dir.name)
-        except OSError:
-            logger.exception(
-                "could not retire unsupported PACT for %s", session_dir
-            )
-        finally:
-            try:
-                fcntl.flock(lock_handle, fcntl.LOCK_UN)
-            except OSError:
-                pass
-            lock_handle.close()
-    return retired
-
-
 def _row_count(row: dict[str, Any]) -> int:
     batch = row.get(_BATCH_ROWS_KEY)
     if isinstance(batch, list):
@@ -323,20 +218,7 @@ class _SessionState:
             fcntl.flock(self._lock_handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
             return False
-        try:
-            retired = _rollover_unsupported_pact_locked(self.session_dir)
-        except OSError:
-            logger.exception(
-                "pact recorder cannot safely take over %s", self.session_dir
-            )
-            try:
-                fcntl.flock(self._lock_handle, fcntl.LOCK_UN)
-            except OSError:
-                pass
-            return False
         self.writer = True
-        if retired is not None:
-            self.tree = None
         if not initial:
             self.tree = None
             self._reload_sidecar()
@@ -833,10 +715,6 @@ class PactRecorder:
 
     def __init__(self, sessions_root: Path, engine: Any | None = None) -> None:
         self._sessions_root = Path(sessions_root)
-        # This must precede cursor() and worker startup: retiring the matching
-        # sidecar forces ObserveReader to replay retained stream truth into the
-        # fresh current-format ledger instead of skipping already-seen rows.
-        _rollover_unsupported_pacts(self._sessions_root)
         if engine is not None:
             # host.pact cannot cross the process boundary; the child imports
             # pactree itself (same package in this venv — no version drift).

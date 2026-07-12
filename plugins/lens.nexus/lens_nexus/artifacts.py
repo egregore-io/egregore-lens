@@ -17,10 +17,11 @@ from typing import Any
 
 from lens_nexus.pact_recorder import (
     _ARTIFACT_ACTION_BY_TOOL,
-    _CURRENT_PACT_MAGIC,
     _explicit_file_paths,
     _normalized_tool_name,
 )
+
+_PACTBIN1_MAGIC = b"PACTBIN1"
 
 _KNOWN_KINDS = {
     "png", "jpg", "jpeg", "gif", "webp", "svg",
@@ -185,10 +186,10 @@ def _v1_pact_paths(session_dir: Path) -> list[tuple[Path, bool]]:
     for path in candidates:
         try:
             with path.open("rb") as handle:
-                magic = handle.read(len(_CURRENT_PACT_MAGIC))
+                magic = handle.read(len(_PACTBIN1_MAGIC))
         except OSError:
             continue
-        if magic == _CURRENT_PACT_MAGIC:
+        if magic == _PACTBIN1_MAGIC:
             readable.append((path, path != current))
     return readable
 

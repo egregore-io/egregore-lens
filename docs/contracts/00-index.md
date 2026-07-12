@@ -127,6 +127,7 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 ## Update log
 
+- 2026-07-12 — Nexus PACT projection now selects isolated PACTBIN1/PACTBIN2 adapters by file magic, with exact 940-row semantic parity on the converted Lenskeeper ledger. Recorder startup preserves engine-owned bytes and fails closed instead of renaming an unknown ledger. Full plugin gates and a locked real-Electron PACTBIN2 transcript/artifact ocular passed.
 - 2026-07-12 — Projects now exposes the official versioned project-integration plane for Action Board and Nexus, a Concept B command center with reduced dependency states, scoped core sessions, truthful Metrics, and the coordinated Wiki. Focused frontend/plugin gates, production build, responsive regression gate, and a real Electron ocular passed.
 - 2026-07-12 — Files adds an explicit new-tab affordance beside its real open-file tabs. It starts a focused blank path draft without discarding or fabricating tabs, then materializes exactly one selected tab when the path opens. Store/component/wiring gates, production build, and a real Electron ocular passed.
 - 2026-07-12 — C26 now enforces the queue/transcript boundary: saving, queued, and claimed commands remain queue-only; started/completed commands reconcile by stable client identity; failed/cancelled commands never render as sent. Focused gates and a no-model real Electron enqueue/cancel ocular passed.

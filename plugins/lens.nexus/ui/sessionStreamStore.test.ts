@@ -267,6 +267,65 @@ describe("NexusSessionStreamStore", () => {
     expect(store.getSnapshot("otto").pactRootId).toBe("root-new");
   });
 
+  it("appends only new PACT rows without rewinding older-page progress", () => {
+    const store = new NexusSessionStreamStore();
+    store.seed(
+      "otto",
+      [
+        { ...partialRow, id: "m2", messageId: "m2", when: 2, text: "two" },
+        { ...partialRow, id: "m3", messageId: "m3", when: 3, text: "three" },
+      ],
+      false,
+      0,
+      {
+        hasBefore: true,
+        hasAfter: false,
+        beforeCursor: { rowId: "turn-2", seq: 2 },
+        afterCursor: { rowId: "turn-3", seq: 3 },
+        headRootId: "root-1",
+        headRevision: 3,
+      },
+    );
+    store.prependPage(
+      "otto",
+      [{ ...partialRow, id: "m1", messageId: "m1", when: 1, text: "one" }],
+      {
+        hasBefore: false,
+        hasAfter: true,
+        beforeCursor: { rowId: "turn-1", seq: 1 },
+        afterCursor: { rowId: "turn-1", seq: 1 },
+        headRootId: "root-1",
+        headRevision: 3,
+      },
+    );
+
+    expect(
+      store.appendPage(
+        "otto",
+        [{ ...partialRow, id: "m4", messageId: "m4", when: 4, text: "four" }],
+        {
+          hasBefore: true,
+          hasAfter: false,
+          beforeCursor: { rowId: "turn-4", seq: 4 },
+          afterCursor: { rowId: "turn-4", seq: 4 },
+          headRootId: "root-1",
+          headRevision: 4,
+        },
+      ),
+    ).toBe(true);
+
+    const snapshot = store.getSnapshot("otto");
+    expect([...snapshot.rows.values()].map((row) => row.text)).toEqual([
+      "one",
+      "two",
+      "three",
+      "four",
+    ]);
+    expect(snapshot.hasBefore).toBe(false);
+    expect(snapshot.beforeCursor).toEqual({ rowId: "turn-1", seq: 1 });
+    expect(snapshot.afterCursor).toEqual({ rowId: "turn-4", seq: 4 });
+  });
+
   it("bounds correlated input results for long-lived sessions", () => {
     const store = new NexusSessionStreamStore();
     for (let index = 0; index < 140; index += 1) {

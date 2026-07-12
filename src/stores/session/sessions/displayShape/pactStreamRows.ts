@@ -53,6 +53,12 @@ export async function loadPactStreamChatRows(
   runtime: LensRuntimeContract,
   mode: "activity_surface" | "live_surface" | "current_surface",
   agentId: string | null = null,
+  options: {
+    anchorRowId?: string | null;
+    anchorSeq?: number | null;
+    direction?: "before" | "after" | "around";
+    limit?: number;
+  } = {},
 ): Promise<{
   rows: ChatUiRow[];
   streamWindow: LensProjectionWindow;
@@ -60,8 +66,10 @@ export async function loadPactStreamChatRows(
   const streamWindow = await runtime.sessions.getPactStream(sessionId, {
     mode,
     agent_id: agentId,
-    direction: "before",
-    limit: 500,
+    anchor_row_id: options.anchorRowId ?? null,
+    anchor_seq: options.anchorSeq ?? null,
+    direction: options.direction ?? "before",
+    limit: options.limit ?? 80,
   });
   return {
     rows: chatRowsFromPactStream(sessionId, streamWindow),

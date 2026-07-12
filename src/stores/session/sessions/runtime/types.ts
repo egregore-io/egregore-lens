@@ -63,6 +63,10 @@ export interface WorkspaceState {
   chatHydrationStatus: ChatHydrationStatus;
   chatProjectionMode: ChatProjectionMode;
   chatViewport: Record<string, unknown> | null;
+  chatPagination: {
+    hasBefore: boolean;
+    loadingBefore: boolean;
+  } | null;
   sessionUiState: SessionUiState | null;
   overseerStatus: OverseerRuntimeStatus | null;
   inFlight: boolean;
@@ -149,6 +153,7 @@ export interface WorkspaceActions {
     viewport: Record<string, unknown>,
     state?: Record<string, unknown>,
   ) => void;
+  loadEarlierChat: () => Promise<void>;
 }
 
 export type WorkspaceContextValue = WorkspaceState & { actions: WorkspaceActions };

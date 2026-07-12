@@ -173,6 +173,11 @@ export type ChatPort = {
   readonly chatHydrationStatus: ChatHydrationStatus;
   readonly chatProjectionMode: ChatProjectionMode;
   readonly chatViewport: Record<string, unknown> | null;
+  readonly pagination: {
+    hasBefore: boolean;
+    loadingBefore: boolean;
+    loadBefore(): Promise<void> | void;
+  } | null;
   readonly inFlight: boolean;
   readonly messages: ChatMessage[];
   readonly overseerStatus: OverseerRuntimeStatus | null;

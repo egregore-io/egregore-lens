@@ -2,8 +2,8 @@
 
 This module is intentionally separate from ``pact_stream_projection``. The
 PACTBIN1 adapter keeps its hydrated ``stream_page`` contract; PACTBIN2 holds
-one snapshot handle per file, streams bounded shallow turn rows, and hydrates
-only the indexed children named by that window.
+one snapshot handle per file and consumes the engine's index-only bounded
+``message_surface`` turn subtrees.
 """
 
 from __future__ import annotations
@@ -106,7 +106,7 @@ def _stream_reader(
     try:
 
         def read(**kwargs: Any) -> dict[str, Any]:
-            page = _checked_page(stream(mode="current_surface", **kwargs))
+            page = _checked_page(stream(mode="message_surface", **kwargs))
             _hydrate_turn_children(handle, page)
             return page
 

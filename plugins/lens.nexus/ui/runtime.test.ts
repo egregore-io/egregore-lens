@@ -458,7 +458,7 @@ describe("NexusUi session runtime contract", () => {
     expect(ui.sessionStream.getSnapshot("hugo").turnActive).toBe(true);
   });
 
-  it("caches PACT hydration until the next canonical commit event", async () => {
+  it("reuses cached PACT rows and revalidates only after the tail cursor", async () => {
     const responses: Record<string, unknown> = {
       ...CONNECTED,
       session_transcript: {
@@ -466,6 +466,13 @@ describe("NexusUi session runtime contract", () => {
         events: [
           { id: "m1", messageId: "m1", role: "agent", when: 1, text: "one" },
         ],
+        has_before: false,
+        has_after: false,
+        cursors: {
+          before: { row_id: "turn-1", seq: 1 },
+          after: { row_id: "turn-1", seq: 1 },
+        },
+        head: { root_id: "root-1", revision: 1 },
       },
       observe_tail: { events: [], live: true },
     };
@@ -473,29 +480,68 @@ describe("NexusUi session runtime contract", () => {
     const ui = new NexusUi(ctx);
 
     await ui.bootstrapSession("hugo");
+    responses.session_transcript = {
+      total: 1,
+      events: [],
+      has_before: false,
+      has_after: false,
+      cursors: {},
+      head: { root_id: "root-1", revision: 1 },
+    };
     await ui.bootstrapSession("hugo");
     expect(
       invoke.mock.calls.filter(([verb]) => verb === "session_transcript"),
-    ).toHaveLength(1);
+    ).toHaveLength(2);
+    expect(
+      invoke.mock.calls.filter(([verb]) => verb === "session_transcript").at(-1),
+    ).toEqual([
+      "session_transcript",
+      {
+        name: "hugo",
+        anchorRowId: "turn-1",
+        anchorSeq: 1,
+        direction: "after",
+        limit: 80,
+      },
+    ]);
 
     responses.session_transcript = {
       total: 2,
       events: [
-        { id: "m1", messageId: "m1", role: "agent", when: 1, text: "one" },
         { id: "m2", messageId: "m2", role: "agent", when: 2, text: "two" },
       ],
+      has_before: true,
+      has_after: false,
+      cursors: {
+        before: { row_id: "turn-2", seq: 2 },
+        after: { row_id: "turn-2", seq: 2 },
+      },
+      head: { root_id: "root-1", revision: 2 },
     };
     emit("pact", { session: "hugo" });
     await vi.waitFor(() =>
       expect(
         invoke.mock.calls.filter(([verb]) => verb === "session_transcript"),
-      ).toHaveLength(2),
+      ).toHaveLength(3),
     );
+    responses.session_transcript = {
+      total: 2,
+      events: [],
+      has_before: true,
+      has_after: false,
+      cursors: {},
+      head: { root_id: "root-1", revision: 2 },
+    };
     await ui.bootstrapSession("hugo");
 
     expect(
       invoke.mock.calls.filter(([verb]) => verb === "session_transcript"),
-    ).toHaveLength(2);
+    ).toHaveLength(3);
+    expect(
+      invoke.mock.calls
+        .filter(([verb]) => verb === "session_transcript")
+        .map(([, args]) => (args as { direction?: string }).direction),
+    ).toEqual(["before", "after", "after"]);
     expect(ui.sessionConversationRows("hugo").map((row) => row.body)).toEqual([
       "one",
       "two",
@@ -565,6 +611,51 @@ describe("NexusUi session runtime contract", () => {
       "three",
     ]);
     expect(ui.sessionStream.getSnapshot("hugo").hasBefore).toBe(false);
+  });
+
+  it("blocks a legacy before page whose cursor does not advance", async () => {
+    const responses: Record<string, unknown> = {
+      ...CONNECTED,
+      session_transcript: {
+        total: 2,
+        events: [
+          { id: "m2", messageId: "m2", role: "agent", when: 2, text: "two" },
+        ],
+        has_before: true,
+        has_after: false,
+        cursors: {
+          before: { row_id: "turn-2", seq: 2 },
+          after: { row_id: "turn-2", seq: 2 },
+        },
+        head: { root_id: "root-1", revision: 2 },
+      },
+      observe_tail: { events: [], live: true },
+    };
+    const { ctx, invoke } = fakeCtx(responses);
+    const ui = new NexusUi(ctx);
+    await ui.bootstrapSession("hugo");
+    responses.session_transcript = {
+      total: 2,
+      events: [
+        { id: "m2", messageId: "m2", role: "agent", when: 2, text: "two" },
+      ],
+      has_before: true,
+      has_after: true,
+      cursors: {
+        before: { row_id: "turn-2", seq: 2 },
+        after: { row_id: "turn-2", seq: 2 },
+      },
+      head: { root_id: "root-1", revision: 2 },
+    };
+
+    await expect(ui.loadEarlierSessionPage("hugo")).rejects.toThrow(
+      /before cursor did not advance/,
+    );
+    await ui.loadEarlierSessionPage("hugo");
+
+    expect(
+      invoke.mock.calls.filter(([verb]) => verb === "session_transcript"),
+    ).toHaveLength(2);
   });
 
   it("sends session prompts with stable agent identity and client message id", async () => {

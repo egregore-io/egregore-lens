@@ -35,6 +35,7 @@ export function chatPortToContract(
         toolCalls: chat.toolCalls,
         snapshot: chat.snapshot,
         rememberViewport: chat.rememberViewport,
+        ...(chat.pagination ? { pagination: chat.pagination } : {}),
       },
       composer: {
         mode: chat.apiMode,

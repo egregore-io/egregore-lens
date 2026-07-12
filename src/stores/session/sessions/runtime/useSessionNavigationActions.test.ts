@@ -87,7 +87,7 @@ function makeDeps(overrides: Record<string, unknown> = {}) {
     draftProfileSyncRef: { current: null },
     hydrationPromiseRef: { current: null },
     inFlightRef: { current: false },
-    loadMountedSession: vi.fn(),
+    loadMountedSession: vi.fn(async () => ({})),
     messagesRef: { current: [] as unknown[] },
     mountedRef: { current: false },
     navigationClientIdRef: { current: "client-1" },
@@ -97,6 +97,12 @@ function makeDeps(overrides: Record<string, unknown> = {}) {
     pendingBranchesRef: { current: new Map<string, Promise<void>>() },
     refreshActiveProfile: vi.fn(),
     refreshChatFromPactStream: vi.fn(),
+    readCachedPactChatState: vi.fn(() => ({
+      messages: [],
+      toolCalls: [],
+      auxiliaryBubbles: [],
+      rowCount: 0,
+    })),
     setActiveProfile: vi.fn(),
     setActiveSessionMeta: vi.fn(),
     setApiMode: vi.fn(),
@@ -119,6 +125,58 @@ function makeDeps(overrides: Record<string, unknown> = {}) {
     ...overrides,
   };
 }
+
+describe("useSessionNavigationActions.loadSessionAction", () => {
+  it("paints a warm PACT viewport before requesting its after-cursor repair", async () => {
+    const cachedMessage = {
+      id: "cached-1",
+      role: "assistant",
+      content: "cached row",
+      timestamp: 1,
+    };
+    const refreshChatFromPactStream = vi.fn(async () => true);
+    const readCachedPactChatState = vi.fn(() => ({
+      messages: [cachedMessage],
+      toolCalls: [],
+      auxiliaryBubbles: [],
+      rowCount: 1,
+    }));
+    const deps = makeDeps({
+      runtime: {
+        sessions: {
+          list: vi.fn(async () => ({
+            sessions: [
+              {
+                id: "warm-session",
+                title: "Warm",
+                provider: "test",
+                scaffolds: [],
+                created_at: 1,
+                updated_at: 1,
+              },
+            ],
+          })),
+        },
+      },
+      readCachedPactChatState,
+      refreshChatFromPactStream,
+    });
+    const { result } = renderHook(() => useSessionNavigationActions(deps));
+
+    await act(async () => {
+      await result.current.loadSessionAction("warm-session");
+    });
+
+    expect(readCachedPactChatState).toHaveBeenCalledWith("warm-session");
+    expect(deps.setMessages).toHaveBeenCalledWith([cachedMessage]);
+    expect(deps.setMessages).not.toHaveBeenCalledWith([]);
+    expect(deps.setChatHydrationStatus).toHaveBeenCalledWith("idle");
+    expect(refreshChatFromPactStream).toHaveBeenCalledWith(
+      "warm-session",
+      "load-session",
+    );
+  });
+});
 
 describe("useSessionNavigationActions.newChat", () => {
   it("does NOT call runtime.sessions.create", () => {

@@ -90,8 +90,10 @@ export type NexusInputResult = { ok: boolean; error?: string };
 export type NexusSessionStreamState = {
   rows: ReadonlyMap<string, NexusStreamRow>;
   hasBefore: boolean;
+  hasAfter: boolean;
   loadingBefore: boolean;
   beforeCursor: NexusStreamCursor | null;
+  afterCursor: NexusStreamCursor | null;
   pactRootId: string | null;
   pactRevision: number | null;
   turnActive: boolean;
@@ -109,8 +111,10 @@ export type NexusSessionStreamState = {
 const EMPTY: NexusSessionStreamState = {
   rows: new Map(),
   hasBefore: false,
+  hasAfter: false,
   loadingBefore: false,
   beforeCursor: null,
+  afterCursor: null,
   pactRootId: null,
   pactRevision: null,
   turnActive: false,
@@ -216,8 +220,10 @@ export class NexusSessionStreamStore {
       rowRevisions,
       openRowIds,
       hasBefore: page ? page.hasBefore : current.hasBefore,
+      hasAfter: page ? Boolean(page.hasAfter) : current.hasAfter,
       loadingBefore: false,
       beforeCursor: page ? page.beforeCursor : current.beforeCursor,
+      afterCursor: page ? (page.afterCursor ?? null) : current.afterCursor,
       pactRootId: page ? (page.headRootId ?? null) : current.pactRootId,
       pactRevision: page ? (page.headRevision ?? null) : current.pactRevision,
       turnActive:
@@ -266,6 +272,54 @@ export class NexusSessionStreamStore {
       hasBefore: page.hasBefore,
       loadingBefore: false,
       beforeCursor: page.beforeCursor,
+      pactRootId: page.headRootId ?? current.pactRootId,
+      pactRevision: page.headRevision ?? current.pactRevision,
+    });
+    return true;
+  }
+
+  appendPage(
+    session: string,
+    rows: readonly NexusStreamRow[],
+    page: NexusTranscriptPageMeta,
+  ): boolean {
+    const current = this.getSnapshot(session);
+    if (
+      current.pactRootId &&
+      page.headRootId &&
+      current.pactRootId !== page.headRootId
+    ) {
+      return false;
+    }
+    const combined = new Map(current.rows);
+    const rowRevisions = new Map(current.rowRevisions);
+    const openRowIds = new Set(current.openRowIds);
+    let artifactsChanged = false;
+    for (const row of rows) {
+      const id = rowIdentity(row);
+      const existing = combined.get(id);
+      if (
+        !existing ||
+        !isSourceNewer(existing.sourceSeq, row.sourceSeq) ||
+        (!existing.text && Boolean(row.text))
+      ) {
+        combined.set(id, row);
+        rowRevisions.set(id, current.revision + 1);
+        if (row.tool?.status === "running") openRowIds.add(id);
+        else if (row.tool) openRowIds.delete(id);
+      }
+      artifactsChanged ||= Boolean(row.tool);
+    }
+    const orderedRows = sortRowsChronologically(combined);
+    trimRows(orderedRows, rowRevisions, openRowIds);
+    if (artifactsChanged) this.bumpArtifactRevision(session);
+    this.commit(session, {
+      ...current,
+      rows: orderedRows,
+      rowRevisions,
+      openRowIds,
+      hasAfter: Boolean(page.hasAfter),
+      afterCursor: page.afterCursor ?? current.afterCursor,
       pactRootId: page.headRootId ?? current.pactRootId,
       pactRevision: page.headRevision ?? current.pactRevision,
     });

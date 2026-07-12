@@ -15,6 +15,7 @@ function port(overrides: Partial<ChatPort> = {}): ChatPort {
     inFlight: false,
     messages: [],
     overseerStatus: null,
+    pagination: null,
     pendingMessages: [],
     ready: true,
     rows: [],
@@ -47,6 +48,26 @@ function port(overrides: Partial<ChatPort> = {}): ChatPort {
 }
 
 describe("chatPortToContract", () => {
+  it("forwards runtime-owned durable pagination", async () => {
+    let loads = 0;
+    const contract = chatPortToContract(
+      port({
+        pagination: {
+          hasBefore: true,
+          loadingBefore: false,
+          loadBefore: () => {
+            loads += 1;
+          },
+        },
+      }),
+      { chatId: "surface-1", scope: "primary" },
+    );
+
+    expect(contract.core.transcript.pagination?.hasBefore).toBe(true);
+    await contract.core.transcript.pagination?.loadBefore();
+    expect(loads).toBe(1);
+  });
+
   it("preserves explicit session, rows, tools, lifecycle, and submit", async () => {
     const sent: unknown[] = [];
     const contract = chatPortToContract(port({

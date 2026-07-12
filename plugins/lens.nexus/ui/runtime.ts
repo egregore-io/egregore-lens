@@ -17,6 +17,7 @@ import {
   type NexusQueueState,
   type NexusRedirectMode,
   type NexusSessionStreamMutation,
+  type NexusStreamCursor,
   type NexusStreamRow,
   type NexusTranscriptPageMeta,
 } from "./sessionStreamStore";
@@ -187,6 +188,11 @@ export class NexusUi {
     string,
     { generation: number; cursor: string; promise: Promise<void> }
   >();
+  private sessionDeltaLoads = new Map<
+    string,
+    { generation: number; cursor: string; promise: Promise<void> }
+  >();
+  private blockedSessionBeforeCursors = new Map<string, Set<string>>();
   private pendingSessionMutations: NexusSessionStreamMutation[] = [];
   private sessionMutationFlush: number | null = null;
 
@@ -235,9 +241,8 @@ export class NexusUi {
           session,
           (this.sessionPactGenerations.get(session) ?? 0) + 1,
         );
-        this.sessionBootstraps.delete(session);
         if (shouldRefresh) {
-          void this.bootstrapSession(session).catch((error) =>
+          void this.refreshSessionDelta(session).catch((error) =>
             this.ctx.fail(`nexus.session_transcript(${session})`, error),
           );
         }
@@ -258,7 +263,9 @@ export class NexusUi {
     this.sessionBootstraps.clear();
     this.sessionPactGenerations.clear();
     this.sessionPageLoads.clear();
-  }
+    this.sessionDeltaLoads.clear();
+    this.blockedSessionBeforeCursors.clear();
+}
 
   private flushSessionMutations(): void {
     this.sessionMutationFlush = null;
@@ -510,10 +517,18 @@ export class NexusUi {
     return this.sessionConversationRows(target, me);
   }
 
-  /** Hydrate canonical settled PACT history, then reconcile the already-live
-   * WebStream tail. The successful projection is cached until the recorder's
-   * next PACT commit invalidates this session generation. */
+  /** Paint the retained per-lane viewport immediately, then reconcile only
+   * rows after its settled PACT cursor. A cold/root-replaced lane performs one
+   * bounded latest-page read. */
   bootstrapSession(target: string): Promise<void> {
+    const state = this.sessionStream.getSnapshot(target);
+    if (state.pactRootId && state.afterCursor) {
+      return this.refreshSessionDelta(target);
+    }
+    return this.hydrateLatestSessionPage(target);
+  }
+
+  private hydrateLatestSessionPage(target: string): Promise<void> {
     const generation = this.sessionPactGenerations.get(target) ?? 0;
     const existing = this.sessionBootstraps.get(target);
     if (existing?.generation === generation) return existing.promise;
@@ -550,9 +565,12 @@ export class NexusUi {
             : false,
           startRevision,
           pactResult.status === "fulfilled"
-            ? transcriptPageMeta(pactResult.value)
-            : undefined,
+              ? transcriptPageMeta(pactResult.value)
+              : undefined,
         );
+        if (pactResult.status === "fulfilled") {
+          this.blockedSessionBeforeCursors.delete(target);
+        }
         const queue = normalizeQueueSnapshot(
           target,
           observeResult.status === "fulfilled"
@@ -562,12 +580,108 @@ export class NexusUi {
         if (queue) this.sessionStream.apply(queue);
       })
       .catch((error) => {
+        throw error;
+      })
+      .finally(() => {
         if (this.sessionBootstraps.get(target)?.promise === pending) {
           this.sessionBootstraps.delete(target);
         }
-        throw error;
       });
     this.sessionBootstraps.set(target, { generation, promise: pending });
+    return pending;
+  }
+
+  refreshSessionDelta(target: string): Promise<void> {
+    const state = this.sessionStream.getSnapshot(target);
+    const cursor = state.afterCursor;
+    if (!state.pactRootId || !cursor) {
+      return this.hydrateLatestSessionPage(target);
+    }
+    const generation = this.sessionPactGenerations.get(target) ?? 0;
+    const cursorKey = sessionCursorKey(cursor);
+    const existing = this.sessionDeltaLoads.get(target);
+    if (
+      existing?.generation === generation &&
+      existing.cursor === cursorKey
+    ) {
+      return existing.promise;
+    }
+    const pact = this.ctx.backend.invoke<NexusTranscriptPageWire>(
+      "session_transcript",
+      {
+        name: target,
+        anchorRowId: cursor.rowId,
+        ...(cursor.seq !== null && cursor.seq !== undefined
+          ? { anchorSeq: cursor.seq }
+          : {}),
+        direction: "after",
+        limit: 80,
+      },
+    );
+    const observe = this.ctx.backend.invoke<{
+      events: NexusStreamRow[];
+      turnActive?: boolean;
+      queue?: unknown;
+    }>("observe_tail", { name: target });
+    const pending = Promise.allSettled([pact, observe])
+      .then(async ([pactResult, observeResult]) => {
+        if ((this.sessionPactGenerations.get(target) ?? 0) !== generation) {
+          return;
+        }
+        if (pactResult.status === "rejected" && observeResult.status === "rejected") {
+          throw observeResult.reason ?? pactResult.reason;
+        }
+        if (pactResult.status === "rejected") throw pactResult.reason;
+        const page = transcriptPageMeta(pactResult.value);
+        if (!sessionPageAdvances(cursor, pactResult.value.events ?? [], page)) {
+          throw new Error(
+            `Nexus PACT after cursor did not advance for ${target}`,
+          );
+        }
+        const applied = this.sessionStream.appendPage(
+          target,
+          pactResult.value.events ?? [],
+          page,
+        );
+        if (!applied) {
+          await this.hydrateLatestSessionPage(target);
+          return;
+        }
+        if (observeResult.status === "fulfilled") {
+          this.sessionStream.applyBatch(
+            (observeResult.value.events ?? []).map((row) => ({
+              session: target,
+              op: "upsert" as const,
+              row,
+              sourceEventId:
+                row.streamEventId === null || row.streamEventId === undefined
+                  ? undefined
+                  : String(row.streamEventId),
+              sourceSeq: row.sourceSeq,
+            })),
+          );
+          this.sessionStream.apply({
+            session: target,
+            op: "turn_active",
+            turnActive: Boolean(observeResult.value.turnActive),
+          });
+          const queue = normalizeQueueSnapshot(target, observeResult.value.queue);
+          if (queue) this.sessionStream.apply(queue);
+        }
+        if (page.hasAfter) {
+          await this.refreshSessionDelta(target);
+        }
+      })
+      .finally(() => {
+        if (this.sessionDeltaLoads.get(target)?.promise === pending) {
+          this.sessionDeltaLoads.delete(target);
+        }
+      });
+    this.sessionDeltaLoads.set(target, {
+      generation,
+      cursor: cursorKey,
+      promise: pending,
+    });
     return pending;
   }
 
@@ -578,10 +692,14 @@ export class NexusUi {
       return Promise.resolve();
     }
     const generation = this.sessionPactGenerations.get(target) ?? 0;
+    const cursorKey = sessionCursorKey(cursor);
+    if (this.blockedSessionBeforeCursors.get(target)?.has(cursorKey)) {
+      return Promise.resolve();
+    }
     const existing = this.sessionPageLoads.get(target);
     if (
       existing?.generation === generation &&
-      existing.cursor === cursor.rowId
+      existing.cursor === cursorKey
     ) {
       return existing.promise;
     }
@@ -602,14 +720,23 @@ export class NexusUi {
           this.sessionStream.setHistoryLoading(target, false);
           return;
         }
+        const meta = transcriptPageMeta(page);
+        if (!sessionPageMovesBefore(cursor, page.events ?? [], meta)) {
+          const blocked = this.blockedSessionBeforeCursors.get(target) ?? new Set();
+          blocked.add(cursorKey);
+          this.blockedSessionBeforeCursors.set(target, blocked);
+          this.sessionStream.setHistoryLoading(target, false);
+          throw new Error(
+            `Nexus PACT before cursor did not advance for ${target}`,
+          );
+        }
         const applied = this.sessionStream.prependPage(
           target,
           page.events ?? [],
-          transcriptPageMeta(page),
+          meta,
         );
         if (!applied) {
-          this.sessionBootstraps.delete(target);
-          void this.bootstrapSession(target);
+          void this.hydrateLatestSessionPage(target);
         }
       })
       .catch((error) => {
@@ -623,7 +750,7 @@ export class NexusUi {
       });
     this.sessionPageLoads.set(target, {
       generation,
-      cursor: cursor.rowId,
+      cursor: cursorKey,
       promise: pending,
     });
     return pending;
@@ -1016,6 +1143,8 @@ export class NexusUi {
       this.sessionBootstraps.delete(name);
       this.sessionPactGenerations.delete(name);
       this.sessionPageLoads.delete(name);
+      this.sessionDeltaLoads.delete(name);
+      this.blockedSessionBeforeCursors.delete(name);
       this.sessionStream.discard(name);
       await this.refreshAgentUntil(stableSource, (member) => member == null);
       if (this.lane?.mode === "session" && this.lane.target === name) {
@@ -1400,6 +1529,50 @@ function transcriptPageMeta(
     headRootId: page.head?.root_id ?? null,
     headRevision: page.head?.revision ?? null,
   };
+}
+
+function sessionCursorKey(cursor: NexusStreamCursor): string {
+  return `${cursor.rowId}\u0000${cursor.seq ?? ""}`;
+}
+
+function sessionPageAdvances(
+  anchor: NexusStreamCursor,
+  rows: readonly NexusStreamRow[],
+  page: NexusTranscriptPageMeta,
+): boolean {
+  if (rows.length === 0) return !page.hasAfter;
+  const next = page.afterCursor;
+  if (!next || sessionCursorKey(next) === sessionCursorKey(anchor)) return false;
+  if (
+    anchor.seq !== null &&
+    anchor.seq !== undefined &&
+    next.seq !== null &&
+    next.seq !== undefined &&
+    next.seq <= anchor.seq
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function sessionPageMovesBefore(
+  anchor: NexusStreamCursor,
+  rows: readonly NexusStreamRow[],
+  page: NexusTranscriptPageMeta,
+): boolean {
+  if (rows.length === 0) return !page.hasBefore;
+  const next = page.beforeCursor;
+  if (!next || sessionCursorKey(next) === sessionCursorKey(anchor)) return false;
+  if (
+    anchor.seq !== null &&
+    anchor.seq !== undefined &&
+    next.seq !== null &&
+    next.seq !== undefined &&
+    next.seq >= anchor.seq
+  ) {
+    return false;
+  }
+  return true;
 }
 
 function reconcilePactAndLiveRows(

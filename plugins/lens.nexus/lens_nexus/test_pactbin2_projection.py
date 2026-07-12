@@ -65,6 +65,8 @@ class _ReadHandle:
 
     def stream(self, **kwargs):
         self.stream_calls.append(kwargs)
+        if self.engine.fail_stream:
+            raise RuntimeError("message stream failed")
         turns = self.engine.pages[self.path.name]
         anchor = kwargs.get("anchor_row_id")
         direction = kwargs.get("direction")
@@ -81,9 +83,7 @@ class _ReadHandle:
                 child_id = child["id"]
                 self.engine.components[child_id] = child
                 child_ids.append(child_id)
-            payload = {key: value for key, value in turn.items() if key != "children"}
-            if payload.get("id") != "active":
-                payload["child_ids"] = child_ids
+            payload = dict(turn)
             rows.append(
                 {
                     "row_id": f"row-{index}",
@@ -129,6 +129,7 @@ class _Engine:
         self.components: dict[str, dict] = {}
         self.component_calls: list[str] = []
         self.fail_components: set[str] = set()
+        self.fail_stream = False
         self.handles: list[_ReadHandle] = []
 
     def open_handle(self, path: Path):
@@ -164,9 +165,10 @@ def test_transcript_hydrates_only_the_bounded_window_and_closes_handle(
     assert result["events"][1]["tool"]["name"] == "Edit"
     assert result["source"] == "held_tree"
     assert result["fallback_used"] is False
-    assert len(engine.component_calls) == 3
+    assert len(engine.component_calls) == 0
     assert len(engine.handles) == 1
     assert engine.handles[0].closed is True
+    assert engine.handles[0].stream_calls[0]["mode"] == "message_surface"
 
 
 def test_artifact_paging_reuses_one_snapshot_handle_per_pact(tmp_path: Path) -> None:
@@ -186,19 +188,23 @@ def test_artifact_paging_reuses_one_snapshot_handle_per_pact(tmp_path: Path) -> 
     assert result["groups"][0]["artifacts"][0]["name"] == "two.ts"
     assert len(engine.handles) == 1
     assert len(engine.handles[0].stream_calls) == 2
+    assert all(
+        call["mode"] == "message_surface"
+        for call in engine.handles[0].stream_calls
+    )
     assert engine.handles[0].closed is True
 
 
-def test_component_hydration_failure_closes_handle_and_fails_loud(
+def test_message_stream_failure_closes_handle_and_fails_loud(
     tmp_path: Path,
 ) -> None:
     _pact_file(tmp_path, "cody")
     engine = _Engine(
         {"session.pact": [_text_turn("one", "message-1", "one", 1_000)]}
     )
-    engine.fail_components.add("text-message-1")
+    engine.fail_stream = True
 
-    with pytest.raises(RuntimeError, match="component hydration failed"):
+    with pytest.raises(RuntimeError, match="message stream failed"):
         session_transcript_page(engine, tmp_path, "cody", limit=1)
 
     assert engine.handles[0].closed is True

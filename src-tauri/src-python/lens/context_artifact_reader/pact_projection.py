@@ -786,6 +786,26 @@ def pact_stream_from_artifacts(
             limit=limit,
         )
     if str(mode or "activity_surface").strip().lower() == "activity_surface":
+        if _is_pactbin2_file(pact_path):
+            try:
+                return _activity_window_from_message_surface(
+                    session_id,
+                    pact_path=pact_path,
+                    agent_id=agent_id,
+                    anchor_row_id=anchor_row_id,
+                    anchor_seq=anchor_seq,
+                    direction=direction,
+                    limit=limit,
+                    row_source=row_source,
+                )
+            except Exception as exc:
+                if not _message_surface_unavailable(exc):
+                    raise
+                logger.warning(
+                    "[pact-stream] indexed message_surface unavailable; using bounded compatibility projection path=%s error=%s",
+                    pact_path,
+                    exc,
+                )
         # Chat consumers (ui_hydration, terminal chat state, get_messages) need
         # lens UI rows (kind=message/tool_call with hydrated payloads). The raw
         # engine stream only carries node/activity rows, so activity_surface
@@ -870,6 +890,111 @@ def pact_stream_from_artifacts(
         direction=direction,
         limit=limit,
     )
+
+
+def _is_pactbin2_file(path: Path) -> bool:
+    try:
+        with path.open("rb") as handle:
+            return handle.read(8) == b"PACTBIN2"
+    except OSError:
+        return False
+
+
+def _message_surface_unavailable(exc: BaseException) -> bool:
+    message = str(exc).lower()
+    return (
+        "message_surface" in message
+        and any(token in message for token in ("unknown", "unsupported", "invalid mode"))
+    )
+
+
+def _activity_window_from_message_surface(
+    session_id: str,
+    *,
+    pact_path: Path,
+    agent_id: str | None,
+    anchor_row_id: str | None,
+    anchor_seq: int | None,
+    direction: str,
+    limit: int,
+    row_source: str,
+) -> dict[str, Any]:
+    """Shape one indexed PACTBIN2 message window into Lens chat rows.
+
+    Pactree owns turn selection/cursors and returns hydrated canonical turn
+    subtrees. Lens projects only those bounded turns; it never materializes the
+    complete ContextTree merely to paginate a transcript.
+    """
+
+    handle = _open_read_handle(pact_path, require="stream")
+    if handle is None:
+        raise RuntimeError("PACTBIN2 read handle stream capability unavailable")
+    try:
+        raw = handle.stream(
+            mode="message_surface",
+            branch_id=agent_id,
+            anchor_row_id=anchor_row_id,
+            anchor_seq=anchor_seq,
+            direction=direction,
+            limit=max(1, min(int(limit or 80), 500)),
+        )
+        page = json.loads(raw) if isinstance(raw, str) else raw
+    finally:
+        _close_pact_read_handle(handle)
+    if not isinstance(page, dict) or page.get("schema") != "pact.stream.v1":
+        raise RuntimeError("PACTBIN2 message_surface returned an unsupported stream")
+
+    projected_rows: list[dict[str, Any]] = []
+    for page_index, raw_row in enumerate(page.get("rows") or []):
+        if not isinstance(raw_row, dict):
+            continue
+        turn = raw_row.get("payload")
+        if not isinstance(turn, dict) or turn.get("componentType") != "message_turn":
+            continue
+        turn_tree = {
+            "id": f"viewport:{turn.get('id') or page_index}",
+            "componentType": "root",
+            "children": [turn],
+        }
+        turn_rows = project_chat_rows_from_projection(
+            session_id=session_id,
+            messages=_messages_from_pact(turn_tree),
+            tool_calls=tool_calls_from_pact(turn_tree, row_source=row_source),
+        )
+        turn_seq = raw_row.get("seq")
+        try:
+            turn_seq_int = int(turn_seq)
+        except (TypeError, ValueError):
+            turn_seq_int = page_index
+        for local_index, row in enumerate(turn_rows, start=1):
+            projected_rows.append(
+                {
+                    **row,
+                    "seq": turn_seq_int * 1_000 + local_index,
+                    "cursor": raw_row.get("cursor"),
+                }
+            )
+
+    head = page.get("head") if isinstance(page.get("head"), dict) else {}
+    position = (
+        page.get("position") if isinstance(page.get("position"), dict) else {}
+    )
+    return {
+        **page,
+        "schema": "pact.stream.v1",
+        "session_id": page.get("session_id") or session_id,
+        "branch_id": page.get("branch_id") or agent_id or session_id,
+        "mode": "activity_surface",
+        "engine_mode": "message_surface",
+        "surface": "chat",
+        "head": {**head, "pact_path": str(pact_path)},
+        "rows": projected_rows,
+        "position": {
+            **position,
+            "unit": "message_turn",
+        },
+        "fallback_used": False,
+    }
 
 
 def _pact_stream_window_from_rows(

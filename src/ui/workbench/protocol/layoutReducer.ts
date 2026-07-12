@@ -843,10 +843,23 @@ export function openSurface(
 
   const existing = matchingSurface(next.surfaces, region.tree, input);
   if (existing) {
+    // A maximized surface is presentation state for its owner, not a
+    // permanent cover for the region. Opening a different surface there must
+    // reveal the requested surface; reopening the owner preserves maximize.
+    if (
+      next.maximized?.regionId === regionId &&
+      next.maximized.surfaceId !== existing.id
+    ) {
+      next = restoreMaximizedSurface(next);
+    }
     return {
       state: refreshOpenedSurface(focusSurface(next, existing.id), existing.id, input),
       surfaceId: existing.id,
     };
+  }
+
+  if (next.maximized?.regionId === regionId) {
+    next = restoreMaximizedSurface(next);
   }
 
   // Region-claim contract: exclusive surfaces own the whole region, and any

@@ -25,6 +25,7 @@ describe("SessionBrief", () => {
     expect(screen.getByRole("tab", { name: "Session" })).toBeTruthy();
     expect(screen.getByRole("tab", { name: "Details" })).toBeTruthy();
     expect(screen.getByText("latest.diff")).toBeTruthy();
+    expect(document.querySelector(".lens-brief-card-time")).toBeTruthy();
   });
 
   it("switches tabs without losing the persistent context strip", () => {
@@ -46,6 +47,7 @@ describe("SessionBrief", () => {
         id: "search",
         name: "search-result.md",
         kind: "md",
+        recency: "earlier" as const,
         actions: { primary: "view" as const },
       },
     ]);
@@ -75,6 +77,55 @@ describe("SessionBrief", () => {
     });
     await waitFor(() => expect(search).toHaveBeenCalledWith("search"));
     expect(await screen.findByText("search-result.md")).toBeTruthy();
+    expect(
+      document.querySelector(
+        '.lens-brief-card-recency[data-recency="earlier"]',
+      )?.textContent,
+    ).toBe("earlier");
+  });
+
+  it("keeps Drill down fixed while its artifact history owns overflow", () => {
+    render(<SessionBrief contract={contract({})} />);
+
+    const brief = screen.getByTestId("session-brief");
+    expect(brief.getAttribute("data-tab")).toBe("drilldown");
+    expect(screen.getByTestId("artifact-history-scroll")).toBeTruthy();
+    expect(
+      document.querySelector(
+        '.lens-brief-card-recency[data-recency="latest"]',
+      ),
+    ).toBeTruthy();
+    expect(
+      document.querySelector(
+        '.lens-brief-card-recency[data-recency="earlier"]',
+      ),
+    ).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("tab", { name: /^Tasks/ }));
+    expect(brief.getAttribute("data-tab")).toBe("tasks");
+  });
+
+  it("redraws Earlier artifacts when a complete PACT projection replaces a head-only result", async () => {
+    const headOnly = contract();
+    const complete = contract();
+    const { rerender } = render(
+      <SessionBrief
+        contract={{
+          ...headOnly,
+          drilldown: {
+            ...headOnly.drilldown,
+            history: { initial: [], total: 2 },
+          },
+        }}
+      />,
+    );
+
+    expect(screen.getByText("No earlier artifacts.")).toBeTruthy();
+
+    rerender(<SessionBrief contract={complete} />);
+
+    expect(await screen.findByText("notes.md")).toBeTruthy();
+    expect(screen.queryByText("No earlier artifacts.")).toBeNull();
   });
 
   it("renders wire storage rows under details cards", async () => {
@@ -206,6 +257,8 @@ function contract(
           id: "latest",
           name: "latest.diff",
           kind: "diff",
+          recency: "latest",
+          createdAt: Date.now() - 60_000,
           actions: { primary: "diff", diff: overrides.openArtifact },
         },
       ],
@@ -219,6 +272,8 @@ function contract(
                 id: "history",
                 name: "notes.md",
                 kind: "md",
+                recency: "earlier",
+                createdAt: Date.now() - 120_000,
                 actions: { primary: "view" },
               },
             ],

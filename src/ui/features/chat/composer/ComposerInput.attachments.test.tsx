@@ -81,6 +81,14 @@ vi.mock("@/runtime", () => ({
 
 vi.mock("@/stores/userActions", () => ({
   fireUserAction: (action: () => unknown) => action(),
+  runUserAction: async (action: () => unknown, options: unknown) => {
+    try {
+      return await action();
+    } catch (error) {
+      mockSurfaceUserActionError(error, options);
+      return undefined;
+    }
+  },
   surfaceUserActionError: mockSurfaceUserActionError,
 }));
 
@@ -1074,16 +1082,6 @@ describe("ComposerInput steer fork", () => {
     );
   }
 
-  function withChatId(contract: ChatContract, chatId: string): ChatContract {
-    return buildChatContract({
-      ...contract,
-      core: {
-        ...contract.core,
-        identity: { ...contract.core.identity, chatId },
-      },
-    });
-  }
-
   beforeEach(() => {
     chatState.inFlight = true;
     vi.clearAllMocks();
@@ -1093,7 +1091,7 @@ describe("ComposerInput steer fork", () => {
     cleanup();
   });
 
-  it("keeps Stop for an empty busy composer and defaults drafted input to Steer", () => {
+  it("keeps Stop for an empty busy composer and auto-steers on submit", () => {
     const steer = vi.fn();
     renderComposerWithContract(contractWithSteer(steer));
 
@@ -1104,109 +1102,97 @@ describe("ComposerInput steer fork", () => {
       target: { value: "look at X instead" },
     });
     expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
+    expect(
+      screen.queryByRole("group", { name: "Staged message delivery" }),
+    ).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Steer message" }));
 
     expect(steer).toHaveBeenCalledWith({ text: "look at X instead" });
     expect(mockSendMessage).not.toHaveBeenCalled();
   });
 
-  it("puts the Queue/Steer selector in AuxiliaryChatBar and routes the draft by its mode", () => {
+  it("never reveals a pre-send choice and keeps Queue as the explicit shortcut", () => {
     const steer = vi.fn();
     renderComposerWithAuxiliaryBar(
       contractWithSteer(steer, { auxiliaryBar: true }),
     );
 
-    const group = screen.getByRole("group", { name: "Follow-up behavior" });
-    const queueOption = screen.getByRole("button", {
-      name: "Use Queue for follow-ups",
-    });
-    const steerOption = screen.getByRole("button", {
-      name: "Use Steer for follow-ups",
-    });
-    expect(group).toBeTruthy();
-    expect(queueOption.getAttribute("aria-pressed")).toBe("false");
-    expect(steerOption.getAttribute("aria-pressed")).toBe("true");
-
-    fireEvent.click(queueOption);
+    expect(
+      screen.queryByRole("group", { name: "Staged message delivery" }),
+    ).toBeNull();
+    expect(screen.getByRole("button", { name: "Stop" })).toBeTruthy();
     fireEvent.change(screen.getByRole("textbox"), {
       target: { value: "look at X instead" },
     });
-    const queueSubmit = screen.getByRole("button", { name: "Queue message" });
-    expect(queueSubmit).toBeTruthy();
-    fireEvent.click(queueSubmit!);
 
-    expect(mockSendMessage).toHaveBeenCalledWith({ text: "look at X instead" });
+    expect(
+      screen.queryByRole("group", { name: "Staged message delivery" }),
+    ).toBeNull();
+    expect(mockSendMessage).not.toHaveBeenCalled();
     expect(steer).not.toHaveBeenCalled();
-  });
 
-  it("uses Ctrl/Cmd+Shift+Enter for the opposite busy-mode action", () => {
-    const steer = vi.fn();
-    renderComposerWithContract(contractWithSteer(steer));
-    const textbox = screen.getByRole("textbox");
-
-    fireEvent.change(textbox, { target: { value: "redirect now" } });
-    fireEvent.keyDown(textbox, {
+    fireEvent.keyDown(screen.getByRole("textbox"), {
       key: "Enter",
       ctrlKey: true,
       shiftKey: true,
     });
 
-    expect(mockSendMessage).toHaveBeenCalledWith({ text: "redirect now" });
+    expect(mockSendMessage).toHaveBeenCalledWith({ text: "look at X instead" });
     expect(steer).not.toHaveBeenCalled();
+    expect(screen.getByRole("textbox")).toHaveProperty("value", "");
   });
 
-  it("resets the auxiliary mode to Steer when the chat identity changes", async () => {
+  it("keeps a TUI draft local until the user submits it", () => {
     const steer = vi.fn();
-    const first = withChatId(
-      contractWithSteer(steer, { auxiliaryBar: true }),
-      "chat-one",
-    );
-    const view = renderComposerWithAuxiliaryBar(first);
-
-    fireEvent.click(
-      screen.getByRole("button", { name: "Use Queue for follow-ups" }),
-    );
-    expect(
-      screen
-        .getByRole("button", { name: "Use Queue for follow-ups" })
-        .getAttribute("aria-pressed"),
-    ).toBe("true");
-
-    const second = withChatId(
-      contractWithSteer(steer, { auxiliaryBar: true }),
-      "chat-two",
-    );
-    view.rerender(
-      <ChatContractProvider contract={second}>
-        <AuxiliaryChatBar>
-          <ComposerInput />
-        </AuxiliaryChatBar>
-      </ChatContractProvider>,
-    );
-
-    await waitFor(() => {
-      expect(
-        screen
-          .getByRole("button", { name: "Use Steer for follow-ups" })
-          .getAttribute("aria-pressed"),
-      ).toBe("true");
-    });
-  });
-
-  it("keeps the draft and surfaces a steer-specific failure", async () => {
-    const steer = vi.fn(async () => {
-      throw new Error("turn changed");
-    });
     renderComposerWithAuxiliaryBar(
       contractWithSteer(steer, { auxiliaryBar: true }),
     );
-    fireEvent.click(
-      screen.getByRole("button", { name: "Use Steer for follow-ups" }),
+
+    fireEvent(
+      window,
+      new CustomEvent("lens:composer-set-draft", {
+        detail: { text: "draft handed off from the TUI" },
+      }),
+    );
+    expect(
+      screen.queryByRole("group", { name: "Staged message delivery" }),
+    ).toBeNull();
+    expect(steer).not.toHaveBeenCalled();
+    expect(mockSendMessage).not.toHaveBeenCalled();
+
+    fireEvent(
+      window,
+      new CustomEvent("lens:composer-set-draft", {
+        detail: { text: "" },
+      }),
+    );
+    expect(screen.getByRole("textbox")).toHaveProperty("value", "");
+    expect(steer).not.toHaveBeenCalled();
+    expect(mockSendMessage).not.toHaveBeenCalled();
+  });
+
+  it("clears an accepted draft immediately and restores it on rejection", async () => {
+    let rejectSteer!: (error: Error) => void;
+    const steer = vi.fn(
+      () =>
+        new Promise<void>((_resolve, reject) => {
+          rejectSteer = reject;
+        }),
+    );
+    renderComposerWithAuxiliaryBar(
+      contractWithSteer(steer, { auxiliaryBar: true }),
     );
     const textbox = screen.getByRole("textbox") as HTMLTextAreaElement;
     fireEvent.change(textbox, { target: { value: "redirect now" } });
     fireEvent.click(screen.getByRole("button", { name: "Steer message" }));
 
+    expect(steer).toHaveBeenCalledTimes(1);
+    expect(textbox.value).toBe("");
+    expect(
+      screen.queryByRole("group", { name: "Staged message delivery" }),
+    ).toBeNull();
+
+    rejectSteer(new Error("turn changed"));
     await waitFor(() => {
       expect(mockSurfaceUserActionError).toHaveBeenCalledWith(
         expect.any(Error),
@@ -1219,7 +1205,7 @@ describe("ComposerInput steer fork", () => {
     expect(textbox.value).toBe("redirect now");
   });
 
-  it("labels an interrupt-and-send adapter honestly", () => {
+  it("labels an interrupt-and-send adapter honestly", async () => {
     const steer = vi.fn();
     renderComposerWithAuxiliaryBar(
       contractWithSteer(steer, {
@@ -1228,15 +1214,20 @@ describe("ComposerInput steer fork", () => {
       }),
     );
 
+    fireEvent.change(screen.getByRole("textbox"), {
+      target: { value: "send this after interruption" },
+    });
     expect(
-      screen.getByRole("button", {
-        name: "Use Interrupt & send for follow-ups",
-      }),
-    ).toBeTruthy();
-    expect(screen.getByText("Stop current turn, then send")).toBeTruthy();
+      screen.queryByRole("group", { name: "Staged message delivery" }),
+    ).toBeNull();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Interrupt & send message" }),
+    );
+    expect(steer).toHaveBeenCalledWith({ text: "send this after interruption" });
+    expect(mockSendMessage).not.toHaveBeenCalled();
   });
 
-  it("renders and controls a daemon-owned queue without opening the native session queue", () => {
+  it("renders and controls a daemon-owned queue without opening the native session queue", async () => {
     const cancelQueuedMessage = vi.fn();
     const editQueuedMessage = vi.fn();
     const redirectQueuedMessage = vi.fn();
@@ -1268,7 +1259,7 @@ describe("ComposerInput steer fork", () => {
             {
               id: "cmd-claimed",
               commandId: "cmd-claimed",
-              content: "already claimed command",
+              content: "runtime-owned command",
               timestamp: 2,
               state: "claimed",
               revision: 4,
@@ -1280,6 +1271,14 @@ describe("ComposerInput steer fork", () => {
               timestamp: 3,
               state: "queued",
               revision: 7,
+            },
+            {
+              id: "cmd-started",
+              commandId: "cmd-started",
+              content: "handed to the harness",
+              timestamp: 4,
+              state: "started",
+              revision: 8,
             },
           ],
           removeQueuedMessage: vi.fn(),
@@ -1294,11 +1293,38 @@ describe("ComposerInput steer fork", () => {
     renderComposerWithAuxiliaryBar(contract);
 
     expect(screen.getByTestId("durable-command-queue")).toBeTruthy();
-    expect(screen.getByLabelText("Queue state: claimed")).toBeTruthy();
+    const claimedRow = screen
+      .getByText("runtime-owned command")
+      .closest(".lens-composer-queue-row");
+    expect(
+      claimedRow
+        ?.querySelector(".lens-composer-queue-state")
+        ?.getAttribute("aria-label"),
+    ).toBe("Queue state: Queued");
+    expect(claimedRow?.textContent).not.toMatch(/\bclaimed\b/iu);
+    expect(screen.queryByLabelText("Queue state: claimed")).toBeNull();
+    const startedRow = screen
+      .getByText("handed to the harness")
+      .closest(".lens-composer-queue-row");
+    expect(
+      startedRow
+        ?.querySelector(".lens-composer-queue-state")
+        ?.getAttribute("aria-label"),
+    ).toBe("Queue state: Sent");
     fireEvent.click(
       screen.getAllByRole("button", { name: "Interrupt & send" })[0]!,
     );
     expect(redirectQueuedMessage).toHaveBeenCalledWith("cmd-1", 7);
+
+    await waitFor(() =>
+      expect(
+        (
+          screen.getAllByRole("button", {
+            name: "Edit queued message",
+          })[0] as HTMLButtonElement
+        ).disabled,
+      ).toBe(false),
+    );
 
     fireEvent.click(
       screen.getAllByRole("button", { name: "Edit queued message" })[0]!,
@@ -1316,14 +1342,101 @@ describe("ComposerInput steer fork", () => {
       7,
     );
 
+    await waitFor(() =>
+      expect(
+        (
+          screen.getAllByRole("button", {
+            name: "Move queued message down",
+          })[0] as HTMLButtonElement
+        ).disabled,
+      ).toBe(false),
+    );
+
     fireEvent.click(
       screen.getAllByRole("button", { name: "Move queued message down" })[0]!,
     );
     expect(reorderQueuedMessages).toHaveBeenCalledWith(["cmd-2", "cmd-1"], 7);
+    await waitFor(() =>
+      expect(
+        (
+          screen.getAllByRole("button", {
+            name: "Cancel queued message",
+          })[0] as HTMLButtonElement
+        ).disabled,
+      ).toBe(false),
+    );
     fireEvent.click(
       screen.getAllByRole("button", { name: "Cancel queued message" })[0]!,
     );
     expect(cancelQueuedMessage).toHaveBeenCalledWith("cmd-1", 7);
+  });
+
+  it("submits one redirect per row and makes an accepted redirect read-only", async () => {
+    let finishRedirect!: () => void;
+    const redirectQueuedMessage = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          finishRedirect = resolve;
+        }),
+    );
+    const base = contractWithSteer(vi.fn(), {
+      auxiliaryBar: true,
+      redirectMode: "native_steer",
+    });
+    const queueContract = (mode?: "queue" | "redirect") =>
+      buildChatContract({
+        ...base,
+        addOns: {
+          ...base.addOns,
+          queue: {
+            available: true,
+            authority: "runtime",
+            redirectMode: "native_steer",
+            pendingMessages: [
+              {
+                id: "cmd-redirect",
+                commandId: "cmd-redirect",
+                content: "redirect exactly once",
+                timestamp: 1,
+                state: "queued",
+                ...(mode ? { mode } : {}),
+                revision: mode === "redirect" ? 2 : 1,
+              },
+            ],
+            cancelQueuedMessage: vi.fn(),
+            editQueuedMessage: vi.fn(),
+            redirectQueuedMessage,
+          },
+        },
+      });
+    const view = renderComposerWithAuxiliaryBar(queueContract());
+
+    const redirect = screen.getByRole("button", { name: "Steer now" });
+    fireEvent.click(redirect);
+    fireEvent.click(redirect);
+    expect(redirectQueuedMessage).toHaveBeenCalledTimes(1);
+    expect(screen.getByLabelText("Queue state: Steering")).toBeTruthy();
+    finishRedirect();
+    await waitFor(() =>
+      expect((redirect as HTMLButtonElement).disabled).toBe(false),
+    );
+
+    view.rerender(
+      <ChatContractProvider contract={queueContract("redirect")}>
+        <AuxiliaryChatBar>
+          <ComposerInput />
+        </AuxiliaryChatBar>
+      </ChatContractProvider>,
+    );
+
+    expect(screen.getByLabelText("Queue state: Steering")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Steer now" })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Edit queued message" }),
+    ).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Cancel queued message" }),
+    ).toBeNull();
   });
 
   it("never offers the fork when the backend does not declare Steer", () => {

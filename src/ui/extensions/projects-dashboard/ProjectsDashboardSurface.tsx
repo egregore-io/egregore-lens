@@ -534,72 +534,76 @@ export function ProjectsDashboardSurface({
           <ProjectDashboardTabs active={dashboardTab} onChange={setDashboardTab} />
         ) : null}
 
-        {scope.kind === "project" && dashboardTab === "overview" ? (
-          <>
-            <section className="lens-projects-now" aria-labelledby="project-now-title">
-              <div>
-                <span className="lens-projects-kicker">NOW</span>
-                <h2 id="project-now-title">
-                  {statusDigest?.summary || "Project workspace"}
-                </h2>
-              </div>
-              <span className="lens-projects-muted">
-                {projectDetail?.sessions.length ?? 0} sessions · {scopedActions.length} actions
-              </span>
-            </section>
-            <ProjectIntegrationArea
-              integrations={projectIntegrations}
-              projectId={scope.projectId}
-              runtimeLinks={projectDetail?.runtime_links ?? []}
-              expanded={expandedBento}
-              selectedActionId={selectedActionId}
-              selectedThreadId={selectedThreadId}
-              onSelectAction={setSelectedActionId}
-              onSelectThread={setSelectedThreadId}
-              onToggle={(id) =>
-                setExpandedBento((current) => toggleProjectBento(current, id))
-              }
-              onNavigate={(target) =>
-                navigation.to({
-                  kind: "extension-surface",
-                  extensionId: target.extensionId,
-                  extensionSurfaceId: target.surfaceId,
-                  params: target.params,
-                })
-              }
-            />
-            <section className="lens-projects-reference-grid">
-              <article>
-                <span className="lens-projects-kicker">TRACKERS</span>
-                <h3>Project signals</h3>
-                <p>Plan, issue, and external tracker links stay scoped to this project.</p>
-              </article>
-              <article>
-                <span className="lens-projects-kicker">REPOS</span>
-                <h3>
-                  {projectDetail?.resources.filter(isWorkspaceResource).length ?? 0} linked workspaces
-                </h3>
-                <p>Repository and folder trust remains controlled by Projects.</p>
-              </article>
-            </section>
-          </>
-        ) : null}
-
-        {scope.kind === "project" && dashboardTab === "overview" ? (
-          <ProjectActivity
-            actions={scopedActions}
-            dashboardWidgets={dashboardWidgets}
-            detail={projectDetail}
-            onOpenProject={openDashboardScope}
-            onOpenSession={openSession}
-            projects={projects}
-            scope={scope}
-            session={contract.capabilities.session}
-          />
-        ) : null}
-
-        {scope.kind === "project" && dashboardTab === "metrics" ? (
-          <ProjectMetrics detail={projectDetail} />
+        {scope.kind === "project" ? (
+          <div
+            aria-labelledby={`project-dashboard-tab-${dashboardTab}`}
+            className="lens-projects-tab-panel"
+            id="project-dashboard-panel"
+            role="tabpanel"
+          >
+            {dashboardTab === "overview" ? (
+              <>
+                <section className="lens-projects-now" aria-labelledby="project-now-title">
+                  <div>
+                    <span className="lens-projects-kicker">NOW</span>
+                    <h2 id="project-now-title">
+                      {statusDigest?.summary || "Project workspace"}
+                    </h2>
+                  </div>
+                  <span className="lens-projects-muted">
+                    {projectDetail?.sessions.length ?? 0} sessions · {scopedActions.length} actions
+                  </span>
+                </section>
+                <ProjectIntegrationArea
+                  integrations={projectIntegrations}
+                  projectId={scope.projectId}
+                  runtimeLinks={projectDetail?.runtime_links ?? []}
+                  expanded={expandedBento}
+                  selectedActionId={selectedActionId}
+                  selectedThreadId={selectedThreadId}
+                  onSelectAction={setSelectedActionId}
+                  onSelectThread={setSelectedThreadId}
+                  onToggle={(id) =>
+                    setExpandedBento((current) => toggleProjectBento(current, id))
+                  }
+                  onNavigate={(target) =>
+                    navigation.to({
+                      kind: "extension-surface",
+                      extensionId: target.extensionId,
+                      extensionSurfaceId: target.surfaceId,
+                      params: target.params,
+                    })
+                  }
+                />
+                <section className="lens-projects-reference-grid">
+                  <article>
+                    <span className="lens-projects-kicker">TRACKERS</span>
+                    <h3>Project signals</h3>
+                    <p>Plan, issue, and external tracker links stay scoped to this project.</p>
+                  </article>
+                  <article>
+                    <span className="lens-projects-kicker">REPOS</span>
+                    <h3>
+                      {projectDetail?.resources.filter(isWorkspaceResource).length ?? 0} linked workspaces
+                    </h3>
+                    <p>Repository and folder trust remains controlled by Projects.</p>
+                  </article>
+                </section>
+                <ProjectActivity
+                  actions={scopedActions}
+                  dashboardWidgets={dashboardWidgets}
+                  detail={projectDetail}
+                  onOpenProject={openDashboardScope}
+                  onOpenSession={openSession}
+                  projects={projects}
+                  scope={scope}
+                  session={contract.capabilities.session}
+                />
+              </>
+            ) : (
+              <ProjectMetrics detail={projectDetail} />
+            )}
+          </div>
         ) : null}
 
         {scope.kind === "project" && nerveRoot ? (
@@ -832,15 +836,34 @@ function ProjectDashboardTabs({
   active: ProjectDashboardTab;
   onChange(tab: ProjectDashboardTab): void;
 }) {
+  const tabs = ["overview", "metrics"] as const;
   return (
     <div className="lens-projects-tabs" role="tablist" aria-label="Project dashboard">
-      {(["overview", "metrics"] as const).map((tab) => (
+      {tabs.map((tab, index) => (
         <button
           key={tab}
-          type="button"
-          role="tab"
+          aria-controls="project-dashboard-panel"
           aria-selected={active === tab}
+          data-project-dashboard-tab={tab}
+          id={`project-dashboard-tab-${tab}`}
           onClick={() => onChange(tab)}
+          onKeyDown={(event) => {
+            let nextIndex: number | null = null;
+            if (event.key === "ArrowRight") nextIndex = (index + 1) % tabs.length;
+            if (event.key === "ArrowLeft") nextIndex = (index - 1 + tabs.length) % tabs.length;
+            if (event.key === "Home") nextIndex = 0;
+            if (event.key === "End") nextIndex = tabs.length - 1;
+            if (nextIndex === null) return;
+            event.preventDefault();
+            const next = tabs[nextIndex];
+            onChange(next);
+            event.currentTarget.parentElement
+              ?.querySelector<HTMLButtonElement>(`[data-project-dashboard-tab="${next}"]`)
+              ?.focus();
+          }}
+          role="tab"
+          tabIndex={active === tab ? 0 : -1}
+          type="button"
         >
           {tab === "overview" ? "Overview" : "Metrics"}
         </button>
@@ -851,16 +874,14 @@ function ProjectDashboardTabs({
 
 function ProjectMetrics({ detail }: { detail: ProjectDetail | null }) {
   const sessions = detail?.sessions ?? [];
-  const totalTokens = sessions.reduce(
-    (sum, session) => sum + (session.total_tokens ?? 0),
-    0,
-  );
   return (
     <section className="lens-projects-metrics" aria-label="Project metrics">
       <article>
-        <span>Tokens</span>
-        <strong>{totalTokens.toLocaleString()}</strong>
-        <small>Across {sessions.length} project sessions</small>
+        <span>Tokens · 24h</span>
+        <strong>—</strong>
+        <small>
+          24-hour token usage unavailable for {sessions.length} project sessions
+        </small>
       </article>
       <article>
         <span>Tool calls</span>

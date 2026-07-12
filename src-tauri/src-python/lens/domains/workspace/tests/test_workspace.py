@@ -12,6 +12,7 @@ from lens.domains.workspace.tree import workspace_tree_payload
 from lens.runtime.command import _REGISTRY
 from lens.schemas import (
     ExportConversationArgs,
+    OpenExternalEditorArgs,
     ReadWorkspaceFileArgs,
     ReadWorkspaceTreeArgs,
 )
@@ -91,6 +92,38 @@ def test_read_workspace_file_not_found(tmp_path, monkeypatch):
             loop.run_until_complete(svc.read_workspace_file(body, _FakeHandle()))
     finally:
         loop.close()
+
+
+def test_open_external_editor_can_force_os_default_application(tmp_path, monkeypatch):
+    target = tmp_path / "report.md"
+    target.write_text("# Report\n", encoding="utf-8")
+    launched = []
+
+    monkeypatch.setattr(
+        "lens.domains.workspace.service.default_application_command",
+        lambda resolved: ["default-open", str(resolved)],
+    )
+    monkeypatch.setattr(
+        "lens.domains.workspace.service.external_editor_command",
+        lambda *_args: pytest.fail("editor override must not be consulted"),
+    )
+    monkeypatch.setattr(
+        "lens.domains.workspace.service.launch_external_editor",
+        lambda resolved, command: launched.append((resolved, command)),
+    )
+
+    body = OpenExternalEditorArgs(
+        path=str(target),
+        use_default_application=True,
+    )
+    result = asyncio.run(
+        WorkspaceService().open_external_editor(body, _FakeHandle())
+    )
+
+    assert result.ok is True
+    assert result.target == str(target)
+    assert result.command == ["default-open", str(target)]
+    assert launched == [(target, ["default-open", str(target)])]
 
 
 # ---------------------------------------------------------------------------

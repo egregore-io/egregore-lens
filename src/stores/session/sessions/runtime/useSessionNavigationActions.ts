@@ -62,6 +62,7 @@ export function useSessionNavigationActions(deps: Deps) {
     pendingDraftProjectIdRef,
     refreshActiveProfile,
     refreshChatFromPactStream,
+    readCachedPactChatState,
     runtime,
     sessionIdRef,
     setActiveProfile,
@@ -687,6 +688,15 @@ const loadSessionAction = useCallback(async (id: string) => {
     clearBootError: true,
     sessionId: id,
   });
+  const cachedChat = readCachedPactChatState(id);
+  if (cachedChat.rowCount > 0) {
+    setMessages(cachedChat.messages);
+    updateToolCalls(cachedChat.toolCalls);
+    setChatHydrationStatus("idle");
+  } else {
+    setMessages([]);
+    setChatHydrationStatus("pact");
+  }
   coldSessionIdsRef.current.delete(id);
   setActiveSessionMeta((prev) => (prev?.id === id ? prev : null));
   rememberActiveSessionId(id);
@@ -717,8 +727,6 @@ const loadSessionAction = useCallback(async (id: string) => {
       error: String(error),
     });
   }
-  setMessages([]);
-  setChatHydrationStatus("pact");
   void (async () => {
     await refreshChatFromPactStream(id, "load-session").catch(() => false);
     if (navigationEpochRef.current !== epoch) return;
@@ -731,8 +739,12 @@ const loadSessionAction = useCallback(async (id: string) => {
   applyMountedInit,
   localSessionResetDeps,
   loadMountedSession,
+  readCachedPactChatState,
   refreshChatFromPactStream,
   runtime,
+  setChatHydrationStatus,
+  setMessages,
+  updateToolCalls,
 ]);
 
 const refreshContextAction = useCallback(async () => {

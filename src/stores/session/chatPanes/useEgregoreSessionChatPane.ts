@@ -1,4 +1,10 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { useLensRuntimeOptional } from "@/runtime";
 import type { ChatInput } from "@/ports";
 import type { ChatMessage, ToolCallChip } from "@/lib/types";
@@ -18,7 +24,11 @@ import { buildAguiRowSink } from "@/stores/session/sessions/runtime/aguiRowSink"
 import { addAguiComponent } from "@/stores/session/sessions/runtime/aguiComponentStore";
 import { RUNTIME_AGENT_TURN_REFRESH_EVENT } from "@/stores/session/sessions/runtime/turnStatusEvents";
 import { chatRowsToState } from "@/stores/session/sessions/displayShape/chatRowCache";
-import { loadPactStreamChatRows } from "@/stores/session/sessions/displayShape/pactStreamRows";
+import {
+  EMPTY_PACT_VIEWPORT_SNAPSHOT,
+  pactViewportStoreFor,
+  type PactViewportIdentity,
+} from "@/stores/session/sessions/displayShape/pactViewportStore";
 
 export function sessionIdFromEgregoreBinding(
   binding: ChatPaneBinding | null | undefined,
@@ -52,33 +62,68 @@ export function useEgregoreSessionChatPane(options: {
   const sessionId = sessionIdFromEgregoreBinding(options.binding);
   const agentId = agentIdFromEgregoreBinding(options.binding);
   const transcriptDurability = transcriptDurabilityFromBinding(options.binding);
-  const hydrateAgentFromPact = Boolean(agentId && transcriptDurability === "durable");
-  const [messages, setMessages] = useState<ChatMessage[]>([]);
-  const [toolCalls, setToolCalls] = useState<ToolCallChip[]>([]);
+  const hydrateFromPact = Boolean(
+    sessionId && (!agentId || transcriptDurability === "durable"),
+  );
+  const viewportStore = useMemo(
+    () => (runtime ? pactViewportStoreFor(runtime) : null),
+    [runtime],
+  );
+  const viewportIdentity = useMemo<PactViewportIdentity | null>(
+    () =>
+      sessionId && hydrateFromPact
+        ? {
+            sessionId,
+            agentId,
+            mode: "activity_surface",
+          }
+        : null,
+    [agentId, hydrateFromPact, sessionId],
+  );
+  const subscribeViewport = useCallback(
+    (listener: () => void) => viewportStore?.subscribe(listener) ?? (() => {}),
+    [viewportStore],
+  );
+  const readViewport = useCallback(
+    () =>
+      viewportStore && viewportIdentity
+        ? viewportStore.getSnapshot(viewportIdentity)
+        : EMPTY_PACT_VIEWPORT_SNAPSHOT,
+    [viewportIdentity, viewportStore],
+  );
+  const viewport = useSyncExternalStore(
+    subscribeViewport,
+    readViewport,
+    readViewport,
+  );
+  const initialHydration = chatRowsToState(viewport.rows);
+  const [messages, setMessages] = useState<ChatMessage[]>(
+    () => initialHydration.messages,
+  );
+  const [toolCalls, setToolCalls] = useState<ToolCallChip[]>(
+    () => initialHydration.toolCalls,
+  );
   const [inFlight, setInFlight] = useState(false);
   const [bootError, setBootError] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
     if (!sessionId || !runtime) return null;
-    if (agentId) {
-      if (!hydrateAgentFromPact) {
-        setBootError(null);
-        return null;
-      }
+    if (hydrateFromPact && viewportStore && viewportIdentity) {
       try {
-        const { rows } = await loadPactStreamChatRows(
-          sessionId,
-          runtime,
-          "activity_surface",
-          agentId,
-        );
-        const hydrated = chatRowsToState(rows);
+        const loaded = await viewportStore.refresh(viewportIdentity);
+        const hydrated = chatRowsToState(loaded.snapshot.rows);
         setMessages(hydrated.messages);
         setToolCalls(hydrated.toolCalls);
         setBootError(null);
         return null;
       } catch (error) {
         setBootError(error instanceof Error ? error.message : String(error));
+        return null;
+      }
+    }
+    if (agentId) {
+      if (!hydrateFromPact) {
+        setBootError(null);
         return null;
       }
     }
@@ -91,15 +136,30 @@ export function useEgregoreSessionChatPane(options: {
       setBootError(error instanceof Error ? error.message : String(error));
       return null;
     }
-  }, [agentId, hydrateAgentFromPact, runtime, sessionId]);
+  }, [agentId, hydrateFromPact, runtime, sessionId, viewportIdentity, viewportStore]);
+
+  const loadBefore = useCallback(async () => {
+    if (!viewportStore || !viewportIdentity) return;
+    try {
+      const loaded = await viewportStore.loadBefore(viewportIdentity);
+      const hydrated = chatRowsToState(loaded.snapshot.rows);
+      setMessages(hydrated.messages);
+      setToolCalls(hydrated.toolCalls);
+      setBootError(null);
+    } catch (error) {
+      setBootError(error instanceof Error ? error.message : String(error));
+    }
+  }, [viewportIdentity, viewportStore]);
 
   useEffect(() => {
-    setMessages([]);
-    setToolCalls([]);
+    const cached = readViewport();
+    const hydrated = chatRowsToState(cached.rows);
+    setMessages(hydrated.messages);
+    setToolCalls(hydrated.toolCalls);
     setBootError(null);
     setInFlight(false);
     void refresh();
-  }, [refresh]);
+  }, [readViewport, refresh]);
 
   useEffect(() => {
     if (!sessionId) return;
@@ -126,7 +186,7 @@ export function useEgregoreSessionChatPane(options: {
       updateToolCalls: (updater) => setToolCalls((prev) => updater(prev)),
       addComponent: addAguiComponent,
       refreshFromPact: async () => {
-        if (agentId && !hydrateAgentFromPact) return false;
+        if (agentId && !hydrateFromPact) return false;
         await refresh();
         return true;
       },
@@ -172,7 +232,7 @@ export function useEgregoreSessionChatPane(options: {
       disposed = true;
       unlisten?.();
     };
-  }, [agentId, hydrateAgentFromPact, refresh, sessionId]);
+  }, [agentId, hydrateFromPact, refresh, sessionId]);
 
   useEffect(() => {
     if (!sessionId || !agentId) return;
@@ -234,9 +294,15 @@ export function useEgregoreSessionChatPane(options: {
               : {}),
           },
           transcript: {
-            hydrationStatus: "idle",
-            projectionMode: "current_surface",
-            viewport: null,
+            hydrationStatus: viewport.loadingInitial ? "pact" : "idle",
+            projectionMode: "activity_surface",
+            viewport: viewportIdentity
+              ? {
+                  beforeCursor: viewport.beforeCursor,
+                  afterCursor: viewport.afterCursor,
+                  pactRevision: viewport.pactRevision,
+                }
+              : null,
             messages,
             rows: messages.map((message) => ({
               ...message,
@@ -244,6 +310,15 @@ export function useEgregoreSessionChatPane(options: {
             })),
             toolCalls,
             snapshot: null,
+            ...(viewportIdentity
+              ? {
+                  pagination: {
+                    hasBefore: viewport.hasBefore,
+                    loadingBefore: viewport.loadingBefore,
+                    loadBefore,
+                  },
+                }
+              : {}),
           },
           composer: {
             mode: "stream",
@@ -287,6 +362,7 @@ export function useEgregoreSessionChatPane(options: {
       agentId,
       messages,
       toolCalls,
+      loadBefore,
       options.binding,
       options.paneId,
       refresh,
@@ -294,6 +370,8 @@ export function useEgregoreSessionChatPane(options: {
       sessionId,
       stop,
       submit,
+      viewport,
+      viewportIdentity,
     ],
   );
 }

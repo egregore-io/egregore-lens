@@ -19,6 +19,7 @@ export function createMockChatPort(overrides: Partial<ChatPort> = {}): ChatPort 
     messages: [],
     newChat: () => undefined,
     overseerStatus: null,
+    pagination: null,
     pendingMessages: [],
     ready: true,
     refreshContext: async () => null,

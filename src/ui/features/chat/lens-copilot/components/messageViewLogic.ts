@@ -31,3 +31,38 @@ export function isNearBottom(
 ): boolean {
   return scrollHeight - scrollTop - clientHeight <= thresholdPx;
 }
+
+/** Re-measure once after paint and once after renderer-driven layout settles. */
+export function scheduleSettledLayoutMeasure(
+  requestFrame: (callback: FrameRequestCallback) => number,
+  cancelFrame: (handle: number) => void,
+  measure: () => void,
+): () => void {
+  let secondFrame: number | null = null;
+  const firstFrame = requestFrame(() => {
+    measure();
+    secondFrame = requestFrame(measure);
+  });
+  return () => {
+    cancelFrame(firstFrame);
+    if (secondFrame !== null) cancelFrame(secondFrame);
+  };
+}
+
+/** Commit the DOM height of every mounted virtual row, bypassing stale estimates. */
+export function measureRenderedVirtualRows(
+  rows: Iterable<HTMLElement>,
+  resizeItem: (index: number, size: number) => void,
+): number {
+  let measured = 0;
+  for (const row of rows) {
+    const index = Number(row.dataset.index);
+    const size = row.getBoundingClientRect().height;
+    if (!Number.isInteger(index) || index < 0 || !Number.isFinite(size) || size <= 0) {
+      continue;
+    }
+    resizeItem(index, size);
+    measured += 1;
+  }
+  return measured;
+}

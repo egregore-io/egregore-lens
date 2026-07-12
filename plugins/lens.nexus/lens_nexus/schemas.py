@@ -344,6 +344,7 @@ class NexusObserveEvent(_Camel):
     id: str | None = None
     message_id: str | None = Field(default=None, alias="messageId")
     stream_event_id: str | None = Field(default=None, alias="streamEventId")
+    source_seq: str | int | None = Field(default=None, alias="sourceSeq")
     role: str                     # "operator" | "agent" | "tool"
     from_: str | None = Field(default=None, alias="from")
     when: int
@@ -379,6 +380,28 @@ class NexusRenameThreadArgs(_Camel):
     new_name: str = Field(alias="newName")
 
 
+class NexusRenameAgentArgs(_Camel):
+    """Admin-owned identity rename. ``source`` is a stable agent/session id."""
+
+    model_config = ConfigDict(
+        populate_by_name=True, serialize_by_alias=True, extra="forbid"
+    )
+
+    source: str
+    new_name: str = Field(alias="newName")
+
+
+class NexusRenameAgentResult(_Camel):
+    model_config = ConfigDict(
+        populate_by_name=True, serialize_by_alias=True, extra="forbid"
+    )
+
+    agent_id: str = Field(alias="agentId")
+    session_id: str | None = Field(default=None, alias="sessionId")
+    name: str
+    previous: str | None = None
+
+
 class NexusDeleteThreadArgs(_Camel):
     name: str
 
@@ -405,3 +428,11 @@ class NexusSessionArtifactsArgs(_Camel):
     name: str
     query: str | None = None
     limit: int = 200
+
+
+class NexusSessionTranscriptArgs(_Camel):
+    name: str
+    anchor_row_id: str | None = Field(default=None, alias="anchorRowId")
+    anchor_seq: int | None = Field(default=None, alias="anchorSeq")
+    direction: Literal["before", "after"] = "before"
+    limit: int = 80

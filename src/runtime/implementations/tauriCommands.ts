@@ -701,6 +701,18 @@ export async function openExternalEditor(
   });
 }
 
+export async function openDefaultApplication(
+  path: string,
+  cwd?: string | null,
+): Promise<OpenExternalEditorResult> {
+  return invokeBackend<OpenExternalEditorResult>("workspace.open_external_editor", {
+    path,
+    cwd: cwd ?? null,
+    command: null,
+    use_default_application: true,
+  });
+}
+
 export async function invokeScaffold(
   scaffold_type: string,
   operation: string,

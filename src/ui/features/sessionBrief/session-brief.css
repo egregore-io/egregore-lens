@@ -43,6 +43,16 @@
     gap: var(--lens-space-3);
   }
 
+  /* Drill down is a fixed workbench surface. The Session Brief itself stays
+     put; only the bounded artifact history/results viewport scrolls. */
+  .lens-session-brief[data-tab="drilldown"] .lens-brief-body {
+    overflow: hidden;
+  }
+  .lens-session-brief[data-tab="drilldown"] .lens-brief-panel {
+    flex: 1 1 auto;
+    overflow: hidden;
+  }
+
   /* --- hero (wire .hero) ---------------------------------------------------- */
   .lens-brief-hero {
     display: flex;
@@ -292,6 +302,7 @@
 
   /* --- LATEST REPLY tray (wire .current) ----------------------------------------- */
   .lens-brief-current {
+    flex: 0 0 auto;
     border: 1px solid var(--lens-border-strong);
     border-radius: 12px;
     background: var(--lens-surface-raised);
@@ -303,6 +314,16 @@
     gap: var(--lens-space-2);
     padding: 9px 12px;
     border-bottom: 1px solid var(--lens-border-subtle);
+  }
+  .lens-brief-current-scope {
+    border: 1px solid color-mix(in srgb, var(--lens-good) 30%, transparent);
+    border-radius: 999px;
+    padding: 1px 6px;
+    background: color-mix(in srgb, var(--lens-good) 10%, transparent);
+    color: var(--lens-good);
+    font-family: var(--lens-font-code);
+    font-size: 0.66em;
+    line-height: 1.4;
   }
   .lens-brief-micro {
     font-size: 0.68em;
@@ -409,9 +430,37 @@
     font-size: 0.72em;
     color: var(--lens-text-muted);
   }
+  .lens-brief-card-recency {
+    flex: none;
+    border: 1px solid var(--lens-border-strong);
+    border-radius: 999px;
+    padding: 2px 6px;
+    font-family: var(--lens-font-code);
+    font-size: 0.62em;
+    font-weight: 600;
+    line-height: 1.25;
+    text-transform: uppercase;
+  }
+  .lens-brief-card-recency[data-recency="latest"] {
+    border-color: color-mix(in srgb, var(--lens-good) 30%, transparent);
+    background: color-mix(in srgb, var(--lens-good) 10%, transparent);
+    color: var(--lens-good);
+  }
+  .lens-brief-card-recency[data-recency="earlier"] {
+    background: color-mix(in srgb, var(--lens-text-primary) 5%, transparent);
+    color: var(--lens-text-secondary);
+  }
+  .lens-brief-card-time {
+    flex: none;
+    color: var(--lens-text-muted);
+    font-family: var(--lens-font-code);
+    font-size: 0.66em;
+    white-space: nowrap;
+  }
 
   /* --- search (wire .search): arrangement around the Input primitive ------------------ */
   .lens-brief-search {
+    flex: 0 0 auto;
     display: flex;
     align-items: center;
     gap: var(--lens-space-2);
@@ -432,12 +481,27 @@
 
   /* --- turn group labels (wire .artgroup-label) ----------------------------------------- */
   .lens-brief-artgroup-label {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
     font-family: var(--lens-font-code);
     font-size: 0.68em;
     letter-spacing: 0.08em;
     text-transform: uppercase;
     color: var(--lens-text-muted);
     padding: 4px 2px 0;
+  }
+  .lens-brief-artgroup-count {
+    color: var(--lens-text-secondary);
+  }
+  .lens-brief-artifact-scroll {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    scrollbar-gutter: stable;
+    display: flex;
+    flex-direction: column;
+    gap: var(--lens-space-3);
   }
   .lens-brief-more {
     border: 1px solid var(--lens-border-subtle);

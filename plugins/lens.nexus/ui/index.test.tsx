@@ -200,11 +200,11 @@ function boundConversationHeader(bound: {
 }
 
 describe("activate", () => {
-  it("disposes both fleet and session-stream subscriptions on deactivate", () => {
+  it("disposes fleet, session-stream, and PACT subscriptions on deactivate", () => {
     const { ctx, eventUnsubscribers } = fakeCtx();
     plugin.activate(ctx);
 
-    expect(eventUnsubscribers).toHaveLength(2);
+    expect(eventUnsubscribers).toHaveLength(3);
     plugin.deactivate?.();
     expect(
       eventUnsubscribers.every(
@@ -736,6 +736,47 @@ describe("conversation", () => {
     intervalSpy.mockRestore();
   });
 
+  it("keeps a visible main thread hydrated when a side pane takes focus", async () => {
+    const { ctx, bound, invoke } = fakeCtx({
+      responses: {
+        ...CONNECTED,
+        thread_history: {
+          entries: [
+            { from: "harbor", when: 1000, summary: null, body: "stay visible" },
+          ],
+        },
+      },
+      identity: { name: "Operator" },
+    });
+    plugin.activate(ctx);
+    const Conversation = bound.surfaces.get("nexus-conversation")!;
+    const view = render(
+      <Conversation
+        params={{ mode: "thread", target: "core-leads" }}
+        updateParams={() => {}}
+        active
+      />,
+    );
+
+    await screen.findByText("stay visible");
+    const reads = invoke.mock.calls.filter(
+      ([verb]) => verb === "thread_history",
+    ).length;
+
+    view.rerender(
+      <Conversation
+        params={{ mode: "thread", target: "core-leads" }}
+        updateParams={() => {}}
+        active={false}
+      />,
+    );
+
+    expect(screen.getByText("stay visible")).toBeTruthy();
+    expect(
+      invoke.mock.calls.filter(([verb]) => verb === "thread_history"),
+    ).toHaveLength(reads);
+  });
+
   it("DM mode refreshes from pushed message facts without polling or posting", async () => {
     const { ctx, bound, emitEvent, invoke } = fakeCtx({
       responses: {
@@ -1010,28 +1051,66 @@ describe("conversation", () => {
     intervalSpy.mockRestore();
   });
 
-  it("does not bootstrap or poll an inactive session pane", async () => {
+  it("hydrates a mounted session pane even while a side pane owns focus", async () => {
     const { ctx, bound, invoke } = fakeCtx({
       responses: {
         ...CONNECTED,
+        session_transcript: {
+          events: [
+            {
+              id: "mounted-history",
+              messageId: "mounted-history",
+              role: "operator",
+              when: 1,
+              text: "mounted history stays visible",
+            },
+          ],
+          has_before: false,
+          has_after: false,
+          cursors: {
+            before: { row_id: "turn-1", seq: 0 },
+            after: { row_id: "turn-1", seq: 0 },
+          },
+          head: { root_id: "root-1", revision: 1 },
+        },
         observe_tail: { events: [], live: true },
       },
       identity: { name: "Operator" },
     });
     plugin.activate(ctx);
     const Conversation = bound.surfaces.get("nexus-conversation")!;
-    render(
+    const view = render(
       <Conversation
         params={{ mode: "session", target: "harbor" }}
         updateParams={() => {}}
         active={false}
       />,
     );
-    await Promise.resolve();
+
+    await screen.findByText("mounted history stays visible");
 
     expect(
       invoke.mock.calls.filter(([verb]) => verb === "observe_tail"),
-    ).toHaveLength(0);
+    ).toHaveLength(1);
+    expect(
+      invoke.mock.calls.filter(([verb]) => verb === "session_transcript"),
+    ).toHaveLength(1);
+
+    view.rerender(
+      <Conversation
+        params={{ mode: "session", target: "harbor" }}
+        updateParams={() => {}}
+        active
+      />,
+    );
+
+    expect(screen.getByText("mounted history stays visible")).toBeTruthy();
+    expect(
+      invoke.mock.calls.filter(([verb]) => verb === "observe_tail"),
+    ).toHaveLength(1);
+    expect(
+      invoke.mock.calls.filter(([verb]) => verb === "session_transcript"),
+    ).toHaveLength(1);
   });
 
   it("session mode: observe rows + the inject-a-turn composer", async () => {
@@ -1079,9 +1158,23 @@ describe("conversation", () => {
     );
   });
 
-  it("posts a session input optimistically and reconciles its WebStream echo", async () => {
-    let acceptPrompt!: (value: { ok: true }) => void;
-    const prompt = new Promise<{ ok: true }>((resolve) => {
+  it("withholds an accepted canonical row until the queue starts without fabricating one", async () => {
+    let acceptPrompt!: (value: {
+      commandId: string;
+      clientMessageId: string;
+      sessionId: string;
+      state: "started";
+      revision: number;
+      seq: number;
+    }) => void;
+    const prompt = new Promise<{
+      commandId: string;
+      clientMessageId: string;
+      sessionId: string;
+      state: "started";
+      revision: number;
+      seq: number;
+    }>((resolve) => {
       acceptPrompt = resolve;
     });
     const responses: Record<string, unknown> = {
@@ -1108,16 +1201,68 @@ describe("conversation", () => {
     fireEvent.change(input, { target: { value: "carry on" } });
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
 
-    // The bubble is local and immediate; gateway/daemon acceptance is still
-    // deliberately unresolved at this point.
+    await screen.findByTestId("durable-command-queue");
+    expect(document.querySelectorAll(".lens-chat-user-text")).toHaveLength(0);
+    const promptCall = invoke.mock.calls.find(([verb]) => verb === "prompt");
+    const clientMessageId = (promptCall?.[1] as { clientMessageId: string })
+      .clientMessageId;
+
+    // The live gateway can echo the operator row as soon as it accepts the
+    // durable command. Queue state still wins until execution actually starts.
+    emitEvent("session-stream", {
+      session: "harbor",
+      op: "upsert",
+      row: {
+        id: clientMessageId,
+        messageId: clientMessageId,
+        streamEventId: "cursor-accepted",
+        role: "operator",
+        from: null,
+        when: Date.now(),
+        text: "carry on",
+      },
+    });
+    expect(document.querySelectorAll(".lens-chat-user-text")).toHaveLength(0);
+
+    const transition = (
+      state: "queued" | "claimed" | "started",
+      sequence: number,
+    ) => {
+      emitEvent("session-stream", {
+        session: "harbor",
+        op: "queue_transition",
+        command: {
+          commandId: "cmd-1",
+          clientMessageId,
+          sessionId: "s_harbor",
+          text: "carry on",
+          state,
+          createdAt: Date.now(),
+          revision: sequence,
+          sequence,
+        },
+        queueRevision: sequence,
+        queueSequence: sequence,
+      });
+    };
+
+    transition("queued", 1);
+    await screen.findByLabelText("Queue state: Queued");
+    expect(document.querySelectorAll(".lens-chat-user-text")).toHaveLength(0);
+
+    transition("claimed", 2);
+    await screen.findByLabelText("Queue state: Queued");
+    expect(screen.queryByText(/\bclaimed\b/iu)).toBeNull();
+    expect(document.querySelectorAll(".lens-chat-user-text")).toHaveLength(0);
+
+    transition("started", 3);
+    await screen.findByLabelText("Queue state: Sent");
     await waitFor(() => {
       expect(document.querySelector(".lens-chat-user-text")?.textContent).toBe(
         "carry on",
       );
     });
-    const promptCall = invoke.mock.calls.find(([verb]) => verb === "prompt");
-    const clientMessageId = (promptCall?.[1] as { clientMessageId: string })
-      .clientMessageId;
+
     emitEvent("session-stream", {
       session: "harbor",
       op: "upsert",
@@ -1131,25 +1276,122 @@ describe("conversation", () => {
         text: "carry on",
       },
     });
-    acceptPrompt({ ok: true });
+    acceptPrompt({
+      commandId: "cmd-1",
+      clientMessageId,
+      sessionId: "s_harbor",
+      state: "started",
+      revision: 3,
+      seq: 3,
+    });
 
     await waitFor(() => {
       expect(document.querySelectorAll(".lens-chat-user-text")).toHaveLength(1);
     });
+
+    emitEvent("session-stream", {
+      session: "harbor",
+      op: "queue_transition",
+      command: {
+        commandId: "cmd-1",
+        clientMessageId,
+        sessionId: "s_harbor",
+        text: "carry on",
+        state: "completed",
+        createdAt: Date.now(),
+        revision: 4,
+        sequence: 4,
+      },
+      queueRevision: 4,
+      queueSequence: 4,
+    });
+    await waitFor(() =>
+      expect(screen.queryByTestId("durable-command-queue")).toBeNull(),
+    );
+    expect(document.querySelectorAll(".lens-chat-user-text")).toHaveLength(1);
   });
 
-  it("steers an active lane optimistically with one stable client message id", async () => {
-    const { ctx, bound, invoke } = fakeCtx({
+  it("never projects terminal queue ledger commands as transcript bubbles", async () => {
+    const { ctx, bound } = fakeCtx({
       responses: {
         ...CONNECTED,
         observe_tail: {
           events: [],
           live: true,
-          turnActive: true,
           queue: {
             target: "harbor",
             sessionId: "s_harbor",
-            turnActive: true,
+            turnActive: false,
+            steerCapability: "native_steer",
+            seq: 2,
+            revision: 2,
+            commands: [
+              {
+                commandId: "cmd-failed",
+                clientMessageId: "client-failed",
+                sessionId: "s_harbor",
+                text: "failed draft",
+                state: "failed",
+                createdAt: 1,
+                revision: 1,
+                seq: 1,
+                error: "rejected",
+              },
+              {
+                commandId: "cmd-cancelled",
+                clientMessageId: "client-cancelled",
+                sessionId: "s_harbor",
+                text: "cancelled draft",
+                state: "cancelled",
+                createdAt: 2,
+                revision: 2,
+                seq: 2,
+              },
+              {
+                commandId: "cmd-completed",
+                clientMessageId: "client-completed",
+                sessionId: "s_harbor",
+                text: "historical completed command",
+                state: "completed",
+                createdAt: 3,
+                revision: 3,
+                seq: 3,
+              },
+            ],
+          },
+        },
+      },
+      identity: { name: "Operator" },
+    });
+    plugin.activate(ctx);
+    const Conversation = bound.surfaces.get("nexus-conversation")!;
+    render(
+      <Conversation
+        params={{ mode: "session", target: "harbor", view: "chat" }}
+        updateParams={() => {}}
+        active
+      />,
+    );
+
+    await screen.findByLabelText("Queue state: Failed");
+    expect(screen.getByText("failed draft")).toBeTruthy();
+    expect(screen.queryByText("cancelled draft")).toBeNull();
+    expect(screen.queryByText("historical completed command")).toBeNull();
+    expect(document.querySelectorAll(".lens-chat-user-text")).toHaveLength(0);
+  });
+
+  it("uses WebSocket active-turn state to auto-steer without submit-time polling", async () => {
+    const { ctx, bound, emitEvent, invoke } = fakeCtx({
+      responses: {
+        ...CONNECTED,
+        observe_tail: {
+          events: [],
+          live: true,
+          turnActive: false,
+          queue: {
+            target: "harbor",
+            sessionId: "s_harbor",
+            turnActive: false,
             steerCapability: "native_steer",
             seq: 3,
             revision: 3,
@@ -1175,7 +1417,20 @@ describe("conversation", () => {
     );
 
     const input = await screen.findByRole("textbox");
+    const observeCallsBefore = invoke.mock.calls.filter(
+      ([verb]) => verb === "observe_tail",
+    ).length;
+    emitEvent("session-stream", {
+      session: "harbor",
+      op: "turn_active",
+      turnActive: true,
+      sourceEventId: "ws-tool-loop-active",
+    });
+    await screen.findByRole("button", { name: "Stop" });
     fireEvent.change(input, { target: { value: "look here next" } });
+    expect(
+      screen.queryByRole("group", { name: "Staged message delivery" }),
+    ).toBeNull();
     fireEvent.click(
       await screen.findByRole("button", { name: "Steer message" }),
     );
@@ -1190,10 +1445,34 @@ describe("conversation", () => {
           clientMessageId: expect.stringMatching(/^lens:nexus:hugo:/),
         },
       ]);
+      expect(screen.queryByTestId("durable-command-queue")).toBeNull();
+    });
+    expect(
+      invoke.mock.calls.filter(([verb]) => verb === "observe_tail").length,
+    ).toBe(observeCallsBefore);
+    expect(document.querySelectorAll(".lens-chat-user-text")).toHaveLength(0);
+
+    const steerCall = invoke.mock.calls.find(([verb]) => verb === "steer");
+    const clientMessageId = (steerCall?.[1] as { clientMessageId: string })
+      .clientMessageId;
+    emitEvent("session-stream", {
+      session: "harbor",
+      op: "upsert",
+      row: {
+        id: clientMessageId,
+        messageId: clientMessageId,
+        streamEventId: "cursor-steer",
+        role: "operator",
+        from: null,
+        when: Date.now(),
+        text: "look here next",
+      },
+    });
+    await waitFor(() =>
       expect(document.querySelector(".lens-chat-user-text")?.textContent).toBe(
         "look here next",
-      );
-    });
+      ),
+    );
   });
 });
 

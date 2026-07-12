@@ -67,10 +67,13 @@ from lens_nexus.schemas import (
     NexusQueueMutationResult,
     NexusQueueReceipt,
     NexusSessionArtifactsArgs,
+    NexusSessionTranscriptArgs,
     NexusSteerArgs,
     NexusSteerResult,
     NexusRegisterArgs,
     NexusDeleteThreadArgs,
+    NexusRenameAgentArgs,
+    NexusRenameAgentResult,
     NexusRenameThreadArgs,
     NexusHistoryEntry,
     NexusHistoryResult,
@@ -100,6 +103,7 @@ _COMMAND_POLL_INTERVAL_S = 0.05
 _STEER_TIMEOUT_S = 15.0
 _LOCAL_OPERATOR_SESSION_ID = "local-operator"
 _HARNESS_LAUNCH_KIND = "harness.launch"
+_ADMIN_RENAME_KIND = "admin.rename"
 _METADATA_SET_KIND = "metadata.set"
 _COMMAND_SEQUENCE = 0
 
@@ -1274,12 +1278,33 @@ class NexusBackend:
         package, read in a one-task child so legacy trees cannot block or pin
         memory in the Electron bridge; no kernel roots, no kernel imports.
         wire: nexus.session_artifacts"""
-        from lens_nexus.artifact_reader import session_artifact_groups_isolated
+        from lens_nexus.artifact_reader import session_artifact_groups_streamed
 
-        return await session_artifact_groups_isolated(
+        return await session_artifact_groups_streamed(
             self._host.space("sessions"),
             body.name,
             query=body.query,
+            limit=body.limit,
+        )
+
+    async def session_transcript(
+        self, body: NexusSessionTranscriptArgs, app_handle: "AppHandle"
+    ) -> dict:
+        """Canonical settled history from this plugin's v1 PACT recording.
+
+        The renderer reconciles this bounded durable window with the already-
+        subscribed WebStream tail. Native PACT work stays in a disposable child
+        so hydration cannot block the bridge loop or retain its allocator peak.
+        wire: nexus.session_transcript
+        """
+        from lens_nexus.artifact_reader import session_transcript_rows_streamed
+
+        return await session_transcript_rows_streamed(
+            self._host.space("sessions"),
+            body.name,
+            anchor_row_id=body.anchor_row_id,
+            anchor_seq=body.anchor_seq,
+            direction=body.direction,
             limit=body.limit,
         )
 
@@ -1291,6 +1316,9 @@ class NexusBackend:
             return
 
         def notify(session: str) -> None:
+            from lens_nexus.artifact_reader import invalidate_session_projection
+
+            invalidate_session_projection(self._host.space("sessions"), session)
             app_handle.emit(PACT_EVENT, {"session": session})
 
         self._pact_recorder.set_on_commit(notify)
@@ -1560,6 +1588,33 @@ class NexusBackend:
             NexusCommandArgs(name=body.name, command="compact"), app_handle
         )
 
+    async def rename_agent(
+        self, body: NexusRenameAgentArgs, app_handle: "AppHandle"
+    ) -> NexusRenameAgentResult:
+        """Rename one durable Nexus identity through daemon ``admin.rename``.
+
+        Lens supplies the stable ``a_*`` identity (or exact ``s_*`` fallback),
+        never a mutable display name. The daemon remains the sole authority for
+        uniqueness and atomic identity/session reference updates.
+        wire: nexus.rename_agent -> command intent ``admin.rename``
+        """
+        source = body.source.strip()
+        target = body.new_name.strip()
+        if not source or not target:
+            raise PluginCommandError(
+                "agent rename requires a stable source and non-empty name",
+                kind="user",
+            )
+        client = self._command_intent_client(self._configured_project())
+        payload = await client.command(
+            _ADMIN_RENAME_KIND,
+            {"source": source, "target": target},
+        )
+        result = NexusRenameAgentResult.model_validate(payload)
+        if result.previous and result.previous != result.name:
+            self._observers.rename(result.previous, result.name)
+        return result
+
     async def kill_agent(
         self, body: NexusAgentLifecycleArgs, app_handle: "AppHandle"
     ) -> NexusOkResult:
@@ -1738,11 +1793,13 @@ def register(host: BackendHost) -> None:
     host.command(backend.command)
     host.command(backend.compact)
     host.command(backend.agent_launch)
+    host.command(backend.rename_agent)
     host.command(backend.kill_agent)
     host.command(backend.evict_agent)
     host.command(backend.delete_agent)
     host.command(backend.observe_tail)
     host.command(backend.session_artifacts)
+    host.command(backend.session_transcript)
     host.command(backend.read_message)
     host.command(backend.dm_history)
     host.command(backend.dm)

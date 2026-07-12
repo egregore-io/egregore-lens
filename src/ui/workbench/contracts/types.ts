@@ -525,6 +525,12 @@ export type ChatTranscriptContract = {
   rows: ChatStreamRow[];
   toolCalls: ToolCallChip[];
   snapshot: ContextSnapshot | null;
+  /** Optional durable-history cursor owned by the runtime projection. */
+  pagination?: {
+    hasBefore: boolean;
+    loadingBefore: boolean;
+    loadBefore(): Promise<void> | void;
+  };
   rememberViewport?(
     surface: string,
     viewport: Record<string, unknown>,

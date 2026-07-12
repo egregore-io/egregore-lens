@@ -25,6 +25,9 @@ import {
   stripNexusAttachmentBlock,
   type NexusAttachmentRef,
 } from "@/ui/features/chat/attachments/NexusAttachmentBlock";
+import { requestExplorerFileOpen } from "@/stores/workbench/explorer";
+import { requestPaneActivation } from "@/ui/workbench/routing";
+import { FILES_SURFACE_ID } from "@/ui/features/files/filesSurface";
 import "./rows.css";
 
 // User turns render as right-aligned filled bubbles; assistant turns
@@ -287,7 +290,21 @@ function UserMediaGrid({ mediaRefs }: { mediaRefs: ChatImageMediaRef[] }) {
           className="lens-chat-user-media-card"
           key={ref.id ?? ref.componentId ?? ref.src ?? ref.localPath ?? index}
         >
-          <ChatImageThumbnail image={ref} />
+          {ref.localPath ? (
+            <button
+              aria-label={`Open attachment ${ref.label}`}
+              className="lens-chat-user-media-open"
+              onClick={() => {
+                requestPaneActivation(FILES_SURFACE_ID);
+                requestExplorerFileOpen(ref.localPath!);
+              }}
+              type="button"
+            >
+              <ChatImageThumbnail image={ref} />
+            </button>
+          ) : (
+            <ChatImageThumbnail image={ref} />
+          )}
           <figcaption className="lens-chat-user-media-label">
             {ref.label}
           </figcaption>

@@ -215,10 +215,18 @@ describe("buildEgregoreBriefContract drilldown (artifact feed)", () => {
   it("maps the newest group into latest and the rest into history", () => {
     const { contract } = buildWithArtifacts();
     expect(contract.drilldown.latest.map((a) => a.id)).toEqual(["a1"]);
+    expect(contract.drilldown.latest[0]?.recency).toBe("latest");
+    expect(contract.drilldown.latest[0]?.createdAt).toBe(99);
     expect(contract.drilldown.latestAt).toBe(99);
     expect(contract.drilldown.history.initial.map((g) => g.label)).toEqual([
       "TURN 3",
     ]);
+    expect(
+      contract.drilldown.history.initial[0]?.artifacts[0]?.recency,
+    ).toBe("earlier");
+    expect(
+      contract.drilldown.history.initial[0]?.artifacts[0]?.createdAt,
+    ).toBe(42);
     expect(contract.drilldown.history.total).toBe(2);
   });
 

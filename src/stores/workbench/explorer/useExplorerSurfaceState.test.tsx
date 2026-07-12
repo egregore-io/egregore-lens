@@ -95,6 +95,49 @@ describe("useExplorerSurfaceState", () => {
     });
   });
 
+  it("starts a path draft without discarding real tabs and materializes the selected file", async () => {
+    mockReadFile.mockImplementation(async (path: string) => ({
+      binary: false,
+      contents: `contents:${path}`,
+      lines: 1,
+      path,
+      size_bytes: path.length,
+      tokens: 2,
+      truncated: false,
+    }));
+    const { result } = renderHook(() => useExplorerSurfaceState());
+
+    await act(async () => {
+      await result.current.selectOpenFile("/repo/first.md");
+      await result.current.selectOpenFile("/repo/second.ts");
+    });
+    expect(result.current.openFiles.map((file) => file.path)).toEqual([
+      "/repo/first.md",
+      "/repo/second.ts",
+    ]);
+
+    act(() => result.current.startNewFileTab());
+    expect(result.current.newFileTabActive).toBe(true);
+    expect(result.current.activePath).toBeNull();
+    expect(result.current.activeFile).toBeNull();
+    expect(result.current.openFiles.map((file) => file.path)).toEqual([
+      "/repo/first.md",
+      "/repo/second.ts",
+    ]);
+
+    await act(async () => {
+      await result.current.selectOpenFile("/repo/third.json");
+    });
+    expect(result.current.newFileTabActive).toBe(false);
+    expect(result.current.activePath).toBe("/repo/third.json");
+    expect(result.current.activeFile?.path).toBe("/repo/third.json");
+    expect(result.current.openFiles.map((file) => file.path)).toEqual([
+      "/repo/first.md",
+      "/repo/second.ts",
+      "/repo/third.json",
+    ]);
+  });
+
   it("reads the tree from the scaffold working directory when bound", async () => {
     renderHook(() => useExplorerSurfaceState());
 

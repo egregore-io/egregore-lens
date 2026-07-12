@@ -1,0 +1,258 @@
+import type {
+  SessionBriefArtifact,
+  SessionBriefArtifactGroup,
+  SessionBriefContract,
+} from "@/ui/features/sessionBrief";
+import type { NexusStreamRow } from "./sessionStreamStore";
+
+const ACTION_BY_TOOL: Readonly<Record<string, "read" | "write" | "edit">> = {
+  read: "read",
+  read_file: "read",
+  file_manager_read: "read",
+  view_image: "read",
+  write: "write",
+  write_file: "write",
+  create_file: "write",
+  file_manager_write: "write",
+  edit: "edit",
+  multi_edit: "edit",
+  multiedit: "edit",
+  file_manager_edit: "edit",
+  apply_patch: "edit",
+};
+
+const PATH_KEYS = ["file_path", "filePath", "path"] as const;
+const NESTED_PATH_KEYS = ["artifacts", "changes", "files"] as const;
+const INPUT_ROLES = new Set(["operator", "user", "human"]);
+
+export function latestArtifactsFromStream(
+  rows: readonly NexusStreamRow[],
+  open: (path: string) => void,
+): SessionBriefArtifact[] {
+  const ordered = rows
+    .map((row, index) => ({ row, index }))
+    .sort((left, right) => left.row.when - right.row.when || left.index - right.index);
+  let turnStart = -1;
+  for (let index = 0; index < ordered.length; index += 1) {
+    if (INPUT_ROLES.has(ordered[index]!.row.role.toLowerCase())) turnStart = index;
+  }
+
+  const artifacts = new Map<string, SessionBriefArtifact>();
+  for (const { row } of ordered.slice(turnStart + 1)) {
+    const tool = row.tool;
+    if (!tool || tool.status === "error" || tool.status === "failed") continue;
+    const action = ACTION_BY_TOOL[normalizeToolName(tool.name)];
+    if (!action) continue;
+    const parameters = parseToolArgs(tool.args);
+    const paths = explicitPaths(parameters);
+    if (normalizeToolName(tool.name) === "apply_patch") {
+      for (const path of patchPaths(parameters)) paths.push(path);
+    }
+    for (const [index, path] of [...new Set(paths)].entries()) {
+      const key = normalizePath(path);
+      artifacts.set(key, {
+        id: `live:${tool.id}:${index}:${key}`,
+        name: basename(path),
+        kind: artifactKind(path, action),
+        recency: "latest",
+        createdAt: row.when,
+        sub: action,
+        actions: {
+          primary: "open",
+          revealPath: path,
+          open: () => open(path),
+        },
+      });
+    }
+  }
+  return [...artifacts.values()];
+}
+
+export function overlayLatestArtifacts(
+  canonical: SessionBriefContract["drilldown"],
+  live: readonly SessionBriefArtifact[],
+  turnActive: boolean,
+): SessionBriefContract["drilldown"] {
+  const canonicalAll = [
+    ...canonical.latest,
+    ...canonical.history.initial.flatMap((group) => group.artifacts),
+  ];
+  const newLiveCount = live.filter(
+    (artifact) => !canonicalAll.some((candidate) => sameArtifact(candidate, artifact)),
+  ).length;
+  const canonicalTotal = canonical.history.total ?? canonicalAll.length;
+  const latestAt = live.reduce<number | undefined>(
+    (latest, artifact) =>
+      artifact.createdAt != null && (latest == null || artifact.createdAt > latest)
+        ? artifact.createdAt
+        : latest,
+    canonical.latestAt,
+  );
+
+  if (turnActive) {
+    const earlier = dedupeArtifacts([
+      ...canonical.latest.map((artifact) => ({ ...artifact, recency: "earlier" as const })),
+      ...canonical.history.initial.flatMap((group) => group.artifacts),
+    ]);
+    const initial: readonly SessionBriefArtifactGroup[] = earlier.length
+      ? [{ id: "earlier", label: "Earlier", artifacts: earlier }]
+      : [];
+    return {
+      ...canonical,
+      ...(latestAt != null ? { latestAt } : {}),
+      latest: live,
+      history: {
+        initial,
+        total: canonicalTotal + newLiveCount,
+        ...(canonical.history.load
+          ? {
+              load: async () => {
+                const loaded = await canonical.history.load!();
+                return [
+                  {
+                    id: "earlier",
+                    label: "Earlier",
+                    artifacts: dedupeArtifacts([
+                      ...canonical.latest.map((artifact) => ({
+                        ...artifact,
+                        recency: "earlier" as const,
+                      })),
+                      ...loaded.flatMap((group) => group.artifacts),
+                    ]),
+                  },
+                ];
+              },
+            }
+          : {}),
+      },
+      search: overlaySearch(canonical.search, live, true),
+    };
+  }
+
+  if (live.length === 0) return canonical;
+  return {
+    ...canonical,
+    ...(latestAt != null ? { latestAt } : {}),
+    latest: dedupeArtifacts([...live, ...canonical.latest]),
+    history: {
+      ...canonical.history,
+      total: canonicalTotal + newLiveCount,
+    },
+    search: overlaySearch(canonical.search, live, false),
+  };
+}
+
+function overlaySearch(
+  canonicalSearch: SessionBriefContract["drilldown"]["search"],
+  live: readonly SessionBriefArtifact[],
+  turnActive: boolean,
+): SessionBriefContract["drilldown"]["search"] {
+  return async (query) => {
+    const normalized = query.trim().toLowerCase();
+    const liveMatches = live.filter((artifact) => {
+      const path = artifact.actions.revealPath ?? "";
+      return (
+        artifact.name.toLowerCase().includes(normalized) ||
+        path.toLowerCase().includes(normalized)
+      );
+    });
+    const canonical = (await canonicalSearch(query)).map((artifact) =>
+      turnActive && artifact.recency === "latest"
+        ? { ...artifact, recency: "earlier" as const }
+        : artifact,
+    );
+    return dedupeArtifacts([...liveMatches, ...canonical]);
+  };
+}
+
+function dedupeArtifacts(
+  artifacts: readonly SessionBriefArtifact[],
+): SessionBriefArtifact[] {
+  const unique = new Map<string, SessionBriefArtifact>();
+  for (const artifact of artifacts) {
+    const key = normalizePath(artifact.actions.revealPath ?? artifact.id);
+    if (!unique.has(key)) unique.set(key, artifact);
+  }
+  return [...unique.values()];
+}
+
+function sameArtifact(
+  left: SessionBriefArtifact,
+  right: SessionBriefArtifact,
+): boolean {
+  return normalizePath(left.actions.revealPath ?? left.id) ===
+    normalizePath(right.actions.revealPath ?? right.id);
+}
+
+function normalizeToolName(name: string): string {
+  const normalized = String(name ?? "").trim().replaceAll("-", "_").toLowerCase();
+  return normalized.split(/__|[.:]/).at(-1) ?? normalized;
+}
+
+function parseToolArgs(raw: string): unknown {
+  const text = raw.trim();
+  if (!text) return {};
+  try {
+    return JSON.parse(text);
+  } catch {
+    let parsed: unknown = {};
+    for (let index = 0; index < text.length; index += 1) {
+      if (text[index] !== "{" && text[index] !== "[") continue;
+      try {
+        parsed = JSON.parse(text.slice(index));
+      } catch {
+        // Harnesses may concatenate snapshots; a later structured suffix wins.
+      }
+    }
+    return parsed;
+  }
+}
+
+function explicitPaths(value: unknown): string[] {
+  const paths: string[] = [];
+  const visit = (candidate: unknown) => {
+    if (Array.isArray(candidate)) {
+      for (const item of candidate) visit(item);
+      return;
+    }
+    if (!candidate || typeof candidate !== "object") return;
+    const record = candidate as Record<string, unknown>;
+    for (const key of PATH_KEYS) {
+      const path = record[key];
+      if (typeof path === "string" && path.trim()) {
+        paths.push(path.trim());
+        break;
+      }
+    }
+    for (const key of NESTED_PATH_KEYS) {
+      if (key in record) visit(record[key]);
+    }
+  };
+  visit(value);
+  return paths;
+}
+
+function patchPaths(value: unknown): string[] {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return [];
+  const patch = (value as Record<string, unknown>).patch;
+  if (typeof patch !== "string") return [];
+  return [...patch.matchAll(/^\*\*\* (?:Add|Update|Delete) File: (.+)$/gm)]
+    .map((match) => match[1]?.trim() ?? "")
+    .filter(Boolean);
+}
+
+function basename(path: string): string {
+  const parts = path.replaceAll("\\", "/").split("/");
+  return parts.at(-1) || path;
+}
+
+function normalizePath(path: string): string {
+  return path.replaceAll("\\", "/").replace(/^\.\//, "");
+}
+
+function artifactKind(path: string, action: "read" | "write" | "edit"): string {
+  if (action === "edit") return "diff";
+  const name = basename(path);
+  const dot = name.lastIndexOf(".");
+  return dot > 0 ? name.slice(dot + 1).toLowerCase() : "file";
+}

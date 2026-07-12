@@ -2,6 +2,8 @@ const fs = require("node:fs");
 const path = require("node:path");
 
 const IMAGE_MIME_BY_EXT = new Map([
+  [".apng", "image/apng"],
+  [".avif", "image/avif"],
   [".gif", "image/gif"],
   [".jpeg", "image/jpeg"],
   [".jpg", "image/jpeg"],
@@ -90,12 +92,11 @@ function isSessionMediaBlobPath(filePath, sessionsRoot) {
   return parts.length === 4 && parts[1] === "media" && parts[2] === "blobs" && !!parts[3];
 }
 
-// Tool-chip thumbnails: a tool call touched an image somewhere on disk and
-// the chip shows WHAT it looked at. Unlike attachment reads this is not
-// root-scoped — deliberately: the paths come from tool calls the agent
-// already executed, and the read is image-extension-whitelisted + size
-// capped, returned as an internalized data URL (never a file:// link).
-async function readToolImageThumbnail(filePath, options = {}) {
+// Files and tool chips may preview an explicitly opened local image. Unlike
+// attachment storage reads this is not root-scoped: the workspace read path
+// already selected the file. The result remains extension-whitelisted, size
+// capped, and internalized as a data URL (never a file:// renderer escape).
+async function readWorkspaceImageDataUrl(filePath, options = {}) {
   if (typeof filePath !== "string" || !filePath) {
     throw new Error("Image path is required.");
   }
@@ -112,10 +113,15 @@ async function readToolImageThumbnail(filePath, options = {}) {
   return `data:${mimeType};base64,${bytes.toString("base64")}`;
 }
 
+async function readToolImageThumbnail(filePath, options = {}) {
+  return readWorkspaceImageDataUrl(filePath, options);
+}
+
 module.exports = {
   IMAGE_MIME_BY_EXT,
   assertAllowedImageReadPath,
   imageMimeTypeForDataUrlRead,
   readImageDataUrl,
+  readWorkspaceImageDataUrl,
   readToolImageThumbnail,
 };

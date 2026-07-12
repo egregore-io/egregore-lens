@@ -4,6 +4,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactNode,
 } from "react";
 import { SessionRuntimeContext } from "./sessionRuntimeContext";
@@ -29,7 +30,11 @@ import {
   loadCommittedShape,
 } from "@/stores/session/sessions/displayShape/broker";
 import { chatRowsFromBrokerShape } from "@/stores/session/sessions/displayShape/brokerRows";
-import { loadPactStreamChatRows } from "@/stores/session/sessions/displayShape/pactStreamRows";
+import {
+  EMPTY_PACT_VIEWPORT_SNAPSHOT,
+  pactViewportStoreFor,
+  type PactViewportIdentity,
+} from "@/stores/session/sessions/displayShape/pactViewportStore";
 import {
   buildRunErrorChatMessage,
   chatMessagesRenderEqual,
@@ -209,6 +214,37 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
   const setSessionId = useCallback((next: string | null) => {
     useSessionStore.getState().setCurrent(next);
   }, []);
+  const pactViewportStore = useMemo(
+    () => pactViewportStoreFor(runtime),
+    [runtime],
+  );
+  const primaryViewportIdentity = useMemo<PactViewportIdentity | null>(
+    () =>
+      sessionId
+        ? {
+            sessionId,
+            agentId: null,
+            mode: chatProjectionMode,
+          }
+        : null,
+    [chatProjectionMode, sessionId],
+  );
+  const subscribePrimaryViewport = useCallback(
+    (listener: () => void) => pactViewportStore.subscribe(listener),
+    [pactViewportStore],
+  );
+  const readPrimaryViewport = useCallback(
+    () =>
+      primaryViewportIdentity
+        ? pactViewportStore.getSnapshot(primaryViewportIdentity)
+        : EMPTY_PACT_VIEWPORT_SNAPSHOT,
+    [pactViewportStore, primaryViewportIdentity],
+  );
+  const primaryViewport = useSyncExternalStore(
+    subscribePrimaryViewport,
+    readPrimaryViewport,
+    readPrimaryViewport,
+  );
   // Phase 3 (session-store plan): activeSessionMeta sourced from the current session slice;
   // setActiveSessionMeta (value or functional updater) writes that slice.
   const activeSessionMeta = useSessionStore((state) => {
@@ -691,7 +727,10 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
     async (
       id: string,
       source: string,
-      options: { mode?: "activity_surface" | "live_surface" | "current_surface" } = {},
+      options: {
+        mode?: "activity_surface" | "live_surface" | "current_surface";
+        page?: "refresh" | "before";
+      } = {},
     ) => {
       const refreshSeq = projectionRefreshSeqRef.current + 1;
       projectionRefreshSeqRef.current = refreshSeq;
@@ -723,14 +762,18 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
               pactHeadId: committed.pactHeadId,
               totalRows: committed.totalRows,
             });
-            const fallback = await loadPactStreamChatRows(
-              id,
-              runtime,
-              options.mode ?? chatProjectionModeRef.current,
-            );
+            const identity: PactViewportIdentity = {
+              sessionId: id,
+              agentId: null,
+              mode: options.mode ?? chatProjectionModeRef.current,
+            };
+            const fallback =
+              options.page === "before"
+                ? await pactViewportStore.loadBefore(identity)
+                : await pactViewportStore.refresh(identity);
             if (projectionRefreshSeqRef.current !== refreshSeq) return false;
             if (sessionIdRef.current !== id) return false;
-            rows = fallback.rows;
+            rows = [...fallback.snapshot.rows];
             streamWindow = fallback.streamWindow;
           }
           traceWorkspace("broker-shape:apply", {
@@ -742,21 +785,26 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
             rows: rows.length,
           });
         } else {
-          const fallback = await loadPactStreamChatRows(
-            id,
-            runtime,
-            options.mode ?? chatProjectionModeRef.current,
-          );
+          const identity: PactViewportIdentity = {
+            sessionId: id,
+            agentId: null,
+            mode: options.mode ?? chatProjectionModeRef.current,
+          };
+          const fallback =
+            options.page === "before"
+              ? await pactViewportStore.loadBefore(identity)
+              : await pactViewportStore.refresh(identity);
           if (projectionRefreshSeqRef.current !== refreshSeq) return false;
           if (sessionIdRef.current !== id) return false;
-          rows = fallback.rows;
+          rows = [...fallback.snapshot.rows];
           streamWindow = fallback.streamWindow;
           traceWorkspace("pact-stream:apply", {
             sessionId: id,
             source,
-            mode: streamWindow.mode ?? null,
-            revision: streamWindow.revision ?? null,
-            cycle: streamWindow.cycle ?? null,
+            mode: streamWindow?.mode ?? identity.mode,
+            revision:
+              streamWindow?.revision ?? fallback.snapshot.pactRevision,
+            cycle: streamWindow?.cycle ?? null,
             rows: rows.length,
           });
         }
@@ -927,7 +975,31 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
         throw error;
       }
     },
-    [runtime, updateToolCalls],
+    [pactViewportStore, runtime, updateToolCalls],
+  );
+
+  const loadEarlierChat = useCallback(async () => {
+    const id = sessionIdRef.current;
+    if (!id) return;
+    await refreshChatFromPactStream(id, "pagination-before", {
+      mode: chatProjectionModeRef.current,
+      page: "before",
+    });
+  }, [refreshChatFromPactStream]);
+
+  const readCachedPactChatState = useCallback(
+    (id: string) => {
+      const cached = pactViewportStore.getSnapshot({
+        sessionId: id,
+        agentId: null,
+        mode: chatProjectionModeRef.current,
+      });
+      return {
+        ...chatRowsToState(cached.rows),
+        rowCount: cached.rows.length,
+      };
+    },
+    [pactViewportStore],
   );
 
   const setChatProjectionModeAction = useCallback(
@@ -1274,6 +1346,7 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
     pendingDraftProjectIdRef,
     refreshActiveProfile,
     refreshChatFromPactStream,
+    readCachedPactChatState,
     sessionIdRef,
     setActiveProfile,
     setActiveSessionMeta,
@@ -1333,6 +1406,12 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
       chatHydrationStatus,
       chatProjectionMode,
       chatViewport,
+      chatPagination: sessionId
+        ? {
+            hasBefore: primaryViewport.hasBefore,
+            loadingBefore: primaryViewport.loadingBefore,
+          }
+        : null,
       sessionUiState,
       overseerStatus,
       inFlight,
@@ -1367,6 +1446,7 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
         editMessage: editMessageAction,
         rewindTo: rewindToAction,
         rememberSurfaceViewport,
+        loadEarlierChat,
       },
     }),
     [
@@ -1381,6 +1461,8 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
       chatHydrationStatus,
       chatProjectionMode,
       chatViewport,
+      primaryViewport.hasBefore,
+      primaryViewport.loadingBefore,
       sessionUiState,
       overseerStatus,
       inFlight,
@@ -1413,6 +1495,7 @@ export function SessionRuntimeProvider({ children }: { children: ReactNode }) {
       editMessageAction,
       rewindToAction,
       rememberSurfaceViewport,
+      loadEarlierChat,
     ],
   );
 

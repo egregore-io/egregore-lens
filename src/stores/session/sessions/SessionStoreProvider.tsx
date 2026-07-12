@@ -65,6 +65,12 @@ export function useChatPort(): ChatPort {
       chatHydrationStatus: session.chatHydrationStatus,
       chatProjectionMode: session.chatProjectionMode,
       chatViewport: session.chatViewport,
+      pagination: session.chatPagination
+        ? {
+            ...session.chatPagination,
+            loadBefore: session.actions.loadEarlierChat,
+          }
+        : null,
       continueSession: session.actions.continueSession,
       editMessage: session.actions.editMessage,
       inFlight: session.inFlight,
@@ -143,6 +149,8 @@ export function useChatPort(): ChatPort {
       session.chatHydrationStatus,
       session.chatProjectionMode,
       session.chatViewport,
+      session.chatPagination,
+      session.actions.loadEarlierChat,
       session.inFlight,
       session.messages,
       session.overseerStatus,

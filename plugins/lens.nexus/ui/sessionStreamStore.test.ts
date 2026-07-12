@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   NexusSessionStreamStore,
   SESSION_STREAM_ROW_LIMIT,
@@ -16,6 +16,24 @@ const partialRow = {
 };
 
 describe("NexusSessionStreamStore", () => {
+  it("discards a deleted identity's rebuildable live projection", () => {
+    const store = new NexusSessionStreamStore();
+    store.seed(
+      "harbor",
+      [{ id: "m1", role: "agent", when: 1, text: "stale" }],
+      true,
+    );
+    const notify = vi.fn();
+    store.subscribe(notify);
+
+    store.discard("harbor");
+
+    expect(store.getSnapshot("harbor").rows.size).toBe(0);
+    expect(store.getSnapshot("harbor").turnActive).toBe(false);
+    expect(store.getArtifactRevision("harbor")).toBe(0);
+    expect(notify).toHaveBeenCalledOnce();
+  });
+
   it("folds a replay batch with one React notification", () => {
     const store = new NexusSessionStreamStore();
     let notifications = 0;
@@ -111,6 +129,59 @@ describe("NexusSessionStreamStore", () => {
     ]);
   });
 
+  it("replaces settled stale-cursor rows while preserving a concurrent live redraw", () => {
+    const store = new NexusSessionStreamStore();
+    store.seed("osprey", [{ ...partialRow, text: "verified cache" }], false, 0, {
+      hasBefore: false,
+      hasAfter: false,
+      beforeCursor: { rowId: "turn-1", seq: 1 },
+      afterCursor: { rowId: "turn-1", seq: 1 },
+      headRootId: "root-1",
+      headRevision: 1,
+    });
+    store.invalidatePactCursors("osprey");
+    const startRevision = store.getSnapshot("osprey").revision;
+    store.apply({
+      session: "osprey",
+      op: "upsert",
+      row: { ...partialRow, text: "live redraw", sourceSeq: "12" },
+      sourceEventId: "live-12",
+      sourceSeq: "12",
+    });
+
+    store.seed(
+      "osprey",
+      [
+        {
+          ...partialRow,
+          id: "m2",
+          messageId: "m2",
+          when: 2,
+          text: "fresh latest page",
+        },
+      ],
+      true,
+      startRevision,
+      {
+        hasBefore: false,
+        hasAfter: false,
+        beforeCursor: { rowId: "turn-2", seq: 2 },
+        afterCursor: { rowId: "turn-2", seq: 2 },
+        headRootId: "root-1",
+        headRevision: 2,
+      },
+      true,
+    );
+
+    expect(
+      [...store.getSnapshot("osprey").rows.values()].map((row) => row.text),
+    ).toEqual(["live redraw", "fresh latest page"]);
+    expect(store.getSnapshot("osprey").afterCursor).toEqual({
+      rowId: "turn-2",
+      seq: 2,
+    });
+  });
+
   it("lets a provably newer settled bootstrap replace a partial live row", () => {
     const store = new NexusSessionStreamStore();
     const startRevision = store.getSnapshot("osprey").revision;
@@ -167,6 +238,145 @@ describe("NexusSessionStreamStore", () => {
     expect([...store.getSnapshot("osprey").rows.values()]).toEqual([
       expect.objectContaining({ messageId: "m1", text: "Hello world" }),
     ]);
+  });
+
+  it("prepends a durable cursor page without replacing the live overlay", () => {
+    const store = new NexusSessionStreamStore();
+    store.seed(
+      "osprey",
+      [
+        { ...partialRow, id: "m2", messageId: "m2", when: 2, text: "tail" },
+        { ...partialRow, id: "m3", messageId: "m3", when: 3, text: "partial" },
+      ],
+      true,
+      0,
+      {
+        hasBefore: true,
+        beforeCursor: { rowId: "turn-2", seq: 2 },
+        headRootId: "root-1",
+        headRevision: 3,
+      },
+    );
+    store.apply({
+      session: "osprey",
+      op: "upsert",
+      row: {
+        ...partialRow,
+        id: "m3",
+        messageId: "m3",
+        when: 3,
+        text: "complete live redraw",
+        sourceSeq: "12",
+      },
+    });
+    store.setHistoryLoading("osprey", true);
+
+    expect(
+      store.prependPage(
+        "osprey",
+        [
+          { ...partialRow, id: "m1", messageId: "m1", when: 1, text: "old" },
+          { ...partialRow, id: "m3", messageId: "m3", when: 3, text: "stale" },
+        ],
+        {
+          hasBefore: false,
+          beforeCursor: { rowId: "turn-1", seq: 1 },
+          headRootId: "root-1",
+          headRevision: 3,
+        },
+      ),
+    ).toBe(true);
+
+    const snapshot = store.getSnapshot("osprey");
+    expect([...snapshot.rows.values()].map((row) => row.text)).toEqual([
+      "old",
+      "tail",
+      "complete live redraw",
+    ]);
+    expect(snapshot.hasBefore).toBe(false);
+    expect(snapshot.loadingBefore).toBe(false);
+    expect(snapshot.beforeCursor?.rowId).toBe("turn-1");
+  });
+
+  it("rejects an older page from a replaced PACT ledger", () => {
+    const store = new NexusSessionStreamStore();
+    store.seed("osprey", [partialRow], false, 0, {
+      hasBefore: true,
+      beforeCursor: { rowId: "turn-1" },
+      headRootId: "root-new",
+      headRevision: 2,
+    });
+    store.setHistoryLoading("osprey", true);
+
+    expect(
+      store.prependPage("osprey", [], {
+        hasBefore: false,
+        beforeCursor: null,
+        headRootId: "root-old",
+        headRevision: 1,
+      }),
+    ).toBe(false);
+    expect(store.getSnapshot("osprey").loadingBefore).toBe(false);
+    expect(store.getSnapshot("osprey").pactRootId).toBe("root-new");
+  });
+
+  it("appends only new PACT rows without rewinding older-page progress", () => {
+    const store = new NexusSessionStreamStore();
+    store.seed(
+      "osprey",
+      [
+        { ...partialRow, id: "m2", messageId: "m2", when: 2, text: "two" },
+        { ...partialRow, id: "m3", messageId: "m3", when: 3, text: "three" },
+      ],
+      false,
+      0,
+      {
+        hasBefore: true,
+        hasAfter: false,
+        beforeCursor: { rowId: "turn-2", seq: 2 },
+        afterCursor: { rowId: "turn-3", seq: 3 },
+        headRootId: "root-1",
+        headRevision: 3,
+      },
+    );
+    store.prependPage(
+      "osprey",
+      [{ ...partialRow, id: "m1", messageId: "m1", when: 1, text: "one" }],
+      {
+        hasBefore: false,
+        hasAfter: true,
+        beforeCursor: { rowId: "turn-1", seq: 1 },
+        afterCursor: { rowId: "turn-1", seq: 1 },
+        headRootId: "root-1",
+        headRevision: 3,
+      },
+    );
+
+    expect(
+      store.appendPage(
+        "osprey",
+        [{ ...partialRow, id: "m4", messageId: "m4", when: 4, text: "four" }],
+        {
+          hasBefore: true,
+          hasAfter: false,
+          beforeCursor: { rowId: "turn-4", seq: 4 },
+          afterCursor: { rowId: "turn-4", seq: 4 },
+          headRootId: "root-1",
+          headRevision: 4,
+        },
+      ),
+    ).toBe(true);
+
+    const snapshot = store.getSnapshot("osprey");
+    expect([...snapshot.rows.values()].map((row) => row.text)).toEqual([
+      "one",
+      "two",
+      "three",
+      "four",
+    ]);
+    expect(snapshot.hasBefore).toBe(false);
+    expect(snapshot.beforeCursor).toEqual({ rowId: "turn-1", seq: 1 });
+    expect(snapshot.afterCursor).toEqual({ rowId: "turn-4", seq: 4 });
   });
 
   it("bounds correlated input results for long-lived sessions", () => {

@@ -1,0 +1,11 @@
+{
+  "schema": "lens.pactbin2-projection-fixture.v1",
+  "source": "internal/testing/pact-cpu/lenskeeper-repacked-v01.pact",
+  "source_sha256": "b4983f9fe06c91cf88eb4d202c73129f5984057d05c7b4e2489f502f5e55c326",
+  "candidate_sha256": "50ef6eb1e7b35b6d542d42e22ae0adc6a0dac89ef8bcdae0e0695e4eb117c3db",
+  "candidate_bytes": 715935,
+  "transcript_rows": 940,
+  "text_events": 235,
+  "tool_events": 705,
+  "artifacts": 0
+}

@@ -77,7 +77,8 @@ export function buildThreadBriefContract({
   const memberRows = thread.members
     .map((name) => members.find((member) => member.name === name))
     .filter((member): member is NexusMember => Boolean(member));
-  const latest = history.slice(0, 4).map(historyArtifact);
+  const latestEntries = history.slice(0, 4);
+  const latest = latestEntries.map((entry) => historyArtifact(entry, "latest"));
   const dayAgo = Date.now() - 86_400_000;
   const recent = history.filter((entry) => entry.when >= dayAgo);
 
@@ -126,7 +127,9 @@ export function buildThreadBriefContract({
                 {
                   id: "earlier",
                   label: "EARLIER",
-                  artifacts: history.slice(4, 20).map(historyArtifact),
+                  artifacts: history
+                    .slice(4, 20)
+                    .map((entry) => historyArtifact(entry, "earlier")),
                 },
               ]
             : [],
@@ -141,7 +144,12 @@ export function buildThreadBriefContract({
               .toLowerCase()
               .includes(needle),
           )
-          .map(historyArtifact);
+          .map((entry) =>
+            historyArtifact(
+              entry,
+              latestEntries.includes(entry) ? "latest" : "earlier",
+            ),
+          );
       },
     },
     tasks: { subagents: [], background: [] },
@@ -188,11 +196,16 @@ export function buildThreadBriefContract({
   };
 }
 
-function historyArtifact(entry: ThreadHistoryEntry): SessionBriefArtifact {
+function historyArtifact(
+  entry: ThreadHistoryEntry,
+  recency: SessionBriefArtifact["recency"],
+): SessionBriefArtifact {
   return {
     id: `${entry.when}:${entry.from}`,
     name: entry.from,
     kind: "post",
+    recency,
+    createdAt: entry.when,
     sub: entry.summary ?? entry.body,
     actions: { primary: "view" },
   };

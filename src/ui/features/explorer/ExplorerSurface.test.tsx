@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
-import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { ExplorerSurface } from "./ExplorerSurface";
 
 const openFile = vi.fn();
+const startNewFileTab = vi.fn();
 const openSurface = vi.fn();
 const { registerArtifactRoot } = vi.hoisted(() => ({
   registerArtifactRoot: vi.fn(),
@@ -12,6 +13,14 @@ const { registerArtifactRoot } = vi.hoisted(() => ({
 
 vi.mock("@/stores/workbench/layout", () => ({
   useContextScopeSnapshot: () => null,
+}));
+
+vi.mock("@/runtime", () => ({
+  useLensRuntime: () => ({
+    workspace: {
+      openDefaultApplication: vi.fn(() => Promise.resolve()),
+    },
+  }),
 }));
 
 vi.mock("@/runtime/transports/electronArtifactServer", () => ({
@@ -41,7 +50,7 @@ vi.mock("@/stores/workbench/explorer", () => ({
     treeLoading: false,
     treeError: null,
     activeFile: null,
-    openPages: [],
+    openFiles: [],
     activePath: null,
     fileLoading: false,
     fileError: null,
@@ -52,6 +61,8 @@ vi.mock("@/stores/workbench/explorer", () => ({
     openFile,
     selectOpenFile: vi.fn(),
     closeOpenFile: vi.fn(),
+    newFileTabActive: false,
+    startNewFileTab,
   }),
 }));
 
@@ -60,15 +71,20 @@ vi.mock("./FileViewer", () => ({
     treePane,
     treeOpen,
     onToggleTree,
+    onNewTab,
   }: {
     treePane?: ReactNode;
     treeOpen: boolean;
     onToggleTree: () => void;
+    onNewTab: () => void;
   }) {
     return (
       <div>
         <button type="button" onClick={onToggleTree}>
           {treeOpen ? "Hide tree" : "Show tree"}
+        </button>
+        <button type="button" onClick={onNewTab}>
+          New file tab
         </button>
         {treePane}
       </div>
@@ -93,6 +109,7 @@ describe("ExplorerSurface file-owned opens", () => {
   beforeEach(() => {
     openFile.mockClear();
     openSurface.mockClear();
+    startNewFileTab.mockClear();
     registerArtifactRoot.mockReset();
     registerArtifactRoot.mockResolvedValue({
       scope: "project",
@@ -100,6 +117,8 @@ describe("ExplorerSurface file-owned opens", () => {
       port: 17632,
     });
   });
+
+  afterEach(() => cleanup());
 
   it("registers the project root before opening pdf tree clicks in Pages", async () => {
     render(
@@ -132,5 +151,12 @@ describe("ExplorerSurface file-owned opens", () => {
       is_dir: false,
     });
     expect(openSurface).not.toHaveBeenCalled();
+  });
+
+  it("routes the new-file-tab affordance to explorer draft state", () => {
+    render(<ExplorerSurface />);
+
+    fireEvent.click(screen.getByRole("button", { name: "New file tab" }));
+    expect(startNewFileTab).toHaveBeenCalledTimes(1);
   });
 });

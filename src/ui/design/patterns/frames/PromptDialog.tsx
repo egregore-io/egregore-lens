@@ -146,6 +146,7 @@ export function ConfirmDialog({
   confirmLabel = "Confirm",
   destructive = false,
   busy = false,
+  error,
   overlayClassName = "lens-prompt-dialog-overlay",
   overlayStyle,
   panelClassName = "lens-prompt-dialog-panel",
@@ -153,6 +154,7 @@ export function ConfirmDialog({
   descriptionClassName = "lens-prompt-dialog-description",
   footerClassName = "lens-prompt-dialog-footer",
   confirmButtonClassName,
+  errorClassName = "lens-prompt-dialog-error",
   confirmContent,
   onConfirm,
   onCancel,
@@ -163,6 +165,7 @@ export function ConfirmDialog({
   confirmLabel?: string;
   destructive?: boolean;
   busy?: boolean;
+  error?: string | null;
   overlayClassName?: string;
   overlayStyle?: CSSProperties;
   panelClassName?: string;
@@ -170,10 +173,20 @@ export function ConfirmDialog({
   descriptionClassName?: string;
   footerClassName?: string;
   confirmButtonClassName?: string;
+  errorClassName?: string;
   confirmContent?: ReactNode;
   onConfirm: () => void;
   onCancel: () => void;
 }) {
+  const cancelRef = useRef<HTMLButtonElement | null>(null);
+  useEffect(() => {
+    if (!open || !destructive) return;
+    // Radix context menus restore focus to their trigger after selection.
+    // Settle after that restoration so a destructive confirmation always
+    // leaves the safe action focused rather than the obscured rail row.
+    const handle = window.setTimeout(() => cancelRef.current?.focus(), 50);
+    return () => window.clearTimeout(handle);
+  }, [destructive, open]);
   if (!open) return null;
   return (
     <ModalDialog
@@ -197,10 +210,12 @@ export function ConfirmDialog({
       footer={
         <>
           <Button
+            ref={cancelRef}
             type="button"
             size="sm"
             variant="secondary"
             disabled={busy}
+            autoFocus={destructive}
             onClick={onCancel}
           >
             Cancel
@@ -220,8 +235,11 @@ export function ConfirmDialog({
     >
       <h2 className={titleClassName}>{title}</h2>
       {description ? (
-        <p className={descriptionClassName}>
-          {description}
+        <p className={descriptionClassName}>{description}</p>
+      ) : null}
+      {error ? (
+        <p className={errorClassName} role="alert">
+          {error}
         </p>
       ) : null}
     </ModalDialog>

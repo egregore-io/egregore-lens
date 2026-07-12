@@ -30,4 +30,24 @@ describe("plugin chat plane steering and durable queue doors", () => {
     if (!contract.addOns.queue.available) throw new Error("queue unavailable");
     expect(contract.addOns.queue.pendingMessages[0]?.id).toBe("cmd_1");
   });
+
+  it("forwards runtime-owned durable history pagination", async () => {
+    const loadBefore = vi.fn();
+    const contract = createChatPlaneContract().buildConversation({
+      identity: { chatId: "plugin:lane", scope: "primary" },
+      transcript: {
+        messages: [],
+        rows: [],
+        pagination: { hasBefore: true, loadingBefore: false, loadBefore },
+      },
+      composer: { submit() {} },
+    });
+
+    await contract.core.transcript.pagination?.loadBefore();
+    expect(contract.core.transcript.pagination).toMatchObject({
+      hasBefore: true,
+      loadingBefore: false,
+    });
+    expect(loadBefore).toHaveBeenCalledTimes(1);
+  });
 });

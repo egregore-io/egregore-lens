@@ -64,10 +64,6 @@ import {
   useImageAttachment,
   useImageAttachmentCapability,
 } from "@/ui/features/chat/attachments/useImageAttachment";
-import {
-  useComposerFollowUpMode,
-  type ComposerFollowUpMode,
-} from "./followUpMode";
 
 // Shared composer body. Two presentations:
 //   - default: stacked — multi-line textarea + chrome row underneath. Used
@@ -102,9 +98,6 @@ export function ComposerInput({
   const steer = contract.core.composer.steer;
   const interruptAndSend =
     contract.core.composer.redirectMode === "interrupt_and_send";
-  const configuredFollowUpMode = useComposerFollowUpMode();
-  const followUpMode: ComposerFollowUpMode =
-    inFlight && steer ? configuredFollowUpMode : "queue";
   const modelAcceptsAttachments = useImageAttachmentCapability(
     activeProviderFromContract(contract),
   );
@@ -131,6 +124,9 @@ export function ComposerInput({
   const controlled = value !== undefined;
   const [internalDraft, setInternalDraft] = useState("");
   const draft = controlled ? value : internalDraft;
+  const draftRef = useRef(draft);
+  const submitInFlightRef = useRef(false);
+  const [submitting, setSubmitting] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const {
@@ -151,13 +147,20 @@ export function ComposerInput({
     onAttached: () =>
       window.requestAnimationFrame(() => textareaRef.current?.focus()),
   });
+  const hasAttachments = attachments.length > 0;
+  const hasDraftContent = Boolean(draft.trim()) || hasAttachments;
   const setDraft = useCallback(
     (next: string) => {
+      draftRef.current = next;
       if (!controlled) setInternalDraft(next);
       onChange?.(next);
     },
     [controlled, onChange],
   );
+
+  useEffect(() => {
+    draftRef.current = draft;
+  }, [draft]);
 
   useEffect(() => {
     if (!autoFocus) return;
@@ -208,10 +211,10 @@ export function ComposerInput({
     [attachImageFile],
   );
 
-  const submit = async (modeOverride?: ComposerFollowUpMode) => {
+  const submit = async (modeOverride?: "queue" | "steer") => {
     const text = draft.trim();
     const requestedMode =
-      inFlight && steer ? (modeOverride ?? followUpMode) : "queue";
+      inFlight && steer ? (modeOverride ?? "steer") : "queue";
     traceComposer("submit", {
       hasText: Boolean(text),
       attachmentCount: outgoingAttachments.length,
@@ -220,29 +223,15 @@ export function ComposerInput({
       customSubmit: Boolean(onSubmit),
       followUpMode: inFlight ? requestedMode : null,
     });
-    if (disabled) return;
+    if (disabled || submitInFlightRef.current) return;
     if (outgoingAttachments.length > 0 && !canAttachImages) {
       discardUnsupportedAttachments();
       return;
     }
     const attachmentsToSend = outgoingAttachments;
-    if (onSubmit) {
-      if (!text && attachmentsToSend.length === 0) return;
-      try {
-        await onSubmit(text, attachmentsToSend);
-        setDraft("");
-        clearAttachments();
-      } catch (error) {
-        surfaceUserActionError(error, {
-          action: "message.send",
-          area: "composer",
-          message: "Could not send message.",
-        });
-      }
-      return;
-    }
-    if (!text && outgoingAttachments.length === 0) {
+    if (!text && attachmentsToSend.length === 0) {
       if (
+        !onSubmit &&
         contract.addOns.queue.available &&
         contract.addOns.queue.authority !== "runtime" &&
         contract.addOns.queue.sendQueuedMessages
@@ -251,31 +240,45 @@ export function ComposerInput({
       }
       return;
     }
+
+    submitInFlightRef.current = true;
+    setSubmitting(true);
+    if (text) setDraft("");
     try {
-      const input = {
-        text,
-        ...(attachmentsToSend.length > 0
-          ? { attachments: attachmentsToSend }
-          : {}),
-      };
-      if (requestedMode === "steer" && steer) {
-        await steer(input);
+      if (onSubmit) {
+        await onSubmit(text, attachmentsToSend);
       } else {
-        await contract.core.composer.submit(input);
+        const input = {
+          text,
+          ...(attachmentsToSend.length > 0
+            ? { attachments: attachmentsToSend }
+            : {}),
+        };
+        if (requestedMode === "steer" && steer) {
+          await steer(input);
+        } else {
+          await contract.core.composer.submit(input);
+        }
       }
-      setDraft("");
       clearAttachments();
     } catch (error) {
+      if (text && !draftRef.current.trim()) setDraft(text);
       surfaceUserActionError(error, {
-        action: requestedMode === "steer" ? "message.steer" : "message.send",
+        action:
+          !onSubmit && requestedMode === "steer"
+            ? "message.steer"
+            : "message.send",
         area: "composer",
         message:
-          requestedMode === "steer"
+          !onSubmit && requestedMode === "steer"
             ? interruptAndSend
               ? "Could not interrupt and send to the running lane."
               : "Could not steer the running turn."
             : "Could not send message.",
       });
+    } finally {
+      submitInFlightRef.current = false;
+      setSubmitting(false);
     }
   };
 
@@ -290,7 +293,7 @@ export function ComposerInput({
       !onSubmit
     ) {
       e.preventDefault();
-      void submit(followUpMode === "queue" ? "steer" : "queue");
+      void submit("queue");
       return;
     }
     if (e.key === "Enter" && !e.shiftKey) {
@@ -303,16 +306,15 @@ export function ComposerInput({
     placeholder ??
     contract.core.composer.placeholder ??
     (inFlight
-      ? followUpMode === "steer"
+      ? steer
         ? interruptAndSend
           ? "Type to interrupt this turn and send next…"
           : "Type to steer the running turn…"
         : "Type to queue for after current turn…"
       : "Message Lens…");
-  const hasAttachments = attachments.length > 0;
-  const hasDraftContent = Boolean(draft.trim()) || hasAttachments;
   const submitDisabled =
     disabled ||
+    submitting ||
     (onSubmit
       ? !draft.trim() && !hasAttachments
       : !ready || (!draft.trim() && !hasAttachments));
@@ -352,7 +354,6 @@ export function ComposerInput({
       {attachmentError}
     </div>
   ) : null;
-
   const sendButton =
     !onSubmit && inFlight && !hasDraftContent ? (
       <IconButton
@@ -371,12 +372,20 @@ export function ComposerInput({
         type="button"
         title={
           inFlight
-            ? followUpModeTitle(followUpMode, Boolean(steer))
+            ? steer
+              ? interruptAndSend
+                ? "Interrupt & send (Enter) · Queue (Ctrl/Cmd+Shift+Enter)"
+                : "Steer (Enter) · Queue (Ctrl/Cmd+Shift+Enter)"
+              : "Queue after the current turn"
             : submitLabel
         }
         aria-label={
           inFlight
-            ? followUpModeLabel(followUpMode, Boolean(steer))
+            ? steer
+              ? interruptAndSend
+                ? "Interrupt & send message"
+                : "Steer message"
+              : "Queue message"
             : submitLabel
         }
         variant="primary"
@@ -478,23 +487,6 @@ function traceComposer(message: string, details?: Record<string, unknown>) {
     ) => void;
   };
   debugWindow.__lensDevTrace?.("composer", message, details);
-}
-
-function followUpModeLabel(
-  mode: ComposerFollowUpMode,
-  canSteer: boolean,
-): string {
-  return canSteer && mode === "steer" ? "Steer message" : "Queue message";
-}
-
-function followUpModeTitle(
-  mode: ComposerFollowUpMode,
-  canSteer: boolean,
-): string {
-  if (!canSteer) return "Queue after the current turn";
-  return mode === "steer"
-    ? "Steer (Enter) · Queue (Ctrl/Cmd+Shift+Enter)"
-    : "Queue (Enter) · Steer (Ctrl/Cmd+Shift+Enter)";
 }
 
 function ChromeChip({

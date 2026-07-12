@@ -93,3 +93,23 @@ def test_camel_case_file_path_qualifies() -> None:
     ]
     artifacts = artifact_rows_from_tool_rows(rows)
     assert [a.path for a in artifacts] == ["/tmp/live.md"]
+
+
+def test_codex_edit_list_projects_each_explicit_path() -> None:
+    artifacts = artifact_rows_from_tool_rows(
+        [
+            _row(
+                "edit",
+                [
+                    {"path": "/p/src/app.ts", "kind": {"type": "update"}},
+                    {"path": "/p/docs/readme.md", "kind": {"type": "create"}},
+                ],
+            )
+        ]
+    )
+
+    assert [artifact.path for artifact in artifacts] == [
+        "/p/src/app.ts",
+        "/p/docs/readme.md",
+    ]
+    assert len({artifact.id for artifact in artifacts}) == 2

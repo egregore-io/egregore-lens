@@ -1614,7 +1614,7 @@
 
   .lens-projects-home-rail-row {
     display: grid;
-    grid-template-columns: 28px minmax(0, 1fr) auto;
+    grid-template-columns: 28px minmax(0, 1fr) auto auto;
     min-height: 42px;
     align-items: center;
     gap: var(--lens-space-2);

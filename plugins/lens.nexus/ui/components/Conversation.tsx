@@ -50,9 +50,6 @@ export function makeConversation(
     const [rows, setRows] = useState<readonly NexusConversationRow[] | null>(
       null,
     );
-    const [pendingRows, setPendingRows] = useState<
-      readonly NexusConversationRow[]
-    >([]);
     const [loadError, setLoadError] = useState<{
       message: string;
       detail: string;
@@ -121,21 +118,6 @@ export function makeConversation(
         }
         const nextRows = await ui.conversationRows(mode, target, viewAs);
         setRows(nextRows);
-        const canonicalMessageIds = new Set(
-          nextRows
-            .map((row) => row.messageId)
-            .filter(
-              (id): id is string => typeof id === "string" && Boolean(id),
-            ),
-        );
-        if (canonicalMessageIds.size > 0) {
-          setPendingRows((current) =>
-            current.filter(
-              (row) =>
-                !row.messageId || !canonicalMessageIds.has(row.messageId),
-            ),
-          );
-        }
         setLoadError(null);
       } catch (error) {
         ui.ctx.fail(`nexus.history(${target})`, error);
@@ -150,14 +132,23 @@ export function makeConversation(
       }
     }, [mode, target, viewAs]);
 
+    // Identity changes invalidate local history. A mere focus change does not:
+    // opening a right-rail side chat makes the still-visible main thread
+    // inactive, and clearing here blanked that main transcript.
     useEffect(() => {
       setRows(null);
-      setPendingRows([]);
       setLoadError(null);
       setReplyTarget(null);
       setActiveModel(ui.modelForConversation(mode, target));
-      if (active) void load();
-    }, [active, load, mode, target, ui]);
+    }, [mode, target, ui]);
+
+    // A mounted lane owns a live projection even when a right-rail surface has
+    // focus. `active` controls execution/navigation authority only; using it as
+    // the hydration gate left the visible main transcript blank until a post
+    // happened to wake another update path.
+    useEffect(() => {
+      void load();
+    }, [load]);
 
     // Thread/DM bodies use a bounded read projection invalidated by their
     // mount-time sys.message/sys.dm socket. Posting is never the refresh
@@ -169,32 +160,12 @@ export function makeConversation(
       const key = `${mode}:${target}`;
       const previous = seenConversationRevisions.current.get(key);
       seenConversationRevisions.current.set(key, conversationRevision);
-      if (
-        !active ||
-        previous === undefined ||
-        conversationRevision <= previous
-      ) {
+      if (previous === undefined || conversationRevision <= previous) {
         return;
       }
       const timer = window.setTimeout(() => void load(), 16);
       return () => window.clearTimeout(timer);
-    }, [active, conversationRevision, mode, target, load]);
-
-    useEffect(() => {
-      if (mode !== "session") return;
-      const canonicalMessageIds = new Set(
-        [...streamSnapshot.rows.values()]
-          .map((row) => row.messageId ?? row.id)
-          .filter((id): id is string => typeof id === "string" && Boolean(id)),
-      );
-      setPendingRows((current) =>
-        current.filter((row) => {
-          if (!row.messageId) return true;
-          if (canonicalMessageIds.has(row.messageId)) return false;
-          return streamSnapshot.inputResults.get(row.messageId)?.ok !== false;
-        }),
-      );
-    }, [mode, streamSnapshot]);
+    }, [conversationRevision, mode, target, load]);
 
     useEffect(() => {
       const onReply = (event: Event) => {
@@ -228,23 +199,39 @@ export function makeConversation(
       };
     }, [mode, target, ui]);
 
+    const withheldQueueMessageIds = useMemo(() => {
+      const ids = new Set<string>();
+      if (mode !== "session") return ids;
+      for (const command of streamSnapshot.queueCommands.values()) {
+        if (command.state === "started" || command.state === "completed") {
+          continue;
+        }
+        ids.add(command.commandId);
+        if (command.clientMessageId) ids.add(command.clientMessageId);
+      }
+      return ids;
+    }, [mode, streamSnapshot]);
+
     const transcriptRows = useMemo(() => {
-      const canonical =
+      const canonicalRows =
         mode === "session"
           ? ui.sessionConversationRows(target, operator)
           : (rows ?? []);
-      const canonicalMessageIds = new Set(
-        canonical
-          .map((row) => row.messageId)
-          .filter((id): id is string => typeof id === "string" && Boolean(id)),
+      return canonicalRows.filter(
+        (row) =>
+          !row.mine ||
+          !row.messageId ||
+          !withheldQueueMessageIds.has(row.messageId),
       );
-      return [
-        ...canonical,
-        ...pendingRows.filter(
-          (row) => !row.messageId || !canonicalMessageIds.has(row.messageId),
-        ),
-      ];
-    }, [mode, operator, pendingRows, rows, streamSnapshot, target, ui]);
+    }, [
+      mode,
+      operator,
+      rows,
+      streamSnapshot,
+      target,
+      ui,
+      withheldQueueMessageIds,
+    ]);
 
     const contract = useMemo(
       () =>
@@ -266,6 +253,15 @@ export function makeConversation(
           },
           resolveMessage: (id) => ui.resolvedMessage(id),
           surfaceRole,
+          ...(mode === "session"
+            ? {
+                pagination: {
+                  hasBefore: streamSnapshot.hasBefore,
+                  loadingBefore: streamSnapshot.loadingBefore,
+                  loadBefore: () => ui.loadEarlierSessionPage(target),
+                },
+              }
+            : {}),
           ...(mode === "session" && queueProjection
             ? {
                 redirectMode: queueProjection.redirectMode,
@@ -319,35 +315,10 @@ export function makeConversation(
             ? {
                 onSteer: async (text: string) => {
                   const clientMessageId = ui.createSessionMessageId(target);
-                  ui.markQueueSaving(target, text, clientMessageId);
-                  setPendingRows((current) => [
-                    ...current,
-                    {
-                      key: clientMessageId,
-                      messageId: clientMessageId,
-                      author: operator,
-                      authorKind: "human",
-                      sessionId: ui.sessionForAgent(target),
-                      mine: true,
-                      when: Date.now(),
-                      summary: null,
-                      body: text,
-                      presence: null,
-                      currentWork: null,
-                      model: activeModel.provider,
-                      tool: null,
-                    },
-                  ]);
                   setSending(true);
                   try {
                     await ui.steerSession(target, text, clientMessageId);
                   } catch (error) {
-                    ui.markQueueFailed(target, text, clientMessageId, error);
-                    setPendingRows((current) =>
-                      current.filter(
-                        (row) => row.messageId !== clientMessageId,
-                      ),
-                    );
                     ui.ctx.fail(`nexus.steer(${target})`, error);
                     // Keep the draft and make a rejected redirect explicit.
                     throw error;
@@ -364,24 +335,6 @@ export function makeConversation(
                 : null;
             if (clientMessageId) {
               ui.markQueueSaving(target, text, clientMessageId);
-              setPendingRows((current) => [
-                ...current,
-                {
-                  key: clientMessageId,
-                  messageId: clientMessageId,
-                  author: operator,
-                  authorKind: "human",
-                  sessionId: ui.sessionForAgent(target),
-                  mine: true,
-                  when: Date.now(),
-                  summary: null,
-                  body: text,
-                  presence: null,
-                  currentWork: null,
-                  model: activeModel.provider,
-                  tool: null,
-                },
-              ]);
             }
             setSending(true);
             try {
@@ -395,9 +348,6 @@ export function makeConversation(
             } catch (error) {
               if (clientMessageId) {
                 ui.markQueueFailed(target, text, clientMessageId, error);
-                setPendingRows((current) =>
-                  current.filter((row) => row.messageId !== clientMessageId),
-                );
               }
               ui.ctx.fail(`nexus.send(${target})`, error);
               // Rethrow so the composer surfaces the failure and KEEPS the

@@ -19,6 +19,8 @@ import type { LensChatViewModel } from "../adapters/chatContractAdapter";
 import {
   chatScrollThreadKey,
   isNearBottom,
+  measureRenderedVirtualRows,
+  scheduleSettledLayoutMeasure,
   shouldVirtualizeTurns,
 } from "./messageViewLogic";
 import { surfaceUserActionError } from "@/stores/userActions";
@@ -32,6 +34,7 @@ export type LensMessageViewProps = {
 };
 
 const STICK_TO_BOTTOM_PX = 120;
+const LOAD_BEFORE_PX = 160;
 const MIN_CONTENT_WIDTH_PX = 320;
 type RewindSnapshotStatus = "checking" | "available" | "unavailable";
 
@@ -55,6 +58,13 @@ export function LensMessageView({
   // Pinned-to-bottom intent captured from scroll events BEFORE rows grow, so a
   // large streaming chunk doesn't read a stale "far from bottom" height.
   const pinnedRef = useRef(true);
+  const paginationReadyRef = useRef(false);
+  const paginationRequestRef = useRef(false);
+  const pendingPrependRef = useRef<{
+    scrollHeight: number;
+    scrollTop: number;
+    turnCount: number;
+  } | null>(null);
   // The single inner content wrapper for both the flat and virtual paths; its
   // height growth is the stick-to-bottom signal (see the ResizeObserver below).
   const contentRef = useRef<HTMLDivElement | null>(null);
@@ -113,11 +123,39 @@ export function LensMessageView({
         scrollEl.clientHeight,
         STICK_TO_BOTTOM_PX,
       );
+      const pagination = viewModel.pagination;
+      if (
+        !paginationReadyRef.current ||
+        !pagination?.hasBefore ||
+        pagination.loadingBefore ||
+        paginationRequestRef.current ||
+        scrollEl.scrollTop > LOAD_BEFORE_PX
+      ) {
+        return;
+      }
+      paginationRequestRef.current = true;
+      pendingPrependRef.current = {
+        scrollHeight: scrollEl.scrollHeight,
+        scrollTop: scrollEl.scrollTop,
+        turnCount: turns.length,
+      };
+      Promise.resolve(pagination.loadBefore())
+        .catch((error) => {
+          pendingPrependRef.current = null;
+          surfaceUserActionError(error, {
+            action: "chat.history.loadBefore",
+            area: "chat",
+            message: "Could not load earlier history.",
+          });
+        })
+        .finally(() => {
+          paginationRequestRef.current = false;
+        });
     };
     onScroll();
     scrollEl.addEventListener("scroll", onScroll, { passive: true });
     return () => scrollEl.removeEventListener("scroll", onScroll);
-  }, [scrollEl]);
+  }, [scrollEl, turns.length, viewModel.pagination]);
 
   // Land at the bottom when the THREAD identity changes (new session/chat), not
   // on every row-key change — two sessions can share a first-row shape, and
@@ -167,14 +205,81 @@ export function LensMessageView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [threadKey, viewModel.canRewind, viewModel.inFlight, viewModel.rows.length]);
   useLayoutEffect(() => {
+    paginationReadyRef.current = false;
+    paginationRequestRef.current = false;
+    pendingPrependRef.current = null;
     pinnedRef.current = true;
     // Drop cached turn heights from the previous thread before re-landing.
     // getItemKey already returns each turn's unique key (derived from row ids),
     // so different threads never reuse a key; measure() guarantees no stale cache.
     virtualizer.measure();
     scrollToBottom();
+    const frame = window.requestAnimationFrame(() => {
+      paginationReadyRef.current = true;
+      scrollEl?.dispatchEvent(new Event("scroll"));
+    });
+    return () => window.cancelAnimationFrame(frame);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [threadKey, scrollEl]);
+
+  // Hydrated transcripts can replace an entire virtual window at the same
+  // row count, and Markdown/tool renderers can expand after the first ref
+  // measurement. A browser resize happened to repair the stale 240px
+  // estimates; schedule the same re-measure deterministically after paint and
+  // after renderer layout settles so tall adjacent turns never collide.
+  useLayoutEffect(() => {
+    if (!virtualize) return;
+    const measureMountedRows = () => {
+      const content = contentRef.current;
+      if (!content) return;
+      measureRenderedVirtualRows(
+        content.querySelectorAll<HTMLElement>(":scope > [data-index]"),
+        (index, size) => virtualizerRef.current.resizeItem(index, size),
+      );
+      if (pinnedRef.current) scrollToBottom();
+    };
+    const cancelFrames = scheduleSettledLayoutMeasure(
+      window.requestAnimationFrame,
+      window.cancelAnimationFrame,
+      measureMountedRows,
+    );
+    // Streamdown is lazy-loaded on a cold boot. Its resolved Markdown can land
+    // after two frames without changing the turn count, so take one bounded
+    // post-chunk measurement as well.
+    const timeout = window.setTimeout(measureMountedRows, 250);
+    return () => {
+      cancelFrames();
+      window.clearTimeout(timeout);
+    };
+  }, [
+    contentWidth,
+    minimizedAuxiliaryRows,
+    scrollToBottom,
+    threadKey,
+    toolLayout,
+    turns.length,
+    virtualize,
+  ]);
+
+  // Prepending must not yank the reader to the newly inserted top. Restore
+  // the same visual anchor after React and the virtualizer commit the page.
+  useLayoutEffect(() => {
+    const pending = pendingPrependRef.current;
+    if (!scrollEl || !pending) return;
+    if (
+      turns.length <= pending.turnCount &&
+      viewModel.pagination?.loadingBefore
+    ) {
+      return;
+    }
+    virtualizer.measure();
+    const frame = window.requestAnimationFrame(() => {
+      scrollEl.scrollTop =
+        pending.scrollTop + (scrollEl.scrollHeight - pending.scrollHeight);
+      pendingPrependRef.current = null;
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [scrollEl, turns.length, viewModel.pagination?.loadingBefore, virtualizer]);
 
   // A local submit is explicit follow intent. Do not rely on the previous
   // pinned state here: the user may have been a little above bottom, or the

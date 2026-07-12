@@ -417,51 +417,6 @@
     font-size: var(--lens-font-chat-size);
   }
 
-  .markdown-body hr {
-    border: 0;
-    border-top: 1px solid var(--lens-border-subtle);
-    margin: 1.25rem 0;
-  }
-
-  .markdown-body table {
-    border-collapse: separate;
-    border-spacing: 0;
-    font-size: 0.9em;
-    line-height: 1.45;
-    margin: 1.2rem 0;
-    width: 100%;
-    max-width: 100%;
-    border: 1px solid var(--lens-border-subtle);
-    border-radius: var(--lens-radius-control);
-    overflow: hidden;
-    background: var(--lens-bg-secondary);
-  }
-
-  .markdown-body th,
-  .markdown-body td {
-    padding: 0.65rem 1.2rem;
-    text-align: left;
-    vertical-align: top;
-    white-space: normal;
-  }
-
-  .markdown-body th {
-    background: var(--lens-bg-tertiary) !important;
-    color: var(--lens-text-primary) !important;
-    font-weight: 700 !important;
-    border-bottom: 1px solid var(--lens-border-subtle) !important;
-    white-space: nowrap;
-  }
-
-  .markdown-body td {
-    border-bottom: 1px solid color-mix(in srgb, var(--lens-text-primary) 4%, transparent) !important;
-    color: var(--lens-text-muted) !important;
-  }
-
-  .markdown-body tr:last-child td {
-    border-bottom: none !important;
-  }
-
   .markdown-body img {
     max-width: 100%;
   }

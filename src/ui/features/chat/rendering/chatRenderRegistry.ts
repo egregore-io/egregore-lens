@@ -25,7 +25,22 @@ import type {
   SpecialChatRowRenderer,
 } from "./chatRenderTypes";
 
-const registeredRenderers = new Map<string, SpecialChatRowRenderer>();
+type ChatRendererHotData = {
+  chatRowRenderers?: Map<string, SpecialChatRowRenderer>;
+};
+
+/** Keep plugin renderers registered when Vite replaces this module in place. */
+export function chatRendererRegistryForHotData(
+  hotData?: ChatRendererHotData,
+): Map<string, SpecialChatRowRenderer> {
+  if (!hotData) return new Map<string, SpecialChatRowRenderer>();
+  hotData.chatRowRenderers ??= new Map<string, SpecialChatRowRenderer>();
+  return hotData.chatRowRenderers;
+}
+
+const registeredRenderers = chatRendererRegistryForHotData(
+  import.meta.hot?.data as ChatRendererHotData | undefined,
+);
 
 export const BUILT_IN_CHAT_RENDER_KIND_SET = {
   assistant_message: true,

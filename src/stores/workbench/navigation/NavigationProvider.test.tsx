@@ -168,6 +168,7 @@ const stubRuntime = {
   workspace: {
     readFile: neverResolve,
     readTree: neverResolve,
+    openDefaultApplication: neverResolve,
     openExternalEditor: neverResolve,
     exportConversation: neverResolve,
   },

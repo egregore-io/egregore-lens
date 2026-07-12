@@ -42,6 +42,9 @@ export type PendingMessage = {
     | "completed"
     | "failed"
     | "cancelled";
+  /** Daemon delivery lane. A queued redirect is already atomically promoted
+   * and must not expose queue mutation controls again. */
+  mode?: "queue" | "redirect";
   revision?: number;
   sequence?: number;
   error?: string;
@@ -170,6 +173,11 @@ export type ChatPort = {
   readonly chatHydrationStatus: ChatHydrationStatus;
   readonly chatProjectionMode: ChatProjectionMode;
   readonly chatViewport: Record<string, unknown> | null;
+  readonly pagination: {
+    hasBefore: boolean;
+    loadingBefore: boolean;
+    loadBefore(): Promise<void> | void;
+  } | null;
   readonly inFlight: boolean;
   readonly messages: ChatMessage[];
   readonly overseerStatus: OverseerRuntimeStatus | null;

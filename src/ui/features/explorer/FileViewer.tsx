@@ -15,6 +15,7 @@ import type { WorkspaceFileReadResult } from "@/lib/types";
 import { contentTypeFor, type ContentRoute, type FileDomainType } from "./browserTabs";
 import { AddressBar } from "./AddressBar";
 import { PdfFileViewer } from "./PdfFileViewer";
+import { ImageFileViewer } from "./ImageFileViewer";
 
 const CodeMirrorViewer = lazy(() => import("@/ui/features/editor/CodeMirrorViewer"));
 type FileViewMode = "preview" | "source";
@@ -98,6 +99,8 @@ export function FileViewer({
     mainContent =
       fileType === "pdf" ? (
         <PdfFileViewer file={file} />
+      ) : fileType === "image" ? (
+        <ImageFileViewer file={file} />
       ) : isStubPreviewType(fileType) ? (
         <RoutedPreviewStub fileType={fileType} />
       ) : activeMode === "preview" ? (
@@ -424,8 +427,7 @@ function isStubPreviewType(fileType: FileDomainType): boolean {
   return (
     fileType === "document" ||
     fileType === "spreadsheet" ||
-    fileType === "presentation" ||
-    fileType === "image"
+    fileType === "presentation"
   );
 }
 
@@ -437,8 +439,6 @@ function stubCopy(fileType: FileDomainType): { title: string; body: string } {
       return { title: "Spreadsheet preview", body: "Univer Sheets editor pending" };
     case "presentation":
       return { title: "Presentation preview", body: "Univer Slides / officecli viewer pending" };
-    case "image":
-      return { title: "Image preview", body: "image viewer pending" };
     default:
       return { title: "Preview", body: "preview pending" };
   }

@@ -54,6 +54,22 @@
     margin: 0;
   }
 
+  .lens-chat-user-media-open {
+    display: block;
+    width: 100%;
+    border: 0;
+    background: transparent;
+    padding: 0;
+    color: inherit;
+    cursor: pointer;
+  }
+
+  .lens-chat-user-media-open:focus-visible {
+    border-radius: var(--lens-radius-md);
+    outline: 2px solid var(--lens-focus-ring);
+    outline-offset: 2px;
+  }
+
   .lens-chat-user-media-thumb {
     display: block;
     width: 100%;

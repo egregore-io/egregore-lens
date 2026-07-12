@@ -5,7 +5,11 @@ import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
 
 const require = createRequire(import.meta.url);
-const { imageMimeTypeForDataUrlRead, readImageDataUrl } = require(
+const {
+  imageMimeTypeForDataUrlRead,
+  readImageDataUrl,
+  readWorkspaceImageDataUrl,
+} = require(
   "../../../electron/imageDataUrl.cjs",
 );
 
@@ -57,6 +61,18 @@ describe("Electron image data URL reader", () => {
 
   it("falls back to the file extension when no MIME override is provided", () => {
     expect(imageMimeTypeForDataUrlRead("/tmp/cat.webp")).toBe("image/webp");
+    expect(imageMimeTypeForDataUrlRead("/tmp/cat.apng")).toBe("image/apng");
+    expect(imageMimeTypeForDataUrlRead("/tmp/cat.avif")).toBe("image/avif");
+  });
+
+  it("internalizes an explicitly opened workspace image", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "lens-workspace-image-"));
+    const filePath = path.join(dir, "proof.png");
+    await writeFile(filePath, Buffer.from("workspace-image"));
+
+    await expect(
+      readWorkspaceImageDataUrl(filePath, { maxBytes: 1024 }),
+    ).resolves.toBe("data:image/png;base64,d29ya3NwYWNlLWltYWdl");
   });
 
   it("rejects unsupported MIME overrides", () => {

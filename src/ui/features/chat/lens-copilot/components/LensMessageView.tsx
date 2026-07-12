@@ -19,6 +19,8 @@ import type { LensChatViewModel } from "../adapters/chatContractAdapter";
 import {
   chatScrollThreadKey,
   isNearBottom,
+  measureRenderedVirtualRows,
+  scheduleSettledLayoutMeasure,
   shouldVirtualizeTurns,
 } from "./messageViewLogic";
 import { surfaceUserActionError } from "@/stores/userActions";
@@ -219,6 +221,45 @@ export function LensMessageView({
     return () => window.cancelAnimationFrame(frame);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [threadKey, scrollEl]);
+
+  // Hydrated transcripts can replace an entire virtual window at the same
+  // row count, and Markdown/tool renderers can expand after the first ref
+  // measurement. A browser resize happened to repair the stale 240px
+  // estimates; schedule the same re-measure deterministically after paint and
+  // after renderer layout settles so tall adjacent turns never collide.
+  useLayoutEffect(() => {
+    if (!virtualize) return;
+    const measureMountedRows = () => {
+      const content = contentRef.current;
+      if (!content) return;
+      measureRenderedVirtualRows(
+        content.querySelectorAll<HTMLElement>(":scope > [data-index]"),
+        (index, size) => virtualizerRef.current.resizeItem(index, size),
+      );
+      if (pinnedRef.current) scrollToBottom();
+    };
+    const cancelFrames = scheduleSettledLayoutMeasure(
+      window.requestAnimationFrame,
+      window.cancelAnimationFrame,
+      measureMountedRows,
+    );
+    // Streamdown is lazy-loaded on a cold boot. Its resolved Markdown can land
+    // after two frames without changing the turn count, so take one bounded
+    // post-chunk measurement as well.
+    const timeout = window.setTimeout(measureMountedRows, 250);
+    return () => {
+      cancelFrames();
+      window.clearTimeout(timeout);
+    };
+  }, [
+    contentWidth,
+    minimizedAuxiliaryRows,
+    scrollToBottom,
+    threadKey,
+    toolLayout,
+    turns.length,
+    virtualize,
+  ]);
 
   // Prepending must not yank the reader to the newly inserted top. Restore
   // the same visual anchor after React and the virtualizer commit the page.

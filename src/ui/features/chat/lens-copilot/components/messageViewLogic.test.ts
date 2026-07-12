@@ -1,9 +1,12 @@
-import { describe, expect, it } from "vitest";
+// @vitest-environment jsdom
+import { describe, expect, it, vi } from "vitest";
 import {
   VIRTUALIZE_THRESHOLD,
   chatScrollThreadKey,
-  shouldVirtualizeTurns,
   isNearBottom,
+  measureRenderedVirtualRows,
+  scheduleSettledLayoutMeasure,
+  shouldVirtualizeTurns,
 } from "./messageViewLogic";
 
 const fakeEl = {} as HTMLElement;
@@ -50,5 +53,49 @@ describe("chatScrollThreadKey", () => {
         sessionId: null,
       }),
     ).toBe("draft-chat");
+  });
+});
+
+describe("scheduleSettledLayoutMeasure", () => {
+  it("measures after paint and again after renderer layout settles", () => {
+    const frames: FrameRequestCallback[] = [];
+    const cancelled: number[] = [];
+    let measures = 0;
+    const cleanup = scheduleSettledLayoutMeasure(
+      (callback) => {
+        frames.push(callback);
+        return frames.length;
+      },
+      (handle) => cancelled.push(handle),
+      () => {
+        measures += 1;
+      },
+    );
+
+    frames[0](0);
+    expect(measures).toBe(1);
+    frames[1](16);
+    expect(measures).toBe(2);
+
+    cleanup();
+    expect(cancelled).toEqual([1, 2]);
+  });
+});
+
+describe("measureRenderedVirtualRows", () => {
+  it("replaces estimated sizes with mounted DOM heights", () => {
+    const first = document.createElement("div");
+    first.dataset.index = "12";
+    first.getBoundingClientRect = () => ({ height: 852 }) as DOMRect;
+    const second = document.createElement("div");
+    second.dataset.index = "13";
+    second.getBoundingClientRect = () => ({ height: 1288 }) as DOMRect;
+    const resizeItem = vi.fn();
+
+    expect(measureRenderedVirtualRows([first, second], resizeItem)).toBe(2);
+    expect(resizeItem.mock.calls).toEqual([
+      [12, 852],
+      [13, 1288],
+    ]);
   });
 });

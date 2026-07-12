@@ -5,7 +5,11 @@ const os = require("node:os");
 const path = require("node:path");
 const readline = require("node:readline");
 const { writeImageAttachmentTemp } = require("./imageAttachmentTemp.cjs");
-const { readImageDataUrl, readToolImageThumbnail } = require("./imageDataUrl.cjs");
+const {
+  readImageDataUrl,
+  readToolImageThumbnail,
+  readWorkspaceImageDataUrl,
+} = require("./imageDataUrl.cjs");
 const { createArtifactServerRegistry } = require("./artifactServer.cjs");
 const { createBrowserGuestHost } = require("./browserGuestHost.cjs");
 const { installBrowserGuestSecurity } = require("./browserGuestSecurity.cjs");
@@ -284,6 +288,10 @@ ipcMain.handle("lens:read-image-data-url", async (_event, filePath, mimeType) =>
     mimeType,
     sessionsRoot: lensSessionsRoot(),
   });
+});
+
+ipcMain.handle("lens:read-workspace-image-data-url", async (_event, filePath) => {
+  return readWorkspaceImageDataUrl(filePath, { maxBytes: maxImageDataUrlBytes });
 });
 
 ipcMain.handle("lens:read-tool-image-thumbnail", async (_event, filePath) => {

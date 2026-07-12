@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { vi, describe, it, expect, afterEach } from "vitest";
-import { fireEvent, render, screen, cleanup } from "@testing-library/react";
+import { fireEvent, render, screen, cleanup, waitFor } from "@testing-library/react";
+import type { WorkspaceFileReadResult } from "@/lib/types";
 import { FileViewer } from "./FileViewer";
 
 const baseProps = {
@@ -236,6 +237,42 @@ describe("FileViewer skeleton", () => {
 
     expect(screen.getByText("pdf.js viewer")).toBeTruthy();
     expect(screen.getByLabelText("report.pdf first page")).toBeTruthy();
+  });
+
+  it("renders image files as the actual image instead of a pending stub", async () => {
+    const readWorkspaceImageDataUrl = vi
+      .fn()
+      .mockResolvedValue("data:image/png;base64,AAAA");
+    Object.defineProperty(window, "lensElectron", {
+      configurable: true,
+      value: { readWorkspaceImageDataUrl },
+    });
+
+    render(
+      <FileViewer
+        {...baseProps}
+        file={{
+          path: "/tmp/egregore-lens/attachments/proof.png",
+          contents: "",
+          lines: 0,
+          tokens: 0,
+          size_bytes: 128,
+          binary: true,
+        } as WorkspaceFileReadResult}
+        openFiles={[]}
+        activePath="/tmp/egregore-lens/attachments/proof.png"
+      />,
+    );
+
+    await waitFor(() => {
+      expect(readWorkspaceImageDataUrl).toHaveBeenCalledWith(
+        "/tmp/egregore-lens/attachments/proof.png",
+      );
+    });
+    expect((await screen.findByAltText("proof.png")).getAttribute("src")).toBe(
+      "data:image/png;base64,AAAA",
+    );
+    expect(screen.queryByText("image viewer pending")).toBeNull();
   });
 
   it("gives html files the same preview and source modes as markdown", () => {

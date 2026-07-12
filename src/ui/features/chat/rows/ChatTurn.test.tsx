@@ -4,9 +4,17 @@ import { join } from "node:path";
 import postcss from "postcss";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { ReactElement } from "react";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ChatTurn } from "./ChatTurn";
+
+const { requestExplorerFileOpen, requestPaneActivation } = vi.hoisted(() => ({
+  requestExplorerFileOpen: vi.fn(),
+  requestPaneActivation: vi.fn(),
+}));
+
+vi.mock("@/stores/workbench/explorer", () => ({ requestExplorerFileOpen }));
+vi.mock("@/ui/workbench/routing", () => ({ requestPaneActivation }));
 
 const rowsCss = postcss.parse(
   readFileSync(
@@ -29,6 +37,7 @@ function declarationsFor(selector: string): Map<string, string> {
 describe("ChatTurn", () => {
   afterEach(() => {
     cleanup();
+    vi.clearAllMocks();
   });
 
   it("renders projected user image refs in the message bubble", () => {
@@ -183,6 +192,13 @@ describe("ChatTurn", () => {
     });
     expect((await screen.findByAltText("diagram.png")).getAttribute("src")).toBe(
       "data:image/png;base64,abc123",
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Open attachment diagram.png" }),
+    );
+    expect(requestPaneActivation).toHaveBeenCalledWith("files");
+    expect(requestExplorerFileOpen).toHaveBeenCalledWith(
+      "/tmp/session/media/blobs/extensionless-sha",
     );
   });
 

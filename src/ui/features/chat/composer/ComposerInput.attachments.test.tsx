@@ -1325,7 +1325,7 @@ describe("ComposerInput steer fork (core generic, Earl 2026-07-11)", () => {
             {
               id: "cmd-claimed",
               commandId: "cmd-claimed",
-              content: "already claimed command",
+              content: "runtime-owned command",
               timestamp: 2,
               state: "claimed",
               revision: 4,
@@ -1337,6 +1337,14 @@ describe("ComposerInput steer fork (core generic, Earl 2026-07-11)", () => {
               timestamp: 3,
               state: "queued",
               revision: 7,
+            },
+            {
+              id: "cmd-started",
+              commandId: "cmd-started",
+              content: "handed to the harness",
+              timestamp: 4,
+              state: "started",
+              revision: 8,
             },
           ],
           removeQueuedMessage: vi.fn(),
@@ -1351,7 +1359,24 @@ describe("ComposerInput steer fork (core generic, Earl 2026-07-11)", () => {
     renderComposerWithAuxiliaryBar(contract);
 
     expect(screen.getByTestId("durable-command-queue")).toBeTruthy();
-    expect(screen.getByLabelText("Queue state: claimed")).toBeTruthy();
+    const claimedRow = screen
+      .getByText("runtime-owned command")
+      .closest(".lens-composer-queue-row");
+    expect(
+      claimedRow
+        ?.querySelector(".lens-composer-queue-state")
+        ?.getAttribute("aria-label"),
+    ).toBe("Queue state: Queued");
+    expect(claimedRow?.textContent).not.toMatch(/\bclaimed\b/iu);
+    expect(screen.queryByLabelText("Queue state: claimed")).toBeNull();
+    const startedRow = screen
+      .getByText("handed to the harness")
+      .closest(".lens-composer-queue-row");
+    expect(
+      startedRow
+        ?.querySelector(".lens-composer-queue-state")
+        ?.getAttribute("aria-label"),
+    ).toBe("Queue state: Sent");
     fireEvent.click(
       screen.getAllByRole("button", { name: "Interrupt & send" })[0]!,
     );
@@ -1456,7 +1481,7 @@ describe("ComposerInput steer fork (core generic, Earl 2026-07-11)", () => {
     fireEvent.click(redirect);
     fireEvent.click(redirect);
     expect(redirectQueuedMessage).toHaveBeenCalledTimes(1);
-    expect(screen.getByLabelText("Queue state: steering")).toBeTruthy();
+    expect(screen.getByLabelText("Queue state: Steering")).toBeTruthy();
     finishRedirect();
     await waitFor(() =>
       expect((redirect as HTMLButtonElement).disabled).toBe(false),
@@ -1470,7 +1495,7 @@ describe("ComposerInput steer fork (core generic, Earl 2026-07-11)", () => {
       </ChatContractProvider>,
     );
 
-    expect(screen.getByLabelText("Queue state: steering")).toBeTruthy();
+    expect(screen.getByLabelText("Queue state: Steering")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Steer now" })).toBeNull();
     expect(
       screen.queryByRole("button", { name: "Edit queued message" }),

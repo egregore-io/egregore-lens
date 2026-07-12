@@ -4,7 +4,13 @@ import { join } from "node:path";
 import postcss from "postcss";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { ReactElement } from "react";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ChatTurn } from "./ChatTurn";
 
@@ -68,16 +74,36 @@ describe("ChatTurn", () => {
     expect(html).toContain('alt="diagram.png"');
   });
 
-  it("keeps short user prompts on a readable line instead of square-wrapping", () => {
-    render(<ChatTurn role="user" content="tell me more please" timestamp={1} />);
+  it("keeps short user prompts on one readable line against the transcript width", () => {
+    render(<ChatTurn role="user" content="smoke" timestamp={1} />);
 
     const bubble = document.querySelector(".lens-chat-user-bubble");
-    expect(bubble?.className).not.toContain("u-min-w-0");
+    expect(bubble?.textContent).toBe("smoke");
 
     const declarations = declarationsFor(".lens-chat-user-bubble");
     expect(declarations.get("inline-size")).toBe("fit-content");
-    expect(declarations.get("min-inline-size")).toBe("min(85%, 26ch)");
+    expect(declarations.get("min-inline-size")).toBe("0");
     expect(declarations.get("max-inline-size")).toBe("min(85%, 42rem)");
+
+    const bodyDeclarations = declarationsFor(
+      ".lens-chat-item-bubble-end > .lens-chat-item-body",
+    );
+    expect(bodyDeclarations.get("inline-size")).toBe("100%");
+  });
+
+  it("keeps hidden user actions out of the vertical transcript flow", () => {
+    render(<ChatTurn role="user" content="first" timestamp={1} />);
+
+    expect(document.querySelector(".lens-chat-user-actions")).toBeTruthy();
+    const turnDeclarations = declarationsFor(".lens-chat-turn-user");
+    expect(turnDeclarations.get("flex-direction")).toBe("row");
+    expect(turnDeclarations.get("justify-content")).toBe("flex-end");
+    expect(turnDeclarations.get("padding-block")).toBe("var(--lens-space-1)");
+
+    const actionDeclarations = declarationsFor(".lens-chat-user-actions");
+    expect(actionDeclarations.get("order")).toBe("-1");
+    expect(actionDeclarations.get("flex")).toBe("0 0 auto");
+    expect(actionDeclarations.get("padding-right")).toBe("0");
   });
 
   it("renders sent Nexus attachment blocks as cards instead of raw text", async () => {
@@ -158,7 +184,9 @@ describe("ChatTurn", () => {
   });
 
   it("passes the projected MIME type when reading extensionless local image blobs", async () => {
-    const readImageDataUrl = vi.fn().mockResolvedValue("data:image/png;base64,abc123");
+    const readImageDataUrl = vi
+      .fn()
+      .mockResolvedValue("data:image/png;base64,abc123");
     Object.defineProperty(window, "lensElectron", {
       configurable: true,
       value: {
@@ -190,9 +218,9 @@ describe("ChatTurn", () => {
         "image/png",
       );
     });
-    expect((await screen.findByAltText("diagram.png")).getAttribute("src")).toBe(
-      "data:image/png;base64,abc123",
-    );
+    expect(
+      (await screen.findByAltText("diagram.png")).getAttribute("src"),
+    ).toBe("data:image/png;base64,abc123");
     fireEvent.click(
       screen.getByRole("button", { name: "Open attachment diagram.png" }),
     );

@@ -458,6 +458,94 @@ describe("NexusUi session runtime contract", () => {
     expect(ui.sessionStream.getSnapshot("hugo").turnActive).toBe(true);
   });
 
+  it("evicts settled WebStream replay absent from the latest PACT page while retaining concurrent open rows", async () => {
+    let resolvePact!: (value: unknown) => void;
+    const pact = new Promise((resolve) => {
+      resolvePact = resolve;
+    });
+    const { ctx, invoke } = fakeCtx({
+      ...CONNECTED,
+      session_transcript: () => pact,
+      observe_tail: { events: [], live: true, turnActive: false },
+    });
+    const ui = new NexusUi(ctx);
+    ui.sessionStream.seed(
+      "hugo",
+      [
+        {
+          id: "stale-replay",
+          messageId: "stale-replay",
+          role: "operator",
+          when: 1,
+          text: "historical replay",
+        },
+      ],
+      false,
+    );
+
+    const bootstrap = ui.bootstrapSession("hugo");
+    await vi.waitFor(() =>
+      expect(
+        invoke.mock.calls.filter(([verb]) => verb === "session_transcript"),
+      ).toHaveLength(1),
+    );
+    ui.sessionStream.apply({
+      session: "hugo",
+      op: "upsert",
+      row: {
+        id: "live-tool",
+        messageId: "live-tool",
+        role: "agent",
+        when: 3,
+        text: "",
+        tool: {
+          id: "live-tool",
+          name: "shell",
+          status: "running",
+          args: "{}",
+          result: "",
+        },
+      },
+      sourceEventId: "live-event",
+      sourceSeq: "3",
+    });
+    resolvePact({
+      total: 1,
+      events: [
+        {
+          id: "canonical",
+          messageId: "canonical",
+          role: "agent",
+          when: 2,
+          text: "canonical latest row",
+        },
+      ],
+      has_before: false,
+      has_after: false,
+      cursors: {
+        before: { row_id: "canonical", seq: 2 },
+        after: { row_id: "canonical", seq: 2 },
+      },
+      head: { root_id: "root-latest", revision: 2 },
+    });
+    await bootstrap;
+
+    expect(ui.sessionConversationRows("hugo").map((row) => row.body)).toEqual([
+      "canonical latest row",
+      "",
+    ]);
+    expect(ui.sessionStream.getSnapshot("hugo")).toMatchObject({
+      pactRootId: "root-latest",
+      hasBefore: false,
+    });
+    expect(ui.sessionStream.getSnapshot("hugo").rows.has("stale-replay")).toBe(
+      false,
+    );
+    expect(
+      ui.sessionStream.getSnapshot("hugo").openRowIds.has("live-tool"),
+    ).toBe(true);
+  });
+
   it("reuses cached PACT rows and revalidates only after the tail cursor", async () => {
     const responses: Record<string, unknown> = {
       ...CONNECTED,
@@ -493,7 +581,9 @@ describe("NexusUi session runtime contract", () => {
       invoke.mock.calls.filter(([verb]) => verb === "session_transcript"),
     ).toHaveLength(2);
     expect(
-      invoke.mock.calls.filter(([verb]) => verb === "session_transcript").at(-1),
+      invoke.mock.calls
+        .filter(([verb]) => verb === "session_transcript")
+        .at(-1),
     ).toEqual([
       "session_transcript",
       {
@@ -546,6 +636,274 @@ describe("NexusUi session runtime contract", () => {
       "one",
       "two",
     ]);
+  });
+
+  it("keeps cached rows mounted while one stale tail anchor rebases to latest", async () => {
+    let resolveLatest!: (value: unknown) => void;
+    const latest = new Promise((resolve) => {
+      resolveLatest = resolve;
+    });
+    const transcriptResponses: unknown[] = [
+      {
+        total: 1,
+        events: [
+          { id: "m1", messageId: "m1", role: "agent", when: 1, text: "one" },
+        ],
+        has_before: false,
+        has_after: false,
+        cursors: {
+          before: { row_id: "turn-1", seq: 1 },
+          after: { row_id: "turn-1", seq: 1 },
+        },
+        head: { root_id: "root-1", revision: 1 },
+      },
+      new Error(
+        "PactInvalidInput: stale message stream anchor node:turn-1: seq 1 does not match immutable order 2",
+      ),
+      latest,
+    ];
+    const { ctx, invoke } = fakeCtx({
+      ...CONNECTED,
+      session_transcript: () => {
+        const next = transcriptResponses.shift();
+        if (next instanceof Error) throw next;
+        return next;
+      },
+      observe_tail: { events: [], live: true },
+    });
+    const ui = new NexusUi(ctx);
+    await ui.bootstrapSession("hugo");
+
+    const refreshing = ui.bootstrapSession("hugo");
+    await vi.waitFor(() =>
+      expect(
+        invoke.mock.calls.filter(([verb]) => verb === "session_transcript"),
+      ).toHaveLength(3),
+    );
+
+    expect(ui.sessionConversationRows("hugo").map((row) => row.body)).toEqual([
+      "one",
+    ]);
+    expect(ui.sessionStream.getSnapshot("hugo")).toMatchObject({
+      beforeCursor: null,
+      afterCursor: null,
+    });
+
+    resolveLatest({
+      total: 2,
+      events: [
+        { id: "m2", messageId: "m2", role: "agent", when: 2, text: "two" },
+      ],
+      has_before: true,
+      has_after: false,
+      cursors: {
+        before: { row_id: "turn-2", seq: 2 },
+        after: { row_id: "turn-2", seq: 2 },
+      },
+      head: { root_id: "root-1", revision: 2 },
+    });
+    await refreshing;
+
+    expect(
+      invoke.mock.calls
+        .filter(([verb]) => verb === "session_transcript")
+        .map(([, args]) => [
+          (args as { direction?: string }).direction,
+          (args as { anchorRowId?: string }).anchorRowId ?? null,
+        ]),
+    ).toEqual([
+      ["before", null],
+      ["after", "turn-1"],
+      ["before", null],
+    ]);
+    expect(ui.sessionConversationRows("hugo").map((row) => row.body)).toEqual([
+      "two",
+    ]);
+    expect(ui.sessionStream.getSnapshot("hugo")).toMatchObject({
+      afterCursor: { rowId: "turn-2", seq: 2 },
+      pactRevision: 2,
+    });
+  });
+
+  it("rebases a missing history anchor once and clears its loading state", async () => {
+    const transcriptResponses: unknown[] = [
+      {
+        total: 2,
+        events: [
+          { id: "m2", messageId: "m2", role: "agent", when: 2, text: "two" },
+        ],
+        has_before: true,
+        has_after: false,
+        cursors: {
+          before: { row_id: "turn-2", seq: 2 },
+          after: { row_id: "turn-2", seq: 2 },
+        },
+        head: { root_id: "root-1", revision: 2 },
+      },
+      new Error(
+        "PactNotFound: message stream anchor row not found: node:turn-2",
+      ),
+      {
+        total: 1,
+        events: [
+          { id: "m3", messageId: "m3", role: "agent", when: 3, text: "three" },
+        ],
+        has_before: false,
+        has_after: false,
+        cursors: {
+          before: { row_id: "turn-3", seq: 3 },
+          after: { row_id: "turn-3", seq: 3 },
+        },
+        head: { root_id: "root-2", revision: 1 },
+      },
+    ];
+    const { ctx, invoke } = fakeCtx({
+      ...CONNECTED,
+      session_transcript: () => {
+        const next = transcriptResponses.shift();
+        if (next instanceof Error) throw next;
+        return next;
+      },
+      observe_tail: { events: [], live: true },
+    });
+    const ui = new NexusUi(ctx);
+    await ui.bootstrapSession("hugo");
+
+    await ui.loadEarlierSessionPage("hugo");
+
+    expect(
+      invoke.mock.calls
+        .filter(([verb]) => verb === "session_transcript")
+        .map(([, args]) => (args as { direction?: string }).direction),
+    ).toEqual(["before", "before", "before"]);
+    expect(ui.sessionConversationRows("hugo").map((row) => row.body)).toEqual([
+      "three",
+    ]);
+    expect(ui.sessionStream.getSnapshot("hugo")).toMatchObject({
+      loadingBefore: false,
+      pactRootId: "root-2",
+      afterCursor: { rowId: "turn-3", seq: 3 },
+    });
+  });
+
+  it("does not apply an older in-flight history page after a tail rebase", async () => {
+    let resolveOlder!: (value: unknown) => void;
+    const older = new Promise((resolve) => {
+      resolveOlder = resolve;
+    });
+    const transcriptResponses: unknown[] = [
+      {
+        events: [
+          { id: "m2", messageId: "m2", role: "agent", when: 2, text: "two" },
+        ],
+        has_before: true,
+        has_after: false,
+        cursors: {
+          before: { row_id: "turn-2", seq: 2 },
+          after: { row_id: "turn-2", seq: 2 },
+        },
+        head: { root_id: "root-1", revision: 2 },
+      },
+      older,
+      new Error(
+        "PactInvalidInput: stale message stream anchor node:turn-2: seq 2 does not match immutable order 3",
+      ),
+      {
+        events: [
+          { id: "new", messageId: "new", role: "agent", when: 3, text: "new" },
+        ],
+        has_before: false,
+        has_after: false,
+        cursors: {
+          before: { row_id: "turn-3", seq: 3 },
+          after: { row_id: "turn-3", seq: 3 },
+        },
+        head: { root_id: "root-2", revision: 1 },
+      },
+    ];
+    const { ctx, invoke } = fakeCtx({
+      ...CONNECTED,
+      session_transcript: () => {
+        const next = transcriptResponses.shift();
+        if (next instanceof Error) throw next;
+        return next;
+      },
+      observe_tail: { events: [], live: true },
+    });
+    const ui = new NexusUi(ctx);
+    await ui.bootstrapSession("hugo");
+
+    const oldHistory = ui.loadEarlierSessionPage("hugo");
+    await ui.bootstrapSession("hugo");
+    resolveOlder({
+      events: [
+        { id: "old", messageId: "old", role: "agent", when: 1, text: "old" },
+      ],
+      has_before: false,
+      has_after: true,
+      cursors: {
+        before: { row_id: "turn-1", seq: 1 },
+        after: { row_id: "turn-1", seq: 1 },
+      },
+      head: { root_id: "root-1", revision: 2 },
+    });
+    await oldHistory;
+
+    expect(
+      invoke.mock.calls.filter(([verb]) => verb === "session_transcript"),
+    ).toHaveLength(4);
+    expect(ui.sessionConversationRows("hugo").map((row) => row.body)).toEqual([
+      "new",
+    ]);
+    expect(ui.sessionStream.getSnapshot("hugo")).toMatchObject({
+      pactRootId: "root-2",
+      afterCursor: { rowId: "turn-3", seq: 3 },
+    });
+  });
+
+  it("keeps verified Nexus rows when the stale-anchor replacement page fails", async () => {
+    const transcriptResponses: unknown[] = [
+      {
+        events: [
+          { id: "m1", messageId: "m1", role: "agent", when: 1, text: "one" },
+        ],
+        has_before: false,
+        has_after: false,
+        cursors: {
+          before: { row_id: "turn-1", seq: 1 },
+          after: { row_id: "turn-1", seq: 1 },
+        },
+        head: { root_id: "root-1", revision: 1 },
+      },
+      new Error("PactNotFound: message stream anchor seq not found: 1"),
+      new Error("latest PACT page unavailable"),
+    ];
+    const { ctx, invoke } = fakeCtx({
+      ...CONNECTED,
+      session_transcript: () => {
+        const next = transcriptResponses.shift();
+        if (next instanceof Error) throw next;
+        return next;
+      },
+      observe_tail: { events: [], live: true },
+    });
+    const ui = new NexusUi(ctx);
+    await ui.bootstrapSession("hugo");
+
+    await expect(ui.bootstrapSession("hugo")).rejects.toThrow(
+      "latest PACT page unavailable",
+    );
+
+    expect(
+      invoke.mock.calls.filter(([verb]) => verb === "session_transcript"),
+    ).toHaveLength(3);
+    expect(ui.sessionConversationRows("hugo").map((row) => row.body)).toEqual([
+      "one",
+    ]);
+    expect(ui.sessionStream.getSnapshot("hugo")).toMatchObject({
+      beforeCursor: null,
+      afterCursor: null,
+    });
   });
 
   it("pages older PACT history once per cursor and prepends it", async () => {

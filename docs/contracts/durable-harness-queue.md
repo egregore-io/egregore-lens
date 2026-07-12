@@ -78,19 +78,24 @@ fact keyed by stable identity.
   in-flight submit, and restores the text on rejection without overwriting a
   newer draft.
 - **I15 — Queue is not transcript.** `saving`, `queued`, and `claimed` commands
-  render only in the queue projection. A human transcript row becomes eligible
-  at `started` and reconciles with the canonical WebStream/Pact row by stable
-  `clientMessageId`; `failed` and `cancelled` commands never render as sent
-  chat bubbles. A queue receipt is durable acceptance, not delivery.
+  render only in the queue projection. Queue state never synthesizes a chat
+  row, including historical `started`/`completed` ledger entries. Human
+  transcript rows come only from canonical WebStream/PACT facts keyed by stable
+  `clientMessageId`; a canonical row received before execution is withheld
+  until `started`. `failed` and `cancelled` commands never render as sent chat
+  bubbles. A queue receipt is durable acceptance, not delivery. `claimed`
+  remains an internal runtime lease state and is presented as **Queued**; only
+  `started` or `completed` may be presented as **Sent** in the queue affordance.
 
 ## Required UI
 
 The auxiliary chat bar renders the durable queue above the composer. Pending
 rows expose Edit, Cancel, Reorder, and—when the lane advertises a redirect
 mode—the corresponding **Steer now** or **Interrupt & send** action.
-Claimed/started rows are read-only. The visible label is the durable state,
-never the ambiguous word “delivered.” An accepted redirect row is shown as
-**steering** and exposes no further mutation controls.
+Claimed/started rows are read-only. The presentation stays **Queued** through
+claim and changes to **Sent** at start; the internal word `claimed` is never
+shown to the user. An accepted redirect row is shown as **Steering** and
+exposes no further mutation controls.
 
 ## Gates
 
@@ -112,5 +117,6 @@ never the ambiguous word “delivered.” An accepted redirect row is shown as
   choice; accepted submit clears immediately and rejected submit restores the
   draft.
 - A queued/claimed command is visible in the durable queue and absent from the
-  transcript; `started` projects once, canonical echo remains exactly once,
-  and failed/cancelled commands never appear as sent.
+  transcript; `started` alone does not fabricate a bubble, a canonical
+  WebStream/PACT row appears exactly once once started, and terminal queue
+  history without a canonical row stays out of chat.

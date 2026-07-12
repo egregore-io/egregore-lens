@@ -99,7 +99,9 @@ describe("PactViewportStore", () => {
   it("reuses cached lanes across A to B to A navigation", async () => {
     const read = vi
       .fn()
-      .mockResolvedValueOnce(page([row("a1", 1)], { before: "a1", after: "a1" }))
+      .mockResolvedValueOnce(
+        page([row("a1", 1)], { before: "a1", after: "a1" }),
+      )
       .mockResolvedValueOnce(
         page([row("b1", 1, "session-b")], { before: "b1", after: "b1" }),
       )
@@ -109,7 +111,9 @@ describe("PactViewportStore", () => {
 
     await store.refresh(MAIN);
     await store.refresh(other);
-    expect(store.getSnapshot(MAIN).rows.map((item) => item.row_id)).toEqual(["a1"]);
+    expect(store.getSnapshot(MAIN).rows.map((item) => item.row_id)).toEqual([
+      "a1",
+    ]);
     await store.refresh(MAIN);
 
     expect(read).toHaveBeenNthCalledWith(
@@ -117,17 +121,27 @@ describe("PactViewportStore", () => {
       "session-a",
       expect.objectContaining({ direction: "after", anchor_row_id: "a1" }),
     );
-    expect(store.getSnapshot(MAIN).rows.map((item) => item.row_id)).toEqual(["a1"]);
+    expect(store.getSnapshot(MAIN).rows.map((item) => item.row_id)).toEqual([
+      "a1",
+    ]);
   });
 
   it("keeps durable child branches isolated under one session", async () => {
     const read = vi
       .fn()
       .mockResolvedValueOnce(
-        page([row("child-a", 1)], { before: "child-a", after: "child-a", branch: "a" }),
+        page([row("child-a", 1)], {
+          before: "child-a",
+          after: "child-a",
+          branch: "a",
+        }),
       )
       .mockResolvedValueOnce(
-        page([row("child-b", 1)], { before: "child-b", after: "child-b", branch: "b" }),
+        page([row("child-b", 1)], {
+          before: "child-b",
+          after: "child-b",
+          branch: "b",
+        }),
       );
     const store = new PactViewportStore(runtimeWith(read));
     const childA = { ...MAIN, agentId: "a" };
@@ -142,7 +156,10 @@ describe("PactViewportStore", () => {
     expect(store.getSnapshot(childB).rows.map((item) => item.row_id)).toEqual([
       "child-b",
     ]);
-    expect(read.mock.calls.map(([, options]) => options.agent_id)).toEqual(["a", "b"]);
+    expect(read.mock.calls.map(([, options]) => options.agent_id)).toEqual([
+      "a",
+      "b",
+    ]);
   });
 
   it("blocks a malformed before cursor that claims history without advancing", async () => {
@@ -165,7 +182,9 @@ describe("PactViewportStore", () => {
     const store = new PactViewportStore(runtimeWith(read));
     await store.refresh(MAIN);
 
-    await expect(store.loadBefore(MAIN)).rejects.toThrow(/cursor did not advance/);
+    await expect(store.loadBefore(MAIN)).rejects.toThrow(
+      /cursor did not advance/,
+    );
     await store.loadBefore(MAIN);
 
     expect(read).toHaveBeenCalledTimes(2);
@@ -179,7 +198,11 @@ describe("PactViewportStore", () => {
     const read = vi
       .fn()
       .mockResolvedValueOnce(
-        page([row("old", 1)], { before: "old", after: "old", root: "old-root" }),
+        page([row("old", 1)], {
+          before: "old",
+          after: "old",
+          root: "old-root",
+        }),
       )
       .mockResolvedValueOnce(
         page([row("foreign", 2)], {
@@ -189,7 +212,11 @@ describe("PactViewportStore", () => {
         }),
       )
       .mockResolvedValueOnce(
-        page([row("new", 1)], { before: "new", after: "new", root: "new-root" }),
+        page([row("new", 1)], {
+          before: "new",
+          after: "new",
+          root: "new-root",
+        }),
       );
     const store = new PactViewportStore(runtimeWith(read));
 
@@ -201,7 +228,172 @@ describe("PactViewportStore", () => {
       "after",
       "before",
     ]);
-    expect(store.getSnapshot(MAIN).rows.map((item) => item.row_id)).toEqual(["new"]);
+    expect(store.getSnapshot(MAIN).rows.map((item) => item.row_id)).toEqual([
+      "new",
+    ]);
+  });
+
+  it("rebases one bounded latest page when PACT rejects a stale tail anchor", async () => {
+    let resolveLatest!: (value: LensProjectionWindow) => void;
+    const latest = new Promise<LensProjectionWindow>((resolve) => {
+      resolveLatest = resolve;
+    });
+    const read = vi
+      .fn()
+      .mockResolvedValueOnce(
+        page([row("old", 1)], { before: "old", after: "old" }),
+      )
+      .mockRejectedValueOnce(
+        new Error(
+          "PactInvalidInput: stale message stream anchor node:old: seq 1 does not match immutable order 2",
+        ),
+      )
+      .mockReturnValueOnce(latest);
+    const store = new PactViewportStore(runtimeWith(read));
+    await store.refresh(MAIN);
+
+    const refreshing = store.refresh(MAIN);
+    await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(3));
+
+    expect(store.getSnapshot(MAIN)).toMatchObject({
+      loadingInitial: true,
+      beforeCursor: null,
+      afterCursor: null,
+      error: null,
+    });
+    expect(store.getSnapshot(MAIN).rows.map((item) => item.row_id)).toEqual([
+      "old",
+    ]);
+
+    resolveLatest(
+      page([row("new", 2)], { before: "new", after: "new", root: "root" }),
+    );
+    await refreshing;
+
+    expect(
+      read.mock.calls.map(([, options]) => [
+        options.direction,
+        options.anchor_row_id,
+      ]),
+    ).toEqual([
+      ["before", null],
+      ["after", "old"],
+      ["before", null],
+    ]);
+    expect(store.getSnapshot(MAIN)).toMatchObject({
+      loadingInitial: false,
+      error: null,
+    });
+    expect(store.getSnapshot(MAIN).rows.map((item) => item.row_id)).toEqual([
+      "new",
+    ]);
+  });
+
+  it("rebases a missing history anchor without letting its old generation redraw", async () => {
+    let rejectOlder!: (reason: unknown) => void;
+    const older = new Promise<LensProjectionWindow>((_resolve, reject) => {
+      rejectOlder = reject;
+    });
+    const read = vi
+      .fn()
+      .mockResolvedValueOnce(
+        page([row("m2", 2), row("m3", 3)], {
+          before: "m2",
+          after: "m3",
+          hasBefore: true,
+        }),
+      )
+      .mockReturnValueOnce(older)
+      .mockResolvedValueOnce(
+        page([row("new", 4)], { before: "new", after: "new" }),
+      );
+    const store = new PactViewportStore(runtimeWith(read));
+    await store.refresh(MAIN);
+
+    const history = store.loadBefore(MAIN);
+    rejectOlder(
+      new Error("PactNotFound: message stream anchor row not found: node:m2"),
+    );
+    await history;
+
+    expect(read).toHaveBeenCalledTimes(3);
+    expect(store.getSnapshot(MAIN).rows.map((item) => item.row_id)).toEqual([
+      "new",
+    ]);
+    expect(store.getSnapshot(MAIN).error).toBeNull();
+  });
+
+  it("ignores an older in-flight page after another cursor rebases the lane", async () => {
+    let resolveOlder!: (value: LensProjectionWindow) => void;
+    const older = new Promise<LensProjectionWindow>((resolve) => {
+      resolveOlder = resolve;
+    });
+    const read = vi
+      .fn()
+      .mockResolvedValueOnce(
+        page([row("m2", 2), row("m3", 3)], {
+          before: "m2",
+          after: "m3",
+          hasBefore: true,
+        }),
+      )
+      .mockReturnValueOnce(older)
+      .mockRejectedValueOnce(
+        new Error(
+          "PactInvalidInput: stale message stream anchor node:m3: seq 3 does not match immutable order 4",
+        ),
+      )
+      .mockResolvedValueOnce(
+        page([row("new", 4)], { before: "new", after: "new" }),
+      );
+    const store = new PactViewportStore(runtimeWith(read));
+    await store.refresh(MAIN);
+
+    const oldHistory = store.loadBefore(MAIN);
+    await store.refresh(MAIN);
+    resolveOlder(
+      page([row("m1", 1)], {
+        before: "m1",
+        after: "m1",
+        hasAfter: true,
+      }),
+    );
+    await oldHistory;
+
+    expect(read).toHaveBeenCalledTimes(4);
+    expect(store.getSnapshot(MAIN).rows.map((item) => item.row_id)).toEqual([
+      "new",
+    ]);
+    expect(store.getSnapshot(MAIN).error).toBeNull();
+  });
+
+  it("keeps verified rows visible when the bounded stale-anchor rebase fails", async () => {
+    const read = vi
+      .fn()
+      .mockResolvedValueOnce(
+        page([row("old", 1)], { before: "old", after: "old" }),
+      )
+      .mockRejectedValueOnce(
+        new Error("PactNotFound: message stream anchor seq not found: 1"),
+      )
+      .mockRejectedValueOnce(new Error("latest PACT page unavailable"));
+    const store = new PactViewportStore(runtimeWith(read));
+    await store.refresh(MAIN);
+
+    await expect(store.refresh(MAIN)).rejects.toThrow(
+      "latest PACT page unavailable",
+    );
+
+    expect(read).toHaveBeenCalledTimes(3);
+    expect(store.getSnapshot(MAIN).rows.map((item) => item.row_id)).toEqual([
+      "old",
+    ]);
+    expect(store.getSnapshot(MAIN)).toMatchObject({
+      loadingInitial: false,
+      beforeCursor: null,
+      afterCursor: null,
+      error: "latest PACT page unavailable",
+    });
   });
 
   it("evicts the least-recently-used lane instead of growing without bound", async () => {
@@ -217,12 +409,12 @@ describe("PactViewportStore", () => {
       await store.refresh({ ...MAIN, sessionId: `session-${index}` });
     }
 
-    expect(store.getSnapshot({ ...MAIN, sessionId: "session-0" }).hydrated).toBe(
-      false,
-    );
-    expect(store.getSnapshot({ ...MAIN, sessionId: "session-32" }).hydrated).toBe(
-      true,
-    );
+    expect(
+      store.getSnapshot({ ...MAIN, sessionId: "session-0" }).hydrated,
+    ).toBe(false);
+    expect(
+      store.getSnapshot({ ...MAIN, sessionId: "session-32" }).hydrated,
+    ).toBe(true);
   });
 });
 
@@ -234,11 +426,7 @@ function runtimeWith(
   });
 }
 
-function row(
-  rowId: string,
-  seq: number,
-  sessionId = "session-a",
-): ChatUiRow {
+function row(rowId: string, seq: number, sessionId = "session-a"): ChatUiRow {
   return {
     key: `${sessionId}:${rowId}`,
     row_id: rowId,

@@ -129,6 +129,59 @@ describe("NexusSessionStreamStore", () => {
     ]);
   });
 
+  it("replaces settled stale-cursor rows while preserving a concurrent live redraw", () => {
+    const store = new NexusSessionStreamStore();
+    store.seed("otto", [{ ...partialRow, text: "verified cache" }], false, 0, {
+      hasBefore: false,
+      hasAfter: false,
+      beforeCursor: { rowId: "turn-1", seq: 1 },
+      afterCursor: { rowId: "turn-1", seq: 1 },
+      headRootId: "root-1",
+      headRevision: 1,
+    });
+    store.invalidatePactCursors("otto");
+    const startRevision = store.getSnapshot("otto").revision;
+    store.apply({
+      session: "otto",
+      op: "upsert",
+      row: { ...partialRow, text: "live redraw", sourceSeq: "12" },
+      sourceEventId: "live-12",
+      sourceSeq: "12",
+    });
+
+    store.seed(
+      "otto",
+      [
+        {
+          ...partialRow,
+          id: "m2",
+          messageId: "m2",
+          when: 2,
+          text: "fresh latest page",
+        },
+      ],
+      true,
+      startRevision,
+      {
+        hasBefore: false,
+        hasAfter: false,
+        beforeCursor: { rowId: "turn-2", seq: 2 },
+        afterCursor: { rowId: "turn-2", seq: 2 },
+        headRootId: "root-1",
+        headRevision: 2,
+      },
+      true,
+    );
+
+    expect(
+      [...store.getSnapshot("otto").rows.values()].map((row) => row.text),
+    ).toEqual(["live redraw", "fresh latest page"]);
+    expect(store.getSnapshot("otto").afterCursor).toEqual({
+      rowId: "turn-2",
+      seq: 2,
+    });
+  });
+
   it("lets a provably newer settled bootstrap replace a partial live row", () => {
     const store = new NexusSessionStreamStore();
     const startRevision = store.getSnapshot("otto").revision;

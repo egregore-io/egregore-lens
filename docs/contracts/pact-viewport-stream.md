@@ -11,6 +11,9 @@ disposable viewport projection keyed by the runtime lane
 `(session_id, agent_id, mode)`. Re-entering a lane paints its cached window
 immediately, then asks PACT only for rows after the settled tail cursor.
 Approaching the top asks PACT only for rows before the settled head cursor.
+Here, **head** means the latest complete context tree, including all mutations
+reachable from it; it does not mean the latest message. Every transcript row
+reachable from that head remains available through bounded back-pagination.
 
 The cache is never written to IndexedDB, SQLite, session metadata, or model
 context. Losing the cache may cost a bounded cold read; it may not lose data.
@@ -31,9 +34,16 @@ context. Losing the cache may cost a bounded cold read; it may not lose data.
    Concurrent or repeated requests for the same cursor coalesce. A page that
    claims more history without advancing its cursor fails closed and is not
    requested repeatedly.
-6. PACT cursors include stable row identity and sequence. The engine validates
-   the anchor against the addressed branch and revision lineage. A missing or
-   stale anchor is explicit; it never silently aliases the oldest/newest page.
+6. Cursor identity comes only from the loaded PACT head: its root, branch,
+   revision/transaction mutation lineage plus the `row_id` resolved by that
+   complete context tree. The head is not a message cursor. `seq` is only a
+   projection-order token, and a cached id is never valid outside its head
+   lineage. Append-only refreshes preserve the pair. Insertion, deletion, or
+   reorder before an anchor changes its order token and is rejected explicitly
+   instead of silently skipping a backfilled row. Lens then invalidates that
+   lane's cursor generation, keeps the last verified rows readable, and
+   performs exactly one bounded latest-page rebase. It does not retry the
+   rejected anchor, loop the rebase, or hydrate the full ledger.
 7. `before` and `after` exclude their anchor. Returned cursors delimit the
    returned window, and `has_before`/`has_after` describe canonical PACT state.
 8. PACTBIN2 activity/chat paging uses indexed records. It must not materialize
@@ -51,7 +61,12 @@ context. Losing the cache may cost a bounded cold read; it may not lose data.
     receiving live rows and PACT invalidations.
 14. A PACT read failure remains visible while the last verified cached window
     stays readable. Lens never substitutes event-store or persistent UI rows as
-    canonical history.
+    canonical history. A successful stale-anchor rebase clears the read failure;
+    a failed rebase leaves the verified rows visible with the replacement error.
+15. Every successful bounded latest-page read replaces settled WebStream rows
+    absent from that canonical page. Rows changed while the read was in flight
+    and open live rows survive the merge; `before`/`after` pagination remains
+    additive. If the PACT read fails, Lens retains the last verified viewport.
 
 ## Enforcement
 
@@ -60,11 +75,16 @@ context. Losing the cache may cost a bounded cold read; it may not lose data.
   indexed-read counters.
 - Lens viewport-store tests: A→B→A reuse, no blank cached re-entry, stable-id
   redraw dedupe, cursor singleflight/no-progress blocking, lane isolation, and
-  bounded eviction.
+  bounded eviction. Stale/missing anchors retain cached rows during one bounded
+  latest-page rebase, reject older-generation responses, and never retry-loop.
 - Main and durable-child chat contract tests expose runtime-owned pagination;
   ephemeral children perform no PACT read.
 - Nexus tests preserve previously loaded history across commits and fetch only
-  `after` rows while continuing `before` from the oldest settled cursor.
+  `after` rows while continuing `before` from the oldest settled cursor. Nexus
+  uses the same one-shot stale/missing-anchor rebase and clears its surface error
+  only after the replacement PACT page succeeds. A cold/latest hydrate evicts a
+  settled same-session replay row absent from PACT while retaining a concurrent
+  open row.
 - Real Electron ocular: navigate away/back and paginate older rows against a
   canonical multi-page PACTBIN2 fixture; verify cached paint without a blank
   frame, strict adjacent-page identity, preserved scroll anchor, and no
@@ -77,3 +97,4 @@ context. Losing the cache may cost a bounded cold read; it may not lose data.
 - Persisting transcript rows or restoring exact pixel scroll position.
 - Treating the viewport cache as context/model input.
 - Provider-native thread identity as a Lens cache key.
+- Pinned historical-snapshot cursor identity; v0.1 addresses the loaded head.

@@ -12,7 +12,10 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
-from lens_nexus.artifacts import artifact_groups_from_component_sources
+from lens_nexus.artifacts import (
+    _v1_pact_paths,
+    artifact_groups_from_component_sources,
+)
 from lens_nexus.pact_stream_projection import (
     _ARTIFACT_PAGE_LIMIT,
     _TRANSCRIPT_PAGE_LIMIT,
@@ -23,6 +26,7 @@ from lens_nexus.pact_stream_projection import (
     _logical_turn_id,
     _mapping,
     _position,
+    _paged_turns as _paged_v1_turns,
     _turn_payloads,
 )
 from lens_nexus.session_projection import _turn_rows
@@ -212,6 +216,40 @@ def _paged_turns(engine: Any, path: Path) -> Iterator[dict[str, Any]]:
             anchor = next_anchor
 
 
+def _collect_artifact_sources(
+    turns: Iterator[dict[str, Any]],
+    *,
+    archived: bool,
+    source_prefix: str,
+) -> tuple[
+    list[tuple[dict[str, Any], dict[str, Any] | None, bool, str]],
+    str | None,
+]:
+    sources: list[tuple[dict[str, Any], dict[str, Any] | None, bool, str]] = []
+    latest_turn_id: str | None = None
+    for turn in turns:
+        if not archived:
+            latest_turn_id = _logical_turn_id(turn)
+        children = [
+            child for child in turn.get("children") or [] if isinstance(child, dict)
+        ]
+        failed_tool_ids = {
+            str(child.get("tool_call_id"))
+            for child in children
+            if child.get("componentType") == "tool_result"
+            and child.get("success") is False
+            and child.get("tool_call_id")
+        }
+        for child in children:
+            tool_id = str(child.get("tool_call_id") or "")
+            if (
+                _artifact_candidate(child, archived=archived)
+                and tool_id not in failed_tool_ids
+            ):
+                sources.append((child, turn, archived, source_prefix))
+    return sources, latest_turn_id
+
+
 def session_artifact_groups_paged(
     engine: Any,
     sessions_root: Path,
@@ -229,32 +267,34 @@ def session_artifact_groups_paged(
     for pact_path, archived in pact_paths:
         source_prefix = pact_path.name if archived else "current"
         try:
-            for turn in _paged_turns(engine, pact_path):
-                if not archived:
-                    latest_turn_id = _logical_turn_id(turn)
-                children = [
-                    child
-                    for child in turn.get("children") or []
-                    if isinstance(child, dict)
-                ]
-                failed_tool_ids = {
-                    str(child.get("tool_call_id"))
-                    for child in children
-                    if child.get("componentType") == "tool_result"
-                    and child.get("success") is False
-                    and child.get("tool_call_id")
-                }
-                for child in children:
-                    tool_id = str(child.get("tool_call_id") or "")
-                    if (
-                        _artifact_candidate(child, archived=archived)
-                        and tool_id not in failed_tool_ids
-                    ):
-                        sources.append((child, turn, archived, source_prefix))
+            selected, selected_latest = _collect_artifact_sources(
+                _paged_turns(engine, pact_path),
+                archived=archived,
+                source_prefix=source_prefix,
+            )
+            sources.extend(selected)
+            if selected_latest is not None:
+                latest_turn_id = selected_latest
         except Exception:
             if archived:
                 continue
             raise
+
+    # A converted current ledger may retain canonical PACTBIN1 archives. Read
+    # those only through the legacy bounded stream adapter and merge their
+    # facts behind the v2 current source.
+    for pact_path, archived in _v1_pact_paths(Path(sessions_root) / session_key):
+        if not archived:
+            continue
+        try:
+            selected, _ = _collect_artifact_sources(
+                _paged_v1_turns(engine, pact_path),
+                archived=True,
+                source_prefix=pact_path.name,
+            )
+            sources.extend(selected)
+        except Exception:
+            continue
 
     return artifact_groups_from_component_sources(
         session_key,

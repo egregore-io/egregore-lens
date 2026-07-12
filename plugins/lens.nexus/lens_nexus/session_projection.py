@@ -177,7 +177,31 @@ def session_transcript_rows(
     *,
     limit: int = 500,
 ) -> dict[str, Any]:
-    """Return the newest bounded window of canonical v1 PACT transcript rows."""
+    """Return the newest bounded window of canonical PACT transcript rows.
+
+    PACTBIN2 is always read through its indexed message stream. This legacy
+    convenience wrapper remains for callers that do not yet pass cursors; the
+    live runtime uses ``pact_projection.session_transcript_page`` directly.
+    """
+    from lens_nexus.pact_projection import projection_mode
+
+    if projection_mode(Path(sessions_root), session_key) == "pactbin2":
+        from lens_nexus.pactbin2_projection import session_transcript_page
+
+        page = session_transcript_page(
+            engine,
+            sessions_root,
+            session_key,
+            direction="before",
+            limit=limit,
+        )
+        # The engine's total is message turns; this compatibility API has
+        # historically exposed projected UI rows. Preserve that shape for the
+        # bounded window and keep the canonical turn total alongside it.
+        page["total_turns"] = page.get("total", 0)
+        page["total"] = len(page.get("events") or [])
+        return page
+
     session_dir = Path(sessions_root) / session_key
     pact_paths = _v1_pact_paths(session_dir)
     if not pact_paths:

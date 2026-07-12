@@ -4,9 +4,7 @@ import type { ChatUiRow } from "./chatRowCache";
 import { loadPactStreamChatRows } from "./pactStreamRows";
 
 export type PactViewportMode =
-  | "activity_surface"
-  | "live_surface"
-  | "current_surface";
+  "activity_surface" | "live_surface" | "current_surface";
 
 export type PactViewportIdentity = {
   sessionId: string;
@@ -39,7 +37,13 @@ type Entry = {
   identity: PactViewportIdentity;
   snapshot: PactViewportSnapshot;
   lastAccess: number;
+  cursorGeneration: number;
   blockedBeforeCursors: Set<string>;
+};
+
+type PendingViewportLoad = {
+  generation: number;
+  promise: Promise<PactViewportLoadResult>;
 };
 
 export type PactViewportLoadResult = {
@@ -73,9 +77,9 @@ const BLOCKED_CURSOR_LIMIT = 128;
 export class PactViewportStore {
   private readonly entries = new Map<string, Entry>();
   private readonly listeners = new Set<() => void>();
-  private readonly initialLoads = new Map<string, Promise<PactViewportLoadResult>>();
-  private readonly afterLoads = new Map<string, Promise<PactViewportLoadResult>>();
-  private readonly beforeLoads = new Map<string, Promise<PactViewportLoadResult>>();
+  private readonly initialLoads = new Map<string, PendingViewportLoad>();
+  private readonly afterLoads = new Map<string, PendingViewportLoad>();
+  private readonly beforeLoads = new Map<string, PendingViewportLoad>();
   private accessClock = 0;
 
   constructor(private readonly runtime: LensRuntimeContract) {}
@@ -89,7 +93,9 @@ export class PactViewportStore {
     return this.ensure(identity).snapshot;
   }
 
-  async refresh(identity: PactViewportIdentity): Promise<PactViewportLoadResult> {
+  async refresh(
+    identity: PactViewportIdentity,
+  ): Promise<PactViewportLoadResult> {
     const current = this.ensure(identity).snapshot;
     if (!current.hydrated || !current.afterCursor) {
       return this.loadLatest(identity, current.hydrated);
@@ -103,11 +109,12 @@ export class PactViewportStore {
   ): Promise<PactViewportLoadResult> {
     const key = viewportKey(identity);
     const entry = this.ensure(identity);
+    const generation = entry.cursorGeneration;
     if (entry.snapshot.hydrated && !force) {
       return Promise.resolve({ snapshot: entry.snapshot, streamWindow: null });
     }
     const existing = this.initialLoads.get(key);
-    if (existing) return existing;
+    if (existing?.generation === generation) return existing.promise;
     this.patch(key, { loadingInitial: true, error: null });
     const pending = loadPactStreamChatRows(
       identity.sessionId,
@@ -117,10 +124,16 @@ export class PactViewportStore {
       { direction: "before", limit: PACT_VIEWPORT_PAGE_LIMIT },
     )
       .then(({ rows, streamWindow }) => {
+        if (!this.isCurrentGeneration(key, generation)) {
+          return this.currentResult(key);
+        }
         const snapshot = this.replaceFromLatest(key, rows, streamWindow);
         return { snapshot, streamWindow };
       })
       .catch((error) => {
+        if (!this.isCurrentGeneration(key, generation)) {
+          return this.currentResult(key);
+        }
         this.patch(key, {
           error: errorMessage(error),
           loadingInitial: false,
@@ -128,25 +141,32 @@ export class PactViewportStore {
         throw error;
       })
       .finally(() => {
-        if (this.initialLoads.get(key) === pending) this.initialLoads.delete(key);
+        if (this.initialLoads.get(key)?.promise === pending) {
+          this.initialLoads.delete(key);
+        }
       });
-    this.initialLoads.set(key, pending);
+    this.initialLoads.set(key, { generation, promise: pending });
     return pending;
   }
 
   loadAfter(identity: PactViewportIdentity): Promise<PactViewportLoadResult> {
     const key = viewportKey(identity);
+    const entry = this.ensure(identity);
+    const generation = entry.cursorGeneration;
     const existing = this.afterLoads.get(key);
-    if (existing) return existing;
-    const current = this.ensure(identity).snapshot;
+    if (existing?.generation === generation) return existing.promise;
+    const current = entry.snapshot;
     if (!current.hydrated || !current.afterCursor) {
       return this.loadLatest(identity, current.hydrated);
     }
     this.patch(key, { refreshingAfter: true, error: null });
-    const pending = this.drainAfter(identity)
+    const pending = this.drainAfter(identity, generation)
       .catch(async (error) => {
-        if (error instanceof StalePactCursorError) {
-          return this.loadLatest(identity, true);
+        if (!this.isCurrentGeneration(key, generation)) {
+          return this.currentResult(key);
+        }
+        if (requiresCursorRebase(error)) {
+          return this.rebaseLatest(identity, generation);
         }
         this.patch(key, {
           error: errorMessage(error),
@@ -155,17 +175,25 @@ export class PactViewportStore {
         throw error;
       })
       .finally(() => {
-        if (this.afterLoads.get(key) === pending) this.afterLoads.delete(key);
-        const snapshot = this.entries.get(key)?.snapshot;
-        if (snapshot?.refreshingAfter) this.patch(key, { refreshingAfter: false });
+        if (this.afterLoads.get(key)?.promise === pending) {
+          this.afterLoads.delete(key);
+        }
+        const entry = this.entries.get(key);
+        if (
+          entry?.cursorGeneration === generation &&
+          entry.snapshot.refreshingAfter
+        ) {
+          this.patch(key, { refreshingAfter: false });
+        }
       });
-    this.afterLoads.set(key, pending);
+    this.afterLoads.set(key, { generation, promise: pending });
     return pending;
   }
 
   loadBefore(identity: PactViewportIdentity): Promise<PactViewportLoadResult> {
     const key = viewportKey(identity);
     const entry = this.ensure(identity);
+    const generation = entry.cursorGeneration;
     const cursor = entry.snapshot.beforeCursor;
     if (!entry.snapshot.hydrated) return this.loadLatest(identity);
     if (!entry.snapshot.hasBefore || !cursor) {
@@ -176,7 +204,7 @@ export class PactViewportStore {
       return Promise.resolve({ snapshot: entry.snapshot, streamWindow: null });
     }
     const existing = this.beforeLoads.get(key);
-    if (existing) return existing;
+    if (existing?.generation === generation) return existing.promise;
     this.patch(key, { loadingBefore: true, error: null });
     const pending = loadPactStreamChatRows(
       identity.sessionId,
@@ -191,10 +219,19 @@ export class PactViewportStore {
       },
     )
       .then(({ rows, streamWindow }) => {
+        if (!this.isCurrentGeneration(key, generation)) {
+          return this.currentResult(key);
+        }
         const snapshot = this.prependBefore(key, cursor, rows, streamWindow);
         return { snapshot, streamWindow };
       })
-      .catch((error) => {
+      .catch(async (error) => {
+        if (!this.isCurrentGeneration(key, generation)) {
+          return this.currentResult(key);
+        }
+        if (requiresCursorRebase(error)) {
+          return this.rebaseLatest(identity, generation);
+        }
         if (error instanceof StalePactCursorError) {
           this.blockBeforeCursor(key, cursor);
         }
@@ -205,9 +242,11 @@ export class PactViewportStore {
         throw error;
       })
       .finally(() => {
-        if (this.beforeLoads.get(key) === pending) this.beforeLoads.delete(key);
+        if (this.beforeLoads.get(key)?.promise === pending) {
+          this.beforeLoads.delete(key);
+        }
       });
-    this.beforeLoads.set(key, pending);
+    this.beforeLoads.set(key, { generation, promise: pending });
     return pending;
   }
 
@@ -223,10 +262,14 @@ export class PactViewportStore {
 
   private async drainAfter(
     identity: PactViewportIdentity,
+    generation: number,
   ): Promise<PactViewportLoadResult> {
     const key = viewportKey(identity);
     let lastWindow: LensProjectionWindow | null = null;
     for (let page = 0; page < PACT_AFTER_DRAIN_PAGE_LIMIT; page += 1) {
+      if (!this.isCurrentGeneration(key, generation)) {
+        return this.currentResult(key);
+      }
       const snapshot = this.ensure(identity).snapshot;
       const cursor = snapshot.afterCursor;
       if (!cursor) return this.loadLatest(identity, true);
@@ -242,13 +285,66 @@ export class PactViewportStore {
           limit: PACT_VIEWPORT_PAGE_LIMIT,
         },
       );
+      if (!this.isCurrentGeneration(key, generation)) {
+        return this.currentResult(key);
+      }
       lastWindow = loaded.streamWindow;
-      const next = this.appendAfter(key, cursor, loaded.rows, loaded.streamWindow);
+      const next = this.appendAfter(
+        key,
+        cursor,
+        loaded.rows,
+        loaded.streamWindow,
+      );
       if (!next.hasAfter) {
         return { snapshot: next, streamWindow: lastWindow };
       }
     }
-    return { snapshot: this.ensure(identity).snapshot, streamWindow: lastWindow };
+    return {
+      snapshot: this.ensure(identity).snapshot,
+      streamWindow: lastWindow,
+    };
+  }
+
+  /**
+   * A stale/missing PACT anchor invalidates cursor lineage, not the already
+   * verified rows. Keep those rows paintable while one bounded anchorless
+   * latest-page read establishes the next generation.
+   */
+  private rebaseLatest(
+    identity: PactViewportIdentity,
+    failedGeneration: number,
+  ): Promise<PactViewportLoadResult> {
+    const key = viewportKey(identity);
+    const entry = this.ensure(identity);
+    if (entry.cursorGeneration !== failedGeneration) {
+      const currentLoad = this.initialLoads.get(key);
+      if (currentLoad?.generation === entry.cursorGeneration) {
+        return currentLoad.promise;
+      }
+      return Promise.resolve(this.currentResult(key));
+    }
+    entry.cursorGeneration += 1;
+    entry.blockedBeforeCursors.clear();
+    this.commit(key, {
+      ...entry.snapshot,
+      loadingInitial: false,
+      refreshingAfter: false,
+      loadingBefore: false,
+      hasBefore: false,
+      hasAfter: false,
+      beforeCursor: null,
+      afterCursor: null,
+      error: null,
+    });
+    return this.loadLatest(identity, true);
+  }
+
+  private isCurrentGeneration(key: string, generation: number): boolean {
+    return this.entries.get(key)?.cursorGeneration === generation;
+  }
+
+  private currentResult(key: string): PactViewportLoadResult {
+    return { snapshot: this.requiredEntry(key).snapshot, streamWindow: null };
   }
 
   private replaceFromLatest(
@@ -291,7 +387,10 @@ export class PactViewportStore {
     assertAfterPageAdvances(anchor, rows, window);
     const merged = new Map(entry.snapshot.rows.map((row) => [row.row_id, row]));
     for (const row of rows) merged.set(row.row_id, row);
-    const trimmed = trimViewportRows(dedupeAndSortRows(merged.values()), "after");
+    const trimmed = trimViewportRows(
+      dedupeAndSortRows(merged.values()),
+      "after",
+    );
     return this.commit(key, {
       ...entry.snapshot,
       rows: trimmed.rows,
@@ -323,7 +422,10 @@ export class PactViewportStore {
     const merged = new Map<string, ChatUiRow>();
     for (const row of rows) merged.set(row.row_id, row);
     for (const row of entry.snapshot.rows) merged.set(row.row_id, row);
-    const trimmed = trimViewportRows(dedupeAndSortRows(merged.values()), "before");
+    const trimmed = trimViewportRows(
+      dedupeAndSortRows(merged.values()),
+      "before",
+    );
     return this.commit(key, {
       ...entry.snapshot,
       rows: trimmed.rows,
@@ -352,6 +454,7 @@ export class PactViewportStore {
       identity: { ...identity },
       snapshot: EMPTY_PACT_VIEWPORT_SNAPSHOT,
       lastAccess: ++this.accessClock,
+      cursorGeneration: 0,
       blockedBeforeCursors: new Set(),
     };
     this.entries.set(key, entry);
@@ -396,11 +499,12 @@ export class PactViewportStore {
   private pruneLanes(protectedKey: string): void {
     while (this.entries.size > PACT_VIEWPORT_LANE_LIMIT) {
       const candidate = [...this.entries.entries()]
-        .filter(([key]) =>
-          key !== protectedKey &&
-          !this.initialLoads.has(key) &&
-          !this.afterLoads.has(key) &&
-          !this.beforeLoads.has(key),
+        .filter(
+          ([key]) =>
+            key !== protectedKey &&
+            !this.initialLoads.has(key) &&
+            !this.afterLoads.has(key) &&
+            !this.beforeLoads.has(key),
         )
         .sort((left, right) => left[1].lastAccess - right[1].lastAccess)[0];
       if (!candidate) return;
@@ -426,7 +530,9 @@ export function pactViewportStoreFor(
 }
 
 export function viewportKey(identity: PactViewportIdentity): string {
-  return [identity.sessionId, identity.agentId ?? "", identity.mode].join("\u0000");
+  return [identity.sessionId, identity.agentId ?? "", identity.mode].join(
+    "\u0000",
+  );
 }
 
 function ledgerId(
@@ -463,7 +569,9 @@ function assertAfterPageAdvances(
 ): void {
   if (rows.length === 0) {
     if (window.has_after) {
-      throw new StalePactCursorError("PACT after cursor returned no advancing rows");
+      throw new StalePactCursorError(
+        "PACT after cursor returned no advancing rows",
+      );
     }
     return;
   }
@@ -472,7 +580,9 @@ function assertAfterPageAdvances(
     throw new StalePactCursorError("PACT after cursor did not advance");
   }
   if (anchor.seq !== null && next.seq !== null && next.seq <= anchor.seq) {
-    throw new StalePactCursorError("PACT after cursor did not exclude its anchor");
+    throw new StalePactCursorError(
+      "PACT after cursor did not exclude its anchor",
+    );
   }
 }
 
@@ -483,16 +593,22 @@ function assertBeforePageAdvances(
 ): void {
   if (rows.length === 0) {
     if (window.has_before) {
-      throw new StalePactCursorError("PACT before cursor returned no advancing rows");
+      throw new StalePactCursorError(
+        "PACT before cursor returned no advancing rows",
+        false,
+      );
     }
     return;
   }
   const next = cursorFromWindow(window.cursors?.before, rows[0]);
   if (!next || pactCursorKey(next) === pactCursorKey(anchor)) {
-    throw new StalePactCursorError("PACT before cursor did not advance");
+    throw new StalePactCursorError("PACT before cursor did not advance", false);
   }
   if (anchor.seq !== null && next.seq !== null && next.seq >= anchor.seq) {
-    throw new StalePactCursorError("PACT before cursor did not exclude its anchor");
+    throw new StalePactCursorError(
+      "PACT before cursor did not exclude its anchor",
+      false,
+    );
   }
 }
 
@@ -529,7 +645,11 @@ function dedupeAndSortRows(rows: Iterable<ChatUiRow>): ChatUiRow[] {
 function trimViewportRows(
   rows: readonly ChatUiRow[],
   direction: "before" | "after",
-): { rows: readonly ChatUiRow[]; trimmedBefore: boolean; trimmedAfter: boolean } {
+): {
+  rows: readonly ChatUiRow[];
+  trimmedBefore: boolean;
+  trimmedAfter: boolean;
+} {
   if (rows.length <= PACT_VIEWPORT_ROW_LIMIT) {
     return { rows, trimmedBefore: false, trimmedAfter: false };
   }
@@ -565,4 +685,21 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-class StalePactCursorError extends Error {}
+function requiresCursorRebase(error: unknown): boolean {
+  if (error instanceof StalePactCursorError) return error.rebase;
+  const message = errorMessage(error).toLowerCase();
+  return (
+    message.includes("message stream anchor") &&
+    (message.includes("stale") || message.includes("not found"))
+  );
+}
+
+class StalePactCursorError extends Error {
+  constructor(
+    message: string,
+    readonly rebase = true,
+  ) {
+    super(message);
+    this.name = "StalePactCursorError";
+  }
+}

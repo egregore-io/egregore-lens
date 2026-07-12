@@ -177,6 +177,7 @@ export class NexusSessionStreamStore {
     turnActive: boolean,
     startRevision = 0,
     page?: NexusTranscriptPageMeta,
+    replaceSettledRows = false,
   ): void {
     const current = this.getSnapshot(session);
     const nextRows = new Map<string, NexusStreamRow>();
@@ -201,7 +202,9 @@ export class NexusSessionStreamStore {
         !current.pactRootId ||
         page.headRootId === current.pactRootId;
       if (
-        (sameLedger || changedDuringBootstrap || current.openRowIds.has(id)) &&
+        ((!replaceSettledRows && sameLedger) ||
+          changedDuringBootstrap ||
+          current.openRowIds.has(id)) &&
         (!snapshot ||
           isSourceNewer(row.sourceSeq, snapshot.sourceSeq) ||
           (changedDuringBootstrap && !snapshotIsProvablyNewer))
@@ -235,6 +238,23 @@ export class NexusSessionStreamStore {
     const current = this.getSnapshot(session);
     if (current.loadingBefore === loadingBefore) return;
     this.commit(session, { ...current, loadingBefore });
+  }
+
+  /**
+   * Retain the last verified viewport while discarding only cursor lineage.
+   * The next read is therefore one bounded latest-page rebase, not another
+   * request with an anchor PACT has already rejected.
+   */
+  invalidatePactCursors(session: string): void {
+    const current = this.getSnapshot(session);
+    this.commit(session, {
+      ...current,
+      hasBefore: false,
+      hasAfter: false,
+      loadingBefore: false,
+      beforeCursor: null,
+      afterCursor: null,
+    });
   }
 
   prependPage(

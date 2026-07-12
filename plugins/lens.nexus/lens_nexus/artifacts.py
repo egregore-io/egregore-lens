@@ -323,6 +323,22 @@ def session_artifact_groups(
     brief tray has a head), everything else as EARLIER. No invented turn
     numbers — the observe stream carries none.
     """
+    # Recorder output is PACTBIN2. Keep this compatibility entry point, but
+    # dispatch v2 to the bounded indexed adapter instead of handing engine-
+    # owned bytes to ContextTree.from_file (which would hydrate the ledger).
+    from lens_nexus.pact_projection import projection_mode
+
+    if projection_mode(Path(sessions_root), session_key) == "pactbin2":
+        from lens_nexus.pactbin2_projection import session_artifact_groups_paged
+
+        return session_artifact_groups_paged(
+            engine,
+            sessions_root,
+            session_key,
+            query=query,
+            limit=limit,
+        )
+
     session_dir = Path(sessions_root) / session_key
     pact_paths = _v1_pact_paths(session_dir)
     if not pact_paths:

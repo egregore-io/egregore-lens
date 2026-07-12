@@ -1,0 +1,101 @@
+// @vitest-environment jsdom
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("@/runtime", () => ({
+  useLensRuntimeOptional: () => null,
+}));
+
+vi.mock("@/stores/userActions", () => ({
+  fireUserAction: (action: () => unknown) => action(),
+  surfaceUserActionError: vi.fn(),
+}));
+
+import {
+  buildChatContract,
+  createUnavailableChatAddOns,
+} from "@/ui/workbench/contracts";
+import { ChatContractProvider } from "../chatContractContext";
+import { ComposerInput } from "./ComposerInput";
+
+describe("ComposerInput submit boundary", () => {
+  afterEach(cleanup);
+
+  it("keeps ordinary typing local, then submits the complete draft once on Enter", async () => {
+    const transport = vi.fn(async (_input: { text: string }) => undefined);
+    const submit = vi.fn(async (input: { text: string }) => transport(input));
+    const steer = vi.fn(async () => undefined);
+    const queue = vi.fn(async () => undefined);
+    const unavailable = createUnavailableChatAddOns("submit boundary test");
+    const contract = buildChatContract({
+      core: {
+        identity: { chatId: "submit-boundary", scope: "primary" },
+        transcript: {
+          hydrationStatus: "idle",
+          projectionMode: "activity_surface",
+          viewport: null,
+          messages: [],
+          rows: [],
+          toolCalls: [],
+          snapshot: null,
+        },
+        composer: {
+          mode: "stream",
+          readonly: false,
+          submit,
+          steer,
+        },
+        lifecycle: {
+          status: "ready",
+          ready: true,
+          inFlight: false,
+          bootError: null,
+          activeSessionMeta: null,
+        },
+      },
+      addOns: {
+        ...unavailable,
+        queue: {
+          available: true,
+          authority: "runtime",
+          pendingMessages: [],
+          sendQueuedMessages: queue,
+        },
+      },
+    });
+
+    render(
+      <ChatContractProvider contract={contract}>
+        <ComposerInput />
+      </ChatContractProvider>,
+    );
+
+    const textbox = screen.getByRole("textbox") as HTMLTextAreaElement;
+    const completeDraft = "smoke the ordinary composer";
+    for (let index = 1; index <= completeDraft.length; index += 1) {
+      fireEvent.change(textbox, {
+        target: { value: completeDraft.slice(0, index) },
+      });
+      expect(submit).not.toHaveBeenCalled();
+      expect(queue).not.toHaveBeenCalled();
+      expect(steer).not.toHaveBeenCalled();
+      expect(transport).not.toHaveBeenCalled();
+    }
+
+    expect(textbox.value).toBe(completeDraft);
+    fireEvent.keyDown(textbox, { key: "Enter", code: "Enter" });
+
+    await waitFor(() => expect(transport).toHaveBeenCalledTimes(1));
+    expect(submit).toHaveBeenCalledTimes(1);
+    expect(submit).toHaveBeenCalledWith({ text: completeDraft });
+    expect(transport).toHaveBeenCalledWith({ text: completeDraft });
+    expect(queue).not.toHaveBeenCalled();
+    expect(steer).not.toHaveBeenCalled();
+  });
+});

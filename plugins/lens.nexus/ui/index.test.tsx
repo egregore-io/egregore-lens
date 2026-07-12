@@ -1051,28 +1051,66 @@ describe("conversation", () => {
     intervalSpy.mockRestore();
   });
 
-  it("does not bootstrap or poll an inactive session pane", async () => {
+  it("hydrates a mounted session pane even while a side pane owns focus", async () => {
     const { ctx, bound, invoke } = fakeCtx({
       responses: {
         ...CONNECTED,
+        session_transcript: {
+          events: [
+            {
+              id: "mounted-history",
+              messageId: "mounted-history",
+              role: "operator",
+              when: 1,
+              text: "mounted history stays visible",
+            },
+          ],
+          has_before: false,
+          has_after: false,
+          cursors: {
+            before: { row_id: "turn-1", seq: 0 },
+            after: { row_id: "turn-1", seq: 0 },
+          },
+          head: { root_id: "root-1", revision: 1 },
+        },
         observe_tail: { events: [], live: true },
       },
       identity: { name: "Earl Tan" },
     });
     plugin.activate(ctx);
     const Conversation = bound.surfaces.get("nexus-conversation")!;
-    render(
+    const view = render(
       <Conversation
         params={{ mode: "session", target: "hugo" }}
         updateParams={() => {}}
         active={false}
       />,
     );
-    await Promise.resolve();
+
+    await screen.findByText("mounted history stays visible");
 
     expect(
       invoke.mock.calls.filter(([verb]) => verb === "observe_tail"),
-    ).toHaveLength(0);
+    ).toHaveLength(1);
+    expect(
+      invoke.mock.calls.filter(([verb]) => verb === "session_transcript"),
+    ).toHaveLength(1);
+
+    view.rerender(
+      <Conversation
+        params={{ mode: "session", target: "hugo" }}
+        updateParams={() => {}}
+        active
+      />,
+    );
+
+    expect(screen.getByText("mounted history stays visible")).toBeTruthy();
+    expect(
+      invoke.mock.calls.filter(([verb]) => verb === "observe_tail"),
+    ).toHaveLength(1);
+    expect(
+      invoke.mock.calls.filter(([verb]) => verb === "session_transcript"),
+    ).toHaveLength(1);
   });
 
   it("session mode: observe rows + the inject-a-turn composer", async () => {
@@ -1120,7 +1158,7 @@ describe("conversation", () => {
     );
   });
 
-  it("keeps queued input out of the transcript until the daemon starts it", async () => {
+  it("withholds an accepted canonical row until the queue starts without fabricating one", async () => {
     let acceptPrompt!: (value: {
       commandId: string;
       clientMessageId: string;
@@ -1209,14 +1247,16 @@ describe("conversation", () => {
     };
 
     transition("queued", 1);
-    await screen.findByLabelText("Queue state: queued");
+    await screen.findByLabelText("Queue state: Queued");
     expect(document.querySelectorAll(".lens-chat-user-text")).toHaveLength(0);
 
     transition("claimed", 2);
-    await screen.findByLabelText("Queue state: claimed");
+    await screen.findByLabelText("Queue state: Queued");
+    expect(screen.queryByText(/\bclaimed\b/iu)).toBeNull();
     expect(document.querySelectorAll(".lens-chat-user-text")).toHaveLength(0);
 
     transition("started", 3);
+    await screen.findByLabelText("Queue state: Sent");
     await waitFor(() => {
       expect(document.querySelector(".lens-chat-user-text")?.textContent).toBe(
         "carry on",
@@ -1271,7 +1311,7 @@ describe("conversation", () => {
     expect(document.querySelectorAll(".lens-chat-user-text")).toHaveLength(1);
   });
 
-  it("never projects failed or cancelled queue commands as sent bubbles", async () => {
+  it("never projects terminal queue ledger commands as transcript bubbles", async () => {
     const { ctx, bound } = fakeCtx({
       responses: {
         ...CONNECTED,
@@ -1307,6 +1347,16 @@ describe("conversation", () => {
                 revision: 2,
                 seq: 2,
               },
+              {
+                commandId: "cmd-completed",
+                clientMessageId: "client-completed",
+                sessionId: "s_hugo",
+                text: "historical completed command",
+                state: "completed",
+                createdAt: 3,
+                revision: 3,
+                seq: 3,
+              },
             ],
           },
         },
@@ -1323,14 +1373,15 @@ describe("conversation", () => {
       />,
     );
 
-    await screen.findByLabelText("Queue state: failed");
+    await screen.findByLabelText("Queue state: Failed");
     expect(screen.getByText("failed draft")).toBeTruthy();
     expect(screen.queryByText("cancelled draft")).toBeNull();
+    expect(screen.queryByText("historical completed command")).toBeNull();
     expect(document.querySelectorAll(".lens-chat-user-text")).toHaveLength(0);
   });
 
-  it("steers an active lane optimistically with one stable client message id", async () => {
-    const { ctx, bound, invoke } = fakeCtx({
+  it("waits for the canonical session stream before rendering an accepted steer", async () => {
+    const { ctx, bound, emitEvent, invoke } = fakeCtx({
       responses: {
         ...CONNECTED,
         observe_tail: {
@@ -1381,11 +1432,31 @@ describe("conversation", () => {
           clientMessageId: expect.stringMatching(/^lens:nexus:hugo:/),
         },
       ]);
-      expect(document.querySelector(".lens-chat-user-text")?.textContent).toBe(
-        "look here next",
-      );
       expect(screen.queryByTestId("durable-command-queue")).toBeNull();
     });
+    expect(document.querySelectorAll(".lens-chat-user-text")).toHaveLength(0);
+
+    const steerCall = invoke.mock.calls.find(([verb]) => verb === "steer");
+    const clientMessageId = (steerCall?.[1] as { clientMessageId: string })
+      .clientMessageId;
+    emitEvent("session-stream", {
+      session: "hugo",
+      op: "upsert",
+      row: {
+        id: clientMessageId,
+        messageId: clientMessageId,
+        streamEventId: "cursor-steer",
+        role: "operator",
+        from: null,
+        when: Date.now(),
+        text: "look here next",
+      },
+    });
+    await waitFor(() =>
+      expect(document.querySelector(".lens-chat-user-text")?.textContent).toBe(
+        "look here next",
+      ),
+    );
   });
 });
 

@@ -399,8 +399,7 @@ function DurableQueueRows({ queue }: { queue: RuntimeQueueCapability }) {
   const mutableIds = queue.pendingMessages
     .filter(
       (message) =>
-        (message.state ?? "queued") === "queued" &&
-        message.mode !== "redirect",
+        (message.state ?? "queued") === "queued" && message.mode !== "redirect",
     )
     .map((message) => message.id);
   return (
@@ -491,6 +490,7 @@ function DurableQueueRow({
   const redirected = state === "queued" && message.mode === "redirect";
   const displayState =
     pendingAction === "redirect" || redirected ? "steering" : state;
+  const displayLabel = durableQueueStateLabel(displayState);
   const mutable = state === "queued" && !redirected;
   const redirectLabel =
     redirectMode === "interrupt_and_send" ? "Interrupt & send" : "Steer now";
@@ -528,11 +528,11 @@ function DurableQueueRow({
         </span>
       )}
       <span
-        aria-label={`Queue state: ${displayState}`}
+        aria-label={`Queue state: ${displayLabel}`}
         className="lens-composer-auxbar-meta lens-composer-queue-state"
-        title={message.error ?? displayState}
+        title={message.error ?? displayLabel}
       >
-        {displayState}
+        {displayLabel}
       </span>
       {editing ? (
         <>
@@ -629,6 +629,16 @@ function DurableQueueRow({
       ) : null}
     </div>
   );
+}
+
+function durableQueueStateLabel(
+  state: NonNullable<PendingMessage["state"]> | "steering",
+): "Queued" | "Sent" | "Steering" | "Failed" | "Cancelled" {
+  if (state === "steering") return "Steering";
+  if (state === "started" || state === "completed") return "Sent";
+  if (state === "failed") return "Failed";
+  if (state === "cancelled") return "Cancelled";
+  return "Queued";
 }
 
 function ControlRequestRow({

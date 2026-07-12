@@ -315,6 +315,11 @@ function DurableQueueRows({ queue }: { queue: RuntimeQueueCapability }) {
                 ? () => queue.cancelQueuedMessage!(message.id, message.revision)
                 : undefined
             }
+            onDismiss={
+              queue.removeQueuedMessage
+                ? () => queue.removeQueuedMessage!(message.id)
+                : undefined
+            }
             onEdit={
               queue.editQueuedMessage
                 ? (content) =>
@@ -363,6 +368,7 @@ function DurableQueueRow({
   message,
   redirectMode,
   onCancel,
+  onDismiss,
   onEdit,
   onRedirect,
   onMove,
@@ -372,6 +378,7 @@ function DurableQueueRow({
   message: PendingMessage;
   redirectMode: "native_steer" | "interrupt_and_send" | "none";
   onCancel?: () => Promise<void> | void;
+  onDismiss?: () => Promise<void> | void;
   onEdit?: (content: string) => Promise<void> | void;
   onRedirect?: () => Promise<void> | void;
   onMove?: (offset: -1 | 1) => Promise<void> | void;
@@ -381,7 +388,10 @@ function DurableQueueRow({
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(message.content);
   const [pendingAction, setPendingAction] = useState<string | null>(null);
+  const [dismissing, setDismissing] = useState(false);
   const pendingActionRef = useRef(false);
+  const onDismissRef = useRef(onDismiss);
+  onDismissRef.current = onDismiss;
   const state = message.state ?? "queued";
   const redirected = state === "queued" && message.mode === "redirect";
   const displayState =
@@ -390,6 +400,23 @@ function DurableQueueRow({
   const mutable = state === "queued" && !redirected;
   const redirectLabel =
     redirectMode === "interrupt_and_send" ? "Interrupt & send" : "Steer now";
+  useEffect(() => {
+    setDismissing(false);
+    if (state !== "failed" || !onDismissRef.current) return;
+    const timer = window.setTimeout(() => setDismissing(true), 5_000);
+    return () => window.clearTimeout(timer);
+  }, [message.id, state]);
+  useEffect(() => {
+    if (!dismissing || !onDismissRef.current) return;
+    const reducedMotion =
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const timer = window.setTimeout(
+      () => void onDismissRef.current?.(),
+      reducedMotion ? 0 : 180,
+    );
+    return () => window.clearTimeout(timer);
+  }, [dismissing, message.id]);
   const invoke = (action: () => Promise<void> | void, name: string) => {
     if (pendingActionRef.current) return;
     pendingActionRef.current = true;
@@ -406,7 +433,11 @@ function DurableQueueRow({
   };
 
   return (
-    <div className="lens-composer-queue-row u-row" data-state={displayState}>
+    <div
+      className="lens-composer-queue-row u-row"
+      data-dismissing={dismissing ? "true" : "false"}
+      data-state={displayState}
+    >
       <Forward className="lens-composer-icon-sm lens-composer-muted u-shrink-0" />
       {editing ? (
         <input
@@ -522,6 +553,17 @@ function DurableQueueRow({
             </IconButton>
           ) : null}
         </>
+      ) : onDismiss ? (
+        <IconButton
+          type="button"
+          onClick={() => void onDismiss()}
+          variant="ghost"
+          size="icon-xs"
+          aria-label="Dismiss queue message"
+          title="Dismiss this queue status from the composer"
+        >
+          <Trash2 className="lens-composer-icon-sm" />
+        </IconButton>
       ) : null}
     </div>
   );

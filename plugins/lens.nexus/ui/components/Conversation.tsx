@@ -90,6 +90,8 @@ export function makeConversation(
         ? (snapshot.threads.find((candidate) => candidate.name === target) ??
           null)
         : null;
+    const runtimeSessionId =
+      mode === "session" ? ui.sessionForAgent(target) : null;
     const conversationRevision =
       mode === "session"
         ? 0
@@ -112,7 +114,7 @@ export function makeConversation(
       if (!target) return;
       try {
         if (mode === "session") {
-          await ui.bootstrapSession(target);
+          await ui.bootstrapSession(target, runtimeSessionId);
           setLoadError(null);
           return;
         }
@@ -130,7 +132,12 @@ export function makeConversation(
         });
         setRows([]);
       }
-    }, [mode, target, viewAs]);
+    }, [mode, runtimeSessionId, target, ui, viewAs]);
+
+    useEffect(() => {
+      if (mode !== "session" || !target || !runtimeSessionId) return;
+      return ui.retainSessionObserver(target, runtimeSessionId);
+    }, [mode, runtimeSessionId, target, ui]);
 
     // Identity changes invalidate local history. A mere focus change does not:
     // opening a right-rail side chat makes the still-visible main thread
@@ -271,6 +278,8 @@ export function makeConversation(
                   revision: queueProjection.revision,
                   sequence: queueProjection.sequence,
                   pendingMessages: queueProjection.messages,
+                  removeQueuedMessage: (commandId: string) =>
+                    ui.dismissQueueMessage(target, commandId),
                   cancelQueuedMessage: (
                     commandId: string,
                     expectedRevision?: number,

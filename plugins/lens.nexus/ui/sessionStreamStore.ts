@@ -58,6 +58,7 @@ export type NexusQueueCommand = {
 
 export type NexusSessionStreamMutation = {
   session: string;
+  runtimeSessionId?: string | null;
   op:
     | "upsert"
     | "append_text"
@@ -88,6 +89,7 @@ export type NexusSessionStreamMutation = {
 export type NexusInputResult = { ok: boolean; error?: string };
 
 export type NexusSessionStreamState = {
+  runtimeSessionId: string | null;
   rows: ReadonlyMap<string, NexusStreamRow>;
   hasBefore: boolean;
   hasAfter: boolean;
@@ -109,6 +111,7 @@ export type NexusSessionStreamState = {
 };
 
 const EMPTY: NexusSessionStreamState = {
+  runtimeSessionId: null,
   rows: new Map(),
   hasBefore: false,
   hasAfter: false,
@@ -131,6 +134,7 @@ const EMPTY: NexusSessionStreamState = {
 
 export class NexusSessionStreamStore {
   private sessions = new Map<string, NexusSessionStreamState>();
+  private dismissedQueueCommands = new Map<string, Set<string>>();
   private artifactRevisions = new Map<string, number>();
   private listeners = new Set<() => void>();
   private batchDepth = 0;
@@ -153,8 +157,43 @@ export class NexusSessionStreamStore {
   /** Drop only the rebuildable live projection for a deleted daemon identity. */
   discard(session: string): void {
     const removed = this.sessions.delete(session);
+    this.dismissedQueueCommands.delete(session);
     const artifactRemoved = this.artifactRevisions.delete(session);
     if (removed || artifactRemoved) this.notify();
+  }
+
+  /** Bind rebuildable projection state to the daemon runtime lane. */
+  bindRuntimeSession(session: string, runtimeSessionId: string): void {
+    const current = this.getSnapshot(session);
+    if (current.runtimeSessionId === runtimeSessionId) return;
+    this.dismissedQueueCommands.delete(session);
+    this.commit(session, {
+      ...current,
+      runtimeSessionId,
+      hasBefore: false,
+      hasAfter: false,
+      loadingBefore: false,
+      beforeCursor: null,
+      afterCursor: null,
+      turnActive: false,
+      redirectMode: "none",
+      queueCommands: new Map(),
+      queueRevision: 0,
+      queueSequence: 0,
+    });
+  }
+
+  /** Hide one queue fact from this viewport without claiming runtime cancel. */
+  dismissQueueCommand(session: string, commandId: string): void {
+    const current = this.getSnapshot(session);
+    if (!current.queueCommands.has(commandId)) return;
+    const dismissed = this.dismissedQueueCommands.get(session) ?? new Set();
+    if (dismissed.size >= SESSION_QUEUE_COMMAND_LIMIT) dismissed.clear();
+    dismissed.add(commandId);
+    this.dismissedQueueCommands.set(session, dismissed);
+    const queueCommands = new Map(current.queueCommands);
+    queueCommands.delete(commandId);
+    this.commit(session, { ...current, queueCommands });
   }
 
   applyBatch(mutations: readonly NexusSessionStreamMutation[]): void {
@@ -349,6 +388,13 @@ export class NexusSessionStreamStore {
   apply(mutation: NexusSessionStreamMutation): void {
     if (!mutation.session) return;
     const current = this.getSnapshot(mutation.session);
+    if (
+      mutation.runtimeSessionId &&
+      current.runtimeSessionId &&
+      mutation.runtimeSessionId !== current.runtimeSessionId
+    ) {
+      return;
+    }
     const sourceIdentity = mutationIdentity(mutation);
     if (sourceIdentity && current.seenSourceEvents.has(sourceIdentity)) {
       return;
@@ -397,8 +443,10 @@ export class NexusSessionStreamStore {
       const sequence = mutation.queueSequence ?? 0;
       if (sequence < current.queueSequence) return;
       const queueCommands = new Map<string, NexusQueueCommand>();
+      const dismissed = this.dismissedQueueCommands.get(mutation.session);
       for (const command of mutation.commands ?? []) {
         if (!command.commandId) continue;
+        if (dismissed?.has(command.commandId)) continue;
         queueCommands.set(command.commandId, command);
       }
       trimQueueCommands(queueCommands);
@@ -410,6 +458,7 @@ export class NexusSessionStreamStore {
       }
       this.commit(mutation.session, {
         ...current,
+        runtimeSessionId: mutation.runtimeSessionId ?? current.runtimeSessionId,
         seenSourceEvents,
         queueCommands,
         queueRevision: mutation.queueRevision ?? current.queueRevision,
@@ -426,6 +475,22 @@ export class NexusSessionStreamStore {
       const sequence = mutation.queueSequence ?? mutation.command.sequence ?? 0;
       if (sequence > 0 && sequence <= current.queueSequence) return;
       const queueCommands = new Map(current.queueCommands);
+      if (
+        this.dismissedQueueCommands
+          .get(mutation.session)
+          ?.has(mutation.command.commandId)
+      ) {
+        this.commit(mutation.session, {
+          ...current,
+          queueRevision:
+            mutation.queueRevision ??
+            mutation.command.revision ??
+            current.queueRevision,
+          queueSequence: Math.max(current.queueSequence, sequence),
+          redirectMode: mutation.redirectMode ?? current.redirectMode,
+        });
+        return;
+      }
       let optimisticId: string | null = null;
       if (mutation.command.clientMessageId) {
         for (const [id, queued] of queueCommands) {

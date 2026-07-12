@@ -126,10 +126,13 @@ class ObserveReader:
         name: str,
         recorder: Any | None = None,
         on_mutation=None,
+        expected_session_id: str | None = None,
     ):
         self._base_url = base_url
         self._headers = headers
         self.name = name
+        self.expected_session_id = expected_session_id
+        self.observed_session_id: str | None = None
         self._on_mutation = on_mutation
         # PACT recorder (pact_recorder.PactRecorder) — settled rows only,
         # NEVER deltas. Its durable cursor seeds afterId so the first connect
@@ -238,7 +241,18 @@ class ObserveReader:
         callback = getattr(self, "_on_mutation", None)
         if callback is None:
             return
-        payload = {"session": self.name, **mutation}
+        expected_session_id = getattr(self, "expected_session_id", None)
+        observed_session_id = getattr(self, "observed_session_id", None)
+        runtime_session_id = expected_session_id or observed_session_id
+        payload = {
+            "session": self.name,
+            **(
+                {"runtimeSessionId": runtime_session_id}
+                if runtime_session_id
+                else {}
+            ),
+            **mutation,
+        }
         try:
             callback(payload)
         except Exception:  # noqa: BLE001 — UI observation must not kill the socket
@@ -658,6 +672,19 @@ class ObserveReader:
             frame_t = event["t"]
             if frame_t == "queue.snapshot":
                 snapshot = _normalize_queue_snapshot(event, self.name)
+                expected_session_id = getattr(
+                    self, "expected_session_id", None
+                )
+                if (
+                    expected_session_id
+                    and snapshot["sessionId"] != expected_session_id
+                ):
+                    raise RuntimeError(
+                        f"runtime session changed for {self.name}: expected "
+                        f"{expected_session_id}, received "
+                        f"{snapshot['sessionId'] or 'none'}"
+                    )
+                self.observed_session_id = snapshot["sessionId"]
                 with self._lock:
                     if snapshot["seq"] < _non_negative_int(
                         self._queue_snapshot.get("seq")
@@ -673,6 +700,7 @@ class ObserveReader:
                         "queueSequence": snapshot["seq"],
                         "redirectMode": snapshot["steerCapability"],
                         "turnActive": snapshot["turnActive"],
+                        "runtimeSessionId": snapshot["sessionId"],
                     }
                 )
                 return
@@ -1640,23 +1668,49 @@ class ObserveRegistry:
             reader.set_on_mutation(callback)
 
     def ensure(
-        self, base_url: str, headers: dict[str, str], name: str
+        self,
+        base_url: str,
+        headers: dict[str, str],
+        name: str,
+        expected_session_id: str | None = None,
     ) -> ObserveReader:
         with self._lock:
             reader = self._readers.get(name)
-            if reader is None:
-                reader = ObserveReader(
-                    base_url,
-                    headers,
-                    name,
-                    recorder=self._recorder,
-                    on_mutation=self._on_mutation,
+            matches_binding = (
+                reader is not None
+                and getattr(reader, "_base_url", None) == base_url
+                and getattr(reader, "_headers", None) == headers
+                and (
+                    expected_session_id is None
+                    or getattr(reader, "expected_session_id", None)
+                    == expected_session_id
                 )
-                self._readers[name] = reader
+            )
+            if matches_binding:
+                return reader
+            if reader is not None:
+                reader.stop()
+            reader = ObserveReader(
+                base_url,
+                headers,
+                name,
+                recorder=self._recorder,
+                on_mutation=self._on_mutation,
+                expected_session_id=expected_session_id,
+            )
+            self._readers[name] = reader
             return reader
 
-    def stop(self, name: str) -> None:
+    def stop(self, name: str, expected_session_id: str | None = None) -> None:
         with self._lock:
+            reader = self._readers.get(name)
+            if (
+                reader is not None
+                and expected_session_id is not None
+                and getattr(reader, "expected_session_id", None)
+                != expected_session_id
+            ):
+                return
             reader = self._readers.pop(name, None)
         if reader is not None:
             reader.stop()

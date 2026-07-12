@@ -66,6 +66,7 @@ from lens_nexus.schemas import (
     NexusQueueMutationArgs,
     NexusQueueMutationResult,
     NexusQueueReceipt,
+    NexusQueueSnapshotResult,
     NexusSessionArtifactsArgs,
     NexusSessionTranscriptArgs,
     NexusSteerArgs,
@@ -1331,7 +1332,9 @@ class NexusBackend:
 
         self._observers.set_on_mutation(notify)
 
-    async def _session_reader(self, name: str):
+    async def _session_reader(
+        self, name: str, expected_session_id: str | None = None
+    ):
         """The authed observe reader for a session — the shared socket every
         inbound frame (input, command, commands.list) rides. Requires the
         human cookie: the gateway rejects cookie-less writes."""
@@ -1348,6 +1351,10 @@ class NexusBackend:
                 kind="user",
             )
         headers["Cookie"] = f"nexus_human={cookie}"
+        if expected_session_id:
+            return self._observers.ensure(
+                url, headers, name, expected_session_id
+            )
         return self._observers.ensure(url, headers, name)
 
     async def prompt(
@@ -1356,7 +1363,7 @@ class NexusBackend:
         """Queue a durable turn and return only after its correlated receipt."""
         self._bind_session_stream_emitter(app_handle)
         client_message_id = body.client_message_id or f"input_{uuid.uuid4().hex}"
-        reader = await self._session_reader(body.name)
+        reader = await self._session_reader(body.name, body.session_id)
         try:
             reader.send_input(
                 body.message,
@@ -1405,7 +1412,7 @@ class NexusBackend:
         """Redirect now through the daemon-advertised harness adapter."""
         self._bind_session_stream_emitter(app_handle)
         member = await self._member_for_agent(body.name)
-        reader = await self._session_reader(body.name)
+        reader = await self._session_reader(body.name, body.session_id)
         client_message_id = (
             body.client_message_id or f"redirect_{uuid.uuid4().hex}"
         )
@@ -1456,7 +1463,7 @@ class NexusBackend:
     ) -> NexusQueueMutationResult:
         """Apply one compare-and-set queue mutation over the mounted lane socket."""
         self._bind_session_stream_emitter(app_handle)
-        reader = await self._session_reader(body.name)
+        reader = await self._session_reader(body.name, body.session_id)
         reader.send_queue_mutation(
             body.action,
             client_mutation_id=body.client_mutation_id,
@@ -1509,7 +1516,7 @@ class NexusBackend:
         that predates the command surface never answers — that times out here
         and the composer stays pure passthrough (§13.6)."""
         self._bind_session_stream_emitter(app_handle)
-        reader = await self._session_reader(body.name)
+        reader = await self._session_reader(body.name, body.session_id)
         cached = reader.catalog()
         if cached is not None:
             # v1 catalog is static per harness — the first answer stays right.
@@ -1664,7 +1671,11 @@ class NexusBackend:
         cookie = self._host.storage.get("humanCookie")
         if cookie:
             headers["Cookie"] = f"nexus_human={cookie}"
-        reader = self._observers.ensure(url, headers, body.name)
+        reader = (
+            self._observers.ensure(url, headers, body.name, body.session_id)
+            if body.session_id
+            else self._observers.ensure(url, headers, body.name)
+        )
         return NexusObserveTailResult(
             events=[NexusObserveEvent.model_validate(e) for e in reader.tail()],
             live=reader.live,
@@ -1672,11 +1683,30 @@ class NexusBackend:
             queue=reader.queue_snapshot(),
         )
 
+    async def queue_snapshot(
+        self, body: NexusObserveArgs, app_handle: "AppHandle"
+    ) -> NexusQueueSnapshotResult:
+        """Read the daemon-owned queue for deterministic conflict repair."""
+        params: dict[str, str] = {"name": body.name}
+        if body.agent_id:
+            params["agentId"] = body.agent_id
+        payload = await self._get("/api/conversation/prompt", params=params)
+        try:
+            return NexusQueueSnapshotResult.model_validate(payload)
+        except Exception as err:  # noqa: BLE001 — malformed upstream wire
+            raise PluginCommandError(
+                f"Nexus returned an invalid queue snapshot for {body.name}",
+                kind="upstream",
+            ) from err
+
     async def observe_stop(
         self, body: NexusObserveArgs, app_handle: "AppHandle"
     ) -> NexusOkResult:
         """Stop observing a target.  wire: nexus.observe_stop"""
-        self._observers.stop(body.name)
+        if body.session_id:
+            self._observers.stop(body.name, body.session_id)
+        else:
+            self._observers.stop(body.name)
         return NexusOkResult()
 
 
@@ -1789,6 +1819,7 @@ def register(host: BackendHost) -> None:
     host.command(backend.prompt)
     host.command(backend.steer)
     host.command(backend.queue_mutate)
+    host.command(backend.queue_snapshot)
     host.command(backend.commands)
     host.command(backend.command)
     host.command(backend.compact)

@@ -37,7 +37,9 @@ fact keyed by stable identity.
 - **I3 — Ordered live facts.** `queued`, `claimed`, `started`, `completed`,
   `failed`, and `cancelled` transitions are pushed over the lane WebSocket with
   a monotonic sequence. Reconnect hydrates the current non-terminal queue and
-  resumes after that sequence.
+  resumes after that sequence. The observer binding is
+  `(agentId, sessionId, gateway)`; a runtime-session or gateway change replaces
+  the old socket, and the mount-time daemon snapshot replaces stale queue rows.
 - **I4 — Subscribe on mount.** A lane subscribes and hydrates when it mounts.
   Posting is never what starts observation.
 - **I5 — Optimistic reconciliation.** An explicit Queue submission renders
@@ -49,7 +51,9 @@ fact keyed by stable identity.
   neither. Lens must never compose cancel + steer/interrupt client-side.
 - **I7 — Pending-only mutation.** Edit, reorder, cancel, and promotion require
   the expected queue revision and only apply before claim. Races return the
-  current durable state; they never duplicate execution.
+  current durable state; they never duplicate execution. Dismissing a
+  read-only or terminal row is explicitly local viewport cleanup, never a
+  runtime cancellation claim.
 - **I8 — Harness neutral.** The queue state machine and wire contract are the
   same for Codex, Claude, OpenCode, Hermes, and future harnesses. Each lane
   advertises `native_steer`, `interrupt_and_send`, or `none`. Codex uses native
@@ -67,7 +71,8 @@ fact keyed by stable identity.
   their queue, stream, and status subscriptions.
 - **I11 — Ownership.** Every operation carries the runtime `sessionId` that owns
   the turn. UI selection or a renamed display label cannot move queue
-  authority.
+  authority. A display name alone may locate a lane, but may not reuse an
+  observer or authorize a mutation across a runtime-session rollover.
 - **I12 — Bounded projection.** Lens keeps a bounded viewport of durable queue
   rows and transition ids. Full command payloads remain in runtime storage;
   reconnect can rebuild the projection.
@@ -100,7 +105,11 @@ mode—the corresponding **Steer now** or **Interrupt & send** action.
 Claimed/started rows are read-only. The presentation stays **Queued** through
 claim and changes to **Sent** at start; the internal word `claimed` is never
 shown to the user. An accepted redirect row is shown as **Steering** and
-exposes no further mutation controls.
+exposes no further mutation controls. Every read-only row exposes **Dismiss**
+as projection-only cleanup. A failed row remains inspectable for five seconds,
+then fades and dismisses automatically. If Cancel races a settled command,
+Lens refreshes the authoritative daemon snapshot; an absent/non-pending command
+is treated as already cancelled instead of producing an error toast.
 
 ## Gates
 
@@ -117,6 +126,14 @@ exposes no further mutation controls.
 - A busy lane remains subscribed and renders `busy` while queue transitions
   continue.
 - Unmount/remount rehydrates server queue state with no client residue.
+- Runtime-session rollover replaces the old observer, clears its queue
+  projection, and prevents a delayed old-session cleanup from stopping the new
+  socket.
+- A stale Cancel conflict refreshes daemon truth and removes an already-settled
+  row without a false-positive toast; a genuinely pending row remains visible.
+- Failed rows auto-dismiss after their inspection window, while claimed,
+  started, failed, and redirected rows can be dismissed locally without
+  sending an invalid queue mutation.
 - Double-clicking one row action emits one mutation. Its successful receipt is
   visible before controls re-enable, and a stale retry cannot surface a false
   error.

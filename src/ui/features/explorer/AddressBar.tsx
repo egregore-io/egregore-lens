@@ -11,6 +11,7 @@ import { Button, IconButton, Input } from "@/ui/design/primitives";
 
 export function AddressBar({
   ariaLabel,
+  autoFocus = false,
   copiedLabel,
   copyLabel,
   errorMessage,
@@ -25,6 +26,7 @@ export function AddressBar({
   validate,
 }: {
   ariaLabel: string;
+  autoFocus?: boolean;
   copiedLabel?: string;
   copyLabel?: string;
   errorMessage: string;
@@ -122,6 +124,7 @@ export function AddressBar({
       {leading}
       <Input
         aria-label={ariaLabel}
+        autoFocus={autoFocus}
         value={draft}
         onChange={(event) => setDraft(event.target.value)}
         placeholder={placeholder}

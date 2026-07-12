@@ -1,5 +1,5 @@
 import { lazy, Suspense, useMemo, useState, type ReactNode } from "react";
-import { Code2, Eye, FileText, Search, X } from "lucide-react";
+import { Code2, Eye, FileText, Plus, Search, X } from "lucide-react";
 import StreamdownMarkdown from "@/ui/features/chat/rendering/StreamdownMarkdown";
 import { katexMathPlugin } from "@/ui/features/chat/rendering/katexMathPlugin";
 import { EmptyState, LoadingPlaceholder } from "@/ui/design/patterns";
@@ -39,6 +39,8 @@ export function FileViewer({
   onCloseFile,
   onOpenPath,
   onOpenDefault,
+  newFileTabActive = false,
+  onNewTab,
   syncedPaths,
   readingPaths,
   localhostEntries = [],
@@ -58,6 +60,8 @@ export function FileViewer({
   onCloseFile: (path: string) => void;
   onOpenPath?: (path: string) => void;
   onOpenDefault?: (path: string) => Promise<void> | void;
+  newFileTabActive?: boolean;
+  onNewTab?: () => void;
   syncedPaths?: Set<string>;
   readingPaths?: Set<string>;
   localhostEntries?: LocalhostTrackerEntry[];
@@ -146,13 +150,16 @@ export function FileViewer({
         onToggleTree={onToggleTree}
         onSelectFile={onSelectFile}
         onCloseFile={onCloseFile}
+        onNewTab={onNewTab}
         syncedPaths={syncedPaths}
         readingPaths={readingPaths}
         onSyncFile={onSyncFile}
         onRemoveFromContext={onRemoveFromContext}
       />
       <AddressBar
+        key={newFileTabActive ? "new-file-tab" : activePath ?? "empty-file-path"}
         ariaLabel="File path"
+        autoFocus={newFileTabActive}
         copiedLabel="File path copied"
         copyLabel="Copy file path"
         errorMessage="Enter an absolute path."
@@ -236,6 +243,7 @@ function OpenFileTabs({
   onToggleTree,
   onSelectFile,
   onCloseFile,
+  onNewTab,
   syncedPaths,
   readingPaths,
   onSyncFile,
@@ -247,6 +255,7 @@ function OpenFileTabs({
   onToggleTree: () => void;
   onSelectFile: (path: string) => void;
   onCloseFile: (path: string) => void;
+  onNewTab?: () => void;
   syncedPaths?: Set<string>;
   readingPaths?: Set<string>;
   onSyncFile?: (path: string) => Promise<void>;
@@ -332,6 +341,16 @@ function OpenFileTabs({
         items={items}
         onSelect={onSelectFile}
       />
+      <IconButton
+        aria-label="New file tab"
+        className="file-preview-new-tab"
+        onClick={onNewTab}
+        title="New file tab"
+        type="button"
+        variant="ghost"
+      >
+        <Plus size={14} />
+      </IconButton>
       <div className="file-preview-tab-actions">
         <IconButton
           aria-pressed={treeOpen}

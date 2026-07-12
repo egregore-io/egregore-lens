@@ -111,6 +111,7 @@ export function ExplorerSurface({
           activePath={explorer.activePath}
           loading={explorer.fileLoading}
           error={explorer.fileError}
+          newFileTabActive={explorer.newFileTabActive}
           treeOpen={treeOpen}
           syncedPaths={syncedPaths}
           readingPaths={readingPaths}
@@ -156,6 +157,7 @@ export function ExplorerSurface({
           onToggleTree={() => setTreeOpen((open) => !open)}
           onSelectFile={explorer.selectOpenFile}
           onCloseFile={explorer.closeOpenFile}
+          onNewTab={explorer.startNewFileTab}
           onOpenPath={openPath}
           onOpenDefault={(path) =>
             runtime.workspace.openDefaultApplication(path).then(() => undefined)

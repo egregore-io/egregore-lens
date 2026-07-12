@@ -482,7 +482,10 @@
 }
 
 .file-preview-mode-toggle,
+.file-preview-new-tab,
 .file-preview-tree-toggle {
+  flex: 0 0 auto;
+  align-self: center;
   inline-size: 28px !important;
   block-size: 28px !important;
   min-inline-size: 28px !important;
@@ -496,6 +499,8 @@
 
 .file-preview-mode-toggle:hover,
 .file-preview-mode-toggle:focus-visible,
+.file-preview-new-tab:hover,
+.file-preview-new-tab:focus-visible,
 .file-preview-tree-toggle:hover,
 .file-preview-tree-toggle:focus-visible,
 .file-preview-tree-toggle[aria-pressed="true"] {

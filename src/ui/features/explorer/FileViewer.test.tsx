@@ -110,6 +110,72 @@ describe("FileViewer skeleton", () => {
     expect(onSelectFile).toHaveBeenCalledWith("/repo/second.ts");
   });
 
+  it("opens a focused path draft without discarding existing file tabs", () => {
+    const onNewTab = vi.fn();
+    const onSelectFile = vi.fn();
+    const onCloseFile = vi.fn();
+    const files = [
+      {
+        path: "/repo/first.md",
+        contents: "# First",
+        lines: 1,
+        tokens: 2,
+        size_bytes: 7,
+        truncated: false,
+        binary: false,
+      },
+      {
+        path: "/repo/second.ts",
+        contents: "export {};",
+        lines: 1,
+        tokens: 2,
+        size_bytes: 10,
+        truncated: false,
+        binary: false,
+      },
+    ];
+    const view = render(
+      <FileViewer
+        {...baseProps}
+        file={files[0]}
+        openFiles={files}
+        activePath="/repo/first.md"
+        onSelectFile={onSelectFile}
+        onCloseFile={onCloseFile}
+        onNewTab={onNewTab}
+      />,
+    );
+
+    const add = screen.getByRole("button", { name: "New file tab" });
+    expect(add.getAttribute("title")).toBe("New file tab");
+    fireEvent.click(add);
+    expect(onNewTab).toHaveBeenCalledTimes(1);
+    expect(screen.getAllByRole("tab")).toHaveLength(2);
+    expect(onSelectFile).not.toHaveBeenCalled();
+    expect(onCloseFile).not.toHaveBeenCalled();
+
+    view.rerender(
+      <FileViewer
+        {...baseProps}
+        file={null}
+        openFiles={files}
+        activePath={null}
+        onSelectFile={onSelectFile}
+        onCloseFile={onCloseFile}
+        newFileTabActive
+        onNewTab={onNewTab}
+      />,
+    );
+
+    const pathInput = screen.getByRole("textbox", { name: "File path" });
+    expect((pathInput as HTMLInputElement).value).toBe("");
+    expect(document.activeElement).toBe(pathInput);
+    expect(screen.getAllByRole("tab")).toHaveLength(2);
+    expect(
+      screen.getAllByRole("tab").every((tab) => tab.getAttribute("aria-selected") === "false"),
+    ).toBe(true);
+  });
+
   it("places one canonical editable path row below the file tabs", () => {
     const onOpenDefault = vi.fn(async () => undefined);
     const { container } = render(

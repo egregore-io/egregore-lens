@@ -157,6 +157,7 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
   >({});
   const [localOpenPaths, setLocalOpenPaths] = useState<string[]>([]);
   const [activePath, setActivePath] = useState<string | null>(null);
+  const [newFileTabActive, setNewFileTabActive] = useState(false);
   const [fileLoading, setFileLoading] = useState(false);
   const [fileError, setFileError] = useState<string | null>(null);
 
@@ -170,6 +171,7 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
     lastSessionRef.current = sessionId;
     setActiveFile(null);
     setActivePath(null);
+    setNewFileTabActive(false);
     setPreviewCache({});
     setLocalOpenPaths([]);
     setFileLoading(false);
@@ -212,6 +214,7 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
   const openFile = useCallback(
     async (node: FileTreeNode) => {
       if (node.is_dir || !node.path) return;
+      setNewFileTabActive(false);
       setActivePath(node.path);
       setFileLoading(true);
       setFileError(null);
@@ -243,6 +246,7 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
 
   const selectOpenFile = useCallback(
     async (path: string) => {
+      setNewFileTabActive(false);
       setActivePath(path);
       setFileError(null);
       const cached = previewCache[path];
@@ -340,6 +344,16 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
     [fileManagerControl],
   );
 
+  const startNewFileTab = useCallback(() => {
+    // A new tab is a UI-owned path draft, not a synthetic filesystem or
+    // file_manager record. Existing real tabs and their preview cache remain.
+    setNewFileTabActive(true);
+    setActivePath(null);
+    setActiveFile(null);
+    setFileError(null);
+    setFileLoading(false);
+  }, []);
+
   const syncFileToContext = useCallback(
     async (path: string) => {
       // Deliberate sync: add this file to the model's context (the file_manager
@@ -382,9 +396,11 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
     fileLoading,
     openFile,
     openFiles,
+    newFileTabActive,
     readingPaths,
     removeFileFromContext,
     selectOpenFile,
+    startNewFileTab,
     // The resolved C17 session this explorer reads from (null when unscoped).
     // Exposed so callers/tests can observe the context resolution outcome.
     sessionId,

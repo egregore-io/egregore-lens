@@ -127,6 +127,7 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 ## Update log
 
+- 2026-07-12 — Files adds an explicit new-tab affordance beside its real open-file tabs. It starts a focused blank path draft without discarding or fabricating tabs, then materializes exactly one selected tab when the path opens. Store/component/wiring gates, production build, and a real Electron ocular passed.
 - 2026-07-12 — C26 now enforces the queue/transcript boundary: saving, queued, and claimed commands remain queue-only; started/completed commands reconcile by stable client identity; failed/cancelled commands never render as sent. Focused gates and a no-model real Electron enqueue/cancel ocular passed.
 - 2026-07-12 — Files now keeps one canonical editable path row below its multi-file tabs, with explicit Copy and OS-default-application affordances; the redundant preview path header is removed. Focused frontend/backend gates, production build, and a real Electron ocular passed.
 - 2026-07-11 — Nexus session projection now hydrates from bounded PACT v1 cursor pages, reconciles the live WebStream by stable row ID, and invalidates cached artifact history on canonical commits. Electron ocular passed current-turn Latest, historical search, redraw caching, bounded Drill down scrolling, and persisted-maximize recovery.

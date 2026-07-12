@@ -146,6 +146,13 @@ export class NexusSessionStreamStore {
   getArtifactRevision = (session: string): number =>
     this.artifactRevisions.get(session) ?? 0;
 
+  /** Drop only the rebuildable live projection for a deleted daemon identity. */
+  discard(session: string): void {
+    const removed = this.sessions.delete(session);
+    const artifactRemoved = this.artifactRevisions.delete(session);
+    if (removed || artifactRemoved) this.notify();
+  }
+
   applyBatch(mutations: readonly NexusSessionStreamMutation[]): void {
     if (mutations.length === 0) return;
     this.batchDepth += 1;

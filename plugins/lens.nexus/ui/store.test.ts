@@ -320,12 +320,18 @@ describe("NexusStore.applyBusEvent", () => {
     expect(invoke).toHaveBeenCalledWith("status");
   });
 
-  it("re-reads the roster on revive/death transitions (started/resume/stopped/offline)", async () => {
+  it("re-reads the roster on revive/death/rename transitions", async () => {
     // The daemon's revival path emits `started`/`resume` and its death path
     // `stopped`/`offline` — none carry a presence payload. Ignoring them froze the
     // rail on stale "offline" rows after every daemon restart (2026-07-11) while the
     // REST roster said online.
-    for (const lifecycle of ["started", "resume", "stopped", "offline"]) {
+    for (const lifecycle of [
+      "started",
+      "resume",
+      "stopped",
+      "offline",
+      "rename",
+    ]) {
       const { store, ctx } = await loadedStore([
         memberRow("s_iris", "offline"),
       ]);

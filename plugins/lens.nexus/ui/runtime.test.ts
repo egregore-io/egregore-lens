@@ -3,9 +3,7 @@ import type { PluginContext } from "./plugin-api";
 import { NexusUi } from "./runtime";
 import { nexusPaneContextFromParams } from "./nexusPaneContext";
 
-function fakeCtx(
-  responses: Record<string, unknown>,
-): {
+function fakeCtx(responses: Record<string, unknown>): {
   ctx: PluginContext;
   invoke: ReturnType<typeof vi.fn>;
   emit: (stream: string, payload: unknown) => void;
@@ -15,6 +13,7 @@ function fakeCtx(
   const invoke = vi.fn(async (verb: string, _args?: unknown) => {
     const canned = responses[verb];
     if (canned instanceof Error) throw canned;
+    if (typeof canned === "function") return canned(_args);
     if (canned !== undefined) return canned;
     if (verb === "session_transcript") return { events: [], total: 0 };
     throw new Error(`unexpected verb ${verb}`);
@@ -25,7 +24,7 @@ function fakeCtx(
     nav: { openSurface: vi.fn() },
     storage: {
       has: (key: string) => kv.has(key),
-      get: <T,>(key: string, fallback?: T): T | undefined =>
+      get: <T>(key: string, fallback?: T): T | undefined =>
         kv.has(key) ? (kv.get(key) as T) : fallback,
       set: async (key: string, value: unknown) => void kv.set(key, value),
       delete: async (key: string) => void kv.delete(key),
@@ -70,6 +69,132 @@ const CONNECTED = {
 };
 
 describe("NexusUi session runtime contract", () => {
+  it("renames an agent through the stable-id backend boundary", async () => {
+    const { ctx, invoke } = fakeCtx({
+      ...CONNECTED,
+      rename_agent: {
+        agentId: "a_hugo",
+        sessionId: "s_hugo",
+        name: "apollo",
+        previous: "hugo",
+      },
+    });
+    const ui = new NexusUi(ctx);
+
+    const renamed = await ui.renameAgent("a_hugo", "hugo", "apollo");
+
+    expect(renamed).toBe("apollo");
+    expect(invoke).toHaveBeenCalledWith("rename_agent", {
+      source: "a_hugo",
+      newName: "apollo",
+    });
+  });
+
+  it("retargets only an already-active renamed session lane", async () => {
+    const { ctx } = fakeCtx({
+      ...CONNECTED,
+      rename_agent: {
+        agentId: "a_hugo",
+        sessionId: "s_hugo",
+        name: "apollo",
+        previous: "hugo",
+      },
+    });
+    const ui = new NexusUi(ctx);
+    ui.openConversation("session", "hugo");
+    const openRenamed = vi
+      .spyOn(ui, "openAgentSession")
+      .mockImplementation(() => {});
+
+    await ui.renameAgent("a_hugo", "hugo", "apollo");
+
+    expect(openRenamed).toHaveBeenCalledOnce();
+    expect(openRenamed).toHaveBeenCalledWith("apollo");
+  });
+
+  it("kills a runtime through the stable-id backend boundary", async () => {
+    let membersRead = 0;
+    const { ctx, invoke } = fakeCtx({
+      ...CONNECTED,
+      kill_agent: { ok: true },
+      members: () => ({
+        members: [
+          {
+            ...CONNECTED.members.members[0],
+            presence: membersRead++ === 0 ? "online" : "offline",
+          },
+        ],
+      }),
+    });
+    const ui = new NexusUi(ctx);
+
+    await ui.killAgent("a_hugo");
+
+    expect(invoke).toHaveBeenCalledWith("kill_agent", { name: "a_hugo" });
+    expect(membersRead).toBe(2);
+    expect(ctx.nav.openSurface).not.toHaveBeenCalled();
+  });
+
+  it("deletes through stable identity and clears only its active lane", async () => {
+    const { ctx, invoke } = fakeCtx({
+      ...CONNECTED,
+      delete_agent: { ok: true },
+      observe_stop: { ok: true },
+      members: { members: [] },
+    });
+    const ui = new NexusUi(ctx);
+    ui.openConversation("session", "hugo");
+    vi.mocked(ctx.nav.openSurface).mockClear();
+
+    await ui.deleteAgent("a_hugo", "hugo");
+
+    expect(invoke).toHaveBeenCalledWith("delete_agent", { name: "a_hugo" });
+    expect(invoke).toHaveBeenCalledWith("observe_stop", { name: "hugo" });
+    expect(ui.activeLane()).toBeNull();
+    expect(ctx.nav.openSurface).toHaveBeenCalledWith(
+      "nexus",
+      {},
+      { title: "Nexus" },
+    );
+  });
+
+  it("keeps an unrelated lane open when another agent is deleted", async () => {
+    const { ctx } = fakeCtx({
+      ...CONNECTED,
+      delete_agent: { ok: true },
+      observe_stop: { ok: true },
+      members: { members: [] },
+    });
+    const ui = new NexusUi(ctx);
+    ui.openConversation("session", "other");
+    vi.mocked(ctx.nav.openSurface).mockClear();
+
+    await ui.deleteAgent("a_hugo", "hugo");
+
+    expect(ui.activeLane()).toEqual({ mode: "session", target: "other" });
+    expect(ctx.nav.openSurface).not.toHaveBeenCalled();
+  });
+
+  it("discards a deleted identity's live transcript and queue projection", async () => {
+    const { ctx } = fakeCtx({
+      ...CONNECTED,
+      delete_agent: { ok: true },
+      observe_stop: { ok: true },
+      members: { members: [] },
+    });
+    const ui = new NexusUi(ctx);
+    ui.sessionStream.seed(
+      "hugo",
+      [{ id: "m1", role: "agent", when: 1, text: "stale" }],
+      true,
+    );
+
+    await ui.deleteAgent("a_hugo", "hugo");
+
+    expect(ui.sessionStream.getSnapshot("hugo").rows.size).toBe(0);
+    expect(ui.sessionStream.getSnapshot("hugo").turnActive).toBe(false);
+  });
+
   it("preserves same-content history rows with distinct canonical message ids", async () => {
     const { ctx } = fakeCtx({
       thread_history: {
@@ -349,7 +474,9 @@ describe("NexusUi session runtime contract", () => {
 
     await ui.bootstrapSession("hugo");
     await ui.bootstrapSession("hugo");
-    expect(invoke.mock.calls.filter(([verb]) => verb === "session_transcript")).toHaveLength(1);
+    expect(
+      invoke.mock.calls.filter(([verb]) => verb === "session_transcript"),
+    ).toHaveLength(1);
 
     responses.session_transcript = {
       total: 2,
@@ -366,7 +493,9 @@ describe("NexusUi session runtime contract", () => {
     );
     await ui.bootstrapSession("hugo");
 
-    expect(invoke.mock.calls.filter(([verb]) => verb === "session_transcript")).toHaveLength(2);
+    expect(
+      invoke.mock.calls.filter(([verb]) => verb === "session_transcript"),
+    ).toHaveLength(2);
     expect(ui.sessionConversationRows("hugo").map((row) => row.body)).toEqual([
       "one",
       "two",
@@ -612,15 +741,23 @@ describe("composer command routing (SPEC-ws-full-command-access v1)", () => {
     // No catalog yet (§13.6 pre-catalog window).
     expect(routeComposerText(null, "/compact")).toEqual({ kind: "input" });
     // Not slash text.
-    expect(routeComposerText(CLAUDE_CATALOG, "hello")).toEqual({ kind: "input" });
+    expect(routeComposerText(CLAUDE_CATALOG, "hello")).toEqual({
+      kind: "input",
+    });
     // Unknown command → the harness interprets it.
-    expect(routeComposerText(CLAUDE_CATALOG, "/status")).toEqual({ kind: "input" });
+    expect(routeComposerText(CLAUDE_CATALOG, "/status")).toEqual({
+      kind: "input",
+    });
     // More tokens than params → unmappable, let the harness parse it.
-    expect(routeComposerText(CLAUDE_CATALOG, "/compact focus on the api")).toEqual({
+    expect(
+      routeComposerText(CLAUDE_CATALOG, "/compact focus on the api"),
+    ).toEqual({
       kind: "input",
     });
     // Missing required arg → the harness gives its own UX (claude picker).
-    expect(routeComposerText(CLAUDE_CATALOG, "/model")).toEqual({ kind: "input" });
+    expect(routeComposerText(CLAUDE_CATALOG, "/model")).toEqual({
+      kind: "input",
+    });
   });
 
   it("sends a structured slash command via nexus.command, never prompt", async () => {
@@ -660,11 +797,16 @@ describe("composer command routing (SPEC-ws-full-command-access v1)", () => {
 
     await ui.send("session", "hugo", "/model opus-4-8");
 
-    expect(invoke).toHaveBeenCalledWith("prompt", expect.objectContaining({
-      name: "hugo",
-      message: "/model opus-4-8",
-    }));
-    const commandCalls = invoke.mock.calls.filter(([verb]) => verb === "command");
+    expect(invoke).toHaveBeenCalledWith(
+      "prompt",
+      expect.objectContaining({
+        name: "hugo",
+        message: "/model opus-4-8",
+      }),
+    );
+    const commandCalls = invoke.mock.calls.filter(
+      ([verb]) => verb === "command",
+    );
     expect(commandCalls).toHaveLength(0);
     // Discovery WAS fired (fire-and-forget) even though routing stayed input.
     expect(invoke).toHaveBeenCalledWith("commands", { name: "hugo" });

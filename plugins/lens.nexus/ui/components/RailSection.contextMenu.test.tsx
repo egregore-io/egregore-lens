@@ -1,0 +1,228 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { NexusSnapshot } from "../store";
+import type { NexusUi } from "../runtime";
+import { makeRailSection } from "./RailSection";
+
+afterEach(cleanup);
+
+const snapshot: NexusSnapshot = {
+  status: { configured: true, connected: true },
+  threads: [],
+  members: [
+    {
+      agentId: "a_dexter",
+      name: "dexter",
+      sessionId: "s_dexter0001",
+      agent: "codex",
+      role: "review",
+      presence: "online",
+      currentWork: null,
+    },
+  ],
+  runtimes: [],
+  avatars: new Map(),
+  conversationRevisions: {},
+  errors: {},
+  loading: false,
+};
+
+function makeUi({
+  renameAgent = vi.fn().mockResolvedValue("apollo"),
+  killAgent = vi.fn().mockResolvedValue(undefined),
+  deleteAgent = vi.fn().mockResolvedValue(undefined),
+} = {}) {
+  const openAgentSession = vi.fn();
+  const ui = {
+    store: {
+      getSnapshot: () => snapshot,
+      subscribe: () => () => {},
+      refresh: vi.fn(),
+    },
+    ctx: {
+      storage: {
+        get: (_key: string, fallback: unknown) => fallback,
+        set: vi.fn(),
+      },
+      fail: vi.fn(),
+    },
+    onArchiveChange: () => () => {},
+    archivedThreadNames: () => new Set<string>(),
+    openConversation: vi.fn(),
+    openAgentSession,
+    renameAgent,
+    killAgent,
+    deleteAgent,
+  } as unknown as NexusUi;
+  return { ui, openAgentSession, renameAgent, killAgent, deleteAgent };
+}
+
+function agentButton() {
+  return screen.getByRole("button", { name: /dexter/i });
+}
+
+async function chooseRename() {
+  fireEvent.contextMenu(agentButton(), { clientX: 72, clientY: 144 });
+  const item = await screen.findByRole("menuitem", { name: "Rename agent" });
+  fireEvent.click(item);
+}
+
+describe("Nexus agent context actions", () => {
+  it("opens the shared context menu without opening the agent session", async () => {
+    const { ui, openAgentSession } = makeUi();
+    const Rail = makeRailSection(ui);
+    render(<Rail />);
+
+    fireEvent.contextMenu(agentButton(), { clientX: 72, clientY: 144 });
+
+    expect(
+      await screen.findByRole("menuitem", { name: "Rename agent" }),
+    ).toBeTruthy();
+    expect(screen.getByRole("menuitem", { name: "Kill runtime" })).toBeTruthy();
+    expect(
+      screen.getByRole("menuitem", { name: "Delete agent…" }),
+    ).toBeTruthy();
+    expect(
+      screen
+        .getByRole("menuitem", { name: "Delete agent…" })
+        .getAttribute("data-variant"),
+    ).toBe("destructive");
+    expect(openAgentSession).not.toHaveBeenCalled();
+  });
+
+  it("renames by stable agent id and commits with Enter", async () => {
+    const { ui, renameAgent } = makeUi();
+    const Rail = makeRailSection(ui);
+    render(<Rail />);
+
+    await chooseRename();
+    const input = screen.getByRole("textbox", { name: "Rename dexter" });
+    fireEvent.change(input, { target: { value: "apollo" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+
+    await vi.waitFor(() => {
+      expect(renameAgent).toHaveBeenCalledWith("a_dexter", "dexter", "apollo");
+    });
+  });
+
+  it("keeps the editor open and surfaces a daemon rejection", async () => {
+    const renameAgent = vi
+      .fn()
+      .mockRejectedValue(new Error("name already bound"));
+    const { ui } = makeUi({ renameAgent });
+    const Rail = makeRailSection(ui);
+    render(<Rail />);
+
+    await chooseRename();
+    const input = screen.getByRole("textbox", { name: "Rename dexter" });
+    fireEvent.change(input, { target: { value: "apollo" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+
+    expect((await screen.findByRole("alert")).textContent).toContain(
+      "name already bound",
+    );
+    expect(screen.getByRole("textbox", { name: "Rename dexter" })).toBeTruthy();
+  });
+
+  it("cancels inline rename with Escape", async () => {
+    const { ui, renameAgent } = makeUi();
+    const Rail = makeRailSection(ui);
+    render(<Rail />);
+
+    await chooseRename();
+    const input = screen.getByRole("textbox", { name: "Rename dexter" });
+    fireEvent.change(input, { target: { value: "apollo" } });
+    fireEvent.keyDown(input, { key: "Escape" });
+
+    expect(renameAgent).not.toHaveBeenCalled();
+    expect(screen.queryByRole("textbox", { name: "Rename dexter" })).toBeNull();
+    expect(agentButton()).toBeTruthy();
+  });
+
+  it("confirms kill by stable agent id without opening the session", async () => {
+    const { ui, killAgent, openAgentSession } = makeUi();
+    const Rail = makeRailSection(ui);
+    render(<Rail />);
+
+    fireEvent.contextMenu(agentButton());
+    fireEvent.click(
+      await screen.findByRole("menuitem", { name: "Kill runtime" }),
+    );
+    expect(killAgent).not.toHaveBeenCalled();
+    expect(
+      screen.getByRole("dialog", { name: "Kill dexter's runtime?" }),
+    ).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Kill runtime" }));
+
+    await vi.waitFor(() => expect(killAgent).toHaveBeenCalledWith("a_dexter"));
+    expect(openAgentSession).not.toHaveBeenCalled();
+  });
+
+  it("submits a lifecycle action at most once while it is pending", async () => {
+    let finish: (() => void) | undefined;
+    const killAgent = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          finish = resolve;
+        }),
+    );
+    const { ui } = makeUi({ killAgent });
+    const Rail = makeRailSection(ui);
+    render(<Rail />);
+
+    fireEvent.contextMenu(agentButton());
+    fireEvent.click(
+      await screen.findByRole("menuitem", { name: "Kill runtime" }),
+    );
+    const confirm = screen.getByRole("button", { name: "Kill runtime" });
+    fireEvent.click(confirm);
+    fireEvent.click(confirm);
+
+    expect(killAgent).toHaveBeenCalledOnce();
+    finish?.();
+  });
+
+  it("requires confirmation before deleting by stable agent id", async () => {
+    const { ui, deleteAgent } = makeUi();
+    const Rail = makeRailSection(ui);
+    render(<Rail />);
+
+    fireEvent.contextMenu(agentButton());
+    fireEvent.click(
+      await screen.findByRole("menuitem", { name: "Delete agent…" }),
+    );
+    expect(deleteAgent).not.toHaveBeenCalled();
+    expect(screen.getByRole("dialog", { name: "Delete dexter?" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(deleteAgent).not.toHaveBeenCalled();
+
+    fireEvent.contextMenu(agentButton());
+    fireEvent.click(
+      await screen.findByRole("menuitem", { name: "Delete agent…" }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Delete agent" }));
+
+    await vi.waitFor(() =>
+      expect(deleteAgent).toHaveBeenCalledWith("a_dexter", "dexter"),
+    );
+  });
+
+  it("keeps a rejected lifecycle action visible", async () => {
+    const killAgent = vi.fn().mockRejectedValue(new Error("runtime is locked"));
+    const { ui } = makeUi({ killAgent });
+    const Rail = makeRailSection(ui);
+    render(<Rail />);
+
+    fireEvent.contextMenu(agentButton());
+    fireEvent.click(
+      await screen.findByRole("menuitem", { name: "Kill runtime" }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Kill runtime" }));
+
+    expect(await screen.findByText(/runtime is locked/)).toBeTruthy();
+    expect(
+      screen.getByRole("dialog", { name: "Kill dexter's runtime?" }),
+    ).toBeTruthy();
+  });
+});

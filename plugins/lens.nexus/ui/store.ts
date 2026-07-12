@@ -113,6 +113,7 @@ export class NexusStore {
       event.lifecycle === "resume" ||
       event.lifecycle === "stopped" ||
       event.lifecycle === "offline" ||
+      event.lifecycle === "rename" ||
       event.lifecycle === "resync"
     ) {
       void this.refresh();

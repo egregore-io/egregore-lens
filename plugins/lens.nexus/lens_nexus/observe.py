@@ -103,6 +103,18 @@ class _InputDeque:
                 )
             )
 
+    def retarget(self, previous: str, current: str) -> None:
+        """Rewrite unsent name-addressed frames after stable identity rename."""
+        with self._condition:
+            for item in self._items:
+                if not isinstance(item, dict):
+                    continue
+                target = item.get("target")
+                if target == previous:
+                    item["target"] = current
+                elif isinstance(target, dict) and target.get("name") == previous:
+                    target["name"] = current
+
 
 class ObserveReader:
     """One reader per target; thread-safe tail reads."""
@@ -434,6 +446,19 @@ class ObserveReader:
     ) -> dict[str, Any] | None:
         with self._lock:
             return self._queue_mutation_results.get(client_mutation_id)
+
+    def retarget(self, previous: str, current: str) -> None:
+        """Keep one runtime socket and its unsent work across a name change."""
+        with self._lock:
+            self.name = current
+            self._queue_snapshot = {**self._queue_snapshot, "target": current}
+            for payload in self._pending_inputs.values():
+                target = payload.get("target")
+                if target == previous:
+                    payload["target"] = current
+                elif isinstance(target, dict) and target.get("name") == previous:
+                    target["name"] = current
+        self._input_queue.retarget(previous, current)
 
     def input_errors(self) -> list[dict[str, Any]]:
         """Recent gateway-rejected sends (input.err frames), oldest first."""
@@ -1635,6 +1660,27 @@ class ObserveRegistry:
             reader = self._readers.pop(name, None)
         if reader is not None:
             reader.stop()
+
+    def rename(self, previous: str, current: str) -> None:
+        """Re-key one live observer after daemon-owned identity rename.
+
+        The connected socket remains the same runtime lane. Updating the
+        target makes subsequent mutations and completed-turn PACT commits use
+        the daemon-returned name, while preventing a second reader from being
+        created for the renamed roster row.
+        """
+        if previous == current:
+            return
+        displaced = None
+        with self._lock:
+            reader = self._readers.pop(previous, None)
+            if reader is None:
+                return
+            displaced = self._readers.pop(current, None)
+            reader.retarget(previous, current)
+            self._readers[current] = reader
+        if displaced is not None and displaced is not reader:
+            displaced.stop()
 
     def stop_all(self) -> None:
         with self._lock:

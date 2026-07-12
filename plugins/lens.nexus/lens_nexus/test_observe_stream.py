@@ -10,7 +10,7 @@ from collections import deque
 import pytest
 
 from lens_nexus import observe
-from lens_nexus.observe import ObserveReader
+from lens_nexus.observe import ObserveReader, ObserveRegistry
 
 
 def _reader(mutations: list[dict]) -> ObserveReader:
@@ -600,3 +600,35 @@ def test_pending_input_capacity_fails_loud_without_dropping_unacked_inputs(
     ]
     assert queued_ids[0] == "client-0"
     assert queued_ids[-1] == f"client-{observe._PENDING_INPUT_LIMIT - 1}"
+
+
+def test_registry_rekeys_existing_reader_after_identity_rename() -> None:
+    registry = ObserveRegistry()
+    reader = _reader([])
+    reader.name = "dexter"
+    reader._queue_snapshot["target"] = "dexter"
+    reader._pending_inputs = {}
+    reader._input_queue = observe._InputDeque()
+    pending = {
+        "t": "steer",
+        "target": {"name": "dexter", "agentId": "a_dexter"},
+        "text": "keep going",
+        "clientMessageId": "client-1",
+    }
+    reader._pending_inputs["client-1"] = pending
+    reader._input_queue.put(pending)
+    registry._readers = {"dexter": reader}
+
+    registry.rename("dexter", "apollo")
+
+    assert registry._readers == {"apollo": reader}
+    assert reader.name == "apollo"
+    assert reader.queue_snapshot()["target"] == "apollo"
+    assert reader._pending_inputs["client-1"]["target"] == {
+        "name": "apollo",
+        "agentId": "a_dexter",
+    }
+    assert reader._input_queue.get_nowait()["target"] == {
+        "name": "apollo",
+        "agentId": "a_dexter",
+    }

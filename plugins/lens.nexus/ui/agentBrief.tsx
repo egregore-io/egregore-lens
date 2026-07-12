@@ -160,13 +160,12 @@ export function AgentBrief({
   }, [name, ui.ctx.events]);
   const fetchArtifacts = useCallback(
     async (query?: string) => {
-      const args = query
-        ? { name, query, limit: 200 }
-        : { name, limit: 200 };
-      const read = () => ui.ctx.backend.invoke<{
-        groups: readonly SessionArtifactGroup[];
-        total: number;
-      }>("session_artifacts", args);
+      const args = query ? { name, query, limit: 200 } : { name, limit: 200 };
+      const read = () =>
+        ui.ctx.backend.invoke<{
+          groups: readonly SessionArtifactGroup[];
+          total: number;
+        }>("session_artifacts", args);
       const result = await read();
       if (query) return result;
       const retained = result.groups.reduce(
@@ -321,7 +320,11 @@ function buildAgentBriefContract({
   const capabilities = runtime?.capabilities ?? [];
   const runLifecycle = async (verb: LifecycleVerb) => {
     try {
-      await ui.ctx.backend.invoke(verb, { name });
+      if (verb === "kill_agent") {
+        await ui.killAgent(member?.agentId ?? name);
+      } else {
+        await ui.ctx.backend.invoke(verb, { name });
+      }
       await refreshAfterLifecycle(verb);
     } catch (error) {
       ui.ctx.fail(`nexus.${verb}(${name})`, error);

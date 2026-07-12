@@ -1,0 +1,80 @@
+# Nexus Agent Context Actions Contract
+
+Status: ENFORCED on main
+Tracker row: C27
+Hub: [00-index.md](./00-index.md)
+
+## Decision
+
+Agent-row context actions are a projection over Nexus identity and lifecycle
+authority. Lens owns the interaction, confirmation, and error presentation;
+Nexus owns rename, process termination, identity deletion, uniqueness, and
+identity/session reference updates.
+
+Rename targets the member's stable `agentId`, falling back to the exact
+`sessionId` only for a staged identity. Lifecycle routes target `agentId`, with
+the current daemon name used only for a legacy roster row lacking an agent id.
+
+## Invariants
+
+1. Agent context actions use Lens's shared Radix `ContextMenu` primitives.
+   Secondary click, keyboard invocation, focus movement, Escape dismissal,
+   viewport collision, and focus restoration are inherited from that single
+   primitive rather than reimplemented in the Nexus plugin.
+2. Opening a context menu does not select, navigate to, or otherwise mutate
+   the agent's session lane. The row's primary click behavior remains intact.
+3. Rename submits `admin.rename` through the existing daemon command-intent
+   spine with `{source: <stable id>, target: <new name>}`. Lens does not write
+   Nexus identity rows or maintain a second identity registry.
+4. The roster label changes only after the daemon accepts the rename. A
+   rejection keeps the inline editor open and exposes the daemon error.
+5. A successful rename refreshes the roster and retargets an already-active
+   session lane to the daemon-returned name. An unrelated main pane is not
+   opened or cleared.
+6. The existing WebSocket observer is re-keyed to the returned name. Rename
+   must not create a duplicate observer or depend on the next post to refresh.
+7. A `sys.fleet.status` lifecycle event with `lifecycle: "rename"` triggers
+   one singleflight roster refresh.
+8. Kill uses the existing gateway lifecycle route with `kill=1`. It stops and
+   detaches the live harness while preserving the durable Nexus identity and
+   its resumability.
+9. Delete uses the existing gateway lifecycle route with `delete=1`. It
+   requires an explicit destructive confirmation before any request and
+   removes the daemon-owned identity/runtime/session records only after Nexus
+   accepts the operation.
+10. Kill and Delete are addressed by stable agent identity when available.
+    Lens does not optimistically remove a row and never maintains a second
+    lifecycle registry. After gateway acceptance, Lens performs a bounded
+    roster reconciliation so an early response cannot leave stale online or
+    retained rows when a live fleet removal push is absent.
+11. A lifecycle rejection keeps the confirmation open, re-enables its
+    controls, and exposes the daemon error. A successful Delete clears the
+    main pane only when that exact agent lane is active; Kill and unrelated
+    Delete operations never navigate.
+12. After accepted Delete, Lens stops the observer and discards that identity's
+    rebuildable live transcript/queue projection so a reused name cannot
+    inherit stale WebStream state.
+13. Historical PACT files are not renamed, deleted, or rewritten by any
+    context action. Live identity deletion does not claim to erase external
+    durable history.
+
+## Enforcement
+
+- `RailSection.contextMenu.test.tsx`: context opening does not navigate,
+  stable-id Rename/Kill/Delete, explicit destructive confirmation,
+  Enter/Escape behavior, and visible rejections.
+- `runtime.test.ts`: typed stable-id rename and lifecycle transport boundaries,
+  plus exact-lane Delete navigation.
+- `ConfirmDialog.test.tsx`: destructive cancellation focus, Escape, and
+  accessible inline rejection.
+- `test_agent_rename.py`: strict schemas, command registration, and exact
+  `admin.rename` command-intent payload.
+- `test_backend_routes.py`: exact `kill=1` and `delete=1` gateway routes.
+- `test_observe_stream.py`: observer re-key without a second reader.
+- `store.test.ts`: push-driven roster refresh on rename lifecycle.
+
+## Out of scope
+
+- Eviction, role assignment, or credential management.
+- Renaming the authenticated caller through `/api/v1/rename`.
+- Retrofitting the older channel menu in the same change.

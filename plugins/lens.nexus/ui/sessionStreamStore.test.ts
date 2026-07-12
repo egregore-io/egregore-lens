@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   NexusSessionStreamStore,
   SESSION_STREAM_ROW_LIMIT,
@@ -16,6 +16,24 @@ const partialRow = {
 };
 
 describe("NexusSessionStreamStore", () => {
+  it("discards a deleted identity's rebuildable live projection", () => {
+    const store = new NexusSessionStreamStore();
+    store.seed(
+      "hugo",
+      [{ id: "m1", role: "agent", when: 1, text: "stale" }],
+      true,
+    );
+    const notify = vi.fn();
+    store.subscribe(notify);
+
+    store.discard("hugo");
+
+    expect(store.getSnapshot("hugo").rows.size).toBe(0);
+    expect(store.getSnapshot("hugo").turnActive).toBe(false);
+    expect(store.getArtifactRevision("hugo")).toBe(0);
+    expect(notify).toHaveBeenCalledOnce();
+  });
+
   it("folds a replay batch with one React notification", () => {
     const store = new NexusSessionStreamStore();
     let notifications = 0;

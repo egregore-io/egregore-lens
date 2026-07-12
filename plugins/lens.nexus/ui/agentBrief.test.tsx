@@ -53,7 +53,7 @@ describe("AgentBrief", () => {
     fireEvent.click(screen.getByRole("button", { name: "Kill" }));
     fireEvent.click(screen.getByRole("button", { name: "Evict" }));
     await waitFor(() =>
-      expect(invoke).toHaveBeenCalledWith("kill_agent", { name: "hugo" }),
+      expect(invoke).toHaveBeenCalledWith("kill_agent", { name: "a_hugo" }),
     );
     expect(invoke).toHaveBeenCalledWith("evict_agent", { name: "hugo" });
     expect(screen.queryByRole("button", { name: "Delete" })).toBeNull();
@@ -78,7 +78,7 @@ describe("AgentBrief", () => {
     fireEvent.click(screen.getByRole("button", { name: "Kill" }));
 
     await waitFor(() =>
-      expect(invoke).toHaveBeenCalledWith("kill_agent", { name: "hugo" }),
+      expect(invoke).toHaveBeenCalledWith("kill_agent", { name: "a_hugo" }),
     );
     await waitFor(() =>
       expect(
@@ -161,9 +161,7 @@ describe("AgentBrief", () => {
     render(<AgentBrief ui={ui} name="hugo" />);
     expect(await screen.findByText("proof.md")).toBeTruthy();
     expect(
-      document.querySelector(
-        '.lens-brief-card-recency[data-recency="latest"]',
-      ),
+      document.querySelector('.lens-brief-card-recency[data-recency="latest"]'),
     ).toBeTruthy();
 
     fireEvent.change(screen.getByPlaceholderText(/Search artifacts/), {
@@ -197,14 +195,24 @@ describe("AgentBrief", () => {
           session_id: "hugo",
           total: 3,
           groups: [
-            { id: "latest", label: "LATEST", turn: null, artifacts: [row("head")] },
+            {
+              id: "latest",
+              label: "LATEST",
+              turn: null,
+              artifacts: [row("head")],
+            },
           ],
         },
         {
           session_id: "hugo",
           total: 3,
           groups: [
-            { id: "latest", label: "LATEST", turn: null, artifacts: [row("head")] },
+            {
+              id: "latest",
+              label: "LATEST",
+              turn: null,
+              artifacts: [row("head")],
+            },
             {
               id: "earlier",
               label: "EARLIER",

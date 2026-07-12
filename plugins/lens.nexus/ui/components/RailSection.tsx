@@ -14,7 +14,16 @@ import {
   type MouseEventHandler,
   type ReactNode,
 } from "react";
+import { createPortal } from "react-dom";
 import { Funnel } from "lucide-react";
+import {
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuItem,
+  ContextMenuSeparator,
+  ContextMenuTrigger,
+} from "@/ui/design/primitives/overlays";
+import { ConfirmDialog } from "@/ui/design/patterns/frames";
 import { NewAgentModal } from "./NewAgentModal";
 import { NewChannelModal } from "./NewChannelModal";
 import { useNexusSnapshot } from "../hooks";
@@ -28,6 +37,7 @@ import {
   shortSession,
   visibleMembers,
   type AgentRailFilter,
+  type NexusMember,
 } from "../model";
 import { Identicon } from "../identicon";
 import { Presence } from "../shared";
@@ -38,6 +48,20 @@ type FilterMenu = { x: number; y: number } | null;
 type RenameState = {
   name: string;
   value: string;
+  busy: boolean;
+  error: string | null;
+} | null;
+type AgentRenameState = {
+  source: string;
+  name: string;
+  value: string;
+  busy: boolean;
+  error: string | null;
+} | null;
+type AgentLifecycleState = {
+  action: "kill" | "delete";
+  source: string;
+  name: string;
   busy: boolean;
   error: string | null;
 } | null;
@@ -57,8 +81,13 @@ export function makeRailSection(ui: NexusUi) {
     const [, setArchiveRevision] = useState(0);
     const [editingChannel, setEditingChannel] = useState<string | null>(null);
     const [renaming, setRenaming] = useState<RenameState>(null);
+    const [agentRenaming, setAgentRenaming] = useState<AgentRenameState>(null);
+    const [agentLifecycle, setAgentLifecycle] =
+      useState<AgentLifecycleState>(null);
     const [deleting, setDeleting] = useState<DeleteState>(null);
     const renameDone = useRef(false);
+    const agentRenameDone = useRef(false);
+    const agentLifecycleBusy = useRef(false);
     const [filter, setFilter] = useState<AgentRailFilter>(() => ({
       ...DEFAULT_AGENT_RAIL_FILTER,
       ...ui.ctx.storage.get<Partial<AgentRailFilter>>(FILTER_KEY, {}),
@@ -122,6 +151,66 @@ export function makeRailSection(ui: NexusUi) {
         setRenaming({
           ...renaming,
           value: next,
+          busy: false,
+          error: errorMessage(error),
+        });
+      }
+    };
+    const commitAgentRename = async () => {
+      if (!agentRenaming || agentRenaming.busy || agentRenameDone.current) {
+        return;
+      }
+      agentRenameDone.current = true;
+      const next = agentRenaming.value.trim() || agentRenaming.name;
+      if (next === agentRenaming.name) {
+        setAgentRenaming(null);
+        return;
+      }
+      setAgentRenaming({
+        ...agentRenaming,
+        value: next,
+        busy: true,
+        error: null,
+      });
+      try {
+        const renamed = await ui.renameAgent(
+          agentRenaming.source,
+          agentRenaming.name,
+          next,
+        );
+        if (renamed) setAgentRenaming(null);
+      } catch (error) {
+        agentRenameDone.current = false;
+        setAgentRenaming({
+          ...agentRenaming,
+          value: next,
+          busy: false,
+          error: errorMessage(error),
+        });
+      }
+    };
+    const commitAgentLifecycle = async () => {
+      if (
+        !agentLifecycle ||
+        agentLifecycle.busy ||
+        agentLifecycleBusy.current
+      ) {
+        return;
+      }
+      agentLifecycleBusy.current = true;
+      const pending = { ...agentLifecycle, busy: true, error: null };
+      setAgentLifecycle(pending);
+      try {
+        if (pending.action === "kill") {
+          await ui.killAgent(pending.source);
+        } else {
+          await ui.deleteAgent(pending.source, pending.name);
+        }
+        setAgentLifecycle(null);
+      } catch (error) {
+        agentLifecycleBusy.current = false;
+        setAgentLifecycle({
+          ...pending,
           busy: false,
           error: errorMessage(error),
         });
@@ -286,35 +375,58 @@ export function makeRailSection(ui: NexusUi) {
         <div className="nx-rail-section-body">
           <div className="nx-rail-scroll">
             {filteredMembers.map((member) => (
-              <div
-                className="nx-sess-row"
+              <AgentRow
                 key={member.agentId ?? member.sessionId}
-              >
-                <button
-                  type="button"
-                  className="nx-sess-open nx-agent-card-row"
-                  title={`${member.name} · ${member.agent} · ${member.sessionId}`}
-                  onClick={() => ui.openAgentSession(member.name)}
-                >
-                  <span className="nx-agent-ident">
-                    <Identicon name={member.name} />
-                  </span>
-                  <span className="nx-sess-stack">
-                    <span className="nx-sess-title">
-                      {member.name}{" "}
-                      <Presence on={isLivePresence(member.presence)} />
-                    </span>
-                    <span className="nx-sess-sub">
-                      {member.agent} / {shortSession(member.sessionId)}
-                    </span>
-                    {member.currentWork?.trim() ? (
-                      <span className="nx-sess-activity">
-                        {agentActivityLine(member)}
-                      </span>
-                    ) : null}
-                  </span>
-                </button>
-              </div>
+                member={member}
+                renaming={agentRenaming}
+                onOpen={() => ui.openAgentSession(member.name)}
+                onRename={() => {
+                  agentRenameDone.current = false;
+                  setAgentRenaming({
+                    source: member.agentId ?? member.sessionId,
+                    name: member.name,
+                    value: member.name,
+                    busy: false,
+                    error: null,
+                  });
+                }}
+                onKill={() => {
+                  agentLifecycleBusy.current = false;
+                  setAgentLifecycle({
+                    action: "kill",
+                    source: member.agentId ?? member.name,
+                    name: member.name,
+                    busy: false,
+                    error: null,
+                  });
+                }}
+                onDelete={() => {
+                  agentLifecycleBusy.current = false;
+                  setAgentLifecycle({
+                    action: "delete",
+                    source: member.agentId ?? member.name,
+                    name: member.name,
+                    busy: false,
+                    error: null,
+                  });
+                }}
+                onRenameValue={(value) => {
+                  if (agentRenaming?.name === member.name) {
+                    setAgentRenaming({ ...agentRenaming, value });
+                  }
+                }}
+                onRenameKeyDown={(event) => {
+                  if (event.key === "Enter") {
+                    event.preventDefault();
+                    void commitAgentRename();
+                  } else if (event.key === "Escape") {
+                    event.preventDefault();
+                    agentRenameDone.current = true;
+                    setAgentRenaming(null);
+                  }
+                }}
+                onRenameBlur={() => void commitAgentRename()}
+              />
             ))}
             {filteredMembers.length === 0 ? (
               <div className="nx-rail-empty">No agents match this filter.</div>
@@ -371,6 +483,16 @@ export function makeRailSection(ui: NexusUi) {
             onClose={() => setDeleting(null)}
           />
         ) : null}
+        <AgentLifecycleDialog
+          state={agentLifecycle}
+          onCancel={() => {
+            if (!agentLifecycle?.busy) {
+              agentLifecycleBusy.current = false;
+              setAgentLifecycle(null);
+            }
+          }}
+          onConfirm={() => void commitAgentLifecycle()}
+        />
         {editingChannel ? (
           <EditChannelModal
             ui={ui}
@@ -580,6 +702,132 @@ function EditChannelModal({
         </div>
       </div>
     </div>
+  );
+}
+
+function AgentRow({
+  member,
+  renaming,
+  onOpen,
+  onRename,
+  onKill,
+  onDelete,
+  onRenameValue,
+  onRenameKeyDown,
+  onRenameBlur,
+}: {
+  member: NexusMember;
+  renaming: AgentRenameState;
+  onOpen: () => void;
+  onRename: () => void;
+  onKill: () => void;
+  onDelete: () => void;
+  onRenameValue: (value: string) => void;
+  onRenameKeyDown: KeyboardEventHandler<HTMLInputElement>;
+  onRenameBlur: () => void;
+}) {
+  if (renaming?.name === member.name) {
+    return (
+      <div className="nx-sess-row">
+        <div className="nx-sess-open nx-agent-card-row nx-agent-rename-row">
+          <span className="nx-agent-ident" aria-hidden="true">
+            <Identicon name={member.name} />
+          </span>
+          <span className="nx-agent-rename-stack">
+            <input
+              autoFocus
+              className="nx-rename-input"
+              aria-label={`Rename ${member.name}`}
+              value={renaming.value}
+              disabled={renaming.busy}
+              onChange={(event) => onRenameValue(event.target.value)}
+              onKeyDown={onRenameKeyDown}
+              onBlur={onRenameBlur}
+            />
+            {renaming.error ? (
+              <span className="nx-rename-error" role="alert">
+                {renaming.error}
+              </span>
+            ) : null}
+          </span>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="nx-sess-row">
+      <ContextMenu>
+        <ContextMenuTrigger asChild>
+          <button
+            type="button"
+            className="nx-sess-open nx-agent-card-row"
+            title={`${member.name} · ${member.agent} · ${member.sessionId}`}
+            onClick={onOpen}
+          >
+            <span className="nx-agent-ident">
+              <Identicon name={member.name} />
+            </span>
+            <span className="nx-sess-stack">
+              <span className="nx-sess-title">
+                {member.name} <Presence on={isLivePresence(member.presence)} />
+              </span>
+              <span className="nx-sess-sub">
+                {member.agent} / {shortSession(member.sessionId)}
+              </span>
+              {member.currentWork?.trim() ? (
+                <span className="nx-sess-activity">
+                  {agentActivityLine(member)}
+                </span>
+              ) : null}
+            </span>
+          </button>
+        </ContextMenuTrigger>
+        <ContextMenuContent>
+          <ContextMenuItem onSelect={onRename}>Rename agent</ContextMenuItem>
+          <ContextMenuItem onSelect={onKill}>Kill runtime</ContextMenuItem>
+          <ContextMenuSeparator />
+          <ContextMenuItem variant="destructive" onSelect={onDelete}>
+            Delete agent…
+          </ContextMenuItem>
+        </ContextMenuContent>
+      </ContextMenu>
+    </div>
+  );
+}
+
+function AgentLifecycleDialog({
+  state,
+  onCancel,
+  onConfirm,
+}: {
+  state: AgentLifecycleState;
+  onCancel: () => void;
+  onConfirm: () => void;
+}) {
+  if (!state) return null;
+  const deleting = state.action === "delete";
+  const description = deleting
+    ? `This permanently removes ${state.name}'s daemon-owned identity. Durable PACT history is preserved.`
+    : `This stops ${state.name}'s live process. Its durable identity and history stay available to resume.`;
+  return createPortal(
+    <ConfirmDialog
+      open
+      title={
+        deleting ? `Delete ${state.name}?` : `Kill ${state.name}'s runtime?`
+      }
+      description={description}
+      error={state.error ? `Nexus rejected the action: ${state.error}` : null}
+      confirmLabel={deleting ? "Delete agent" : "Kill runtime"}
+      confirmContent={
+        state.busy ? (deleting ? "Deleting…" : "Killing…") : undefined
+      }
+      destructive
+      busy={state.busy}
+      onConfirm={onConfirm}
+      onCancel={onCancel}
+    />,
+    document.body,
   );
 }
 

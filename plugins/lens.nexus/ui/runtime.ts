@@ -20,6 +20,10 @@ import {
   type NexusStreamRow,
   type NexusTranscriptPageMeta,
 } from "./sessionStreamStore";
+import { isLivePresence, type NexusMember } from "./model";
+
+const LIFECYCLE_REFRESH_ATTEMPTS = 5;
+const LIFECYCLE_REFRESH_DELAY_MS = 200;
 
 /** "dm" is the SYNTHETIC DM THREAD: the full two-way DM lane with one peer,
  * rendered like a channel (Earl, 2026-07-05). */
@@ -947,6 +951,104 @@ export class NexusUi {
     } catch (error) {
       this.ctx.fail(`nexus.rename_thread(${oldName})`, error);
       throw error;
+    }
+  }
+
+  /** Rename a Nexus identity through the daemon's admin command spine.
+   * ``source`` is immutable identity, never the mutable roster label. */
+  async renameAgent(
+    source: string,
+    currentName: string,
+    nextName: string,
+  ): Promise<string | null> {
+    const stableSource = source.trim();
+    const previous = currentName.trim();
+    const clean = nextName.trim();
+    if (!stableSource || !previous || !clean) return null;
+    if (previous === clean) return clean;
+    try {
+      const result = await this.ctx.backend.invoke<{ name: string }>(
+        "rename_agent",
+        { source: stableSource, newName: clean },
+      );
+      await this.store.refresh();
+      if (this.lane?.mode === "session" && this.lane.target === previous) {
+        this.openAgentSession(result.name);
+      }
+      return result.name;
+    } catch (error) {
+      this.ctx.fail(`nexus.rename_agent(${stableSource})`, error);
+      throw error;
+    }
+  }
+
+  /** Stop the live process while preserving the daemon-owned identity. */
+  async killAgent(source: string): Promise<void> {
+    const stableSource = source.trim();
+    if (!stableSource) return;
+    try {
+      await this.ctx.backend.invoke("kill_agent", { name: stableSource });
+      await this.refreshAgentUntil(
+        stableSource,
+        (member) => member == null || !isLivePresence(member.presence),
+      );
+    } catch (error) {
+      this.ctx.fail(`nexus.kill_agent(${stableSource})`, error);
+      throw error;
+    }
+  }
+
+  /** Delete the daemon-owned identity; durable PACT history is not touched. */
+  async deleteAgent(source: string, currentName: string): Promise<void> {
+    const stableSource = source.trim();
+    const name = currentName.trim();
+    if (!stableSource || !name) return;
+    try {
+      await this.ctx.backend.invoke("delete_agent", { name: stableSource });
+      try {
+        await this.ctx.backend.invoke("observe_stop", { name });
+      } catch (error) {
+        this.ctx.fail(`nexus.observe_stop(${name})`, error);
+      }
+      this.pendingSessionMutations = this.pendingSessionMutations.filter(
+        (mutation) => mutation.session !== name,
+      );
+      this.sessionBootstraps.delete(name);
+      this.sessionPactGenerations.delete(name);
+      this.sessionPageLoads.delete(name);
+      this.sessionStream.discard(name);
+      await this.refreshAgentUntil(stableSource, (member) => member == null);
+      if (this.lane?.mode === "session" && this.lane.target === name) {
+        this.lane = null;
+        for (const listener of this.laneListeners) listener();
+        this.ctx.nav.openSurface("nexus", {}, { title: "Nexus" });
+      }
+    } catch (error) {
+      this.ctx.fail(`nexus.delete_agent(${stableSource})`, error);
+      throw error;
+    }
+  }
+
+  private async refreshAgentUntil(
+    source: string,
+    settled: (member: NexusMember | null) => boolean,
+  ): Promise<void> {
+    for (let attempt = 0; attempt < LIFECYCLE_REFRESH_ATTEMPTS; attempt += 1) {
+      await this.store.refresh();
+      const member =
+        this.store
+          .getSnapshot()
+          .members.find(
+            (candidate) =>
+              candidate.agentId === source ||
+              (candidate.agentId == null && candidate.name === source),
+          ) ?? null;
+      if (settled(member)) return;
+      if (attempt < LIFECYCLE_REFRESH_ATTEMPTS - 1) {
+        await new Promise((resolve) =>
+          globalThis.setTimeout(resolve, LIFECYCLE_REFRESH_DELAY_MS),
+        );
+      }
     }
   }
 

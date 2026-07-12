@@ -773,6 +773,7 @@
 
   .lens-projects-nerve {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: var(--lens-space-3);
     margin-top: var(--lens-space-4);
@@ -784,6 +785,9 @@
   }
 
   .lens-projects-nerve-path {
+    min-width: 0;
+    flex: 1 1 16rem;
+    overflow-wrap: anywhere;
     font-family: var(--lens-font-code, monospace);
     color: var(--lens-text-muted);
   }

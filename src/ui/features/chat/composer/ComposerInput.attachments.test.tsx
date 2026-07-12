@@ -2,6 +2,7 @@
 import type React from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -1223,7 +1224,9 @@ describe("ComposerInput steer fork (core generic, Earl 2026-07-11)", () => {
     fireEvent.click(
       screen.getByRole("button", { name: "Interrupt & send message" }),
     );
-    expect(steer).toHaveBeenCalledWith({ text: "send this after interruption" });
+    expect(steer).toHaveBeenCalledWith({
+      text: "send this after interruption",
+    });
     expect(mockSendMessage).not.toHaveBeenCalled();
   });
 
@@ -1369,6 +1372,84 @@ describe("ComposerInput steer fork (core generic, Earl 2026-07-11)", () => {
       screen.getAllByRole("button", { name: "Cancel queued message" })[0]!,
     );
     expect(cancelQueuedMessage).toHaveBeenCalledWith("cmd-1", 7);
+  });
+
+  it("dismisses read-only queue rows locally instead of sending an invalid cancel", () => {
+    const removeQueuedMessage = vi.fn();
+    const cancelQueuedMessage = vi.fn();
+    const base = contractWithSteer(vi.fn(), { auxiliaryBar: true });
+    const contract = buildChatContract({
+      ...base,
+      addOns: {
+        ...base.addOns,
+        queue: {
+          available: true,
+          authority: "runtime",
+          pendingMessages: [
+            {
+              id: "cmd-claimed",
+              commandId: "cmd-claimed",
+              content: "already claimed",
+              timestamp: 1,
+              state: "claimed",
+              revision: 2,
+            },
+          ],
+          removeQueuedMessage,
+          cancelQueuedMessage,
+        },
+      },
+    });
+    renderComposerWithAuxiliaryBar(contract);
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Dismiss queue message" }),
+    );
+
+    expect(removeQueuedMessage).toHaveBeenCalledWith("cmd-claimed");
+    expect(cancelQueuedMessage).not.toHaveBeenCalled();
+  });
+
+  it("fades a failed queue row and dismisses its local projection", async () => {
+    vi.useFakeTimers();
+    try {
+      const removeQueuedMessage = vi.fn();
+      const base = contractWithSteer(vi.fn(), { auxiliaryBar: true });
+      const contract = buildChatContract({
+        ...base,
+        addOns: {
+          ...base.addOns,
+          queue: {
+            available: true,
+            authority: "runtime",
+            pendingMessages: [
+              {
+                id: "cmd-failed",
+                commandId: "cmd-failed",
+                content: "failed command",
+                timestamp: 1,
+                state: "failed",
+                error: "delivery failed",
+              },
+            ],
+            removeQueuedMessage,
+          },
+        },
+      });
+      renderComposerWithAuxiliaryBar(contract);
+
+      expect(screen.getByLabelText("Queue state: Failed")).toBeTruthy();
+      await act(async () => {
+        vi.advanceTimersByTime(5_000);
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(180);
+      });
+
+      expect(removeQueuedMessage).toHaveBeenCalledWith("cmd-failed");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("submits one redirect per row and makes an accepted redirect read-only", async () => {

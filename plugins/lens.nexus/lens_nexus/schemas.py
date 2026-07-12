@@ -148,6 +148,7 @@ class NexusPostArgs(_Camel):
 class NexusPromptArgs(_Camel):
     name: str
     agent_id: str | None = Field(default=None, alias="agentId")
+    session_id: str | None = Field(default=None, alias="sessionId")
     message: str
     client_message_id: str | None = Field(default=None, alias="clientMessageId")
 
@@ -160,6 +161,7 @@ class NexusSteerArgs(_Camel):
     """
 
     name: str
+    session_id: str | None = Field(default=None, alias="sessionId")
     message: str
     client_message_id: str | None = Field(default=None, alias="clientMessageId")
 
@@ -171,6 +173,33 @@ class NexusQueueReceipt(_Camel):
     state: Literal["queued", "claimed", "started", "completed", "failed", "cancelled"]
     revision: int
     seq: int
+
+
+class NexusQueueCommand(_Camel):
+    command_id: str = Field(alias="commandId")
+    client_message_id: str | None = Field(default=None, alias="clientMessageId")
+    session_id: str | None = Field(default=None, alias="sessionId")
+    text: str = ""
+    state: Literal[
+        "queued", "claimed", "started", "completed", "failed", "cancelled"
+    ]
+    mode: Literal["queue", "redirect"] | None = None
+    revision: int = 0
+    seq: int = 0
+    created_at: int = Field(default=0, alias="createdAt")
+    error: str | None = None
+
+
+class NexusQueueSnapshotResult(_Camel):
+    target: str
+    session_id: str | None = Field(default=None, alias="sessionId")
+    turn_active: bool = Field(default=False, alias="turnActive")
+    steer_capability: Literal[
+        "native_steer", "interrupt_and_send", "none"
+    ] = Field(default="none", alias="steerCapability")
+    seq: int = 0
+    revision: int = 0
+    commands: list[NexusQueueCommand] = Field(default_factory=list)
 
 
 class NexusSteerResult(_Camel):
@@ -187,6 +216,7 @@ class NexusQueueExpectedRevision(_Camel):
 class NexusQueueMutationArgs(_Camel):
     name: str
     agent_id: str | None = Field(default=None, alias="agentId")
+    session_id: str | None = Field(default=None, alias="sessionId")
     action: Literal["cancel", "edit", "reorder", "redirect_now"]
     client_mutation_id: str = Field(alias="clientMutationId")
     command_id: str | None = Field(default=None, alias="commandId")
@@ -314,6 +344,8 @@ class NexusOkResult(_Camel):
 
 class NexusObserveArgs(_Camel):
     name: str
+    agent_id: str | None = Field(default=None, alias="agentId")
+    session_id: str | None = Field(default=None, alias="sessionId")
 
 
 class NexusReadMessageArgs(_Camel):

@@ -641,6 +641,15 @@
     gap: calc(var(--lens-space-1) * 1.5);
     border-radius: calc(var(--lens-radius-md) - 2px);
     padding: var(--lens-space-1) calc(var(--lens-space-1) * 1.5);
+    transition:
+      opacity 180ms var(--lens-easing-standard),
+      transform 180ms var(--lens-easing-standard);
+  }
+
+  .lens-composer-queue-row[data-dismissing="true"] {
+    opacity: 0;
+    transform: translateY(calc(var(--lens-space-1) * -1));
+    pointer-events: none;
   }
 
   .lens-composer-queue-row:hover {
@@ -661,9 +670,9 @@
     font-size: var(--lens-text-tiny);
   }
 
-.lens-composer-queue-row[data-state="claimed"] .lens-composer-queue-state,
-.lens-composer-queue-row[data-state="started"] .lens-composer-queue-state,
-.lens-composer-queue-row[data-state="steering"] .lens-composer-queue-state {
+  .lens-composer-queue-row[data-state="claimed"] .lens-composer-queue-state,
+  .lens-composer-queue-row[data-state="started"] .lens-composer-queue-state,
+  .lens-composer-queue-row[data-state="steering"] .lens-composer-queue-state {
     color: var(--lens-text-primary);
   }
 
@@ -703,6 +712,16 @@
 
   .lens-composer-queue-row:hover .lens-composer-queue-remove {
     opacity: 1;
+  }
+
+  .lens-composer-queue-row:focus-within .lens-composer-queue-remove {
+    opacity: 1;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .lens-composer-queue-row {
+      transition: none;
+    }
   }
 
   /* ── AuxiliaryChatBar control request row ─────────────────────────── */

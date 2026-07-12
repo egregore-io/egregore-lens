@@ -16,6 +16,7 @@ from lens_nexus.observe import ObserveReader, ObserveRegistry
 def _reader(mutations: list[dict]) -> ObserveReader:
     reader = object.__new__(ObserveReader)
     reader.name = "otto"
+    reader.expected_session_id = None
     reader._events = deque(maxlen=500)
     reader._open_tools = {}
     reader._settled_tools = set()
@@ -279,6 +280,28 @@ def test_queue_snapshot_and_transition_project_daemon_truth_without_losing_text(
     assert [
         command["commandId"] for command in reader.queue_snapshot()["commands"]
     ] == ["cmd-1", "cmd-2"]
+
+
+def test_queue_snapshot_rejects_a_different_runtime_session() -> None:
+    reader = _reader([])
+    reader.expected_session_id = "s_current"
+
+    with pytest.raises(RuntimeError, match="runtime session changed"):
+        _feed(
+            reader,
+            {
+                "t": "queue.snapshot",
+                "target": "otto",
+                "sessionId": "s_previous",
+                "turnActive": False,
+                "steerCapability": "native_steer",
+                "seq": 9,
+                "revision": 9,
+                "commands": [],
+            },
+        )
+
+    assert reader.queue_snapshot()["sessionId"] is None
 
 
 def test_long_lived_reader_dedupe_sets_stay_bounded(monkeypatch) -> None:
@@ -632,3 +655,77 @@ def test_registry_rekeys_existing_reader_after_identity_rename() -> None:
         "name": "apollo",
         "agentId": "a_dexter",
     }
+
+
+def test_registry_replaces_reader_when_runtime_session_or_gateway_changes(
+    monkeypatch,
+) -> None:
+    created = []
+
+    class FakeReader:
+        def __init__(
+            self,
+            base_url,
+            headers,
+            name,
+            recorder=None,
+            on_mutation=None,
+            expected_session_id=None,
+        ):
+            self._base_url = base_url
+            self._headers = headers
+            self.name = name
+            self.expected_session_id = expected_session_id
+            self.stopped = False
+            created.append(self)
+
+        def stop(self):
+            self.stopped = True
+
+        def set_on_mutation(self, _callback):
+            return None
+
+    monkeypatch.setattr(observe, "ObserveReader", FakeReader)
+    registry = ObserveRegistry()
+
+    first = registry.ensure(
+        "http://gateway-one", {"Cookie": "one"}, "otto", "s_first"
+    )
+    same = registry.ensure(
+        "http://gateway-one", {"Cookie": "one"}, "otto", "s_first"
+    )
+    second = registry.ensure(
+        "http://gateway-one", {"Cookie": "one"}, "otto", "s_second"
+    )
+    recorder_attach = registry.ensure(
+        "http://gateway-one", {"Cookie": "one"}, "otto"
+    )
+    third = registry.ensure(
+        "http://gateway-two", {"Cookie": "two"}, "otto", "s_second"
+    )
+
+    assert same is first
+    assert second is not first
+    assert recorder_attach is second
+    assert third is not second
+    assert first.stopped is True
+    assert second.stopped is True
+    assert third.stopped is False
+    assert len(created) == 3
+
+
+def test_registry_session_scoped_stop_cannot_kill_replacement_reader() -> None:
+    registry = ObserveRegistry()
+    current = _reader([])
+    current.expected_session_id = "s_current"
+    stopped = []
+    current.stop = lambda: stopped.append("current")
+    registry._readers = {"otto": current}
+
+    registry.stop("otto", "s_previous")
+    assert registry._readers == {"otto": current}
+    assert stopped == []
+
+    registry.stop("otto", "s_current")
+    assert registry._readers == {}
+    assert stopped == ["current"]

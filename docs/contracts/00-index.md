@@ -131,6 +131,12 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 ## Update log
 
+- 2026-07-13 — C26 session-bound queue projection is enforced: observers bind
+  to stable agent/runtime-session/gateway identity, mount-time daemon snapshots
+  replace stale queue rows, old-session cleanup cannot stop a replacement
+  socket, settled Cancel races reconcile without false toasts, and failed or
+  read-only rows dismiss locally. Plugin/UI/build gates and a controlled real
+  Electron race ocular passed with zero visible Cancel errors.
 - 2026-07-12 — C26 delivery is selected in Lens from the mounted lane WebSocket: idle submits one prompt, active (including tool-loop) submits one capability-honest steer, and unsupported active lanes use the daemon queue. Typing remains local; there is no submit-time poll or pre-send chooser. Busy hydration remains true when either live harness or queue projection reports an active turn.
 - 2026-07-12 — C28 PACT viewport stream is enforced: PACTBIN2 serves strict indexed message windows; Lens retains only bounded per-session/agent/mode projections, paints warm lanes without a blank frame, refreshes after the settled tail, and paginates before the settled head. Engine, Python, Lens, Nexus, layout, build, and real-Electron gates passed; the ocular proved two disjoint 80-row pages, anchor-preserving prepend, zero visual overlap, and a 107.2 ms Sig→lenskeeper cached repaint.
 - 2026-07-12 — C27 Nexus agent context actions is enforced: right-click exposes stable-id Rename, Kill runtime, and confirmed Delete agent through shared menu/dialog primitives. Kill/Delete reconcile daemon roster truth; Delete also stops the observer and discards only rebuildable live projection state. Full gates plus authenticated real-Electron safe-confirmation and disposable-agent Rename→Kill→resume→Delete oculars passed; lenskeeper remained online and the disposable identity was absent afterward.

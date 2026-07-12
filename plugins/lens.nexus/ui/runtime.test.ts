@@ -638,12 +638,12 @@ describe("NexusUi session runtime contract", () => {
 
     expect(
       invoke.mock.calls.filter(([verb]) => verb === "session_transcript"),
-    ).toHaveLength(3);
+    ).toHaveLength(4);
     expect(
       invoke.mock.calls
         .filter(([verb]) => verb === "session_transcript")
         .map(([, args]) => (args as { direction?: string }).direction),
-    ).toEqual(["before", "after", "after"]);
+    ).toEqual(["before", "after", "after", "after"]);
     expect(ui.sessionConversationRows("hugo").map((row) => row.body)).toEqual([
       "one",
       "two",
@@ -1041,6 +1041,7 @@ describe("NexusUi session runtime contract", () => {
     expect(invoke).toHaveBeenCalledWith("prompt", {
       name: "hugo",
       agentId: "a_hugo",
+      sessionId: "s_hugo",
       message: "carry on",
       clientMessageId: expect.stringMatching(/^lens:nexus:hugo:/),
     });
@@ -1068,6 +1069,7 @@ describe("NexusUi session runtime contract", () => {
     expect(invoke).toHaveBeenCalledWith("prompt", {
       name: "hugo",
       agentId: "a_hugo",
+      sessionId: "s_hugo",
       message: "carry on",
       clientMessageId: "lens:nexus:hugo:pending-1",
     });
@@ -1079,6 +1081,239 @@ describe("NexusUi session runtime contract", () => {
         content: "carry on",
       }),
     ]);
+  });
+
+  it("rebinds observation by runtime session and clears the previous queue projection", async () => {
+    const { ctx, invoke } = fakeCtx({
+      ...CONNECTED,
+      session_transcript: {
+        events: [],
+        total: 0,
+        has_before: false,
+        has_after: false,
+        head: { root_id: "root-current", revision: 1 },
+      },
+      observe_tail: (args: unknown) => ({
+        events: [],
+        live: true,
+        queue: {
+          target: "hugo",
+          sessionId: (args as { sessionId?: string }).sessionId,
+          turnActive: false,
+          steerCapability: "native_steer",
+          seq: 0,
+          revision: 0,
+          commands: [],
+        },
+      }),
+    });
+    const ui = new NexusUi(ctx);
+    await ui.store.refresh();
+    ui.sessionStream.bindRuntimeSession("hugo", "s_previous");
+    ui.sessionStream.apply({
+      session: "hugo",
+      runtimeSessionId: "s_previous",
+      op: "queue_snapshot",
+      commands: [
+        {
+          commandId: "stale-command",
+          sessionId: "s_previous",
+          text: "stale",
+          state: "queued",
+          createdAt: 1,
+          revision: 8,
+          sequence: 8,
+        },
+      ],
+      queueRevision: 8,
+      queueSequence: 8,
+    });
+
+    await ui.bootstrapSession("hugo", "s_current");
+
+    expect(invoke).toHaveBeenCalledWith("observe_tail", {
+      name: "hugo",
+      agentId: "a_hugo",
+      sessionId: "s_current",
+    });
+    expect(ui.sessionStream.getSnapshot("hugo").runtimeSessionId).toBe(
+      "s_current",
+    );
+    expect(ui.queueProjection("hugo").messages).toEqual([]);
+  });
+
+  it("uses the daemon queue snapshot to correct a stale roster session on mount", async () => {
+    const { ctx, invoke } = fakeCtx({
+      ...CONNECTED,
+      session_transcript: { events: [], total: 0 },
+      observe_tail: { events: [], live: true },
+      queue_snapshot: {
+        target: "hugo",
+        sessionId: "s_current",
+        turnActive: false,
+        steerCapability: "native_steer",
+        seq: 4,
+        revision: 4,
+        commands: [],
+      },
+    });
+    const ui = new NexusUi(ctx);
+    await ui.store.refresh();
+
+    await ui.bootstrapSession("hugo", "s_stale_roster");
+
+    expect(ui.sessionStream.getSnapshot("hugo").runtimeSessionId).toBe(
+      "s_current",
+    );
+    expect(invoke).toHaveBeenCalledWith("observe_tail", {
+      name: "hugo",
+      agentId: "a_hugo",
+      sessionId: "s_current",
+    });
+  });
+
+  it("stops a session observer only after its final mounted consumer releases it", async () => {
+    const { ctx, invoke } = fakeCtx({
+      ...CONNECTED,
+      observe_stop: { ok: true },
+    });
+    const ui = new NexusUi(ctx);
+    const releaseMain = ui.retainSessionObserver("hugo", "s_hugo");
+    const releaseSide = ui.retainSessionObserver("hugo", "s_hugo");
+
+    releaseMain();
+    await Promise.resolve();
+    expect(invoke).not.toHaveBeenCalledWith("observe_stop", expect.anything());
+
+    releaseSide();
+    await Promise.resolve();
+    expect(invoke).toHaveBeenCalledWith("observe_stop", {
+      name: "hugo",
+      sessionId: "s_hugo",
+    });
+  });
+
+  it("reconciles an already-settled cancel conflict from the authoritative queue", async () => {
+    const { ctx, invoke } = fakeCtx({
+      ...CONNECTED,
+      queue_mutate: () => {
+        throw new Error("one or more commands are no longer queued");
+      },
+      queue_snapshot: {
+        target: "hugo",
+        sessionId: "s_hugo",
+        turnActive: false,
+        steerCapability: "native_steer",
+        seq: 12,
+        revision: 12,
+        commands: [],
+      },
+    });
+    const ui = new NexusUi(ctx);
+    await ui.store.refresh();
+    ui.sessionStream.bindRuntimeSession("hugo", "s_hugo");
+    ui.sessionStream.apply({
+      session: "hugo",
+      runtimeSessionId: "s_hugo",
+      op: "queue_snapshot",
+      commands: [
+        {
+          commandId: "stale-command",
+          sessionId: "s_hugo",
+          text: "already settled",
+          state: "queued",
+          createdAt: 1,
+          revision: 7,
+          sequence: 7,
+        },
+      ],
+      queueRevision: 7,
+      queueSequence: 7,
+    });
+
+    await expect(
+      ui.mutateQueue("hugo", "cancel", {
+        commandId: "stale-command",
+        expectedRevision: 7,
+      }),
+    ).resolves.toBeUndefined();
+
+    expect(invoke).toHaveBeenCalledWith("queue_snapshot", {
+      name: "hugo",
+      agentId: "a_hugo",
+      sessionId: "s_hugo",
+    });
+    expect(ui.queueProjection("hugo").messages).toEqual([]);
+  });
+
+  it("reconciles a claim that wins the refreshed cancel retry", async () => {
+    let snapshotReads = 0;
+    const { ctx } = fakeCtx({
+      ...CONNECTED,
+      queue_mutate: () => {
+        throw new Error(
+          "command revision changed or command is no longer queued",
+        );
+      },
+      queue_snapshot: () => {
+        snapshotReads += 1;
+        const claimed = snapshotReads > 1;
+        return {
+          target: "hugo",
+          sessionId: "s_hugo",
+          turnActive: claimed,
+          steerCapability: "native_steer",
+          seq: claimed ? 9 : 8,
+          revision: claimed ? 9 : 8,
+          commands: [
+            {
+              commandId: "racing-command",
+              sessionId: "s_hugo",
+              text: "claim wins",
+              state: claimed ? "claimed" : "queued",
+              createdAt: 1,
+              revision: claimed ? 9 : 8,
+              seq: claimed ? 9 : 8,
+            },
+          ],
+        };
+      },
+    });
+    const ui = new NexusUi(ctx);
+    await ui.store.refresh();
+    ui.sessionStream.bindRuntimeSession("hugo", "s_hugo");
+    ui.sessionStream.apply({
+      session: "hugo",
+      runtimeSessionId: "s_hugo",
+      op: "queue_snapshot",
+      commands: [
+        {
+          commandId: "racing-command",
+          sessionId: "s_hugo",
+          text: "claim wins",
+          state: "queued",
+          createdAt: 1,
+          revision: 7,
+          sequence: 7,
+        },
+      ],
+      queueRevision: 7,
+      queueSequence: 7,
+    });
+
+    await expect(
+      ui.mutateQueue("hugo", "cancel", {
+        commandId: "racing-command",
+        expectedRevision: 7,
+      }),
+    ).resolves.toBeUndefined();
+
+    expect(snapshotReads).toBe(2);
+    expect(ui.queueProjection("hugo").messages[0]).toMatchObject({
+      commandId: "racing-command",
+      state: "claimed",
+      revision: 9,
+    });
   });
 
   it("reconciles a successful redirect receipt before another queue action", async () => {
@@ -1270,6 +1505,10 @@ describe("composer command routing (SPEC-ws-full-command-access v1)", () => {
     );
     expect(commandCalls).toHaveLength(0);
     // Discovery WAS fired (fire-and-forget) even though routing stayed input.
-    expect(invoke).toHaveBeenCalledWith("commands", { name: "hugo" });
+    expect(invoke).toHaveBeenCalledWith("commands", {
+      name: "hugo",
+      agentId: "a_hugo",
+      sessionId: "s_hugo",
+    });
   });
 });

@@ -266,11 +266,12 @@ def test_prompt_sends_input_over_active_observe_ws(monkeypatch):
                 "seq": 7,
             }
 
-    def ensure(base_url, headers, name):
+    def ensure(base_url, headers, name, expected_session_id=None):
         sent["ensure"] = {
             "base_url": base_url,
             "headers": headers,
             "name": name,
+            "session_id": expected_session_id,
         }
         return _Reader()
 
@@ -281,6 +282,7 @@ def test_prompt_sends_input_over_active_observe_ws(monkeypatch):
             NexusPromptArgs(
                 name="otto",
                 agentId="a_otto",
+                sessionId="s_otto",
                 message="status?",
                 clientMessageId="lens:otto:m1",
             ),
@@ -301,6 +303,7 @@ def test_prompt_sends_input_over_active_observe_ws(monkeypatch):
             "base_url": "http://localhost:19999",
             "headers": {"Cookie": "nexus_human=h_cookie"},
             "name": "otto",
+            "session_id": "s_otto",
         },
         "payload": {
             "text": "status?",
@@ -331,7 +334,8 @@ def test_steer_uses_daemon_adapter_with_stable_client_message_id(monkeypatch):
                 "turnId": "turn_9",
             }
 
-    async def session_reader(_name):
+    async def session_reader(_name, expected_session_id=None):
+        sent["sessionId"] = expected_session_id
         return _Reader()
 
     async def member_for_agent(_name):
@@ -344,6 +348,7 @@ def test_steer_uses_daemon_adapter_with_stable_client_message_id(monkeypatch):
         backend.steer(
             NexusSteerArgs(
                 name="otto",
+                sessionId="s_otto",
                 message="redirect now",
                 clientMessageId="redirect-stable",
             ),
@@ -360,6 +365,7 @@ def test_steer_uses_daemon_adapter_with_stable_client_message_id(monkeypatch):
         "text": "redirect now",
         "clientMessageId": "redirect-stable",
         "agentId": "a_otto",
+        "sessionId": "s_otto",
     }
 
 
@@ -384,7 +390,8 @@ def test_queue_mutation_waits_for_correlated_durable_ack(monkeypatch):
                 "seq": 11,
             }
 
-    async def session_reader(_name):
+    async def session_reader(_name, expected_session_id=None):
+        sent["sessionId"] = expected_session_id
         return _Reader()
 
     monkeypatch.setattr(backend, "_session_reader", session_reader)
@@ -392,6 +399,7 @@ def test_queue_mutation_waits_for_correlated_durable_ack(monkeypatch):
         backend.queue_mutate(
             NexusQueueMutationArgs(
                 name="otto",
+                sessionId="s_otto",
                 action="edit",
                 clientMutationId="mutation-stable",
                 commandId="cmd_1",
@@ -420,6 +428,53 @@ def test_queue_mutation_waits_for_correlated_durable_ack(monkeypatch):
         "text": "revised",
         "command_ids": [],
         "expected_revisions": [],
+        "sessionId": "s_otto",
+    }
+
+
+def test_queue_snapshot_reads_current_daemon_truth_for_stable_agent(monkeypatch):
+    backend = NexusBackend(_CookieHost())
+
+    async def resolve_gateway():
+        return "http://localhost:19999", "test"
+
+    monkeypatch.setattr(backend, "_resolve_gateway", resolve_gateway)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/api/conversation/prompt"
+        assert request.url.params.get("name") == "otto"
+        assert request.url.params.get("agentId") == "a_otto"
+        return httpx.Response(
+            200,
+            json={
+                "target": "otto",
+                "sessionId": "s_current",
+                "turnActive": False,
+                "steerCapability": "native_steer",
+                "seq": 12,
+                "revision": 12,
+                "commands": [],
+            },
+        )
+
+    _mock_async_client(monkeypatch, handler)
+    result = _run(
+        backend.queue_snapshot(
+            NexusObserveArgs(
+                name="otto", agentId="a_otto", sessionId="s_previous"
+            ),
+            object(),
+        )
+    )
+
+    assert result.model_dump() == {
+        "target": "otto",
+        "sessionId": "s_current",
+        "turnActive": False,
+        "steerCapability": "native_steer",
+        "seq": 12,
+        "revision": 12,
+        "commands": [],
     }
 
 

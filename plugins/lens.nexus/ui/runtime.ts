@@ -184,6 +184,11 @@ export class NexusUi {
     { generation: number; promise: Promise<void> }
   >();
   private sessionPactGenerations = new Map<string, number>();
+  private sessionBindings = new Map<string, string>();
+  private sessionObserverRefs = new Map<
+    string,
+    { target: string; sessionId: string | null; count: number }
+  >();
   private sessionPageLoads = new Map<
     string,
     { generation: number; cursor: string; promise: Promise<void> }
@@ -262,6 +267,8 @@ export class NexusUi {
     for (const unsubscribe of this.eventUnsubscribers.splice(0)) unsubscribe();
     this.sessionBootstraps.clear();
     this.sessionPactGenerations.clear();
+    this.sessionBindings.clear();
+    this.sessionObserverRefs.clear();
     this.sessionPageLoads.clear();
     this.sessionDeltaLoads.clear();
     this.blockedSessionBeforeCursors.clear();
@@ -337,6 +344,35 @@ export class NexusUi {
     if (this.lane?.mode !== mode || this.lane.target !== target) return;
     this.lane = null;
     for (const listener of this.laneListeners) listener();
+  }
+
+  /** Keep one backend observer per mounted runtime lane, including side chat. */
+  retainSessionObserver(target: string, sessionId: string | null): () => void {
+    const key = sessionObserverKey(target, sessionId);
+    const current = this.sessionObserverRefs.get(key);
+    if (current) current.count += 1;
+    else this.sessionObserverRefs.set(key, { target, sessionId, count: 1 });
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      const retained = this.sessionObserverRefs.get(key);
+      if (!retained) return;
+      retained.count = Math.max(0, retained.count - 1);
+      queueMicrotask(() => {
+        const pending = this.sessionObserverRefs.get(key);
+        if (!pending || pending.count > 0) return;
+        this.sessionObserverRefs.delete(key);
+        void this.ctx.backend
+          .invoke("observe_stop", {
+            name: pending.target,
+            ...(pending.sessionId ? { sessionId: pending.sessionId } : {}),
+          })
+          .catch((error) =>
+            this.ctx.fail(`nexus.observe_stop(${pending.target})`, error),
+          );
+      });
+    };
   }
 
   openConversation(mode: ConversationMode, target: string | undefined): void {
@@ -520,7 +556,32 @@ export class NexusUi {
   /** Paint the retained per-lane viewport immediately, then reconcile only
    * rows after its settled PACT cursor. A cold/root-replaced lane performs one
    * bounded latest-page read. */
-  bootstrapSession(target: string): Promise<void> {
+  bootstrapSession(
+    target: string,
+    runtimeSessionId: string | null = this.sessionForAgent(target),
+    verifyRuntime = true,
+  ): Promise<void> {
+    if (runtimeSessionId) this.bindRuntimeSession(target, runtimeSessionId);
+    if (verifyRuntime) {
+      return this.ctx.backend
+        .invoke<unknown>("queue_snapshot", this.sessionBackendArgs(target))
+        .then(
+          (snapshot) => {
+            const authoritativeSessionId = queueSnapshotSessionId(snapshot);
+            if (authoritativeSessionId) {
+              this.bindRuntimeSession(target, authoritativeSessionId);
+            }
+            const queue = normalizeQueueSnapshot(target, snapshot, false);
+            if (queue) this.sessionStream.apply(queue);
+            return this.bootstrapSession(
+              target,
+              authoritativeSessionId ?? runtimeSessionId,
+              false,
+            );
+          },
+          () => this.bootstrapSession(target, runtimeSessionId, false),
+        );
+    }
     const state = this.sessionStream.getSnapshot(target);
     if (state.pactRootId && state.afterCursor) {
       return this.refreshSessionDelta(target);
@@ -542,7 +603,7 @@ export class NexusUi {
       events: NexusStreamRow[];
       turnActive?: boolean;
       queue?: unknown;
-    }>("observe_tail", { name: target });
+    }>("observe_tail", this.sessionBackendArgs(target));
     const pact = this.ctx.backend.invoke<NexusTranscriptPageWire>(
       "session_transcript",
       { name: target, direction: "before", limit: 80 },
@@ -638,7 +699,7 @@ export class NexusUi {
       events: NexusStreamRow[];
       turnActive?: boolean;
       queue?: unknown;
-    }>("observe_tail", { name: target });
+    }>("observe_tail", this.sessionBackendArgs(target));
     const pending = Promise.allSettled([pact, observe])
       .then(async ([pactResult, observeResult]) => {
         if ((this.sessionPactGenerations.get(target) ?? 0) !== generation) {
@@ -899,6 +960,7 @@ export class NexusUi {
   markQueueSaving(target: string, text: string, clientMessageId: string): void {
     this.sessionStream.apply({
       session: target,
+      runtimeSessionId: this.sessionForAgent(target),
       op: "queue_transition",
       command: {
         commandId: clientMessageId,
@@ -919,6 +981,7 @@ export class NexusUi {
   ): void {
     this.sessionStream.apply({
       session: target,
+      runtimeSessionId: this.sessionForAgent(target),
       op: "queue_transition",
       command: {
         commandId: clientMessageId,
@@ -943,21 +1006,58 @@ export class NexusUi {
       expectedRevisions?: { commandId: string; revision: number }[];
     },
   ): Promise<void> {
-    const member = this.memberForAgent(target);
-    const receipt = await this.ctx.backend.invoke<{
+    type MutationReceipt = {
       commandId?: string | null;
       sessionId?: string | null;
       state: NexusQueueState;
       steerCapability: NexusRedirectMode;
       revision?: number | null;
       seq: number;
-    }>("queue_mutate", {
-      name: target,
-      ...(member?.agentId ? { agentId: member.agentId } : {}),
-      action,
-      ...options,
-      clientMutationId: makeClientCommandId(target),
-    });
+    };
+    const invokeMutation = (
+      mutationOptions: typeof options,
+    ): Promise<MutationReceipt> =>
+      this.ctx.backend.invoke<MutationReceipt>("queue_mutate", {
+        ...this.sessionBackendArgs(target),
+        action,
+        ...mutationOptions,
+        clientMutationId: makeClientCommandId(target),
+      });
+    let receipt: MutationReceipt | null = null;
+    let mutationOptions = options;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        receipt = await invokeMutation(mutationOptions);
+        break;
+      } catch (error) {
+        if (!isSettledQueueMutationConflict(error)) throw error;
+        await this.refreshQueueProjection(target);
+        const current = options.commandId
+          ? this.sessionStream
+              .getSnapshot(target)
+              .queueCommands.get(options.commandId)
+          : null;
+        // A stale Cancel is already satisfied when daemon truth no longer has
+        // a pending command. Reconcile silently instead of stacking toasts.
+        if (action === "cancel" && (!current || current.state !== "queued")) {
+          return;
+        }
+        if (
+          action === "cancel" &&
+          attempt === 0 &&
+          current?.revision !== undefined &&
+          current.revision !== mutationOptions.expectedRevision
+        ) {
+          mutationOptions = {
+            ...mutationOptions,
+            expectedRevision: current.revision,
+          };
+          continue;
+        }
+        throw error;
+      }
+    }
+    if (!receipt) return;
     const commandId = receipt.commandId ?? options.commandId;
     const current = commandId
       ? this.sessionStream.getSnapshot(target).queueCommands.get(commandId)
@@ -965,6 +1065,7 @@ export class NexusUi {
     if (current && commandId) {
       this.sessionStream.apply({
         session: target,
+        runtimeSessionId: receipt.sessionId ?? this.sessionForAgent(target),
         op: "queue_transition",
         command: {
           ...current,
@@ -984,6 +1085,28 @@ export class NexusUi {
     }
   }
 
+  async refreshQueueProjection(target: string): Promise<void> {
+    const snapshot = await this.ctx.backend.invoke<unknown>(
+      "queue_snapshot",
+      this.sessionBackendArgs(target),
+    );
+    const runtimeSessionId = queueSnapshotSessionId(snapshot);
+    if (runtimeSessionId) {
+      const changed = this.bindRuntimeSession(target, runtimeSessionId);
+      if (changed) {
+        void this.bootstrapSession(target, runtimeSessionId, false).catch(
+          (error) => this.ctx.fail(`nexus.observe_tail(${target})`, error),
+        );
+      }
+    }
+    const mutation = normalizeQueueSnapshot(target, snapshot, false);
+    if (mutation) this.sessionStream.apply(mutation);
+  }
+
+  dismissQueueMessage(target: string, commandId: string): void {
+    this.sessionStream.dismissQueueCommand(target, commandId);
+  }
+
   /** Immediate redirect through the daemon-advertised adapter. */
   async steerSession(
     target: string,
@@ -991,7 +1114,7 @@ export class NexusUi {
     clientMessageId = this.createSessionMessageId(target),
   ): Promise<void> {
     await this.ctx.backend.invoke("steer", {
-      name: target,
+      ...this.sessionBackendArgs(target),
       message: text,
       clientMessageId,
     });
@@ -1336,7 +1459,7 @@ export class NexusUi {
     if (this.commandCatalogFetches.has(target)) return;
     this.commandCatalogFetches.add(target);
     void this.ctx.backend
-      .invoke<NexusCommandCatalog>("commands", { name: target })
+      .invoke<NexusCommandCatalog>("commands", this.sessionBackendArgs(target))
       .then((catalog) => {
         this.commandCatalogs.set(target, catalog);
       })
@@ -1374,14 +1497,12 @@ export class NexusUi {
         });
         return;
       }
-      const member = this.memberForAgent(target);
       const clientMessageId =
         options.clientMessageId ?? this.createSessionMessageId(target);
       const receipt = await this.ctx.backend.invoke<NexusQueueReceipt>(
         "prompt",
         {
-          name: target,
-          ...(member?.agentId ? { agentId: member.agentId } : {}),
+          ...this.sessionBackendArgs(target),
           message: body,
           clientMessageId,
         },
@@ -1392,6 +1513,7 @@ export class NexusUi {
           .queueCommands.get(clientMessageId);
         this.sessionStream.apply({
           session: target,
+          runtimeSessionId: receipt.sessionId ?? this.sessionForAgent(target),
           op: "queue_transition",
           command: {
             commandId: receipt.commandId,
@@ -1464,6 +1586,40 @@ export class NexusUi {
 
   sessionForAgent(name: string): string | null {
     return this.memberForAgent(name)?.sessionId ?? null;
+  }
+
+  private sessionBackendArgs(target: string): {
+    name: string;
+    agentId?: string;
+    sessionId?: string;
+  } {
+    const member = this.memberForAgent(target);
+    const sessionId =
+      this.sessionBindings.get(target) ?? member?.sessionId ?? null;
+    return {
+      name: target,
+      ...(member?.agentId ? { agentId: member.agentId } : {}),
+      ...(sessionId ? { sessionId } : {}),
+    };
+  }
+
+  private bindRuntimeSession(
+    target: string,
+    runtimeSessionId: string,
+  ): boolean {
+    const previous = this.sessionBindings.get(target);
+    if (previous === runtimeSessionId) return false;
+    this.sessionBindings.set(target, runtimeSessionId);
+    this.sessionPactGenerations.set(
+      target,
+      (this.sessionPactGenerations.get(target) ?? 0) + 1,
+    );
+    this.sessionBootstraps.delete(target);
+    this.sessionPageLoads.delete(target);
+    this.sessionDeltaLoads.delete(target);
+    this.blockedSessionBeforeCursors.delete(target);
+    this.sessionStream.bindRuntimeSession(target, runtimeSessionId);
+    return true;
   }
 
   kindForAgent(name: string): string {
@@ -1705,6 +1861,8 @@ function normalizeQueueSnapshot(
     : "none";
   return {
     session: target,
+    runtimeSessionId:
+      typeof wire.sessionId === "string" ? wire.sessionId : null,
     op: "queue_snapshot",
     commands,
     queueRevision: finiteNumber(wire.revision),
@@ -1714,6 +1872,27 @@ function normalizeQueueSnapshot(
     // Busy wins until both daemon projections agree that the lane is idle.
     turnActive: observedTurnActive || wire.turnActive === true,
   };
+}
+
+function queueSnapshotSessionId(value: unknown): string | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const sessionId = (value as Record<string, unknown>).sessionId;
+  return typeof sessionId === "string" && sessionId ? sessionId : null;
+}
+
+function isSettledQueueMutationConflict(error: unknown): boolean {
+  const message = (
+    error instanceof Error ? error.message : String(error)
+  ).toLowerCase();
+  return (
+    message.includes("no longer queued") ||
+    message.includes("revision changed") ||
+    message.includes("already settled")
+  );
+}
+
+function sessionObserverKey(target: string, sessionId: string | null): string {
+  return `${target}\u0000${sessionId ?? ""}`;
 }
 
 function finiteNumber(value: unknown): number {

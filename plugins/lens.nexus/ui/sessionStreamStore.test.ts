@@ -439,6 +439,72 @@ describe("NexusSessionStreamStore", () => {
     expect(state.turnActive).toBe(true);
   });
 
+  it("resets stale queue authority when an agent binds a new runtime session", () => {
+    const store = new NexusSessionStreamStore();
+    store.bindRuntimeSession("otto", "session-old");
+    store.apply({
+      session: "otto",
+      runtimeSessionId: "session-old",
+      op: "queue_snapshot",
+      commands: [
+        {
+          commandId: "stale-command",
+          sessionId: "session-old",
+          text: "must not survive rollover",
+          state: "queued",
+          createdAt: 1,
+          revision: 7,
+          sequence: 20,
+        },
+      ],
+      queueRevision: 20,
+      queueSequence: 20,
+    });
+
+    store.bindRuntimeSession("otto", "session-current");
+
+    const state = store.getSnapshot("otto");
+    expect(state.runtimeSessionId).toBe("session-current");
+    expect(state.queueCommands.size).toBe(0);
+    expect(state.queueRevision).toBe(0);
+    expect(state.queueSequence).toBe(0);
+  });
+
+  it("dismisses a read-only queue row locally without mutating daemon state", () => {
+    const store = new NexusSessionStreamStore();
+    store.bindRuntimeSession("otto", "session-1");
+    const failed = {
+      commandId: "failed-command",
+      sessionId: "session-1",
+      text: "failed once",
+      state: "failed" as const,
+      createdAt: 1,
+      revision: 2,
+      sequence: 3,
+    };
+    store.apply({
+      session: "otto",
+      runtimeSessionId: "session-1",
+      op: "queue_snapshot",
+      commands: [failed],
+      queueRevision: 3,
+      queueSequence: 3,
+    });
+
+    store.dismissQueueCommand("otto", "failed-command");
+    expect(store.getSnapshot("otto").queueCommands.size).toBe(0);
+
+    store.apply({
+      session: "otto",
+      runtimeSessionId: "session-1",
+      op: "queue_snapshot",
+      commands: [failed],
+      queueRevision: 3,
+      queueSequence: 3,
+    });
+    expect(store.getSnapshot("otto").queueCommands.size).toBe(0);
+  });
+
   it("reconciles an optimistic saving row by stable clientMessageId", () => {
     const store = new NexusSessionStreamStore();
     store.apply({

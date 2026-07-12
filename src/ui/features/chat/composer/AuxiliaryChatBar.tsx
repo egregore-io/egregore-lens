@@ -11,7 +11,6 @@ import {
   Square,
   Terminal,
   Trash2,
-  Zap,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { formatDuration } from "@/ui/design/utils/duration";
@@ -38,10 +37,6 @@ import {
   userMayAnswerControlRequest,
 } from "../controlRequestFormat";
 import { ProjectScopeBar } from "./ProjectScopeBar";
-import {
-  ComposerFollowUpModeProvider,
-  type ComposerFollowUpMode,
-} from "./followUpMode";
 
 interface AuxiliaryChatBarProps {
   children?: ReactNode;
@@ -59,27 +54,6 @@ export function AuxiliaryChatBar(props: AuxiliaryChatBarProps) {
   // plugin-backed lanes. The richer queue/files/terminal strips remain native
   // session affordances and never call session hooks for plugin conversations.
   const contract = useChatContract();
-  const canSteer = contract.core.composer.steer !== undefined;
-  const redirectMode =
-    contract.core.composer.redirectMode ?? (canSteer ? "native_steer" : "none");
-  const inFlight = contract.core.lifecycle.inFlight;
-  const [hasComposerIntent, setHasComposerIntent] = useState(false);
-  const [followUpMode, setFollowUpMode] = useState<ComposerFollowUpMode>(
-    inFlight && canSteer ? "steer" : "queue",
-  );
-
-  useEffect(() => {
-    setFollowUpMode(inFlight && canSteer ? "steer" : "queue");
-  }, [canSteer, contract.core.identity.chatId, inFlight]);
-
-  const followUpModeRow =
-    inFlight && canSteer && hasComposerIntent ? (
-      <FollowUpModeRow
-        mode={followUpMode}
-        onChange={setFollowUpMode}
-        redirectMode={redirectMode}
-      />
-    ) : null;
   const runtimeQueue =
     contract.addOns.queue.available &&
     contract.addOns.queue.authority === "runtime"
@@ -90,37 +64,23 @@ export function AuxiliaryChatBar(props: AuxiliaryChatBarProps) {
     contract.addOns.queue.authority !== "runtime";
   if (!sessionBacked) {
     return (
-      <ComposerFollowUpModeProvider
-        mode={followUpMode}
-        onIntentChange={setHasComposerIntent}
-      >
-        <div className={cn("lens-composer-auxbar", props.className)}>
-          {followUpModeRow}
-          {runtimeQueue ? <DurableQueueRows queue={runtimeQueue} /> : null}
-          {props.children}
-        </div>
-      </ComposerFollowUpModeProvider>
+      <div className={cn("lens-composer-auxbar", props.className)}>
+        {runtimeQueue ? <DurableQueueRows queue={runtimeQueue} /> : null}
+        {props.children}
+      </div>
     );
   }
-  return (
-    <ComposerFollowUpModeProvider
-      mode={followUpMode}
-      onIntentChange={setHasComposerIntent}
-    >
-      <SessionAuxiliaryChatBar {...props} followUpModeRow={followUpModeRow} />
-    </ComposerFollowUpModeProvider>
-  );
+  return <SessionAuxiliaryChatBar {...props} />;
 }
 
 function SessionAuxiliaryChatBar({
   children,
   className,
   forceVisible = false,
-  followUpModeRow,
   showWorkingState = false,
   transcriptOpen = false,
   onToggleTranscript,
-}: AuxiliaryChatBarProps & { followUpModeRow: ReactNode }) {
+}: AuxiliaryChatBarProps) {
   const chat = useChatPort();
   const { sessionId } = chat;
   const { inFlight, pendingMessages: pending, toolCalls } = chat;
@@ -192,7 +152,6 @@ function SessionAuxiliaryChatBar({
 
   return (
     <div className={cn("lens-composer-auxbar", className)}>
-      {followUpModeRow}
       {showTop && (
         <>
           {activeControlRequest !== null ? (
@@ -320,69 +279,6 @@ function SessionAuxiliaryChatBar({
       {children}
 
       <ProjectScopeBar />
-    </div>
-  );
-}
-
-function FollowUpModeRow({
-  mode,
-  onChange,
-  redirectMode,
-}: {
-  mode: ComposerFollowUpMode;
-  onChange(mode: ComposerFollowUpMode): void;
-  redirectMode: "native_steer" | "interrupt_and_send" | "none";
-}) {
-  const interruptAndSend = redirectMode === "interrupt_and_send";
-  const immediateLabel = interruptAndSend ? "Interrupt & send" : "Steer";
-  return (
-    <div className="lens-composer-follow-up-mode u-row">
-      <span className="lens-composer-follow-up-label">Next message</span>
-      <div
-        aria-label="Follow-up behavior"
-        className="lens-composer-follow-up-options u-row"
-        role="group"
-      >
-        <Button
-          aria-label="Use Queue for follow-ups"
-          aria-pressed={mode === "queue"}
-          className="lens-composer-follow-up-option"
-          data-active={mode === "queue" ? "true" : "false"}
-          onClick={() => onChange("queue")}
-          size="xs"
-          title="Queue after the current turn"
-          type="button"
-          variant="ghost"
-        >
-          <Forward className="lens-composer-icon-sm" />
-          <span>Queue</span>
-        </Button>
-        <Button
-          aria-label={`Use ${immediateLabel} for follow-ups`}
-          aria-pressed={mode === "steer"}
-          className="lens-composer-follow-up-option"
-          data-active={mode === "steer" ? "true" : "false"}
-          onClick={() => onChange("steer")}
-          size="xs"
-          title={
-            interruptAndSend
-              ? "Interrupt the running turn and send this next"
-              : "Steer the running turn now"
-          }
-          type="button"
-          variant="ghost"
-        >
-          <Zap className="lens-composer-icon-sm" />
-          <span>{immediateLabel}</span>
-        </Button>
-      </div>
-      <span className="lens-composer-follow-up-description u-min-w-0 u-truncate">
-        {mode === "queue"
-          ? "After current turn"
-          : interruptAndSend
-            ? "Stop current turn, then send"
-            : "Redirect current turn"}
-      </span>
     </div>
   );
 }

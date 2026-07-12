@@ -592,6 +592,9 @@ export class NexusUi {
           observeResult.status === "fulfilled"
             ? observeResult.value.queue
             : null,
+          observeResult.status === "fulfilled"
+            ? Boolean(observeResult.value.turnActive)
+            : false,
         );
         if (queue) this.sessionStream.apply(queue);
       })
@@ -691,6 +694,7 @@ export class NexusUi {
           const queue = normalizeQueueSnapshot(
             target,
             observeResult.value.queue,
+            Boolean(observeResult.value.turnActive),
           );
           if (queue) this.sessionStream.apply(queue);
         }
@@ -1668,6 +1672,7 @@ function makeClientMessageId(target: string): string {
 function normalizeQueueSnapshot(
   target: string,
   value: unknown,
+  observedTurnActive = false,
 ): NexusSessionStreamMutation | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const wire = value as Record<string, unknown>;
@@ -1705,7 +1710,9 @@ function normalizeQueueSnapshot(
     queueRevision: finiteNumber(wire.revision),
     queueSequence: finiteNumber(wire.seq),
     redirectMode: capability,
-    turnActive: wire.turnActive === true,
+    // The queue snapshot can lag the live harness observer during a turn.
+    // Busy wins until both daemon projections agree that the lane is idle.
+    turnActive: observedTurnActive || wire.turnActive === true,
   };
 }
 

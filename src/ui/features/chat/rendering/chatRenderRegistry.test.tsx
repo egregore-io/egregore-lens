@@ -5,6 +5,7 @@ import { render, screen, cleanup } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import { ChatTurn } from "@/ui/features/chat/rows/ChatTurn";
 import {
+  chatRendererRegistryForHotData,
   estimateSpecialChatRenderHeight,
   getSpecialChatRowRenderer,
   isSpecialChatRenderKind,
@@ -62,6 +63,17 @@ describe("chat render registry contract", () => {
 
     unregisterReplacement();
     expect(isSpecialChatRenderKind(kind)).toBe(false);
+  });
+
+  it("retains plugin renderers across a Vite hot-module replacement", () => {
+    const hotData = {};
+    const beforeReplacement = chatRendererRegistryForHotData(hotData);
+    beforeReplacement.set("nexus_signal", PluginRow);
+
+    const afterReplacement = chatRendererRegistryForHotData(hotData);
+
+    expect(afterReplacement).toBe(beforeReplacement);
+    expect(afterReplacement.get("nexus_signal")).toBe(PluginRow);
   });
 
   it("rejects plugin registration for every built-in render kind", () => {

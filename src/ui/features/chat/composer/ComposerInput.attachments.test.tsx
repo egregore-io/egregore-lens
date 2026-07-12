@@ -2,6 +2,7 @@
 import type React from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -1097,11 +1098,12 @@ describe("ComposerInput steer fork (core generic, Earl 2026-07-11)", () => {
     vi.clearAllMocks();
   });
   afterEach(() => {
+    vi.useRealTimers();
     chatState.inFlight = false;
     cleanup();
   });
 
-  it("keeps Stop for an empty busy composer and defaults drafted input to Steer", () => {
+  it("keeps Stop for an empty busy composer and stages before choosing Steer", () => {
     const steer = vi.fn();
     renderComposerWithContract(contractWithSteer(steer));
 
@@ -1112,46 +1114,59 @@ describe("ComposerInput steer fork (core generic, Earl 2026-07-11)", () => {
       target: { value: "look at X instead" },
     });
     expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Steer message" }));
+    expect(
+      screen.queryByRole("group", { name: "Staged message delivery" }),
+    ).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    expect(steer).not.toHaveBeenCalled();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Steer staged message" }),
+    );
 
     expect(steer).toHaveBeenCalledWith({ text: "look at X instead" });
     expect(mockSendMessage).not.toHaveBeenCalled();
   });
 
-  it("shows Queue/Steer only for draft intent and routes the draft by its mode", async () => {
+  it("never reveals Queue/Steer while typing and routes only after submit", () => {
+    vi.useFakeTimers();
     const steer = vi.fn();
     renderComposerWithAuxiliaryBar(
       contractWithSteer(steer, { auxiliaryBar: true }),
     );
 
     expect(
-      screen.queryByRole("group", { name: "Follow-up behavior" }),
+      screen.queryByRole("group", { name: "Staged message delivery" }),
     ).toBeNull();
     expect(screen.getByRole("button", { name: "Stop" })).toBeTruthy();
     fireEvent.change(screen.getByRole("textbox"), {
       target: { value: "look at X instead" },
     });
 
-    const group = await screen.findByRole("group", {
-      name: "Follow-up behavior",
+    act(() => vi.advanceTimersByTime(5_000));
+    expect(
+      screen.queryByRole("group", { name: "Staged message delivery" }),
+    ).toBeNull();
+    expect(mockSendMessage).not.toHaveBeenCalled();
+    expect(steer).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    const group = screen.getByRole("group", {
+      name: "Staged message delivery",
     });
     const queueOption = screen.getByRole("button", {
-      name: "Use Queue for follow-ups",
+      name: "Queue staged message",
     });
     const steerOption = screen.getByRole("button", {
-      name: "Use Steer for follow-ups",
+      name: "Steer staged message",
     });
     expect(group).toBeTruthy();
-    expect(queueOption.getAttribute("aria-pressed")).toBe("false");
-    expect(steerOption.getAttribute("aria-pressed")).toBe("true");
+    expect(steerOption).toBeTruthy();
 
     fireEvent.click(queueOption);
-    const queueSubmit = screen.getByRole("button", { name: "Queue message" });
-    expect(queueSubmit).toBeTruthy();
-    fireEvent.click(queueSubmit!);
 
     expect(mockSendMessage).toHaveBeenCalledWith({ text: "look at X instead" });
     expect(steer).not.toHaveBeenCalled();
+    expect(screen.getByRole("textbox")).toHaveProperty("value", "");
   });
 
   it("removes Queue/Steer when a TUI draft handoff clears", async () => {
@@ -1165,7 +1180,13 @@ describe("ComposerInput steer fork (core generic, Earl 2026-07-11)", () => {
         detail: { text: "draft handed off from the TUI" },
       }),
     );
-    await screen.findByRole("group", { name: "Follow-up behavior" });
+    expect(
+      screen.queryByRole("group", { name: "Staged message delivery" }),
+    ).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    expect(
+      screen.getByRole("group", { name: "Staged message delivery" }),
+    ).toBeTruthy();
 
     fireEvent(
       window,
@@ -1175,12 +1196,12 @@ describe("ComposerInput steer fork (core generic, Earl 2026-07-11)", () => {
     );
     await waitFor(() =>
       expect(
-        screen.queryByRole("group", { name: "Follow-up behavior" }),
+        screen.queryByRole("group", { name: "Staged message delivery" }),
       ).toBeNull(),
     );
   });
 
-  it("uses Ctrl/Cmd+Shift+Enter for the opposite busy-mode action", () => {
+  it("uses Ctrl/Cmd+Shift+Enter for an explicit queue action", () => {
     const steer = vi.fn();
     renderComposerWithContract(contractWithSteer(steer));
     const textbox = screen.getByRole("textbox");
@@ -1196,7 +1217,7 @@ describe("ComposerInput steer fork (core generic, Earl 2026-07-11)", () => {
     expect(steer).not.toHaveBeenCalled();
   });
 
-  it("resets the auxiliary mode to Steer when the chat identity changes", async () => {
+  it("discards a staged delivery choice when the chat identity changes", async () => {
     const steer = vi.fn();
     const first = withChatId(
       contractWithSteer(steer, { auxiliaryBar: true }),
@@ -1207,15 +1228,10 @@ describe("ComposerInput steer fork (core generic, Earl 2026-07-11)", () => {
     fireEvent.change(screen.getByRole("textbox"), {
       target: { value: "keep this draft across lanes" },
     });
-    await screen.findByRole("group", { name: "Follow-up behavior" });
-    fireEvent.click(
-      screen.getByRole("button", { name: "Use Queue for follow-ups" }),
-    );
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
     expect(
-      screen
-        .getByRole("button", { name: "Use Queue for follow-ups" })
-        .getAttribute("aria-pressed"),
-    ).toBe("true");
+      screen.getByRole("group", { name: "Staged message delivery" }),
+    ).toBeTruthy();
 
     const second = withChatId(
       contractWithSteer(steer, { auxiliaryBar: true }),
@@ -1231,11 +1247,11 @@ describe("ComposerInput steer fork (core generic, Earl 2026-07-11)", () => {
 
     await waitFor(() => {
       expect(
-        screen
-          .getByRole("button", { name: "Use Steer for follow-ups" })
-          .getAttribute("aria-pressed"),
-      ).toBe("true");
+        screen.queryByRole("group", { name: "Staged message delivery" }),
+      ).toBeNull();
     });
+    expect(steer).not.toHaveBeenCalled();
+    expect(mockSendMessage).not.toHaveBeenCalled();
   });
 
   it("clears an accepted draft immediately and restores it on rejection", async () => {
@@ -1251,13 +1267,15 @@ describe("ComposerInput steer fork (core generic, Earl 2026-07-11)", () => {
     );
     const textbox = screen.getByRole("textbox") as HTMLTextAreaElement;
     fireEvent.change(textbox, { target: { value: "redirect now" } });
-    await screen.findByRole("group", { name: "Follow-up behavior" });
-    fireEvent.click(screen.getByRole("button", { name: "Steer message" }));
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Steer staged message" }),
+    );
 
     expect(steer).toHaveBeenCalledTimes(1);
     expect(textbox.value).toBe("");
     expect(
-      screen.queryByRole("group", { name: "Follow-up behavior" }),
+      screen.queryByRole("group", { name: "Staged message delivery" }),
     ).toBeNull();
 
     rejectSteer(new Error("turn changed"));
@@ -1286,11 +1304,15 @@ describe("ComposerInput steer fork (core generic, Earl 2026-07-11)", () => {
       target: { value: "send this after interruption" },
     });
     expect(
-      await screen.findByRole("button", {
-        name: "Use Interrupt & send for follow-ups",
-      }),
+      screen.queryByRole("group", { name: "Staged message delivery" }),
+    ).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    expect(
+      await screen.findByRole("button", { name: "Interrupt & send staged message" }),
     ).toBeTruthy();
-    expect(screen.getByText("Stop current turn, then send")).toBeTruthy();
+    expect(
+      screen.getByText(/Queue after turn · interrupt and send/),
+    ).toBeTruthy();
   });
 
   it("renders and controls a daemon-owned queue without opening the native session queue", async () => {

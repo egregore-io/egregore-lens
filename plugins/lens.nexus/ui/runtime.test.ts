@@ -444,6 +444,15 @@ describe("NexusUi session runtime contract", () => {
         ],
         live: true,
         turnActive: true,
+        queue: {
+          target: "hugo",
+          sessionId: "s_hugo",
+          turnActive: false,
+          steerCapability: "native_steer",
+          seq: 1,
+          revision: 1,
+          commands: [],
+        },
       },
     });
     const ui = new NexusUi(ctx);
@@ -456,6 +465,9 @@ describe("NexusUi session runtime contract", () => {
       "in flight",
     ]);
     expect(ui.sessionStream.getSnapshot("hugo").turnActive).toBe(true);
+    expect(ui.sessionStream.getSnapshot("hugo").redirectMode).toBe(
+      "native_steer",
+    );
   });
 
   it("evicts settled WebStream replay absent from the latest PACT page while retaining concurrent open rows", async () => {

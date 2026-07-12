@@ -10,13 +10,13 @@ queue authority; React state is an optimistic, rebuildable projection.
 ## Canonical state machine
 
 ```text
-Draft
-  ├─ Redirect now → sending → redirected / started / failed
-  └─ Queue → saving → queued → claimed → started → completed
-                              ├─ cancel
-                              ├─ edit
-                              ├─ reorder
-                              └─ redirect_now
+Draft → submit → staged
+                  ├─ Redirect now → sending → redirected / started / failed
+                  └─ Queue → saving → queued → claimed → started → completed
+                                              ├─ cancel
+                                              ├─ edit
+                                              ├─ reorder
+                                              └─ redirect_now
 ```
 
 Terminal queue states are `completed`, `failed`, and `cancelled`. `saving` and
@@ -54,11 +54,13 @@ fact keyed by stable identity.
   steer when its live transport supports it. OpenCode and other non-steer
   transports may use the daemon's atomic interrupt-and-send adapter. Claude
   advertises only a mode proven safe by its active transport.
-- **I9 — Active-turn default.** While an active lane advertises a redirect
-  mode, the composer defaults to the immediate action and exposes **Queue** as
-  the explicit alternate. Lens labels it **Steer** for `native_steer` and
-  **Interrupt & send** for `interrupt_and_send`; it never presents the latter
-  as native steering. Without a redirect capability, Queue is the only action.
+- **I9 — Active-turn delivery choice.** Typing stays a local draft and exposes
+  no delivery affordance. Submitting during an active redirect-capable turn
+  stages that message locally, then exposes the immediate action and **Queue**
+  as explicit choices. Lens labels the immediate action **Steer** for
+  `native_steer` and **Interrupt & send** for `interrupt_and_send`; it never
+  presents the latter as native steering. Without a redirect capability, Queue
+  is the only action.
 - **I10 — Presence is orthogonal.** `busy` is live, not offline. Busy lanes keep
   their queue, stream, and status subscriptions.
 - **I11 — Ownership.** Every operation carries the runtime `sessionId` that owns
@@ -72,11 +74,12 @@ fact keyed by stable identity.
   enabled. An accepted `redirect_now` is projected as `mode: "redirect"` and
   becomes read-only; a later stale-revision rejection cannot replace that
   success with a false failure.
-- **I14 — Intent-shaped composer.** A busy lane with no draft or attachment
-  shows Stop, not a vacant Queue/Steer choice. The choice appears with composer
-  intent. Submission clears the accepted draft immediately, permits only one
-  in-flight submit, and restores the text on rejection without overwriting a
-  newer draft.
+- **I14 — Submit-shaped composer.** A busy lane shows Stop until draft or
+  attachment intent exists, but typing alone never reveals Queue/Steer.
+  Submission creates one local, non-executable staged message and only then
+  reveals the delivery choice. Choosing Queue or redirect clears the accepted
+  draft immediately, permits only one in-flight submit, and restores the text
+  on rejection without overwriting a newer draft.
 - **I15 — Queue is not transcript.** `saving`, `queued`, and `claimed` commands
   render only in the queue projection. Queue state never synthesizes a chat
   row, including historical `started`/`completed` ledger entries. Human
@@ -113,9 +116,9 @@ exposes no further mutation controls.
 - Double-clicking one row action emits one mutation. Its successful receipt is
   visible before controls re-enable, and a stale retry cannot surface a false
   error.
-- Empty busy composer shows Stop only. Drafting reveals the Queue/redirect
-  choice; accepted submit clears immediately and rejected submit restores the
-  draft.
+- Empty busy composer shows Stop only. Drafting reveals no delivery choice;
+  submitting stages once and reveals Queue/redirect. The chosen accepted action
+  clears immediately and a rejected action restores the draft.
 - A queued/claimed command is visible in the durable queue and absent from the
   transcript; `started` alone does not fabricate a bubble, a canonical
   WebStream/PACT row appears exactly once once started, and terminal queue

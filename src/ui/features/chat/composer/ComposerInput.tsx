@@ -65,8 +65,7 @@ import {
   useImageAttachmentCapability,
 } from "@/ui/features/chat/attachments/useImageAttachment";
 import {
-  useComposerFollowUpMode,
-  useReportComposerIntent,
+  ComposerFollowUpDecision,
   type ComposerFollowUpMode,
 } from "./followUpMode";
 
@@ -101,11 +100,11 @@ export function ComposerInput({
   const contract = useChatContract();
   const { inFlight, ready } = contract.core.lifecycle;
   const steer = contract.core.composer.steer;
+  const canSteer = Boolean(steer);
   const interruptAndSend =
     contract.core.composer.redirectMode === "interrupt_and_send";
-  const configuredFollowUpMode = useComposerFollowUpMode();
-  const followUpMode: ComposerFollowUpMode =
-    inFlight && steer ? configuredFollowUpMode : "queue";
+  const redirectMode =
+    contract.core.composer.redirectMode ?? (steer ? "native_steer" : "none");
   const modelAcceptsAttachments = useImageAttachmentCapability(
     activeProviderFromContract(contract),
   );
@@ -131,6 +130,7 @@ export function ComposerInput({
   const attachTitle = "Add content";
   const controlled = value !== undefined;
   const [internalDraft, setInternalDraft] = useState("");
+  const [followUpDecisionPending, setFollowUpDecisionPending] = useState(false);
   const draft = controlled ? value : internalDraft;
   const draftRef = useRef(draft);
   const submitInFlightRef = useRef(false);
@@ -155,7 +155,6 @@ export function ComposerInput({
     onAttached: () =>
       window.requestAnimationFrame(() => textareaRef.current?.focus()),
   });
-  const reportComposerIntent = useReportComposerIntent();
   const hasAttachments = attachments.length > 0;
   const hasDraftContent = Boolean(draft.trim()) || hasAttachments;
   const setDraft = useCallback(
@@ -172,15 +171,12 @@ export function ComposerInput({
   }, [draft]);
 
   useEffect(() => {
-    reportComposerIntent?.(hasDraftContent);
-  }, [hasDraftContent, reportComposerIntent]);
+    setFollowUpDecisionPending(false);
+  }, [canSteer, contract.core.identity.chatId, inFlight]);
 
-  useEffect(
-    () => () => {
-      reportComposerIntent?.(false);
-    },
-    [reportComposerIntent],
-  );
+  useEffect(() => {
+    if (!hasDraftContent) setFollowUpDecisionPending(false);
+  }, [hasDraftContent]);
 
   useEffect(() => {
     if (!autoFocus) return;
@@ -234,7 +230,7 @@ export function ComposerInput({
   const submit = async (modeOverride?: ComposerFollowUpMode) => {
     const text = draft.trim();
     const requestedMode =
-      inFlight && steer ? (modeOverride ?? followUpMode) : "queue";
+      inFlight && steer ? (modeOverride ?? "steer") : "queue";
     traceComposer("submit", {
       hasText: Boolean(text),
       attachmentCount: outgoingAttachments.length,
@@ -261,6 +257,12 @@ export function ComposerInput({
       return;
     }
 
+    if (!onSubmit && inFlight && steer && modeOverride === undefined) {
+      setFollowUpDecisionPending(true);
+      return;
+    }
+
+    setFollowUpDecisionPending(false);
     submitInFlightRef.current = true;
     setSubmitting(true);
     if (text) setDraft("");
@@ -313,7 +315,7 @@ export function ComposerInput({
       !onSubmit
     ) {
       e.preventDefault();
-      void submit(followUpMode === "queue" ? "steer" : "queue");
+      void submit("queue");
       return;
     }
     if (e.key === "Enter" && !e.shiftKey) {
@@ -326,10 +328,8 @@ export function ComposerInput({
     placeholder ??
     contract.core.composer.placeholder ??
     (inFlight
-      ? followUpMode === "steer"
-        ? interruptAndSend
-          ? "Type to interrupt this turn and send next…"
-          : "Type to steer the running turn…"
+      ? steer
+        ? "Stage a follow-up for this running session…"
         : "Type to queue for after current turn…"
       : "Message Lens…");
   const submitDisabled =
@@ -374,6 +374,12 @@ export function ComposerInput({
       {attachmentError}
     </div>
   ) : null;
+  const followUpDecisionRow = followUpDecisionPending ? (
+    <ComposerFollowUpDecision
+      onChoose={(mode) => void submit(mode)}
+      redirectMode={redirectMode}
+    />
+  ) : null;
 
   const sendButton =
     !onSubmit && inFlight && !hasDraftContent ? (
@@ -393,18 +399,24 @@ export function ComposerInput({
         type="button"
         title={
           inFlight
-            ? followUpModeTitle(followUpMode, Boolean(steer))
+            ? steer
+              ? followUpDecisionPending
+                ? "Choose Queue or Steer above"
+                : "Choose delivery for this staged message"
+              : "Queue after the current turn"
             : submitLabel
         }
         aria-label={
           inFlight
-            ? followUpModeLabel(followUpMode, Boolean(steer))
+            ? steer
+              ? "Send"
+              : "Queue message"
             : submitLabel
         }
         variant="primary"
         size="icon-sm"
         onClick={() => void submit()}
-        disabled={submitDisabled}
+        disabled={submitDisabled || followUpDecisionPending}
         className="lens-composer-action lens-composer-send"
       >
         <ArrowUp className="lens-composer-icon" />
@@ -414,6 +426,7 @@ export function ComposerInput({
   if (slim) {
     return (
       <>
+        {followUpDecisionRow}
         {imageFileInput}
         {attachmentPreview}
         {attachmentErrorRow}
@@ -448,6 +461,7 @@ export function ComposerInput({
 
   return (
     <>
+      {followUpDecisionRow}
       {imageFileInput}
       <Textarea
         ref={textareaRef}
@@ -500,23 +514,6 @@ function traceComposer(message: string, details?: Record<string, unknown>) {
     ) => void;
   };
   debugWindow.__lensDevTrace?.("composer", message, details);
-}
-
-function followUpModeLabel(
-  mode: ComposerFollowUpMode,
-  canSteer: boolean,
-): string {
-  return canSteer && mode === "steer" ? "Steer message" : "Queue message";
-}
-
-function followUpModeTitle(
-  mode: ComposerFollowUpMode,
-  canSteer: boolean,
-): string {
-  if (!canSteer) return "Queue after the current turn";
-  return mode === "steer"
-    ? "Steer (Enter) · Queue (Ctrl/Cmd+Shift+Enter)"
-    : "Queue (Enter) · Steer (Ctrl/Cmd+Shift+Enter)";
 }
 
 function ChromeChip({

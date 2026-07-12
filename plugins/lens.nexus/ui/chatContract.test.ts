@@ -319,6 +319,34 @@ describe("buildNexusChatContract (session-lane suite)", () => {
     });
   });
 
+  it("routes a canonical nexus-batch envelope through the signal tile", () => {
+    const contract = buildNexusChatContract({
+      chatPlane: chatPlane2,
+      mode: "session",
+      target: "paul",
+      operatorName: "Earl",
+      rows: [
+        {
+          ...ROWS[0],
+          body: [
+            '<nexus-batch dms="1" thread="1" total="2" receiver="s_paul">',
+            '  <nexus from="Bob" kind="agent" scope="dm" id="m_dm" target="dm:s_paul" receiver="s_paul">DM update</nexus>',
+            '  <nexus from="Bob" kind="agent" scope="thread" id="m_thread" target="thread:Lens Team Updated" receiver="s_paul" thread="Lens Team Updated">Thread update</nexus>',
+            "</nexus-batch>",
+          ].join("\n"),
+        },
+      ],
+      inFlight: false,
+      ...baseOptions(),
+      onSubmit: async () => {},
+    });
+
+    expect(contract.core.transcript.rows[0]).toMatchObject({
+      kind: "message",
+      renderKind: NEXUS_SIGNAL_KIND,
+    });
+  });
+
   it("consecutive session tool rows collapse into ONE tool_call_group", () => {
     const toolRow = (id: string) => ({
       ...ROWS[0],

@@ -1418,8 +1418,12 @@ describe("conversation", () => {
 
     const input = await screen.findByRole("textbox");
     fireEvent.change(input, { target: { value: "look here next" } });
+    expect(
+      screen.queryByRole("group", { name: "Staged message delivery" }),
+    ).toBeNull();
+    fireEvent.click(await screen.findByRole("button", { name: "Send" }));
     fireEvent.click(
-      await screen.findByRole("button", { name: "Steer message" }),
+      await screen.findByRole("button", { name: "Steer staged message" }),
     );
 
     await waitFor(() => {

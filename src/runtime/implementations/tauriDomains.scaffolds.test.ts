@@ -42,7 +42,14 @@ describe("scaffolds runtime domain", () => {
     await listProviders();
     await listScaffolds();
     await listScaffoldStates("session-1");
-    await invokeScaffold("shell", "execute", { command: "pwd" }, "session-1");
+    await invokeScaffold(
+      "shell",
+      "execute",
+      { command: "pwd" },
+      "session-1",
+      null,
+      "action-1",
+    );
     await getAgentSettings();
     await updateAgentSettings({ max_tool_hops: 3 });
     await getScaffoldSchemas();
@@ -81,5 +88,9 @@ describe("scaffolds runtime domain", () => {
       "scaffolds.get_instructions",
       "scaffolds.update_instructions",
     ]);
+    expect(vi.mocked(invokeBackend).mock.calls[3]?.[1]).toMatchObject({
+      action_id: "action-1",
+      session_id: "session-1",
+    });
   });
 });

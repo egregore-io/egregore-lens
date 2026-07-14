@@ -47,8 +47,13 @@ def test_invoke_scaffold_delegates_to_live_agent(monkeypatch):
     captured = {}
 
     class _FakeScaffolds:
-        async def invoke(self, scaffold_type, operation, params):
-            captured.update(scaffold_type=scaffold_type, operation=operation, params=params)
+        async def invoke(self, scaffold_type, operation, params, *, action_id=None):
+            captured.update(
+                scaffold_type=scaffold_type,
+                operation=operation,
+                params=params,
+                action_id=action_id,
+            )
             return {"done": True}
 
     class _FakeAgent:
@@ -59,14 +64,25 @@ def test_invoke_scaffold_delegates_to_live_agent(monkeypatch):
     )
     svc = ScaffoldsService()
     res = _run(svc.invoke_scaffold(
-        InvokeScaffoldArgs(operation="append", scaffold_key="notes", params={"text": "hi"}, session_id="s1"),
+        InvokeScaffoldArgs(
+            operation="append",
+            scaffold_key="notes",
+            params={"text": "hi"},
+            session_id="s1",
+            action_id="action-1",
+        ),
         object(),
     ))
     assert res.ok is True
     assert res.result == {"done": True}
     assert res.scaffold_key == "notes"
     assert res.snapshot is None  # consume — no re-derivation
-    assert captured == {"scaffold_type": "notes", "operation": "append", "params": {"text": "hi"}}
+    assert captured == {
+        "scaffold_type": "notes",
+        "operation": "append",
+        "params": {"text": "hi"},
+        "action_id": "action-1",
+    }
 
 
 # --- live-settings writes (update_instructions / update_agent_settings) -----

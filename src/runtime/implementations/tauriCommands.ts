@@ -34,6 +34,21 @@ import {
   invokeBackendWithDevFallback,
 } from "../transports/nativeBackend";
 import { nativeListen as tauriListen } from "../transports/nativeEvents";
+import type {
+  AppliedFileRestoreResult,
+  FileVersionReadResult,
+  FileVersionRef,
+  FileVersionsResult,
+  PreparedFileRestoreResult,
+} from "../types/fileVersions";
+export type {
+  AppliedFileRestoreResult,
+  FileVersionItem,
+  FileVersionReadResult,
+  FileVersionRef,
+  FileVersionsResult,
+  PreparedFileRestoreResult,
+} from "../types/fileVersions";
 
 export interface InitResult {
   agent_id: string;
@@ -299,6 +314,59 @@ export interface RewindSessionResult {
   session_id: string;
   parent_session_id?: string | null;
   fork_session_id: string;
+}
+
+export async function listFileVersions(
+  session_id: string,
+  path: string,
+  options: {
+    cursor?: Record<string, unknown> | null;
+    limit?: number;
+  } = {},
+): Promise<FileVersionsResult> {
+  return invokeBackend<FileVersionsResult>("sessions.list_file_versions", {
+    session_id,
+    path,
+    cursor: options.cursor ?? null,
+    limit: options.limit ?? 40,
+  });
+}
+
+export async function readFileVersion(
+  session_id: string,
+  path: string,
+  ref: FileVersionRef,
+  max_bytes?: number | null,
+): Promise<FileVersionReadResult> {
+  return invokeBackend<FileVersionReadResult>("sessions.read_file_version", {
+    session_id,
+    path,
+    ref,
+    max_bytes: max_bytes ?? null,
+  });
+}
+
+export async function prepareFileRestore(
+  session_id: string,
+  path: string,
+  ref: FileVersionRef,
+): Promise<PreparedFileRestoreResult> {
+  return invokeBackend<PreparedFileRestoreResult>(
+    "sessions.prepare_file_restore",
+    { session_id, path, ref },
+  );
+}
+
+export async function applyFileRestore(
+  session_id: string,
+  candidate_id: string,
+  confirmed: boolean,
+): Promise<AppliedFileRestoreResult> {
+  return invokeBackend<AppliedFileRestoreResult>("sessions.apply_file_restore", {
+    session_id,
+    candidate_id,
+    confirmed,
+  });
 }
 
 export async function listRewindSnapshots(
@@ -631,16 +699,19 @@ export interface WorkspaceTreeResult {
 export async function readWorkspaceFile(
   path: string,
   cwd?: string | null,
+  max_bytes?: number | null,
 ): Promise<WorkspaceFileReadResult> {
   return invokeBackendWithDevFallback<WorkspaceFileReadResult>({
     command: "workspace.read_workspace_file",
     args: {
       path,
       cwd: cwd ?? null,
+      max_bytes: max_bytes ?? null,
     },
     fallback: () => {
       const params = new URLSearchParams({ path });
       if (cwd) params.set("cwd", cwd);
+      if (max_bytes != null) params.set("max_bytes", String(max_bytes));
       return devJsonFallback<WorkspaceFileReadResult>(
         `/__lens/workspace-file?${params.toString()}`,
       );
@@ -719,6 +790,7 @@ export async function invokeScaffold(
   params: Record<string, unknown> = {},
   session_id?: string | null,
   agent_id?: string | null,
+  action_id?: string | null,
 ): Promise<InvokeScaffoldResult> {
   return invokeBackend<InvokeScaffoldResult>("scaffolds.invoke_scaffold", {
     scaffold_type,
@@ -727,6 +799,7 @@ export async function invokeScaffold(
     params,
     session_id: session_id ?? null,
     agent_id: agent_id ?? null,
+    action_id: action_id ?? null,
   });
 }
 

@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useRef } from "react";
 import { Compartment, EditorState, type Extension } from "@codemirror/state";
+import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
 import {
   EditorView,
   drawSelection,
   highlightActiveLine,
+  keymap,
   lineNumbers,
 } from "@codemirror/view";
 import {
@@ -18,107 +20,124 @@ import { markdown } from "@codemirror/lang-markdown";
 import { python } from "@codemirror/lang-python";
 import { tags } from "@lezer/highlight";
 
-const lensCodeTheme = EditorView.theme(
-  {
-    "&": {
-      height: "100%",
-      backgroundColor: "var(--lens-bg-primary)",
-      color: "var(--lens-text-secondary)",
-      fontSize: "var(--lens-text-xs)",
-    },
-    "&.cm-focused": {
-      outline: "0",
-    },
-    ".cm-scroller": {
-      fontFamily: "var(--lens-font-code)",
-      lineHeight: "1.65",
-    },
-    ".cm-content": {
-      minHeight: "100%",
-      caretColor: "var(--lens-text-primary)",
-      padding: "var(--lens-space-3) 0",
-    },
-    ".cm-line": {
-      padding: "0 var(--lens-space-4)",
-    },
-    ".cm-gutters": {
-      backgroundColor: "var(--lens-bg-secondary)",
-      borderRight:
-        "var(--lens-border-width) solid var(--lens-border-subtle)",
-      color: "var(--lens-text-faint)",
-    },
-    ".cm-lineNumbers .cm-gutterElement": {
-      minWidth: "3.2ch",
-      padding: "0 var(--lens-space-2)",
-    },
-    ".cm-foldGutter .cm-gutterElement": {
-      padding: "0 var(--lens-space-1)",
-    },
-    ".cm-activeLine": {
-      backgroundColor: "var(--lens-bg-active)",
-    },
-    ".cm-activeLineGutter": {
-      backgroundColor: "var(--lens-bg-hover)",
-      color: "var(--lens-text-muted)",
-    },
-    ".cm-selectionBackground, &.cm-focused .cm-selectionBackground, .cm-content ::selection":
-      {
-        backgroundColor: "var(--lens-accent-faint)",
-      },
-    ".cm-cursor": {
-      borderLeftColor: "var(--lens-text-primary)",
-    },
-    ".cm-matchingBracket": {
-      backgroundColor: "var(--lens-accent-faint)",
-      outline:
-        "var(--lens-border-width) solid var(--lens-border-focus)",
-    },
-    ".cm-foldPlaceholder": {
-      border:
-        "var(--lens-border-width) solid var(--lens-border-default)",
-      borderRadius: "var(--lens-radius-xs)",
-      backgroundColor: "var(--lens-bg-tertiary)",
-      color: "var(--lens-text-muted)",
-    },
+const lensCodeTheme = EditorView.theme({
+  "&": {
+    height: "100%",
+    backgroundColor: "var(--lens-bg-primary)",
+    color: "var(--lens-text-secondary)",
+    fontSize: "var(--lens-text-xs)",
   },
-  { dark: true },
-);
+  "&.cm-focused": {
+    outline:
+      "var(--lens-border-width) solid var(--lens-border-focus)",
+    outlineOffset: "calc(-1 * var(--lens-border-width))",
+  },
+  ".cm-scroller": {
+    fontFamily: "var(--lens-font-code)",
+    lineHeight: "1.65",
+  },
+  ".cm-content": {
+    minHeight: "100%",
+    caretColor: "var(--lens-text-primary)",
+    padding: "var(--lens-space-3) 0",
+  },
+  ".cm-line": {
+    padding: "0 var(--lens-space-4)",
+  },
+  ".cm-gutters": {
+    backgroundColor: "var(--lens-bg-secondary)",
+    borderRight:
+      "var(--lens-border-width) solid var(--lens-border-subtle)",
+    color: "var(--lens-text-faint)",
+  },
+  ".cm-lineNumbers .cm-gutterElement": {
+    minWidth: "3.2ch",
+    padding: "0 var(--lens-space-2)",
+  },
+  ".cm-foldGutter .cm-gutterElement": {
+    padding: "0 var(--lens-space-1)",
+  },
+  ".cm-activeLine": {
+    backgroundColor: "var(--lens-bg-active)",
+  },
+  ".cm-activeLineGutter": {
+    backgroundColor: "var(--lens-bg-hover)",
+    color: "var(--lens-text-muted)",
+  },
+  ".cm-selectionBackground, &.cm-focused .cm-selectionBackground, .cm-content ::selection":
+    {
+      backgroundColor: "var(--lens-accent-faint)",
+    },
+  ".cm-cursor": {
+    borderLeftColor: "var(--lens-text-primary)",
+  },
+  ".cm-matchingBracket": {
+    backgroundColor: "var(--lens-accent-faint)",
+    outline:
+      "var(--lens-border-width) solid var(--lens-border-focus)",
+  },
+  ".cm-foldPlaceholder": {
+    border:
+      "var(--lens-border-width) solid var(--lens-border-default)",
+    borderRadius: "var(--lens-radius-xs)",
+    backgroundColor: "var(--lens-bg-tertiary)",
+    color: "var(--lens-text-muted)",
+  },
+});
 
 const lensHighlightStyle = HighlightStyle.define([
   {
     tag: [tags.comment, tags.lineComment, tags.blockComment],
-    color: "var(--lens-text-faint)",
+    color: "var(--lens-syntax-comment)",
     fontStyle: "italic",
   },
   {
     tag: [tags.keyword, tags.operatorKeyword, tags.modifier],
-    color: "var(--lens-accent-hover)",
+    color: "var(--lens-syntax-keyword)",
     fontWeight: "600",
   },
   {
-    tag: [tags.name, tags.variableName, tags.propertyName],
-    color: "var(--lens-text-secondary)",
+    tag: [tags.tagName],
+    color: "var(--lens-syntax-tag)",
+    fontWeight: "600",
+  },
+  {
+    tag: [tags.attributeName],
+    color: "var(--lens-syntax-attr)",
   },
   {
     tag: [tags.function(tags.variableName), tags.function(tags.propertyName)],
     color: "var(--lens-syntax-function)",
+    fontWeight: "500",
   },
   {
     tag: [tags.definition(tags.name), tags.className, tags.typeName],
     color: "var(--lens-syntax-type)",
-    fontWeight: "600",
+    fontWeight: "500",
+  },
+  {
+    tag: [tags.propertyName],
+    color: "var(--lens-syntax-property)",
   },
   {
     tag: [tags.string, tags.special(tags.string)],
     color: "var(--lens-syntax-string)",
   },
   {
-    tag: [tags.number, tags.bool, tags.null],
+    tag: [tags.number],
     color: "var(--lens-syntax-number)",
+  },
+  {
+    tag: [tags.bool, tags.atom, tags.null, tags.constant(tags.name)],
+    color: "var(--lens-syntax-const)",
   },
   {
     tag: [tags.regexp, tags.escape],
     color: "var(--lens-syntax-escape)",
+  },
+  {
+    tag: [tags.name, tags.variableName],
+    color: "var(--lens-syntax-plain)",
   },
   {
     tag: [tags.heading, tags.strong],
@@ -132,7 +151,7 @@ const lensHighlightStyle = HighlightStyle.define([
   },
   {
     tag: [tags.link, tags.url],
-    color: "var(--lens-accent-hover)",
+    color: "var(--lens-md-link)",
     textDecoration: "none",
   },
   {
@@ -140,8 +159,20 @@ const lensHighlightStyle = HighlightStyle.define([
     color: "var(--lens-text-muted)",
   },
   {
-    tag: [tags.atom, tags.meta, tags.punctuation, tags.separator],
-    color: "var(--lens-text-muted)",
+    tag: [tags.meta],
+    color: "var(--lens-syntax-comment)",
+  },
+  {
+    tag: [
+      tags.punctuation,
+      tags.operator,
+      tags.separator,
+      tags.paren,
+      tags.brace,
+      tags.squareBracket,
+      tags.angleBracket,
+    ],
+    color: "var(--lens-syntax-punct)",
   },
   {
     tag: [tags.invalid],
@@ -172,6 +203,7 @@ export default function CodeMirrorViewer({
   const onSaveRef = useRef(onSave);
   const applyingExternalContentRef = useRef(false);
   const editableCompartment = useMemo(() => new Compartment(), []);
+  const appearanceCompartment = useMemo(() => new Compartment(), []);
   const language = useMemo(() => languageForPath(path), [path]);
 
   useEffect(() => {
@@ -193,10 +225,18 @@ export default function CodeMirrorViewer({
       editableCompartment.of([
         EditorState.readOnly.of(!editable),
         EditorView.editable.of(editable),
+        EditorView.contentAttributes.of({
+          "aria-label": editable ? `Edit ${path}` : `View ${path}`,
+        }),
       ]),
+      appearanceCompartment.of(
+        EditorView.darkTheme.of(document.documentElement.dataset.theme !== "light"),
+      ),
       lineNumbers(),
       foldGutter(),
       drawSelection(),
+      history(),
+      keymap.of([...defaultKeymap, ...historyKeymap]),
       highlightActiveLine(),
       indentOnInput(),
       bracketMatching(),
@@ -241,7 +281,29 @@ export default function CodeMirrorViewer({
       viewRef.current = null;
       view.destroy();
     };
-  }, [editableCompartment, language]);
+  }, [appearanceCompartment, editableCompartment, language]);
+
+  useEffect(() => {
+    const syncAppearance = () => {
+      viewRef.current?.dispatch({
+        effects: appearanceCompartment.reconfigure(
+          EditorView.darkTheme.of(
+            document.documentElement.dataset.theme !== "light",
+          ),
+        ),
+      });
+    };
+    const observer = new MutationObserver(syncAppearance);
+    observer.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["data-theme"],
+    });
+    window.addEventListener("lens:appearance-changed", syncAppearance);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("lens:appearance-changed", syncAppearance);
+    };
+  }, [appearanceCompartment]);
 
   useEffect(() => {
     const view = viewRef.current;
@@ -272,9 +334,12 @@ export default function CodeMirrorViewer({
       effects: editableCompartment.reconfigure([
         EditorState.readOnly.of(!editable),
         EditorView.editable.of(editable),
+        EditorView.contentAttributes.of({
+          "aria-label": editable ? `Edit ${path}` : `View ${path}`,
+        }),
       ]),
     });
-  }, [editable, editableCompartment]);
+  }, [editable, editableCompartment, path]);
 
   return <div className="code-editor-viewer" ref={hostRef} />;
 }

@@ -29,6 +29,10 @@ from lens.schemas import (
     ArchiveSessionArgs,
     ContinueSessionArgs,
     DeleteSessionArgs,
+    AppliedFileRestoreResult,
+    ApplyFileRestoreArgs,
+    FileVersionReadResult,
+    FileVersionsResult,
     GenerateSessionTitleArgs,
     GetSessionUiHydrationArgs,
     InitArgs,
@@ -37,11 +41,15 @@ from lens.schemas import (
     InjectMessageResult,
     LensProjectionWindowArgs,
     ListSessionEventsArgs,
+    ListFileVersionsArgs,
     ListSessionArtifactsArgs,
     ListSessionToolTimelineEventsArgs,
     NavigationArgs,
     PactStreamArgs,
+    PrepareFileRestoreArgs,
+    PreparedFileRestoreResult,
     RenameSessionArgs,
+    ReadFileVersionArgs,
     ReplaceUiRowsArgs,
     ReserveBranchSessionArgs,
     RespondControlArgs,
@@ -74,7 +82,7 @@ from lens.schemas import (
 from lens.stores.event_store import SessionEventStore
 from lens.stores.ui_cache import SessionUiCache
 
-from lens.domains.sessions import ui_hydration, session_admin
+from lens.domains.sessions import file_versions, ui_hydration, session_admin
 
 if TYPE_CHECKING:
     from pytauri import AppHandle
@@ -122,6 +130,7 @@ class SessionsService(CommandService):
         self._ui_cache = ui_cache or SessionUiCache(
             CACHE_ROOT / "session-ui.sqlite3"
         )
+        self._file_restore_candidates = file_versions.FileRestoreCandidateStore()
 
     def _current_session_id(self) -> str | None:
         return self.store.get("current_session_id")
@@ -694,6 +703,55 @@ class SessionsService(CommandService):
     ) -> dict[str, Any]:
         """Return a cursor-addressed PACT stream window.  wire: sessions.get_pact_stream"""
         return session_admin.get_pact_stream(body, self._current_session_id())
+
+    @register_command
+    async def list_file_versions(
+        self,
+        body: ListFileVersionsArgs,
+        app_handle: "AppHandle",
+    ) -> FileVersionsResult:
+        """List bounded prior states for one session-owned file.  wire: sessions.list_file_versions"""
+        return file_versions.list_file_versions(body, store=self.store)
+
+    @register_command
+    async def read_file_version(
+        self,
+        body: ReadFileVersionArgs,
+        app_handle: "AppHandle",
+    ) -> FileVersionReadResult:
+        """Read one immutable historical file state.  wire: sessions.read_file_version"""
+        return file_versions.read_file_version(body, store=self.store)
+
+    @register_command
+    async def prepare_file_restore(
+        self,
+        body: PrepareFileRestoreArgs,
+        app_handle: "AppHandle",
+    ) -> PreparedFileRestoreResult:
+        """Prepare an authorized, read-only one-file restore.  wire: sessions.prepare_file_restore"""
+        return file_versions.prepare_file_restore(
+            body,
+            store=self.store,
+            candidates=self._file_restore_candidates,
+        )
+
+    @register_command
+    async def apply_file_restore(
+        self,
+        body: ApplyFileRestoreArgs,
+        app_handle: "AppHandle",
+    ) -> AppliedFileRestoreResult:
+        """Apply one confirmed path-scoped restore.  wire: sessions.apply_file_restore"""
+        result = file_versions.apply_file_restore(
+            body,
+            candidates=self._file_restore_candidates,
+        )
+        emit_change(
+            app_handle,
+            "session_file_restored",
+            {"session_id": result.session_id, "path": result.path},
+        )
+        return result
 
     @register_command
     async def new_session(

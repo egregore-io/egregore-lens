@@ -1,11 +1,20 @@
 import { logInteraction } from "@/lib/interactionLog";
 import { toast as showToast } from "@/stores/toasts";
+import {
+  createUserActionId,
+  emitUserAction,
+  type UserActionTarget,
+} from "./userActionContract";
 
 export type UserActionErrorOptions = {
   area: string;
   action: string;
   message: string | ((error: unknown) => string);
   details?: Record<string, unknown>;
+  actionId?: string;
+  sessionId?: string | null;
+  surfaceId?: string | null;
+  target?: UserActionTarget;
   setError?: (message: string) => void;
   toast?: boolean;
   rethrow?: boolean;
@@ -32,8 +41,44 @@ export async function runUserAction<T>(
   options: UserActionErrorOptions,
 ): Promise<T | undefined> {
   try {
-    return await action();
+    const result = await action();
+    return result;
   } catch (error) {
+    surfaceUserActionError(error, options);
+    if (options.rethrow) throw error;
+    return undefined;
+  }
+}
+
+export async function runTrackedUserAction<T>(
+  action: () => Promise<T> | T,
+  options: UserActionErrorOptions & { actionId?: string },
+): Promise<T | undefined> {
+  const actionId = options.actionId ?? createUserActionId();
+  const fact = (
+    phase: "started" | "succeeded" | "failed",
+    details = options.details,
+  ) =>
+    emitUserAction({
+      actionId,
+      area: options.area,
+      action: options.action,
+      phase,
+      sessionId: options.sessionId,
+      surfaceId: options.surfaceId,
+      target: options.target,
+      details,
+    });
+  fact("started");
+  try {
+    const result = await action();
+    fact("succeeded");
+    return result;
+  } catch (error) {
+    fact("failed", {
+      ...options.details,
+      error_code: error instanceof Error ? error.name : "ActionError",
+    });
     surfaceUserActionError(error, options);
     if (options.rethrow) throw error;
     return undefined;

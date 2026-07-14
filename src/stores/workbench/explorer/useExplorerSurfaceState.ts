@@ -311,6 +311,54 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
   const previewCacheRef = useRef(previewCache);
   previewCacheRef.current = previewCache;
 
+  const refreshFile = useCallback(
+    async (path: string) => {
+      const file = await explorer.readFile(path, {
+        cwd: treeResult?.working_dir ?? treeResult?.active_directory ?? null,
+      });
+      setPreviewCache((current) => ({ ...current, [file.path]: file }));
+      if (activePathRef.current === path) setActiveFile(file);
+      return file;
+    },
+    [explorer, treeResult?.active_directory, treeResult?.working_dir],
+  );
+
+  const saveFile = useCallback(
+    async (
+      path: string,
+      contents: string,
+      expectedContents: string,
+      actionId: string,
+    ): Promise<WorkspaceFileReadResult> => {
+      if (!sessionId) {
+        throw new Error("Bind this Files pane to a session before editing.");
+      }
+      await fileManagerControl.invoke("read", { path });
+      await fileManagerControl.invoke(
+        "edit_exact",
+        {
+          path,
+          expected_content: expectedContents,
+          content: contents,
+        },
+        { actionId },
+      );
+      const afterRecord = await fileManagerControl.refresh();
+      const saved =
+        workspaceReadFromFileManagerState(
+          (afterRecord?.state ?? null) as FileManagerState | null,
+          path,
+        ) ?? workspaceReadFromContents(path, contents);
+      setPreviewCache((current) => ({ ...current, [saved.path]: saved }));
+      if (activePathRef.current === path) setActiveFile(saved);
+      return saved;
+    },
+    [
+      fileManagerControl,
+      sessionId,
+    ],
+  );
+
   const closeOpenFile = useCallback(
     async (path: string) => {
       if (contextOpenPathsRef.current.has(path)) {
@@ -367,10 +415,12 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
           action: "file.sync",
           details: { path },
           message: "Could not sync file into context.",
+          sessionId,
+          target: { kind: "file", id: path },
         },
       );
     },
-    [fileManagerControl],
+    [fileManagerControl, sessionId],
   );
 
   const removeFileFromContext = useCallback(
@@ -382,15 +432,20 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
           action: "file.remove",
           details: { path },
           message: "Could not remove file from context.",
+          sessionId,
+          target: { kind: "file", id: path },
         },
       );
     },
-    [fileManagerControl],
+    [fileManagerControl, sessionId],
   );
 
   return {
     activeFile,
     activePath,
+    canEditFile:
+      Boolean(sessionId) &&
+      (fileManager.status === "ready" || fileManager.status === "stale"),
     closeOpenFile,
     fileError,
     fileLoading,
@@ -398,6 +453,8 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
     openFiles,
     newFileTabActive,
     readingPaths,
+    refreshFile,
+    saveFile,
     removeFileFromContext,
     selectOpenFile,
     startNewFileTab,
@@ -461,6 +518,31 @@ function workspaceReadFromFileBlock(
     size_bytes: contents.length,
     tokens:
       auxTokens ?? block.tokens ?? Math.max(0, Math.ceil(contents.length / 4)),
+    truncated: false,
+  };
+}
+
+function workspaceReadFromFileManagerState(
+  state: FileManagerState | null,
+  path: string,
+): WorkspaceFileReadResult | null {
+  const match = collectFileBlocks(state?.files).find(
+    ({ key, block }) => fileBlockPath(block, key) === path,
+  );
+  return match ? workspaceReadFromFileBlock(match.block, path) : null;
+}
+
+function workspaceReadFromContents(
+  path: string,
+  contents: string,
+): WorkspaceFileReadResult {
+  return {
+    binary: false,
+    contents,
+    lines: contents ? contents.split("\n").length : 0,
+    path,
+    size_bytes: new TextEncoder().encode(contents).byteLength,
+    tokens: Math.max(0, Math.ceil(contents.length / 4)),
     truncated: false,
   };
 }

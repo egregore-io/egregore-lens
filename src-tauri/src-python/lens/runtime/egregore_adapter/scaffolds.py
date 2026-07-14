@@ -8,6 +8,8 @@ appspace state manager). The ``get_scaffold_state`` / ``invoke_scaffold`` comman
 
 from __future__ import annotations
 
+import inspect
+import uuid
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -30,6 +32,8 @@ class Scaffolds:
         scaffold_type: str,
         operation: str,
         params: dict[str, Any],
+        *,
+        action_id: str | None = None,
     ) -> dict[str, Any]:
         """Call a mounted scaffold operation from the UI (user → scaffold).
 
@@ -49,14 +53,77 @@ class Scaffolds:
         if method is None or not callable(method):
             raise ValueError(f"{scaffold_type!r} has no operation {operation!r}")
 
-        import inspect
-
-        result = method(**params)
-        if inspect.iscoroutine(result):
-            result = await result
+        session = self._lens._agent.session()
+        filesystem_action = getattr(session, "filesystem_action", None)
+        affects_filesystem = scaffold_type == "file_manager" and operation in {
+            "write",
+            "edit",
+            "edit_exact",
+            "create",
+            "delete",
+            "rename",
+        }
+        if affects_filesystem:
+            if not callable(filesystem_action):
+                raise RuntimeError(
+                    "filesystem mutation requires the session PACT action seam"
+                )
+            operation_id = str(action_id or uuid.uuid4().hex)
+            state_snapshot = _snapshot_scaffold_state(scaffold)
+            try:
+                async with filesystem_action(
+                    operation_id,
+                    scaffold_key=scaffold_type,
+                ) as lease:
+                    if getattr(lease, "execute", True):
+                        result = await _invoke(method, params)
+                        _raise_failed_result(result)
+                    else:
+                        result = {"replayed": True, "action_id": operation_id}
+            except BaseException:
+                try:
+                    _restore_scaffold_state(scaffold, state_snapshot)
+                except BaseException as restore_error:
+                    raise RuntimeError(
+                        "filesystem action failed and scaffold state could not be restored"
+                    ) from restore_error
+                raise
+        else:
+            result = await _invoke(method, params)
+            _raise_failed_result(result)
         if hasattr(result, "model_dump"):
             return {"ok": True, "result": result.model_dump(mode="json")}
+        if isinstance(result, dict):
+            return {"ok": True, "result": result}
         return {"ok": True, "result": str(result) if result is not None else None}
+
+
+async def _invoke(method: Any, params: dict[str, Any]) -> Any:
+    result = method(**params)
+    if inspect.isawaitable(result):
+        return await result
+    return result
+
+
+def _raise_failed_result(result: Any) -> None:
+    if getattr(result, "success", None) is not False:
+        return
+    message = str(getattr(result, "message", "") or "Scaffold operation failed")
+    raise RuntimeError(message)
+
+
+def _snapshot_scaffold_state(scaffold: Any) -> dict[str, Any]:
+    serializer = getattr(scaffold, "_serialize_state_for_persistence", None)
+    if not callable(serializer):
+        raise RuntimeError("filesystem scaffold state cannot be snapshotted")
+    return dict(serializer(scaffold.state))
+
+
+def _restore_scaffold_state(scaffold: Any, snapshot: dict[str, Any]) -> None:
+    restore = getattr(scaffold, "_restore_state_from_persistence", None)
+    if not callable(restore):
+        raise RuntimeError("filesystem scaffold state cannot be restored")
+    restore(snapshot)
 
 
 # ---------------------------------------------------------------------------

@@ -108,6 +108,10 @@ export interface LensSessionsRuntime {
   upsertSurfaceState: typeof Ipc.upsertSessionSurfaceState;
   upsertUiRow: typeof Ipc.upsertSessionUiRow;
   replaceUiRows: typeof Ipc.replaceSessionUiRows;
+  listFileVersions: typeof Ipc.listFileVersions;
+  readFileVersion: typeof Ipc.readFileVersion;
+  prepareFileRestore: typeof Ipc.prepareFileRestore;
+  applyFileRestore: typeof Ipc.applyFileRestore;
 }
 
 export interface LensThemesRuntime {

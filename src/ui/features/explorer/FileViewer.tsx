@@ -1,5 +1,5 @@
 import { lazy, Suspense, useMemo, useState, type ReactNode } from "react";
-import { Code2, Eye, FileText, Plus, Search, X } from "lucide-react";
+import { Code2, Eye, FileText, Pencil, Plus, Search, X } from "lucide-react";
 import StreamdownMarkdown from "@/ui/features/chat/rendering/StreamdownMarkdown";
 import { katexMathPlugin } from "@/ui/features/chat/rendering/katexMathPlugin";
 import { EmptyState, LoadingPlaceholder } from "@/ui/design/patterns";
@@ -9,13 +9,21 @@ import {
   ContextMenu,
   ContextMenuContent,
   ContextMenuItem,
+  ContextMenuSeparator,
   ContextMenuTrigger,
 } from "@/ui/design/primitives/overlays";
 import type { WorkspaceFileReadResult } from "@/lib/types";
+import {
+  useFileEditing,
+  type FileVersionPreview,
+  type SaveWorkspaceFile,
+} from "@/stores/workbench/explorer";
 import { contentTypeFor, type ContentRoute, type FileDomainType } from "./browserTabs";
 import { AddressBar } from "./AddressBar";
 import { PdfFileViewer } from "./PdfFileViewer";
 import { ImageFileViewer } from "./ImageFileViewer";
+import { FileVersionPreviewBar } from "./FileVersionPreviewBar";
+import { FileEditBar } from "./FileEditBar";
 
 const CodeMirrorViewer = lazy(() => import("@/ui/features/editor/CodeMirrorViewer"));
 type FileViewMode = "preview" | "source";
@@ -47,6 +55,23 @@ export function FileViewer({
   localhostEntries = [],
   onSyncFile,
   onRemoveFromContext,
+  sidePaneOpen = treeOpen,
+  versionHistoryOpen = false,
+  versionPreview,
+  versionCompare = false,
+  versionRestoreConfirmation = false,
+  versionRestorePending = false,
+  onBackToCurrentVersion,
+  onToggleVersionCompare,
+  onBeginVersionRestore,
+  onCancelVersionRestore,
+  onConfirmVersionRestore,
+  hasFileVersions,
+  onPrefetchFileVersions,
+  onOpenFileVersions,
+  canEditFile = false,
+  onSaveFile,
+  userActionSessionId,
 }: {
   file: WorkspaceFileReadResult | null;
   openFiles: WorkspaceFileReadResult[];
@@ -68,17 +93,53 @@ export function FileViewer({
   localhostEntries?: LocalhostTrackerEntry[];
   onSyncFile?: (path: string) => Promise<void>;
   onRemoveFromContext?: (path: string) => Promise<void>;
+  sidePaneOpen?: boolean;
+  versionHistoryOpen?: boolean;
+  versionPreview?: FileVersionPreview | null;
+  versionCompare?: boolean;
+  versionRestoreConfirmation?: boolean;
+  versionRestorePending?: boolean;
+  onBackToCurrentVersion?: () => void;
+  onToggleVersionCompare?: () => void;
+  onBeginVersionRestore?: () => void;
+  onCancelVersionRestore?: () => void;
+  onConfirmVersionRestore?: () => void;
+  hasFileVersions?: (path: string) => boolean;
+  onPrefetchFileVersions?: (path: string) => void;
+  onOpenFileVersions?: (path: string) => void;
+  canEditFile?: boolean;
+  onSaveFile?: SaveWorkspaceFile;
+  userActionSessionId?: string | null;
 }) {
   const [viewModesByPath, setViewModesByPath] = useState<Record<string, FileViewMode>>({});
-  const contentType = useMemo(() => contentTypeFor(file?.path ?? ""), [file?.path]);
+  const displayedFile = versionPreview?.file ?? file;
+  const contentType = useMemo(
+    () => contentTypeFor(displayedFile?.path ?? ""),
+    [displayedFile?.path],
+  );
   const fileType = isFilesRoute(contentType) ? contentType.fileType : "code";
   const hasPreviewMode = fileType === "markdown" || fileType === "html";
   const activeMode: FileViewMode =
-    file && hasPreviewMode ? viewModesByPath[file.path] ?? "preview" : "source";
+    displayedFile && hasPreviewMode
+      ? viewModesByPath[displayedFile.path] ?? "preview"
+      : "source";
+  const fileEditing = useFileEditing({
+    canEdit: canEditFile && !versionPreview,
+    file,
+    saveFile: onSaveFile,
+    sessionId: userActionSessionId,
+  });
 
   const setActiveViewMode = (mode: FileViewMode) => {
-    if (!file) return;
-    setViewModesByPath((current) => ({ ...current, [file.path]: mode }));
+    if (!displayedFile) return;
+    setViewModesByPath((current) => ({ ...current, [displayedFile.path]: mode }));
+  };
+
+  const beginEditing = () => {
+    if (file && hasPreviewMode) {
+      setViewModesByPath((current) => ({ ...current, [file.path]: "source" }));
+    }
+    fileEditing.begin();
   };
 
   let mainContent: ReactNode;
@@ -95,20 +156,41 @@ export function FileViewer({
     );
   } else if (error) {
     mainContent = <EmptyState title="Could not open file" body={error} />;
-  } else if (file) {
+  } else if (versionPreview && !versionPreview.result.exists) {
+    mainContent = (
+      <EmptyState
+        title="File did not exist"
+        body="This file was absent at the selected point in its history."
+      />
+    );
+    status = <FilePreviewStatus file={displayedFile} />;
+  } else if (versionPreview?.result.binary) {
+    mainContent = (
+      <EmptyState
+        title="Binary version"
+        body="This earlier binary version can be restored, but not previewed here."
+      />
+    );
+    status = <FilePreviewStatus file={displayedFile} />;
+  } else if (versionPreview && versionCompare && file) {
+    mainContent = (
+      <FileVersionCompare current={file} historical={versionPreview.file} />
+    );
+    status = <FilePreviewStatus file={versionPreview.file} />;
+  } else if (displayedFile) {
     mainContent =
       fileType === "pdf" ? (
-        <PdfFileViewer file={file} />
+        <PdfFileViewer file={displayedFile} />
       ) : fileType === "image" ? (
-        <ImageFileViewer file={file} />
+        <ImageFileViewer file={displayedFile} />
       ) : isStubPreviewType(fileType) ? (
         <RoutedPreviewStub fileType={fileType} />
       ) : activeMode === "preview" ? (
           hasPreviewMode ? (
             fileType === "html" ? (
-              <HtmlFilePreview contents={file.contents} path={file.path} />
+              <HtmlFilePreview contents={displayedFile.contents} path={displayedFile.path} />
             ) : (
-              <MarkdownFilePreview contents={file.contents} />
+              <MarkdownFilePreview contents={displayedFile.contents} />
             )
           ) : (
             <Suspense
@@ -119,7 +201,13 @@ export function FileViewer({
                 />
               }
             >
-              <CodeMirrorViewer contents={file.contents} path={file.path} />
+              <CodeMirrorViewer
+                contents={fileEditing.editing ? fileEditing.draft : displayedFile.contents}
+                editable={fileEditing.editing}
+                onChange={fileEditing.editing ? fileEditing.setDraft : undefined}
+                onSave={fileEditing.editing ? fileEditing.requestSave : undefined}
+                path={displayedFile.path}
+              />
             </Suspense>
           )
         ) : (
@@ -131,10 +219,16 @@ export function FileViewer({
               />
             }
           >
-            <CodeMirrorViewer contents={file.contents} path={file.path} />
+            <CodeMirrorViewer
+              contents={fileEditing.editing ? fileEditing.draft : displayedFile.contents}
+              editable={fileEditing.editing}
+              onChange={fileEditing.editing ? fileEditing.setDraft : undefined}
+              onSave={fileEditing.editing ? fileEditing.requestSave : undefined}
+              path={displayedFile.path}
+            />
           </Suspense>
         );
-    status = <FilePreviewStatus file={file} />;
+    status = <FilePreviewStatus file={displayedFile} />;
   } else {
     mainContent = (
       <EmptyState
@@ -145,7 +239,11 @@ export function FileViewer({
   }
 
   return (
-    <div className="file-viewer file-preview">
+    <div
+      className="file-viewer file-preview"
+      data-version-preview={versionPreview ? "true" : "false"}
+      data-file-editing={fileEditing.editing ? "true" : "false"}
+    >
       <OpenFileTabs
         files={openFiles}
         activePath={activePath}
@@ -158,6 +256,9 @@ export function FileViewer({
         readingPaths={readingPaths}
         onSyncFile={onSyncFile}
         onRemoveFromContext={onRemoveFromContext}
+        hasFileVersions={hasFileVersions}
+        onPrefetchFileVersions={onPrefetchFileVersions}
+        onOpenFileVersions={onOpenFileVersions}
       />
       <AddressBar
         key={newFileTabActive ? "new-file-tab" : activePath ?? "empty-file-path"}
@@ -172,19 +273,75 @@ export function FileViewer({
         openDefaultLabel="Open file in default application"
         placeholder="File path"
         submitLabel="Open file path"
-        trailing={
-          file && hasPreviewMode ? (
-            <FileViewModeToggle
-              viewMode={activeMode}
-              onViewModeChange={setActiveViewMode}
-            />
-          ) : null
-        }
+        trailing={file ? (
+          <div className="file-path-trailing-actions">
+            {hasPreviewMode && !fileEditing.editing ? (
+              <FileViewModeToggle
+                viewMode={activeMode}
+                onViewModeChange={setActiveViewMode}
+              />
+            ) : null}
+            {!versionPreview && !fileEditing.editing ? (
+              <IconButton
+                aria-label="Edit file"
+                className="file-preview-edit-toggle"
+                disabled={
+                  !canEditFile ||
+                  file.binary ||
+                  file.truncated ||
+                  !onSaveFile ||
+                  (fileEditing.hasPendingEdit && fileEditing.pendingPath !== file.path)
+                }
+                onClick={beginEditing}
+                title={
+                  !canEditFile
+                    ? "Editing requires a session with the file manager scaffold"
+                    : file.binary || file.truncated
+                      ? "Only complete text files can be edited"
+                      : fileEditing.hasPendingEdit && fileEditing.pendingPath !== file.path
+                        ? `Finish editing ${fileName(fileEditing.pendingPath ?? "another file")} first`
+                      : "Edit file"
+                }
+                type="button"
+                variant="ghost"
+              >
+                <Pencil className="file-preview-mode-glyph" />
+              </IconButton>
+            ) : null}
+          </div>
+        ) : null}
         validate={isAbsolutePath}
       />
+      {versionPreview && onBackToCurrentVersion && onToggleVersionCompare && onBeginVersionRestore && onCancelVersionRestore && onConfirmVersionRestore ? (
+        <FileVersionPreviewBar
+          preview={versionPreview}
+          compare={versionCompare}
+          confirmingRestore={versionRestoreConfirmation}
+          restorePending={versionRestorePending}
+          onBack={onBackToCurrentVersion}
+          onCompare={onToggleVersionCompare}
+          onBeginRestore={onBeginVersionRestore}
+          onCancelRestore={onCancelVersionRestore}
+          onConfirmRestore={onConfirmVersionRestore}
+        />
+      ) : null}
+      {fileEditing.editing && file ? (
+        <FileEditBar
+          confirmingSave={fileEditing.confirmingSave}
+          dirty={fileEditing.dirty}
+          error={fileEditing.error}
+          fileName={fileName(file.path)}
+          savePending={fileEditing.savePending}
+          onCancel={() => fileEditing.cancel()}
+          onCancelSave={fileEditing.cancelSaveConfirmation}
+          onConfirmSave={() => void fileEditing.confirmSave()}
+          onRequestSave={() => fileEditing.requestSave()}
+        />
+      ) : null}
       <div
         className="file-preview-body"
-        data-file-tree-open={treeOpen ? "true" : "false"}
+        data-file-tree-open={sidePaneOpen ? "true" : "false"}
+        data-version-history-open={versionHistoryOpen ? "true" : "false"}
       >
         <div className="file-preview-main">{mainContent}</div>
         {treeResizeHandle}
@@ -251,6 +408,9 @@ function OpenFileTabs({
   readingPaths,
   onSyncFile,
   onRemoveFromContext,
+  hasFileVersions,
+  onPrefetchFileVersions,
+  onOpenFileVersions,
 }: {
   files: WorkspaceFileReadResult[];
   activePath: string | null;
@@ -263,8 +423,13 @@ function OpenFileTabs({
   readingPaths?: Set<string>;
   onSyncFile?: (path: string) => Promise<void>;
   onRemoveFromContext?: (path: string) => Promise<void>;
+  hasFileVersions?: (path: string) => boolean;
+  onPrefetchFileVersions?: (path: string) => void;
+  onOpenFileVersions?: (path: string) => void;
 }) {
-  const hasContextMenu = Boolean(syncedPaths && onSyncFile && onRemoveFromContext);
+  const hasContextMenu = Boolean(
+    (syncedPaths && onSyncFile && onRemoveFromContext) || onOpenFileVersions,
+  );
   const items: TabStripItem[] = files.map((openFile) => {
     const inContext = Boolean(syncedPaths?.has(openFile.path));
     const isReading = Boolean(readingPaths?.has(openFile.path));
@@ -307,28 +472,41 @@ function OpenFileTabs({
       shellClassName: "file-preview-tab-shell",
       title: openFile.path,
     };
-    if (!hasContextMenu || !syncedPaths || !onSyncFile || !onRemoveFromContext) {
+    if (!hasContextMenu) {
       return item;
     }
-    const synced = syncedPaths.has(openFile.path);
+    const synced = Boolean(syncedPaths?.has(openFile.path));
+    const canSync = Boolean(syncedPaths && onSyncFile && onRemoveFromContext);
+    const canOpenVersions = Boolean(hasFileVersions?.(openFile.path));
     return {
       ...item,
       wrap: (node) => (
-        <ContextMenu key={openFile.path}>
+        <ContextMenu
+          key={openFile.path}
+          onOpenChange={(open) => {
+            if (open) onPrefetchFileVersions?.(openFile.path);
+          }}
+        >
           <ContextMenuTrigger asChild>{node}</ContextMenuTrigger>
           <ContextMenuContent>
-            {synced ? (
+            {canSync && synced ? (
               <ContextMenuItem
                 variant="destructive"
-                onSelect={() => void onRemoveFromContext(openFile.path)}
+                onSelect={() => void onRemoveFromContext?.(openFile.path)}
               >
                 Remove from context
               </ContextMenuItem>
-            ) : (
-              <ContextMenuItem onSelect={() => void onSyncFile(openFile.path)}>
+            ) : canSync ? (
+              <ContextMenuItem onSelect={() => void onSyncFile?.(openFile.path)}>
                 Sync to context
               </ContextMenuItem>
-            )}
+            ) : null}
+            {canSync && canOpenVersions ? <ContextMenuSeparator /> : null}
+            {canOpenVersions ? (
+              <ContextMenuItem onSelect={() => onOpenFileVersions?.(openFile.path)}>
+                File versions…
+              </ContextMenuItem>
+            ) : null}
           </ContextMenuContent>
         </ContextMenu>
       ),
@@ -367,6 +545,31 @@ function OpenFileTabs({
           <Search className="file-preview-mode-glyph" />
         </IconButton>
       </div>
+    </div>
+  );
+}
+
+function FileVersionCompare({
+  current,
+  historical,
+}: {
+  current: WorkspaceFileReadResult;
+  historical: WorkspaceFileReadResult;
+}) {
+  return (
+    <div className="file-version-compare" aria-label="Compare file versions">
+      <section>
+        <header>Current</header>
+        <Suspense fallback={<LoadingPlaceholder className="code-editor-loading" label="Loading current file…" />}>
+          <CodeMirrorViewer contents={current.contents} path={current.path} />
+        </Suspense>
+      </section>
+      <section>
+        <header>Earlier version</header>
+        <Suspense fallback={<LoadingPlaceholder className="code-editor-loading" label="Loading earlier version…" />}>
+          <CodeMirrorViewer contents={historical.contents} path={historical.path} />
+        </Suspense>
+      </section>
     </div>
   );
 }

@@ -82,6 +82,10 @@ export function createTauriPythonRuntime(): LensRuntimeContract {
       upsertSurfaceState: ipc.upsertSessionSurfaceState,
       upsertUiRow: ipc.upsertSessionUiRow,
       replaceUiRows: ipc.replaceSessionUiRows,
+      listFileVersions: ipc.listFileVersions,
+      readFileVersion: ipc.readFileVersion,
+      prepareFileRestore: ipc.prepareFileRestore,
+      applyFileRestore: ipc.applyFileRestore,
     },
     themes: {
       list: domain.listThemes,

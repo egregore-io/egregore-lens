@@ -15,9 +15,11 @@ vi.mock("@/lib/interactionLog", () => ({
 
 import {
   fireUserAction,
+  runTrackedUserAction,
   runUserAction,
   surfaceUserActionError,
 } from "./userActionErrors";
+import { subscribeUserActions } from "./userActionContract";
 
 describe("user action error surfacing", () => {
   beforeEach(() => {
@@ -90,5 +92,48 @@ describe("user action error surfacing", () => {
 
     expect(message).toBe("Could not sync file. plain failure");
     expect(toastMock).not.toHaveBeenCalled();
+  });
+
+  it("does not turn generic background error handling into human action facts", async () => {
+    const facts: unknown[] = [];
+    const unsubscribe = subscribeUserActions((fact) => facts.push(fact));
+
+    await runUserAction(async () => "done", {
+      action: "refresh-cache",
+      area: "runtime",
+      message: "Could not refresh.",
+    });
+
+    expect(facts).toEqual([]);
+    unsubscribe();
+  });
+
+  it("emits an explicit tracked lifecycle without leaking the error message", async () => {
+    const facts: unknown[] = [];
+    const unsubscribe = subscribeUserActions((fact) => facts.push(fact));
+
+    await runTrackedUserAction(
+      async () => {
+        throw new TypeError("private file contents");
+      },
+      {
+        action: "file.edit",
+        actionId: "action-1",
+        area: "files",
+        message: "Could not save.",
+        toast: false,
+      },
+    );
+
+    expect(facts).toMatchObject([
+      { action_id: "action-1", phase: "started" },
+      {
+        action_id: "action-1",
+        phase: "failed",
+        details: { error_code: "TypeError" },
+      },
+    ]);
+    expect(JSON.stringify(facts)).not.toContain("private file contents");
+    unsubscribe();
   });
 });

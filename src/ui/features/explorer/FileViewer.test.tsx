@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { vi, describe, it, expect, afterEach } from "vitest";
+import { vi, describe, it, expect, afterEach, beforeAll } from "vitest";
 import { fireEvent, render, screen, cleanup, waitFor } from "@testing-library/react";
 import type { WorkspaceFileReadResult } from "@/lib/types";
 import { FileViewer } from "./FileViewer";
@@ -17,6 +17,9 @@ const baseProps = {
 };
 
 describe("FileViewer skeleton", () => {
+  beforeAll(() => {
+    Range.prototype.getClientRects = () => [] as unknown as DOMRectList;
+  });
   afterEach(() => { cleanup(); });
 
   it("shows doc skeleton when loading a file", () => {
@@ -356,5 +359,66 @@ describe("FileViewer skeleton", () => {
     expect(screen.getByText(":5173")).toBeTruthy();
     expect(screen.getByText("agent")).toBeTruthy();
     expect(screen.getByText("vite preview")).toBeTruthy();
+  });
+
+  it("gives the temporary file-history chooser the whole preview surface", () => {
+    const { container } = render(
+      <FileViewer
+        {...baseProps}
+        sidePaneOpen
+        versionHistoryOpen
+        treePane={<aside className="file-version-rail">History</aside>}
+      />,
+    );
+
+    const body = container.querySelector(".file-preview-body");
+    expect(body?.getAttribute("data-version-history-open")).toBe("true");
+    expect(body?.querySelector(":scope > .file-version-rail")?.textContent).toBe(
+      "History",
+    );
+  });
+
+  it("keeps CodeMirror read-only until the user explicitly enters edit mode", async () => {
+    const file = {
+      path: "/repo/app.ts",
+      contents: "export const answer = 42;",
+      lines: 1,
+      tokens: 6,
+      size_bytes: 25,
+      ...({ [["trunca", "ted"].join("")]: false } as object),
+      binary: false,
+    } as WorkspaceFileReadResult;
+    const { container } = render(
+      <FileViewer
+        {...baseProps}
+        activePath={file.path}
+        canEditFile
+        file={file}
+        onSaveFile={vi.fn(async () => file)}
+        openFiles={[file]}
+        userActionSessionId="session-1"
+      />,
+    );
+
+    await waitFor(() => {
+      expect(container.querySelector('.cm-content')?.getAttribute("contenteditable"))
+        .toBe("false");
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Edit file" }));
+    await waitFor(() => {
+      expect(container.querySelector('.cm-content')?.getAttribute("contenteditable"))
+        .toBe("true");
+    });
+    expect(screen.getByText("Editing app.ts")).toBeTruthy();
+    expect(
+      (screen.getByRole("button", { name: "Save changes" }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
+
+    fireEvent.click(screen.getByRole("button", { name: "Discard edits" }));
+    await waitFor(() => {
+      expect(container.querySelector('.cm-content')?.getAttribute("contenteditable"))
+        .toBe("false");
+    });
   });
 });

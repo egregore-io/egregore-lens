@@ -13,6 +13,7 @@ import {
   ContextMenu,
   ContextMenuContent,
   ContextMenuItem,
+  ContextMenuSeparator,
   ContextMenuTrigger,
 } from "@/ui/design/primitives/overlays";
 import type { FileTreeNode } from "@/lib/types";
@@ -35,6 +36,9 @@ export function FileTreePane({
   readingPaths,
   onSyncFile,
   onRemoveFromContext,
+  hasFileVersions,
+  onPrefetchFileVersions,
+  onOpenFileVersions,
 }: {
   tree: FileTreeNode | null;
   loading: boolean;
@@ -47,6 +51,9 @@ export function FileTreePane({
   readingPaths?: Set<string>;
   onSyncFile?: (path: string) => Promise<void>;
   onRemoveFromContext?: (path: string) => Promise<void>;
+  hasFileVersions?: (path: string) => boolean;
+  onPrefetchFileVersions?: (path: string) => void;
+  onOpenFileVersions?: (path: string) => void;
 }) {
   const [filter, setFilter] = useState("");
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
@@ -152,6 +159,9 @@ export function FileTreePane({
                   readingPaths={readingPaths}
                   onSyncFile={onSyncFile}
                   onRemoveFromContext={onRemoveFromContext}
+                  hasFileVersions={hasFileVersions}
+                  onPrefetchFileVersions={onPrefetchFileVersions}
+                  onOpenFileVersions={onOpenFileVersions}
                 />
               ))}
             </div>
@@ -178,6 +188,9 @@ function FileTreeRow({
   readingPaths,
   onSyncFile,
   onRemoveFromContext,
+  hasFileVersions,
+  onPrefetchFileVersions,
+  onOpenFileVersions,
 }: {
   row: FlatFileTreeRow;
   activePath: string | null;
@@ -188,6 +201,9 @@ function FileTreeRow({
   readingPaths?: Set<string>;
   onSyncFile?: (path: string) => Promise<void>;
   onRemoveFromContext?: (path: string) => Promise<void>;
+  hasFileVersions?: (path: string) => boolean;
+  onPrefetchFileVersions?: (path: string) => void;
+  onOpenFileVersions?: (path: string) => void;
 }) {
   const { depth, hasChildren, node } = row;
   const active = Boolean(node.path && activePath === node.path);
@@ -234,29 +250,41 @@ function FileTreeRow({
     </Button>
   );
 
-  if (node.is_dir || !node.path || !syncedPaths || !onSyncFile || !onRemoveFromContext) {
+  if (node.is_dir || !node.path || (!onOpenFileVersions && (!syncedPaths || !onSyncFile || !onRemoveFromContext))) {
     return button;
   }
 
   const path = node.path;
-  const synced = syncedPaths.has(path);
+  const synced = Boolean(syncedPaths?.has(path));
+  const canSync = Boolean(syncedPaths && onSyncFile && onRemoveFromContext);
+  const canOpenVersions = Boolean(hasFileVersions?.(path));
 
   return (
-    <ContextMenu>
+    <ContextMenu
+      onOpenChange={(open) => {
+        if (open) onPrefetchFileVersions?.(path);
+      }}
+    >
       <ContextMenuTrigger asChild>{button}</ContextMenuTrigger>
       <ContextMenuContent>
-        {synced ? (
+        {canSync && synced ? (
           <ContextMenuItem
             variant="destructive"
-            onSelect={() => void onRemoveFromContext(path)}
+            onSelect={() => void onRemoveFromContext?.(path)}
           >
             Remove from context
           </ContextMenuItem>
-        ) : (
-          <ContextMenuItem onSelect={() => void onSyncFile(path)}>
+        ) : canSync ? (
+          <ContextMenuItem onSelect={() => void onSyncFile?.(path)}>
             Sync to context
           </ContextMenuItem>
-        )}
+        ) : null}
+        {canSync && canOpenVersions ? <ContextMenuSeparator /> : null}
+        {canOpenVersions ? (
+          <ContextMenuItem onSelect={() => onOpenFileVersions?.(path)}>
+            File versions…
+          </ContextMenuItem>
+        ) : null}
       </ContextMenuContent>
     </ContextMenu>
   );

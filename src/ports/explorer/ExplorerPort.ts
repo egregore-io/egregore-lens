@@ -14,6 +14,13 @@ import type {
   SessionMeta,
 } from "@/runtime/types/sessions";
 import type { TurnCompletePayload } from "@/runtime/types/chat";
+import type {
+  AppliedFileRestoreResult,
+  FileVersionReadResult,
+  FileVersionRef,
+  FileVersionsResult,
+  PreparedFileRestoreResult,
+} from "@/runtime/types/fileVersions";
 import { useContextExplorerPortImpl } from "@/stores/workbench/explorer/contextExplorerPortImpl";
 import { useExplorerPortImpl } from "@/stores/workbench/explorer/explorerPortImpl";
 
@@ -34,6 +41,26 @@ export interface ExplorerPort {
       maxItems?: number | null;
     },
   ): Promise<WorkspaceTreeResult>;
+  listFileVersions(
+    sessionId: string,
+    path: string,
+    options?: { cursor?: Record<string, unknown> | null; limit?: number },
+  ): Promise<FileVersionsResult>;
+  readFileVersion(
+    sessionId: string,
+    path: string,
+    ref: FileVersionRef,
+    maxBytes?: number | null,
+  ): Promise<FileVersionReadResult>;
+  prepareFileRestore(
+    sessionId: string,
+    path: string,
+    ref: FileVersionRef,
+  ): Promise<PreparedFileRestoreResult>;
+  applyFileRestore(
+    sessionId: string,
+    candidateId: string,
+  ): Promise<AppliedFileRestoreResult>;
 }
 
 export type ContextExplorerSessionList = {

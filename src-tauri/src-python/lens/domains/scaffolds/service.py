@@ -141,7 +141,10 @@ class ScaffoldsService(CommandService):
             raise RuntimeError(f"no live agent for session {session_id!r}; send a message first")
 
         result = await agent.scaffolds.invoke(
-            str(scaffold_key), body.operation, dict(body.params or {})
+            str(scaffold_key),
+            body.operation,
+            dict(body.params or {}),
+            action_id=body.action_id,
         )
         return InvokeScaffoldResult(
             ok=True,

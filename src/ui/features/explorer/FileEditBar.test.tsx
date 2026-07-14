@@ -1,0 +1,86 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { FileEditBar } from "./FileEditBar";
+
+const handlers = {
+  onCancel: vi.fn(),
+  onCancelSave: vi.fn(),
+  onConfirmSave: vi.fn(),
+  onRequestSave: vi.fn(),
+};
+
+describe("FileEditBar", () => {
+  afterEach(() => {
+    cleanup();
+    vi.clearAllMocks();
+  });
+
+  it("requires a second explicit confirmation before saving", () => {
+    const view = render(
+      <FileEditBar
+        {...handlers}
+        confirmingSave={false}
+        dirty
+        error={null}
+        fileName="app.ts"
+        savePending={false}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    expect(handlers.onRequestSave).toHaveBeenCalledTimes(1);
+    expect(handlers.onConfirmSave).not.toHaveBeenCalled();
+
+    view.rerender(
+      <FileEditBar
+        {...handlers}
+        confirmingSave
+        dirty
+        error={null}
+        fileName="app.ts"
+        savePending={false}
+      />,
+    );
+    expect(screen.getByText("Save changes to app.ts?")).toBeTruthy();
+    expect(document.activeElement).toBe(
+      screen.getByRole("button", { name: "Keep editing" }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Save file" }));
+    expect(handlers.onConfirmSave).toHaveBeenCalledTimes(1);
+  });
+
+  it("returns to editing when Escape dismisses confirmation", () => {
+    render(
+      <FileEditBar
+        {...handlers}
+        confirmingSave
+        dirty
+        error={null}
+        fileName="app.ts"
+        savePending={false}
+      />,
+    );
+
+    fireEvent.keyDown(screen.getByRole("status"), { key: "Escape" });
+    expect(handlers.onCancelSave).toHaveBeenCalledTimes(1);
+    expect(handlers.onConfirmSave).not.toHaveBeenCalled();
+  });
+
+  it("keeps discard separate from saving", () => {
+    render(
+      <FileEditBar
+        {...handlers}
+        confirmingSave={false}
+        dirty
+        error={null}
+        fileName="app.ts"
+        savePending={false}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Discard edits" }));
+    expect(handlers.onCancel).toHaveBeenCalledTimes(1);
+    expect(handlers.onRequestSave).not.toHaveBeenCalled();
+  });
+});

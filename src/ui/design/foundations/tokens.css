@@ -130,7 +130,7 @@
     --lens-syntax-number: #6cb0ff;
     --lens-syntax-const: #e59866;
     --lens-syntax-property: #4cc6dc;
-    --lens-syntax-comment: #6b6b6b;
+    --lens-syntax-comment: #8c8c8c;
     --lens-syntax-punct: #9a9a9a;
     --lens-syntax-tag: var(--lens-syntax-keyword);
     --lens-syntax-attr: var(--lens-syntax-function);
@@ -230,7 +230,7 @@
     --lens-syntax-number: #0e639c;
     --lens-syntax-const: #b35900;
     --lens-syntax-property: #0e7490;
-    --lens-syntax-comment: #6e7781;
+    --lens-syntax-comment: #57606a;
     --lens-syntax-punct: #57606a;
     --lens-syntax-plain: #1f2328;
     --lens-syntax-escape: #b3382c;

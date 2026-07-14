@@ -77,6 +77,7 @@ type ScaffoldStateContextValue = {
     scaffoldKey: string,
     operation: string,
     params?: Record<string, unknown>,
+    options?: { actionId?: string },
   ): Promise<unknown>;
   load(
     sessionId: string,
@@ -351,13 +352,23 @@ export function ScaffoldStateProvider({ children }: { children: ReactNode }) {
       scaffoldKey: string,
       operation: string,
       params: Record<string, unknown> = {},
+      options?: { actionId?: string },
     ) => {
-      const result = await runtime.scaffolds.invoke(
-        scaffoldKey,
-        operation,
-        params,
-        sessionId,
-      );
+      const result = options?.actionId
+        ? await runtime.scaffolds.invoke(
+            scaffoldKey,
+            operation,
+            params,
+            sessionId,
+            null,
+            options.actionId,
+          )
+        : await runtime.scaffolds.invoke(
+            scaffoldKey,
+            operation,
+            params,
+            sessionId,
+          );
       if (result.state_invalidated !== false) {
         void load(sessionId, scaffoldKey);
       }
@@ -407,19 +418,31 @@ export function useScaffoldControl(
   scaffoldKey: string,
 ) {
   const store = useScaffoldStateStore();
-  const { invoke } = store;
+  const { invoke, load } = store;
   return useMemo(
     () => ({
-      invoke(operation: string, params?: Record<string, unknown>) {
+      invoke(
+        operation: string,
+        params?: Record<string, unknown>,
+        options?: { actionId?: string },
+      ) {
         if (!sessionId) {
           return Promise.reject(
             new Error(`Cannot invoke ${scaffoldKey}: no session is bound.`),
           );
         }
-        return invoke(sessionId, scaffoldKey, operation, params);
+        return invoke(sessionId, scaffoldKey, operation, params, options);
+      },
+      refresh() {
+        if (!sessionId) {
+          return Promise.reject(
+            new Error(`Cannot refresh ${scaffoldKey}: no session is bound.`),
+          );
+        }
+        return load(sessionId, scaffoldKey);
       },
     }),
-    [invoke, scaffoldKey, sessionId],
+    [invoke, load, scaffoldKey, sessionId],
   );
 }
 

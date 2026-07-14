@@ -373,6 +373,94 @@ class PactStreamArgs(BaseModel):
     limit: int = 80
 
 
+class FileVersionRef(BaseModel):
+    file_id: str
+    branch_id: str
+    revision: int
+    record_id: str
+
+
+class ListFileVersionsArgs(BaseModel):
+    session_id: str
+    path: str
+    cursor: dict[str, Any] | None = None
+    limit: int = 40
+
+
+class FileVersionItem(BaseModel):
+    ref: FileVersionRef
+    ended_at_ns: int
+    kind: str
+    entry_type: str | None = None
+    size_bytes: int | None = None
+    exists: bool = True
+
+
+class FileVersionsResult(BaseModel):
+    schema: str = "lens.file_versions.v1"
+    session_id: str
+    agent_id: str | None = None
+    scope_id: str | None = None
+    path: str
+    available: bool
+    items: list[FileVersionItem] = Field(default_factory=list)
+    has_before: bool = False
+    before_cursor: dict[str, Any] | None = None
+    current_checkpoint_id: str | None = None
+
+
+class ReadFileVersionArgs(BaseModel):
+    session_id: str
+    path: str
+    ref: FileVersionRef
+    max_bytes: int | None = None
+
+
+class FileVersionReadResult(BaseModel):
+    schema: str = "lens.file_version_read.v1"
+    session_id: str
+    agent_id: str
+    scope_id: str
+    path: str
+    ref: FileVersionRef
+    exists: bool
+    contents: str = ""
+    lines: int = 0
+    tokens: int = 0
+    size_bytes: int = 0
+    binary: bool = False
+
+
+class PrepareFileRestoreArgs(BaseModel):
+    session_id: str
+    path: str
+    ref: FileVersionRef
+
+
+class PreparedFileRestoreResult(BaseModel):
+    schema: str = "lens.file_restore_candidate.v1"
+    session_id: str
+    path: str
+    candidate_id: str
+    expected_target_checkpoint_id: str
+    will_delete: bool = False
+    expires_at_ms: int
+
+
+class ApplyFileRestoreArgs(BaseModel):
+    session_id: str
+    candidate_id: str
+    confirmed: bool = False
+
+
+class AppliedFileRestoreResult(BaseModel):
+    schema: str = "lens.file_restore_applied.v1"
+    session_id: str
+    path: str
+    checkpoint_id: str
+    deleted: bool = False
+
+
 class RewindSessionArgs(BaseModel):
     session_id: str | None = None
     target: int | str

@@ -6,7 +6,10 @@ import {
   type CSSProperties,
   type PointerEvent as ReactPointerEvent,
 } from "react";
-import { useExplorerSurfaceState } from "@/stores/workbench/explorer";
+import {
+  useExplorerSurfaceState,
+  useFileVersionRecovery,
+} from "@/stores/workbench/explorer";
 import { useContextScopeSnapshot } from "@/stores/workbench/layout";
 import { scaffoldAssociationsFromSurfaceAssociations } from "@/ui/workbench/contracts/scaffoldAssociations";
 import { ResizeHandle } from "@/ui/design/patterns";
@@ -19,6 +22,7 @@ import {
 import { useLensRuntime } from "@/runtime";
 import { FileTreePane } from "./FileTreePane";
 import { FileViewer } from "./FileViewer";
+import { FileVersionRail } from "./FileVersionRail";
 import { contentTypeFor } from "./browserTabs";
 import { FILES_SCAFFOLD_KEY } from "@/ui/features/files/filesSurface";
 import "./ExplorerSurface.css";
@@ -52,10 +56,17 @@ export function ExplorerSurface({
   });
   const { syncFileToContext, removeFileFromContext, openFiles, readingPaths } = explorer;
   const syncedPaths = explorer.syncedPaths;
+  const versions = useFileVersionRecovery({
+    sessionId: explorer.sessionId,
+    activePath: explorer.activePath,
+    refreshCurrentFile: explorer.refreshFile,
+    closeDeletedFile: explorer.closeOpenFile,
+  });
   const [treeWidthPx, setTreeWidthPx] = useState(TREE_DEFAULT_WIDTH_PX);
   const [treeOpen, setTreeOpen] = useState(false);
   const [localhostEntries, setLocalhostEntries] = useState<LocalhostTrackerEntry[]>([]);
   const bodyRef = useRef<HTMLDivElement>(null);
+  const sidePaneOpen = treeOpen || Boolean(versions.panelPath);
   const openTreeFile = (node: FileTreeNode) => {
     void openFileWithProjectRoot({
       path: node.path,
@@ -69,6 +80,10 @@ export function ExplorerSurface({
       openFile: () => explorer.selectOpenFile(path),
       projectRoot: projectRootForPath(path),
     });
+  };
+  const openFileVersions = async (path: string) => {
+    if (explorer.activePath !== path) await explorer.selectOpenFile(path);
+    if (await versions.openVersions(path)) setTreeOpen(false);
   };
   const projectRootForPath = (path: string) =>
     projectArtifactRootFor(path, {
@@ -95,12 +110,22 @@ export function ExplorerSurface({
     };
   }, []);
 
+  useEffect(() => {
+    if (
+      versions.panelPath &&
+      explorer.activePath &&
+      versions.panelPath !== explorer.activePath
+    ) {
+      versions.closeVersions();
+    }
+  }, [explorer.activePath, versions.closeVersions, versions.panelPath]);
+
   return (
     <section className="explorer-surface">
       <div
         ref={bodyRef}
         className="explorer-body"
-        data-file-tree-open={treeOpen ? "true" : "false"}
+        data-file-tree-open={sidePaneOpen ? "true" : "false"}
         style={
           { "--explorer-tree-width": `${treeWidthPx}px` } as CSSProperties
         }
@@ -109,17 +134,22 @@ export function ExplorerSurface({
           file={explorer.activeFile}
           openFiles={openFiles}
           activePath={explorer.activePath}
-          loading={explorer.fileLoading}
+          loading={explorer.fileLoading || versions.previewLoading}
           error={explorer.fileError}
           newFileTabActive={explorer.newFileTabActive}
           treeOpen={treeOpen}
+          sidePaneOpen={sidePaneOpen}
+          versionHistoryOpen={Boolean(versions.panelPath)}
           syncedPaths={syncedPaths}
           readingPaths={readingPaths}
           localhostEntries={localhostEntries}
           onSyncFile={syncFileToContext}
           onRemoveFromContext={removeFileFromContext}
+          canEditFile={explorer.canEditFile}
+          onSaveFile={explorer.saveFile}
+          userActionSessionId={explorer.sessionId}
           treeResizeHandle={
-            treeOpen ? (
+            sidePaneOpen ? (
               <ResizeHandle
                 aria-label="Resize directory tree"
                 className="explorer-tree-resize-handle"
@@ -140,7 +170,18 @@ export function ExplorerSurface({
             ) : null
           }
           treePane={
-            treeOpen ? (
+            versions.panelPath ? (
+              <FileVersionRail
+                path={versions.panelPath}
+                catalog={versions.catalog}
+                selectedRecordId={versions.preview?.item.ref.record_id}
+                loading={versions.isLoadingPath(versions.panelPath)}
+                error={versions.error}
+                onClose={versions.closeVersions}
+                onSelect={(item) => void versions.selectVersion(item)}
+                onLoadOlder={() => void versions.loadOlder()}
+              />
+            ) : treeOpen ? (
               <FileTreePane
                 tree={explorer.tree}
                 loading={explorer.treeLoading}
@@ -151,10 +192,20 @@ export function ExplorerSurface({
                 readingPaths={readingPaths}
                 onSyncFile={syncFileToContext}
                 onRemoveFromContext={removeFileFromContext}
+                hasFileVersions={versions.hasVersions}
+                onPrefetchFileVersions={(path) => void versions.loadVersions(path)}
+                onOpenFileVersions={(path) => void openFileVersions(path)}
               />
             ) : null
           }
-          onToggleTree={() => setTreeOpen((open) => !open)}
+          onToggleTree={() => {
+            if (versions.panelPath) {
+              versions.closeVersions();
+              setTreeOpen(true);
+            } else {
+              setTreeOpen((open) => !open);
+            }
+          }}
           onSelectFile={explorer.selectOpenFile}
           onCloseFile={explorer.closeOpenFile}
           onNewTab={explorer.startNewFileTab}
@@ -162,6 +213,18 @@ export function ExplorerSurface({
           onOpenDefault={(path) =>
             runtime.workspace.openDefaultApplication(path).then(() => undefined)
           }
+          versionPreview={versions.preview}
+          versionCompare={versions.compare}
+          versionRestoreConfirmation={versions.restoreConfirmation}
+          versionRestorePending={versions.restorePending}
+          onBackToCurrentVersion={versions.backToCurrent}
+          onToggleVersionCompare={() => versions.setCompare(!versions.compare)}
+          onBeginVersionRestore={() => versions.setRestoreConfirmation(true)}
+          onCancelVersionRestore={() => versions.setRestoreConfirmation(false)}
+          onConfirmVersionRestore={() => void versions.restoreSelected()}
+          hasFileVersions={versions.hasVersions}
+          onPrefetchFileVersions={(path) => void versions.loadVersions(path)}
+          onOpenFileVersions={(path) => void openFileVersions(path)}
         />
       </div>
     </section>

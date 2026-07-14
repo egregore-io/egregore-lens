@@ -13,7 +13,19 @@ export function useExplorerPortImpl(): ExplorerPort {
       useCurrentSessionId: () => currentSessionId,
       getUserHomePath: () => runtime.workspace.getUserHomePath(),
       readFile: (path, options = {}) =>
-        runtime.workspace.readFile(path, options.cwd ?? null),
+        runtime.workspace.readFile(
+          path,
+          options.cwd ?? null,
+          options.maxBytes ?? null,
+        ),
+      listFileVersions: (sessionId, path, options = {}) =>
+        runtime.sessions.listFileVersions(sessionId, path, options),
+      readFileVersion: (sessionId, path, ref, maxBytes) =>
+        runtime.sessions.readFileVersion(sessionId, path, ref, maxBytes),
+      prepareFileRestore: (sessionId, path, ref) =>
+        runtime.sessions.prepareFileRestore(sessionId, path, ref),
+      applyFileRestore: (sessionId, candidateId) =>
+        runtime.sessions.applyFileRestore(sessionId, candidateId, true),
       readWorkspaceTree: (path, options = {}) =>
         runtime.workspace.readTree(path, options),
     }),

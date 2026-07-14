@@ -52,6 +52,7 @@ class InvokeScaffoldArgs(BaseModel):
     params: dict[str, Any] = {}
     session_id: str | None = None
     agent_id: str | None = None
+    action_id: str | None = Field(default=None, min_length=1, max_length=160)
 
 
 class InvokeScaffoldResult(BaseModel):

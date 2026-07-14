@@ -296,6 +296,7 @@ def build_agent(
         "scaffolds": scaffolds_list,
         "instructions": composed_instructions,
         "tools": [project_status_digest],
+        "file_versioning": True,
     }
     if agent_id is not None:
         agent_kwargs["agent_id"] = agent_id
@@ -363,6 +364,7 @@ def resume_session(
         session_id=str(session_id),
         agent=lens_agent._agent,
         storage_root=storage_root,
+        file_versioning=True,
     )
 
 
@@ -389,6 +391,7 @@ async def enqueue_runtime_message(
                     session_id=str(session_id),
                     agent=lens_agent._agent,
                     storage_root=getattr(appspace, "SESSIONS_ROOT", None),
+                    file_versioning=True,
                 )
                 logger.info(
                     "[agent-factory.runtime-message] session_id=%s priority=%s route=materialized_runtime_session message_chars=%d",
@@ -449,6 +452,7 @@ def notify_runtime_session(
                     session_id=str(session_id),
                     agent=lens_agent._agent,
                     storage_root=getattr(appspace, "SESSIONS_ROOT", None),
+                    file_versioning=True,
                 )
                 logger.info(
                     "[agent-factory.runtime-notify] session_id=%s route=materialized_runtime_session source=%s level=%s message_chars=%d",

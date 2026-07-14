@@ -29,6 +29,27 @@ vi.mock("@/runtime/transports/electronArtifactServer", () => ({
 }));
 
 vi.mock("@/stores/workbench/explorer", () => ({
+  useFileVersionRecovery: () => ({
+    backToCurrent: vi.fn(),
+    catalog: null,
+    closeVersions: vi.fn(),
+    compare: false,
+    error: null,
+    hasVersions: () => false,
+    isLoadingPath: () => false,
+    loadOlder: vi.fn(),
+    loadVersions: vi.fn(),
+    openVersions: vi.fn(() => Promise.resolve(false)),
+    panelPath: null,
+    preview: null,
+    previewLoading: false,
+    restoreConfirmation: false,
+    restorePending: false,
+    restoreSelected: vi.fn(),
+    selectVersion: vi.fn(),
+    setCompare: vi.fn(),
+    setRestoreConfirmation: vi.fn(),
+  }),
   useExplorerSurfaceState: () => ({
     tree: {
       name: "repo",

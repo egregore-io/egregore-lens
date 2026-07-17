@@ -74,13 +74,24 @@ def _show_auxiliary_debug_surfaces() -> bool:
     }
 
 
-def _open_pact_read_handle(path: Path | str) -> Any | None:
+def _open_pact_read_handle(path: Path | str, branch_id: str | None = None) -> Any | None:
     from pactree import file as pact_file
 
     open_handle = getattr(pact_file, "open_handle", None)
     if not callable(open_handle):
         return None
-    return open_handle(Path(path))
+    if branch_id is None:
+        return open_handle(Path(path))
+    try:
+        return open_handle(Path(path), branch_id)
+    except TypeError:
+        # Older pactree builds open head-branch handles only (no branch_id
+        # parameter); fall back rather than failing the read entirely.
+        logger.debug(
+            "[context-artifact] pactree open_handle lacks branch_id support; opening head branch: %s",
+            path,
+        )
+        return open_handle(Path(path))
 
 
 def _close_pact_read_handle(handle: Any) -> None:
@@ -108,9 +119,14 @@ def _read_handle_capabilities(handle: Any) -> set[str]:
     return {str(capability) for capability in capabilities if isinstance(capability, str)}
 
 
-def _open_read_handle(path: Path | str, *, require: str | None = None) -> Any | None:
+def _open_read_handle(
+    path: Path | str,
+    *,
+    require: str | None = None,
+    branch_id: str | None = None,
+) -> Any | None:
     try:
-        handle = _open_pact_read_handle(path)
+        handle = _open_pact_read_handle(path, branch_id)
     except Exception:
         logger.debug("[context-artifact] failed to open Pact read handle: %s", path, exc_info=True)
         return None
@@ -839,12 +855,11 @@ def pact_stream_from_artifacts(
             limit=limit,
         )
     try:
-        handle = _open_read_handle(pact_path, require="stream")
+        handle = _open_read_handle(pact_path, require="stream", branch_id=agent_id)
         if handle is None:
             raise RuntimeError("Pact read handle stream capability unavailable")
         raw = handle.stream(
             mode=mode,
-            branch_id=agent_id,
             anchor_row_id=anchor_row_id,
             anchor_seq=anchor_seq,
             direction=direction,
@@ -926,13 +941,12 @@ def _activity_window_from_message_surface(
     complete ContextTree merely to paginate a transcript.
     """
 
-    handle = _open_read_handle(pact_path, require="stream")
+    handle = _open_read_handle(pact_path, require="stream", branch_id=agent_id)
     if handle is None:
         raise RuntimeError("PACTBIN2 read handle stream capability unavailable")
     try:
         raw = handle.stream(
             mode="message_surface",
-            branch_id=agent_id,
             anchor_row_id=anchor_row_id,
             anchor_seq=anchor_seq,
             direction=direction,

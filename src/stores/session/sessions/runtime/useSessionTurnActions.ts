@@ -105,6 +105,48 @@ export function useSessionTurnActions(deps: Deps) {
       attachments: ChatMediaAttachment[] = [],
       optimisticOptions: { id?: string; timestamp?: number } = {},
     ) => {
+      // RACE GUARD (composer premature-bubble fix): a turn can start natively
+      // (stream `running` event, attach-to-live-session hydrate, queue drain)
+      // in the window before React commits `inFlight=true`. Closure/state
+      // checks upstream see stale `false` and route here, which would paint
+      // an optimistic user bubble — and clearStreaming() below would blow
+      // away the running turn's live output — while the backend actually
+      // queues/steers the text. `acceptActiveTurnEventsRef` is set
+      // synchronously at every turn-start (and cleared at every terminal
+      // path), so the composite check is race-proof: reroute to the pending
+      // queue instead. Coupling invariant: acceptRef=true always accompanies
+      // setInFlight(true) in the same tick, so a queued message here is
+      // guaranteed a later drain when that turn's inFlight clears.
+      if (inFlightRef.current || acceptActiveTurnEventsRef.current) {
+        const queued: PendingMessage = {
+          id: crypto.randomUUID(),
+          content: text,
+          attachments,
+          timestamp: optimisticOptions.timestamp ?? Date.now(),
+        };
+        traceWorkspace("send:queued-at-dispatch-gate", {
+          sessionId: sessionIdRef.current,
+          pendingCount: pendingRef.current.length,
+          drainOrigin: Boolean(optimisticOptions.id),
+        });
+        logData("send", "gate", {
+          sessionId: sessionIdRef.current,
+          text,
+          attachmentCount: attachments.length,
+          reason: "turn-active at dispatch entry (pre-render race)",
+          queueDepth: pendingRef.current.length + 1,
+        }, { corr: sessionIdRef.current ?? undefined });
+        setPending((prev: PendingMessage[]) => {
+          // Drain-origin re-dispatch goes back to the front to preserve
+          // FIFO order; a fresh user submit appends behind existing queue.
+          const next = optimisticOptions.id
+            ? [queued, ...prev]
+            : [...prev, queued];
+          pendingRef.current = next;
+          return next;
+        });
+        return;
+      }
       let targetSessionId = sessionIdRef.current;
       let turnBaseMessageCount = messagesRef.current.length;
       const turnMode = mode ?? apiMode;
@@ -408,7 +450,9 @@ export function useSessionTurnActions(deps: Deps) {
       mode?: SendMode,
       attachments: ChatMediaAttachment[] = [],
     ) => {
-      if (inFlight) {
+      // Composite ref check instead of closure `inFlight`: refs are updated
+      // synchronously at turn-start, closure state lags a render behind.
+      if (inFlightRef.current || acceptActiveTurnEventsRef.current) {
         traceWorkspace("send:queued-while-in-flight", {
           sessionId: sessionIdRef.current,
           pendingCount: pendingRef.current.length,
@@ -446,12 +490,12 @@ export function useSessionTurnActions(deps: Deps) {
       });
       await dispatch(text, mode, attachments);
     },
-    [inFlight, dispatch],
+    [dispatch],
   );
 
   const continueSession = useCallback(async () => {
     const targetSessionId = sessionIdRef.current;
-    if (!targetSessionId || inFlightRef.current) return;
+    if (!targetSessionId || inFlightRef.current || acceptActiveTurnEventsRef.current) return;
 
     traceWorkspace("continue:accepted", {
       sessionId: targetSessionId,
@@ -621,32 +665,50 @@ export function useSessionTurnActions(deps: Deps) {
   // Drain the pending queue when a turn finishes. Each item starts as a
   // fresh turn — same dispatch path as a manual send.
   useEffect(() => {
-    if (inFlight) return;
     if (pending.length === 0) return;
-    const head = pendingRef.current[0];
-    if (!head) return;
-    // Drain: the gated message reaches the backend now (next available slot).
-    // Closes the send→gate→drain trace and surfaces how long it waited.
-    logData("send", "hydrate", {
-      sessionId: sessionIdRef.current,
-      text: head.content,
-      attachmentCount: head.attachments?.length ?? 0,
-      waitedMs: Date.now() - head.timestamp,
-      remainingInQueue: pendingRef.current.length - 1,
-    }, { corr: sessionIdRef.current ?? undefined });
-    setPending((prev) => {
-      const next =
-        prev[0]?.id === head.id
-          ? prev.slice(1)
-          : prev.filter((message) => message.id !== head.id);
-      pendingRef.current = next;
-      return next;
-    });
-    void dispatch(head.content, undefined, head.attachments ?? [], {
-      id: pendingUserMessageId(head.id),
-      timestamp: head.timestamp,
-    });
-  }, [inFlight, pending.length, dispatch]);
+    // Drain on the synchronous refs, not closure state: `inFlight` state can
+    // be stale (turn started natively, or completion settled by another hook
+    // instance), so a state dep is NOT a reliable wake-up — verified live: a
+    // queued steer never drained after turn_complete because no dep changed
+    // in this instance. While the queue is non-empty, poll the authoritative
+    // refs until the turn truly ends, then dispatch the head. Draining
+    // shrinks `pending.length`, re-running this effect for the next item;
+    // dispatch re-arms the refs synchronously, re-blocking the poller for
+    // any message queued behind it. No cascade risk: drain calls dispatch
+    // directly (no send() gate), so nothing re-queues mid-cycle.
+    const tryDrain = () => {
+      if (inFlightRef.current || acceptActiveTurnEventsRef.current) return false;
+      const head = pendingRef.current[0];
+      if (!head) return false;
+      // Drain: the gated message reaches the backend now (next available
+      // slot). Closes the send→gate→drain trace and surfaces the wait.
+      logData("send", "hydrate", {
+        sessionId: sessionIdRef.current,
+        text: head.content,
+        attachmentCount: head.attachments?.length ?? 0,
+        waitedMs: Date.now() - head.timestamp,
+        remainingInQueue: pendingRef.current.length - 1,
+      }, { corr: sessionIdRef.current ?? undefined });
+      setPending((prev) => {
+        const next =
+          prev[0]?.id === head.id
+            ? prev.slice(1)
+            : prev.filter((message) => message.id !== head.id);
+        pendingRef.current = next;
+        return next;
+      });
+      void dispatch(head.content, undefined, head.attachments ?? [], {
+        id: pendingUserMessageId(head.id),
+        timestamp: head.timestamp,
+      });
+      return true;
+    };
+    if (tryDrain()) return;
+    const poll = window.setInterval(() => {
+      if (tryDrain()) window.clearInterval(poll);
+    }, 300);
+    return () => window.clearInterval(poll);
+  }, [pending.length, dispatch]);
 
   const inject = useCallback(
     async (text: string, priority: "now" | "later" = "later") => {

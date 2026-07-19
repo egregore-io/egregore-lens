@@ -49,6 +49,8 @@ def _reader(mutations: list[dict]) -> ObserveReader:
     reader._recorder = None
     reader._on_mutation = mutations.append
     reader.turn_active = False
+    reader._queue_hydrated = False
+    reader._queue_authority_ok = True
     return reader
 
 
@@ -302,6 +304,169 @@ def test_queue_snapshot_rejects_a_different_runtime_session() -> None:
         )
 
     assert reader.queue_snapshot()["sessionId"] is None
+
+
+def test_queue_err_subscribe_rejection_fails_the_reader_loudly() -> None:
+    # Regression (Bob's finding): the gateway's subscription onError emits
+    # {t: "queue.err", error} (ws.mjs). Before the fix this frame fell
+    # through _consume_message silently, leaving the reader marked live
+    # with no queue projection. Pre-hydration it must raise so the socket
+    # loop tears down, flips live=False, and reconnects with backoff.
+    reader = _reader([])
+
+    with pytest.raises(RuntimeError, match="observe subscribe rejected"):
+        _feed(reader, {"t": "queue.err", "error": "session socket required"})
+
+
+def _queue_snapshot_frame(seq: int) -> dict:
+    return {
+        "t": "queue.snapshot",
+        "target": "otto",
+        "sessionId": "s_otto",
+        "turnActive": False,
+        "steerCapability": "native_steer",
+        "seq": seq,
+        "revision": seq,
+        "commands": [],
+    }
+
+
+def test_post_hydration_queue_err_degrades_authority_without_raising() -> None:
+    # Bob's review: the gateway reuses queue.err for recoverable
+    # snapshot-refresh/poll failures AFTER a successful hydration. Those
+    # must not tear down the multiplexed session socket — they surface
+    # queue-authority-unavailable and the next snapshot restores it.
+    mutations: list[dict] = []
+    reader = _reader(mutations)
+
+    _feed(reader, _queue_snapshot_frame(1))
+    _feed(reader, {"t": "queue.err", "error": "event page poll failed"})
+
+    degraded = [m for m in mutations if m.get("op") == "queue_authority"]
+    assert degraded and degraded[-1]["available"] is False
+    assert "event page poll failed" in degraded[-1]["error"]
+
+    _feed(reader, _queue_snapshot_frame(2))
+    authority = [m for m in mutations if m.get("op") == "queue_authority"]
+    assert authority[-1]["available"] is True
+    assert reader.queue_snapshot()["seq"] == 2
+
+
+def _fake_ws_session(monkeypatch, socket) -> None:
+    class Connect:
+        async def __aenter__(self):
+            return socket
+
+        async def __aexit__(self, _exc_type, _exc, _tb):
+            return False
+
+    class Session:
+        def __init__(self, **_kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, _exc_type, _exc, _tb):
+            return False
+
+        def ws_connect(self, _url, **_kwargs):
+            return Connect()
+
+    monkeypatch.setattr(observe.aiohttp, "ClientSession", Session)
+
+
+class _ScriptedSocket:
+    def __init__(self, frames: list[dict]):
+        self._frames = [json.dumps(frame) for frame in frames]
+        self.on_serve = None  # called with frames-remaining before serving
+
+    async def send_json(self, _payload):
+        return None
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        if self._frames:
+            if self.on_serve is not None:
+                self.on_serve(len(self._frames))
+            data = self._frames.pop(0)
+            return type(
+                "Message",
+                (),
+                {"type": observe.aiohttp.WSMsgType.TEXT, "data": data},
+            )()
+        raise StopAsyncIteration
+
+
+def test_initial_queue_err_tears_down_socket_and_requeues_via_full_receiver(
+    monkeypatch,
+) -> None:
+    # External lifecycle proof (not a direct _consume_message call): an
+    # initial subscribe rejection fails the receiver task inside
+    # _run_ws_once, tearing down the socket, flipping live=False, and
+    # requeueing pending input for the backoff reconnect.
+    monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
+    reader = ObserveReader("http://localhost:19999", {}, "otto")
+    reader.send_input("hello", client_message_id="client-queue-err")
+
+    socket = _ScriptedSocket(
+        [{"t": "queue.err", "error": "session socket required"}]
+    )
+    _fake_ws_session(monkeypatch, socket)
+
+    with pytest.raises(RuntimeError, match="observe subscribe rejected"):
+        asyncio.run(asyncio.wait_for(reader._run_ws_once(), timeout=1))
+
+    assert reader.live is False
+    retry = reader._input_queue.get_nowait()
+    assert retry["clientMessageId"] == "client-queue-err"
+
+
+def test_post_hydration_queue_err_keeps_session_socket_live(
+    monkeypatch,
+) -> None:
+    # External lifecycle proof: after queue.snapshot hydrates the socket,
+    # a queue.err degrades queue authority but the receiver keeps
+    # consuming later frames on a still-live socket (no RuntimeError, no
+    # teardown mid-stream), and the next snapshot restores authority.
+    monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
+    reader = ObserveReader("http://localhost:19999", {}, "otto")
+    mutations: list[dict] = []
+    reader.set_on_mutation(mutations.append)
+
+    socket = _ScriptedSocket(
+        [
+            _queue_snapshot_frame(1),
+            {"t": "queue.err", "error": "snapshot refresh failed"},
+            _queue_snapshot_frame(2),
+            # Final frame only triggers the clean _stop shutdown below —
+            # by the time it is served, snapshot seq=2 (post-err) has
+            # already been consumed on the same socket.
+            {"t": "pong"},
+        ]
+    )
+    live_when_serving_post_err_frame: list[bool] = []
+
+    def on_serve(frames_remaining: int) -> None:
+        if frames_remaining == 2:  # serving the frame AFTER queue.err
+            live_when_serving_post_err_frame.append(reader.live)
+        if frames_remaining == 1:  # all post-err frames consumed: clean stop
+            reader._stop.set()
+
+    socket.on_serve = on_serve
+    _fake_ws_session(monkeypatch, socket)
+
+    asyncio.run(asyncio.wait_for(reader._run_ws_once(), timeout=1))
+
+    assert live_when_serving_post_err_frame == [True]
+    authority = [m for m in mutations if m.get("op") == "queue_authority"]
+    assert [m["available"] for m in authority] == [False, True]
+    assert "snapshot refresh failed" in authority[0]["error"]
+    snapshots = [m for m in mutations if m.get("op") == "queue_snapshot"]
+    assert snapshots and snapshots[-1]["queueSequence"] == 2
+    assert reader.live is False  # normal end-of-iterator teardown
 
 
 def test_long_lived_reader_dedupe_sets_stay_bounded(monkeypatch) -> None:
@@ -671,11 +836,13 @@ def test_registry_replaces_reader_when_runtime_session_or_gateway_changes(
             recorder=None,
             on_mutation=None,
             expected_session_id=None,
+            protocols=(),
         ):
             self._base_url = base_url
             self._headers = headers
             self.name = name
             self.expected_session_id = expected_session_id
+            self._protocols = tuple(protocols)
             self.stopped = False
             created.append(self)
 

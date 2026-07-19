@@ -127,9 +127,15 @@ class ObserveReader:
         recorder: Any | None = None,
         on_mutation=None,
         expected_session_id: str | None = None,
+        protocols: tuple[str, ...] = (),
     ):
         self._base_url = base_url
         self._headers = headers
+        # WS subprotocols (Sec-WebSocket-Protocol). The gateway's cookie-auth
+        # write lane requires the CSRF twin echoed as "nexus-csrf.<token>" —
+        # browsers can't set custom WS headers, so the subprotocol IS the
+        # double-submit proof for every inbound frame on this socket.
+        self._protocols: tuple[str, ...] = tuple(protocols)
         self.name = name
         self.expected_session_id = expected_session_id
         self.observed_session_id: str | None = None
@@ -226,6 +232,14 @@ class ObserveReader:
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self.live = False
+        # Per-socket queue hydration state. queue.err is only socket-fatal
+        # before the first queue.snapshot of the current socket (subscribe
+        # rejection). After hydration the Gateway reuses queue.err for
+        # recoverable snapshot-refresh/event-poll failures (Bob's review:
+        # ws.mjs hydration ~580-603 vs refresh 620-638 / poll 650-718),
+        # and the multiplexed session socket must stay up.
+        self._queue_hydrated = False
+        self._queue_authority_ok = True
         # True between RUN_STARTED and RUN_FINISHED/RUN_ERROR — the agent is
         # mid-turn. Drives the composer's Queue/Steer fork (core generic).
         self.turn_active = False
@@ -500,8 +514,15 @@ class ObserveReader:
     async def _run_ws_once(self) -> None:
         url = self._ws_url()
         async with aiohttp.ClientSession(headers=self._headers) as session:
-            async with session.ws_connect(url, heartbeat=_HEARTBEAT_S) as ws:
+            async with session.ws_connect(
+                url,
+                heartbeat=_HEARTBEAT_S,
+                protocols=self._protocols,
+            ) as ws:
                 self.live = True
+                # Fresh socket -> fresh subscribe: hydration must be
+                # re-proven before queue.err becomes recoverable.
+                self._queue_hydrated = False
                 sender = asyncio.create_task(self._send_inputs(ws))
                 heartbeat = asyncio.create_task(self._send_heartbeats(ws))
                 receiver = asyncio.create_task(self._receive_messages(ws))
@@ -670,6 +691,37 @@ class ObserveReader:
             return
         if isinstance(event, dict) and isinstance(event.get("t"), str):
             frame_t = event["t"]
+            if frame_t == "queue.err":
+                # Gateway reuses {t: "queue.err", error} for (a) initial
+                # subscription rejection and (b) post-hydration snapshot
+                # refresh / event-page poll failures. Only (a) is
+                # socket-fatal: with no snapshot ever delivered the reader
+                # would otherwise sit live=True with an empty queue
+                # projection forever (Bob's "silent subscribe.err"
+                # defect), so raising fails the receiver task,
+                # _run_ws_once tears the socket down, live flips False,
+                # and backoff/reconnect takes over. After this socket has
+                # hydrated, queue.err is a recoverable queue-authority
+                # outage: the Gateway queue hub keeps its own
+                # event-driven retry, and tearing down the multiplexed
+                # socket would interrupt healthy AG-UI streaming/input/
+                # command subscriptions — surface the outage and keep
+                # consuming.
+                error_text = str(event.get("error") or "unknown error")
+                if not self._queue_hydrated:
+                    raise RuntimeError(
+                        f"observe subscribe rejected for {self.name}: "
+                        f"{error_text}"
+                    )
+                self._queue_authority_ok = False
+                self._emit_mutation(
+                    {
+                        "op": "queue_authority",
+                        "available": False,
+                        "error": error_text,
+                    }
+                )
+                return
             if frame_t == "queue.snapshot":
                 snapshot = _normalize_queue_snapshot(event, self.name)
                 expected_session_id = getattr(
@@ -685,6 +737,15 @@ class ObserveReader:
                         f"{snapshot['sessionId'] or 'none'}"
                     )
                 self.observed_session_id = snapshot["sessionId"]
+                # Any session-matching snapshot proves the subscribe
+                # hydrated on this socket; later queue.err frames are
+                # recoverable. Restore queue authority if it was degraded.
+                self._queue_hydrated = True
+                if not self._queue_authority_ok:
+                    self._queue_authority_ok = True
+                    self._emit_mutation(
+                        {"op": "queue_authority", "available": True}
+                    )
                 with self._lock:
                     if snapshot["seq"] < _non_negative_int(
                         self._queue_snapshot.get("seq")
@@ -1673,6 +1734,7 @@ class ObserveRegistry:
         headers: dict[str, str],
         name: str,
         expected_session_id: str | None = None,
+        protocols: tuple[str, ...] = (),
     ) -> ObserveReader:
         with self._lock:
             reader = self._readers.get(name)
@@ -1680,6 +1742,7 @@ class ObserveRegistry:
                 reader is not None
                 and getattr(reader, "_base_url", None) == base_url
                 and getattr(reader, "_headers", None) == headers
+                and getattr(reader, "_protocols", ()) == tuple(protocols)
                 and (
                     expected_session_id is None
                     or getattr(reader, "expected_session_id", None)
@@ -1697,6 +1760,7 @@ class ObserveRegistry:
                 recorder=self._recorder,
                 on_mutation=self._on_mutation,
                 expected_session_id=expected_session_id,
+                protocols=tuple(protocols),
             )
             self._readers[name] = reader
             return reader

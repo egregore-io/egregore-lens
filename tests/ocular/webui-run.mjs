@@ -1,0 +1,249 @@
+#!/usr/bin/env node
+// WebUI companion driver (Paul, m_31ca12ba / approved m_a918aef3). Usage:
+//   node tests/ocular/webui-run.mjs [--case W2] [--list]
+// Drives the gateway-served WebUI in an EXTERNAL browser tab attached via CDP
+// (OCULAR_WEBUI_CDP_URL) — never through Lens' renderer. Same ocular rule as
+// run.mjs: UI-driven input only, read-only DOM evidence, WS capture is
+// evidence not a driver. W-cases are a companion gate; the Lens blocker count
+// (run.mjs) stays authoritative.
+import fs from "node:fs";
+import path from "node:path";
+import {
+  parseOcularEnv, filterConsoleMessages, artifactDir, sha256Hex,
+  WEBUI_CASES, webuiDependencyFor,
+} from "./helpers.mjs";
+import { connectPage } from "./cdp.mjs";
+
+const USAGE = `Usage: node tests/ocular/webui-run.mjs [--case <id>] [--list] [--help]
+  --case <id>   run a single WebUI case (e.g. --case W2)
+  --list        print the case catalog and exit
+  --help        print this usage and exit (no CDP/hook/artifact work)`;
+
+// CLI validation happens BEFORE any env parsing, CDP, hook, or artifact work
+// (lab finding: an unrecognized flag must never fall through into the matrix).
+const args = process.argv.slice(2);
+{
+  const known = new Set(["--case", "--list", "--help"]);
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === "--case") { i++; continue; } // consumes a value
+    if (!known.has(args[i])) {
+      console.error(`unknown argument: ${args[i]}\n${USAGE}`);
+      process.exit(2);
+    }
+  }
+}
+if (args.includes("--help")) {
+  console.log(USAGE);
+  process.exit(0);
+}
+const only = args.includes("--case") ? args[args.indexOf("--case") + 1] : null;
+
+if (args.includes("--list")) {
+  for (const c of WEBUI_CASES) console.log(`${c.id}\twebui\t${c.title}`);
+  process.exit(0);
+}
+
+const cfg = parseOcularEnv(process.env);
+const inLab = process.env.OCULAR_LAB === "1";
+// The WebUI tab lives in a separate browser; its CDP endpoint is distinct from
+// the Lens renderer's. Required for any execution (not for --list/refusal).
+const webuiCdpUrl = process.env.OCULAR_WEBUI_CDP_URL || null;
+
+function hookTextFor(dep) {
+  return dep.args.join(" ");
+}
+
+// Case implementations keyed by id; each gets {client, cfg} and throws on
+// fail. Unimplemented cases report as SKIP outside the lab and FAIL inside it
+// (no permanent SKIP — same contract as run.mjs).
+// ---- human-path helpers (CDP mouse/keyboard only; evaluate = evidence) ----
+const mark = (id) => `ocular-${id.toLowerCase()}-${Date.now()}`;
+
+async function waitUntil(fn, timeoutMs, label) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const v = await fn();
+    if (v) return v;
+    if (Date.now() > deadline) throw new Error(`timeout: ${label}`);
+    await new Promise((r) => setTimeout(r, 500));
+  }
+}
+
+// Count leaf elements containing the exact marker text (paint-once evidence).
+const countText = (client, text) => client.evaluate(`(() => {
+  const t = ${JSON.stringify(text)};
+  return [...document.querySelectorAll("*")]
+    .filter((el) => !el.children.length && (el.textContent || "").includes(t)).length;
+})()`);
+
+// Locate a visible list row by text and click it via CDP mouse. The evaluate
+// only reads geometry; the action itself is the dispatched click.
+async function clickRowMatching(client, reSource, label) {
+  const box = await client.evaluate(`(() => {
+    const re = new RegExp(${JSON.stringify(reSource)}, "i");
+    const rows = [...document.querySelectorAll('li, [role="listitem"], a, [class*="row"], [class*="thread"], [class*="roster"], [class*="session"]')];
+    const el = rows.find((r) => re.test(r.textContent || ""));
+    if (!el) return null;
+    el.scrollIntoView({ block: "center" });
+    const b = el.getBoundingClientRect();
+    return b.width && b.height ? { x: b.x + b.width / 2, y: b.y + b.height / 2 } : null;
+  })()`);
+  if (!box) throw new Error(`no clickable row matching /${reSource}/i (${label})`);
+  await client.click(box.x, box.y);
+}
+
+async function composerSend(client, text) {
+  const box = await client.evaluate(`(() => {
+    const el = document.querySelector('textarea, [contenteditable="true"], input[type="text"]');
+    if (!el) return null;
+    el.scrollIntoView({ block: "center" });
+    const b = el.getBoundingClientRect();
+    return b.width && b.height ? { x: b.x + b.width / 2, y: b.y + b.height / 2 } : null;
+  })()`);
+  if (!box) throw new Error("no composer input visible");
+  await client.click(box.x, box.y);
+  await client.typeText(text);
+  await client.pressEnter();
+}
+
+const bodyTextLen = (client) => client.evaluate(`(document.body.textContent || "").length`);
+
+const impl = {
+  async W1({ client }) {
+    // Human path: open WebUI and read the roster. Evidence-only DOM read.
+    const ok = await client.evaluate(`(() => ({
+      ready: document.readyState,
+      rosterRows: document.querySelectorAll('[class*="roster"] li, [data-role="roster-row"]').length,
+    }))()`);
+    if (ok.ready !== "complete") throw new Error(`readyState=${ok.ready}`);
+    if (!ok.rosterRows) throw new Error("no roster rows rendered");
+  },
+  async W2({ client }) {
+    // Click a thread, type a post, press Enter, watch it paint exactly once.
+    await clickRowMatching(client, "thread|lens-live-blockers|general", "thread row");
+    const m = mark("w2");
+    await composerSend(client, m);
+    await waitUntil(async () => (await countText(client, m)) >= 1, 30_000, "post paints");
+    await new Promise((r) => setTimeout(r, 3000)); // settle window: dupes would land here
+    const n = await countText(client, m);
+    if (n !== 1) throw new Error(`post painted ${n}x (want exactly once)`);
+  },
+  async W3({ client }) {
+    // Open a DM, send a message, watch the counterpart reply paint live.
+    await clickRowMatching(client, "agent|paul|bob|claude|codex", "roster/DM row");
+    const m = mark("w3");
+    await composerSend(client, `ping ${m} — reply briefly`);
+    await waitUntil(async () => (await countText(client, m)) >= 1, 30_000, "outbound DM paints");
+    const before = await bodyTextLen(client);
+    await waitUntil(async () => (await bodyTextLen(client)) > before, 120_000, "counterpart reply paints live");
+  },
+  async W4({ client }) {
+    // Open a streaming session view; tokens must arrive without refresh.
+    await clickRowMatching(client, "session|stream|running", "session row");
+    const a = await bodyTextLen(client);
+    await waitUntil(async () => (await bodyTextLen(client)) > a, 120_000, "tokens arrive without refresh");
+  },
+  async W5({ client }) {
+    // Type and Enter while a turn is in flight; watch queued-then-drain.
+    const m1 = mark("w5a"), m2 = mark("w5b");
+    await composerSend(client, `count slowly from 1 to 5 — ${m1}`);
+    await composerSend(client, m2); // immediately, while the first is in flight
+    const queued = await client.evaluate(`!!document.querySelector('[class*="queue"], [class*="pending"]')`);
+    if (!queued) throw new Error("no queued affordance for second send");
+    await waitUntil(async () => (await countText(client, m2)) >= 1, 120_000, "queued send drains");
+    for (const m of [m1, m2]) {
+      const n = await countText(client, m);
+      if (n !== 1) throw new Error(`${m} painted ${n}x (want exactly once)`);
+    }
+  },
+  async W6({ client }) {
+    // Reload the tab and confirm the transcript repaints (no loss). Reload is
+    // sanctioned human-path navigation (Ctrl+R equivalent).
+    const last = await client.evaluate(`(() => {
+      const rows = [...document.querySelectorAll('[class*="chat"], [class*="message"], [class*="post"], li')]
+        .map((el) => (el.textContent || "").trim()).filter((t) => t.length > 8);
+      return rows[rows.length - 1]?.slice(0, 60) ?? null;
+    })()`);
+    if (!last) throw new Error("no transcript rows visible before reload");
+    await client.send("Page.reload", {});
+    await waitUntil(async () => (await client.evaluate("document.readyState")) === "complete", 30_000, "reload completes");
+    await waitUntil(async () => (await countText(client, last)) >= 1
+      || (await client.evaluate(`(document.body.textContent || "").includes(${JSON.stringify(last)})`)),
+    30_000, "transcript repaints after reload");
+  },
+};
+
+async function runCase(c, client) {
+  const dep = webuiDependencyFor(c.id);
+  const started = Date.now();
+  let status = "PASS", error = null;
+  if (dep && !inLab) {
+    status = "REFUSED";
+    error = `requires container lab hook: ${hookTextFor(dep)} (set OCULAR_LAB=1 inside the lab)`;
+  } else if (!impl[c.id]) {
+    if (inLab) { status = "FAIL"; error = "case not implemented but lab is attached (no permanent SKIP)"; }
+    else { status = "SKIP"; }
+  } else {
+    const consoleStart = client.consoleLog.length;
+    try {
+      await impl[c.id]({ client, cfg });
+    } catch (err) {
+      status = "FAIL"; error = String(err?.message ?? err);
+    }
+    const violations = filterConsoleMessages(client.consoleLog.slice(consoleStart));
+    if (status === "PASS" && violations.length) {
+      status = "FAIL"; error = `console gate: ${violations.length} violation(s)`;
+    }
+  }
+  const dir = artifactDir(cfg.evidenceDir, c.id);
+  fs.mkdirSync(dir, { recursive: true });
+  let shotPath = null;
+  try {
+    const shot = await client.screenshot();
+    shotPath = path.join(dir, "screenshot.jpeg");
+    fs.writeFileSync(shotPath, shot);
+  } catch { /* tab may be gone; meta still lands */ }
+  fs.writeFileSync(path.join(dir, "meta.json"), JSON.stringify({
+    case: c.id, surface: "webui", title: c.title, status, error,
+    durationMs: Date.now() - started, webuiUrl: cfg.webuiUrl,
+    screenshot: shotPath && sha256Hex(fs.readFileSync(shotPath)),
+  }, null, 2));
+  return { ...c, status, error };
+}
+
+const selected = WEBUI_CASES.filter((c) => (only ? c.id === only : true));
+if (!selected.length) { console.error("no cases selected"); process.exit(2); }
+
+// Refusal verdicts never touch CDP (mirrors run.mjs).
+const allRefused = !inLab && selected.every((c) => webuiDependencyFor(c.id));
+let results = [];
+if (allRefused) {
+  results = selected.map((c) => {
+    const dep = webuiDependencyFor(c.id);
+    return { ...c, status: "REFUSED", error: `requires container lab hook: ${hookTextFor(dep)} (set OCULAR_LAB=1 inside the lab)` };
+  });
+} else {
+  if (!webuiCdpUrl) {
+    console.error("OCULAR_WEBUI_CDP_URL is required to drive the WebUI tab (distinct from the Lens renderer CDP)");
+    process.exit(2);
+  }
+  const client = await connectPage(webuiCdpUrl);
+  // Human path starts at the WebUI root; navigation is part of the drive, not
+  // a fixture. Wait for readyState via polling rather than Page lifecycle so
+  // we stay on the minimal client surface.
+  await client.send("Page.navigate", { url: cfg.webuiUrl });
+  for (let i = 0; i < 50; i++) {
+    const ready = await client.evaluate("document.readyState");
+    if (ready === "complete") break;
+    await new Promise((r) => setTimeout(r, 200));
+  }
+  for (const c of selected) results.push(await runCase(c, client));
+  client.close();
+}
+
+for (const r of results) {
+  console.log(`${r.status.padEnd(7)} ${r.id.padEnd(4)} webui ${r.title}${r.error ? ` — ${r.error}` : ""}`);
+}
+// Companion gate: W-failures are reported but exit nonzero so lab CI can gate;
+// Lens blocker accounting remains in run.mjs.
+process.exit(results.some((r) => r.status === "FAIL") ? 1 : 0);

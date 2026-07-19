@@ -36,6 +36,12 @@ export function latestArtifactsFromStream(
   for (let index = 0; index < ordered.length; index += 1) {
     if (INPUT_ROLES.has(ordered[index]!.row.role.toLowerCase())) turnStart = index;
   }
+  // No input-role row means no turn boundary can be placed — this happens on
+  // replayed/rehydrated streams where rows were materialized via fallbackRow
+  // (role is only ever tool/agent there). Claim NOTHING as "latest" instead of
+  // bucketing the whole buffer as the current turn; the canonical PACT
+  // projection stays the source of truth.
+  if (turnStart === -1) return [];
 
   const artifacts = new Map<string, SessionBriefArtifact>();
   for (const { row } of ordered.slice(turnStart + 1)) {
@@ -55,7 +61,9 @@ export function latestArtifactsFromStream(
         name: basename(path),
         kind: artifactKind(path, action),
         recency: "latest",
-        createdAt: row.when,
+        // when <= 0 marks a synthetic fallback row — the fact time is unknown,
+        // so report nothing rather than an invented timestamp.
+        createdAt: row.when > 0 ? row.when : undefined,
         sub: action,
         actions: {
           primary: "open",

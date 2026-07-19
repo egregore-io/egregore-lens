@@ -69,6 +69,7 @@ export type NexusSessionStreamMutation = {
     | "lane_state"
     | "queue_snapshot"
     | "queue_transition"
+    | "queue_authority"
     | "input_ack"
     | "input_error";
   row?: NexusStreamRow;
@@ -82,9 +83,43 @@ export type NexusSessionStreamMutation = {
   queueSequence?: number;
   clientMessageId?: string | null;
   error?: string;
+  available?: boolean;
+  phase?: NexusQueueErrPhase | string | null;
+  seq?: number | null;
   sourceEventId?: string | null;
   sourceSeq?: string | number | null;
 };
+
+/** Gateway queue wire contract phases (Paul,
+ * m_1ed8cb80757844acaaabf774f63b919c): subscribe/hydrate failures are
+ * socket-fatal and never reach this store; refresh/events failures arrive
+ * as recoverable queue_authority outages. */
+export type NexusQueueErrPhase =
+  | "subscribe"
+  | "hydrate"
+  | "refresh"
+  | "events";
+
+export type NexusQueueAuthority = {
+  available: boolean;
+  error: string | null;
+  phase: NexusQueueErrPhase | null;
+  restoredSeq: number | null;
+};
+
+const QUEUE_AUTHORITY_OK: NexusQueueAuthority = {
+  available: true,
+  error: null,
+  phase: null,
+  restoredSeq: null,
+};
+
+const QUEUE_ERR_PHASES: ReadonlySet<string> = new Set([
+  "subscribe",
+  "hydrate",
+  "refresh",
+  "events",
+]);
 
 export type NexusInputResult = { ok: boolean; error?: string };
 
@@ -103,6 +138,7 @@ export type NexusSessionStreamState = {
   queueCommands: ReadonlyMap<string, NexusQueueCommand>;
   queueRevision: number;
   queueSequence: number;
+  queueAuthority: NexusQueueAuthority;
   inputResults: ReadonlyMap<string, NexusInputResult>;
   seenSourceEvents: ReadonlySet<string>;
   rowRevisions: ReadonlyMap<string, number>;
@@ -125,6 +161,7 @@ const EMPTY: NexusSessionStreamState = {
   queueCommands: new Map(),
   queueRevision: 0,
   queueSequence: 0,
+  queueAuthority: QUEUE_AUTHORITY_OK,
   inputResults: new Map(),
   seenSourceEvents: new Set(),
   rowRevisions: new Map(),
@@ -180,6 +217,7 @@ export class NexusSessionStreamStore {
       queueCommands: new Map(),
       queueRevision: 0,
       queueSequence: 0,
+      queueAuthority: QUEUE_AUTHORITY_OK,
     });
   }
 
@@ -527,6 +565,45 @@ export class NexusSessionStreamStore {
       });
       return;
     }
+    if (mutation.op === "queue_authority") {
+      // Gateway wire contract: fatal:false queue.err degrades authority;
+      // queue.restored re-arms it. Queue facts themselves stay untouched —
+      // authority only gates whether the affordance may trust/act on them.
+      if (mutation.available === false) {
+        const phase =
+          typeof mutation.phase === "string" &&
+          QUEUE_ERR_PHASES.has(mutation.phase)
+            ? (mutation.phase as NexusQueueErrPhase)
+            : null;
+        this.commit(mutation.session, {
+          ...current,
+          queueAuthority: {
+            available: false,
+            error: mutation.error ?? "queue authority degraded",
+            phase,
+            restoredSeq: current.queueAuthority.restoredSeq,
+          },
+        });
+        return;
+      }
+      // Restore requires an explicit boolean true (Bob's review,
+      // m_f4764ba472de47cdb988f9bac6554ab0). Malformed frames with absent
+      // or non-boolean availability must not clear a real outage.
+      if (mutation.available !== true) return;
+      this.commit(mutation.session, {
+        ...current,
+        queueAuthority: {
+          available: true,
+          error: null,
+          phase: null,
+          restoredSeq:
+            typeof mutation.seq === "number"
+              ? mutation.seq
+              : current.queueAuthority.restoredSeq,
+        },
+      });
+      return;
+    }
     if (mutation.op === "input_ack" || mutation.op === "input_error") {
       if (!mutation.clientMessageId) return;
       const inputResults = new Map(current.inputResults);
@@ -729,7 +806,10 @@ function fallbackRow(id: string): NexusStreamRow {
     id,
     messageId: id.startsWith("tool:") ? null : id,
     role: id.startsWith("tool:") ? "tool" : "agent",
-    when: Date.now(),
+    // Synthetic row: the true fact time is unknown. NEVER stamp ingest time
+    // (Date.now()) — replayed history would all render as "0s ago". 0 means
+    // "unknown"; consumers must not present it as a real timestamp.
+    when: 0,
     text: "",
     tool: id.startsWith("tool:")
       ? {

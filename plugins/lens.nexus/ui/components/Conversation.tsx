@@ -412,6 +412,29 @@ export function makeConversation(
             ) : null}
           </div>
         ) : null}
+        {mode === "session" && !streamSnapshot.queueAuthority.available ? (
+          // Fail-loud queue-authority affordance (Gateway wire contract):
+          // while the daemon's queue stream is degraded, queued sends and
+          // queue chips may be stale — the human must see that, and the
+          // banner clears only on an explicit restore (queue.restored /
+          // legacy snapshot), never silently.
+          <div
+            className="nx-banner"
+            role="alert"
+            data-testid="queue-authority-banner"
+          >
+            <span>
+              {"Live queue state unavailable"}
+              {streamSnapshot.queueAuthority.phase
+                ? ` (${streamSnapshot.queueAuthority.phase})`
+                : ""}
+              {streamSnapshot.queueAuthority.error
+                ? `: ${streamSnapshot.queueAuthority.error}`
+                : ""}
+              {" — queued sends may be stale; reconnecting."}
+            </span>
+          </div>
+        ) : null}
         <ChatPanel
           contract={contract}
           surfaceId={`nexus-conversation:${target}`}

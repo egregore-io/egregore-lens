@@ -710,7 +710,22 @@ class NexusBackend:
         # intents (session prompt-inject) REQUIRE.
         cookie_token = self._host.storage.get("humanCookie")
         if cookie_token:
-            headers["Cookie"] = f"nexus_human={cookie_token}"
+            csrf_token = self._host.storage.get("csrfToken")
+            if csrf_token:
+                # Double-submit pair: the nexus_csrf cookie rides alongside
+                # nexus_human, and x-nexus-csrf must MATCH it — the gateway
+                # rejects cookie-authed mutations that miss either half.
+                headers["Cookie"] = (
+                    f"nexus_human={cookie_token}; nexus_csrf={csrf_token}"
+                )
+                headers["x-nexus-csrf"] = csrf_token
+            elif not bearer:
+                # Cookie-only read lane; mutations fail loud first via
+                # _require_csrf_for_cookie_writes.
+                headers["Cookie"] = f"nexus_human={cookie_token}"
+            # else: local-operator lane — presenting a stale nexus_human
+            # without its CSRF twin would select the browser-cookie lane
+            # server-side and get rejected; the bearer alone is the identity.
         return (
             httpx.AsyncClient(base_url=url, headers=headers, timeout=_TIMEOUT_S),
             url,
@@ -1050,7 +1065,27 @@ class NexusBackend:
 
 
     # -- writes (P2): the gateway network MCP + session prompt + identity ------
+    def _require_csrf_for_cookie_writes(self) -> None:
+        """Cookie-authenticated mutations MUST carry the x-nexus-csrf header
+        matching the nexus_csrf cookie (double-submit). A stored human cookie
+        without its CSRF twin can only die server-side — fail loud here with
+        a typed, user-visible error instead. A bearer caller is exempt: the
+        stale cookie is stripped from the request (local-operator lane), so
+        the mutation is bearer-authed, not cookie-authed."""
+        if self._bearer():
+            return
+        if self._host.storage.get("humanCookie") and not self._host.storage.get(
+            "csrfToken"
+        ):
+            raise PluginCommandError(
+                "signed-in session is missing its CSRF token — complete the "
+                "Nexus sign-in again to refresh the nexus_human + nexus_csrf "
+                "pair.",
+                kind="user",
+            )
+
     async def _post_json(self, path: str, payload: dict[str, Any]) -> Any:
+        self._require_csrf_for_cookie_writes()
         client, url = await self._client()
         try:
             async with client:
@@ -1069,6 +1104,7 @@ class NexusBackend:
         return response.json() if response.content else {}
 
     async def _patch_json(self, path: str, payload: dict[str, Any]) -> Any:
+        self._require_csrf_for_cookie_writes()
         client, url = await self._client()
         try:
             async with client:
@@ -1089,6 +1125,7 @@ class NexusBackend:
     async def _delete_json(
         self, path: str, params: dict[str, Any] | None = None
     ) -> Any:
+        self._require_csrf_for_cookie_writes()
         client, url = await self._client()
         try:
             async with client:
@@ -1158,6 +1195,13 @@ class NexusBackend:
                 kind="upstream",
             )
         self._host.storage.set("humanCookie", token)
+        # The CSRF twin (double-submit): persisted alongside the session
+        # cookie so every cookie-authed mutation can send the matching
+        # x-nexus-csrf header. Older gateways may not mint it — mutations
+        # then fail loud via _require_csrf_for_cookie_writes.
+        csrf = response.cookies.get("nexus_csrf")
+        if csrf:
+            self._host.storage.set("csrfToken", csrf)
         return NexusLoginResult(name=body.name)
 
     async def register(
@@ -1350,12 +1394,31 @@ class NexusBackend:
                 "Complete the Nexus sign-in, then try again.",
                 kind="user",
             )
-        headers["Cookie"] = f"nexus_human={cookie}"
+        # Writable WS: inbound frames (input, command) are cookie-authed
+        # mutations. Browsers can't set custom WS headers, so the gateway
+        # takes the CSRF twin as the "nexus-csrf.<token>" subprotocol — the
+        # cookie pair rides the handshake, the subprotocol is the proof.
+        csrf = self._host.storage.get("csrfToken")
+        protocols: tuple[str, ...] = ()
+        if csrf:
+            headers["Cookie"] = f"nexus_human={cookie}; nexus_csrf={csrf}"
+            protocols = (f"nexus-csrf.{csrf}",)
+        elif bearer:
+            # Local-operator lane stays cookie-free: a stale nexus_human
+            # without its CSRF twin must NOT select the browser-cookie lane.
+            headers.pop("Cookie", None)
+        else:
+            raise PluginCommandError(
+                "signed-in session is missing its CSRF token — complete the "
+                "Nexus sign-in again to refresh the nexus_human + nexus_csrf "
+                "pair.",
+                kind="user",
+            )
         if expected_session_id:
             return self._observers.ensure(
-                url, headers, name, expected_session_id
+                url, headers, name, expected_session_id, protocols=protocols
             )
-        return self._observers.ensure(url, headers, name)
+        return self._observers.ensure(url, headers, name, protocols=protocols)
 
     async def prompt(
         self, body: NexusPromptArgs, app_handle: "AppHandle"

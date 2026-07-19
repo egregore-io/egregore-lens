@@ -51,6 +51,7 @@ def _reader(mutations: list[dict]) -> ObserveReader:
     reader.turn_active = False
     reader._queue_hydrated = False
     reader._queue_authority_ok = True
+    reader._queue_err_typed = False
     return reader
 
 
@@ -896,3 +897,313 @@ def test_registry_session_scoped_stop_cannot_kill_replacement_reader() -> None:
     registry.stop("otto", "s_current")
     assert registry._readers == {}
     assert stopped == ["current"]
+
+
+# ---------------------------------------------------------------------------
+# Contract tests — typed queue.err wire contract (Paul, CONFIRMED
+# m_1ed8cb80757844acaaabf774f63b919c; Gateway external suite 61/61):
+#   queue.err      -> {"t": "queue.err", "error": str,
+#                      "phase": "subscribe"|"hydrate"|"refresh"|"events",
+#                      "fatal": bool}
+#     * fatal=true  (initial subscribe / retained-gap hydrate): socket-fatal
+#       even after hydration — no snapshot will ever restore authority on
+#       this socket. Reconnect.
+#     * fatal=false (refresh/events): degrade queue authority only; healthy
+#       AG-UI streaming on the multiplexed socket must continue.
+#   queue.restored -> {"t": "queue.restored", "seq": int}: explicit recovery
+#       frame emitted by the gateway once all recoverable degraded phases
+#       converge.
+# The rest pin current-behavior corners Bob asked to cover (second-socket
+# reset, mismatch, stale snapshot, backoff).
+# ---------------------------------------------------------------------------
+
+
+def test_contract_fatal_err_after_prior_snapshot_is_socket_fatal() -> None:
+    # RED: a gap-rehydrate failure is terminal for this socket's queue
+    # authority even though a snapshot hydrated earlier. Lens must raise so
+    # _run_ws_once tears down and reconnects instead of wedging degraded.
+    reader = _reader([])
+    _feed(reader, _queue_snapshot_frame(1))
+
+    with pytest.raises(RuntimeError):
+        _feed(
+            reader,
+            {
+                "t": "queue.err",
+                "error": "gap rehydrate failed",
+                "phase": "hydrate",
+                "fatal": True,
+            },
+        )
+
+
+def test_contract_explicit_recovery_frame_restores_queue_authority() -> None:
+    # RED: after a retryable degradation, the gateway's explicit recovery
+    # frame must flip queue authority back to available without requiring
+    # a fresh queue.snapshot.
+    mutations: list[dict] = []
+    reader = _reader(mutations)
+
+    _feed(reader, _queue_snapshot_frame(1))
+    _feed(
+        reader,
+        {
+            "t": "queue.err",
+            "error": "event page poll failed",
+            "phase": "event",
+            "fatal": False,
+        },
+    )
+    _feed(reader, {"t": "queue.restored", "seq": 1})
+
+    authority = [m for m in mutations if m.get("op") == "queue_authority"]
+    assert [m["available"] for m in authority] == [False, True]
+
+
+def test_contract_snapshot_does_not_clear_typed_degradation() -> None:
+    # Bob's correction (via Paul, m_5bc220c9feb2442dafb99048d8dc1602): in
+    # typed mode a queue.snapshot hydrates queue contents but must NOT clear
+    # queue-authority degradation. Only explicit queue.restored does.
+    # Overlap: events+refresh degraded, snapshot arrives, still unavailable
+    # until queue.restored.
+    mutations: list[dict] = []
+    reader = _reader(mutations)
+
+    _feed(reader, _queue_snapshot_frame(1))
+    _feed(
+        reader,
+        {
+            "t": "queue.err",
+            "error": "event page poll failed",
+            "phase": "events",
+            "fatal": False,
+        },
+    )
+    _feed(
+        reader,
+        {
+            "t": "queue.err",
+            "error": "snapshot refresh failed",
+            "phase": "refresh",
+            "fatal": False,
+        },
+    )
+
+    # Snapshot arrives mid-outage: contents hydrate, authority stays down.
+    _feed(reader, _queue_snapshot_frame(2))
+    authority = [m for m in mutations if m.get("op") == "queue_authority"]
+    assert [m["available"] for m in authority] == [False, False]
+    snapshots = [m for m in mutations if m.get("op") == "queue_snapshot"]
+    assert snapshots and snapshots[-1]["queueSequence"] == 2
+
+    _feed(reader, {"t": "queue.restored", "seq": 3})
+    authority = [m for m in mutations if m.get("op") == "queue_authority"]
+    assert [m["available"] for m in authority] == [False, False, True]
+
+
+def test_contract_snapshot_may_restore_legacy_untyped_degradation() -> None:
+    # Snapshot-restore is reserved for legacy/untyped peers that never
+    # advertised typed queue.err phase/fatal: post-hydration untyped err
+    # degrades via the hydration heuristic, and the next session-matching
+    # snapshot restores authority.
+    mutations: list[dict] = []
+    reader = _reader(mutations)
+
+    _feed(reader, _queue_snapshot_frame(1))
+    _feed(reader, {"t": "queue.err", "error": "transient queue hiccup"})
+
+    _feed(reader, _queue_snapshot_frame(2))
+    authority = [m for m in mutations if m.get("op") == "queue_authority"]
+    assert [m["available"] for m in authority] == [False, True]
+
+
+def test_contract_retryable_err_keeps_agui_frames_flowing(monkeypatch) -> None:
+    # A typed retryable queue.err must not interrupt AG-UI frames on the
+    # same socket: RUN_STARTED served mid-degradation still projects.
+    monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
+    reader = ObserveReader("http://localhost:19999", {}, "otto")
+    mutations: list[dict] = []
+    reader.set_on_mutation(mutations.append)
+
+    socket = _ScriptedSocket(
+        [
+            _queue_snapshot_frame(1),
+            {
+                "t": "queue.err",
+                "error": "event page poll failed",
+                "phase": "events",
+                "fatal": False,
+            },
+            {"type": "RUN_STARTED", "streamEventId": "20"},
+            _queue_snapshot_frame(2),
+            {"t": "queue.restored", "seq": 3},
+            {"t": "pong"},
+        ]
+    )
+
+    def on_serve(frames_remaining: int) -> None:
+        if frames_remaining == 1:
+            reader._stop.set()
+
+    socket.on_serve = on_serve
+    _fake_ws_session(monkeypatch, socket)
+
+    asyncio.run(asyncio.wait_for(reader._run_ws_once(), timeout=1))
+
+    authority = [m for m in mutations if m.get("op") == "queue_authority"]
+    assert [m["available"] for m in authority] == [False, True]
+    turn = [m for m in mutations if m.get("op") == "turn_active"]
+    assert turn and turn[0]["turnActive"] is True
+
+
+def test_contract_second_socket_resets_hydration_state(monkeypatch) -> None:
+    # A fresh socket means a fresh subscribe: hydration proven on socket 1
+    # must not make an early queue.err on socket 2 recoverable.
+    monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
+    reader = ObserveReader("http://localhost:19999", {}, "otto")
+
+    socket1 = _ScriptedSocket([_queue_snapshot_frame(1), {"t": "pong"}])
+
+    def on_serve(frames_remaining: int) -> None:
+        if frames_remaining == 1:
+            reader._stop.set()
+
+    socket1.on_serve = on_serve
+    _fake_ws_session(monkeypatch, socket1)
+    asyncio.run(asyncio.wait_for(reader._run_ws_once(), timeout=1))
+    assert reader._queue_hydrated is True
+
+    reader._stop.clear()
+    socket2 = _ScriptedSocket(
+        [{"t": "queue.err", "error": "session socket required"}]
+    )
+    _fake_ws_session(monkeypatch, socket2)
+    with pytest.raises(RuntimeError, match="observe subscribe rejected"):
+        asyncio.run(asyncio.wait_for(reader._run_ws_once(), timeout=1))
+    assert reader.live is False
+
+
+def test_contract_reconnect_resets_typed_flag_so_snapshot_restores(
+    monkeypatch,
+) -> None:
+    # Bob's review finding (m_efc2d45610c54895933f64b544bf03be): the typed
+    # flag is per-socket. Socket 1 sees a typed recoverable queue.err and
+    # drops; socket 2 is a fresh subscribe whose peer may be a healthy
+    # Gateway that never emits queue.restored. The fresh session-matching
+    # snapshot on socket 2 must restore authority; stale typed=true from
+    # socket 1 must not suppress it, or the banner degrades forever.
+    monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
+    reader = ObserveReader("http://localhost:19999", {}, "otto")
+    mutations: list[dict] = []
+    reader.set_on_mutation(mutations.append)
+
+    socket1 = _ScriptedSocket(
+        [
+            _queue_snapshot_frame(1),
+            {
+                "t": "queue.err",
+                "error": "event page poll failed",
+                "phase": "events",
+                "fatal": False,
+            },
+            {"t": "pong"},
+        ]
+    )
+
+    def on_serve1(frames_remaining: int) -> None:
+        if frames_remaining == 1:
+            reader._stop.set()
+
+    socket1.on_serve = on_serve1
+    _fake_ws_session(monkeypatch, socket1)
+    asyncio.run(asyncio.wait_for(reader._run_ws_once(), timeout=1))
+    assert reader._queue_err_typed is True
+    assert reader._queue_authority_ok is False
+
+    # Socket 2: fresh connect, matching snapshot, no queue.restored.
+    reader._stop.clear()
+    socket2 = _ScriptedSocket([_queue_snapshot_frame(2), {"t": "pong"}])
+
+    def on_serve2(frames_remaining: int) -> None:
+        if frames_remaining == 1:
+            reader._stop.set()
+
+    socket2.on_serve = on_serve2
+    _fake_ws_session(monkeypatch, socket2)
+    asyncio.run(asyncio.wait_for(reader._run_ws_once(), timeout=1))
+
+    assert reader._queue_err_typed is False
+    authority = [m for m in mutations if m.get("op") == "queue_authority"]
+    assert [m["available"] for m in authority] == [False, True]
+
+
+def test_contract_mismatched_snapshot_never_hydrates_then_err_is_fatal() -> None:
+    # A session-mismatched snapshot must not count as hydration: it raises,
+    # and any queue.err on the still-unhydrated socket stays socket-fatal.
+    reader = _reader([])
+    reader.expected_session_id = "s_real"
+
+    with pytest.raises(RuntimeError, match="runtime session changed"):
+        _feed(reader, _queue_snapshot_frame(1))  # carries sessionId "s_otto"
+    assert reader._queue_hydrated is False
+
+    with pytest.raises(RuntimeError, match="observe subscribe rejected"):
+        _feed(reader, {"t": "queue.err", "error": "session socket required"})
+
+
+def test_contract_stale_matching_snapshot_still_proves_hydration() -> None:
+    # A session-matching snapshot whose seq is stale is discarded as
+    # payload but still proves the subscribe settled: a later retryable
+    # queue.err degrades instead of tearing down the socket.
+    mutations: list[dict] = []
+    reader = _reader(mutations)
+    reader._queue_snapshot = {**reader._queue_snapshot, "seq": 5}
+
+    _feed(reader, _queue_snapshot_frame(3))  # stale (3 < 5), same session
+    assert reader.queue_snapshot()["seq"] == 5  # stale payload ignored
+
+    _feed(
+        reader,
+        {
+            "t": "queue.err",
+            "error": "event page poll failed",
+            "phase": "event",
+            "fatal": False,
+        },
+    )
+    authority = [m for m in mutations if m.get("op") == "queue_authority"]
+    assert authority and authority[-1]["available"] is False
+
+
+def test_contract_run_loop_applies_growing_backoff(monkeypatch) -> None:
+    # Actual _run loop proof: repeated socket failures retry with growing
+    # backoff (base, then doubled) and leave live=False between attempts.
+    import time
+
+    reader = _reader([])
+    reader._stop = threading.Event()
+    reader.live = True
+    attempts: list[float] = []
+
+    async def failing_ws_once() -> None:
+        attempts.append(time.monotonic())
+        raise RuntimeError("scripted socket failure")
+
+    reader._run_ws_once = failing_ws_once
+    monkeypatch.setattr(observe, "_BACKOFF_BASE_S", 0.05)
+    monkeypatch.setattr(observe, "_BACKOFF_MAX_S", 0.5)
+
+    thread = threading.Thread(target=reader._run, daemon=True)
+    thread.start()
+    deadline = time.monotonic() + 5
+    while len(attempts) < 3 and time.monotonic() < deadline:
+        time.sleep(0.01)
+    reader._stop.set()
+    thread.join(timeout=2)
+
+    assert len(attempts) >= 3
+    assert reader.live is False
+    gap1 = attempts[1] - attempts[0]
+    gap2 = attempts[2] - attempts[1]
+    assert gap1 >= 0.045
+    assert gap2 >= 0.09  # backoff doubled after the second failure

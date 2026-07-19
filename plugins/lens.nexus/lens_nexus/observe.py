@@ -240,6 +240,12 @@ class ObserveReader:
         # and the multiplexed session socket must stay up.
         self._queue_hydrated = False
         self._queue_authority_ok = True
+        # True when the current degradation came from a typed queue.err
+        # (peer advertised phase/fatal). Bob's correction (via Paul,
+        # m_5bc220c9feb2442dafb99048d8dc1602): typed degradation is only
+        # cleared by explicit queue.restored — never by queue.snapshot.
+        # Snapshot-restore remains solely for legacy/untyped peers.
+        self._queue_err_typed = False
         # True between RUN_STARTED and RUN_FINISHED/RUN_ERROR — the agent is
         # mid-turn. Drives the composer's Queue/Steer fork (core generic).
         self.turn_active = False
@@ -523,6 +529,13 @@ class ObserveReader:
                 # Fresh socket -> fresh subscribe: hydration must be
                 # re-proven before queue.err becomes recoverable.
                 self._queue_hydrated = False
+                # The typed flag is per-socket (Bob's review,
+                # m_efc2d45610c54895933f64b544bf03be): a stale typed=true
+                # from a dropped socket must not suppress snapshot-restore
+                # on this fresh peer, which may be a healthy Gateway that
+                # never emits queue.restored. Authority stays degraded
+                # until the fresh session-matching snapshot restores it.
+                self._queue_err_typed = False
                 sender = asyncio.create_task(self._send_inputs(ws))
                 heartbeat = asyncio.create_task(self._send_heartbeats(ws))
                 receiver = asyncio.create_task(self._receive_messages(ws))
@@ -692,35 +705,71 @@ class ObserveReader:
         if isinstance(event, dict) and isinstance(event.get("t"), str):
             frame_t = event["t"]
             if frame_t == "queue.err":
-                # Gateway reuses {t: "queue.err", error} for (a) initial
-                # subscription rejection and (b) post-hydration snapshot
-                # refresh / event-page poll failures. Only (a) is
-                # socket-fatal: with no snapshot ever delivered the reader
-                # would otherwise sit live=True with an empty queue
-                # projection forever (Bob's "silent subscribe.err"
-                # defect), so raising fails the receiver task,
-                # _run_ws_once tears the socket down, live flips False,
-                # and backoff/reconnect takes over. After this socket has
-                # hydrated, queue.err is a recoverable queue-authority
-                # outage: the Gateway queue hub keeps its own
-                # event-driven retry, and tearing down the multiplexed
-                # socket would interrupt healthy AG-UI streaming/input/
-                # command subscriptions — surface the outage and keep
-                # consuming.
+                # Gateway wire contract (Paul, thread:lens-live-blockers):
+                #   {t: "queue.err", error, phase:
+                #    "subscribe"|"hydrate"|"refresh"|"events", fatal: bool}
+                # fatal=true (initial subscribe / retained-gap hydrate) is
+                # socket-fatal even after a prior snapshot: the gateway
+                # stops serving this socket's queue lane, so no snapshot
+                # will ever restore authority here. Raising fails the
+                # receiver task, _run_ws_once tears the socket down, live
+                # flips False, and backoff/reconnect takes over (Bob's
+                # "silent subscribe.err" defect stays fixed).
+                # fatal=false (refresh / event-page) degrades queue
+                # authority only; healthy AG-UI streaming/input/command
+                # subscriptions on the multiplexed socket keep flowing.
+                # Legacy untyped frames (no "fatal" field) fall back to
+                # the hydration heuristic: pre-hydration fatal,
+                # post-hydration recoverable.
                 error_text = str(event.get("error") or "unknown error")
-                if not self._queue_hydrated:
+                phase = str(event.get("phase") or "")
+                typed_frame = isinstance(event.get("fatal"), bool) or phase in (
+                    "subscribe",
+                    "hydrate",
+                    "refresh",
+                    "events",
+                )
+                fatal = event.get("fatal")
+                if not isinstance(fatal, bool):
+                    fatal = not self._queue_hydrated
+                if fatal:
+                    if phase == "subscribe" or not self._queue_hydrated:
+                        raise RuntimeError(
+                            f"observe subscribe rejected for {self.name}: "
+                            f"{error_text}"
+                        )
                     raise RuntimeError(
-                        f"observe subscribe rejected for {self.name}: "
-                        f"{error_text}"
+                        f"observe queue lane failed for {self.name}"
+                        f"{f' ({phase})' if phase else ''}: {error_text}"
                     )
                 self._queue_authority_ok = False
+                # Once typed, stays typed until explicit restore: a typed
+                # peer emitting one legacy-shaped frame must not downgrade
+                # the clearing rule mid-outage.
+                self._queue_err_typed = self._queue_err_typed or typed_frame
                 self._emit_mutation(
                     {
                         "op": "queue_authority",
                         "available": False,
                         "error": error_text,
+                        "phase": phase or None,
                     }
                 )
+                return
+            if frame_t == "queue.restored":
+                # Explicit recovery frame: all recoverable degraded phases
+                # converged gateway-side. Restore queue authority without
+                # requiring a fresh queue.snapshot.
+                if not self._queue_authority_ok:
+                    self._queue_authority_ok = True
+                    self._queue_err_typed = False
+                    self._emit_mutation(
+                        {
+                            "op": "queue_authority",
+                            "available": True,
+                            "seq": _non_negative_int(event.get("seq")),
+                        }
+                    )
                 return
             if frame_t == "queue.snapshot":
                 snapshot = _normalize_queue_snapshot(event, self.name)
@@ -741,7 +790,12 @@ class ObserveReader:
                 # hydrated on this socket; later queue.err frames are
                 # recoverable. Restore queue authority if it was degraded.
                 self._queue_hydrated = True
-                if not self._queue_authority_ok:
+                # Bob's correction: in typed mode a snapshot hydrates queue
+                # contents but must NOT clear queue-authority degradation —
+                # only explicit queue.restored does. Snapshot-restore is
+                # reserved for legacy/untyped peers that never advertised
+                # typed queue.err phase/fatal.
+                if not self._queue_authority_ok and not self._queue_err_typed:
                     self._queue_authority_ok = True
                     self._emit_mutation(
                         {"op": "queue_authority", "available": True}

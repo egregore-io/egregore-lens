@@ -181,7 +181,6 @@ function HarnessesView({
                   </span>
                   <div className="nx-harness-copy">
                     <div className="nx-harness-name">{descriptor.name}</div>
-                    <div className="nx-harness-model">{descriptor.model}</div>
                   </div>
                   <HarnessStatusLine status={stats.status} />
                 </div>
@@ -231,7 +230,7 @@ function HarnessStatusView({
             <h2>{descriptor.name}</h2>
             <div className="nx-harness-statusline">
               <span className={`nx-hdot nx-hdot-${stats.status}`} />
-              {statusLabel(stats.status)} · <code>{descriptor.model}</code>
+              {statusLabel(stats.status)}
             </div>
             <div className="nx-status-sub">
               {stats.agents} agents · {stats.sessions} active sessions on the

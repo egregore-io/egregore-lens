@@ -105,6 +105,7 @@ def _bare_observe_reader():
     reader.name = "otto"
     reader._base_url = "http://localhost:19999"
     reader._headers = {}
+    reader._protocols = ()
     reader._events = deque(maxlen=500)
     reader._open_tools = {}
     reader._settled_tools = set()
@@ -229,6 +230,8 @@ def test_prompt_sends_input_over_active_observe_ws(monkeypatch):
         def get(self, key, default=None):
             if key == "humanCookie":
                 return "h_cookie"
+            if key == "csrfToken":
+                return "c_token"
             return default
 
     class _PromptHost:
@@ -266,12 +269,13 @@ def test_prompt_sends_input_over_active_observe_ws(monkeypatch):
                 "seq": 7,
             }
 
-    def ensure(base_url, headers, name, expected_session_id=None):
+    def ensure(base_url, headers, name, expected_session_id=None, protocols=()):
         sent["ensure"] = {
             "base_url": base_url,
             "headers": headers,
             "name": name,
             "session_id": expected_session_id,
+            "protocols": protocols,
         }
         return _Reader()
 
@@ -301,9 +305,12 @@ def test_prompt_sends_input_over_active_observe_ws(monkeypatch):
     assert sent == {
         "ensure": {
             "base_url": "http://localhost:19999",
-            "headers": {"Cookie": "nexus_human=h_cookie"},
+            "headers": {
+                "Cookie": "nexus_human=h_cookie; nexus_csrf=c_token",
+            },
             "name": "otto",
             "session_id": "s_otto",
+            "protocols": ("nexus-csrf.c_token",),
         },
         "payload": {
             "text": "status?",
@@ -482,6 +489,8 @@ class _CookieStorage:
     def get(self, key, default=None):
         if key == "humanCookie":
             return "h_cookie"
+        if key == "csrfToken":
+            return "c_token"
         return default
 
 
@@ -527,7 +536,11 @@ def _command_backend(monkeypatch, reader):
 
     monkeypatch.setattr(backend, "_resolve_gateway", resolve_gateway)
     monkeypatch.setattr(
-        backend._observers, "ensure", lambda base_url, headers, name: reader
+        backend._observers,
+        "ensure",
+        lambda base_url, headers, name, expected_session_id=None, protocols=(): (
+            reader
+        ),
     )
     return backend
 
@@ -1000,7 +1013,7 @@ class _FakeObservers:
     def __init__(self):
         self.ensured = []
 
-    def ensure(self, url, headers, name):
+    def ensure(self, url, headers, name, expected_session_id=None, protocols=()):
         self.ensured.append((name, headers.get("Cookie")))
         return object()
 
@@ -1012,7 +1025,11 @@ def _cookie_backend(monkeypatch, tmp_path):
 
     class _AttachStorage:
         def get(self, key, default=None):
-            return "h_cookie" if key == "humanCookie" else default
+            if key == "humanCookie":
+                return "h_cookie"
+            if key == "csrfToken":
+                return "c_token"
+            return default
 
     class _AttachHost:
         storage = _AttachStorage()
@@ -1063,7 +1080,10 @@ def test_members_auto_attaches_recorder_observers_to_every_wired_agent(monkeypat
     assert [m.name for m in result.members] == ["aesop", "Earl", "cody"]
     ensured = backend._observers.ensured
     assert [name for name, _ in ensured] == ["aesop", "cody"]
-    assert all(cookie == "nexus_human=h_cookie" for _, cookie in ensured)
+    assert all(
+        cookie == "nexus_human=h_cookie; nexus_csrf=c_token"
+        for _, cookie in ensured
+    )
 
 
 def test_members_skips_auto_attach_without_cookie(monkeypatch):
@@ -1344,3 +1364,185 @@ def test_session_artifact_reader_fails_loud_without_mutating_unreadable_pact(tmp
     with pytest.raises(RuntimeError, match="artifact projection failed"):
         _run(session_artifact_groups_isolated_with_pid(space, "cody"))
     assert pact.read_bytes() == b"PACTBIN2unsupported"
+
+
+# ---------------------------------------------------------------------------
+# CSRF slice (v01-one-spine): login persists the nexus_human + nexus_csrf
+# pair; cookie-authenticated HTTP mutations send the matching x-nexus-csrf
+# header, and the writable agent-session WS carries the proof as the
+# "nexus-csrf.<token>" subprotocol (browsers can't set custom WS headers).
+# A stored human cookie without its CSRF twin fails loud (typed) — unless a
+# bearer is present, in which case the stale cookie is stripped and the
+# request rides the local-operator lane instead of the browser-cookie lane.
+# ---------------------------------------------------------------------------
+
+
+class _PairStorage:
+    def __init__(self, **values):
+        self.values = dict(values)
+
+    def get(self, key, default=None):
+        return self.values.get(key, default)
+
+    def set(self, key, value):
+        self.values[key] = value
+
+
+def _csrf_backend(monkeypatch, storage):
+    class _CsrfHost:
+        pass
+
+    host = _CsrfHost()
+    host.storage = storage
+    backend = NexusBackend(host)
+
+    async def resolve_gateway():
+        return "http://localhost:19999", "test"
+
+    monkeypatch.setattr(backend, "_resolve_gateway", resolve_gateway)
+    return backend
+
+
+def test_login_persists_csrf_cookie_alongside_human_cookie(monkeypatch):
+    from lens_nexus.schemas import NexusLoginArgs
+
+    storage = _PairStorage()
+    backend = _csrf_backend(monkeypatch, storage)
+
+    def handler(request):
+        return httpx.Response(
+            200,
+            headers=[
+                ("set-cookie", "nexus_human=h1; Path=/"),
+                ("set-cookie", "nexus_csrf=c1; Path=/"),
+            ],
+            json={"ok": True},
+        )
+
+    _mock_async_client(monkeypatch, handler)
+
+    _run(backend.login(NexusLoginArgs(name="earl", password="pw"), object()))
+
+    assert storage.get("humanCookie") == "h1"
+    assert storage.get("csrfToken") == "c1"
+
+
+def test_client_sends_matching_csrf_pair_when_signed_in(monkeypatch):
+    storage = _PairStorage(humanCookie="h_cookie", csrfToken="c_token")
+    backend = _csrf_backend(monkeypatch, storage)
+
+    async def scenario():
+        client, _url = await backend._client()
+        async with client:
+            return dict(client.headers)
+
+    headers = _run(scenario())
+
+    assert headers["cookie"] == "nexus_human=h_cookie; nexus_csrf=c_token"
+    assert headers["x-nexus-csrf"] == "c_token"
+
+
+def test_cookie_authed_mutation_without_csrf_is_typed_failure(monkeypatch):
+    from lens_nexus.backend import PluginCommandError
+
+    storage = _PairStorage(humanCookie="h_cookie")
+    backend = _csrf_backend(monkeypatch, storage)
+
+    def handler(request):  # must never be reached
+        raise AssertionError("mutation must fail before hitting the gateway")
+
+    _mock_async_client(monkeypatch, handler)
+
+    with pytest.raises(PluginCommandError) as err:
+        _run(backend._post_json("/api/v1/register", {"name": "earl"}))
+
+    assert getattr(err.value, "kind", None) == "user"
+    assert "csrf" in str(err.value).lower()
+
+
+def test_session_reader_sends_matching_csrf_pair(monkeypatch):
+    storage = _PairStorage(humanCookie="h_cookie", csrfToken="c_token")
+    backend = _csrf_backend(monkeypatch, storage)
+
+    captured = {}
+
+    class _HeaderObservers:
+        def ensure(
+            self, url, headers, name, expected_session_id=None, protocols=()
+        ):
+            captured["headers"] = dict(headers)
+            captured["protocols"] = protocols
+            return object()
+
+    backend._observers = _HeaderObservers()
+
+    _run(backend._session_reader("aesop"))
+
+    headers = captured["headers"]
+    assert headers["Cookie"] == "nexus_human=h_cookie; nexus_csrf=c_token"
+    # WS proof rides the subprotocol, not a custom header (browsers can't
+    # set WS headers — the gateway contract keys on Sec-WebSocket-Protocol).
+    assert "x-nexus-csrf" not in headers
+    assert captured["protocols"] == ("nexus-csrf.c_token",)
+
+
+def test_session_reader_without_csrf_is_typed_failure(monkeypatch):
+    from lens_nexus.backend import PluginCommandError
+
+    storage = _PairStorage(humanCookie="h_cookie")
+    backend = _csrf_backend(monkeypatch, storage)
+
+    with pytest.raises(PluginCommandError) as err:
+        _run(backend._session_reader("aesop"))
+
+    assert getattr(err.value, "kind", None) == "user"
+    assert "csrf" in str(err.value).lower()
+
+
+def test_bearer_with_stale_cookie_rides_local_operator_lane(monkeypatch):
+    # A stale nexus_human without its CSRF twin + a bearer: the cookie is
+    # STRIPPED (it must never select the browser-cookie lane server-side)
+    # and the mutation proceeds bearer-authed instead of tripping the CSRF
+    # guard (Paul, thread:lens-live-blockers).
+    storage = _PairStorage(humanCookie="h_stale", bearer="tok_local")
+    backend = _csrf_backend(monkeypatch, storage)
+
+    seen = {}
+
+    def handler(request):
+        seen["cookie"] = request.headers.get("cookie")
+        seen["auth"] = request.headers.get("authorization")
+        seen["csrf"] = request.headers.get("x-nexus-csrf")
+        return httpx.Response(200, json={"ok": True})
+
+    _mock_async_client(monkeypatch, handler)
+
+    _run(backend._post_json("/api/v1/register", {"name": "earl"}))
+
+    assert seen["auth"] == "Bearer tok_local"
+    assert seen["cookie"] is None
+    assert seen["csrf"] is None
+
+
+def test_session_reader_bearer_ignores_stale_cookie(monkeypatch):
+    storage = _PairStorage(humanCookie="h_stale", bearer="tok_local")
+    backend = _csrf_backend(monkeypatch, storage)
+
+    captured = {}
+
+    class _HeaderObservers:
+        def ensure(
+            self, url, headers, name, expected_session_id=None, protocols=()
+        ):
+            captured["headers"] = dict(headers)
+            captured["protocols"] = protocols
+            return object()
+
+    backend._observers = _HeaderObservers()
+
+    _run(backend._session_reader("aesop"))
+
+    headers = captured["headers"]
+    assert headers["Authorization"] == "Bearer tok_local"
+    assert "Cookie" not in headers
+    assert captured["protocols"] == ()

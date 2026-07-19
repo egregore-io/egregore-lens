@@ -40,11 +40,7 @@ import {
 } from "./model";
 import { useNexusSnapshot } from "./hooks";
 import { Identicon } from "./identicon";
-import {
-  defaultModelForHarness,
-  harnessDescriptor,
-  modelCatalogForHarness,
-} from "./harnesses";
+import { harnessDescriptor, modelCatalogForHarness } from "./harnesses";
 import {
   latestArtifactsFromStream,
   overlayLatestArtifacts,
@@ -55,19 +51,17 @@ type LifecycleVerb = "kill_agent" | "evict_agent" | "delete_agent";
 const LIFECYCLE_REFRESH_ATTEMPTS = 5;
 const LIFECYCLE_REFRESH_DELAY_MS = 200;
 
+/** Live wire report > explicit operator selection > null. NO defaults —
+ * null renders as "not reported", never as a confabulated model name. */
 export function agentModel(
   ui: NexusUi,
   member: NexusMember | null,
   runtime?: NexusRuntime | null,
-): string {
-  if (!member) return "—";
+): string | null {
+  if (!member) return null;
   const live = (runtime as { model?: string | null } | null | undefined)?.model;
   if (typeof live === "string" && live) return live;
-  const stored = ui.ctx.storage?.get<string | null>(
-    MODEL_KEY(member.name),
-    null,
-  );
-  return stored ?? defaultModelForHarness(member.agent);
+  return ui.ctx.storage?.get<string | null>(MODEL_KEY(member.name), null) ?? null;
 }
 
 export function AgentBrief({
@@ -91,7 +85,9 @@ export function AgentBrief({
   const [runtimes, setRuntimes] = useState<readonly NexusRuntime[] | null>(
     null,
   );
-  const [model, setModel] = useState(() => agentModel(ui, member, null));
+  const [model, setModel] = useState<string | null>(() =>
+    agentModel(ui, member, null),
+  );
   const readRuntimes = useCallback(async (): Promise<
     readonly NexusRuntime[]
   > => {
@@ -299,7 +295,7 @@ function buildAgentBriefContract({
   runtime: NexusRuntime | null;
   runtimes: readonly NexusRuntime[] | null;
   avatar: NexusAvatar;
-  model: string;
+  model: string | null;
   setModel: (model: string) => void;
   threads: readonly NexusThread[];
   artifacts: EgregoreBriefArtifacts | null;
@@ -361,20 +357,29 @@ function buildAgentBriefContract({
               ? "online"
               : `offline · ${relTime(lastSeen)}`,
       },
+      // NO defaults: absent telemetry/selection renders as "not reported".
+      // The switcher is only offered when a real catalog exists for the
+      // harness — an unknown harness gets a plain label and no picker.
       model: {
-        id: model,
-        options: modelCatalogForHarness(harness),
-        onSwitch: async (next) => {
-          await ui.ctx.storage?.set(MODEL_KEY(name), next);
-          setModel(next);
-        },
+        id: model ?? "not reported",
+        ...(modelCatalogForHarness(harness).length > 0
+          ? {
+              options: modelCatalogForHarness(harness),
+              onSwitch: async (next: string) => {
+                await ui.ctx.storage?.set(MODEL_KEY(name), next);
+                setModel(next);
+              },
+            }
+          : {}),
       },
       project: projectFromCwd(cwd),
       worktree: worktreeFromCwd(cwd),
       provenance: {
         id: harness,
         logo: { kind: "text", value: harnessLogoText(harness) },
-        title: descriptor?.name ?? harness,
+        // Unknown harness: surface the RAW agent string, never mask it
+        // behind a generic "other" label.
+        title: descriptor?.name ?? member?.agent ?? "unknown",
       },
     },
     // The gateway has no per-session context stats yet — report nothing.

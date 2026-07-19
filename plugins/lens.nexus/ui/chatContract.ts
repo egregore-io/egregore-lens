@@ -249,7 +249,8 @@ export function buildNexusChatContract(options: {
   membersCount?: number;
   inFlight: boolean;
   replyTarget?: NexusReplyTarget | null;
-  activeModel: ModelSelection;
+  /** null = no explicit selection and nothing reported — NO fabricated default. */
+  activeModel: ModelSelection | null;
   onModelChange: (model: ModelSelection) => Promise<void> | void;
   onSubmit: (text: string) => Promise<void>;
   /** Mid-turn injection (core Queue/Steer fork). Present only when the

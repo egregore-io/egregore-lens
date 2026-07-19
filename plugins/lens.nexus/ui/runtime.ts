@@ -6,11 +6,6 @@ import { NexusStore } from "./store";
 import { nexusPaneContextFromParams } from "./nexusPaneContext";
 import type { ModelSelection, PendingMessage } from "@/ports/chat/ChatPort";
 import {
-  COMPOSER_MODEL_DEFAULT,
-  currentComposerModel,
-  defaultModelForHarness,
-} from "./harnesses";
-import {
   NexusSessionStreamStore,
   rowIdentity,
   type NexusQueueCommand,
@@ -543,7 +538,7 @@ export class NexusUi {
             body: entry.body,
             presence: this.memberForAgent(entry.from)?.presence ?? null,
             currentWork: this.memberForAgent(entry.from)?.currentWork ?? null,
-            model: this.modelForAuthor(entry.from).provider,
+            model: this.modelForAuthor(entry.from)?.provider ?? null,
             replies: normalizeReplies(entry),
           },
         ];
@@ -904,8 +899,8 @@ export class NexusUi {
           : (this.memberForAgent(target)?.currentWork ?? null),
       model:
         event.role === "operator"
-          ? this.modelForConversation("session", target).provider
-          : this.modelForAuthor(target).provider,
+          ? (this.modelForConversation("session", target)?.provider ?? null)
+          : (this.modelForAuthor(target)?.provider ?? null),
       tool: event.tool ?? null,
     }));
   }
@@ -1545,16 +1540,17 @@ export class NexusUi {
     );
   }
 
-  modelForConversation(mode: ConversationMode, target: string): ModelSelection {
+  /** NO defaults: a model selection exists only if the operator explicitly
+   * stored one. null means "not selected" — the harness runs whatever it is
+   * actually configured with, and the UI must say "not reported". */
+  modelForConversation(
+    mode: ConversationMode,
+    target: string,
+  ): ModelSelection | null {
     const stored = this.modelSelections()[conversationModelKey(mode, target)];
-    if (stored) {
-      return {
-        ...stored,
-        provider: currentComposerModel(stored.provider),
-      };
-    }
+    if (stored) return stored;
     if (mode === "session" || mode === "dm") return this.modelForAuthor(target);
-    return { provider: COMPOSER_MODEL_DEFAULT, reasoningEffort: "auto" };
+    return null;
   }
 
   async setModelForConversation(
@@ -1568,13 +1564,8 @@ export class NexusUi {
     });
   }
 
-  modelForAuthor(name: string): ModelSelection {
-    const stored = this.modelSelections()[`agent:${name}`];
-    if (stored) return stored;
-    return {
-      provider: defaultModelForHarness(this.kindForAgent(name)),
-      reasoningEffort: "auto",
-    };
+  modelForAuthor(name: string): ModelSelection | null {
+    return this.modelSelections()[`agent:${name}`] ?? null;
   }
 
   // -- lookups -------------------------------------------------------------------

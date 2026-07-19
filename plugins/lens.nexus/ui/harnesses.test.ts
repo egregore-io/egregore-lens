@@ -1,9 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-  COMPOSER_MODEL_DEFAULT,
-  currentComposerModel,
-  supportsSteer,
-} from "./harnesses";
+import { modelCatalogForHarness, supportsSteer } from "./harnesses";
 
 describe("Nexus harness steer capability", () => {
   it("exposes only the native Claude and Codex lanes", () => {
@@ -15,11 +11,15 @@ describe("Nexus harness steer capability", () => {
   });
 });
 
-describe("Nexus composer model migration", () => {
-  it("moves the retired composer default onto the current live Codex model", () => {
-    expect(currentComposerModel("gpt-5-codex")).toBe(COMPOSER_MODEL_DEFAULT);
-    expect(currentComposerModel("claude-code:claude-sonnet-5")).toBe(
-      "claude-code:claude-sonnet-5",
-    );
+describe("Nexus model catalog", () => {
+  it("NEVER invents a default for an unknown harness", () => {
+    expect(modelCatalogForHarness("fable")).toEqual([]);
+    expect(modelCatalogForHarness(null)).toEqual([]);
+    expect(modelCatalogForHarness(undefined)).toEqual([]);
+  });
+
+  it("exposes real catalogs only for known harnesses", () => {
+    expect(modelCatalogForHarness("claude").length).toBeGreaterThan(0);
+    expect(modelCatalogForHarness("codex").length).toBeGreaterThan(0);
   });
 });

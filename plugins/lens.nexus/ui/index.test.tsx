@@ -694,8 +694,11 @@ describe("conversation", () => {
     expect(
       document.querySelectorAll('[data-testid="channel-message"]'),
     ).toHaveLength(2);
+    // No stored operator selection for this thread and hugo never reported a
+    // runtime model, so the chip must show the honest empty state — the old
+    // confabulated "codex:gpt-5.5" default is forbidden by the model contract.
     expect(
-      screen.getByTitle("Running codex:gpt-5.5. Click to switch model."),
+      screen.getByTitle("No model selected. Click to pick one."),
     ).toBeTruthy();
     expect(intervalSpy.mock.calls.some(([, delay]) => delay === 2000)).toBe(
       false,
@@ -1309,6 +1312,49 @@ describe("conversation", () => {
       expect(screen.queryByTestId("durable-command-queue")).toBeNull(),
     );
     expect(document.querySelectorAll(".lens-chat-user-text")).toHaveLength(1);
+  });
+
+  it("shows a fail-loud queue-authority banner while degraded and clears it on restore", async () => {
+    // Bob/Paul queue wire contract: a typed recoverable queue.err must be
+    // VISIBLE to the human (queued sends may be stale), and the affordance
+    // must clear only when authority is restored — never silently.
+    const { ctx, bound, emitEvent } = fakeCtx({
+      responses: { ...CONNECTED, observe_tail: { events: [], live: true } },
+      identity: { name: "Earl Tan" },
+    });
+    plugin.activate(ctx);
+    const Conversation = bound.surfaces.get("nexus-conversation")!;
+    render(
+      <Conversation
+        params={{ mode: "session", target: "hugo", view: "chat" }}
+        updateParams={() => {}}
+        active
+      />,
+    );
+    await screen.findByTestId("nexus-conversation");
+    expect(screen.queryByTestId("queue-authority-banner")).toBeNull();
+
+    emitEvent("session-stream", {
+      session: "hugo",
+      op: "queue_authority",
+      available: false,
+      error: "event page poll failed",
+      phase: "events",
+    });
+    const banner = await screen.findByTestId("queue-authority-banner");
+    expect(banner.getAttribute("role")).toBe("alert");
+    expect(banner.textContent).toContain("queue");
+    expect(banner.textContent).toContain("event page poll failed");
+
+    emitEvent("session-stream", {
+      session: "hugo",
+      op: "queue_authority",
+      available: true,
+      seq: 7,
+    });
+    await waitFor(() =>
+      expect(screen.queryByTestId("queue-authority-banner")).toBeNull(),
+    );
   });
 
   it("never projects terminal queue ledger commands as transcript bubbles", async () => {

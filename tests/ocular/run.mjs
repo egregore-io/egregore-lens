@@ -12,6 +12,7 @@ import {
   labDependencyFor, parseFixtureManifest, resolveFixtureSession, FIXTURE_MANIFEST_PATH,
   genuineTurnVerdict,
 } from "./helpers.mjs";
+import { buildManifest } from "./evidence.mjs";
 import { connectPage } from "./cdp.mjs";
 
 const USAGE = `Usage: node tests/ocular/run.mjs [--case <id>] [--blocking] [--list] [--help]
@@ -346,10 +347,61 @@ const impl = {
   async O18({ client }) { await liveAgentCase(client, "claude"); },
 };
 
-async function runCase(c, client) {
+// ---- canonical E2/G1 evidence bundle (Paul, 2026-07-19) ----
+// meta+screenshot alone is not candidate evidence; every case dir also gets
+// dom.html, console.json, network.json, ws-frames.json, process.json and a
+// manifest.json binding artifacts to sha256 hashes + run/candidate identity.
+async function collectIdentity() {
+  const identity = {
+    gitSha: null, lensVersion: null,
+    node: process.version, platform: process.platform,
+    ocularLab: inLab,
+    nexusAgentId: process.env.NEXUS_AGENT_ID ?? null,
+    nexusSessionId: process.env.NEXUS_SESSION_ID ?? null,
+    cdpUrl: cfg.cdpUrl, gatewayUrl: cfg.gatewayUrl,
+  };
+  try {
+    identity.gitSha = await new Promise((resolve, reject) =>
+      execFile("git", ["rev-parse", "HEAD"],
+        { cwd: new URL("../..", import.meta.url).pathname, timeout: 10_000 },
+        (e, out) => (e ? reject(e) : resolve(out.trim()))));
+  } catch { /* lab checkouts may lack .git; recorded as null, never fatal */ }
+  try {
+    identity.lensVersion = JSON.parse(
+      fs.readFileSync(new URL("../../package.json", import.meta.url), "utf-8"),
+    ).version ?? null;
+  } catch { /* recorded as null */ }
+  return identity;
+}
+
+async function processEvidence(client) {
+  const out = {
+    capturedAt: new Date().toISOString(),
+    runnerPid: process.pid,
+    rendererTarget: client?.page
+      ? { id: client.page.id, title: client.page.title, url: client.page.url }
+      : null,
+    gateway: null,
+  };
+  try {
+    const res = await fetch(new URL("/api/v1/health", cfg.gatewayUrl),
+      { signal: AbortSignal.timeout(5_000) });
+    out.gateway = {
+      url: cfg.gatewayUrl, status: res.status,
+      body: (await res.text()).slice(0, 4096),
+    };
+  } catch (e) {
+    out.gateway = { url: cfg.gatewayUrl, error: String(e?.cause?.code ?? e?.message ?? e) };
+  }
+  return out;
+}
+
+async function runCase(c, client, identity) {
   const dir = artifactDir(cfg.evidenceDir, c.id, new Date());
   fs.mkdirSync(dir, { recursive: true });
   const consoleStart = client.consoleLog.length;
+  const wsStart = client.wsFrames.length;
+  const reqStart = client.requests.length;
   const started = Date.now();
   let status = "PASS", error = null;
   const labDep = labDependencyFor(c.id);
@@ -372,21 +424,41 @@ async function runCase(c, client) {
   if (status === "PASS" && violations.length) {
     status = "FAIL"; error = `console gate: ${violations.length} violation(s)`;
   }
-  let shotPath = null;
-  try {
-    const shot = await client.screenshot();
-    shotPath = path.join(dir, "screenshot.jpeg");
-    fs.writeFileSync(shotPath, shot);
-  } catch { /* renderer may be gone; meta still lands */ }
-  fs.writeFileSync(path.join(dir, "meta.json"), JSON.stringify({
+  // Full E2/G1 bundle. Each artifact is hashed as written; failures to
+  // capture (renderer gone) leave the artifact absent and the manifest
+  // reports candidateGrade:false rather than pretending completeness.
+  const hashes = {};
+  const writeArtifact = (name, data) => {
+    fs.writeFileSync(path.join(dir, name), data);
+    hashes[name] = sha256Hex(Buffer.isBuffer(data) ? data : Buffer.from(data));
+  };
+  try { writeArtifact("screenshot.jpeg", await client.screenshot()); }
+  catch { /* renderer may be gone; rest of bundle still lands */ }
+  try { writeArtifact("dom.html", await client.domSnapshot()); }
+  catch { /* ditto */ }
+  writeArtifact("console.json", JSON.stringify(
+    { messages: consoleSlice, violations }, null, 2));
+  writeArtifact("network.json", JSON.stringify(
+    client.requests.slice(reqStart), null, 2));
+  // Always written — an empty array is explicit "no WS traffic in window",
+  // distinct from "not captured".
+  writeArtifact("ws-frames.json", JSON.stringify(
+    client.wsFrames.slice(wsStart), null, 2));
+  writeArtifact("process.json", JSON.stringify(
+    await processEvidence(client), null, 2));
+  writeArtifact("meta.json", JSON.stringify({
     case: c.id, title: c.title, blocking: c.blocking, status, error,
     durationMs: Date.now() - started, gatewayUrl: cfg.gatewayUrl,
-    console: consoleSlice, consoleViolations: violations,
-    wsFrameCount: client.wsFrames.length,
+    consoleViolationCount: violations.length,
+    wsFrameCount: client.wsFrames.length - wsStart,
     sincePollCount: countSincePolls(client.requests, started, Date.now()),
-    screenshot: shotPath && sha256Hex(fs.readFileSync(shotPath)),
   }, null, 2));
-  return { ...c, status, error };
+  const manifest = buildManifest({
+    caseId: c.id, status, identity, hashes,
+    createdAt: new Date().toISOString(),
+  });
+  fs.writeFileSync(path.join(dir, "manifest.json"), JSON.stringify(manifest, null, 2));
+  return { ...c, status, error, evidenceComplete: manifest.candidateGrade, dir };
 }
 
 const selected = CASES
@@ -412,12 +484,14 @@ if (allRefused) {
     console.error("start Lens with --remote-debugging-port, or run inside the container lab (OCULAR_LAB=1)");
     process.exit(2);
   }
-  for (const c of selected) results.push(await runCase(c, client));
+  const identity = await collectIdentity();
+  for (const c of selected) results.push(await runCase(c, client, identity));
   client.close();
 }
 
 for (const r of results) {
-  console.log(`${r.status.padEnd(7)} ${r.id.padEnd(4)} ${r.blocking ? "BLOCKER" : "        "} ${r.title}${r.error ? ` — ${r.error}` : ""}`);
+  const ev = r.evidenceComplete === undefined ? "" : (r.evidenceComplete ? "" : " [evidence:partial]");
+  console.log(`${r.status.padEnd(7)} ${r.id.padEnd(4)} ${r.blocking ? "BLOCKER" : "        "} ${r.title}${r.error ? ` — ${r.error}` : ""}${ev}`);
 }
 const failedBlockers = results.filter((r) => r.status === "FAIL" && r.blocking);
 process.exit(failedBlockers.length ? 1 : 0);

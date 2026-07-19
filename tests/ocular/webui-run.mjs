@@ -8,10 +8,12 @@
 // (run.mjs) stays authoritative.
 import fs from "node:fs";
 import path from "node:path";
+import { execFile } from "node:child_process";
 import {
   parseOcularEnv, filterConsoleMessages, artifactDir, sha256Hex,
   WEBUI_CASES, webuiDependencyFor,
 } from "./helpers.mjs";
+import { buildManifest } from "./evidence.mjs";
 import { connectPage } from "./cdp.mjs";
 
 const USAGE = `Usage: node tests/ocular/webui-run.mjs [--case <id>] [--list] [--help]
@@ -173,9 +175,58 @@ const impl = {
   },
 };
 
-async function runCase(c, client) {
+// ---- canonical E2/G1 evidence bundle (mirrors run.mjs; Paul, 2026-07-19) ----
+async function collectIdentity() {
+  const identity = {
+    gitSha: null, lensVersion: null,
+    node: process.version, platform: process.platform,
+    ocularLab: inLab,
+    nexusAgentId: process.env.NEXUS_AGENT_ID ?? null,
+    nexusSessionId: process.env.NEXUS_SESSION_ID ?? null,
+    cdpUrl: webuiCdpUrl, gatewayUrl: cfg.gatewayUrl, webuiUrl: cfg.webuiUrl,
+  };
+  try {
+    identity.gitSha = await new Promise((resolve, reject) =>
+      execFile("git", ["rev-parse", "HEAD"],
+        { cwd: new URL("../..", import.meta.url).pathname, timeout: 10_000 },
+        (e, out) => (e ? reject(e) : resolve(out.trim()))));
+  } catch { /* lab checkouts may lack .git; recorded as null, never fatal */ }
+  try {
+    identity.lensVersion = JSON.parse(
+      fs.readFileSync(new URL("../../package.json", import.meta.url), "utf-8"),
+    ).version ?? null;
+  } catch { /* recorded as null */ }
+  return identity;
+}
+
+async function processEvidence(client) {
+  const out = {
+    capturedAt: new Date().toISOString(),
+    runnerPid: process.pid,
+    rendererTarget: client?.page
+      ? { id: client.page.id, title: client.page.title, url: client.page.url }
+      : null,
+    gateway: null,
+  };
+  try {
+    const res = await fetch(new URL("/api/v1/health", cfg.gatewayUrl),
+      { signal: AbortSignal.timeout(5_000) });
+    out.gateway = {
+      url: cfg.gatewayUrl, status: res.status,
+      body: (await res.text()).slice(0, 4096),
+    };
+  } catch (e) {
+    out.gateway = { url: cfg.gatewayUrl, error: String(e?.cause?.code ?? e?.message ?? e) };
+  }
+  return out;
+}
+
+async function runCase(c, client, identity) {
   const dep = webuiDependencyFor(c.id);
   const started = Date.now();
+  const consoleStart = client.consoleLog.length;
+  const wsStart = client.wsFrames.length;
+  const reqStart = client.requests.length;
   let status = "PASS", error = null;
   if (dep && !inLab) {
     status = "REFUSED";
@@ -184,31 +235,49 @@ async function runCase(c, client) {
     if (inLab) { status = "FAIL"; error = "case not implemented but lab is attached (no permanent SKIP)"; }
     else { status = "SKIP"; }
   } else {
-    const consoleStart = client.consoleLog.length;
     try {
       await impl[c.id]({ client, cfg });
     } catch (err) {
       status = "FAIL"; error = String(err?.message ?? err);
     }
-    const violations = filterConsoleMessages(client.consoleLog.slice(consoleStart));
-    if (status === "PASS" && violations.length) {
-      status = "FAIL"; error = `console gate: ${violations.length} violation(s)`;
+    const gateViolations = filterConsoleMessages(client.consoleLog.slice(consoleStart));
+    if (status === "PASS" && gateViolations.length) {
+      status = "FAIL"; error = `console gate: ${gateViolations.length} violation(s)`;
     }
   }
   const dir = artifactDir(cfg.evidenceDir, c.id);
   fs.mkdirSync(dir, { recursive: true });
-  let shotPath = null;
-  try {
-    const shot = await client.screenshot();
-    shotPath = path.join(dir, "screenshot.jpeg");
-    fs.writeFileSync(shotPath, shot);
-  } catch { /* tab may be gone; meta still lands */ }
-  fs.writeFileSync(path.join(dir, "meta.json"), JSON.stringify({
+  const consoleSlice = client.consoleLog.slice(consoleStart);
+  const violations = filterConsoleMessages(consoleSlice);
+  const hashes = {};
+  const writeArtifact = (name, data) => {
+    fs.writeFileSync(path.join(dir, name), data);
+    hashes[name] = sha256Hex(Buffer.isBuffer(data) ? data : Buffer.from(data));
+  };
+  try { writeArtifact("screenshot.jpeg", await client.screenshot()); }
+  catch { /* tab may be gone; rest of bundle still lands */ }
+  try { writeArtifact("dom.html", await client.domSnapshot()); }
+  catch { /* ditto */ }
+  writeArtifact("console.json", JSON.stringify(
+    { messages: consoleSlice, violations }, null, 2));
+  writeArtifact("network.json", JSON.stringify(
+    client.requests.slice(reqStart), null, 2));
+  writeArtifact("ws-frames.json", JSON.stringify(
+    client.wsFrames.slice(wsStart), null, 2));
+  writeArtifact("process.json", JSON.stringify(
+    await processEvidence(client), null, 2));
+  writeArtifact("meta.json", JSON.stringify({
     case: c.id, surface: "webui", title: c.title, status, error,
     durationMs: Date.now() - started, webuiUrl: cfg.webuiUrl,
-    screenshot: shotPath && sha256Hex(fs.readFileSync(shotPath)),
+    consoleViolationCount: violations.length,
+    wsFrameCount: client.wsFrames.length - wsStart,
   }, null, 2));
-  return { ...c, status, error };
+  const manifest = buildManifest({
+    caseId: c.id, status, identity, hashes,
+    createdAt: new Date().toISOString(),
+  });
+  fs.writeFileSync(path.join(dir, "manifest.json"), JSON.stringify(manifest, null, 2));
+  return { ...c, status, error, evidenceComplete: manifest.candidateGrade, dir };
 }
 
 const selected = WEBUI_CASES.filter((c) => (only ? c.id === only : true));
@@ -237,12 +306,14 @@ if (allRefused) {
     if (ready === "complete") break;
     await new Promise((r) => setTimeout(r, 200));
   }
-  for (const c of selected) results.push(await runCase(c, client));
+  const identity = await collectIdentity();
+  for (const c of selected) results.push(await runCase(c, client, identity));
   client.close();
 }
 
 for (const r of results) {
-  console.log(`${r.status.padEnd(7)} ${r.id.padEnd(4)} webui ${r.title}${r.error ? ` — ${r.error}` : ""}`);
+  const ev = r.evidenceComplete === undefined ? "" : (r.evidenceComplete ? "" : " [evidence:partial]");
+  console.log(`${r.status.padEnd(7)} ${r.id.padEnd(4)} webui ${r.title}${r.error ? ` — ${r.error}` : ""}${ev}`);
 }
 // Companion gate: W-failures are reported but exit nonzero so lab CI can gate;
 // Lens blocker accounting remains in run.mjs.

@@ -129,6 +129,13 @@ export async function connectPage(cdpUrl, { match } = {}) {
       const r = await send("Page.captureScreenshot", { format: "jpeg", quality: 70 });
       return Buffer.from(r.data, "base64");
     },
+    // Read-only DOM snapshot for the evidence bundle (E2/G1). Inspection only —
+    // never a driver (same rule as evaluate()).
+    async domSnapshot() {
+      return await this.evaluate(
+        '"<!DOCTYPE html>\\n" + document.documentElement.outerHTML',
+      );
+    },
     close() { ws.close(); },
   };
 }

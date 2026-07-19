@@ -118,6 +118,9 @@ class NexusRuntime(_Camel):
     started_at: int | None = Field(default=None, alias="startedAt")
     last_heartbeat: int | None = Field(default=None, alias="lastHeartbeat")
     capabilities: list[str] | None = None
+    # Reported model, straight from the gateway row. Optional: absent rows
+    # render as "not reported" — nothing downstream may fabricate one.
+    model: str | None = None
 
 
 class NexusRuntimesResult(_Camel):

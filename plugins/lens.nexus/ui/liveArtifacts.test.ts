@@ -2,8 +2,9 @@
 // index-level rendering never exercises head-on — (1) a stream with no
 // input-role row (tool/agent-only replays) claims NOTHING as "latest", and
 // (2) synthetic fallback rows (when <= 0) never invent a timestamp.
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { latestArtifactsFromStream, overlayLatestArtifacts } from "./liveArtifacts";
+import type { SessionBriefContract } from "@/ui/features/sessionBrief";
 import type { NexusStreamRow } from "./sessionStreamStore";
 
 const noop = () => {};
@@ -165,5 +166,234 @@ describe("overlayLatestArtifacts", () => {
     expect(groups[0]!.label).toBe("Earlier");
     // canonical.latest + loaded duplicate collapse to one row
     expect(groups[0]!.artifacts).toHaveLength(1);
+  });
+});
+
+
+const open = vi.fn();
+
+function row(
+  when: number,
+  role: string,
+  tool?: NexusStreamRow["tool"],
+): NexusStreamRow {
+  return { id: `row-${when}`, role, when, text: "", tool };
+}
+
+function artifact(id: string, path: string, recency: "latest" | "earlier") {
+  return {
+    id,
+    name: path.split("/").at(-1)!,
+    kind: "diff",
+    recency,
+    actions: { primary: "open" as const, revealPath: path },
+  };
+}
+
+function canonical(): SessionBriefContract["drilldown"] {
+  return {
+    latestAt: 10,
+    latest: [artifact("old-latest", "src/old.ts", "latest")],
+    history: {
+      initial: [
+        {
+          id: "earlier",
+          label: "Earlier",
+          artifacts: [artifact("history", "src/history.ts", "earlier")],
+        },
+      ],
+      total: 2,
+    },
+    search: async () => [artifact("old-latest", "src/old.ts", "latest")],
+  };
+}
+
+describe("Codex-style latest artifact projection", () => {
+  it("projects only file tools after the newest operator input", () => {
+    const artifacts = latestArtifactsFromStream(
+      [
+        row(1, "operator"),
+        row(2, "tool", {
+          id: "old",
+          name: "write_file",
+          status: "done",
+          args: '{"file_path":"src/old.ts"}',
+          result: "",
+        }),
+        row(3, "operator"),
+        row(4, "tool", {
+          id: "readme",
+          name: "functions.write_file",
+          status: "running",
+          args: '{}{"filePath":"docs/README.md"}',
+          result: "",
+        }),
+        row(5, "tool", {
+          id: "shell",
+          name: "exec_command",
+          status: "done",
+          args: '{"cmd":"touch ignored.txt"}',
+          result: "",
+        }),
+      ],
+      open,
+    );
+
+    expect(artifacts).toEqual([
+      expect.objectContaining({
+        name: "README.md",
+        kind: "md",
+        recency: "latest",
+        createdAt: 4,
+        sub: "write",
+      }),
+    ]);
+  });
+
+  it("extracts explicit apply_patch file headers and dedupes repeat edits", () => {
+    const artifacts = latestArtifactsFromStream(
+      [
+        row(1, "user"),
+        row(2, "tool", {
+          id: "patch",
+          name: "functions.apply_patch",
+          status: "done",
+          args: JSON.stringify({
+            patch:
+              "*** Begin Patch\n*** Update File: src/a.ts\n*** Add File: src/b.ts\n*** End Patch",
+          }),
+          result: "",
+        }),
+        row(3, "tool", {
+          id: "edit-again",
+          name: "edit",
+          status: "done",
+          args: '{"path":"src/a.ts"}',
+          result: "",
+        }),
+      ],
+      open,
+    );
+
+    expect(artifacts.map((item) => item.name)).toEqual(["a.ts", "b.ts"]);
+    expect(artifacts.every((item) => item.kind === "diff")).toBe(true);
+  });
+
+  it("uses the active turn as Latest and moves the prior sealed turn to Earlier", async () => {
+    const live = [
+      {
+        ...artifact("live", "src/live.ts", "latest"),
+        createdAt: 20,
+      },
+    ];
+    const projected = overlayLatestArtifacts(canonical(), live, true);
+
+    expect(projected.latest.map((item) => item.name)).toEqual(["live.ts"]);
+    expect(projected.history.initial[0]?.artifacts.map((item) => item.name)).toEqual([
+      "old.ts",
+      "history.ts",
+    ]);
+    expect(projected.history.total).toBe(3);
+    expect(await projected.search("old")).toEqual([
+      expect.objectContaining({ name: "old.ts", recency: "earlier" }),
+    ]);
+  });
+
+  it("keeps an empty active Latest honest before its first file tool", () => {
+    const projected = overlayLatestArtifacts(canonical(), [], true);
+
+    expect(projected.latest).toEqual([]);
+    expect(projected.history.initial[0]?.artifacts[0]?.name).toBe("old.ts");
+  });
+
+  it("reconciles the settled WebStream overlay without duplicating PACT paths", () => {
+    const live = [artifact("live-copy", "src/old.ts", "latest")];
+    const projected = overlayLatestArtifacts(canonical(), live, false);
+
+    expect(projected.latest).toHaveLength(1);
+    expect(projected.latest[0]?.id).toBe("live-copy");
+    expect(projected.history.total).toBe(2);
+  });
+});
+
+
+// Blocker regressions: latestAt provenance and the single identity rule.
+describe("overlayLatestArtifacts latestAt/identity", () => {
+  it("active with no live rows: latestAt is absent even when canonical has one", () => {
+    const merged = overlayLatestArtifacts(drilldown({ latestAt: 400 }), [], true);
+    expect(merged.latestAt).toBeUndefined();
+  });
+
+  it("active: latestAt derives only from live rows, never a newer canonical", () => {
+    const olderLive = [art("live:o", "/repo/older.ts", { createdAt: 500 })];
+    const merged = overlayLatestArtifacts(drilldown({ latestAt: 900 }), olderLive, true);
+    expect(merged.latestAt).toBe(500);
+  });
+
+  it("quiescent: latestAt is the max of live and canonical", () => {
+    const olderLive = [art("live:o", "/repo/older.ts", { createdAt: 500 })];
+    const merged = overlayLatestArtifacts(drilldown({ latestAt: 900 }), olderLive, false);
+    expect(merged.latestAt).toBe(900);
+  });
+
+  const withInitial = () =>
+    drilldown({
+      history: {
+        initial: [
+          { id: "h", label: "History", artifacts: [art("h1", "/repo/hist.ts", { recency: "earlier" })] },
+        ],
+        total: 2,
+      },
+    });
+
+  it("live-vs-initial (active): colliding key renders once; total not inflated", () => {
+    const liveDup = [art("live:h", "/repo/hist.ts")];
+    const merged = overlayLatestArtifacts(withInitial(), liveDup, true);
+    expect(merged.latest.map((a) => a.id)).toEqual(["live:h"]);
+    const earlierIds = merged.history.initial.flatMap((g) => g.artifacts.map((a) => a.id));
+    expect(earlierIds).toEqual(["c1"]); // demoted canonical latest only — no hist.ts twin
+    expect(merged.history.total).toBe(2);
+  });
+
+  it("live-vs-initial (quiescent): duplicate drops out of initial history", () => {
+    const liveDup = [art("live:h", "/repo/hist.ts")];
+    const merged = overlayLatestArtifacts(withInitial(), liveDup, false);
+    expect(merged.latest.map((a) => a.id)).toEqual(["live:h", "c1"]);
+    expect(merged.history.initial).toEqual([]); // sole row superseded; empty group removed
+    expect(merged.history.total).toBe(2);
+  });
+
+  const withLazy = () =>
+    drilldown({
+      history: {
+        initial: [],
+        total: 2,
+        load: async () => [
+          { id: "lz", label: "Older", artifacts: [art("lz1", "/repo/lazy.ts", { recency: "earlier" })] },
+        ],
+      },
+    });
+
+  it("live-vs-loaded (active): loaded duplicate dropped; lazy pages block provisional counting", async () => {
+    const liveDup = [art("live:z", "/repo/lazy.ts")];
+    const merged = overlayLatestArtifacts(withLazy(), liveDup, true);
+    expect(merged.history.total).toBe(2); // never inflated by a lazy collision
+    const groups = await merged.history.load!();
+    const ids = groups.flatMap((g) => g.artifacts.map((a) => a.id));
+    expect(ids).toEqual(["c1"]); // demoted latest survives; lazy twin superseded
+  });
+
+  it("live-vs-loaded (quiescent): loaded duplicate dropped; total untouched", async () => {
+    const liveDup = [art("live:z", "/repo/lazy.ts")];
+    const merged = overlayLatestArtifacts(withLazy(), liveDup, false);
+    expect(merged.history.total).toBe(2);
+    const groups = await merged.history.load!();
+    expect(groups).toEqual([]); // sole lazy row superseded by the live key
+  });
+
+  it("genuinely new live keys only count when canonical history is fully materialized", () => {
+    const fresh = [art("live:n", "/repo/new.ts")];
+    expect(overlayLatestArtifacts(drilldown(), fresh, true).history.total).toBe(2);
+    expect(overlayLatestArtifacts(withLazy(), fresh, true).history.total).toBe(2);
   });
 });

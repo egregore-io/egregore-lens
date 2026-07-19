@@ -15,6 +15,7 @@ import type {
   SurfaceHeaderControls,
   SurfaceRender,
 } from "./plugin-api";
+import type { NexusRuntime } from "./model";
 import { createChatPlaneContract } from "@/plugin/chat-plane";
 
 vi.mock("@/stores/ai/providers", () => ({
@@ -1708,9 +1709,52 @@ describe("agentModel (reported-state truth)", () => {
     const member = { name: "otto" } as never;
     // No runtime telemetry => honest null ("not reported"), never the local pick.
     expect(agentModel(ui, member, null)).toBeNull();
-    // Real telemetry wins and is passed through verbatim.
-    expect(
-      agentModel(ui, member, { model: "claude-opus-4.8" } as never),
-    ).toBe("claude-opus-4.8");
+    // Real telemetry wins and is passed through verbatim — typed wire row,
+    // no cast bypass: `model` is a first-class NexusRuntime field.
+    const reported: NexusRuntime = {
+      presence: "online",
+      harness: "claude",
+      model: "claude-opus-4.8",
+    };
+    expect(agentModel(ui, member, reported)).toBe("claude-opus-4.8");
+    // A row that reports no model stays honest: null, not the stored pick.
+    const unreported: NexusRuntime = { presence: "online", harness: "claude" };
+    expect(agentModel(ui, member, unreported)).toBeNull();
+  });
+});
+
+describe("selectRuntime (active-row authority)", () => {
+  it("prefers the active row over a stale live-presence sibling", async () => {
+    const { selectRuntime } = await import("./agentBrief");
+    const stale: NexusRuntime = {
+      runtimeId: "r_stale",
+      presence: "online",
+      harness: "claude",
+      transport: "pty",
+      model: "claude-sonnet-5",
+      cwd: "/stale/checkout",
+    };
+    const active: NexusRuntime = {
+      runtimeId: "r_active",
+      active: true,
+      presence: "online",
+      harness: "claude",
+      transport: "ws",
+      model: "claude-opus-4.8",
+      cwd: "/real/worktree",
+    };
+    // Stale row listed first — ordering must not matter.
+    expect(selectRuntime([stale, active])).toBe(active);
+    expect(selectRuntime([stale, active])?.model).toBe("claude-opus-4.8");
+  });
+
+  it("legacy gateways without `active`: live presence wins, then first row", async () => {
+    const { selectRuntime } = await import("./agentBrief");
+    const offline: NexusRuntime = { presence: "offline", harness: "claude" };
+    const live: NexusRuntime = { presence: "online", harness: "claude" };
+    expect(selectRuntime([offline, live])).toBe(live);
+    expect(selectRuntime([offline])).toBe(offline);
+    expect(selectRuntime([])).toBeNull();
+    expect(selectRuntime(null)).toBeNull();
   });
 });

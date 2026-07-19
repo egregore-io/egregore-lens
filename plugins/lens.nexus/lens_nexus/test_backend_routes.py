@@ -1656,3 +1656,44 @@ def test_login_without_csrf_cookie_clears_stale_token(monkeypatch):
 
     with pytest.raises(PluginCommandError, match="csrf"):
         backend._require_csrf_for_cookie_writes()
+
+
+# ---------------------------------------------------------------------------
+# NexusRuntime wire schema: reported model must survive Python round-trips.
+# Bob's e94fcfce blocker: runtime.model was silently dropped by the wire.
+# ---------------------------------------------------------------------------
+
+
+def test_runtime_model_survives_wire_round_trip():
+    from lens_nexus.schemas import NexusRuntime
+
+    # Real live row shape (re-pinned 2026-07-05): runtimeId/agentId/active,
+    # no name, plus a reported model.
+    row = NexusRuntime.model_validate(
+        {
+            "runtimeId": "r_active",
+            "agentId": "a_1",
+            "active": True,
+            "transport": "ws",
+            "presence": "online",
+            "harness": "claude",
+            "model": "claude-opus-4.8",
+        }
+    )
+    assert row.model == "claude-opus-4.8"
+    # Round-trip by alias keeps the field on the wire for the TS side.
+    dumped = row.model_dump(by_alias=True, exclude_none=True)
+    assert dumped["model"] == "claude-opus-4.8"
+    assert dumped["runtimeId"] == "r_active"
+
+
+def test_runtime_without_model_stays_unreported():
+    from lens_nexus.schemas import NexusRuntime
+
+    row = NexusRuntime.model_validate(
+        {"presence": "online", "harness": "claude"}
+    )
+    # Absent model is honest None — nothing downstream may fabricate one,
+    # and the dump must not invent the key.
+    assert row.model is None
+    assert "model" not in row.model_dump(by_alias=True, exclude_none=True)

@@ -51,6 +51,8 @@ export type NexusRuntime = {
   startedAt?: number | null;
   lastHeartbeat?: number | null;
   capabilities?: readonly string[];
+  // Reported model from the gateway row; absent renders "not reported".
+  model?: string | null;
 };
 
 export type NexusStatus = {

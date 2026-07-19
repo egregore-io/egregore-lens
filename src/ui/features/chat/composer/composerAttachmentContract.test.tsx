@@ -109,8 +109,6 @@ describe("composer attachment contract", () => {
       operatorName: "Earl Tan",
       rows: [],
       inFlight: false,
-      activeModel: { provider: "gpt-5-codex", reasoningEffort: "auto" },
-      onModelChange: async () => {},
       onSubmit,
     });
 
@@ -146,8 +144,6 @@ describe("composer attachment contract", () => {
       operatorName: "Earl Tan",
       rows: [],
       inFlight: false,
-      activeModel: { provider: "gpt-5-codex", reasoningEffort: "auto" },
-      onModelChange: async () => {},
       onSubmit: vi.fn(),
     });
 

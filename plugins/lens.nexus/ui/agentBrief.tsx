@@ -59,9 +59,24 @@ export function agentModel(
   runtime?: NexusRuntime | null,
 ): string | null {
   if (!member) return null;
-  const live = (runtime as { model?: string | null } | null | undefined)?.model;
+  const live = runtime?.model;
   if (typeof live === "string" && live) return live;
   return null;
+}
+
+/** The gateway marks the authoritative row with active===true; stale
+ * sibling rows can carry live presence with wrong model/cwd/transport/
+ * timestamps. Legacy gateways without `active` fall back to live
+ * presence, then first row. */
+export function selectRuntime(
+  runtimes: readonly NexusRuntime[] | null | undefined,
+): NexusRuntime | null {
+  return (
+    runtimes?.find((candidate) => candidate.active === true) ??
+    runtimes?.find((candidate) => isLivePresence(candidate.presence)) ??
+    runtimes?.[0] ??
+    null
+  );
 }
 
 export function AgentBrief({
@@ -110,10 +125,7 @@ export function AgentBrief({
     };
   }, [readRuntimes]);
 
-  const runtime =
-    runtimes?.find((candidate) => isLivePresence(candidate.presence)) ??
-    runtimes?.[0] ??
-    null;
+  const runtime = selectRuntime(runtimes);
 
   // Reported state only — derived straight from live runtime telemetry.
   const model = agentModel(ui, member, runtime);

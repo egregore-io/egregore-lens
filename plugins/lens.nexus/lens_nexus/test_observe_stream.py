@@ -1207,3 +1207,22 @@ def test_contract_run_loop_applies_growing_backoff(monkeypatch) -> None:
     gap2 = attempts[2] - attempts[1]
     assert gap1 >= 0.045
     assert gap2 >= 0.09  # backoff doubled after the second failure
+
+
+def test_contract_pre_hydration_typed_fatal_false_is_still_socket_fatal(
+    monkeypatch,
+) -> None:
+    # Before the first matching queue.snapshot this socket has proven nothing:
+    # a queue.err claiming fatal:false cannot be trusted to leave a usable
+    # queue lane behind. Effective fatality is (not hydrated) or fatal=True —
+    # a contradictory pre-hydration fatal:false frame tears the socket down.
+    monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
+    reader = ObserveReader("http://localhost:19999", {}, "otto")
+    socket = _ScriptedSocket(
+        [{"t": "queue.err", "error": "refresh blew up", "phase": "refresh", "fatal": False}]
+    )
+    _fake_ws_session(monkeypatch, socket)
+    with pytest.raises(RuntimeError, match="observe subscribe rejected"):
+        asyncio.run(asyncio.wait_for(reader._run_ws_once(), timeout=1))
+    assert reader.live is False
+    assert reader._queue_hydrated is False

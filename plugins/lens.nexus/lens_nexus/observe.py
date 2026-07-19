@@ -718,9 +718,13 @@ class ObserveReader:
                 # fatal=false (refresh / event-page) degrades queue
                 # authority only; healthy AG-UI streaming/input/command
                 # subscriptions on the multiplexed socket keep flowing.
-                # Legacy untyped frames (no "fatal" field) fall back to
-                # the hydration heuristic: pre-hydration fatal,
-                # post-hydration recoverable.
+                # Effective fatality = (not hydrated) or fatal is True:
+                # before the first matching queue.snapshot this socket has
+                # proven nothing, so ANY queue.err — even one claiming a
+                # typed fatal:false — tears it down; a contradictory fatal
+                # field cannot be trusted pre-hydration. After hydration the
+                # typed field decides, and legacy untyped frames stay
+                # recoverable.
                 error_text = str(event.get("error") or "unknown error")
                 phase = str(event.get("phase") or "")
                 typed_frame = isinstance(event.get("fatal"), bool) or phase in (
@@ -729,9 +733,7 @@ class ObserveReader:
                     "refresh",
                     "events",
                 )
-                fatal = event.get("fatal")
-                if not isinstance(fatal, bool):
-                    fatal = not self._queue_hydrated
+                fatal = (not self._queue_hydrated) or event.get("fatal") is True
                 if fatal:
                     if phase == "subscribe" or not self._queue_hydrated:
                         raise RuntimeError(

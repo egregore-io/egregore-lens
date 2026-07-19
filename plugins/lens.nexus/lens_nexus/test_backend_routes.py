@@ -1427,6 +1427,87 @@ def test_login_persists_csrf_cookie_alongside_human_cookie(monkeypatch):
     assert storage.get("csrfToken") == "c1"
 
 
+def test_login_replaces_csrf_pair_atomically_no_stale_twin_window(monkeypatch):
+    """Bob blocker 1: every successful login must replace the cookie pair
+    atomically — at NO observable point may the NEW nexus_human cookie sit
+    in storage alongside the STALE csrf twin. Fail-closed (csrf None) is the
+    only legal intermediate state."""
+    from lens_nexus.schemas import NexusLoginArgs
+
+    class _SnapshotStorage(_PairStorage):
+        def __init__(self, **values):
+            super().__init__(**values)
+            self.snapshots = []
+
+        def set(self, key, value):
+            super().set(key, value)
+            self.snapshots.append(
+                (self.values.get("humanCookie"), self.values.get("csrfToken"))
+            )
+
+    storage = _SnapshotStorage(humanCookie="h_old", csrfToken="c_stale")
+    backend = _csrf_backend(monkeypatch, storage)
+
+    def handler(request):
+        return httpx.Response(
+            200,
+            headers=[
+                ("set-cookie", "nexus_human=h_new; Path=/"),
+                ("set-cookie", "nexus_csrf=c_new; Path=/"),
+            ],
+            json={"ok": True},
+        )
+
+    _mock_async_client(monkeypatch, handler)
+    _run(backend.login(NexusLoginArgs(name="earl", password="pw"), object()))
+
+    assert storage.get("humanCookie") == "h_new"
+    assert storage.get("csrfToken") == "c_new"
+    for human, csrf in storage.snapshots:
+        if human == "h_new":
+            assert csrf in (None, "c_new"), (
+                f"torn state: new human cookie paired with stale csrf {csrf!r}"
+            )
+
+
+def test_login_with_no_minted_twin_never_pairs_new_cookie_with_stale_twin(monkeypatch):
+    """Same atomicity when the gateway mints no twin: the stale csrf must be
+    gone before or with the new cookie install — never after."""
+    from lens_nexus.schemas import NexusLoginArgs
+
+    class _SnapshotStorage(_PairStorage):
+        def __init__(self, **values):
+            super().__init__(**values)
+            self.snapshots = []
+
+        def set(self, key, value):
+            super().set(key, value)
+            self.snapshots.append(
+                (self.values.get("humanCookie"), self.values.get("csrfToken"))
+            )
+
+    storage = _SnapshotStorage(humanCookie="h_old", csrfToken="c_stale")
+    backend = _csrf_backend(monkeypatch, storage)
+
+    def handler(request):
+        return httpx.Response(
+            200,
+            headers=[("set-cookie", "nexus_human=h_new; Path=/")],
+            json={"ok": True},
+        )
+
+    _mock_async_client(monkeypatch, handler)
+    _run(backend.login(NexusLoginArgs(name="earl", password="pw"), object()))
+
+    assert storage.get("humanCookie") == "h_new"
+    assert storage.get("csrfToken") is None
+    for human, csrf in storage.snapshots:
+        if human == "h_new":
+            assert csrf is None, (
+                f"torn state: new human cookie paired with stale csrf {csrf!r}"
+            )
+
+
 def test_client_sends_matching_csrf_pair_when_signed_in(monkeypatch):
     storage = _PairStorage(humanCookie="h_cookie", csrfToken="c_token")
     backend = _csrf_backend(monkeypatch, storage)
@@ -1546,3 +1627,32 @@ def test_session_reader_bearer_ignores_stale_cookie(monkeypatch):
     assert headers["Authorization"] == "Bearer tok_local"
     assert "Cookie" not in headers
     assert captured["protocols"] == ()
+
+
+def test_login_without_csrf_cookie_clears_stale_token(monkeypatch):
+    # A successful login is a full credential rotation: if the response mints
+    # no nexus_csrf twin, a token from the PREVIOUS session must not survive
+    # next to the new cookie. The pair is replaced atomically; mutations then
+    # fail with the typed missing-token error instead of sending a stale twin.
+    from lens_nexus.schemas import NexusLoginArgs
+    from lens_nexus.backend import PluginCommandError
+
+    storage = _PairStorage(humanCookie="h_old", csrfToken="c_stale")
+    backend = _csrf_backend(monkeypatch, storage)
+
+    def handler(request):
+        return httpx.Response(
+            200,
+            headers=[("set-cookie", "nexus_human=h2; Path=/")],
+            json={"ok": True},
+        )
+
+    _mock_async_client(monkeypatch, handler)
+
+    _run(backend.login(NexusLoginArgs(name="earl", password="pw"), object()))
+
+    assert storage.get("humanCookie") == "h2"
+    assert not storage.get("csrfToken"), "stale csrfToken must not outlive login"
+
+    with pytest.raises(PluginCommandError, match="csrf"):
+        backend._require_csrf_for_cookie_writes()

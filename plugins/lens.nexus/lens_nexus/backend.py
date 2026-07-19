@@ -1194,12 +1194,16 @@ class NexusBackend:
                 "login succeeded but no session cookie returned",
                 kind="upstream",
             )
-        self._host.storage.set("humanCookie", token)
-        # The CSRF twin (double-submit): persisted alongside the session
-        # cookie so every cookie-authed mutation can send the matching
-        # x-nexus-csrf header. Older gateways may not mint it — mutations
-        # then fail loud via _require_csrf_for_cookie_writes.
+        # The CSRF twin (double-submit) rotates ATOMICALLY with the session
+        # cookie: the stale twin is dropped BEFORE the new cookie lands, so
+        # no observable storage state ever pairs the new nexus_human with a
+        # previous session's csrf. Intermediate states are fail-closed
+        # (csrf=None → typed missing-token error via
+        # _require_csrf_for_cookie_writes), never a stale twin on the wire.
+        # When this gateway mints no twin, the cleared state simply remains.
         csrf = response.cookies.get("nexus_csrf")
+        self._host.storage.set("csrfToken", None)
+        self._host.storage.set("humanCookie", token)
         if csrf:
             self._host.storage.set("csrfToken", csrf)
         return NexusLoginResult(name=body.name)

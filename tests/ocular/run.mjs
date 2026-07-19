@@ -280,6 +280,204 @@ const impl = {
     const polls = countSincePolls(client.requests, from, to);
     if (polls > 0) throw new Error(`developerEventsSource.since polled ${polls}x during window (must be 0)`);
   },
+  async O4({ client }) {
+    // Mid-stream steer: kick off a streaming turn with mouse+keyboard, then
+    // submit steer text WHILE the stream is live. Nothing may be lost: the
+    // steer paints as a user row and the turn settles cleanly.
+    await client.clickSelector(SELECTORS.composerInput);
+    await client.typeText("Count slowly from 1 to 15, one number per line.");
+    await client.pressEnter();
+    await waitUntil(() => client.evaluate(`!!document.querySelector('[class*="stream"]')`),
+      60_000, "turn starts streaming");
+    const steer = `ocular-o4-steer-${Date.now()}`;
+    await client.clickSelector(SELECTORS.composerInput);
+    await client.typeText(`Stop counting and end your turn now. ${steer}`);
+    await client.pressEnter();
+    const countSteerUser = () => client.evaluate(`[...document.querySelectorAll(${JSON.stringify(SELECTORS.chatTurn)})]
+      .filter((el) => /turn-user|user-turn/.test(el.className || "")
+        && (el.textContent || "").includes(${JSON.stringify(steer)})).length`);
+    await waitUntil(async () => (await countSteerUser()) >= 1, 120_000, "steer text paints (not lost)");
+    await waitUntil(() => client.evaluate(`!document.querySelector('[class*="stream"]')`),
+      180_000, "stream settles after steer");
+    if ((await countSteerUser()) !== 1) throw new Error("steer text not exactly-once");
+  },
+  async O4a({ client, cfg }) {
+    // Steer mechanism gate: same keystrokes as O4 inside an observation
+    // window; delivery must be visible on the WS capture with ZERO
+    // since-polls (mirrors O3a — stays red until the WS path lands).
+    const from = Date.now();
+    await impl.O4({ client, cfg });
+    const to = Date.now();
+    const frames = client.wsFrames.filter((f) => f.wallTs >= from && f.wallTs <= to);
+    if (!frames.length) throw new Error("no WS frames observed during steer window");
+    const polls = countSincePolls(client.requests, from, to);
+    if (polls > 0) throw new Error(`developerEventsSource.since polled ${polls}x during steer window (must be 0)`);
+  },
+  async O5({ client }) {
+    // Queued send: while a turn streams, a second submit paints an optimistic
+    // bubble/queued affordance, then drains one-at-a-time.
+    await client.clickSelector(SELECTORS.composerInput);
+    await client.typeText("Count slowly from 1 to 10, one number per line.");
+    await client.pressEnter();
+    await waitUntil(() => client.evaluate(`!!document.querySelector('[class*="stream"]')`),
+      60_000, "first turn streaming");
+    const q = `ocular-o5-q-${Date.now()}`;
+    await client.clickSelector(SELECTORS.composerInput);
+    await client.typeText(q);
+    await client.pressEnter();
+    await waitUntil(() => client.evaluate(`!!document.querySelector(${JSON.stringify(SELECTORS.queueRow)}) ||
+      [...document.querySelectorAll(${JSON.stringify(SELECTORS.chatTurn)})]
+        .some((el) => (el.textContent || "").includes(${JSON.stringify(q)}))`),
+    10_000, "second submit paints optimistic bubble/queued affordance");
+    const countQUser = () => client.evaluate(`[...document.querySelectorAll(${JSON.stringify(SELECTORS.chatTurn)})]
+      .filter((el) => /turn-user|user-turn/.test(el.className || "")
+        && (el.textContent || "").includes(${JSON.stringify(q)})).length`);
+    await waitUntil(async () => (await countQUser()) >= 1
+      && !(await client.evaluate(`!!document.querySelector(${JSON.stringify(SELECTORS.queueRow)})`)),
+    180_000, "queued send drains one-at-a-time");
+    if ((await countQUser()) !== 1) throw new Error("queued send not exactly-once");
+  },
+  async O6({ client }) {
+    // Cancel queued: hover the queued row, click its Cancel affordance; the
+    // bubble disappears without touching the in-flight turn.
+    await client.clickSelector(SELECTORS.composerInput);
+    await client.typeText("Count slowly from 1 to 10, one number per line.");
+    await client.pressEnter();
+    await waitUntil(() => client.evaluate(`!!document.querySelector('[class*="stream"]')`),
+      60_000, "turn in flight");
+    const q = `ocular-o6-q-${Date.now()}`;
+    await client.clickSelector(SELECTORS.composerInput);
+    await client.typeText(q);
+    await client.pressEnter();
+    await waitUntil(() => client.evaluate(`!!document.querySelector(${JSON.stringify(SELECTORS.queueRow)})`),
+      10_000, "queued affordance appears");
+    const rowBox = await client.evaluate(`(() => {
+      const el = document.querySelector(${JSON.stringify(SELECTORS.queueRow)});
+      if (!el) return null;
+      el.scrollIntoView({ block: "center" });
+      const b = el.getBoundingClientRect();
+      return b.width && b.height ? { x: b.x + b.width / 2, y: b.y + b.height / 2 } : null;
+    })()`);
+    if (!rowBox) throw new Error("queued row not visible");
+    // Real mouse: hover reveals the cancel control, then click it.
+    await client.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: rowBox.x, y: rowBox.y });
+    const cancelBox = await waitUntil(async () => client.evaluate(`(() => {
+      const els = [...document.querySelectorAll('button, [role="button"]')]
+        .filter((el) => el.offsetWidth > 0 && /cancel|dismiss/i.test((el.textContent || "")
+          + " " + (el.getAttribute("aria-label") || "") + " " + (el.getAttribute("title") || "")));
+      const el = els[0];
+      if (!el) return null;
+      const b = el.getBoundingClientRect();
+      return b.width && b.height ? { x: b.x + b.width / 2, y: b.y + b.height / 2 } : null;
+    })()`), 10_000, "cancel affordance reveals on hover");
+    await client.click(cancelBox.x, cancelBox.y);
+    await waitUntil(() => client.evaluate(`!document.querySelector(${JSON.stringify(SELECTORS.queueRow)})`),
+      10_000, "queued bubble removed");
+    // The in-flight turn must finish untouched.
+    await waitUntil(() => client.evaluate(`!document.querySelector('[class*="stream"]')`),
+      180_000, "in-flight turn completes after cancel");
+    const leaked = await client.evaluate(`[...document.querySelectorAll(${JSON.stringify(SELECTORS.chatTurn)})]
+      .filter((el) => /turn-user|user-turn/.test(el.className || "")
+        && (el.textContent || "").includes(${JSON.stringify(q)})).length`);
+    if (leaked) throw new Error("cancelled queued message was still delivered");
+  },
+  async O7({ client }) {
+    // Back-to-back sends: the composer must return to ready after every turn
+    // (acceptActiveTurnEventsRef never wedges; inFlight always clears).
+    for (let i = 0; i < 3; i++) {
+      const m = `ocular-o7-${i}-${Date.now()}`;
+      const turnsBefore = await client.evaluate(`document.querySelectorAll(${JSON.stringify(SELECTORS.chatTurn)}).length`);
+      await client.clickSelector(SELECTORS.composerInput);
+      await client.typeText(`Reply with one short word. ${m}`);
+      await client.pressEnter();
+      await waitUntil(async () => {
+        const n = await client.evaluate(`document.querySelectorAll(${JSON.stringify(SELECTORS.chatTurn)}).length`);
+        const idle = await client.evaluate(`!document.querySelector('[class*="stream"]')
+          && !document.querySelector(${JSON.stringify(SELECTORS.queueRow)})`);
+        return n > turnsBefore && idle;
+      }, 120_000, `turn ${i + 1}/3 completes and composer returns ready`);
+    }
+  },
+  async O8({ client }) {
+    // Interrupt mid-turn via the visible control, then resume with a fresh
+    // send; no duplicate turns.
+    await client.clickSelector(SELECTORS.composerInput);
+    await client.typeText("Count slowly from 1 to 30, one number per line.");
+    await client.pressEnter();
+    await waitUntil(() => client.evaluate(`!!document.querySelector('[class*="stream"]')`),
+      60_000, "turn streaming");
+    const btn = await client.evaluate(`(() => {
+      const els = [...document.querySelectorAll('button, [role="button"]')]
+        .filter((el) => el.offsetWidth > 0 && /interrupt|stop|pause/i.test((el.textContent || "")
+          + " " + (el.getAttribute("aria-label") || "") + " " + (el.getAttribute("title") || "")));
+      const el = els[0];
+      if (!el) return null;
+      el.scrollIntoView({ block: "center" });
+      const b = el.getBoundingClientRect();
+      return b.width && b.height ? { x: b.x + b.width / 2, y: b.y + b.height / 2 } : null;
+    })()`);
+    if (!btn) throw new Error("no visible interrupt control mid-turn");
+    await client.click(btn.x, btn.y);
+    await waitUntil(() => client.evaluate(`!document.querySelector('[class*="stream"]')`),
+      30_000, "stream halts after interrupt");
+    const m = `ocular-o8-resume-${Date.now()}`;
+    await client.clickSelector(SELECTORS.composerInput);
+    await client.typeText(`Reply with one short word. ${m}`);
+    await client.pressEnter();
+    const countMUser = () => client.evaluate(`[...document.querySelectorAll(${JSON.stringify(SELECTORS.chatTurn)})]
+      .filter((el) => /turn-user|user-turn/.test(el.className || "")
+        && (el.textContent || "").includes(${JSON.stringify(m)})).length`);
+    await waitUntil(async () => (await countMUser()) >= 1, 60_000, "resume send paints");
+    await waitUntil(() => client.evaluate(`!document.querySelector('[class*="stream"]')`),
+      120_000, "resume turn completes");
+    if ((await countMUser()) !== 1) throw new Error("resume send duplicated");
+  },
+  async O9({ client }) {
+    // Offline agent: the send queues with a visible Queued state that persists
+    // honestly — no phantom delivery.
+    const row = await client.evaluate(`(() => {
+      const els = [...document.querySelectorAll('li, [role="listitem"], [class*="roster"] *')]
+        .filter((el) => el.offsetWidth > 0 && el.offsetHeight > 0
+          && /offline/i.test((el.textContent || "") + " " + (el.className || "")));
+      const el = els[0];
+      if (!el) return null;
+      el.scrollIntoView({ block: "center" });
+      const b = el.getBoundingClientRect();
+      return b.width && b.height ? { x: b.x + b.width / 2, y: b.y + b.height / 2 } : null;
+    })()`);
+    if (!row) throw new Error("no offline agent visible in the roster");
+    await client.click(row.x, row.y);
+    const assistantsBefore = await client.evaluate(`[...document.querySelectorAll(${JSON.stringify(SELECTORS.chatTurn)})]
+      .filter((el) => !/turn-user|user-turn/.test(el.className || "")).length`);
+    const m = `ocular-o9-${Date.now()}`;
+    await client.clickSelector(SELECTORS.composerInput);
+    await client.typeText(m);
+    await client.pressEnter();
+    const queuedVisible = () => client.evaluate(`!!document.querySelector(${JSON.stringify(SELECTORS.queueRow)})
+      || /queued|pending/i.test([...document.querySelectorAll('[class*="chip"], [class*="status"]')]
+        .map((el) => el.textContent || "").join(" "))`);
+    await waitUntil(queuedVisible, 15_000, "visible Queued state for offline send");
+    await new Promise((r) => setTimeout(r, 8000)); // honesty window
+    if (!(await queuedVisible())) throw new Error("Queued state vanished without delivery evidence");
+    const assistantsAfter = await client.evaluate(`[...document.querySelectorAll(${JSON.stringify(SELECTORS.chatTurn)})]
+      .filter((el) => !/turn-user|user-turn/.test(el.className || "")).length`);
+    if (assistantsAfter > assistantsBefore) throw new Error("phantom delivery: assistant row appeared for offline agent");
+  },
+  async O10({ client }) {
+    // Renderer reload (Ctrl+R equivalent): transcript rehydrates from the
+    // pact stream with no loss.
+    const before = await transcriptRows(client);
+    if (!before.length) throw new Error("no transcript rows before reload");
+    await client.send("Page.reload", {});
+    await waitUntil(async () => (await client.evaluate(`document.readyState`)) === "complete",
+      30_000, "reload completes");
+    await waitUntil(async () => (await transcriptRows(client)).length >= before.length,
+      60_000, "transcript rehydrates after reload");
+    const after = await transcriptRows(client);
+    if (after[before.length - 1] !== before[before.length - 1]) {
+      throw new Error("last pre-reload row missing after rehydration");
+    }
+  },
   async O11({ client }) {
     // Gateway restart: live subscription resumes without refresh or dup rows.
     const before = await transcriptRows(client);

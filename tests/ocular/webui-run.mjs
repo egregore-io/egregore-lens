@@ -55,6 +55,20 @@ function hookTextFor(dep) {
   return dep.args.join(" ");
 }
 
+// Typed lab hooks exist on PATH only inside the container lab; they control
+// the LAB's processes — never the host runtime (same contract as run.mjs).
+function execLab(cmd, cmdArgs) {
+  if (process.env.OCULAR_LAB !== "1") {
+    return Promise.reject(new Error(`refusing to run ${cmd} outside the lab`));
+  }
+  return new Promise((resolve, reject) => {
+    execFile(cmd, cmdArgs, { timeout: 180_000 }, (err, stdout, stderr) => {
+      if (err) reject(new Error(`${cmd} ${cmdArgs.join(" ")}: ${String(stderr || err.message).slice(0, 400)}`));
+      else resolve(String(stdout));
+    });
+  });
+}
+
 // Case implementations keyed by id; each gets {client, cfg} and throws on
 // fail. Unimplemented cases report as SKIP outside the lab and FAIL inside it
 // (no permanent SKIP — same contract as run.mjs).
@@ -172,6 +186,42 @@ const impl = {
     await waitUntil(async () => (await countText(client, last)) >= 1
       || (await client.evaluate(`(document.body.textContent || "").includes(${JSON.stringify(last)})`)),
     30_000, "transcript repaints after reload");
+  },
+  async W7({ client }) {
+    // Keep the tab open across a lab gateway restart; rows continue exactly
+    // once — no dup replay, no loss, no reload.
+    const rowsBefore = await client.evaluate(`(() => {
+      const rows = [...document.querySelectorAll('[class*="chat"], [class*="message"], [class*="post"], li')]
+        .map((el) => (el.textContent || "").trim()).filter((t) => t.length > 8);
+      return rows;
+    })()`);
+    if (!rowsBefore.length) throw new Error("no rows visible before gateway restart");
+    await execLab("lab-process", ["restart", "gateway"]);
+    const m = mark("w7");
+    await composerSend(client, m);
+    await waitUntil(async () => (await countText(client, m)) >= 1, 120_000, "rows continue after gateway restart");
+    await new Promise((r) => setTimeout(r, 3000)); // settle: replay dupes would land here
+    const n = await countText(client, m);
+    if (n !== 1) throw new Error(`post-restart row painted ${n}x (want exactly once)`);
+    const last = rowsBefore[rowsBefore.length - 1].slice(0, 60);
+    const lastCount = await countText(client, last);
+    if (!lastCount) throw new Error("pre-restart row lost after reconnect");
+    if (lastCount > 1) throw new Error("pre-restart row duplicated after reconnect");
+  },
+  async W8({ client }) {
+    // Keep the tab open across a lab daemon restart; the status surface must
+    // degrade visibly during the down window, then recover with live updates.
+    const unhealthy = () => client.evaluate(`/offline|disconnected|unhealthy|reconnect/i.test(document.body.textContent || "")`);
+    // Watch for the down-window concurrently — a restart races past it if we
+    // only start looking afterwards.
+    const restart = execLab("lab-process", ["restart", "daemon"]).catch((err) => err);
+    await waitUntil(unhealthy, 60_000, "status degrades while daemon restarts");
+    const restartResult = await restart;
+    if (restartResult instanceof Error) throw restartResult;
+    await waitUntil(async () => !(await unhealthy()), 120_000, "status recovers after daemon restart");
+    const m = mark("w8");
+    await composerSend(client, m);
+    await waitUntil(async () => (await countText(client, m)) >= 1, 120_000, "live updates resume after recovery");
   },
 };
 

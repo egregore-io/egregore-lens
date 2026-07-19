@@ -14,7 +14,6 @@ import type {
 import type {
   ChatInput,
   ChatMediaAttachment,
-  ModelSelection,
 } from "@/ports/chat/ChatPort";
 import type { ToolCallChip, ToolCallGroup } from "@/lib/types";
 import type {
@@ -249,9 +248,6 @@ export function buildNexusChatContract(options: {
   membersCount?: number;
   inFlight: boolean;
   replyTarget?: NexusReplyTarget | null;
-  /** null = no explicit selection and nothing reported — NO fabricated default. */
-  activeModel: ModelSelection | null;
-  onModelChange: (model: ModelSelection) => Promise<void> | void;
   onSubmit: (text: string) => Promise<void>;
   /** Mid-turn injection (core Queue/Steer fork). Present only when the
    * target harness supports it — absence hides the Steer control. */
@@ -383,19 +379,10 @@ export function buildNexusChatContract(options: {
               },
             ]
           : [],
-      profile:
-        options.mode === "thread"
-          ? {
-              activeModel: options.activeModel,
-              activeProfile: null,
-              apiMode: "stream",
-              preferredProviders: ["codex", "claude-code"],
-              refreshProfiles() {},
-              setApiMode() {},
-              setModel: options.onModelChange,
-              switchProfile() {},
-            }
-          : undefined,
+      // Reported state only: there is no real model-switch command or
+      // per-conversation model telemetry, so no profile/model affordance is
+      // offered — a picker writing local storage would fabricate state.
+      profile: undefined,
     },
   });
 }

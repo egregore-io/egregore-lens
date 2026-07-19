@@ -81,9 +81,6 @@ export function makeConversation(
     const [replyTarget, setReplyTarget] = useState<NexusReplyTarget | null>(
       null,
     );
-    const [activeModel, setActiveModel] = useState(() =>
-      ui.modelForConversation(mode, target),
-    );
     const operator = ui.identityName();
     const thread =
       mode === "thread"
@@ -146,7 +143,6 @@ export function makeConversation(
       setRows(null);
       setLoadError(null);
       setReplyTarget(null);
-      setActiveModel(ui.modelForConversation(mode, target));
     }, [mode, target, ui]);
 
     // A mounted lane owns a live projection even when a right-rail surface has
@@ -253,11 +249,6 @@ export function makeConversation(
           // send round-trip — this is what forks Send into Queue/Steer.
           inFlight: sending || streamSnapshot.turnActive,
           replyTarget,
-          activeModel,
-          onModelChange: async (model) => {
-            setActiveModel(model);
-            await ui.setModelForConversation(mode, target, model);
-          },
           resolveMessage: (id) => ui.resolvedMessage(id),
           surfaceRole,
           ...(mode === "session"
@@ -377,7 +368,6 @@ export function makeConversation(
         sending,
         queueProjection,
         replyTarget,
-        activeModel,
         load,
         ui,
       ],

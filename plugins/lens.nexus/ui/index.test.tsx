@@ -694,12 +694,12 @@ describe("conversation", () => {
     expect(
       document.querySelectorAll('[data-testid="channel-message"]'),
     ).toHaveLength(2);
-    // No stored operator selection for this thread and hugo never reported a
-    // runtime model, so the chip must show the honest empty state — the old
-    // confabulated "codex:gpt-5.5" default is forbidden by the model contract.
+    // Reported state only: there is no model-switch command, so no model
+    // chip/picker affordance may render at all — a picker writing local
+    // storage would fabricate state the runtime never acknowledged.
     expect(
-      screen.getByTitle("No model selected. Click to pick one."),
-    ).toBeTruthy();
+      screen.queryByTitle("No model selected. Click to pick one."),
+    ).toBeNull();
     expect(intervalSpy.mock.calls.some(([, delay]) => delay === 2000)).toBe(
       false,
     );
@@ -1694,5 +1694,23 @@ describe("session inspect claims (thread lane)", () => {
       expect.anything(),
       expect.anything(),
     );
+  });
+});
+
+
+describe("agentModel (reported-state truth)", () => {
+  it("reports live runtime telemetry only — a locally stored pick is not \"the model\"", async () => {
+    const { agentModel } = await import("./agentBrief");
+    // A stale local selection sits in storage; nothing real ever applied it.
+    const ui = {
+      ctx: { storage: { get: () => "codex:gpt-5.5" } },
+    } as never;
+    const member = { name: "otto" } as never;
+    // No runtime telemetry => honest null ("not reported"), never the local pick.
+    expect(agentModel(ui, member, null)).toBeNull();
+    // Real telemetry wins and is passed through verbatim.
+    expect(
+      agentModel(ui, member, { model: "claude-opus-4.8" } as never),
+    ).toBe("claude-opus-4.8");
   });
 });

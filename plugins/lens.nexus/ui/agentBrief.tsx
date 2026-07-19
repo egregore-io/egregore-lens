@@ -40,28 +40,28 @@ import {
 } from "./model";
 import { useNexusSnapshot } from "./hooks";
 import { Identicon } from "./identicon";
-import { harnessDescriptor, modelCatalogForHarness } from "./harnesses";
+import { harnessDescriptor } from "./harnesses";
 import {
   latestArtifactsFromStream,
   overlayLatestArtifacts,
 } from "./liveArtifacts";
 
-const MODEL_KEY = (agent: string) => `model:${agent}`;
 type LifecycleVerb = "kill_agent" | "evict_agent" | "delete_agent";
 const LIFECYCLE_REFRESH_ATTEMPTS = 5;
 const LIFECYCLE_REFRESH_DELAY_MS = 200;
 
-/** Live wire report > explicit operator selection > null. NO defaults —
- * null renders as "not reported", never as a confabulated model name. */
+/** Reported state ONLY: the live wire report or null. A locally stored
+ * pick is not "the model" — nothing here may fabricate one, so null renders
+ * as "not reported", never as a confabulated model name. */
 export function agentModel(
-  ui: NexusUi,
+  _ui: NexusUi,
   member: NexusMember | null,
   runtime?: NexusRuntime | null,
 ): string | null {
   if (!member) return null;
   const live = (runtime as { model?: string | null } | null | undefined)?.model;
   if (typeof live === "string" && live) return live;
-  return ui.ctx.storage?.get<string | null>(MODEL_KEY(member.name), null) ?? null;
+  return null;
 }
 
 export function AgentBrief({
@@ -84,9 +84,6 @@ export function AgentBrief({
     : ({ kind: "identicon", identity, seed: identity } satisfies NexusAvatar);
   const [runtimes, setRuntimes] = useState<readonly NexusRuntime[] | null>(
     null,
-  );
-  const [model, setModel] = useState<string | null>(() =>
-    agentModel(ui, member, null),
   );
   const readRuntimes = useCallback(async (): Promise<
     readonly NexusRuntime[]
@@ -118,10 +115,8 @@ export function AgentBrief({
     runtimes?.[0] ??
     null;
 
-  useEffect(() => {
-    const live = (runtime as { model?: string | null } | null)?.model;
-    if (typeof live === "string" && live) setModel(live);
-  }, [runtime]);
+  // Reported state only — derived straight from live runtime telemetry.
+  const model = agentModel(ui, member, runtime);
 
   const refreshAfterLifecycle = useCallback(
     async (verb: LifecycleVerb) => {
@@ -218,7 +213,6 @@ export function AgentBrief({
         runtimes,
         avatar,
         model,
-        setModel,
         threads: snapshot.threads,
         artifacts,
         liveArtifacts: liveArtifactProjection.artifacts,
@@ -281,7 +275,6 @@ function buildAgentBriefContract({
   runtimes,
   avatar,
   model,
-  setModel,
   threads,
   artifacts,
   liveArtifacts,
@@ -296,7 +289,6 @@ function buildAgentBriefContract({
   runtimes: readonly NexusRuntime[] | null;
   avatar: NexusAvatar;
   model: string | null;
-  setModel: (model: string) => void;
   threads: readonly NexusThread[];
   artifacts: EgregoreBriefArtifacts | null;
   liveArtifacts: readonly SessionBriefArtifact[];
@@ -357,21 +349,11 @@ function buildAgentBriefContract({
               ? "online"
               : `offline · ${relTime(lastSeen)}`,
       },
-      // NO defaults: absent telemetry/selection renders as "not reported".
-      // The switcher is only offered when a real catalog exists for the
-      // harness — an unknown harness gets a plain label and no picker.
-      model: {
-        id: model ?? "not reported",
-        ...(modelCatalogForHarness(harness).length > 0
-          ? {
-              options: modelCatalogForHarness(harness),
-              onSwitch: async (next: string) => {
-                await ui.ctx.storage?.set(MODEL_KEY(name), next);
-                setModel(next);
-              },
-            }
-          : {}),
-      },
+      // Reported state only: absent telemetry renders as "not reported".
+      // No switcher — there is no real model-switch command, and a picker
+      // that writes local storage would fabricate state the runtime never
+      // acknowledged.
+      model: { id: model ?? "not reported" },
       project: projectFromCwd(cwd),
       worktree: worktreeFromCwd(cwd),
       provenance: {

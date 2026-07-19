@@ -29,10 +29,9 @@ const ROWS = [
 const chatPlane = createChatPlaneContract();
 
 function baseOptions() {
-  return {
-    activeModel: { provider: "codex:gpt-5.5", reasoningEffort: "auto" as const },
-    onModelChange: async () => {},
-  };
+  // Model selection options are gone on purpose: reported state only —
+  // the contract accepts no activeModel/onModelChange any more.
+  return {};
 }
 
 describe("buildNexusChatContract", () => {
@@ -372,23 +371,26 @@ describe("buildNexusChatContract (session-lane suite)", () => {
     }
   });
 
-  it("exposes the shared composer model picker only outside session lanes", () => {
-    const contract = buildNexusChatContract({
-      chatPlane: chatPlane2,
-      mode: "thread",
-      target: "core-leads",
-      operatorName: "cara",
-      rows: ROWS,
-      inFlight: false,
-      ...baseOptions(),
-      onSubmit: async () => {},
-    });
-
-    expect(contract.addOns.profile).toMatchObject({
-      available: true,
-      activeModel: { provider: "codex:gpt-5.5", reasoningEffort: "auto" },
-      apiMode: "stream",
-      preferredProviders: ["codex", "claude-code"],
-    });
+  it("never offers a model picker — reported state only, no fabricated selection", () => {
+    // There is no real model-switch command or per-conversation model
+    // telemetry: a picker that writes local storage would fabricate state
+    // the runtime never acknowledged, so the profile add-on must be absent
+    // in EVERY lane, thread mode included.
+    for (const mode of ["thread", "session"] as const) {
+      const contract = buildNexusChatContract({
+        chatPlane: chatPlane2,
+        mode,
+        target: mode === "thread" ? "core-leads" : "hugo",
+        operatorName: "cara",
+        rows: ROWS,
+        inFlight: false,
+        ...baseOptions(),
+        onSubmit: async () => {},
+      });
+      expect(contract.addOns.profile).toEqual({
+        available: false,
+        reason: "nexus conversations carry no session add-ons",
+      });
+    }
   });
 });

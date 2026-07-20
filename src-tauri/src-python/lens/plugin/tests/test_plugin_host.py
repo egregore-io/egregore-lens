@@ -241,6 +241,14 @@ def _nexus_env(monkeypatch, tmp_path):
     return backend_module
 
 
+def test_nexus_manual_gateway_command_registers_and_dispatches(monkeypatch, tmp_path):
+    _nexus_env(monkeypatch, tmp_path)
+    result = asyncio.new_event_loop().run_until_complete(
+        dispatch("nexus.set_gateway_url", {"url": None}, object())
+    )
+    assert result == {"ok": True, "url": None, "source": "auto"}
+
+
 def test_nexus_post_uses_the_messages_route(monkeypatch, tmp_path):
     backend_module = _nexus_env(monkeypatch, tmp_path)
     seen = {}

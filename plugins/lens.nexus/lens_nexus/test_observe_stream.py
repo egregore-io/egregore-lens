@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import queue
 import threading
 from collections import deque
 
@@ -49,6 +50,9 @@ def _reader(mutations: list[dict]) -> ObserveReader:
     reader._recorder = None
     reader._on_mutation = mutations.append
     reader.turn_active = False
+    reader._queue_hydrated = False
+    reader._queue_authority_ok = True
+    reader._queue_err_typed = False
     return reader
 
 
@@ -302,6 +306,169 @@ def test_queue_snapshot_rejects_a_different_runtime_session() -> None:
         )
 
     assert reader.queue_snapshot()["sessionId"] is None
+
+
+def test_queue_err_subscribe_rejection_fails_the_reader_loudly() -> None:
+    # Regression (Bravo's finding): the gateway's subscription onError emits
+    # {t: "queue.err", error} (ws.mjs). Before the fix this frame fell
+    # through _consume_message silently, leaving the reader marked live
+    # with no queue projection. Pre-hydration it must raise so the socket
+    # loop tears down, flips live=False, and reconnects with backoff.
+    reader = _reader([])
+
+    with pytest.raises(RuntimeError, match="observe subscribe rejected"):
+        _feed(reader, {"t": "queue.err", "error": "session socket required"})
+
+
+def _queue_snapshot_frame(seq: int) -> dict:
+    return {
+        "t": "queue.snapshot",
+        "target": "osprey",
+        "sessionId": "s_osprey",
+        "turnActive": False,
+        "steerCapability": "native_steer",
+        "seq": seq,
+        "revision": seq,
+        "commands": [],
+    }
+
+
+def test_post_hydration_queue_err_degrades_authority_without_raising() -> None:
+    # Bravo's review: the gateway reuses queue.err for recoverable
+    # snapshot-refresh/poll failures AFTER a successful hydration. Those
+    # must not tear down the multiplexed session socket — they surface
+    # queue-authority-unavailable and the next snapshot restores it.
+    mutations: list[dict] = []
+    reader = _reader(mutations)
+
+    _feed(reader, _queue_snapshot_frame(1))
+    _feed(reader, {"t": "queue.err", "error": "event page poll failed"})
+
+    degraded = [m for m in mutations if m.get("op") == "queue_authority"]
+    assert degraded and degraded[-1]["available"] is False
+    assert "event page poll failed" in degraded[-1]["error"]
+
+    _feed(reader, _queue_snapshot_frame(2))
+    authority = [m for m in mutations if m.get("op") == "queue_authority"]
+    assert authority[-1]["available"] is True
+    assert reader.queue_snapshot()["seq"] == 2
+
+
+def _fake_ws_session(monkeypatch, socket) -> None:
+    class Connect:
+        async def __aenter__(self):
+            return socket
+
+        async def __aexit__(self, _exc_type, _exc, _tb):
+            return False
+
+    class Session:
+        def __init__(self, **_kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, _exc_type, _exc, _tb):
+            return False
+
+        def ws_connect(self, _url, **_kwargs):
+            return Connect()
+
+    monkeypatch.setattr(observe.aiohttp, "ClientSession", Session)
+
+
+class _ScriptedSocket:
+    def __init__(self, frames: list[dict]):
+        self._frames = [json.dumps(frame) for frame in frames]
+        self.on_serve = None  # called with frames-remaining before serving
+
+    async def send_json(self, _payload):
+        return None
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        if self._frames:
+            if self.on_serve is not None:
+                self.on_serve(len(self._frames))
+            data = self._frames.pop(0)
+            return type(
+                "Message",
+                (),
+                {"type": observe.aiohttp.WSMsgType.TEXT, "data": data},
+            )()
+        raise StopAsyncIteration
+
+
+def test_initial_queue_err_tears_down_socket_and_requeues_via_full_receiver(
+    monkeypatch,
+) -> None:
+    # External lifecycle proof (not a direct _consume_message call): an
+    # initial subscribe rejection fails the receiver task inside
+    # _run_ws_once, tearing down the socket, flipping live=False, and
+    # requeueing pending input for the backoff reconnect.
+    monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
+    reader = ObserveReader("http://localhost:19999", {}, "osprey")
+    reader.send_input("hello", client_message_id="client-queue-err")
+
+    socket = _ScriptedSocket(
+        [{"t": "queue.err", "error": "session socket required"}]
+    )
+    _fake_ws_session(monkeypatch, socket)
+
+    with pytest.raises(RuntimeError, match="observe subscribe rejected"):
+        asyncio.run(asyncio.wait_for(reader._run_ws_once(), timeout=1))
+
+    assert reader.live is False
+    retry = reader._input_queue.get_nowait()
+    assert retry["clientMessageId"] == "client-queue-err"
+
+
+def test_post_hydration_queue_err_keeps_session_socket_live(
+    monkeypatch,
+) -> None:
+    # External lifecycle proof: after queue.snapshot hydrates the socket,
+    # a queue.err degrades queue authority but the receiver keeps
+    # consuming later frames on a still-live socket (no RuntimeError, no
+    # teardown mid-stream), and the next snapshot restores authority.
+    monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
+    reader = ObserveReader("http://localhost:19999", {}, "osprey")
+    mutations: list[dict] = []
+    reader.set_on_mutation(mutations.append)
+
+    socket = _ScriptedSocket(
+        [
+            _queue_snapshot_frame(1),
+            {"t": "queue.err", "error": "snapshot refresh failed"},
+            _queue_snapshot_frame(2),
+            # Final frame only triggers the clean _stop shutdown below —
+            # by the time it is served, snapshot seq=2 (post-err) has
+            # already been consumed on the same socket.
+            {"t": "pong"},
+        ]
+    )
+    live_when_serving_post_err_frame: list[bool] = []
+
+    def on_serve(frames_remaining: int) -> None:
+        if frames_remaining == 2:  # serving the frame AFTER queue.err
+            live_when_serving_post_err_frame.append(reader.live)
+        if frames_remaining == 1:  # all post-err frames consumed: clean stop
+            reader._stop.set()
+
+    socket.on_serve = on_serve
+    _fake_ws_session(monkeypatch, socket)
+
+    asyncio.run(asyncio.wait_for(reader._run_ws_once(), timeout=1))
+
+    assert live_when_serving_post_err_frame == [True]
+    authority = [m for m in mutations if m.get("op") == "queue_authority"]
+    assert [m["available"] for m in authority] == [False, True]
+    assert "snapshot refresh failed" in authority[0]["error"]
+    snapshots = [m for m in mutations if m.get("op") == "queue_snapshot"]
+    assert snapshots and snapshots[-1]["queueSequence"] == 2
+    assert reader.live is False  # normal end-of-iterator teardown
 
 
 def test_long_lived_reader_dedupe_sets_stay_bounded(monkeypatch) -> None:
@@ -671,11 +838,13 @@ def test_registry_replaces_reader_when_runtime_session_or_gateway_changes(
             recorder=None,
             on_mutation=None,
             expected_session_id=None,
+            protocols=(),
         ):
             self._base_url = base_url
             self._headers = headers
             self.name = name
             self.expected_session_id = expected_session_id
+            self._protocols = tuple(protocols)
             self.stopped = False
             created.append(self)
 
@@ -729,3 +898,631 @@ def test_registry_session_scoped_stop_cannot_kill_replacement_reader() -> None:
     registry.stop("osprey", "s_current")
     assert registry._readers == {}
     assert stopped == ["current"]
+
+
+# ---------------------------------------------------------------------------
+# Contract tests — typed queue.err wire contract (Prism, CONFIRMED
+# m_01234567bd3ee040256dde799db925e2; Gateway external suite 61/61):
+#   queue.err      -> {"t": "queue.err", "error": str,
+#                      "phase": "subscribe"|"hydrate"|"refresh"|"events",
+#                      "fatal": bool}
+#     * fatal=true  (initial subscribe / retained-gap hydrate): socket-fatal
+#       even after hydration — no snapshot will ever restore authority on
+#       this socket. Reconnect.
+#     * fatal=false (refresh/events): degrade queue authority only; healthy
+#       AG-UI streaming on the multiplexed socket must continue.
+#   queue.restored -> {"t": "queue.restored", "seq": int}: explicit recovery
+#       frame emitted by the gateway once all recoverable degraded phases
+#       converge.
+# The rest pin current-behavior corners Bravo asked to cover (second-socket
+# reset, mismatch, stale snapshot, backoff).
+# ---------------------------------------------------------------------------
+
+
+def test_contract_fatal_err_after_prior_snapshot_is_socket_fatal() -> None:
+    # RED: a gap-rehydrate failure is terminal for this socket's queue
+    # authority even though a snapshot hydrated earlier. Lens must raise so
+    # _run_ws_once tears down and reconnects instead of wedging degraded.
+    reader = _reader([])
+    _feed(reader, _queue_snapshot_frame(1))
+
+    with pytest.raises(RuntimeError):
+        _feed(
+            reader,
+            {
+                "t": "queue.err",
+                "error": "gap rehydrate failed",
+                "phase": "hydrate",
+                "fatal": True,
+            },
+        )
+
+
+def test_contract_explicit_recovery_frame_restores_queue_authority() -> None:
+    # RED: after a retryable degradation, the gateway's explicit recovery
+    # frame must flip queue authority back to available without requiring
+    # a fresh queue.snapshot.
+    mutations: list[dict] = []
+    reader = _reader(mutations)
+
+    _feed(reader, _queue_snapshot_frame(1))
+    _feed(
+        reader,
+        {
+            "t": "queue.err",
+            "error": "event page poll failed",
+            "phase": "event",
+            "fatal": False,
+        },
+    )
+    _feed(reader, {"t": "queue.restored", "seq": 1})
+
+    authority = [m for m in mutations if m.get("op") == "queue_authority"]
+    assert [m["available"] for m in authority] == [False, True]
+
+
+def test_contract_snapshot_does_not_clear_typed_degradation() -> None:
+    # Bravo's correction (via Prism, m_012345671ed1b38cd01f4b1196cc5231): in
+    # typed mode a queue.snapshot hydrates queue contents but must NOT clear
+    # queue-authority degradation. Only explicit queue.restored does.
+    # Overlap: events+refresh degraded, snapshot arrives, still unavailable
+    # until queue.restored.
+    mutations: list[dict] = []
+    reader = _reader(mutations)
+
+    _feed(reader, _queue_snapshot_frame(1))
+    _feed(
+        reader,
+        {
+            "t": "queue.err",
+            "error": "event page poll failed",
+            "phase": "events",
+            "fatal": False,
+        },
+    )
+    _feed(
+        reader,
+        {
+            "t": "queue.err",
+            "error": "snapshot refresh failed",
+            "phase": "refresh",
+            "fatal": False,
+        },
+    )
+
+    # Snapshot arrives mid-outage: contents hydrate, authority stays down.
+    _feed(reader, _queue_snapshot_frame(2))
+    authority = [m for m in mutations if m.get("op") == "queue_authority"]
+    assert [m["available"] for m in authority] == [False, False]
+    snapshots = [m for m in mutations if m.get("op") == "queue_snapshot"]
+    assert snapshots and snapshots[-1]["queueSequence"] == 2
+
+    _feed(reader, {"t": "queue.restored", "seq": 3})
+    authority = [m for m in mutations if m.get("op") == "queue_authority"]
+    assert [m["available"] for m in authority] == [False, False, True]
+
+
+def test_contract_snapshot_may_restore_legacy_untyped_degradation() -> None:
+    # Snapshot-restore is reserved for legacy/untyped peers that never
+    # advertised typed queue.err phase/fatal: post-hydration untyped err
+    # degrades via the hydration heuristic, and the next session-matching
+    # snapshot restores authority.
+    mutations: list[dict] = []
+    reader = _reader(mutations)
+
+    _feed(reader, _queue_snapshot_frame(1))
+    _feed(reader, {"t": "queue.err", "error": "transient queue hiccup"})
+
+    _feed(reader, _queue_snapshot_frame(2))
+    authority = [m for m in mutations if m.get("op") == "queue_authority"]
+    assert [m["available"] for m in authority] == [False, True]
+
+
+def test_contract_retryable_err_keeps_agui_frames_flowing(monkeypatch) -> None:
+    # A typed retryable queue.err must not interrupt AG-UI frames on the
+    # same socket: RUN_STARTED served mid-degradation still projects.
+    monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
+    reader = ObserveReader("http://localhost:19999", {}, "osprey")
+    mutations: list[dict] = []
+    reader.set_on_mutation(mutations.append)
+
+    socket = _ScriptedSocket(
+        [
+            _queue_snapshot_frame(1),
+            {
+                "t": "queue.err",
+                "error": "event page poll failed",
+                "phase": "events",
+                "fatal": False,
+            },
+            {"type": "RUN_STARTED", "streamEventId": "20"},
+            _queue_snapshot_frame(2),
+            {"t": "queue.restored", "seq": 3},
+            {"t": "pong"},
+        ]
+    )
+
+    def on_serve(frames_remaining: int) -> None:
+        if frames_remaining == 1:
+            reader._stop.set()
+
+    socket.on_serve = on_serve
+    _fake_ws_session(monkeypatch, socket)
+
+    asyncio.run(asyncio.wait_for(reader._run_ws_once(), timeout=1))
+
+    authority = [m for m in mutations if m.get("op") == "queue_authority"]
+    assert [m["available"] for m in authority] == [False, True]
+    turn = [m for m in mutations if m.get("op") == "turn_active"]
+    assert turn and turn[0]["turnActive"] is True
+
+
+def test_contract_second_socket_resets_hydration_state(monkeypatch) -> None:
+    # A fresh socket means a fresh subscribe: hydration proven on socket 1
+    # must not make an early queue.err on socket 2 recoverable.
+    monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
+    reader = ObserveReader("http://localhost:19999", {}, "osprey")
+
+    socket1 = _ScriptedSocket([_queue_snapshot_frame(1), {"t": "pong"}])
+
+    def on_serve(frames_remaining: int) -> None:
+        if frames_remaining == 1:
+            reader._stop.set()
+
+    socket1.on_serve = on_serve
+    _fake_ws_session(monkeypatch, socket1)
+    asyncio.run(asyncio.wait_for(reader._run_ws_once(), timeout=1))
+    assert reader._queue_hydrated is True
+
+    reader._stop.clear()
+    socket2 = _ScriptedSocket(
+        [{"t": "queue.err", "error": "session socket required"}]
+    )
+    _fake_ws_session(monkeypatch, socket2)
+    with pytest.raises(RuntimeError, match="observe subscribe rejected"):
+        asyncio.run(asyncio.wait_for(reader._run_ws_once(), timeout=1))
+    assert reader.live is False
+
+
+def test_contract_reconnect_resets_typed_flag_so_snapshot_restores(
+    monkeypatch,
+) -> None:
+    # Bravo's review finding (m_012345674fd541af15ecbee76090df37): the typed
+    # flag is per-socket. Socket 1 sees a typed recoverable queue.err and
+    # drops; socket 2 is a fresh subscribe whose peer may be a healthy
+    # Gateway that never emits queue.restored. The fresh session-matching
+    # snapshot on socket 2 must restore authority; stale typed=true from
+    # socket 1 must not suppress it, or the banner degrades forever.
+    monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
+    reader = ObserveReader("http://localhost:19999", {}, "osprey")
+    mutations: list[dict] = []
+    reader.set_on_mutation(mutations.append)
+
+    socket1 = _ScriptedSocket(
+        [
+            _queue_snapshot_frame(1),
+            {
+                "t": "queue.err",
+                "error": "event page poll failed",
+                "phase": "events",
+                "fatal": False,
+            },
+            {"t": "pong"},
+        ]
+    )
+
+    def on_serve1(frames_remaining: int) -> None:
+        if frames_remaining == 1:
+            reader._stop.set()
+
+    socket1.on_serve = on_serve1
+    _fake_ws_session(monkeypatch, socket1)
+    asyncio.run(asyncio.wait_for(reader._run_ws_once(), timeout=1))
+    assert reader._queue_err_typed is True
+    assert reader._queue_authority_ok is False
+
+    # Socket 2: fresh connect, matching snapshot, no queue.restored.
+    reader._stop.clear()
+    socket2 = _ScriptedSocket([_queue_snapshot_frame(2), {"t": "pong"}])
+
+    def on_serve2(frames_remaining: int) -> None:
+        if frames_remaining == 1:
+            reader._stop.set()
+
+    socket2.on_serve = on_serve2
+    _fake_ws_session(monkeypatch, socket2)
+    asyncio.run(asyncio.wait_for(reader._run_ws_once(), timeout=1))
+
+    assert reader._queue_err_typed is False
+    authority = [m for m in mutations if m.get("op") == "queue_authority"]
+    assert [m["available"] for m in authority] == [False, True]
+
+
+def test_contract_mismatched_snapshot_never_hydrates_then_err_is_fatal() -> None:
+    # A session-mismatched snapshot must not count as hydration: it raises,
+    # and any queue.err on the still-unhydrated socket stays socket-fatal.
+    reader = _reader([])
+    reader.expected_session_id = "s_real"
+
+    with pytest.raises(RuntimeError, match="runtime session changed"):
+        _feed(reader, _queue_snapshot_frame(1))  # carries sessionId "s_osprey"
+    assert reader._queue_hydrated is False
+
+    with pytest.raises(RuntimeError, match="observe subscribe rejected"):
+        _feed(reader, {"t": "queue.err", "error": "session socket required"})
+
+
+def test_contract_stale_matching_snapshot_still_proves_hydration() -> None:
+    # A session-matching snapshot whose seq is stale is discarded as
+    # payload but still proves the subscribe settled: a later retryable
+    # queue.err degrades instead of tearing down the socket.
+    mutations: list[dict] = []
+    reader = _reader(mutations)
+    reader._queue_snapshot = {**reader._queue_snapshot, "seq": 5}
+
+    _feed(reader, _queue_snapshot_frame(3))  # stale (3 < 5), same session
+    assert reader.queue_snapshot()["seq"] == 5  # stale payload ignored
+
+    _feed(
+        reader,
+        {
+            "t": "queue.err",
+            "error": "event page poll failed",
+            "phase": "event",
+            "fatal": False,
+        },
+    )
+    authority = [m for m in mutations if m.get("op") == "queue_authority"]
+    assert authority and authority[-1]["available"] is False
+
+
+def test_contract_run_loop_applies_growing_backoff(monkeypatch) -> None:
+    # Actual _run loop proof: repeated socket failures retry with growing
+    # backoff (base, then doubled) and leave live=False between attempts.
+    import time
+
+    reader = _reader([])
+    reader._stop = threading.Event()
+    reader.live = True
+    attempts: list[float] = []
+
+    async def failing_ws_once() -> None:
+        attempts.append(time.monotonic())
+        raise RuntimeError("scripted socket failure")
+
+    reader._run_ws_once = failing_ws_once
+    monkeypatch.setattr(observe, "_BACKOFF_BASE_S", 0.05)
+    monkeypatch.setattr(observe, "_BACKOFF_MAX_S", 0.5)
+
+    thread = threading.Thread(target=reader._run, daemon=True)
+    thread.start()
+    deadline = time.monotonic() + 5
+    while len(attempts) < 3 and time.monotonic() < deadline:
+        time.sleep(0.01)
+    reader._stop.set()
+    thread.join(timeout=2)
+
+    assert len(attempts) >= 3
+    assert reader.live is False
+    gap1 = attempts[1] - attempts[0]
+    gap2 = attempts[2] - attempts[1]
+    assert gap1 >= 0.045
+    assert gap2 >= 0.09  # backoff doubled after the second failure
+
+
+def test_contract_pre_hydration_typed_fatal_false_is_still_socket_fatal(
+    monkeypatch,
+) -> None:
+    # Before the first matching queue.snapshot this socket has proven nothing:
+    # a queue.err claiming fatal:false cannot be trusted to leave a usable
+    # queue lane behind. Effective fatality is (not hydrated) or fatal=True —
+    # a contradictory pre-hydration fatal:false frame tears the socket down.
+    monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
+    reader = ObserveReader("http://localhost:19999", {}, "osprey")
+    socket = _ScriptedSocket(
+        [{"t": "queue.err", "error": "refresh blew up", "phase": "refresh", "fatal": False}]
+    )
+    _fake_ws_session(monkeypatch, socket)
+    with pytest.raises(RuntimeError, match="observe subscribe rejected"):
+        asyncio.run(asyncio.wait_for(reader._run_ws_once(), timeout=1))
+    assert reader.live is False
+    assert reader._queue_hydrated is False
+
+
+# ---------------------------------------------------------------------------
+# Evidence-only observe provenance (Prism m_37224dd4, option B): lab-gated
+# bounded JSONL, correlation fields, and absolute behavioral neutrality.
+# ---------------------------------------------------------------------------
+
+
+def test_provenance_records_only_inside_lab(tmp_path, monkeypatch):
+    monkeypatch.setenv("NEXUS_V015_RUN_ID", "burn-x")
+    monkeypatch.setenv("NEXUS_V015_READINESS_LEDGER_SHA256", "a" * 64)
+    monkeypatch.setenv("NEXUS_LAB_ROOT", str(tmp_path))
+    reader = _reader([])
+    reader._consume_message(
+        json.dumps({"t": "queue.restored", "seq": 7, "messageId": "m_1"})
+    )
+    lines = (tmp_path / "lab" / "observe-provenance.jsonl").read_text().splitlines()
+    record = json.loads(lines[0])
+    assert record["runId"] == "burn-x"
+    assert record["readinessSha256"] == "a" * 64
+    assert record["seq"] == 7
+    assert record["messageId"] == "m_1"
+    assert record["t"] == "queue.restored"
+    assert record["ts"] > 0
+
+
+def test_provenance_absent_outside_lab(tmp_path, monkeypatch):
+    monkeypatch.delenv("NEXUS_V015_RUN_ID", raising=False)
+    monkeypatch.setenv("NEXUS_LAB_ROOT", str(tmp_path))
+    reader = _reader([])
+    reader._consume_message(json.dumps({"t": "queue.restored", "seq": 1}))
+    assert not (tmp_path / "lab").exists()
+
+
+def test_provenance_failure_never_breaks_consumption(tmp_path, monkeypatch):
+    # lab dir path occupied by a FILE: mkdir fails, consumption must not.
+    (tmp_path / "lab").write_text("not a dir")
+    monkeypatch.setenv("NEXUS_V015_RUN_ID", "burn-x")
+    monkeypatch.setenv("NEXUS_LAB_ROOT", str(tmp_path))
+    reader = _reader([])
+    reader._consume_message(json.dumps({"t": "queue.restored", "seq": 2}))
+    assert reader._queue_authority_ok is True  # frame still consumed
+
+
+# --- LP11: visible session Stop -> interrupt frame + receipt (Prism m_50144b46,
+# frame contract confirmed by Bravo m_f4fe3621) --------------------------------
+
+
+def test_send_interrupt_emits_exactly_one_frame_and_refuses_duplicates(
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
+    reader = ObserveReader("http://localhost:19999", {}, "osprey")
+
+    reader.send_interrupt(client_message_id="int-1", agent_id="a_osprey")
+
+    frame = reader._input_queue.get_nowait()
+    assert frame == {
+        "t": "interrupt",
+        "target": {"name": "osprey", "agentId": "a_osprey"},
+        "clientMessageId": "int-1",
+    }
+    # A socket drop must requeue the SAME unacknowledged frame — pending
+    # discipline identical to input/steer.
+    assert reader._pending_inputs["int-1"] is frame
+    with pytest.raises(RuntimeError, match="already awaiting"):
+        reader.send_interrupt(client_message_id="int-1", agent_id="a_osprey")
+
+
+def test_send_interrupt_without_agent_id_targets_by_name(monkeypatch) -> None:
+    monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
+    reader = ObserveReader("http://localhost:19999", {}, "osprey")
+    reader.send_interrupt(client_message_id="int-2")
+    frame = reader._input_queue.get_nowait()
+    assert frame["target"] == "osprey"
+
+
+def test_interrupt_ack_and_completed_receipt_route_in_either_order(
+    monkeypatch,
+) -> None:
+    # The durable command.receipt and the interrupt.ack race independently
+    # after the daemon commits (Bravo m_f4fe3621): the receipt correlates by
+    # clientId (NOT clientMessageId) and success vocabulary is exactly
+    # state == "completed".
+    monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
+    reader = ObserveReader("http://localhost:19999", {}, "osprey")
+    reader.send_interrupt(client_message_id="int-3", agent_id="a_osprey")
+
+    _feed(
+        reader,
+        {
+            "t": "command.receipt",
+            "clientId": "int-3",
+            "commandId": "cmd_9",
+            "kind": "harness.interrupt",
+            "state": "completed",
+        },
+    )
+    _feed(
+        reader,
+        {"t": "interrupt.ack", "clientMessageId": "int-3", "interrupted": True},
+    )
+
+    receipt = reader.command_receipt("int-3")
+    assert receipt["commandId"] == "cmd_9"
+    assert receipt["state"] == "completed"
+    ack = reader.interrupt_result("int-3")
+    assert ack["t"] == "interrupt.ack"
+    assert ack["interrupted"] is True
+    # The ack settles the pending frame so a reconnect does not replay it.
+    assert "int-3" not in reader._pending_inputs
+
+
+def test_interrupt_err_is_the_failure_terminal_and_clears_pending(
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
+    reader = ObserveReader("http://localhost:19999", {}, "osprey")
+    reader.send_interrupt(client_message_id="int-4", agent_id="a_osprey")
+
+    _feed(
+        reader,
+        {
+            "t": "interrupt.err",
+            "clientMessageId": "int-4",
+            "status": 409,
+            "error": "no active turn",
+        },
+    )
+
+    err = reader.interrupt_result("int-4")
+    assert err["t"] == "interrupt.err"
+    assert err["status"] == 409
+    assert "int-4" not in reader._pending_inputs
+
+
+def test_sent_interrupt_dropped_before_ack_requeues_exactly_once(
+    monkeypatch,
+) -> None:
+    # Bravo m_164db1e8: _send_inputs applied successful-send clientMessageId
+    # discipline only to input/steer, so a SENT interrupt stayed in
+    # _queued_input_ids and the reconnect requeue skipped it — a dropped
+    # socket silently lost the Stop. The accepted-then-dropped envelope must
+    # re-send with the SAME clientMessageId exactly once.
+    monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
+    reader = ObserveReader("http://localhost:19999", {}, "osprey")
+    reader.send_interrupt(client_message_id="int-drop", agent_id="a_osprey")
+    expected = {
+        "t": "interrupt",
+        "target": {"name": "osprey", "agentId": "a_osprey"},
+        "clientMessageId": "int-drop",
+    }
+    # Stop the sender loop after the one accepted frame.
+    reader._input_queue.put(None)
+
+    accepted = []
+
+    class AcceptThenDrop:
+        async def send_json(self, payload):
+            assert payload == expected
+            accepted.append(payload)
+
+    asyncio.run(reader._send_inputs(AcceptThenDrop()))
+    assert accepted == [expected]
+    # Accepted but UNACKED: the socket drops here, before any interrupt.ack.
+    assert reader._pending_inputs["int-drop"] == expected
+
+    # Reconnect path (what _run_ws_once does after the drop).
+    reader._requeue_pending_inputs()
+    retry = reader._input_queue.get_nowait()
+    assert retry == expected
+    assert retry["clientMessageId"] == "int-drop"
+    # Exactly once — no duplicate copy behind it.
+    with pytest.raises(queue.Empty):
+        reader._input_queue.get_nowait()
+    # And a second requeue pass must not double it either.
+    reader._requeue_pending_inputs()
+    with pytest.raises(queue.Empty):
+        reader._input_queue.get_nowait()
+
+    reader._consume_message(
+        json.dumps(
+            {"t": "interrupt.ack", "clientMessageId": "int-drop", "interrupted": True}
+        )
+    )
+    assert "int-drop" not in reader._pending_inputs
+
+
+# --- Evidence-only provenance extension (Prism m_bacf848f / m_647f2264):
+# outbound envelopes recorded at the send boundary; inbound command.receipt
+# recorded with the complete caller-bound fields; never read by behavior. ---
+
+
+def _lab_env(monkeypatch, tmp_path):
+    monkeypatch.setenv("NEXUS_V015_RUN_ID", "burn-ev")
+    monkeypatch.setenv("NEXUS_V015_READINESS_LEDGER_SHA256", "e" * 64)
+    monkeypatch.setenv("NEXUS_LAB_ROOT", str(tmp_path))
+
+
+def _provenance_rows(tmp_path):
+    fh = open(tmp_path / "lab" / "observe-provenance.jsonl", encoding="utf-8")
+    return [json.loads(line) for line in fh if line.strip()]
+
+
+def test_send_boundary_records_sent_envelopes_with_exact_client_message_id(
+    monkeypatch, tmp_path
+) -> None:
+    _lab_env(monkeypatch, tmp_path)
+    monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
+    reader = ObserveReader("http://localhost:19999", {}, "osprey")
+    reader.send_interrupt(client_message_id="int-ev", agent_id="a_osprey")
+    reader._input_queue.put(None)
+
+    class Accept:
+        async def send_json(self, _payload):
+            pass
+
+    asyncio.run(reader._send_inputs(Accept()))
+
+    rows = _provenance_rows(tmp_path)
+    sent = [r for r in rows if r.get("direction") == "sent"]
+    assert len(sent) == 1
+    assert sent[0]["t"] == "interrupt"
+    assert sent[0]["clientMessageId"] == "int-ev"
+    assert sent[0]["runId"] == "burn-ev"
+
+
+def test_inbound_command_receipt_records_complete_caller_bound_fields(
+    monkeypatch, tmp_path
+) -> None:
+    _lab_env(monkeypatch, tmp_path)
+    mutations: list[dict] = []
+    reader = _reader(mutations)
+    reader._command_receipts = {}
+    receipt = {
+        "t": "command.receipt",
+        "commandKind": "harness.interrupt",
+        "commandId": "cmd_9",
+        "clientId": "int-ev",
+        "sessionId": "s_osprey",
+        "state": "completed",
+        "callerId": "s_hum",
+        "callerKind": "human",
+        "callerName": "v015-human",
+        "callerSessionId": "s_hum",
+        "revision": 4,
+        "seq": 11,
+    }
+    _feed(reader, receipt)
+
+    rows = _provenance_rows(tmp_path)
+    row = next(r for r in rows if r.get("t") == "command.receipt")
+    assert row["direction"] == "recv"
+    for key in (
+        "commandKind", "clientId", "sessionId", "state", "callerId",
+        "callerKind", "callerName", "callerSessionId", "revision", "seq",
+    ):
+        assert row[key] == receipt[key], key
+    assert row.get("callerAgentId") is None
+    assert row["runId"] == "burn-ev"
+
+
+def test_provenance_is_write_only_evidence_never_read_by_behavior() -> None:
+    import inspect
+
+    src = inspect.getsource(observe)
+    # The JSONL is opened exactly once, append-only — no behavior reads it.
+    opens = [
+        seg for seg in src.split("open(")[1:]
+        if "observe-provenance.jsonl" in seg[:200]
+    ]
+    assert len(opens) == 1
+    assert '"a"' in opens[0][:260]
+
+
+def test_send_boundary_records_sent_command_envelope_with_exact_client_command_id(
+    monkeypatch, tmp_path
+) -> None:
+    # Bravo (via Prism m_8d4c1813): LP12 binding needs the SENT compact command
+    # recorded — t=command with the exact clientCommandId and name.
+    _lab_env(monkeypatch, tmp_path)
+    monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
+    reader = ObserveReader("http://localhost:19999", {}, "osprey")
+    reader.send_command("compact", client_command_id="cmd-ev-1")
+    reader._input_queue.put(None)
+
+    class Accept:
+        async def send_json(self, _payload):
+            pass
+
+    asyncio.run(reader._send_inputs(Accept()))
+
+    rows = _provenance_rows(tmp_path)
+    sent = [r for r in rows if r.get("direction") == "sent"]
+    assert len(sent) == 1
+    assert sent[0]["t"] == "command"
+    assert sent[0]["name"] == "compact"
+    assert sent[0]["clientCommandId"] == "cmd-ev-1"
+    assert sent[0]["runId"] == "burn-ev"

@@ -127,9 +127,15 @@ class ObserveReader:
         recorder: Any | None = None,
         on_mutation=None,
         expected_session_id: str | None = None,
+        protocols: tuple[str, ...] = (),
     ):
         self._base_url = base_url
         self._headers = headers
+        # WS subprotocols (Sec-WebSocket-Protocol). The gateway's cookie-auth
+        # write lane requires the CSRF twin echoed as "nexus-csrf.<token>" —
+        # browsers can't set custom WS headers, so the subprotocol IS the
+        # double-submit proof for every inbound frame on this socket.
+        self._protocols: tuple[str, ...] = tuple(protocols)
         self.name = name
         self.expected_session_id = expected_session_id
         self.observed_session_id: str | None = None
@@ -202,6 +208,12 @@ class ObserveReader:
         # this session socket, but remains a distinct operation from normal
         # input so Queue and Steer never collapse in the Lens adapter.
         self._steer_results: dict[str, dict[str, Any]] = {}
+        # Terminal interrupt replies (interrupt.ack / interrupt.err) keyed by
+        # clientMessageId, and durable caller-bound command.receipt frames
+        # keyed by their clientId echo of the same value. The two race after
+        # the daemon commits — backend waiters need both stores.
+        self._interrupt_results: dict[str, dict[str, Any]] = {}
+        self._command_receipts: dict[str, dict[str, Any]] = {}
         # Rejected sends (input.err): the gateway correlates by clientMessageId; dropping
         # these made a denied/failed send silently vanish from the UI (nexus WS contract
         # audit, 2026-07-11). Bounded ring for the backend/UI to surface.
@@ -226,6 +238,21 @@ class ObserveReader:
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self.live = False
+        # Per-socket queue hydration state. queue.err is only socket-fatal
+        # before the first queue.snapshot of the current socket (subscribe
+        # rejection). After hydration the Gateway reuses queue.err for
+        # recoverable snapshot-refresh/event-poll failures (Bravo's review:
+        # ws.mjs hydration ~580-603 vs refresh 620-638 / poll 650-718),
+        # and the multiplexed session socket must stay up.
+        self._queue_hydrated = False
+        self._provenance_count = 0
+        self._queue_authority_ok = True
+        # True when the current degradation came from a typed queue.err
+        # (peer advertised phase/fatal). Bravo's correction (via Prism,
+        # m_012345671ed1b38cd01f4b1196cc5231): typed degradation is only
+        # cleared by explicit queue.restored — never by queue.snapshot.
+        # Snapshot-restore remains solely for legacy/untyped peers.
+        self._queue_err_typed = False
         # True between RUN_STARTED and RUN_FINISHED/RUN_ERROR — the agent is
         # mid-turn. Drives the composer's Queue/Steer fork (core generic).
         self.turn_active = False
@@ -349,6 +376,40 @@ class ObserveReader:
             self._queued_input_ids.add(client_message_id)
         self._input_queue.put(payload)
 
+    def send_interrupt(
+        self,
+        *,
+        client_message_id: str,
+        agent_id: str | None = None,
+    ) -> None:
+        """Stop the active turn — no replacement input. Same pending
+        discipline as input/steer so a socket drop requeues the SAME
+        unacknowledged frame."""
+        if self._stop.is_set():
+            raise RuntimeError(f"observe websocket for {self.name} is stopped")
+        target: str | dict[str, str] = self.name
+        if agent_id:
+            target = {"name": self.name, "agentId": agent_id}
+        payload = {
+            "t": "interrupt",
+            "target": target,
+            "clientMessageId": client_message_id,
+        }
+        with self._lock:
+            if client_message_id in self._pending_inputs:
+                raise RuntimeError(
+                    f"interrupt {client_message_id} is already awaiting "
+                    "acknowledgement"
+                )
+            if len(self._pending_inputs) >= _PENDING_INPUT_LIMIT:
+                raise RuntimeError(
+                    "observe websocket pending-input capacity reached; "
+                    "no unacknowledged interrupt was dropped"
+                )
+            self._pending_inputs[client_message_id] = payload
+            self._queued_input_ids.add(client_message_id)
+        self._input_queue.put(payload)
+
     def send_queue_mutation(
         self,
         action: str,
@@ -441,6 +502,14 @@ class ObserveReader:
         with self._lock:
             return self._steer_results.get(client_message_id)
 
+    def interrupt_result(self, client_message_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            return self._interrupt_results.get(client_message_id)
+
+    def command_receipt(self, client_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            return self._command_receipts.get(client_id)
+
     def input_result(self, client_message_id: str) -> dict[str, Any] | None:
         with self._lock:
             return self._input_results.get(client_message_id)
@@ -500,8 +569,22 @@ class ObserveReader:
     async def _run_ws_once(self) -> None:
         url = self._ws_url()
         async with aiohttp.ClientSession(headers=self._headers) as session:
-            async with session.ws_connect(url, heartbeat=_HEARTBEAT_S) as ws:
+            async with session.ws_connect(
+                url,
+                heartbeat=_HEARTBEAT_S,
+                protocols=self._protocols,
+            ) as ws:
                 self.live = True
+                # Fresh socket -> fresh subscribe: hydration must be
+                # re-proven before queue.err becomes recoverable.
+                self._queue_hydrated = False
+                # The typed flag is per-socket (Bravo's review,
+                # m_012345674fd541af15ecbee76090df37): a stale typed=true
+                # from a dropped socket must not suppress snapshot-restore
+                # on this fresh peer, which may be a healthy Gateway that
+                # never emits queue.restored. Authority stays degraded
+                # until the fresh session-matching snapshot restores it.
+                self._queue_err_typed = False
                 sender = asyncio.create_task(self._send_inputs(ws))
                 heartbeat = asyncio.create_task(self._send_heartbeats(ws))
                 receiver = asyncio.create_task(self._receive_messages(ws))
@@ -559,7 +642,10 @@ class ObserveReader:
                 return
             cid = (
                 payload.get("clientMessageId")
-                if payload.get("t") in ("input", "steer")
+                # interrupt rides the same correlated-envelope discipline:
+                # without it a sent-then-dropped Stop stayed marked queued
+                # and the reconnect requeue skipped it (Bravo m_164db1e8).
+                if payload.get("t") in ("input", "steer", "interrupt")
                 else None
             )
             mutation_id = (
@@ -583,6 +669,12 @@ class ObserveReader:
                 if isinstance(mutation_id, str):
                     self._requeue_mutation_at_head(payload)
                 raise
+            if payload.get("t") in ("input", "steer", "interrupt", "command"):
+                # Evidence-only send-boundary record (Prism m_647f2264 /
+                # m_8d4c1813): the exact outbound envelope with its
+                # clientMessageId or clientCommandId, direction=sent.
+                # Lab-gated, bounded, swallowed — never read by behavior.
+                self._record_provenance(payload, direction="sent")
 
     def _requeue_input_at_head(self, payload: dict[str, Any]) -> None:
         cid = payload.get("clientMessageId")
@@ -663,13 +755,150 @@ class ObserveReader:
             )
         )
 
+    # Evidence-only observe provenance (Prism m_37224dd4, option B): inside the
+    # isolated lab (NEXUS_V015_RUN_ID + NEXUS_LAB_ROOT set) every consumed
+    # push frame appends one bounded JSONL record carrying run identity and
+    # session/message/cursor correlation plus a receive timestamp, at
+    # <NEXUS_LAB_ROOT>/lab/observe-provenance.jsonl. This exists purely so the
+    # O3/O4 mechanism gate can correlate backend push frames to renderer
+    # paints — it must NEVER drive behavior: every failure is swallowed and
+    # nothing in the plugin reads it back.
+    _PROVENANCE_MAX_RECORDS = 5000
+
+    def _record_provenance(
+        self, event: dict[str, Any], direction: str = "recv"
+    ) -> None:
+        try:
+            import os
+
+            run_id = os.environ.get("NEXUS_V015_RUN_ID")
+            lab_root = os.environ.get("NEXUS_LAB_ROOT")
+            if not run_id or not lab_root:
+                return
+            count = getattr(self, "_provenance_count", 0)
+            if count >= self._PROVENANCE_MAX_RECORDS:
+                return
+            record = {
+                "t": event.get("t"),
+                "direction": direction,
+                "session": getattr(self, "name", None),
+                "seq": event.get("seq"),
+                "cursor": event.get("cursor"),
+                "messageId": event.get("messageId") or event.get("message_id"),
+                "clientMessageId": event.get("clientMessageId")
+                or event.get("client_message_id"),
+                "runId": run_id,
+                "readinessSha256": os.environ.get(
+                    "NEXUS_V015_READINESS_LEDGER_SHA256"
+                ),
+                "ts": int(time.time() * 1000),
+            }
+            if event.get("t") == "command":
+                # Sent command envelopes (e.g. the visible Compact) bind by
+                # clientCommandId + name (Bravo via Prism m_8d4c1813).
+                record["clientCommandId"] = event.get("clientCommandId")
+                record["name"] = event.get("name")
+            if event.get("t") == "command.receipt":
+                # Complete caller-bound completion evidence (Prism
+                # m_bacf848f): LP attribution consumes these fields from the
+                # JSONL delta — never from renderer CDP, which is
+                # structurally blind to this Python-owned socket.
+                for key in (
+                    "commandKind", "clientId", "sessionId", "state",
+                    "callerId", "callerKind", "callerName",
+                    "callerSessionId", "callerAgentId", "revision", "seq",
+                ):
+                    record[key] = event.get(key)
+            directory = os.path.join(lab_root, "lab")
+            os.makedirs(directory, exist_ok=True)
+            with open(
+                os.path.join(directory, "observe-provenance.jsonl"),
+                "a",
+                encoding="utf-8",
+            ) as fh:
+                fh.write(json.dumps(record) + "\n")
+            self._provenance_count = count + 1
+        except Exception:  # noqa: BLE001 — evidence must never drive behavior
+            pass
+
     def _consume_message(self, payload: str) -> None:
         try:
             event = json.loads(payload)
         except json.JSONDecodeError:
             return
+        if isinstance(event, dict):
+            self._record_provenance(event)
         if isinstance(event, dict) and isinstance(event.get("t"), str):
             frame_t = event["t"]
+            if frame_t == "queue.err":
+                # Gateway wire contract (Prism, thread:lens-live-blockers):
+                #   {t: "queue.err", error, phase:
+                #    "subscribe"|"hydrate"|"refresh"|"events", fatal: bool}
+                # fatal=true (initial subscribe / retained-gap hydrate) is
+                # socket-fatal even after a prior snapshot: the gateway
+                # stops serving this socket's queue lane, so no snapshot
+                # will ever restore authority here. Raising fails the
+                # receiver task, _run_ws_once tears the socket down, live
+                # flips False, and backoff/reconnect takes over (Bravo's
+                # "silent subscribe.err" defect stays fixed).
+                # fatal=false (refresh / event-page) degrades queue
+                # authority only; healthy AG-UI streaming/input/command
+                # subscriptions on the multiplexed socket keep flowing.
+                # Effective fatality = (not hydrated) or fatal is True:
+                # before the first matching queue.snapshot this socket has
+                # proven nothing, so ANY queue.err — even one claiming a
+                # typed fatal:false — tears it down; a contradictory fatal
+                # field cannot be trusted pre-hydration. After hydration the
+                # typed field decides, and legacy untyped frames stay
+                # recoverable.
+                error_text = str(event.get("error") or "unknown error")
+                phase = str(event.get("phase") or "")
+                typed_frame = isinstance(event.get("fatal"), bool) or phase in (
+                    "subscribe",
+                    "hydrate",
+                    "refresh",
+                    "events",
+                )
+                fatal = (not self._queue_hydrated) or event.get("fatal") is True
+                if fatal:
+                    if phase == "subscribe" or not self._queue_hydrated:
+                        raise RuntimeError(
+                            f"observe subscribe rejected for {self.name}: "
+                            f"{error_text}"
+                        )
+                    raise RuntimeError(
+                        f"observe queue lane failed for {self.name}"
+                        f"{f' ({phase})' if phase else ''}: {error_text}"
+                    )
+                self._queue_authority_ok = False
+                # Once typed, stays typed until explicit restore: a typed
+                # peer emitting one legacy-shaped frame must not downgrade
+                # the clearing rule mid-outage.
+                self._queue_err_typed = self._queue_err_typed or typed_frame
+                self._emit_mutation(
+                    {
+                        "op": "queue_authority",
+                        "available": False,
+                        "error": error_text,
+                        "phase": phase or None,
+                    }
+                )
+                return
+            if frame_t == "queue.restored":
+                # Explicit recovery frame: all recoverable degraded phases
+                # converged gateway-side. Restore queue authority without
+                # requiring a fresh queue.snapshot.
+                if not self._queue_authority_ok:
+                    self._queue_authority_ok = True
+                    self._queue_err_typed = False
+                    self._emit_mutation(
+                        {
+                            "op": "queue_authority",
+                            "available": True,
+                            "seq": _non_negative_int(event.get("seq")),
+                        }
+                    )
+                return
             if frame_t == "queue.snapshot":
                 snapshot = _normalize_queue_snapshot(event, self.name)
                 expected_session_id = getattr(
@@ -685,6 +914,20 @@ class ObserveReader:
                         f"{snapshot['sessionId'] or 'none'}"
                     )
                 self.observed_session_id = snapshot["sessionId"]
+                # Any session-matching snapshot proves the subscribe
+                # hydrated on this socket; later queue.err frames are
+                # recoverable. Restore queue authority if it was degraded.
+                self._queue_hydrated = True
+                # Bravo's correction: in typed mode a snapshot hydrates queue
+                # contents but must NOT clear queue-authority degradation —
+                # only explicit queue.restored does. Snapshot-restore is
+                # reserved for legacy/untyped peers that never advertised
+                # typed queue.err phase/fatal.
+                if not self._queue_authority_ok and not self._queue_err_typed:
+                    self._queue_authority_ok = True
+                    self._emit_mutation(
+                        {"op": "queue_authority", "available": True}
+                    )
                 with self._lock:
                     if snapshot["seq"] < _non_negative_int(
                         self._queue_snapshot.get("seq")
@@ -794,6 +1037,44 @@ class ObserveReader:
                 else:
                     logger.warning(
                         "nexus command frame without clientCommandId on %s: %s",
+                        self.name, event,
+                    )
+                return
+            if frame_t in ("interrupt.ack", "interrupt.err"):
+                cid = event.get("clientMessageId")
+                if isinstance(cid, str) and cid:
+                    with self._lock:
+                        if len(self._interrupt_results) >= 128:
+                            oldest = next(iter(self._interrupt_results), None)
+                            if oldest is not None:
+                                self._interrupt_results.pop(oldest, None)
+                        self._interrupt_results[cid] = event
+                        getattr(self, "_pending_inputs", {}).pop(cid, None)
+                        getattr(self, "_queued_input_ids", set()).discard(cid)
+                    input_queue = getattr(self, "_input_queue", None)
+                    if input_queue is not None:
+                        input_queue.remove_input(cid)
+                else:
+                    logger.warning(
+                        "nexus interrupt frame without clientMessageId on %s: %s",
+                        self.name, event,
+                    )
+                return
+            if frame_t == "command.receipt":
+                # Durable caller-bound completion for command intents (e.g.
+                # harness.interrupt). Correlates by clientId — the gateway's
+                # echo of the inbound clientMessageId (Bravo m_f4fe3621).
+                client_id = event.get("clientId")
+                if isinstance(client_id, str) and client_id:
+                    with self._lock:
+                        if len(self._command_receipts) >= 128:
+                            oldest = next(iter(self._command_receipts), None)
+                            if oldest is not None:
+                                self._command_receipts.pop(oldest, None)
+                        self._command_receipts[client_id] = event
+                else:
+                    logger.warning(
+                        "nexus command.receipt without clientId on %s: %s",
                         self.name, event,
                     )
                 return
@@ -1673,6 +1954,7 @@ class ObserveRegistry:
         headers: dict[str, str],
         name: str,
         expected_session_id: str | None = None,
+        protocols: tuple[str, ...] = (),
     ) -> ObserveReader:
         with self._lock:
             reader = self._readers.get(name)
@@ -1680,6 +1962,7 @@ class ObserveRegistry:
                 reader is not None
                 and getattr(reader, "_base_url", None) == base_url
                 and getattr(reader, "_headers", None) == headers
+                and getattr(reader, "_protocols", ()) == tuple(protocols)
                 and (
                     expected_session_id is None
                     or getattr(reader, "expected_session_id", None)
@@ -1697,6 +1980,7 @@ class ObserveRegistry:
                 recorder=self._recorder,
                 on_mutation=self._on_mutation,
                 expected_session_id=expected_session_id,
+                protocols=tuple(protocols),
             )
             self._readers[name] = reader
             return reader

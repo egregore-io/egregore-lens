@@ -470,6 +470,163 @@ describe("NexusSessionStreamStore", () => {
     expect(state.queueSequence).toBe(0);
   });
 
+  it("surfaces a typed queue-authority outage and its explicit restore", () => {
+    // Gateway wire contract (Prism, m_01234567bd3ee040256dde799db925e2):
+    // fatal:false queue.err degrades queue authority only; queue.restored
+    // flips it back without requiring a fresh queue.snapshot.
+    const store = new NexusSessionStreamStore();
+    store.bindRuntimeSession("osprey", "session-1");
+    expect(store.getSnapshot("osprey").queueAuthority.available).toBe(true);
+
+    store.apply({
+      session: "osprey",
+      op: "queue_authority",
+      available: false,
+      error: "event page poll failed",
+      phase: "events",
+    });
+    let state = store.getSnapshot("osprey");
+    expect(state.queueAuthority.available).toBe(false);
+    expect(state.queueAuthority.error).toBe("event page poll failed");
+    expect(state.queueAuthority.phase).toBe("events");
+
+    store.apply({
+      session: "osprey",
+      op: "queue_authority",
+      available: true,
+      seq: 7,
+    });
+    state = store.getSnapshot("osprey");
+    expect(state.queueAuthority.available).toBe(true);
+    expect(state.queueAuthority.error).toBeNull();
+    expect(state.queueAuthority.phase).toBeNull();
+    expect(state.queueAuthority.restoredSeq).toBe(7);
+  });
+
+  it("ignores malformed queue_authority frames instead of clearing a real outage", () => {
+    // Bravo's review (m_012345675cd54e08d9490b541b0d0cbe): restore must
+    // require explicit available === true. A malformed frame with absent
+    // or non-boolean availability must not clear a degraded state.
+    const store = new NexusSessionStreamStore();
+    store.bindRuntimeSession("osprey", "session-1");
+    store.apply({
+      session: "osprey",
+      op: "queue_authority",
+      available: false,
+      error: "event page poll failed",
+      phase: "events",
+    });
+    expect(store.getSnapshot("osprey").queueAuthority.available).toBe(false);
+
+    // Absent availability.
+    store.apply({ session: "osprey", op: "queue_authority" });
+    expect(store.getSnapshot("osprey").queueAuthority.available).toBe(false);
+    expect(store.getSnapshot("osprey").queueAuthority.error).toBe(
+      "event page poll failed",
+    );
+
+    // Non-boolean availability.
+    store.apply({
+      session: "osprey",
+      op: "queue_authority",
+      available: "true" as unknown as boolean,
+    });
+    expect(store.getSnapshot("osprey").queueAuthority.available).toBe(false);
+    store.apply({
+      session: "osprey",
+      op: "queue_authority",
+      available: 1 as unknown as boolean,
+    });
+    expect(store.getSnapshot("osprey").queueAuthority.available).toBe(false);
+    expect(store.getSnapshot("osprey").queueAuthority.phase).toBe("events");
+
+    // Only the explicit boolean restore clears it.
+    store.apply({
+      session: "osprey",
+      op: "queue_authority",
+      available: true,
+      seq: 9,
+    });
+    expect(store.getSnapshot("osprey").queueAuthority.available).toBe(true);
+    expect(store.getSnapshot("osprey").queueAuthority.restoredSeq).toBe(9);
+  });
+
+  it("keeps typed degradation through queue_snapshot until explicit queue.restored", () => {
+    // Bravo's correction (via Prism, m_012345671ed1b38cd01f4b1196cc5231):
+    // in typed mode a queue.snapshot hydrates queue contents but must NOT
+    // clear queue-authority degradation. Only explicit queue.restored does.
+    const store = new NexusSessionStreamStore();
+    store.bindRuntimeSession("osprey", "session-1");
+    store.apply({
+      session: "osprey",
+      op: "queue_authority",
+      available: false,
+      error: "event page poll failed",
+      phase: "events",
+    });
+    store.apply({
+      session: "osprey",
+      op: "queue_authority",
+      available: false,
+      error: "snapshot refresh failed",
+      phase: "refresh",
+    });
+
+    // Overlap: a snapshot arrives while degraded — contents hydrate,
+    // authority stays down.
+    store.apply({
+      session: "osprey",
+      op: "queue_snapshot",
+      commands: [
+        {
+          commandId: "cmd-1",
+          text: "queued while degraded",
+          state: "queued",
+          createdAt: 1,
+          revision: 3,
+          sequence: 3,
+        },
+      ],
+      queueRevision: 3,
+      queueSequence: 3,
+      redirectMode: "native_steer",
+    });
+    let state = store.getSnapshot("osprey");
+    expect(state.queueCommands.has("cmd-1")).toBe(true);
+    expect(state.queueAuthority.available).toBe(false);
+    expect(state.queueAuthority.phase).toBe("refresh");
+
+    store.apply({
+      session: "osprey",
+      op: "queue_authority",
+      available: true,
+      seq: 4,
+    });
+    state = store.getSnapshot("osprey");
+    expect(state.queueAuthority.available).toBe(true);
+    expect(state.queueAuthority.restoredSeq).toBe(4);
+  });
+
+  it("clears a degraded queue authority when a new runtime session binds", () => {
+    // Reconnect lands on a fresh socket/lane: stale outage state must not
+    // haunt the new runtime session's affordance.
+    const store = new NexusSessionStreamStore();
+    store.bindRuntimeSession("osprey", "session-old");
+    store.apply({
+      session: "osprey",
+      op: "queue_authority",
+      available: false,
+      error: "snapshot refresh failed",
+      phase: "refresh",
+    });
+    expect(store.getSnapshot("osprey").queueAuthority.available).toBe(false);
+
+    store.bindRuntimeSession("osprey", "session-new");
+    const state = store.getSnapshot("osprey");
+    expect(state.queueAuthority.available).toBe(true);
+    expect(state.queueAuthority.error).toBeNull();
+  });
+
   it("dismisses a read-only queue row locally without mutating daemon state", () => {
     const store = new NexusSessionStreamStore();
     store.bindRuntimeSession("osprey", "session-1");

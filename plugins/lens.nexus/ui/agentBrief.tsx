@@ -40,34 +40,43 @@ import {
 } from "./model";
 import { useNexusSnapshot } from "./hooks";
 import { Identicon } from "./identicon";
-import {
-  defaultModelForHarness,
-  harnessDescriptor,
-  modelCatalogForHarness,
-} from "./harnesses";
+import { harnessDescriptor } from "./harnesses";
 import {
   latestArtifactsFromStream,
   overlayLatestArtifacts,
 } from "./liveArtifacts";
 
-const MODEL_KEY = (agent: string) => `model:${agent}`;
 type LifecycleVerb = "kill_agent" | "evict_agent" | "delete_agent";
 const LIFECYCLE_REFRESH_ATTEMPTS = 5;
 const LIFECYCLE_REFRESH_DELAY_MS = 200;
 
+/** Reported state ONLY: the live wire report or null. A locally stored
+ * pick is not "the model" — nothing here may fabricate one, so null renders
+ * as "not reported", never as a confabulated model name. */
 export function agentModel(
-  ui: NexusUi,
+  _ui: NexusUi,
   member: NexusMember | null,
   runtime?: NexusRuntime | null,
-): string {
-  if (!member) return "—";
-  const live = (runtime as { model?: string | null } | null | undefined)?.model;
+): string | null {
+  if (!member) return null;
+  const live = runtime?.model;
   if (typeof live === "string" && live) return live;
-  const stored = ui.ctx.storage?.get<string | null>(
-    MODEL_KEY(member.name),
-    null,
+  return null;
+}
+
+/** The gateway marks the authoritative row with active===true; stale
+ * sibling rows can carry live presence with wrong model/cwd/transport/
+ * timestamps. Legacy gateways without `active` fall back to live
+ * presence, then first row. */
+export function selectRuntime(
+  runtimes: readonly NexusRuntime[] | null | undefined,
+): NexusRuntime | null {
+  return (
+    runtimes?.find((candidate) => candidate.active === true) ??
+    runtimes?.find((candidate) => isLivePresence(candidate.presence)) ??
+    runtimes?.[0] ??
+    null
   );
-  return stored ?? defaultModelForHarness(member.agent);
 }
 
 export function AgentBrief({
@@ -91,7 +100,6 @@ export function AgentBrief({
   const [runtimes, setRuntimes] = useState<readonly NexusRuntime[] | null>(
     null,
   );
-  const [model, setModel] = useState(() => agentModel(ui, member, null));
   const readRuntimes = useCallback(async (): Promise<
     readonly NexusRuntime[]
   > => {
@@ -117,15 +125,10 @@ export function AgentBrief({
     };
   }, [readRuntimes]);
 
-  const runtime =
-    runtimes?.find((candidate) => isLivePresence(candidate.presence)) ??
-    runtimes?.[0] ??
-    null;
+  const runtime = selectRuntime(runtimes);
 
-  useEffect(() => {
-    const live = (runtime as { model?: string | null } | null)?.model;
-    if (typeof live === "string" && live) setModel(live);
-  }, [runtime]);
+  // Reported state only — derived straight from live runtime telemetry.
+  const model = agentModel(ui, member, runtime);
 
   const refreshAfterLifecycle = useCallback(
     async (verb: LifecycleVerb) => {
@@ -222,7 +225,6 @@ export function AgentBrief({
         runtimes,
         avatar,
         model,
-        setModel,
         threads: snapshot.threads,
         artifacts,
         liveArtifacts: liveArtifactProjection.artifacts,
@@ -285,7 +287,6 @@ function buildAgentBriefContract({
   runtimes,
   avatar,
   model,
-  setModel,
   threads,
   artifacts,
   liveArtifacts,
@@ -299,8 +300,7 @@ function buildAgentBriefContract({
   runtime: NexusRuntime | null;
   runtimes: readonly NexusRuntime[] | null;
   avatar: NexusAvatar;
-  model: string;
-  setModel: (model: string) => void;
+  model: string | null;
   threads: readonly NexusThread[];
   artifacts: EgregoreBriefArtifacts | null;
   liveArtifacts: readonly SessionBriefArtifact[];
@@ -361,20 +361,19 @@ function buildAgentBriefContract({
               ? "online"
               : `offline · ${relTime(lastSeen)}`,
       },
-      model: {
-        id: model,
-        options: modelCatalogForHarness(harness),
-        onSwitch: async (next) => {
-          await ui.ctx.storage?.set(MODEL_KEY(name), next);
-          setModel(next);
-        },
-      },
+      // Reported state only: absent telemetry renders as "not reported".
+      // No switcher — there is no real model-switch command, and a picker
+      // that writes local storage would fabricate state the runtime never
+      // acknowledged.
+      model: { id: model ?? "not reported" },
       project: projectFromCwd(cwd),
       worktree: worktreeFromCwd(cwd),
       provenance: {
         id: harness,
         logo: { kind: "text", value: harnessLogoText(harness) },
-        title: descriptor?.name ?? harness,
+        // Unknown harness: surface the RAW agent string, never mask it
+        // behind a generic "other" label.
+        title: descriptor?.name ?? member?.agent ?? "unknown",
       },
     },
     // The gateway has no per-session context stats yet — report nothing.

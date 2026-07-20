@@ -265,6 +265,32 @@
 .nx-chat-choice:focus-visible {
   background: rgba(255, 255, 255, 0.05);
 }
+/* Agent row + its DM action side by side; the row itself stays the big
+ * open-session target, the ✉ is the human-DM entry. */
+.nx-chat-choice-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+.nx-chat-choice-row .nx-chat-choice {
+  flex: 1;
+}
+.nx-chat-choice-dm {
+  border: 0;
+  background: none;
+  color: var(--lens-text-muted);
+  font: inherit;
+  cursor: pointer;
+  border-radius: 7px;
+  padding: 8px;
+  transition: background 150ms cubic-bezier(0.25, 1, 0.5, 1);
+}
+.nx-chat-choice-dm:hover,
+.nx-chat-choice-dm:focus-visible {
+  background: rgba(255, 255, 255, 0.05);
+  color: inherit;
+}
 .nx-chat-choice-glyph {
   color: var(--lens-text-muted);
   width: 24px;

@@ -36,6 +36,12 @@ export function latestArtifactsFromStream(
   for (let index = 0; index < ordered.length; index += 1) {
     if (INPUT_ROLES.has(ordered[index]!.row.role.toLowerCase())) turnStart = index;
   }
+  // No input-role row means no turn boundary can be placed — this happens on
+  // replayed/rehydrated streams where rows were materialized via fallbackRow
+  // (role is only ever tool/agent there). Claim NOTHING as "latest" instead of
+  // bucketing the whole buffer as the current turn; the canonical PACT
+  // projection stays the source of truth.
+  if (turnStart === -1) return [];
 
   const artifacts = new Map<string, SessionBriefArtifact>();
   for (const { row } of ordered.slice(turnStart + 1)) {
@@ -55,7 +61,9 @@ export function latestArtifactsFromStream(
         name: basename(path),
         kind: artifactKind(path, action),
         recency: "latest",
-        createdAt: row.when,
+        // when <= 0 marks a synthetic fallback row — the fact time is unknown,
+        // so report nothing rather than an invented timestamp.
+        createdAt: row.when > 0 ? row.when : undefined,
         sub: action,
         actions: {
           primary: "open",
@@ -73,33 +81,50 @@ export function overlayLatestArtifacts(
   live: readonly SessionBriefArtifact[],
   turnActive: boolean,
 ): SessionBriefContract["drilldown"] {
-  const canonicalAll = [
+  // One identity rule for every projection (latest, initial history,
+  // lazy-loaded history, search, total): artifactKey — normalized
+  // revealPath, falling back to id. A live row supersedes the canonical
+  // row with the same key everywhere; a key never renders twice.
+  const liveKeys = new Set(live.map(artifactKey));
+  const canonicalKnown = [
     ...canonical.latest,
     ...canonical.history.initial.flatMap((group) => group.artifacts),
   ];
-  const newLiveCount = live.filter(
-    (artifact) => !canonicalAll.some((candidate) => sameArtifact(candidate, artifact)),
-  ).length;
-  const canonicalTotal = canonical.history.total ?? canonicalAll.length;
-  const latestAt = live.reduce<number | undefined>(
+  const knownKeys = new Set(canonicalKnown.map(artifactKey));
+  const provenNewLive = live.filter((artifact) => !knownKeys.has(artifactKey(artifact)));
+  // total never inflates: live keys only count as new when canonical
+  // history is fully materialized (no lazy pages that could hide the
+  // same key). With lazy pages pending, live rows stay provisional and
+  // total reflects canonical history alone.
+  const newLiveCount = canonical.history.load ? 0 : provenNewLive.length;
+  const canonicalTotal = canonical.history.total ?? canonicalKnown.length;
+  // Live-derived timestamp only; canonical.latestAt is never a source
+  // for the active turn (a demoted Latest must not lend its timestamp).
+  const liveLatestAt = live.reduce<number | undefined>(
     (latest, artifact) =>
       artifact.createdAt != null && (latest == null || artifact.createdAt > latest)
         ? artifact.createdAt
         : latest,
-    canonical.latestAt,
+    undefined,
   );
+  const dropLiveKeys = (artifacts: readonly SessionBriefArtifact[]) =>
+    artifacts.filter((artifact) => !liveKeys.has(artifactKey(artifact)));
 
   if (turnActive) {
-    const earlier = dedupeArtifacts([
-      ...canonical.latest.map((artifact) => ({ ...artifact, recency: "earlier" as const })),
-      ...canonical.history.initial.flatMap((group) => group.artifacts),
-    ]);
+    const earlier = dedupeArtifacts(
+      dropLiveKeys([
+        ...canonical.latest.map((artifact) => ({ ...artifact, recency: "earlier" as const })),
+        ...canonical.history.initial.flatMap((group) => group.artifacts),
+      ]),
+    );
     const initial: readonly SessionBriefArtifactGroup[] = earlier.length
       ? [{ id: "earlier", label: "Earlier", artifacts: earlier }]
       : [];
     return {
       ...canonical,
-      ...(latestAt != null ? { latestAt } : {}),
+      // Active turn: latestAt comes only from real live rows and is
+      // absent when there are none.
+      ...(liveLatestAt != null ? { latestAt: liveLatestAt } : { latestAt: undefined }),
       latest: live,
       history: {
         initial,
@@ -112,13 +137,15 @@ export function overlayLatestArtifacts(
                   {
                     id: "earlier",
                     label: "Earlier",
-                    artifacts: dedupeArtifacts([
-                      ...canonical.latest.map((artifact) => ({
-                        ...artifact,
-                        recency: "earlier" as const,
-                      })),
-                      ...loaded.flatMap((group) => group.artifacts),
-                    ]),
+                    artifacts: dedupeArtifacts(
+                      dropLiveKeys([
+                        ...canonical.latest.map((artifact) => ({
+                          ...artifact,
+                          recency: "earlier" as const,
+                        })),
+                        ...loaded.flatMap((group) => group.artifacts),
+                      ]),
+                    ),
                   },
                 ];
               },
@@ -130,13 +157,31 @@ export function overlayLatestArtifacts(
   }
 
   if (live.length === 0) return canonical;
+  const quiescentLatestAt =
+    liveLatestAt != null && (canonical.latestAt == null || liveLatestAt > canonical.latestAt)
+      ? liveLatestAt
+      : canonical.latestAt;
   return {
     ...canonical,
-    ...(latestAt != null ? { latestAt } : {}),
+    ...(quiescentLatestAt != null ? { latestAt: quiescentLatestAt } : {}),
     latest: dedupeArtifacts([...live, ...canonical.latest]),
     history: {
       ...canonical.history,
+      initial: canonical.history.initial
+        .map((group) => ({ ...group, artifacts: dropLiveKeys(group.artifacts) }))
+        .filter((group) => group.artifacts.length > 0),
       total: canonicalTotal + newLiveCount,
+      ...(canonical.history.load
+        ? {
+            load: async () =>
+              (await canonical.history.load!())
+                .map((group) => ({
+                  ...group,
+                  artifacts: dedupeArtifacts(dropLiveKeys(group.artifacts)),
+                }))
+                .filter((group) => group.artifacts.length > 0),
+          }
+        : {}),
     },
     search: overlaySearch(canonical.search, live, false),
   };
@@ -165,23 +210,20 @@ function overlaySearch(
   };
 }
 
+// The single artifact identity used by every projection.
+function artifactKey(artifact: SessionBriefArtifact): string {
+  return normalizePath(artifact.actions.revealPath ?? artifact.id);
+}
+
 function dedupeArtifacts(
   artifacts: readonly SessionBriefArtifact[],
 ): SessionBriefArtifact[] {
   const unique = new Map<string, SessionBriefArtifact>();
   for (const artifact of artifacts) {
-    const key = normalizePath(artifact.actions.revealPath ?? artifact.id);
+    const key = artifactKey(artifact);
     if (!unique.has(key)) unique.set(key, artifact);
   }
   return [...unique.values()];
-}
-
-function sameArtifact(
-  left: SessionBriefArtifact,
-  right: SessionBriefArtifact,
-): boolean {
-  return normalizePath(left.actions.revealPath ?? left.id) ===
-    normalizePath(right.actions.revealPath ?? right.id);
 }
 
 function normalizeToolName(name: string): string {

@@ -50,4 +50,26 @@ describe("plugin chat plane steering and durable queue doors", () => {
     });
     expect(loadBefore).toHaveBeenCalledTimes(1);
   });
+
+  it("wires composer.stop through only when the surface provides it (LP11)", async () => {
+    // The visible session Stop must reach the surface's interrupt path —
+    // and a surface that provides no stop (thread/DM) must expose NONE,
+    // not a silent no-op that eats the click.
+    const stop = vi.fn();
+    const plane = createChatPlaneContract();
+    const withStop = plane.buildConversation({
+      identity: { chatId: "plugin:lane", scope: "primary" },
+      transcript: { messages: [], rows: [] },
+      composer: { submit() {}, stop },
+    });
+    await withStop.core.composer.stop?.();
+    expect(stop).toHaveBeenCalledTimes(1);
+
+    const withoutStop = plane.buildConversation({
+      identity: { chatId: "plugin:lane", scope: "primary" },
+      transcript: { messages: [], rows: [] },
+      composer: { submit() {} },
+    });
+    expect(withoutStop.core.composer.stop).toBeUndefined();
+  });
 });

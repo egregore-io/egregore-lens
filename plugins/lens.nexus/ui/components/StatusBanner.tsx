@@ -1,18 +1,79 @@
 // Gateway-down / unconfigured banner — the fail-loud first-class state every
-// nexus surface renders instead of a silent empty.
+// nexus surface renders instead of a silent empty. Carries the manual
+// gateway affordance (operator request): auto-detect stays the default, but
+// a user can point the plugin at a gateway URL directly — required once
+// gateways run peer-to-peer on other machines where home-dir discovery is
+// impossible. The URL is health-probed by the backend BEFORE it persists.
+import { useState } from "react";
 import type { NexusSnapshot } from "../store";
+
+export function GatewayForm({
+  onSetGateway,
+}: {
+  onSetGateway: (url: string | null) => Promise<void>;
+}) {
+  const [draft, setDraft] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const submit = async (url: string | null) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await onSetGateway(url);
+      setDraft("");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <form
+      className="nx-banner-gateway"
+      onSubmit={(e) => {
+        e.preventDefault();
+        const url = draft.trim();
+        if (url) void submit(url);
+      }}
+    >
+      <input
+        type="text"
+        aria-label="Gateway URL"
+        placeholder="http://gateway-host:4100"
+        value={draft}
+        disabled={busy}
+        onChange={(e) => setDraft(e.target.value)}
+      />
+      <button type="submit" className="nx-ghostbtn" disabled={busy || !draft.trim()}>
+        Connect
+      </button>
+      <button
+        type="button"
+        className="nx-ghostbtn"
+        disabled={busy}
+        title="Clear the manual URL and return to auto-detect"
+        onClick={() => void submit(null)}
+      >
+        Auto-detect
+      </button>
+      {error && <span className="nx-banner-error" role="status">{error}</span>}
+    </form>
+  );
+}
 
 export function StatusBanner({
   snapshot,
   onRetry,
+  onSetGateway,
 }: {
   snapshot: NexusSnapshot;
   onRetry: () => void;
+  onSetGateway?: (url: string | null) => Promise<void>;
 }) {
   const status = snapshot.status;
   if (!status || status.connected) return null;
   const message = !status.configured
-    ? "Nexus gateway is not configured — set the gateway URL in plugin settings."
+    ? "Nexus gateway is not configured — enter a gateway URL below, or start the nexus daemon for auto-detect."
     : `Nexus gateway unreachable${status.gatewayUrl ? ` at ${status.gatewayUrl}` : ""}: ${status.error ?? "unknown error"}`;
   return (
     <div className="nx-banner" role="alert">
@@ -20,6 +81,7 @@ export function StatusBanner({
       <button type="button" className="nx-ghostbtn" onClick={onRetry}>
         Retry connection
       </button>
+      {onSetGateway && <GatewayForm onSetGateway={onSetGateway} />}
     </div>
   );
 }

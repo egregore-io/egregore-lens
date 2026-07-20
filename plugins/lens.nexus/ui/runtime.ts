@@ -4,12 +4,7 @@
 import type { ChatPaneBinding, PluginContext } from "./plugin-api";
 import { NexusStore } from "./store";
 import { nexusPaneContextFromParams } from "./nexusPaneContext";
-import type { ModelSelection, PendingMessage } from "@/ports/chat/ChatPort";
-import {
-  COMPOSER_MODEL_DEFAULT,
-  currentComposerModel,
-  defaultModelForHarness,
-} from "./harnesses";
+import type { PendingMessage } from "@/ports/chat/ChatPort";
 import {
   NexusSessionStreamStore,
   rowIdentity,
@@ -167,7 +162,6 @@ export function routeComposerText(
 }
 
 const IDENTITY_KEY = "identity";
-const CONVERSATION_MODELS_KEY = "conversationModels";
 const ARCHIVED_THREADS_KEY = "archivedThreads";
 
 export class NexusUi {
@@ -498,6 +492,9 @@ export class NexusUi {
       await this.ctx.backend.invoke("login", { name, password });
       await this.ctx.storage.set(IDENTITY_KEY, { name, registered: true });
       this.notifyIdentity();
+      // Login rotates the write credentials — status must re-evaluate
+      // writeAuthenticated so sign-in affordances retire themselves.
+      await this.store.refresh();
       return null;
     } catch (error) {
       this.ctx.fail("nexus.login", error);
@@ -543,7 +540,7 @@ export class NexusUi {
             body: entry.body,
             presence: this.memberForAgent(entry.from)?.presence ?? null,
             currentWork: this.memberForAgent(entry.from)?.currentWork ?? null,
-            model: this.modelForAuthor(entry.from).provider,
+            model: null,
             replies: normalizeReplies(entry),
           },
         ];
@@ -902,10 +899,9 @@ export class NexusUi {
         event.role === "operator"
           ? null
           : (this.memberForAgent(target)?.currentWork ?? null),
-      model:
-        event.role === "operator"
-          ? this.modelForConversation("session", target).provider
-          : this.modelForAuthor(target).provider,
+      // Reported state only — no per-conversation model telemetry exists
+      // yet, and locally stored picks must never masquerade as it.
+      model: null,
       tool: event.tool ?? null,
     }));
   }
@@ -1116,6 +1112,19 @@ export class NexusUi {
     await this.ctx.backend.invoke("steer", {
       ...this.sessionBackendArgs(target),
       message: text,
+      clientMessageId,
+    });
+  }
+
+  /** Stop the active turn without replacement input (the visible session
+   * Stop). The backend returns only after the interrupt.ack AND the
+   * completed caller-bound command.receipt both arrive. */
+  async interruptSession(
+    target: string,
+    clientMessageId = this.createSessionMessageId(target),
+  ): Promise<void> {
+    await this.ctx.backend.invoke("interrupt", {
+      ...this.sessionBackendArgs(target),
       clientMessageId,
     });
   }
@@ -1545,38 +1554,6 @@ export class NexusUi {
     );
   }
 
-  modelForConversation(mode: ConversationMode, target: string): ModelSelection {
-    const stored = this.modelSelections()[conversationModelKey(mode, target)];
-    if (stored) {
-      return {
-        ...stored,
-        provider: currentComposerModel(stored.provider),
-      };
-    }
-    if (mode === "session" || mode === "dm") return this.modelForAuthor(target);
-    return { provider: COMPOSER_MODEL_DEFAULT, reasoningEffort: "auto" };
-  }
-
-  async setModelForConversation(
-    mode: ConversationMode,
-    target: string,
-    model: ModelSelection,
-  ): Promise<void> {
-    await this.ctx.storage.set(CONVERSATION_MODELS_KEY, {
-      ...this.modelSelections(),
-      [conversationModelKey(mode, target)]: model,
-    });
-  }
-
-  modelForAuthor(name: string): ModelSelection {
-    const stored = this.modelSelections()[`agent:${name}`];
-    if (stored) return stored;
-    return {
-      provider: defaultModelForHarness(this.kindForAgent(name)),
-      reasoningEffort: "auto",
-    };
-  }
-
   // -- lookups -------------------------------------------------------------------
   memberForAgent(name: string) {
     return (
@@ -1635,14 +1612,6 @@ export class NexusUi {
     return null;
   }
 
-  private modelSelections(): Record<string, ModelSelection> {
-    const raw = this.ctx.storage.get<Record<string, ModelSelection> | null>(
-      CONVERSATION_MODELS_KEY,
-      null,
-    );
-    if (!raw || typeof raw !== "object") return {};
-    return raw;
-  }
 }
 
 export function conversationTitle(
@@ -1708,9 +1677,6 @@ function hashString(value: string, seed: number): string {
   return (hash >>> 0).toString(36);
 }
 
-function conversationModelKey(mode: ConversationMode, target: string): string {
-  return `${mode}:${target}`;
-}
 
 function observeEventKey(event: NexusStreamRow): string {
   const streamEventId = event.streamEventId;

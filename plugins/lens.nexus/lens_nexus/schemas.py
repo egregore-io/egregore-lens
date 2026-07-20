@@ -33,6 +33,10 @@ class NexusStatusResult(_Camel):
         default=None, alias="capabilitiesVersion"
     )
     error: str | None = None
+    # Send-readiness is NOT connectivity: the writable agent-session WS needs
+    # the (nexus_human + nexus_csrf) pair or a bearer. Surfaces key the
+    # sign-in affordance off this, never off any renderer-local identity echo.
+    write_authenticated: bool = Field(default=False, alias="writeAuthenticated")
 
 
 class NexusEmptyArgs(_Camel):
@@ -127,6 +131,13 @@ class NexusRuntimesResult(_Camel):
     runtimes: list[NexusRuntime]
 
 
+class NexusSetGatewayUrlArgs(_Camel):
+    """Manual gateway override (operator affordance): url=None clears back
+    to auto-detect; a non-null url is health-probed BEFORE it persists."""
+
+    url: str | None = None
+
+
 class NexusSearchArgs(_Camel):
     query: str
     limit: int | None = None
@@ -209,6 +220,23 @@ class NexusSteerResult(_Camel):
     accepted: bool
     delivery: str
     turn_id: str | None = Field(default=None, alias="turnId")
+
+
+class NexusInterruptArgs(_Camel):
+    """Stop the active agent-session turn WITHOUT injecting replacement
+    input (the visible session Stop). Distinct from steer: no message."""
+
+    name: str
+    session_id: str | None = Field(default=None, alias="sessionId")
+    client_message_id: str | None = Field(default=None, alias="clientMessageId")
+
+
+class NexusInterruptResult(_Camel):
+    # Returned only after BOTH the interrupt.ack and the completed
+    # caller-bound command.receipt arrive (either order — they race).
+    interrupted: bool
+    command_id: str | None = Field(default=None, alias="commandId")
+    state: Literal["completed"] = "completed"
 
 
 class NexusQueueExpectedRevision(_Camel):
@@ -378,7 +406,7 @@ class NexusObserveToolCall(_Camel):
 class NexusObserveEvent(_Camel):
     id: str | None = None
     message_id: str | None = Field(default=None, alias="messageId")
-    stream_event_id: str | None = Field(default=None, alias="streamEventId")
+    stream_event_id: str | int | None = Field(default=None, alias="streamEventId")
     source_seq: str | int | None = Field(default=None, alias="sourceSeq")
     role: str                     # "operator" | "agent" | "tool"
     from_: str | None = Field(default=None, alias="from")

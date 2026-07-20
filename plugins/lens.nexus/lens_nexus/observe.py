@@ -208,6 +208,12 @@ class ObserveReader:
         # this session socket, but remains a distinct operation from normal
         # input so Queue and Steer never collapse in the Lens adapter.
         self._steer_results: dict[str, dict[str, Any]] = {}
+        # Terminal interrupt replies (interrupt.ack / interrupt.err) keyed by
+        # clientMessageId, and durable caller-bound command.receipt frames
+        # keyed by their clientId echo of the same value. The two race after
+        # the daemon commits — backend waiters need both stores.
+        self._interrupt_results: dict[str, dict[str, Any]] = {}
+        self._command_receipts: dict[str, dict[str, Any]] = {}
         # Rejected sends (input.err): the gateway correlates by clientMessageId; dropping
         # these made a denied/failed send silently vanish from the UI (nexus WS contract
         # audit, 2026-07-11). Bounded ring for the backend/UI to surface.
@@ -239,6 +245,7 @@ class ObserveReader:
         # ws.mjs hydration ~580-603 vs refresh 620-638 / poll 650-718),
         # and the multiplexed session socket must stay up.
         self._queue_hydrated = False
+        self._provenance_count = 0
         self._queue_authority_ok = True
         # True when the current degradation came from a typed queue.err
         # (peer advertised phase/fatal). Bob's correction (via Paul,
@@ -369,6 +376,40 @@ class ObserveReader:
             self._queued_input_ids.add(client_message_id)
         self._input_queue.put(payload)
 
+    def send_interrupt(
+        self,
+        *,
+        client_message_id: str,
+        agent_id: str | None = None,
+    ) -> None:
+        """Stop the active turn — no replacement input. Same pending
+        discipline as input/steer so a socket drop requeues the SAME
+        unacknowledged frame."""
+        if self._stop.is_set():
+            raise RuntimeError(f"observe websocket for {self.name} is stopped")
+        target: str | dict[str, str] = self.name
+        if agent_id:
+            target = {"name": self.name, "agentId": agent_id}
+        payload = {
+            "t": "interrupt",
+            "target": target,
+            "clientMessageId": client_message_id,
+        }
+        with self._lock:
+            if client_message_id in self._pending_inputs:
+                raise RuntimeError(
+                    f"interrupt {client_message_id} is already awaiting "
+                    "acknowledgement"
+                )
+            if len(self._pending_inputs) >= _PENDING_INPUT_LIMIT:
+                raise RuntimeError(
+                    "observe websocket pending-input capacity reached; "
+                    "no unacknowledged interrupt was dropped"
+                )
+            self._pending_inputs[client_message_id] = payload
+            self._queued_input_ids.add(client_message_id)
+        self._input_queue.put(payload)
+
     def send_queue_mutation(
         self,
         action: str,
@@ -460,6 +501,14 @@ class ObserveReader:
     def steer_result(self, client_message_id: str) -> dict[str, Any] | None:
         with self._lock:
             return self._steer_results.get(client_message_id)
+
+    def interrupt_result(self, client_message_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            return self._interrupt_results.get(client_message_id)
+
+    def command_receipt(self, client_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            return self._command_receipts.get(client_id)
 
     def input_result(self, client_message_id: str) -> dict[str, Any] | None:
         with self._lock:
@@ -593,7 +642,10 @@ class ObserveReader:
                 return
             cid = (
                 payload.get("clientMessageId")
-                if payload.get("t") in ("input", "steer")
+                # interrupt rides the same correlated-envelope discipline:
+                # without it a sent-then-dropped Stop stayed marked queued
+                # and the reconnect requeue skipped it (Bob m_164db1e8).
+                if payload.get("t") in ("input", "steer", "interrupt")
                 else None
             )
             mutation_id = (
@@ -617,6 +669,12 @@ class ObserveReader:
                 if isinstance(mutation_id, str):
                     self._requeue_mutation_at_head(payload)
                 raise
+            if payload.get("t") in ("input", "steer", "interrupt", "command"):
+                # Evidence-only send-boundary record (Paul m_647f2264 /
+                # m_8d4c1813): the exact outbound envelope with its
+                # clientMessageId or clientCommandId, direction=sent.
+                # Lab-gated, bounded, swallowed — never read by behavior.
+                self._record_provenance(payload, direction="sent")
 
     def _requeue_input_at_head(self, payload: dict[str, Any]) -> None:
         cid = payload.get("clientMessageId")
@@ -697,11 +755,79 @@ class ObserveReader:
             )
         )
 
+    # Evidence-only observe provenance (Paul m_37224dd4, option B): inside the
+    # isolated lab (NEXUS_V015_RUN_ID + NEXUS_LAB_ROOT set) every consumed
+    # push frame appends one bounded JSONL record carrying run identity and
+    # session/message/cursor correlation plus a receive timestamp, at
+    # <NEXUS_LAB_ROOT>/lab/observe-provenance.jsonl. This exists purely so the
+    # O3/O4 mechanism gate can correlate backend push frames to renderer
+    # paints — it must NEVER drive behavior: every failure is swallowed and
+    # nothing in the plugin reads it back.
+    _PROVENANCE_MAX_RECORDS = 5000
+
+    def _record_provenance(
+        self, event: dict[str, Any], direction: str = "recv"
+    ) -> None:
+        try:
+            import os
+
+            run_id = os.environ.get("NEXUS_V015_RUN_ID")
+            lab_root = os.environ.get("NEXUS_LAB_ROOT")
+            if not run_id or not lab_root:
+                return
+            count = getattr(self, "_provenance_count", 0)
+            if count >= self._PROVENANCE_MAX_RECORDS:
+                return
+            record = {
+                "t": event.get("t"),
+                "direction": direction,
+                "session": getattr(self, "name", None),
+                "seq": event.get("seq"),
+                "cursor": event.get("cursor"),
+                "messageId": event.get("messageId") or event.get("message_id"),
+                "clientMessageId": event.get("clientMessageId")
+                or event.get("client_message_id"),
+                "runId": run_id,
+                "readinessSha256": os.environ.get(
+                    "NEXUS_V015_READINESS_LEDGER_SHA256"
+                ),
+                "ts": int(time.time() * 1000),
+            }
+            if event.get("t") == "command":
+                # Sent command envelopes (e.g. the visible Compact) bind by
+                # clientCommandId + name (Bob via Paul m_8d4c1813).
+                record["clientCommandId"] = event.get("clientCommandId")
+                record["name"] = event.get("name")
+            if event.get("t") == "command.receipt":
+                # Complete caller-bound completion evidence (Paul
+                # m_bacf848f): LP attribution consumes these fields from the
+                # JSONL delta — never from renderer CDP, which is
+                # structurally blind to this Python-owned socket.
+                for key in (
+                    "commandKind", "clientId", "sessionId", "state",
+                    "callerId", "callerKind", "callerName",
+                    "callerSessionId", "callerAgentId", "revision", "seq",
+                ):
+                    record[key] = event.get(key)
+            directory = os.path.join(lab_root, "lab")
+            os.makedirs(directory, exist_ok=True)
+            with open(
+                os.path.join(directory, "observe-provenance.jsonl"),
+                "a",
+                encoding="utf-8",
+            ) as fh:
+                fh.write(json.dumps(record) + "\n")
+            self._provenance_count = count + 1
+        except Exception:  # noqa: BLE001 — evidence must never drive behavior
+            pass
+
     def _consume_message(self, payload: str) -> None:
         try:
             event = json.loads(payload)
         except json.JSONDecodeError:
             return
+        if isinstance(event, dict):
+            self._record_provenance(event)
         if isinstance(event, dict) and isinstance(event.get("t"), str):
             frame_t = event["t"]
             if frame_t == "queue.err":
@@ -911,6 +1037,44 @@ class ObserveReader:
                 else:
                     logger.warning(
                         "nexus command frame without clientCommandId on %s: %s",
+                        self.name, event,
+                    )
+                return
+            if frame_t in ("interrupt.ack", "interrupt.err"):
+                cid = event.get("clientMessageId")
+                if isinstance(cid, str) and cid:
+                    with self._lock:
+                        if len(self._interrupt_results) >= 128:
+                            oldest = next(iter(self._interrupt_results), None)
+                            if oldest is not None:
+                                self._interrupt_results.pop(oldest, None)
+                        self._interrupt_results[cid] = event
+                        getattr(self, "_pending_inputs", {}).pop(cid, None)
+                        getattr(self, "_queued_input_ids", set()).discard(cid)
+                    input_queue = getattr(self, "_input_queue", None)
+                    if input_queue is not None:
+                        input_queue.remove_input(cid)
+                else:
+                    logger.warning(
+                        "nexus interrupt frame without clientMessageId on %s: %s",
+                        self.name, event,
+                    )
+                return
+            if frame_t == "command.receipt":
+                # Durable caller-bound completion for command intents (e.g.
+                # harness.interrupt). Correlates by clientId — the gateway's
+                # echo of the inbound clientMessageId (Bob m_f4fe3621).
+                client_id = event.get("clientId")
+                if isinstance(client_id, str) and client_id:
+                    with self._lock:
+                        if len(self._command_receipts) >= 128:
+                            oldest = next(iter(self._command_receipts), None)
+                            if oldest is not None:
+                                self._command_receipts.pop(oldest, None)
+                        self._command_receipts[client_id] = event
+                else:
+                    logger.warning(
+                        "nexus command.receipt without clientId on %s: %s",
                         self.name, event,
                     )
                 return

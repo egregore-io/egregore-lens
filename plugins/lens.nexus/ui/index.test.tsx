@@ -130,7 +130,12 @@ function fakeCtx(
 }
 
 const CONNECTED = {
-  status: { configured: true, connected: true, gatewayUrl: "http://g" },
+  status: {
+    configured: true,
+    connected: true,
+    gatewayUrl: "http://g",
+    writeAuthenticated: true,
+  },
   threads: {
     threads: [{ name: "core-leads", members: ["earl", "hugo"], lastAt: null }],
   },
@@ -538,6 +543,75 @@ describe("dashboard", () => {
     expect(screen.queryByRole("dialog")).toBeNull(); // identity set → no wizard
   });
 
+  it("offers sign-in when connected but not write-authenticated, even with a stored renderer identity", async () => {
+    // Earl's candidate repro (thread m_dce1533b): the gateway's member list
+    // shows the same human and the renderer identity echo looks signed-in,
+    // but THIS backend holds no cookie+csrf pair for THIS gateway — the
+    // composer send would die at the socket. The dashboard must surface a
+    // reachable sign-in affordance keyed off status.writeAuthenticated,
+    // never off the renderer identity key.
+    const { ctx, bound, invoke } = fakeCtx({
+      responses: {
+        ...CONNECTED,
+        status: {
+          configured: true,
+          connected: true,
+          gatewayUrl: "http://g",
+          writeAuthenticated: false,
+        },
+        login: { ok: true, name: "Earl Tan" },
+      },
+      identity: { name: "Earl Tan" },
+    });
+    plugin.activate(ctx);
+    const Dashboard = bound.surfaces.get("nexus")!;
+    render(<Dashboard params={{}} updateParams={() => {}} active />);
+
+    const banner = await screen.findByTestId("nexus-signin");
+    expect(banner.textContent).toMatch(/sign in/i);
+    // No auto-modal: the affordance is a button, the wizard opens on demand
+    // (the modal must never hold the app hostage — Earl, 2026-07-05).
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    expect(await screen.findByRole("dialog")).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Your name"), {
+      target: { value: "Earl Tan" },
+    });
+    fireEvent.change(screen.getByLabelText("Password"), {
+      target: { value: "hunter2" },
+    });
+    fireEvent.click(screen.getByText("Continue"));
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("login", {
+        name: "Earl Tan",
+        password: "hunter2",
+      }),
+    );
+  });
+
+  it("shows no sign-in affordance once the backend is write-authenticated", async () => {
+    const { ctx, bound } = fakeCtx({
+      responses: {
+        ...CONNECTED,
+        status: {
+          configured: true,
+          connected: true,
+          gatewayUrl: "http://g",
+          writeAuthenticated: true,
+        },
+      },
+      identity: { name: "Earl Tan" },
+    });
+    plugin.activate(ctx);
+    const Dashboard = bound.surfaces.get("nexus")!;
+    render(<Dashboard params={{}} updateParams={() => {}} active />);
+    await waitFor(() =>
+      expect(screen.getByText("1 on the bus · 1 online")).toBeTruthy(),
+    );
+    expect(screen.queryByTestId("nexus-signin")).toBeNull();
+  });
+
   it("first boot: wizard LOGS IN (name+password) and stores the identity", async () => {
     const { ctx, bound, invoke, kv } = fakeCtx({
       responses: { ...CONNECTED, login: { ok: true, name: "Earl Tan" } },
@@ -817,8 +891,397 @@ describe("conversation", () => {
     expect(intervalSpy.mock.calls.some(([, delay]) => delay === 2000)).toBe(
       false,
     );
-    expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
+    // The authenticated human DM lane KEEPS its composer (only synthetic
+    // agent-viewpoint lanes are read-only) — the refresh above must come
+    // from the push fact, never from posting.
+    expect(screen.getByRole("button", { name: "Send" })).toBeTruthy();
     intervalSpy.mockRestore();
+  });
+
+  it("human DM mode submits through the shared composer", async () => {
+    const { ctx, bound, invoke } = fakeCtx({
+      responses: {
+        ...CONNECTED,
+        dm_history: { entries: [] },
+        dm: { ok: true },
+      },
+      identity: { name: "Earl Tan" },
+    });
+    plugin.activate(ctx);
+    const Conversation = bound.surfaces.get("nexus-conversation")!;
+    render(
+      <Conversation
+        params={{ mode: "dm", target: "paul" }}
+        updateParams={() => {}}
+        active
+      />,
+    );
+
+    fireEvent.change(await screen.findByPlaceholderText("DM paul…"), {
+      target: { value: "hello over the wire" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("dm", {
+        name: "paul",
+        message: "hello over the wire",
+      }),
+    );
+  });
+
+  it("session surface offers sign-in in place and keeps the composer draft", async () => {
+    // The exact Earl click path (Paul, dm m_4079e6ae + m_20c9ea5a): blocked
+    // IN the conversation, pressing Send while signed out must make ZERO
+    // prompt/send calls, keep the draft, and open the visible sign-in; after
+    // login flips readiness, the banner/dialog retire, the SAME draft
+    // remains, and one click yields exactly one prompt.
+    const responses: Record<string, unknown> = {
+      ...CONNECTED,
+      status: {
+        configured: true,
+        connected: true,
+        gatewayUrl: "http://g",
+        writeAuthenticated: false,
+      },
+      observe_tail: { events: [], live: true },
+      login: { ok: true, name: "Earl Tan" },
+      prompt: { ok: true },
+    };
+    const { ctx, bound, invoke } = fakeCtx({
+      responses,
+      identity: { name: "Earl Tan" },
+    });
+    plugin.activate(ctx);
+    const Conversation = bound.surfaces.get("nexus-conversation")!;
+    render(
+      <Conversation
+        params={{ mode: "session", target: "hugo", view: "chat" }}
+        updateParams={() => {}}
+        active
+      />,
+    );
+
+    await screen.findByTestId("nexus-signin");
+    const input = screen.getByPlaceholderText(
+      "Prompt session — injects a turn into hugo's session…",
+    ) as HTMLTextAreaElement;
+    fireEvent.change(input, { target: { value: "hello candidate" } });
+
+    // Signed-out Send: zero backend sends, draft kept, sign-in opens.
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    expect(await screen.findByRole("dialog")).toBeTruthy();
+    expect(
+      invoke.mock.calls.filter(([verb]) => verb === "prompt" || verb === "dm"),
+    ).toHaveLength(0);
+    expect(
+      (
+        screen.getByPlaceholderText(
+          "Prompt session — injects a turn into hugo's session…",
+        ) as HTMLTextAreaElement
+      ).value,
+    ).toBe("hello candidate");
+
+    // Login rotates readiness: the NEXT status read reports send-ready.
+    responses.status = {
+      configured: true,
+      connected: true,
+      gatewayUrl: "http://g",
+      writeAuthenticated: true,
+    };
+    fireEvent.change(screen.getByLabelText("Your name"), {
+      target: { value: "Earl Tan" },
+    });
+    fireEvent.change(screen.getByLabelText("Password"), {
+      target: { value: "hunter2" },
+    });
+    fireEvent.click(screen.getByText("Continue"));
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("login", {
+        name: "Earl Tan",
+        password: "hunter2",
+      }),
+    );
+
+    // Affordances retire themselves; the SAME draft remains.
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(screen.queryByTestId("nexus-signin")).toBeNull();
+    const after = screen.getByPlaceholderText(
+      "Prompt session — injects a turn into hugo's session…",
+    ) as HTMLTextAreaElement;
+    expect(after.value).toBe("hello candidate");
+
+    // One click -> exactly one prompt.
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() =>
+      expect(
+        invoke.mock.calls.filter(([verb]) => verb === "prompt"),
+      ).toHaveLength(1),
+    );
+    expect(invoke).toHaveBeenCalledWith(
+      "prompt",
+      expect.objectContaining({ name: "hugo", message: "hello candidate" }),
+    );
+  });
+
+  it("unknown or disconnected status never sends and keeps the draft", async () => {
+    // A chat mutation must never race ahead of authoritative write
+    // readiness (Paul, dm m_b8b8ecc5): with status unknown (read failed) or
+    // disconnected, Send makes zero calls, keeps the draft, and does NOT
+    // open the wizard — the gateway affordances stay the visible signal.
+    const { ctx, bound, invoke } = fakeCtx({
+      responses: {
+        ...CONNECTED,
+        status: new Error("gateway unreachable"),
+        observe_tail: { events: [], live: true },
+      },
+      identity: { name: "Earl Tan" },
+    });
+    plugin.activate(ctx);
+    const Conversation = bound.surfaces.get("nexus-conversation")!;
+    render(
+      <Conversation
+        params={{ mode: "session", target: "hugo", view: "chat" }}
+        updateParams={() => {}}
+        active
+      />,
+    );
+
+    const input = (await screen.findByPlaceholderText(
+      "Prompt session — injects a turn into hugo's session…",
+    )) as HTMLTextAreaElement;
+    fireEvent.change(input, { target: { value: "racing send" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(
+      invoke.mock.calls.filter(([verb]) => verb === "prompt" || verb === "dm"),
+    ).toHaveLength(0);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(
+      (
+        screen.getByPlaceholderText(
+          "Prompt session — injects a turn into hugo's session…",
+        ) as HTMLTextAreaElement
+      ).value,
+    ).toBe("racing send");
+  });
+
+  it("disconnected gateway never sends even when writeAuthenticated is stale-true", async () => {
+    // Bob's blocker 1: send-ready = connected===true AND
+    // writeAuthenticated===true. A stale-true auth flag on a disconnected
+    // status must not reach ui.send.
+    const { ctx, bound, invoke } = fakeCtx({
+      responses: {
+        ...CONNECTED,
+        status: {
+          configured: true,
+          connected: false,
+          gatewayUrl: "http://g",
+          writeAuthenticated: true,
+          error: "gateway down",
+        },
+        observe_tail: { events: [], live: true },
+      },
+      identity: { name: "Earl Tan" },
+    });
+    plugin.activate(ctx);
+    const Conversation = bound.surfaces.get("nexus-conversation")!;
+    render(
+      <Conversation
+        params={{ mode: "session", target: "hugo", view: "chat" }}
+        updateParams={() => {}}
+        active
+      />,
+    );
+
+    const input = (await screen.findByPlaceholderText(
+      "Prompt session — injects a turn into hugo's session…",
+    )) as HTMLTextAreaElement;
+    fireEvent.change(input, { target: { value: "stale ready" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(
+      invoke.mock.calls.filter(
+        ([verb]) => verb === "prompt" || verb === "dm" || verb === "steer",
+      ),
+    ).toHaveLength(0);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(
+      (
+        screen.getByPlaceholderText(
+          "Prompt session — injects a turn into hugo's session…",
+        ) as HTMLTextAreaElement
+      ).value,
+    ).toBe("stale ready");
+  });
+
+  it("active-turn steer path honors the same readiness guard", async () => {
+    // Bob's blocker 2: the auto-steer composer path must not bypass the
+    // auth guard — signed-out steer opens sign-in, sends nothing, keeps
+    // the draft.
+    const { ctx, bound, emitEvent, invoke } = fakeCtx({
+      responses: {
+        ...CONNECTED,
+        status: {
+          configured: true,
+          connected: true,
+          gatewayUrl: "http://g",
+          writeAuthenticated: false,
+        },
+        observe_tail: {
+          events: [],
+          live: true,
+          turnActive: false,
+          queue: {
+            target: "hugo",
+            sessionId: "s_hugo",
+            turnActive: false,
+            steerCapability: "native_steer",
+            seq: 3,
+            revision: 3,
+            commands: [],
+          },
+        },
+        steer: { accepted: true, delivery: "native_steer", turnId: "turn_1" },
+      },
+      identity: { name: "Earl Tan" },
+    });
+    plugin.activate(ctx);
+    const Conversation = bound.surfaces.get("nexus-conversation")!;
+    render(
+      <Conversation
+        params={{ mode: "session", target: "hugo", view: "chat" }}
+        updateParams={() => {}}
+        active
+      />,
+    );
+
+    const input = await screen.findByRole("textbox");
+    emitEvent("session-stream", {
+      session: "hugo",
+      op: "turn_active",
+      turnActive: true,
+      sourceEventId: "ws-tool-loop-active",
+    });
+    await screen.findByRole("button", { name: "Stop" });
+    fireEvent.change(input, { target: { value: "steer while signed out" } });
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Steer message" }),
+    );
+
+    expect(await screen.findByRole("dialog")).toBeTruthy();
+    expect(
+      invoke.mock.calls.filter(
+        ([verb]) => verb === "steer" || verb === "prompt" || verb === "dm",
+      ),
+    ).toHaveLength(0);
+    expect((input as HTMLTextAreaElement).value).toBe("steer while signed out");
+  });
+
+  it("visible session Stop interrupts the active turn exactly once (LP11)", async () => {
+    // Paul m_50144b46: the Stop control died in the chat-plane stop() no-op.
+    // One visible Stop must produce exactly one backend interrupt carrying a
+    // clientMessageId; thread/DM surfaces must not gain the wired stop.
+    const { ctx, bound, emitEvent, invoke } = fakeCtx({
+      responses: {
+        ...CONNECTED,
+        observe_tail: {
+          events: [],
+          live: true,
+          turnActive: false,
+          queue: {
+            target: "hugo",
+            sessionId: "s_hugo",
+            turnActive: false,
+            steerCapability: "interrupt_and_send",
+            seq: 3,
+            revision: 3,
+            commands: [],
+          },
+        },
+        interrupt: { interrupted: true, commandId: "cmd_9", state: "completed" },
+      },
+      identity: { name: "Earl Tan" },
+    });
+    plugin.activate(ctx);
+    const Conversation = bound.surfaces.get("nexus-conversation")!;
+    render(
+      <Conversation
+        params={{ mode: "session", target: "hugo", view: "chat" }}
+        updateParams={() => {}}
+        active
+      />,
+    );
+
+    await screen.findByRole("textbox");
+    emitEvent("session-stream", {
+      session: "hugo",
+      op: "turn_active",
+      turnActive: true,
+      sourceEventId: "ws-turn-active",
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "Stop" }));
+
+    await waitFor(() =>
+      expect(
+        invoke.mock.calls.filter(([verb]) => verb === "interrupt"),
+      ).toHaveLength(1),
+    );
+    const [, args] = invoke.mock.calls.find(([verb]) => verb === "interrupt")!;
+    expect((args as { name: string }).name).toBe("hugo");
+    const clientMessageId = (args as { clientMessageId?: unknown })
+      .clientMessageId;
+    expect(typeof clientMessageId).toBe("string");
+    expect((clientMessageId as string).length).toBeGreaterThan(0);
+  });
+
+  it("thread surface paints no wired Stop (LP11 scope guard)", async () => {
+    const { ctx, bound, invoke } = fakeCtx({
+      responses: { ...CONNECTED },
+      identity: { name: "Earl Tan" },
+    });
+    plugin.activate(ctx);
+    const Conversation = bound.surfaces.get("nexus-conversation")!;
+    render(
+      <Conversation
+        params={{ mode: "thread", target: "core-leads", view: "chat" }}
+        updateParams={() => {}}
+        active
+      />,
+    );
+    await screen.findByRole("textbox");
+    // No active-turn Stop affordance exists on a thread lane, and no
+    // interrupt verb can ever be produced from it.
+    expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
+    expect(
+      invoke.mock.calls.filter(([verb]) => verb === "interrupt"),
+    ).toHaveLength(0);
+  });
+
+  it("agent-viewpoint DM mode (params.me) stays read-only", async () => {
+    // A synthetic agent<->agent DM lane is a READ view — a composer there
+    // would impersonate (Earl, 2026-07-05). Only that lane hides it.
+    const { ctx, bound } = fakeCtx({
+      responses: {
+        ...CONNECTED,
+        dm_history: {
+          entries: [{ from: "hugo", when: 1, summary: null, body: "yo" }],
+        },
+      },
+      identity: { name: "Earl Tan" },
+    });
+    plugin.activate(ctx);
+    const Conversation = bound.surfaces.get("nexus-conversation")!;
+    render(
+      <Conversation
+        params={{ mode: "dm", target: "paul", me: "hugo" }}
+        updateParams={() => {}}
+        active
+      />,
+    );
+
+    await screen.findByText("yo");
+    expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
+    expect(screen.queryByPlaceholderText("DM paul…")).toBeNull();
   });
 
   it("edits only the thread description from the hero", async () => {

@@ -252,6 +252,9 @@ export function buildNexusChatContract(options: {
   /** Mid-turn injection (core Queue/Steer fork). Present only when the
    * target harness supports it — absence hides the Steer control. */
   onSteer?: (text: string) => Promise<void>;
+  /** Stop the active turn without replacement input (visible session Stop).
+   * Agent-session mode only — thread/DM never wire it. */
+  onStop?: () => Promise<void>;
   redirectMode?: "native_steer" | "interrupt_and_send" | "none";
   queue?: ChatQueueAddOnCapability;
   pagination?: {
@@ -356,6 +359,7 @@ export function buildNexusChatContract(options: {
             },
           }
         : {}),
+      ...(options.onStop ? { stop: options.onStop } : {}),
       ...(options.redirectMode ? { redirectMode: options.redirectMode } : {}),
     },
     addOns: {

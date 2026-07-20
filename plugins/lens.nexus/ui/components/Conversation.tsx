@@ -17,7 +17,11 @@ import { Composer } from "@/ui/features/chat/composer/Composer";
 import type { SurfaceHeaderControls, SurfaceRenderProps } from "../plugin-api";
 import type { NexusUi } from "../runtime";
 import { useNexusSnapshot } from "../hooks";
-import { visibleMembers, type NexusMember } from "../model";
+import {
+  visibleMembers,
+  type NexusMember,
+  type NexusStatus,
+} from "../model";
 import {
   buildNexusChatContract,
   type NexusConversationRow,
@@ -27,6 +31,7 @@ import {
 import { AgentBrief } from "../agentBrief";
 import { ThreadBrief } from "../threadBrief";
 import { NewChannelModal } from "./NewChannelModal";
+import { Wizard } from "./Wizard";
 
 export function makeConversation(
   ui: NexusUi,
@@ -34,6 +39,49 @@ export function makeConversation(
 ) {
   return function NexusConversation({ params, active }: SurfaceRenderProps) {
     const snapshot = useNexusSnapshot(ui.store);
+    // In-place sign-in (Paul, dm m_4079e6ae): the human gets blocked HERE,
+    // mid-conversation — a dashboard-only affordance doesn't repair the
+    // failing surface. Keyed off backend write-auth readiness, never the
+    // renderer identity echo. Completing login keeps this composer context.
+    const [signInOpen, setSignInOpen] = useState(false);
+    // Readiness source: the shared snapshot when populated, else a local
+    // status READ — never a full store refresh from here (that would
+    // re-hydrate members mid-conversation and disturb the session stream).
+    const [localStatus, setLocalStatus] = useState<NexusStatus | null>(null);
+    const hasSnapshotStatus = snapshot.status != null;
+    useEffect(() => {
+      if (hasSnapshotStatus) return;
+      let cancelled = false;
+      void ui.ctx.backend
+        .invoke<NexusStatus>("status", {})
+        .then((status) => {
+          if (!cancelled) setLocalStatus(status);
+        })
+        .catch(() => {});
+      return () => {
+        cancelled = true;
+      };
+    }, [hasSnapshotStatus, ui]);
+    const status = snapshot.status ?? localStatus;
+    const writeAuthenticated = status?.writeAuthenticated === true;
+    useEffect(() => {
+      if (writeAuthenticated) setSignInOpen(false);
+    }, [writeAuthenticated]);
+    // ONE readiness guard for every outbound lane (submit AND steer — Bob's
+    // frozen-diff blockers): send-ready is connected===true AND
+    // writeAuthenticated===true. Signed-out on a reachable gateway opens the
+    // in-place sign-in; anything else leaves the gateway affordances as the
+    // signal. The throw keeps the draft in the composer either way.
+    const requireSendReady = useCallback(() => {
+      const connected = status?.connected === true;
+      if (connected && writeAuthenticated) return;
+      if (connected) setSignInOpen(true);
+      throw new Error(
+        connected
+          ? "Sign in to send — complete the Nexus sign-in for this gateway."
+          : "Cannot send — the Nexus gateway is not connected.",
+      );
+    }, [status, writeAuthenticated]);
     const mode =
       params.mode === "session"
         ? "session"
@@ -314,6 +362,7 @@ export function makeConversation(
           ...(mode === "session" && queueProjection?.redirectMode !== "none"
             ? {
                 onSteer: async (text: string) => {
+                  requireSendReady();
                   const clientMessageId = ui.createSessionMessageId(target);
                   setSending(true);
                   try {
@@ -328,7 +377,25 @@ export function makeConversation(
                 },
               }
             : {}),
+          ...(mode === "session"
+            ? {
+                // Visible session Stop (LP11): interrupt the active turn
+                // without replacement input. Agent-session lanes ONLY —
+                // thread/DM never gain a wired stop.
+                onStop: async () => {
+                  requireSendReady();
+                  const clientMessageId = ui.createSessionMessageId(target);
+                  try {
+                    await ui.interruptSession(target, clientMessageId);
+                  } catch (error) {
+                    ui.ctx.fail(`nexus.interrupt(${target})`, error);
+                    throw error;
+                  }
+                },
+              }
+            : {}),
           onSubmit: async (text) => {
+            requireSendReady();
             const clientMessageId =
               mode === "session" && ui.sessionTextUsesPrompt(target, text)
                 ? ui.createSessionMessageId(target)
@@ -370,6 +437,7 @@ export function makeConversation(
         replyTarget,
         load,
         ui,
+        requireSendReady,
       ],
     );
 
@@ -392,6 +460,19 @@ export function makeConversation(
     // overlay, so it scrolls away with history exactly like the wire.
     return (
       <div className="nx-main" data-testid="nexus-conversation">
+        {signInOpen ? (
+          <Wizard ui={ui} onDismiss={() => setSignInOpen(false)} />
+        ) : null}
+        {status?.connected && !writeAuthenticated && !signInOpen ? (
+          <div className="nx-banner" role="status" data-testid="nexus-signin">
+            <span>
+              Signed out — sending needs a Nexus sign-in for this gateway.
+            </span>
+            <button type="button" onClick={() => setSignInOpen(true)}>
+              Sign in
+            </button>
+          </div>
+        ) : null}
         {loadError ? (
           <div className="nx-conversation-error" role="alert">
             <span>{loadError.message}</span>
@@ -429,9 +510,11 @@ export function makeConversation(
           contract={contract}
           surfaceId={`nexus-conversation:${target}`}
           className="nx-chat-plane"
-          // Synthetic DM threads are a READ view of an agent<->agent lane —
-          // no composer (Earl, 2026-07-05): input there would impersonate.
-          composer={mode === "dm" ? undefined : <Composer />}
+          // Only the SYNTHETIC agent-viewpoint DM lane (params.me) is a READ
+          // view — a composer there would impersonate (Earl, 2026-07-05).
+          // The authenticated human DM lane keeps the shared composer: it
+          // submits through the dm verb as the signed-in human principal.
+          composer={mode === "dm" && viewAs ? undefined : <Composer />}
         />
       </div>
     );

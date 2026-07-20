@@ -37,6 +37,7 @@ from lens_nexus.terminal import (
     read_terminal_endpoint_manifest,
 )
 from lens_nexus.schemas import (
+    NexusSetGatewayUrlArgs,
     NexusCreateThreadArgs,
     NexusLoginArgs,
     NexusTerminalAttachArgs,
@@ -69,6 +70,8 @@ from lens_nexus.schemas import (
     NexusQueueSnapshotResult,
     NexusSessionArtifactsArgs,
     NexusSessionTranscriptArgs,
+    NexusInterruptArgs,
+    NexusInterruptResult,
     NexusSteerArgs,
     NexusSteerResult,
     NexusRegisterArgs,
@@ -214,6 +217,15 @@ async def resolve_gateway_url(
     if env_url:
         return env_url, "env"
     tried: list[tuple[str, str, str]] = []
+    # Manual override (operator affordance): a user-stored URL is an EXPLICIT
+    # choice and outranks auto-discovery — that is what makes the toggle a
+    # toggle. It only persists after a successful health probe at save time,
+    # and Auto-detect clears it; an unhealthy stored URL still falls through
+    # to discovery so a dead manual target cannot brick the plugin.
+    if stored_url:
+        if await probe(stored_url):
+            return stored_url, "storage"
+        tried.append((stored_url, "storage", "failed health"))
     discovery_url = discovery.get("url") if isinstance(discovery, dict) else None
     if discovery_url:
         pid = discovery.get("pid")
@@ -223,7 +235,7 @@ async def resolve_gateway_url(
             return discovery_url, "discovery"
         else:
             tried.append((discovery_url, "discovery", "failed health"))
-    for candidate, source in ((stored_url, "storage"), (legacy_url, "legacy")):
+    for candidate, source in ((legacy_url, "legacy"),):
         if not candidate:
             continue
         if await probe(candidate):
@@ -629,10 +641,10 @@ class NexusBackend:
         if self._fleet is not None:
             self._fleet.stop()
         headers: dict[str, str] = {}
-        bearer = self._bearer()
+        bearer = self._scoped_bearer(url)
         if bearer:
             headers["Authorization"] = f"Bearer {bearer}"
-        cookie = self._host.storage.get("humanCookie")
+        cookie, _csrf = self._scoped_pair(url)
         if cookie:
             headers["Cookie"] = f"nexus_human={cookie}"
 
@@ -681,20 +693,30 @@ class NexusBackend:
             legacy_url=legacy.get("gatewayUrl"),
         )
 
-    def _bearer(self) -> str | None:
-        bearer = os.environ.get("LENS_NEXUS_BEARER")
-        if bearer:
-            return bearer
+    def _scoped_bearer(self, url: str) -> str | None:
+        """The bearer ONLY if its provenance binds it to the gateway at
+        `url` (Paul, dm m_d893c97e): an env bearer belongs to the env-
+        configured gateway, a stored bearer to its stored bearerGatewayUrl,
+        a legacy-config bearer to the legacy gatewayUrl. A bearer with no
+        recorded gateway cannot prove where it belongs — fail closed, zero
+        HTTP / zero WS. Presence alone stopped being proof the moment the
+        effective URL could change under manual/discovery fallback."""
+        env_bearer = os.environ.get("LENS_NEXUS_BEARER")
+        if env_bearer:
+            env_url = os.environ.get("LENS_NEXUS_GATEWAY_URL")
+            return env_bearer if env_url == url else None
         stored = self._host.storage.get("bearer")
         if stored:
-            return stored
+            bound = self._host.storage.get("bearerGatewayUrl")
+            return stored if bound == url else None
         legacy_path = _legacy_config_path()
         if legacy_path.is_file():
             try:
                 legacy = json.loads(legacy_path.read_text())
             except (OSError, json.JSONDecodeError):
                 return None
-            return legacy.get("bearer")
+            if legacy.get("bearer") and legacy.get("gatewayUrl") == url:
+                return legacy.get("bearer")
         return None
 
     async def _client(self) -> tuple[httpx.AsyncClient, str]:
@@ -702,15 +724,15 @@ class NexusBackend:
         logger.debug("nexus gateway resolved: %s (source=%s)", url, source)
         _assert_loopback(url)
         headers = {}
-        bearer = self._bearer()
+        bearer = self._scoped_bearer(url)
         if bearer:
             headers["Authorization"] = f"Bearer {bearer}"
         # The web-console session cookie (from nexus.login) carries the
         # HUMAN identity: attributed posts + the Principal that command
-        # intents (session prompt-inject) REQUIRE.
-        cookie_token = self._host.storage.get("humanCookie")
+        # intents (session prompt-inject) REQUIRE. Gateway-scoped: a pair
+        # minted by a different gateway never attaches here.
+        cookie_token, csrf_token = self._scoped_pair(url)
         if cookie_token:
-            csrf_token = self._host.storage.get("csrfToken")
             if csrf_token:
                 # Double-submit pair: the nexus_csrf cookie rides alongside
                 # nexus_human, and x-nexus-csrf must MATCH it — the gateway
@@ -794,6 +816,32 @@ class NexusBackend:
         return await client.command(_HARNESS_LAUNCH_KIND, spawn_request)
 
     # -- commands (wire = nexus.<fn name>, derived by the host) ---------------
+    def _scoped_pair(self, url: str) -> tuple[str | None, str | None]:
+        """The cookie pair ONLY if it was minted by the gateway at `url`.
+        Credentials are gateway-scoped: login stamps authGatewayUrl, and the
+        pair never rides a request/WS to any OTHER effective URL — including
+        manual->auto switches and unhealthy-stored->discovery fall-throughs
+        where the effective URL changes with no storage write. A pre-scoping
+        legacy pair (no stamp) cannot prove its minting gateway and is
+        fail-closed: one re-login re-arms it (Paul, dm m_92fba26d)."""
+        if self._host.storage.get("authGatewayUrl") != url:
+            return None, None
+        return (
+            self._host.storage.get("humanCookie"),
+            self._host.storage.get("csrfToken"),
+        )
+
+    def _write_authenticated(self, url: str) -> bool:
+        """True when the backend holds material that can author writes against
+        the gateway at `url`: the full pair MINTED BY that gateway, or a
+        bearer. A half-pair (stale cookie, no CSRF twin) is NOT send-ready.
+        This — never the renderer's identity echo — is the sign-in signal:
+        the gateway's member list can legitimately show the same human while
+        this backend still has no minted credentials for it (Earl's candidate
+        repro, thread m_dce1533b)."""
+        cookie, csrf = self._scoped_pair(url)
+        return bool((cookie and csrf) or self._scoped_bearer(url))
+
     async def status(
         self, body: NexusEmptyArgs, app_handle: "AppHandle"
     ) -> NexusStatusResult:
@@ -803,19 +851,48 @@ class NexusBackend:
             return NexusStatusResult(
                 configured=False, connected=False,
                 error=str(err),
+                writeAuthenticated=False,
             )
+        write_authenticated = self._write_authenticated(url)
         try:
             payload = await self._get("/api/v1/capabilities")
         except PluginCommandError as err:
             return NexusStatusResult(
                 configured=True, connected=False, gatewayUrl=url,
                 error=str(err),
+                writeAuthenticated=write_authenticated,
             )
         version = payload.get("version") if isinstance(payload, dict) else None
         return NexusStatusResult(
             configured=True, connected=True, gatewayUrl=url,
             capabilitiesVersion=version,
+            writeAuthenticated=write_authenticated,
         )
+
+    async def set_gateway_url(
+        self, body: NexusSetGatewayUrlArgs, app_handle: "AppHandle"
+    ) -> dict[str, Any]:
+        """Manual gateway override (operator affordance, Earl): auto-detect
+        stays the default; a manually entered URL is health-probed BEFORE it
+        persists so a typo can never wedge the stored candidate, and url=None
+        clears back to auto-detect. Supports future peer-to-peer gateways on
+        other machines where home-dir discovery is impossible.
+        wire: set_gateway_url"""
+        url = body.url.strip() if isinstance(body.url, str) else None
+        if not url:
+            self._host.storage.set("gatewayUrl", None)
+            return {"ok": True, "url": None, "source": "auto"}
+        if not url.startswith(("http://", "https://")):
+            raise PluginCommandError(
+                "gateway URL must start with http:// or https://", kind="user"
+            )
+        if not await _probe_gateway_health(url):
+            raise PluginCommandError(
+                f"gateway at {url} failed the health probe — URL not saved",
+                kind="user",
+            )
+        self._host.storage.set("gatewayUrl", url)
+        return {"ok": True, "url": url, "source": "storage"}
 
     async def threads(
         self, body: NexusEmptyArgs, app_handle: "AppHandle"
@@ -931,8 +1008,12 @@ class NexusBackend:
         agent; requires the human cookie the observe socket needs anyway."""
         if self._pact_recorder is None:
             return
-        if not self._host.storage.get("humanCookie"):
-            logger.info("recorder auto-attach skipped: no human identity yet")
+        try:
+            url, _source = await self._resolve_gateway()
+        except PluginCommandError:
+            return
+        if not self._write_authenticated(url):
+            logger.info("recorder auto-attach skipped: not write-authenticated")
             return
         for member in members:
             if member.kind != "agent" or not member.name:
@@ -1065,28 +1146,42 @@ class NexusBackend:
 
 
     # -- writes (P2): the gateway network MCP + session prompt + identity ------
-    def _require_csrf_for_cookie_writes(self) -> None:
-        """Cookie-authenticated mutations MUST carry the x-nexus-csrf header
-        matching the nexus_csrf cookie (double-submit). A stored human cookie
-        without its CSRF twin can only die server-side — fail loud here with
-        a typed, user-visible error instead. A bearer caller is exempt: the
-        stale cookie is stripped from the request (local-operator lane), so
-        the mutation is bearer-authed, not cookie-authed."""
-        if self._bearer():
+    def _require_csrf_for_cookie_writes(self, url: str) -> None:
+        """Write precondition: a mutation may only leave this process with a
+        credential MINTED BY the gateway at `url` — the scoped bearer, or
+        the scoped nexus_human + nexus_csrf pair (double-submit). Anything
+        else (foreign pair, unbound bearer, no auth at all) can only die or
+        mis-attribute server-side — fail loud here with a typed error and
+        ZERO requests instead (Paul, dm m_2df3aeb6). Reads may stay
+        unauthenticated; writes may not."""
+        if self._scoped_bearer(url):
             return
-        if self._host.storage.get("humanCookie") and not self._host.storage.get(
-            "csrfToken"
-        ):
+        cookie, csrf = self._scoped_pair(url)
+        if cookie and csrf:
+            return
+        if cookie:
             raise PluginCommandError(
                 "signed-in session is missing its CSRF token — complete the "
                 "Nexus sign-in again to refresh the nexus_human + nexus_csrf "
                 "pair.",
                 kind="user",
             )
+        if self._host.storage.get("humanCookie"):
+            raise PluginCommandError(
+                "Sign in to this gateway — the stored Nexus sign-in belongs "
+                "to a different gateway. Complete the sign-in here, then "
+                "try again.",
+                kind="user",
+            )
+        raise PluginCommandError(
+            "Sign in to use this gateway — no write credentials are stored "
+            "for it. Complete the Nexus sign-in, then try again.",
+            kind="user",
+        )
 
     async def _post_json(self, path: str, payload: dict[str, Any]) -> Any:
-        self._require_csrf_for_cookie_writes()
         client, url = await self._client()
+        self._require_csrf_for_cookie_writes(url)
         try:
             async with client:
                 response = await client.post(path, json=payload)
@@ -1104,8 +1199,8 @@ class NexusBackend:
         return response.json() if response.content else {}
 
     async def _patch_json(self, path: str, payload: dict[str, Any]) -> Any:
-        self._require_csrf_for_cookie_writes()
         client, url = await self._client()
+        self._require_csrf_for_cookie_writes(url)
         try:
             async with client:
                 response = await client.patch(path, json=payload)
@@ -1125,8 +1220,8 @@ class NexusBackend:
     async def _delete_json(
         self, path: str, params: dict[str, Any] | None = None
     ) -> Any:
-        self._require_csrf_for_cookie_writes()
         client, url = await self._client()
+        self._require_csrf_for_cookie_writes(url)
         try:
             async with client:
                 response = await client.delete(path, params=params or {})
@@ -1206,6 +1301,9 @@ class NexusBackend:
         self._host.storage.set("humanCookie", token)
         if csrf:
             self._host.storage.set("csrfToken", csrf)
+        # Stamp the minting gateway: the pair is only ever presented back to
+        # THIS effective URL (readiness + request/WS dispatch are scoped).
+        self._host.storage.set("authGatewayUrl", url)
         return NexusLoginResult(name=body.name)
 
     async def register(
@@ -1388,34 +1486,35 @@ class NexusBackend:
         human cookie: the gateway rejects cookie-less writes."""
         url, _source = await self._resolve_gateway()
         headers = {}
-        bearer = self._bearer()
+        bearer = self._scoped_bearer(url)
         if bearer:
             headers["Authorization"] = f"Bearer {bearer}"
-        cookie = self._host.storage.get("humanCookie")
-        if not cookie:
-            raise PluginCommandError(
-                "Sign in to message agents — no human identity is stored. "
-                "Complete the Nexus sign-in, then try again.",
-                kind="user",
-            )
-        # Writable WS: inbound frames (input, command) are cookie-authed
-        # mutations. Browsers can't set custom WS headers, so the gateway
-        # takes the CSRF twin as the "nexus-csrf.<token>" subprotocol — the
-        # cookie pair rides the handshake, the subprotocol is the proof.
-        csrf = self._host.storage.get("csrfToken")
+        # Writable WS: inbound frames (input, command) are authed mutations.
+        # Two lanes, in order: (1) the full nexus_human + nexus_csrf pair
+        # MINTED BY this gateway (gateway-scoped — a foreign pair never rides
+        # the handshake; zero ensure on mismatch, Paul dm m_3d674045) —
+        # browsers can't set custom WS headers, so the CSRF twin rides as the
+        # "nexus-csrf.<token>" subprotocol; (2) bearer-only local operator,
+        # cookie-free — a stale nexus_human without its CSRF twin must NOT
+        # select the browser-cookie lane (Paul, dm m_6284e5cc).
+        cookie, csrf = self._scoped_pair(url)
         protocols: tuple[str, ...] = ()
-        if csrf:
+        if cookie and csrf:
             headers["Cookie"] = f"nexus_human={cookie}; nexus_csrf={csrf}"
             protocols = (f"nexus-csrf.{csrf}",)
         elif bearer:
-            # Local-operator lane stays cookie-free: a stale nexus_human
-            # without its CSRF twin must NOT select the browser-cookie lane.
             headers.pop("Cookie", None)
-        else:
+        elif cookie:
             raise PluginCommandError(
                 "signed-in session is missing its CSRF token — complete the "
                 "Nexus sign-in again to refresh the nexus_human + nexus_csrf "
                 "pair.",
+                kind="user",
+            )
+        else:
+            raise PluginCommandError(
+                "Sign in to message agents — no human identity is stored. "
+                "Complete the Nexus sign-in, then try again.",
                 kind="user",
             )
         if expected_session_id:
@@ -1521,6 +1620,63 @@ class NexusBackend:
                 ) from err
         raise PluginCommandError(
             f"Nexus did not confirm the redirect for {body.name}; retrying "
+            "the same client message id is safe.",
+            kind="upstream",
+        )
+
+    async def interrupt(
+        self, body: NexusInterruptArgs, app_handle: "AppHandle"
+    ) -> NexusInterruptResult:
+        """Stop the active turn (visible session Stop). One frame; success
+        requires BOTH the interrupt.ack and the completed caller-bound
+        command.receipt — they race in either order (Bob m_f4fe3621), the
+        receipt correlates by its clientId echo of our clientMessageId, and
+        only state == "completed" is terminal success."""
+        self._bind_session_stream_emitter(app_handle)
+        member = await self._member_for_agent(body.name)
+        reader = await self._session_reader(body.name, body.session_id)
+        client_message_id = (
+            body.client_message_id or f"interrupt_{uuid.uuid4().hex}"
+        )
+        try:
+            reader.send_interrupt(
+                client_message_id=client_message_id,
+                agent_id=member.agent_id,
+            )
+        except RuntimeError as err:
+            raise PluginCommandError(
+                f"Nexus WebStream is not writable for {body.name}: {err}",
+                kind="upstream",
+            ) from err
+        deadline = time.monotonic() + _STEER_TIMEOUT_S
+        ack: dict[str, Any] | None = None
+        receipt: dict[str, Any] | None = None
+        while time.monotonic() < deadline:
+            if ack is None:
+                ack = reader.interrupt_result(client_message_id)
+            if ack is not None and ack.get("t") == "interrupt.err":
+                status = ack.get("status")
+                raise PluginCommandError(
+                    str(ack.get("error") or "interrupt was rejected"),
+                    kind=(
+                        "not_found"
+                        if status == 404
+                        else "unsupported"
+                        if status in (405, 409, 422)
+                        else "upstream"
+                    ),
+                )
+            candidate = reader.command_receipt(client_message_id)
+            if candidate is not None and candidate.get("state") == "completed":
+                receipt = candidate
+            if ack is not None and receipt is not None:
+                return NexusInterruptResult(
+                    interrupted=bool(ack.get("interrupted", True)),
+                    commandId=receipt.get("commandId"),
+                )
+            await asyncio.sleep(_COMMAND_POLL_INTERVAL_S)
+        raise PluginCommandError(
+            f"Nexus did not confirm the interrupt for {body.name}; retrying "
             "the same client message id is safe.",
             kind="upstream",
         )
@@ -1732,10 +1888,10 @@ class NexusBackend:
         url, _source = await self._resolve_gateway()
         _assert_loopback(url)
         headers = {}
-        bearer = self._bearer()
+        bearer = self._scoped_bearer(url)
         if bearer:
             headers["Authorization"] = f"Bearer {bearer}"
-        cookie = self._host.storage.get("humanCookie")
+        cookie, _csrf = self._scoped_pair(url)
         if cookie:
             headers["Cookie"] = f"nexus_human={cookie}"
         reader = (
@@ -1866,6 +2022,7 @@ class NexusBackend:
 def register(host: BackendHost) -> None:
     backend = NexusBackend(host)
     host.command(backend.status)
+    host.command(backend.set_gateway_url)
     host.command(backend.threads)
     host.command(backend.thread_history)
     host.command(backend.members)
@@ -1885,6 +2042,7 @@ def register(host: BackendHost) -> None:
     host.command(backend.post)
     host.command(backend.prompt)
     host.command(backend.steer)
+    host.command(backend.interrupt)
     host.command(backend.queue_mutate)
     host.command(backend.queue_snapshot)
     host.command(backend.commands)

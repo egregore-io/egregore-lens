@@ -42,6 +42,7 @@ export type ChatPlaneBuildConversationInput = {
     inFlight?: boolean;
     submit(input: ChatInput): Promise<void> | void;
     steer?(input: ChatInput): Promise<void> | void;
+    stop?(): Promise<void> | void;
     redirectMode?: "native_steer" | "interrupt_and_send" | "none";
   };
   lifecycle?: {
@@ -133,7 +134,10 @@ export function createChatPlaneContract(): ChatPlaneContract {
             ...(input.composer.redirectMode
               ? { redirectMode: input.composer.redirectMode }
               : {}),
-            stop() {},
+            // Only surfaces that wire a real interrupt path expose stop —
+            // a blanket no-op here silently ate the visible session Stop
+            // (LP11), and thread/DM must not gain a dead control.
+            ...(input.composer.stop ? { stop: input.composer.stop } : {}),
           },
           lifecycle: {
             status: input.lifecycle?.status ?? "ready",

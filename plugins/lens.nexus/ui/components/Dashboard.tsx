@@ -1,6 +1,6 @@
 // The Nexus dashboard — the surface the rail item opens (wire-locked shape:
 // label-led nav tiles, registered notification sources, admin rows, wizard).
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import type { SurfaceRenderProps } from "../plugin-api";
 import type { NexusUi } from "../runtime";
 import { useIdentityVersion, useNexusSnapshot } from "../hooks";
@@ -14,7 +14,7 @@ import { HARNESS_DESCRIPTORS, type HarnessDescriptor } from "../harnesses";
 import { AgentsGrid } from "./AgentsGrid";
 import { LaunchAgentForm } from "./LaunchAgentForm";
 import { openAgentTerminal } from "../agentBrief";
-import { StatusBanner } from "./StatusBanner";
+import { GatewayForm, StatusBanner } from "./StatusBanner";
 import { Wizard } from "./Wizard";
 import { HarnessMark, Presence } from "../shared";
 import { Identicon } from "../identicon";
@@ -23,9 +23,21 @@ export function makeDashboard(ui: NexusUi) {
   return function NexusDashboard({ params, updateParams }: SurfaceRenderProps) {
     const snapshot = useNexusSnapshot(ui.store);
     useIdentityVersion(ui); // re-render when first-boot completes
+    // Sign-in-on-demand: opened from the banner below, closed by the same
+    // [x]/Escape as first boot. Keyed off BACKEND write-auth readiness
+    // (status.writeAuthenticated), never the renderer identity echo — the
+    // gateway's member list can show this human while this backend still has
+    // no minted pair for it (Earl's candidate repro, thread m_dce1533b).
+    const [signInOpen, setSignInOpen] = useState(false);
     useEffect(() => {
       void ui.store.refresh();
     }, []);
+    // Successful login refreshes status (completeFirstBoot) — readiness
+    // flipping true retires the on-demand wizard without a dismiss.
+    const writeAuthenticated = snapshot.status?.writeAuthenticated === true;
+    useEffect(() => {
+      if (writeAuthenticated) setSignInOpen(false);
+    }, [writeAuthenticated]);
 
     const view = typeof params.view === "string" ? params.view : "dashboard";
     const members = visibleMembers(snapshot.members);
@@ -65,13 +77,57 @@ export function makeDashboard(ui: NexusUi) {
 
     return (
       <div className="nx-dash" data-testid="nexus-dashboard">
-        {ui.showFirstBootWizard() && (
-          <Wizard ui={ui} onDismiss={() => ui.dismissFirstBoot()} />
+        {(ui.showFirstBootWizard() || signInOpen) && (
+          <Wizard
+            ui={ui}
+            onDismiss={() => {
+              setSignInOpen(false);
+              ui.dismissFirstBoot();
+            }}
+          />
         )}
+        {snapshot.status?.connected &&
+          !snapshot.status.writeAuthenticated &&
+          !signInOpen && (
+            // Connected != send-ready: without the cookie+csrf pair (or a
+            // bearer) for THIS gateway, the composer's writable WS dies at
+            // the socket. Offer sign-in loudly; never auto-modal.
+            <div className="nx-banner" role="status" data-testid="nexus-signin">
+              <span>
+                Signed out — messaging agents needs a Nexus sign-in for this
+                gateway.
+              </span>
+              <button type="button" onClick={() => setSignInOpen(true)}>
+                Sign in
+              </button>
+            </div>
+          )}
         <StatusBanner
           snapshot={snapshot}
           onRetry={() => void ui.store.refresh()}
+          onSetGateway={async (url) => {
+            // Probe-before-persist happens in the backend; a rejected URL
+            // surfaces its typed error in the banner and saves nothing.
+            await ui.ctx.backend.invoke("set_gateway_url", { url });
+            await ui.store.refresh();
+          }}
         />
+        {snapshot.status?.connected && (
+          // Gateway stays reachable while CONNECTED too (operator request):
+          // pointing Lens at another machine's gateway — e.g. an isolated
+          // candidate container — must not require breaking the current one.
+          <details className="nx-gateway-settings" data-testid="gateway-settings">
+            <summary>
+              Gateway: {snapshot.status.gatewayUrl ?? "auto-detect"}
+            </summary>
+            <GatewayForm
+              onSetGateway={async (url) => {
+                await ui.ctx.backend.invoke("set_gateway_url", { url });
+                await ui.store.refresh();
+              }}
+            />
+          </details>
+        )}
         {snapshot.loading && !snapshot.status && (
           <div className="nx-skeleton" />
         )}

@@ -61,6 +61,10 @@ export type NexusStatus = {
   gatewayUrl?: string | null;
   capabilitiesVersion?: number | null;
   error?: string | null;
+  /** Send-readiness, NOT connectivity: true iff the backend holds the
+   * (nexus_human + nexus_csrf) pair or a bearer for the CURRENT gateway.
+   * Absent (older backend) reads as false — fail closed toward sign-in. */
+  writeAuthenticated?: boolean;
 };
 
 /** Presence values that still represent a connected, event-receiving lane.

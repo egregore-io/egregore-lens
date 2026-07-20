@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import queue
 import threading
 from collections import deque
 
@@ -1226,3 +1227,302 @@ def test_contract_pre_hydration_typed_fatal_false_is_still_socket_fatal(
         asyncio.run(asyncio.wait_for(reader._run_ws_once(), timeout=1))
     assert reader.live is False
     assert reader._queue_hydrated is False
+
+
+# ---------------------------------------------------------------------------
+# Evidence-only observe provenance (Paul m_37224dd4, option B): lab-gated
+# bounded JSONL, correlation fields, and absolute behavioral neutrality.
+# ---------------------------------------------------------------------------
+
+
+def test_provenance_records_only_inside_lab(tmp_path, monkeypatch):
+    monkeypatch.setenv("NEXUS_V015_RUN_ID", "burn-x")
+    monkeypatch.setenv("NEXUS_V015_READINESS_LEDGER_SHA256", "a" * 64)
+    monkeypatch.setenv("NEXUS_LAB_ROOT", str(tmp_path))
+    reader = _reader([])
+    reader._consume_message(
+        json.dumps({"t": "queue.restored", "seq": 7, "messageId": "m_1"})
+    )
+    lines = (tmp_path / "lab" / "observe-provenance.jsonl").read_text().splitlines()
+    record = json.loads(lines[0])
+    assert record["runId"] == "burn-x"
+    assert record["readinessSha256"] == "a" * 64
+    assert record["seq"] == 7
+    assert record["messageId"] == "m_1"
+    assert record["t"] == "queue.restored"
+    assert record["ts"] > 0
+
+
+def test_provenance_absent_outside_lab(tmp_path, monkeypatch):
+    monkeypatch.delenv("NEXUS_V015_RUN_ID", raising=False)
+    monkeypatch.setenv("NEXUS_LAB_ROOT", str(tmp_path))
+    reader = _reader([])
+    reader._consume_message(json.dumps({"t": "queue.restored", "seq": 1}))
+    assert not (tmp_path / "lab").exists()
+
+
+def test_provenance_failure_never_breaks_consumption(tmp_path, monkeypatch):
+    # lab dir path occupied by a FILE: mkdir fails, consumption must not.
+    (tmp_path / "lab").write_text("not a dir")
+    monkeypatch.setenv("NEXUS_V015_RUN_ID", "burn-x")
+    monkeypatch.setenv("NEXUS_LAB_ROOT", str(tmp_path))
+    reader = _reader([])
+    reader._consume_message(json.dumps({"t": "queue.restored", "seq": 2}))
+    assert reader._queue_authority_ok is True  # frame still consumed
+
+
+# --- LP11: visible session Stop -> interrupt frame + receipt (Paul m_50144b46,
+# frame contract confirmed by Bob m_f4fe3621) --------------------------------
+
+
+def test_send_interrupt_emits_exactly_one_frame_and_refuses_duplicates(
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
+    reader = ObserveReader("http://localhost:19999", {}, "otto")
+
+    reader.send_interrupt(client_message_id="int-1", agent_id="a_otto")
+
+    frame = reader._input_queue.get_nowait()
+    assert frame == {
+        "t": "interrupt",
+        "target": {"name": "otto", "agentId": "a_otto"},
+        "clientMessageId": "int-1",
+    }
+    # A socket drop must requeue the SAME unacknowledged frame — pending
+    # discipline identical to input/steer.
+    assert reader._pending_inputs["int-1"] is frame
+    with pytest.raises(RuntimeError, match="already awaiting"):
+        reader.send_interrupt(client_message_id="int-1", agent_id="a_otto")
+
+
+def test_send_interrupt_without_agent_id_targets_by_name(monkeypatch) -> None:
+    monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
+    reader = ObserveReader("http://localhost:19999", {}, "otto")
+    reader.send_interrupt(client_message_id="int-2")
+    frame = reader._input_queue.get_nowait()
+    assert frame["target"] == "otto"
+
+
+def test_interrupt_ack_and_completed_receipt_route_in_either_order(
+    monkeypatch,
+) -> None:
+    # The durable command.receipt and the interrupt.ack race independently
+    # after the daemon commits (Bob m_f4fe3621): the receipt correlates by
+    # clientId (NOT clientMessageId) and success vocabulary is exactly
+    # state == "completed".
+    monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
+    reader = ObserveReader("http://localhost:19999", {}, "otto")
+    reader.send_interrupt(client_message_id="int-3", agent_id="a_otto")
+
+    _feed(
+        reader,
+        {
+            "t": "command.receipt",
+            "clientId": "int-3",
+            "commandId": "cmd_9",
+            "kind": "harness.interrupt",
+            "state": "completed",
+        },
+    )
+    _feed(
+        reader,
+        {"t": "interrupt.ack", "clientMessageId": "int-3", "interrupted": True},
+    )
+
+    receipt = reader.command_receipt("int-3")
+    assert receipt["commandId"] == "cmd_9"
+    assert receipt["state"] == "completed"
+    ack = reader.interrupt_result("int-3")
+    assert ack["t"] == "interrupt.ack"
+    assert ack["interrupted"] is True
+    # The ack settles the pending frame so a reconnect does not replay it.
+    assert "int-3" not in reader._pending_inputs
+
+
+def test_interrupt_err_is_the_failure_terminal_and_clears_pending(
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
+    reader = ObserveReader("http://localhost:19999", {}, "otto")
+    reader.send_interrupt(client_message_id="int-4", agent_id="a_otto")
+
+    _feed(
+        reader,
+        {
+            "t": "interrupt.err",
+            "clientMessageId": "int-4",
+            "status": 409,
+            "error": "no active turn",
+        },
+    )
+
+    err = reader.interrupt_result("int-4")
+    assert err["t"] == "interrupt.err"
+    assert err["status"] == 409
+    assert "int-4" not in reader._pending_inputs
+
+
+def test_sent_interrupt_dropped_before_ack_requeues_exactly_once(
+    monkeypatch,
+) -> None:
+    # Bob m_164db1e8: _send_inputs applied successful-send clientMessageId
+    # discipline only to input/steer, so a SENT interrupt stayed in
+    # _queued_input_ids and the reconnect requeue skipped it — a dropped
+    # socket silently lost the Stop. The accepted-then-dropped envelope must
+    # re-send with the SAME clientMessageId exactly once.
+    monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
+    reader = ObserveReader("http://localhost:19999", {}, "otto")
+    reader.send_interrupt(client_message_id="int-drop", agent_id="a_otto")
+    expected = {
+        "t": "interrupt",
+        "target": {"name": "otto", "agentId": "a_otto"},
+        "clientMessageId": "int-drop",
+    }
+    # Stop the sender loop after the one accepted frame.
+    reader._input_queue.put(None)
+
+    accepted = []
+
+    class AcceptThenDrop:
+        async def send_json(self, payload):
+            assert payload == expected
+            accepted.append(payload)
+
+    asyncio.run(reader._send_inputs(AcceptThenDrop()))
+    assert accepted == [expected]
+    # Accepted but UNACKED: the socket drops here, before any interrupt.ack.
+    assert reader._pending_inputs["int-drop"] == expected
+
+    # Reconnect path (what _run_ws_once does after the drop).
+    reader._requeue_pending_inputs()
+    retry = reader._input_queue.get_nowait()
+    assert retry == expected
+    assert retry["clientMessageId"] == "int-drop"
+    # Exactly once — no duplicate copy behind it.
+    with pytest.raises(queue.Empty):
+        reader._input_queue.get_nowait()
+    # And a second requeue pass must not double it either.
+    reader._requeue_pending_inputs()
+    with pytest.raises(queue.Empty):
+        reader._input_queue.get_nowait()
+
+    reader._consume_message(
+        json.dumps(
+            {"t": "interrupt.ack", "clientMessageId": "int-drop", "interrupted": True}
+        )
+    )
+    assert "int-drop" not in reader._pending_inputs
+
+
+# --- Evidence-only provenance extension (Paul m_bacf848f / m_647f2264):
+# outbound envelopes recorded at the send boundary; inbound command.receipt
+# recorded with the complete caller-bound fields; never read by behavior. ---
+
+
+def _lab_env(monkeypatch, tmp_path):
+    monkeypatch.setenv("NEXUS_V015_RUN_ID", "burn-ev")
+    monkeypatch.setenv("NEXUS_V015_READINESS_LEDGER_SHA256", "e" * 64)
+    monkeypatch.setenv("NEXUS_LAB_ROOT", str(tmp_path))
+
+
+def _provenance_rows(tmp_path):
+    fh = open(tmp_path / "lab" / "observe-provenance.jsonl", encoding="utf-8")
+    return [json.loads(line) for line in fh if line.strip()]
+
+
+def test_send_boundary_records_sent_envelopes_with_exact_client_message_id(
+    monkeypatch, tmp_path
+) -> None:
+    _lab_env(monkeypatch, tmp_path)
+    monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
+    reader = ObserveReader("http://localhost:19999", {}, "otto")
+    reader.send_interrupt(client_message_id="int-ev", agent_id="a_otto")
+    reader._input_queue.put(None)
+
+    class Accept:
+        async def send_json(self, _payload):
+            pass
+
+    asyncio.run(reader._send_inputs(Accept()))
+
+    rows = _provenance_rows(tmp_path)
+    sent = [r for r in rows if r.get("direction") == "sent"]
+    assert len(sent) == 1
+    assert sent[0]["t"] == "interrupt"
+    assert sent[0]["clientMessageId"] == "int-ev"
+    assert sent[0]["runId"] == "burn-ev"
+
+
+def test_inbound_command_receipt_records_complete_caller_bound_fields(
+    monkeypatch, tmp_path
+) -> None:
+    _lab_env(monkeypatch, tmp_path)
+    mutations: list[dict] = []
+    reader = _reader(mutations)
+    reader._command_receipts = {}
+    receipt = {
+        "t": "command.receipt",
+        "commandKind": "harness.interrupt",
+        "commandId": "cmd_9",
+        "clientId": "int-ev",
+        "sessionId": "s_otto",
+        "state": "completed",
+        "callerId": "s_hum",
+        "callerKind": "human",
+        "callerName": "v015-human",
+        "callerSessionId": "s_hum",
+        "revision": 4,
+        "seq": 11,
+    }
+    _feed(reader, receipt)
+
+    rows = _provenance_rows(tmp_path)
+    row = next(r for r in rows if r.get("t") == "command.receipt")
+    assert row["direction"] == "recv"
+    for key in (
+        "commandKind", "clientId", "sessionId", "state", "callerId",
+        "callerKind", "callerName", "callerSessionId", "revision", "seq",
+    ):
+        assert row[key] == receipt[key], key
+    assert row.get("callerAgentId") is None
+    assert row["runId"] == "burn-ev"
+
+
+def test_provenance_is_write_only_evidence_never_read_by_behavior() -> None:
+    import inspect
+
+    src = inspect.getsource(observe)
+    # The JSONL is opened exactly once, append-only — no behavior reads it.
+    opens = [
+        seg for seg in src.split("open(")[1:]
+        if "observe-provenance.jsonl" in seg[:200]
+    ]
+    assert len(opens) == 1
+    assert '"a"' in opens[0][:260]
+
+
+def test_send_boundary_records_sent_command_envelope_with_exact_client_command_id(
+    monkeypatch, tmp_path
+) -> None:
+    # Bob (via Paul m_8d4c1813): LP12 binding needs the SENT compact command
+    # recorded — t=command with the exact clientCommandId and name.
+    _lab_env(monkeypatch, tmp_path)
+    monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
+    reader = ObserveReader("http://localhost:19999", {}, "otto")
+    reader.send_command("compact", client_command_id="cmd-ev-1")
+    reader._input_queue.put(None)
+
+    class Accept:
+        async def send_json(self, _payload):
+            pass
+
+    asyncio.run(reader._send_inputs(Accept()))
+
+    rows = _provenance_rows(tmp_path)
+    sent = [r for r in rows if r.get("direction") == "sent"]
+    assert len(sent) == 1
+    assert sent[0]["t"] == "command"
+    assert sent[0]["name"] == "compact"
+    assert sent[0]["clientCommandId"] == "cmd-ev-1"
+    assert sent[0]["runId"] == "burn-ev"

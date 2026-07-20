@@ -152,37 +152,54 @@ export function makeNexusContextPane(ui: NexusUi) {
             ) : null}
             <div className="nx-chat-choice-list">
               {agents.map((member) => (
-                <button
+                <div
                   key={member.agentId ?? member.sessionId}
-                  type="button"
-                  className="nx-chat-choice nx-chat-choice-agent"
-                  aria-label={`Open agent ${member.name}`}
-                  onClick={() =>
-                    props.updateParams(
-                      { mode: "session", target: member.name },
-                      { title: conversationTitle("session", member.name) },
-                    )
-                  }
+                  className="nx-chat-choice-row"
                 >
-                  <span className="nx-chat-choice-avatar" aria-hidden="true">
-                    <Identicon
-                      name={avatarForMember(member, snapshot.avatars).seed}
-                    />
-                  </span>
-                  <span className="nx-chat-choice-main">
-                    <span className="nx-chat-choice-title">
-                      {member.name}
-                      <Presence on={isLivePresence(member.presence)} />
+                  <button
+                    type="button"
+                    className="nx-chat-choice nx-chat-choice-agent"
+                    aria-label={`Open agent ${member.name}`}
+                    onClick={() =>
+                      props.updateParams(
+                        { mode: "session", target: member.name },
+                        { title: conversationTitle("session", member.name) },
+                      )
+                    }
+                  >
+                    <span className="nx-chat-choice-avatar" aria-hidden="true">
+                      <Identicon
+                        name={avatarForMember(member, snapshot.avatars).seed}
+                      />
                     </span>
-                    <span className="nx-chat-choice-sub">
-                      {agentActivityLine(member)}
+                    <span className="nx-chat-choice-main">
+                      <span className="nx-chat-choice-title">
+                        {member.name}
+                        <Presence on={isLivePresence(member.presence)} />
+                      </span>
+                      <span className="nx-chat-choice-sub">
+                        {agentActivityLine(member)}
+                      </span>
+                      <span className="nx-chat-choice-meta">
+                        <code>{shortSession(member.sessionId)}</code>
+                        <HarnessBadge kind={member.agent} />
+                      </span>
                     </span>
-                    <span className="nx-chat-choice-meta">
-                      <code>{shortSession(member.sessionId)}</code>
-                      <HarnessBadge kind={member.agent} />
-                    </span>
-                  </span>
-                </button>
+                  </button>
+                  <button
+                    type="button"
+                    className="nx-chat-choice-dm"
+                    aria-label={`DM ${member.name}`}
+                    title={`Direct message ${member.name} on the bus`}
+                    // The HUMAN DM entry (Paul, dm m_c85870f9): the signed-in
+                    // human messages this agent over the bus DM lane. The
+                    // agent-viewpoint synthetic DM (params.me) stays a
+                    // read-only view reached from transcripts, never here.
+                    onClick={() => ui.openConversation("dm", member.name)}
+                  >
+                    ✉
+                  </button>
+                </div>
               ))}
               {agents.length === 0 ? (
                 <div className="nx-chat-choice-empty">No agents available.</div>

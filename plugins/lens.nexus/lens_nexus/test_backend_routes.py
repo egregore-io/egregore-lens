@@ -17,6 +17,7 @@ from lens_nexus.schemas import (
     NexusDeleteThreadArgs,
     NexusEmptyArgs,
     NexusHistoryArgs,
+    NexusInterruptArgs,
     NexusObserveArgs,
     NexusPromptArgs,
     NexusQueueMutationArgs,
@@ -27,7 +28,14 @@ from lens_nexus.schemas import (
 
 
 class _Storage:
+    # Default route-test identity: a local-operator bearer SCOPED to the
+    # resolve stub's gateway — writes refuse unscoped/no-auth credentials
+    # before transport, and these tests exercise routes, not auth.
     def get(self, key, default=None):
+        if key == "bearer":
+            return "tok_routes"
+        if key == "bearerGatewayUrl":
+            return "http://localhost:19999"
         return default
 
 
@@ -232,6 +240,8 @@ def test_prompt_sends_input_over_active_observe_ws(monkeypatch):
                 return "h_cookie"
             if key == "csrfToken":
                 return "c_token"
+            if key == "authGatewayUrl":
+                return "http://localhost:19999"
             return default
 
     class _PromptHost:
@@ -376,6 +386,158 @@ def test_steer_uses_daemon_adapter_with_stable_client_message_id(monkeypatch):
     }
 
 
+def test_interrupt_requires_ack_and_completed_receipt_with_one_frame(monkeypatch):
+    # LP11 (Paul m_50144b46 / Bob m_f4fe3621): one visible Stop -> EXACTLY one
+    # interrupt frame with clientMessageId -> ack + completed caller-bound
+    # command.receipt, in either arrival order. Here the receipt lands before
+    # the ack (the durable projection and route completion race).
+    backend = NexusBackend(_CookieHost())
+    sent = {"frames": 0}
+
+    class _Reader:
+        def __init__(self):
+            self.ack_polls = 0
+
+        def send_interrupt(self, *, client_message_id, agent_id=None):
+            sent["frames"] += 1
+            sent["clientMessageId"] = client_message_id
+            sent["agentId"] = agent_id
+
+        def interrupt_result(self, client_message_id):
+            self.ack_polls += 1
+            if self.ack_polls < 2:
+                return None
+            return {
+                "t": "interrupt.ack",
+                "clientMessageId": client_message_id,
+                "interrupted": True,
+            }
+
+        def command_receipt(self, client_id):
+            return {
+                "t": "command.receipt",
+                "clientId": client_id,
+                "commandId": "cmd_9",
+                "kind": "harness.interrupt",
+                "state": "completed",
+            }
+
+    async def session_reader(_name, expected_session_id=None):
+        sent["sessionId"] = expected_session_id
+        return _Reader()
+
+    async def member_for_agent(_name):
+        return type("Member", (), {"agent_id": "a_otto"})()
+
+    monkeypatch.setattr(backend, "_session_reader", session_reader)
+    monkeypatch.setattr(backend, "_member_for_agent", member_for_agent)
+
+    result = _run(
+        backend.interrupt(
+            NexusInterruptArgs(
+                name="otto",
+                sessionId="s_otto",
+                clientMessageId="int-stable",
+            ),
+            object(),
+        )
+    )
+
+    assert result.model_dump() == {
+        "interrupted": True,
+        "commandId": "cmd_9",
+        "state": "completed",
+    }
+    assert sent["frames"] == 1
+    assert sent["clientMessageId"] == "int-stable"
+    assert sent["agentId"] == "a_otto"
+    assert sent["sessionId"] == "s_otto"
+
+
+def test_interrupt_noncompleted_receipt_is_not_terminal(monkeypatch):
+    # Success vocabulary is intentionally exactly state == "completed"
+    # (Bob m_f4fe3621): a running receipt must NOT complete the command even
+    # with the ack already in hand.
+    backend = NexusBackend(_CookieHost())
+
+    class _Reader:
+        def __init__(self):
+            self.receipt_polls = 0
+
+        def send_interrupt(self, *, client_message_id, agent_id=None):
+            pass
+
+        def interrupt_result(self, client_message_id):
+            return {
+                "t": "interrupt.ack",
+                "clientMessageId": client_message_id,
+                "interrupted": True,
+            }
+
+        def command_receipt(self, client_id):
+            self.receipt_polls += 1
+            state = "completed" if self.receipt_polls >= 3 else "running"
+            return {
+                "t": "command.receipt",
+                "clientId": client_id,
+                "commandId": "cmd_9",
+                "kind": "harness.interrupt",
+                "state": state,
+            }
+
+    holder = {}
+
+    async def session_reader(_name, expected_session_id=None):
+        holder["reader"] = _Reader()
+        return holder["reader"]
+
+    async def member_for_agent(_name):
+        return type("Member", (), {"agent_id": "a_otto"})()
+
+    monkeypatch.setattr(backend, "_session_reader", session_reader)
+    monkeypatch.setattr(backend, "_member_for_agent", member_for_agent)
+
+    result = _run(
+        backend.interrupt(NexusInterruptArgs(name="otto"), object())
+    )
+
+    assert result.state == "completed"
+    assert holder["reader"].receipt_polls >= 3
+
+
+def test_interrupt_err_raises_typed(monkeypatch):
+    backend = NexusBackend(_CookieHost())
+
+    class _Reader:
+        def send_interrupt(self, *, client_message_id, agent_id=None):
+            pass
+
+        def interrupt_result(self, client_message_id):
+            return {
+                "t": "interrupt.err",
+                "clientMessageId": client_message_id,
+                "status": 409,
+                "error": "no active turn",
+            }
+
+        def command_receipt(self, client_id):
+            return None
+
+    async def session_reader(_name, expected_session_id=None):
+        return _Reader()
+
+    async def member_for_agent(_name):
+        return type("Member", (), {"agent_id": "a_otto"})()
+
+    monkeypatch.setattr(backend, "_session_reader", session_reader)
+    monkeypatch.setattr(backend, "_member_for_agent", member_for_agent)
+
+    with pytest.raises(backend_module.PluginCommandError) as excinfo:
+        _run(backend.interrupt(NexusInterruptArgs(name="otto"), object()))
+    assert excinfo.value.kind == "unsupported"
+    assert "no active turn" in str(excinfo.value)
+
+
 def test_queue_mutation_waits_for_correlated_durable_ack(monkeypatch):
     backend = NexusBackend(_CookieHost())
     sent = {}
@@ -485,12 +647,51 @@ def test_queue_snapshot_reads_current_daemon_truth_for_stable_agent(monkeypatch)
     }
 
 
+def test_observe_tail_accepts_numeric_stream_event_ids(monkeypatch):
+    backend = _backend(monkeypatch)
+    monkeypatch.setattr(backend, "_bind_recorder_emitter", lambda _app: None)
+    monkeypatch.setattr(backend, "_bind_session_stream_emitter", lambda _app: None)
+
+    class _Reader:
+        live = True
+        turn_active = False
+
+        def tail(self):
+            return [
+                {
+                    "id": "event-191",
+                    "streamEventId": 191,
+                    "role": "agent",
+                    "when": 1_784_520_000_000,
+                    "text": "numeric cursor",
+                }
+            ]
+
+        def queue_snapshot(self):
+            return None
+
+    monkeypatch.setattr(
+        backend._observers,
+        "ensure",
+        lambda _url, _headers, _name, _session_id=None: _Reader(),
+    )
+
+    result = _run(
+        backend.observe_tail(NexusObserveArgs(name="otto"), app_handle=object())
+    )
+
+    assert result.events[0].stream_event_id == 191
+    assert result.model_dump()["events"][0]["streamEventId"] == 191
+
+
 class _CookieStorage:
     def get(self, key, default=None):
         if key == "humanCookie":
             return "h_cookie"
         if key == "csrfToken":
             return "c_token"
+        if key == "authGatewayUrl":
+            return "http://localhost:19999"
         return default
 
 
@@ -1029,6 +1230,8 @@ def _cookie_backend(monkeypatch, tmp_path):
                 return "h_cookie"
             if key == "csrfToken":
                 return "c_token"
+            if key == "authGatewayUrl":
+                return "http://localhost:19999"
             return default
 
     class _AttachHost:
@@ -1509,7 +1712,11 @@ def test_login_with_no_minted_twin_never_pairs_new_cookie_with_stale_twin(monkey
 
 
 def test_client_sends_matching_csrf_pair_when_signed_in(monkeypatch):
-    storage = _PairStorage(humanCookie="h_cookie", csrfToken="c_token")
+    storage = _PairStorage(
+        humanCookie="h_cookie",
+        csrfToken="c_token",
+        authGatewayUrl="http://localhost:19999",
+    )
     backend = _csrf_backend(monkeypatch, storage)
 
     async def scenario():
@@ -1526,7 +1733,9 @@ def test_client_sends_matching_csrf_pair_when_signed_in(monkeypatch):
 def test_cookie_authed_mutation_without_csrf_is_typed_failure(monkeypatch):
     from lens_nexus.backend import PluginCommandError
 
-    storage = _PairStorage(humanCookie="h_cookie")
+    storage = _PairStorage(
+        humanCookie="h_cookie", authGatewayUrl="http://localhost:19999"
+    )
     backend = _csrf_backend(monkeypatch, storage)
 
     def handler(request):  # must never be reached
@@ -1542,7 +1751,11 @@ def test_cookie_authed_mutation_without_csrf_is_typed_failure(monkeypatch):
 
 
 def test_session_reader_sends_matching_csrf_pair(monkeypatch):
-    storage = _PairStorage(humanCookie="h_cookie", csrfToken="c_token")
+    storage = _PairStorage(
+        humanCookie="h_cookie",
+        csrfToken="c_token",
+        authGatewayUrl="http://localhost:19999",
+    )
     backend = _csrf_backend(monkeypatch, storage)
 
     captured = {}
@@ -1570,7 +1783,9 @@ def test_session_reader_sends_matching_csrf_pair(monkeypatch):
 def test_session_reader_without_csrf_is_typed_failure(monkeypatch):
     from lens_nexus.backend import PluginCommandError
 
-    storage = _PairStorage(humanCookie="h_cookie")
+    storage = _PairStorage(
+        humanCookie="h_cookie", authGatewayUrl="http://localhost:19999"
+    )
     backend = _csrf_backend(monkeypatch, storage)
 
     with pytest.raises(PluginCommandError) as err:
@@ -1585,7 +1800,11 @@ def test_bearer_with_stale_cookie_rides_local_operator_lane(monkeypatch):
     # STRIPPED (it must never select the browser-cookie lane server-side)
     # and the mutation proceeds bearer-authed instead of tripping the CSRF
     # guard (Paul, thread:lens-live-blockers).
-    storage = _PairStorage(humanCookie="h_stale", bearer="tok_local")
+    storage = _PairStorage(
+        humanCookie="h_stale",
+        bearer="tok_local",
+        bearerGatewayUrl="http://localhost:19999",
+    )
     backend = _csrf_backend(monkeypatch, storage)
 
     seen = {}
@@ -1606,7 +1825,11 @@ def test_bearer_with_stale_cookie_rides_local_operator_lane(monkeypatch):
 
 
 def test_session_reader_bearer_ignores_stale_cookie(monkeypatch):
-    storage = _PairStorage(humanCookie="h_stale", bearer="tok_local")
+    storage = _PairStorage(
+        humanCookie="h_stale",
+        bearer="tok_local",
+        bearerGatewayUrl="http://localhost:19999",
+    )
     backend = _csrf_backend(monkeypatch, storage)
 
     captured = {}
@@ -1655,7 +1878,7 @@ def test_login_without_csrf_cookie_clears_stale_token(monkeypatch):
     assert not storage.get("csrfToken"), "stale csrfToken must not outlive login"
 
     with pytest.raises(PluginCommandError, match="csrf"):
-        backend._require_csrf_for_cookie_writes()
+        backend._require_csrf_for_cookie_writes("http://localhost:19999")
 
 
 # ---------------------------------------------------------------------------
@@ -1697,3 +1920,534 @@ def test_runtime_without_model_stays_unreported():
     # and the dump must not invent the key.
     assert row.model is None
     assert "model" not in row.model_dump(by_alias=True, exclude_none=True)
+
+
+# ---------------------------------------------------------------------------
+# Manual gateway affordance (operator request): probe BEFORE persist; null
+# clears to auto-detect; malformed schemes refused; failed probe saves nothing.
+# ---------------------------------------------------------------------------
+
+
+def _gateway_backend(monkeypatch, storage, probe_ok):
+    backend = _csrf_backend(monkeypatch, storage)
+    import lens_nexus.backend as backend_mod
+
+    async def fake_probe(url):
+        return probe_ok
+
+    monkeypatch.setattr(backend_mod, "_probe_gateway_health", fake_probe)
+    return backend
+
+
+def test_set_gateway_url_probes_before_persisting(monkeypatch):
+    from lens_nexus.schemas import NexusSetGatewayUrlArgs
+
+    storage = _PairStorage()
+    backend = _gateway_backend(monkeypatch, storage, probe_ok=True)
+    result = _run(
+        backend.set_gateway_url(
+            NexusSetGatewayUrlArgs(url="http://10.0.0.7:4100"), object()
+        )
+    )
+    assert result == {"ok": True, "url": "http://10.0.0.7:4100", "source": "storage"}
+    assert storage.get("gatewayUrl") == "http://10.0.0.7:4100"
+
+
+def test_set_gateway_url_failed_probe_saves_nothing(monkeypatch):
+    from lens_nexus.schemas import NexusSetGatewayUrlArgs
+    from lens.plugin import PluginCommandError
+
+    storage = _PairStorage(gatewayUrl="http://old:4100")
+    backend = _gateway_backend(monkeypatch, storage, probe_ok=False)
+    with pytest.raises(PluginCommandError, match="not saved"):
+        _run(
+            backend.set_gateway_url(
+                NexusSetGatewayUrlArgs(url="http://dead:1"), object()
+            )
+        )
+    assert storage.get("gatewayUrl") == "http://old:4100"
+
+
+def test_set_gateway_url_null_clears_to_auto(monkeypatch):
+    from lens_nexus.schemas import NexusSetGatewayUrlArgs
+
+    storage = _PairStorage(gatewayUrl="http://manual:4100")
+    backend = _gateway_backend(monkeypatch, storage, probe_ok=True)
+    result = _run(backend.set_gateway_url(NexusSetGatewayUrlArgs(url=None), object()))
+    assert result == {"ok": True, "url": None, "source": "auto"}
+    assert storage.get("gatewayUrl") is None
+
+
+def test_set_gateway_url_refuses_bad_scheme(monkeypatch):
+    from lens_nexus.schemas import NexusSetGatewayUrlArgs
+    from lens.plugin import PluginCommandError
+
+    storage = _PairStorage()
+    backend = _gateway_backend(monkeypatch, storage, probe_ok=True)
+    with pytest.raises(PluginCommandError, match="http"):
+        _run(
+            backend.set_gateway_url(
+                NexusSetGatewayUrlArgs(url="ftp://nope"), object()
+            )
+        )
+    assert storage.get("gatewayUrl") is None
+
+
+def test_manual_stored_url_outranks_healthy_discovery():
+    from lens_nexus.backend import resolve_gateway_url
+
+    async def probe(url):
+        return True
+
+    url, source = _run(
+        resolve_gateway_url(
+            env_url=None,
+            stored_url="http://127.0.0.1:4551",
+            discovery={"url": "http://127.0.0.1:4100", "pid": 1},
+            legacy_url=None,
+            probe=probe,
+            pid_alive=lambda pid: True,
+        )
+    )
+    assert (url, source) == ("http://127.0.0.1:4551", "storage")
+
+
+def test_unhealthy_manual_url_falls_back_to_discovery():
+    from lens_nexus.backend import resolve_gateway_url
+
+    async def probe(url):
+        return url != "http://dead:1"
+
+    url, source = _run(
+        resolve_gateway_url(
+            env_url=None,
+            stored_url="http://dead:1",
+            discovery={"url": "http://127.0.0.1:4100", "pid": 1},
+            legacy_url=None,
+            probe=probe,
+            pid_alive=lambda pid: True,
+        )
+    )
+    assert (url, source) == ("http://127.0.0.1:4100", "discovery")
+
+
+# -- write-auth readiness (Paul, dm m_e31be9af / m_6284e5cc) -----------------
+# Connected != send-ready. The composer's writable WS needs (cookie+csrf) or
+# a bearer; status must surface that pair-presence so the UI can offer
+# sign-in instead of letting a visible send die at the socket.
+
+
+def _capabilities_handler(request):
+    if request.url.path == "/api/v1/capabilities":
+        return httpx.Response(200, json={"version": 3})
+    return httpx.Response(404, json={})
+
+
+def test_status_write_authenticated_with_cookie_csrf_pair(monkeypatch):
+    storage = _PairStorage(
+        humanCookie="h_cookie",
+        csrfToken="c_token",
+        authGatewayUrl="http://localhost:19999",
+    )
+    backend = _csrf_backend(monkeypatch, storage)
+    _mock_async_client(monkeypatch, _capabilities_handler)
+
+    result = _run(backend.status(None, None))
+
+    assert result.connected is True
+    assert result.write_authenticated is True
+
+
+def test_status_write_authenticated_with_bearer_only(monkeypatch):
+    storage = _PairStorage(
+        bearer="tok_local", bearerGatewayUrl="http://localhost:19999"
+    )
+    backend = _csrf_backend(monkeypatch, storage)
+    _mock_async_client(monkeypatch, _capabilities_handler)
+
+    result = _run(backend.status(None, None))
+
+    assert result.write_authenticated is True
+
+
+def test_status_stale_cookie_without_csrf_is_not_write_authenticated(
+    monkeypatch,
+):
+    # A nexus_human without its CSRF twin cannot author cookie-authed writes
+    # — status must NOT report send-ready off the half-pair.
+    storage = _PairStorage(
+        humanCookie="h_stale", authGatewayUrl="http://localhost:19999"
+    )
+    backend = _csrf_backend(monkeypatch, storage)
+    _mock_async_client(monkeypatch, _capabilities_handler)
+
+    result = _run(backend.status(None, None))
+
+    assert result.connected is True
+    assert result.write_authenticated is False
+
+
+def test_status_unauthenticated_is_not_write_authenticated(monkeypatch):
+    storage = _PairStorage()
+    backend = _csrf_backend(monkeypatch, storage)
+    _mock_async_client(monkeypatch, _capabilities_handler)
+
+    result = _run(backend.status(None, None))
+
+    assert result.connected is True
+    assert result.write_authenticated is False
+
+
+def test_session_reader_bearer_only_writes_without_cookie(monkeypatch):
+    # The documented cookie-free local-operator lane: a bearer with NO stored
+    # human cookie must still get a writable reader (Authorization only, no
+    # Cookie header, no csrf subprotocol) instead of the sign-in refusal.
+    storage = _PairStorage(
+        bearer="tok_local", bearerGatewayUrl="http://localhost:19999"
+    )
+    backend = _csrf_backend(monkeypatch, storage)
+
+    captured = {}
+
+    class _HeaderObservers:
+        def ensure(
+            self, url, headers, name, expected_session_id=None, protocols=()
+        ):
+            captured["headers"] = dict(headers)
+            captured["protocols"] = protocols
+            return object()
+
+    backend._observers = _HeaderObservers()
+
+    _run(backend._session_reader("aesop"))
+
+    headers = captured["headers"]
+    assert headers["Authorization"] == "Bearer tok_local"
+    assert "Cookie" not in headers
+    assert captured["protocols"] == ()
+
+
+def test_session_reader_no_auth_at_all_is_typed_sign_in_failure(monkeypatch):
+    from lens_nexus.backend import PluginCommandError
+
+    storage = _PairStorage()
+    backend = _csrf_backend(monkeypatch, storage)
+
+    with pytest.raises(PluginCommandError) as err:
+        _run(backend._session_reader("aesop"))
+
+    assert getattr(err.value, "kind", None) == "user"
+    assert "sign in" in str(err.value).lower()
+
+
+# -- gateway-scoped credentials (Paul, dm m_27b928a2 / m_3d674045) -----------
+# The nexus_human/nexus_csrf pair is minted by ONE gateway's login. After an
+# A->B switch the A pair must not report ready for B, and no request/WS may
+# present the A pair to B — enforced in the plugin, not just the UI.
+
+
+def test_login_records_the_minting_gateway_url(monkeypatch):
+    from lens_nexus.schemas import NexusLoginArgs
+
+    storage = _PairStorage()
+    backend = _csrf_backend(monkeypatch, storage)
+
+    def handler(request):
+        return httpx.Response(
+            200,
+            json={"ok": True, "name": "earl"},
+            headers=[
+                ("set-cookie", "nexus_human=h_new; Path=/"),
+                ("set-cookie", "nexus_csrf=c_new; Path=/"),
+            ],
+        )
+
+    _mock_async_client(monkeypatch, handler)
+
+    _run(backend.login(NexusLoginArgs(name="earl", password="pw"), None))
+
+    assert storage.values["authGatewayUrl"] == "http://localhost:19999"
+
+
+def test_pair_minted_for_other_gateway_is_not_write_authenticated(monkeypatch):
+    storage = _PairStorage(
+        humanCookie="h_a",
+        csrfToken="c_a",
+        authGatewayUrl="http://a:1",
+    )
+    backend = _csrf_backend(monkeypatch, storage)
+    _mock_async_client(monkeypatch, _capabilities_handler)
+
+    result = _run(backend.status(None, None))
+
+    assert result.connected is True
+    # resolved gateway is http://localhost:19999, pair was minted by http://a:1
+    assert result.write_authenticated is False
+
+
+def test_pair_minted_for_current_gateway_is_write_authenticated(monkeypatch):
+    storage = _PairStorage(
+        humanCookie="h_cur",
+        csrfToken="c_cur",
+        authGatewayUrl="http://localhost:19999",
+    )
+    backend = _csrf_backend(monkeypatch, storage)
+    _mock_async_client(monkeypatch, _capabilities_handler)
+
+    result = _run(backend.status(None, None))
+
+    assert result.write_authenticated is True
+
+
+def test_session_reader_refuses_foreign_gateway_pair(monkeypatch):
+    # Server-side plugin enforcement: even if a stale composer races the
+    # switch, the A pair must never ride a WS handshake to B — zero ensure.
+    from lens_nexus.backend import PluginCommandError
+
+    storage = _PairStorage(
+        humanCookie="h_a",
+        csrfToken="c_a",
+        authGatewayUrl="http://a:1",
+    )
+    backend = _csrf_backend(monkeypatch, storage)
+
+    ensured = []
+
+    class _Observers:
+        def ensure(self, *args, **kwargs):
+            ensured.append(args)
+            return object()
+
+    backend._observers = _Observers()
+
+    with pytest.raises(PluginCommandError) as err:
+        _run(backend._session_reader("aesop"))
+
+    assert ensured == []
+    assert getattr(err.value, "kind", None) == "user"
+    assert "sign in" in str(err.value).lower()
+
+
+def test_mutation_refuses_foreign_gateway_pair_zero_requests(monkeypatch):
+    from lens_nexus.backend import PluginCommandError
+
+    storage = _PairStorage(
+        humanCookie="h_a",
+        csrfToken="c_a",
+        authGatewayUrl="http://a:1",
+    )
+    backend = _csrf_backend(monkeypatch, storage)
+
+    hits = []
+
+    def handler(request):
+        hits.append(request.url.path)
+        return httpx.Response(200, json={"ok": True})
+
+    _mock_async_client(monkeypatch, handler)
+
+    with pytest.raises(PluginCommandError):
+        _run(backend._post_json("/api/v1/register", {"name": "earl"}))
+
+    assert hits == []
+
+
+def test_legacy_pair_without_recorded_gateway_is_not_write_authenticated(
+    monkeypatch,
+):
+    # A pre-scoping pair cannot PROVE which gateway minted it — accepting it
+    # recreates the foreign-pair bug on discovery/env changes. Fail closed:
+    # one re-login stamps the gateway and re-arms it (Paul, dm m_92fba26d).
+    storage = _PairStorage(humanCookie="h_old", csrfToken="c_old")
+    backend = _csrf_backend(monkeypatch, storage)
+    _mock_async_client(monkeypatch, _capabilities_handler)
+
+    result = _run(backend.status(None, None))
+
+    assert result.write_authenticated is False
+
+
+def test_manual_to_auto_switch_drops_readiness(monkeypatch):
+    # set_gateway_url(null) can flip the EFFECTIVE url from manual B back to
+    # discovery A with no credential write — the B-minted pair must stop
+    # reporting ready the moment the effective url changes.
+    from lens_nexus.schemas import NexusSetGatewayUrlArgs
+
+    storage = _PairStorage(
+        gatewayUrl="http://b:1",
+        humanCookie="h_b",
+        csrfToken="c_b",
+        authGatewayUrl="http://b:1",
+    )
+    backend = _csrf_backend(monkeypatch, storage)
+    _mock_async_client(monkeypatch, _capabilities_handler)
+
+    _run(backend.set_gateway_url(NexusSetGatewayUrlArgs(url=None), None))
+    # discovery now resolves A (the _csrf_backend stub: http://localhost:19999)
+    result = _run(backend.status(None, None))
+
+    assert result.write_authenticated is False
+
+
+def test_unhealthy_stored_fallthrough_to_discovery_drops_readiness(
+    monkeypatch,
+):
+    # An unhealthy stored B silently falls through to discovery A inside
+    # resolution — the effective url changes with ZERO storage writes, so
+    # readiness must key off the RESOLVED url, never off gatewayUrl.
+    storage = _PairStorage(
+        gatewayUrl="http://b:1",  # still stored; resolution fell through
+        humanCookie="h_b",
+        csrfToken="c_b",
+        authGatewayUrl="http://b:1",
+    )
+    backend = _csrf_backend(monkeypatch, storage)
+    _mock_async_client(monkeypatch, _capabilities_handler)
+
+    result = _run(backend.status(None, None))
+
+    assert result.gateway_url == "http://localhost:19999"
+    assert result.write_authenticated is False
+
+
+# -- gateway-scoped bearer (Paul, dm m_d893c97e / m_53ad2fed) ----------------
+# Bearer presence alone is not proof after a URL change. Provenance rules:
+# env bearer only for the env-configured gateway; stored bearer only for its
+# stored bearerGatewayUrl; legacy bearer only for the legacy gatewayUrl.
+# Unbound bearers fail closed — zero HTTP, zero WS ensure.
+
+
+def test_stored_bearer_wrong_gateway_is_not_write_authenticated(monkeypatch):
+    storage = _PairStorage(bearer="tok_b", bearerGatewayUrl="http://b:1")
+    backend = _csrf_backend(monkeypatch, storage)
+    _mock_async_client(monkeypatch, _capabilities_handler)
+
+    result = _run(backend.status(None, None))
+
+    assert result.write_authenticated is False
+
+
+def test_stored_bearer_matching_gateway_is_write_authenticated(monkeypatch):
+    storage = _PairStorage(
+        bearer="tok_cur", bearerGatewayUrl="http://localhost:19999"
+    )
+    backend = _csrf_backend(monkeypatch, storage)
+    _mock_async_client(monkeypatch, _capabilities_handler)
+
+    result = _run(backend.status(None, None))
+
+    assert result.write_authenticated is True
+
+
+def test_session_reader_wrong_gateway_bearer_zero_ensure(monkeypatch):
+    from lens_nexus.backend import PluginCommandError
+
+    storage = _PairStorage(bearer="tok_b", bearerGatewayUrl="http://b:1")
+    backend = _csrf_backend(monkeypatch, storage)
+
+    ensured = []
+
+    class _Observers:
+        def ensure(self, *args, **kwargs):
+            ensured.append(args)
+            return object()
+
+    backend._observers = _Observers()
+
+    with pytest.raises(PluginCommandError):
+        _run(backend._session_reader("aesop"))
+
+    assert ensured == []
+
+
+def test_unbound_stored_bearer_fails_closed(monkeypatch):
+    # A stored bearer with NO recorded gateway cannot prove where it belongs.
+    storage = _PairStorage(bearer="tok_unbound")
+    backend = _csrf_backend(monkeypatch, storage)
+    _mock_async_client(monkeypatch, _capabilities_handler)
+
+    result = _run(backend.status(None, None))
+
+    assert result.write_authenticated is False
+
+
+def test_env_bearer_scoped_to_env_gateway(monkeypatch):
+    monkeypatch.setenv("LENS_NEXUS_BEARER", "tok_env")
+    monkeypatch.setenv("LENS_NEXUS_GATEWAY_URL", "http://localhost:19999")
+    storage = _PairStorage()
+    backend = _csrf_backend(monkeypatch, storage)
+    _mock_async_client(monkeypatch, _capabilities_handler)
+
+    result = _run(backend.status(None, None))
+
+    assert result.write_authenticated is True
+
+    monkeypatch.setenv("LENS_NEXUS_GATEWAY_URL", "http://other:1")
+    result = _run(backend.status(None, None))
+    assert result.write_authenticated is False
+
+
+def test_legacy_bearer_scoped_to_legacy_gateway(monkeypatch, tmp_path):
+    legacy_dir = tmp_path / "egregore-lens"
+    legacy_dir.mkdir()
+    monkeypatch.setenv("LENS_CONFIG_DIR", str(legacy_dir))
+    (legacy_dir / "nexus.json").write_text(
+        '{"bearer": "tok_legacy", "gatewayUrl": "http://localhost:19999"}'
+    )
+    storage = _PairStorage()
+    backend = _csrf_backend(monkeypatch, storage)
+    _mock_async_client(monkeypatch, _capabilities_handler)
+
+    result = _run(backend.status(None, None))
+    assert result.write_authenticated is True
+
+    (legacy_dir / "nexus.json").write_text(
+        '{"bearer": "tok_legacy", "gatewayUrl": "http://other:1"}'
+    )
+    result = _run(backend.status(None, None))
+    assert result.write_authenticated is False
+
+
+def test_mutation_refuses_foreign_gateway_bearer_zero_requests(monkeypatch):
+    # Wrong/unbound bearer with no cookie must NOT fall through to an
+    # unauthenticated mutation — writes reject any unscoped credential
+    # BEFORE transport (Paul, dm m_2df3aeb6).
+    from lens_nexus.backend import PluginCommandError
+
+    storage = _PairStorage(bearer="tok_b", bearerGatewayUrl="http://b:1")
+    backend = _csrf_backend(monkeypatch, storage)
+
+    hits = []
+
+    def handler(request):
+        hits.append(request.url.path)
+        return httpx.Response(200, json={"ok": True})
+
+    _mock_async_client(monkeypatch, handler)
+
+    with pytest.raises(PluginCommandError):
+        _run(backend._post_json("/api/v1/register", {"name": "earl"}))
+
+    assert hits == []
+
+
+def test_mutation_refuses_no_auth_at_all_zero_requests(monkeypatch):
+    # Reads may stay unauthenticated; WRITES may not.
+    from lens_nexus.backend import PluginCommandError
+
+    storage = _PairStorage()
+    backend = _csrf_backend(monkeypatch, storage)
+
+    hits = []
+
+    def handler(request):
+        hits.append(request.url.path)
+        return httpx.Response(200, json={"ok": True})
+
+    _mock_async_client(monkeypatch, handler)
+
+    with pytest.raises(PluginCommandError) as err:
+        _run(backend._post_json("/api/v1/threads", {"name": "t"}))
+
+    assert hits == []
+    assert getattr(err.value, "kind", None) == "user"

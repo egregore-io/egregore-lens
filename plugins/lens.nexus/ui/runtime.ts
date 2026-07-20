@@ -492,6 +492,9 @@ export class NexusUi {
       await this.ctx.backend.invoke("login", { name, password });
       await this.ctx.storage.set(IDENTITY_KEY, { name, registered: true });
       this.notifyIdentity();
+      // Login rotates the write credentials — status must re-evaluate
+      // writeAuthenticated so sign-in affordances retire themselves.
+      await this.store.refresh();
       return null;
     } catch (error) {
       this.ctx.fail("nexus.login", error);
@@ -1109,6 +1112,19 @@ export class NexusUi {
     await this.ctx.backend.invoke("steer", {
       ...this.sessionBackendArgs(target),
       message: text,
+      clientMessageId,
+    });
+  }
+
+  /** Stop the active turn without replacement input (the visible session
+   * Stop). The backend returns only after the interrupt.ack AND the
+   * completed caller-bound command.receipt both arrive. */
+  async interruptSession(
+    target: string,
+    clientMessageId = this.createSessionMessageId(target),
+  ): Promise<void> {
+    await this.ctx.backend.invoke("interrupt", {
+      ...this.sessionBackendArgs(target),
       clientMessageId,
     });
   }

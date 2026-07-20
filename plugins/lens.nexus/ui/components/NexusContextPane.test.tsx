@@ -184,3 +184,15 @@ describe("NexusContextPane chat chooser", () => {
     );
   });
 });
+
+describe("visible DM entry (Paul, dm m_c85870f9)", () => {
+  it("each agent row offers a DM action that opens the dm conversation", () => {
+    const openConversation = vi.fn();
+    const { ui } = makeUi({ openConversation } as Partial<NexusUi>);
+    const Pane = makeNexusContextPane(ui);
+    render(<Pane {...props} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "DM dexter" }));
+    expect(openConversation).toHaveBeenCalledWith("dm", "dexter");
+  });
+});

@@ -58,31 +58,94 @@ describe.each(RUNNERS.map((r) => [path.basename(r), r]))("%s CLI", (name, script
   });
 });
 
-describe("lab-scoped evidence (OCULAR_LAB=1)", () => {
-  const base = { OCULAR_CDP_URL: "http://127.0.0.1:1", OCULAR_GATEWAY_URL: "http://127.0.0.1:1" };
+describe("run-scoped lab evidence (OCULAR_LAB=1; audit blocker 3)", () => {
+  const SHA = "a".repeat(64);
+  const base = {
+    OCULAR_CDP_URL: "http://127.0.0.1:1", OCULAR_GATEWAY_URL: "http://127.0.0.1:1",
+    OCULAR_LAB: "1", NEXUS_LAB_ROOT: "/lab/run/7",
+    NEXUS_V015_RUN_ID: "burn-20260719", NEXUS_V015_READINESS_LEDGER_SHA256: SHA,
+  };
 
-  it("derives evidenceDir under NEXUS_LAB_ROOT when no explicit override", () => {
-    const cfg = parseOcularEnv({ ...base, OCULAR_LAB: "1", NEXUS_LAB_ROOT: "/lab/run/7" });
-    expect(cfg.evidenceDir).toBe(path.join("/lab/run/7", "evidence"));
+  it("derives evidenceDir under $NEXUS_LAB_ROOT/evidence/$NEXUS_V015_RUN_ID", () => {
+    const cfg = parseOcularEnv(base);
+    expect(cfg.evidenceDir).toBe(path.join("/lab/run/7", "evidence", "burn-20260719"));
+  });
+
+  it("exposes the run binding on cfg for evidence identity", () => {
+    const cfg = parseOcularEnv(base);
+    expect(cfg.runId).toBe("burn-20260719");
+    expect(cfg.readinessSha256).toBe(SHA);
   });
 
   it("refuses in-lab runs without NEXUS_LAB_ROOT (no worktree fallback)", () => {
-    expect(() => parseOcularEnv({ ...base, OCULAR_LAB: "1" })).toThrow(/NEXUS_LAB_ROOT/);
+    const env = { ...base }; delete env.NEXUS_LAB_ROOT;
+    expect(() => parseOcularEnv(env)).toThrow(/NEXUS_LAB_ROOT/);
+  });
+
+  it("refuses in-lab runs without NEXUS_V015_RUN_ID", () => {
+    const env = { ...base }; delete env.NEXUS_V015_RUN_ID;
+    expect(() => parseOcularEnv(env)).toThrow(/NEXUS_V015_RUN_ID/);
+  });
+
+  it("refuses a readiness sha that is not 64-hex", () => {
+    expect(() => parseOcularEnv({ ...base, NEXUS_V015_READINESS_LEDGER_SHA256: "abc" }))
+      .toThrow(/READINESS/);
+    const env = { ...base }; delete env.NEXUS_V015_READINESS_LEDGER_SHA256;
+    expect(() => parseOcularEnv(env)).toThrow(/READINESS/);
   });
 
   it("refuses an explicit evidence dir that escapes NEXUS_LAB_ROOT", () => {
-    expect(() =>
-      parseOcularEnv({ ...base, OCULAR_LAB: "1", NEXUS_LAB_ROOT: "/lab/run/7", OCULAR_EVIDENCE_DIR: "/tmp/elsewhere" }),
-    ).toThrow(/NEXUS_LAB_ROOT/);
+    expect(() => parseOcularEnv({ ...base, OCULAR_EVIDENCE_DIR: "/tmp/elsewhere" }))
+      .toThrow(/NEXUS_LAB_ROOT/);
   });
 
-  it("accepts an explicit evidence dir inside NEXUS_LAB_ROOT", () => {
-    const cfg = parseOcularEnv({ ...base, OCULAR_LAB: "1", NEXUS_LAB_ROOT: "/lab/run/7", OCULAR_EVIDENCE_DIR: "/lab/run/7/ev" });
-    expect(cfg.evidenceDir).toBe("/lab/run/7/ev");
+  it("refuses an explicit evidence dir that is not run-scoped", () => {
+    expect(() => parseOcularEnv({ ...base, OCULAR_EVIDENCE_DIR: "/lab/run/7/ev" }))
+      .toThrow(/NEXUS_V015_RUN_ID/);
+  });
+
+  it("accepts an explicit run-scoped evidence dir inside NEXUS_LAB_ROOT", () => {
+    const cfg = parseOcularEnv({ ...base, OCULAR_EVIDENCE_DIR: "/lab/run/7/ev/burn-20260719" });
+    expect(cfg.evidenceDir).toBe("/lab/run/7/ev/burn-20260719");
   });
 
   it("outside the lab keeps the existing default/override behaviour", () => {
-    expect(parseOcularEnv({ ...base, OCULAR_EVIDENCE_DIR: "/tmp/ev" }).evidenceDir).toBe("/tmp/ev");
+    const cfg = parseOcularEnv({
+      OCULAR_CDP_URL: "http://127.0.0.1:1", OCULAR_GATEWAY_URL: "http://127.0.0.1:1",
+      OCULAR_EVIDENCE_DIR: "/tmp/ev",
+    });
+    expect(cfg.evidenceDir).toBe("/tmp/ev");
+    expect(cfg.runId).toBeNull();
+  });
+});
+
+// Packed handoff argv pin (Paul + Bob): the lab calls EXACTLY
+// `run.mjs --release` and `webui-run.mjs --release` — both runners must know
+// the flag, document it, apply the strict ANY-non-PASS verdict, and refuse the
+// nonexistent `--all` spelling loudly instead of running a default matrix.
+describe.each([
+  ["run.mjs", RUNNERS[0], /O1\t/],
+  ["webui-run.mjs", RUNNERS[1], /W1\t/],
+])("%s --release argv pin", (name, script, catalogRe) => {
+  it("accepts --release: --release --list prints the catalog and exits 0", async () => {
+    const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "ocular-cli-"));
+    const res = await runNode(script, ["--release", "--list"], { cwd, env: INERT_ENV });
+    expect(res.code).toBe(0);
+    expect(res.stdout).toMatch(catalogRe);
+  });
+  it("documents --release in --help", async () => {
+    const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "ocular-cli-"));
+    const res = await runNode(script, ["--help"], { cwd, env: INERT_ENV });
+    expect(res.code).toBe(0);
+    expect(res.stdout).toMatch(/--release/);
+    expect(res.stdout).toMatch(/non-PASS/i);
+  });
+  it("refuses --all (exit 2, usage) — the handoff never uses it", async () => {
+    const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "ocular-cli-"));
+    const res = await runNode(script, ["--all"], { cwd, env: INERT_ENV });
+    expect(res.code).toBe(2);
+    expect(res.stderr).toMatch(/unknown (flag|argument)/i);
+    expect(fs.readdirSync(cwd)).toEqual([]);
   });
 });
 

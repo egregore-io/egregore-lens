@@ -19,7 +19,7 @@ export async function connectPage(cdpUrl, { match } = {}) {
   const pending = new Map();
   const consoleLog = [];
   // Evidence-only capture (never used to drive actions): timestamp-aligned WS
-  // frames and HTTP requests, so mechanism gates (O3a/O4a/O12) can prove
+  // frames and HTTP requests, so mechanism gates (O3/O4/O11/O12) can prove
   // WS-driven paints and assert zero developerEventsSource.since polls.
   const wsFrames = [];
   const requests = [];
@@ -108,10 +108,33 @@ export async function connectPage(cdpUrl, { match } = {}) {
         await send("Input.dispatchKeyEvent", { type: "keyUp" });
       }
     },
-    async pressEnter() {
+    async hover(x, y) {
+      // Real pointer hover — required for hover-gated affordances (the
+      // message actions bar is display:none until .nxw-row:hover).
+      await send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
+    },
+    async reload() {
+      // The human's app reload (View > Reload) — a navigation affordance,
+      // not an internals call.
+      await send("Page.reload", {});
+    },
+    async selectAll() {
+      // Real keyboard Ctrl+A (modifiers bit 2 = Ctrl) — clearing a prefilled
+      // input stays a HUMAN affordance, never an evaluate mutation.
       for (const type of ["keyDown", "keyUp"]) {
         await send("Input.dispatchKeyEvent", {
-          type, key: "Enter", code: "Enter",
+          type, modifiers: 2, key: "a", code: "KeyA",
+          windowsVirtualKeyCode: 65, nativeVirtualKeyCode: 65,
+        });
+      }
+    },
+    async pressEnter({ ctrl = false, shift = false } = {}) {
+      // CDP modifiers bitmask: Alt=1, Ctrl=2, Meta=4, Shift=8. Modified
+      // Enter is itself a human affordance (Ctrl+Shift+Enter queues).
+      const modifiers = (ctrl ? 2 : 0) | (shift ? 8 : 0);
+      for (const type of ["keyDown", "keyUp"]) {
+        await send("Input.dispatchKeyEvent", {
+          type, modifiers, key: "Enter", code: "Enter",
           windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13,
         });
       }

@@ -18,6 +18,9 @@ export default defineConfig({
       // Bundled plugins are self-contained folders with their own suites.
       "plugins/**/*.test.ts",
       "plugins/**/*.test.tsx",
+      // Ocular smoke-suite runner helpers (pure node logic; the CDP runner
+      // itself is exercised out-of-band against a live renderer).
+      "tests/ocular/**/*.test.mjs",
     ],
     environment: "node",
     fileParallelism: false,

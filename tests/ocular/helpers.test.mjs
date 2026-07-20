@@ -92,17 +92,15 @@ describe("fixture derivation", () => {
 });
 
 describe("case catalog", () => {
-  it("has 20 cases: O1..O18 plus the accepted O3a/O4a mechanism gates", () => {
-    expect(CASES).toHaveLength(20);
+  it("has 18 cases O1..O18 — no pseudocases; mechanism gates fold into O3/O4", () => {
+    expect(CASES).toHaveLength(18);
     const ids = CASES.map((c) => c.id);
-    expect(new Set(ids).size).toBe(20);
+    expect(new Set(ids).size).toBe(18);
     for (let i = 1; i <= 18; i++) expect(ids).toContain(`O${i}`);
-    expect(ids).toContain("O3a");
-    expect(ids).toContain("O4a");
   });
-  it("marks exactly the 13 blocking cases (11 prior + live-agent O17/O18)", () => {
+  it("marks exactly the 11 blocking cases (9 prior + live-agent O17/O18)", () => {
     expect([...BLOCKING_CASE_IDS].sort()).toEqual(
-      ["O1", "O11", "O12", "O13", "O17", "O18", "O2", "O3", "O3a", "O4", "O4a", "O5", "O7"],
+      ["O1", "O11", "O12", "O13", "O17", "O18", "O2", "O3", "O4", "O5", "O7"],
     );
     for (const c of CASES) expect(c.blocking).toBe(BLOCKING_CASE_IDS.has(c.id));
   });
@@ -123,7 +121,7 @@ describe("case catalog", () => {
   it("mechanism gates require WS frame evidence", () => {
     // O12 included per Paul (m_a918aef3): daemon restart must prove the
     // subscriptions reconnect, not pass via REST-only hydration.
-    for (const id of ["O3a", "O4a", "O11", "O12"]) {
+    for (const id of ["O3", "O4", "O11", "O12"]) {
       const c = CASES.find((x) => x.id === id);
       expect(c.wsEvidence, `${id} wsEvidence`).toBe(true);
     }
@@ -140,7 +138,10 @@ describe("selectors", () => {
 
 import {
   LAB_PROCESS_TARGETS, LAB_PROCESS_ACTIONS, LAB_FIXTURE_KINDS,
-  labProcessArgs, labFixtureArgs, labDependencyFor, webuiDependencyFor, parseFixtureManifest, resolveFixtureSession, FIXTURE_MANIFEST_PATH, FIXTURE_MANIFEST_VERSION, WEBUI_CASES,
+  labProcessArgs, labFixtureArgs, labDependencyFor, webuiDependencyFor, parseFixtureManifest, resolveFixtureSession, fixtureSessionIdFor, fixtureManifestPathFor, readFixtureManifestText, FIXTURE_MANIFEST_VERSION, WEBUI_CASES,
+  labAgentsManifestPath, parseAgentsManifest,
+  CREDENTIAL_ATTESTATION_VERSION, CREDENTIAL_ATTESTATION_PHASES,
+  credentialAttestationPathFor, parseCredentialAttestation, releaseVerdict,
 } from "./helpers.mjs";
 
 describe("lab lifecycle contract", () => {
@@ -168,6 +169,8 @@ describe("lab lifecycle contract", () => {
     expect(labDependencyFor("O14").kind).toBe("pactbin2-bitflip");
     expect(labDependencyFor("O17")).toEqual({ cmd: "lab-agent", kind: "codex" });
     expect(labDependencyFor("O18")).toEqual({ cmd: "lab-agent", kind: "claude" });
+    // O9 is deterministic only with a lab-provisioned offline identity.
+    expect(labDependencyFor("O9")).toEqual({ cmd: "lab-agent", kind: "offline" });
     // O16 (daemon down->offline affordance->up) needs discrete stop/start.
     expect(labDependencyFor("O16").args).toEqual(["lab-process", "stop", "daemon"]);
     expect(labDependencyFor("O1")).toBeNull();
@@ -178,6 +181,48 @@ describe("lab lifecycle contract", () => {
     for (const id of ["W1", "W2", "W3", "W4", "W5", "W6"]) {
       expect(webuiDependencyFor(id), id).toBeNull();
     }
+  });
+});
+
+describe("lab agents manifest binding (O9/O17/O18)", () => {
+  const manifest = JSON.stringify([
+    { name: "v015-codex", sessionId: "s_codex", agentId: "a_codex" },
+    { name: "v015-claude", sessionId: "s_claude", agentId: "a_claude" },
+    { name: "v015-offline", sessionId: "s_off", agentId: "a_off" },
+  ]);
+  it("resolves the exact seeded entry for a kind (whole-token match)", () => {
+    expect(parseAgentsManifest(manifest, "codex").name).toBe("v015-codex");
+    expect(parseAgentsManifest(manifest, "claude").sessionId).toBe("s_claude");
+    expect(parseAgentsManifest(manifest, "offline").name).toBe("v015-offline");
+  });
+  it("accepts the {agents: [...]} wrapper shape", () => {
+    const wrapped = JSON.stringify({ agents: [{ name: "v015-codex", sessionId: "s1" }] });
+    expect(parseAgentsManifest(wrapped, "codex").sessionId).toBe("s1");
+  });
+  it("fails closed on zero or ambiguous matches", () => {
+    expect(() => parseAgentsManifest(manifest, "gemini")).toThrow(/exactly one "gemini"/);
+    const dup = JSON.stringify([
+      { name: "v015-codex", sessionId: "s1" },
+      { name: "codex-extra", sessionId: "s2" },
+    ]);
+    expect(() => parseAgentsManifest(dup, "codex")).toThrow(/got 2/);
+  });
+  it("fails closed on malformed JSON, empty rosters, and missing sessionId", () => {
+    expect(() => parseAgentsManifest("not json", "codex")).toThrow(/not valid JSON/);
+    expect(() => parseAgentsManifest("[]", "codex")).toThrow(/no agents/);
+    expect(() => parseAgentsManifest(JSON.stringify([{ name: "v015-codex" }]), "codex"))
+      .toThrow(/missing its sessionId/);
+  });
+  it("kind matching never falls back to substrings inside tokens", () => {
+    // "codexer" must NOT bind kind "codex": token equality, not substring.
+    const near = JSON.stringify([{ name: "v015-codexer", sessionId: "s1" }]);
+    expect(() => parseAgentsManifest(near, "codex")).toThrow(/got 0/);
+  });
+  it("locates lab/agents.json only inside the lab, under NEXUS_LAB_ROOT", () => {
+    expect(labAgentsManifestPath({ OCULAR_LAB: "1", NEXUS_LAB_ROOT: "/tmp/nexus-lens-home" }))
+      .toBe("/tmp/nexus-lens-home/lab/agents.json");
+    expect(() => labAgentsManifestPath({ NEXUS_LAB_ROOT: "/tmp/x" })).toThrow(/OCULAR_LAB=1/);
+    expect(() => labAgentsManifestPath({ OCULAR_LAB: "1" })).toThrow(/NEXUS_LAB_ROOT/);
   });
 });
 
@@ -215,14 +260,21 @@ describe("corrected case mapping (O13-O16)", () => {
 describe("deterministic fixture manifest (no globbing)", () => {
   const good = JSON.stringify({
     version: 1,
+    runId: "burn-20260719",
+    candidate: { readinessSha256: "cc".repeat(32) },
     sessions: {
       "pactbin2-truncated": { sessionId: "s_fx1", title: "Truncated fixture", pactPath: "/tmp/nexus-lens-home/lens-data/fx1.pact" },
       "pactbin2-bitflip": { sessionId: "s_fx2", title: "Bitflip fixture", pactPath: "/tmp/nexus-lens-home/lens-data/fx2.pact" },
     },
   });
-  it("pins the manifest location and version", () => {
-    expect(FIXTURE_MANIFEST_PATH).toBe("/tmp/nexus-lens-home/lab/fixtures.json");
+  it("derives the manifest location from the validated lab root (no hardcode)", () => {
+    expect(fixtureManifestPathFor("/tmp/nexus-lens-home")).toBe("/tmp/nexus-lens-home/lab/fixtures.json");
     expect(FIXTURE_MANIFEST_VERSION).toBe(1);
+  });
+  it("refuses noncanonical lab roots", () => {
+    expect(() => fixtureManifestPathFor("relative/root")).toThrow(/absolute/);
+    expect(() => fixtureManifestPathFor("/tmp/../etc")).toThrow(/canonical/);
+    expect(() => fixtureManifestPathFor("")).toThrow(/absolute/);
   });
   it("parses a valid manifest and resolves both fixture kinds", () => {
     const m = parseFixtureManifest(good);
@@ -232,10 +284,76 @@ describe("deterministic fixture manifest (no globbing)", () => {
   it("rejects bad JSON, wrong version, and incomplete entries", () => {
     expect(() => parseFixtureManifest("{nope")).toThrow(/valid JSON/);
     expect(() => parseFixtureManifest('{"version":2,"sessions":{}}')).toThrow(/version/);
-    const m = parseFixtureManifest('{"version":1,"sessions":{"pactbin2-truncated":{"sessionId":"s","title":"t"}}}');
+    const m = parseFixtureManifest(`{"version":1,"runId":"burn-20260719","candidate":{"readinessSha256":"${"cc".repeat(32)}"},"sessions":{"pactbin2-truncated":{"sessionId":"s","title":"t"}}}`);
     expect(() => resolveFixtureSession(m, "pactbin2-truncated")).toThrow(/pactPath/);
     expect(() => resolveFixtureSession(m, "pactbin2-bitflip")).toThrow(/no session/);
     expect(() => resolveFixtureSession(m, "pactbin1-old")).toThrow(/unknown fixture kind/);
+  });
+  // Run/candidate binding (Paul, thread:lens-live-blockers): a same-version
+  // manifest left over from a previous burn must fail BEFORE O13/O14 resolve.
+  it("requires runId and candidate identity in the manifest", () => {
+    const unbound = JSON.parse(good);
+    delete unbound.runId;
+    delete unbound.candidate;
+    expect(() => parseFixtureManifest(JSON.stringify(unbound))).toThrow(/runId/);
+    unbound.runId = "burn-20260719";
+    expect(() => parseFixtureManifest(JSON.stringify(unbound))).toThrow(/readinessSha256/);
+    // A legacy manifest carrying only candidate.sha256 predates the readiness
+    // ledger contract and must be rejected, not silently accepted.
+    unbound.candidate = { sha256: "cc".repeat(32) };
+    expect(() => parseFixtureManifest(JSON.stringify(unbound))).toThrow(/readinessSha256/);
+  });
+  it("rejects a manifest bound to a different run or readiness ledger", () => {
+    const bound = JSON.parse(good);
+    bound.runId = "burn-20260719";
+    bound.candidate = { readinessSha256: "aa".repeat(32) };
+    const text = JSON.stringify(bound);
+    const expected = { runId: "burn-20260719", readinessSha256: "aa".repeat(32) };
+    expect(parseFixtureManifest(text, expected).runId).toBe("burn-20260719");
+    expect(() => parseFixtureManifest(text, { ...expected, runId: "burn-20260601" })).toThrow(/runId .*does not match/);
+    expect(() => parseFixtureManifest(text, { ...expected, readinessSha256: "bb".repeat(32) })).toThrow(/readinessSha256 .*does not match/);
+  });
+});
+
+// O13/O14 must EXECUTE the approved lab-fixture hook before resolving the
+// manifest (Paul, m_5117745c): a fresh packed lab has no fixtures.json until
+// the runner installs. The install id is deterministic, run-bound, and safe.
+describe("run-bound fixture install ids", () => {
+  it("derives a deterministic, run-bound, safe session id", () => {
+    const a = fixtureSessionIdFor("pactbin2-truncated", "burn-20260719");
+    const b = fixtureSessionIdFor("pactbin2-truncated", "burn-20260719");
+    expect(a).toBe(b);
+    expect(a).toContain("pactbin2-truncated");
+    expect(a).toMatch(/^[A-Za-z0-9._-]+$/);
+    expect(fixtureSessionIdFor("pactbin2-bitflip", "burn-20260719")).not.toBe(a);
+    expect(fixtureSessionIdFor("pactbin2-truncated", "burn-20260720")).not.toBe(a);
+  });
+  // Producer boundary (Bob): lab-fixture's SAFE_ID caps ids at 128 chars. The
+  // id must be a bounded digest so even a max-length valid runId cannot
+  // overflow the producer contract — and reruns stay idempotent.
+  it("stays within the producer 128-char SAFE_ID bound for any runId", () => {
+    const hugeRun = "burn-" + "x".repeat(4096);
+    const a = fixtureSessionIdFor("pactbin2-truncated", hugeRun);
+    const b = fixtureSessionIdFor("pactbin2-truncated", hugeRun);
+    expect(a).toBe(b); // idempotent rerun
+    expect(a.length).toBeLessThanOrEqual(128);
+    expect(a).toMatch(/^[A-Za-z0-9._-]+$/);
+    expect(fixtureSessionIdFor("pactbin2-bitflip", hugeRun).length).toBeLessThanOrEqual(128);
+  });
+  it("digests unsafe runId bytes instead of refusing (id safe by construction)", () => {
+    const id = fixtureSessionIdFor("pactbin2-truncated", "burn 2026/07!");
+    expect(id).toMatch(/^[A-Za-z0-9._-]+$/);
+    expect(id.length).toBeLessThanOrEqual(128);
+  });
+  it("rejects unknown kinds and missing runIds", () => {
+    expect(() => fixtureSessionIdFor("pactbin1-old", "burn-20260719")).toThrow(/kind/);
+    expect(() => fixtureSessionIdFor("pactbin2-truncated", "")).toThrow(/runId/);
+    expect(() => fixtureSessionIdFor("pactbin2-truncated", undefined)).toThrow(/runId/);
+  });
+  it("produces argv accepted by labFixtureArgs", () => {
+    const id = fixtureSessionIdFor("pactbin2-bitflip", "burn-20260719");
+    expect(labFixtureArgs("pactbin2-bitflip", id)).toEqual(
+      ["lab-fixture", "install", "pactbin2-bitflip", "--session", id]);
   });
 });
 
@@ -251,5 +369,278 @@ describe("WebUI companion gate", () => {
       expect(c.humanPath.length).toBeGreaterThan(10);
       expect(c.humanPath).not.toMatch(/lensElectron|invoke\(|store|bridge/i);
     }
+  });
+});
+
+// ---- Paul's cross-repo audit blockers (m_e79a06e8) ----
+
+describe("artifactDir accepts WebUI companion ids (audit blocker 5)", () => {
+  it("W ids resolve to timestamped dirs like O ids", () => {
+    const d = artifactDir("/tmp/ev", "W3", new Date("2026-07-19T12:34:56Z"));
+    expect(d).toBe("/tmp/ev/W3-20260719T123456Z");
+  });
+  it("unknown W ids still refuse", () => {
+    expect(() => artifactDir("/tmp/ev", "W99", new Date())).toThrow(/case/i);
+  });
+});
+
+describe("O15 credential attestation (audit blocker 6)", () => {
+  const validDoc = () => ({
+    version: CREDENTIAL_ATTESTATION_VERSION,
+    phase: "wedged",
+    runId: "burn-20260719",
+    readinessSha256: "a".repeat(64),
+    candidateSha256: "b".repeat(64),
+    cycle: "c1",
+    marker: "ocular-probe-000001",
+    receipts: {
+      pre: { sha256: "c".repeat(64), at: "2026-07-19T00:00:00Z" },
+      wedge: { sha256: "d".repeat(64), at: "2026-07-19T00:00:01Z" },
+    },
+  });
+  const restoredDoc = () => ({
+    ...validDoc(),
+    phase: "restored",
+    restoredExact: true,
+    receipts: {
+      ...validDoc().receipts,
+      restored: { sha256: "c".repeat(64), at: "2026-07-19T00:00:02Z" },
+    },
+  });
+  it("exposes the frozen phase list and version", () => {
+    expect(CREDENTIAL_ATTESTATION_VERSION).toBe(1);
+    expect(CREDENTIAL_ATTESTATION_PHASES).toEqual(["wedged", "restored"]);
+  });
+  it("attestation paths are phase-scoped and reject unknown phases", () => {
+    expect(credentialAttestationPathFor("/lab", "wedged")).toMatch(/credential-attestation\.wedged\.json$/);
+    expect(credentialAttestationPathFor("/lab", "restored")).toMatch(/credential-attestation\.restored\.json$/);
+    expect(() => credentialAttestationPathFor("/lab", "corrupt")).toThrow(/phase/);
+  });
+  it("parses a valid attestation and enforces phase + run binding", () => {
+    const text = JSON.stringify(validDoc());
+    expect(parseCredentialAttestation(text, { phase: "wedged", runId: "burn-20260719" }).runId).toBe("burn-20260719");
+    expect(() => parseCredentialAttestation(text, { phase: "restored" })).toThrow(/restored-phase/);
+    expect(() => parseCredentialAttestation(text, { runId: "other-run" })).toThrow(/not this run/);
+  });
+  it("rejects bad JSON, wrong version, unknown phase, missing fields, short hashes", () => {
+    expect(() => parseCredentialAttestation("{not json")).toThrow(/valid JSON/);
+    expect(() => parseCredentialAttestation(JSON.stringify({ ...validDoc(), version: 2 }))).toThrow(/version/);
+    expect(() => parseCredentialAttestation(JSON.stringify({ ...validDoc(), phase: "corrupt" }))).toThrow(/phase/);
+    expect(() => parseCredentialAttestation(JSON.stringify({ ...validDoc(), runId: "" }))).toThrow(/missing runId/);
+    expect(() => parseCredentialAttestation(JSON.stringify({ ...validDoc(), readinessSha256: "ab" }))).toThrow(/64-hex/);
+  });
+  it("binds to the lab's READINESS and CANDIDATE ledgers when expected", () => {
+    const text = JSON.stringify(validDoc());
+    expect(() => parseCredentialAttestation(text, { readinessSha256: "f".repeat(64) })).toThrow(/READINESS binding/);
+    expect(() => parseCredentialAttestation(text, { candidateSha256: "f".repeat(64) })).toThrow(/CANDIDATE binding/);
+    expect(parseCredentialAttestation(text, {
+      readinessSha256: "a".repeat(64), candidateSha256: "b".repeat(64),
+    }).candidateSha256).toBe("b".repeat(64));
+  });
+  it("enforces the receipt bracket: wedge must change state, wedged must not claim restoration", () => {
+    const noWedge = validDoc();
+    noWedge.receipts.wedge = { ...noWedge.receipts.pre };
+    expect(() => parseCredentialAttestation(JSON.stringify(noWedge))).toThrow(/changed nothing/);
+    const early = validDoc();
+    early.receipts.restored = { sha256: "c".repeat(64), at: "2026-07-19T00:00:02Z" };
+    expect(() => parseCredentialAttestation(JSON.stringify(early))).toThrow(/must not claim restoration/);
+  });
+  it("restored phase requires restoredExact:true and exact pre-hash restoration", () => {
+    expect(parseCredentialAttestation(JSON.stringify(restoredDoc()), { phase: "restored" }).restoredExact).toBe(true);
+    const notExact = restoredDoc();
+    delete notExact.restoredExact;
+    expect(() => parseCredentialAttestation(JSON.stringify(notExact))).toThrow(/restoredExact/);
+    const drifted = restoredDoc();
+    drifted.receipts.restored.sha256 = "e".repeat(64);
+    expect(() => parseCredentialAttestation(JSON.stringify(drifted))).toThrow(/exact restoration/);
+  });
+  it("refuses attestations that leak raw client-key material", () => {
+    const doc = { ...validDoc(), marker: "nexus_ck_0123456789abcdef" };
+    expect(() => parseCredentialAttestation(JSON.stringify(doc))).toThrow(/redact/);
+  });
+  it("O15 declares the typed dependency (refused outside the lab)", () => {
+    expect(labDependencyFor("O15")).toEqual({ cmd: "credential-attestation" });
+  });
+});
+
+describe("release verdict is strict across O1-O18 (audit blocker 4)", () => {
+  const r = (id, status, blocking = false) => ({ id, status, blocking });
+  it("release mode fails on ANY FAIL/REFUSED/SKIP, not only blocking", () => {
+    expect(releaseVerdict([r("O1", "PASS"), r("O15", "SKIP")], { release: true }).exitCode).toBe(1);
+    expect(releaseVerdict([r("O1", "PASS"), r("O13", "REFUSED")], { release: true }).exitCode).toBe(1);
+    expect(releaseVerdict([r("O1", "FAIL")], { release: true }).exitCode).toBe(1);
+    expect(releaseVerdict([r("O1", "PASS"), r("O2", "PASS")], { release: true }).exitCode).toBe(0);
+  });
+  it("release mode reports every non-PASS offender", () => {
+    const v = releaseVerdict([r("O1", "PASS"), r("O5", "SKIP"), r("O13", "REFUSED")], { release: true });
+    expect(v.offenders.map((o) => o.id)).toEqual(["O5", "O13"]);
+  });
+  it("non-release keeps the historical blocking-only gate", () => {
+    expect(releaseVerdict([r("O9", "FAIL", false)], { release: false }).exitCode).toBe(0);
+    expect(releaseVerdict([r("O2", "FAIL", true)], { release: false }).exitCode).toBe(1);
+    expect(releaseVerdict([r("O5", "SKIP", true)], { release: false }).exitCode).toBe(0);
+  });
+});
+
+// ---- Bob blocker 4: fixtures.json read must be root-contained + no-follow ----
+import fs from "node:fs";
+import os from "node:os";
+import nodePath from "node:path";
+
+describe("readFixtureManifestText containment", () => {
+  const mkRoot = () => fs.mkdtempSync(nodePath.join(os.tmpdir(), "ocular-labroot-"));
+
+  it("reads a real fixtures.json under the validated root", () => {
+    const root = mkRoot();
+    fs.mkdirSync(nodePath.join(root, "lab"));
+    fs.writeFileSync(nodePath.join(root, "lab", "fixtures.json"), '{"version":1}');
+    expect(readFixtureManifestText(root)).toBe('{"version":1}');
+  });
+
+  it("refuses a symlinked fixtures.json (no-follow)", () => {
+    const root = mkRoot();
+    fs.mkdirSync(nodePath.join(root, "lab"));
+    const outside = nodePath.join(root, "outside.json");
+    fs.writeFileSync(outside, '{"version":1}');
+    fs.symlinkSync(outside, nodePath.join(root, "lab", "fixtures.json"));
+    expect(() => readFixtureManifestText(root)).toThrow(/symlink|ELOOP/i);
+  });
+
+  it("refuses a symlinked lab/ directory", () => {
+    const root = mkRoot();
+    const realLab = fs.mkdtempSync(nodePath.join(os.tmpdir(), "ocular-otherlab-"));
+    fs.writeFileSync(nodePath.join(realLab, "fixtures.json"), '{"version":1}');
+    fs.symlinkSync(realLab, nodePath.join(root, "lab"));
+    expect(() => readFixtureManifestText(root)).toThrow(/symlink/i);
+  });
+});
+
+// ---- run-bound primary PACTBIN2 source (Paul m_2dce9627) ----
+import {
+  PACTBIN2_MAGIC, hasPactbin2Magic, sessionsRootFor,
+  snapshotSessionPacts, bindPrimaryPact, collectLabLogs,
+} from "./helpers.mjs";
+
+describe("primary PACTBIN2 source binding", () => {
+  const mkSessions = () => {
+    const root = fs.mkdtempSync(nodePath.join(os.tmpdir(), "ocular-pacts-"));
+    const addSession = (id, bytes = Buffer.concat([PACTBIN2_MAGIC, Buffer.from("rest")])) => {
+      const dir = nodePath.join(root, id, "pact");
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(nodePath.join(dir, "session.pact"), bytes);
+    };
+    return { root, addSession };
+  };
+
+  it("magic check requires the literal PACTBIN2 prefix", () => {
+    expect(hasPactbin2Magic(Buffer.concat([PACTBIN2_MAGIC, Buffer.from("x")]))).toBe(true);
+    expect(hasPactbin2Magic(Buffer.from("PACTBIN1xxxx"))).toBe(false);
+    expect(hasPactbin2Magic(Buffer.from("PACT"))).toBe(false);
+    expect(hasPactbin2Magic("PACTBIN2 not a buffer")).toBe(false);
+  });
+
+  it("sessionsRootFor derives the fixed lab layout and rejects relative roots", () => {
+    expect(sessionsRootFor("/tmp/nexus-lens-home")).toBe("/tmp/nexus-lens-home/lens-data/sessions");
+    expect(() => sessionsRootFor("relative/root")).toThrow(/absolute/);
+  });
+
+  it("snapshot is sorted, safe-id constrained, and refuses symlink/non-regular ancestry", () => {
+    const { root, addSession } = mkSessions();
+    addSession("s_zulu");
+    addSession("s_alpha");
+    expect([...snapshotSessionPacts(root).keys()]).toEqual(["s_alpha", "s_zulu"]); // sorted
+    fs.mkdirSync(nodePath.join(root, "bad id!"), { recursive: true });
+    expect(() => snapshotSessionPacts(root)).toThrow(/unsafe session id/);
+    fs.rmSync(nodePath.join(root, "bad id!"), { recursive: true, force: true });
+    // symlinked session dir must throw, not silently bind elsewhere
+    const foreign = fs.mkdtempSync(nodePath.join(os.tmpdir(), "ocular-foreign-"));
+    fs.mkdirSync(nodePath.join(foreign, "pact"), { recursive: true });
+    fs.writeFileSync(nodePath.join(foreign, "pact", "session.pact"), PACTBIN2_MAGIC);
+    fs.symlinkSync(foreign, nodePath.join(root, "s_linked"));
+    expect(() => snapshotSessionPacts(root)).toThrow(/symlinked session dir/);
+    fs.unlinkSync(nodePath.join(root, "s_linked"));
+    // symlinked session.pact must throw too
+    addSession("s_ok");
+    const linkTarget = nodePath.join(foreign, "pact", "session.pact");
+    fs.mkdirSync(nodePath.join(root, "s_link2", "pact"), { recursive: true });
+    fs.symlinkSync(linkTarget, nodePath.join(root, "s_link2", "pact", "session.pact"));
+    expect(() => snapshotSessionPacts(root)).toThrow(/non-regular session\.pact/);
+  });
+
+  it("snapshot finds only exact sessions/<id>/pact/session.pact files", () => {
+    const { root, addSession } = mkSessions();
+    addSession("s_one");
+    addSession("s_two");
+    fs.mkdirSync(nodePath.join(root, "s_empty"), { recursive: true }); // no pact
+    fs.writeFileSync(nodePath.join(root, "strayfile"), "x"); // not a dir
+    const snap = snapshotSessionPacts(root);
+    expect([...snap.keys()].sort()).toEqual(["s_one", "s_two"]);
+    expect(snap.get("s_one")).toBe(nodePath.join(root, "s_one", "pact", "session.pact"));
+    expect(snapshotSessionPacts("/nonexistent/root").size).toBe(0);
+  });
+
+  it("binds exactly one NEW session; zero or many fail closed", () => {
+    const { root, addSession } = mkSessions();
+    addSession("s_pre");
+    const before = snapshotSessionPacts(root);
+    expect(() => bindPrimaryPact(before, snapshotSessionPacts(root))).toThrow(/got 0/);
+    addSession("s_new");
+    const one = bindPrimaryPact(before, snapshotSessionPacts(root));
+    expect(one.sessionId).toBe("s_new");
+    expect(one.pactPath).toMatch(/s_new\/pact\/session\.pact$/);
+    addSession("s_another");
+    expect(() => bindPrimaryPact(before, snapshotSessionPacts(root))).toThrow(/got 2/);
+  });
+
+  it("collectLabLogs: exactly {daemon,gateway,lens}, redacted tails, honest absence", () => {
+    const labRoot = fs.mkdtempSync(nodePath.join(os.tmpdir(), "ocular-lablogs-"));
+    fs.mkdirSync(nodePath.join(labRoot, "nexus"), { recursive: true });
+    fs.writeFileSync(nodePath.join(labRoot, "nexus", "daemon.log"),
+      "hello nexus_ck_deadbeef01 and Cookie: nexus_human=h_secret; done");
+    const logs = collectLabLogs(labRoot);
+    expect(Object.keys(logs).sort()).toEqual(["daemon", "gateway", "lens"]);
+    expect(logs.daemon.tail).not.toMatch(/nexus_ck_deadbeef01|h_secret/);
+    expect(logs.daemon.tail).toMatch(/REDACTED/);
+    expect(logs.lens.absent).toBe(true);
+    expect(logs.lens.path).toBe(nodePath.join(labRoot, "lab", "lens.log"));
+    expect(collectLabLogs("")).toBeNull();
+  });
+});
+
+// ---- shared no-follow containment (Paul m_6a1ad52f) ----
+import { assertContainedSessionPact } from "./helpers.mjs";
+
+describe("assertContainedSessionPact", () => {
+  const mk = () => {
+    const root = fs.mkdtempSync(nodePath.join(os.tmpdir(), "ocular-contain-"));
+    const dir = nodePath.join(root, "s_fix", "pact");
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(nodePath.join(dir, "session.pact"), PACTBIN2_MAGIC);
+    return root;
+  };
+  it("accepts only the exact contained path for a safe id", () => {
+    const root = mk();
+    const expected = nodePath.join(root, "s_fix", "pact", "session.pact");
+    expect(assertContainedSessionPact(root, "s_fix", expected)).toBe(expected);
+    expect(assertContainedSessionPact(root, "s_fix")).toBe(expected); // path optional
+    expect(() => assertContainedSessionPact(root, "s_fix", "/etc/passwd"))
+      .toThrow(/not the contained/);
+    expect(() => assertContainedSessionPact(root, "../escape", undefined))
+      .toThrow(/unsafe session id/);
+  });
+  it("refuses symlink ancestry and multi-link files", () => {
+    const root = mk();
+    const foreign = fs.mkdtempSync(nodePath.join(os.tmpdir(), "ocular-contain-f-"));
+    fs.mkdirSync(nodePath.join(foreign, "pact"), { recursive: true });
+    fs.writeFileSync(nodePath.join(foreign, "pact", "session.pact"), PACTBIN2_MAGIC);
+    fs.symlinkSync(foreign, nodePath.join(root, "s_link"));
+    expect(() => assertContainedSessionPact(root, "s_link"))
+      .toThrow(/non-directory ancestry/);
+    // hardlinked pact (nlink=2) refused
+    fs.mkdirSync(nodePath.join(root, "s_hard", "pact"), { recursive: true });
+    fs.linkSync(nodePath.join(root, "s_fix", "pact", "session.pact"),
+      nodePath.join(root, "s_hard", "pact", "session.pact"));
+    expect(() => assertContainedSessionPact(root, "s_hard"))
+      .toThrow(/multi-link/);
   });
 });

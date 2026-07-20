@@ -1,0 +1,1060 @@
+// LP1-LP16 visible-control drivers (Paul m_c657afb7/m_53c37663/m_d3f2397a).
+// Every driver exercises the REAL plugin UI via CDP mouse/keyboard against
+// the candidate gateway selected through the visible manual Gateway
+// affordance and authenticated through the visible Wizard. evaluate() is
+// INSPECTION ONLY — locating visible elements and reading painted state;
+// no store/plugin/bridge invocation may cause an action. Durable reads
+// (gateway HTTP GETs) are evidence, never drivers.
+import { connectPage } from "./cdp.mjs";
+import { sha256Hex } from "./helpers.mjs";
+import fs from "node:fs";
+import path from "node:path";
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** ws-acceptance credential derivation (nexus-v015-ws-acceptance:2519-2520).
+ * The password is derived in-process and NEVER written to evidence. */
+export function labHumanCredentials(runId) {
+  const digest = sha256Hex(Buffer.from(runId, "utf8"));
+  return {
+    name: `v015-ws-${digest.slice(0, 12)}`,
+    password: `v015-ws-${digest.slice(0, 24)}`,
+  };
+}
+
+/** Canonical stable id (Paul m_ee44da61): live HUMAN member rows carry no
+ * agentId — the session id is the durable principal id. Never emit empty. */
+export function stableMemberId(member) {
+  const id = member?.agentId ?? member?.identity ?? member?.sessionId;
+  if (typeof id !== "string" || id.length === 0) {
+    throw new Error(`member ${member?.name ?? "<unnamed>"} has no stable id`);
+  }
+  return id;
+}
+
+/** Canonical agents.json entries: producer writes .agents as an OBJECT keyed
+ * codex/claude/offline; legacy array accepted (Paul m_162d9702). */
+export function agentsManifestEntries(doc) {
+  const raw = Array.isArray(doc) ? doc : doc?.agents;
+  const entries = Array.isArray(raw)
+    ? raw
+    : raw && typeof raw === "object"
+      ? Object.values(raw)
+      : [];
+  if (entries.length === 0) throw new Error("lab agents.json lists no agents");
+  return entries;
+}
+
+export async function attach(cfg) {
+  const page = await connectPage(cfg.cdpUrl, {});
+  return new Driver(page, cfg);
+}
+
+export class Driver {
+  constructor(page, cfg) {
+    this.page = page;
+    this.cfg = cfg;
+    this.attributionRows = [];
+    this.shots = [];
+  }
+
+  async shot(name) {
+    // Diagnostics live OUTSIDE the canonical run tree — the final validator
+    // enforces exact declared inventory and no gate owns these images
+    // (Paul m_ee44da61 gap 6).
+    const dir = path.join(process.env.NEXUS_LAB_ROOT ?? this.cfg.evidenceDir, "lab", "live-plugin");
+    fs.mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, `${name}.jpg`);
+    fs.writeFileSync(file, await this.page.screenshot());
+    this.shots.push(file);
+    return file;
+  }
+
+  /** Center of the first VISIBLE element matching selector — inspection. */
+  async rect(selector) {
+    return this.page.evaluate(`(() => {
+      const el = [...document.querySelectorAll(${JSON.stringify(selector)})]
+        .find((e) => e.getBoundingClientRect().width > 0);
+      if (!el) return null;
+      const r = el.getBoundingClientRect();
+      return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+    })()`);
+  }
+
+  async rectByText(tag, text, { contains = false } = {}) {
+    return this.page.evaluate(`(() => {
+      const els = [...document.querySelectorAll(${JSON.stringify(tag)})];
+      const el = els.find((e) => {
+        const t = e.textContent.trim();
+        const hit = ${contains}
+          ? t.includes(${JSON.stringify(text)})
+          : t === ${JSON.stringify(text)};
+        return hit && e.getBoundingClientRect().width > 0;
+      });
+      if (!el) return null;
+      const r = el.getBoundingClientRect();
+      return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+    })()`);
+  }
+
+  async click(selector) {
+    const box = await this.rect(selector);
+    if (!box) throw new Error(`not visible: ${selector}`);
+    await this.page.click(box.x, box.y);
+  }
+
+  async clickText(tag, text, opts) {
+    const box = await this.rectByText(tag, text, opts);
+    if (!box) throw new Error(`not visible: <${tag}> "${text}"`);
+    await this.page.click(box.x, box.y);
+  }
+
+  async type(text) {
+    await this.page.typeText(text);
+  }
+
+  /** Poll a painted condition — inspection only, bounded. */
+  async waitFor(expression, ms, label) {
+    const end = Date.now() + ms;
+    for (;;) {
+      if (await this.page.evaluate(expression)) return;
+      if (Date.now() > end) throw new Error(`timeout: ${label}`);
+      await sleep(400);
+    }
+  }
+
+  async waitForText(text, ms, label = `text "${text}"`) {
+    await this.waitFor(
+      `document.body.textContent.includes(${JSON.stringify(text)})`,
+      ms,
+      label,
+    );
+  }
+
+  recordAttribution(row) {
+    this.attributionRows.push(row);
+  }
+}
+
+/** Read-only gateway evidence read (never a driver). */
+export async function gatewayGet(cfg, apiPath) {
+  const response = await fetch(new URL(apiPath, cfg.gatewayUrl));
+  if (!response.ok) throw new Error(`${apiPath} -> HTTP ${response.status}`);
+  return response.json();
+}
+
+/** Streamed reply proof (Bob m_555cc1d2 #3): a single final paint or a
+ * flat repaint is NOT a progressive stream — require >= 2 strict growths. */
+export function assertProgressiveGrowth(samples) {
+  let growths = 0;
+  for (let i = 1; i < samples.length; i += 1) {
+    if (samples[i] > samples[i - 1]) growths += 1;
+  }
+  if (samples.length < 3 || growths < 2) {
+    throw new Error(
+      `no incremental assistant growth: samples=[${samples.join(",")}]`,
+    );
+  }
+  return true;
+}
+
+/** Queued-send proof: the visible queue state must APPEAR, be REMOVED, and
+ * the queued turn must COMPLETE — appeared-only was a false-PASS. */
+export function assertQueueLifecycle({ appeared, removed, completed }) {
+  if (!appeared || !removed || !completed) {
+    throw new Error(
+      `queue lifecycle incomplete: appeared=${appeared} removed=${removed} completed=${completed}`,
+    );
+  }
+  return true;
+}
+
+/** Canonical persisted observe frames for a session — the backend's
+ * evidence-only provenance JSONL ($NEXUS_LAB_ROOT/lab/observe-provenance.jsonl). */
+export function readProvenance(session) {
+  const file = path.join(process.env.NEXUS_LAB_ROOT ?? "", "lab", "observe-provenance.jsonl");
+  let text;
+  try {
+    text = fs.readFileSync(file, "utf8");
+  } catch {
+    return [];
+  }
+  return text
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => { try { return JSON.parse(line); } catch { return null; } })
+    .filter((row) => row && row.session === session);
+}
+
+/** New persisted rows across a turn, run-binding enforced: zero backend
+ * completion REJECTS (painted-only can never pass), and any foreign-run row
+ * REJECTS the whole correlate. */
+export function provenanceDelta(before, after, { runId, readinessSha256 }) {
+  const added = after.length - before.length;
+  if (added <= 0) {
+    throw new Error("no new persisted observe frames — zero backend completion");
+  }
+  const fresh = after.slice(before.length);
+  for (const row of fresh) {
+    if (row.runId !== runId || (row.readinessSha256 && readinessSha256 && row.readinessSha256 !== readinessSha256)) {
+      throw new Error(`foreign run binding in persisted frame (runId=${row.runId})`);
+    }
+  }
+  const inputReceipts = fresh.filter(
+    (row) => typeof row.clientMessageId === "string" && row.clientMessageId.startsWith("lens:nexus:"),
+  ).length;
+  return { added, inputReceipts };
+}
+
+/** agents.json run binding: a foreign manifest can never select the target. */
+export function assertManifestBinding(doc, cfg) {
+  if (doc?.runId !== undefined && doc.runId !== cfg.runId) {
+    throw new Error(`agents.json carries a foreign runId (${doc.runId})`);
+  }
+  if (doc?.readinessSha256 !== undefined && doc.readinessSha256 !== cfg.readinessSha256) {
+    throw new Error("agents.json carries a foreign readiness binding");
+  }
+  const digest = cfg.candidateDigest ?? process.env.NEXUS_V015_CANDIDATE_DIGEST;
+  if (doc?.candidateDigest !== undefined && digest && doc.candidateDigest !== digest) {
+    throw new Error("agents.json carries a foreign candidate binding");
+  }
+  return true;
+}
+
+/** Pick the LP target agent: HEALTHY (live presence) and bound in the lab's
+ * agents.json with a MATCHING sessionId — never the first-alphabetical row
+ * (Paul m_0edfbe9b: O9 binds an intentionally-offline fixture agent before
+ * LP runs, and stale/stray roster rows must never become the target).
+ * Deterministic among the healthy bound set: first by name. */
+export function chooseTargetAgent(members, boundEntries) {
+  const bound = new Map(
+    boundEntries
+      .filter((entry) => entry && typeof entry.name === "string")
+      .map((entry) => [entry.name, entry]),
+  );
+  const healthy = members
+    .filter(
+      (m) =>
+        m.kind === "agent" &&
+        m.name &&
+        (m.presence === "online" || m.presence === "busy") &&
+        bound.has(m.name) &&
+        bound.get(m.name).sessionId === m.sessionId &&
+        // Full identity triple (Bob m_555cc1d2 #2): the manifest must bind
+        // the agentId as well — name+sessionId alone can alias a stub row.
+        typeof bound.get(m.name).agentId === "string" &&
+        bound.get(m.name).agentId === m.agentId,
+    )
+    .sort((a, b) => a.name.localeCompare(b.name));
+  if (healthy.length === 0) {
+    throw new Error(
+      "no healthy agents.json-bound v015 agent on the candidate bus",
+    );
+  }
+  return healthy[0];
+}
+
+/** Discover the sole lab human + the target agent from the CANDIDATE bus.
+ * Never invent identity (Paul m_2715439a): the run's human must already
+ * exist (ws-acceptance created it) and its name must match the derivation.
+ * The target agent must be healthy AND bound in the lab agents.json. */
+export async function discoverIdentities(cfg, runId) {
+  const payload = await gatewayGet(cfg, "/api/v1/members");
+  const members = Array.isArray(payload) ? payload : (payload.members ?? []);
+  const humans = members.filter((m) => m.kind === "human");
+  if (humans.length !== 1) {
+    throw new Error(`candidate bus must hold exactly one human (got ${humans.length})`);
+  }
+  const expected = labHumanCredentials(runId).name;
+  if (humans[0].name !== expected) {
+    throw new Error(
+      `sole human "${humans[0].name}" is not the ws-acceptance principal "${expected}"`,
+    );
+  }
+  const { labAgentsManifestPath } = await import("./helpers.mjs");
+  const manifestText = fs.readFileSync(labAgentsManifestPath(), "utf8");
+  const doc = JSON.parse(manifestText);
+  assertManifestBinding(doc, cfg);
+  const entries = agentsManifestEntries(doc);
+  return {
+    human: humans[0],
+    agent: chooseTargetAgent(members, entries),
+    members,
+  };
+}
+
+// -- shared visible flows ----------------------------------------------------
+
+/** Open the Nexus surface via the visible Extensions rail. */
+export async function openNexusSurface(driver) {
+  const spine = await driver.page.evaluate(`(() => {
+    const el = [...document.querySelectorAll("button")].find(
+      (b) => b.getAttribute("aria-label") === "Extensions",
+    );
+    if (!el) return null;
+    const r = el.getBoundingClientRect();
+    return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+  })()`);
+  if (!spine) throw new Error("Extensions spine icon not visible");
+  await driver.page.click(spine.x, spine.y);
+  await sleep(800);
+  await driver.clickText("button,div,span,a", "Nexus", { contains: false });
+  await sleep(1200);
+  await driver.waitFor(
+    `!!document.querySelector('[data-testid="nexus-dashboard"]')`,
+    8000,
+    "nexus dashboard",
+  );
+}
+
+/** Configure the candidate through the VISIBLE manual Gateway affordance.
+ * Returns once status shows the candidate URL. */
+export async function configureGateway(driver) {
+  // First-boot wizard may cover the app on a fresh profile — dismiss via its
+  // visible [x]; sign-in happens against the candidate AFTER selection.
+  const dismiss = await driver.rect('button[aria-label="Dismiss sign-in"]');
+  if (dismiss) {
+    await driver.page.click(dismiss.x, dismiss.y);
+    await sleep(400);
+  }
+  const hasBannerInput = await driver.page.evaluate(
+    `!!document.querySelector('input[aria-label="Gateway URL"]')`,
+  );
+  if (!hasBannerInput) {
+    // Connected elsewhere (must not happen under lab isolation, but the
+    // affordance also lives in the connected-state Gateway settings).
+    const summary = await driver.rect('[data-testid="gateway-settings"] summary');
+    if (!summary) throw new Error("no visible Gateway affordance");
+    await driver.page.click(summary.x, summary.y);
+    await sleep(400);
+  }
+  await driver.click('input[aria-label="Gateway URL"]');
+  await driver.type(driver.cfg.gatewayUrl);
+  await driver.clickText("button", "Connect");
+  await driver.waitFor(
+    `(document.querySelector('[data-testid="gateway-settings"] summary')?.textContent ?? "").includes(${JSON.stringify(driver.cfg.gatewayUrl)})`,
+    10000,
+    "gateway configured to candidate",
+  );
+  await driver.shot("gateway-configured");
+  return true;
+}
+
+/** Sign in through the VISIBLE Wizard with the ws-acceptance human. */
+export async function signIn(driver, runId) {
+  const { name, password } = labHumanCredentials(runId);
+  const banner = await driver.rectByText("button", "Sign in");
+  if (!banner) throw new Error("sign-in affordance not visible");
+  await driver.page.click(banner.x, banner.y);
+  await driver.waitFor(`!!document.querySelector("#nx-wizard-name")`, 5000, "wizard");
+  await driver.click("#nx-wizard-name");
+  // Clear the bus-prefilled name with REAL keyboard select-all, then type —
+  // evaluate never mutates focus/selection (Paul, dm m_41e67781).
+  await driver.page.selectAll();
+  await driver.type(name);
+  await driver.click("#nx-wizard-password");
+  await driver.type(password);
+  await driver.clickText("button", "Continue");
+  await driver.waitFor(
+    `!document.querySelector('[data-testid="nexus-signin"]') && !document.querySelector(".nx-wizard")`,
+    15000,
+    "sign-in completes (banner + wizard retire)",
+  );
+  await driver.shot("signed-in");
+  return name;
+}
+// -- per-surface drivers (LP2..LP16) ----------------------------------------
+// Each driver: visible controls only; bounded waits on PAINTED state; one
+// attribution row recorded per human mutation / agent reply it proves.
+// Lab process control rides the sanctioned lab-process hook (never host).
+import { execFile } from "node:child_process";
+
+function execLab(cmd, cmdArgs) {
+  if (process.env.OCULAR_LAB !== "1") {
+    return Promise.reject(new Error(`refusing to run ${cmd} outside the lab`));
+  }
+  return new Promise((resolvePromise, reject) => {
+    execFile(cmd, cmdArgs, { timeout: 180_000 }, (err, stdout, stderr) => {
+      if (err) reject(new Error(`${cmd} ${cmdArgs.join(" ")}: ${String(stderr || err.message).slice(0, 300)}`));
+      else resolvePromise(String(stdout));
+    });
+  });
+}
+
+const marker = (tag) => `${tag}_${Date.now()}`;
+
+/** Open the Nexus context pane via the visible header "Nexus" control. */
+async function openContextPane(driver) {
+  const already = await driver.rect(".nx-chat-choice-list");
+  if (already) return;
+  await driver.clickText("button", "Nexus", { contains: true });
+  await driver.waitFor(
+    `!!document.querySelector(".nx-chat-choice-list") || !!document.querySelector(".nx-chat-choice")`,
+    8000,
+    "nexus context pane",
+  );
+}
+
+async function openAgentSession(driver, agentName) {
+  await openContextPane(driver);
+  await driver.click(`button[aria-label="Open agent ${agentName}"]`);
+  await driver.waitFor(
+    `!!document.querySelector("textarea")`,
+    8000,
+    `session composer for ${agentName}`,
+  );
+}
+
+/** Type into the visible composer textarea and click the send affordance.
+ * The submit control is an ICON-ONLY IconButton (ArrowUp) whose accessible
+ * name is aria-label="Send" — its textContent is empty, so text-based
+ * clicking can never find it. */
+async function composerSend(driver, text) {
+  await driver.click("textarea");
+  await driver.type(text);
+  await driver.click('button[aria-label="Send"]');
+}
+
+/** Queue a send during an ACTIVE turn. The visible composer action forks to
+ * Steer while in flight; the queue affordance is the Ctrl/Cmd+Shift+Enter
+ * keystroke — a human keyboard path, not a click on the steer control. */
+async function composerQueue(driver, text) {
+  await driver.click("textarea");
+  await driver.type(text);
+  await driver.page.pressEnter({ ctrl: true, shift: true });
+}
+
+/** Durable attribution (Paul m_ee44da61 gap 2): thread/DM rows are read
+ * back from the GATEWAY history by unique marker and the REAL sender stable
+ * id is asserted + stored — never synthesized from the intended actor. */
+async function durableRow(cfg, lane, target, markerText, identities, expect) {
+  const apiPath = lane === "thread"
+    ? `/api/v1/threads/${encodeURIComponent(target)}/history`
+    : `/api/v1/dms/${encodeURIComponent(target)}/history`;
+  const payload = await gatewayGet(cfg, apiPath);
+  const entries = payload.entries ?? payload;
+  const row = [...entries].reverse().find((e) => (e.body ?? "").includes(markerText));
+  if (!row) throw new Error(`durable ${lane} row for marker not found in gateway history`);
+  const sender = identities.members.find((m) => m.name === row.from);
+  if (!sender) throw new Error(`durable sender "${row.from}" is not on the member roster`);
+  const senderId = stableMemberId(sender);
+  const expectedId = stableMemberId(expect === "human" ? identities.human : identities.agent);
+  if (senderId !== expectedId) {
+    throw new Error(
+      `durable ${lane} row sender ${row.from} (${senderId}) is not the expected ${expect} (${expectedId})`,
+    );
+  }
+  return senderId;
+}
+
+/** LP3 canonical durable attribution (Paul m_f1d3508d): the bus appends
+ * EXACTLY ONE action=thread.create developer-event row per thread, carrying
+ * from=<caller name> + session_id; a human caller has NO agent id (an agent
+ * caller carries both). Entries come from the gateway history evidence read. */
+export function threadCreateAttribution(entries, identities) {
+  const rows = (entries ?? []).filter((e) => {
+    if ((e.action ?? "") === "thread.create") return true;
+    try { return JSON.parse(e.body ?? "").action === "thread.create"; }
+    catch { return false; }
+  });
+  if (rows.length === 0) throw new Error("canonical thread.create row not found in gateway history");
+  if (rows.length !== 1) {
+    throw new Error(`exactly one thread.create row required, found ${rows.length}`);
+  }
+  const row = rows[0];
+  const from = row.from ?? row.fromName ?? row.from_name;
+  const sessionId = row.sessionId ?? row.session_id;
+  const rowAgentId = row.agentId ?? row.agent_id ?? row.agentName ?? row.agent_name;
+  if (from !== identities.human.name) {
+    throw new Error(`thread.create row from "${from}" is not the signed-in human`);
+  }
+  if (rowAgentId) {
+    throw new Error(`thread.create row carries agent id "${rowAgentId}" — not a human caller`);
+  }
+  if (sessionId !== identities.human.sessionId) {
+    throw new Error(
+      `thread.create row session "${sessionId}" does not match the human session "${identities.human.sessionId}"`,
+    );
+  }
+  return sessionId;
+}
+
+/** LP8-LP12 canonical caller identity (Paul m_f1d3508d / m_647f2264): the
+ * agent-session WebSocket is OWNED by the Python ObserveReader — renderer
+ * CDP is structurally blind to it, so the ONLY honest source is the
+ * backend's evidence JSONL. The persisted caller comes from a NEW
+ * direction=recv, state=completed command.receipt provenance row in the
+ * op's delta, correlated by exact clientMessageId (when the op has one),
+ * commandKind, and commanded session. Missing / running-only / mismatched
+ * rows all fail — the intended human is never assumed. */
+export function receiptAttribution(rows, opts) {
+  const { clientMessageId = null, kinds, sessionId, identities } = opts;
+  const receipts = (rows ?? []).filter((r) => {
+    if (!r || r.direction !== "recv") return false;
+    if (r.t !== "command.receipt" || r.state !== "completed") return false;
+    if (!kinds.includes(r.commandKind)) return false;
+    if (r.sessionId !== sessionId) return false;
+    if (clientMessageId !== null && r.clientId !== clientMessageId) return false;
+    return true;
+  });
+  if (receipts.length === 0) {
+    throw new Error(
+      `no NEW completed command.receipt row for ${kinds.join("/")} on ${sessionId}` +
+      (clientMessageId ? ` (clientMessageId ${clientMessageId})` : ""),
+    );
+  }
+  const r = receipts[receipts.length - 1];
+  if (
+    r.callerKind !== "human" ||
+    r.callerName !== identities.human.name ||
+    r.callerAgentId ||
+    r.callerSessionId !== identities.human.sessionId
+  ) {
+    throw new Error(
+      `command.receipt caller ${r.callerName}/${r.callerSessionId}` +
+      `${r.callerAgentId ? `/${r.callerAgentId}` : ""} (${r.callerKind}) ` +
+      "is not the signed-in human",
+    );
+  }
+  return r.callerId ?? r.callerSessionId;
+}
+
+/** The exact clientMessageId of OUR op: the ObserveReader records every
+ * outbound input/steer/interrupt envelope at its send boundary with
+ * direction=sent. Within one op's delta there must be EXACTLY ONE. */
+export function sentClientMessageId(rows, { type }) {
+  const sent = (rows ?? []).filter(
+    (r) =>
+      r && r.direction === "sent" && r.t === type &&
+      typeof r.clientMessageId === "string" && r.clientMessageId.length > 0,
+  );
+  if (sent.length !== 1) {
+    throw new Error(
+      `expected exactly one sent ${type} envelope in the delta, found ${sent.length}`,
+    );
+  }
+  return sent[0].clientMessageId;
+}
+
+/** The exact clientCommandId of OUR command op (e.g. the visible Compact):
+ * the send boundary records t=command envelopes with clientCommandId and
+ * name. Exactly one per delta — an unrelated command can never bind. */
+export function sentCommandId(rows, { name }) {
+  const sent = (rows ?? []).filter(
+    (r) =>
+      r && r.direction === "sent" && r.t === "command" && r.name === name &&
+      typeof r.clientCommandId === "string" && r.clientCommandId.length > 0,
+  );
+  if (sent.length !== 1) {
+    throw new Error(
+      `expected exactly one sent ${name} command envelope in the delta, found ${sent.length}`,
+    );
+  }
+  return sent[0].clientCommandId;
+}
+
+/** Bounded wait for the canonical receipt (the durable projection races the
+ * paint) — re-reads the provenance delta, never the app. */
+async function awaitReceiptAttribution(session, prov0, opts, ms = 60_000) {
+  const end = Date.now() + ms;
+  for (;;) {
+    try {
+      return receiptAttribution(readProvenance(session).slice(prov0.length), opts);
+    } catch (err) {
+      if (Date.now() > end) throw err;
+      await sleep(500);
+    }
+  }
+}
+
+export function humanRow(identities, surface, callerId) {
+  // NO fallback synthesis (Bob m_555cc1d2 #1): the caller id must come from
+  // a canonical persisted correlate (history row, audit event, or receipt).
+  if (typeof callerId !== "string" || callerId.length === 0) {
+    throw new Error(`${surface}: attribution requires a durable caller id`);
+  }
+  return {
+    surface, origin: "human",
+    callerId,
+    targetAgentId: stableMemberId(identities.agent),
+  };
+}
+export function agentRow(identities, surface, authorId) {
+  if (typeof authorId !== "string" || authorId.length === 0) {
+    throw new Error(`${surface}: attribution requires a durable author id`);
+  }
+  return {
+    surface, origin: "agent",
+    authorId,
+    targetHumanId: stableMemberId(identities.human),
+  };
+}
+
+/** Wait for the SECOND painted occurrence of `text` (the reply, not our own
+ * input) while sampling paint growth — proves a progressive stream. */
+async function waitEchoWithGrowth(driver, text, ms) {
+  const samples = [];
+  const end = Date.now() + ms;
+  for (;;) {
+    samples.push(await driver.page.evaluate(`document.body.textContent.length`));
+    if (await driver.page.evaluate(
+      `document.body.textContent.split(${JSON.stringify(text)}).length >= 3`,
+    )) break;
+    if (Date.now() > end) throw new Error(`timeout: streamed echo of ${text}`);
+    await sleep(700);
+  }
+  assertProgressiveGrowth(samples);
+  return samples;
+}
+
+export const SURFACE_DRIVERS = Object.freeze({
+  async LP2(driver) {
+    // Hydration: the dashboard tiles paint live counts from the candidate
+    // store and opening Channels paints a real transcript lane.
+    await driver.waitFor(
+      `[...document.querySelectorAll(".nx-card-sub")].some((e) => /\d/.test(e.textContent))`,
+      10000,
+      "dashboard tiles hydrate with counts",
+    );
+    await driver.shot("lp2-hydrated");
+    return { screenshot: "lp2-hydrated.jpg" };
+  },
+
+  async LP3(driver, { identities }) {
+    // Create a thread through the visible new-channel affordance, with the
+    // target agent as member so the lane binds human<->agent.
+    const name = `lp3-${Date.now().toString(36)}`;
+    await openContextPane(driver);
+    // The rail's add control: "+" with aria-label="New channel". The modal's
+    // name input is the labeled #nx-new-channel-name field (its placeholder
+    // is "e.g. backend" — never selectable by a placeholder guess).
+    await driver.click('button[aria-label="New channel"]');
+    await driver.waitFor(
+      `!!document.querySelector("#nx-new-channel-name")`,
+      6000,
+      "new channel modal input",
+    );
+    await driver.click("#nx-new-channel-name");
+    await driver.type(name);
+    const memberBox = await driver.rectByText("button,label,span", identities.agent.name, { contains: true });
+    if (!memberBox) {
+      throw new Error(`target member "${identities.agent.name}" not selectable in the new-channel modal`);
+    }
+    await driver.page.click(memberBox.x, memberBox.y);
+    await driver.clickText("button", "Create", { contains: true });
+    await driver.waitForText(name, 10000, "created thread visible");
+    // Durable evidence: the gateway lists the thread with the target agent.
+    const threads = await gatewayGet(driver.cfg, "/api/v1/threads");
+    const row = (threads.threads ?? threads).find((t) => t.name === name);
+    if (!row) throw new Error("created thread absent from gateway thread list");
+    if (!(row.members ?? []).includes(identities.agent.name)) {
+      throw new Error("created thread does not durably include the target agent");
+    }
+    await driver.shot("lp3-thread-created");
+    driver.lp3Thread = name;
+    // Canonical durable attribution: EXACTLY ONE action=thread.create row
+    // carrying from=human + session_id (human caller has no agent id).
+    const history = await gatewayGet(driver.cfg, `/api/v1/threads/${encodeURIComponent(name)}/history`);
+    const creatorSession = threadCreateAttribution(history.entries ?? history, identities);
+    driver.recordAttribution(humanRow(identities, "thread-create", creatorSession));
+    return { thread: name };
+  },
+
+  async LP4(driver, { identities }) {
+    const thread = driver.lp3Thread;
+    if (!thread) throw new Error("LP4 requires the LP3 thread");
+    await openContextPane(driver);
+    await driver.clickText("button", `# ${thread}`, { contains: true }).catch(async () => {
+      await driver.clickText("button,div,span", thread, { contains: true });
+    });
+    const text = marker("LP4_POST");
+    await driver.waitFor(`!!document.querySelector("textarea")`, 8000, "thread composer");
+    await composerSend(driver, text);
+    await driver.waitForText(text, 15000, "thread post painted");
+    await driver.shot("lp4-thread-post");
+    driver.lp4Marker = text;
+    const senderId = await durableRow(driver.cfg, "thread", thread, text, identities, "human");
+    driver.recordAttribution(humanRow(identities, "thread-post", senderId));
+    return { marker: text };
+  },
+
+  async LP5(driver, { identities }) {
+    // Reply in-thread via the visible per-row reply affordance.
+    if (!driver.lp4Marker) throw new Error("LP5 requires the LP4 post");
+    const row = await driver.rectByText("div,span,p", driver.lp4Marker, { contains: true });
+    if (!row) throw new Error("LP4 row not visible for reply");
+    // The actions bar is display:none until .nxw-row:hover — a REAL pointer
+    // hover reveals it; the Reply control paints "↩" and is only reachable
+    // by its accessible name.
+    await driver.page.hover(row.x, row.y);
+    await driver.waitFor(
+      `(() => {
+        const b = document.querySelector('button[aria-label="Reply in thread"]');
+        return !!b && b.getBoundingClientRect().width > 0;
+      })()`,
+      6000,
+      "hover reveals the Reply in thread control",
+    );
+    await driver.click('button[aria-label="Reply in thread"]');
+    const text = marker("LP5_REPLY");
+    await composerSend(driver, text);
+    await driver.waitForText(text, 15000, "thread reply painted");
+    await driver.shot("lp5-thread-reply");
+    const senderId = await durableRow(driver.cfg, "thread", driver.lp3Thread, text, identities, "human");
+    driver.recordAttribution(humanRow(identities, "thread-reply", senderId));
+    return { marker: text };
+  },
+
+  async LP6(driver, { identities }) {
+    // The TARGET AGENT replies in-thread: ask it, by thread post, to echo.
+    const text = marker("LP6_AGENT");
+    await composerSend(driver, `${identities.agent.name}: reply in this thread with exactly ${text}`);
+    // The echo must arrive as a SECOND occurrence, from the agent.
+    await driver.waitFor(
+      `document.body.textContent.split(${JSON.stringify(text)}).length >= 3`,
+      120000,
+      "agent in-thread reply painted",
+    );
+    await driver.shot("lp6-agent-thread-reply");
+    const authorId = await durableRow(driver.cfg, "thread", driver.lp3Thread, text, identities, "agent");
+    driver.recordAttribution(agentRow(identities, "thread-agent-reply", authorId));
+    return { marker: text };
+  },
+
+  async LP7(driver, { identities }) {
+    // Two-way DM through the VISIBLE per-row DM entry.
+    await openContextPane(driver);
+    await driver.click(`button[aria-label="DM ${identities.agent.name}"]`);
+    await driver.waitFor(
+      `!!document.querySelector("textarea")`,
+      8000,
+      "dm composer",
+    );
+    const text = marker("LP7_DM");
+    await composerSend(driver, `Reply to this DM with exactly ${text}`);
+    await driver.waitForText(text, 15000, "dm send painted");
+    await driver.waitFor(
+      `document.body.textContent.split(${JSON.stringify(text)}).length >= 3`,
+      120000,
+      "agent dm reply painted",
+    );
+    await driver.shot("lp7-dm-two-way");
+    const callerId = await durableRow(driver.cfg, "dm", identities.agent.name, `Reply to this DM with exactly ${text}`, identities, "human");
+    const authorId = await durableRow(driver.cfg, "dm", identities.agent.name, text, identities, "agent");
+    driver.recordAttribution(humanRow(identities, "dm-two-way", callerId));
+    driver.recordAttribution(agentRow(identities, "dm-two-way", authorId));
+    return { marker: text };
+  },
+
+  async LP8(driver, { identities }) {
+    await openAgentSession(driver, identities.agent.name);
+    const prov0 = readProvenance(identities.agent.name);
+    const text = marker("LP8_SESSION");
+    await composerSend(driver, `Reply with exactly ${text} and nothing else.`);
+    await driver.waitForText(text, 15000, "session input receipt painted");
+    await waitEchoWithGrowth(driver, text, 180000);
+    await driver.shot("lp8-session-stream");
+    driver.lp8Marker = text;
+    // Canonical persisted correlate (Bob m_555cc1d2): new run-bound observe
+    // frames INCLUDING our lens:nexus input receipt must exist backend-side.
+    const delta = provenanceDelta(prov0, readProvenance(identities.agent.name), driver.cfg);
+    if (delta.inputReceipts < 1) {
+      throw new Error("no persisted lens:nexus input receipt for the session prompt");
+    }
+    // Caller identity from the durable receipt itself (Paul m_f1d3508d):
+    // the recorded send boundary yields the exact clientMessageId; the NEW
+    // completed harness.prompt receipt row must name the human caller.
+    const cid = sentClientMessageId(
+      readProvenance(identities.agent.name).slice(prov0.length),
+      { type: "input" },
+    );
+    const callerId = await awaitReceiptAttribution(identities.agent.name, prov0, {
+      clientMessageId: cid, kinds: ["harness.prompt"],
+      sessionId: identities.agent.sessionId, identities,
+    });
+    driver.recordAttribution(humanRow(identities, "session-prompt-stream", callerId));
+    return { marker: text, frames: delta.added };
+  },
+
+  async LP9(driver, { identities }) {
+    // Queued send: a second send during an active turn shows the visible
+    // queue state, then drains exactly once.
+    const long = marker("LP9_LONG");
+    await composerSend(driver, `Count slowly to five, then reply ${long}.`);
+    // The first envelope must be recorded (its paint proves the round-trip)
+    // BEFORE the snapshot, so the delta holds exactly the QUEUED envelope.
+    await driver.waitForText(long, 15000, "first send painted before queueing");
+    const prov0 = readProvenance(identities.agent.name);
+    const queued = marker("LP9_QUEUED");
+    await composerQueue(driver, `After that, reply exactly ${queued}.`);
+    await driver.waitFor(
+      `!!document.querySelector('[data-testid="durable-command-queue"]')`,
+      20000,
+      "visible queue state",
+    );
+    await driver.shot("lp9-queued");
+    await driver.waitFor(
+      `!document.querySelector('[data-testid="durable-command-queue"]')`,
+      240000,
+      "queue state removed after drain",
+    );
+    await driver.waitFor(
+      `document.body.textContent.split(${JSON.stringify(queued)}).length >= 3`,
+      240000,
+      "queued send drained and answered",
+    );
+    assertQueueLifecycle({ appeared: true, removed: true, completed: true });
+    const delta = provenanceDelta(prov0, readProvenance(identities.agent.name), driver.cfg);
+    if (delta.inputReceipts < 1) throw new Error("no persisted receipt for the queued send");
+    const cid = sentClientMessageId(
+      readProvenance(identities.agent.name).slice(prov0.length),
+      { type: "input" },
+    );
+    const callerId = await awaitReceiptAttribution(identities.agent.name, prov0, {
+      clientMessageId: cid, kinds: ["harness.prompt"],
+      sessionId: identities.agent.sessionId, identities,
+    });
+    driver.recordAttribution(humanRow(identities, "queued-send", callerId));
+    return { markers: [long, queued], frames: delta.added };
+  },
+
+  async LP10(driver, { identities }) {
+    // Mid-stream steer via the visible Steer control.
+    const base = marker("LP10_BASE");
+    await composerSend(driver, `Count slowly to ten, then reply ${base}.`);
+    const steer = marker("LP10_STEER");
+    // The steer control is the icon-only composer action whose accessible
+    // name forks while a turn is in flight. The name follows the agent's
+    // reported steerCapability: native_steer paints "Steer message",
+    // interrupt_and_send (what harness/claude and harness/codex report)
+    // paints "Interrupt & send message" — same visible control either way.
+    const STEER = 'button[aria-label="Steer message"], button[aria-label="Interrupt & send message"]';
+    await driver.waitFor(
+      `!!document.querySelector(${JSON.stringify(STEER)})`,
+      30000,
+      "active-turn Steer control appears",
+    );
+    await driver.click("textarea");
+    await driver.type(`Also mention exactly ${steer}.`);
+    const prov0 = readProvenance(identities.agent.name);
+    await driver.click(STEER);
+    // Outcome, not our own input row: the steer marker must paint a SECOND
+    // time (the agent honored it) — first occurrence is merely our text.
+    await driver.waitFor(
+      `document.body.textContent.split(${JSON.stringify(steer)}).length >= 3`,
+      120000,
+      "steer OUTCOME painted (agent mentions the steer marker)",
+    );
+    await driver.shot("lp10-steer");
+    const delta = provenanceDelta(prov0, readProvenance(identities.agent.name), driver.cfg);
+    if (delta.added < 1) throw new Error("no persisted frames for the accepted steer");
+    const cid = sentClientMessageId(
+      readProvenance(identities.agent.name).slice(prov0.length),
+      { type: "steer" },
+    );
+    const callerId = await awaitReceiptAttribution(identities.agent.name, prov0, {
+      clientMessageId: cid, kinds: ["harness.steer"],
+      sessionId: identities.agent.sessionId, identities,
+    });
+    driver.recordAttribution(humanRow(identities, "steer", callerId));
+    return { markers: [base, steer], frames: delta.added };
+  },
+
+  async LP11(driver, { identities }) {
+    // Interrupt/cancel via the visible Stop control; clean settle.
+    await composerSend(driver, "Count slowly to one hundred.");
+    // With an empty draft the in-flight composer action is the icon-only
+    // Stop (aria-label="Stop"); the auxiliary bar may also paint a text
+    // "Stop" — retirement must clear BOTH.
+    await driver.waitFor(
+      `!!document.querySelector('button[aria-label="Stop"]')`,
+      30000,
+      "active-turn Stop control appears",
+    );
+    const prov0 = readProvenance(identities.agent.name);
+    await driver.click('button[aria-label="Stop"]');
+    // Terminal settle: every Stop affordance retires AND the aria-labelled
+    // Send returns — and the hundred-count must NOT have completed (the
+    // turn really was cut).
+    await driver.waitFor(
+      `!document.querySelector('button[aria-label="Stop"]')
+        && ![...document.querySelectorAll("button")].some((b) => b.textContent.trim() === "Stop")
+        && !!document.querySelector('button[aria-label="Send"]')`,
+      60000,
+      "terminal settle: Stop retired, Send available",
+    );
+    const completed = await driver.page.evaluate(
+      `document.body.textContent.includes("one hundred")`,
+    );
+    if (completed) throw new Error("interrupt did not cut the turn — count completed");
+    const delta = provenanceDelta(prov0, readProvenance(identities.agent.name), driver.cfg);
+    if (delta.added < 1) throw new Error("no persisted frames across the interrupted turn");
+    await driver.shot("lp11-interrupt");
+    const cid = sentClientMessageId(
+      readProvenance(identities.agent.name).slice(prov0.length),
+      { type: "interrupt" },
+    );
+    const callerId = await awaitReceiptAttribution(identities.agent.name, prov0, {
+      clientMessageId: cid, kinds: ["harness.interrupt"],
+      sessionId: identities.agent.sessionId, identities,
+    });
+    driver.recordAttribution(humanRow(identities, "interrupt-cancel", callerId));
+    return { frames: delta.added };
+  },
+
+  async LP12(driver, { identities }) {
+    // Compact via the visible brief action; transcript stays coherent.
+    const prov0 = readProvenance(identities.agent.name);
+    await driver.clickText("button", "Compact", { contains: true });
+    await driver.waitFor(
+      `!document.querySelector('[role="alert"]')`,
+      30000,
+      "compact settles without error banner",
+    );
+    // Completion/revision signal: backend frames flowed for the compact AND
+    // the transcript stays coherent (the exact LP8 marker still paints).
+    const end = Date.now() + 120_000;
+    let delta = null;
+    for (;;) {
+      try {
+        delta = provenanceDelta(prov0, readProvenance(identities.agent.name), driver.cfg);
+        break;
+      } catch {
+        if (Date.now() > end) throw new Error("no persisted compact completion/revision frames");
+        await sleep(1000);
+      }
+    }
+    if (driver.lp8Marker) {
+      await driver.waitForText(driver.lp8Marker, 30000, "transcript coherent after compact");
+    }
+    await driver.shot("lp12-compact");
+    // Bind to OUR visible Compact: exactly one sent compact command envelope
+    // in the delta yields the exact clientCommandId the completed receipt's
+    // clientId must equal — an unrelated fresh compact receipt can never
+    // satisfy this (Bob via Paul m_8d4c1813).
+    const cid = sentCommandId(
+      readProvenance(identities.agent.name).slice(prov0.length),
+      { name: "compact" },
+    );
+    const callerId = await awaitReceiptAttribution(identities.agent.name, prov0, {
+      clientMessageId: cid, kinds: ["harness.compact"],
+      sessionId: identities.agent.sessionId, identities,
+    });
+    driver.recordAttribution(humanRow(identities, "compact", callerId));
+    return { frames: delta.added };
+  },
+
+  async LP13(driver, { identities }) {
+    // Renderer reload rehydrates without loss: the LP8 marker must repaint.
+    const anchor = driver.lp8Marker;
+    if (!anchor) throw new Error("LP13 requires the exact LP8 marker");
+    await driver.page.reload();
+    await new Promise((r) => setTimeout(r, 4000));
+    await openAgentSession(driver, identities.agent.name);
+    await driver.waitForText(anchor, 30000, "exact LP8 marker repaints after reload");
+    await driver.shot("lp13-reload");
+    return { anchored: anchor };
+  },
+
+  async LP14(driver) {
+    // Gateway restart: the typed down-state must be OBSERVED, not assumed —
+    // watch concurrently with the restart so a fast bounce cannot slip the
+    // window; require the SPECIFIC typed state, then its retirement plus a
+    // healthy gateway (Paul m_ee44da61 gap 4).
+    const DOWN = `!!document.querySelector('[data-testid="queue-authority-banner"]')
+      || document.body.textContent.includes("gateway unreachable")
+      || document.body.textContent.includes("not connected")`;
+    let sawDown = false;
+    const watcher = (async () => {
+      const end = Date.now() + 90_000;
+      while (Date.now() < end && !sawDown) {
+        try {
+          if (await driver.page.evaluate(DOWN)) { sawDown = true; return; }
+        } catch { /* renderer busy mid-restart — keep watching */ }
+        await sleep(200);
+      }
+    })();
+    await execLab("lab-process", ["restart", "gateway"]);
+    await watcher;
+    if (!sawDown) throw new Error("typed gateway down-state never painted during restart");
+    await driver.shot("lp14-degraded");
+    const end = Date.now() + 120_000;
+    for (;;) {
+      try {
+        await gatewayGet(driver.cfg, "/api/v1/health");
+        break;
+      } catch {
+        if (Date.now() > end) throw new Error("gateway never became healthy after restart");
+        await sleep(1000);
+      }
+    }
+    await driver.waitFor(`!(${DOWN})`, 120_000, "typed down-state retires after recovery");
+    await driver.shot("lp14-recovered");
+    return {};
+  },
+
+  async LP15(driver, { identities }) {
+    // Daemon restart: rehydration + WS resume without reload.
+    await execLab("lab-process", ["restart", "daemon"]);
+    const text = marker("LP15_AFTER");
+    await driver.waitFor(
+      `!!document.querySelector("textarea")`,
+      120000,
+      "composer usable after daemon restart",
+    );
+    await composerSend(driver, `Reply with exactly ${text}.`);
+    await driver.waitFor(
+      `document.body.textContent.split(${JSON.stringify(text)}).length >= 3`,
+      180000,
+      "post-daemon-restart send answered (WS resumed)",
+    );
+    await driver.shot("lp15-daemon-restart");
+    return { marker: text };
+  },
+
+  async LP16(driver) {
+    // Typed failures render and recover: stop the gateway, drive a visible
+    // send, require the typed refusal + retained draft, restore, resend.
+    await execLab("lab-process", ["stop", "gateway"]);
+    const text = marker("LP16_TYPED");
+    await driver.click("textarea");
+    await driver.type(`Reply with exactly ${text}.`);
+    await driver.click('button[aria-label="Send"]');
+    await driver.waitFor(
+      `!!document.querySelector('[role="alert"], .nx-banner') || document.body.textContent.includes("Failed")`,
+      30000,
+      "typed failure surfaces while gateway is down",
+    );
+    const draftKept = await driver.page.evaluate(
+      `document.querySelector("textarea")?.value ?? ""`,
+    );
+    if (!draftKept.includes(text)) throw new Error("draft lost on typed failure");
+    await driver.shot("lp16-typed-failure");
+    await execLab("lab-process", ["start", "gateway"]);
+    // Real send-ready recovery: gateway health answers AND the painted state
+    // shows neither a typed failure banner nor a sign-in demand.
+    const recoveryEnd = Date.now() + 120_000;
+    for (;;) {
+      try {
+        await gatewayGet(driver.cfg, "/api/v1/health");
+        break;
+      } catch {
+        if (Date.now() > recoveryEnd) throw new Error("gateway never came back for LP16 recovery");
+        await sleep(1000);
+      }
+    }
+    await driver.waitFor(
+      `!document.querySelector('[data-testid="nexus-signin"]') && !document.querySelector('[role="alert"]')`,
+      60_000,
+      "painted send-ready state after gateway returns",
+    );
+    await driver.click('button[aria-label="Send"]');
+    await driver.waitFor(
+      `document.body.textContent.split(${JSON.stringify(text)}).length >= 3`,
+      180000,
+      "recovered send answered",
+    );
+    await driver.shot("lp16-recovered");
+    return { marker: text };
+  },
+});

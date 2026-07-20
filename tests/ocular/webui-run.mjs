@@ -11,13 +11,15 @@ import path from "node:path";
 import { execFile } from "node:child_process";
 import {
   parseOcularEnv, filterConsoleMessages, artifactDir, sha256Hex,
-  WEBUI_CASES, webuiDependencyFor,
+  WEBUI_CASES, webuiDependencyFor, collectLabLogs,
+  releaseVerdict,
 } from "./helpers.mjs";
-import { buildManifest } from "./evidence.mjs";
+import { buildManifest, writeCanonicalCase, invalidateCanonicalCase } from "./evidence.mjs";
 import { connectPage } from "./cdp.mjs";
 
-const USAGE = `Usage: node tests/ocular/webui-run.mjs [--case <id>] [--list] [--help]
+const USAGE = `Usage: node tests/ocular/webui-run.mjs [--case <id>] [--release] [--list] [--help]
   --case <id>   run a single WebUI case (e.g. --case W2)
+  --release     strict gate: ANY non-PASS case (FAIL/REFUSED/SKIP) fails the run
   --list        print the case catalog and exit
   --help        print this usage and exit (no CDP/hook/artifact work)`;
 
@@ -25,7 +27,7 @@ const USAGE = `Usage: node tests/ocular/webui-run.mjs [--case <id>] [--list] [--
 // (lab finding: an unrecognized flag must never fall through into the matrix).
 const args = process.argv.slice(2);
 {
-  const known = new Set(["--case", "--list", "--help"]);
+  const known = new Set(["--case", "--release", "--list", "--help"]);
   for (let i = 0; i < args.length; i++) {
     if (args[i] === "--case") { i++; continue; } // consumes a value
     if (!known.has(args[i])) {
@@ -39,6 +41,9 @@ if (args.includes("--help")) {
   process.exit(0);
 }
 const only = args.includes("--case") ? args[args.indexOf("--case") + 1] : null;
+// Packed handoff argv pin: the lab calls `webui-run.mjs --release` — same
+// strict ANY-non-PASS gate as run.mjs (releaseVerdict is shared + pure).
+const releaseMode = args.includes("--release");
 
 if (args.includes("--list")) {
   for (const c of WEBUI_CASES) console.log(`${c.id}\twebui\t${c.title}`);
@@ -231,6 +236,8 @@ async function collectIdentity() {
     gitSha: null, lensVersion: null,
     node: process.version, platform: process.platform,
     ocularLab: inLab,
+    runId: cfg.runId ?? null,
+    readinessSha256: cfg.readinessSha256 ?? null,
     nexusAgentId: process.env.NEXUS_AGENT_ID ?? null,
     nexusSessionId: process.env.NEXUS_SESSION_ID ?? null,
     cdpUrl: webuiCdpUrl, gatewayUrl: cfg.gatewayUrl, webuiUrl: cfg.webuiUrl,
@@ -278,6 +285,14 @@ async function runCase(c, client, identity) {
   const wsStart = client.wsFrames.length;
   const reqStart = client.requests.length;
   let status = "PASS", error = null;
+  // REAL pre-action screenshot (never an alias of the post shot): captured
+  // before the case impl drives any input. Canonical PASS output fails
+  // closed without it.
+  let preShot = null;
+  try { preShot = await client.screenshot(); } catch { /* canonical write fails closed */ }
+  // Retry safety: a stable cases/<id> dir must never let a retry inherit a
+  // prior PASS manifest — invalidate before the attempt runs anything.
+  if (inLab && cfg.runId && cfg.readinessSha256) invalidateCanonicalCase(cfg.evidenceDir, c.id);
   if (dep && !inLab) {
     status = "REFUSED";
     error = `requires container lab hook: ${hookTextFor(dep)} (set OCULAR_LAB=1 inside the lab)`;
@@ -295,10 +310,56 @@ async function runCase(c, client, identity) {
       status = "FAIL"; error = `console gate: ${gateViolations.length} violation(s)`;
     }
   }
-  const dir = artifactDir(cfg.evidenceDir, c.id);
-  fs.mkdirSync(dir, { recursive: true });
   const consoleSlice = client.consoleLog.slice(consoleStart);
   const violations = filterConsoleMessages(consoleSlice);
+  const evidence = await processEvidence(client);
+
+  // Canonical ocular-evidence/2 output: a genuinely-PASSed case inside the
+  // lab writes the sole per-case manifest.json + declared artifacts. Any
+  // capture failure (including a missing REAL pre screenshot) fails closed
+  // into a FAIL with a debug bundle — never a partial canonical dir.
+  if (status === "PASS" && inLab && cfg.runId && cfg.readinessSha256) {
+    try {
+      const manifest = writeCanonicalCase({
+        runRoot: cfg.evidenceDir, caseId: c.id,
+        runId: cfg.runId, readinessSha256: cfg.readinessSha256, gatewayUrl: cfg.gatewayUrl,
+        buffers: {
+          preScreenshot: preShot ?? Buffer.alloc(0), // empty => fail closed
+          postScreenshot: await client.screenshot(),
+          dom: await client.domSnapshot(),
+          console: JSON.stringify({ messages: consoleSlice, violations }, null, 2),
+          network: JSON.stringify(client.requests.slice(reqStart), null, 2),
+          websocket: JSON.stringify(client.wsFrames.slice(wsStart), null, 2),
+          processLogs: JSON.stringify({
+            capturedAt: evidence.capturedAt, runnerPid: evidence.runnerPid,
+            rendererTarget: evidence.rendererTarget,
+            logs: collectLabLogs(process.env.NEXUS_LAB_ROOT),
+          }, null, 2),
+          health: JSON.stringify({
+            capturedAt: evidence.capturedAt,
+            url: new URL("/api/v1/health", cfg.gatewayUrl).toString(),
+            status: evidence.gateway?.status, body: evidence.gateway?.body,
+          }, null, 2),
+        },
+      });
+      return {
+        ...c, status, error, evidenceComplete: true,
+        dir: path.join(cfg.evidenceDir, "cases", c.id), schema: manifest.schema,
+      };
+    } catch (err) {
+      status = "FAIL";
+      error = `canonical evidence write failed: ${String(err?.message ?? err)}`;
+    }
+  }
+
+  // Non-PASS (and outside-lab dev runs): rich debug bundle. In-lab it lands
+  // OUTSIDE the canonical run root so a failed case can never leave stray
+  // files where the final run inventory walks.
+  const debugRoot = inLab ? `${cfg.evidenceDir}-debug` : cfg.evidenceDir;
+  // artifactDir requires the timestamp explicitly; omitting it crashed every
+  // W-case at evidence-write time (`when.toISOString` on undefined).
+  const dir = artifactDir(debugRoot, c.id, new Date());
+  fs.mkdirSync(dir, { recursive: true });
   const hashes = {};
   const writeArtifact = (name, data) => {
     fs.writeFileSync(path.join(dir, name), data);
@@ -314,8 +375,7 @@ async function runCase(c, client, identity) {
     client.requests.slice(reqStart), null, 2));
   writeArtifact("ws-frames.json", JSON.stringify(
     client.wsFrames.slice(wsStart), null, 2));
-  writeArtifact("process.json", JSON.stringify(
-    await processEvidence(client), null, 2));
+  writeArtifact("process.json", JSON.stringify(evidence, null, 2));
   writeArtifact("meta.json", JSON.stringify({
     case: c.id, surface: "webui", title: c.title, status, error,
     durationMs: Date.now() - started, webuiUrl: cfg.webuiUrl,
@@ -325,6 +385,11 @@ async function runCase(c, client, identity) {
   const manifest = buildManifest({
     caseId: c.id, status, identity, hashes,
     createdAt: new Date().toISOString(),
+    // Exact-match binding: inside the lab, manifests must bind to THE burn
+    // run (runId + readiness sha), not merely a well-formed identity.
+    expected: cfg.runId && cfg.readinessSha256
+      ? { runId: cfg.runId, readinessSha256: cfg.readinessSha256 }
+      : undefined,
   });
   fs.writeFileSync(path.join(dir, "manifest.json"), JSON.stringify(manifest, null, 2));
   return { ...c, status, error, evidenceComplete: manifest.candidateGrade, dir };
@@ -366,5 +431,10 @@ for (const r of results) {
   console.log(`${r.status.padEnd(7)} ${r.id.padEnd(4)} webui ${r.title}${r.error ? ` — ${r.error}` : ""}${ev}`);
 }
 // Companion gate: W-failures are reported but exit nonzero so lab CI can gate;
-// Lens blocker accounting remains in run.mjs.
-process.exit(results.some((r) => r.status === "FAIL") ? 1 : 0);
+// Lens blocker accounting remains in run.mjs. In --release mode the shared
+// strict verdict applies: ANY non-PASS case fails the run.
+const verdict = releaseVerdict(results, { release: releaseMode });
+if (releaseMode && verdict.offenders.length) {
+  console.error(`release gate: ${verdict.offenders.length} non-PASS case(s): ${verdict.offenders.map((o) => `${o.id}=${o.status}`).join(", ")}`);
+}
+process.exit(releaseMode ? verdict.exitCode : (results.some((r) => r.status === "FAIL") ? 1 : 0));

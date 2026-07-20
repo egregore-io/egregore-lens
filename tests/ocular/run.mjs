@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Ocular smoke-suite driver (spec v0.1.5). Usage:
-//   node tests/ocular/run.mjs [--case O2] [--blocking] [--list]
+//   node tests/ocular/run.mjs [--case O2] [--blocking] [--release] [--list]
 // Preconditions (owned by the environment contract, NOT this script):
 //   - Lens renderer already running with --remote-debugging-port (OCULAR_CDP_URL)
 //   - nexus gateway reachable at OCULAR_GATEWAY_URL
@@ -9,15 +9,22 @@ import path from "node:path";
 import { execFile } from "node:child_process";
 import {
   parseOcularEnv, filterConsoleMessages, artifactDir, CASES, SELECTORS, sha256Hex,
-  labDependencyFor, parseFixtureManifest, resolveFixtureSession, FIXTURE_MANIFEST_PATH,
-  genuineTurnVerdict,
+  labDependencyFor, parseFixtureManifest, resolveFixtureSession, readFixtureManifestText,
+  genuineTurnVerdict, labFixtureArgs, fixtureSessionIdFor, releaseVerdict,
+  readCredentialAttestationText, parseCredentialAttestation,
+  labAgentsManifestPath, parseAgentsManifest,
+  sessionsRootFor, snapshotSessionPacts, bindPrimaryPact, hasPactbin2Magic, collectLabLogs,
+  assertContainedSessionPact,
 } from "./helpers.mjs";
-import { buildManifest } from "./evidence.mjs";
+import { buildManifest, writeCanonicalCase, invalidateCanonicalCase } from "./evidence.mjs";
 import { connectPage } from "./cdp.mjs";
 
-const USAGE = `Usage: node tests/ocular/run.mjs [--case <id>] [--blocking] [--list] [--help]
+const USAGE = `Usage: node tests/ocular/run.mjs [--case <id>] [--blocking] [--release] [--list] [--help]
   --case <id>   run a single case (e.g. --case O2)
   --blocking    run only release-blocking cases
+  --release     strict gate: ANY non-PASS case (FAIL/REFUSED/SKIP) fails the run
+  --fixture-preflight <id>  O13|O14 only: run the lab-fixture hook, resolve the
+                manifest, write an identity-bound evidence manifest, print JSON
   --list        print the case catalog and exit
   --help        print this usage and exit (no CDP/hook/artifact work)`;
 
@@ -25,9 +32,9 @@ const USAGE = `Usage: node tests/ocular/run.mjs [--case <id>] [--blocking] [--li
 // (lab finding: an unrecognized flag must never fall through into the matrix).
 const args = process.argv.slice(2);
 {
-  const known = new Set(["--case", "--blocking", "--list", "--help"]);
+  const known = new Set(["--case", "--blocking", "--release", "--list", "--help", "--fixture-preflight"]);
   for (let i = 0; i < args.length; i++) {
-    if (args[i] === "--case") { i++; continue; } // consumes a value
+    if (args[i] === "--case" || args[i] === "--fixture-preflight") { i++; continue; } // consumes a value
     if (!known.has(args[i])) {
       console.error(`unknown argument: ${args[i]}\n${USAGE}`);
       process.exit(2);
@@ -40,6 +47,7 @@ if (args.includes("--help")) {
 }
 const only = args.includes("--case") ? args[args.indexOf("--case") + 1] : null;
 const blockingOnly = args.includes("--blocking");
+const releaseMode = args.includes("--release");
 
 if (args.includes("--list")) {
   for (const c of CASES) console.log(`${c.id}\t${c.blocking ? "BLOCKER" : "hardening"}\t${c.stage}\t${c.title}`);
@@ -54,6 +62,9 @@ const inLab = process.env.OCULAR_LAB === "1";
 // Exact hook a refused case needs, keyed off the typed dependency. lab-agent
 // hooks (O17/O18 real Codex/Claude) must never render as lab-fixture text.
 function hookTextFor(dep) {
+  if (dep.cmd === "credential-attestation") {
+    return "root-bracketed credential wedge publishing lab/credential-attestation.json (runner never execs the root-only hook)";
+  }
   if (dep.args) return dep.args.join(" ");
   if (dep.cmd === "lab-agent") return `lab-agent launch ${dep.kind}`;
   return `lab-fixture install ${dep.kind} --session <fixture-id>`;
@@ -61,8 +72,38 @@ function hookTextFor(dep) {
 
 // Deterministic fixture resolution (no globbing): lab-fixture owns atomic
 // creation of fixtures.json; in-lab fixture cases resolve sessions only here.
+// Run/readiness binding (Paul, m_341fd4a6 + m_5117745c): the manifest must be
+// bound to THIS burn — runId from NEXUS_V015_RUN_ID plus the readiness-ledger
+// digest (NEXUS_V015_READINESS_LEDGER_SHA256) the packed lab propagates. A
+// same-version manifest from a previous burn fails here, before O13/O14
+// resolve a session.
+function expectedFixtureBinding(env = process.env) {
+  const runId = env.NEXUS_V015_RUN_ID;
+  const readinessSha256 = env.NEXUS_V015_READINESS_LEDGER_SHA256;
+  if (inLab && (typeof runId !== "string" || !runId.length)) {
+    throw new Error("NEXUS_V015_RUN_ID must be set inside the lab to bind fixtures.json to this run");
+  }
+  if (inLab && (typeof readinessSha256 !== "string" || !readinessSha256.length)) {
+    throw new Error("NEXUS_V015_READINESS_LEDGER_SHA256 must be set inside the lab to bind fixtures.json to the approved candidate");
+  }
+  return { runId, readinessSha256 };
+}
+
+// O13/O14 execute the approved lab-fixture hook (sanctioned lab *setup*
+// action — all Lens-facing navigation/assertions stay CDP human-path) before
+// resolving: a fresh packed lab has no fixtures.json until the runner
+// installs. The install id is deterministic and run-bound, so a rerun of the
+// same burn is idempotent on the producer side.
+async function installFixture(kind) {
+  const { runId } = expectedFixtureBinding();
+  await execLab("lab-fixture", labFixtureArgs(kind, fixtureSessionIdFor(kind, runId)).slice(1));
+}
+
 function loadFixtureEntry(kind) {
-  const manifest = parseFixtureManifest(fs.readFileSync(FIXTURE_MANIFEST_PATH, "utf-8"));
+  const manifest = parseFixtureManifest(
+    readFixtureManifestText(process.env.NEXUS_LAB_ROOT),
+    expectedFixtureBinding(),
+  );
   return resolveFixtureSession(manifest, kind);
 }
 
@@ -124,6 +165,7 @@ const UNHEALTHY_RE = /offline|disconnected|unhealthy|no healthy|unavailable/;
 // O13/O14 shared drive: click the fixture session in the rendered list, then
 // require the typed affordance (and reject misclassification).
 async function fixtureCase(client, kind, expectRe, forbidRe) {
+  await installFixture(kind);
   const entry = loadFixtureEntry(kind);
   const sid = String(entry.sessionId);
   const short = sid.slice(0, 8);
@@ -154,19 +196,23 @@ async function fixtureCase(client, kind, expectRe, forbidRe) {
 // rather than duplicated here.
 async function liveAgentCase(client, kind) {
   await execLab("lab-agent", ["launch", kind]);
-  const reSource = kind; // "codex" | "claude"
-  await waitUntil(async () => new RegExp(reSource, "i").test(await visibleText(client)),
-    120_000, `${kind} appears on roster`);
+  // Exact identity binding (Paul): resolve the seeded agent's name from the
+  // lab manifest and assert the roster row carries that exact name — a kind
+  // regex could latch onto an unrelated row.
+  const agentName = parseAgentsManifest(
+    fs.readFileSync(labAgentsManifestPath(), "utf-8"), kind).name;
+  await waitUntil(async () => (await visibleText(client)).includes(agentName),
+    120_000, `${agentName} appears on roster`);
   const box = await client.evaluate(`(() => {
-    const re = new RegExp(${JSON.stringify(reSource)}, "i");
+    const name = ${JSON.stringify(agentName)};
     const rows = [...document.querySelectorAll('li, [role="listitem"], a, [class*="roster"], [class*="row"]')];
-    const el = rows.find((r) => re.test(r.textContent || ""));
+    const el = rows.find((r) => (r.textContent || "").includes(name));
     if (!el) return null;
     el.scrollIntoView({ block: "center" });
     const b = el.getBoundingClientRect();
     return b.width && b.height ? { x: b.x + b.width / 2, y: b.y + b.height / 2 } : null;
   })()`);
-  if (!box) throw new Error(`no roster row for ${kind}`);
+  if (!box) throw new Error(`no roster row named ${agentName}`);
   await client.click(box.x, box.y);
   const m = `ocular-${kind}-${Date.now()}`;
   const sent = `ping ${m} — reply briefly`;
@@ -212,6 +258,33 @@ const impl = {
     })()`);
     if (!ok.composer) throw new Error("composer input not found");
     if (ok.ready !== "complete") throw new Error(`readyState=${ok.ready}`);
+    // Primary PACTBIN2 binding (Paul m_2dce9627): establish ONE run-bound
+    // session through visible UI input; exactly one NEW lab-owned
+    // sessions/<id>/pact/session.pact vs the pre-action snapshot binds the
+    // source for O1-O12/O15-O18. No latest-file/glob fallback. If the
+    // binding is not unique, O1 FAILS and no canonical manifest is emitted.
+    if (inLab) {
+      const root = sessionsRootFor(process.env.NEXUS_LAB_ROOT);
+      const before = snapshotSessionPacts(root);
+      await client.clickSelector(SELECTORS.composerInput);
+      await client.typeText(`ocular-o1-primary-${Date.now()}`);
+      await client.pressEnter();
+      let binding = null;
+      await waitUntil(() => {
+        const after = snapshotSessionPacts(root);
+        const created = [...after.keys()].filter((id) => !before.has(id));
+        if (created.length > 1) {
+          throw new Error(`primary session binding requires exactly one new session.pact (got ${created.length})`);
+        }
+        if (created.length === 1) { binding = bindPrimaryPact(before, after); return true; }
+        return false;
+      }, 60_000, "exactly one new lab-owned session.pact for the primary binding");
+      const bytes = fs.readFileSync(binding.pactPath);
+      if (!hasPactbin2Magic(bytes)) {
+        throw new Error(`bound primary pact lacks PACTBIN2 magic: ${binding.pactPath}`);
+      }
+      primaryPact = binding;
+    }
   },
   async O2({ client }) {
     // Human path: the status surface the user can see. Evidence-only DOM read;
@@ -228,6 +301,11 @@ const impl = {
     if (!status.length) throw new Error("no visible status surface found");
   },
   async O3({ client }) {
+    // Kickoff + mechanism folded (Paul m_59531f46): the canonical validator
+    // rejects pseudocases, so the former O3a WS/no-poll gate rides the same
+    // human path here. KNOWN-RED BASELINE: current implementation polls at
+    // 250 ms; the mechanism gate stays red until the WS path lands. Do not relax.
+    const from = Date.now();
     // Kick off a real turn through the composer with mouse + keyboard.
     await client.clickSelector(SELECTORS.composerInput);
     await client.typeText("Count slowly from 1 to 5, one number per line.");
@@ -260,30 +338,26 @@ const impl = {
         else if (snap.lastLen > firstAssistantLen) sawGrowth = true;
       }
       const v = genuineTurnVerdict({ ...snap, grew: sawGrowth || sawStreaming });
-      if (v.done) return;
+      if (v.done) break;
       if (Date.now() > deadline) {
         throw new Error(`turn never genuinely completed (${v.reason}): ${JSON.stringify(snap)}`);
       }
       await new Promise((r) => setTimeout(r, 1000));
     }
-  },
-  async O3a({ client, cfg }) {
-    // Mechanism gate: run the O3 human path inside an observation window, then
-    // require (a) agent-session WS frames observed, (b) ZERO since-polls.
-    // KNOWN-RED BASELINE: current implementation polls at 250 ms; this case
-    // must stay red until the WS path lands. Do not relax.
-    const from = Date.now();
-    await impl.O3({ client, cfg });
-    const to = Date.now();
-    const frames = client.wsFrames.filter((f) => f.wallTs >= from && f.wallTs <= to);
-    if (!frames.length) throw new Error("no WS frames observed during turn window");
-    const polls = countSincePolls(client.requests, from, to);
-    if (polls > 0) throw new Error(`developerEventsSource.since polled ${polls}x during window (must be 0)`);
+    // Mechanism gate, OPTION B (Paul m_37224dd4): backend push frames drive
+    // the renderer paint. The observe WebSocket lives in the Python backend,
+    // so renderer CDP proves (1) ZERO renderer polling/network reads in the
+    // window, and (2) backend provenance records (evidence-only JSONL from
+    // observe.py) correlated to the same window/paint.
+    mechanismWindow(client, from, Date.now());
   },
   async O4({ client }) {
     // Mid-stream steer: kick off a streaming turn with mouse+keyboard, then
     // submit steer text WHILE the stream is live. Nothing may be lost: the
     // steer paints as a user row and the turn settles cleanly.
+    // Mechanism gate folded from O4a (Paul m_59531f46): steer delivery must
+    // be observed on WS with ZERO since-polls — stays red until WS path lands.
+    const from = Date.now();
     await client.clickSelector(SELECTORS.composerInput);
     await client.typeText("Count slowly from 1 to 15, one number per line.");
     await client.pressEnter();
@@ -300,18 +374,9 @@ const impl = {
     await waitUntil(() => client.evaluate(`!document.querySelector('[class*="stream"]')`),
       180_000, "stream settles after steer");
     if ((await countSteerUser()) !== 1) throw new Error("steer text not exactly-once");
-  },
-  async O4a({ client, cfg }) {
-    // Steer mechanism gate: same keystrokes as O4 inside an observation
-    // window; delivery must be visible on the WS capture with ZERO
-    // since-polls (mirrors O3a — stays red until the WS path lands).
-    const from = Date.now();
-    await impl.O4({ client, cfg });
-    const to = Date.now();
-    const frames = client.wsFrames.filter((f) => f.wallTs >= from && f.wallTs <= to);
-    if (!frames.length) throw new Error("no WS frames observed during steer window");
-    const polls = countSincePolls(client.requests, from, to);
-    if (polls > 0) throw new Error(`developerEventsSource.since polled ${polls}x during steer window (must be 0)`);
+    // Steer mechanism gate, OPTION B (mirrors O3): backend push frames plus
+    // renderer paint; zero renderer network reads.
+    mechanismWindow(client, from, Date.now());
   },
   async O5({ client }) {
     // Queued send: while a turn streams, a second submit paints an optimistic
@@ -433,19 +498,28 @@ const impl = {
     if ((await countMUser()) !== 1) throw new Error("resume send duplicated");
   },
   async O9({ client }) {
-    // Offline agent: the send queues with a visible Queued state that persists
-    // honestly — no phantom delivery.
+    // Offline agent: deterministic via the lab-provisioned offline identity
+    // (`lab-agent launch offline` seeds a registered-but-never-connected
+    // agent). The send queues with a visible Queued state that persists
+    // honestly — no phantom delivery. Never depends on whichever agent
+    // happens to be offline.
+    await execLab("lab-agent", ["launch", "offline"]);
+    const agentName = parseAgentsManifest(
+      fs.readFileSync(labAgentsManifestPath(), "utf-8"), "offline").name;
+    await waitUntil(async () => (await visibleText(client)).includes(agentName),
+      120_000, `offline lab identity ${agentName} appears on roster`);
     const row = await client.evaluate(`(() => {
+      const name = ${JSON.stringify(agentName)};
       const els = [...document.querySelectorAll('li, [role="listitem"], [class*="roster"] *')]
         .filter((el) => el.offsetWidth > 0 && el.offsetHeight > 0
-          && /offline/i.test((el.textContent || "") + " " + (el.className || "")));
+          && (el.textContent || "").includes(name));
       const el = els[0];
       if (!el) return null;
       el.scrollIntoView({ block: "center" });
       const b = el.getBoundingClientRect();
       return b.width && b.height ? { x: b.x + b.width / 2, y: b.y + b.height / 2 } : null;
     })()`);
-    if (!row) throw new Error("no offline agent visible in the roster");
+    if (!row) throw new Error(`offline lab identity ${agentName} not clickable in the roster`);
     await client.click(row.x, row.y);
     const assistantsBefore = await client.evaluate(`[...document.querySelectorAll(${JSON.stringify(SELECTORS.chatTurn)})]
       .filter((el) => !/turn-user|user-turn/.test(el.className || "")).length`);
@@ -518,15 +592,33 @@ const impl = {
   async O14({ client }) {
     await fixtureCase(client, "pactbin2-bitflip", /corrupt/, /pre-?v0\.1/);
   },
-  async O15({ client }) {
-    // Precondition (environment-owned): caller credential wedged/unregistered.
-    // Drive a send through the UI and require a typed error affordance —
-    // -32001/unregistered rendered where the user can see it, never silence.
+  async O15({ client, cfg }) {
+    // Root-bracketed credential wedge (Paul m_7bf41e92): the hook is
+    // root-only with a 0600 receipt, so this case NEVER execs it. It
+    // consumes the root wrapper's redacted attestation (bound to THIS
+    // run/readiness), probes with the attestation's unique marker, and only
+    // accepts a rejection painted in or after the marker's own turn — a
+    // stale error already on screen (earlier rows) proves nothing.
+    const att = parseCredentialAttestation(
+      readCredentialAttestationText(process.env.NEXUS_LAB_ROOT, "wedged"),
+      { runId: cfg.runId, readinessSha256: cfg.readinessSha256, phase: "wedged" });
+    const errRe = /32001|unregistered|not registered|client key|credential/i;
+    const marker = att.marker.toLowerCase();
+    if ((await visibleText(client)).includes(marker)) {
+      throw new Error("attestation marker already visible before the probe — not unique to this bracket");
+    }
     await client.clickSelector(SELECTORS.composerInput);
-    await client.typeText("ocular O15 credential probe");
+    await client.typeText(att.marker);
     await client.pressEnter();
-    await waitUntil(async () => /32001|unregistered|not registered|client key|credential/
-      .test(await visibleText(client)), 30_000, "typed -32001 affordance (never silence)");
+    await waitUntil(async () => {
+      const rows = await transcriptRows(client);
+      const i = rows.findIndex((r) => r.toLowerCase().includes(marker));
+      // Newly painted + correlated: the typed rejection must land in the
+      // marker's own turn or after it; the marker text itself is stripped
+      // so a marker containing e.g. "credential" cannot self-satisfy.
+      return i >= 0 && rows.slice(i)
+        .some((r) => errRe.test(r.toLowerCase().replaceAll(marker, "")));
+    }, 30_000, "NEW typed -32001 affordance correlated to the attested marker");
   },
   async O16({ client }) {
     // Discrete stop/start: the down window is where the offline affordance
@@ -549,11 +641,23 @@ const impl = {
 // meta+screenshot alone is not candidate evidence; every case dir also gets
 // dom.html, console.json, network.json, ws-frames.json, process.json and a
 // manifest.json binding artifacts to sha256 hashes + run/candidate identity.
+
+// Exact-match binding for manifests: inside the lab the env carries the burn
+// run's runId + readiness ledger sha (parseOcularEnv enforces both), and every
+// manifest must bind to THAT run — not merely to a well-formed identity.
+function expectedRunBinding() {
+  return cfg.runId && cfg.readinessSha256
+    ? { runId: cfg.runId, readinessSha256: cfg.readinessSha256 }
+    : undefined;
+}
+
 async function collectIdentity() {
   const identity = {
     gitSha: null, lensVersion: null,
     node: process.version, platform: process.platform,
     ocularLab: inLab,
+    runId: cfg.runId ?? null,
+    readinessSha256: cfg.readinessSha256 ?? null,
     nexusAgentId: process.env.NEXUS_AGENT_ID ?? null,
     nexusSessionId: process.env.NEXUS_SESSION_ID ?? null,
     cdpUrl: cfg.cdpUrl, gatewayUrl: cfg.gatewayUrl,
@@ -594,14 +698,102 @@ async function processEvidence(client) {
   return out;
 }
 
+// pactbin2 evidence (Paul m_2dce9627): actual raw .pact bytes, never a JSON
+// substitute. O13/O14 read the exact run-bound fixtures.json pactPath; every
+// other O-case copies current bytes from the O1-bound primary session pact
+// after settle (PACTBIN2 magic required). The source session/path/hash is
+// recorded in processLogs. No binding => fail closed, no canonical manifest.
+let primaryPact = null;
+let lastPactSource = null;
+function pactbin2Evidence(caseId) {
+  if (caseId === "O13" || caseId === "O14") {
+    const kind = caseId === "O13" ? "pactbin2-truncated" : "pactbin2-bitflip";
+    const entry = loadFixtureEntry(kind);
+    // The candidate-bound manifest alone must not authorize an arbitrary
+    // absolute path (Paul m_6a1ad52f): the entry must name the exact
+    // contained sessions/<safe-id>/pact/session.pact with no-follow
+    // ancestry, single-link regular file, and PACTBIN2 magic.
+    const contained = assertContainedSessionPact(
+      sessionsRootFor(process.env.NEXUS_LAB_ROOT), entry.sessionId, entry.pactPath);
+    const bytes = fs.readFileSync(contained);
+    if (!hasPactbin2Magic(bytes)) {
+      throw new Error(`fixture pact lacks PACTBIN2 magic: ${contained}`);
+    }
+    lastPactSource = { kind: "fixture", sessionId: entry.sessionId, path: contained, sha256: sha256Hex(bytes) };
+    return bytes;
+  }
+  if (!primaryPact) {
+    throw new Error(`pactbin2 source for ${caseId} requires the O1 primary session binding (O1 must pass first)`);
+  }
+  const bytes = fs.readFileSync(primaryPact.pactPath);
+  if (!hasPactbin2Magic(bytes)) {
+    throw new Error(`primary pact lost PACTBIN2 magic: ${primaryPact.pactPath}`);
+  }
+  lastPactSource = { kind: "primary", sessionId: primaryPact.sessionId, path: primaryPact.pactPath, sha256: sha256Hex(bytes) };
+  return bytes;
+}
+
+// Mechanism evidence (O3/O4, Paul m_a5fb8cc1): measured INSIDE the case
+// impls — correlated pushed frames after the visible input/steer, zero
+// since-polls, post-commit wakes inferred only from pushed turn/ack boundary
+// frames. A PASS without a capture is impossible by construction; if it ever
+// happens, fail closed rather than synthesize counts.
+let lastMechanism = null;
+
+// OPTION B mechanism window (Paul m_37224dd4/m_2d92e3c8): the renderer must
+// make ZERO network reads in the observation window (no polling of any
+// kind), and the backend's evidence-only provenance artifact must show push
+// frames received in the same window, with at least one turn/message
+// boundary record correlating to the paint the human just watched.
+function mechanismWindow(client, from, to) {
+  const reads = client.requests.filter((r) => r.wallTs >= from && r.wallTs <= to);
+  if (reads.length > 0) {
+    throw new Error(`renderer made ${reads.length} network read(s) in the observation window (must be 0 — push only)`);
+  }
+  if (!inLab) return; // provenance artifact exists only inside the lab
+  const p = path.join(process.env.NEXUS_LAB_ROOT, "lab", "observe-provenance.jsonl");
+  let lines;
+  try { lines = fs.readFileSync(p, "utf-8").trim().split("\n").map((l) => JSON.parse(l)); }
+  catch (err) { throw new Error(`backend provenance artifact unreadable (${p}): ${err.message}`); }
+  const windowRecords = lines.filter((r) => r.ts >= from && r.ts <= to
+    && r.runId === cfg.runId && r.readinessSha256 === cfg.readinessSha256);
+  if (!windowRecords.length) {
+    throw new Error("no backend push frames recorded in the observation window — push provenance unproven");
+  }
+  const boundaries = windowRecords.filter((r) =>
+    /message|turn|input|queue\.restored|snapshot/i.test(String(r.t ?? "")));
+  if (!boundaries.length) {
+    throw new Error("no boundary push record correlates to the observed paint — post-commit wake unproven");
+  }
+  lastMechanism = {
+    pushFrames: windowRecords.length,
+    postCommitWakes: boundaries.length,
+    timerReads: 0, // proven by the zero-reads assertion above
+  };
+}
+function mechanismEvidence(caseId) {
+  if (caseId !== "O3" && caseId !== "O4") return undefined;
+  if (!lastMechanism) {
+    throw new Error(`${caseId} mechanism capture missing despite PASS — refusing to synthesize counts`);
+  }
+  return lastMechanism;
+}
+
 async function runCase(c, client, identity) {
-  const dir = artifactDir(cfg.evidenceDir, c.id, new Date());
-  fs.mkdirSync(dir, { recursive: true });
   const consoleStart = client.consoleLog.length;
   const wsStart = client.wsFrames.length;
   const reqStart = client.requests.length;
   const started = Date.now();
   let status = "PASS", error = null;
+  // REAL pre-action screenshot (never an alias of the post shot): captured
+  // before any lab hook or case input. Canonical PASS output fails closed
+  // without it.
+  let preShot = null;
+  try { preShot = await client.screenshot(); } catch { /* canonical write fails closed */ }
+  // Retry safety: a stable cases/<id> dir must never let a retry inherit a
+  // prior PASS manifest — invalidate before the attempt runs anything.
+  if (inLab && cfg.runId && cfg.readinessSha256) invalidateCanonicalCase(cfg.evidenceDir, c.id);
+  lastMechanism = null; // per-attempt: a prior case's capture must never leak
   const labDep = labDependencyFor(c.id);
   try {
     if (labDep && !inLab) {
@@ -622,9 +814,58 @@ async function runCase(c, client, identity) {
   if (status === "PASS" && violations.length) {
     status = "FAIL"; error = `console gate: ${violations.length} violation(s)`;
   }
-  // Full E2/G1 bundle. Each artifact is hashed as written; failures to
-  // capture (renderer gone) leave the artifact absent and the manifest
-  // reports candidateGrade:false rather than pretending completeness.
+  const evidence = await processEvidence(client);
+
+  // Canonical ocular-evidence/2 output: a genuinely-PASSed case inside the
+  // lab writes the sole per-case manifest.json + declared artifacts. Any
+  // capture failure (missing REAL pre shot, unpinned pactbin2 source,
+  // unwired mechanism instrumentation) fails closed into a FAIL with a
+  // debug bundle — never a partial canonical dir, never synthesized bytes.
+  if (status === "PASS" && inLab && cfg.runId && cfg.readinessSha256) {
+    try {
+      lastPactSource = null;
+      const pactBytes = pactbin2Evidence(c.id); // sets lastPactSource
+      const manifest = writeCanonicalCase({
+        runRoot: cfg.evidenceDir, caseId: c.id,
+        runId: cfg.runId, readinessSha256: cfg.readinessSha256, gatewayUrl: cfg.gatewayUrl,
+        mechanism: mechanismEvidence(c.id),
+        buffers: {
+          preScreenshot: preShot ?? Buffer.alloc(0), // empty => fail closed
+          postScreenshot: await client.screenshot(),
+          dom: await client.domSnapshot(),
+          console: JSON.stringify({ messages: consoleSlice, violations }, null, 2),
+          network: JSON.stringify(client.requests.slice(reqStart), null, 2),
+          websocket: JSON.stringify(client.wsFrames.slice(wsStart), null, 2),
+          processLogs: JSON.stringify({
+            capturedAt: evidence.capturedAt, runnerPid: evidence.runnerPid,
+            rendererTarget: evidence.rendererTarget,
+            logs: collectLabLogs(process.env.NEXUS_LAB_ROOT),
+            pactbin2Source: lastPactSource,
+          }, null, 2),
+          health: JSON.stringify({
+            capturedAt: evidence.capturedAt,
+            url: new URL("/api/v1/health", cfg.gatewayUrl).toString(),
+            status: evidence.gateway?.status, body: evidence.gateway?.body,
+          }, null, 2),
+          pactbin2: pactBytes,
+        },
+      });
+      return {
+        ...c, status, error, evidenceComplete: true,
+        dir: path.join(cfg.evidenceDir, "cases", c.id), schema: manifest.schema,
+      };
+    } catch (err) {
+      status = "FAIL";
+      error = `canonical evidence write failed: ${String(err?.message ?? err)}`;
+    }
+  }
+
+  // Non-PASS (and outside-lab dev runs): rich debug bundle. In-lab it lands
+  // OUTSIDE the canonical run root so a failed case can never leave stray
+  // files where the final run inventory walks.
+  const debugRoot = inLab ? `${cfg.evidenceDir}-debug` : cfg.evidenceDir;
+  const dir = artifactDir(debugRoot, c.id, new Date());
+  fs.mkdirSync(dir, { recursive: true });
   const hashes = {};
   const writeArtifact = (name, data) => {
     fs.writeFileSync(path.join(dir, name), data);
@@ -642,8 +883,7 @@ async function runCase(c, client, identity) {
   // distinct from "not captured".
   writeArtifact("ws-frames.json", JSON.stringify(
     client.wsFrames.slice(wsStart), null, 2));
-  writeArtifact("process.json", JSON.stringify(
-    await processEvidence(client), null, 2));
+  writeArtifact("process.json", JSON.stringify(evidence, null, 2));
   writeArtifact("meta.json", JSON.stringify({
     case: c.id, title: c.title, blocking: c.blocking, status, error,
     durationMs: Date.now() - started, gatewayUrl: cfg.gatewayUrl,
@@ -654,9 +894,57 @@ async function runCase(c, client, identity) {
   const manifest = buildManifest({
     caseId: c.id, status, identity, hashes,
     createdAt: new Date().toISOString(),
+    expected: expectedRunBinding(),
   });
   fs.writeFileSync(path.join(dir, "manifest.json"), JSON.stringify(manifest, null, 2));
   return { ...c, status, error, evidenceComplete: manifest.candidateGrade, dir };
+}
+
+
+// Child-runner fixture preflight (Bob's read-only review): prove from a real
+// process — not just helper units — that O13/O14 (1) EXECUTE the lab-fixture
+// hook before resolving (a fresh packed lab has no fixtures.json), (2) fail
+// loudly when the hook fails or the manifest is stale, and (3) write an
+// identity-bound evidence manifest for the resolution itself. No CDP work.
+const preflightCase = args.includes("--fixture-preflight")
+  ? args[args.indexOf("--fixture-preflight") + 1]
+  : null;
+if (preflightCase != null || args.includes("--fixture-preflight")) {
+  if (preflightCase !== "O13" && preflightCase !== "O14") {
+    console.error(`--fixture-preflight requires O13 or O14 (got ${preflightCase})\n${USAGE}`);
+    process.exit(2);
+  }
+  if (!inLab) {
+    console.error("--fixture-preflight requires OCULAR_LAB=1 (the fixture producer lives inside the container lab)");
+    process.exit(2);
+  }
+  try {
+    const kind = preflightCase === "O13" ? "pactbin2-truncated" : "pactbin2-bitflip";
+    await installFixture(kind);
+    const entry = loadFixtureEntry(kind);
+    const dir = path.join(cfg.evidenceDir, preflightCase, `preflight-${Date.now()}`);
+    fs.mkdirSync(dir, { recursive: true });
+    const meta = { preflight: true, case: preflightCase, kind, entry };
+    fs.writeFileSync(path.join(dir, "meta.json"), JSON.stringify(meta, null, 2));
+    const identity = await collectIdentity();
+    const manifest = buildManifest({
+      caseId: preflightCase, status: "PASS", identity,
+      hashes: { "meta.json": sha256Hex(fs.readFileSync(path.join(dir, "meta.json"))) },
+      createdAt: new Date().toISOString(),
+      expected: expectedRunBinding(),
+    });
+    fs.writeFileSync(path.join(dir, "manifest.json"), JSON.stringify(manifest, null, 2));
+    console.log(JSON.stringify({
+      case: preflightCase, kind,
+      fixtureId: fixtureSessionIdFor(kind, cfg.runId),
+      sessionId: entry.sessionId, pactPath: entry.pactPath,
+      identityBound: manifest.identityBound, dir,
+    }, null, 2));
+    process.exit(0);
+  } catch (err) {
+    console.error(`fixture-preflight FAIL: ${err.message}`);
+    process.exit(1);
+  }
 }
 
 const selected = CASES
@@ -691,5 +979,10 @@ for (const r of results) {
   const ev = r.evidenceComplete === undefined ? "" : (r.evidenceComplete ? "" : " [evidence:partial]");
   console.log(`${r.status.padEnd(7)} ${r.id.padEnd(4)} ${r.blocking ? "BLOCKER" : "        "} ${r.title}${r.error ? ` — ${r.error}` : ""}${ev}`);
 }
-const failedBlockers = results.filter((r) => r.status === "FAIL" && r.blocking);
-process.exit(failedBlockers.length ? 1 : 0);
+// Release gate (Paul's audit blocker 4): --release refuses to pass with ANY
+// non-PASS case; default keeps the historical blocking-FAIL-only gate.
+const verdict = releaseVerdict(results, { release: releaseMode });
+if (releaseMode && verdict.offenders.length) {
+  console.error(`release gate: ${verdict.offenders.length} non-PASS case(s): ${verdict.offenders.map((o) => `${o.id}=${o.status}`).join(", ")}`);
+}
+process.exit(verdict.exitCode);

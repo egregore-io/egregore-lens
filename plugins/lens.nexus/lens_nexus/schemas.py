@@ -85,7 +85,10 @@ class NexusMember(_Camel):
     # Humans have no harness — agent absent on human rows (Earl registered as
     # a human via login). Defaults to "human" when kind is human, else "other".
     agent: str | None = None
+    # Lens-owned affordances joined from agent metadata.lens after the raw
+    # Gateway roster is read.
     role: str | None = None
+    project: str | None = None
     presence: str
     current_work: str | None = Field(default=None, alias="currentWork")
 
@@ -99,10 +102,13 @@ class NexusAgentArgs(_Camel):
 
 
 class NexusAgent(_Camel):
-    id: str
+    agent_id: str = Field(alias="agentId")
     name: str
-    role: str | None = None
     tier: str | None = None
+    disabled: bool
+    # Lens-owned presentation labels. These are populated from
+    # GET /agents/:id/metadata, never from the transport identity envelope.
+    role: str | None = None
     project: str | None = None
 
 
@@ -128,6 +134,11 @@ class NexusRuntime(_Camel):
 
 
 class NexusRuntimesResult(_Camel):
+    runtimes: list[NexusRuntime]
+
+
+class NexusAgentShowResult(_Camel):
+    agent: NexusAgent
     runtimes: list[NexusRuntime]
 
 
@@ -324,6 +335,7 @@ class NexusAgentLaunchArgs(_Camel):
     # headless → "not found: Pi").
     kind: Literal["claude", "codex", "opencode", "hermes"]
     name: str | None = None
+    #: Lens presentation label stored under agent metadata.lens.role.
     role: str | None = None
     initial_prompt: str | None = Field(default=None, alias="initialPrompt")
     cwd: str | None = None

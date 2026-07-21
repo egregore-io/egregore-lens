@@ -366,7 +366,7 @@ function buildAgentBriefContract({
       // that writes local storage would fabricate state the runtime never
       // acknowledged.
       model: { id: model ?? "not reported" },
-      project: projectFromCwd(cwd),
+      project: member?.project ?? projectFromCwd(cwd),
       worktree: worktreeFromCwd(cwd),
       provenance: {
         id: harness,
@@ -442,7 +442,7 @@ function buildAgentBriefContract({
         rows: [
           { label: "Model", value: model, mono: true },
           { label: "Role", value: member?.role ?? "unassigned" },
-          { label: "Project", value: projectFromCwd(cwd) },
+          { label: "Project", value: member?.project ?? projectFromCwd(cwd) },
           {
             label: "Identity",
             value: member ? memberIdentity(member) : name,

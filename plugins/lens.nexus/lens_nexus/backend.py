@@ -54,6 +54,7 @@ from lens_nexus.schemas import (
     NexusLoginResult,
     NexusAgent,
     NexusAgentArgs,
+    NexusAgentShowResult,
     NexusAgentLaunchArgs,
     NexusAgentLaunchResult,
     NexusAgentLifecycleArgs,
@@ -813,9 +814,6 @@ class NexusBackend:
     async def _launch_via_cli_parity_ingress(
         self, spawn_request: dict[str, object | None]
     ) -> dict:
-        project = spawn_request.get("project")
-        if not isinstance(project, str) or not project:
-            raise PluginCommandError("agent launch requires a project", kind="config")
         # The selected Gateway is the sole network command boundary. Writing
         # command_intents through nexus.toml's db_url made the visible Lens
         # button depend on a separately exposed sqld HTTP port (live failure:
@@ -842,8 +840,6 @@ class NexusBackend:
                 ("kind", spawn_request.get("kind")),
                 ("name", spawn_request.get("name")),
                 ("cwd", spawn_request.get("cwd")),
-                ("project", project),
-                ("role", spawn_request.get("role")),
             )
             if value is not None
         }
@@ -1023,6 +1019,9 @@ class NexusBackend:
             logger.exception("fleet status reader start failed")
         rows = payload.get("members", payload) if isinstance(payload, dict) else payload
         members = [NexusMember.model_validate(row) for row in rows]
+        await asyncio.gather(
+            *(self._enrich_member_affordances(member) for member in members)
+        )
         for member in members:
             # NEVER fabricate an agent id from the session id: a durable a_*
             # id keeps the FIRST session's suffix, so a_<currentSession> is
@@ -1041,6 +1040,51 @@ class NexusBackend:
         # Off the hot path: the roster answer must not wait on N reader spins.
         asyncio.get_running_loop().create_task(self._autoattach_observers(members))
         return NexusMembersResult(members=members)
+
+    async def _lens_agent_affordances(self, agent_ref: str) -> dict[str, str]:
+        payload = await self._get(
+            f"/api/v1/agents/{quote(agent_ref, safe='')}/metadata"
+        )
+        metadata = payload.get("metadata", {}) if isinstance(payload, dict) else {}
+        lens = metadata.get("lens", {}) if isinstance(metadata, dict) else {}
+        if not isinstance(lens, dict):
+            return {}
+        return {
+            key: value.strip()
+            for key in ("project", "role")
+            if isinstance((value := lens.get(key)), str) and value.strip()
+        }
+
+    async def _patch_lens_agent_affordances(
+        self, agent_ref: str, values: dict[str, str]
+    ) -> None:
+        payload = await self._get(
+            f"/api/v1/agents/{quote(agent_ref, safe='')}/metadata"
+        )
+        current = payload.get("metadata", {}) if isinstance(payload, dict) else {}
+        metadata = dict(current) if isinstance(current, dict) else {}
+        current_lens = metadata.get("lens", {})
+        lens = dict(current_lens) if isinstance(current_lens, dict) else {}
+        lens.update(values)
+        metadata["lens"] = lens
+        await self._patch_json(
+            f"/api/v1/agents/{quote(agent_ref, safe='')}/metadata",
+            {"metadata": metadata},
+        )
+
+    async def _enrich_member_affordances(self, member: NexusMember) -> None:
+        if member.kind != "agent":
+            return
+        agent_ref = member.agent_id or member.name
+        if not agent_ref:
+            return
+        try:
+            affordances = await self._lens_agent_affordances(agent_ref)
+        except Exception:  # noqa: BLE001 — labels never suppress the roster
+            logger.exception("agent metadata read failed for %s", agent_ref)
+            return
+        member.project = affordances.get("project")
+        member.role = affordances.get("role")
 
     async def _autoattach_observers(self, members: list[NexusMember]) -> None:
         """Every wired agent gets its observe reader — recorder included — the
@@ -1069,9 +1113,29 @@ class NexusBackend:
 
     async def agent_show(
         self, body: NexusAgentArgs, app_handle: "AppHandle"
-    ) -> NexusAgent:
+    ) -> NexusAgentShowResult:
         payload = await self._get(f"/api/v1/agents/{body.agent_id}")
-        return NexusAgent.model_validate(payload)
+        if not isinstance(payload, dict) or not isinstance(payload.get("agent"), dict):
+            raise PluginCommandError(
+                "Nexus Gateway returned an invalid agent envelope",
+                kind="upstream",
+            )
+        lens_metadata = await self._lens_agent_affordances(body.agent_id)
+        agent_payload = {
+            **payload["agent"],
+            "project": lens_metadata.get("project"),
+            "role": lens_metadata.get("role"),
+        }
+        runtimes = payload.get("runtimes", [])
+        if not isinstance(runtimes, list):
+            raise PluginCommandError(
+                "Nexus Gateway returned invalid agent runtimes",
+                kind="upstream",
+            )
+        return NexusAgentShowResult(
+            agent=NexusAgent.model_validate(agent_payload),
+            runtimes=[NexusRuntime.model_validate(row) for row in runtimes],
+        )
 
     async def agent_runtimes(
         self, body: NexusAgentArgs, app_handle: "AppHandle"
@@ -1086,17 +1150,14 @@ class NexusBackend:
     async def agent_launch(
         self, body: NexusAgentLaunchArgs, app_handle: "AppHandle"
     ) -> NexusAgentLaunchResult:
-        # Nexus has NO first-class projects (Earl 2026-07-10): the daemon's
-        # `project` is its namespace, always the configured one. The USER'S
-        # Project input rides agent METADATA instead (metadata.set below).
-        project = self._configured_project()
+        # Nexus carries launch identity/runtime only. Lens-owned project and
+        # display-role affordances are written through the opaque metadata
+        # route after a successful launch.
         spawn_request: dict[str, object | None] = {
             "kind": body.kind,
             "name": body.name,
             "identityPolicy": self._identity_policy_for_name(body.name),
             "cwd": body.cwd,
-            "project": project,
-            "role": body.role,
             "initialPrompt": body.initial_prompt,
             "resume": None,
             "harnessArgs": [],
@@ -1132,10 +1193,7 @@ class NexusBackend:
             # Best-effort: a failed tag must not orphan a successful launch —
             # but it fails LOUD in the log, never silently.
             try:
-                await self._patch_json(
-                    f"/api/v1/agents/{quote(name, safe='')}/metadata",
-                    {"metadata": {"lens": lens_tags}},
-                )
+                await self._patch_lens_agent_affordances(name, lens_tags)
             except Exception:  # noqa: BLE001
                 logger.exception(
                     "lens metadata tag failed for %s (launch OK)", name

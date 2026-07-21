@@ -29,7 +29,9 @@ export type NexusMember = {
   name: string;
   sessionId: string;
   agent: string; // "human" for humans (no harness)
+  /** Lens affordances joined from metadata.lens, not Gateway identity fields. */
   role: string | null;
+  project?: string | null;
   presence: string;
   currentWork: string | null;
 };
@@ -84,7 +86,7 @@ export type NexusAgentLaunchArgs = {
   role?: string;
   initialPrompt?: string;
   cwd?: string;
-  /** Overrides the plugin's configured project (wire: Project field). */
+  /** Lens project affordance persisted as agent metadata.lens.project. */
   project?: string;
   /** Headless = ACP + MCP, no TUI (wire: Mode toggle; default headed PTY). */
   headless?: boolean;

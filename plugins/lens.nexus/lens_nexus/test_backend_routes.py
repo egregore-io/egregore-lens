@@ -1363,15 +1363,22 @@ def test_members_auto_attaches_recorder_observers_to_every_wired_agent(monkeypat
     backend = _cookie_backend(monkeypatch, tmp_path)
 
     def handler(request):
-        assert request.url.path == "/api/v1/members"
-        return httpx.Response(
-            200,
-            json=[
-                _member_row("aesop", "agent"),
-                _member_row("Earl", "human"),
-                _member_row("cody", "agent", presence="offline", agent="opencode"),
-            ],
-        )
+        if request.url.path == "/api/v1/members":
+            return httpx.Response(
+                200,
+                json=[
+                    _member_row("aesop", "agent"),
+                    _member_row("Earl", "human"),
+                    _member_row("cody", "agent", presence="offline", agent="opencode"),
+                ],
+            )
+        if request.url.path == "/api/v1/agents/aesop/metadata":
+            return httpx.Response(200, json={
+                "metadata": {"lens": {"project": "runtime", "role": "reviewer"}}
+            })
+        if request.url.path == "/api/v1/agents/cody/metadata":
+            return httpx.Response(200, json={"metadata": {}})
+        raise AssertionError(request.url.path)
 
     _mock_async_client(monkeypatch, handler)
 
@@ -1383,6 +1390,10 @@ def test_members_auto_attaches_recorder_observers_to_every_wired_agent(monkeypat
     result = _run(scenario())
 
     assert [m.name for m in result.members] == ["aesop", "Earl", "cody"]
+    assert result.members[0].project == "runtime"
+    assert result.members[0].role == "reviewer"
+    assert result.members[1].project is None
+    assert result.members[1].role is None
     ensured = backend._observers.ensured
     assert [name for name, _ in ensured] == ["aesop", "cody"]
     assert all(
@@ -1397,7 +1408,9 @@ def test_members_skips_auto_attach_without_cookie(monkeypatch):
     backend._observers = _FakeObservers()
 
     def handler(request):
-        return httpx.Response(200, json=[_member_row("aesop", "agent")])
+        if request.url.path == "/api/v1/members":
+            return httpx.Response(200, json=[_member_row("aesop", "agent")])
+        return httpx.Response(200, json={"metadata": {}})
 
     _mock_async_client(monkeypatch, handler)
 

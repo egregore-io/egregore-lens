@@ -25,7 +25,7 @@ describe("AgentBrief", () => {
     expect(await screen.findByTestId("nexus-agent-brief")).toBeTruthy();
     expect(screen.getByText("hugo")).toBeTruthy();
     expect(screen.getByText(/deploying/)).toBeTruthy();
-    expect(screen.getAllByText("egregore-lens-wt-p17")).toHaveLength(2);
+    expect(screen.getByText("metadata-project")).toBeTruthy();
     expect(
       document.querySelector(".lens-brief-avatar .nx-identicon"),
     ).toBeTruthy();
@@ -48,6 +48,8 @@ describe("AgentBrief", () => {
     );
 
     fireEvent.click(screen.getByRole("tab", { name: "Details" }));
+    expect(screen.getByText("verifier")).toBeTruthy();
+    expect(screen.getAllByText("metadata-project")).toHaveLength(2);
     expect(screen.getByText("nexus-identity-hugo")).toBeTruthy();
     expect(screen.queryByText("a_hugo")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Kill" }));
@@ -344,6 +346,7 @@ async function fakeUi(
             sessionId: "s_hugo",
             agent: "claude",
             role: "verifier",
+            project: "metadata-project",
             presence: killed ? "offline" : (options.presence ?? "online"),
             currentWork: killed ? null : "deploying",
           },

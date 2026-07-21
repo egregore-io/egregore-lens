@@ -23,7 +23,7 @@ from pydantic import ValidationError
 from lens.plugin import PluginCommandError
 from lens_nexus import backend as backend_module
 from lens_nexus.backend import NexusBackend, register
-from lens_nexus.schemas import NexusAgentLaunchArgs
+from lens_nexus.schemas import NexusAgentArgs, NexusAgentLaunchArgs
 
 
 class _Storage:
@@ -98,8 +98,6 @@ def test_agent_launch_sends_cli_parity_spawn_request(monkeypatch):
             "name": "ada",
             "identityPolicy": "explicitName",
             "cwd": "/repo",
-            "project": "lens",
-            "role": "reviewer",
             "initialPrompt": "Read the plan.",
             "resume": None,
             "harnessArgs": [],
@@ -159,9 +157,8 @@ def test_agent_launch_accepts_every_daemon_harness(monkeypatch):
 
 
 def test_agent_launch_project_and_role_ride_gateway_metadata(monkeypatch):
-    """Nexus has NO first-class projects (Earl 2026-07-10): the spawn always
-    carries the CONFIGURED namespace; the user's Project input becomes an
-    agent `metadata.set` intent ({"lens":{"project":...}}) after launch."""
+    """Project and display role never enter the transport identity request;
+    Lens persists both through its namespaced metadata after launch."""
     backend = NexusBackend(_Host({"project": "lens"}))
     spawns = []
     metadata_requests = []
@@ -174,7 +171,18 @@ def test_agent_launch_project_and_role_ride_gateway_metadata(monkeypatch):
         metadata_requests.append((path, payload))
         return {}
 
+    async def get_json(path, **_kwargs):
+        assert path.endswith("/metadata")
+        return {
+            "metadata": {
+                "kind": "agent",
+                "otherConsumer": {"preserve": True},
+                "lens": {"color": "blue"},
+            }
+        }
+
     monkeypatch.setattr(backend, "_launch_via_cli_parity_ingress", fake_launch)
+    monkeypatch.setattr(backend, "_get", get_json)
     monkeypatch.setattr(backend, "_patch_json", patch_json)
 
     _run(
@@ -186,12 +194,17 @@ def test_agent_launch_project_and_role_ride_gateway_metadata(monkeypatch):
         )
     )
     assert spawns[0]["headless"] is False
-    assert spawns[0]["project"] == "lens"  # ALWAYS the configured namespace
+    assert "project" not in spawns[0]
+    assert "role" not in spawns[0]
     assert metadata_requests == [
         (
             "/api/v1/agents/hana2/metadata",
             {
-                "metadata": {"lens": {"project": "wires"}},
+                "metadata": {
+                    "kind": "agent",
+                    "otherConsumer": {"preserve": True},
+                    "lens": {"color": "blue", "project": "wires"},
+                },
             },
         )
     ]
@@ -206,7 +219,11 @@ def test_agent_launch_project_and_role_ride_gateway_metadata(monkeypatch):
     assert metadata_requests[1] == (
         "/api/v1/agents/rev/metadata",
         {
-            "metadata": {"lens": {"role": "reviewer"}},
+            "metadata": {
+                "kind": "agent",
+                "otherConsumer": {"preserve": True},
+                "lens": {"color": "blue", "role": "reviewer"},
+            },
         },
     )
 
@@ -214,7 +231,8 @@ def test_agent_launch_project_and_role_ride_gateway_metadata(monkeypatch):
         backend.agent_launch(NexusAgentLaunchArgs(kind="claude"), object())
     )
     assert spawns[-1]["headless"] is False
-    assert spawns[-1]["project"] == "lens"
+    assert "project" not in spawns[-1]
+    assert "role" not in spawns[-1]
     assert len(metadata_requests) == 2  # no project/role → no metadata tag
 
 
@@ -238,7 +256,8 @@ def test_agent_launch_uses_implicit_identity_without_name(monkeypatch):
     }
     assert calls[0]["identityPolicy"] == "implicit"
     assert calls[0]["name"] is None
-    assert calls[0]["project"] == "lens"
+    assert "project" not in calls[0]
+    assert "role" not in calls[0]
     assert calls[0]["headless"] is False
 
 
@@ -303,12 +322,50 @@ def test_agent_launch_ingress_uses_selected_authenticated_gateway_not_store(
                 "kind": "codex",
                 "name": "ada",
                 "cwd": "/repo",
-                "project": "lens",
-                "role": "reviewer",
             },
             backend_module._LAUNCH_TIMEOUT_S,
         )
     ]
+
+
+def test_agent_show_accepts_gateway_envelope_and_reads_affordances_from_metadata(
+    monkeypatch,
+):
+    backend = NexusBackend(_Host({"project": "lens"}))
+
+    async def get(path, **_kwargs):
+        if path.endswith("/metadata"):
+            return {
+                "entity": "agent",
+                "id": "a_ada",
+                "metadata": {
+                    "lens": {"project": "workbench", "role": "reviewer"}
+                },
+            }
+        return {
+            "agent": {
+                "agentId": "a_ada",
+                "name": "ada",
+                "tier": "agent",
+                "disabled": False,
+            },
+            "runtimes": [],
+        }
+
+    monkeypatch.setattr(backend, "_get", get)
+
+    result = _run(backend.agent_show(NexusAgentArgs(agentId="a_ada"), object()))
+    assert result.model_dump(by_alias=True) == {
+        "agent": {
+            "agentId": "a_ada",
+            "name": "ada",
+            "tier": "agent",
+            "disabled": False,
+            "project": "workbench",
+            "role": "reviewer",
+        },
+        "runtimes": [],
+    }
 
 
 def test_agent_launch_refuses_initial_prompt_until_gateway_contract_carries_it(

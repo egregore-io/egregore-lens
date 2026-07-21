@@ -158,44 +158,39 @@ def test_agent_launch_accepts_every_daemon_harness(monkeypatch):
     ]
 
 
-def test_agent_launch_headless_rides_spawn_and_project_rides_metadata(monkeypatch):
+def test_agent_launch_project_and_role_ride_gateway_metadata(monkeypatch):
     """Nexus has NO first-class projects (Earl 2026-07-10): the spawn always
     carries the CONFIGURED namespace; the user's Project input becomes an
     agent `metadata.set` intent ({"lens":{"project":...}}) after launch."""
     backend = NexusBackend(_Host({"project": "lens"}))
     spawns = []
-    metadata_commands = []
+    metadata_requests = []
 
     async def fake_launch(spawn_request):
         spawns.append(spawn_request)
         return {"sessionId": "s_x"}
 
-    class _FakeIntentClient:
-        async def command(self, kind, request):
-            metadata_commands.append((kind, request))
-            return {}
+    async def patch_json(path, payload):
+        metadata_requests.append((path, payload))
+        return {}
 
     monkeypatch.setattr(backend, "_launch_via_cli_parity_ingress", fake_launch)
-    monkeypatch.setattr(
-        backend, "_command_intent_client", lambda project: _FakeIntentClient()
-    )
+    monkeypatch.setattr(backend, "_patch_json", patch_json)
 
     _run(
         backend.agent_launch(
             NexusAgentLaunchArgs(
-                kind="hermes", name="hana2", headless=True, project="wires"
+                kind="hermes", name="hana2", project="wires"
             ),
             object(),
         )
     )
-    assert spawns[0]["headless"] is True
+    assert spawns[0]["headless"] is False
     assert spawns[0]["project"] == "lens"  # ALWAYS the configured namespace
-    assert metadata_commands == [
+    assert metadata_requests == [
         (
-            "metadata.set",
+            "/api/v1/agents/hana2/metadata",
             {
-                "entity": "agent",
-                "id": "hana2",
                 "metadata": {"lens": {"project": "wires"}},
             },
         )
@@ -208,11 +203,9 @@ def test_agent_launch_headless_rides_spawn_and_project_rides_metadata(monkeypatc
         )
     )
     # Role is ALSO metadata (Earl) — same bag, same intent.
-    assert metadata_commands[1] == (
-        "metadata.set",
+    assert metadata_requests[1] == (
+        "/api/v1/agents/rev/metadata",
         {
-            "entity": "agent",
-            "id": "rev",
             "metadata": {"lens": {"role": "reviewer"}},
         },
     )
@@ -222,7 +215,7 @@ def test_agent_launch_headless_rides_spawn_and_project_rides_metadata(monkeypatc
     )
     assert spawns[-1]["headless"] is False
     assert spawns[-1]["project"] == "lens"
-    assert len(metadata_commands) == 2  # no project/role → no metadata tag
+    assert len(metadata_requests) == 2  # no project/role → no metadata tag
 
 
 def test_agent_launch_uses_implicit_identity_without_name(monkeypatch):
@@ -266,6 +259,104 @@ def test_agent_launch_maps_daemon_errors_loudly(monkeypatch):
 
     assert err.value.kind == "conflict"
     assert "name already taken" in str(err.value)
+
+
+def test_agent_launch_ingress_uses_selected_authenticated_gateway_not_store(
+    monkeypatch,
+):
+    backend = NexusBackend(_Host({"project": "lens"}))
+    calls = []
+
+    async def post_json(path, payload, *, timeout_s=None):
+        calls.append((path, payload, timeout_s))
+        return {"sessionId": "s_ada"}
+
+    def forbidden_store(_project):
+        raise AssertionError("launch must not write the daemon store directly")
+
+    monkeypatch.setattr(backend, "_post_json", post_json)
+    monkeypatch.setattr(backend, "_command_intent_client", forbidden_store)
+
+    result = _run(
+        backend._launch_via_cli_parity_ingress(
+            {
+                "kind": "codex",
+                "name": "ada",
+                "identityPolicy": "explicitName",
+                "cwd": "/repo",
+                "project": "lens",
+                "role": "reviewer",
+                "initialPrompt": None,
+                "resume": None,
+                "harnessArgs": [],
+                "headless": False,
+                "backend": "pty",
+            }
+        )
+    )
+
+    assert result == {"sessionId": "s_ada"}
+    assert calls == [
+        (
+            "/api/v1/agents",
+            {
+                "kind": "codex",
+                "name": "ada",
+                "cwd": "/repo",
+                "project": "lens",
+                "role": "reviewer",
+            },
+            backend_module._LAUNCH_TIMEOUT_S,
+        )
+    ]
+
+
+def test_agent_launch_refuses_initial_prompt_until_gateway_contract_carries_it(
+    monkeypatch,
+):
+    backend = NexusBackend(_Host({"project": "lens"}))
+    monkeypatch.setattr(
+        backend,
+        "_post_json",
+        lambda *_args, **_kwargs: pytest.fail("must refuse before transport"),
+    )
+
+    with pytest.raises(PluginCommandError, match="initial prompt"):
+        _run(
+            backend._launch_via_cli_parity_ingress(
+                {
+                    "kind": "codex",
+                    "name": "ada",
+                    "project": "lens",
+                    "initialPrompt": "do this",
+                    "headless": False,
+                }
+            )
+        )
+
+
+def test_agent_launch_refuses_headless_until_gateway_contract_carries_it(
+    monkeypatch,
+):
+    backend = NexusBackend(_Host({"project": "lens"}))
+    monkeypatch.setattr(
+        backend,
+        "_post_json",
+        lambda *_args, **_kwargs: pytest.fail("must refuse before transport"),
+    )
+
+    with pytest.raises(PluginCommandError, match="headless mode"):
+        _run(
+            backend._launch_via_cli_parity_ingress(
+                {
+                    "kind": "codex",
+                    "name": "ada",
+                    "project": "lens",
+                    "initialPrompt": None,
+                    "headless": True,
+                }
+            )
+        )
 
 
 def test_command_intent_client_writes_harness_launch_and_polls_result(tmp_path):

@@ -351,6 +351,9 @@ def test_steer_uses_daemon_adapter_with_stable_client_message_id(monkeypatch):
                 "turnId": "turn_9",
             }
 
+        def command_receipt(self, client_id):
+            return None
+
     async def session_reader(_name, expected_session_id=None):
         sent["sessionId"] = expected_session_id
         return _Reader()
@@ -384,6 +387,105 @@ def test_steer_uses_daemon_adapter_with_stable_client_message_id(monkeypatch):
         "agentId": "a_otto",
         "sessionId": "s_otto",
     }
+
+
+def test_steer_timeout_defers_to_exact_completed_durable_receipt(monkeypatch):
+    """A route deadline is not a durable command failure.
+
+    The host Gateway can time out its daemon IPC wait while the already
+    accepted steer continues and later publishes its caller-bound receipt.
+    Lens must not show a false failure for that completed command.
+    """
+    backend = NexusBackend(_CookieHost())
+    sent = {"frames": 0}
+
+    class _Reader:
+        def send_steer(self, text, *, client_message_id, agent_id=None):
+            sent["frames"] += 1
+            sent["clientMessageId"] = client_message_id
+
+        def steer_result(self, client_message_id):
+            return {
+                "t": "steer.err",
+                "clientMessageId": client_message_id,
+                "status": 503,
+                "error": "daemon IPC request timed out after 10000ms: rpc_1",
+            }
+
+        def command_receipt(self, client_id):
+            return {
+                "t": "command.receipt",
+                "commandKind": "harness.steer",
+                "commandId": "cmd_steer_1",
+                "clientId": client_id,
+                "state": "completed",
+            }
+
+    async def session_reader(_name, expected_session_id=None):
+        return _Reader()
+
+    async def member_for_agent(_name):
+        return type("Member", (), {"agent_id": "a_otto"})()
+
+    monkeypatch.setattr(backend, "_session_reader", session_reader)
+    monkeypatch.setattr(backend, "_member_for_agent", member_for_agent)
+
+    result = _run(
+        backend.steer(
+            NexusSteerArgs(
+                name="otto",
+                message="redirect now",
+                clientMessageId="redirect-timeout",
+            ),
+            object(),
+        )
+    )
+
+    assert result.model_dump() == {
+        "accepted": True,
+        "delivery": "durable_receipt",
+        "turnId": None,
+    }
+    assert sent == {
+        "frames": 1,
+        "clientMessageId": "redirect-timeout",
+    }
+
+
+def test_steer_typed_rejection_remains_terminal(monkeypatch):
+    backend = NexusBackend(_CookieHost())
+
+    class _Reader:
+        def send_steer(self, text, *, client_message_id, agent_id=None):
+            pass
+
+        def steer_result(self, client_message_id):
+            return {
+                "t": "steer.err",
+                "clientMessageId": client_message_id,
+                "status": 409,
+                "error": "no active turn",
+            }
+
+        def command_receipt(self, client_id):
+            return None
+
+    async def session_reader(_name, expected_session_id=None):
+        return _Reader()
+
+    async def member_for_agent(_name):
+        return type("Member", (), {"agent_id": "a_otto"})()
+
+    monkeypatch.setattr(backend, "_session_reader", session_reader)
+    monkeypatch.setattr(backend, "_member_for_agent", member_for_agent)
+
+    with pytest.raises(backend_module.PluginCommandError, match="no active turn"):
+        _run(
+            backend.steer(
+                NexusSteerArgs(name="otto", message="redirect now"),
+                object(),
+            )
+        )
 
 
 def test_interrupt_requires_ack_and_completed_receipt_with_one_frame(monkeypatch):

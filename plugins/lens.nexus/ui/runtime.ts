@@ -1109,11 +1109,33 @@ export class NexusUi {
     text: string,
     clientMessageId = this.createSessionMessageId(target),
   ): Promise<void> {
-    await this.ctx.backend.invoke("steer", {
-      ...this.sessionBackendArgs(target),
-      message: text,
-      clientMessageId,
-    });
+    try {
+      await this.ctx.backend.invoke("steer", {
+        ...this.sessionBackendArgs(target),
+        message: text,
+        clientMessageId,
+      });
+    } catch (error) {
+      if (!isActiveTurnRequiredError(error)) throw error;
+
+      // The daemon's typed rejection is newer authority than the pushed turn
+      // bit that selected steer. Clear that stale bit before hydrating the
+      // queue so normalizeQueueSnapshot does not preserve a ghost busy lane.
+      // C26 I14 deliberately keeps the draft and does NOT convert this failed
+      // steer into a prompt behind the user's back.
+      this.sessionStream.apply({
+        session: target,
+        runtimeSessionId: this.sessionForAgent(target),
+        op: "turn_active",
+        turnActive: false,
+      });
+      try {
+        await this.refreshQueueProjection(target);
+      } catch (refreshError) {
+        this.ctx.fail(`nexus.queue_snapshot(${target})`, refreshError);
+      }
+      throw error;
+    }
   }
 
   /** Stop the active turn without replacement input (the visible session
@@ -1854,6 +1876,16 @@ function isSettledQueueMutationConflict(error: unknown): boolean {
     message.includes("no longer queued") ||
     message.includes("revision changed") ||
     message.includes("already settled")
+  );
+}
+
+function isActiveTurnRequiredError(error: unknown): boolean {
+  const message = (
+    error instanceof Error ? error.message : String(error)
+  ).toLowerCase();
+  return (
+    message.includes("active_turn_required") ||
+    (message.includes("no active turn") && message.includes("steer"))
   );
 }
 

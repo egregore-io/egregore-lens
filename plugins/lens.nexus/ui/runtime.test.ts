@@ -1172,6 +1172,48 @@ describe("NexusUi session runtime contract", () => {
     });
   });
 
+  it("reconciles a stale active-turn steer rejection without converting it to a prompt", async () => {
+    const { ctx, invoke } = fakeCtx({
+      ...CONNECTED,
+      steer: () => {
+        throw new Error("nexus.steer: no active turn to steer");
+      },
+      queue_snapshot: {
+        target: "hugo",
+        sessionId: "s_hugo",
+        turnActive: false,
+        steerCapability: "native_steer",
+        seq: 9,
+        revision: 9,
+        commands: [],
+      },
+    });
+    const ui = new NexusUi(ctx);
+    await ui.store.refresh();
+    ui.sessionStream.bindRuntimeSession("hugo", "s_hugo");
+    ui.sessionStream.apply({
+      session: "hugo",
+      runtimeSessionId: "s_hugo",
+      op: "lane_state",
+      turnActive: true,
+      redirectMode: "native_steer",
+      queueRevision: 8,
+      queueSequence: 8,
+    });
+
+    await expect(
+      ui.steerSession("hugo", "follow the corrected direction", "client-1"),
+    ).rejects.toThrow("no active turn to steer");
+
+    expect(invoke).toHaveBeenCalledWith("queue_snapshot", {
+      name: "hugo",
+      agentId: "a_hugo",
+      sessionId: "s_hugo",
+    });
+    expect(ui.sessionStream.getSnapshot("hugo").turnActive).toBe(false);
+    expect(invoke.mock.calls.filter(([verb]) => verb === "prompt")).toEqual([]);
+  });
+
   it("stops a session observer only after its final mounted consumer releases it", async () => {
     const { ctx, invoke } = fakeCtx({
       ...CONNECTED,

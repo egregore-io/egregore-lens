@@ -102,7 +102,6 @@ export function makeConversation(
       message: string;
       detail: string;
     } | null>(null);
-    const [sending, setSending] = useState(false);
     // The active lane is live only while THIS conversation is rendered:
     // restored surfaces claim it on mount (openConversation never ran for
     // them), navigating away releases it. Stale lanes hijacked the ⓘ gesture
@@ -293,9 +292,11 @@ export function makeConversation(
           operatorName: operator,
           rows: transcriptRows,
           membersCount: thread?.members.length,
-          // inFlight = the AGENT's live turn (queue semantics) or our own
-          // send round-trip — this is what forks Send into Queue/Steer.
-          inFlight: sending || streamSnapshot.turnActive,
+          // Only the AGENT's pushed live turn selects Queue/Steer. Local
+          // prompt acceptance is already serialized inside ComposerInput;
+          // treating that round-trip as a turn briefly replaced Send with a
+          // false Stop/Steer affordance.
+          inFlight: streamSnapshot.turnActive,
           replyTarget,
           resolveMessage: (id) => ui.resolvedMessage(id),
           surfaceRole,
@@ -364,15 +365,12 @@ export function makeConversation(
                 onSteer: async (text: string) => {
                   requireSendReady();
                   const clientMessageId = ui.createSessionMessageId(target);
-                  setSending(true);
                   try {
                     await ui.steerSession(target, text, clientMessageId);
                   } catch (error) {
                     ui.ctx.fail(`nexus.steer(${target})`, error);
                     // Keep the draft and make a rejected redirect explicit.
                     throw error;
-                  } finally {
-                    setSending(false);
                   }
                 },
               }
@@ -403,7 +401,6 @@ export function makeConversation(
             if (clientMessageId) {
               ui.markQueueSaving(target, text, clientMessageId);
             }
-            setSending(true);
             try {
               await ui.send(
                 mode,
@@ -421,8 +418,6 @@ export function makeConversation(
               // draft — swallowing here made failed sends (e.g. dead agent →
               // gateway intent timeout) look like silent success.
               throw error;
-            } finally {
-              setSending(false);
             }
           },
         }),
@@ -432,7 +427,6 @@ export function makeConversation(
         operator,
         transcriptRows,
         thread,
-        sending,
         queueProjection,
         replyTarget,
         load,

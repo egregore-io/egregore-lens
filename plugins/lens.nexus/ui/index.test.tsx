@@ -1984,6 +1984,63 @@ describe("conversation", () => {
       ),
     );
   });
+
+  it("does not present local prompt acceptance as an active agent turn", async () => {
+    let resolvePrompt!: (value: unknown) => void;
+    const promptPending = new Promise((resolve) => {
+      resolvePrompt = resolve;
+    });
+    const { ctx, bound, invoke } = fakeCtx({
+      responses: {
+        ...CONNECTED,
+        observe_tail: {
+          events: [],
+          live: true,
+          turnActive: false,
+          queue: {
+            target: "hugo",
+            sessionId: "s_hugo",
+            turnActive: false,
+            steerCapability: "native_steer",
+            seq: 3,
+            revision: 3,
+            commands: [],
+          },
+        },
+        prompt: promptPending,
+      },
+      identity: { name: "Earl Tan" },
+    });
+    plugin.activate(ctx);
+    const Conversation = bound.surfaces.get("nexus-conversation")!;
+    render(
+      <Conversation
+        params={{ mode: "session", target: "hugo", view: "chat" }}
+        updateParams={() => {}}
+        active
+      />,
+    );
+
+    const input = await screen.findByRole("textbox");
+    fireEvent.change(input, { target: { value: "first durable prompt" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() =>
+      expect(invoke.mock.calls.filter(([verb]) => verb === "prompt")).toHaveLength(
+        1,
+      ),
+    );
+
+    expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Steer message" })).toBeNull();
+    fireEvent.change(input, { target: { value: "draft the next prompt" } });
+    expect((input as HTMLTextAreaElement).disabled).toBe(false);
+    expect((input as HTMLTextAreaElement).value).toBe("draft the next prompt");
+
+    resolvePrompt({ ok: true });
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Send" })).toBeTruthy(),
+    );
+  });
 });
 
 describe("identity prefill", () => {

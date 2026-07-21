@@ -180,6 +180,128 @@ def test_emits_correlated_input_ack_error_and_turn_state() -> None:
     ]
 
 
+def test_steer_timeout_waits_for_durable_receipt_without_false_error(
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
+    mutations: list[dict] = []
+    reader = ObserveReader(
+        "http://localhost:19999", {}, "otto", on_mutation=mutations.append
+    )
+    reader.send_steer(
+        "redirect now",
+        client_message_id="steer-timeout",
+        agent_id="a_otto",
+    )
+
+    _feed(
+        reader,
+        {
+            "t": "steer.err",
+            "clientMessageId": "steer-timeout",
+            "status": 503,
+            "error": "daemon IPC request timed out after 10000ms: rpc_1",
+        },
+    )
+
+    assert "steer-timeout" in reader._pending_inputs
+    assert mutations == []
+
+    _feed(
+        reader,
+        {
+            "t": "command.receipt",
+            "commandKind": "harness.steer",
+            "commandId": "cmd_steer_1",
+            "clientId": "steer-timeout",
+            "state": "completed",
+        },
+    )
+
+    assert "steer-timeout" not in reader._pending_inputs
+    assert mutations == [
+        {
+            "session": "otto",
+            "op": "input_ack",
+            "clientMessageId": "steer-timeout",
+        }
+    ]
+
+
+def test_completed_steer_receipt_before_timeout_suppresses_late_false_error(
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
+    mutations: list[dict] = []
+    reader = ObserveReader(
+        "http://localhost:19999", {}, "otto", on_mutation=mutations.append
+    )
+    reader.send_steer(
+        "redirect now",
+        client_message_id="steer-race",
+        agent_id="a_otto",
+    )
+
+    _feed(
+        reader,
+        {
+            "t": "command.receipt",
+            "commandKind": "harness.steer",
+            "commandId": "cmd_steer_2",
+            "clientId": "steer-race",
+            "state": "completed",
+        },
+    )
+    _feed(
+        reader,
+        {
+            "t": "steer.err",
+            "clientMessageId": "steer-race",
+            "status": 503,
+            "error": "daemon IPC request timed out after 10000ms: rpc_2",
+        },
+    )
+
+    assert mutations == [
+        {
+            "session": "otto",
+            "op": "input_ack",
+            "clientMessageId": "steer-race",
+        }
+    ]
+
+
+def test_typed_steer_rejection_still_emits_error_and_clears_pending(
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
+    mutations: list[dict] = []
+    reader = ObserveReader(
+        "http://localhost:19999", {}, "otto", on_mutation=mutations.append
+    )
+    reader.send_steer("redirect now", client_message_id="steer-rejected")
+
+    _feed(
+        reader,
+        {
+            "t": "steer.err",
+            "clientMessageId": "steer-rejected",
+            "status": 409,
+            "error": "no active turn",
+        },
+    )
+
+    assert "steer-rejected" not in reader._pending_inputs
+    assert mutations == [
+        {
+            "session": "otto",
+            "op": "input_error",
+            "clientMessageId": "steer-rejected",
+            "error": "no active turn",
+        }
+    ]
+
+
 def test_queue_snapshot_and_transition_project_daemon_truth_without_losing_text():
     mutations: list[dict] = []
     reader = _reader(mutations)

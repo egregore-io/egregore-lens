@@ -1,9 +1,8 @@
-"""PACT-first transcript projection for Nexus agent sessions.
+"""PACTBIN2-first transcript projection for Nexus agent sessions.
 
-The plugin's v1 PACT ledger is canonical settled history. WebStream remains the
-live tail and is reconciled in the renderer by the stable identities recorded
-in component ``aux``. Legacy components without those identities still render,
-but only newly recorded turns are guaranteed exact redraw dedupe.
+The plugin's PACTBIN2 ledger is canonical settled history. WebStream remains
+the live tail and is reconciled in the renderer by the stable identities
+recorded in component ``aux``.
 """
 
 from __future__ import annotations
@@ -11,9 +10,6 @@ from __future__ import annotations
 import json
 from pathlib import Path
 from typing import Any
-
-from lens_nexus.artifacts import _v1_pact_paths
-
 
 def _children(value: Any) -> list[dict[str, Any]]:
     if not isinstance(value, dict):
@@ -128,30 +124,10 @@ def _turn_rows(turn: dict[str, Any]) -> list[dict[str, Any]]:
     return rows
 
 
-def _pact_rows(engine: Any, pact_path: Path) -> list[dict[str, Any]]:
-    tree = engine.context.base.ContextTree.from_file(pact_path)
-    projected = tree.to_pact()
-    roots = projected if isinstance(projected, list) else [projected]
-    rows: list[dict[str, Any]] = []
-    for root in roots:
-        for turn in _children(root):
-            if turn.get("componentType") == "message_turn":
-                rows.extend(_turn_rows(turn))
-    return rows
-
-
 def _bounded_transcript_rows(
     rows: list[dict[str, Any]], limit: int
 ) -> list[dict[str, Any]]:
-    """Keep conversation text before spending the wire budget on tools.
-
-    A single implementation turn can contain hundreds of tool calls. Taking a
-    raw newest-row slice made a valid 500-row projection render only a handful
-    of conversational turns after remount. PACT still owns every tool fact;
-    this bounded chat projection retains the newest text window first, then
-    fills its remaining capacity with the newest tool details, preserving the
-    canonical order of every retained row.
-    """
+    """Keep conversation text before spending the wire budget on tools."""
     if len(rows) <= limit:
         return rows
     text_rows = [row for row in rows if not isinstance(row.get("tool"), dict)]
@@ -177,71 +153,18 @@ def session_transcript_rows(
     *,
     limit: int = 500,
 ) -> dict[str, Any]:
-    """Return the newest bounded window of canonical PACT transcript rows.
+    """Return the newest bounded PACTBIN2 transcript window."""
+    from lens_nexus.pactbin2_projection import session_transcript_page
 
-    PACTBIN2 is always read through its indexed message stream. This legacy
-    convenience wrapper remains for callers that do not yet pass cursors; the
-    live runtime uses ``pact_projection.session_transcript_page`` directly.
-    """
-    from lens_nexus.pact_projection import projection_mode
-
-    if projection_mode(Path(sessions_root), session_key) == "pactbin2":
-        from lens_nexus.pactbin2_projection import session_transcript_page
-
-        page = session_transcript_page(
-            engine,
-            sessions_root,
-            session_key,
-            direction="before",
-            limit=limit,
-        )
-        # The engine's total is message turns; this compatibility API has
-        # historically exposed projected UI rows. Preserve that shape for the
-        # bounded window and keep the canonical turn total alongside it.
-        page["total_turns"] = page.get("total", 0)
-        page["total"] = len(page.get("events") or [])
-        return page
-
-    session_dir = Path(sessions_root) / session_key
-    pact_paths = _v1_pact_paths(session_dir)
-    if not pact_paths:
-        return {"session_id": session_key, "total": 0, "events": []}
-
-    rows: list[dict[str, Any]] = []
-    seen: set[str] = set()
-    ordinal = 0
-    # Current first: retained replay can overlap an archive and current is the
-    # authoritative copy. Stable ids make that overlap exactly-once.
-    for pact_path, archived in pact_paths:
-        try:
-            projected = _pact_rows(engine, pact_path)
-        except Exception:
-            if archived:
-                continue
-            raise
-        for row in projected:
-            tool = row.get("tool")
-            identity = (
-                f"tool:{tool.get('id')}"
-                if isinstance(tool, dict) and tool.get("id")
-                else str(row.get("messageId") or row.get("id") or "")
-            )
-            if not identity or identity in seen:
-                continue
-            seen.add(identity)
-            row["_ordinal"] = ordinal
-            ordinal += 1
-            rows.append(row)
-
-    rows.sort(key=lambda row: (int(row.get("when") or 0), row["_ordinal"]))
-    for row in rows:
-        row.pop("_ordinal", None)
-    total = len(rows)
-    bounded_limit = min(max(1, int(limit)), 500)
-    events = _bounded_transcript_rows(rows, bounded_limit)
-    return {
-        "session_id": session_key,
-        "total": total,
-        "events": events,
-        "has_before": len(events) < total,
-    }
+    page = session_transcript_page(
+        engine,
+        sessions_root,
+        session_key,
+        direction="before",
+        limit=limit,
+    )
+    # The engine's total is message turns; this compatibility API exposes
+    # projected UI rows while retaining the canonical turn total alongside it.
+    page["total_turns"] = page.get("total", 0)
+    page["total"] = len(page.get("events") or [])
+    return page

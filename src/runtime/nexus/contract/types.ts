@@ -30,7 +30,7 @@ export type NexusTransport =
   | "opencode-plugin"
   | "codex-appserver";
 
-/** Roster entry — GET /api/v1/members equivalent read (observed live). */
+/** Lens roster projection: Gateway presence plus metadata.lens affordances. */
 export type NexusMember = {
   agentId: string;
   identity?: string | null;
@@ -38,18 +38,24 @@ export type NexusMember = {
   sessionId: string;
   agent: NexusAgentKind;
   role: string | null;
+  project?: string | null;
   presence: NexusPresence;
   currentWork: string | null;
 };
 
-/** Durable agent identity — read `agent.show`. (source: hugo — name, role,
- * tier, project) */
+/** Lens agent projection over GET /agents/:id plus metadata.lens. */
 export type NexusAgent = {
-  id: string;
+  agentId: string;
   name: string;
-  role: string | null;
   tier: string | null;
+  disabled: boolean;
+  role: string | null;
   project: string | null;
+};
+
+export type NexusAgentShowResult = {
+  agent: NexusAgent;
+  runtimes: readonly NexusRuntime[];
 };
 
 /** Live runtime row — read `agent.runtimes`. (source: hugo) */

@@ -29,7 +29,13 @@ from urllib.parse import quote
 import httpx
 
 from lens.plugin import BackendHost, PluginCommandError
-from lens_nexus.observe import FLEET_STATUS_TOPIC, ObserveRegistry, TopicEventReader
+from lens_nexus.observe import (
+    FLEET_STATUS_TOPIC,
+    ObserveRegistry,
+    TopicEventReader,
+    is_completed_steer_receipt,
+    is_steer_acceptance_timeout,
+)
 from lens_nexus import harnesses as harness_policies
 from lens_nexus.terminal import (
     SubprocessTerminalAttach,
@@ -48,6 +54,7 @@ from lens_nexus.schemas import (
     NexusLoginResult,
     NexusAgent,
     NexusAgentArgs,
+    NexusAgentShowResult,
     NexusAgentLaunchArgs,
     NexusAgentLaunchResult,
     NexusAgentLifecycleArgs,
@@ -104,11 +111,9 @@ logger = logging.getLogger(__name__)
 _TIMEOUT_S = 5.0
 _LAUNCH_TIMEOUT_S = 15.0
 _COMMAND_POLL_INTERVAL_S = 0.05
-_STEER_TIMEOUT_S = 15.0
+_STEER_TIMEOUT_S = 35.0
 _LOCAL_OPERATOR_SESSION_ID = "local-operator"
-_HARNESS_LAUNCH_KIND = "harness.launch"
 _ADMIN_RENAME_KIND = "admin.rename"
-_METADATA_SET_KIND = "metadata.set"
 _COMMAND_SEQUENCE = 0
 
 
@@ -881,11 +886,46 @@ class NexusBackend:
     async def _launch_via_cli_parity_ingress(
         self, spawn_request: dict[str, object | None]
     ) -> dict:
-        project = spawn_request.get("project")
-        if not isinstance(project, str) or not project:
-            raise PluginCommandError("agent launch requires a project", kind="config")
-        client = self._command_intent_client(project)
-        return await client.command(_HARNESS_LAUNCH_KIND, spawn_request)
+        # The selected Gateway is the sole network command boundary. Writing
+        # command_intents through nexus.toml's db_url made the visible Lens
+        # button depend on a separately exposed sqld HTTP port (live failure:
+        # configured 127.0.0.1:4141 was absent while Gateway :4100 was healthy).
+        # POST /api/v1/agents is the authenticated admin.spawn route and keeps
+        # caller identity, CSRF, command submission, and daemon ownership in
+        # one authority chain.
+        if spawn_request.get("initialPrompt"):
+            raise PluginCommandError(
+                "the selected Nexus Gateway does not yet carry an initial "
+                "prompt in its agent-launch contract; launch first, then "
+                "send the prompt from the conversation",
+                kind="unsupported",
+            )
+        if spawn_request.get("headless") is True:
+            raise PluginCommandError(
+                "the selected Nexus Gateway does not yet carry headless mode "
+                "in its agent-launch contract",
+                kind="unsupported",
+            )
+        gateway_request = {
+            key: value
+            for key, value in (
+                ("kind", spawn_request.get("kind")),
+                ("name", spawn_request.get("name")),
+                ("cwd", spawn_request.get("cwd")),
+            )
+            if value is not None
+        }
+        payload = await self._post_json(
+            "/api/v1/agents",
+            gateway_request,
+            timeout_s=_LAUNCH_TIMEOUT_S,
+        )
+        if not isinstance(payload, dict):
+            raise PluginCommandError(
+                "Nexus Gateway returned an invalid agent launch response",
+                kind="upstream",
+            )
+        return payload
 
     # -- commands (wire = nexus.<fn name>, derived by the host) ---------------
     def _scoped_pair(self, url: str) -> tuple[str | None, str | None]:
@@ -1066,6 +1106,9 @@ class NexusBackend:
             logger.exception("fleet status reader start failed")
         rows = payload.get("members", payload) if isinstance(payload, dict) else payload
         members = [NexusMember.model_validate(row) for row in rows]
+        await asyncio.gather(
+            *(self._enrich_member_affordances(member) for member in members)
+        )
         for member in members:
             # NEVER fabricate an agent id from the session id: a durable a_*
             # id keeps the FIRST session's suffix, so a_<currentSession> is
@@ -1084,6 +1127,51 @@ class NexusBackend:
         # Off the hot path: the roster answer must not wait on N reader spins.
         asyncio.get_running_loop().create_task(self._autoattach_observers(members))
         return NexusMembersResult(members=members)
+
+    async def _lens_agent_affordances(self, agent_ref: str) -> dict[str, str]:
+        payload = await self._get(
+            f"/api/v1/agents/{quote(agent_ref, safe='')}/metadata"
+        )
+        metadata = payload.get("metadata", {}) if isinstance(payload, dict) else {}
+        lens = metadata.get("lens", {}) if isinstance(metadata, dict) else {}
+        if not isinstance(lens, dict):
+            return {}
+        return {
+            key: value.strip()
+            for key in ("project", "role")
+            if isinstance((value := lens.get(key)), str) and value.strip()
+        }
+
+    async def _patch_lens_agent_affordances(
+        self, agent_ref: str, values: dict[str, str]
+    ) -> None:
+        payload = await self._get(
+            f"/api/v1/agents/{quote(agent_ref, safe='')}/metadata"
+        )
+        current = payload.get("metadata", {}) if isinstance(payload, dict) else {}
+        metadata = dict(current) if isinstance(current, dict) else {}
+        current_lens = metadata.get("lens", {})
+        lens = dict(current_lens) if isinstance(current_lens, dict) else {}
+        lens.update(values)
+        metadata["lens"] = lens
+        await self._patch_json(
+            f"/api/v1/agents/{quote(agent_ref, safe='')}/metadata",
+            {"metadata": metadata},
+        )
+
+    async def _enrich_member_affordances(self, member: NexusMember) -> None:
+        if member.kind != "agent":
+            return
+        agent_ref = member.agent_id or member.name
+        if not agent_ref:
+            return
+        try:
+            affordances = await self._lens_agent_affordances(agent_ref)
+        except Exception:  # noqa: BLE001 — labels never suppress the roster
+            logger.exception("agent metadata read failed for %s", agent_ref)
+            return
+        member.project = affordances.get("project")
+        member.role = affordances.get("role")
 
     async def _autoattach_observers(self, members: list[NexusMember]) -> None:
         """Every wired agent gets its observe reader — recorder included — the
@@ -1112,9 +1200,29 @@ class NexusBackend:
 
     async def agent_show(
         self, body: NexusAgentArgs, app_handle: "AppHandle"
-    ) -> NexusAgent:
+    ) -> NexusAgentShowResult:
         payload = await self._get(f"/api/v1/agents/{body.agent_id}")
-        return NexusAgent.model_validate(payload)
+        if not isinstance(payload, dict) or not isinstance(payload.get("agent"), dict):
+            raise PluginCommandError(
+                "Nexus Gateway returned an invalid agent envelope",
+                kind="upstream",
+            )
+        lens_metadata = await self._lens_agent_affordances(body.agent_id)
+        agent_payload = {
+            **payload["agent"],
+            "project": lens_metadata.get("project"),
+            "role": lens_metadata.get("role"),
+        }
+        runtimes = payload.get("runtimes", [])
+        if not isinstance(runtimes, list):
+            raise PluginCommandError(
+                "Nexus Gateway returned invalid agent runtimes",
+                kind="upstream",
+            )
+        return NexusAgentShowResult(
+            agent=NexusAgent.model_validate(agent_payload),
+            runtimes=[NexusRuntime.model_validate(row) for row in runtimes],
+        )
 
     async def agent_runtimes(
         self, body: NexusAgentArgs, app_handle: "AppHandle"
@@ -1129,17 +1237,14 @@ class NexusBackend:
     async def agent_launch(
         self, body: NexusAgentLaunchArgs, app_handle: "AppHandle"
     ) -> NexusAgentLaunchResult:
-        # Nexus has NO first-class projects (Earl 2026-07-10): the daemon's
-        # `project` is its namespace, always the configured one. The USER'S
-        # Project input rides agent METADATA instead (metadata.set below).
-        project = self._configured_project()
+        # Nexus carries launch identity/runtime only. Lens-owned project and
+        # display-role affordances are written through the opaque metadata
+        # route after a successful launch.
         spawn_request: dict[str, object | None] = {
             "kind": body.kind,
             "name": body.name,
             "identityPolicy": self._identity_policy_for_name(body.name),
             "cwd": body.cwd,
-            "project": project,
-            "role": body.role,
             "initialPrompt": body.initial_prompt,
             "resume": None,
             "harnessArgs": [],
@@ -1170,19 +1275,12 @@ class NexusBackend:
         if lens_tags:
             # Lens project AND role are METADATA (Earl 2026-07-10: nexus has
             # no first-class projects; roles are also metadata). Daemon
-            # `metadata.set` arm: opaque JSON, authenticated but ungated.
+            # Gateway metadata.set route: opaque JSON, authenticated and
+            # attributed through the same selected Gateway as the launch.
             # Best-effort: a failed tag must not orphan a successful launch —
             # but it fails LOUD in the log, never silently.
             try:
-                client = self._command_intent_client(project)
-                await client.command(
-                    _METADATA_SET_KIND,
-                    {
-                        "entity": "agent",
-                        "id": name,
-                        "metadata": {"lens": lens_tags},
-                    },
-                )
+                await self._patch_lens_agent_affordances(name, lens_tags)
             except Exception:  # noqa: BLE001
                 logger.exception(
                     "lens metadata tag failed for %s (launch OK)", name
@@ -1266,12 +1364,22 @@ class NexusBackend:
             kind="user",
         )
 
-    async def _post_json(self, path: str, payload: dict[str, Any]) -> Any:
+    async def _post_json(
+        self,
+        path: str,
+        payload: dict[str, Any],
+        *,
+        timeout_s: float | None = None,
+    ) -> Any:
         client, url = await self._client()
         self._require_csrf_for_cookie_writes(url)
         try:
             async with client:
-                response = await client.post(path, json=payload)
+                response = await client.post(
+                    path,
+                    json=payload,
+                    **({"timeout": timeout_s} if timeout_s is not None else {}),
+                )
         except httpx.HTTPError as err:
             _invalidate_gateway_health(url)  # contract §2: failure invalidates
             raise PluginCommandError(
@@ -1690,30 +1798,47 @@ class NexusBackend:
                 kind="upstream",
             ) from err
         deadline = time.monotonic() + _STEER_TIMEOUT_S
+        deferred_timeout: dict[str, Any] | None = None
         while time.monotonic() < deadline:
             result = reader.steer_result(client_message_id)
-            if result is None:
-                await asyncio.sleep(_COMMAND_POLL_INTERVAL_S)
-                continue
-            if result.get("t") == "steer.err":
-                status = result.get("status")
-                raise PluginCommandError(
-                    str(result.get("error") or "redirect was rejected"),
-                    kind=(
-                        "not_found"
-                        if status == 404
-                        else "unsupported"
-                        if status in (405, 409, 422)
-                        else "upstream"
-                    ),
-                )
-            try:
-                return NexusSteerResult.model_validate(result)
-            except Exception as err:  # noqa: BLE001 — malformed upstream wire
-                raise PluginCommandError(
-                    f"Nexus returned an invalid redirect acknowledgement for {body.name}",
-                    kind="upstream",
-                ) from err
+            if result is not None and result.get("t") == "steer.err":
+                if is_steer_acceptance_timeout(result):
+                    deferred_timeout = result
+                else:
+                    status = result.get("status")
+                    raise PluginCommandError(
+                        str(result.get("error") or "redirect was rejected"),
+                        kind=(
+                            "not_found"
+                            if status == 404
+                            else "unsupported"
+                            if status in (405, 409, 422)
+                            else "upstream"
+                        ),
+                    )
+            elif result is not None:
+                try:
+                    return NexusSteerResult.model_validate(result)
+                except Exception as err:  # noqa: BLE001 — malformed upstream wire
+                    raise PluginCommandError(
+                        "Nexus returned an invalid redirect acknowledgement "
+                        f"for {body.name}",
+                        kind="upstream",
+                    ) from err
+            if deferred_timeout is not None:
+                receipt = reader.command_receipt(client_message_id)
+                if is_completed_steer_receipt(receipt, client_message_id):
+                    return NexusSteerResult(
+                        accepted=True,
+                        delivery="durable_receipt",
+                        turnId=None,
+                    )
+            await asyncio.sleep(_COMMAND_POLL_INTERVAL_S)
+        if deferred_timeout is not None:
+            raise PluginCommandError(
+                str(deferred_timeout.get("error") or "redirect timed out"),
+                kind="upstream",
+            )
         raise PluginCommandError(
             f"Nexus did not confirm the redirect for {body.name}; retrying "
             "the same client message id is safe.",

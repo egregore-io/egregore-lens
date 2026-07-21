@@ -45,6 +45,33 @@ _QUEUE_COMMAND_LIMIT = 128
 _QUEUE_RESULT_LIMIT = 128
 
 
+def is_steer_acceptance_timeout(event: dict[str, Any] | None) -> bool:
+    """True only for the non-terminal Gateway IPC deadline.
+
+    A steer command can already be durable when the synchronous Gateway wait
+    reaches its deadline. Its exact caller-bound command receipt remains the
+    authority; other steer errors are terminal rejections.
+    """
+    if not isinstance(event, dict) or event.get("t") != "steer.err":
+        return False
+    if event.get("status") != 503:
+        return False
+    return "daemon ipc request timed out" in str(event.get("error") or "").lower()
+
+
+def is_completed_steer_receipt(
+    event: dict[str, Any] | None,
+    client_message_id: str,
+) -> bool:
+    return bool(
+        isinstance(event, dict)
+        and event.get("t") == "command.receipt"
+        and event.get("commandKind") == "harness.steer"
+        and event.get("clientId") == client_message_id
+        and event.get("state") == "completed"
+    )
+
+
 class _InputDeque:
     """Small thread-safe deque with explicit front-retry semantics.
 
@@ -1076,6 +1103,7 @@ class ObserveReader:
                 # harness.interrupt). Correlates by clientId — the gateway's
                 # echo of the inbound clientMessageId (Bob m_f4fe3621).
                 client_id = event.get("clientId")
+                settled_steer = False
                 if isinstance(client_id, str) and client_id:
                     with self._lock:
                         if len(self._command_receipts) >= 128:
@@ -1083,23 +1111,70 @@ class ObserveReader:
                             if oldest is not None:
                                 self._command_receipts.pop(oldest, None)
                         self._command_receipts[client_id] = event
+                        prior_steer_result = getattr(
+                            self, "_steer_results", {}
+                        ).get(client_id)
+                        settled_steer = is_completed_steer_receipt(
+                            event, client_id
+                        ) and is_steer_acceptance_timeout(prior_steer_result)
+                        if settled_steer:
+                            getattr(self, "_pending_inputs", {}).pop(
+                                client_id, None
+                            )
+                            getattr(self, "_queued_input_ids", set()).discard(
+                                client_id
+                            )
                 else:
                     logger.warning(
                         "nexus command.receipt without clientId on %s: %s",
                         self.name, event,
                     )
+                if settled_steer:
+                    input_queue = getattr(self, "_input_queue", None)
+                    if input_queue is not None:
+                        input_queue.remove_input(client_id)
+                    self._emit_mutation(
+                        {
+                            "op": "input_ack",
+                            "clientMessageId": client_id,
+                        }
+                    )
                 return
             if frame_t in ("steer.ack", "steer.err"):
                 cid = event.get("clientMessageId")
                 if isinstance(cid, str) and cid:
+                    settle_deferred_timeout = False
                     with self._lock:
                         if len(self._steer_results) >= 128:
                             oldest = next(iter(self._steer_results), None)
                             if oldest is not None:
                                 self._steer_results.pop(oldest, None)
                         self._steer_results[cid] = event
-                        getattr(self, "_pending_inputs", {}).pop(cid, None)
-                        getattr(self, "_queued_input_ids", set()).discard(cid)
+                        receipt = getattr(self, "_command_receipts", {}).get(cid)
+                        defer_timeout = is_steer_acceptance_timeout(event)
+                        receipt_completed = is_completed_steer_receipt(
+                            receipt, cid
+                        )
+                        pending_inputs = getattr(self, "_pending_inputs", {})
+                        if frame_t == "steer.ack" or not defer_timeout:
+                            pending_inputs.pop(cid, None)
+                            getattr(self, "_queued_input_ids", set()).discard(cid)
+                        elif receipt_completed and cid in pending_inputs:
+                            pending_inputs.pop(cid, None)
+                            getattr(self, "_queued_input_ids", set()).discard(cid)
+                            settle_deferred_timeout = True
+                    if defer_timeout:
+                        if settle_deferred_timeout:
+                            input_queue = getattr(self, "_input_queue", None)
+                            if input_queue is not None:
+                                input_queue.remove_input(cid)
+                            self._emit_mutation(
+                                {
+                                    "op": "input_ack",
+                                    "clientMessageId": cid,
+                                }
+                            )
+                        return
                     input_queue = getattr(self, "_input_queue", None)
                     if input_queue is not None:
                         input_queue.remove_input(cid)

@@ -359,10 +359,10 @@ def test_failed_file_tool_is_not_marked_as_an_artifact(
     )["total"] == 0
 
 
-def test_session_artifacts_union_current_with_historical_v1_and_search_it(
+def test_session_artifacts_ignore_historical_pactbin1_archives(
     recorder: PactRecorder, tmp_path: Path
 ) -> None:
-    """Archives use v1's native .tool_call selector, including untagged rows."""
+    """PACTBIN1 bytes remain offline and never enter the live brief."""
     from lens_nexus.artifacts import session_artifact_groups
 
     recorder.record_batch(
@@ -373,50 +373,24 @@ def test_session_artifacts_union_current_with_historical_v1_and_search_it(
     recorder.flush()
 
     engine = pact_recorder_module._default_engine()
-    tree = engine.context.base.ContextTree.builder().build()
-    tree.add_message(
-        "assistant",
-        [
-            engine.components.ToolCall(
-                tool_call_id="call_historical",
-                tool_name="Edit",
-                parameters={"file_path": "/work/archive/history.md"},
-                aux={"when_ms": 1_600_000_000_000},
-            ),
-            engine.components.ToolResult(
-                tool_call_id="call_historical",
-                tool_name="Edit",
-                content="done",
-                success=True,
-            ),
-        ],
-    )
-    tree.seal_staged("adhoc")
     pact_dir = tmp_path / "s_history" / "pact"
-    tree.save(pact_dir / "session.pre-v0.1.pact")
+    (pact_dir / "session.pre-v0.1.pact").write_bytes(b"PACTBIN1fixture")
     (pact_dir / "session.experimental-v01.pact").write_bytes(
         b"PACTBIN2excluded-experiment"
     )
 
     result = session_artifact_groups(engine, tmp_path, "s_history")
-    assert [group["label"] for group in result["groups"]] == [
-        "LATEST",
-        "EARLIER",
-    ]
+    assert [group["label"] for group in result["groups"]] == ["LATEST"]
     assert [
         artifact["name"]
         for group in result["groups"]
         for artifact in group["artifacts"]
-    ] == ["current.md", "history.md"]
+    ] == ["current.md"]
 
     searched = session_artifact_groups(
         engine, tmp_path, "s_history", query="history"
     )
-    assert searched["total"] == 1
-    assert searched["groups"][0]["artifacts"] == []
-    assert searched["groups"][1]["artifacts"][0]["path"] == (
-        "/work/archive/history.md"
-    )
+    assert searched == {"session_id": "s_history", "total": 0, "groups": []}
 
 
 def test_latest_artifacts_are_the_full_last_completed_turn(
@@ -795,6 +769,33 @@ def test_tree_open_failure_is_attempted_once_and_fails_closed(tmp_path: Path) ->
         with pytest.raises(RuntimeError, match="session is unsafe"):
             state.drain_backlog(engine)
         assert attempts == 1
+        assert state.cursor is None
+    finally:
+        state.close()
+
+
+def test_pactbin1_is_rejected_as_an_offline_legacy_artifact(tmp_path: Path) -> None:
+    session_dir = tmp_path / "s_legacy"
+    pact_path = session_dir / "pact" / "session.pact"
+    pact_path.parent.mkdir(parents=True)
+    pact_path.write_bytes(b"PACTBIN1fixture")
+    opened = False
+
+    class ContextTree:
+        @classmethod
+        def from_file(cls, _path):
+            nonlocal opened
+            opened = True
+            raise AssertionError("PACTBIN1 must not reach the engine")
+
+    engine = SimpleNamespace(
+        context=SimpleNamespace(base=SimpleNamespace(ContextTree=ContextTree))
+    )
+    state = pact_recorder_module._SessionState(session_dir)
+    try:
+        with pytest.raises(RuntimeError, match="PACTBIN1.*offline legacy"):
+            state.ensure_tree(engine)
+        assert opened is False
         assert state.cursor is None
     finally:
         state.close()

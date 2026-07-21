@@ -1,31 +1,20 @@
-"""Single format-selector seam for Nexus PACT projections."""
+"""PACTBIN2-only projection seam for Nexus sessions.
+
+PACTBIN1 files are preserved as offline legacy artifacts. They are never
+selected, hydrated, or promoted into a live Lens session.
+"""
 
 from __future__ import annotations
 
 import os
 from pathlib import Path
 from types import ModuleType
-from typing import Literal, cast
+from typing import Literal
 
-from lens_nexus import pact_stream_projection, pactbin2_projection
+from lens_nexus import pactbin2_projection
 
-PactProjectionMode = Literal["auto", "pactbin1", "pactbin2"]
+PactProjectionMode = Literal["pactbin2"]
 PACT_PROJECTION_ENV = "LENS_NEXUS_PACT_PROJECTION"
-_MAGIC_TO_MODE = {
-    b"PACTBIN1": "pactbin1",
-    b"PACTBIN2": "pactbin2",
-}
-
-
-def _session_magic(sessions_root: Path, session_key: str) -> bytes | None:
-    path = Path(sessions_root) / session_key / "pact" / "session.pact"
-    if not path.is_file():
-        return None
-    try:
-        with path.open("rb") as handle:
-            return handle.read(8)
-    except OSError:
-        return None
 
 
 def projection_mode(
@@ -33,20 +22,17 @@ def projection_mode(
     session_key: str,
     requested: str | None = None,
 ) -> PactProjectionMode:
+    del sessions_root, session_key
     raw = (requested or os.environ.get(PACT_PROJECTION_ENV) or "auto").strip().lower()
-    if raw not in {"auto", "pactbin1", "pactbin2"}:
+    if raw == "pactbin1":
         raise RuntimeError(
-            f"{PACT_PROJECTION_ENV} must be auto, pactbin1, or pactbin2"
+            "PACTBIN1 is an offline legacy artifact and cannot be projected in Lens"
         )
-    magic = _session_magic(sessions_root, session_key)
-    detected = _MAGIC_TO_MODE.get(magic)
-    if raw == "auto":
-        return detected or "pactbin1"
-    if detected is not None and raw != detected:
+    if raw not in {"auto", "pactbin2"}:
         raise RuntimeError(
-            f"requested {raw} projection for a {detected} session: {session_key}"
+            f"{PACT_PROJECTION_ENV} must be auto or pactbin2"
         )
-    return cast(PactProjectionMode, raw)
+    return "pactbin2"
 
 
 def projection_adapter(
@@ -54,8 +40,8 @@ def projection_adapter(
     session_key: str,
     requested: str | None = None,
 ) -> ModuleType:
-    mode = projection_mode(sessions_root, session_key, requested)
-    return pactbin2_projection if mode == "pactbin2" else pact_stream_projection
+    projection_mode(sessions_root, session_key, requested)
+    return pactbin2_projection
 
 
 def session_transcript_page(

@@ -1630,8 +1630,8 @@ export class NexusUi {
     return member.agent ?? "other";
   }
 
-  projectForAgent(_name: string): string | null {
-    return null;
+  projectForAgent(name: string): string | null {
+    return this.memberForAgent(name)?.project ?? null;
   }
 
 }

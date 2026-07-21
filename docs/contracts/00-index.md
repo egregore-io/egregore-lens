@@ -133,10 +133,6 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 ## Update log
 
-- 2026-07-22 — C28 records its approved successor backlog for Nexus-backed
-  lanes: UI hydration moves to Gateway durable history + live WS, while a
-  separate PACT worker backfills PACTBIN2 with an independent durable cursor.
-  Current C28 remains enforced until that cutover is implemented and ratified.
 - 2026-07-22 — C6 Gateway resolution now shares Nexus lifecycle's
   `$NEXUS_HOME/gateway.json` authority (default `~/.nexus/gateway.json`). A
   healthy explicit manual selection still wins, while a dead selection or a

@@ -6,7 +6,8 @@ PACT is a library capability, not a lens internal (Earl 2026-07-11). Artifact
 facts are ``+artifact`` tool calls tagged with their read/write/edit action;
 the selected component's typed parameters carry the explicit path and an
 ``external_ref`` is authored when the engine preserves that slot. Session
-Brief uses Pact v1's native tag selector; there is no parallel artifact index.
+Brief uses PACTBIN2's indexed message surface; there is no parallel artifact
+index. PACTBIN1 files are retained only as offline legacy artifacts.
 """
 
 from __future__ import annotations
@@ -20,8 +21,6 @@ from lens_nexus.pact_recorder import (
     _explicit_file_paths,
     _normalized_tool_name,
 )
-
-_PACTBIN1_MAGIC = b"PACTBIN1"
 
 _KNOWN_KINDS = {
     "png", "jpg", "jpeg", "gif", "webp", "svg",
@@ -111,8 +110,7 @@ def _component_refs(component: dict[str, Any]) -> list[dict[str, Any]]:
         if typed:
             return typed
 
-    # Pact v1's selected ToolCall view exposes tags and typed parameters but
-    # does not currently project the optional component external_refs slot.
+    # Older selected ToolCall views can omit the optional external_refs slot.
     # The +artifact tag is the canonical qualification; take the explicit path
     # from that same selected component rather than scanning transcript prose.
     action = _action_from_component(component)
@@ -125,73 +123,6 @@ def _component_refs(component: dict[str, Any]) -> list[dict[str, Any]]:
         {"kind": "workspace_file", "role": role, "path": path}
         for path in _explicit_file_paths(component.get("parameters"))
     ]
-
-
-def _selected_artifact_components(
-    engine: Any,
-    pact_path: Path,
-    *,
-    include_unmarked: bool,
-) -> list[dict[str, Any]]:
-    ContextTree = engine.context.base.ContextTree
-    tree = ContextTree.from_file(pact_path)
-    selector = ".tool_call" if include_unmarked else "+artifact"
-    # Select the canonical fact set in full, then bound the wire projection
-    # after filtering/search. A selector limit here would make old artifacts
-    # undiscoverable once a session crossed that arbitrary cutoff.
-    selected = tree.select(selector)
-    failed_tool_ids = {
-        str(getattr(result, "tool_call_id", "") or "")
-        for result in tree.select(".tool_result")
-        if getattr(result, "success", None) is False
-    }
-    return [
-        {
-            "id": getattr(call, "id", None),
-            "tool_call_id": getattr(call, "tool_call_id", None),
-            "tool_name": getattr(call, "tool_name", None),
-            "parameters": getattr(call, "parameters", None),
-            "tags": list(getattr(call, "tags", None) or []),
-            "aux": dict(getattr(call, "aux", None) or {}),
-            "external_refs": list(getattr(call, "external_refs", None) or []),
-        }
-        for call in selected
-        if str(getattr(call, "tool_call_id", "") or "") not in failed_tool_ids
-        and (
-            not include_unmarked
-            or _normalized_tool_name(str(getattr(call, "tool_name", "") or ""))
-            in _ARTIFACT_ACTION_BY_TOOL
-        )
-    ]
-
-
-def _v1_pact_paths(session_dir: Path) -> list[tuple[Path, bool]]:
-    pact_dir = session_dir / "pact"
-    if not pact_dir.is_dir():
-        return []
-    current = pact_dir / "session.pact"
-    candidates = [current] if current.is_file() else []
-    candidates.extend(
-        sorted(
-            (
-                path
-                for path in pact_dir.glob("session.*.pact")
-                if path != current
-            ),
-            key=lambda path: path.stat().st_mtime_ns,
-            reverse=True,
-        )
-    )
-    readable: list[tuple[Path, bool]] = []
-    for path in candidates:
-        try:
-            with path.open("rb") as handle:
-                magic = handle.read(len(_PACTBIN1_MAGIC))
-        except OSError:
-            continue
-        if magic == _PACTBIN1_MAGIC:
-            readable.append((path, path != current))
-    return readable
 
 
 def artifact_groups_from_component_sources(
@@ -323,49 +254,12 @@ def session_artifact_groups(
     brief tray has a head), everything else as EARLIER. No invented turn
     numbers — the observe stream carries none.
     """
-    # Recorder output is PACTBIN2. Keep this compatibility entry point, but
-    # dispatch v2 to the bounded indexed adapter instead of handing engine-
-    # owned bytes to ContextTree.from_file (which would hydrate the ledger).
-    from lens_nexus.pact_projection import projection_mode
+    from lens_nexus.pactbin2_projection import session_artifact_groups_paged
 
-    if projection_mode(Path(sessions_root), session_key) == "pactbin2":
-        from lens_nexus.pactbin2_projection import session_artifact_groups_paged
-
-        return session_artifact_groups_paged(
-            engine,
-            sessions_root,
-            session_key,
-            query=query,
-            limit=limit,
-        )
-
-    session_dir = Path(sessions_root) / session_key
-    pact_paths = _v1_pact_paths(session_dir)
-    if not pact_paths:
-        return {"session_id": session_key, "total": 0, "groups": []}
-
-    sources: list[tuple[dict[str, Any], dict[str, Any] | None, bool, str]] = []
-    for pact_path, archived in pact_paths:
-        try:
-            components = _selected_artifact_components(
-                engine,
-                pact_path,
-                include_unmarked=archived,
-            )
-        except Exception:
-            if archived:
-                # One preserved/corrupt legacy ledger must not hide a readable
-                # current ledger or later canonical archives.
-                continue
-            raise
-        source_prefix = pact_path.name if archived else "current"
-        sources.extend(
-            (component, None, archived, source_prefix) for component in components
-        )
-
-    return artifact_groups_from_component_sources(
+    return session_artifact_groups_paged(
+        engine,
+        sessions_root,
         session_key,
-        sources,
         query=query,
         limit=limit,
     )

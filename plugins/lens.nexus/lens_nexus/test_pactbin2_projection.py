@@ -234,3 +234,34 @@ def test_adapter_ignores_pactbin1_files(tmp_path: Path) -> None:
 
     assert result["source"] == "none"
     assert result["events"] == []
+
+
+def test_adapter_does_not_promote_an_archived_pactbin2_without_a_current_file(
+    tmp_path: Path,
+) -> None:
+    current = _pact_file(tmp_path, "cody")
+    current.write_bytes(b"PACTBIN1fixture")
+    _pact_file(tmp_path, "cody", "session.experimental-v01.pact")
+
+    result = session_transcript_page(
+        _Engine({"session.experimental-v01.pact": [_text_turn("old", "m-old", "stale", 1)]}),
+        tmp_path,
+        "cody",
+    )
+
+    assert result["source"] == "none"
+    assert result["events"] == []
+
+
+def test_artifacts_ignore_pactbin1_archives(tmp_path: Path) -> None:
+    _pact_file(tmp_path, "cody")
+    legacy = tmp_path / "cody" / "pact" / "session.pre-v0.1.pact"
+    legacy.write_bytes(b"PACTBIN1fixture")
+    engine = _Engine(
+        {"session.pact": [_artifact_turn("one", "call-1", "/work/one.ts", 1_000)]}
+    )
+
+    result = session_artifact_groups_paged(engine, tmp_path, "cody", limit=20)
+
+    assert result["total"] == 1
+    assert [handle.path.name for handle in engine.handles] == ["session.pact"]

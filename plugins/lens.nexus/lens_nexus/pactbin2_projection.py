@@ -1,37 +1,121 @@
 """PACTBIN2 projection adapter backed by Pactree v0.1 read handles.
 
-This module is intentionally separate from ``pact_stream_projection``. The
-PACTBIN1 adapter keeps its hydrated ``stream_page`` contract; PACTBIN2 holds
-one snapshot handle per file and consumes the engine's index-only bounded
-``message_surface`` turn subtrees.
+One snapshot handle is held per canonical PACTBIN2 file while consuming the
+engine's index-only bounded ``message_surface`` turn subtrees. PACTBIN1 files
+are offline legacy artifacts and are never opened here.
 """
 
 from __future__ import annotations
 
+import json
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
-from lens_nexus.artifacts import (
-    _v1_pact_paths,
-    artifact_groups_from_component_sources,
-)
-from lens_nexus.pact_stream_projection import (
-    _ARTIFACT_PAGE_LIMIT,
-    _TRANSCRIPT_PAGE_LIMIT,
-    _artifact_candidate,
-    _cursor,
-    _empty_transcript,
-    _head,
-    _logical_turn_id,
-    _mapping,
-    _position,
-    _paged_turns as _paged_v1_turns,
-    _turn_payloads,
+from lens_nexus.artifacts import artifact_groups_from_component_sources
+from lens_nexus.pact_recorder import (
+    _ARTIFACT_ACTION_BY_TOOL,
+    _normalized_tool_name,
 )
 from lens_nexus.session_projection import _turn_rows
 
 PACTBIN2_MAGIC = b"PACTBIN2"
+_TRANSCRIPT_PAGE_LIMIT = 80
+_ARTIFACT_PAGE_LIMIT = 500
+
+
+def _mapping(value: Any) -> dict[str, Any]:
+    if isinstance(value, dict):
+        return value
+    to_dict = getattr(value, "to_dict", None)
+    if callable(to_dict):
+        converted = to_dict()
+        if isinstance(converted, dict):
+            return converted
+    if isinstance(value, str):
+        parsed = json.loads(value)
+        if isinstance(parsed, dict):
+            return parsed
+    raise TypeError(
+        f"Pact stream returned {type(value).__name__}, expected an object"
+    )
+
+
+def _turn_payloads(page: dict[str, Any]) -> Iterator[dict[str, Any]]:
+    for row in page.get("rows") or []:
+        if not isinstance(row, dict):
+            continue
+        payload = row.get("payload")
+        if (
+            row.get("kind") != "node"
+            or row.get("node_type") != "message_turn"
+            or not isinstance(payload, dict)
+            or payload.get("id") == "active"
+        ):
+            continue
+        yield payload
+
+
+def _cursor(page: dict[str, Any], side: str) -> dict[str, Any] | None:
+    cursors = page.get("cursors")
+    value = cursors.get(side) if isinstance(cursors, dict) else None
+    if not isinstance(value, dict) or not isinstance(value.get("row_id"), str):
+        return None
+    return value
+
+
+def _head(page: dict[str, Any]) -> dict[str, Any] | None:
+    value = page.get("head")
+    return value if isinstance(value, dict) else None
+
+
+def _position(page: dict[str, Any]) -> dict[str, Any]:
+    value = page.get("position")
+    return value if isinstance(value, dict) else {}
+
+
+def _empty_transcript(session_key: str) -> dict[str, Any]:
+    return {
+        "session_id": session_key,
+        "total": 0,
+        "events": [],
+        "has_before": False,
+        "has_after": False,
+        "cursors": {"before": None, "after": None},
+        "head": None,
+        "source": "none",
+        "fallback_used": False,
+    }
+
+
+def _artifact_tagged(component: dict[str, Any]) -> bool:
+    tags = component.get("tags")
+    return isinstance(tags, list) and any(
+        isinstance(tag, str) and (tag == "artifact" or tag.startswith("artifact:"))
+        for tag in tags
+    )
+
+
+def _artifact_candidate(component: dict[str, Any], *, archived: bool) -> bool:
+    if component.get("componentType") != "tool_call":
+        return False
+    if _artifact_tagged(component):
+        return True
+    return archived and _normalized_tool_name(
+        str(component.get("tool_name") or "")
+    ) in _ARTIFACT_ACTION_BY_TOOL
+
+
+def _logical_turn_id(turn: dict[str, Any]) -> str | None:
+    aux = turn.get("aux")
+    if isinstance(aux, dict) and aux.get("turn_id") is not None:
+        return str(aux["turn_id"])
+    for child in turn.get("children") or []:
+        child_aux = child.get("aux") if isinstance(child, dict) else None
+        if isinstance(child_aux, dict) and child_aux.get("turn_id") is not None:
+            return str(child_aux["turn_id"])
+    value = turn.get("id")
+    return str(value) if value is not None and str(value) else None
 
 
 def _pactbin2_paths(session_dir: Path) -> list[tuple[Path, bool]]:
@@ -39,7 +123,15 @@ def _pactbin2_paths(session_dir: Path) -> list[tuple[Path, bool]]:
     if not pact_dir.is_dir():
         return []
     current = pact_dir / "session.pact"
-    candidates = [current] if current.is_file() else []
+    if not current.is_file():
+        return []
+    try:
+        with current.open("rb") as handle:
+            if handle.read(len(PACTBIN2_MAGIC)) != PACTBIN2_MAGIC:
+                return []
+    except OSError:
+        return []
+    candidates = [current]
     candidates.extend(
         sorted(
             (path for path in pact_dir.glob("session.*.pact") if path != current),
@@ -279,22 +371,6 @@ def session_artifact_groups_paged(
             if archived:
                 continue
             raise
-
-    # A converted current ledger may retain canonical PACTBIN1 archives. Read
-    # those only through the legacy bounded stream adapter and merge their
-    # facts behind the v2 current source.
-    for pact_path, archived in _v1_pact_paths(Path(sessions_root) / session_key):
-        if not archived:
-            continue
-        try:
-            selected, _ = _collect_artifact_sources(
-                _paged_v1_turns(engine, pact_path),
-                archived=True,
-                source_prefix=pact_path.name,
-            )
-            sources.extend(selected)
-        except Exception:
-            continue
 
     return artifact_groups_from_component_sources(
         session_key,

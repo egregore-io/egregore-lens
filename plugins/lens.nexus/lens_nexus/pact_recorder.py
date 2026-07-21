@@ -18,11 +18,11 @@ first recorder wins; losers buffer finalized rows while observing and retry
 ownership on later rows, flushes, and one-second idle ticks (C24 L-A
 discipline).
 
-PACT storage bytes are engine-owned runtime truth. Lens recognizes both the
-pre-v0.1 `PACTBIN1` ledger and the v0.1 `PACTBIN2` ledger, but never renames or
-replays either based only on its magic. The installed Pactree engine opens the
-file or the recorder fails closed without advancing the durable cursor. Legacy
-conversion is an explicit, offline, atomically verified operation.
+PACT storage bytes are engine-owned runtime truth. Active Lens sessions write
+only `PACTBIN2`. A pre-v0.1 `PACTBIN1` ledger is an offline legacy artifact:
+the recorder fails closed without advancing the durable cursor and never
+renames, replays, converts, or projects it. Retirement remains an explicit,
+offline, byte-preserving operation.
 
 PROCESS ISOLATION (2026-07-10, non-negotiable): all commit work runs in a
 CHILD PROCESS. pactree's `seal_staged` is O(tree) per commit and holds the
@@ -62,6 +62,7 @@ _PARENT_QUEUE_MAX = 32
 _CHILD_DRAIN_MAX = 8
 _SIDECAR_NAME = "nexus_recorder.json"
 _BATCH_ROWS_KEY = "__nexus_batch_rows__"
+_PACTBIN1_MAGIC = b"PACTBIN1"
 
 _ARTIFACT_ACTION_BY_TOOL = {
     "read": "read",
@@ -293,6 +294,13 @@ class _SessionState:
             ContextTree = engine.context.base.ContextTree
             if self.pact_path.is_file():
                 try:
+                    with self.pact_path.open("rb") as handle:
+                        magic = handle.read(len(_PACTBIN1_MAGIC))
+                    if magic == _PACTBIN1_MAGIC:
+                        raise RuntimeError(
+                            "PACTBIN1 is an offline legacy artifact; retire it "
+                            "before recording this session"
+                        )
                     self.tree = ContextTree.from_file(self.pact_path)
                 except Exception:
                     # Opening durable state is a SESSION failure, never a

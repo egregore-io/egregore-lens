@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from lens_nexus import pact_stream_projection, pactbin2_projection
+from lens_nexus import pactbin2_projection
 from lens_nexus.pact_projection import (
     PACT_PROJECTION_ENV,
     projection_adapter,
@@ -16,34 +16,35 @@ def _session(root: Path, magic: bytes) -> None:
     path.write_bytes(magic + b"fixture")
 
 
-@pytest.mark.parametrize(
-    ("magic", "expected"),
-    [(b"PACTBIN1", "pactbin1"), (b"PACTBIN2", "pactbin2")],
-)
-def test_auto_selects_adapter_from_canonical_file_magic(
-    tmp_path: Path, magic: bytes, expected: str
-) -> None:
-    _session(tmp_path, magic)
-
-    assert projection_mode(tmp_path, "cody") == expected
-
-
-def test_explicit_switch_selects_the_named_adapter_without_a_file(
+def test_auto_selects_pactbin2_for_a_canonical_pactbin2_file(
     tmp_path: Path,
 ) -> None:
-    assert projection_adapter(tmp_path, "cody", "pactbin1") is pact_stream_projection
-    assert projection_adapter(tmp_path, "cody", "pactbin2") is pactbin2_projection
+    _session(tmp_path, b"PACTBIN2")
+
+    assert projection_mode(tmp_path, "cody") == "pactbin2"
 
 
-def test_explicit_switch_rejects_a_file_format_mismatch(tmp_path: Path) -> None:
+def test_auto_selects_pactbin2_without_a_file(
+    tmp_path: Path,
+) -> None:
+    assert projection_mode(tmp_path, "cody") == "pactbin2"
+    assert projection_adapter(tmp_path, "cody") is pactbin2_projection
+
+
+def test_auto_does_not_select_a_legacy_pactbin1_file(tmp_path: Path) -> None:
     _session(tmp_path, b"PACTBIN1")
 
-    with pytest.raises(RuntimeError, match="requested pactbin2"):
-        projection_mode(tmp_path, "cody", "pactbin2")
+    assert projection_mode(tmp_path, "cody") == "pactbin2"
+    assert projection_adapter(tmp_path, "cody") is pactbin2_projection
+
+
+def test_explicit_pactbin1_switch_is_rejected(tmp_path: Path) -> None:
+    with pytest.raises(RuntimeError, match="PACTBIN1.*offline legacy"):
+        projection_mode(tmp_path, "cody", "pactbin1")
 
 
 def test_environment_switch_is_validated(monkeypatch, tmp_path: Path) -> None:
     monkeypatch.setenv(PACT_PROJECTION_ENV, "future-format")
 
-    with pytest.raises(RuntimeError, match=PACT_PROJECTION_ENV):
+    with pytest.raises(RuntimeError, match="auto or pactbin2"):
         projection_mode(tmp_path, "cody")

@@ -29,10 +29,12 @@ that finds a daemon/gateway rather than owning one).
 Candidate inputs, in contract order:
 1. `env` — `LENS_NEXUS_GATEWAY_URL`: explicit operator override, adopted
    UNPROBED (operator intent beats health).
-2. `discovery` — `~/.nexus/gateway.json` (hugo's liveness contract:
+2. `storage` — plugin-storage `gatewayUrl`: an explicit manual selection. It
+   wins only while its health probe succeeds; a dead selection falls through
+   without blocking auto-detection.
+3. `discovery` — `$NEXUS_HOME/gateway.json` (default
+   `~/.nexus/gateway.json`; hugo's liveness contract:
    `{url, port, pid, instanceId, authMode}`, pid + health + remove-on-exit).
-   PREFERRED over stored state.
-3. `storage` — plugin-storage `gatewayUrl` (historically sidecar-written).
 4. `legacy` — `~/.config/egregore-lens/nexus.json`.
 
 ## 2. Derivation rules (the invariants' source)
@@ -44,6 +46,10 @@ Candidate inputs, in contract order:
 - **Liveness pre-check**: a discovery entry carrying a `pid` that is not
   alive is STALE — skipped without probing (something else may be squatting
   the port).
+- **Shared home authority**: Lens reads discovery from the same
+  `$NEXUS_HOME` used by `nexus gateway start`; an unset variable means
+  `~/.nexus`. Upgrade or isolated homes never fall back to a stale record in
+  a different Nexus home.
 - **Failure invalidates**: an upstream failure on the adopted URL busts its
   health-cache entry so the NEXT call re-resolves through the candidate
   chain (self-healing, no restart needed).
@@ -54,14 +60,16 @@ Candidate inputs, in contract order:
 
 ## 3. Invariants (conformance tests — already written, red-first)
 
-- **I1 corpse-beating**: storage points at a half-live gateway (the 4104
-  shape), discovery at a healthy one ⇒ discovery adopted.
+- **I1 corpse-beating**: storage points at a dead gateway (the 4104 shape),
+  discovery at a healthy one ⇒ discovery adopted.
 - **I2 env wins unprobed** — and nothing else does.
-- **I3 storage adopted** only when healthy and no healthy discovery exists.
+- **I3 storage adopted** only while healthy; a dead manual override falls
+  through to discovery.
 - **I4 dead-pid discovery skipped without probe.**
 - **I5 legacy is last resort**, health-gated like the rest.
 - **I6 nothing-healthy fails loud** naming every candidate + reason.
 - **I7 unconfigured fails loud** with `kind="config"`.
+- **I8 discovery shares `$NEXUS_HOME`** with Nexus lifecycle commands.
 
 ## 4. Sidecar complement (same ruling, other half)
 

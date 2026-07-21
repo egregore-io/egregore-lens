@@ -133,6 +133,11 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 ## Update log
 
+- 2026-07-22 — C6 Gateway resolution now shares Nexus lifecycle's
+  `$NEXUS_HOME/gateway.json` authority (default `~/.nexus/gateway.json`). A
+  healthy explicit manual selection still wins, while a dead selection or a
+  dead-PID discovery record falls through without blocking upgrade-time
+  auto-detection.
 - 2026-07-14 — C29/C30 file recovery and user-action facts are enforced. Files exposes bounded same-tab PACTBIN2 history, compare, path-only confirmed restore, and an explicitly enabled CodeMirror editor whose confirmed save is one compare-and-set `edit`. The stable `lens.user_action.v1` lifecycle is available through a private subscription door and React hook without exposing file contents or injecting prompts. Cross-repo focused gates, production build, and the real Electron Obsidian Prism ocular passed; the edit advanced the filesystem checkpoint while preserving the developer host file.
 - 2026-07-13 — C26 session-bound queue projection is enforced: observers bind
   to stable agent/runtime-session/gateway identity, mount-time daemon snapshots

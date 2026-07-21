@@ -135,18 +135,15 @@ def _assert_loopback(url: str) -> None:
 
 
 def _gateway_discovery_path() -> Path:
-    """~/.nexus/gateway.json {url,port,instanceId,authMode} — the discovery
-    file the gateway will write (Earl+hugo's design, spec pending). Reading it
-    now makes the plugin pick up the real gateway the day it lands; env and
-    plugin storage still override."""
-    return Path.home() / ".nexus" / "gateway.json"
+    """The canonical discovery record in the active Nexus home."""
+    return _nexus_home() / "gateway.json"
 
 
 # -- gateway resolution contract (C6, ratified 2026-07-05) --------------------
-# docs/contracts/gateway-resolution.md — env (unprobed) → discovery (pid-alive
-# + healthy, PREFERRED over stored) → storage (health-gated) → legacy
-# (health-gated). Never adopt a gateway failing /capabilities; nothing healthy
-# = fail loud naming every candidate tried.
+# docs/contracts/gateway-resolution.md — env (unprobed) → live manual storage
+# → discovery in $NEXUS_HOME (pid-alive + healthy) → legacy (health-gated).
+# Never adopt a gateway failing /capabilities; nothing healthy = fail loud
+# naming every candidate tried.
 
 _HEALTH_PATH = "/api/v1/capabilities"
 # 2.0s bit Earl live 2026-07-10: under SwiftShader the renderer starved the
@@ -249,7 +246,8 @@ async def resolve_gateway_url(
     if not tried:
         raise PluginCommandError(
             "nexus gateway not configured — set LENS_NEXUS_GATEWAY_URL, run"
-            " the nexus daemon (discovery at ~/.nexus/gateway.json), or store"
+            " `nexus gateway start` (discovery at $NEXUS_HOME/gateway.json),"
+            " or store"
             " gatewayUrl in the plugin settings",
             kind="config",
         )
@@ -670,8 +668,7 @@ class NexusBackend:
 
     # -- config ---------------------------------------------------------------
     async def _resolve_gateway(self) -> tuple[str, str]:
-        """Contract C6: read ALL candidates (no short-circuit — the old
-        storage-beats-discovery ordering is the 4104 bug), then resolve."""
+        """Contract C6: read every configured candidate, then resolve."""
         storage = self._host.storage
         discovered: dict[str, Any] = {}
         discovery_path = _gateway_discovery_path()

@@ -2146,6 +2146,15 @@ def test_unhealthy_manual_url_falls_back_to_discovery():
     assert (url, source) == ("http://127.0.0.1:4100", "discovery")
 
 
+def test_gateway_discovery_path_follows_nexus_home(monkeypatch, tmp_path):
+    from lens_nexus.backend import _gateway_discovery_path
+
+    nexus_home = tmp_path / "v016-nexus-home"
+    monkeypatch.setenv("NEXUS_HOME", str(nexus_home))
+
+    assert _gateway_discovery_path() == nexus_home / "gateway.json"
+
+
 # -- write-auth readiness (Paul, dm m_e31be9af / m_6284e5cc) -----------------
 # Connected != send-ready. The composer's writable WS needs (cookie+csrf) or
 # a bearer; status must surface that pair-presence so the UI can offer

@@ -1253,6 +1253,42 @@ def test_provenance_records_only_inside_lab(tmp_path, monkeypatch):
     assert record["ts"] > 0
 
 
+def test_provenance_requires_valid_readiness_before_count_or_write(
+    tmp_path, monkeypatch
+):
+    # Paul m_4f5f9c89: runId present but readiness env missing/invalid is
+    # exactly the preserved-lab process shape. The recorder must refuse to
+    # write AND consume zero budget — otherwise LP8-LP12 can claim unbound
+    # evidence out of the provenance file.
+    monkeypatch.setenv("NEXUS_V015_RUN_ID", "burn-x")
+    monkeypatch.setenv("NEXUS_LAB_ROOT", str(tmp_path))
+    reader = _reader([])
+    for bad in ("", "xyz", "a" * 63, "g" * 64, ("a" * 63) + "Z"):
+        if bad:
+            monkeypatch.setenv("NEXUS_V015_READINESS_LEDGER_SHA256", bad)
+        else:
+            monkeypatch.delenv(
+                "NEXUS_V015_READINESS_LEDGER_SHA256", raising=False
+            )
+        reader._consume_message(
+            json.dumps({"t": "queue.restored", "seq": 3})
+        )
+        assert not (tmp_path / "lab" / "observe-provenance.jsonl").exists()
+        assert getattr(reader, "_provenance_count", 0) == 0
+    # Zero budget consumed: with a valid binding the SAME reader still has
+    # its full record budget and writes immediately.
+    monkeypatch.setenv("NEXUS_V015_READINESS_LEDGER_SHA256", "a" * 64)
+    reader._consume_message(json.dumps({"t": "queue.restored", "seq": 4}))
+    lines = (
+        (tmp_path / "lab" / "observe-provenance.jsonl")
+        .read_text()
+        .splitlines()
+    )
+    assert len(lines) == 1
+    assert json.loads(lines[0])["seq"] == 4
+    assert reader._provenance_count == 1
+
+
 def test_provenance_absent_outside_lab(tmp_path, monkeypatch):
     monkeypatch.delenv("NEXUS_V015_RUN_ID", raising=False)
     monkeypatch.setenv("NEXUS_LAB_ROOT", str(tmp_path))

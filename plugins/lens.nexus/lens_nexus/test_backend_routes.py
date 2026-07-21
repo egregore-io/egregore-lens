@@ -2038,6 +2038,10 @@ def test_unhealthy_manual_url_falls_back_to_discovery():
 
 
 def _capabilities_handler(request):
+    # Models the real gateway: public health 200 (defines connected, LP1)
+    # plus an authed-OK capabilities.
+    if request.url.path == "/api/v1/health":
+        return httpx.Response(200, json={"ok": True})
     if request.url.path == "/api/v1/capabilities":
         return httpx.Response(200, json={"version": 3})
     return httpx.Response(404, json={})
@@ -2096,6 +2100,47 @@ def test_status_unauthenticated_is_not_write_authenticated(monkeypatch):
 
     assert result.connected is True
     assert result.write_authenticated is False
+
+
+def test_status_health200_capabilities401_is_connected_not_authed(monkeypatch):
+    # LP1 causal regression (Paul m_2442cf8e): public /api/v1/health defines
+    # connected; a 401 on protected /api/v1/capabilities is an AUTH signal,
+    # not a reachability signal. Treating it as disconnected suppressed the
+    # visible Sign in affordance. Required: connected=true,
+    # writeAuthenticated=false, Gateway URL retained.
+    def handler(request):
+        if request.url.path == "/api/v1/health":
+            return httpx.Response(200, json={"ok": True})
+        if request.url.path == "/api/v1/capabilities":
+            return httpx.Response(401, json={"error": "unauthorized"})
+        return httpx.Response(404, json={})
+
+    storage = _PairStorage()
+    backend = _csrf_backend(monkeypatch, storage)
+    _mock_async_client(monkeypatch, handler)
+
+    result = _run(backend.status(None, None))
+
+    assert result.connected is True
+    assert result.write_authenticated is False
+    assert result.gateway_url is not None
+    assert result.error is None
+
+
+def test_status_health_unreachable_is_disconnected(monkeypatch):
+    # The inverse guard: connected must still mean the gateway ANSWERS —
+    # health failing at the network level stays disconnected.
+    def handler(request):
+        raise httpx.ConnectError("refused")
+
+    storage = _PairStorage()
+    backend = _csrf_backend(monkeypatch, storage)
+    _mock_async_client(monkeypatch, handler)
+
+    result = _run(backend.status(None, None))
+
+    assert result.connected is False
+    assert result.error is not None
 
 
 def test_session_reader_bearer_only_writes_without_cookie(monkeypatch):

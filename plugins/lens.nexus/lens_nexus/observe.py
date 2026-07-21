@@ -775,6 +775,17 @@ class ObserveReader:
             lab_root = os.environ.get("NEXUS_LAB_ROOT")
             if not run_id or not lab_root:
                 return
+            # Paul m_4f5f9c89: a runId without a valid 64-hex readiness
+            # ledger binding is unbound traffic — it must neither write nor
+            # consume record budget, or LP8-LP12 could claim unbound
+            # evidence out of this file.
+            readiness = os.environ.get(
+                "NEXUS_V015_READINESS_LEDGER_SHA256"
+            ) or ""
+            if len(readiness) != 64 or any(
+                c not in "0123456789abcdef" for c in readiness
+            ):
+                return
             count = getattr(self, "_provenance_count", 0)
             if count >= self._PROVENANCE_MAX_RECORDS:
                 return

@@ -765,6 +765,12 @@ class NexusBackend:
             # caller name silently wins — #78): strip identity for view-as reads.
             client.headers.pop("Authorization", None)
             client.headers.pop("Cookie", None)
+        # ACTUAL auth of the outgoing request — recorded truthfully in lab
+        # provenance so anonymous/view-as reads can never masquerade as
+        # canonical evidence (Paul m_9e074404 point 3).
+        authed = (not anonymous) and bool(
+            client.headers.get("Authorization") or client.headers.get("Cookie")
+        )
         try:
             async with client:
                 response = await client.get(path, params=params or {})
@@ -779,7 +785,73 @@ class NexusBackend:
                 f" {response.text[:200]}",
                 kind="upstream",
             )
-        return response.json()
+        payload = response.json()
+        # Centralized, allowlisted, lab-gated — the ONLY recorder call site.
+        self._record_rest_provenance(path, payload, authenticated=authed)
+        return payload
+
+    # Evidence allowlist (Paul m_9e074404): exactly the reads the ocular
+    # driver consumes instead of anonymous gateway fetches. Nothing else
+    # ever records.
+    _REST_PROVENANCE_EXACT = ("/api/v1/whoami", "/api/v1/members", "/api/v1/threads")
+
+    @classmethod
+    def _rest_provenance_allowed(cls, path: str) -> bool:
+        if path in cls._REST_PROVENANCE_EXACT:
+            return True
+        return path.startswith(("/api/v1/threads/", "/api/v1/dms/")) and path.endswith(
+            "/history"
+        )
+
+    def _record_rest_provenance(
+        self, path: str, payload: Any, *, authenticated: bool
+    ) -> None:
+        """Lab-only REST read evidence — $NEXUS_LAB_ROOT/lab/rest-provenance.jsonl.
+
+        Same contract as ObserveReader._record_provenance: gated on the
+        packed lab env, bounded, swallowed, WRITE-ONLY (nothing in the
+        product ever reads it back). Rows carry the run binding + the
+        actual request auth so the driver can refuse foreign or
+        anonymous rows for canonical evidence.
+        """
+        try:
+            lab_root = os.environ.get("NEXUS_LAB_ROOT")
+            if not lab_root or not self._rest_provenance_allowed(path):
+                return
+            # Run-binding hard gate (Paul re-verdict m_aa26bfb5): writes
+            # require a nonempty run id + valid 64-hex readiness sha,
+            # checked BEFORE count/write so foreign/unbound traffic can
+            # never exhaust the budget.
+            run_id = os.environ.get("NEXUS_V015_RUN_ID")
+            readiness = os.environ.get("NEXUS_V015_READINESS_LEDGER_SHA256")
+            if not run_id or not readiness:
+                return
+            if len(readiness) != 64 or any(
+                c not in "0123456789abcdef" for c in readiness
+            ):
+                return
+            count = getattr(self, "_rest_provenance_count", 0)
+            if count >= 512:
+                return
+            record = {
+                "ts": int(time.time() * 1000),
+                "path": path,
+                "payload": payload,
+                "authenticated": bool(authenticated),
+                "runId": run_id,
+                "readinessSha256": readiness,
+            }
+            directory = os.path.join(lab_root, "lab")
+            os.makedirs(directory, exist_ok=True)
+            with open(
+                os.path.join(directory, "rest-provenance.jsonl"),
+                "a",
+                encoding="utf-8",
+            ) as fh:
+                fh.write(json.dumps(record) + "\n")
+            self._rest_provenance_count = count + 1
+        except Exception:  # noqa: BLE001 — evidence must never break the read
+            pass
 
     def _configured_project(self) -> str:
         stored = self._host.storage.get("project")
@@ -854,15 +926,30 @@ class NexusBackend:
                 writeAuthenticated=False,
             )
         write_authenticated = self._write_authenticated(url)
+        # LP1 (Paul m_2442cf8e): CONNECTED is defined by the public
+        # /api/v1/health answering 200 — reachability only. A 401 on the
+        # protected /api/v1/capabilities is an AUTH signal (surfaced as
+        # writeAuthenticated=False so the UI offers Sign in), never a
+        # disconnection: conflating them suppressed the Sign in affordance
+        # exactly when it was needed.
         try:
-            payload = await self._get("/api/v1/capabilities")
+            await self._get("/api/v1/health")
         except PluginCommandError as err:
             return NexusStatusResult(
                 configured=True, connected=False, gatewayUrl=url,
                 error=str(err),
                 writeAuthenticated=write_authenticated,
             )
-        version = payload.get("version") if isinstance(payload, dict) else None
+        version = None
+        try:
+            payload = await self._get("/api/v1/capabilities")
+            if isinstance(payload, dict):
+                version = payload.get("version")
+        except PluginCommandError:
+            # Reachable-but-unauthed (or capability route degraded): still
+            # connected; version simply unknown. Auth state is already
+            # carried by writeAuthenticated.
+            version = None
         return NexusStatusResult(
             configured=True, connected=True, gatewayUrl=url,
             capabilitiesVersion=version,
@@ -1304,6 +1391,15 @@ class NexusBackend:
         # Stamp the minting gateway: the pair is only ever presented back to
         # THIS effective URL (readiness + request/WS dispatch are scoped).
         self._host.storage.set("authGatewayUrl", url)
+        # Canonical human identity echo (Paul m_9e074404 point 1): the
+        # authenticated /members roster holds agents only — the human
+        # principal is answered by /api/v1/whoami. Read it on the product
+        # path right after the visible login so lab provenance carries it.
+        # Bounded: identity echo is evidence, never a login gate.
+        try:
+            await self._get("/api/v1/whoami")
+        except Exception:  # noqa: BLE001 — login already succeeded
+            logger.exception("post-login whoami read failed")
         return NexusLoginResult(name=body.name)
 
     async def register(

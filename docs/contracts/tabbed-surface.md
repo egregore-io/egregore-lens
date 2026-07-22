@@ -20,3 +20,9 @@ future consumers.
   associations, and params travel with the surface, not with the tab container.
 - Tab titles are display state only. They are not routing, context, or dedupe
   authority.
+- A tab item is one visual shell containing its tab activation button and its
+  optional action button. A close action remains separately accessible but is
+  visually inside that shell.
+- `TabStrip` owns a trailing-action seat immediately after the final tab.
+- Tab selection changes visibility only. It never owns or initializes pane
+  state.

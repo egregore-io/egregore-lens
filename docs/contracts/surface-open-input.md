@@ -37,7 +37,7 @@ Initial classification:
 | Field | Class |
 |---|---|
 | `kind`, `title`, `params`, `sessionId`, `placement`, `regionAffinity`, `focus`, `surfaceId`, `associations`, `closePolicy`, `exit` | per-open |
-| `headerInset`, `regionClaim`, `companionOf`, `detachable`, `ownsHeader`, `presentation` | registered-carried (extension surfaces: from `ExtensionSurfaceContribution`; native: from `PaneContribution`). `presentation` classified at gate build (percy, ratified by cara): it is declared surface truth, and carrying it from registration hardens C10 — a caller cannot smuggle a thread presentation onto a plain chat open. |
+| `headerInset`, `regionClaim`, `companionOf`, `detachable`, `ownsHeader`, `presentation`, `cardinality` | registered-carried (extension surfaces: from `ExtensionSurfaceContribution`; native: from `PaneContribution`). `presentation` classified at gate build (percy, ratified by cara): it is declared surface truth, and carrying it from registration hardens C10 — a caller cannot smuggle a thread presentation onto a plain chat open. `cardinality` is per-region registered truth under C31 and cannot be overridden by an opener. |
 | anything else new | classify before ship (I1 makes omission uncompilable) |
 
 Evidence for the carried set:

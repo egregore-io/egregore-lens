@@ -119,6 +119,7 @@ Reference implementation of the pattern: the **header contract**
 | C28 | PACT viewport stream | [pact-viewport-stream.md](./pact-viewport-stream.md) | Earl | lenskeeper | 🟩 ENFORCED | PACT-owned indexed before/after windows plus a bounded disposable Lens cache per session/agent/mode; warm lanes fetch only unseen rows and durable children use their own branch. |
 | C29 | File version recovery | [file-version-recovery.md](./file-version-recovery.md) | Earl | Unbob | 🟩 ENFORCED | Per-file, session/agent-scoped Pactree-FS recovery in Files: same-tab bounded preview/compare, explicit path-only restore, and confirmed session-backed edits; Git remains visually authoritative. |
 | C30 | User action facts | [user-action-facts.md](./user-action-facts.md) | Earl | Unbob | 🟩 ENFORCED | Bounded `lens.user_action.v1` lifecycle facts plus framework-neutral subscription and React hook; consumers may project facts into Egregore context without UI-owned prompt injection. |
+| C31 | Cardinal surface and instance-state lifecycle | [cardinal-surface-instance-state.md](./cardinal-surface-instance-state.md) | Earl | Bob | 🟦 DEFINED | Per-region registered cardinality plus engine-owned, per-`SurfaceInstance.id`, while-open JSON state. Files and Browser are the first consumers; structural layout remains feature-free. |
 | L1 | Titlebar chip identity | [titlebar-chip.md](./titlebar-chip.md) | beatrice | beatrice | 🟩 DONE | 🟩 ENFORCED — `buildTitlebarContract` + prop-shape gate; pixel-identical (fa68367) |
 | L2 | Navigation door (main-view provenance) | [navigation-door.md](./navigation-door.md) | oscar | percy | 🟩 ENFORCED | 🟩 ENFORCED — branded `NavProvenance` in `/home/user/Projects/egregore-lens/src/ui/workbench/contracts/conformanceGate.ts`; main-region `layout.openSurface` door + bypass/roundtrip tests |
 | L3 | Footer/status seating | [footer-seating.md](./footer-seating.md) | beatrice | beatrice | 🟩 DONE | 🟩 ENFORCED — buildFooterStatusContract + FooterStatusBar; ChatPanel raw slots removed (I1/I8); no port reads in footer render (I2); pixel-identical live gate |
@@ -133,6 +134,10 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 ## Update log
 
+- 2026-07-22 — C31 cardinal surface and instance-state lifecycle DEFINED from
+  `docs/superpowers/specs/2026-07-22-cardinal-surfaces-pane-state-design.md`;
+  C19 gains the composite tab shell and trailing-action seat; C8/C1 classify
+  cardinality and keep feature state outside structural layout persistence.
 - 2026-07-22 — C6 Gateway resolution now shares Nexus lifecycle's
   `$NEXUS_HOME/gateway.json` authority (default `~/.nexus/gateway.json`). A
   healthy explicit manual selection still wins, while a dead selection or a

@@ -76,6 +76,7 @@ Required initial field classification:
 |---|---|
 | `id`, `kind`, `title`, `closePolicy`, `regionAffinity` | persisted, required |
 | `regionClaim`, `companionOf`, `sessionId`, `associations`, `extensionId`, `extensionSurfaceId`, `params`, `exit`, `headerInset`, `ownsHeader`, `presentation` | persisted, optional |
+| `cardinality` | derived-from-registered-contribution when missing; persisted only as structural registered truth |
 | `detachable` | derived-from-surface-kind when missing; persisted when explicit |
 
 The schema itself must be expressed so TypeScript fails when
@@ -117,6 +118,10 @@ Rules:
 5. A new `SurfaceInstance` field is illegal until its persistence policy is
    added to `SurfaceRehydrationSchema` and the drift test is updated in the same
    commit.
+6. Surface instance UI state is forbidden from `WorkbenchLayoutState`,
+   `SurfaceInstance.params`, and serialized layout JSON. Rehydration creates
+   fresh engine state after structural validation; it never restores a feature
+   state snapshot from the layout record.
 
 ## 3. Invariants (testable statements - each becomes a conformance test)
 

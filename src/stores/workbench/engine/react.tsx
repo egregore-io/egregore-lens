@@ -2,6 +2,7 @@ import { createContext, useContext, useMemo, useState, type ReactNode } from "re
 import { useStore } from "zustand";
 import { useLensRuntime } from "@/runtime";
 import type { WindowPort } from "@/ports";
+import type { SurfaceInstanceStateContract } from "@/ui/workbench/contracts";
 import {
   createWorkbenchEngine,
   type WorkbenchEngine,
@@ -16,6 +17,7 @@ const WorkbenchEngineContext = createContext<WorkbenchEngine | null>(null);
 // Stable, module-level identity selector. An inline `(s) => s` would make zustand's getSnapshot
 // callback change every render (it deps on the selector), churning useSyncExternalStore.
 const selectWindowState = (state: WindowStoreState): WindowStoreState => state;
+const EMPTY_SURFACE_STATE = Object.freeze({});
 
 export function WorkbenchEngineProvider({ children }: { children: ReactNode }) {
   const runtime = useLensRuntime();
@@ -47,6 +49,31 @@ export function useWindowSelector<T>(
   selector: (state: WindowStoreState) => T,
 ): T {
   return useStore(useWorkbenchEngine().stores.window, selector);
+}
+
+export function useSurfaceInstanceStateContract(
+  surfaceId: string,
+): SurfaceInstanceStateContract {
+  const store = useWorkbenchEngine().stores.surfaceState;
+  const record = useStore(
+    store,
+    (state) => state.records[surfaceId] ?? null,
+  );
+  if (!record) {
+    throw new Error(`Missing reconciled surface state: ${surfaceId}`);
+  }
+  return useMemo(
+    () => ({
+      get snapshot() {
+        return (
+          store.getState().records[surfaceId]?.snapshot ?? EMPTY_SURFACE_STATE
+        );
+      },
+      patch: (patch) => store.getState().patch(surfaceId, patch),
+      reset: () => store.getState().reset(surfaceId),
+    }),
+    [store, surfaceId, record.snapshot],
+  );
 }
 
 // The compat WindowPort value the WindowStoreProvider hands to the unchanged useWindowPort().

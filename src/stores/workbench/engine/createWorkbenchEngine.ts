@@ -1,4 +1,8 @@
 import type { LensRuntimeContract } from "@/runtime/LensRuntimeContract";
+import {
+  createSurfaceStateStore,
+  type SurfaceStateStore,
+} from "./surfaceStateSlice";
 import { createWindowStore, type WindowStore } from "./windowSlice";
 
 // The workbench engine: vanilla Zustand stores that own workbench UI structure, built behind the
@@ -10,6 +14,7 @@ import { createWindowStore, type WindowStore } from "./windowSlice";
 // swaps each get their own engine instead of capturing whichever runtime initialized a global first.
 export interface WorkbenchEngine {
   readonly stores: {
+    readonly surfaceState: SurfaceStateStore;
     readonly window: WindowStore;
   };
   readonly deps: {
@@ -22,6 +27,7 @@ export function createWorkbenchEngine(deps: {
 }): WorkbenchEngine {
   return {
     stores: {
+      surfaceState: createSurfaceStateStore(),
       window: createWindowStore(),
     },
     deps,

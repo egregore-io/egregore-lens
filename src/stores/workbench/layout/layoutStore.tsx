@@ -44,8 +44,10 @@ import {
   type WindowBounds,
   type WorkbenchLayoutState,
   assertLayoutCardinality,
+  resolveSurfaceInstanceStateDefinition,
 } from "@/ui/workbench/protocol";
 import type { NativeSurfaceWindowInput } from "@/ports";
+import { useWorkbenchEngine } from "@/stores/workbench/engine";
 import {
   deserializeLayout,
   serializeLayout,
@@ -127,12 +129,17 @@ export function LayoutStoreProvider({
   ephemeral?: boolean;
 }) {
   const runtime = useLensRuntime();
-  const [state, setState] = useState<WorkbenchLayoutState>(() =>
-    enforceLayoutInvariants(
+  const engine = useWorkbenchEngine();
+  const [state, setState] = useState<WorkbenchLayoutState>(() => {
+    const initialLayout = enforceLayoutInvariants(
       ephemeral ? createDefaultLayout(layoutIds) : hydrateInitialLayout(),
       layoutIds,
-    ),
-  );
+    );
+    engine.stores.surfaceState
+      .getState()
+      .reconcile(initialLayout, resolveSurfaceInstanceStateDefinition);
+    return initialLayout;
+  });
   const persistTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   // Freshest state for command callbacks that must return a value synchronously
   // (open/split) without re-creating the callback on every state change.
@@ -160,27 +167,33 @@ export function LayoutStoreProvider({
     };
   }, [state, ephemeral]);
 
-  // Every state change passes through the active view's slot-lock invariant —
-  // a takeover (settings) locking a region closed holds regardless of which
-  // operation produced the new state. See viewSlotLocks.ts.
-  const commit = useCallback(
-    (updater: (prev: WorkbenchLayoutState) => WorkbenchLayoutState) => {
-      setState((prev) => enforceLayoutInvariants(updater(prev), layoutIds));
+  // Reconcile engine-owned state before publishing layout so a newly mounted
+  // renderer can only ever observe a ready SurfaceInstance record.
+  const reconcileThenCommit = useCallback(
+    (next: WorkbenchLayoutState) => {
+      const enforced = enforceLayoutInvariants(next, layoutIds);
+      engine.stores.surfaceState
+        .getState()
+        .reconcile(enforced, resolveSurfaceInstanceStateDefinition);
+      stateRef.current = enforced;
+      setState(enforced);
+      return enforced;
     },
-    [],
+    [engine],
   );
 
-  // Ops that must return a surface id synchronously compute from
-  // stateRef.current AND advance it immediately: two ops in the same tick
-  // would otherwise both read the pre-tick state and the second would
-  // silently drop the first (the view activation opens main+right+bottom
-  // back to back). React re-render then just confirms stateRef.
-  const commitSync = useCallback((next: WorkbenchLayoutState) => {
-    const enforced = enforceLayoutInvariants(next, layoutIds);
-    stateRef.current = enforced;
-    setState(enforced);
-    return enforced;
-  }, []);
+  // Every state change computes from stateRef and advances it synchronously:
+  // same-tick multi-open calls cannot overwrite one another.
+  const commit = useCallback(
+    (updater: (prev: WorkbenchLayoutState) => WorkbenchLayoutState) =>
+      reconcileThenCommit(updater(stateRef.current)),
+    [reconcileThenCommit],
+  );
+
+  const commitSync = useCallback(
+    (next: WorkbenchLayoutState) => reconcileThenCommit(next),
+    [reconcileThenCommit],
+  );
 
   const focusSurface = useCallback(
     (surfaceId: string) => {

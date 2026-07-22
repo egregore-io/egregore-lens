@@ -3,6 +3,7 @@ import type {
   ChatMessage,
   ChatStreamRow,
   ContextSnapshot,
+  ProviderGroup,
   ScaffoldPanelData,
   ToolCallChip,
 } from "@/lib/types";
@@ -584,8 +585,11 @@ export type ChatProfileAddOnCapability = {
   activeModel: ModelSelection | null;
   activeProfile: ChatActiveProfile | null;
   apiMode: SendMode;
-  /** Provider groups to seat first in the shared model picker. All groups and
-   * models still come from the provider port's live catalog. */
+  /** Optional chat-scoped live catalog. When present, the shared picker uses
+   * this catalog instead of the workspace-global provider port. */
+  listModelGroups?(): Promise<ProviderGroup[]>;
+  /** Provider groups to seat first in the shared model picker. Groups and
+   * models still come from the selected live catalog source. */
   preferredProviders?: readonly string[];
   refreshProfiles(): Promise<void> | void;
   setApiMode(mode: SendMode): Promise<void> | void;

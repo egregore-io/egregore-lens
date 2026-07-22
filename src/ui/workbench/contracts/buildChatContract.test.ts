@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildChatContractForSurface } from ".";
+import { buildChatContract, buildChatContractForSurface } from ".";
 import type { SurfaceInstance } from "../protocol";
 
 function chatSurface(partial: Partial<SurfaceInstance> = {}): SurfaceInstance {
@@ -55,5 +55,50 @@ describe("chat contract builder", () => {
       target: { sessionId: "s_side" },
     });
     expect(chat.core.identity.sessionId).toBeNull();
+  });
+
+  it("carries a chat-scoped model catalog without naming its provider source", async () => {
+    const base = buildChatContractForSurface(
+      chatSurface({ id: "session-models", sessionId: "session-1" }),
+      "tile",
+    );
+    const listModelGroups = async () => [
+      {
+        provider: "runtime-catalog",
+        available: true,
+        models: [
+          {
+            id: "runtime-catalog:model-1",
+            label: "Model 1",
+            model: "model-1",
+          },
+        ],
+      },
+    ];
+
+    const chat = buildChatContract({
+      ...base,
+      addOns: {
+        ...base.addOns,
+        profile: {
+          available: true,
+          activeModel: null,
+          activeProfile: null,
+          apiMode: "stream",
+          listModelGroups,
+          refreshProfiles: () => undefined,
+          setApiMode: () => undefined,
+          setModel: () => undefined,
+          switchProfile: () => undefined,
+        },
+      },
+    });
+
+    expect(chat.addOns.profile.available).toBe(true);
+    if (!chat.addOns.profile.available) throw new Error("profile unavailable");
+    expect(chat.addOns.profile.listModelGroups).toBe(listModelGroups);
+    await expect(chat.addOns.profile.listModelGroups?.()).resolves.toEqual(
+      await listModelGroups(),
+    );
   });
 });

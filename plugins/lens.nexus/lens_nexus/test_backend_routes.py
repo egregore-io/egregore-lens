@@ -1402,6 +1402,48 @@ def test_members_auto_attaches_recorder_observers_to_every_wired_agent(monkeypat
     )
 
 
+def test_members_treats_dotted_local_agent_as_an_agent(monkeypatch, tmp_path):
+    backend = _cookie_backend(monkeypatch, tmp_path)
+
+    def handler(request):
+        if request.url.path == "/api/v1/members":
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        **_member_row("bob", "local.agent"),
+                        "agentId": "a_bob",
+                    }
+                ],
+            )
+        if request.url.path == "/api/v1/agents/a_bob/metadata":
+            return httpx.Response(
+                200,
+                json={
+                    "metadata": {
+                        "lens": {"project": "runtime", "role": "reviewer"}
+                    }
+                },
+            )
+        raise AssertionError(request.url.path)
+
+    _mock_async_client(monkeypatch, handler)
+
+    async def scenario():
+        result = await backend.members(NexusEmptyArgs(), app_handle=object())
+        await asyncio.sleep(0.05)
+        return result
+
+    result = _run(scenario())
+
+    assert result.members[0].agent == "other"
+    assert result.members[0].project == "runtime"
+    assert result.members[0].role == "reviewer"
+    assert backend._observers.ensured == [
+        ("bob", "nexus_human=h_cookie; nexus_csrf=c_token")
+    ]
+
+
 def test_members_skips_auto_attach_without_cookie(monkeypatch):
     backend = _backend(monkeypatch)  # _Host has no cookie
     monkeypatch.setattr(backend, "_ensure_fleet_reader", lambda url, app_handle: None)

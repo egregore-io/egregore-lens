@@ -108,6 +108,13 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+
+def _member_has_nature(member: NexusMember, nature: str) -> bool:
+    return member.kind == nature or bool(
+        member.kind and member.kind.endswith(f".{nature}")
+    )
+
+
 _TIMEOUT_S = 5.0
 _LAUNCH_TIMEOUT_S = 15.0
 _COMMAND_POLL_INTERVAL_S = 0.05
@@ -1119,7 +1126,9 @@ class NexusBackend:
             if not member.name and member.agent_id:
                 member.name = member.agent_id
             if member.agent is None:
-                member.agent = "human" if member.kind == "human" else "other"
+                member.agent = (
+                    "human" if _member_has_nature(member, "human") else "other"
+                )
         self._bind_recorder_emitter(app_handle)
         # Off the hot path: the roster answer must not wait on N reader spins.
         asyncio.get_running_loop().create_task(self._autoattach_observers(members))
@@ -1157,7 +1166,7 @@ class NexusBackend:
         )
 
     async def _enrich_member_affordances(self, member: NexusMember) -> None:
-        if member.kind != "agent":
+        if not _member_has_nature(member, "agent"):
             return
         agent_ref = member.agent_id or member.name
         if not agent_ref:
@@ -1188,7 +1197,7 @@ class NexusBackend:
             logger.info("recorder auto-attach skipped: not write-authenticated")
             return
         for member in members:
-            if member.kind != "agent" or not member.name:
+            if not _member_has_nature(member, "agent") or not member.name:
                 continue
             try:
                 await self._session_reader(member.name)

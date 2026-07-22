@@ -35,6 +35,7 @@ class Nexus:
         home: Path | None = None,
         timeout: float = 5.0,
         client_transport: httpx.AsyncBaseTransport | None = None,
+        http_transport: HttpTransport | None = None,
     ) -> None:
         self._gateway = normalize_gateway_url(gateway) if gateway else None
         supplied_auth = auth or NexusAuth(
@@ -51,7 +52,7 @@ class Nexus:
         self._home = home or nexus_home()
         self._timeout = timeout
         self._client_transport = client_transport
-        self._http: HttpTransport | None = None
+        self._http: HttpTransport | None = http_transport
         self.identity = IdentityResource(self)
         self.members = MembersResource(self)
         self.agents = AgentsResource(self)
@@ -104,7 +105,7 @@ class Nexus:
     async def status(self) -> Status:
         try:
             transport = await self._transport()
-        except NexusError as error:
+        except Exception as error:
             return Status(
                 configured=False,
                 connected=False,
@@ -114,7 +115,7 @@ class Nexus:
         write_authenticated = transport.write_authenticated
         try:
             await transport.get("/api/v1/health")
-        except NexusError as error:
+        except Exception as error:
             return Status(
                 configured=True,
                 connected=False,
@@ -127,7 +128,7 @@ class Nexus:
             capabilities = await transport.get("/api/v1/capabilities")
             if isinstance(capabilities, dict):
                 version = capabilities.get("version")
-        except NexusError:
+        except Exception:
             pass
         return Status(
             configured=True,

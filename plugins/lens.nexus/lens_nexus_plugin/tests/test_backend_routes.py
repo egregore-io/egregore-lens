@@ -6,11 +6,11 @@ from collections import deque
 import httpx
 import pytest
 
-from lens_nexus import backend as backend_module
-from lens_nexus import observe as observe_module
-from lens_nexus.backend import NexusBackend
-from lens_nexus.observe import ObserveReader
-from lens_nexus.schemas import (
+from lens_nexus_plugin import backend as backend_module
+from lens_nexus_plugin.projections import observe as observe_module
+from lens_nexus_plugin.backend import NexusBackend
+from lens_nexus_plugin.projections.observe import ObserveReader
+from lens_nexus_plugin.bridge_models import (
     NexusCommandArgs,
     NexusCompactArgs,
     NexusAgentLifecycleArgs,

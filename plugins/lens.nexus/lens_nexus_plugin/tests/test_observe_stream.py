@@ -11,8 +11,8 @@ from urllib.parse import parse_qs, urlparse
 
 import pytest
 
-from lens_nexus import observe
-from lens_nexus.observe import ObserveReader, ObserveRegistry
+from lens_nexus_plugin.projections import observe
+from lens_nexus_plugin.projections.observe import ObserveReader, ObserveRegistry
 
 
 def _reader(mutations: list[dict]) -> ObserveReader:

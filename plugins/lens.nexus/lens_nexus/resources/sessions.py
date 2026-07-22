@@ -38,12 +38,15 @@ class SessionsResource(Resource):
         )
 
     async def queue_snapshot(
-        self, *, name: str, agent_id: str
+        self, *, name: str, agent_id: str | None = None
     ) -> QueueSnapshot:
         transport = await self._transport()
+        params = {"name": name}
+        if agent_id:
+            params["agentId"] = agent_id
         payload = await transport.get(
             "/api/conversation/prompt",
-            params={"name": name, "agentId": agent_id},
+            params=params,
         )
         try:
             return QueueSnapshot.model_validate(payload)

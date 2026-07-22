@@ -120,6 +120,7 @@ Reference implementation of the pattern: the **header contract**
 | C29 | File version recovery | [file-version-recovery.md](./file-version-recovery.md) | Earl | Unbob | 🟩 ENFORCED | Per-file, session/agent-scoped Pactree-FS recovery in Files: same-tab bounded preview/compare, explicit path-only restore, and confirmed session-backed edits; Git remains visually authoritative. |
 | C30 | User action facts | [user-action-facts.md](./user-action-facts.md) | Earl | Unbob | 🟩 ENFORCED | Bounded `lens.user_action.v1` lifecycle facts plus framework-neutral subscription and React hook; consumers may project facts into Egregore context without UI-owned prompt injection. |
 | C31 | Cardinal surface and instance-state lifecycle | [cardinal-surface-instance-state.md](./cardinal-surface-instance-state.md) | Earl | Bob | 🟩 ENFORCED | Registered-truth gates: `surfaceDefinitions.ts`, `surfaceOpenInputContract.ts`, `surfaceCardinality.ts`; lifecycle/render doors: `surfaceStateSlice.ts`, `SurfaceResolver.tsx`; integration: `surfaceStateLifecycle.test.tsx`, `layoutPersistence.test.ts`; Files, Browser, and extension-schema tests. |
+| C32 | Nexus Python client boundary | [nexus-python-client-boundary.md](./nexus-python-client-boundary.md) | Earl | Bob | 🟦 DEFINED | `lens_nexus_plugin -> lens_nexus -> Gateway`; portable client forbids Lens, PACTBIN2, terminal, renderer, and harness-policy imports. Enforcement lands in the SDK-shaped refactor plan. |
 | L1 | Titlebar chip identity | [titlebar-chip.md](./titlebar-chip.md) | beatrice | beatrice | 🟩 DONE | 🟩 ENFORCED — `buildTitlebarContract` + prop-shape gate; pixel-identical (fa68367) |
 | L2 | Navigation door (main-view provenance) | [navigation-door.md](./navigation-door.md) | oscar | percy | 🟩 ENFORCED | 🟩 ENFORCED — branded `NavProvenance` in `/home/user/Projects/egregore-lens/src/ui/workbench/contracts/conformanceGate.ts`; main-region `layout.openSurface` door + bypass/roundtrip tests |
 | L3 | Footer/status seating | [footer-seating.md](./footer-seating.md) | beatrice | beatrice | 🟩 DONE | 🟩 ENFORCED — buildFooterStatusContract + FooterStatusBar; ChatPanel raw slots removed (I1/I8); no port reads in footer render (I2); pixel-identical live gate |
@@ -134,6 +135,10 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 ## Update log
 
+- 2026-07-22 — C32 Nexus Python client boundary DEFINED. The bundled plugin
+  gains a portable `lens_nexus` SDK incubator and a separate
+  `lens_nexus_plugin` Lens integration with an enforced one-way dependency;
+  the extraction itself remains behavior-preserving.
 - 2026-07-22 — C31 and the shipped C19 tab-shell slice ENFORCED. Files and
   Browser use engine-owned state keyed by surface id; cardinality is generic
   per region; close disposes explicit instances without stale-tree

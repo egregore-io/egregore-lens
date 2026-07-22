@@ -25,7 +25,10 @@ root = str(REPO_PLUGINS / "lens.nexus")
 if root not in sys.path:
     sys.path.insert(0, root)
 
-from lens_nexus.backend import PluginCommandError, resolve_gateway_url  # noqa: E402
+from lens_nexus_plugin.backend import (  # noqa: E402
+    PluginCommandError,
+    resolve_gateway_url,
+)
 
 
 def probe_map(healthy: set[str]):

@@ -18,6 +18,51 @@ from lens.plugin.manifest import load_manifest
 from lens.runtime.command import _REGISTRY, dispatch
 
 REPO_PLUGINS = Path(__file__).resolve().parents[5] / "plugins"
+NEXUS_COMMANDS = {
+    "add_thread_member",
+    "agent_launch",
+    "agent_runtimes",
+    "agent_show",
+    "command",
+    "commands",
+    "compact",
+    "create_thread",
+    "delete_agent",
+    "delete_thread",
+    "dm",
+    "dm_history",
+    "evict_agent",
+    "interrupt",
+    "kill_agent",
+    "login",
+    "members",
+    "observe_stop",
+    "observe_tail",
+    "post",
+    "prompt",
+    "queue_mutate",
+    "queue_snapshot",
+    "read_message",
+    "register",
+    "remove_thread_member",
+    "rename_agent",
+    "rename_thread",
+    "runtimes",
+    "search",
+    "session_artifacts",
+    "session_transcript",
+    "set_gateway_url",
+    "set_thread_description",
+    "status",
+    "steer",
+    "terminal_attach",
+    "terminal_detach",
+    "terminal_input",
+    "terminal_resize",
+    "thread_history",
+    "thread_metadata",
+    "threads",
+}
 
 
 def _write_manifest(plugin_dir: Path, overrides: dict | None = None) -> None:
@@ -164,8 +209,13 @@ def test_nexus_loads_through_the_real_loader(monkeypatch, tmp_path):
     assert nexus is not None and nexus.ok, nexus and nexus.error
     assert "nexus.status" in _REGISTRY
     assert "nexus.threads" in _REGISTRY
+    assert {
+        wire.removeprefix("nexus.")
+        for wire in _REGISTRY
+        if wire.startswith("nexus.")
+    } == NEXUS_COMMANDS
 
-    import lens_nexus.backend as backend_module
+    import lens_nexus_plugin.backend as backend_module
 
     rows = [{"name": "core-leads", "members": ["earl"], "lastAt": None}]
     real_client = httpx.AsyncClient
@@ -236,8 +286,14 @@ def test_gate_rejects_loose_sidecar_shapes(tmp_path):
 def _nexus_env(monkeypatch, tmp_path):
     monkeypatch.setenv("LENS_DATA_HOME", str(tmp_path / "data"))
     monkeypatch.setenv("LENS_NEXUS_GATEWAY_URL", "http://localhost:19999")
+    storage = tmp_path / "data" / "plugins" / "lens.nexus" / "storage.json"
+    storage.parent.mkdir(parents=True, exist_ok=True)
+    storage.write_text(json.dumps({
+        "bearer": "test-token",
+        "bearerGatewayUrl": "http://localhost:19999",
+    }))
     load_bundled_plugins(REPO_PLUGINS)
-    import lens_nexus.backend as backend_module
+    import lens_nexus_plugin.backend as backend_module
     return backend_module
 
 
@@ -309,44 +365,42 @@ def test_nexus_rename_thread_patches_the_thread_route(monkeypatch, tmp_path):
     assert seen["body"] == {"name": "smoke-renamed"}
 
 
-def test_nexus_compact_posts_the_conversation_compact_route(monkeypatch, tmp_path):
-    """AB-6: the Compact button must hit the REAL compaction verb
-    (POST /api/conversation/compact {name}) — not inject a literal
-    "/compact" chat message through the prompt lane."""
-    backend_module = _nexus_env(monkeypatch, tmp_path)
-    from lens.plugin.host import _Storage
+def test_nexus_compact_uses_the_structured_session_command(monkeypatch, tmp_path):
+    """The real plugin host keeps Compact on the structured session lane;
+    it never injects a literal ``/compact`` prompt."""
+    _nexus_env(monkeypatch, tmp_path)
+    import lens_nexus_plugin.projections.observe as observe_module
 
-    monkeypatch.setattr(
-        _Storage,
-        "get",
-        lambda self, key, default=None: (
-            "cookie-123" if key == "humanCookie" else default
-        ),
-    )
     seen = {}
 
-    def handler(request):
-        seen["method"] = request.method
-        seen["path"] = request.url.path
-        seen["body"] = json.loads(request.content)
-        seen["cookie"] = request.headers.get("cookie")
-        return httpx.Response(201, json={"ok": True, "result": {"started": True}})
+    class Reader:
+        def send_command(self, command, *, args, client_command_id):
+            seen.update({
+                "command": command,
+                "args": args,
+                "clientCommandId": client_command_id,
+            })
 
-    real_sync = httpx.Client
+        def command_result(self, client_command_id):
+            if client_command_id != seen.get("clientCommandId"):
+                return None
+            return {
+                "t": "command.done",
+                "clientCommandId": client_command_id,
+                "ok": True,
+            }
 
-    def sync_factory(**kwargs):
-        kwargs["transport"] = httpx.MockTransport(handler)
-        return real_sync(**kwargs)
-
-    monkeypatch.setattr(backend_module.httpx, "Client", sync_factory)
+    monkeypatch.setattr(
+        observe_module.ObserveRegistry,
+        "ensure",
+        lambda self, *_args, **_kwargs: Reader(),
+    )
     result = asyncio.new_event_loop().run_until_complete(
         dispatch("nexus.compact", {"name": "ellie"}, object())
     )
     assert result.model_dump()["ok"] is True
-    assert seen["method"] == "POST"
-    assert seen["path"] == "/api/conversation/compact"
-    assert seen["body"] == {"name": "ellie"}
-    assert seen["cookie"] == "nexus_human=cookie-123"
+    assert seen["command"] == "compact"
+    assert seen["args"] is None
 
 
 def test_nexus_register_posts_identity(monkeypatch, tmp_path):
@@ -372,45 +426,37 @@ def test_nexus_register_posts_identity(monkeypatch, tmp_path):
     assert seen["body"] == {"name": "Earl Tan"}
 
 
-def test_observe_tail_buffers_sse_events(monkeypatch, tmp_path):
-    import time as time_module
+def test_observe_tail_projects_reader_events(monkeypatch, tmp_path):
+    _nexus_env(monkeypatch, tmp_path)
+    import lens_nexus_plugin.projections.observe as observe_module
 
-    backend_module = _nexus_env(monkeypatch, tmp_path)
-    import lens_nexus.observe as observe_module
+    class Reader:
+        live = True
+        turn_active = False
 
-    sse = (
-        'data: {"type": "response.output_text.delta", "delta": "hello", "when": 5}\n'
-        'data: {"type": "session.input", "text": "status?", "when": 4}\n'
+        @staticmethod
+        def tail():
+            return [
+                {"type": "text", "text": "hello", "role": "agent", "when": 5},
+                {"type": "text", "text": "status?", "role": "operator", "when": 4},
+            ]
+
+        @staticmethod
+        def queue_snapshot():
+            return {"commands": [], "turnActive": False}
+
+    monkeypatch.setattr(
+        observe_module.ObserveRegistry,
+        "ensure",
+        lambda self, *_args, **_kwargs: Reader(),
     )
-
-    def handler(request):
-        assert request.url.path == "/api/agui/observe"
-        assert request.url.params["session"] == "liv"
-        return httpx.Response(200, text=sse)
-
-    real_sync = httpx.Client
-
-    def sync_factory(**kwargs):
-        kwargs["transport"] = httpx.MockTransport(handler)
-        return real_sync(**kwargs)
-
-    monkeypatch.setattr(observe_module.httpx, "Client", sync_factory)
-    loop = asyncio.new_event_loop()
-    result = None
-    for _ in range(40):  # reader thread needs a beat to consume the stream
-        result = loop.run_until_complete(
-            dispatch("nexus.observe_tail", {"name": "liv"}, object())
-        )
-        if result.model_dump()["events"]:
-            break
-        time_module.sleep(0.05)
+    result = asyncio.new_event_loop().run_until_complete(
+        dispatch("nexus.observe_tail", {"name": "liv"}, object())
+    )
     events = result.model_dump(by_alias=True)["events"]
     assert {e["text"] for e in events} == {"hello", "status?"}
     roles = {e["text"]: e["role"] for e in events}
     assert roles["status?"] == "operator" and roles["hello"] == "agent"
-    loop.run_until_complete(
-        dispatch("nexus.observe_stop", {"name": "liv"}, object())
-    )
 
 
 def test_default_plugins_root_is_the_repo_plugins_dir():

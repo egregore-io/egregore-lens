@@ -144,7 +144,7 @@
   ],
   "backend": {
     "kind": "python",
-    "module": "lens_nexus.backend"
+    "module": "lens_nexus_plugin.backend"
   },
   "sidecars": [
     {

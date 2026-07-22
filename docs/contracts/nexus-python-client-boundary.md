@@ -1,6 +1,6 @@
 # Nexus Python Client Boundary Contract
 
-Status: DEFINED (2026-07-22)
+Status: ENFORCED (2026-07-22)
 Tracker row: C32 in [00-index.md](./00-index.md)
 Design:
 [Nexus Plugin SDK-Shaped Internals](../superpowers/specs/2026-07-22-nexus-plugin-sdk-shaped-internals-design.md)
@@ -68,13 +68,18 @@ constructing a Lens backend host.
 
 ## Enforcement
 
-C32 becomes ENFORCED only when all of these are green:
+C32 is enforced by:
 
-- an AST import-boundary gate over both packages;
-- standalone `from lens_nexus import Nexus` client tests;
-- fake-Gateway parity tests over the pre-extraction route surface;
-- plugin-host registration tests after the manifest entrypoint changes;
-- the complete Lens Nexus Python and renderer suites.
+- `plugins/lens.nexus/tests/test_package_boundaries.py`, which scans the
+  portable import graph and rejects integration-owned source files;
+- `plugins/lens.nexus/tests/test_client.py`, which imports and exercises
+  `Nexus` without a Lens host;
+- `plugins/lens.nexus/tests/test_sdk_parity.py`, which freezes the extracted
+  fake-Gateway route surface;
+- `src-tauri/src-python/lens/plugin/tests/test_plugin_host.py`, which loads the
+  real manifest and asserts the exact registered command set;
+- the complete Lens Nexus Python, renderer, typecheck, schema, and production
+  build gates.
 
 ## Out of scope
 

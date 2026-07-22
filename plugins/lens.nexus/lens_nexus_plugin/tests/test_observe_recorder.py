@@ -12,7 +12,7 @@ import json
 import threading
 from collections import deque
 
-from lens_nexus import observe
+from lens_nexus_plugin.projections import observe
 from lens_nexus_plugin.projections.observe import ObserveReader
 
 

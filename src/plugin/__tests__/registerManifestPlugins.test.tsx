@@ -138,7 +138,7 @@ function expectRealNexusBornNativeShape(manifest: PluginManifest) {
   ]);
   expect(manifest.backend).toEqual({
     kind: "python",
-    module: "lens_nexus.backend",
+    module: "lens_nexus_plugin.backend",
   });
   expect(manifest.sidecars).toEqual([
     {

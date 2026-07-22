@@ -43,6 +43,7 @@ import {
   type TilePlacement,
   type WindowBounds,
   type WorkbenchLayoutState,
+  assertLayoutCardinality,
 } from "@/ui/workbench/protocol";
 import type { NativeSurfaceWindowInput } from "@/ports";
 import {
@@ -65,7 +66,9 @@ function enforceLayoutInvariants(
   state: WorkbenchLayoutState,
   ids: IdFactory,
 ): WorkbenchLayoutState {
-  return enforceCompanionSurfaces(enforceViewSlotLocks(state, ids), ids);
+  return assertLayoutCardinality(
+    enforceCompanionSurfaces(enforceViewSlotLocks(state, ids), ids),
+  );
 }
 
 function dispatchMainSurfaceFocused(
@@ -124,8 +127,11 @@ export function LayoutStoreProvider({
   ephemeral?: boolean;
 }) {
   const runtime = useLensRuntime();
-  const [state, setState] = useState<WorkbenchLayoutState>(
-    ephemeral ? () => createDefaultLayout(layoutIds) : hydrateInitialLayout,
+  const [state, setState] = useState<WorkbenchLayoutState>(() =>
+    enforceLayoutInvariants(
+      ephemeral ? createDefaultLayout(layoutIds) : hydrateInitialLayout(),
+      layoutIds,
+    ),
   );
   const persistTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   // Freshest state for command callbacks that must return a value synchronously

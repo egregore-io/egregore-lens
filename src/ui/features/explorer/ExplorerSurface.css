@@ -809,6 +809,16 @@
   min-width: 0;
   max-width: 164px;
   align-items: center;
+  border-radius: var(--lens-radius-sm) var(--lens-radius-sm) 0 0;
+  background: transparent;
+  color: var(--lens-text-muted);
+  overflow: hidden;
+}
+
+.file-preview-tab-shell[data-active="true"],
+.file-preview-tab-shell:hover {
+  background: var(--lens-bg-hover);
+  color: var(--lens-text-primary);
 }
 
 .file-preview-tab-actions {
@@ -864,8 +874,8 @@
 
 .file-preview-tab[data-active="true"],
 .file-preview-tab:hover {
-  background: var(--lens-bg-hover);
-  color: var(--lens-text-primary);
+  background: transparent;
+  color: inherit;
 }
 
 .file-preview-tab span {

@@ -21,6 +21,8 @@ import type { NavProvenance } from "../contracts/conformanceGate";
 /** Workbench regions. `main` is the only permanent region. */
 export type RegionId = "left" | "main" | "right" | "bottom";
 
+export type SurfaceCardinality = 1;
+
 /** Regions that own a tile tree and may be closed (everything but `main`). */
 export type OptionalRegionId = Exclude<RegionId, "main">;
 
@@ -86,6 +88,8 @@ export type SurfaceInstance = {
   title: string;
   closePolicy: SurfaceClosePolicy;
   regionAffinity: RegionId;
+  /** Registered structural limit, evaluated independently per region. */
+  cardinality?: SurfaceCardinality;
   regionClaim?: SurfaceRegionClaim;
   companionOf?: SurfaceCompanionOwner;
   sessionId?: string;
@@ -229,6 +233,8 @@ export type SurfaceOpenInput = {
   placement?: "split" | "tab";
   closePolicy?: SurfaceClosePolicy;
   regionAffinity?: RegionId;
+  /** Registered-carried structural limit; callers cannot override it. */
+  cardinality?: SurfaceCardinality;
   /** "exclusive" takes over the whole target region. See SurfaceRegionClaim. */
   regionClaim?: SurfaceRegionClaim;
   /** Bind this surface's lifetime to an owner in main. See SurfaceCompanionOwner. */
@@ -291,6 +297,9 @@ export function surfaceOpenInputFromInstance(
       surface.closePolicy === "locked" ? "close-leaf" : surface.closePolicy,
     ...(surface.regionClaim !== undefined
       ? { regionClaim: surface.regionClaim }
+      : {}),
+    ...(surface.cardinality !== undefined
+      ? { cardinality: surface.cardinality }
       : {}),
     ...(surface.companionOf !== undefined
       ? { companionOf: surface.companionOf }

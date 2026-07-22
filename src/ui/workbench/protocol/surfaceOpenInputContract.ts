@@ -1,5 +1,6 @@
 import { getRegisteredExtensionSurface } from "@/stores/extensions/extensionHost";
 import type { SurfaceOpenInput } from "./tiling";
+import { registeredSurfaceDefinition } from "./surfaceDefinitions";
 import {
   extensionPaneContributionId,
   getPaneContribution,
@@ -14,6 +15,7 @@ export type OpenInputFieldPolicy =
 export const OPEN_INPUT_FIELD_POLICY = {
   associations: { class: "per-open" },
   chatBinding: { class: "per-open" },
+  cardinality: { class: "registered-carried" },
   closePolicy: { class: "per-open" },
   companionOf: { class: "registered-carried" },
   contextScopeBinding: { class: "per-open" },
@@ -38,6 +40,7 @@ export const OPEN_INPUT_FIELD_POLICY = {
 } satisfies Record<keyof SurfaceOpenInput, OpenInputFieldPolicy>;
 
 export type RegisteredCarriedField =
+  | "cardinality"
   | "companionOf"
   | "detachable"
   | "headerInset"
@@ -63,6 +66,7 @@ export function enforceSurfaceOpenInputPolicy(
 function registeredOpenInputTruth(
   input: SurfaceOpenInput,
 ): RegisteredOpenInputTruth | null {
+  const definition = registeredSurfaceDefinition(input);
   if (input.kind === "extension" && input.extensionId && input.extensionSurfaceId) {
     const match = getRegisteredExtensionSurface(
       input.extensionId,
@@ -71,11 +75,15 @@ function registeredOpenInputTruth(
     if (!match) return null;
     return {
       checkedFields: [
+        "cardinality",
         "companionOf",
         "headerInset",
         "presentation",
         "regionClaim",
       ],
+      ...(definition?.cardinality !== undefined
+        ? { cardinality: definition.cardinality }
+        : {}),
       ...(match.surface.companionOf !== undefined
         ? {
             companionOf: {
@@ -99,7 +107,10 @@ function registeredOpenInputTruth(
   const contribution = nativePaneContributionForOpenInput(input);
   if (!contribution) return null;
   return {
-    checkedFields: ["detachable", "headerInset"],
+    checkedFields: ["cardinality", "detachable", "headerInset"],
+    ...(definition?.cardinality !== undefined
+      ? { cardinality: definition.cardinality }
+      : {}),
     ...(contribution.detachable !== undefined
       ? { detachable: contribution.detachable }
       : {}),

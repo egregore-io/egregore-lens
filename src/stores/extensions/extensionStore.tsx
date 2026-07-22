@@ -121,6 +121,9 @@ export function buildExtensionSurfaceOpenInput(
     params,
     placement: placement ?? "tab",
     regionAffinity: regionAffinity ?? match.surface.preferredSlot,
+    ...(match.surface.cardinality !== undefined
+      ? { cardinality: match.surface.cardinality }
+      : {}),
     // The surface's declared header inset travels with every open so the frame
     // can apply the offset structurally. Without this the SurfaceInstance never
     // learns it occupies "offset" and a main extension surface (e.g. the

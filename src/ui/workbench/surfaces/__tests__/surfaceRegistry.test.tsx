@@ -1,7 +1,16 @@
+// @vitest-environment jsdom
+
 import { test, beforeEach } from "vitest";
 import assert from "node:assert/strict";
+import { render } from "@testing-library/react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { SurfaceInstance } from "@/ui/workbench/protocol";
+import { createDefaultLayout, createIdFactory } from "@/ui/workbench/protocol";
+import { createTestRuntime, LensRuntimeProvider } from "@/runtime";
+import {
+  WorkbenchEngineProvider,
+  useWorkbenchEngine,
+} from "@/stores/workbench/engine";
 import {
   buildSurfaceContractFromInstance,
   type SurfaceContract,
@@ -35,6 +44,32 @@ function surface(partial: Partial<SurfaceInstance> & Pick<SurfaceInstance, "kind
     ...(partial.companionOf ? { companionOf: partial.companionOf } : {}),
     ...(partial.associations ? { associations: partial.associations } : {}),
   };
+}
+
+function renderResolvedSurface(
+  candidate: SurfaceInstance,
+  options?: Parameters<typeof resolveSurface>[1],
+): string {
+  function ReconciledSurface() {
+    const engine = useWorkbenchEngine();
+    const layout = createDefaultLayout(createIdFactory());
+    engine.stores.surfaceState.getState().reconcile(
+      { ...layout, surfaces: { [candidate.id]: candidate } },
+      () => null,
+    );
+    return <>{resolveSurface(candidate, options)}</>;
+  }
+
+  const rendered = render(
+    <LensRuntimeProvider runtime={createTestRuntime()}>
+      <WorkbenchEngineProvider>
+        <ReconciledSurface />
+      </WorkbenchEngineProvider>
+    </LensRuntimeProvider>,
+  );
+  const markup = rendered.container.innerHTML;
+  rendered.unmount();
+  return markup;
 }
 
 beforeEach(() => {
@@ -117,8 +152,8 @@ test("surface bridge preserves surface identity while resolving real pane contri
 
 test("resolveSurface falls back gracefully for an unregistered kind", () => {
   unregisterSurface("extension");
-  const markup = renderToStaticMarkup(
-    <>{resolveSurface(surface({ kind: "extension", title: "Ext" }))}</>,
+  const markup = renderResolvedSurface(
+    surface({ kind: "extension", title: "Ext" }),
   );
   assert.ok(markup.includes("No surface registered"));
 });
@@ -135,13 +170,12 @@ test("a custom (extension) contribution can be registered and resolves", () => {
       return <div data-ext={s.id}>ext:{s.title}:{contract.chrome.frame}</div>;
     },
   });
-  const markup = renderToStaticMarkup(
-    <>
-      {resolveSurface(surface({ kind: "extension", id: "x9", title: "MyExt" }), {
+  const markup = renderResolvedSurface(
+    surface({ kind: "extension", id: "x9", title: "MyExt" }),
+    {
         ["active"]: true,
         contractContext: { frame: "floating" },
-      })}
-    </>,
+    },
   );
   assert.ok(markup.includes("ext:MyExt:floating"));
   const capturedContract = seenContract as SurfaceContract | null;

@@ -6,6 +6,8 @@ import {
   type BuildSurfaceContractFromInstanceInput,
   type SurfaceContract,
 } from "@/ui/workbench/contracts";
+import type { SurfaceInstanceStateContract } from "@/ui/workbench/contracts";
+import { useSurfaceInstanceStateContract } from "@/stores/workbench/engine";
 import { getSurfaceContribution } from "./surfaceRegistry";
 
 export type ResolveSurfaceOptions =
@@ -26,7 +28,22 @@ export function resolveSurface(
   surface: SurfaceInstance,
   options: ResolveSurfaceOptions = false,
 ): ReactNode {
-  const { active, contract } = resolveSurfaceContract(surface, options);
+  return <ResolvedSurface key={surface.id} surface={surface} options={options} />;
+}
+
+function ResolvedSurface({
+  surface,
+  options,
+}: {
+  surface: SurfaceInstance;
+  options: ResolveSurfaceOptions;
+}) {
+  const instanceState = useSurfaceInstanceStateContract(surface.id);
+  const { active, contract } = resolveSurfaceContract(
+    surface,
+    options,
+    instanceState,
+  );
   const contribution = getSurfaceContribution(surface.kind);
   if (!contribution) {
     return (
@@ -39,7 +56,7 @@ export function resolveSurface(
   // swap re-triggers the animation; a same-surface re-render does not. This is
   // the single seam for tiled, maximized and floating surfaces.
   return (
-    <ViewTransition key={surface.id} fill>
+    <ViewTransition fill>
       {contribution.render({ surface, active, contract })}
     </ViewTransition>
   );
@@ -48,10 +65,17 @@ export function resolveSurface(
 export function resolveSurfaceContract(
   surface: SurfaceInstance,
   options: ResolveSurfaceOptions = false,
+  instanceState: SurfaceInstanceStateContract,
 ) {
   const active = typeof options === "boolean" ? options : options.active ?? false;
   if (typeof options !== "boolean" && options.contract) {
-    return { active, contract: options.contract };
+    return {
+      active,
+      contract:
+        options.contract.instanceState === instanceState
+          ? options.contract
+          : { ...options.contract, instanceState },
+    };
   }
   const contractContext =
     typeof options === "boolean" ? undefined : options.contractContext;
@@ -61,6 +85,7 @@ export function resolveSurfaceContract(
       surface,
       active,
       ...(contractContext ?? {}),
+      instanceState,
     }),
   };
 }

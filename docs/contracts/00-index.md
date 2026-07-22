@@ -107,7 +107,7 @@ Reference implementation of the pattern: the **header contract**
 | C16 | Pane context binding / provenance | [pane-context-binding.md](./pane-context-binding.md) | Indigo | Indigo | 🟩 ENFORCED | 🟩 ENFORCED — `isPaneContextBinding` durability validator (I11) + `materializePaneContext` law + `assertPaneContextCompatible` fail-loud carrier doors (materialize + rehydrate); C8 per-open policy + C1 rehydration schema classify the field; I12 semantic review in [pane-context-persistence-review.md](./pane-context-persistence-review.md). Generic pane subject/purpose/scope/origin for picker/settings/split/detach/plugin panes; never chat identity, routing, dedupe, or capability. |
 | C17 | ContextScopeBinding / execution context scope | [context-scope-binding.md](./context-scope-binding.md) | Indigo | Indigo | 🟩 ENFORCED | 🟩 ENFORCED — opaque fixed/scope context refs, C8 per-open + C1 persisted carrier, five fail-loud compatibility doors (materialize, rehydrate, render, morph, refresh), picker materialization, scaffold/explorer resolution with no ambient session fallback, and split/float/dock/plugin pass-through. Distinct from C16 `PaneContextBinding`; can resolve scaffold/terminal targets but never chat routing, tab identity, navigation identity, or workbench dedupe. |
 | C18 | TerminalBinding / terminal pane endpoint | [terminal-binding.md](./terminal-binding.md) | Indigo | Indigo | 🟠 IN BUILD | Terminal pane endpoint binding is provider-backed: `libghostty-vt` engine adapter, opaque provider endpoint ref, C8/C1 carrier, provider registry, navigable main-pane terminal surface, local Electron `node-pty` host provider, and Nexus daemon provider via `events:terminal`. No gateway dependency; polish and release smoke remain. |
-| C19 | Tabbed surface container | [tabbed-surface.md](./tabbed-surface.md) | Indigo | Indigo | ⚪ PLANNED | Defines reusable tab containers for right rail, bottom, and future main workbench tabbing. Tabs do not own context or routing. |
+| C19 | Tabbed surface container | [tabbed-surface.md](./tabbed-surface.md) | Indigo | Indigo | 🟩 ENFORCED | Shipped tab-shell slice: `TabStrip.tsx`/`TabStrip.test.tsx` plus Files `FileViewer.tsx`/`FileViewer.test.tsx` enforce the in-shell action and trailing-action seats. Tabs own no context, routing, or pane state. |
 | C20 | Browser content tab | [browser-content-tab.md](./browser-content-tab.md) | enzo | Indigo | 🟦 DEFINED | Browser is web-only: url/live tabs inside the web main tab; all path/artifact sources belong to Files by source ownership. Router-only URL typing; rides C19. |
 | C21 | Browser guest binding | [browser-guest-binding.md](./browser-guest-binding.md) | enzo | Indigo | 🟦 DEFINED | Durable opaque binding for embedded Chromium guests with a single main-owned `resolveGuest`/`dispose` door; identity is host-canonicalized from source, partition is host-issued, no `file:`. Mirrors C18 lifetime. |
 | C22 | Pane promotion (open-in-new-pane) | [pane-promotion.md](./pane-promotion.md) | enzo | Indigo | ⚪ DRAFT | Every browser tab's new-pane affordance = a C8 open through existing split/float doors; main only via L2 nav door; bindings pass through; stateful guests reattach, never recreate. |
@@ -119,6 +119,8 @@ Reference implementation of the pattern: the **header contract**
 | C28 | PACT viewport stream | [pact-viewport-stream.md](./pact-viewport-stream.md) | Owner | lenskeeper | 🟩 ENFORCED | PACT-owned indexed before/after windows plus a bounded disposable Lens cache per session/agent/mode; warm lanes fetch only unseen rows and durable children use their own branch. |
 | C29 | File version recovery | [file-version-recovery.md](./file-version-recovery.md) | Owner | Unbob | 🟩 ENFORCED | Per-file, session/agent-scoped Pactree-FS recovery in Files: same-tab bounded preview/compare, explicit path-only restore, and confirmed session-backed edits; Git remains visually authoritative. |
 | C30 | User action facts | [user-action-facts.md](./user-action-facts.md) | Owner | Unbob | 🟩 ENFORCED | Bounded `lens.user_action.v1` lifecycle facts plus framework-neutral subscription and React hook; consumers may project facts into Egregore context without UI-owned prompt injection. |
+| C31 | Cardinal surface and instance-state lifecycle | [cardinal-surface-instance-state.md](./cardinal-surface-instance-state.md) | Owner | Bravo | 🟩 ENFORCED | Registered-truth gates: `surfaceDefinitions.ts`, `surfaceOpenInputContract.ts`, `surfaceCardinality.ts`; lifecycle/render doors: `surfaceStateSlice.ts`, `SurfaceResolver.tsx`; integration: `surfaceStateLifecycle.test.tsx`, `layoutPersistence.test.ts`; Files, Browser, and extension-schema tests. |
+| C32 | Nexus Python client boundary | [nexus-python-client-boundary.md](./nexus-python-client-boundary.md) | Owner | Bravo | 🟩 ENFORCED | `lens_nexus_plugin -> lens_nexus -> Gateway`; AST boundary, standalone client, parity, exact plugin-host registration, Python/UI/schema/build gates. |
 | L1 | Titlebar chip identity | [titlebar-chip.md](./titlebar-chip.md) | beatrice | beatrice | 🟩 DONE | 🟩 ENFORCED — `buildTitlebarContract` + prop-shape gate; pixel-identical (fa68367) |
 | L2 | Navigation door (main-view provenance) | [navigation-door.md](./navigation-door.md) | oscar | percy | 🟩 ENFORCED | 🟩 ENFORCED — branded `NavProvenance` in `/home/developer/Projects/egregore-lens/src/ui/workbench/contracts/conformanceGate.ts`; main-region `layout.openSurface` door + bypass/roundtrip tests |
 | L3 | Footer/status seating | [footer-seating.md](./footer-seating.md) | beatrice | beatrice | 🟩 DONE | 🟩 ENFORCED — buildFooterStatusContract + FooterStatusBar; ChatPanel raw slots removed (I1/I8); no port reads in footer render (I2); pixel-identical live gate |
@@ -133,6 +135,28 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 ## Update log
 
+- 2026-07-22 — C32 Nexus Python client boundary ENFORCED. The manifest loads
+  `lens_nexus_plugin.backend`; `lens_nexus` owns only portable Gateway
+  client/resources/transports, while PACTBIN2, terminal, projections, and
+  harness policy are integration-owned with no compatibility shims.
+- 2026-07-22 — C32 Nexus Python client boundary DEFINED. The bundled plugin
+  gains a portable `lens_nexus` SDK incubator and a separate
+  `lens_nexus_plugin` Lens integration with an enforced one-way dependency;
+  the extraction itself remains behavior-preserving.
+- 2026-07-22 — C31 and the shipped C19 tab-shell slice ENFORCED. Files and
+  Browser use engine-owned state keyed by surface id; cardinality is generic
+  per region; close disposes explicit instances without stale-tree
+  resurrection; layout persistence remains feature-free. The shared TabStrip
+  owns in-shell actions and the trailing-action seat.
+- 2026-07-22 — C31 cardinal surface and instance-state lifecycle DEFINED from
+  `docs/superpowers/specs/2026-07-22-cardinal-surfaces-pane-state-design.md`;
+  C19 gains the composite tab shell and trailing-action seat; C8/C1 classify
+  cardinality and keep feature state outside structural layout persistence.
+- 2026-07-22 — C6 Gateway resolution now shares Nexus lifecycle's
+  `$NEXUS_HOME/gateway.json` authority (default `~/.nexus/gateway.json`). A
+  healthy explicit manual selection still wins, while a dead selection or a
+  dead-PID discovery record falls through without blocking upgrade-time
+  auto-detection.
 - 2026-07-14 — C29/C30 file recovery and user-action facts are enforced. Files exposes bounded same-tab PACTBIN2 history, compare, path-only confirmed restore, and an explicitly enabled CodeMirror editor whose confirmed save is one compare-and-set `edit`. The stable `lens.user_action.v1` lifecycle is available through a private subscription door and React hook without exposing file contents or injecting prompts. Cross-repo focused gates, production build, and the real Electron Obsidian Prism ocular passed; the edit advanced the filesystem checkpoint while preserving the developer host file.
 - 2026-07-13 — C26 session-bound queue projection is enforced: observers bind
   to stable agent/runtime-session/gateway identity, mount-time daemon snapshots
@@ -145,6 +169,7 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 - 2026-07-12 — C27 Nexus agent context actions is enforced: right-click exposes stable-id Rename, Kill runtime, and confirmed Delete agent through shared menu/dialog primitives. Kill/Delete reconcile daemon roster truth; Delete also stops the observer and discards only rebuildable live projection state. Full gates plus authenticated real-Electron safe-confirmation and disposable-agent Rename→Kill→resume→Delete oculars passed; lenskeeper remained online and the disposable identity was absent afterward.
 - 2026-07-12 — Full attachment paths now open in Files and render bounded internalized image bytes; thumbnail paths remain display-only. Hydrated virtual chat rows commit mounted DOM heights after paint/cold Markdown resolution instead of colliding at the estimate. Focused gates, production build, and a real-Electron click-through ocular passed with a decoded 2560×1408 PNG and zero row overlaps.
 - 2026-07-12 — Nexus PACT projection now selects isolated PACTBIN1/PACTBIN2 adapters by file magic, with exact 940-row semantic parity on the converted Lenskeeper ledger. Recorder startup preserves engine-owned bytes and fails closed instead of renaming an unknown ledger. Full plugin gates and a locked real-Electron PACTBIN2 transcript/artifact ocular passed.
+- 2026-07-22 — Nexus PACT projection is PACTBIN2-only. PACTBIN1 files are preserved solely as offline legacy artifacts: the live selector, transcript, artifact brief, and recorder never read, promote, merge, convert, or append them. A session without a canonical current PACTBIN2 ledger renders empty durable history until the recorder creates one from a new finalized turn.
 - 2026-07-12 — Projects now exposes the official versioned project-integration plane for Action Board and Nexus, a Concept B command center with reduced dependency states, scoped core sessions, truthful Metrics, and the coordinated Wiki. Focused frontend/plugin gates, production build, responsive regression gate, and a real Electron ocular passed.
 - 2026-07-12 — Files adds an explicit new-tab affordance beside its real open-file tabs. It starts a focused blank path draft without discarding or fabricating tabs, then materializes exactly one selected tab when the path opens. Store/component/wiring gates, production build, and a real Electron ocular passed.
 - 2026-07-12 — C26 now enforces the queue/transcript boundary: saving, queued, and claimed commands remain queue-only; started/completed commands reconcile by stable client identity; failed/cancelled commands never render as sent. Focused gates and a no-model real Electron enqueue/cancel ocular passed.

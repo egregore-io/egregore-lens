@@ -62,6 +62,12 @@ function resolveExtensionPaneContribution(
     id: extensionPaneContributionId(match.extension.id, match.surface.id),
     kind: "extension",
     title: label,
+    ...(match.surface.cardinality !== undefined
+      ? { cardinality: match.surface.cardinality }
+      : {}),
+    ...(match.surface.instanceState !== undefined
+      ? { instanceState: match.surface.instanceState }
+      : {}),
     // The header-inset contract resolves from contributions (see
     // protocol/headerInset.ts) — the synthesized extension contribution must
     // carry the surface's declaration or extension surfaces fail open.

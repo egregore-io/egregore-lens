@@ -470,6 +470,36 @@ describe("NexusUi session runtime contract", () => {
     );
   });
 
+  it("keeps the live WebStream usable when the temporary PACT limit rejects hydration", async () => {
+    const { ctx } = fakeCtx({
+      ...CONNECTED,
+      session_transcript: new Error(
+        "session.pact exceeds the temporary PACT safety limit",
+      ),
+      observe_tail: {
+        events: [
+          {
+            id: "live",
+            messageId: "live",
+            role: "agent",
+            when: 3,
+            text: "current live answer",
+          },
+        ],
+        live: true,
+        turnActive: true,
+      },
+    });
+    const ui = new NexusUi(ctx);
+
+    await ui.bootstrapSession("harbor");
+
+    expect(ui.sessionConversationRows("harbor").map((row) => row.body)).toEqual([
+      "current live answer",
+    ]);
+    expect(ui.sessionStream.getSnapshot("harbor").turnActive).toBe(true);
+  });
+
   it("evicts settled WebStream replay absent from the latest PACT page while retaining concurrent open rows", async () => {
     let resolvePact!: (value: unknown) => void;
     const pact = new Promise((resolve) => {
@@ -1170,6 +1200,48 @@ describe("NexusUi session runtime contract", () => {
       agentId: "a_harbor",
       sessionId: "s_current",
     });
+  });
+
+  it("reconciles a stale active-turn steer rejection without converting it to a prompt", async () => {
+    const { ctx, invoke } = fakeCtx({
+      ...CONNECTED,
+      steer: () => {
+        throw new Error("nexus.steer: no active turn to steer");
+      },
+      queue_snapshot: {
+        target: "harbor",
+        sessionId: "s_harbor",
+        turnActive: false,
+        steerCapability: "native_steer",
+        seq: 9,
+        revision: 9,
+        commands: [],
+      },
+    });
+    const ui = new NexusUi(ctx);
+    await ui.store.refresh();
+    ui.sessionStream.bindRuntimeSession("harbor", "s_harbor");
+    ui.sessionStream.apply({
+      session: "harbor",
+      runtimeSessionId: "s_harbor",
+      op: "lane_state",
+      turnActive: true,
+      redirectMode: "native_steer",
+      queueRevision: 8,
+      queueSequence: 8,
+    });
+
+    await expect(
+      ui.steerSession("harbor", "follow the corrected direction", "client-1"),
+    ).rejects.toThrow("no active turn to steer");
+
+    expect(invoke).toHaveBeenCalledWith("queue_snapshot", {
+      name: "harbor",
+      agentId: "a_harbor",
+      sessionId: "s_harbor",
+    });
+    expect(ui.sessionStream.getSnapshot("harbor").turnActive).toBe(false);
+    expect(invoke.mock.calls.filter(([verb]) => verb === "prompt")).toEqual([]);
   });
 
   it("stops a session observer only after its final mounted consumer releases it", async () => {

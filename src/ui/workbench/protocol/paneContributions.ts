@@ -17,6 +17,8 @@ import type {
   WorkbenchSlotId,
 } from "./panes";
 import type { SurfaceUpdateOptions } from "./tiling";
+import type { SurfaceCardinality } from "./tiling";
+import type { SurfaceInstanceStateDefinition } from "../contracts/surfaceInstanceState";
 
 export type PaneContributionIcon = ComponentType<SVGProps<SVGSVGElement>>;
 
@@ -67,6 +69,10 @@ export interface PaneContribution {
   headerInset?: "offset" | "under";
   /** Whether this surface may open in a detached OS window (gate-checked). */
   detachable?: boolean;
+  /** Structural limit evaluated independently in each workbench region. */
+  cardinality?: SurfaceCardinality;
+  /** Engine-owned while-open state initializer/lifecycle. */
+  instanceState?: SurfaceInstanceStateDefinition;
   // Center title-area override in the app header.
   HeaderControls?: ComponentType<PaneContributionHeaderProps>;
   // Right-zone items in the app header. THE header contract: the header

@@ -92,6 +92,14 @@
       "violation": "restorableParams must be an array of strings",
       "fix": "Use a JSON array of param key strings"
     },
+    "surfaceCardinalityInvalid": {
+      "violation": "cardinality must be 1",
+      "fix": "Use \"cardinality\": 1 or omit the field"
+    },
+    "surfaceInitialStateInvalid": {
+      "violation": "initialState must be a JSON object",
+      "fix": "Use a JSON object for initialState"
+    },
     "panePickerObject": {
       "violation": "pane picker contribution must be an object",
       "fix": "Use a pane picker contribution object"

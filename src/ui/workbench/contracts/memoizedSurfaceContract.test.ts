@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { surfaceContractFor } from "./memoizedSurfaceContract";
+import type { SurfaceInstanceStateContract } from "./surfaceInstanceState";
 import type { SurfaceInstance } from "../protocol/tiling";
 
 const surface = (over: Partial<SurfaceInstance> = {}): SurfaceInstance => ({
@@ -9,6 +10,12 @@ const surface = (over: Partial<SurfaceInstance> = {}): SurfaceInstance => ({
   closePolicy: "close-leaf",
   regionAffinity: "main",
   ...over,
+});
+
+const instanceState = (count: number): SurfaceInstanceStateContract => ({
+  snapshot: Object.freeze({ count }),
+  patch() {},
+  reset() {},
 });
 
 describe("surfaceContractFor", () => {
@@ -46,6 +53,26 @@ describe("surfaceContractFor", () => {
     const a = surfaceContractFor({ surface: s, active: true, layoutActions: { focusSurface() {} } });
     const b = surfaceContractFor({ surface: s, active: true, layoutActions: { focusSurface() {} } });
     expect(b).not.toBe(a);
+  });
+
+  it("busts when the scoped instance-state contract identity changes", () => {
+    const s = surface();
+    const firstState = instanceState(1);
+    const secondState = instanceState(9);
+    const first = surfaceContractFor({
+      surface: s,
+      active: true,
+      instanceState: firstState,
+    });
+    const second = surfaceContractFor({
+      surface: s,
+      active: true,
+      instanceState: secondState,
+    });
+
+    expect(first.instanceState).toBe(firstState);
+    expect(second.instanceState).toBe(secondState);
+    expect(second).not.toBe(first);
   });
 
   it("keeps DISTINCT call-site signatures for one record without evicting each other", () => {

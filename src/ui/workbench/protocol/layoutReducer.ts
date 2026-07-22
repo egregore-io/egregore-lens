@@ -38,6 +38,10 @@ import { buildRegionVacancyContract } from "../contracts/buildRegionVacancyContr
 import { defaultDetachableForSurface } from "../surfaces/surfacePaneIds";
 import { chatPaneBindingEquals } from "./chatPaneBinding";
 import { enforceSurfaceOpenInputPolicy } from "./surfaceOpenInputContract";
+import {
+  assertRegionHasCapacity,
+  cardinalOccupant,
+} from "./surfaceCardinality";
 import { FILES_SCAFFOLD_KEY, FILES_SURFACE_TITLE } from "@/ui/features/files/filesSurface";
 import { BROWSER_SURFACE_TITLE } from "@/ui/features/browser/browserSurface";
 
@@ -464,6 +468,9 @@ function materializeSurface(
     closePolicy:
       checkedInput.closePolicy ?? defaultClosePolicy(region, isRootMain),
     regionAffinity: checkedInput.regionAffinity ?? region,
+    ...(checkedInput.cardinality !== undefined
+      ? { cardinality: checkedInput.cardinality }
+      : {}),
     ...(checkedInput.regionClaim !== undefined
       ? { regionClaim: checkedInput.regionClaim }
       : {}),
@@ -829,6 +836,11 @@ export function openSurface(
   let region = cloneRegion(state.regions[regionId]);
   let next = state;
 
+  const cardinal = cardinalOccupant(next, regionId, input);
+  if (cardinal) {
+    return focusExistingSurface(next, regionId, cardinal, input, ids);
+  }
+
   // Reopen a closed optional region (restoring its preserved tree if any).
   // A region opened BECAUSE a surface is arriving must not seed the default
   // stack (Explorer) — the arriving surface is the region's content; the
@@ -989,12 +1001,62 @@ function refreshOpenedSurface(
   };
 }
 
+function focusExistingSurface(
+  state: WorkbenchLayoutState,
+  regionId: RegionId,
+  surface: SurfaceInstance,
+  input: SurfaceOpenInput,
+  ids: IdFactory,
+): OpenResult {
+  let next = state;
+  if (
+    next.maximized?.regionId === regionId &&
+    next.maximized.surfaceId !== surface.id
+  ) {
+    next = restoreMaximizedSurface(next);
+  }
+  const overlay = next.floating.find(
+    (candidate) => candidate.ref.surfaceId === surface.id,
+  );
+  if (overlay) {
+    return {
+      state: refreshOpenedSurface(
+        focusFloatingSurface(next, overlay.id),
+        surface.id,
+        input,
+      ),
+      surfaceId: surface.id,
+    };
+  }
+  const region = next.regions[regionId];
+  if (
+    regionId !== "main" &&
+    !findLeaf(region.tree, surface.id) &&
+    findLeaf(region.previousTree ?? null, surface.id)
+  ) {
+    next = restoreRegion(next, regionId as OptionalRegionId, ids);
+  }
+  return {
+    state: refreshOpenedSurface(
+      focusSurface(next, surface.id),
+      surface.id,
+      input,
+    ),
+    surfaceId: surface.id,
+  };
+}
+
 export function replaceRegionSurface(
   state: WorkbenchLayoutState,
   regionId: Exclude<RegionId, "left">,
   input: SurfaceOpenInput,
   ids: IdFactory,
 ): OpenResult {
+  input = enforceSurfaceOpenInputPolicy({ ...input, regionAffinity: regionId });
+  const cardinal = cardinalOccupant(state, regionId, input);
+  if (cardinal) {
+    return focusExistingSurface(state, regionId, cardinal, input, ids);
+  }
   const region = cloneRegion(state.regions[regionId]);
   const surface = materializeSurface(
     {
@@ -1040,21 +1102,21 @@ export function convertSurface(
 ): OpenResult {
   const current = state.surfaces[surfaceId];
   if (!current) return { state, surfaceId };
+  input = enforceSurfaceOpenInputPolicy(input);
   const regionId = current.regionAffinity;
   const region = cloneRegion(state.regions[regionId]);
-  if (isSingletonConvertKind(input.kind)) {
-    const existing = matchingSurface(state.surfaces, region.tree, input);
-    if (existing && existing.id !== surfaceId) {
-      const withoutPicker = closeSurface(state, surfaceId, ids);
-      return {
-        state: refreshOpenedSurface(
-          focusSurface(withoutPicker, existing.id),
-          existing.id,
-          input,
-        ),
-        surfaceId: existing.id,
-      };
-    }
+  const existing =
+    cardinalOccupant(state, regionId, input, surfaceId) ??
+    matchingSurface(state.surfaces, region.tree, input);
+  if (existing && existing.id !== surfaceId) {
+    const withoutPicker = closeSurface(state, surfaceId, ids);
+    return focusExistingSurface(
+      withoutPicker,
+      regionId,
+      existing,
+      input,
+      ids,
+    );
   }
   const surface = materializeSurface(
     {
@@ -1104,10 +1166,6 @@ export function convertSurface(
       next.activeSurfaceId === surfaceId ? surface.id : next.activeSurfaceId,
   };
   return { state: next, surfaceId: surface.id };
-}
-
-function isSingletonConvertKind(kind: SurfaceKind): boolean {
-  return kind === "files" || kind === "browser";
 }
 
 /**
@@ -1160,6 +1218,12 @@ export function splitSurface(
   if (!regionId) return { state, surfaceId: "" };
   const region = cloneRegion(state.regions[regionId]);
   if (!region.tree) return { state, surfaceId: "" };
+  input = enforceSurfaceOpenInputPolicy(input);
+
+  const cardinal = cardinalOccupant(state, regionId, input);
+  if (cardinal) {
+    return focusExistingSurface(state, regionId, cardinal, input, ids);
+  }
 
   const surface = materializeSurface(
     {
@@ -1239,7 +1303,7 @@ export function closeSurface(
     next = { ...next, surfaces: { ...next.surfaces, [replacement.id]: replacement } };
     next = refocusAfterRemovalReplacing(next, surfaceId, replacement.id, regionId);
     next = ensureMainInvariant(next, ids);
-    return removeUnreferencedSurfaces(next);
+    return purgeSurfaceFromPreservedTrees(next, surfaceId);
   }
 
   const prevTree = region.tree;
@@ -1272,7 +1336,7 @@ export function closeSurface(
 
   next = refocusAfterRemoval(next, surfaceId);
   next = ensureMainInvariant(next, ids);
-  return removeUnreferencedSurfaces(next);
+  return purgeSurfaceFromPreservedTrees(next, surfaceId);
 }
 
 /** Companion invariant: every surface declaring `companionOf` must have its
@@ -1357,6 +1421,7 @@ export function moveSurface(
   const surface = state.surfaces[surfaceId];
   if (!surface) return state;
   if (surface.closePolicy === "locked") return state;
+  assertRegionHasCapacity(state, targetRegion, surface, surfaceId);
 
   // Detach from source.
   const source = cloneRegion(state.regions[sourceRegionId]);
@@ -1576,12 +1641,16 @@ export function dockFloatingSurface(
   const overlay = state.floating.find((o) => o.id === overlayId);
   if (!overlay) return state;
   const surfaceId = overlay.ref.surfaceId;
+  const surface = state.surfaces[surfaceId];
+  if (surface) {
+    assertRegionHasCapacity(state, targetRegion, surface, surfaceId);
+  }
   let next: WorkbenchLayoutState = {
     ...state,
     floating: state.floating.filter((o) => o.id !== overlayId),
   };
-  const surface = next.surfaces[surfaceId];
-  if (!surface) return removeUnreferencedSurfaces(ensureMainInvariant(next, ids));
+  const nextSurface = next.surfaces[surfaceId];
+  if (!nextSurface) return removeUnreferencedSurfaces(ensureMainInvariant(next, ids));
 
   let target = cloneRegion(next.regions[targetRegion]);
   if (target.mode !== "open" && targetRegion !== "main") {
@@ -1619,7 +1688,7 @@ export function dockFloatingSurface(
     ...next,
     surfaces: {
       ...next.surfaces,
-      [surfaceId]: { ...surface, regionAffinity: targetRegion },
+      [surfaceId]: { ...nextSurface, regionAffinity: targetRegion },
     },
     activeRegionId: targetRegion,
     activeSurfaceId: surfaceId,

@@ -6,6 +6,7 @@ import {
   createIdFactory,
   leaves,
   openSurface,
+  registerPaneContribution,
   replaceRegionSurface,
   restoreRegion,
   surfaceIdsInTree,
@@ -110,6 +111,7 @@ test("surface rehydration schema classifies every SurfaceInstance field", () => 
     [
       "associations",
       "chatBinding",
+      "cardinality",
       "closePolicy",
       "companionOf",
       "detachable",
@@ -141,10 +143,53 @@ test("surface rehydration schema classifies every SurfaceInstance field", () => 
     SURFACE_REHYDRATION_SCHEMA.fields.detachable.fillWhen,
     "missing-only",
   );
+  assert.equal(
+    SURFACE_REHYDRATION_SCHEMA.fields.cardinality.source,
+    "derived-from-registered-contribution",
+  );
   assert.deepEqual(SURFACE_REHYDRATION_SCHEMA.legacyNormalizers, [
     "right-default-split-tabs",
     "bottom-shell-only-dock-close",
   ]);
+});
+
+test("deserialize backfills cardinality from registered contribution truth", () => {
+  registerPaneContribution({
+    id: "c31-persisted-page",
+    kind: "native",
+    title: "C31 persisted page",
+    cardinality: 1,
+    headerInset: "offset",
+    Render: () => null,
+  });
+  const ids = createIdFactory();
+  const opened = replaceRegionSurface(
+    createDefaultLayout(ids),
+    "main",
+    {
+      kind: "page",
+      navProvenance: markNavDriven("to"),
+      params: { contributionId: "c31-persisted-page" },
+      regionAffinity: "main",
+      title: "C31 persisted page",
+    },
+    ids,
+  ).state;
+  const parsed = JSON.parse(serializeLayout(opened));
+  const page = Object.values(parsed.surfaces as Record<string, any>).find(
+    (surface) => surface.kind === "page",
+  );
+  assert.ok(page);
+  delete page.cardinality;
+
+  const restored = deserializeLayout(JSON.stringify(parsed));
+
+  assert.ok(restored);
+  assert.equal(
+    Object.values(restored.surfaces).find((surface) => surface.kind === "page")
+      ?.cardinality,
+    1,
+  );
 });
 
 test("deserialize preserves chat pane binding on structural surfaces", () => {

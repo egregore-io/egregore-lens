@@ -59,12 +59,24 @@ function derivedFromSurfaceKind(
   };
 }
 
+function derivedFromRegisteredContribution(
+  validate: (value: unknown) => boolean,
+): RehydrationPolicy {
+  return {
+    source: "derived-from-registered-contribution",
+    required: false,
+    fillWhen: "missing-only",
+    validate,
+  };
+}
+
 export const SURFACE_REHYDRATION_FIELDS = {
   id: persisted(true, isString),
   kind: persisted(true, isString),
   title: persisted(true, isString),
   closePolicy: persisted(true, isString),
   regionAffinity: persisted(true, isString),
+  cardinality: derivedFromRegisteredContribution((value) => value === 1),
   regionClaim: persisted(false, isStringLiteral(["shared", "exclusive"])),
   companionOf: persisted(false, isObject),
   sessionId: persisted(false, isString),

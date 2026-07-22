@@ -213,7 +213,12 @@
         },
         "listed": { "type": "boolean" },
         "regionClaim": { "$ref": "#/$defs/regionClaim" },
-        "companionOf": { "type": "string" }
+        "companionOf": { "type": "string" },
+        "cardinality": { "type": "integer", "const": 1 },
+        "initialState": {
+          "type": "object",
+          "additionalProperties": true
+        }
       },
       "allOf": [
         {

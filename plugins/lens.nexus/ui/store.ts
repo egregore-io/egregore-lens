@@ -138,10 +138,12 @@ export class NexusStore {
       ...(hasCurrentWork ? { currentWork: event.currentWork ?? null } : {}),
     });
     let changed = false;
+    let matched = false;
     const members = this.snapshot.members.map((member) => {
       if (member.sessionId !== event.sessionId) {
         return member;
       }
+      matched = true;
       const nextPresence =
         typeof presence === "string" ? presence : member.presence;
       const nextCurrentWork = hasCurrentWork
@@ -160,6 +162,10 @@ export class NexusStore {
         currentWork: nextCurrentWork,
       };
     });
+    if (!matched) {
+      void this.refresh();
+      return;
+    }
     if (changed) this.commit({ members });
   }
 

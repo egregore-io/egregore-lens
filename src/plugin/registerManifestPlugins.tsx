@@ -56,6 +56,7 @@ import {
 import { createPluginEvents } from "./runtime/pluginEvents";
 import { createChatPlaneContract } from "./chat-plane";
 import { surfaceUserActionError } from "@/stores/userActions/userActionErrors";
+import { cloneAndValidateSurfaceState } from "@/ui/workbench/contracts";
 import { wrapInvokeForWireSnapshot } from "@/testing/wire/snapshot";
 import type {
   CommandRun,
@@ -1086,6 +1087,15 @@ export function registerManifestPlugins(options?: {
               regionClaim: surface.regionClaim,
               companionOf: surface.companionOf,
               restorableParams: surface.restorableParams,
+              cardinality: surface.cardinality,
+              ...(surface.initialState !== undefined
+                ? {
+                    instanceState: {
+                      create: () =>
+                        cloneAndValidateSurfaceState(surface.initialState),
+                    },
+                  }
+                : {}),
               ...(surface.slot === "main"
                 ? { headerInset: surface.headerInset }
                 : {}),

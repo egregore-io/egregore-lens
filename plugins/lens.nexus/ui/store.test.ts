@@ -220,6 +220,36 @@ describe("NexusStore.applyBusEvent", () => {
     );
   });
 
+  it("re-reads the roster when status introduces an unknown session", async () => {
+    const { store, ctx } = await loadedStore([]);
+    const invoke = ctx.backend.invoke as ReturnType<typeof vi.fn>;
+    invoke.mockImplementation(async (verb: string) => {
+      if (verb === "status") return CONNECTED;
+      if (verb === "threads") return { threads: [] };
+      if (verb === "members") {
+        return { members: [memberRow("s_bravo", "online")] };
+      }
+      throw new Error(`unexpected ${verb}`);
+    });
+    invoke.mockClear();
+
+    store.applyBusEvent({
+      kind: "agent_lifecycle",
+      lifecycle: "status",
+      sessionId: "s_bravo",
+      data: { presence: "online" },
+    });
+
+    await vi.waitFor(() => {
+      expect(
+        store.getSnapshot().members.map((member) => member.sessionId),
+      ).toEqual(["s_bravo"]);
+    });
+    expect(
+      invoke.mock.calls.filter(([verb]) => verb === "status"),
+    ).toHaveLength(1);
+  });
+
   it("invalidates only the thread or DM named by a pushed message fact", async () => {
     const { store } = await loadedStore([]);
 
@@ -288,7 +318,7 @@ describe("NexusStore.applyBusEvent", () => {
     );
   });
 
-  it("does not commit when nothing changed", async () => {
+  it("does not commit when a known member status is unchanged", async () => {
     const { store } = await loadedStore([memberRow("s_indigo", "online")]);
     const listener = vi.fn();
     store.subscribe(listener);
@@ -297,12 +327,6 @@ describe("NexusStore.applyBusEvent", () => {
       lifecycle: "status",
       sessionId: "s_indigo",
       data: { presence: "online" },
-    });
-    store.applyBusEvent({
-      kind: "agent_lifecycle",
-      lifecycle: "status",
-      sessionId: "s_ghost",
-      data: { presence: "offline" },
     });
     expect(listener).not.toHaveBeenCalled();
   });

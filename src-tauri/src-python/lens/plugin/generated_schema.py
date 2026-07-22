@@ -24,7 +24,7 @@ SIDECAR_RESTART_POLICIES = ("backoff", "never")
 
 TOP_LEVEL_FIELDS = frozenset(("id", "name", "version", "description", "kernel", "contributes", "capabilities", "frontend", "backend", "sidecars", "activation", "dataSpaces", "uses"))
 CONTRIBUTES_FIELDS = frozenset(("surfaces", "rail", "commands", "projectIntegrations", "agentTools", "settings", "panePicker"))
-SURFACE_FIELDS = frozenset(("id", "label", "slot", "chrome", "headerInset", "headerRightControls", "presentation", "restorableParams", "listed", "regionClaim", "companionOf"))
+SURFACE_FIELDS = frozenset(("id", "label", "slot", "chrome", "headerInset", "headerRightControls", "presentation", "restorableParams", "listed", "regionClaim", "companionOf", "cardinality", "initialState"))
 RAIL_FIELDS = frozenset(("id", "placement", "label", "defaultCollapsed"))
 COMMAND_FIELDS = frozenset(("id", "title"))
 PROJECT_INTEGRATION_FIELDS = frozenset(("id", "contract", "version", "title", "goToLabel"))
@@ -129,6 +129,14 @@ GATE_FIXES = {
   "surfaceRestorableParamsInvalid": {
     "violation": "restorableParams must be an array of strings",
     "fix": "Use a JSON array of param key strings"
+  },
+  "surfaceCardinalityInvalid": {
+    "violation": "cardinality must be 1",
+    "fix": "Use \"cardinality\": 1 or omit the field"
+  },
+  "surfaceInitialStateInvalid": {
+    "violation": "initialState must be a JSON object",
+    "fix": "Use a JSON object for initialState"
   },
   "panePickerObject": {
     "violation": "pane picker contribution must be an object",
@@ -368,6 +376,8 @@ class SurfaceContribution(_Model):
     restorable_params: list[str] | None = Field(
         default=None, alias="restorableParams"
     )
+    cardinality: Literal[1] | None = None
+    initial_state: dict | None = Field(default=None, alias="initialState")
 
 
 class RailContribution(_Model):
@@ -687,6 +697,20 @@ def schema_violation_for_raw(folder: str, raw: object) -> GateViolation | None:
                     folder,
                     f"{locus}.restorableParams",
                     "surfaceRestorableParamsInvalid",
+                )
+            cardinality = surface_record.get("cardinality")
+            if cardinality is not None and cardinality != 1:
+                return _gate(
+                    folder,
+                    f"{locus}.cardinality",
+                    "surfaceCardinalityInvalid",
+                )
+            initial_state = surface_record.get("initialState")
+            if initial_state is not None and not isinstance(initial_state, dict):
+                return _gate(
+                    folder,
+                    f"{locus}.initialState",
+                    "surfaceInitialStateInvalid",
                 )
 
         for index, pane_picker in enumerate(contributes_record.get("panePicker", [])):

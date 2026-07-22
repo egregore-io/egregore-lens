@@ -105,7 +105,7 @@ class Nexus:
     async def status(self) -> Status:
         try:
             transport = await self._transport()
-        except Exception as error:
+        except RuntimeError as error:
             return Status(
                 configured=False,
                 connected=False,
@@ -115,7 +115,7 @@ class Nexus:
         write_authenticated = transport.write_authenticated
         try:
             await transport.get("/api/v1/health")
-        except Exception as error:
+        except RuntimeError as error:
             return Status(
                 configured=True,
                 connected=False,
@@ -128,7 +128,7 @@ class Nexus:
             capabilities = await transport.get("/api/v1/capabilities")
             if isinstance(capabilities, dict):
                 version = capabilities.get("version")
-        except Exception:
+        except RuntimeError:
             pass
         return Status(
             configured=True,

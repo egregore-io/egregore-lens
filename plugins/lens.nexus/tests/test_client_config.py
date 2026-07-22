@@ -89,3 +89,21 @@ async def test_nexus_status_uses_public_health_and_authenticated_capabilities() 
         "/api/v1/capabilities",
     ]
     assert requests[1].headers["authorization"] == "Bearer token"
+
+
+@pytest.mark.asyncio
+async def test_nexus_status_does_not_hide_transport_programming_errors() -> None:
+    class BrokenTransport:
+        gateway = "http://127.0.0.1:4551"
+        write_authenticated = False
+
+        async def get(self, _path: str):
+            raise ValueError("adapter bug")
+
+    nexus = Nexus(
+        gateway="http://127.0.0.1:4551",
+        http_transport=BrokenTransport(),  # type: ignore[arg-type]
+    )
+
+    with pytest.raises(ValueError, match="adapter bug"):
+        await nexus.status()

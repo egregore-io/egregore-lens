@@ -1,5 +1,5 @@
 import { ChevronLeft, ChevronRight, ExternalLink, FileText, Globe, RefreshCw } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { IconButton } from "@/ui/design/primitives";
 import { TabStrip, type TabStripItem } from "@/ui/design/patterns/navigation/TabStrip";
 import { AddressBar } from "@/ui/features/explorer/AddressBar";
@@ -13,10 +13,13 @@ import {
 } from "@/stores/workbench/browser";
 import type { PaneContribution, PaneContributionRenderProps } from "@/ui/workbench/protocol";
 import { BROWSER_SURFACE_ID, BROWSER_SURFACE_TITLE } from "./browserSurface";
+import {
+  browserSurfaceState,
+  isAllowedBrowserUrl,
+  readBrowserSurfaceState,
+} from "./browserSurfaceState";
 import "@/ui/features/explorer/ExplorerSurface.css";
 import "./browser.css";
-
-const EMPTY_TABS: BrowserTab[] = [];
 
 export const browserPaneContribution: PaneContribution = {
   id: BROWSER_SURFACE_ID,
@@ -32,45 +35,28 @@ export const browserPaneContribution: PaneContribution = {
     pinned: true,
     slot: "right",
   },
+  cardinality: 1,
   detachable: true,
+  instanceState: browserSurfaceState,
   Render: BrowserSurface,
 };
 
 export function BrowserSurface({
   contract,
   pane,
-  updatePaneParams,
 }: Partial<PaneContributionRenderProps>) {
-  const paneTabs = browserTabsFromPane(pane?.params);
-  const [localTabs, setLocalTabs] = useState<BrowserTab[]>([]);
-  const tabs = useMemo(
-    () => (localTabs.length > 0 ? localTabs : paneTabs),
-    [paneTabs, localTabs],
-  );
-  const [activeTabId, setActiveTabId] = useState<string | null>(() =>
-    typeof pane?.params?.activeTabId === "string" ? pane.params.activeTabId : null,
-  );
+  const surfaceContract = requireBrowserContract(contract);
+  const { tabs, activeTabId } = readBrowserSurfaceState(surfaceContract.instanceState);
   const activeTab = tabs.find((tab) => tab.id === activeTabId) ?? tabs[0] ?? null;
 
   function setActiveBrowserTab(
     id: string,
-    nextTabs: BrowserTab[] = tabs,
-    target: {
-      contract?: Partial<PaneContributionRenderProps>["contract"];
-      pane?: Partial<PaneContributionRenderProps>["pane"];
-      updatePaneParams?: Partial<PaneContributionRenderProps>["updatePaneParams"];
-    } = { contract, pane, updatePaneParams },
+    nextTabs: readonly BrowserTab[] = tabs,
   ) {
-    setActiveTabId(id);
-    const params = {
-      ...(target.pane?.params ?? {}),
+    surfaceContract.instanceState.patch({
       tabs: nextTabs,
       activeTabId: id,
-    };
-    target.contract?.actions?.updateParams(params);
-    if (target.pane?.id) {
-      target.updatePaneParams?.(target.pane.id, params);
-    }
+    });
   }
 
   function updateBrowserTab(previousId: string, nextTab: BrowserTab) {
@@ -84,24 +70,8 @@ export function BrowserSurface({
       existingIndex >= 0
         ? withoutPrevious.map((tab, index) => (index === existingIndex ? nextTab : tab))
         : [...withoutPrevious, nextTab];
-    setLocalTabs(nextTabs);
     setActiveBrowserTab(nextTab.id, nextTabs);
   }
-
-  useEffect(() => {
-    if (tabs.length === 0) {
-      if (activeTabId) setActiveTabId(null);
-      return;
-    }
-    if (!activeTabId || !tabs.some((tab) => tab.id === activeTabId)) {
-      const nextActiveId =
-        typeof pane?.params?.activeTabId === "string" &&
-        tabs.some((tab) => tab.id === pane.params?.activeTabId)
-          ? pane.params.activeTabId
-          : tabs[0]?.id ?? null;
-      if (nextActiveId) setActiveBrowserTab(nextActiveId, tabs, { contract, pane, updatePaneParams });
-    }
-  }, [activeTabId, contract, pane, tabs, updatePaneParams]);
 
   // Markdown links (and other surfaces) open URLs here via the request
   // store; consume once handled so a remount doesn't replay a stale open.
@@ -121,7 +91,6 @@ export function BrowserSurface({
       return;
     }
     const nextTabs = tabs.some((existing) => existing.id === tab.id) ? tabs : [...tabs, tab];
-    setLocalTabs(nextTabs);
     setActiveBrowserTab(tab.id, nextTabs);
   };
 
@@ -143,7 +112,7 @@ export function BrowserSurface({
       {tabs.length > 0 ? (
         <BrowserWebsiteTabs
           activeId={activeTab?.id ?? null}
-          contract={contract}
+          contract={surfaceContract}
           onSelect={(id) => setActiveBrowserTab(id)}
           tabs={tabs}
         />
@@ -153,7 +122,7 @@ export function BrowserSurface({
           <BrowserTabContent
             activeTabId={activeTab?.id ?? null}
             onTabChange={updateBrowserTab}
-            paneId={pane?.id}
+            paneId={pane?.id ?? surfaceContract.identity.surfaceId}
             tabs={tabs}
           />
         ) : (
@@ -162,6 +131,15 @@ export function BrowserSurface({
       </div>
     </section>
   );
+}
+
+function requireBrowserContract(
+  contract: PaneContributionRenderProps["contract"] | undefined,
+): NonNullable<PaneContributionRenderProps["contract"]> {
+  if (!contract) {
+    throw new Error("Browser surface requires a reconciled surface contract.");
+  }
+  return contract;
 }
 
 function BrowserNavigationControls({ activeTabId }: { activeTabId: string | null }) {
@@ -259,7 +237,7 @@ function BrowserWebsiteTabs({
   contract?: Partial<PaneContributionRenderProps>["contract"];
   onSelect: (id: string) => void;
   activeId: string | null;
-  tabs: BrowserTab[];
+  tabs: readonly BrowserTab[];
 }) {
   const items: TabStripItem[] = tabs.map((tab) => ({
     action: (
@@ -303,7 +281,7 @@ function BrowserTabContent({
   activeTabId: string | null;
   onTabChange: (previousId: string, tab: BrowserTab) => void;
   paneId?: string;
-  tabs: BrowserTab[];
+  tabs: readonly BrowserTab[];
 }) {
   return (
     <div className="browser-webview-stack">
@@ -441,28 +419,6 @@ function promoteTab(tab: BrowserTab, contract?: Partial<PaneContributionRenderPr
   });
 }
 
-function browserTabsFromPane(params: Record<string, unknown> | undefined): BrowserTab[] {
-  if (!params || !Array.isArray(params.tabs)) return EMPTY_TABS;
-  return params.tabs.filter(isBrowserTab);
-}
-
-function isBrowserTab(value: unknown): value is BrowserTab {
-  if (!value || typeof value !== "object") return false;
-  const tab = value as Partial<BrowserTab>;
-  const source = tab.source;
-  return (
-    typeof tab.id === "string" &&
-    typeof tab.title === "string" &&
-    (tab.contentType === "url" || tab.contentType === "live") &&
-    source?.kind === "url" &&
-    typeof source.url === "string" &&
-    isAllowedBrowserUrl(source.url) &&
-    typeof tab.mode === "string" &&
-    typeof tab.dirty === "boolean" &&
-    Boolean(tab.capabilities)
-  );
-}
-
 function isValidUrlInput(value: string): boolean {
   return normalizeUrl(value) != null;
 }
@@ -479,10 +435,6 @@ function normalizeUrl(value: string): string | null {
   } catch {
     return null;
   }
-}
-
-function isAllowedBrowserUrl(value: string): boolean {
-  return normalizeUrl(value) === value;
 }
 
 function registerBrowserWebview(id: string, webview: BrowserWebviewElement) {

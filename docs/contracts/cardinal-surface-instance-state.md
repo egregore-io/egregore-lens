@@ -1,6 +1,6 @@
 # Cardinal Surface And Instance-State Lifecycle Contract
 
-Status: DEFINED (2026-07-22)
+Status: ENFORCED (2026-07-22)
 Tracker row: C31 in ./00-index.md
 Hub: [00-index.md](./00-index.md)
 
@@ -79,6 +79,17 @@ is outside this contract's initial enforcement slice.
 
 ## Enforcement
 
-This contract becomes ENFORCED when the registration, reducer, engine-store,
-renderer, extension, Files, Browser, and structural-persistence gates named in
-the C31 registry row are green on main.
+- Registration and input policy:
+  `src/ui/workbench/protocol/surfaceDefinitions.ts`,
+  `surfaceOpenInputContract.ts`, and their focused tests.
+- Cardinal reducer paths:
+  `src/ui/workbench/protocol/surfaceCardinality.ts`, `layoutReducer.ts`, and
+  `surfaceCardinality.test.ts` plus `layoutReducer.test.ts`.
+- State lifecycle and renderer binding:
+  `src/stores/workbench/engine/surfaceStateSlice.ts`,
+  `src/ui/workbench/surfaces/SurfaceResolver.tsx`, and the state/contract tests.
+- Native and extension consumers: Files, Browser, manifest adapter/schema, and
+  their focused tests.
+- Cross-operation and structural-persistence gate:
+  `src/stores/workbench/layout/__tests__/surfaceStateLifecycle.test.tsx` and
+  `layoutPersistence.test.ts`.

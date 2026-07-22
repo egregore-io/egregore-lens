@@ -269,7 +269,7 @@ test("closing Context makes Files fill the right region", () => {
   assert.equal(closed.regions.right.mode, "open", "right stays open with one tile");
 });
 
-test("closing the final right tile closes the region and preserves it for restore", () => {
+test("closing the final right tile disposes it before a fresh region restore", () => {
   const { state, ids } = mkStateWithRight();
   // Close context, then files -> region closes.
   const rightSurfaceIds = surfaceIdsInRegion(state, "right");
@@ -277,12 +277,18 @@ test("closing the final right tile closes the region and preserves it for restor
   for (const surfaceId of rightSurfaceIds) next = closeSurface(next, surfaceId, ids);
   assert.equal(next.regions.right.mode, "closed");
   assert.equal(next.regions.right.tree, null);
-  assert.notEqual(next.regions.right.previousTree, null, "previous tree preserved");
+  assert.equal(next.regions.right.previousTree, null, "closed surface is not preserved");
+  for (const surfaceId of rightSurfaceIds) {
+    assert.equal(next.surfaces[surfaceId], undefined, "closed surface is disposed");
+  }
   assertMainInvariant(next);
 
   const restored = restoreRegion(next, "right", ids);
   assert.equal(restored.regions.right.mode, "open");
-  assert.notEqual(restored.regions.right.tree, null, "restored tree present");
+  assert.notEqual(restored.regions.right.tree, null, "fresh default tree present");
+  for (const surfaceId of rightSurfaceIds) {
+    assert.equal(restored.surfaces[surfaceId], undefined, "closed id does not resurrect");
+  }
 });
 
 test("closeRegion preserves the tree and restoreRegion brings it back", () => {

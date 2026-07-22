@@ -1303,7 +1303,7 @@ export function closeSurface(
     next = { ...next, surfaces: { ...next.surfaces, [replacement.id]: replacement } };
     next = refocusAfterRemovalReplacing(next, surfaceId, replacement.id, regionId);
     next = ensureMainInvariant(next, ids);
-    return removeUnreferencedSurfaces(next);
+    return purgeSurfaceFromPreservedTrees(next, surfaceId);
   }
 
   const prevTree = region.tree;
@@ -1336,7 +1336,7 @@ export function closeSurface(
 
   next = refocusAfterRemoval(next, surfaceId);
   next = ensureMainInvariant(next, ids);
-  return removeUnreferencedSurfaces(next);
+  return purgeSurfaceFromPreservedTrees(next, surfaceId);
 }
 
 /** Companion invariant: every surface declaring `companionOf` must have its

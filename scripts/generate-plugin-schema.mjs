@@ -187,6 +187,8 @@ interface PluginSurfaceContributionBase {
   listed?: boolean;
   regionClaim?: RegionClaim;
   companionOf?: string;
+  cardinality?: 1;
+  initialState?: Readonly<Record<string, unknown>>;
 }
 
 export interface MainPluginSurfaceContribution
@@ -571,6 +573,23 @@ export function validateRawPluginManifest(
           "surfaceRestorableParamsInvalid",
         );
       }
+      if (surface.cardinality !== undefined && surface.cardinality !== 1) {
+        return fail(
+          folder,
+          \`\${locus}.cardinality\`,
+          "surfaceCardinalityInvalid",
+        );
+      }
+      if (
+        surface.initialState !== undefined &&
+        !isRecord(surface.initialState)
+      ) {
+        return fail(
+          folder,
+          \`\${locus}.initialState\`,
+          "surfaceInitialStateInvalid",
+        );
+      }
     }
 
     for (const [index, panePicker] of ((raw.contributes.panePicker ?? []) as unknown[]).entries()) {
@@ -935,6 +954,8 @@ class SurfaceContribution(_Model):
     restorable_params: list[str] | None = Field(
         default=None, alias="restorableParams"
     )
+    cardinality: Literal[1] | None = None
+    initial_state: dict | None = Field(default=None, alias="initialState")
 
 
 class RailContribution(_Model):
@@ -1254,6 +1275,20 @@ def schema_violation_for_raw(folder: str, raw: object) -> GateViolation | None:
                     folder,
                     f"{locus}.restorableParams",
                     "surfaceRestorableParamsInvalid",
+                )
+            cardinality = surface_record.get("cardinality")
+            if cardinality is not None and cardinality != 1:
+                return _gate(
+                    folder,
+                    f"{locus}.cardinality",
+                    "surfaceCardinalityInvalid",
+                )
+            initial_state = surface_record.get("initialState")
+            if initial_state is not None and not isinstance(initial_state, dict):
+                return _gate(
+                    folder,
+                    f"{locus}.initialState",
+                    "surfaceInitialStateInvalid",
                 )
 
         for index, pane_picker in enumerate(contributes_record.get("panePicker", [])):

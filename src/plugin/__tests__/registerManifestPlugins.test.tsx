@@ -532,10 +532,13 @@ describe("registerManifestPlugins", () => {
   });
 
   it("registers static contributions BEFORE any plugin code loads", () => {
+    const raw = structuredClone(NEXUS_LIKE) as Record<string, any>;
+    raw.contributes.surfaces[0].cardinality = 1;
+    raw.contributes.surfaces[0].initialState = { open: true };
     const loader = vi.fn(async () => ({ default: GOOD_PLUGIN }));
     const result = registerManifestPlugins({
       manifests: loadManifests(() => [
-        { folder: "lens.testnexus", raw: NEXUS_LIKE },
+        { folder: "lens.testnexus", raw },
       ]),
       entries: { "lens.testnexus": loader },
     });
@@ -551,6 +554,23 @@ describe("registerManifestPlugins", () => {
       "lens.testnexus:open-home",
     ]);
     expect(registered!.surfaces.find((s) => s.id === "home")!.headerInset).toBe("offset");
+    expect(registered!.surfaces.find((s) => s.id === "home")).toMatchObject({
+      cardinality: 1,
+    });
+    expect(
+      registered!.surfaces.find((s) => s.id === "home")!.instanceState?.create({
+        regionId: "main",
+        surface: {
+          id: "home",
+          kind: "extension",
+          title: "Home",
+          closePolicy: "close-leaf",
+          regionAffinity: "main",
+          extensionId: "lens.testnexus",
+          extensionSurfaceId: "home",
+        },
+      }),
+    ).toEqual({ open: true });
     expect(loader).not.toHaveBeenCalled(); // laziness: no code loaded yet
   });
 

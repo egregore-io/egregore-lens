@@ -11,4 +11,5 @@ export * from "./layoutReducer";
 export * from "./chatPaneBinding";
 export * from "./contextScopeBinding";
 export * from "./terminalBinding";
+export * from "./surfaceDefinitions";
 export * from "../contracts";

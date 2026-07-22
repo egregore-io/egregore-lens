@@ -26,6 +26,34 @@ afterEach(async () => {
 });
 
 describe("buildExtensionSurfaceOpenInput — exclusive surfaces", () => {
+  it("carries registered cardinality into the open input", () => {
+    const ext = registerBundledExtension(
+      { ...baseMeta, id: "lens.test.cardinal" },
+      (host) => {
+        host.surfaces.register({
+          id: "files-like",
+          label: "Files-like",
+          description: "Cardinal surface",
+          preferredChrome: "inspector",
+          preferredSlot: "right",
+          cardinality: 1,
+          Render: () => null,
+        });
+      },
+      { source: "manifest" },
+    );
+    registered.push(ext);
+
+    const input = buildExtensionSurfaceOpenInput({
+      extensionId: ext.id,
+      surfaceId: "files-like",
+      paneId: "files-like-right",
+      params: {},
+    });
+
+    expect(input?.cardinality).toBe(1);
+  });
+
   it("plans declared right-rail companions when opening their owner surface", () => {
     const ext = registerBundledExtension(
       { ...baseMeta, id: "lens.test.companion" },

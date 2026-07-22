@@ -42,6 +42,7 @@ describe("SurfaceOpenInput contract", () => {
     expect(policy.detachable).toMatchObject({ class: "registered-carried" });
     expect(policy.navProvenance).toMatchObject({ class: "per-open" });
     expect(policy.presentation).toMatchObject({ class: "registered-carried" });
+    expect(policy.cardinality).toMatchObject({ class: "registered-carried" });
     expect(policy.paneContextBinding).toMatchObject({ class: "per-open" });
   });
 
@@ -179,6 +180,7 @@ describe("SurfaceOpenInput contract", () => {
       id: "c8-native-page",
       kind: "native",
       title: "C8 Native Page",
+      cardinality: 1,
       headerInset: "offset",
       detachable: true,
       Render: () => null,
@@ -196,6 +198,7 @@ describe("SurfaceOpenInput contract", () => {
     const opened = openSurface(createDefaultLayout(ids), input, ids);
 
     expect(opened.state.surfaces[opened.surfaceId]).toMatchObject({
+      cardinality: 1,
       detachable: true,
       headerInset: "offset",
     });
@@ -206,5 +209,16 @@ describe("SurfaceOpenInput contract", () => {
         ids,
       ),
     ).toThrow(/SurfaceOpenInput\.headerInset/);
+    expect(() =>
+      openSurface(
+        opened.state,
+        {
+          ...input,
+          cardinality: 2,
+          surfaceId: "c8-bad-cardinality",
+        } as unknown as SurfaceOpenInput,
+        ids,
+      ),
+    ).toThrow(/SurfaceOpenInput\.cardinality/);
   });
 });

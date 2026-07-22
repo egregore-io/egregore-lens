@@ -45,6 +45,8 @@ export const EXTENSION_PANE_ADAPTER_FIELD_POLICY = {
   preferredSlot: { destination: "open-input-only", required: true },
   regionClaim: { destination: "open-input-only", required: false },
   companionOf: { destination: "open-input-only", required: false },
+  cardinality: { destination: "pane-contribution", required: false },
+  instanceState: { destination: "pane-contribution", required: false },
   restorableParams: { destination: "launcher-only", required: false },
   headerInset: { destination: "pane-contribution", required: false },
   presentation: { destination: "open-input-only", required: false },

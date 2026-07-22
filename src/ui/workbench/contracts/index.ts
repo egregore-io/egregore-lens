@@ -27,3 +27,4 @@ export * from "./buildWindowCompositionContract";
 export * from "./scaffoldAssociations";
 export * from "./layoutCommands";
 export * from "./memoizedSurfaceContract";
+export * from "./surfaceInstanceState";

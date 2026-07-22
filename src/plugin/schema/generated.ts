@@ -94,7 +94,9 @@ const SURFACE_FIELDS = [
   "restorableParams",
   "listed",
   "regionClaim",
-  "companionOf"
+  "companionOf",
+  "cardinality",
+  "initialState"
 ] as const;
 const RAIL_FIELDS = [
   "id",
@@ -261,6 +263,14 @@ const GATE_FIXES = {
   "surfaceRestorableParamsInvalid": {
     "violation": "restorableParams must be an array of strings",
     "fix": "Use a JSON array of param key strings"
+  },
+  "surfaceCardinalityInvalid": {
+    "violation": "cardinality must be 1",
+    "fix": "Use \"cardinality\": 1 or omit the field"
+  },
+  "surfaceInitialStateInvalid": {
+    "violation": "initialState must be a JSON object",
+    "fix": "Use a JSON object for initialState"
   },
   "panePickerObject": {
     "violation": "pane picker contribution must be an object",
@@ -550,6 +560,8 @@ interface PluginSurfaceContributionBase {
   listed?: boolean;
   regionClaim?: RegionClaim;
   companionOf?: string;
+  cardinality?: 1;
+  initialState?: Readonly<Record<string, unknown>>;
 }
 
 export interface MainPluginSurfaceContribution
@@ -932,6 +944,23 @@ export function validateRawPluginManifest(
           folder,
           `${locus}.restorableParams`,
           "surfaceRestorableParamsInvalid",
+        );
+      }
+      if (surface.cardinality !== undefined && surface.cardinality !== 1) {
+        return fail(
+          folder,
+          `${locus}.cardinality`,
+          "surfaceCardinalityInvalid",
+        );
+      }
+      if (
+        surface.initialState !== undefined &&
+        !isRecord(surface.initialState)
+      ) {
+        return fail(
+          folder,
+          `${locus}.initialState`,
+          "surfaceInitialStateInvalid",
         );
       }
     }

@@ -96,4 +96,40 @@ describe("shared plugin manifest fixture corpus (TS)", () => {
     expect(result.error).toBeNull();
     expectNexusBornNativeShape(result.manifest!);
   });
+
+  it("accepts bounded cardinal surface state and rejects invalid declarations", () => {
+    const valid = {
+      id: "lens.cardinal",
+      name: "Cardinal fixture",
+      version: "0.0.1",
+      contributes: {
+        surfaces: [{
+          id: "cardinal",
+          label: "Cardinal",
+          slot: "right",
+          chrome: "inspector",
+          cardinality: 1,
+          initialState: { open: true },
+        }],
+      },
+    };
+
+    const accepted = promoteManifest("lens.cardinal", valid);
+    expect(accepted.error).toBeNull();
+    expect(accepted.manifest?.contributes.surfaces?.[0]).toMatchObject({
+      cardinality: 1,
+      initialState: { open: true },
+    });
+
+    for (const [field, value] of [
+      ["cardinality", 2],
+      ["initialState", []],
+    ] as const) {
+      const raw = structuredClone(valid) as Record<string, any>;
+      raw.contributes.surfaces[0][field] = value;
+      const rejected = promoteManifest("lens.cardinal", raw);
+      expect(rejected.manifest).toBeNull();
+      expect(rejected.error).toContain(field);
+    }
+  });
 });

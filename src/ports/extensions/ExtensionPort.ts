@@ -19,6 +19,8 @@ import type {
   SurfaceContract,
   WindowCompositionContract,
 } from "@/ui/workbench/contracts";
+import type { SurfaceInstanceStateDefinition } from "@/ui/workbench/contracts";
+import type { SurfaceCardinality } from "@/ui/workbench/protocol";
 import type {
   PersistedActionItem,
   ProjectDetail,
@@ -130,6 +132,8 @@ export type ExtensionSurfaceContribution = {
    * a conversation. The plugin owns this declaration; the host reads it.
    */
   presentation?: "chat" | "view" | "inspector";
+  cardinality?: SurfaceCardinality;
+  instanceState?: SurfaceInstanceStateDefinition;
   Render: ComponentType<ExtensionSurfaceRenderProps>;
 };
 

@@ -30,10 +30,12 @@ describe("extension pane contributions", () => {
         "HeaderControls",
         "HeaderRightControls",
         "Render",
+        "cardinality",
         "companionOf",
         "description",
         "headerInset",
         "id",
+        "instanceState",
         "label",
         "listed",
         "preferredChrome",
@@ -61,6 +63,63 @@ describe("extension pane contributions", () => {
       destination: "open-input-only",
       required: false,
     });
+    expect(EXTENSION_PANE_ADAPTER_FIELD_POLICY.cardinality).toMatchObject({
+      destination: "pane-contribution",
+      required: false,
+    });
+    expect(EXTENSION_PANE_ADAPTER_FIELD_POLICY.instanceState).toMatchObject({
+      destination: "pane-contribution",
+      required: false,
+    });
+  });
+
+  it("forwards cardinality and instance state through the synthesized pane contribution", () => {
+    const extension = registerBundledExtension(
+      {
+        id: "lens.c31.surface",
+        name: "C31 Surface",
+        description: "Cardinal extension fixture",
+        status: "installed",
+        Icon,
+      },
+      (host) => {
+        host.surfaces.register({
+          id: "cardinal",
+          label: "Cardinal",
+          description: "Cardinal surface",
+          preferredChrome: "inspector",
+          preferredSlot: "right",
+          cardinality: 1,
+          instanceState: { create: () => ({ open: true }) },
+          Render: () => null,
+        });
+      },
+      { source: "manifest" },
+    );
+    registered.push(extension);
+
+    const contribution = resolvePaneContribution(
+      extensionPane({
+        extensionId: extension.id,
+        extensionSurfaceId: "cardinal",
+        id: "pane-cardinal",
+        surfaceId: "cardinal",
+      }),
+    );
+
+    expect(contribution?.cardinality).toBe(1);
+    expect(contribution?.instanceState?.create({
+      regionId: "right",
+      surface: {
+        id: "surface-cardinal",
+        kind: "extension",
+        title: "Cardinal",
+        closePolicy: "close-leaf",
+        regionAffinity: "right",
+        extensionId: extension.id,
+        extensionSurfaceId: "cardinal",
+      },
+    })).toEqual({ open: true });
   });
 
   it("passes SurfaceContract and ChatContract to extension render props", () => {

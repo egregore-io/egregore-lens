@@ -464,6 +464,9 @@ function materializeSurface(
     closePolicy:
       checkedInput.closePolicy ?? defaultClosePolicy(region, isRootMain),
     regionAffinity: checkedInput.regionAffinity ?? region,
+    ...(checkedInput.cardinality !== undefined
+      ? { cardinality: checkedInput.cardinality }
+      : {}),
     ...(checkedInput.regionClaim !== undefined
       ? { regionClaim: checkedInput.regionClaim }
       : {}),

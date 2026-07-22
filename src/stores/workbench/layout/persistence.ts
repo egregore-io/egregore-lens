@@ -19,6 +19,7 @@ import {
   isContextScopeBinding,
 } from "@/ui/workbench/protocol/contextScopeBinding";
 import { isTerminalPaneBinding } from "@/ui/workbench/protocol/terminalBinding";
+import { registeredSurfaceDefinition } from "@/ui/workbench/protocol/surfaceDefinitions";
 
 // ---------------------------------------------------------------------------
 // Persistence for the surface tiling layout. We persist ONLY structural shape:
@@ -162,7 +163,7 @@ function normalizePersistedLayout(
   // Backfill `detachable` first: snapshots serialized before the
   // window-placement contract carry no such field, so a restored surface would
   // never wire onDetach and the Detach affordance would silently vanish.
-  const surfaces = backfillDetachable(state.surfaces);
+  const surfaces = backfillCardinality(backfillDetachable(state.surfaces));
 
   const right = state.regions.right;
   const tree = normalizeLegacyRightDefaultSplit(
@@ -247,6 +248,23 @@ function backfillDetachable(
       // them (detachable:false was never user intent). Their identity round-
       // trips through `extension:<extensionId>:<surfaceId>` now — recompute.
       next[id] = { ...surface, detachable: true };
+      changed = true;
+    } else {
+      next[id] = surface;
+    }
+  }
+  return changed ? next : surfaces;
+}
+
+function backfillCardinality(
+  surfaces: Record<string, SurfaceInstance>,
+): Record<string, SurfaceInstance> {
+  let changed = false;
+  const next: Record<string, SurfaceInstance> = {};
+  for (const [id, surface] of Object.entries(surfaces)) {
+    const cardinality = registeredSurfaceDefinition(surface)?.cardinality;
+    if (surface.cardinality === undefined && cardinality !== undefined) {
+      next[id] = { ...surface, cardinality };
       changed = true;
     } else {
       next[id] = surface;

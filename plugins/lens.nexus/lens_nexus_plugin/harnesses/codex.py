@@ -5,10 +5,7 @@ the per-transport capability."""
 
 from __future__ import annotations
 
-from lens_nexus_plugin.harnesses.base import StructuredCommandModelAdapter
-
 STEER_VIA_WEBSTREAM = True
-MODEL_ADAPTER = StructuredCommandModelAdapter("codex")
 
 
 def terminal_attach_command(name: str) -> list[str]:

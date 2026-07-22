@@ -6,7 +6,4 @@ peter finished counting to forty before the probe delivered). Writing the
 message into the agent's pty is the mid-turn lane.
 """
 
-from lens_nexus_plugin.harnesses.base import StructuredCommandModelAdapter
-
 STEER_VIA_PTY = True
-MODEL_ADAPTER = StructuredCommandModelAdapter("claude")

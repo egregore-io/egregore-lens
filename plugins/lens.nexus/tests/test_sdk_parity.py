@@ -1,0 +1,533 @@
+"""Behavioral baseline for the SDK-shaped Nexus client extraction.
+
+These tests intentionally exercise the current ``NexusBackend``. Later
+refactor tasks run the same portable expectations against ``lens_nexus.Nexus``
+before the plugin entrypoint moves.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import queue
+import threading
+from collections import deque
+from typing import Any
+
+import httpx
+import pytest
+
+from lens.plugin import PluginCommandError
+from lens_nexus.backend import NexusBackend, resolve_gateway_url
+from lens_nexus.observe import ObserveReader
+from lens_nexus.schemas import (
+    NexusAgentArgs,
+    NexusCommandArgs,
+    NexusCompactArgs,
+    NexusEmptyArgs,
+    NexusHistoryArgs,
+    NexusInterruptArgs,
+    NexusObserveArgs,
+    NexusPromptArgs,
+    NexusQueueMutationArgs,
+    NexusReadMessageArgs,
+    NexusSearchArgs,
+    NexusSteerArgs,
+)
+
+
+class _Storage:
+    def get(self, key: str, default: Any = None) -> Any:
+        values = {
+            "bearer": "token",
+            "bearerGatewayUrl": "http://127.0.0.1:4551",
+        }
+        return values.get(key, default)
+
+
+class _Host:
+    storage = _Storage()
+
+
+class _App:
+    def emit(self, *_args: Any) -> None:
+        return None
+
+
+def _backend() -> NexusBackend:
+    backend = object.__new__(NexusBackend)
+    backend._host = _Host()
+    backend._pact_recorder = None
+    backend._terminals = {}
+    backend._fleet = None
+    backend._bus_topics = ()
+    backend._rest_provenance_count = 0
+    return backend
+
+
+class _FakeGateway:
+    """Portable response fixture: no Lens result classes in expected data."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, str, dict[str, Any]]] = []
+
+    async def resolve(self) -> tuple[str, str]:
+        return "http://127.0.0.1:4551", "fixture"
+
+    async def get(
+        self,
+        path: str,
+        params: dict[str, Any] | None = None,
+        anonymous: bool = False,
+    ) -> Any:
+        params = params or {}
+        self.calls.append(("GET", path, {**params, "anonymous": anonymous}))
+        responses: dict[str, Any] = {
+            "/api/v1/health": {"ok": True},
+            "/api/v1/capabilities": {"version": 1},
+            "/api/v1/threads": {
+                "threads": [{"name": "core", "members": ["a_bob"], "lastAt": 9}]
+            },
+            "/api/v1/threads/core/history": {
+                "entries": [
+                    {
+                        "messageId": "m_thread",
+                        "from": "a_bob",
+                        "when": 10,
+                        "body": "thread body",
+                    }
+                ]
+            },
+            "/api/v1/dms/a_bob/history": {
+                "entries": [
+                    {
+                        "messageId": "m_dm",
+                        "from": "human",
+                        "when": 11,
+                        "body": "dm body",
+                    }
+                ]
+            },
+            "/api/v1/members": {
+                "members": [
+                    {
+                        "agentId": "a_bob",
+                        "kind": "local.agent",
+                        "name": "Bob",
+                        "sessionId": "s_bob",
+                        "presence": "online",
+                    },
+                    {
+                        "kind": "local.human",
+                        "name": "Earl",
+                        "sessionId": "s_earl",
+                        "presence": "online",
+                    },
+                ]
+            },
+            "/api/v1/agents/a_bob": {
+                "agent": {
+                    "agentId": "a_bob",
+                    "name": "Bob",
+                    "disabled": False,
+                },
+                "runtimes": [
+                    {
+                        "runtimeId": "r_bob",
+                        "agentId": "a_bob",
+                        "presence": "online",
+                        "harness": "codex",
+                        "active": True,
+                    }
+                ],
+            },
+            "/api/v1/agents/a_bob/metadata": {
+                "metadata": {"lens": {"role": "reviewer", "project": "default"}}
+            },
+            "/api/v1/runtimes": {
+                "runtimes": [
+                    {
+                        "runtimeId": "r_bob",
+                        "agentId": "a_bob",
+                        "presence": "online",
+                        "harness": "codex",
+                        "active": True,
+                    }
+                ]
+            },
+            "/api/v1/messages/m_1": {
+                "id": "m_1",
+                "from": "a_bob",
+                "scope": "thread",
+                "thread": "core",
+                "body": "resolved",
+                "createdAt": 12,
+            },
+            "/api/v1/search": {"hits": [{"kind": "message", "id": "m_1"}]},
+            "/api/conversation/prompt": {
+                "target": "Bob",
+                "sessionId": "s_bob",
+                "turnActive": False,
+                "steerCapability": "native_steer",
+                "seq": 4,
+                "revision": 2,
+                "commands": [],
+            },
+        }
+        return responses[path]
+
+
+@pytest.mark.asyncio
+async def test_discovery_and_manual_override_precedence_stays_health_gated() -> None:
+    probed: list[str] = []
+
+    async def probe(url: str) -> bool:
+        probed.append(url)
+        return url != "http://127.0.0.1:4000"
+
+    resolved = await resolve_gateway_url(
+        env_url=None,
+        stored_url="http://127.0.0.1:4000",
+        discovery={"url": "http://127.0.0.1:4551", "pid": 10},
+        legacy_url="http://127.0.0.1:4999",
+        probe=probe,
+        pid_alive=lambda pid: pid == 10,
+    )
+
+    assert resolved == ("http://127.0.0.1:4551", "discovery")
+    assert probed == ["http://127.0.0.1:4000", "http://127.0.0.1:4551"]
+
+
+@pytest.mark.asyncio
+async def test_gateway_read_matrix_returns_portable_values_without_pact_or_terminal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    backend = _backend()
+    gateway = _FakeGateway()
+    app = _App()
+    monkeypatch.setattr(backend, "_resolve_gateway", gateway.resolve)
+    monkeypatch.setattr(backend, "_get", gateway.get)
+    monkeypatch.setattr(backend, "_ensure_fleet_reader", lambda *_args: None)
+    monkeypatch.setattr(backend, "_bind_recorder_emitter", lambda *_args: None)
+
+    async def no_autoattach(_members: Any) -> None:
+        assert backend._pact_recorder is None
+
+    monkeypatch.setattr(backend, "_autoattach_observers", no_autoattach)
+    monkeypatch.setattr(backend, "_ensure_conversation_topic", lambda *_args: None)
+
+    status = await backend.status(NexusEmptyArgs(), app)
+    threads = await backend.threads(NexusEmptyArgs(), app)
+    thread_history = await backend.thread_history(NexusHistoryArgs(name="core"), app)
+    dm_history = await backend.dm_history(
+        NexusHistoryArgs(name="a_bob", me="a_alice"), app
+    )
+    members = await backend.members(NexusEmptyArgs(), app)
+    agent = await backend.agent_show(NexusAgentArgs(agentId="a_bob"), app)
+    runtimes = await backend.runtimes(NexusEmptyArgs(), app)
+    message = await backend.read_message(NexusReadMessageArgs(id="m_1"), app)
+    search = await backend.search(NexusSearchArgs(query="resolved", limit=3), app)
+    queue_snapshot = await backend.queue_snapshot(
+        NexusObserveArgs(name="Bob", agentId="a_bob", sessionId="s_bob"), app
+    )
+    await asyncio.sleep(0)
+
+    assert status.model_dump(by_alias=True) == {
+        "configured": True,
+        "connected": True,
+        "gatewayUrl": "http://127.0.0.1:4551",
+        "capabilitiesVersion": 1,
+        "error": None,
+        "writeAuthenticated": True,
+    }
+    assert threads.model_dump(by_alias=True)["threads"] == [
+        {"name": "core", "members": ["a_bob"], "lastAt": 9}
+    ]
+    assert thread_history.model_dump(by_alias=True)["entries"][0]["messageId"] == "m_thread"
+    assert dm_history.model_dump(by_alias=True)["entries"][0]["messageId"] == "m_dm"
+    assert [row["kind"] for row in members.model_dump(by_alias=True)["members"]] == [
+        "local.agent",
+        "local.human",
+    ]
+    assert agent.model_dump(by_alias=True)["agent"] == {
+        "agentId": "a_bob",
+        "name": "Bob",
+        "tier": None,
+        "disabled": False,
+        "role": "reviewer",
+        "project": "default",
+    }
+    assert runtimes.model_dump(by_alias=True)["runtimes"][0]["runtimeId"] == "r_bob"
+    assert message.model_dump(by_alias=True)["body"] == "resolved"
+    assert search.model_dump(by_alias=True)["hits"] == [{"kind": "message", "id": "m_1"}]
+    assert queue_snapshot.model_dump(by_alias=True)["sessionId"] == "s_bob"
+    assert backend._terminals == {}
+    assert ("GET", "/api/v1/dms/a_bob/history", {"me": "a_alice", "anonymous": True}) in gateway.calls
+
+
+@pytest.mark.asyncio
+async def test_authenticated_http_failures_keep_typed_classification(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    backend = _backend()
+
+    async def client_for(handler: httpx.MockTransport) -> tuple[httpx.AsyncClient, str]:
+        return (
+            httpx.AsyncClient(
+                base_url="http://127.0.0.1:4551",
+                headers={"Authorization": "Bearer token"},
+                transport=handler,
+            ),
+            "http://127.0.0.1:4551",
+        )
+
+    async def rejected_client() -> tuple[httpx.AsyncClient, str]:
+        return await client_for(
+            httpx.MockTransport(
+                lambda request: httpx.Response(401, text="denied", request=request)
+            )
+        )
+
+    monkeypatch.setattr(backend, "_client", rejected_client)
+    with pytest.raises(PluginCommandError) as get_error:
+        await backend._get("/api/v1/members")
+    assert get_error.value.kind == "upstream"
+    assert "401" in str(get_error.value)
+
+    async def conflict_client() -> tuple[httpx.AsyncClient, str]:
+        return await client_for(
+            httpx.MockTransport(
+                lambda request: httpx.Response(409, text="conflict", request=request)
+            )
+        )
+
+    monkeypatch.setattr(backend, "_client", conflict_client)
+    with pytest.raises(PluginCommandError) as post_error:
+        await backend._post_json("/api/v1/messages", {"body": "hello"})
+    assert post_error.value.kind == "upstream"
+    assert "409" in str(post_error.value)
+
+    async def unreachable_client() -> tuple[httpx.AsyncClient, str]:
+        def fail(request: httpx.Request) -> httpx.Response:
+            raise httpx.ConnectError("offline", request=request)
+
+        return await client_for(httpx.MockTransport(fail))
+
+    monkeypatch.setattr(backend, "_client", unreachable_client)
+    with pytest.raises(PluginCommandError) as unreachable:
+        await backend._get("/api/v1/members")
+    assert unreachable.value.kind == "upstream"
+    assert "unreachable" in str(unreachable.value)
+
+
+class _FakeSessionReader:
+    def __init__(self) -> None:
+        self.frames: list[dict[str, Any]] = []
+
+    def send_input(self, text: str, *, client_message_id: str, agent_id: str | None) -> None:
+        self.frames.append(
+            {"t": "input", "text": text, "clientMessageId": client_message_id, "agentId": agent_id}
+        )
+
+    def input_result(self, client_id: str) -> dict[str, Any]:
+        return {
+            "commandId": "cmd_prompt",
+            "clientMessageId": client_id,
+            "sessionId": "s_bob",
+            "state": "queued",
+            "revision": 1,
+            "seq": 1,
+        }
+
+    def send_steer(self, text: str, *, client_message_id: str, agent_id: str | None) -> None:
+        self.frames.append(
+            {"t": "steer", "text": text, "clientMessageId": client_message_id, "agentId": agent_id}
+        )
+
+    def steer_result(self, client_id: str) -> dict[str, Any]:
+        return {"accepted": True, "delivery": "native", "turnId": "turn_1"}
+
+    def send_interrupt(self, *, client_message_id: str, agent_id: str | None) -> None:
+        self.frames.append(
+            {"t": "interrupt", "clientMessageId": client_message_id, "agentId": agent_id}
+        )
+
+    def interrupt_result(self, client_id: str) -> dict[str, Any]:
+        return {"t": "interrupt.ack", "clientMessageId": client_id, "interrupted": True}
+
+    def command_receipt(self, client_id: str) -> dict[str, Any]:
+        return {
+            "t": "command.receipt",
+            "commandKind": "harness.interrupt",
+            "commandId": "cmd_interrupt",
+            "clientId": client_id,
+            "state": "completed",
+        }
+
+    def send_queue_mutation(self, action: str, **payload: Any) -> None:
+        self.frames.append({"t": f"queue.{action}", **payload})
+
+    def queue_mutation_result(self, mutation_id: str) -> dict[str, Any]:
+        return {
+            "clientMutationId": mutation_id,
+            "commandId": "cmd_prompt",
+            "sessionId": "s_bob",
+            "state": "queued",
+            "steerCapability": "native_steer",
+            "revision": 2,
+            "seq": 2,
+        }
+
+    def catalog(self) -> dict[str, Any]:
+        return {
+            "harness": "codex",
+            "catalogVersion": "1",
+            "commands": [
+                {"name": "compact", "class": "harness", "invocation": "structured"}
+            ],
+        }
+
+    def send_commands_list(self) -> None:
+        self.frames.append({"t": "commands.list"})
+
+    def send_command(
+        self,
+        command: str,
+        *,
+        args: dict[str, Any] | None,
+        client_command_id: str,
+    ) -> None:
+        self.frames.append(
+            {"t": "command", "name": command, "args": args, "clientCommandId": client_command_id}
+        )
+
+    def command_result(self, client_id: str) -> dict[str, Any]:
+        return {"t": "command.done", "clientCommandId": client_id, "ok": True}
+
+
+@pytest.mark.asyncio
+async def test_session_command_matrix_preserves_exact_target_and_correlation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    backend = _backend()
+    reader = _FakeSessionReader()
+    app = _App()
+    bindings: list[tuple[str, str | None, str | None]] = []
+
+    async def session_reader(
+        name: str,
+        expected_session_id: str | None = None,
+        expected_agent_id: str | None = None,
+    ) -> _FakeSessionReader:
+        bindings.append((name, expected_session_id, expected_agent_id))
+        return reader
+
+    async def member(_name: str) -> Any:
+        return type("Member", (), {"agent_id": "a_bob"})()
+
+    monkeypatch.setattr(backend, "_session_reader", session_reader)
+    monkeypatch.setattr(backend, "_member_for_agent", member)
+    monkeypatch.setattr(backend, "_bind_session_stream_emitter", lambda *_args: None)
+
+    receipt = await backend.prompt(
+        NexusPromptArgs(
+            name="Bob",
+            agentId="a_bob",
+            sessionId="s_bob",
+            message="hello",
+            clientMessageId="input_1",
+        ),
+        app,
+    )
+    steer = await backend.steer(
+        NexusSteerArgs(
+            name="Bob", sessionId="s_bob", message="redirect", clientMessageId="steer_1"
+        ),
+        app,
+    )
+    interrupt = await backend.interrupt(
+        NexusInterruptArgs(name="Bob", sessionId="s_bob", clientMessageId="stop_1"),
+        app,
+    )
+    mutation = await backend.queue_mutate(
+        NexusQueueMutationArgs(
+            name="Bob",
+            agentId="a_bob",
+            sessionId="s_bob",
+            action="cancel",
+            clientMutationId="mutation_1",
+            commandId="cmd_prompt",
+            expectedRevision=1,
+        ),
+        app,
+    )
+    catalog = await backend.commands(
+        NexusObserveArgs(name="Bob", agentId="a_bob", sessionId="s_bob"), app
+    )
+    command = await backend.command(
+        NexusCommandArgs(
+            name="Bob", command="status", args={"verbose": True}, clientCommandId="command_1"
+        ),
+        app,
+    )
+    compact = await backend.compact(NexusCompactArgs(name="Bob"), app)
+
+    assert receipt.client_message_id == "input_1"
+    assert steer.model_dump(by_alias=True) == {
+        "accepted": True,
+        "delivery": "native",
+        "turnId": "turn_1",
+    }
+    assert interrupt.model_dump(by_alias=True)["commandId"] == "cmd_interrupt"
+    assert mutation.client_mutation_id == "mutation_1"
+    assert catalog.commands[0].name == "compact"
+    assert command.ok and compact.ok
+    assert bindings[:5] == [
+        ("Bob", "s_bob", "a_bob"),
+        ("Bob", "s_bob", "a_bob"),
+        ("Bob", "s_bob", "a_bob"),
+        ("Bob", "s_bob", "a_bob"),
+        ("Bob", "s_bob", "a_bob"),
+    ]
+    assert {frame.get("clientMessageId") for frame in reader.frames} >= {
+        "input_1",
+        "steer_1",
+        "stop_1",
+    }
+    assert {frame.get("clientCommandId") for frame in reader.frames} >= {
+        "command_1"
+    }
+
+
+def test_reconnect_keeps_stable_identity_and_requeues_pending_input_once() -> None:
+    reader = object.__new__(ObserveReader)
+    reader.name = "Bob"
+    reader.expected_session_id = "s_bob"
+    reader.expected_agent_id = "a_bob"
+    reader._base_url = "http://127.0.0.1:4551"
+    reader._last_stream_id = "88"
+    reader._stop = threading.Event()
+    reader._lock = threading.Lock()
+    reader._input_queue = type("Queue", (), {})()
+    queued: deque[dict[str, Any]] = deque()
+    reader._input_queue.put = queued.append
+    reader._input_queue.put_front = queued.appendleft
+    reader._input_queue.put_front_many = lambda rows: queued.extendleft(reversed(rows))
+    reader._pending_inputs = {}
+    reader._queued_input_ids = set()
+
+    reader.send_input("hello", client_message_id="input_reconnect", agent_id="a_bob")
+    sent = queued.popleft()
+    reader._queued_input_ids.discard("input_reconnect")
+    reader._requeue_pending_inputs()
+    reader._requeue_pending_inputs()
+
+    assert reader._ws_url() == (
+        "ws://127.0.0.1:4551/api/agui/ws?session=Bob&agentId=a_bob&afterId=88"
+    )
+    assert list(queued) == [sent]
+    assert sent == {
+        "t": "input",
+        "text": "hello",
+        "clientMessageId": "input_reconnect",
+        "agentId": "a_bob",
+    }

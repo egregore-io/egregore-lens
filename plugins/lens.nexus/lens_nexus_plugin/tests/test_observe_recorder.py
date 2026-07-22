@@ -13,7 +13,7 @@ import threading
 from collections import deque
 
 from lens_nexus import observe
-from lens_nexus.observe import ObserveReader
+from lens_nexus_plugin.projections.observe import ObserveReader
 
 
 class FakeRecorder:

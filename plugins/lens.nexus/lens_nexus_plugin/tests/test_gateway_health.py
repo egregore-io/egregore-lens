@@ -10,7 +10,7 @@ negative can't blank out commands for a whole healthy-TTL window.
 
 import asyncio
 
-from lens_nexus import backend
+from lens_nexus_plugin import backend
 
 
 class _Resp:

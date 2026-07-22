@@ -6,8 +6,8 @@ import base64
 import pytest
 
 from lens.plugin import PluginCommandError
-from lens_nexus.backend import NexusBackend
-from lens_nexus.schemas import (
+from lens_nexus_plugin.backend import NexusBackend
+from lens_nexus_plugin.bridge_models import (
     NexusTerminalAttachArgs,
     NexusTerminalDetachArgs,
     NexusTerminalInputArgs,
@@ -61,7 +61,7 @@ def test_terminal_attach_no_manifest_raises_loud(monkeypatch, tmp_path):
     backend = NexusBackend(_Host())
 
     async def fake_member(name):
-        from lens_nexus.schemas import NexusMember
+        from lens_nexus_plugin.bridge_models import NexusMember
         return NexusMember(
             name="hugo", sessionId="s_hugo", agent="claude", role=None,
             presence="online", currentWork=None,
@@ -144,12 +144,12 @@ def test_terminal_detach_unknown_is_noop():
 def test_terminal_attach_codex_hosts_nexus_attach_cli(monkeypatch):
     """Per-harness policy (Earl 2026-07-11): codex has no daemon pty — its
     terminal is a local pty hosting `nexus attach <name>`."""
-    from lens_nexus import backend as backend_module
+    from lens_nexus_plugin import backend as backend_module
     backend = NexusBackend(_Host())
     spawned = []
 
     async def fake_member(name):
-        from lens_nexus.schemas import NexusMember
+        from lens_nexus_plugin.bridge_models import NexusMember
         return NexusMember(
             name="codey3", sessionId="s_codey3", agent="codex", role=None,
             presence="online", currentWork=None,
@@ -175,7 +175,7 @@ def test_terminal_attach_codex_hosts_nexus_attach_cli(monkeypatch):
 
 def test_redirect_for_every_harness_uses_the_daemon_adapter(monkeypatch):
     """Lens never guesses harness transport or writes directly to its PTY."""
-    from lens_nexus.schemas import NexusMember, NexusSteerArgs
+    from lens_nexus_plugin.bridge_models import NexusMember, NexusSteerArgs
 
     backend = NexusBackend(_Host())
 
@@ -258,7 +258,7 @@ def test_redirect_for_every_harness_uses_the_daemon_adapter(monkeypatch):
 
 
 def test_codex_webstream_steer_error_stays_loud(monkeypatch):
-    from lens_nexus.schemas import NexusMember, NexusSteerArgs
+    from lens_nexus_plugin.bridge_models import NexusMember, NexusSteerArgs
 
     backend = NexusBackend(_Host())
 

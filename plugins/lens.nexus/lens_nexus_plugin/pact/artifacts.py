@@ -16,7 +16,7 @@ import os
 from pathlib import Path
 from typing import Any
 
-from lens_nexus.pact_recorder import (
+from .pact_recorder import (
     _ARTIFACT_ACTION_BY_TOOL,
     _explicit_file_paths,
     _normalized_tool_name,
@@ -254,7 +254,7 @@ def session_artifact_groups(
     brief tray has a head), everything else as EARLIER. No invented turn
     numbers — the observe stream carries none.
     """
-    from lens_nexus.pactbin2_projection import session_artifact_groups_paged
+    from .pactbin2_projection import session_artifact_groups_paged
 
     return session_artifact_groups_paged(
         engine,

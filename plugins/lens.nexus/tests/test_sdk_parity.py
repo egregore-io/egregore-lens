@@ -18,9 +18,9 @@ import pytest
 
 from lens.plugin import PluginCommandError
 from lens_nexus import Nexus
-from lens_nexus.backend import NexusBackend, resolve_gateway_url
-from lens_nexus.observe import ObserveReader
-from lens_nexus.schemas import (
+from lens_nexus_plugin.backend import NexusBackend, resolve_gateway_url
+from lens_nexus_plugin.projections.observe import ObserveReader
+from lens_nexus_plugin.bridge_models import (
     NexusAgentArgs,
     NexusCommandArgs,
     NexusCompactArgs,

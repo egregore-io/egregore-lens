@@ -1,8 +1,8 @@
 """Per-harness policy submodules (Earl 2026-07-11): codex's terminal is a
 Lens-hosted `nexus attach`; every other harness rides the daemon pty."""
 
-from lens_nexus import harnesses
-from lens_nexus.terminal import subprocess_env
+from lens_nexus_plugin import harnesses
+from lens_nexus_plugin.terminal import subprocess_env
 
 
 def test_codex_terminal_is_hosted_nexus_attach():

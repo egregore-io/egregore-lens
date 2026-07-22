@@ -34,6 +34,17 @@ FORBIDDEN_LOCAL_MODULES = {
     "lens_nexus.session_projection",
     "lens_nexus.terminal",
 }
+MOVED_INTEGRATION_PATHS = (
+    PACKAGE / "artifact_reader.py",
+    PACKAGE / "artifacts.py",
+    PACKAGE / "harnesses",
+    PACKAGE / "pact_projection.py",
+    PACKAGE / "pact_recorder.py",
+    PACKAGE / "pactbin2_projection.py",
+    PACKAGE / "payload_bounds.py",
+    PACKAGE / "session_projection.py",
+    PACKAGE / "terminal.py",
+)
 
 
 def _python_files(path: Path):
@@ -62,3 +73,12 @@ def test_portable_client_modules_have_no_integration_imports() -> None:
                     ):
                         violations.append(f"{path}:{node.lineno}: {name}")
     assert violations == []
+
+
+def test_integration_modules_live_outside_portable_package() -> None:
+    assert [
+        str(path.relative_to(PACKAGE.parent))
+        for path in MOVED_INTEGRATION_PATHS
+        if path.is_file()
+        or (path.is_dir() and any(path.rglob("*.py")))
+    ] == []

@@ -5,8 +5,8 @@ import asyncio
 import pytest
 from pydantic import ValidationError
 
-from lens_nexus.backend import NexusBackend, register
-from lens_nexus.schemas import NexusRenameAgentArgs
+from lens_nexus_plugin.backend import NexusBackend, register
+from lens_nexus_plugin.bridge_models import NexusRenameAgentArgs
 
 
 class _Storage:

@@ -22,7 +22,7 @@ from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 from typing import Any, Callable
 
-from lens_nexus.pact_recorder import ensure_temporary_pact_safety_limit
+from .pact_recorder import ensure_temporary_pact_safety_limit
 
 _artifact_process_executor: ProcessPoolExecutor | None = None
 _transcript_process_executor: ProcessPoolExecutor | None = None
@@ -117,7 +117,7 @@ def _read_artifacts_worker(
     try:
         import pactree
 
-        from lens_nexus.pact_projection import session_artifact_groups_paged
+        from .pact_projection import session_artifact_groups_paged
 
         result = session_artifact_groups_paged(
             pactree,
@@ -148,7 +148,7 @@ def _read_transcript_worker(
     try:
         import pactree
 
-        from lens_nexus.pact_projection import session_transcript_page
+        from .pact_projection import session_transcript_page
 
         result = session_transcript_page(
             pactree,

@@ -21,9 +21,9 @@ import pytest
 from pydantic import ValidationError
 
 from lens.plugin import PluginCommandError
-from lens_nexus import backend as backend_module
-from lens_nexus.backend import NexusBackend, register
-from lens_nexus.schemas import NexusAgentArgs, NexusAgentLaunchArgs
+from lens_nexus_plugin import backend as backend_module
+from lens_nexus_plugin.backend import NexusBackend, register
+from lens_nexus_plugin.bridge_models import NexusAgentArgs, NexusAgentLaunchArgs
 
 
 class _Storage:

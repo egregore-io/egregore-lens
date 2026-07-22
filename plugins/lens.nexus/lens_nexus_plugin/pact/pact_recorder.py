@@ -51,7 +51,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-from lens_nexus.payload_bounds import bounded_row, bounded_turn_rows
+from .payload_bounds import bounded_row, bounded_turn_rows
 
 logger = logging.getLogger(__name__)
 

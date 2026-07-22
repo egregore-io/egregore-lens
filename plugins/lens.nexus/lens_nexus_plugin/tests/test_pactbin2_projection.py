@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from lens_nexus.pactbin2_projection import (
+from lens_nexus_plugin.pact.pactbin2_projection import (
     session_artifact_groups_paged,
     session_transcript_page,
 )

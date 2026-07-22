@@ -1,6 +1,6 @@
 """topic_event_from_frame: only subscribed reserved-topic developer events pass."""
 
-from lens_nexus.observe import (
+from lens_nexus_plugin.projections.observe import (
     FLEET_STATUS_TOPIC,
     fresh_socket_subscribe_frames,
     topic_event_from_frame,

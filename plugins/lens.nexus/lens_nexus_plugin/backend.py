@@ -37,8 +37,8 @@ from lens_nexus_plugin.projections.observe import (
     is_completed_steer_receipt,
     is_steer_acceptance_timeout,
 )
-from lens_nexus import harnesses as harness_policies
-from lens_nexus.terminal import (
+from lens_nexus_plugin import harnesses as harness_policies
+from lens_nexus_plugin.terminal import (
     SubprocessTerminalAttach,
     TerminalAttach,
     read_terminal_endpoint_manifest,
@@ -611,7 +611,7 @@ def _make_pact_recorder(host: BackendHost):
     without the durable copy.
     """
     try:
-        from lens_nexus.pact_recorder import PactRecorder
+        from lens_nexus_plugin.pact.pact_recorder import PactRecorder
 
         return PactRecorder(sessions_root=host.space("sessions"), engine=host.pact)
     except Exception:  # noqa: BLE001
@@ -1608,7 +1608,9 @@ class NexusBackend:
         package, read in a one-task child so legacy trees cannot block or pin
         memory in the Electron bridge; no kernel roots, no kernel imports.
         wire: nexus.session_artifacts"""
-        from lens_nexus.artifact_reader import session_artifact_groups_streamed
+        from lens_nexus_plugin.pact.artifact_reader import (
+            session_artifact_groups_streamed,
+        )
 
         return await session_artifact_groups_streamed(
             self._host.space("sessions"),
@@ -1627,7 +1629,9 @@ class NexusBackend:
         so hydration cannot block the bridge loop or retain its allocator peak.
         wire: nexus.session_transcript
         """
-        from lens_nexus.artifact_reader import session_transcript_rows_streamed
+        from lens_nexus_plugin.pact.artifact_reader import (
+            session_transcript_rows_streamed,
+        )
 
         return await session_transcript_rows_streamed(
             self._host.space("sessions"),
@@ -1646,7 +1650,9 @@ class NexusBackend:
             return
 
         def notify(session: str) -> None:
-            from lens_nexus.artifact_reader import invalidate_session_projection
+            from lens_nexus_plugin.pact.artifact_reader import (
+                invalidate_session_projection,
+            )
 
             invalidate_session_projection(self._host.space("sessions"), session)
             app_handle.emit(PACT_EVENT, {"session": session})

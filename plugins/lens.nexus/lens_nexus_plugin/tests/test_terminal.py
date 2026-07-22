@@ -11,7 +11,7 @@ import json
 
 import pytest
 
-from lens_nexus.terminal import (
+from lens_nexus_plugin.terminal import (
     FRAME_AUTH,
     FRAME_HELLO,
     FRAME_INPUT,
@@ -119,7 +119,7 @@ def test_manifest_dir_honors_env(monkeypatch, tmp_path):
 import asyncio  # noqa: E402
 import base64  # noqa: E402
 
-from lens_nexus.terminal import (  # noqa: E402
+from lens_nexus_plugin.terminal import (  # noqa: E402
     FRAME_INPUT,
     FRAME_RESIZE,
     TerminalAttach,

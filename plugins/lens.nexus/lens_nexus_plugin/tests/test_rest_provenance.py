@@ -22,9 +22,9 @@ import json
 
 import httpx
 
-from lens_nexus import backend as backend_module
-from lens_nexus.backend import NexusBackend
-from lens_nexus.schemas import (
+from lens_nexus_plugin import backend as backend_module
+from lens_nexus_plugin.backend import NexusBackend
+from lens_nexus_plugin.bridge_models import (
     NexusEmptyArgs,
     NexusHistoryArgs,
     NexusLoginArgs,

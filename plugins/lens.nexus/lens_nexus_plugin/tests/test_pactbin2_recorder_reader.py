@@ -6,10 +6,10 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 
-from lens_nexus import pact_recorder as pact_recorder_module
-from lens_nexus.artifacts import session_artifact_groups
-from lens_nexus.pact_recorder import PactRecorder
-from lens_nexus.session_projection import session_transcript_rows
+from lens_nexus_plugin.pact import pact_recorder as pact_recorder_module
+from lens_nexus_plugin.pact.artifacts import session_artifact_groups
+from lens_nexus_plugin.pact.pact_recorder import PactRecorder
+from lens_nexus_plugin.pact.session_projection import session_transcript_rows
 
 
 class _ForbiddenContextTree:

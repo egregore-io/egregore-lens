@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from lens_nexus.payload_bounds import (
+from lens_nexus_plugin.pact.payload_bounds import (
     MAX_TURN_ROWS,
     TURN_PREVIEW_CHARS,
     bounded_turn_rows,

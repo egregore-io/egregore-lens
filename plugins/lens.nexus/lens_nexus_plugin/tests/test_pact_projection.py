@@ -2,8 +2,8 @@ from pathlib import Path
 
 import pytest
 
-from lens_nexus import pactbin2_projection
-from lens_nexus.pact_projection import (
+from lens_nexus_plugin.pact import pactbin2_projection
+from lens_nexus_plugin.pact.pact_projection import (
     PACT_PROJECTION_ENV,
     projection_adapter,
     projection_mode,

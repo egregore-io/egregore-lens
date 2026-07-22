@@ -20,8 +20,8 @@ from typing import Any
 
 import pytest
 
-from lens_nexus import pact_recorder as pact_recorder_module
-from lens_nexus.pact_recorder import PactRecorder
+from lens_nexus_plugin.pact import pact_recorder as pact_recorder_module
+from lens_nexus_plugin.pact.pact_recorder import PactRecorder
 
 
 def _text_row(mid: str, text: str, *, role: str = "agent", when: int = 1_700_000_000_000):
@@ -296,7 +296,7 @@ def test_codex_edit_list_surfaces_every_path_and_is_searchable(
     recorder: PactRecorder, tmp_path: Path
 ) -> None:
     """Real Codex fileChange uses a list, not synthetic {file_path: ...}."""
-    from lens_nexus.artifacts import session_artifact_groups
+    from lens_nexus_plugin.pact.artifacts import session_artifact_groups
 
     recorder.record_batch(
         "s_codex",
@@ -336,7 +336,7 @@ def test_codex_edit_list_surfaces_every_path_and_is_searchable(
 def test_read_tool_is_marked_as_a_searchable_pact_artifact_ref(
     recorder: PactRecorder, tmp_path: Path
 ) -> None:
-    from lens_nexus.artifacts import session_artifact_groups
+    from lens_nexus_plugin.pact.artifacts import session_artifact_groups
 
     recorder.record_batch(
         "s_claude",
@@ -361,7 +361,7 @@ def test_read_tool_is_marked_as_a_searchable_pact_artifact_ref(
 def test_failed_file_tool_is_not_marked_as_an_artifact(
     recorder: PactRecorder, tmp_path: Path
 ) -> None:
-    from lens_nexus.artifacts import session_artifact_groups
+    from lens_nexus_plugin.pact.artifacts import session_artifact_groups
 
     recorder.record_batch(
         "s_failed",
@@ -387,7 +387,7 @@ def test_session_artifacts_ignore_historical_pactbin1_archives(
     recorder: PactRecorder, tmp_path: Path
 ) -> None:
     """PACTBIN1 bytes remain offline and never enter the live brief."""
-    from lens_nexus.artifacts import session_artifact_groups
+    from lens_nexus_plugin.pact.artifacts import session_artifact_groups
 
     recorder.record_batch(
         "s_history",
@@ -420,7 +420,7 @@ def test_session_artifacts_ignore_historical_pactbin1_archives(
 def test_latest_artifacts_are_the_full_last_completed_turn(
     recorder: PactRecorder, tmp_path: Path
 ) -> None:
-    from lens_nexus.artifacts import session_artifact_groups
+    from lens_nexus_plugin.pact.artifacts import session_artifact_groups
 
     first = _tool_row("old", "Write", {"file_path": "/work/old.md"})
     first["when"] = 1_700_000_000_000
@@ -449,7 +449,7 @@ def test_latest_artifacts_are_the_full_last_completed_turn(
 def test_pact_transcript_preserves_webstream_identity_and_completed_turn(
     recorder: PactRecorder, tmp_path: Path
 ) -> None:
-    from lens_nexus.session_projection import session_transcript_rows
+    from lens_nexus_plugin.pact.session_projection import session_transcript_rows
 
     text = _text_row("message-1", "durable text", role="operator", when=1234)
     text.update({"streamEventId": "stream-8", "sourceSeq": "8", "from": "Earl"})
@@ -482,7 +482,7 @@ def test_pact_transcript_preserves_webstream_identity_and_completed_turn(
 
 
 def test_pact_transcript_window_retains_text_before_newest_tool_details() -> None:
-    from lens_nexus.session_projection import _bounded_transcript_rows
+    from lens_nexus_plugin.pact.session_projection import _bounded_transcript_rows
 
     rows: list[dict] = []
     for index in range(12):
@@ -517,7 +517,7 @@ def test_pact_transcript_window_retains_text_before_newest_tool_details() -> Non
 
 
 def test_pact_transcript_window_bounds_text_only_history_to_newest_messages() -> None:
-    from lens_nexus.session_projection import _bounded_transcript_rows
+    from lens_nexus_plugin.pact.session_projection import _bounded_transcript_rows
 
     rows = [
         {"id": f"message-{index}", "text": str(index), "tool": None}
@@ -554,7 +554,7 @@ def test_turn_batch_preserves_projection_order_and_emits_once(tmp_path: Path) ->
         assert rec.cursor("s_a") == "batch-3"
         assert commits == ["s_a"]
 
-        from lens_nexus.artifacts import session_artifact_groups
+        from lens_nexus_plugin.pact.artifacts import session_artifact_groups
 
         groups = session_artifact_groups(
             pact_recorder_module._default_engine(), tmp_path, "s_a"

@@ -17,7 +17,7 @@ from urllib.parse import urlencode
 import aiohttp
 import httpx
 
-from lens_nexus.payload_bounds import (
+from lens_nexus_plugin.pact.payload_bounds import (
     MAX_TURN_ROWS,
     TEXT_PREVIEW_CHARS,
     TOOL_FIELD_PREVIEW_CHARS,

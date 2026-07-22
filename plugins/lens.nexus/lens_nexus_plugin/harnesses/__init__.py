@@ -13,7 +13,7 @@ Policy surface (grows as divergences appear):
 
 from __future__ import annotations
 
-from lens_nexus.harnesses import claude, codex, hermes, opencode
+from lens_nexus_plugin.harnesses import claude, codex, hermes, opencode
 
 _MODULES = {
     "claude": claude,

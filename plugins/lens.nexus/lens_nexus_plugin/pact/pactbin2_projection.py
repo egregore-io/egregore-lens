@@ -12,12 +12,12 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
-from lens_nexus.artifacts import artifact_groups_from_component_sources
-from lens_nexus.pact_recorder import (
+from .artifacts import artifact_groups_from_component_sources
+from .pact_recorder import (
     _ARTIFACT_ACTION_BY_TOOL,
     _normalized_tool_name,
 )
-from lens_nexus.session_projection import _turn_rows
+from .session_projection import _turn_rows
 
 PACTBIN2_MAGIC = b"PACTBIN2"
 _TRANSCRIPT_PAGE_LIMIT = 80

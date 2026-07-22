@@ -1527,8 +1527,8 @@ def test_session_artifacts_reads_the_plugin_space_with_the_pact_engine(tmp_path)
     import pactree.components
     import pactree.context.base
 
-    from lens_nexus.pact_recorder import PactRecorder
-    from lens_nexus.schemas import NexusSessionArtifactsArgs
+    from lens_nexus_plugin.pact.pact_recorder import PactRecorder
+    from lens_nexus_plugin.bridge_models import NexusSessionArtifactsArgs
 
     space = tmp_path / "spaces" / "sessions"
     space.mkdir(parents=True)
@@ -1580,10 +1580,10 @@ def test_session_artifacts_reads_the_plugin_space_with_the_pact_engine(tmp_path)
 def test_session_transcript_reads_canonical_pact_in_an_isolated_child(tmp_path):
     import os
 
-    from lens_nexus.artifact_reader import (
+    from lens_nexus_plugin.pact.artifact_reader import (
         session_transcript_rows_isolated_with_pid,
     )
-    from lens_nexus.pact_recorder import PactRecorder
+    from lens_nexus_plugin.pact.pact_recorder import PactRecorder
 
     space = tmp_path / "spaces" / "sessions"
     space.mkdir(parents=True)
@@ -1637,7 +1637,7 @@ def test_blocking_artifact_projection_cannot_delay_transcript_hydration(
     import time
     from concurrent.futures import ThreadPoolExecutor
 
-    import lens_nexus.artifact_reader as reader
+    import lens_nexus_plugin.pact.artifact_reader as reader
 
     space = tmp_path / "spaces" / "sessions"
     pact = space / "cody" / "pact" / "session.pact"
@@ -1684,7 +1684,7 @@ def test_oversized_pact_transcript_fails_before_spawning_native_reader(
 ):
     from concurrent.futures import ThreadPoolExecutor
 
-    import lens_nexus.artifact_reader as reader
+    import lens_nexus_plugin.pact.artifact_reader as reader
 
     space = tmp_path / "spaces" / "sessions"
     pact = space / "Bob" / "pact" / "session.pact"
@@ -1715,7 +1715,7 @@ def test_oversized_pact_artifacts_fail_before_spawning_native_reader(
 ):
     from concurrent.futures import ThreadPoolExecutor
 
-    import lens_nexus.artifact_reader as reader
+    import lens_nexus_plugin.pact.artifact_reader as reader
 
     space = tmp_path / "spaces" / "sessions"
     pact = space / "Bob" / "pact" / "session.pact"
@@ -1746,7 +1746,7 @@ def test_artifact_projection_cache_survives_remount_until_pact_invalidation(
 ):
     from concurrent.futures import ThreadPoolExecutor
 
-    import lens_nexus.artifact_reader as reader
+    import lens_nexus_plugin.pact.artifact_reader as reader
 
     space = tmp_path / "spaces" / "sessions"
     pact = space / "cody" / "pact" / "session.pact"
@@ -1782,10 +1782,10 @@ def test_artifact_projection_cache_survives_remount_until_pact_invalidation(
 def test_session_artifact_reader_reaps_its_heavy_process_after_each_read(tmp_path):
     import os
 
-    from lens_nexus.artifact_reader import (
+    from lens_nexus_plugin.pact.artifact_reader import (
         session_artifact_groups_isolated_with_pid,
     )
-    from lens_nexus.pact_recorder import PactRecorder
+    from lens_nexus_plugin.pact.pact_recorder import PactRecorder
 
     space = tmp_path / "spaces" / "sessions"
     space.mkdir(parents=True)
@@ -1827,7 +1827,7 @@ def test_session_artifact_reader_reaps_its_heavy_process_after_each_read(tmp_pat
 
 
 def test_session_artifact_reader_fails_loud_without_mutating_unreadable_pact(tmp_path):
-    from lens_nexus.artifact_reader import (
+    from lens_nexus_plugin.pact.artifact_reader import (
         session_artifact_groups_isolated_with_pid,
     )
 
@@ -1879,7 +1879,7 @@ def _csrf_backend(monkeypatch, storage):
 
 
 def test_login_persists_csrf_cookie_alongside_human_cookie(monkeypatch):
-    from lens_nexus.schemas import NexusLoginArgs
+    from lens_nexus_plugin.bridge_models import NexusLoginArgs
 
     storage = _PairStorage()
     backend = _csrf_backend(monkeypatch, storage)
@@ -1907,7 +1907,7 @@ def test_login_replaces_csrf_pair_atomically_no_stale_twin_window(monkeypatch):
     atomically — at NO observable point may the NEW nexus_human cookie sit
     in storage alongside the STALE csrf twin. Fail-closed (csrf None) is the
     only legal intermediate state."""
-    from lens_nexus.schemas import NexusLoginArgs
+    from lens_nexus_plugin.bridge_models import NexusLoginArgs
 
     class _SnapshotStorage(_PairStorage):
         def __init__(self, **values):
@@ -1948,7 +1948,7 @@ def test_login_replaces_csrf_pair_atomically_no_stale_twin_window(monkeypatch):
 def test_login_with_no_minted_twin_never_pairs_new_cookie_with_stale_twin(monkeypatch):
     """Same atomicity when the gateway mints no twin: the stale csrf must be
     gone before or with the new cookie install — never after."""
-    from lens_nexus.schemas import NexusLoginArgs
+    from lens_nexus_plugin.bridge_models import NexusLoginArgs
 
     class _SnapshotStorage(_PairStorage):
         def __init__(self, **values):
@@ -2003,7 +2003,7 @@ def test_client_sends_matching_csrf_pair_when_signed_in(monkeypatch):
 
 
 def test_cookie_authed_mutation_without_csrf_is_typed_failure(monkeypatch):
-    from lens_nexus.backend import PluginCommandError
+    from lens_nexus_plugin.backend import PluginCommandError
 
     storage = _PairStorage(
         humanCookie="h_cookie", authGatewayUrl="http://localhost:19999"
@@ -2053,7 +2053,7 @@ def test_session_reader_sends_matching_csrf_pair(monkeypatch):
 
 
 def test_session_reader_without_csrf_is_typed_failure(monkeypatch):
-    from lens_nexus.backend import PluginCommandError
+    from lens_nexus_plugin.backend import PluginCommandError
 
     storage = _PairStorage(
         humanCookie="h_cookie", authGatewayUrl="http://localhost:19999"
@@ -2129,8 +2129,8 @@ def test_login_without_csrf_cookie_clears_stale_token(monkeypatch):
     # no nexus_csrf twin, a token from the PREVIOUS session must not survive
     # next to the new cookie. The pair is replaced atomically; mutations then
     # fail with the typed missing-token error instead of sending a stale twin.
-    from lens_nexus.schemas import NexusLoginArgs
-    from lens_nexus.backend import PluginCommandError
+    from lens_nexus_plugin.bridge_models import NexusLoginArgs
+    from lens_nexus_plugin.backend import PluginCommandError
 
     storage = _PairStorage(humanCookie="h_old", csrfToken="c_stale")
     backend = _csrf_backend(monkeypatch, storage)
@@ -2160,7 +2160,7 @@ def test_login_without_csrf_cookie_clears_stale_token(monkeypatch):
 
 
 def test_runtime_model_survives_wire_round_trip():
-    from lens_nexus.schemas import NexusRuntime
+    from lens_nexus_plugin.bridge_models import NexusRuntime
 
     # Real live row shape (re-pinned 2026-07-05): runtimeId/agentId/active,
     # no name, plus a reported model.
@@ -2183,7 +2183,7 @@ def test_runtime_model_survives_wire_round_trip():
 
 
 def test_runtime_without_model_stays_unreported():
-    from lens_nexus.schemas import NexusRuntime
+    from lens_nexus_plugin.bridge_models import NexusRuntime
 
     row = NexusRuntime.model_validate(
         {"presence": "online", "harness": "claude"}
@@ -2202,7 +2202,7 @@ def test_runtime_without_model_stays_unreported():
 
 def _gateway_backend(monkeypatch, storage, probe_ok):
     backend = _csrf_backend(monkeypatch, storage)
-    import lens_nexus.backend as backend_mod
+    import lens_nexus_plugin.backend as backend_mod
 
     async def fake_probe(url):
         return probe_ok
@@ -2212,7 +2212,7 @@ def _gateway_backend(monkeypatch, storage, probe_ok):
 
 
 def test_set_gateway_url_probes_before_persisting(monkeypatch):
-    from lens_nexus.schemas import NexusSetGatewayUrlArgs
+    from lens_nexus_plugin.bridge_models import NexusSetGatewayUrlArgs
 
     storage = _PairStorage()
     backend = _gateway_backend(monkeypatch, storage, probe_ok=True)
@@ -2226,7 +2226,7 @@ def test_set_gateway_url_probes_before_persisting(monkeypatch):
 
 
 def test_set_gateway_url_failed_probe_saves_nothing(monkeypatch):
-    from lens_nexus.schemas import NexusSetGatewayUrlArgs
+    from lens_nexus_plugin.bridge_models import NexusSetGatewayUrlArgs
     from lens.plugin import PluginCommandError
 
     storage = _PairStorage(gatewayUrl="http://old:4100")
@@ -2241,7 +2241,7 @@ def test_set_gateway_url_failed_probe_saves_nothing(monkeypatch):
 
 
 def test_set_gateway_url_null_clears_to_auto(monkeypatch):
-    from lens_nexus.schemas import NexusSetGatewayUrlArgs
+    from lens_nexus_plugin.bridge_models import NexusSetGatewayUrlArgs
 
     storage = _PairStorage(gatewayUrl="http://manual:4100")
     backend = _gateway_backend(monkeypatch, storage, probe_ok=True)
@@ -2251,7 +2251,7 @@ def test_set_gateway_url_null_clears_to_auto(monkeypatch):
 
 
 def test_set_gateway_url_refuses_bad_scheme(monkeypatch):
-    from lens_nexus.schemas import NexusSetGatewayUrlArgs
+    from lens_nexus_plugin.bridge_models import NexusSetGatewayUrlArgs
     from lens.plugin import PluginCommandError
 
     storage = _PairStorage()
@@ -2266,7 +2266,7 @@ def test_set_gateway_url_refuses_bad_scheme(monkeypatch):
 
 
 def test_manual_stored_url_outranks_healthy_discovery():
-    from lens_nexus.backend import resolve_gateway_url
+    from lens_nexus_plugin.backend import resolve_gateway_url
 
     async def probe(url):
         return True
@@ -2285,7 +2285,7 @@ def test_manual_stored_url_outranks_healthy_discovery():
 
 
 def test_unhealthy_manual_url_falls_back_to_discovery():
-    from lens_nexus.backend import resolve_gateway_url
+    from lens_nexus_plugin.backend import resolve_gateway_url
 
     async def probe(url):
         return url != "http://dead:1"
@@ -2304,7 +2304,7 @@ def test_unhealthy_manual_url_falls_back_to_discovery():
 
 
 def test_gateway_discovery_path_follows_nexus_home(monkeypatch, tmp_path):
-    from lens_nexus.backend import _gateway_discovery_path
+    from lens_nexus_plugin.backend import _gateway_discovery_path
 
     nexus_home = tmp_path / "v016-nexus-home"
     monkeypatch.setenv("NEXUS_HOME", str(nexus_home))
@@ -2454,7 +2454,7 @@ def test_session_reader_bearer_only_writes_without_cookie(monkeypatch):
 
 
 def test_session_reader_no_auth_at_all_is_typed_sign_in_failure(monkeypatch):
-    from lens_nexus.backend import PluginCommandError
+    from lens_nexus_plugin.backend import PluginCommandError
 
     storage = _PairStorage()
     backend = _csrf_backend(monkeypatch, storage)
@@ -2473,7 +2473,7 @@ def test_session_reader_no_auth_at_all_is_typed_sign_in_failure(monkeypatch):
 
 
 def test_login_records_the_minting_gateway_url(monkeypatch):
-    from lens_nexus.schemas import NexusLoginArgs
+    from lens_nexus_plugin.bridge_models import NexusLoginArgs
 
     storage = _PairStorage()
     backend = _csrf_backend(monkeypatch, storage)
@@ -2528,7 +2528,7 @@ def test_pair_minted_for_current_gateway_is_write_authenticated(monkeypatch):
 def test_session_reader_refuses_foreign_gateway_pair(monkeypatch):
     # Server-side plugin enforcement: even if a stale composer races the
     # switch, the A pair must never ride a WS handshake to B — zero ensure.
-    from lens_nexus.backend import PluginCommandError
+    from lens_nexus_plugin.backend import PluginCommandError
 
     storage = _PairStorage(
         humanCookie="h_a",
@@ -2555,7 +2555,7 @@ def test_session_reader_refuses_foreign_gateway_pair(monkeypatch):
 
 
 def test_mutation_refuses_foreign_gateway_pair_zero_requests(monkeypatch):
-    from lens_nexus.backend import PluginCommandError
+    from lens_nexus_plugin.backend import PluginCommandError
 
     storage = _PairStorage(
         humanCookie="h_a",
@@ -2597,7 +2597,7 @@ def test_manual_to_auto_switch_drops_readiness(monkeypatch):
     # set_gateway_url(null) can flip the EFFECTIVE url from manual B back to
     # discovery A with no credential write — the B-minted pair must stop
     # reporting ready the moment the effective url changes.
-    from lens_nexus.schemas import NexusSetGatewayUrlArgs
+    from lens_nexus_plugin.bridge_models import NexusSetGatewayUrlArgs
 
     storage = _PairStorage(
         gatewayUrl="http://b:1",
@@ -2666,7 +2666,7 @@ def test_stored_bearer_matching_gateway_is_write_authenticated(monkeypatch):
 
 
 def test_session_reader_wrong_gateway_bearer_zero_ensure(monkeypatch):
-    from lens_nexus.backend import PluginCommandError
+    from lens_nexus_plugin.backend import PluginCommandError
 
     storage = _PairStorage(bearer="tok_b", bearerGatewayUrl="http://b:1")
     backend = _csrf_backend(monkeypatch, storage)
@@ -2738,7 +2738,7 @@ def test_mutation_refuses_foreign_gateway_bearer_zero_requests(monkeypatch):
     # Wrong/unbound bearer with no cookie must NOT fall through to an
     # unauthenticated mutation — writes reject any unscoped credential
     # BEFORE transport (Paul, dm m_2df3aeb6).
-    from lens_nexus.backend import PluginCommandError
+    from lens_nexus_plugin.backend import PluginCommandError
 
     storage = _PairStorage(bearer="tok_b", bearerGatewayUrl="http://b:1")
     backend = _csrf_backend(monkeypatch, storage)
@@ -2759,7 +2759,7 @@ def test_mutation_refuses_foreign_gateway_bearer_zero_requests(monkeypatch):
 
 def test_mutation_refuses_no_auth_at_all_zero_requests(monkeypatch):
     # Reads may stay unauthenticated; WRITES may not.
-    from lens_nexus.backend import PluginCommandError
+    from lens_nexus_plugin.backend import PluginCommandError
 
     storage = _PairStorage()
     backend = _csrf_backend(monkeypatch, storage)

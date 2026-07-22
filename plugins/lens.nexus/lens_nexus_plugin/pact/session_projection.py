@@ -154,7 +154,7 @@ def session_transcript_rows(
     limit: int = 500,
 ) -> dict[str, Any]:
     """Return the newest bounded PACTBIN2 transcript window."""
-    from lens_nexus.pactbin2_projection import session_transcript_page
+    from .pactbin2_projection import session_transcript_page
 
     page = session_transcript_page(
         engine,

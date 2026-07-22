@@ -11,7 +11,7 @@ from pathlib import Path
 from types import ModuleType
 from typing import Literal
 
-from lens_nexus import pactbin2_projection
+from . import pactbin2_projection
 
 PactProjectionMode = Literal["pactbin2"]
 PACT_PROJECTION_ENV = "LENS_NEXUS_PACT_PROJECTION"

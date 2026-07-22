@@ -1200,7 +1200,9 @@ class NexusBackend:
             if not _member_has_nature(member, "agent") or not member.name:
                 continue
             try:
-                await self._session_reader(member.name)
+                await self._session_reader(
+                    member.name, member.session_id, member.agent_id
+                )
             except Exception:  # noqa: BLE001 — one agent must not block the roster
                 logger.exception("recorder auto-attach failed for %s", member.name)
 
@@ -1689,7 +1691,10 @@ class NexusBackend:
         self._observers.set_on_mutation(notify)
 
     async def _session_reader(
-        self, name: str, expected_session_id: str | None = None
+        self,
+        name: str,
+        expected_session_id: str | None = None,
+        expected_agent_id: str | None = None,
     ):
         """The authed observe reader for a session — the shared socket every
         inbound frame (input, command, commands.list) rides. Requires the
@@ -1727,9 +1732,14 @@ class NexusBackend:
                 "Complete the Nexus sign-in, then try again.",
                 kind="user",
             )
-        if expected_session_id:
+        if expected_session_id or expected_agent_id:
             return self._observers.ensure(
-                url, headers, name, expected_session_id, protocols=protocols
+                url,
+                headers,
+                name,
+                expected_session_id,
+                protocols=protocols,
+                expected_agent_id=expected_agent_id,
             )
         return self._observers.ensure(url, headers, name, protocols=protocols)
 
@@ -1739,7 +1749,9 @@ class NexusBackend:
         """Queue a durable turn and return only after its correlated receipt."""
         self._bind_session_stream_emitter(app_handle)
         client_message_id = body.client_message_id or f"input_{uuid.uuid4().hex}"
-        reader = await self._session_reader(body.name, body.session_id)
+        reader = await self._session_reader(
+            body.name, body.session_id, body.agent_id
+        )
         try:
             reader.send_input(
                 body.message,
@@ -1788,7 +1800,9 @@ class NexusBackend:
         """Redirect now through the daemon-advertised harness adapter."""
         self._bind_session_stream_emitter(app_handle)
         member = await self._member_for_agent(body.name)
-        reader = await self._session_reader(body.name, body.session_id)
+        reader = await self._session_reader(
+            body.name, body.session_id, member.agent_id
+        )
         client_message_id = (
             body.client_message_id or f"redirect_{uuid.uuid4().hex}"
         )
@@ -1861,7 +1875,9 @@ class NexusBackend:
         only state == "completed" is terminal success."""
         self._bind_session_stream_emitter(app_handle)
         member = await self._member_for_agent(body.name)
-        reader = await self._session_reader(body.name, body.session_id)
+        reader = await self._session_reader(
+            body.name, body.session_id, member.agent_id
+        )
         client_message_id = (
             body.client_message_id or f"interrupt_{uuid.uuid4().hex}"
         )
@@ -1913,7 +1929,9 @@ class NexusBackend:
     ) -> NexusQueueMutationResult:
         """Apply one compare-and-set queue mutation over the mounted lane socket."""
         self._bind_session_stream_emitter(app_handle)
-        reader = await self._session_reader(body.name, body.session_id)
+        reader = await self._session_reader(
+            body.name, body.session_id, body.agent_id
+        )
         reader.send_queue_mutation(
             body.action,
             client_mutation_id=body.client_mutation_id,
@@ -1966,7 +1984,9 @@ class NexusBackend:
         that predates the command surface never answers — that times out here
         and the composer stays pure passthrough (§13.6)."""
         self._bind_session_stream_emitter(app_handle)
-        reader = await self._session_reader(body.name, body.session_id)
+        reader = await self._session_reader(
+            body.name, body.session_id, body.agent_id
+        )
         cached = reader.catalog()
         if cached is not None:
             # v1 catalog is static per harness — the first answer stays right.
@@ -2122,8 +2142,14 @@ class NexusBackend:
         if cookie:
             headers["Cookie"] = f"nexus_human={cookie}"
         reader = (
-            self._observers.ensure(url, headers, body.name, body.session_id)
-            if body.session_id
+            self._observers.ensure(
+                url,
+                headers,
+                body.name,
+                body.session_id,
+                expected_agent_id=body.agent_id,
+            )
+            if body.session_id or body.agent_id
             else self._observers.ensure(url, headers, body.name)
         )
         return NexusObserveTailResult(

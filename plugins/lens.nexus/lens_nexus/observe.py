@@ -154,6 +154,7 @@ class ObserveReader:
         recorder: Any | None = None,
         on_mutation=None,
         expected_session_id: str | None = None,
+        expected_agent_id: str | None = None,
         protocols: tuple[str, ...] = (),
     ):
         self._base_url = base_url
@@ -165,6 +166,7 @@ class ObserveReader:
         self._protocols: tuple[str, ...] = tuple(protocols)
         self.name = name
         self.expected_session_id = expected_session_id
+        self.expected_agent_id = expected_agent_id
         self.observed_session_id: str | None = None
         self._on_mutation = on_mutation
         # PACT recorder (pact_recorder.PactRecorder) — settled rows only,
@@ -769,6 +771,9 @@ class ObserveReader:
         base = httpx.URL(self._base_url)
         scheme = "wss" if base.scheme == "https" else "ws"
         params: dict[str, str] = {"session": self.name}
+        expected_agent_id = getattr(self, "expected_agent_id", None)
+        if expected_agent_id:
+            params["agentId"] = expected_agent_id
         last_stream_id = getattr(self, "_last_stream_id", None)
         if last_stream_id:
             params["afterId"] = str(last_stream_id)
@@ -2041,6 +2046,7 @@ class ObserveRegistry:
         name: str,
         expected_session_id: str | None = None,
         protocols: tuple[str, ...] = (),
+        expected_agent_id: str | None = None,
     ) -> ObserveReader:
         with self._lock:
             reader = self._readers.get(name)
@@ -2054,6 +2060,11 @@ class ObserveRegistry:
                     or getattr(reader, "expected_session_id", None)
                     == expected_session_id
                 )
+                and (
+                    expected_agent_id is None
+                    or getattr(reader, "expected_agent_id", None)
+                    == expected_agent_id
+                )
             )
             if matches_binding:
                 return reader
@@ -2066,6 +2077,7 @@ class ObserveRegistry:
                 recorder=self._recorder,
                 on_mutation=self._on_mutation,
                 expected_session_id=expected_session_id,
+                expected_agent_id=expected_agent_id,
                 protocols=tuple(protocols),
             )
             self._readers[name] = reader

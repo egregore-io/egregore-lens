@@ -230,7 +230,9 @@ def test_redirect_for_every_harness_uses_the_daemon_adapter(monkeypatch):
             currentWork=None,
         )
 
-    async def fake_session_reader(name, _expected_session_id=None):
+    async def fake_session_reader(
+        name, _expected_session_id=None, _expected_agent_id=None
+    ):
         return readers[name]
 
     monkeypatch.setattr(backend, "_member_for_agent", fake_member)
@@ -284,7 +286,9 @@ def test_codex_webstream_steer_error_stays_loud(monkeypatch):
 
     reader = _RejectingWebStream()
 
-    async def fake_reader(name, _expected_session_id=None):
+    async def fake_reader(
+        name, _expected_session_id=None, _expected_agent_id=None
+    ):
         return reader
 
     monkeypatch.setattr(backend, "_member_for_agent", fake_member)

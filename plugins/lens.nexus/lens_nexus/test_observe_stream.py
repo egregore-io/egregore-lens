@@ -7,6 +7,7 @@ import json
 import queue
 import threading
 from collections import deque
+from urllib.parse import parse_qs, urlparse
 
 import pytest
 
@@ -18,6 +19,7 @@ def _reader(mutations: list[dict]) -> ObserveReader:
     reader = object.__new__(ObserveReader)
     reader.name = "otto"
     reader.expected_session_id = None
+    reader.expected_agent_id = None
     reader._events = deque(maxlen=500)
     reader._open_tools = {}
     reader._settled_tools = set()
@@ -428,6 +430,23 @@ def test_queue_snapshot_rejects_a_different_runtime_session() -> None:
         )
 
     assert reader.queue_snapshot()["sessionId"] is None
+
+
+def test_session_socket_url_binds_the_exact_agent_identity() -> None:
+    reader = _reader([])
+    reader._base_url = "http://127.0.0.1:4100"
+    reader.expected_session_id = "s_current"
+    reader.expected_agent_id = "a_current"
+    reader._last_stream_id = None
+
+    parsed = urlparse(reader._ws_url())
+
+    assert parsed.path == "/api/agui/ws"
+    assert parse_qs(parsed.query) == {
+        "session": ["otto"],
+        "agentId": ["a_current"],
+        "historyTurns": [str(observe._INITIAL_HISTORY_TURNS)],
+    }
 
 
 def test_queue_err_subscribe_rejection_fails_the_reader_loudly() -> None:
@@ -946,7 +965,7 @@ def test_registry_rekeys_existing_reader_after_identity_rename() -> None:
     }
 
 
-def test_registry_replaces_reader_when_runtime_session_or_gateway_changes(
+def test_registry_replaces_reader_when_runtime_session_agent_or_gateway_changes(
     monkeypatch,
 ) -> None:
     created = []
@@ -960,12 +979,14 @@ def test_registry_replaces_reader_when_runtime_session_or_gateway_changes(
             recorder=None,
             on_mutation=None,
             expected_session_id=None,
+            expected_agent_id=None,
             protocols=(),
         ):
             self._base_url = base_url
             self._headers = headers
             self.name = name
             self.expected_session_id = expected_session_id
+            self.expected_agent_id = expected_agent_id
             self._protocols = tuple(protocols)
             self.stopped = False
             created.append(self)
@@ -980,19 +1001,42 @@ def test_registry_replaces_reader_when_runtime_session_or_gateway_changes(
     registry = ObserveRegistry()
 
     first = registry.ensure(
-        "http://gateway-one", {"Cookie": "one"}, "otto", "s_first"
+        "http://gateway-one",
+        {"Cookie": "one"},
+        "otto",
+        "s_first",
+        expected_agent_id="a_first",
     )
     same = registry.ensure(
-        "http://gateway-one", {"Cookie": "one"}, "otto", "s_first"
+        "http://gateway-one",
+        {"Cookie": "one"},
+        "otto",
+        "s_first",
+        expected_agent_id="a_first",
     )
     second = registry.ensure(
-        "http://gateway-one", {"Cookie": "one"}, "otto", "s_second"
+        "http://gateway-one",
+        {"Cookie": "one"},
+        "otto",
+        "s_second",
+        expected_agent_id="a_first",
     )
     recorder_attach = registry.ensure(
         "http://gateway-one", {"Cookie": "one"}, "otto"
     )
     third = registry.ensure(
-        "http://gateway-two", {"Cookie": "two"}, "otto", "s_second"
+        "http://gateway-two",
+        {"Cookie": "two"},
+        "otto",
+        "s_second",
+        expected_agent_id="a_first",
+    )
+    fourth = registry.ensure(
+        "http://gateway-two",
+        {"Cookie": "two"},
+        "otto",
+        "s_second",
+        expected_agent_id="a_second",
     )
 
     assert same is first
@@ -1001,8 +1045,9 @@ def test_registry_replaces_reader_when_runtime_session_or_gateway_changes(
     assert third is not second
     assert first.stopped is True
     assert second.stopped is True
-    assert third.stopped is False
-    assert len(created) == 3
+    assert third.stopped is True
+    assert fourth.stopped is False
+    assert len(created) == 4
 
 
 def test_registry_session_scoped_stop_cannot_kill_replacement_reader() -> None:

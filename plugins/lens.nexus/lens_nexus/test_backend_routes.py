@@ -279,12 +279,20 @@ def test_prompt_sends_input_over_active_observe_ws(monkeypatch):
                 "seq": 7,
             }
 
-    def ensure(base_url, headers, name, expected_session_id=None, protocols=()):
+    def ensure(
+        base_url,
+        headers,
+        name,
+        expected_session_id=None,
+        protocols=(),
+        expected_agent_id=None,
+    ):
         sent["ensure"] = {
             "base_url": base_url,
             "headers": headers,
             "name": name,
             "session_id": expected_session_id,
+            "agent_id": expected_agent_id,
             "protocols": protocols,
         }
         return _Reader()
@@ -320,6 +328,7 @@ def test_prompt_sends_input_over_active_observe_ws(monkeypatch):
             },
             "name": "otto",
             "session_id": "s_otto",
+            "agent_id": "a_otto",
             "protocols": ("nexus-csrf.c_token",),
         },
         "payload": {
@@ -354,8 +363,11 @@ def test_steer_uses_daemon_adapter_with_stable_client_message_id(monkeypatch):
         def command_receipt(self, client_id):
             return None
 
-    async def session_reader(_name, expected_session_id=None):
+    async def session_reader(
+        _name, expected_session_id=None, expected_agent_id=None
+    ):
         sent["sessionId"] = expected_session_id
+        sent["expectedAgentId"] = expected_agent_id
         return _Reader()
 
     async def member_for_agent(_name):
@@ -386,6 +398,7 @@ def test_steer_uses_daemon_adapter_with_stable_client_message_id(monkeypatch):
         "clientMessageId": "redirect-stable",
         "agentId": "a_otto",
         "sessionId": "s_otto",
+        "expectedAgentId": "a_otto",
     }
 
 
@@ -421,7 +434,9 @@ def test_steer_timeout_defers_to_exact_completed_durable_receipt(monkeypatch):
                 "state": "completed",
             }
 
-    async def session_reader(_name, expected_session_id=None):
+    async def session_reader(
+        _name, expected_session_id=None, expected_agent_id=None
+    ):
         return _Reader()
 
     async def member_for_agent(_name):
@@ -470,7 +485,9 @@ def test_steer_typed_rejection_remains_terminal(monkeypatch):
         def command_receipt(self, client_id):
             return None
 
-    async def session_reader(_name, expected_session_id=None):
+    async def session_reader(
+        _name, expected_session_id=None, expected_agent_id=None
+    ):
         return _Reader()
 
     async def member_for_agent(_name):
@@ -524,7 +541,9 @@ def test_interrupt_requires_ack_and_completed_receipt_with_one_frame(monkeypatch
                 "state": "completed",
             }
 
-    async def session_reader(_name, expected_session_id=None):
+    async def session_reader(
+        _name, expected_session_id=None, expected_agent_id=None
+    ):
         sent["sessionId"] = expected_session_id
         return _Reader()
 
@@ -589,7 +608,9 @@ def test_interrupt_noncompleted_receipt_is_not_terminal(monkeypatch):
 
     holder = {}
 
-    async def session_reader(_name, expected_session_id=None):
+    async def session_reader(
+        _name, expected_session_id=None, expected_agent_id=None
+    ):
         holder["reader"] = _Reader()
         return holder["reader"]
 
@@ -625,7 +646,9 @@ def test_interrupt_err_raises_typed(monkeypatch):
         def command_receipt(self, client_id):
             return None
 
-    async def session_reader(_name, expected_session_id=None):
+    async def session_reader(
+        _name, expected_session_id=None, expected_agent_id=None
+    ):
         return _Reader()
 
     async def member_for_agent(_name):
@@ -661,7 +684,9 @@ def test_queue_mutation_waits_for_correlated_durable_ack(monkeypatch):
                 "seq": 11,
             }
 
-    async def session_reader(_name, expected_session_id=None):
+    async def session_reader(
+        _name, expected_session_id=None, expected_agent_id=None
+    ):
         sent["sessionId"] = expected_session_id
         return _Reader()
 
@@ -772,18 +797,38 @@ def test_observe_tail_accepts_numeric_stream_event_ids(monkeypatch):
         def queue_snapshot(self):
             return None
 
+    captured = {}
+
+    def ensure(
+        _url,
+        _headers,
+        _name,
+        expected_session_id=None,
+        protocols=(),
+        expected_agent_id=None,
+    ):
+        captured.update(
+            sessionId=expected_session_id,
+            agentId=expected_agent_id,
+        )
+        return _Reader()
+
     monkeypatch.setattr(
         backend._observers,
         "ensure",
-        lambda _url, _headers, _name, _session_id=None: _Reader(),
+        ensure,
     )
 
     result = _run(
-        backend.observe_tail(NexusObserveArgs(name="otto"), app_handle=object())
+        backend.observe_tail(
+            NexusObserveArgs(name="otto", agentId="a_otto", sessionId="s_otto"),
+            app_handle=object(),
+        )
     )
 
     assert result.events[0].stream_event_id == 191
     assert result.model_dump()["events"][0]["streamEventId"] == 191
+    assert captured == {"sessionId": "s_otto", "agentId": "a_otto"}
 
 
 class _CookieStorage:
@@ -1316,7 +1361,15 @@ class _FakeObservers:
     def __init__(self):
         self.ensured = []
 
-    def ensure(self, url, headers, name, expected_session_id=None, protocols=()):
+    def ensure(
+        self,
+        url,
+        headers,
+        name,
+        expected_session_id=None,
+        protocols=(),
+        expected_agent_id=None,
+    ):
         self.ensured.append((name, headers.get("Cookie")))
         return object()
 

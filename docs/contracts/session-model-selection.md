@@ -1,79 +1,137 @@
 # Session Model Selection Contract
 
 Status: DEFINED (2026-07-23)
-Tracker row: C33 in ./00-index.md
-Hub: [00-index.md](./00-index.md)
+Tracker row: C33 in [00-index.md](./00-index.md)
 
 ## Decision
 
-Lens may offer model selection for a live agent session only through that
-session's registered integration adapter. The adapter reads the catalog from
-the exact target runtime and atomically applies a frozen selection to the next
-turn before submitting that turn's prompt.
+Lens reuses the shared chat `ModelChip` to select a model for one exact live
+Nexus session. Lens owns desired UI state only. Nexus owns the target-supplied
+catalog, native harness mechanics, validation, configured prompt admission,
+and native acknowledgement.
 
-The shared chat `ModelChip` is the only picker. A chat contract may contribute
-`profile.listModelGroups()` to supply a session-scoped catalog; core otherwise
-retains its workspace provider-catalog behavior. Neither core nor the portable
-`lens_nexus` package names a Nexus plugin, harness, or model.
+The portable `lens_nexus.Nexus` client exposes two provider-neutral calls:
 
-## Identity and authority
+```python
+catalog = await nexus.sessions.bind(agent_id, session_id).models()
+receipt = await nexus.sessions.bind(agent_id, session_id).prompt(
+    text,
+    client_message_id=client_message_id,
+    model_selection=selection,
+)
+```
 
-1. Selection state is keyed by canonical Gateway identity, stable agent id,
-   and runtime session id. Display names are never identity.
-2. Catalog entries and active selection come from the bound target session or
-   from a target-machine control surface that the adapter can prove belongs to
-   it. Lens never ships a static model list.
-3. Harness-specific discovery and application live in
-   `lens_nexus_plugin`. The portable `lens_nexus` client remains generic.
-4. Replacing the Gateway, agent identity, runtime session, or bound runtime
-   invalidates the old state. It is never migrated by matching a display name.
+Lens contains no Claude/Codex/OpenCode/Hermes model adapter, model list, native
+apply command, or harness switch. The existing per-harness model authority
+introduced at `88b3d82a` is superseded and must be removed.
 
-## Selection lifecycle
+## Identity and state
 
-Each exact session records:
+Selection state is keyed by all three canonical bindings:
 
-- `available`: the latest target-supplied catalog and support state;
-- `active`: the last selection acknowledged by the exact runtime;
-- `desired`: the user's selection for the next turn;
-- `revision`: a monotonically increasing desired-selection revision.
+1. canonical Gateway identity;
+2. stable agent id; and
+3. runtime session id.
 
-Changing the picker updates `desired` even while a turn is active. It does not
-alter the running turn and does not need a separate pending badge. A successful
-configured turn advances `active` to the frozen desired selection and retains
-that selection for later turns until the user changes it.
+Display name is never identity. A Gateway change, stable-id change, runtime
+session replacement, or missing exact binding invalidates the cached catalog,
+desired choice, and reported active choice. State is never migrated by name.
 
-## Atomic configured turn
+For each exact key Lens may store:
 
-Model application is not a separately callable renderer action. At prompt
-admission the integration freezes `{selection, revision}` and the exact
-session adapter holds one admission boundary across:
+- `catalog`: latest target-returned catalog and revision;
+- `desired`: the user's current choice for a future submit;
+- `reportedActive`: the last selection reported in a completed Nexus receipt
+  from native acknowledgement.
 
-1. revalidating Gateway, agent, session, and runtime identity;
-2. applying the frozen selection through the native session control;
-3. receiving an acknowledgement for that exact selection and session;
-4. registering caller-bound prompt acceptance; and
-5. submitting the exact prompt.
+Lens does not persist a server-side selection revision or infer native active
+state from the requested value.
 
-A newer desired revision changes only a later prompt. Apply or acknowledgement
-failure produces one typed error, submits zero prompt frames, and leaves the
-draft available for retry. Same-text prompts and concurrent sessions cannot
-share selection or acknowledgement authority.
+## Catalog and picker
 
-## Capability and failure semantics
+- `ChatProfileAddOnCapability.listModelGroups()` supplies a session-scoped
+  catalog to the existing `ModelChip`.
+- Chats without that capability keep the current global provider picker
+  unchanged.
+- Model identifiers and option values come only from the exact target session.
+- The chat picker remains enabled while a turn is active because a changed
+  choice applies only to a later prompt.
+- Unknown, unavailable, malformed, stale, empty, or unsupported catalogs never
+  become selectable UI.
+- Lens may normalize target descriptors into existing `ProviderGroup` display
+  types, but cannot add provider ids, model ids, or harness-specific behavior.
 
-- `selectable` means catalog, exact-session apply, and acknowledgement are all
-  available.
-- `read_only` may report target-supplied models or an active model but cannot
-  claim selection.
-- `unsupported` is truthful absence of the capability.
-- Empty, stale, malformed, or unbound catalogs do not produce selectable UI.
-- Unknown or older runtimes fail typed and cannot fall back to process-global
-  settings, config-file mutation, TUI scraping, textual slash commands, or a
-  helper process controlling a different conversation.
+## Atomic submit
 
-## Enforcement
+At submit, Lens freezes the current desired
+`{catalogRevision, modelId, options}` with the exact text and
+`clientMessageId`, then makes **one** prompt call. It does not call apply before
+or after prompt.
 
-Definition is binding while implementation gates are in progress. Promotion
-to ENFORCED requires adapter capability tests, session-state isolation tests,
-configured-turn atomicity tests, the shared `ModelChip` integration gate, and
-visible exact-session acceptance for every built-in advertised selectable.
+A later picker change cannot rewrite an already queued prompt. Two same-text
+prompts remain distinct by `clientMessageId`; two runtime sessions cannot share
+state or acknowledgement.
+
+## Queue, failure, retry, and active truth
+
+Durable queue acceptance and native configured-turn completion are different
+boundaries:
+
+- immediate queue acceptance may clear the composer according to existing
+  chat behavior;
+- it does not update `reportedActive` and is not native success;
+- a later typed configured-turn failure must restore/preserve the exact frozen
+  draft or present a one-click retry that resubmits the same text and selection
+  with valid correlation semantics;
+- apply failure means zero native prompt submission;
+- a completed receipt updates `reportedActive` only from Nexus's
+  `appliedModel` result, which itself comes from native acknowledgement;
+- Lens observes the exact terminal receipt as a session-stream mutation bound
+  by `clientId + sessionId`; completed carries `result`, failed carries typed
+  `error`, and neither may be reconstructed from the request;
+- the requested selection is never treated as proof;
+- `desired` remains until the user changes it, even when reported active is
+  older or a queued prompt fails.
+
+## Ownership boundary
+
+Portable client:
+
+- owns generic authenticated Gateway calls and wire models;
+- imports no Lens integration package or harness module;
+- contains no provider/model literals.
+
+Lens Nexus integration backend:
+
+- owns host authentication and bridge marshalling only;
+- does not discover or apply models itself;
+- exposes no renderer-callable apply command.
+
+Lens UI:
+
+- owns desired choice and failure/retry affordance;
+- reuses `ModelChip` and existing chat contract;
+- does not infer native success.
+
+Nexus:
+
+- owns exact-session catalog and configured prompt;
+- owns all native headed adapters and admission locks;
+- owns applied acknowledgement truth in the completed receipt.
+
+## Enforcement gates
+
+Promotion to ENFORCED requires:
+
+1. same display name with different stable ids stays isolated;
+2. one stable agent with two runtime sessions stays isolated;
+3. Gateway switch invalidates state;
+4. selection during an active turn applies only to later frozen prompts;
+5. two same-text concurrent prompts cannot cross selection or receipt;
+6. stale catalog/rebind fails before native mutation;
+7. apply failure submits zero native prompt and provides exact retry UX;
+8. completed receipt, not queue acceptance/request echo, updates active state;
+9. global provider picker behavior remains unchanged outside Nexus sessions;
+10. portable client contains no hardcoded model ids or harness imports;
+11. visible acceptance passes for every headed built-in Nexus reports
+    selectable.

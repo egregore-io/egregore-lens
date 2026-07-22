@@ -1679,6 +1679,68 @@ def test_blocking_artifact_projection_cannot_delay_transcript_hydration(
     transcript_executor.shutdown()
 
 
+def test_oversized_pact_transcript_fails_before_spawning_native_reader(
+    tmp_path, monkeypatch
+):
+    from concurrent.futures import ThreadPoolExecutor
+
+    import lens_nexus.artifact_reader as reader
+
+    space = tmp_path / "spaces" / "sessions"
+    pact = space / "Bob" / "pact" / "session.pact"
+    pact.parent.mkdir(parents=True)
+    with pact.open("wb") as handle:
+        handle.truncate(8 * 1024 * 1024 + 1)
+
+    executor = ThreadPoolExecutor(max_workers=1)
+    monkeypatch.setattr(reader, "_transcript_process_executor", executor)
+    calls = 0
+
+    def transcript(*_args):
+        nonlocal calls
+        calls += 1
+        return 202, {"session_id": "Bob", "total": 0, "events": []}
+
+    monkeypatch.setattr(reader, "_read_transcript_worker", transcript)
+
+    with pytest.raises(RuntimeError, match="temporary PACT safety limit"):
+        _run(reader.session_transcript_rows_streamed(space, "Bob"))
+
+    assert calls == 0
+    executor.shutdown()
+
+
+def test_oversized_pact_artifacts_fail_before_spawning_native_reader(
+    tmp_path, monkeypatch
+):
+    from concurrent.futures import ThreadPoolExecutor
+
+    import lens_nexus.artifact_reader as reader
+
+    space = tmp_path / "spaces" / "sessions"
+    pact = space / "Bob" / "pact" / "session.pact"
+    pact.parent.mkdir(parents=True)
+    with pact.open("wb") as handle:
+        handle.truncate(8 * 1024 * 1024 + 1)
+
+    executor = ThreadPoolExecutor(max_workers=1)
+    monkeypatch.setattr(reader, "_artifact_process_executor", executor)
+    calls = 0
+
+    def artifacts(*_args):
+        nonlocal calls
+        calls += 1
+        return 202, {"session_id": "Bob", "total": 0, "groups": []}
+
+    monkeypatch.setattr(reader, "_read_artifacts_worker", artifacts)
+
+    with pytest.raises(RuntimeError, match="temporary PACT safety limit"):
+        _run(reader.session_artifact_groups_streamed(space, "Bob"))
+
+    assert calls == 0
+    executor.shutdown()
+
+
 def test_artifact_projection_cache_survives_remount_until_pact_invalidation(
     tmp_path, monkeypatch
 ):

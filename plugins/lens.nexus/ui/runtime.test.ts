@@ -470,6 +470,36 @@ describe("NexusUi session runtime contract", () => {
     );
   });
 
+  it("keeps the live WebStream usable when the temporary PACT limit rejects hydration", async () => {
+    const { ctx } = fakeCtx({
+      ...CONNECTED,
+      session_transcript: new Error(
+        "session.pact exceeds the temporary PACT safety limit",
+      ),
+      observe_tail: {
+        events: [
+          {
+            id: "live",
+            messageId: "live",
+            role: "agent",
+            when: 3,
+            text: "current live answer",
+          },
+        ],
+        live: true,
+        turnActive: true,
+      },
+    });
+    const ui = new NexusUi(ctx);
+
+    await ui.bootstrapSession("hugo");
+
+    expect(ui.sessionConversationRows("hugo").map((row) => row.body)).toEqual([
+      "current live answer",
+    ]);
+    expect(ui.sessionStream.getSnapshot("hugo").turnActive).toBe(true);
+  });
+
   it("evicts settled WebStream replay absent from the latest PACT page while retaining concurrent open rows", async () => {
     let resolvePact!: (value: unknown) => void;
     const pact = new Promise((resolve) => {

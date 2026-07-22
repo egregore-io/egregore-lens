@@ -63,6 +63,7 @@ _CHILD_DRAIN_MAX = 8
 _SIDECAR_NAME = "nexus_recorder.json"
 _BATCH_ROWS_KEY = "__nexus_batch_rows__"
 _PACTBIN1_MAGIC = b"PACTBIN1"
+_TEMPORARY_PACT_SAFETY_LIMIT_BYTES = 8 * 1024 * 1024
 
 _ARTIFACT_ACTION_BY_TOOL = {
     "read": "read",
@@ -84,6 +85,20 @@ _ARTIFACT_ROLE_BY_ACTION = {
     "edit": "edited_file",
 }
 _ARTIFACT_PATH_KEYS = ("file_path", "filePath", "path")
+
+
+def ensure_temporary_pact_safety_limit(pact_path: Path) -> None:
+    """Refuse native full-ledger work above the temporary memory guardrail."""
+    try:
+        size = pact_path.stat().st_size
+    except FileNotFoundError:
+        return
+    if size > _TEMPORARY_PACT_SAFETY_LIMIT_BYTES:
+        raise RuntimeError(
+            f"{pact_path} exceeds the temporary PACT safety limit "
+            f"({_TEMPORARY_PACT_SAFETY_LIMIT_BYTES} bytes); "
+            "live Nexus streaming remains available"
+        )
 
 
 def _normalized_tool_name(name: str) -> str:
@@ -294,6 +309,7 @@ class _SessionState:
             ContextTree = engine.context.base.ContextTree
             if self.pact_path.is_file():
                 try:
+                    ensure_temporary_pact_safety_limit(self.pact_path)
                     with self.pact_path.open("rb") as handle:
                         magic = handle.read(len(_PACTBIN1_MAGIC))
                     if magic == _PACTBIN1_MAGIC:
@@ -750,6 +766,9 @@ class PactRecorder:
         """Enqueue one FINALIZED row (text message or settled tool call)."""
         if not session or not isinstance(row, dict):
             return
+        ensure_temporary_pact_safety_limit(
+            self._sessions_root / session / "pact" / "session.pact"
+        )
         try:
             self._rows.put_nowait((session, bounded_row(row), cursor))
         except queue.Full as error:
@@ -772,6 +791,9 @@ class PactRecorder:
         """
         if not session or not isinstance(rows, list):
             return
+        ensure_temporary_pact_safety_limit(
+            self._sessions_root / session / "pact" / "session.pact"
+        )
         snapshots = bounded_turn_rows(
             [row for row in rows if isinstance(row, dict)]
         )

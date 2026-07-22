@@ -50,6 +50,30 @@ def _tool_row(tool_id: str, name: str, args: Any, *, result: str = "ok", status:
     }
 
 
+def test_oversized_existing_pact_is_rejected_before_worker_enqueue(
+    tmp_path: Path,
+) -> None:
+    pact = tmp_path / "Bob" / "pact" / "session.pact"
+    pact.parent.mkdir(parents=True)
+    with pact.open("wb") as handle:
+        handle.truncate(8 * 1024 * 1024 + 1)
+
+    queued: list[object] = []
+
+    class _Rows:
+        def put_nowait(self, value: object) -> None:
+            queued.append(value)
+
+    recorder = PactRecorder.__new__(PactRecorder)
+    recorder._sessions_root = tmp_path
+    recorder._rows = _Rows()
+
+    with pytest.raises(RuntimeError, match="temporary PACT safety limit"):
+        recorder.record_batch("Bob", [_text_row("m1", "new answer")], cursor="2")
+
+    assert queued == []
+
+
 @pytest.fixture()
 def recorder(tmp_path: Path):
     rec = PactRecorder(sessions_root=tmp_path)

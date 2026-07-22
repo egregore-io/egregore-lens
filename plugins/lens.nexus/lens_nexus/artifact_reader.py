@@ -22,6 +22,8 @@ from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 from typing import Any, Callable
 
+from lens_nexus.pact_recorder import ensure_temporary_pact_safety_limit
+
 _artifact_process_executor: ProcessPoolExecutor | None = None
 _transcript_process_executor: ProcessPoolExecutor | None = None
 _artifact_executor_lock = threading.Lock()
@@ -255,6 +257,9 @@ async def session_artifact_groups_streamed(
     query: str | None = None,
     limit: int = 200,
 ) -> dict[str, Any]:
+    ensure_temporary_pact_safety_limit(
+        Path(sessions_root) / session_key / "pact" / "session.pact"
+    )
     normalized_query = query.strip().lower() if query and query.strip() else None
     bounded_limit = min(max(1, int(limit)), 1_000)
     for attempt in range(2):
@@ -292,6 +297,9 @@ async def session_transcript_rows_streamed(
     direction: str = "before",
     limit: int = 80,
 ) -> dict[str, Any]:
+    ensure_temporary_pact_safety_limit(
+        Path(sessions_root) / session_key / "pact" / "session.pact"
+    )
     bounded_limit = min(max(1, int(limit)), 500)
     for attempt in range(2):
         base = _snapshot_key(sessions_root, session_key)

@@ -17,6 +17,7 @@ import httpx
 import pytest
 
 from lens.plugin import PluginCommandError
+from lens_nexus import Nexus
 from lens_nexus.backend import NexusBackend, resolve_gateway_url
 from lens_nexus.observe import ObserveReader
 from lens_nexus.schemas import (
@@ -530,4 +531,88 @@ def test_reconnect_keeps_stable_identity_and_requeues_pending_input_once() -> No
         "text": "hello",
         "clientMessageId": "input_reconnect",
         "agentId": "a_bob",
+    }
+
+
+@pytest.mark.asyncio
+async def test_portable_resource_results_match_the_frozen_backend_shapes() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        payloads = {
+            "/api/v1/threads": {
+                "threads": [
+                    {"name": "core", "members": ["a_bob"], "lastAt": 9}
+                ]
+            },
+            "/api/v1/agents/a_bob": {
+                "agent": {
+                    "agentId": "a_bob",
+                    "name": "Bob",
+                    "disabled": False,
+                },
+                "runtimes": [
+                    {
+                        "runtimeId": "r_bob",
+                        "agentId": "a_bob",
+                        "presence": "online",
+                        "harness": "codex",
+                    }
+                ],
+            },
+            "/api/conversation/prompt": {
+                "target": "Bob",
+                "sessionId": "s_bob",
+                "turnActive": False,
+                "steerCapability": "native_steer",
+                "seq": 4,
+                "revision": 2,
+                "commands": [],
+            },
+        }
+        return httpx.Response(
+            200, json=payloads[request.url.path], request=request
+        )
+
+    nexus = Nexus(
+        gateway="http://127.0.0.1:4551",
+        bearer="token",
+        client_transport=httpx.MockTransport(handler),
+    )
+
+    assert (await nexus.threads.list()).model_dump(by_alias=True) == {
+        "threads": [{"name": "core", "members": ["a_bob"], "lastAt": 9}]
+    }
+    assert (await nexus.agents.show("a_bob")).model_dump(by_alias=True) == {
+        "agent": {
+            "agentId": "a_bob",
+            "name": "Bob",
+            "tier": None,
+            "disabled": False,
+        },
+        "runtimes": [
+            {
+                "name": None,
+                "runtimeId": "r_bob",
+                "agentId": "a_bob",
+                "active": None,
+                "transport": None,
+                "presence": "online",
+                "harness": "codex",
+                "cwd": None,
+                "startedAt": None,
+                "lastHeartbeat": None,
+                "capabilities": None,
+                "model": None,
+            }
+        ],
+    }
+    assert (
+        await nexus.sessions.queue_snapshot(name="Bob", agent_id="a_bob")
+    ).model_dump(by_alias=True) == {
+        "target": "Bob",
+        "sessionId": "s_bob",
+        "turnActive": False,
+        "steerCapability": "native_steer",
+        "seq": 4,
+        "revision": 2,
+        "commands": [],
     }

@@ -12,6 +12,7 @@ PORTABLE_PATHS = (
     PACKAGE / "errors.py",
     PACKAGE / "transport",
     PACKAGE / "models",
+    PACKAGE / "resources",
 )
 FORBIDDEN_ROOTS = {
     "lens",

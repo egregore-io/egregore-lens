@@ -11,6 +11,15 @@ import httpx
 from .config import NexusAuth, nexus_home, normalize_gateway_url, resolve_gateway
 from .errors import NexusError
 from .models import Status
+from .resources import (
+    AgentsResource,
+    EventsResource,
+    IdentityResource,
+    MembersResource,
+    MessagesResource,
+    SessionsResource,
+    ThreadsResource,
+)
 from .transport.http import HttpTransport
 
 
@@ -43,6 +52,13 @@ class Nexus:
         self._timeout = timeout
         self._client_transport = client_transport
         self._http: HttpTransport | None = None
+        self.identity = IdentityResource(self)
+        self.members = MembersResource(self)
+        self.agents = AgentsResource(self)
+        self.threads = ThreadsResource(self)
+        self.messages = MessagesResource(self)
+        self.sessions = SessionsResource(self)
+        self.events = EventsResource(self)
 
     @property
     def configured_gateway(self) -> str | None:

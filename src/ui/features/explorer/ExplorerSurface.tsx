@@ -52,9 +52,10 @@ export function ExplorerSurface({
           : null,
     contextScopeBinding: pane?.contextScopeBinding,
     contextScopeSnapshot,
+    instanceState: contract?.instanceState,
     preferredScaffoldKey: FILES_SCAFFOLD_KEY,
   });
-  const { syncFileToContext, removeFileFromContext, openFiles, readingPaths } = explorer;
+  const { syncFileToContext, removeFileFromContext, openPaths, readingPaths } = explorer;
   const syncedPaths = explorer.syncedPaths;
   const versions = useFileVersionRecovery({
     sessionId: explorer.sessionId,
@@ -63,10 +64,9 @@ export function ExplorerSurface({
     closeDeletedFile: explorer.closeOpenFile,
   });
   const [treeWidthPx, setTreeWidthPx] = useState(TREE_DEFAULT_WIDTH_PX);
-  const [treeOpen, setTreeOpen] = useState(false);
   const [localhostEntries, setLocalhostEntries] = useState<LocalhostTrackerEntry[]>([]);
   const bodyRef = useRef<HTMLDivElement>(null);
-  const sidePaneOpen = treeOpen || Boolean(versions.panelPath);
+  const sidePaneOpen = explorer.treeOpen || Boolean(versions.panelPath);
   const openTreeFile = (node: FileTreeNode) => {
     void openFileWithProjectRoot({
       path: node.path,
@@ -83,7 +83,7 @@ export function ExplorerSurface({
   };
   const openFileVersions = async (path: string) => {
     if (explorer.activePath !== path) await explorer.selectOpenFile(path);
-    if (await versions.openVersions(path)) setTreeOpen(false);
+    if (await versions.openVersions(path)) explorer.setTreeOpen(false);
   };
   const projectRootForPath = (path: string) =>
     projectArtifactRootFor(path, {
@@ -132,12 +132,12 @@ export function ExplorerSurface({
       >
         <FileViewer
           file={explorer.activeFile}
-          openFiles={openFiles}
+          openPaths={openPaths}
           activePath={explorer.activePath}
           loading={explorer.fileLoading || versions.previewLoading}
           error={explorer.fileError}
           newFileTabActive={explorer.newFileTabActive}
-          treeOpen={treeOpen}
+          treeOpen={explorer.treeOpen}
           sidePaneOpen={sidePaneOpen}
           versionHistoryOpen={Boolean(versions.panelPath)}
           syncedPaths={syncedPaths}
@@ -181,7 +181,7 @@ export function ExplorerSurface({
                 onSelect={(item) => void versions.selectVersion(item)}
                 onLoadOlder={() => void versions.loadOlder()}
               />
-            ) : treeOpen ? (
+            ) : explorer.treeOpen ? (
               <FileTreePane
                 tree={explorer.tree}
                 loading={explorer.treeLoading}
@@ -201,12 +201,12 @@ export function ExplorerSurface({
           onToggleTree={() => {
             if (versions.panelPath) {
               versions.closeVersions();
-              setTreeOpen(true);
+              explorer.setTreeOpen(true);
             } else {
-              setTreeOpen((open) => !open);
+              explorer.toggleTree();
             }
           }}
-          onSelectFile={explorer.selectOpenFile}
+          onSelectFile={explorer.selectOpenFileTab}
           onCloseFile={explorer.closeOpenFile}
           onNewTab={explorer.startNewFileTab}
           onOpenPath={openPath}

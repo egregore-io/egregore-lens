@@ -27,6 +27,7 @@ import { registerNativePanePickerContributions } from "@/ui/workbench/surfaces/n
 import { ProjectsRail } from "@/ui/features/projects";
 import { FilesSurface } from "@/ui/features/explorer/ExplorerSurface";
 import { FILES_SURFACE_ID, FILES_SURFACE_TITLE } from "@/ui/features/files/filesSurface";
+import { filesSurfaceState } from "@/ui/features/files/filesSurfaceState";
 import { ContextExplorerSurface } from "@/ui/features/context-explorer";
 import { LogsDockSurface } from "@/ui/features/logs/LogsDockSurface";
 import {
@@ -114,7 +115,9 @@ registerPaneContribution({
     pinned: true,
     slot: "right",
   },
+  cardinality: 1,
   detachable: true,
+  instanceState: filesSurfaceState,
   Render: FilesSurface,
 });
 

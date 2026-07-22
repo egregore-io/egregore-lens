@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { ExplorerSurface } from "./ExplorerSurface";
 
 const openFile = vi.fn();
@@ -50,41 +50,47 @@ vi.mock("@/stores/workbench/explorer", () => ({
     setCompare: vi.fn(),
     setRestoreConfirmation: vi.fn(),
   }),
-  useExplorerSurfaceState: () => ({
-    tree: {
-      name: "repo",
-      path: "/repo",
-      is_dir: true,
-      children: [
-        {
-          name: "smoke-test.pdf",
-          path: "/repo/docs/smoke-test.pdf",
-          is_dir: false,
-        },
-        {
-          name: "notes.md",
-          path: "/repo/docs/notes.md",
-          is_dir: false,
-        },
-      ],
-    },
-    treeLoading: false,
-    treeError: null,
-    activeFile: null,
-    openFiles: [],
-    activePath: null,
-    fileLoading: false,
-    fileError: null,
-    syncedPaths: new Set<string>(),
-    readingPaths: new Set<string>(),
-    syncFileToContext: vi.fn(),
-    removeFileFromContext: vi.fn(),
-    openFile,
-    selectOpenFile: vi.fn(),
-    closeOpenFile: vi.fn(),
-    newFileTabActive: false,
-    startNewFileTab,
-  }),
+  useExplorerSurfaceState: () => {
+    const [treeOpen, setTreeOpen] = useState(false);
+    return {
+      tree: {
+        name: "repo",
+        path: "/repo",
+        is_dir: true,
+        children: [
+          {
+            name: "smoke-test.pdf",
+            path: "/repo/docs/smoke-test.pdf",
+            is_dir: false,
+          },
+          {
+            name: "notes.md",
+            path: "/repo/docs/notes.md",
+            is_dir: false,
+          },
+        ],
+      },
+      treeLoading: false,
+      treeError: null,
+      activeFile: null,
+      openPaths: [],
+      activePath: null,
+      fileLoading: false,
+      fileError: null,
+      syncedPaths: new Set<string>(),
+      readingPaths: new Set<string>(),
+      syncFileToContext: vi.fn(),
+      removeFileFromContext: vi.fn(),
+      openFile,
+      selectOpenFile: vi.fn(),
+      closeOpenFile: vi.fn(),
+      newFileTabActive: false,
+      startNewFileTab,
+      treeOpen,
+      setTreeOpen,
+      toggleTree: () => setTreeOpen((open) => !open),
+    };
+  },
 }));
 
 vi.mock("./FileViewer", () => ({

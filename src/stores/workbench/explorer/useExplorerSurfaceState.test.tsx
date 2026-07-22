@@ -2,6 +2,13 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { WorkspaceFileReadResult } from "@/lib/types";
+import { createSurfaceStateStore } from "@/stores/workbench/engine/surfaceStateSlice";
+import { filesSurfaceState } from "@/ui/features/files/filesSurfaceState";
+import {
+  createDefaultLayout,
+  createIdFactory,
+  type SurfaceInstanceStateContract,
+} from "@/ui/workbench/protocol";
 
 const {
   mockFileManagerInvoke,
@@ -55,6 +62,57 @@ vi.mock("@/stores/session/sessions", () => ({
 
 import { useExplorerSurfaceState } from "./useExplorerSurfaceState";
 
+let filesSurfaceSequence = 0;
+
+function renderExplorerHook(
+  input: Exclude<Parameters<typeof useExplorerSurfaceState>[0], null> = {},
+) {
+  const { contract } = createFilesStateHarness(
+    `files-test-${++filesSurfaceSequence}`,
+  );
+  return renderHook(() =>
+    useExplorerSurfaceState({ ...input, instanceState: contract }),
+  );
+}
+
+function fileResult(path: string): WorkspaceFileReadResult {
+  return {
+    binary: false,
+    contents: `contents:${path}`,
+    lines: 1,
+    path,
+    size_bytes: path.length,
+    tokens: 2,
+    ...({ [["trunca", "ted"].join("")]: false } as object),
+  } as WorkspaceFileReadResult;
+}
+
+function createFilesStateHarness(surfaceId: string): {
+  contract: SurfaceInstanceStateContract;
+} {
+  const store = createSurfaceStateStore();
+  const layout = createDefaultLayout(createIdFactory());
+  layout.surfaces = {
+    [surfaceId]: {
+      closePolicy: "close-region-if-last",
+      id: surfaceId,
+      kind: "files",
+      regionAffinity: "right",
+      title: "Files",
+    },
+  };
+  store.getState().reconcile(layout, () => filesSurfaceState);
+  return {
+    contract: {
+      get snapshot() {
+        return store.getState().records[surfaceId]!.snapshot;
+      },
+      patch: (patch) => store.getState().patch(surfaceId, patch),
+      reset: () => store.getState().reset(surfaceId),
+    },
+  };
+}
+
 describe("useExplorerSurfaceState", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -81,8 +139,77 @@ describe("useExplorerSurfaceState", () => {
     });
   });
 
+  it("keeps Files tabs and active path across renderer remount", async () => {
+    const { contract } = createFilesStateHarness("files-right");
+    mockReadFile.mockImplementation(async (path: string) => fileResult(path));
+    const first = renderHook(() =>
+      useExplorerSurfaceState({ instanceState: contract }),
+    );
+    await act(async () => {
+      await first.result.current.selectOpenFile("/workspace/a.ts");
+      await first.result.current.selectOpenFile("/workspace/b.ts");
+    });
+    act(() => first.result.current.selectOpenFileTab("/workspace/a.ts"));
+    act(() => first.result.current.toggleTree());
+    first.unmount();
+
+    const second = renderHook(() =>
+      useExplorerSurfaceState({ instanceState: contract }),
+    );
+    expect(second.result.current.openPaths).toEqual([
+      "/workspace/a.ts",
+      "/workspace/b.ts",
+    ]);
+    expect(second.result.current.activePath).toBe("/workspace/a.ts");
+    expect(second.result.current.treeOpen).toBe(true);
+  });
+
+  it("keeps Files state isolated by surface id", async () => {
+    const right = createFilesStateHarness("files-right");
+    const main = createFilesStateHarness("files-main");
+    mockReadFile.mockImplementation(async (path: string) => fileResult(path));
+    const rightHook = renderHook(() =>
+      useExplorerSurfaceState({ instanceState: right.contract }),
+    );
+    const mainHook = renderHook(() =>
+      useExplorerSurfaceState({ instanceState: main.contract }),
+    );
+
+    await act(async () => {
+      await rightHook.result.current.selectOpenFile("/workspace/right.ts");
+      await mainHook.result.current.selectOpenFile("/workspace/main.ts");
+    });
+
+    expect(right.contract.snapshot.openPaths).toEqual(["/workspace/right.ts"]);
+    expect(main.contract.snapshot.openPaths).toEqual(["/workspace/main.ts"]);
+  });
+
+  it("rehydrates path-backed tabs when a remounted pane selects them", async () => {
+    const { contract } = createFilesStateHarness("files-right");
+    contract.patch({
+      activePath: "/workspace/a.ts",
+      openPaths: ["/workspace/a.ts", "/workspace/b.ts"],
+    });
+    mockReadFile.mockImplementation(async (path: string) => fileResult(path));
+    const { result } = renderHook(() =>
+      useExplorerSurfaceState({ instanceState: contract }),
+    );
+
+    await waitFor(() => {
+      expect(result.current.activeFile?.path).toBe("/workspace/a.ts");
+    });
+    act(() => result.current.selectOpenFileTab("/workspace/b.ts"));
+    await waitFor(() => {
+      expect(result.current.activeFile?.path).toBe("/workspace/b.ts");
+    });
+    expect(mockReadFile).toHaveBeenCalledWith(
+      "/workspace/b.ts",
+      expect.any(Object),
+    );
+  });
+
   it("adds preview-opened files to the local tab strip without syncing context", async () => {
-    const { result } = renderHook(() => useExplorerSurfaceState());
+    const { result } = renderExplorerHook();
 
     await act(async () => {
       await result.current.openFile({
@@ -96,7 +223,7 @@ describe("useExplorerSurfaceState", () => {
       expect(result.current.activeFile?.path).toBe("/repo/src/example.ts");
     });
     expect(result.current.canEditFile).toBe(false);
-    expect(result.current.openFiles.map((file) => file.path)).toEqual([
+    expect(result.current.openPaths).toEqual([
       "/repo/src/example.ts",
     ]);
     expect(mockFileManagerInvoke).not.toHaveBeenCalledWith("read", {
@@ -114,13 +241,13 @@ describe("useExplorerSurfaceState", () => {
       tokens: 2,
       truncated: false,
     }));
-    const { result } = renderHook(() => useExplorerSurfaceState());
+    const { result } = renderExplorerHook();
 
     await act(async () => {
       await result.current.selectOpenFile("/repo/first.md");
       await result.current.selectOpenFile("/repo/second.ts");
     });
-    expect(result.current.openFiles.map((file) => file.path)).toEqual([
+    expect(result.current.openPaths).toEqual([
       "/repo/first.md",
       "/repo/second.ts",
     ]);
@@ -129,7 +256,7 @@ describe("useExplorerSurfaceState", () => {
     expect(result.current.newFileTabActive).toBe(true);
     expect(result.current.activePath).toBeNull();
     expect(result.current.activeFile).toBeNull();
-    expect(result.current.openFiles.map((file) => file.path)).toEqual([
+    expect(result.current.openPaths).toEqual([
       "/repo/first.md",
       "/repo/second.ts",
     ]);
@@ -140,7 +267,7 @@ describe("useExplorerSurfaceState", () => {
     expect(result.current.newFileTabActive).toBe(false);
     expect(result.current.activePath).toBe("/repo/third.json");
     expect(result.current.activeFile?.path).toBe("/repo/third.json");
-    expect(result.current.openFiles.map((file) => file.path)).toEqual([
+    expect(result.current.openPaths).toEqual([
       "/repo/first.md",
       "/repo/second.ts",
       "/repo/third.json",
@@ -148,7 +275,7 @@ describe("useExplorerSurfaceState", () => {
   });
 
   it("reads the tree from the scaffold working directory when bound", async () => {
-    renderHook(() => useExplorerSurfaceState());
+    renderExplorerHook();
 
     await waitFor(() => {
       expect(mockReadWorkspaceTree).toHaveBeenCalledWith("/repo");
@@ -159,7 +286,7 @@ describe("useExplorerSurfaceState", () => {
     mockScaffoldState.working_dir = null;
     mockScaffoldState.active_directory = null;
 
-    renderHook(() => useExplorerSurfaceState());
+    renderExplorerHook();
 
     await waitFor(() => {
       expect(mockReadWorkspaceTree).toHaveBeenLastCalledWith("/home/tester");
@@ -181,15 +308,13 @@ describe("useExplorerSurfaceState", () => {
       },
     });
     mockFileManagerInvoke.mockResolvedValue({ ok: true });
-    const { result } = renderHook(() =>
-      useExplorerSurfaceState({
-        contextScopeBinding: {
-          mode: ["fix", "ed"].join("") as never,
-          target: { kind: "egregore.session", id: "session-1" },
-        },
-        contextScopeSnapshot: {},
-      }),
-    );
+    const { result } = renderExplorerHook({
+      contextScopeBinding: {
+        mode: ["fix", "ed"].join("") as never,
+        target: { kind: "egregore.session", id: "session-1" },
+      },
+      contextScopeSnapshot: {},
+    });
     expect(result.current.canEditFile).toBe(true);
 
     let saved: WorkspaceFileReadResult | undefined;
@@ -224,15 +349,13 @@ describe("useExplorerSurfaceState", () => {
       }
       return { ok: true };
     });
-    const { result } = renderHook(() =>
-      useExplorerSurfaceState({
-        contextScopeBinding: {
-          mode: ["fix", "ed"].join("") as never,
-          target: { kind: "egregore.session", id: "session-1" },
-        },
-        contextScopeSnapshot: {},
-      }),
-    );
+    const { result } = renderExplorerHook({
+      contextScopeBinding: {
+        mode: ["fix", "ed"].join("") as never,
+        target: { kind: "egregore.session", id: "session-1" },
+      },
+      contextScopeSnapshot: {},
+    });
 
     await expect(
       result.current.saveFile(

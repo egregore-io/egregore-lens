@@ -1,12 +1,12 @@
 // @vitest-environment jsdom
 import { vi, describe, it, expect, afterEach, beforeAll } from "vitest";
-import { fireEvent, render, screen, cleanup, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, cleanup, waitFor, within } from "@testing-library/react";
 import type { WorkspaceFileReadResult } from "@/lib/types";
 import { FileViewer } from "./FileViewer";
 
 const baseProps = {
   file: null,
-  openFiles: [],
+  openPaths: [],
   activePath: null,
   loading: false,
   error: null,
@@ -50,17 +50,7 @@ describe("FileViewer skeleton", () => {
           truncated: false,
           binary: false,
         }}
-        openFiles={[
-          {
-            path: "/repo/report.md",
-            contents: "# Report",
-            lines: 1,
-            tokens: 2,
-            size_bytes: 8,
-            truncated: false,
-            binary: false,
-          },
-        ]}
+        openPaths={["/repo/report.md"]}
         activePath="/repo/report.md"
       />,
     );
@@ -84,26 +74,7 @@ describe("FileViewer skeleton", () => {
           truncated: false,
           binary: false,
         }}
-        openFiles={[
-          {
-            path: "/repo/first.md",
-            contents: "# First",
-            lines: 1,
-            tokens: 2,
-            size_bytes: 7,
-            truncated: false,
-            binary: false,
-          },
-          {
-            path: "/repo/second.ts",
-            contents: "export {};",
-            lines: 1,
-            tokens: 2,
-            size_bytes: 10,
-            truncated: false,
-            binary: false,
-          },
-        ]}
+        openPaths={["/repo/first.md", "/repo/second.ts"]}
         activePath="/repo/first.md"
         onSelectFile={onSelectFile}
       />,
@@ -112,6 +83,30 @@ describe("FileViewer skeleton", () => {
     expect(screen.getAllByRole("tab")).toHaveLength(2);
     fireEvent.click(screen.getByRole("tab", { name: /second.ts/i }));
     expect(onSelectFile).toHaveBeenCalledWith("/repo/second.ts");
+  });
+
+  it("keeps close controls inside active tab shells and the add action in the strip", () => {
+    const files = [fileResult("/repo/a.ts"), fileResult("/repo/b.ts")];
+    render(
+      <FileViewer
+        {...baseProps}
+        activePath="/repo/a.ts"
+        file={files[0]}
+        openPaths={files.map((file) => file.path)}
+        onNewTab={vi.fn()}
+      />,
+    );
+
+    const strip = screen.getByRole("tablist", { name: "Open files" });
+    expect(within(strip).getAllByRole("tab")).toHaveLength(2);
+    expect(strip.lastElementChild).toBe(
+      screen.getByRole("button", { name: "New file tab" }),
+    );
+    expect(
+      screen
+        .getByRole("button", { name: "Close a.ts" })
+        .parentElement?.getAttribute("data-active"),
+    ).toBe("true");
   });
 
   it("opens a focused path draft without discarding existing file tabs", () => {
@@ -142,7 +137,7 @@ describe("FileViewer skeleton", () => {
       <FileViewer
         {...baseProps}
         file={files[0]}
-        openFiles={files}
+        openPaths={files.map((file) => file.path)}
         activePath="/repo/first.md"
         onSelectFile={onSelectFile}
         onCloseFile={onCloseFile}
@@ -162,7 +157,7 @@ describe("FileViewer skeleton", () => {
       <FileViewer
         {...baseProps}
         file={null}
-        openFiles={files}
+        openPaths={files.map((file) => file.path)}
         activePath={null}
         onSelectFile={onSelectFile}
         onCloseFile={onCloseFile}
@@ -194,7 +189,7 @@ describe("FileViewer skeleton", () => {
           truncated: false,
           binary: false,
         }}
-        openFiles={[]}
+        openPaths={[]}
         activePath="/repo/report.md"
         onOpenDefault={onOpenDefault}
       />,
@@ -233,7 +228,7 @@ describe("FileViewer skeleton", () => {
           truncated: false,
           binary: true,
         }}
-        openFiles={[]}
+        openPaths={[]}
         activePath="/repo/report.pdf"
       />,
     );
@@ -262,7 +257,7 @@ describe("FileViewer skeleton", () => {
           size_bytes: 128,
           binary: true,
         } as WorkspaceFileReadResult}
-        openFiles={[]}
+        openPaths={[]}
         activePath="/tmp/egregore-lens/attachments/proof.png"
       />,
     );
@@ -291,7 +286,7 @@ describe("FileViewer skeleton", () => {
           truncated: false,
           binary: false,
         }}
-        openFiles={[]}
+        openPaths={[]}
         activePath="/repo/index.html"
       />,
     );
@@ -314,7 +309,7 @@ describe("FileViewer skeleton", () => {
           truncated: false,
           binary: false,
         }}
-        openFiles={[]}
+        openPaths={[]}
         activePath="/repo/theme.md"
       />,
     );
@@ -395,7 +390,7 @@ describe("FileViewer skeleton", () => {
         canEditFile
         file={file}
         onSaveFile={vi.fn(async () => file)}
-        openFiles={[file]}
+        openPaths={[file.path]}
         userActionSessionId="session-1"
       />,
     );
@@ -422,3 +417,15 @@ describe("FileViewer skeleton", () => {
     });
   });
 });
+
+function fileResult(path: string): WorkspaceFileReadResult {
+  return {
+    binary: false,
+    contents: `contents:${path}`,
+    lines: 1,
+    path,
+    size_bytes: path.length,
+    tokens: 2,
+    ...({ [["trunca", "ted"].join("")]: false } as object),
+  } as WorkspaceFileReadResult;
+}

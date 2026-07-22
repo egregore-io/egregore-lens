@@ -36,7 +36,7 @@ export type LocalhostTrackerEntry = Readonly<{
 
 export function FileViewer({
   file,
-  openFiles,
+  openPaths,
   activePath,
   loading,
   error,
@@ -74,7 +74,7 @@ export function FileViewer({
   userActionSessionId,
 }: {
   file: WorkspaceFileReadResult | null;
-  openFiles: WorkspaceFileReadResult[];
+  openPaths: readonly string[];
   activePath: string | null;
   loading: boolean;
   error: string | null;
@@ -245,7 +245,7 @@ export function FileViewer({
       data-file-editing={fileEditing.editing ? "true" : "false"}
     >
       <OpenFileTabs
-        files={openFiles}
+        paths={openPaths}
         activePath={activePath}
         treeOpen={treeOpen}
         onToggleTree={onToggleTree}
@@ -397,7 +397,7 @@ function FilePreviewStatus({ file }: { file: WorkspaceFileReadResult | null }) {
 }
 
 function OpenFileTabs({
-  files,
+  paths,
   activePath,
   treeOpen,
   onToggleTree,
@@ -412,7 +412,7 @@ function OpenFileTabs({
   onPrefetchFileVersions,
   onOpenFileVersions,
 }: {
-  files: WorkspaceFileReadResult[];
+  paths: readonly string[];
   activePath: string | null;
   treeOpen: boolean;
   onToggleTree: () => void;
@@ -430,9 +430,9 @@ function OpenFileTabs({
   const hasContextMenu = Boolean(
     (syncedPaths && onSyncFile && onRemoveFromContext) || onOpenFileVersions,
   );
-  const items: TabStripItem[] = files.map((openFile) => {
-    const inContext = Boolean(syncedPaths?.has(openFile.path));
-    const isReading = Boolean(readingPaths?.has(openFile.path));
+  const items: TabStripItem[] = paths.map((path) => {
+    const inContext = Boolean(syncedPaths?.has(path));
+    const isReading = Boolean(readingPaths?.has(path));
     const label = (
       <>
         <FileText size={13} />
@@ -445,19 +445,19 @@ function OpenFileTabs({
             <Eye size={10} aria-hidden="true" />
           </span>
         ) : null}
-        <span>{fileName(openFile.path)}</span>
-        <span className="file-preview-tab-meta">{fileExtension(openFile.path)}</span>
+        <span>{fileName(path)}</span>
+        <span className="file-preview-tab-meta">{fileExtension(path)}</span>
       </>
     );
     const action = (
       <IconButton
-        aria-label={`Close ${fileName(openFile.path)}`}
+        aria-label={`Close ${fileName(path)}`}
         className="file-preview-tab-close"
         onClick={(event) => {
           event.stopPropagation();
-          onCloseFile(openFile.path);
+          onCloseFile(path);
         }}
-        title={`Close ${fileName(openFile.path)}`}
+        title={`Close ${fileName(path)}`}
         type="button"
         variant="ghost"
       >
@@ -467,24 +467,24 @@ function OpenFileTabs({
     const item: TabStripItem = {
       action,
       className: "file-preview-tab lens-button",
-      id: openFile.path,
+      id: path,
       label,
       shellClassName: "file-preview-tab-shell",
-      title: openFile.path,
+      title: path,
     };
     if (!hasContextMenu) {
       return item;
     }
-    const synced = Boolean(syncedPaths?.has(openFile.path));
+    const synced = Boolean(syncedPaths?.has(path));
     const canSync = Boolean(syncedPaths && onSyncFile && onRemoveFromContext);
-    const canOpenVersions = Boolean(hasFileVersions?.(openFile.path));
+    const canOpenVersions = Boolean(hasFileVersions?.(path));
     return {
       ...item,
       wrap: (node) => (
         <ContextMenu
-          key={openFile.path}
+          key={path}
           onOpenChange={(open) => {
-            if (open) onPrefetchFileVersions?.(openFile.path);
+            if (open) onPrefetchFileVersions?.(path);
           }}
         >
           <ContextMenuTrigger asChild>{node}</ContextMenuTrigger>
@@ -492,18 +492,18 @@ function OpenFileTabs({
             {canSync && synced ? (
               <ContextMenuItem
                 variant="destructive"
-                onSelect={() => void onRemoveFromContext?.(openFile.path)}
+                onSelect={() => void onRemoveFromContext?.(path)}
               >
                 Remove from context
               </ContextMenuItem>
             ) : canSync ? (
-              <ContextMenuItem onSelect={() => void onSyncFile?.(openFile.path)}>
+              <ContextMenuItem onSelect={() => void onSyncFile?.(path)}>
                 Sync to context
               </ContextMenuItem>
             ) : null}
             {canSync && canOpenVersions ? <ContextMenuSeparator /> : null}
             {canOpenVersions ? (
-              <ContextMenuItem onSelect={() => onOpenFileVersions?.(openFile.path)}>
+              <ContextMenuItem onSelect={() => onOpenFileVersions?.(path)}>
                 File versions…
               </ContextMenuItem>
             ) : null}
@@ -521,17 +521,19 @@ function OpenFileTabs({
         className="file-preview-tab-list"
         items={items}
         onSelect={onSelectFile}
+        trailingAction={
+          <IconButton
+            aria-label="New file tab"
+            className="file-preview-new-tab"
+            onClick={onNewTab}
+            title="New file tab"
+            type="button"
+            variant="ghost"
+          >
+            <Plus size={14} />
+          </IconButton>
+        }
       />
-      <IconButton
-        aria-label="New file tab"
-        className="file-preview-new-tab"
-        onClick={onNewTab}
-        title="New file tab"
-        type="button"
-        variant="ghost"
-      >
-        <Plus size={14} />
-      </IconButton>
       <div className="file-preview-tab-actions">
         <IconButton
           aria-pressed={treeOpen}

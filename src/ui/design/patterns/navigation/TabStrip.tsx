@@ -19,6 +19,7 @@ export type TabStripProps = {
   className?: string;
   items: TabStripItem[];
   onSelect: (id: string) => void;
+  trailingAction?: ReactNode;
 };
 
 export function TabStrip({
@@ -27,13 +28,18 @@ export function TabStrip({
   className,
   items,
   onSelect,
+  trailingAction,
 }: TabStripProps) {
   return (
     <div aria-label={ariaLabel} className={cn("lens-tab-strip", className)} role="tablist">
       {items.map((item) => {
         const active = item.id === activeId;
         const node = (
-          <div className={cn("lens-tab-strip-item", item.shellClassName)} key={item.id}>
+          <div
+            className={cn("lens-tab-strip-item", item.shellClassName)}
+            data-active={active ? "true" : "false"}
+            key={item.id}
+          >
             <Button
               aria-selected={active}
               className={item.className}
@@ -52,6 +58,7 @@ export function TabStrip({
         );
         return item.wrap ? item.wrap(node) : node;
       })}
+      {trailingAction}
     </div>
   );
 }

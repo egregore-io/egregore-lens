@@ -28,6 +28,8 @@ import {
   useExplorerFileOpenRequest,
 } from "./explorerOpenRequests";
 import { collectReadingPaths } from "./explorerReadingPaths";
+import type { SurfaceInstanceStateContract } from "@/ui/workbench/contracts";
+import { readFilesSurfaceState } from "@/ui/features/files/filesSurfaceState";
 
 type FileManagerTreeState = {
   tree: FileTreeNode | null;
@@ -40,6 +42,7 @@ export type ExplorerSurfaceStateInput =
       associations?: readonly ScaffoldAssociation[] | null;
       contextScopeBinding?: ContextScopeBinding;
       contextScopeSnapshot?: ContextScopeSnapshot;
+      instanceState?: SurfaceInstanceStateContract;
       preferredScaffoldKey?: string;
     }
   | null
@@ -155,28 +158,30 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
   const [previewCache, setPreviewCache] = useState<
     Record<string, WorkspaceFileReadResult>
   >({});
-  const [localOpenPaths, setLocalOpenPaths] = useState<string[]>([]);
-  const [activePath, setActivePath] = useState<string | null>(null);
-  const [newFileTabActive, setNewFileTabActive] = useState(false);
+  const filesState = readFilesSurfaceState(binding.instanceState);
+  const activePath = filesState.activePath;
+  const newFileTabActive = filesState.newTabOpen;
+  const treeOpen = filesState.treeOpen;
   const [fileLoading, setFileLoading] = useState(false);
   const [fileError, setFileError] = useState<string | null>(null);
+  const hydrationRequestedRef = useRef<string | null>(null);
 
   // A session switch swaps the scaffold underneath this hook. The preview
   // cache is keyed by path alone, so without a reset the previous session's
   // file content would be served on a cache hit in the new session — and the
   // active selection would point at a file the new tree may not contain.
   const lastSessionRef = useRef(sessionId);
+  const sessionChanged = lastSessionRef.current !== sessionId;
   useEffect(() => {
     if (lastSessionRef.current === sessionId) return;
     lastSessionRef.current = sessionId;
+    hydrationRequestedRef.current = null;
     setActiveFile(null);
-    setActivePath(null);
-    setNewFileTabActive(false);
+    binding.instanceState.reset();
     setPreviewCache({});
-    setLocalOpenPaths([]);
     setFileLoading(false);
     setFileError(null);
-  }, [sessionId]);
+  }, [binding.instanceState, sessionId]);
   const contextOpenFiles = useMemo(
     () =>
       collectFileBlocks(state?.files).map(({ key, block }) => {
@@ -189,18 +194,23 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
     () => new Set(contextOpenFiles.map((file) => file.path)),
     [contextOpenFiles],
   );
-  const openFiles = useMemo(() => {
+  const openPaths = useMemo(
+    () => [
+      ...new Set([
+        ...contextOpenFiles.map((file) => file.path),
+        ...filesState.openPaths,
+      ]),
+    ],
+    [contextOpenFiles, filesState.openPaths],
+  );
+  const fileByPath = useMemo(() => {
     const byPath = new Map<string, WorkspaceFileReadResult>();
-    for (const file of contextOpenFiles) {
-      byPath.set(file.path, file);
+    for (const file of contextOpenFiles) byPath.set(file.path, file);
+    for (const [path, file] of Object.entries(previewCache)) {
+      byPath.set(path, file);
     }
-    for (const path of localOpenPaths) {
-      if (byPath.has(path)) continue;
-      const file = previewCache[path];
-      if (file) byPath.set(path, file);
-    }
-    return [...byPath.values()];
-  }, [contextOpenFiles, localOpenPaths, previewCache]);
+    return byPath;
+  }, [contextOpenFiles, previewCache]);
 
   // Running tool calls from the active session — used to highlight files the
   // agent is currently touching in the explorer. Fall back to an empty array
@@ -214,8 +224,11 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
   const openFile = useCallback(
     async (node: FileTreeNode) => {
       if (node.is_dir || !node.path) return;
-      setNewFileTabActive(false);
-      setActivePath(node.path);
+      hydrationRequestedRef.current = node.path;
+      binding.instanceState.patch({
+        activePath: node.path,
+        newTabOpen: false,
+      });
       setFileLoading(true);
       setFileError(null);
       try {
@@ -227,9 +240,7 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
         });
         setActiveFile(file);
         setPreviewCache((current) => ({ ...current, [file.path]: file }));
-        setLocalOpenPaths((current) =>
-          current.includes(file.path) ? current : [...current, file.path],
-        );
+        addOpenPath(binding.instanceState, file.path);
       } catch (error) {
         setActiveFile(null);
         setFileError(formatExplorerError(error));
@@ -239,6 +250,7 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
     },
     [
       explorer,
+      binding.instanceState,
       treeResult?.active_directory,
       treeResult?.working_dir,
     ],
@@ -246,17 +258,13 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
 
   const selectOpenFile = useCallback(
     async (path: string) => {
-      setNewFileTabActive(false);
-      setActivePath(path);
+      hydrationRequestedRef.current = path;
+      binding.instanceState.patch({ activePath: path, newTabOpen: false });
       setFileError(null);
-      const cached = previewCache[path];
+      const cached = fileByPath.get(path);
       if (cached) {
         setActiveFile(cached);
-        setLocalOpenPaths((current) =>
-          current.includes(path) || contextOpenPaths.has(path)
-            ? current
-            : [...current, path],
-        );
+        addOpenPath(binding.instanceState, path);
         setFileLoading(false);
         return;
       }
@@ -267,11 +275,7 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
         });
         setPreviewCache((current) => ({ ...current, [file.path]: file }));
         setActiveFile(file);
-        setLocalOpenPaths((current) =>
-          current.includes(file.path) || contextOpenPaths.has(file.path)
-            ? current
-            : [...current, file.path],
-        );
+        addOpenPath(binding.instanceState, file.path);
       } catch (error) {
         setActiveFile(null);
         setFileError(formatExplorerError(error));
@@ -281,11 +285,18 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
     },
     [
       explorer,
-      contextOpenPaths,
-      previewCache,
+      binding.instanceState,
+      fileByPath,
       treeResult?.active_directory,
       treeResult?.working_dir,
     ],
+  );
+
+  const selectOpenFileTab = useCallback(
+    (path: string) => {
+      void selectOpenFile(path);
+    },
+    [selectOpenFile],
   );
 
   // Chat tool chips (and other surfaces) focus files here via the request
@@ -302,14 +313,64 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
   // Refs carry the freshest values across the awaited invoke below — other
   // opens/closes can land while it's in flight, and reading render-time
   // closures there picked replacement files from a stale list.
-  const openFilesRef = useRef(openFiles);
-  openFilesRef.current = openFiles;
+  const openPathsRef = useRef(openPaths);
+  openPathsRef.current = openPaths;
   const contextOpenPathsRef = useRef(contextOpenPaths);
   contextOpenPathsRef.current = contextOpenPaths;
   const activePathRef = useRef(activePath);
   activePathRef.current = activePath;
-  const previewCacheRef = useRef(previewCache);
-  previewCacheRef.current = previewCache;
+
+  // Pane remounts intentionally discard file bytes while retaining the
+  // path-backed tab state. Rehydrate only the active payload; the tabs can
+  // render immediately from openPaths while this read is pending.
+  useEffect(() => {
+    if (sessionChanged || newFileTabActive || !activePath) return;
+    const available = fileByPath.get(activePath);
+    if (available) {
+      setActiveFile((current) =>
+        current?.path === available.path && current.contents === available.contents
+          ? current
+          : available,
+      );
+      return;
+    }
+    if (hydrationRequestedRef.current === activePath) return;
+    hydrationRequestedRef.current = activePath;
+    let cancelled = false;
+    setFileLoading(true);
+    setFileError(null);
+    explorer
+      .readFile(activePath, {
+        cwd: treeResult?.working_dir ?? treeResult?.active_directory ?? null,
+      })
+      .then((file) => {
+        if (cancelled) return;
+        setPreviewCache((current) => ({ ...current, [file.path]: file }));
+        setActiveFile(file);
+      })
+      .catch((error) => {
+        if (cancelled) return;
+        setActiveFile(null);
+        setFileError(formatExplorerError(error));
+      })
+      .finally(() => {
+        if (!cancelled) setFileLoading(false);
+      });
+    return () => {
+      cancelled = true;
+      if (hydrationRequestedRef.current === activePath) {
+        hydrationRequestedRef.current = null;
+      }
+    };
+  }, [
+    activePath,
+    explorer,
+    fileByPath,
+    newFileTabActive,
+    sessionChanged,
+    treeResult?.active_directory,
+    treeResult?.working_dir,
+  ]);
 
   const refreshFile = useCallback(
     async (path: string) => {
@@ -368,10 +429,13 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
           console.error("file_manager.close failed", error);
         }
       }
-      const currentPaths = openFilesRef.current.map((openFile) => openFile.path);
+      const currentPaths = openPathsRef.current;
       const closingIndex = currentPaths.indexOf(path);
       const nextPaths = currentPaths.filter((openPath) => openPath !== path);
-      setLocalOpenPaths((current) => current.filter((openPath) => openPath !== path));
+      const stored = readFilesSurfaceState(binding.instanceState);
+      binding.instanceState.patch({
+        openPaths: stored.openPaths.filter((openPath) => openPath !== path),
+      });
       setPreviewCache((current) => {
         const nextCache = { ...current };
         delete nextCache[path];
@@ -381,26 +445,33 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
         const replacementPath =
           nextPaths[Math.min(closingIndex, nextPaths.length - 1)] ?? null;
         const replacement = replacementPath
-          ? previewCacheRef.current[replacementPath] ?? null
+          ? fileByPath.get(replacementPath) ?? null
           : null;
-        setActivePath(replacementPath);
+        binding.instanceState.patch({ activePath: replacementPath });
         setActiveFile(replacement);
         setFileError(null);
         setFileLoading(false);
       }
     },
-    [fileManagerControl],
+    [binding.instanceState, fileByPath, fileManagerControl],
   );
 
   const startNewFileTab = useCallback(() => {
     // A new tab is a UI-owned path draft, not a synthetic filesystem or
     // file_manager record. Existing real tabs and their preview cache remain.
-    setNewFileTabActive(true);
-    setActivePath(null);
+    binding.instanceState.patch({ activePath: null, newTabOpen: true });
     setActiveFile(null);
     setFileError(null);
     setFileLoading(false);
-  }, []);
+  }, [binding.instanceState]);
+
+  const setTreeOpen = useCallback(
+    (open: boolean) => binding.instanceState.patch({ treeOpen: open }),
+    [binding.instanceState],
+  );
+  const toggleTree = useCallback(() => {
+    setTreeOpen(!readFilesSurfaceState(binding.instanceState).treeOpen);
+  }, [binding.instanceState, setTreeOpen]);
 
   const syncFileToContext = useCallback(
     async (path: string) => {
@@ -450,22 +521,26 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
     fileError,
     fileLoading,
     openFile,
-    openFiles,
+    openPaths,
     newFileTabActive,
     readingPaths,
     refreshFile,
     saveFile,
     removeFileFromContext,
     selectOpenFile,
+    selectOpenFileTab,
     startNewFileTab,
     // The resolved C17 session this explorer reads from (null when unscoped).
     // Exposed so callers/tests can observe the context resolution outcome.
     sessionId,
+    setTreeOpen,
     syncedPaths: contextOpenPaths,
     syncFileToContext,
     tree: treeResult?.tree ?? null,
     treeError,
     treeLoading,
+    treeOpen,
+    toggleTree,
   };
 }
 
@@ -570,13 +645,15 @@ function normalizeExplorerSurfaceInput(input: ExplorerSurfaceStateInput): {
   associations: readonly ScaffoldAssociation[];
   contextScopeBinding?: ContextScopeBinding;
   contextScopeSnapshot?: ContextScopeSnapshot;
+  instanceState: SurfaceInstanceStateContract;
   preferredScaffoldKey?: string;
 } {
   if (!input) {
-    return { associations: [] };
+    return { associations: [], instanceState: unavailableFilesState };
   }
   return {
     associations: input.associations ?? [],
+    instanceState: input.instanceState ?? unavailableFilesState,
     ...(input.contextScopeBinding !== undefined
       ? { contextScopeBinding: input.contextScopeBinding }
       : {}),
@@ -587,4 +664,26 @@ function normalizeExplorerSurfaceInput(input: ExplorerSurfaceStateInput): {
       ? { preferredScaffoldKey: input.preferredScaffoldKey }
       : {}),
   };
+}
+
+const unavailableFilesState: SurfaceInstanceStateContract = {
+  snapshot: Object.freeze({}),
+  patch() {
+    throw new Error("Files instance state is unavailable outside its renderer.");
+  },
+  reset() {
+    throw new Error("Files instance state is unavailable outside its renderer.");
+  },
+};
+
+function addOpenPath(
+  contract: SurfaceInstanceStateContract,
+  path: string,
+): void {
+  const current = readFilesSurfaceState(contract);
+  contract.patch({
+    openPaths: current.openPaths.includes(path)
+      ? current.openPaths
+      : [...current.openPaths, path],
+  });
 }

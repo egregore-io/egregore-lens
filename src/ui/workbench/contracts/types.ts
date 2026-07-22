@@ -53,6 +53,7 @@ export type {
   RegionClaimContext,
 } from "./regionExit";
 import type { RegionExit } from "./regionExit";
+import type { SurfaceInstanceStateContract } from "./surfaceInstanceState";
 
 export type CapabilityUnavailable = {
   available: false;
@@ -453,6 +454,7 @@ export type SurfaceContract = {
     extensionSurfaceId?: string;
     sessionId?: string;
   };
+  instanceState: SurfaceInstanceStateContract;
   title: string;
   active: boolean;
   params: PaneParams;

@@ -28,6 +28,7 @@ import type {
   TileDirection,
   WorkbenchLayoutState,
 } from "../protocol/tiling";
+import type { SurfaceInstanceStateContract } from "./surfaceInstanceState";
 
 export type BuildSurfaceTenancyInput = Partial<SurfaceTenancyContract>;
 export type SurfaceFrameKind = SurfaceContract["chrome"]["frame"];
@@ -62,6 +63,7 @@ export type BuildSurfaceContractInput = {
     chatBinding?: SurfaceInstance["chatBinding"];
     sessionId?: string;
   };
+  instanceState?: SurfaceInstanceStateContract;
   title: string;
   active: boolean;
   params?: PaneParams;
@@ -78,6 +80,7 @@ export type BuildSurfaceContractInput = {
 
 export type BuildSurfaceContractFromInstanceInput = {
   surface: SurfaceInstance;
+  instanceState?: SurfaceInstanceStateContract;
   active: boolean;
   frame?: SurfaceFrameKind;
   regionId?: RegionId;
@@ -104,6 +107,9 @@ export function buildSurfaceContract(
 ): SurfaceContract {
   return {
     identity: input.identity,
+    instanceState:
+      input.instanceState ??
+      unavailableSurfaceInstanceState(input.identity.surfaceId),
     title: input.title,
     active: input.active,
     params: input.params ?? {},
@@ -144,6 +150,9 @@ export function buildSurfaceContractFromInstance(
         : {}),
       ...(surface.sessionId !== undefined ? { sessionId: surface.sessionId } : {}),
     },
+    ...(input.instanceState !== undefined
+      ? { instanceState: input.instanceState }
+      : {}),
     title: surface.title,
     active: input.active,
     params: surface.params,
@@ -180,6 +189,26 @@ export function buildSurfaceContractFromInstance(
     bus: input.bus ?? createNoopCompositionBus(),
     storage: input.storage ?? memoryCompositionStorage(surface.id),
   });
+}
+
+const EMPTY_SURFACE_INSTANCE_STATE = Object.freeze({});
+
+export function unavailableSurfaceInstanceState(
+  surfaceId: string,
+): SurfaceInstanceStateContract {
+  return {
+    snapshot: EMPTY_SURFACE_INSTANCE_STATE,
+    patch() {
+      throw new Error(
+        `Surface state is unavailable outside renderer: ${surfaceId}`,
+      );
+    },
+    reset() {
+      throw new Error(
+        `Surface state is unavailable outside renderer: ${surfaceId}`,
+      );
+    },
+  };
 }
 
 export function buildSurfaceContractRegistryForLayout(

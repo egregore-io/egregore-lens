@@ -1,14 +1,27 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { ComponentType } from "react";
-import type { WorkbenchPane } from "@/ui/workbench/protocol";
+import type {
+  SurfaceInstance,
+  WorkbenchPane,
+} from "@/ui/workbench/protocol";
 import { resolvePane } from "@/ui/workbench/routing";
-import { resolvePaneContribution } from "@/ui/workbench/protocol";
+import {
+  createDefaultLayout,
+  createIdFactory,
+  resolvePaneContribution,
+} from "@/ui/workbench/protocol";
 import {
   buildChatContract,
   buildSurfaceContractFromInstance,
   createUnavailableChatAddOns,
+  type SurfaceContract,
+  type SurfaceInstanceStateContract,
 } from "@/ui/workbench/contracts";
+import {
+  createSurfaceStateStore,
+  type SurfaceStateStore,
+} from "@/stores/workbench/engine";
 import type { RegisteredExtension } from "@/ports";
 import { registerBundledExtension } from "./extensionHost";
 import { EXTENSION_PANE_ADAPTER_FIELD_POLICY } from "./extensionPaneAdapterContract";
@@ -24,6 +37,82 @@ afterEach(async () => {
 });
 
 describe("extension pane contributions", () => {
+  it("isolates manifest extension state by rendered surface id", () => {
+    const observed = new Map<string, SurfaceContract>();
+    const extension = registerBundledExtension(
+      {
+        id: "lens.c31.instance-state",
+        name: "C31 Instance State",
+        description: "Scoped extension state fixture",
+        status: "installed",
+        Icon,
+      },
+      (host) => {
+        host.surfaces.register({
+          id: "stateful",
+          label: "Stateful",
+          description: "Stateful surface",
+          preferredChrome: "main",
+          preferredSlot: "main",
+          headerInset: "offset",
+          instanceState: { create: () => ({ count: 0 }) },
+          Render: ({ contract, pane }) => {
+            observed.set(pane.id, contract);
+            return <div data-state={String(contract.instanceState.snapshot.count)} />;
+          },
+        });
+      },
+      { source: "manifest" },
+    );
+    registered.push(extension);
+    const paneA = extensionPane({
+      extensionId: extension.id,
+      extensionSurfaceId: "stateful",
+      id: "pane-a",
+      surfaceId: "surface-a",
+    });
+    const paneB = extensionPane({
+      extensionId: extension.id,
+      extensionSurfaceId: "stateful",
+      id: "pane-b",
+      surfaceId: "surface-b",
+    });
+    const surfaceA = extensionInstance(paneA, extension.id, "stateful");
+    const surfaceB = extensionInstance(paneB, extension.id, "stateful");
+    const store = createSurfaceStateStore();
+    const layout = createDefaultLayout(createIdFactory());
+    store.getState().reconcile(
+      {
+        ...layout,
+        surfaces: { [surfaceA.id]: surfaceA, [surfaceB.id]: surfaceB },
+      },
+      (candidate) => ({
+        create: () => ({ count: candidate.id === surfaceA.id ? 1 : 9 }),
+      }),
+    );
+    const contractA = buildSurfaceContractFromInstance({
+      active: true,
+      instanceState: instanceStateFor(store, surfaceA.id),
+      surface: surfaceA,
+    });
+    const contractB = buildSurfaceContractFromInstance({
+      active: true,
+      instanceState: instanceStateFor(store, surfaceB.id),
+      surface: surfaceB,
+    });
+
+    renderToStaticMarkup(
+      <>
+        {resolvePane(paneA, undefined, contractA)}
+        {resolvePane(paneB, undefined, contractB)}
+      </>,
+    );
+    observed.get("pane-a")?.instanceState.patch({ count: 2 });
+
+    expect(observed.get("pane-a")?.instanceState.snapshot).toEqual({ count: 2 });
+    expect(observed.get("pane-b")?.instanceState.snapshot).toEqual({ count: 9 });
+  });
+
   it("classifies every ExtensionSurfaceContribution field in the adapter policy", () => {
     expect(Object.keys(EXTENSION_PANE_ADAPTER_FIELD_POLICY).sort()).toEqual(
       [
@@ -516,5 +605,36 @@ function extensionPane(
       : {}),
     ...(partial.params !== undefined ? { params: partial.params } : {}),
     ...(partial.surfaceId !== undefined ? { surfaceId: partial.surfaceId } : {}),
+  };
+}
+
+function extensionInstance(
+  pane: WorkbenchPane,
+  extensionId: string,
+  extensionSurfaceId: string,
+): SurfaceInstance {
+  return {
+    id: pane.surfaceId ?? pane.id,
+    kind: "extension",
+    title: pane.title,
+    closePolicy: "close-leaf",
+    regionAffinity: pane.slot,
+    extensionId,
+    extensionSurfaceId,
+  };
+}
+
+function instanceStateFor(
+  store: SurfaceStateStore,
+  surfaceId: string,
+): SurfaceInstanceStateContract {
+  return {
+    get snapshot() {
+      const record = store.getState().records[surfaceId];
+      if (!record) throw new Error(`missing test state: ${surfaceId}`);
+      return record.snapshot;
+    },
+    patch: (patch) => store.getState().patch(surfaceId, patch),
+    reset: () => store.getState().reset(surfaceId),
   };
 }

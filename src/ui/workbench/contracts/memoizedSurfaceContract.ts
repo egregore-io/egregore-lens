@@ -30,6 +30,7 @@ function contractSignature(input: BuildSurfaceContractFromInstanceInput): string
     objectTag(input.storage),
     objectTag(input.capabilities),
     objectTag(input.associations),
+    objectTag(input.instanceState),
   ].join("|");
 }
 

@@ -3,7 +3,12 @@ import {
   buildChromeContract,
   buildSurfaceContractFromInstance,
   buildSurfaceContractRegistryForLayout,
+  type SurfaceInstanceStateContract,
 } from ".";
+import {
+  createSurfaceStateStore,
+  type SurfaceStateStore,
+} from "@/stores/workbench/engine";
 import {
   createDefaultLayout,
   createIdFactory,
@@ -36,7 +41,54 @@ function surface(partial: Partial<SurfaceInstance> = {}): SurfaceInstance {
   };
 }
 
+function instanceStateFor(
+  store: SurfaceStateStore,
+  surfaceId: string,
+): SurfaceInstanceStateContract {
+  return {
+    get snapshot() {
+      const record = store.getState().records[surfaceId];
+      if (!record) throw new Error(`missing test state: ${surfaceId}`);
+      return record.snapshot;
+    },
+    patch: (patch) => store.getState().patch(surfaceId, patch),
+    reset: () => store.getState().reset(surfaceId),
+  };
+}
+
 describe("surface contract builder", () => {
+  it("binds instance state to only the current surface id", () => {
+    const surfaceA = surface({ id: "surface-a" });
+    const surfaceB = surface({ id: "surface-b" });
+    const layout = createDefaultLayout(createIdFactory());
+    const store = createSurfaceStateStore();
+    store.getState().reconcile(
+      {
+        ...layout,
+        surfaces: { [surfaceA.id]: surfaceA, [surfaceB.id]: surfaceB },
+      },
+      (candidate) => ({
+        create: () => ({ count: candidate.id === surfaceA.id ? 1 : 9 }),
+      }),
+    );
+    const contract = buildSurfaceContractFromInstance({
+      surface: surfaceA,
+      active: true,
+      instanceState: instanceStateFor(store, surfaceA.id),
+    });
+
+    expect(contract.instanceState.snapshot).toEqual({ count: 1 });
+    contract.instanceState.patch({ count: 2 });
+
+    expect(store.getState().records[surfaceA.id]?.snapshot).toEqual({ count: 2 });
+    expect(store.getState().records[surfaceB.id]?.snapshot).toEqual({ count: 9 });
+    expect(() =>
+      contract.instanceState.patch({ __proto__: {} } as never),
+    ).toThrow(/plain JSON objects/i);
+    expect(store.getState().records[surfaceA.id]?.snapshot).toEqual({ count: 2 });
+    expect(store.getState().records[surfaceB.id]?.snapshot).toEqual({ count: 9 });
+  });
+
   it("builds chat surface contracts from mounted surface instances", () => {
     const contract = buildSurfaceContractFromInstance({
       surface: surface({

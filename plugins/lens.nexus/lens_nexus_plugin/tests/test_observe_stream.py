@@ -278,6 +278,46 @@ def test_steer_timeout_waits_for_durable_receipt_without_false_error(
     ]
 
 
+def test_invalid_steer_result_cannot_settle_a_pending_timeout(
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
+    mutations: list[dict] = []
+    reader = ObserveReader(
+        "http://localhost:19999", {}, "otto", on_mutation=mutations.append
+    )
+    reader.send_steer(
+        "redirect now",
+        client_message_id="steer-invalid",
+        agent_id="a_otto",
+    )
+    _feed(
+        reader,
+        {
+            "t": "steer.err",
+            "clientMessageId": "steer-invalid",
+            "status": 503,
+            "error": "daemon IPC request timed out after 10000ms: rpc_bad",
+        },
+    )
+    receipt = _terminal_receipt(
+        "harness.steer",
+        "steer-invalid",
+        result={"accepted": True, "delivery": "invented"},
+    )
+
+    _feed(reader, receipt)
+
+    assert "steer-invalid" in reader._pending_inputs
+    assert mutations == [
+        {
+            "session": "otto",
+            "op": "command_receipt",
+            **{key: value for key, value in receipt.items() if key != "t"},
+        }
+    ]
+
+
 def test_completed_steer_receipt_before_timeout_suppresses_late_false_error(
     monkeypatch,
 ) -> None:
@@ -1716,20 +1756,18 @@ def test_inbound_command_receipt_records_complete_caller_bound_fields(
     mutations: list[dict] = []
     reader = _reader(mutations)
     reader._command_receipts = {}
-    receipt = {
-        "t": "command.receipt",
-        "commandKind": "harness.interrupt",
-        "commandId": "cmd_9",
-        "clientId": "int-ev",
-        "sessionId": "s_otto",
-        "state": "completed",
-        "callerId": "s_hum",
-        "callerKind": "human",
-        "callerName": "v015-human",
-        "callerSessionId": "s_hum",
-        "revision": 4,
-        "seq": 11,
-    }
+    receipt = _terminal_receipt("harness.interrupt", "int-ev")
+    receipt.update(
+        {
+            "commandId": "cmd_9",
+            "callerId": "s_hum",
+            "callerKind": "human",
+            "callerName": "v015-human",
+            "callerSessionId": "s_hum",
+            "revision": 4,
+            "seq": 11,
+        }
+    )
     _feed(reader, receipt)
 
     rows = _provenance_rows(tmp_path)
@@ -1766,21 +1804,10 @@ def test_prompt_command_receipt_emits_exact_terminal_result_or_error() -> None:
     reader = _reader(mutations)
     reader.expected_session_id = "s_otto"
     reader._command_receipts = {}
-    completed = {
-        "t": "command.receipt",
-        "commandKind": "harness.prompt",
-        "commandId": "cmd_prompt_1",
-        "clientId": "client-1",
-        "sessionId": "s_otto",
-        "state": "completed",
-        "callerId": "h_earl",
-        "callerKind": "local.human",
-        "callerName": "earl",
-        "callerSessionId": "s_human",
-        "callerAgentId": "h_earl",
-        "revision": 4,
-        "seq": 11,
-        "result": {
+    completed = _terminal_receipt(
+        "harness.prompt",
+        "client-1",
+        result={
             "delivered": True,
             "appliedModel": {
                 "catalogRevision": "catalog-1",
@@ -1790,23 +1817,34 @@ def test_prompt_command_receipt_emits_exact_terminal_result_or_error() -> None:
                 "nativeAckId": "native-1",
             },
         },
-    }
-    failed = {
-        "t": "command.receipt",
-        "commandKind": "harness.prompt",
-        "commandId": "cmd_prompt_2",
-        "clientId": "client-2",
-        "sessionId": "s_otto",
-        "state": "failed",
-        "callerId": "h_earl",
-        "callerKind": "local.human",
-        "callerName": "earl",
-        "callerSessionId": "s_human",
-        "callerAgentId": "h_earl",
-        "revision": 5,
-        "seq": 12,
-        "error": {"code": -32001, "message": "model apply failed"},
-    }
+    )
+    completed.update(
+        {
+            "commandId": "cmd_prompt_1",
+            "callerId": "h_earl",
+            "callerName": "earl",
+            "callerAgentId": "h_earl",
+            "revision": 4,
+            "seq": 11,
+        }
+    )
+    failed = _terminal_receipt(
+        "harness.prompt", "client-2", state="failed"
+    )
+    failed.update(
+        {
+            "commandId": "cmd_prompt_2",
+            "callerId": "h_earl",
+            "callerName": "earl",
+            "callerAgentId": "h_earl",
+            "revision": 5,
+            "seq": 12,
+            "error": {
+                "code": -32001,
+                "message": "model apply failed",
+            },
+        }
+    )
 
     _feed(reader, completed)
     _feed(reader, failed)
@@ -1833,22 +1871,36 @@ def test_command_receipt_without_client_id_does_not_emit_a_mutation() -> None:
     mutations: list[dict] = []
     reader = _reader(mutations)
     reader._command_receipts = {}
-
-    _feed(
-        reader,
-        {
-            "t": "command.receipt",
-            "commandKind": "harness.prompt",
-            "commandId": "cmd_prompt_1",
-            "sessionId": "s_otto",
-            "state": "failed",
-            "revision": 1,
-            "seq": 1,
-            "error": {"code": -32001, "message": "missing correlation"},
-        },
+    receipt = _terminal_receipt(
+        "harness.prompt", "missing-client", state="failed"
     )
+    receipt.pop("clientId")
+
+    _feed(reader, receipt)
 
     assert mutations == []
+
+
+def test_observer_passes_state_appropriate_raw_terminal_payload() -> None:
+    mutations: list[dict] = []
+    reader = _reader(mutations)
+    reader._command_receipts = {}
+    receipt = _terminal_receipt(
+        "harness.prompt",
+        "raw-prompt",
+        result={"delivered": True, "producerExtension": {"opaque": 1}},
+    )
+
+    _feed(reader, receipt)
+
+    assert reader.command_receipt("raw-prompt") == receipt
+    assert mutations == [
+        {
+            "session": "otto",
+            "op": "command_receipt",
+            **{key: value for key, value in receipt.items() if key != "t"},
+        }
+    ]
 
 
 def test_malformed_receipt_has_zero_storage_waiter_or_steer_settlement(
@@ -1883,7 +1935,14 @@ def test_malformed_receipt_has_zero_storage_waiter_or_steer_settlement(
     foreign_agent = _terminal_receipt("harness.steer", "steer-malformed")
     foreign_agent["callerId"] = "a_foreign"
     foreign_agent["callerAgentId"] = "a_operator"
-    for malformed in (missing_authority, foreign_human, foreign_agent):
+    kind_alias = _terminal_receipt("harness.steer", "steer-malformed")
+    kind_alias["kind"] = kind_alias.pop("commandKind")
+    for malformed in (
+        missing_authority,
+        foreign_human,
+        foreign_agent,
+        kind_alias,
+    ):
         _feed(reader, malformed)
 
     assert reader.command_receipt("steer-malformed") is None

@@ -53,6 +53,31 @@ def _run(coro):
         loop.close()
 
 
+def _terminal_receipt(
+    command_kind: str,
+    client_id: str,
+    *,
+    result: object | None = None,
+) -> dict:
+    receipt = {
+        "t": "command.receipt",
+        "commandKind": command_kind,
+        "commandId": f"cmd:{client_id}",
+        "clientId": client_id,
+        "sessionId": "s_otto",
+        "state": "completed",
+        "revision": 1,
+        "seq": 1,
+        "callerId": "s_human",
+        "callerKind": "local.human",
+        "callerName": "Operator",
+        "callerSessionId": "s_human",
+    }
+    if result is not None:
+        receipt["result"] = result
+    return receipt
+
+
 def _backend(monkeypatch):
     backend = NexusBackend(_Host())
 
@@ -627,13 +652,13 @@ def test_steer_timeout_defers_to_exact_completed_durable_receipt(monkeypatch):
             }
 
         def command_receipt(self, client_id):
-            return {
-                "t": "command.receipt",
-                "commandKind": "harness.steer",
-                "commandId": "cmd_steer_1",
-                "clientId": client_id,
-                "state": "completed",
-            }
+            receipt = _terminal_receipt(
+                "harness.steer",
+                client_id,
+                result={"accepted": True, "delivery": "steered"},
+            )
+            receipt["commandId"] = "cmd_steer_1"
+            return receipt
 
     async def session_reader(
         _name, expected_session_id=None, expected_agent_id=None
@@ -734,13 +759,9 @@ def test_interrupt_requires_ack_and_completed_receipt_with_one_frame(monkeypatch
             }
 
         def command_receipt(self, client_id):
-            return {
-                "t": "command.receipt",
-                "clientId": client_id,
-                "commandId": "cmd_9",
-                "kind": "harness.interrupt",
-                "state": "completed",
-            }
+            receipt = _terminal_receipt("harness.interrupt", client_id)
+            receipt["commandId"] = "cmd_9"
+            return receipt
 
     async def session_reader(
         _name, expected_session_id=None, expected_agent_id=None
@@ -776,10 +797,9 @@ def test_interrupt_requires_ack_and_completed_receipt_with_one_frame(monkeypatch
     assert sent["sessionId"] == "s_otto"
 
 
-def test_interrupt_noncompleted_receipt_is_not_terminal(monkeypatch):
-    # Success vocabulary is intentionally exactly state == "completed"
-    # (Bob m_f4fe3621): a running receipt must NOT complete the command even
-    # with the ack already in hand.
+def test_interrupt_waits_until_completed_receipt_is_available(monkeypatch):
+    # ObserveReader exposes only canonical terminal receipts. The route must
+    # keep waiting while the durable receipt has not arrived.
     backend = NexusBackend(_CookieHost())
 
     class _Reader:
@@ -798,14 +818,11 @@ def test_interrupt_noncompleted_receipt_is_not_terminal(monkeypatch):
 
         def command_receipt(self, client_id):
             self.receipt_polls += 1
-            state = "completed" if self.receipt_polls >= 3 else "running"
-            return {
-                "t": "command.receipt",
-                "clientId": client_id,
-                "commandId": "cmd_9",
-                "kind": "harness.interrupt",
-                "state": state,
-            }
+            if self.receipt_polls < 3:
+                return None
+            receipt = _terminal_receipt("harness.interrupt", client_id)
+            receipt["commandId"] = "cmd_9"
+            return receipt
 
     holder = {}
 

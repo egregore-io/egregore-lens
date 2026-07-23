@@ -44,13 +44,6 @@ _PENDING_RECORD_TURN_LIMIT = 16
 _QUEUE_COMMAND_LIMIT = 128
 _QUEUE_RESULT_LIMIT = 128
 _RECEIPT_ID_BYTES = 256
-_RECEIPT_MESSAGE_BYTES = 1024
-_RECEIPT_OPTION_LIMIT = 64
-_STEER_DELIVERIES = {
-    "steered",
-    "fallback_started",
-    "interrupted_and_started",
-}
 
 
 def _receipt_id(value: Any) -> str | None:
@@ -61,87 +54,8 @@ def _receipt_id(value: Any) -> str | None:
     return value
 
 
-def _receipt_options(value: Any) -> dict[str, str] | None:
-    if not isinstance(value, dict) or len(value) > _RECEIPT_OPTION_LIMIT:
-        return None
-    options: dict[str, str] = {}
-    for key, item in value.items():
-        parsed_key = _receipt_id(key)
-        parsed_value = _receipt_id(item)
-        if parsed_key is None or parsed_value is None:
-            return None
-        options[parsed_key] = parsed_value
-    return options
-
-
-def _receipt_applied_model(value: Any) -> dict[str, Any] | None:
-    if not isinstance(value, dict):
-        return None
-    allowed = {
-        "catalogRevision",
-        "modelId",
-        "options",
-        "runtimeId",
-        "adapterGeneration",
-        "nativeAckId",
-    }
-    if any(key not in allowed for key in value):
-        return None
-    required = (
-        "catalogRevision",
-        "modelId",
-        "runtimeId",
-        "adapterGeneration",
-        "nativeAckId",
-    )
-    parsed = {key: _receipt_id(value.get(key)) for key in required}
-    if any(item is None for item in parsed.values()):
-        return None
-    if "options" in value:
-        options = _receipt_options(value["options"])
-        if options is None:
-            return None
-        parsed["options"] = options
-    return parsed
-
-
-def _receipt_completed_result(command_kind: str, value: Any) -> object:
-    if command_kind == "harness.prompt":
-        if not isinstance(value, dict):
-            return _INVALID_RECEIPT
-        if any(key not in {"delivered", "appliedModel"} for key in value):
-            return _INVALID_RECEIPT
-        if not isinstance(value.get("delivered"), bool):
-            return _INVALID_RECEIPT
-        result: dict[str, Any] = {"delivered": value["delivered"]}
-        if "appliedModel" in value:
-            applied = _receipt_applied_model(value["appliedModel"])
-            if applied is None:
-                return _INVALID_RECEIPT
-            result["appliedModel"] = applied
-        return result
-    if command_kind == "harness.steer":
-        if not isinstance(value, dict):
-            return _INVALID_RECEIPT
-        if any(key not in {"accepted", "delivery", "turnId"} for key in value):
-            return _INVALID_RECEIPT
-        if not isinstance(value.get("accepted"), bool):
-            return _INVALID_RECEIPT
-        delivery = value.get("delivery")
-        if delivery not in _STEER_DELIVERIES:
-            return _INVALID_RECEIPT
-        result = {"accepted": value["accepted"], "delivery": delivery}
-        if "turnId" in value:
-            turn_id = _receipt_id(value["turnId"])
-            if turn_id is None:
-                return _INVALID_RECEIPT
-            result["turnId"] = turn_id
-        return result
-    return _NO_RECEIPT_RESULT if value is _MISSING else _INVALID_RECEIPT
-
-
 def canonical_command_receipt(event: Any) -> dict[str, Any] | None:
-    """Validate before any receipt storage, waiter settlement, or mutation."""
+    """Validate the common envelope before any behavioral receipt handling."""
 
     if not isinstance(event, dict) or event.get("t") != "command.receipt":
         return None
@@ -192,39 +106,15 @@ def canonical_command_receipt(event: Any) -> dict[str, Any] | None:
     if state == "completed":
         if "error" in event:
             return None
-        result = _receipt_completed_result(
-            parsed["commandKind"],
-            event["result"] if "result" in event else _MISSING,
-        )
-        if result is _INVALID_RECEIPT:
-            return None
-        if result is not _NO_RECEIPT_RESULT:
-            receipt["result"] = result
+        if "result" in event:
+            receipt["result"] = event["result"]
         return receipt
     if "result" in event:
         return None
-    error = event.get("error")
-    if not isinstance(error, dict) or set(error) != {"code", "message"}:
+    if "error" not in event:
         return None
-    code = error.get("code")
-    message = error.get("message")
-    if (
-        isinstance(code, bool)
-        or not isinstance(code, int)
-        or code < -(2**31)
-        or code > 2**31 - 1
-        or not isinstance(message, str)
-        or not message
-        or len(message.encode("utf-8")) > _RECEIPT_MESSAGE_BYTES
-    ):
-        return None
-    receipt["error"] = {"code": code, "message": message}
+    receipt["error"] = event["error"]
     return receipt
-
-
-_MISSING = object()
-_INVALID_RECEIPT = object()
-_NO_RECEIPT_RESULT = object()
 
 
 def is_steer_acceptance_timeout(event: dict[str, Any] | None) -> bool:
@@ -245,12 +135,22 @@ def is_completed_steer_receipt(
     event: dict[str, Any] | None,
     client_message_id: str,
 ) -> bool:
+    result = event.get("result") if isinstance(event, dict) else None
     return bool(
         isinstance(event, dict)
         and event.get("t") == "command.receipt"
         and event.get("commandKind") == "harness.steer"
         and event.get("clientId") == client_message_id
         and event.get("state") == "completed"
+        and isinstance(result, dict)
+        and set(result).issubset({"accepted", "delivery", "turnId"})
+        and isinstance(result.get("accepted"), bool)
+        and result.get("delivery")
+        in {"steered", "fallback_started", "interrupted_and_started"}
+        and (
+            "turnId" not in result
+            or _receipt_id(result.get("turnId")) is not None
+        )
     )
 
 

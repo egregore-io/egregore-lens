@@ -35,38 +35,6 @@ function baseOptions() {
 }
 
 describe("buildNexusChatContract", () => {
-  it("forwards an exact-session profile seam only for session conversations", () => {
-    const profile = {
-      activeModel: null,
-      activeProfile: null,
-      apiMode: "stream" as const,
-      listModelGroups: async () => [],
-      refreshProfiles: () => {},
-      setApiMode: () => {},
-      setModel: () => {},
-      switchProfile: () => {},
-    };
-    const build = (mode: "session" | "thread" | "dm") =>
-      buildNexusChatContract({
-        chatPlane: createChatPlaneContract(),
-        mode,
-        target: "hugo",
-        operatorName: "earl",
-        rows: [],
-        inFlight: true,
-        profile,
-        onSubmit: async () => {},
-      });
-
-    const session = build("session");
-    expect(session.addOns.profile).toEqual({
-      available: true,
-      ...profile,
-    });
-    expect(build("thread").addOns.profile.available).toBe(false);
-    expect(build("dm").addOns.profile.available).toBe(false);
-  });
-
   it("builds through ctx.chatPlane instead of importing the core contract builder", () => {
     const source = fs.readFileSync(
       new URL("./chatContract.ts", import.meta.url),

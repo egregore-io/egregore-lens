@@ -59,6 +59,17 @@ export type ConfiguredPromptError = Readonly<{
   message: string;
 }>;
 
+export type NexusPromptResponse = Readonly<{
+  delivered: boolean;
+  appliedModel?: AppliedSessionModel;
+}>;
+
+export type NexusSteerResponse = Readonly<{
+  accepted: boolean;
+  delivery: "steered" | "fallback_started" | "interrupted_and_started";
+  turnId?: string;
+}>;
+
 export type FrozenSessionModelPrompt = Readonly<{
   clientMessageId: string;
   text: string;
@@ -108,7 +119,6 @@ const MAX_MODEL_TEXT_BYTES = 1024;
 const MAX_CATALOG_MODELS = 1024;
 const MAX_MODEL_OPTIONS = 64;
 const MAX_OPTION_VALUES = 64;
-const MAX_COMMAND_RESULT_BYTES = 65_536;
 const encoder = new TextEncoder();
 
 export class NexusSessionModelState {
@@ -425,15 +435,16 @@ export function parseTerminalCommandReceipt(
   };
   if (receipt.state === "completed") {
     if ("error" in receipt) return null;
-    let result: unknown;
-    if ("result" in receipt) {
-      result = cloneBoundedJson(receipt.result);
-      if (result === INVALID_JSON) return null;
-    }
+    const result = parseCompletedCommandResult(
+      receipt.commandKind,
+      Object.hasOwn(receipt, "result"),
+      receipt.result,
+    );
+    if (result === INVALID_JSON) return null;
     return deepFreeze({
       ...base,
       state: "completed" as const,
-      ...("result" in receipt ? { result } : {}),
+      ...(result === undefined ? {} : { result }),
     });
   }
   if ("result" in receipt) return null;
@@ -478,11 +489,36 @@ function parsePromptReceipt(
   if (receipt.state === "failed") {
     return receipt as PromptTerminalReceipt;
   }
-  const result = record(receipt.result);
+  const result = parsePromptResponse(receipt.result);
+  if (!result) return null;
+  return deepFreeze({
+    ...receipt,
+    commandKind: "harness.prompt" as const,
+    result,
+  });
+}
+
+function parseCompletedCommandResult(
+  commandKind: string,
+  hasResult: boolean,
+  value: unknown,
+): NexusPromptResponse | NexusSteerResponse | undefined | typeof INVALID_JSON {
+  if (commandKind === "harness.prompt") {
+    if (!hasResult) return INVALID_JSON;
+    return parsePromptResponse(value) ?? INVALID_JSON;
+  }
+  if (commandKind === "harness.steer") {
+    if (!hasResult) return INVALID_JSON;
+    return parseSteerResponse(value) ?? INVALID_JSON;
+  }
+  return hasResult ? INVALID_JSON : undefined;
+}
+
+function parsePromptResponse(value: unknown): NexusPromptResponse | null {
+  const result = record(value);
   if (
     !result ||
     typeof result.delivered !== "boolean" ||
-    "modelSelection" in result ||
     Object.keys(result).some(
       (key) => key !== "delivered" && key !== "appliedModel",
     )
@@ -495,12 +531,35 @@ function parsePromptReceipt(
       : undefined;
   if ("appliedModel" in result && !appliedModel) return null;
   return deepFreeze({
-    ...receipt,
-    commandKind: "harness.prompt" as const,
-    result: {
-      delivered: result.delivered,
-      ...(appliedModel ? { appliedModel } : {}),
-    },
+    delivered: result.delivered,
+    ...(appliedModel ? { appliedModel } : {}),
+  });
+}
+
+const STEER_DELIVERIES = new Set([
+  "steered",
+  "fallback_started",
+  "interrupted_and_started",
+]);
+
+function parseSteerResponse(value: unknown): NexusSteerResponse | null {
+  const result = record(value);
+  if (
+    !result ||
+    typeof result.accepted !== "boolean" ||
+    typeof result.delivery !== "string" ||
+    !STEER_DELIVERIES.has(result.delivery) ||
+    Object.keys(result).some(
+      (key) => key !== "accepted" && key !== "delivery" && key !== "turnId",
+    ) ||
+    ("turnId" in result && !validId(result.turnId))
+  ) {
+    return null;
+  }
+  return deepFreeze({
+    accepted: result.accepted,
+    delivery: result.delivery as NexusSteerResponse["delivery"],
+    ...("turnId" in result ? { turnId: result.turnId as string } : {}),
   });
 }
 
@@ -833,47 +892,6 @@ function pendingKey(
 }
 
 const INVALID_JSON = Symbol("invalid-json");
-
-function cloneBoundedJson(value: unknown): unknown | typeof INVALID_JSON {
-  if (!isJsonValue(value, new Set())) return INVALID_JSON;
-  try {
-    const serialized = JSON.stringify(value);
-    if (
-      typeof serialized !== "string" ||
-      byteLength(serialized) > MAX_COMMAND_RESULT_BYTES
-    ) {
-      return INVALID_JSON;
-    }
-    return deepFreeze(JSON.parse(serialized) as unknown);
-  } catch {
-    return INVALID_JSON;
-  }
-}
-
-function isJsonValue(value: unknown, seen: Set<object>): boolean {
-  if (
-    value === null ||
-    typeof value === "string" ||
-    typeof value === "boolean"
-  ) {
-    return true;
-  }
-  if (typeof value === "number") return Number.isFinite(value);
-  if (!value || typeof value !== "object" || seen.has(value)) return false;
-  seen.add(value);
-  try {
-    if (Array.isArray(value)) {
-      return value.every((entry) => isJsonValue(entry, seen));
-    }
-    const proto = Object.getPrototypeOf(value);
-    if (proto !== Object.prototype && proto !== null) return false;
-    return Object.entries(value).every(
-      ([key, entry]) => typeof key === "string" && isJsonValue(entry, seen),
-    );
-  } finally {
-    seen.delete(value);
-  }
-}
 
 function deepFreeze<T>(value: T): T {
   if (!value || typeof value !== "object" || Object.isFrozen(value)) {

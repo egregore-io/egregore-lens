@@ -155,7 +155,7 @@ describe("NexusSessionStreamStore", () => {
     expect(store.getSnapshot("otto").commandReceipts.size).toBe(1);
   });
 
-  it("carries terminal receipts without interpreting their command kind", () => {
+  it("validates typed prompt and steer results while carrying result-less commands", () => {
     const accepted = vi.fn();
     const store = new NexusSessionStreamStore(accepted);
     store.bindRuntimeSession("otto", "s_otto");
@@ -176,12 +176,28 @@ describe("NexusSessionStreamStore", () => {
     store.apply({
       ...base,
       commandKind: "harness.prompt",
-      commandId: "cmd-prompt",
-      clientId: "client-prompt",
+      commandId: "cmd-prompt-invalid",
+      clientId: "client-prompt-invalid",
       result: {
         delivered: true,
         modelSelection: { modelId: "request-shaped-not-proof" },
       },
+    });
+    store.apply({
+      ...base,
+      commandKind: "harness.steer",
+      commandId: "cmd-steer-invalid",
+      clientId: "client-steer-invalid",
+      result: { accepted: true, delivery: "invented" },
+    });
+    expect(accepted).not.toHaveBeenCalled();
+
+    store.apply({
+      ...base,
+      commandKind: "harness.prompt",
+      commandId: "cmd-prompt",
+      clientId: "client-prompt",
+      result: { delivered: true },
     });
     store.apply({
       ...base,

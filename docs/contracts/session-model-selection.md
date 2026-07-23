@@ -64,9 +64,11 @@ state from the requested value.
 ## Atomic submit
 
 At submit, Lens freezes the current desired
-`{catalogRevision, modelId, options}` with the exact text and
-`clientMessageId`, then makes **one** prompt call. It does not call apply before
-or after prompt.
+`{catalogRevision, modelId, options, expectedSessionId, expectedRuntimeId,
+expectedAdapterGeneration}` with the exact text and `clientMessageId`, then
+makes **one** prompt call. The three expected-identity fields come directly
+from the exact-session catalog and are never inferred or rewritten by Lens.
+Lens does not call apply before or after prompt.
 
 A later picker change cannot rewrite an already queued prompt. Two same-text
 prompts remain distinct by `clientMessageId`; two runtime sessions cannot share

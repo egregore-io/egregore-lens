@@ -582,7 +582,11 @@ export type ChatCoreContract = {
 };
 
 export type ChatProfileAddOnCapability = {
+  /** Runtime/native-reported model truth. Never infer from a desired choice. */
   activeModel: ModelSelection | null;
+  /** Optional future-submit choice. Undefined preserves legacy/global
+   * behavior; null means this chat has no desired next-turn choice. */
+  desiredModel?: ModelSelection | null;
   activeProfile: ChatActiveProfile | null;
   apiMode: SendMode;
   /** Optional chat-scoped live catalog. When present, the shared picker uses

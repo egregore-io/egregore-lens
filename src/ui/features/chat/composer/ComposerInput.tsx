@@ -656,9 +656,14 @@ function ModelChip() {
       ? profile.listModelGroups
       : null;
   const chatScopedCatalog = listModelGroups !== null;
-  // Session-local model (Zustand cache) wins; falls back to the profile's model.
-  const provider = activeProviderFromContract(contract);
-  const reasoningEffort = activeModel?.reasoningEffort ?? "auto";
+  const desiredModel = profile.available ? profile.desiredModel : undefined;
+  const activeProvider = activeProviderFromContract(contract);
+  const desiredProvider = desiredModel?.provider ?? null;
+  const provider = desiredProvider ?? activeProvider;
+  const desiredPending =
+    desiredProvider !== null && desiredProvider !== activeProvider;
+  const reasoningEffort =
+    desiredModel?.reasoningEffort ?? activeModel?.reasoningEffort ?? "auto";
   const label = provider ? formatModelLabel(provider) : "—";
   const [groups, setGroups] = useState<ProviderGroup[]>([]);
   const [loading, setLoading] = useState(false);
@@ -719,9 +724,13 @@ function ModelChip() {
         <Button
           type="button"
           title={
-            provider
-              ? `Running ${provider}. Click to switch model.`
-              : "No model selected. Click to pick one."
+            desiredPending
+              ? activeProvider
+                ? `Selected ${desiredProvider} for the next turn. Running ${activeProvider}. Click to switch model.`
+                : `Selected ${desiredProvider} for the next turn. No model is reported as running. Click to switch model.`
+              : activeProvider
+                ? `Running ${activeProvider}. Click to switch model.`
+                : "No model selected. Click to pick one."
           }
           variant="ghost"
           size="sm"

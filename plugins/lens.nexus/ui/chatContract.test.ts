@@ -86,7 +86,10 @@ describe("buildNexusChatContract", () => {
           },
         ],
       },
-      desired: null,
+      desired: {
+        catalogRevision: "catalog-1",
+        modelId: "target-model",
+      },
       reportedActive: null,
       retryDraft: null,
     };
@@ -100,6 +103,11 @@ describe("buildNexusChatContract", () => {
       setDesired,
     });
 
+    expect(profile.activeModel).toBeNull();
+    expect(profile.desiredModel).toEqual({
+      provider: "target-model",
+      reasoningEffort: "auto",
+    });
     await expect(profile.listModelGroups?.()).resolves.toEqual([
       {
         provider: "target-provider",

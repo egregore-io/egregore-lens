@@ -12,7 +12,9 @@ function chatSurface(partial: Partial<SurfaceInstance> = {}): SurfaceInstance {
     ...(partial.chatBinding !== undefined
       ? { chatBinding: partial.chatBinding }
       : {}),
-    ...(partial.sessionId !== undefined ? { sessionId: partial.sessionId } : {}),
+    ...(partial.sessionId !== undefined
+      ? { sessionId: partial.sessionId }
+      : {}),
   };
 }
 
@@ -83,6 +85,10 @@ describe("chat contract builder", () => {
         profile: {
           available: true,
           activeModel: null,
+          desiredModel: {
+            provider: "runtime-catalog:model-1",
+            reasoningEffort: "auto",
+          },
           activeProfile: null,
           apiMode: "stream",
           listModelGroups,
@@ -97,6 +103,10 @@ describe("chat contract builder", () => {
     expect(chat.addOns.profile.available).toBe(true);
     if (!chat.addOns.profile.available) throw new Error("profile unavailable");
     expect(chat.addOns.profile.listModelGroups).toBe(listModelGroups);
+    expect(chat.addOns.profile.desiredModel).toEqual({
+      provider: "runtime-catalog:model-1",
+      reasoningEffort: "auto",
+    });
     await expect(chat.addOns.profile.listModelGroups?.()).resolves.toEqual(
       await listModelGroups(),
     );

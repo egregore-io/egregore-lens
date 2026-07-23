@@ -402,13 +402,17 @@ export function createNexusSessionModelProfile(options: {
   readSnapshot(): SessionModelSnapshot;
   setDesired(selection: DesiredSessionModelSelection): boolean;
 }): NexusSessionModelProfile {
-  const selected = options.snapshot.desired ?? options.snapshot.reportedActive;
+  const reportedActive = options.snapshot.reportedActive;
+  const desired = options.snapshot.desired;
   const refresh = async () => {
     await options.refreshCatalog();
   };
   return {
-    activeModel: selected
-      ? { provider: selected.modelId, reasoningEffort: "auto" }
+    activeModel: reportedActive
+      ? { provider: reportedActive.modelId, reasoningEffort: "auto" }
+      : null,
+    desiredModel: desired
+      ? { provider: desired.modelId, reasoningEffort: "auto" }
       : null,
     activeProfile: null,
     apiMode: "stream",

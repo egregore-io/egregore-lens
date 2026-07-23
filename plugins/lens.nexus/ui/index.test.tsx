@@ -1528,7 +1528,7 @@ describe("conversation", () => {
   });
 
   it("supplies the exact-session catalog to the shared picker and changes only desired state in flight", async () => {
-    const { ctx, bound, invoke } = fakeCtx({
+    const { ctx, bound, emitEvent, invoke } = fakeCtx({
       responses: {
         ...CONNECTED,
         observe_tail: {
@@ -1590,8 +1590,50 @@ describe("conversation", () => {
     expect(target.getAttribute("data-disabled")).toBeNull();
 
     fireEvent.click(target);
-    await screen.findByTitle("Running target-model. Click to switch model.");
+    await screen.findByTitle(
+      "Selected target-model for the next turn. No model is reported as running. Click to switch model.",
+    );
+    expect(
+      screen.queryByTitle("Running target-model. Click to switch model."),
+    ).toBeNull();
     expect(invoke.mock.calls.some(([verb]) => verb === "prompt")).toBe(false);
+
+    emitEvent("session-stream", {
+      session: "hugo",
+      runtimeSessionId: "s_475",
+      op: "queue_snapshot",
+      commands: [],
+      queueRevision: 1,
+      queueSequence: 1,
+      turnActive: true,
+    });
+    emitEvent("session-stream", {
+      session: "hugo",
+      runtimeSessionId: "s_475",
+      op: "command_receipt",
+      commandKind: "harness.prompt",
+      commandId: "cmd-model-1",
+      clientId: "client-model-1",
+      sessionId: "s_475",
+      state: "completed",
+      revision: 2,
+      seq: 2,
+      callerId: "s_operator",
+      callerKind: "human",
+      callerName: "Earl Tan",
+      callerSessionId: "s_operator",
+      result: {
+        delivered: true,
+        appliedModel: {
+          catalogRevision: "catalog-1",
+          modelId: "target-model",
+          runtimeId: "runtime-hugo",
+          adapterGeneration: "adapter-1",
+          nativeAckId: "native-ack-1",
+        },
+      },
+    });
+    await screen.findByTitle("Running target-model. Click to switch model.");
   });
 
   it("hydrates a mounted session pane even while a side pane owns focus", async () => {

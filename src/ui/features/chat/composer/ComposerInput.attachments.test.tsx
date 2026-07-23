@@ -882,6 +882,63 @@ describe("ComposerInput image attachments", () => {
     expect(mockSendMessage).not.toHaveBeenCalled();
   });
 
+  it("labels and checks a desired chat-scoped model as next-turn selection rather than running truth", async () => {
+    const base = testContract();
+    const profile = base.addOns.profile;
+    if (!profile.available) throw new Error("expected profile capability");
+    renderComposerWithContract(
+      buildChatContract({
+        ...base,
+        addOns: {
+          ...base.addOns,
+          profile: {
+            ...profile,
+            activeModel: null,
+            activeProfile: null,
+            desiredModel: {
+              provider: "target-model",
+              reasoningEffort: "auto",
+            },
+            listModelGroups: async () => [
+              {
+                provider: "target-provider",
+                available: true,
+                models: [
+                  {
+                    id: "target-model",
+                    label: "Target Model",
+                    model: "target-model",
+                  },
+                ],
+              },
+            ],
+          },
+        },
+      }),
+    );
+
+    expect(
+      screen.getByTitle(
+        "Selected target-model for the next turn. No model is reported as running. Click to switch model.",
+      ),
+    ).toBeTruthy();
+    expect(
+      screen.queryByTitle("Running target-model. Click to switch model."),
+    ).toBeNull();
+    const trigger = screen.getByTitle(
+      "Selected target-model for the next turn. No model is reported as running. Click to switch model.",
+    );
+    fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false });
+    fireEvent.click(trigger);
+    expect(
+      (
+        await screen.findByRole("menuitemcheckbox", {
+          name: /Target Model/,
+        })
+      ).getAttribute("aria-checked"),
+    ).toBe("true");
+  });
+
   it("keeps an empty chat-scoped catalog unavailable without global fallback", async () => {
     const base = testContract();
     const profile = base.addOns.profile;

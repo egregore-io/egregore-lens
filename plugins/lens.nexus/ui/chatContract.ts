@@ -11,10 +11,7 @@ import type {
   ChatQueueAddOnCapability,
   ChatPlaneStreamRow,
 } from "./plugin-api";
-import type {
-  ChatInput,
-  ChatMediaAttachment,
-} from "@/ports/chat/ChatPort";
+import type { ChatInput, ChatMediaAttachment } from "@/ports/chat/ChatPort";
 import type { ToolCallChip, ToolCallGroup } from "@/lib/types";
 import type {
   ConversationMode,
@@ -56,6 +53,12 @@ export type NexusReplyTarget = {
 };
 
 export type NexusSurfaceRole = "main" | "side";
+
+export type NexusSessionModelProfile = NonNullable<
+  NonNullable<
+    Parameters<ChatPlaneContract["buildConversation"]>[0]["addOns"]
+  >["profile"]
+>;
 
 const NEXUS_ATTACHMENT_HEADER = "Attachments:";
 
@@ -257,6 +260,9 @@ export function buildNexusChatContract(options: {
   onStop?: () => Promise<void>;
   redirectMode?: "native_steer" | "interrupt_and_send" | "none";
   queue?: ChatQueueAddOnCapability;
+  /** Exact-session state adapter prepared by Task 4. The real session
+   * callsite supplies it in Task 5; thread/DM lanes can never gain it. */
+  profile?: NexusSessionModelProfile;
   pagination?: {
     hasBefore: boolean;
     loadingBefore: boolean;
@@ -369,10 +375,10 @@ export function buildNexusChatContract(options: {
         kinds: ["image"],
       },
       ...(options.queue ? { queue: options.queue } : {}),
-      // Thread mode only: the posting-identity chip + model add-on live in
-      // the composer, and only threads HAVE a composer. Synthetic DM threads
-      // are a READ view (no composer — Earl 2026-07-05); session lanes are
-      // regular chats (no nexus chrome — Earl's ruling).
+      // Thread mode only: the posting-identity chip is Nexus chrome.
+      // Synthetic DM threads are a READ view (no composer — Earl
+      // 2026-07-05); exact-session model state uses the generic profile seat
+      // below and never appears on thread/DM lanes.
       custom:
         options.mode === "thread"
           ? [
@@ -383,10 +389,7 @@ export function buildNexusChatContract(options: {
               },
             ]
           : [],
-      // Reported state only: there is no real model-switch command or
-      // per-conversation model telemetry, so no profile/model affordance is
-      // offered — a picker writing local storage would fabricate state.
-      profile: undefined,
+      profile: options.mode === "session" ? options.profile : undefined,
     },
   });
 }

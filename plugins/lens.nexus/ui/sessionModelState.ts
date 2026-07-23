@@ -1,0 +1,887 @@
+export type SessionModelBinding = Readonly<{
+  gateway: string;
+  agentId: string;
+  sessionId: string;
+}>;
+
+export type SessionModelOptionDescriptor = Readonly<{
+  id: string;
+  displayName: string;
+  values?: readonly string[];
+}>;
+
+export type SessionModelDescriptor = Readonly<{
+  id: string;
+  displayName: string;
+  providerId?: string | null;
+  description?: string | null;
+  options?: readonly SessionModelOptionDescriptor[];
+}>;
+
+export type AppliedSessionModel = Readonly<{
+  catalogRevision: string;
+  modelId: string;
+  options?: Readonly<Record<string, string>>;
+  runtimeId: string;
+  adapterGeneration: string;
+  nativeAckId: string;
+}>;
+
+export type SessionModelCatalog = Readonly<{
+  agentId: string;
+  sessionId: string;
+  runtimeId: string;
+  adapterGeneration: string;
+  catalogRevision: string;
+  availability: "selectable" | "unsupported" | "unavailable";
+  models?: readonly SessionModelDescriptor[];
+  active?: AppliedSessionModel | null;
+  reason?: Readonly<{ code: number; message: string }> | null;
+}>;
+
+export type FrozenSessionModelSelection = Readonly<{
+  catalogRevision: string;
+  modelId: string;
+  options?: Readonly<Record<string, string>>;
+  expectedSessionId: string;
+  expectedRuntimeId: string;
+  expectedAdapterGeneration: string;
+}>;
+
+export type DesiredSessionModelSelection = Readonly<{
+  catalogRevision: string;
+  modelId: string;
+  options?: Readonly<Record<string, string>>;
+}>;
+
+export type ConfiguredPromptError = Readonly<{
+  code: number;
+  message: string;
+}>;
+
+export type FrozenSessionModelPrompt = Readonly<{
+  clientMessageId: string;
+  text: string;
+  selection: FrozenSessionModelSelection;
+}>;
+
+export type RetrySessionModelPrompt = FrozenSessionModelPrompt &
+  Readonly<{ error: ConfiguredPromptError }>;
+
+export type NexusTerminalCommandReceipt = Readonly<{
+  commandKind: string;
+  commandId: string;
+  clientId: string;
+  sessionId: string;
+  state: "completed" | "failed";
+  revision: number;
+  seq: number;
+  callerId: string;
+  callerKind: string;
+  callerName: string;
+  callerSessionId: string;
+  callerAgentId?: string;
+  callerPrincipalId?: string;
+  result?: unknown;
+  error?: ConfiguredPromptError;
+}>;
+
+export type SessionModelSnapshot = Readonly<{
+  catalog: SessionModelCatalog | null;
+  desired: DesiredSessionModelSelection | null;
+  reportedActive: AppliedSessionModel | null;
+  retryDraft: RetrySessionModelPrompt | null;
+}>;
+
+export const EMPTY_SESSION_MODEL_SNAPSHOT: SessionModelSnapshot = Object.freeze(
+  {
+    catalog: null,
+    desired: null,
+    reportedActive: null,
+    retryDraft: null,
+  },
+);
+const MAX_MODEL_STATE_BINDINGS = 128;
+const MAX_PENDING_PROMPTS = 128;
+const MAX_MODEL_ID_BYTES = 256;
+const MAX_MODEL_TEXT_BYTES = 1024;
+const MAX_CATALOG_MODELS = 1024;
+const MAX_MODEL_OPTIONS = 64;
+const MAX_OPTION_VALUES = 64;
+const MAX_COMMAND_RESULT_BYTES = 65_536;
+const encoder = new TextEncoder();
+
+export class NexusSessionModelState {
+  private records = new Map<string, SessionModelSnapshot>();
+  private pending = new Map<string, FrozenSessionModelPrompt>();
+  private rejectedCatalogGenerations = new Map<string, string>();
+  private listeners = new Set<() => void>();
+
+  subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  };
+
+  getSnapshot(binding: SessionModelBinding): SessionModelSnapshot {
+    return (
+      this.records.get(bindingKey(binding)) ?? EMPTY_SESSION_MODEL_SNAPSHOT
+    );
+  }
+
+  isSelectable(binding: SessionModelBinding): boolean {
+    const catalog = this.getSnapshot(binding).catalog;
+    return (
+      catalog?.availability === "selectable" && Boolean(catalog.models?.length)
+    );
+  }
+
+  replaceBinding(
+    previous: SessionModelBinding | null,
+    next: SessionModelBinding | null,
+  ): void {
+    if (previous && (!next || bindingKey(previous) !== bindingKey(next))) {
+      this.discard(previous);
+    }
+    if (!next) return;
+    this.ensure(next);
+  }
+
+  replaceCatalog(
+    binding: SessionModelBinding,
+    value: unknown,
+  ): value is SessionModelCatalog {
+    const current = this.getSnapshot(binding);
+    const catalog = parseSessionModelCatalog(value, binding);
+    if (!catalog) {
+      this.commit(binding, {
+        catalog: null,
+        desired: null,
+        reportedActive: current.reportedActive,
+        retryDraft: current.retryDraft,
+      });
+      return false;
+    }
+    const rejectedGeneration = catalogGenerationKey(catalog);
+    if (
+      this.rejectedCatalogGenerations.get(bindingKey(binding)) ===
+      rejectedGeneration
+    ) {
+      this.commit(binding, {
+        catalog: null,
+        desired: null,
+        reportedActive: current.reportedActive,
+        retryDraft: current.retryDraft,
+      });
+      return false;
+    }
+    const revisionChanged =
+      current.catalog?.catalogRevision !== catalog.catalogRevision ||
+      current.catalog?.runtimeId !== catalog.runtimeId ||
+      current.catalog?.adapterGeneration !== catalog.adapterGeneration;
+    if (
+      current.catalog &&
+      !revisionChanged &&
+      JSON.stringify(current.catalog) !== JSON.stringify(catalog)
+    ) {
+      this.rejectedCatalogGenerations.set(
+        bindingKey(binding),
+        rejectedGeneration,
+      );
+      this.commit(binding, {
+        catalog: null,
+        desired: null,
+        reportedActive: current.reportedActive,
+        retryDraft: current.retryDraft,
+      });
+      return false;
+    }
+    this.rejectedCatalogGenerations.delete(bindingKey(binding));
+    const selectable =
+      catalog.availability === "selectable" && Boolean(catalog.models?.length);
+    this.commit(binding, {
+      catalog,
+      desired: selectable && !revisionChanged ? current.desired : null,
+      reportedActive: current.reportedActive,
+      retryDraft: current.retryDraft,
+    });
+    return true;
+  }
+
+  setDesired(
+    binding: SessionModelBinding,
+    value: DesiredSessionModelSelection | null,
+  ): boolean {
+    const current = this.getSnapshot(binding);
+    if (value === null) {
+      this.commit(binding, { ...current, desired: null });
+      return true;
+    }
+    const desired = parseDesiredSelection(value, current.catalog);
+    if (!desired) return false;
+    this.commit(binding, { ...current, desired });
+    return true;
+  }
+
+  freezePrompt(
+    binding: SessionModelBinding,
+    input: Readonly<{ clientMessageId: string; text: string }>,
+  ): FrozenSessionModelPrompt | null {
+    const desired = this.getSnapshot(binding).desired;
+    if (!desired || !validId(input.clientMessageId) || !input.text) return null;
+    const catalog = this.getSnapshot(binding).catalog;
+    if (!catalog) return null;
+    const frozen = deepFreeze({
+      clientMessageId: input.clientMessageId,
+      text: input.text,
+      selection: {
+        catalogRevision: desired.catalogRevision,
+        modelId: desired.modelId,
+        ...(desired.options ? { options: { ...desired.options } } : {}),
+        expectedSessionId: binding.sessionId,
+        expectedRuntimeId: catalog.runtimeId,
+        expectedAdapterGeneration: catalog.adapterGeneration,
+      },
+    });
+    const key = pendingKey(binding, input.clientMessageId);
+    if (this.pending.size >= MAX_PENDING_PROMPTS && !this.pending.has(key)) {
+      const oldest = this.pending.keys().next().value;
+      if (typeof oldest === "string") this.pending.delete(oldest);
+    }
+    this.pending.set(key, frozen);
+    return frozen;
+  }
+
+  acceptReceipt(binding: SessionModelBinding, value: unknown): boolean {
+    const terminal = parseTerminalCommandReceipt(value);
+    const receipt = terminal ? parsePromptReceipt(terminal) : null;
+    if (
+      !receipt ||
+      receipt.commandKind !== "harness.prompt" ||
+      receipt.sessionId !== binding.sessionId
+    ) {
+      return false;
+    }
+    const current = this.getSnapshot(binding);
+    const pendingKeyValue = pendingKey(binding, receipt.clientId);
+    const frozen = this.pending.get(pendingKeyValue) ?? null;
+    if (receipt.state === "failed") {
+      if (!frozen || !receipt.error) return false;
+      this.pending.delete(pendingKeyValue);
+      this.commit(binding, {
+        ...current,
+        retryDraft: deepFreeze({
+          ...frozen,
+          error: { ...receipt.error },
+        }),
+      });
+      return true;
+    }
+    const applied = receipt.result?.appliedModel;
+    if (!applied) return false;
+    const catalog = current.catalog;
+    if (frozen) {
+      if (!appliedMatchesSelection(applied, frozen.selection)) return false;
+    } else {
+      const appliedDescriptor = catalog?.models?.find(
+        (model) => model.id === applied.modelId,
+      );
+      if (
+        !catalog ||
+        catalog.availability !== "selectable" ||
+        !appliedDescriptor ||
+        !optionsMatchDescriptor(applied.options ?? {}, appliedDescriptor) ||
+        applied.catalogRevision !== catalog.catalogRevision ||
+        applied.runtimeId !== catalog.runtimeId ||
+        applied.adapterGeneration !== catalog.adapterGeneration
+      ) {
+        return false;
+      }
+    }
+    this.pending.delete(pendingKeyValue);
+    this.commit(binding, {
+      ...current,
+      reportedActive: applied,
+      retryDraft:
+        current.retryDraft?.clientMessageId === receipt.clientId
+          ? null
+          : current.retryDraft,
+    });
+    return true;
+  }
+
+  discard(binding: SessionModelBinding): void {
+    const key = bindingKey(binding);
+    const removed = this.records.delete(key);
+    const tombstoneRemoved = this.rejectedCatalogGenerations.delete(key);
+    const pendingRemoved = this.clearPending(binding);
+    if (removed || tombstoneRemoved || pendingRemoved) this.notify();
+  }
+
+  clear(): void {
+    if (
+      this.records.size === 0 &&
+      this.pending.size === 0 &&
+      this.rejectedCatalogGenerations.size === 0
+    ) {
+      return;
+    }
+    this.records.clear();
+    this.pending.clear();
+    this.rejectedCatalogGenerations.clear();
+    this.notify();
+  }
+
+  private ensure(binding: SessionModelBinding): void {
+    const key = bindingKey(binding);
+    if (this.records.has(key)) return;
+    if (this.records.size >= MAX_MODEL_STATE_BINDINGS) {
+      const oldest = this.records.keys().next().value;
+      if (typeof oldest === "string") {
+        this.records.delete(oldest);
+        this.rejectedCatalogGenerations.delete(oldest);
+        this.clearPendingPrefix(oldest);
+      }
+    }
+    this.records.set(key, EMPTY_SESSION_MODEL_SNAPSHOT);
+  }
+
+  private commit(
+    binding: SessionModelBinding,
+    snapshot: SessionModelSnapshot,
+  ): void {
+    this.ensure(binding);
+    this.records.delete(bindingKey(binding));
+    this.records.set(bindingKey(binding), deepFreeze(snapshot));
+    this.notify();
+  }
+
+  private clearPending(binding: SessionModelBinding): boolean {
+    return this.clearPendingPrefix(bindingKey(binding));
+  }
+
+  private clearPendingPrefix(bindingKeyValue: string): boolean {
+    const prefix = `${bindingKeyValue}\u0000`;
+    let removed = false;
+    for (const key of this.pending.keys()) {
+      if (!key.startsWith(prefix)) continue;
+      this.pending.delete(key);
+      removed = true;
+    }
+    return removed;
+  }
+
+  private notify(): void {
+    for (const listener of this.listeners) listener();
+  }
+}
+
+export function parseTerminalCommandReceipt(
+  value: unknown,
+): NexusTerminalCommandReceipt | null {
+  const receipt = record(value);
+  if (!receipt) return null;
+  if (
+    !validId(receipt.commandKind) ||
+    !validId(receipt.commandId) ||
+    !validId(receipt.clientId) ||
+    !validId(receipt.sessionId) ||
+    (receipt.state !== "completed" && receipt.state !== "failed") ||
+    !validCounter(receipt.revision) ||
+    !validCounter(receipt.seq)
+  ) {
+    return null;
+  }
+  if (
+    !validId(receipt.callerId) ||
+    !validId(receipt.callerKind) ||
+    !validId(receipt.callerName) ||
+    !validId(receipt.callerSessionId)
+  ) {
+    return null;
+  }
+  const optionalAuthority = optionalStringFields(receipt, [
+    "callerAgentId",
+    "callerPrincipalId",
+  ]);
+  if (!optionalAuthority) return null;
+  const expectedCallerId =
+    typeof optionalAuthority.callerAgentId === "string"
+      ? optionalAuthority.callerAgentId
+      : receipt.callerSessionId;
+  if (receipt.callerId !== expectedCallerId) return null;
+  const base = {
+    commandKind: receipt.commandKind,
+    commandId: receipt.commandId,
+    clientId: receipt.clientId,
+    sessionId: receipt.sessionId,
+    state: receipt.state,
+    revision: receipt.revision,
+    seq: receipt.seq,
+    callerId: receipt.callerId,
+    callerKind: receipt.callerKind,
+    callerName: receipt.callerName,
+    callerSessionId: receipt.callerSessionId,
+    ...optionalAuthority,
+  };
+  if (receipt.state === "completed") {
+    if ("error" in receipt) return null;
+    let result: unknown;
+    if ("result" in receipt) {
+      result = cloneBoundedJson(receipt.result);
+      if (result === INVALID_JSON) return null;
+    }
+    return deepFreeze({
+      ...base,
+      state: "completed" as const,
+      ...("result" in receipt ? { result } : {}),
+    });
+  }
+  if ("result" in receipt) return null;
+  const error = record(receipt.error);
+  if (
+    !error ||
+    Object.keys(error).length !== 2 ||
+    !Object.hasOwn(error, "code") ||
+    !Object.hasOwn(error, "message") ||
+    !Number.isInteger(error.code) ||
+    (error.code as number) < -(2 ** 31) ||
+    (error.code as number) > 2 ** 31 - 1 ||
+    typeof error.message !== "string" ||
+    !error.message ||
+    byteLength(error.message) > MAX_MODEL_TEXT_BYTES
+  ) {
+    return null;
+  }
+  return deepFreeze({
+    ...base,
+    state: "failed" as const,
+    error: { code: error.code as number, message: error.message },
+  });
+}
+
+type PromptTerminalReceipt = Omit<
+  NexusTerminalCommandReceipt,
+  "commandKind" | "result"
+> &
+  Readonly<{
+    commandKind: "harness.prompt";
+    result?: Readonly<{
+      delivered: boolean;
+      appliedModel?: AppliedSessionModel;
+    }>;
+  }>;
+
+function parsePromptReceipt(
+  receipt: NexusTerminalCommandReceipt,
+): PromptTerminalReceipt | null {
+  if (receipt.commandKind !== "harness.prompt") return null;
+  if (receipt.state === "failed") {
+    return receipt as PromptTerminalReceipt;
+  }
+  const result = record(receipt.result);
+  if (
+    !result ||
+    typeof result.delivered !== "boolean" ||
+    "modelSelection" in result ||
+    Object.keys(result).some(
+      (key) => key !== "delivered" && key !== "appliedModel",
+    )
+  ) {
+    return null;
+  }
+  const appliedModel =
+    "appliedModel" in result
+      ? parseAppliedModel(result.appliedModel)
+      : undefined;
+  if ("appliedModel" in result && !appliedModel) return null;
+  return deepFreeze({
+    ...receipt,
+    commandKind: "harness.prompt" as const,
+    result: {
+      delivered: result.delivered,
+      ...(appliedModel ? { appliedModel } : {}),
+    },
+  });
+}
+
+function parseSessionModelCatalog(
+  value: unknown,
+  binding: SessionModelBinding,
+): SessionModelCatalog | null {
+  const catalog = record(value);
+  if (
+    !validBinding(binding) ||
+    catalog?.agentId !== binding.agentId ||
+    catalog.sessionId !== binding.sessionId ||
+    !validId(catalog.runtimeId) ||
+    !validId(catalog.adapterGeneration) ||
+    !validId(catalog.catalogRevision) ||
+    (catalog.availability !== "selectable" &&
+      catalog.availability !== "unsupported" &&
+      catalog.availability !== "unavailable")
+  ) {
+    return null;
+  }
+  if ("models" in catalog && !Array.isArray(catalog.models)) return null;
+  const rawModels = Array.isArray(catalog.models) ? catalog.models : [];
+  if (
+    rawModels.length > MAX_CATALOG_MODELS ||
+    (catalog.availability === "selectable" && rawModels.length === 0) ||
+    (catalog.availability !== "selectable" && rawModels.length > 0)
+  ) {
+    return null;
+  }
+  const models: SessionModelDescriptor[] = [];
+  const modelIds = new Set<string>();
+  for (const rawModel of rawModels) {
+    const model = parseModel(rawModel);
+    if (!model || modelIds.has(model.id)) return null;
+    modelIds.add(model.id);
+    models.push(model);
+  }
+  let active: AppliedSessionModel | null | undefined;
+  if ("active" in catalog) {
+    active = catalog.active === null ? null : parseAppliedModel(catalog.active);
+    if (
+      (catalog.active !== null && !active) ||
+      (active &&
+        (active.catalogRevision !== catalog.catalogRevision ||
+          active.runtimeId !== catalog.runtimeId ||
+          active.adapterGeneration !== catalog.adapterGeneration))
+    ) {
+      return null;
+    }
+  }
+  let reason: Readonly<{ code: number; message: string }> | null | undefined;
+  if ("reason" in catalog) {
+    reason = catalog.reason === null ? null : parseReason(catalog.reason);
+    if (catalog.reason !== null && !reason) return null;
+  }
+  return deepFreeze({
+    agentId: binding.agentId,
+    sessionId: binding.sessionId,
+    runtimeId: catalog.runtimeId,
+    adapterGeneration: catalog.adapterGeneration,
+    catalogRevision: catalog.catalogRevision,
+    availability: catalog.availability,
+    ...("models" in catalog ? { models } : {}),
+    ...("active" in catalog ? { active } : {}),
+    ...("reason" in catalog ? { reason } : {}),
+  });
+}
+
+function parseDesiredSelection(
+  value: unknown,
+  catalog: SessionModelCatalog | null,
+): DesiredSessionModelSelection | null {
+  const selection = record(value);
+  if (
+    !catalog ||
+    catalog.availability !== "selectable" ||
+    !selection ||
+    selection.catalogRevision !== catalog.catalogRevision ||
+    !validId(selection.modelId)
+  ) {
+    return null;
+  }
+  const model = catalog.models?.find(
+    (candidate) => candidate.id === selection.modelId,
+  );
+  const options = parseSelectionOptions(selection.options);
+  if (!model || !options || !optionsMatchDescriptor(options, model))
+    return null;
+  return deepFreeze({
+    catalogRevision: catalog.catalogRevision,
+    modelId: selection.modelId,
+    ...(Object.keys(options).length > 0 ? { options } : {}),
+  });
+}
+
+function parseModel(value: unknown): SessionModelDescriptor | null {
+  const model = record(value);
+  if (
+    !model ||
+    !validId(model.id) ||
+    typeof model.displayName !== "string" ||
+    !model.displayName ||
+    byteLength(model.displayName) > MAX_MODEL_TEXT_BYTES
+  ) {
+    return null;
+  }
+  if ("options" in model && !Array.isArray(model.options)) return null;
+  const rawOptions = Array.isArray(model.options) ? model.options : [];
+  if (rawOptions.length > MAX_MODEL_OPTIONS) return null;
+  const options: SessionModelOptionDescriptor[] = [];
+  const optionIds = new Set<string>();
+  for (const rawOption of rawOptions) {
+    const option = record(rawOption);
+    if (
+      !option ||
+      !validId(option.id) ||
+      optionIds.has(option.id) ||
+      typeof option.displayName !== "string" ||
+      !option.displayName ||
+      byteLength(option.displayName) > MAX_MODEL_TEXT_BYTES ||
+      ("values" in option && !Array.isArray(option.values))
+    ) {
+      return null;
+    }
+    const values = Array.isArray(option.values) ? option.values : [];
+    if (
+      values.length > MAX_OPTION_VALUES ||
+      values.some((entry) => !validId(entry)) ||
+      new Set(values).size !== values.length
+    ) {
+      return null;
+    }
+    optionIds.add(option.id);
+    options.push(
+      deepFreeze({
+        id: option.id,
+        displayName: option.displayName,
+        ...("values" in option ? { values: [...values] as string[] } : {}),
+      }),
+    );
+  }
+  if (
+    ("providerId" in model &&
+      model.providerId !== null &&
+      !validId(model.providerId)) ||
+    ("description" in model &&
+      model.description !== null &&
+      (typeof model.description !== "string" ||
+        byteLength(model.description) > MAX_MODEL_TEXT_BYTES))
+  ) {
+    return null;
+  }
+  return deepFreeze({
+    id: model.id,
+    displayName: model.displayName,
+    ...("providerId" in model
+      ? { providerId: model.providerId as string | null }
+      : {}),
+    ...("description" in model
+      ? { description: model.description as string | null }
+      : {}),
+    ...("options" in model ? { options } : {}),
+  });
+}
+
+function parseAppliedModel(value: unknown): AppliedSessionModel | null {
+  const applied = record(value);
+  if (
+    !applied ||
+    !validId(applied.catalogRevision) ||
+    !validId(applied.modelId) ||
+    !validId(applied.runtimeId) ||
+    !validId(applied.adapterGeneration) ||
+    !validId(applied.nativeAckId)
+  ) {
+    return null;
+  }
+  const options = parseSelectionOptions(applied.options);
+  if (!options) return null;
+  return deepFreeze({
+    catalogRevision: applied.catalogRevision,
+    modelId: applied.modelId,
+    ...("options" in applied ? { options } : {}),
+    runtimeId: applied.runtimeId,
+    adapterGeneration: applied.adapterGeneration,
+    nativeAckId: applied.nativeAckId,
+  });
+}
+
+function parseReason(
+  value: unknown,
+): Readonly<{ code: number; message: string }> | null {
+  if (value === null) return null;
+  const reason = record(value);
+  if (
+    !reason ||
+    !Number.isInteger(reason.code) ||
+    (reason.code as number) < -(2 ** 31) ||
+    (reason.code as number) > 2 ** 31 - 1 ||
+    typeof reason.message !== "string" ||
+    !reason.message ||
+    byteLength(reason.message) > MAX_MODEL_TEXT_BYTES
+  ) {
+    return null;
+  }
+  return deepFreeze({ code: reason.code as number, message: reason.message });
+}
+
+function parseSelectionOptions(
+  value: unknown,
+): Readonly<Record<string, string>> | null {
+  if (value === undefined) return Object.freeze({});
+  const options = record(value);
+  if (!options || Object.keys(options).length > MAX_MODEL_OPTIONS) return null;
+  const parsed: Record<string, string> = {};
+  for (const [key, option] of Object.entries(options)) {
+    if (!validId(key) || !validId(option)) return null;
+    parsed[key] = option;
+  }
+  return deepFreeze(parsed);
+}
+
+function optionsMatchDescriptor(
+  options: Readonly<Record<string, string>>,
+  model: SessionModelDescriptor,
+): boolean {
+  const descriptors = new Map(
+    (model.options ?? []).map((option) => [option.id, option]),
+  );
+  for (const [key, value] of Object.entries(options)) {
+    const descriptor = descriptors.get(key);
+    if (!descriptor) return false;
+    if (descriptor.values?.length && !descriptor.values.includes(value)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function appliedMatchesSelection(
+  applied: AppliedSessionModel,
+  selection: FrozenSessionModelSelection,
+): boolean {
+  return (
+    applied.catalogRevision === selection.catalogRevision &&
+    applied.modelId === selection.modelId &&
+    applied.runtimeId === selection.expectedRuntimeId &&
+    applied.adapterGeneration === selection.expectedAdapterGeneration &&
+    optionsEqual(applied.options ?? {}, selection.options ?? {})
+  );
+}
+
+function optionsEqual(
+  left: Readonly<Record<string, string>>,
+  right: Readonly<Record<string, string>>,
+): boolean {
+  const leftEntries = Object.entries(left).sort(([a], [b]) =>
+    a.localeCompare(b),
+  );
+  const rightEntries = Object.entries(right).sort(([a], [b]) =>
+    a.localeCompare(b),
+  );
+  return JSON.stringify(leftEntries) === JSON.stringify(rightEntries);
+}
+
+function catalogGenerationKey(catalog: SessionModelCatalog): string {
+  return JSON.stringify([
+    catalog.catalogRevision,
+    catalog.runtimeId,
+    catalog.adapterGeneration,
+  ]);
+}
+
+function validBinding(binding: SessionModelBinding): boolean {
+  return (
+    validId(binding.gateway) &&
+    validId(binding.agentId) &&
+    validId(binding.sessionId)
+  );
+}
+
+function validId(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.length > 0 &&
+    byteLength(value) <= MAX_MODEL_ID_BYTES
+  );
+}
+
+function validCounter(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0;
+}
+
+function byteLength(value: string): number {
+  return encoder.encode(value).byteLength;
+}
+
+function record(value: unknown): Record<string, unknown> | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+function optionalStringFields(
+  value: Record<string, unknown>,
+  fields: readonly string[],
+): Record<string, string> | null {
+  const result: Record<string, string> = {};
+  for (const field of fields) {
+    if (!(field in value)) continue;
+    const candidate = value[field];
+    if (!validId(candidate)) return null;
+    result[field] = candidate;
+  }
+  return result;
+}
+
+function bindingKey(binding: SessionModelBinding): string {
+  return JSON.stringify([binding.gateway, binding.agentId, binding.sessionId]);
+}
+
+function pendingKey(
+  binding: SessionModelBinding,
+  clientMessageId: string,
+): string {
+  return `${bindingKey(binding)}\u0000${clientMessageId}`;
+}
+
+const INVALID_JSON = Symbol("invalid-json");
+
+function cloneBoundedJson(value: unknown): unknown | typeof INVALID_JSON {
+  if (!isJsonValue(value, new Set())) return INVALID_JSON;
+  try {
+    const serialized = JSON.stringify(value);
+    if (
+      typeof serialized !== "string" ||
+      byteLength(serialized) > MAX_COMMAND_RESULT_BYTES
+    ) {
+      return INVALID_JSON;
+    }
+    return deepFreeze(JSON.parse(serialized) as unknown);
+  } catch {
+    return INVALID_JSON;
+  }
+}
+
+function isJsonValue(value: unknown, seen: Set<object>): boolean {
+  if (
+    value === null ||
+    typeof value === "string" ||
+    typeof value === "boolean"
+  ) {
+    return true;
+  }
+  if (typeof value === "number") return Number.isFinite(value);
+  if (!value || typeof value !== "object" || seen.has(value)) return false;
+  seen.add(value);
+  try {
+    if (Array.isArray(value)) {
+      return value.every((entry) => isJsonValue(entry, seen));
+    }
+    const proto = Object.getPrototypeOf(value);
+    if (proto !== Object.prototype && proto !== null) return false;
+    return Object.entries(value).every(
+      ([key, entry]) => typeof key === "string" && isJsonValue(entry, seen),
+    );
+  } finally {
+    seen.delete(value);
+  }
+}
+
+function deepFreeze<T>(value: T): T {
+  if (!value || typeof value !== "object" || Object.isFrozen(value)) {
+    return value;
+  }
+  Object.freeze(value);
+  for (const nested of Object.values(value as Record<string, unknown>)) {
+    deepFreeze(nested);
+  }
+  return value;
+}

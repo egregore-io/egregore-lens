@@ -1,0 +1,504 @@
+import { describe, expect, it } from "vitest";
+import {
+  NexusSessionModelState,
+  type DesiredSessionModelSelection,
+  type FrozenSessionModelSelection,
+  type SessionModelBinding,
+  type SessionModelCatalog,
+} from "./sessionModelState";
+
+const binding = (
+  gateway: string,
+  agentId: string,
+  sessionId: string,
+): SessionModelBinding => ({ gateway, agentId, sessionId });
+
+const catalog = (
+  target: SessionModelBinding,
+  revision = "catalog-1",
+): SessionModelCatalog => ({
+  agentId: target.agentId,
+  sessionId: target.sessionId,
+  runtimeId: `runtime:${target.sessionId}`,
+  adapterGeneration: "adapter-1",
+  catalogRevision: revision,
+  availability: "selectable",
+  models: [
+    {
+      id: "target-model",
+      displayName: "Target model",
+      options: [
+        {
+          id: "effort",
+          displayName: "Effort",
+          values: ["low", "high"],
+        },
+      ],
+    },
+  ],
+});
+
+const selection = (
+  target: SessionModelBinding,
+  revision = "catalog-1",
+): FrozenSessionModelSelection => ({
+  catalogRevision: revision,
+  modelId: "target-model",
+  options: { effort: "high" },
+  expectedSessionId: target.sessionId,
+  expectedRuntimeId: `runtime:${target.sessionId}`,
+  expectedAdapterGeneration: "adapter-1",
+});
+
+const desired = (revision = "catalog-1"): DesiredSessionModelSelection => ({
+  catalogRevision: revision,
+  modelId: "target-model",
+  options: { effort: "high" },
+});
+
+const receiptAuthority = {
+  callerId: "s_human",
+  callerKind: "local.human",
+  callerName: "Operator",
+  callerSessionId: "s_human",
+} as const;
+
+describe("NexusSessionModelState", () => {
+  it("isolates equal display names by gateway, stable agent, and runtime session", () => {
+    const state = new NexusSessionModelState();
+    const targets = [
+      binding("http://gateway-a", "a_one", "s_shared"),
+      binding("http://gateway-a", "a_two", "s_shared"),
+      binding("http://gateway-a", "a_one", "s_second"),
+      binding("http://gateway-b", "a_one", "s_shared"),
+    ];
+
+    targets.forEach((target, index) => {
+      state.replaceCatalog(target, catalog(target, `catalog-${index}`));
+    });
+
+    expect(
+      targets.map(
+        (target) => state.getSnapshot(target).catalog?.catalogRevision,
+      ),
+    ).toEqual(["catalog-0", "catalog-1", "catalog-2", "catalog-3"]);
+  });
+
+  it.each([
+    binding("http://gateway-b", "a_one", "s_one"),
+    binding("http://gateway-a", "a_two", "s_one"),
+    binding("http://gateway-a", "a_one", "s_two"),
+  ])(
+    "invalidates catalog, desired, and reported active on binding change to %o",
+    (second) => {
+      const state = new NexusSessionModelState();
+      const first = binding("http://gateway-a", "a_one", "s_one");
+      state.replaceCatalog(first, catalog(first));
+      state.setDesired(first, desired());
+      state.freezePrompt(first, {
+        clientMessageId: "client-1",
+        text: "first",
+      });
+      state.acceptReceipt(first, {
+        ...receiptAuthority,
+        commandKind: "harness.prompt",
+        commandId: "cmd-1",
+        clientId: "client-1",
+        sessionId: "s_one",
+        state: "completed",
+        revision: 1,
+        seq: 2,
+        result: {
+          delivered: true,
+          appliedModel: {
+            catalogRevision: "catalog-1",
+            modelId: "target-model",
+            options: { effort: "high" },
+            runtimeId: "runtime:s_one",
+            adapterGeneration: "adapter-1",
+            nativeAckId: "native-1",
+          },
+        },
+      });
+
+      state.replaceBinding(first, second);
+
+      expect(state.getSnapshot(first)).toMatchObject({
+        catalog: null,
+        desired: null,
+        reportedActive: null,
+        retryDraft: null,
+      });
+      expect(state.getSnapshot(second)).toMatchObject({
+        catalog: null,
+        desired: null,
+        reportedActive: null,
+        retryDraft: null,
+      });
+    },
+  );
+
+  it("keeps desired mutable while a frozen prompt retains its exact selection", () => {
+    const state = new NexusSessionModelState();
+    const target = binding("http://gateway-a", "a_one", "s_one");
+    state.replaceCatalog(target, catalog(target));
+    state.setDesired(target, desired());
+
+    const frozen = state.freezePrompt(target, {
+      clientMessageId: "client-1",
+      text: "same text",
+    });
+    state.setDesired(target, {
+      ...desired(),
+      options: { effort: "low" },
+    });
+
+    expect(frozen?.selection.options).toEqual({ effort: "high" });
+    expect(state.getSnapshot(target).desired?.options).toEqual({
+      effort: "low",
+    });
+  });
+
+  it("accepts a target-declared free-form option axis", () => {
+    const state = new NexusSessionModelState();
+    const target = binding("http://gateway-a", "a_one", "s_one");
+    state.replaceCatalog(target, {
+      ...catalog(target),
+      models: [
+        {
+          id: "target-model",
+          displayName: "Target model",
+          options: [{ id: "tier", displayName: "Tier" }],
+        },
+      ],
+    });
+
+    expect(
+      state.setDesired(target, {
+        catalogRevision: "catalog-1",
+        modelId: "target-model",
+        options: { tier: "machine-offered-value" },
+      }),
+    ).toBe(true);
+  });
+
+  it("updates reported active only from a valid completed native receipt", () => {
+    const state = new NexusSessionModelState();
+    const target = binding("http://gateway-a", "a_one", "s_one");
+    state.replaceCatalog(target, catalog(target));
+    state.setDesired(target, desired());
+    state.freezePrompt(target, {
+      clientMessageId: "client-1",
+      text: "configured",
+    });
+
+    state.acceptReceipt(target, {
+      ...receiptAuthority,
+      commandKind: "harness.prompt",
+      commandId: "cmd-1",
+      clientId: "client-1",
+      sessionId: "s_one",
+      state: "started",
+      revision: 1,
+      seq: 1,
+      result: {
+        delivered: true,
+        appliedModel: {
+          catalogRevision: "catalog-1",
+          modelId: "target-model",
+          runtimeId: "runtime:s_one",
+          adapterGeneration: "adapter-1",
+          nativeAckId: "requested-not-proof",
+        },
+      },
+    });
+    expect(state.getSnapshot(target).reportedActive).toBeNull();
+
+    state.acceptReceipt(target, {
+      ...receiptAuthority,
+      commandKind: "harness.prompt",
+      commandId: "cmd-1",
+      clientId: "client-1",
+      sessionId: "s_one",
+      state: "completed",
+      revision: 2,
+      seq: 2,
+      result: {
+        delivered: true,
+        appliedModel: {
+          catalogRevision: "catalog-1",
+          modelId: "target-model",
+          options: { effort: "high" },
+          runtimeId: "runtime:s_one",
+          adapterGeneration: "adapter-1",
+          nativeAckId: "native-1",
+        },
+      },
+    });
+
+    expect(state.getSnapshot(target).reportedActive).toEqual({
+      catalogRevision: "catalog-1",
+      modelId: "target-model",
+      options: { effort: "high" },
+      runtimeId: "runtime:s_one",
+      adapterGeneration: "adapter-1",
+      nativeAckId: "native-1",
+    });
+  });
+
+  it("does not interpret a request-shaped prompt result as native proof", () => {
+    const state = new NexusSessionModelState();
+    const target = binding("http://gateway-a", "a_one", "s_one");
+    state.replaceCatalog(target, catalog(target));
+    state.setDesired(target, desired());
+    state.freezePrompt(target, {
+      clientMessageId: "client-request",
+      text: "configured",
+    });
+
+    expect(
+      state.acceptReceipt(target, {
+        ...receiptAuthority,
+        commandKind: "harness.prompt",
+        commandId: "cmd-request",
+        clientId: "client-request",
+        sessionId: "s_one",
+        state: "completed",
+        revision: 2,
+        seq: 2,
+        result: {
+          delivered: true,
+          modelSelection: selection(target),
+        },
+      }),
+    ).toBe(false);
+    expect(state.getSnapshot(target).reportedActive).toBeNull();
+  });
+
+  it("retains the exact failed frozen draft for retry without changing desired", () => {
+    const state = new NexusSessionModelState();
+    const target = binding("http://gateway-a", "a_one", "s_one");
+    state.replaceCatalog(target, catalog(target));
+    state.setDesired(target, desired());
+    state.freezePrompt(target, {
+      clientMessageId: "client-1",
+      text: "retry exactly",
+    });
+
+    state.acceptReceipt(target, {
+      ...receiptAuthority,
+      commandKind: "harness.prompt",
+      commandId: "cmd-1",
+      clientId: "client-1",
+      sessionId: "s_one",
+      state: "failed",
+      revision: 2,
+      seq: 2,
+      error: { code: -32001, message: "model apply failed" },
+    });
+
+    expect(state.getSnapshot(target).retryDraft).toEqual({
+      clientMessageId: "client-1",
+      text: "retry exactly",
+      selection: selection(target),
+      error: { code: -32001, message: "model apply failed" },
+    });
+    expect(state.getSnapshot(target).desired).toEqual(desired());
+    expect(state.getSnapshot(target).reportedActive).toBeNull();
+  });
+
+  it("correlates same-text concurrent failures by client id, not current desired", () => {
+    const state = new NexusSessionModelState();
+    const target = binding("http://gateway-a", "a_one", "s_one");
+    state.replaceCatalog(target, catalog(target));
+    state.setDesired(target, desired());
+    state.freezePrompt(target, {
+      clientMessageId: "client-high",
+      text: "same text",
+    });
+    state.setDesired(target, {
+      ...desired(),
+      options: { effort: "low" },
+    });
+    state.freezePrompt(target, {
+      clientMessageId: "client-low",
+      text: "same text",
+    });
+
+    state.acceptReceipt(target, {
+      ...receiptAuthority,
+      commandKind: "harness.prompt",
+      commandId: "cmd-high",
+      clientId: "client-high",
+      sessionId: "s_one",
+      state: "failed",
+      revision: 2,
+      seq: 2,
+      error: { code: -32001, message: "high failed" },
+    });
+
+    expect(state.getSnapshot(target).retryDraft).toEqual({
+      clientMessageId: "client-high",
+      text: "same text",
+      selection: selection(target),
+      error: { code: -32001, message: "high failed" },
+    });
+    expect(state.getSnapshot(target).desired?.options).toEqual({
+      effort: "low",
+    });
+  });
+
+  it("makes malformed or stale catalog replacement nonselectable", () => {
+    const state = new NexusSessionModelState();
+    const target = binding("http://gateway-a", "a_one", "s_one");
+    state.replaceCatalog(target, catalog(target));
+    state.setDesired(target, desired());
+
+    expect(
+      state.replaceCatalog(target, {
+        ...catalog(target, "catalog-2"),
+        sessionId: "s_foreign",
+      }),
+    ).toBe(false);
+
+    expect(state.getSnapshot(target)).toMatchObject({
+      catalog: null,
+      desired: null,
+      reportedActive: null,
+      retryDraft: null,
+    });
+    expect(state.isSelectable(target)).toBe(false);
+  });
+
+  it("keeps a same-revision conflict rejected until exact binding invalidation", () => {
+    const state = new NexusSessionModelState();
+    const target = binding("http://gateway-a", "a_one", "s_one");
+    state.replaceCatalog(target, catalog(target));
+    const conflicting = {
+      ...catalog(target),
+      models: [
+        {
+          id: "target-model",
+          displayName: "Conflicting target model",
+        },
+      ],
+    };
+
+    expect(state.replaceCatalog(target, conflicting)).toBe(false);
+    expect(state.replaceCatalog(target, conflicting)).toBe(false);
+    expect(state.getSnapshot(target).catalog).toBeNull();
+
+    state.replaceBinding(target, null);
+    state.replaceBinding(null, target);
+    expect(state.replaceCatalog(target, conflicting)).toBe(true);
+  });
+
+  it("keeps an in-flight prompt correlated across a newer catalog revision", () => {
+    const state = new NexusSessionModelState();
+    const target = binding("http://gateway-a", "a_one", "s_one");
+    state.replaceCatalog(target, catalog(target));
+    state.setDesired(target, desired());
+    state.freezePrompt(target, {
+      clientMessageId: "client-1",
+      text: "frozen under revision one",
+    });
+    state.replaceCatalog(target, catalog(target, "catalog-2"));
+
+    state.acceptReceipt(target, {
+      ...receiptAuthority,
+      commandKind: "harness.prompt",
+      commandId: "cmd-1",
+      clientId: "client-1",
+      sessionId: "s_one",
+      state: "failed",
+      revision: 2,
+      seq: 2,
+      error: { code: -32001, message: "revision one apply failed" },
+    });
+
+    expect(state.getSnapshot(target).retryDraft).toEqual({
+      clientMessageId: "client-1",
+      text: "frozen under revision one",
+      selection: selection(target),
+      error: { code: -32001, message: "revision one apply failed" },
+    });
+    expect(state.getSnapshot(target).catalog?.catalogRevision).toBe(
+      "catalog-2",
+    );
+  });
+
+  it("accepts native proof for the frozen revision after the catalog advances", () => {
+    const state = new NexusSessionModelState();
+    const target = binding("http://gateway-a", "a_one", "s_one");
+    state.replaceCatalog(target, catalog(target));
+    state.setDesired(target, desired());
+    state.freezePrompt(target, {
+      clientMessageId: "client-1",
+      text: "frozen under revision one",
+    });
+    state.replaceCatalog(target, catalog(target, "catalog-2"));
+
+    expect(
+      state.acceptReceipt(target, {
+        ...receiptAuthority,
+        commandKind: "harness.prompt",
+        commandId: "cmd-1",
+        clientId: "client-1",
+        sessionId: "s_one",
+        state: "completed",
+        revision: 2,
+        seq: 2,
+        result: {
+          delivered: true,
+          appliedModel: {
+            catalogRevision: "catalog-1",
+            modelId: "target-model",
+            options: { effort: "high" },
+            runtimeId: "runtime:s_one",
+            adapterGeneration: "adapter-1",
+            nativeAckId: "native-1",
+          },
+        },
+      }),
+    ).toBe(true);
+    expect(state.getSnapshot(target).reportedActive?.catalogRevision).toBe(
+      "catalog-1",
+    );
+    expect(state.getSnapshot(target).catalog?.catalogRevision).toBe(
+      "catalog-2",
+    );
+  });
+
+  it("does not infer reported active from the catalog active field", () => {
+    const state = new NexusSessionModelState();
+    const target = binding("http://gateway-a", "a_one", "s_one");
+
+    state.replaceCatalog(target, {
+      ...catalog(target),
+      active: {
+        catalogRevision: "catalog-1",
+        modelId: "target-model",
+        options: { effort: "high" },
+        runtimeId: "runtime:s_one",
+        adapterGeneration: "adapter-1",
+        nativeAckId: "catalog-native",
+      },
+    });
+
+    expect(state.getSnapshot(target).reportedActive).toBeNull();
+  });
+
+  it("evicts the oldest exact binding when the model-state cache is full", () => {
+    const state = new NexusSessionModelState();
+    const targets = Array.from({ length: 129 }, (_, index) =>
+      binding("http://gateway-a", `a_${index}`, `s_${index}`),
+    );
+
+    for (const target of targets) {
+      state.replaceCatalog(target, catalog(target));
+    }
+
+    expect(state.getSnapshot(targets[0]).catalog).toBeNull();
+    expect(state.getSnapshot(targets.at(-1)!).catalog).not.toBeNull();
+  });
+});

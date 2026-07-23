@@ -43,6 +43,188 @@ _PENDING_INPUT_LIMIT = 128
 _PENDING_RECORD_TURN_LIMIT = 16
 _QUEUE_COMMAND_LIMIT = 128
 _QUEUE_RESULT_LIMIT = 128
+_RECEIPT_ID_BYTES = 256
+_RECEIPT_MESSAGE_BYTES = 1024
+_RECEIPT_OPTION_LIMIT = 64
+_STEER_DELIVERIES = {
+    "steered",
+    "fallback_started",
+    "interrupted_and_started",
+}
+
+
+def _receipt_id(value: Any) -> str | None:
+    if not isinstance(value, str) or not value:
+        return None
+    if len(value.encode("utf-8")) > _RECEIPT_ID_BYTES:
+        return None
+    return value
+
+
+def _receipt_options(value: Any) -> dict[str, str] | None:
+    if not isinstance(value, dict) or len(value) > _RECEIPT_OPTION_LIMIT:
+        return None
+    options: dict[str, str] = {}
+    for key, item in value.items():
+        parsed_key = _receipt_id(key)
+        parsed_value = _receipt_id(item)
+        if parsed_key is None or parsed_value is None:
+            return None
+        options[parsed_key] = parsed_value
+    return options
+
+
+def _receipt_applied_model(value: Any) -> dict[str, Any] | None:
+    if not isinstance(value, dict):
+        return None
+    allowed = {
+        "catalogRevision",
+        "modelId",
+        "options",
+        "runtimeId",
+        "adapterGeneration",
+        "nativeAckId",
+    }
+    if any(key not in allowed for key in value):
+        return None
+    required = (
+        "catalogRevision",
+        "modelId",
+        "runtimeId",
+        "adapterGeneration",
+        "nativeAckId",
+    )
+    parsed = {key: _receipt_id(value.get(key)) for key in required}
+    if any(item is None for item in parsed.values()):
+        return None
+    if "options" in value:
+        options = _receipt_options(value["options"])
+        if options is None:
+            return None
+        parsed["options"] = options
+    return parsed
+
+
+def _receipt_completed_result(command_kind: str, value: Any) -> object:
+    if command_kind == "harness.prompt":
+        if not isinstance(value, dict):
+            return _INVALID_RECEIPT
+        if any(key not in {"delivered", "appliedModel"} for key in value):
+            return _INVALID_RECEIPT
+        if not isinstance(value.get("delivered"), bool):
+            return _INVALID_RECEIPT
+        result: dict[str, Any] = {"delivered": value["delivered"]}
+        if "appliedModel" in value:
+            applied = _receipt_applied_model(value["appliedModel"])
+            if applied is None:
+                return _INVALID_RECEIPT
+            result["appliedModel"] = applied
+        return result
+    if command_kind == "harness.steer":
+        if not isinstance(value, dict):
+            return _INVALID_RECEIPT
+        if any(key not in {"accepted", "delivery", "turnId"} for key in value):
+            return _INVALID_RECEIPT
+        if not isinstance(value.get("accepted"), bool):
+            return _INVALID_RECEIPT
+        delivery = value.get("delivery")
+        if delivery not in _STEER_DELIVERIES:
+            return _INVALID_RECEIPT
+        result = {"accepted": value["accepted"], "delivery": delivery}
+        if "turnId" in value:
+            turn_id = _receipt_id(value["turnId"])
+            if turn_id is None:
+                return _INVALID_RECEIPT
+            result["turnId"] = turn_id
+        return result
+    return _NO_RECEIPT_RESULT if value is _MISSING else _INVALID_RECEIPT
+
+
+def canonical_command_receipt(event: Any) -> dict[str, Any] | None:
+    """Validate before any receipt storage, waiter settlement, or mutation."""
+
+    if not isinstance(event, dict) or event.get("t") != "command.receipt":
+        return None
+    required_strings = (
+        "commandKind",
+        "commandId",
+        "clientId",
+        "sessionId",
+        "callerId",
+        "callerKind",
+        "callerName",
+        "callerSessionId",
+    )
+    parsed = {key: _receipt_id(event.get(key)) for key in required_strings}
+    if any(value is None for value in parsed.values()):
+        return None
+    state = event.get("state")
+    if state not in {"completed", "failed"}:
+        return None
+    revision = event.get("revision")
+    seq = event.get("seq")
+    if (
+        isinstance(revision, bool)
+        or not isinstance(revision, int)
+        or revision < 0
+        or isinstance(seq, bool)
+        or not isinstance(seq, int)
+        or seq < 0
+    ):
+        return None
+    receipt: dict[str, Any] = {
+        "t": "command.receipt",
+        **parsed,
+        "state": state,
+        "revision": revision,
+        "seq": seq,
+    }
+    for key in ("callerAgentId", "callerPrincipalId"):
+        if key not in event:
+            continue
+        value = _receipt_id(event[key])
+        if value is None:
+            return None
+        receipt[key] = value
+    expected_caller_id = receipt.get("callerAgentId", receipt["callerSessionId"])
+    if receipt["callerId"] != expected_caller_id:
+        return None
+    if state == "completed":
+        if "error" in event:
+            return None
+        result = _receipt_completed_result(
+            parsed["commandKind"],
+            event["result"] if "result" in event else _MISSING,
+        )
+        if result is _INVALID_RECEIPT:
+            return None
+        if result is not _NO_RECEIPT_RESULT:
+            receipt["result"] = result
+        return receipt
+    if "result" in event:
+        return None
+    error = event.get("error")
+    if not isinstance(error, dict) or set(error) != {"code", "message"}:
+        return None
+    code = error.get("code")
+    message = error.get("message")
+    if (
+        isinstance(code, bool)
+        or not isinstance(code, int)
+        or code < -(2**31)
+        or code > 2**31 - 1
+        or not isinstance(message, str)
+        or not message
+        or len(message.encode("utf-8")) > _RECEIPT_MESSAGE_BYTES
+    ):
+        return None
+    receipt["error"] = {"code": code, "message": message}
+    return receipt
+
+
+_MISSING = object()
+_INVALID_RECEIPT = object()
+_NO_RECEIPT_RESULT = object()
 
 
 def is_steer_acceptance_timeout(event: dict[str, Any] | None) -> bool:
@@ -869,6 +1051,19 @@ class ObserveReader:
             event = json.loads(payload)
         except json.JSONDecodeError:
             return
+        if (
+            isinstance(event, dict)
+            and event.get("t") == "command.receipt"
+        ):
+            receipt = canonical_command_receipt(event)
+            if receipt is None:
+                logger.warning(
+                    "nexus malformed command.receipt on %s: %s",
+                    self.name,
+                    event,
+                )
+                return
+            event = receipt
         if isinstance(event, dict):
             self._record_provenance(event)
         if isinstance(event, dict) and isinstance(event.get("t"), str):
@@ -1107,33 +1302,53 @@ class ObserveReader:
                 # Durable caller-bound completion for command intents (e.g.
                 # harness.interrupt). Correlates by clientId — the gateway's
                 # echo of the inbound clientMessageId (Bob m_f4fe3621).
-                client_id = event.get("clientId")
+                receipt = event
+                client_id = receipt["clientId"]
                 settled_steer = False
-                if isinstance(client_id, str) and client_id:
-                    with self._lock:
-                        if len(self._command_receipts) >= 128:
-                            oldest = next(iter(self._command_receipts), None)
-                            if oldest is not None:
-                                self._command_receipts.pop(oldest, None)
-                        self._command_receipts[client_id] = event
-                        prior_steer_result = getattr(
-                            self, "_steer_results", {}
-                        ).get(client_id)
-                        settled_steer = is_completed_steer_receipt(
-                            event, client_id
-                        ) and is_steer_acceptance_timeout(prior_steer_result)
-                        if settled_steer:
-                            getattr(self, "_pending_inputs", {}).pop(
-                                client_id, None
-                            )
-                            getattr(self, "_queued_input_ids", set()).discard(
-                                client_id
-                            )
-                else:
-                    logger.warning(
-                        "nexus command.receipt without clientId on %s: %s",
-                        self.name, event,
-                    )
+                with self._lock:
+                    if len(self._command_receipts) >= 128:
+                        oldest = next(iter(self._command_receipts), None)
+                        if oldest is not None:
+                            self._command_receipts.pop(oldest, None)
+                    self._command_receipts[client_id] = receipt
+                    prior_steer_result = getattr(
+                        self, "_steer_results", {}
+                    ).get(client_id)
+                    settled_steer = is_completed_steer_receipt(
+                        receipt, client_id
+                    ) and is_steer_acceptance_timeout(prior_steer_result)
+                    if settled_steer:
+                        getattr(self, "_pending_inputs", {}).pop(
+                            client_id, None
+                        )
+                        getattr(self, "_queued_input_ids", set()).discard(
+                            client_id
+                        )
+                mutation = {
+                    "op": "command_receipt",
+                    **{
+                        key: receipt[key]
+                        for key in (
+                            "commandKind",
+                            "commandId",
+                            "clientId",
+                            "sessionId",
+                            "state",
+                            "revision",
+                            "seq",
+                            "callerId",
+                            "callerKind",
+                            "callerName",
+                            "callerSessionId",
+                            "callerAgentId",
+                            "callerPrincipalId",
+                            "result",
+                            "error",
+                        )
+                        if key in receipt
+                    },
+                }
+                self._emit_mutation(mutation)
                 if settled_steer:
                     input_queue = getattr(self, "_input_queue", None)
                     if input_queue is not None:

@@ -17,6 +17,15 @@ import {
   type NexusTranscriptPageMeta,
 } from "./sessionStreamStore";
 import { isLivePresence, type NexusMember } from "./model";
+import {
+  EMPTY_SESSION_MODEL_SNAPSHOT,
+  NexusSessionModelState,
+  type DesiredSessionModelSelection,
+  type FrozenSessionModelPrompt,
+  type NexusTerminalCommandReceipt,
+  type SessionModelBinding,
+  type SessionModelSnapshot,
+} from "./sessionModelState";
 
 const LIFECYCLE_REFRESH_ATTEMPTS = 5;
 const LIFECYCLE_REFRESH_DELAY_MS = 200;
@@ -166,7 +175,8 @@ const ARCHIVED_THREADS_KEY = "archivedThreads";
 
 export class NexusUi {
   readonly store: NexusStore;
-  readonly sessionStream = new NexusSessionStreamStore();
+  readonly sessionStream: NexusSessionStreamStore;
+  readonly sessionModels = new NexusSessionModelState();
   private identityListeners = new Set<() => void>();
   private archiveListeners = new Set<() => void>();
   private messageCache = new Map<string, NexusResolvedMessage>();
@@ -179,6 +189,9 @@ export class NexusUi {
   >();
   private sessionPactGenerations = new Map<string, number>();
   private sessionBindings = new Map<string, string>();
+  private sessionModelBindings = new Map<string, SessionModelBinding>();
+  private sessionModelCatalogRequests = new Map<string, number>();
+  private sessionModelCatalogRequestCounter = 0;
   private sessionObserverRefs = new Map<
     string,
     { target: string; sessionId: string | null; count: number }
@@ -197,6 +210,17 @@ export class NexusUi {
 
   constructor(readonly ctx: PluginContext) {
     this.store = new NexusStore(ctx);
+    this.sessionStream = new NexusSessionStreamStore((receipt) =>
+      this.acceptSessionModelReceipt(receipt),
+    );
+    const unsubscribeStore = this.store.subscribe(() => {
+      const targets = new Set([
+        ...this.sessionBindings.keys(),
+        ...this.sessionModelBindings.keys(),
+      ]);
+      for (const target of targets) this.reconcileSessionModelBinding(target);
+    });
+    this.eventUnsubscribers.push(unsubscribeStore);
     // The generic bus lane: the backend bridges every subscribed reserved
     // sys.* developer event onto the "fleet" stream once the first members
     // read runs; the store routes by kind (agent_lifecycle = rail presence).
@@ -262,6 +286,10 @@ export class NexusUi {
     this.sessionBootstraps.clear();
     this.sessionPactGenerations.clear();
     this.sessionBindings.clear();
+    this.sessionModelBindings.clear();
+    this.sessionModelCatalogRequests.clear();
+    this.sessionModelCatalogRequestCounter = 0;
+    this.sessionModels.clear();
     this.sessionObserverRefs.clear();
     this.sessionPageLoads.clear();
     this.sessionDeltaLoads.clear();
@@ -273,7 +301,7 @@ export class NexusUi {
     const mutations = this.pendingSessionMutations.splice(0);
     this.sessionStream.applyBatch(mutations);
     for (const mutation of mutations) {
-      if (mutation.op === "input_error" && mutation.error) {
+      if (mutation.op === "input_error" && typeof mutation.error === "string") {
         this.ctx.fail(
           `nexus.send(${mutation.session})`,
           new Error(mutation.error),
@@ -357,6 +385,7 @@ export class NexusUi {
         const pending = this.sessionObserverRefs.get(key);
         if (!pending || pending.count > 0) return;
         this.sessionObserverRefs.delete(key);
+        this.discardSessionModelBinding(pending.target, pending.sessionId);
         void this.ctx.backend
           .invoke("observe_stop", {
             name: pending.target,
@@ -1361,6 +1390,7 @@ export class NexusUi {
       this.sessionDeltaLoads.delete(name);
       this.blockedSessionBeforeCursors.delete(name);
       this.sessionStream.discard(name);
+      this.discardSessionModelBinding(name, null);
       await this.refreshAgentUntil(stableSource, (member) => member == null);
       if (this.lane?.mode === "session" && this.lane.target === name) {
         this.lane = null;
@@ -1506,6 +1536,73 @@ export class NexusUi {
     return this.commandCatalogs.get(target) ?? null;
   }
 
+  sessionModelSnapshot(target: string): SessionModelSnapshot {
+    const binding = this.reconcileSessionModelBinding(target);
+    return binding
+      ? this.sessionModels.getSnapshot(binding)
+      : EMPTY_SESSION_MODEL_SNAPSHOT;
+  }
+
+  async refreshSessionModelCatalog(
+    target: string,
+  ): Promise<SessionModelSnapshot> {
+    const binding = this.reconcileSessionModelBinding(target);
+    if (!binding) {
+      throw new Error(
+        "session model catalog requires a connected gateway, stable agent id, and runtime session id",
+      );
+    }
+    const requestGeneration = this.beginSessionModelCatalogRequest(binding);
+    let catalog: unknown;
+    try {
+      catalog = await this.ctx.backend.invoke(
+        "models",
+        this.sessionBackendArgs(target),
+      );
+    } catch (error) {
+      if (
+        this.isCurrentSessionModelCatalogRequest(
+          target,
+          binding,
+          requestGeneration,
+        )
+      ) {
+        this.sessionModels.replaceCatalog(binding, null);
+      }
+      throw error;
+    }
+    if (
+      !this.isCurrentSessionModelCatalogRequest(
+        target,
+        binding,
+        requestGeneration,
+      )
+    ) {
+      const current = this.reconcileSessionModelBinding(target);
+      return current
+        ? this.sessionModels.getSnapshot(current)
+        : EMPTY_SESSION_MODEL_SNAPSHOT;
+    }
+    this.sessionModels.replaceCatalog(binding, catalog);
+    return this.sessionModels.getSnapshot(binding);
+  }
+
+  setDesiredSessionModel(
+    target: string,
+    selection: DesiredSessionModelSelection | null,
+  ): boolean {
+    const binding = this.reconcileSessionModelBinding(target);
+    return binding ? this.sessionModels.setDesired(binding, selection) : false;
+  }
+
+  freezeSessionModelPrompt(
+    target: string,
+    input: Readonly<{ clientMessageId: string; text: string }>,
+  ): FrozenSessionModelPrompt | null {
+    const binding = this.reconcileSessionModelBinding(target);
+    return binding ? this.sessionModels.freezePrompt(binding, input) : null;
+  }
+
   async send(
     mode: ConversationMode,
     target: string,
@@ -1607,8 +1704,12 @@ export class NexusUi {
     runtimeSessionId: string,
   ): boolean {
     const previous = this.sessionBindings.get(target);
-    if (previous === runtimeSessionId) return false;
+    if (previous === runtimeSessionId) {
+      this.reconcileSessionModelBinding(target, runtimeSessionId);
+      return false;
+    }
     this.sessionBindings.set(target, runtimeSessionId);
+    this.reconcileSessionModelBinding(target, runtimeSessionId);
     this.sessionPactGenerations.set(
       target,
       (this.sessionPactGenerations.get(target) ?? 0) + 1,
@@ -1619,6 +1720,119 @@ export class NexusUi {
     this.blockedSessionBeforeCursors.delete(target);
     this.sessionStream.bindRuntimeSession(target, runtimeSessionId);
     return true;
+  }
+
+  private reconcileSessionModelBinding(
+    target: string,
+    runtimeSessionId?: string | null,
+  ): SessionModelBinding | null {
+    const snapshot = this.store.getSnapshot();
+    const gateway = snapshot.status?.gatewayUrl?.trim() ?? "";
+    const connected = snapshot.status?.connected === true;
+    const previous = this.sessionModelBindings.get(target) ?? null;
+    const directMember = this.memberForAgent(target);
+    const member =
+      directMember ??
+      (previous
+        ? (snapshot.members.find(
+            (candidate) => candidate.agentId === previous.agentId,
+          ) ?? null)
+        : null);
+    const agentId = member?.agentId?.trim() ?? "";
+    const sessionId = (
+      runtimeSessionId ??
+      this.sessionBindings.get(target) ??
+      member?.sessionId ??
+      previous?.sessionId ??
+      ""
+    ).trim();
+    const next =
+      connected && gateway && agentId && sessionId
+        ? { gateway, agentId, sessionId }
+        : null;
+    if (previous && next && sameSessionModelBinding(previous, next)) {
+      if (member && member.name !== target) {
+        this.sessionModelBindings.set(member.name, previous);
+        this.sessionModelBindings.delete(target);
+      }
+      return previous;
+    }
+    if (previous) this.removeSessionModelBindingReference(target, previous);
+    if (next) {
+      this.sessionModelBindings.set(
+        directMember ? target : (member?.name ?? target),
+        next,
+      );
+      this.sessionModels.replaceBinding(null, next);
+    }
+    return next;
+  }
+
+  private isCurrentSessionModelCatalogRequest(
+    target: string,
+    binding: SessionModelBinding,
+    requestGeneration: number,
+  ): boolean {
+    const current = this.reconcileSessionModelBinding(target);
+    return (
+      this.sessionModelCatalogRequests.get(sessionModelBindingKey(binding)) ===
+        requestGeneration &&
+      current?.gateway === binding.gateway &&
+      current.agentId === binding.agentId &&
+      current.sessionId === binding.sessionId
+    );
+  }
+
+  private acceptSessionModelReceipt(
+    receipt: NexusTerminalCommandReceipt & Readonly<{ session: string }>,
+  ): void {
+    const binding = this.sessionModelBindings.get(receipt.session) ?? null;
+    if (!binding || binding.sessionId !== receipt.sessionId) return;
+    this.sessionModels.acceptReceipt(binding, receipt);
+  }
+
+  private discardSessionModelBinding(
+    target: string,
+    sessionId: string | null,
+  ): void {
+    const binding = this.sessionModelBindings.get(target);
+    if (!binding || (sessionId && binding.sessionId !== sessionId)) return;
+    this.removeSessionModelBindingReference(target, binding);
+  }
+
+  private beginSessionModelCatalogRequest(
+    binding: SessionModelBinding,
+  ): number {
+    const key = sessionModelBindingKey(binding);
+    const generation = ++this.sessionModelCatalogRequestCounter;
+    this.sessionModelCatalogRequests.delete(key);
+    this.sessionModelCatalogRequests.set(key, generation);
+    while (this.sessionModelCatalogRequests.size > 128) {
+      const oldest = this.sessionModelCatalogRequests.keys().next().value;
+      if (typeof oldest !== "string") break;
+      this.sessionModelCatalogRequests.delete(oldest);
+    }
+    return generation;
+  }
+
+  private removeSessionModelBindingReference(
+    target: string,
+    binding: SessionModelBinding,
+  ): void {
+    if (
+      sameSessionModelBinding(
+        this.sessionModelBindings.get(target) ?? null,
+        binding,
+      )
+    ) {
+      this.sessionModelBindings.delete(target);
+    }
+    const stillReferenced = [...this.sessionModelBindings.values()].some(
+      (candidate) => sameSessionModelBinding(candidate, binding),
+    );
+    if (stillReferenced) return;
+    this.sessionModelCatalogRequests.delete(sessionModelBindingKey(binding));
+    this.sessionModels.discard(binding);
   }
 
   kindForAgent(name: string): string {
@@ -1633,7 +1847,6 @@ export class NexusUi {
   projectForAgent(name: string): string | null {
     return this.memberForAgent(name)?.project ?? null;
   }
-
 }
 
 export function conversationTitle(
@@ -1649,6 +1862,21 @@ function nexusBindingKind(mode: ConversationMode): string {
   if (mode === "thread") return "lens.plugins.nexus.thread";
   if (mode === "dm") return "lens.plugins.nexus.dm";
   return "lens.plugins.nexus.agent";
+}
+
+function sessionModelBindingKey(binding: SessionModelBinding): string {
+  return JSON.stringify([binding.gateway, binding.agentId, binding.sessionId]);
+}
+
+function sameSessionModelBinding(
+  left: SessionModelBinding | null,
+  right: SessionModelBinding | null,
+): boolean {
+  return (
+    left?.gateway === right?.gateway &&
+    left?.agentId === right?.agentId &&
+    left?.sessionId === right?.sessionId
+  );
 }
 
 function nexusBindingLabel(mode: ConversationMode, target: string): string {
@@ -1698,7 +1926,6 @@ function hashString(value: string, seed: number): string {
   }
   return (hash >>> 0).toString(36);
 }
-
 
 function observeEventKey(event: NexusStreamRow): string {
   const streamEventId = event.streamEventId;

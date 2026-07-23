@@ -1113,6 +1113,415 @@ describe("NexusUi session runtime contract", () => {
     ]);
   });
 
+  it("stores only an exact target-returned model catalog under the gateway binding", async () => {
+    const { ctx, invoke } = fakeCtx({
+      ...CONNECTED,
+      models: {
+        agentId: "a_hugo",
+        sessionId: "s_hugo",
+        runtimeId: "runtime-hugo",
+        adapterGeneration: "adapter-1",
+        catalogRevision: "catalog-1",
+        availability: "selectable",
+        models: [{ id: "model-1", displayName: "Model 1" }],
+      },
+    });
+    const ui = new NexusUi(ctx);
+    await ui.store.refresh();
+
+    await ui.refreshSessionModelCatalog("hugo");
+
+    expect(invoke).toHaveBeenCalledWith("models", {
+      name: "hugo",
+      agentId: "a_hugo",
+      sessionId: "s_hugo",
+    });
+    expect(ui.sessionModelSnapshot("hugo").catalog).toEqual(
+      expect.objectContaining({
+        agentId: "a_hugo",
+        sessionId: "s_hugo",
+        catalogRevision: "catalog-1",
+      }),
+    );
+  });
+
+  it("does not let an older catalog response overwrite a newer response", async () => {
+    const resolvers: Array<(value: unknown) => void> = [];
+    const { ctx } = fakeCtx({
+      ...CONNECTED,
+      models: () =>
+        new Promise((resolve) => {
+          resolvers.push(resolve);
+        }),
+    });
+    const ui = new NexusUi(ctx);
+    await ui.store.refresh();
+
+    const older = ui.refreshSessionModelCatalog("hugo");
+    const newer = ui.refreshSessionModelCatalog("hugo");
+    resolvers[1]({
+      agentId: "a_hugo",
+      sessionId: "s_hugo",
+      runtimeId: "runtime-hugo",
+      adapterGeneration: "adapter-1",
+      catalogRevision: "catalog-newer",
+      availability: "selectable",
+      models: [{ id: "model-1", displayName: "Model 1" }],
+    });
+    await newer;
+    resolvers[0]({
+      agentId: "a_hugo",
+      sessionId: "s_hugo",
+      runtimeId: "runtime-hugo",
+      adapterGeneration: "adapter-1",
+      catalogRevision: "catalog-older",
+      availability: "selectable",
+      models: [{ id: "model-1", displayName: "Model 1" }],
+    });
+    await older;
+
+    expect(ui.sessionModelSnapshot("hugo").catalog?.catalogRevision).toBe(
+      "catalog-newer",
+    );
+  });
+
+  it("orders catalog responses by canonical binding across display aliases", async () => {
+    const resolvers: Array<(value: unknown) => void> = [];
+    const { ctx } = fakeCtx({
+      ...CONNECTED,
+      models: () =>
+        new Promise((resolve) => {
+          resolvers.push(resolve);
+        }),
+    });
+    const ui = new NexusUi(ctx);
+    await ui.store.refresh();
+    vi.spyOn(ui, "memberForAgent").mockImplementation((name) => ({
+      ...CONNECTED.members.members[0],
+      name,
+    }));
+
+    const older = ui.refreshSessionModelCatalog("hugo");
+    const newer = ui.refreshSessionModelCatalog("apollo");
+    resolvers[1]({
+      agentId: "a_hugo",
+      sessionId: "s_hugo",
+      runtimeId: "runtime-hugo",
+      adapterGeneration: "adapter-1",
+      catalogRevision: "catalog-newer",
+      availability: "selectable",
+      models: [{ id: "model-1", displayName: "Model 1" }],
+    });
+    await newer;
+    resolvers[0]({
+      agentId: "a_hugo",
+      sessionId: "s_hugo",
+      runtimeId: "runtime-hugo",
+      adapterGeneration: "adapter-1",
+      catalogRevision: "catalog-older",
+      availability: "selectable",
+      models: [{ id: "model-1", displayName: "Model 1" }],
+    });
+    await older;
+
+    expect(ui.sessionModelSnapshot("apollo").catalog?.catalogRevision).toBe(
+      "catalog-newer",
+    );
+  });
+
+  it("preserves canonical model state across a display-name rename", async () => {
+    let renamed = false;
+    const { ctx } = fakeCtx({
+      ...CONNECTED,
+      members: () => ({
+        members: [
+          {
+            ...CONNECTED.members.members[0],
+            name: renamed ? "apollo" : "hugo",
+          },
+        ],
+      }),
+      models: {
+        agentId: "a_hugo",
+        sessionId: "s_hugo",
+        runtimeId: "runtime-hugo",
+        adapterGeneration: "adapter-1",
+        catalogRevision: "catalog-1",
+        availability: "selectable",
+        models: [{ id: "model-1", displayName: "Model 1" }],
+      },
+    });
+    const ui = new NexusUi(ctx);
+    await ui.store.refresh();
+    await ui.refreshSessionModelCatalog("hugo");
+
+    renamed = true;
+    await ui.store.refresh();
+
+    expect(ui.sessionModelSnapshot("apollo").catalog?.catalogRevision).toBe(
+      "catalog-1",
+    );
+  });
+
+  it("invalidates and does not resurrect model state after disconnect", async () => {
+    let connected = true;
+    let resolveCatalog: ((value: unknown) => void) | null = null;
+    const { ctx } = fakeCtx({
+      ...CONNECTED,
+      status: () =>
+        connected
+          ? CONNECTED.status
+          : {
+              configured: true,
+              connected: false,
+              gatewayUrl: "http://g",
+              error: "unreachable",
+            },
+      models: () =>
+        new Promise((resolve) => {
+          resolveCatalog = resolve;
+        }),
+    });
+    const ui = new NexusUi(ctx);
+    await ui.store.refresh();
+    const pending = ui.refreshSessionModelCatalog("hugo");
+
+    connected = false;
+    await ui.store.refresh();
+    resolveCatalog!({
+      agentId: "a_hugo",
+      sessionId: "s_hugo",
+      runtimeId: "runtime-hugo",
+      adapterGeneration: "adapter-1",
+      catalogRevision: "catalog-stale",
+      availability: "selectable",
+      models: [{ id: "model-1", displayName: "Model 1" }],
+    });
+    await pending;
+
+    expect(ui.sessionModelSnapshot("hugo")).toMatchObject({
+      catalog: null,
+      desired: null,
+      reportedActive: null,
+      retryDraft: null,
+    });
+  });
+
+  it("invalidates model state when the same stable agent rebinds sessions", async () => {
+    let queueSessionId = "s_hugo";
+    const { ctx } = fakeCtx({
+      ...CONNECTED,
+      models: {
+        agentId: "a_hugo",
+        sessionId: "s_hugo",
+        runtimeId: "runtime-hugo",
+        adapterGeneration: "adapter-1",
+        catalogRevision: "catalog-1",
+        availability: "selectable",
+        models: [{ id: "model-1", displayName: "Model 1" }],
+      },
+      queue_snapshot: () => ({
+        target: "hugo",
+        sessionId: queueSessionId,
+        turnActive: false,
+        steerCapability: "none",
+        seq: 0,
+        revision: 0,
+        commands: [],
+      }),
+    });
+    const ui = new NexusUi(ctx);
+    await ui.store.refresh();
+    ui.sessionStream.bindRuntimeSession("hugo", "s_hugo");
+    await ui.refreshSessionModelCatalog("hugo");
+    expect(ui.sessionModelSnapshot("hugo").catalog).not.toBeNull();
+
+    queueSessionId = "s_rebound";
+    await ui.refreshQueueProjection("hugo");
+
+    expect(ui.sessionModelSnapshot("hugo")).toMatchObject({
+      catalog: null,
+      desired: null,
+      reportedActive: null,
+      retryDraft: null,
+    });
+  });
+
+  it("feeds only a completed exact-session prompt receipt into reported active", async () => {
+    const { ctx } = fakeCtx({
+      ...CONNECTED,
+      models: {
+        agentId: "a_hugo",
+        sessionId: "s_hugo",
+        runtimeId: "runtime-hugo",
+        adapterGeneration: "adapter-1",
+        catalogRevision: "catalog-1",
+        availability: "selectable",
+        models: [{ id: "model-1", displayName: "Model 1" }],
+      },
+    });
+    const ui = new NexusUi(ctx);
+    await ui.store.refresh();
+    ui.sessionStream.bindRuntimeSession("hugo", "s_hugo");
+    await ui.refreshSessionModelCatalog("hugo");
+    ui.setDesiredSessionModel("hugo", {
+      catalogRevision: "catalog-1",
+      modelId: "model-1",
+    });
+    ui.freezeSessionModelPrompt("hugo", {
+      clientMessageId: "client-1",
+      text: "configured",
+    });
+
+    ui.sessionStream.apply({
+      session: "hugo",
+      runtimeSessionId: "s_hugo",
+      op: "command_receipt",
+      commandKind: "harness.prompt",
+      commandId: "cmd-1",
+      clientId: "client-1",
+      sessionId: "s_hugo",
+      state: "completed",
+      revision: 2,
+      seq: 3,
+      callerId: "s_human",
+      callerKind: "local.human",
+      callerName: "Operator",
+      callerSessionId: "s_human",
+      result: {
+        delivered: true,
+        appliedModel: {
+          catalogRevision: "catalog-1",
+          modelId: "model-1",
+          runtimeId: "runtime-hugo",
+          adapterGeneration: "adapter-1",
+          nativeAckId: "native-1",
+        },
+      },
+    });
+
+    expect(ui.sessionModelSnapshot("hugo").reportedActive).toEqual({
+      catalogRevision: "catalog-1",
+      modelId: "model-1",
+      runtimeId: "runtime-hugo",
+      adapterGeneration: "adapter-1",
+      nativeAckId: "native-1",
+    });
+  });
+
+  it("does not recreate a released binding from a late terminal receipt", async () => {
+    const { ctx } = fakeCtx({
+      ...CONNECTED,
+      observe_stop: { ok: true },
+      models: {
+        agentId: "a_hugo",
+        sessionId: "s_hugo",
+        runtimeId: "runtime-hugo",
+        adapterGeneration: "adapter-1",
+        catalogRevision: "catalog-1",
+        availability: "selectable",
+        models: [{ id: "model-1", displayName: "Model 1" }],
+      },
+    });
+    const ui = new NexusUi(ctx);
+    await ui.store.refresh();
+    ui.sessionStream.bindRuntimeSession("hugo", "s_hugo");
+    await ui.refreshSessionModelCatalog("hugo");
+    const release = ui.retainSessionObserver("hugo", "s_hugo");
+    release();
+    await Promise.resolve();
+    await Promise.resolve();
+    const replaceBinding = vi.spyOn(ui.sessionModels, "replaceBinding");
+
+    ui.sessionStream.apply({
+      session: "hugo",
+      runtimeSessionId: "s_hugo",
+      op: "command_receipt",
+      commandKind: "harness.prompt",
+      commandId: "cmd-late",
+      clientId: "client-late",
+      sessionId: "s_hugo",
+      state: "completed",
+      revision: 2,
+      seq: 3,
+      callerId: "s_human",
+      callerKind: "local.human",
+      callerName: "Operator",
+      callerSessionId: "s_human",
+      result: { delivered: true },
+    });
+
+    expect(replaceBinding).not.toHaveBeenCalled();
+    expect(
+      ui.sessionModels.getSnapshot({
+        gateway: "http://g",
+        agentId: "a_hugo",
+        sessionId: "s_hugo",
+      }).catalog,
+    ).toBeNull();
+    expect(
+      (
+        ui as unknown as {
+          sessionModelCatalogRequests: Map<string, number>;
+        }
+      ).sessionModelCatalogRequests.size,
+    ).toBe(0);
+  });
+
+  it("does not let a stale stream receipt replace the current model binding", async () => {
+    const { ctx } = fakeCtx({
+      ...CONNECTED,
+      models: {
+        agentId: "a_hugo",
+        sessionId: "s_hugo",
+        runtimeId: "runtime-hugo",
+        adapterGeneration: "adapter-1",
+        catalogRevision: "catalog-1",
+        availability: "selectable",
+        models: [{ id: "model-1", displayName: "Model 1" }],
+      },
+    });
+    const ui = new NexusUi(ctx);
+    await ui.store.refresh();
+    await ui.refreshSessionModelCatalog("hugo");
+    ui.sessionStream.bindRuntimeSession("hugo", "s_stale");
+
+    ui.sessionStream.apply({
+      session: "hugo",
+      runtimeSessionId: "s_stale",
+      op: "command_receipt",
+      commandKind: "harness.prompt",
+      commandId: "cmd-stale",
+      clientId: "client-stale",
+      sessionId: "s_stale",
+      state: "completed",
+      revision: 2,
+      seq: 3,
+      callerId: "s_human",
+      callerKind: "local.human",
+      callerName: "Operator",
+      callerSessionId: "s_human",
+      result: {
+        delivered: true,
+        appliedModel: {
+          catalogRevision: "catalog-1",
+          modelId: "model-1",
+          runtimeId: "runtime-hugo",
+          adapterGeneration: "adapter-1",
+          nativeAckId: "native-stale",
+        },
+      },
+    });
+
+    expect(ui.sessionModelSnapshot("hugo").catalog).toEqual(
+      expect.objectContaining({
+        sessionId: "s_hugo",
+        catalogRevision: "catalog-1",
+      }),
+    );
+    expect(ui.sessionModelSnapshot("hugo").reportedActive).toBeNull();
+  });
+
   it("rebinds observation by runtime session and clears the previous queue projection", async () => {
     const { ctx, invoke } = fakeCtx({
       ...CONNECTED,
@@ -1248,8 +1657,19 @@ describe("NexusUi session runtime contract", () => {
     const { ctx, invoke } = fakeCtx({
       ...CONNECTED,
       observe_stop: { ok: true },
+      models: {
+        agentId: "a_hugo",
+        sessionId: "s_hugo",
+        runtimeId: "runtime-hugo",
+        adapterGeneration: "adapter-1",
+        catalogRevision: "catalog-1",
+        availability: "selectable",
+        models: [{ id: "model-1", displayName: "Model 1" }],
+      },
     });
     const ui = new NexusUi(ctx);
+    await ui.store.refresh();
+    await ui.refreshSessionModelCatalog("hugo");
     const releaseMain = ui.retainSessionObserver("hugo", "s_hugo");
     const releaseSide = ui.retainSessionObserver("hugo", "s_hugo");
 
@@ -1263,6 +1683,7 @@ describe("NexusUi session runtime contract", () => {
       name: "hugo",
       sessionId: "s_hugo",
     });
+    expect(ui.sessionModelSnapshot("hugo").catalog).toBeNull();
   });
 
   it("reconciles an already-settled cancel conflict from the authoritative queue", async () => {

@@ -62,6 +62,44 @@ def _feed(reader: ObserveReader, event: dict) -> None:
     reader._consume_message(json.dumps(event))
 
 
+def _terminal_receipt(
+    command_kind: str,
+    client_id: str,
+    *,
+    state: str = "completed",
+    result: object | None = None,
+) -> dict:
+    receipt = {
+        "t": "command.receipt",
+        "commandKind": command_kind,
+        "commandId": f"cmd:{client_id}",
+        "clientId": client_id,
+        "sessionId": "s_otto",
+        "state": state,
+        "revision": 1,
+        "seq": 1,
+        "callerId": "s_human",
+        "callerKind": "local.human",
+        "callerName": "Operator",
+        "callerSessionId": "s_human",
+    }
+    if state == "failed":
+        receipt["error"] = {"code": -32001, "message": "failed"}
+    elif command_kind == "harness.prompt":
+        receipt["result"] = (
+            {"delivered": True} if result is None else result
+        )
+    elif command_kind == "harness.steer":
+        receipt["result"] = (
+            {"accepted": True, "delivery": "steered"}
+            if result is None
+            else result
+        )
+    elif result is not None:
+        receipt["result"] = result
+    return receipt
+
+
 def test_emits_bounded_authoritative_redraw_after_text_deltas() -> None:
     mutations: list[dict] = []
     reader = _reader(mutations)
@@ -211,17 +249,27 @@ def test_steer_timeout_waits_for_durable_receipt_without_false_error(
 
     _feed(
         reader,
-        {
-            "t": "command.receipt",
-            "commandKind": "harness.steer",
-            "commandId": "cmd_steer_1",
-            "clientId": "steer-timeout",
-            "state": "completed",
-        },
+        _terminal_receipt("harness.steer", "steer-timeout"),
     )
 
     assert "steer-timeout" not in reader._pending_inputs
     assert mutations == [
+        {
+            "session": "otto",
+            "op": "command_receipt",
+            "commandKind": "harness.steer",
+            "commandId": "cmd:steer-timeout",
+            "clientId": "steer-timeout",
+            "sessionId": "s_otto",
+            "state": "completed",
+            "revision": 1,
+            "seq": 1,
+            "callerId": "s_human",
+            "callerKind": "local.human",
+            "callerName": "Operator",
+            "callerSessionId": "s_human",
+            "result": {"accepted": True, "delivery": "steered"},
+        },
         {
             "session": "otto",
             "op": "input_ack",
@@ -246,13 +294,7 @@ def test_completed_steer_receipt_before_timeout_suppresses_late_false_error(
 
     _feed(
         reader,
-        {
-            "t": "command.receipt",
-            "commandKind": "harness.steer",
-            "commandId": "cmd_steer_2",
-            "clientId": "steer-race",
-            "state": "completed",
-        },
+        _terminal_receipt("harness.steer", "steer-race"),
     )
     _feed(
         reader,
@@ -265,6 +307,22 @@ def test_completed_steer_receipt_before_timeout_suppresses_late_false_error(
     )
 
     assert mutations == [
+        {
+            "session": "otto",
+            "op": "command_receipt",
+            "commandKind": "harness.steer",
+            "commandId": "cmd:steer-race",
+            "clientId": "steer-race",
+            "sessionId": "s_otto",
+            "state": "completed",
+            "revision": 1,
+            "seq": 1,
+            "callerId": "s_human",
+            "callerKind": "local.human",
+            "callerName": "Operator",
+            "callerSessionId": "s_human",
+            "result": {"accepted": True, "delivery": "steered"},
+        },
         {
             "session": "otto",
             "op": "input_ack",
@@ -1520,13 +1578,7 @@ def test_interrupt_ack_and_completed_receipt_route_in_either_order(
 
     _feed(
         reader,
-        {
-            "t": "command.receipt",
-            "clientId": "int-3",
-            "commandId": "cmd_9",
-            "kind": "harness.interrupt",
-            "state": "completed",
-        },
+        _terminal_receipt("harness.interrupt", "int-3"),
     )
     _feed(
         reader,
@@ -1534,7 +1586,7 @@ def test_interrupt_ack_and_completed_receipt_route_in_either_order(
     )
 
     receipt = reader.command_receipt("int-3")
-    assert receipt["commandId"] == "cmd_9"
+    assert receipt["commandId"] == "cmd:int-3"
     assert receipt["state"] == "completed"
     ack = reader.interrupt_result("int-3")
     assert ack["t"] == "interrupt.ack"
@@ -1690,6 +1742,184 @@ def test_inbound_command_receipt_records_complete_caller_bound_fields(
         assert row[key] == receipt[key], key
     assert row.get("callerAgentId") is None
     assert row["runId"] == "burn-ev"
+    assert mutations == [
+        {
+            "session": "otto",
+            "op": "command_receipt",
+            "commandKind": "harness.interrupt",
+            "commandId": "cmd_9",
+            "clientId": "int-ev",
+            "sessionId": "s_otto",
+            "state": "completed",
+            "callerId": "s_hum",
+            "callerKind": "human",
+            "callerName": "v015-human",
+            "callerSessionId": "s_hum",
+            "revision": 4,
+            "seq": 11,
+        }
+    ]
+
+
+def test_prompt_command_receipt_emits_exact_terminal_result_or_error() -> None:
+    mutations: list[dict] = []
+    reader = _reader(mutations)
+    reader.expected_session_id = "s_otto"
+    reader._command_receipts = {}
+    completed = {
+        "t": "command.receipt",
+        "commandKind": "harness.prompt",
+        "commandId": "cmd_prompt_1",
+        "clientId": "client-1",
+        "sessionId": "s_otto",
+        "state": "completed",
+        "callerId": "h_earl",
+        "callerKind": "local.human",
+        "callerName": "earl",
+        "callerSessionId": "s_human",
+        "callerAgentId": "h_earl",
+        "revision": 4,
+        "seq": 11,
+        "result": {
+            "delivered": True,
+            "appliedModel": {
+                "catalogRevision": "catalog-1",
+                "modelId": "model-1",
+                "runtimeId": "runtime-1",
+                "adapterGeneration": "adapter-1",
+                "nativeAckId": "native-1",
+            },
+        },
+    }
+    failed = {
+        "t": "command.receipt",
+        "commandKind": "harness.prompt",
+        "commandId": "cmd_prompt_2",
+        "clientId": "client-2",
+        "sessionId": "s_otto",
+        "state": "failed",
+        "callerId": "h_earl",
+        "callerKind": "local.human",
+        "callerName": "earl",
+        "callerSessionId": "s_human",
+        "callerAgentId": "h_earl",
+        "revision": 5,
+        "seq": 12,
+        "error": {"code": -32001, "message": "model apply failed"},
+    }
+
+    _feed(reader, completed)
+    _feed(reader, failed)
+
+    assert mutations == [
+        {
+            "session": "otto",
+            "runtimeSessionId": "s_otto",
+            "op": "command_receipt",
+            **{key: value for key, value in completed.items() if key != "t"},
+        },
+        {
+            "session": "otto",
+            "runtimeSessionId": "s_otto",
+            "op": "command_receipt",
+            **{key: value for key, value in failed.items() if key != "t"},
+        },
+    ]
+    assert reader.command_receipt("client-1") == completed
+    assert reader.command_receipt("client-2") == failed
+
+
+def test_command_receipt_without_client_id_does_not_emit_a_mutation() -> None:
+    mutations: list[dict] = []
+    reader = _reader(mutations)
+    reader._command_receipts = {}
+
+    _feed(
+        reader,
+        {
+            "t": "command.receipt",
+            "commandKind": "harness.prompt",
+            "commandId": "cmd_prompt_1",
+            "sessionId": "s_otto",
+            "state": "failed",
+            "revision": 1,
+            "seq": 1,
+            "error": {"code": -32001, "message": "missing correlation"},
+        },
+    )
+
+    assert mutations == []
+
+
+def test_malformed_receipt_has_zero_storage_waiter_or_steer_settlement(
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
+    mutations: list[dict] = []
+    reader = ObserveReader(
+        "http://localhost:19999", {}, "otto", on_mutation=mutations.append
+    )
+    reader.send_steer(
+        "redirect now",
+        client_message_id="steer-malformed",
+        agent_id="a_otto",
+    )
+    _feed(
+        reader,
+        {
+            "t": "steer.err",
+            "clientMessageId": "steer-malformed",
+            "status": 503,
+            "error": "daemon IPC request timed out after 10000ms: rpc_bad",
+        },
+    )
+
+    missing_authority = _terminal_receipt(
+        "harness.steer", "steer-malformed"
+    )
+    missing_authority.pop("callerSessionId")
+    foreign_human = _terminal_receipt("harness.steer", "steer-malformed")
+    foreign_human["callerId"] = "s_foreign"
+    foreign_agent = _terminal_receipt("harness.steer", "steer-malformed")
+    foreign_agent["callerId"] = "a_foreign"
+    foreign_agent["callerAgentId"] = "a_operator"
+    for malformed in (missing_authority, foreign_human, foreign_agent):
+        _feed(reader, malformed)
+
+    assert reader.command_receipt("steer-malformed") is None
+    assert "steer-malformed" in reader._pending_inputs
+    assert mutations == []
+
+
+def test_command_receipt_carrier_accepts_prompt_steer_interrupt_and_compact() -> None:
+    mutations: list[dict] = []
+    reader = _reader(mutations)
+    reader._command_receipts = {}
+
+    for command_kind, client_id in (
+        ("harness.prompt", "prompt-1"),
+        ("harness.steer", "steer-1"),
+        ("harness.interrupt", "interrupt-1"),
+        ("harness.compact", "compact-1"),
+    ):
+        _feed(reader, _terminal_receipt(command_kind, client_id))
+
+    assert [
+        mutation["commandKind"]
+        for mutation in mutations
+        if mutation["op"] == "command_receipt"
+    ] == [
+        "harness.prompt",
+        "harness.steer",
+        "harness.interrupt",
+        "harness.compact",
+    ]
+    assert set(reader._command_receipts) == {
+        "prompt-1",
+        "steer-1",
+        "interrupt-1",
+        "compact-1",
+    }
 
 
 def test_provenance_is_write_only_evidence_never_read_by_behavior() -> None:

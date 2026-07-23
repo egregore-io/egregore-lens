@@ -67,6 +67,7 @@ from lens_nexus_plugin.bridge_models import (
     NexusReadMessageArgs,
     NexusReadMessageResult,
     NexusOkResult,
+    NexusDmArgs,
     NexusPostArgs,
     NexusCommandArgs,
     NexusCommandCatalogResult,
@@ -76,6 +77,8 @@ from lens_nexus_plugin.bridge_models import (
     NexusQueueMutationResult,
     NexusQueueReceipt,
     NexusQueueSnapshotResult,
+    NexusSessionModelCatalogResult,
+    NexusSessionModelsArgs,
     NexusSessionArtifactsArgs,
     NexusSessionTranscriptArgs,
     NexusInterruptArgs,
@@ -1106,7 +1109,7 @@ class NexusBackend:
         )
 
     async def dm(
-        self, body: NexusPromptArgs, app_handle: "AppHandle"
+        self, body: NexusDmArgs, app_handle: "AppHandle"
     ) -> NexusOkResult:
         """DM a peer as the operator.  wire: nexus.dm →
         POST /api/v1/messages {to: {verb: "dm", name}, body}"""
@@ -1667,6 +1670,45 @@ class NexusBackend:
 
         self._observers.set_on_mutation(notify)
 
+    def _require_portable_session_write_auth(self, gateway: str) -> None:
+        """Preserve the existing prompt write gate for the portable stream."""
+        bearer = self._scoped_bearer(gateway)
+        cookie, csrf = self._scoped_pair(gateway)
+        if cookie and not csrf and not bearer:
+            raise PluginCommandError(
+                "signed-in session is missing its CSRF token — complete the "
+                "Nexus sign-in again to refresh the nexus_human + nexus_csrf "
+                "pair.",
+                kind="user",
+            )
+        if not bearer and not (cookie and csrf):
+            raise PluginCommandError(
+                "Sign in to message agents — no human identity is stored. "
+                "Complete the Nexus sign-in, then try again.",
+                kind="user",
+            )
+
+    async def models(
+        self, body: NexusSessionModelsArgs, app_handle: "AppHandle"
+    ) -> NexusSessionModelCatalogResult:
+        """Read the exact bound session catalog through the portable client."""
+        client = await self._nexus()
+        bound = client.sessions.bind(
+            agent_id=body.agent_id,
+            session_id=body.session_id,
+            name=body.name,
+        )
+        try:
+            catalog = await bound.models()
+        except RuntimeError as err:
+            raise PluginCommandError(str(err), kind="upstream") from err
+        payload = (
+            catalog.model_dump(by_alias=True, exclude_unset=True)
+            if hasattr(catalog, "model_dump")
+            else catalog
+        )
+        return NexusSessionModelCatalogResult.model_validate(payload)
+
     async def _session_reader(
         self,
         name: str,
@@ -1723,53 +1765,56 @@ class NexusBackend:
     async def prompt(
         self, body: NexusPromptArgs, app_handle: "AppHandle"
     ) -> NexusQueueReceipt:
-        """Queue a durable turn and return only after its correlated receipt."""
+        """Queue one exact-session turn through the portable client."""
         self._bind_session_stream_emitter(app_handle)
         client_message_id = body.client_message_id or f"input_{uuid.uuid4().hex}"
-        reader = await self._session_reader(
-            body.name, body.session_id, body.agent_id
+        selection = body.model_selection
+        if (
+            selection is not None
+            and selection.expected_session_id != body.session_id
+        ):
+            raise PluginCommandError(
+                "configured prompt selection belongs to a different runtime "
+                "session",
+                kind="user",
+            )
+        client = await self._nexus()
+        gateway = client.configured_gateway
+        if not isinstance(gateway, str) or not gateway:
+            raise PluginCommandError(
+                "Nexus gateway is not configured for this session",
+                kind="upstream",
+            )
+        self._require_portable_session_write_auth(gateway)
+        bound = client.sessions.bind(
+            agent_id=body.agent_id,
+            session_id=body.session_id,
+            name=body.name,
         )
         try:
-            reader.send_input(
+            receipt = await bound.prompt(
                 body.message,
                 client_message_id=client_message_id,
-                agent_id=body.agent_id,
+                model_selection=selection,
             )
         except RuntimeError as err:
             raise PluginCommandError(
-                f"Nexus observe websocket is not writable for {body.name}: {err}",
+                f"Nexus session prompt was rejected: {err}",
                 kind="upstream",
             ) from err
-        deadline = time.monotonic() + _STEER_TIMEOUT_S
-        while time.monotonic() < deadline:
-            result = reader.input_result(client_message_id)
-            if result is None:
-                await asyncio.sleep(_COMMAND_POLL_INTERVAL_S)
-                continue
-            if result.get("t") == "input.err":
-                status = result.get("status")
-                raise PluginCommandError(
-                    str(result.get("error") or "queue receipt was rejected"),
-                    kind=(
-                        "not_found"
-                        if status == 404
-                        else "user"
-                        if status in (400, 409, 422)
-                        else "upstream"
-                    ),
-                )
-            try:
-                return NexusQueueReceipt.model_validate(result)
-            except Exception as err:  # noqa: BLE001 — malformed upstream wire
-                raise PluginCommandError(
-                    f"Nexus returned an invalid durable queue receipt for {body.name}",
-                    kind="upstream",
-                ) from err
-        raise PluginCommandError(
-            f"Nexus did not confirm the durable queue receipt for {body.name}; "
-            "retrying the same client message id is safe.",
-            kind="upstream",
+        payload = (
+            receipt.model_dump(by_alias=True)
+            if hasattr(receipt, "model_dump")
+            else receipt
         )
+        try:
+            return NexusQueueReceipt.model_validate(payload)
+        except Exception as err:  # noqa: BLE001 — malformed upstream wire
+            target = body.name or body.agent_id
+            raise PluginCommandError(
+                f"Nexus returned an invalid durable queue receipt for {target}",
+                kind="upstream",
+            ) from err
 
     async def steer(
         self, body: NexusSteerArgs, app_handle: "AppHandle"
@@ -2274,6 +2319,7 @@ def register(host: BackendHost) -> None:
     host.command(backend.thread_metadata)
     host.command(backend.set_thread_description)
     host.command(backend.post)
+    host.command(backend.models)
     host.command(backend.prompt)
     host.command(backend.steer)
     host.command(backend.interrupt)

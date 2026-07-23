@@ -11,7 +11,23 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    StrictInt,
+    StrictStr,
+    field_validator,
+    model_validator,
+    model_serializer,
+)
+
+from lens_nexus.models import (
+    AppliedSessionModel,
+    FrozenSessionModelSelection,
+    SessionModelCatalog,
+)
 
 
 class _Camel(BaseModel):
@@ -170,12 +186,178 @@ class NexusPostArgs(_Camel):
     message: str
 
 
-class NexusPromptArgs(_Camel):
+class NexusDmArgs(_Camel):
     name: str
-    agent_id: str | None = Field(default=None, alias="agentId")
-    session_id: str | None = Field(default=None, alias="sessionId")
     message: str
-    client_message_id: str | None = Field(default=None, alias="clientMessageId")
+
+
+class NexusFrozenSessionModelSelection(FrozenSessionModelSelection):
+    """Exact target authority frozen with one configured prompt."""
+
+
+class _ExactSessionArgs(_Camel):
+    agent_id: StrictStr = Field(alias="agentId")
+    session_id: StrictStr = Field(alias="sessionId")
+    name: StrictStr | None = None
+
+    @field_validator("agent_id", "session_id")
+    @classmethod
+    def _valid_exact_session_id(cls, value: str, info) -> str:
+        if not value:
+            raise ValueError(f"{info.field_name} must not be empty")
+        if len(value.encode("utf-8")) > 256:
+            raise ValueError(f"{info.field_name} exceeds 256 bytes")
+        return value
+
+    @field_validator("name")
+    @classmethod
+    def _valid_name_hint(cls, value: str | None) -> str | None:
+        if value is not None and not value:
+            raise ValueError("name hint must not be empty")
+        return value
+
+
+class NexusPromptArgs(_ExactSessionArgs):
+    message: StrictStr
+    client_message_id: StrictStr | None = Field(
+        default=None,
+        alias="clientMessageId",
+    )
+    model_selection: NexusFrozenSessionModelSelection | None = Field(
+        default=None,
+        alias="modelSelection",
+    )
+
+    @model_validator(mode="after")
+    def _present_selection_must_not_be_null(self) -> "NexusPromptArgs":
+        if (
+            "model_selection" in self.model_fields_set
+            and self.model_selection is None
+        ):
+            raise ValueError("modelSelection must be a non-null object")
+        return self
+
+    @field_validator("client_message_id")
+    @classmethod
+    def _valid_client_message_id(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if not value:
+            raise ValueError("clientMessageId must not be empty")
+        if len(value.encode("utf-8")) > 256:
+            raise ValueError("clientMessageId exceeds 256 bytes")
+        return value
+
+
+class NexusSessionModelsArgs(_ExactSessionArgs):
+    pass
+
+
+class NexusSessionModelCatalogResult(SessionModelCatalog):
+    """Target-returned exact-session catalog; Lens adds no model authority."""
+
+    @model_serializer
+    def _serialize_catalog(self) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "agentId": self.agent_id,
+            "sessionId": self.session_id,
+            "runtimeId": self.runtime_id,
+            "adapterGeneration": self.adapter_generation,
+            "catalogRevision": self.catalog_revision,
+            "availability": self.availability,
+            "models": [],
+        }
+        for model in self.models:
+            item: dict[str, Any] = {
+                "id": model.id,
+                "displayName": model.display_name,
+            }
+            if "provider_id" in model.model_fields_set:
+                item["providerId"] = model.provider_id
+            if "description" in model.model_fields_set:
+                item["description"] = model.description
+            if "options" in model.model_fields_set:
+                item["options"] = [
+                    {
+                        "id": option.id,
+                        "displayName": option.display_name,
+                        **(
+                            {"values": option.values}
+                            if "values" in option.model_fields_set
+                            else {}
+                        ),
+                    }
+                    for option in model.options
+                ]
+            payload["models"].append(item)
+        if "active" in self.model_fields_set:
+            if self.active is None:
+                payload["active"] = None
+            else:
+                payload["active"] = {
+                    "catalogRevision": self.active.catalog_revision,
+                    "modelId": self.active.model_id,
+                    **(
+                        {"options": self.active.options}
+                        if "options" in self.active.model_fields_set
+                        else {}
+                    ),
+                    "runtimeId": self.active.runtime_id,
+                    "adapterGeneration": self.active.adapter_generation,
+                    "nativeAckId": self.active.native_ack_id,
+                }
+        if "reason" in self.model_fields_set:
+            payload["reason"] = (
+                self.reason.model_dump(by_alias=True)
+                if self.reason is not None
+                else None
+            )
+        return payload
+
+
+class NexusAppliedSessionModel(AppliedSessionModel):
+    """Native acknowledgement proof from a completed configured turn."""
+
+    @model_serializer
+    def _serialize_applied(self) -> dict[str, Any]:
+        return {
+            "catalogRevision": self.catalog_revision,
+            "modelId": self.model_id,
+            **(
+                {"options": self.options}
+                if "options" in self.model_fields_set
+                else {}
+            ),
+            "runtimeId": self.runtime_id,
+            "adapterGeneration": self.adapter_generation,
+            "nativeAckId": self.native_ack_id,
+        }
+
+
+class NexusConfiguredTurnResult(_Camel):
+    delivered: StrictBool
+    applied_model: NexusAppliedSessionModel = Field(alias="appliedModel")
+
+
+class NexusConfiguredTurnError(_Camel):
+    code: StrictInt
+    message: StrictStr
+
+    @field_validator("code")
+    @classmethod
+    def _valid_code(cls, value: int) -> int:
+        if value < -(2**31) or value > 2**31 - 1:
+            raise ValueError("configured-turn error code exceeds i32")
+        return value
+
+    @field_validator("message")
+    @classmethod
+    def _valid_message(cls, value: str) -> str:
+        if not value:
+            raise ValueError("configured-turn error message must not be empty")
+        if len(value.encode("utf-8")) > 1024:
+            raise ValueError("configured-turn error message exceeds 1024 bytes")
+        return value
 
 
 class NexusSteerArgs(_Camel):
@@ -193,8 +375,8 @@ class NexusSteerArgs(_Camel):
 
 class NexusQueueReceipt(_Camel):
     command_id: str = Field(alias="commandId")
-    client_message_id: str | None = Field(default=None, alias="clientMessageId")
-    session_id: str | None = Field(default=None, alias="sessionId")
+    client_message_id: str = Field(alias="clientMessageId")
+    session_id: str = Field(alias="sessionId")
     state: Literal["queued", "claimed", "started", "completed", "failed", "cancelled"]
     revision: int
     seq: int

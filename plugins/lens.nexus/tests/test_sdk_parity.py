@@ -453,6 +453,67 @@ class _FakeSessionReader:
         return {"t": "command.done", "clientCommandId": client_id, "ok": True}
 
 
+class _FakePortableBoundSession:
+    def __init__(self, calls: list[tuple[str, Any]]) -> None:
+        self._calls = calls
+
+    async def prompt(
+        self,
+        text: str,
+        *,
+        client_message_id: str | None = None,
+        model_selection: Any = None,
+    ) -> dict[str, Any]:
+        self._calls.append(
+            (
+                "prompt",
+                {
+                    "text": text,
+                    "clientMessageId": client_message_id,
+                    "modelSelection": model_selection,
+                },
+            )
+        )
+        return {
+            "commandId": "cmd_prompt",
+            "clientMessageId": client_message_id,
+            "sessionId": "s_bob",
+            "state": "queued",
+            "revision": 1,
+            "seq": 1,
+        }
+
+
+class _FakePortableSessions:
+    def __init__(self, calls: list[tuple[str, Any]]) -> None:
+        self._calls = calls
+
+    def bind(
+        self,
+        *,
+        agent_id: str,
+        session_id: str,
+        name: str | None = None,
+    ) -> _FakePortableBoundSession:
+        self._calls.append(
+            (
+                "bind",
+                {
+                    "agentId": agent_id,
+                    "sessionId": session_id,
+                    "name": name,
+                },
+            )
+        )
+        return _FakePortableBoundSession(self._calls)
+
+
+class _FakePortable:
+    def __init__(self, calls: list[tuple[str, Any]]) -> None:
+        self.configured_gateway = "http://127.0.0.1:4551"
+        self.sessions = _FakePortableSessions(calls)
+
+
 @pytest.mark.asyncio
 async def test_session_command_matrix_preserves_exact_target_and_correlation(
     monkeypatch: pytest.MonkeyPatch,
@@ -461,6 +522,7 @@ async def test_session_command_matrix_preserves_exact_target_and_correlation(
     reader = _FakeSessionReader()
     app = _App()
     bindings: list[tuple[str, str | None, str | None]] = []
+    portable_calls: list[tuple[str, Any]] = []
 
     async def session_reader(
         name: str,
@@ -476,6 +538,11 @@ async def test_session_command_matrix_preserves_exact_target_and_correlation(
     monkeypatch.setattr(backend, "_session_reader", session_reader)
     monkeypatch.setattr(backend, "_member_for_agent", member)
     monkeypatch.setattr(backend, "_bind_session_stream_emitter", lambda *_args: None)
+
+    async def portable() -> _FakePortable:
+        return _FakePortable(portable_calls)
+
+    monkeypatch.setattr(backend, "_nexus", portable)
 
     receipt = await backend.prompt(
         NexusPromptArgs(
@@ -530,15 +597,27 @@ async def test_session_command_matrix_preserves_exact_target_and_correlation(
     assert mutation.client_mutation_id == "mutation_1"
     assert catalog.commands[0].name == "compact"
     assert command.ok and compact.ok
-    assert bindings[:5] == [
-        ("Bob", "s_bob", "a_bob"),
+    assert portable_calls == [
+        (
+            "bind",
+            {"agentId": "a_bob", "sessionId": "s_bob", "name": "Bob"},
+        ),
+        (
+            "prompt",
+            {
+                "text": "hello",
+                "clientMessageId": "input_1",
+                "modelSelection": None,
+            },
+        ),
+    ]
+    assert bindings[:4] == [
         ("Bob", "s_bob", "a_bob"),
         ("Bob", "s_bob", "a_bob"),
         ("Bob", "s_bob", "a_bob"),
         ("Bob", "s_bob", "a_bob"),
     ]
     assert {frame.get("clientMessageId") for frame in reader.frames} >= {
-        "input_1",
         "steer_1",
         "stop_1",
     }

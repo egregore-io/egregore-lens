@@ -17,17 +17,15 @@ import { Composer } from "@/ui/features/chat/composer/Composer";
 import type { SurfaceHeaderControls, SurfaceRenderProps } from "../plugin-api";
 import type { NexusUi } from "../runtime";
 import { useNexusSnapshot } from "../hooks";
-import {
-  visibleMembers,
-  type NexusMember,
-  type NexusStatus,
-} from "../model";
+import { visibleMembers, type NexusMember, type NexusStatus } from "../model";
 import {
   buildNexusChatContract,
+  createNexusSessionModelProfile,
   type NexusConversationRow,
   type NexusReplyTarget,
   type NexusSurfaceRole,
 } from "../chatContract";
+import { EMPTY_SESSION_MODEL_SNAPSHOT } from "../sessionModelState";
 import { AgentBrief } from "../agentBrief";
 import { ThreadBrief } from "../threadBrief";
 import { NewChannelModal } from "./NewChannelModal";
@@ -136,6 +134,30 @@ export function makeConversation(
         : null;
     const runtimeSessionId =
       mode === "session" ? ui.sessionForAgent(target) : null;
+    const sessionModelSnapshot = useSyncExternalStore(
+      ui.sessionModels.subscribe,
+      () =>
+        mode === "session" && target
+          ? ui.sessionModelSnapshot(target)
+          : EMPTY_SESSION_MODEL_SNAPSHOT,
+      () => EMPTY_SESSION_MODEL_SNAPSHOT,
+    );
+    const sessionModelProfile = useMemo(
+      () =>
+        mode === "session" && target
+          ? createNexusSessionModelProfile({
+              snapshot: sessionModelSnapshot,
+              refreshCatalog: async () => {
+                if (!ui.sessionForAgent(target)) await ui.store.refresh();
+                return ui.refreshSessionModelCatalog(target);
+              },
+              readSnapshot: () => ui.sessionModelSnapshot(target),
+              setDesired: (selection) =>
+                ui.setDesiredSessionModel(target, selection),
+            })
+          : undefined,
+      [mode, sessionModelSnapshot, target, ui],
+    );
     const conversationRevision =
       mode === "session"
         ? 0
@@ -360,6 +382,7 @@ export function makeConversation(
                 },
               }
             : {}),
+          ...(sessionModelProfile ? { profile: sessionModelProfile } : {}),
           ...(mode === "session" && queueProjection?.redirectMode !== "none"
             ? {
                 onSteer: async (text: string) => {
@@ -428,6 +451,7 @@ export function makeConversation(
         transcriptRows,
         thread,
         queueProjection,
+        sessionModelProfile,
         replyTarget,
         load,
         ui,

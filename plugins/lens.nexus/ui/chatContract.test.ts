@@ -5,7 +5,10 @@ import {
   parseNexusAttachmentRefs,
   stripNexusAttachmentBlock,
 } from "@/ui/features/chat/attachments/NexusAttachmentBlock";
-import { buildNexusChatContract } from "./chatContract";
+import {
+  buildNexusChatContract,
+  createNexusSessionModelProfile,
+} from "./chatContract";
 import { NEXUS_CHANNEL_MESSAGE_KIND } from "./channelMessage";
 import { NEXUS_CHANNEL_INTRO_KIND } from "./channelIntro";
 
@@ -35,6 +38,91 @@ function baseOptions() {
 }
 
 describe("buildNexusChatContract", () => {
+  it("forwards an exact-session profile seam only for session conversations", () => {
+    const profile = {
+      activeModel: null,
+      activeProfile: null,
+      apiMode: "stream" as const,
+      listModelGroups: async () => [],
+      refreshProfiles: () => {},
+      setApiMode: () => {},
+      setModel: () => {},
+      switchProfile: () => {},
+    };
+    const build = (mode: "session" | "thread" | "dm") =>
+      buildNexusChatContract({
+        chatPlane: createChatPlaneContract(),
+        mode,
+        target: "hugo",
+        operatorName: "earl",
+        rows: [],
+        inFlight: true,
+        profile,
+        onSubmit: async () => {},
+      });
+
+    expect(build("session").addOns.profile).toEqual({
+      available: true,
+      ...profile,
+    });
+    expect(build("thread").addOns.profile.available).toBe(false);
+    expect(build("dm").addOns.profile.available).toBe(false);
+  });
+
+  it("normalizes only target-returned model ids and updates desired state without provider authority", async () => {
+    const snapshot = {
+      catalog: {
+        agentId: "a_hugo",
+        sessionId: "s_hugo",
+        runtimeId: "runtime-hugo",
+        adapterGeneration: "adapter-1",
+        catalogRevision: "catalog-1",
+        availability: "selectable" as const,
+        models: [
+          {
+            id: "target-model",
+            displayName: "Target Model",
+            providerId: "target-provider",
+          },
+        ],
+      },
+      desired: null,
+      reportedActive: null,
+      retryDraft: null,
+    };
+    const refreshCatalog = vi.fn(async () => snapshot);
+    const readSnapshot = vi.fn(() => snapshot);
+    const setDesired = vi.fn(() => true);
+    const profile = createNexusSessionModelProfile({
+      snapshot,
+      refreshCatalog,
+      readSnapshot,
+      setDesired,
+    });
+
+    await expect(profile.listModelGroups?.()).resolves.toEqual([
+      {
+        provider: "target-provider",
+        available: true,
+        models: [
+          {
+            id: "target-model",
+            label: "Target Model",
+            model: "target-model",
+          },
+        ],
+      },
+    ]);
+    await profile.setModel({
+      provider: "target-model",
+      reasoningEffort: "auto",
+    });
+    expect(setDesired).toHaveBeenCalledWith({
+      catalogRevision: "catalog-1",
+      modelId: "target-model",
+    });
+  });
+
   it("builds through ctx.chatPlane instead of importing the core contract builder", () => {
     const source = fs.readFileSync(
       new URL("./chatContract.ts", import.meta.url),
@@ -371,12 +459,8 @@ describe("buildNexusChatContract (session-lane suite)", () => {
     }
   });
 
-  it("never offers a model picker — reported state only, no fabricated selection", () => {
-    // There is no real model-switch command or per-conversation model
-    // telemetry: a picker that writes local storage would fabricate state
-    // the runtime never acknowledged, so the profile add-on must be absent
-    // in EVERY lane, thread mode included.
-    for (const mode of ["thread", "session"] as const) {
+  it("keeps the model profile absent outside the exact session lane", () => {
+    for (const mode of ["thread", "dm"] as const) {
       const contract = buildNexusChatContract({
         chatPlane: chatPlane2,
         mode,

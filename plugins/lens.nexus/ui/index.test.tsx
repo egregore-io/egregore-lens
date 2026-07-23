@@ -18,9 +18,13 @@ import type {
 import type { NexusRuntime } from "./model";
 import { createChatPlaneContract } from "@/plugin/chat-plane";
 
+const { mockListProviders } = vi.hoisted(() => ({
+  mockListProviders: vi.fn(async () => ({ groups: [] })),
+}));
+
 vi.mock("@/stores/ai/providers", () => ({
   useProviderPort: () => ({
-    listProviders: vi.fn(async () => ({ groups: [] })),
+    listProviders: mockListProviders,
   }),
 }));
 
@@ -28,6 +32,7 @@ afterEach(() => {
   plugin.deactivate?.();
   cleanup();
   document.body.innerHTML = "";
+  mockListProviders.mockClear();
 });
 
 // jsdom lacks ResizeObserver; the REAL Lens chat view (which conversation now
@@ -1198,7 +1203,11 @@ describe("conversation", () => {
             commands: [],
           },
         },
-        interrupt: { interrupted: true, commandId: "cmd_9", state: "completed" },
+        interrupt: {
+          interrupted: true,
+          commandId: "cmd_9",
+          state: "completed",
+        },
       },
       identity: { name: "Earl Tan" },
     });
@@ -1516,6 +1525,73 @@ describe("conversation", () => {
       invoke.mock.calls.filter(([verb]) => verb === "observe_tail"),
     ).toHaveLength(1);
     intervalSpy.mockRestore();
+  });
+
+  it("supplies the exact-session catalog to the shared picker and changes only desired state in flight", async () => {
+    const { ctx, bound, invoke } = fakeCtx({
+      responses: {
+        ...CONNECTED,
+        observe_tail: {
+          events: [],
+          live: true,
+          queue: {
+            target: "hugo",
+            sessionId: "s_475",
+            turnActive: true,
+            steerCapability: "native_steer",
+            seq: 1,
+            revision: 1,
+            commands: [],
+          },
+        },
+        models: {
+          agentId: "a1",
+          sessionId: "s_475",
+          runtimeId: "runtime-hugo",
+          adapterGeneration: "adapter-1",
+          catalogRevision: "catalog-1",
+          availability: "selectable",
+          models: [
+            {
+              id: "target-model",
+              displayName: "Target Model",
+              providerId: "target-provider",
+            },
+          ],
+        },
+      },
+      identity: { name: "Earl Tan" },
+    });
+    plugin.activate(ctx);
+    const Conversation = bound.surfaces.get("nexus-conversation")!;
+    render(
+      <Conversation
+        params={{ mode: "session", target: "hugo", view: "chat" }}
+        updateParams={() => {}}
+        active
+      />,
+    );
+
+    const trigger = await screen.findByTitle(
+      "No model selected. Click to pick one.",
+    );
+    fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false });
+    fireEvent.click(trigger);
+
+    const target = await screen.findByRole("menuitemcheckbox", {
+      name: /Target Model/,
+    });
+    expect(invoke).toHaveBeenCalledWith("models", {
+      name: "hugo",
+      agentId: "a1",
+      sessionId: "s_475",
+    });
+    expect(mockListProviders).not.toHaveBeenCalled();
+    expect(target.getAttribute("data-disabled")).toBeNull();
+
+    fireEvent.click(target);
+    await screen.findByTitle("Running target-model. Click to switch model.");
+    expect(invoke.mock.calls.some(([verb]) => verb === "prompt")).toBe(false);
   });
 
   it("hydrates a mounted session pane even while a side pane owns focus", async () => {
@@ -2025,9 +2101,9 @@ describe("conversation", () => {
     fireEvent.change(input, { target: { value: "first durable prompt" } });
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
     await waitFor(() =>
-      expect(invoke.mock.calls.filter(([verb]) => verb === "prompt")).toHaveLength(
-        1,
-      ),
+      expect(
+        invoke.mock.calls.filter(([verb]) => verb === "prompt"),
+      ).toHaveLength(1),
     );
 
     expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
@@ -2218,9 +2294,8 @@ describe("session inspect claims (thread lane)", () => {
   });
 });
 
-
 describe("agentModel (reported-state truth)", () => {
-  it("reports live runtime telemetry only — a locally stored pick is not \"the model\"", async () => {
+  it('reports live runtime telemetry only — a locally stored pick is not "the model"', async () => {
     const { agentModel } = await import("./agentBrief");
     // A stale local selection sits in storage; nothing real ever applied it.
     const ui = {

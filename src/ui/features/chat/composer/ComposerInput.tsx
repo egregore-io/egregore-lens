@@ -95,6 +95,9 @@ export function ComposerInput({
 }) {
   const contract = useChatContract();
   const { inFlight, ready } = contract.core.lifecycle;
+  const chatScopedModelCatalog =
+    contract.addOns.profile.available &&
+    typeof contract.addOns.profile.listModelGroups === "function";
   const steer = contract.core.composer.steer;
   const interruptAndSend =
     contract.core.composer.redirectMode === "interrupt_and_send";
@@ -420,7 +423,7 @@ export function ComposerInput({
             className="lens-composer-slim-input"
           />
           <ModelChip />
-          <ReasoningEffortSelect />
+          {!chatScopedModelCatalog ? <ReasoningEffortSelect /> : null}
           <ChromeChip title="Visualize (coming soon)" disabled iconOnly>
             <Glasses className="lens-composer-icon" />
           </ChromeChip>
@@ -466,7 +469,7 @@ export function ComposerInput({
           ))}
         {contract.addOns.profile.available ? <ModelChip /> : null}
         <div className="u-flex-1" />
-        {contract.addOns.profile.available ? (
+        {contract.addOns.profile.available && !chatScopedModelCatalog ? (
           <>
             <UsageRing />
             <ReasoningEffortSelect />
@@ -648,6 +651,11 @@ function ModelChip() {
   const profile = contract.addOns.profile;
   const { inFlight } = contract.core.lifecycle;
   const activeModel = profile.available ? profile.activeModel : null;
+  const listModelGroups =
+    profile.available && typeof profile.listModelGroups === "function"
+      ? profile.listModelGroups
+      : null;
+  const chatScopedCatalog = listModelGroups !== null;
   // Session-local model (Zustand cache) wins; falls back to the profile's model.
   const provider = activeProviderFromContract(contract);
   const reasoningEffort = activeModel?.reasoningEffort ?? "auto";
@@ -659,8 +667,10 @@ function ModelChip() {
   const refreshModels = async () => {
     setLoading(true);
     try {
-      const result = await providerPort.listProviders();
-      setGroups(result.groups);
+      const nextGroups = listModelGroups
+        ? await listModelGroups()
+        : (await providerPort.listProviders()).groups;
+      setGroups(nextGroups);
     } catch (error) {
       console.warn("[models] failed to load provider catalog", error);
       setGroups([]);
@@ -699,8 +709,10 @@ function ModelChip() {
   return (
     <DropdownMenu
       onOpenChange={(open) => {
-        if (open) void refreshModels();
-        else setQuery("");
+        if (open) {
+          if (chatScopedCatalog) setGroups([]);
+          void refreshModels();
+        } else setQuery("");
       }}
     >
       <DropdownMenuTrigger asChild>
@@ -785,7 +797,9 @@ function ModelChip() {
                       <DropdownMenuCheckboxItem
                         key={model.id}
                         checked={model.id === provider}
-                        disabled={inFlight || !group.available}
+                        disabled={
+                          !group.available || (inFlight && !chatScopedCatalog)
+                        }
                         onCheckedChange={() => {
                           if (model.id !== provider) {
                             fireUserAction(

@@ -17,6 +17,7 @@ const {
   mockCompressedBlob,
   mockGetPathForFile,
   mockListProviders,
+  mockPickerListProviders,
   mockRevokeObjectURL,
   mockSendMessage,
   mockSurfaceUserActionError,
@@ -40,6 +41,7 @@ const {
   mockCompressedBlob: { current: null as Blob | null },
   mockGetPathForFile: vi.fn(),
   mockListProviders: vi.fn(),
+  mockPickerListProviders: vi.fn(),
   mockRevokeObjectURL: vi.fn(),
   mockSendMessage: vi.fn(),
   mockSurfaceUserActionError: vi.fn(),
@@ -60,7 +62,7 @@ vi.mock("@/stores/session/sessions", () => ({
 
 vi.mock("@/stores/ai/providers", () => ({
   useProviderPort: () => ({
-    listProviders: mockListProviders,
+    listProviders: mockPickerListProviders,
   }),
 }));
 
@@ -229,6 +231,8 @@ describe("ComposerInput image attachments", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    chatState.inFlight = false;
+    chatState.ready = true;
     chatState.activeModel = {
       provider: "opencode-go:qwen3.6-plus",
       reasoningEffort: "auto",
@@ -241,12 +245,29 @@ describe("ComposerInput image attachments", () => {
     mockListProviders.mockResolvedValue({
       groups: [
         {
-          id: "opencode-go",
-          label: "OpenCode",
+          provider: "opencode-go",
+          available: true,
           models: [
             {
               id: "opencode-go:qwen3.6-plus",
-              name: "Qwen 3.6 Plus",
+              label: "Qwen 3.6 Plus",
+              model: "qwen3.6-plus",
+              attachment: true,
+            },
+          ],
+        },
+      ],
+    });
+    mockPickerListProviders.mockResolvedValue({
+      groups: [
+        {
+          provider: "opencode-go",
+          available: true,
+          models: [
+            {
+              id: "opencode-go:qwen3.6-plus",
+              label: "Qwen 3.6 Plus",
+              model: "qwen3.6-plus",
               attachment: true,
             },
           ],
@@ -752,7 +773,7 @@ describe("ComposerInput image attachments", () => {
   });
 
   it("seats preferred live provider groups first in the shared model picker", async () => {
-    mockListProviders.mockResolvedValue({
+    mockPickerListProviders.mockResolvedValue({
       groups: [
         {
           provider: "openrouter",
@@ -802,6 +823,118 @@ describe("ComposerInput image attachments", () => {
         document.querySelectorAll(".lens-composer-model-group-label"),
       ).map((label) => label.textContent?.trim()),
     ).toEqual(["codex", "claude-code", "openrouter"]);
+  });
+
+  it("uses a chat-scoped catalog without falling back globally and keeps it selectable in flight", async () => {
+    chatState.inFlight = true;
+    const listModelGroups = vi.fn(async () => [
+      {
+        provider: "target-provider",
+        available: true,
+        models: [
+          {
+            id: "target-model",
+            label: "Target Model",
+            model: "target-model",
+          },
+        ],
+      },
+    ]);
+    const setModel = vi.fn();
+    const base = testContract();
+    const profile = base.addOns.profile;
+    if (!profile.available) throw new Error("expected profile capability");
+    const contract = buildChatContract({
+      ...base,
+      core: {
+        ...base.core,
+        lifecycle: { ...base.core.lifecycle, inFlight: true },
+      },
+      addOns: {
+        ...base.addOns,
+        profile: {
+          ...profile,
+          activeModel: null,
+          activeProfile: null,
+          listModelGroups,
+          setModel,
+        },
+      },
+    });
+    renderComposerWithContract(contract);
+
+    const trigger = screen.getByTitle("No model selected. Click to pick one.");
+    fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false });
+    fireEvent.click(trigger);
+
+    const target = await screen.findByRole("menuitemcheckbox", {
+      name: /Target Model/,
+    });
+    expect(listModelGroups).toHaveBeenCalledTimes(1);
+    expect(mockPickerListProviders).not.toHaveBeenCalled();
+    expect(target.getAttribute("data-disabled")).toBeNull();
+
+    fireEvent.click(target);
+    expect(setModel).toHaveBeenCalledWith({
+      provider: "target-model",
+      reasoningEffort: "auto",
+    });
+    expect(mockSendMessage).not.toHaveBeenCalled();
+  });
+
+  it("keeps an empty chat-scoped catalog unavailable without global fallback", async () => {
+    const base = testContract();
+    const profile = base.addOns.profile;
+    if (!profile.available) throw new Error("expected profile capability");
+    const listModelGroups = vi.fn(async () => []);
+    renderComposerWithContract(
+      buildChatContract({
+        ...base,
+        addOns: {
+          ...base.addOns,
+          profile: {
+            ...profile,
+            listModelGroups,
+          },
+        },
+      }),
+    );
+
+    const trigger = screen.getByTitle(
+      "Running opencode-go:qwen3.6-plus. Click to switch model.",
+    );
+    fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false });
+    fireEvent.click(trigger);
+
+    expect(await screen.findByText("No models available")).toBeTruthy();
+    expect(listModelGroups).toHaveBeenCalledTimes(1);
+    expect(mockPickerListProviders).not.toHaveBeenCalled();
+  });
+
+  it("preserves the global catalog and in-flight disabling without a scoped source", async () => {
+    chatState.inFlight = true;
+    const contract = testContract();
+    renderComposerWithContract(
+      buildChatContract({
+        ...contract,
+        core: {
+          ...contract.core,
+          lifecycle: { ...contract.core.lifecycle, inFlight: true },
+        },
+      }),
+    );
+
+    const trigger = screen.getByTitle(
+      "Running opencode-go:qwen3.6-plus. Click to switch model.",
+    );
+    fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false });
+    fireEvent.click(trigger);
+
+    await waitFor(() => expect(mockPickerListProviders).toHaveBeenCalled());
+    const model = await screen.findByRole("menuitemcheckbox", {
+      name: /Qwen 3.6 Plus/,
+    });
+    expect(model.getAttribute("data-disabled")).not.toBeNull();
   });
 
   it("rejects SVG attachments with a plain-English toast and inline error", async () => {

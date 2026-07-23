@@ -68,6 +68,44 @@ const CONNECTED = {
   },
 };
 
+function completedModelReceiptMutation(
+  session: string,
+  runtimeSessionId: string,
+  clientId: string,
+  catalogRevision: string,
+  modelId: string,
+  nativeAckId: string,
+) {
+  return {
+    session,
+    gateway: "http://g",
+    agentId: "a_shared",
+    runtimeSessionId,
+    op: "command_receipt" as const,
+    commandKind: "harness.prompt",
+    commandId: `cmd:${clientId}`,
+    clientId,
+    sessionId: runtimeSessionId,
+    state: "completed" as const,
+    revision: 2,
+    seq: 2,
+    callerId: "s_operator",
+    callerKind: "local.human",
+    callerName: "Operator",
+    callerSessionId: "s_operator",
+    result: {
+      delivered: true,
+      appliedModel: {
+        catalogRevision,
+        modelId,
+        runtimeId: `runtime:${runtimeSessionId}`,
+        adapterGeneration: `adapter:${runtimeSessionId}`,
+        nativeAckId,
+      },
+    },
+  };
+}
+
 describe("NexusUi session runtime contract", () => {
   it("renames an agent through the stable-id backend boundary", async () => {
     const { ctx, invoke } = fakeCtx({
@@ -1695,6 +1733,228 @@ describe("NexusUi session runtime contract", () => {
     ).toBeNull();
   });
 
+  it("keeps two mounted exact-session panes live and settles out-of-order receipts independently", async () => {
+    const lanes = [
+      {
+        agentId: "a_shared",
+        name: "worker",
+        sessionId: "s_old",
+        agent: "codex",
+        presence: "online",
+      },
+      {
+        agentId: "a_shared",
+        name: "worker",
+        sessionId: "s_new",
+        agent: "codex",
+        presence: "online",
+      },
+    ];
+    const { ctx, emit } = fakeCtx({
+      ...CONNECTED,
+      members: { members: lanes },
+      models: (args: unknown) => {
+        const request = args as { agentId: string; sessionId: string };
+        return {
+          agentId: request.agentId,
+          sessionId: request.sessionId,
+          runtimeId: `runtime:${request.sessionId}`,
+          adapterGeneration: `adapter:${request.sessionId}`,
+          catalogRevision: `catalog:${request.sessionId}`,
+          availability: "selectable",
+          models: [
+            {
+              id: `model:${request.sessionId}`,
+              displayName: `Model ${request.sessionId}`,
+            },
+          ],
+        };
+      },
+      queue_snapshot: (args: unknown) => {
+        const sessionId = (args as { sessionId?: string }).sessionId;
+        return {
+          target: "worker",
+          sessionId,
+          turnActive: false,
+          steerCapability: "native_steer",
+          seq: 1,
+          revision: 1,
+          commands: [
+            {
+              commandId: `queued:${sessionId}`,
+              clientMessageId: `queued:${sessionId}`,
+              sessionId,
+              text: `queued for ${sessionId}`,
+              state: "queued",
+              createdAt: 1,
+              revision: 1,
+              seq: 1,
+            },
+          ],
+        };
+      },
+      observe_tail: (args: unknown) => {
+        const sessionId = (args as { sessionId?: string }).sessionId;
+        return {
+          events: [
+            {
+              id: `live:${sessionId}`,
+              messageId: `live:${sessionId}`,
+              role: "agent",
+              when: sessionId === "s_old" ? 1 : 2,
+              text: `live:${sessionId}`,
+            },
+          ],
+          live: true,
+          queue: {
+            target: "worker",
+            sessionId,
+            turnActive: false,
+            steerCapability: "native_steer",
+            seq: 1,
+            revision: 1,
+            commands: [
+              {
+                commandId: `queued:${sessionId}`,
+                clientMessageId: `queued:${sessionId}`,
+                sessionId,
+                text: `queued for ${sessionId}`,
+                state: "queued",
+                createdAt: 1,
+                revision: 1,
+                seq: 1,
+              },
+            ],
+          },
+        };
+      },
+    });
+    const ui = new NexusUi(ctx);
+    await ui.store.refresh();
+    const oldLane = { agentId: "a_shared", sessionId: "s_old" };
+    const newLane = { agentId: "a_shared", sessionId: "s_new" };
+    await ui.refreshSessionModelCatalog("worker", oldLane);
+    await ui.refreshSessionModelCatalog("worker", newLane);
+    ui.setDesiredSessionModel(
+      "worker",
+      { catalogRevision: "catalog:s_old", modelId: "model:s_old" },
+      oldLane,
+    );
+    ui.setDesiredSessionModel(
+      "worker",
+      { catalogRevision: "catalog:s_new", modelId: "model:s_new" },
+      newLane,
+    );
+    ui.freezeSessionModelPrompt(
+      "worker",
+      { clientMessageId: "client-old-mounted", text: "same text" },
+      oldLane,
+    );
+    ui.freezeSessionModelPrompt(
+      "worker",
+      { clientMessageId: "client-new-mounted", text: "same text" },
+      newLane,
+    );
+
+    const exactUi = ui as NexusUi & {
+      retainSessionObserver(
+        target: string,
+        sessionId: string,
+        authority: { agentId: string; sessionId: string },
+      ): () => void;
+      bootstrapSession(
+        target: string,
+        sessionId: string,
+        verifyRuntime: boolean,
+        authority: { agentId: string; sessionId: string },
+      ): Promise<void>;
+    };
+    const releaseOld = exactUi.retainSessionObserver(
+      "worker",
+      "s_old",
+      oldLane,
+    );
+    const releaseNew = exactUi.retainSessionObserver(
+      "worker",
+      "s_new",
+      newLane,
+    );
+    await exactUi.bootstrapSession("worker", "s_old", true, oldLane);
+    await exactUi.bootstrapSession("worker", "s_new", true, newLane);
+
+    expect(
+      ui.sessionModelSnapshot("worker", oldLane).catalog?.catalogRevision,
+    ).toBe("catalog:s_old");
+    expect(
+      ui.sessionModelSnapshot("worker", newLane).catalog?.catalogRevision,
+    ).toBe("catalog:s_new");
+    expect(ui.sessionModelSnapshot("worker", oldLane).desired?.modelId).toBe(
+      "model:s_old",
+    );
+    expect(ui.sessionModelSnapshot("worker", newLane).desired?.modelId).toBe(
+      "model:s_new",
+    );
+    expect(
+      ui
+        .sessionConversationRows("worker", "Operator", oldLane)
+        .map((row) => row.body),
+    ).toEqual(["live:s_old"]);
+    expect(
+      ui
+        .sessionConversationRows("worker", "Operator", newLane)
+        .map((row) => row.body),
+    ).toEqual(["live:s_new"]);
+    expect(
+      ui
+        .queueProjection("worker", oldLane)
+        .messages.map((message) => message.commandId),
+    ).toEqual(["queued:s_old"]);
+    expect(
+      ui
+        .queueProjection("worker", newLane)
+        .messages.map((message) => message.commandId),
+    ).toEqual(["queued:s_new"]);
+
+    vi.stubGlobal("window", {
+      setTimeout: globalThis.setTimeout,
+      clearTimeout: globalThis.clearTimeout,
+    });
+    emit(
+      "session-stream",
+      completedModelReceiptMutation(
+        "worker",
+        "s_new",
+        "client-new-mounted",
+        "catalog:s_new",
+        "model:s_new",
+        "native-new-mounted",
+      ),
+    );
+    emit(
+      "session-stream",
+      completedModelReceiptMutation(
+        "worker",
+        "s_old",
+        "client-old-mounted",
+        "catalog:s_old",
+        "model:s_old",
+        "native-old-mounted",
+      ),
+    );
+
+    await vi.waitFor(() => {
+      expect(
+        ui.sessionModelSnapshot("worker", newLane).reportedActive?.nativeAckId,
+      ).toBe("native-new-mounted");
+      expect(
+        ui.sessionModelSnapshot("worker", oldLane).reportedActive?.nativeAckId,
+      ).toBe("native-old-mounted");
+    });
+    vi.unstubAllGlobals();
+    releaseOld();
+    releaseNew();
+  });
+
   it("invalidates exact-lane model authority across a connected Gateway switch", async () => {
     let gatewayUrl = "http://gateway-a";
     const lane = { agentId: "a_hugo", sessionId: "s_hugo" };
@@ -2284,6 +2544,7 @@ describe("NexusUi session runtime contract", () => {
     expect(invoke).toHaveBeenCalledWith("observe_stop", {
       name: "hugo",
       sessionId: "s_hugo",
+      gateway: "http://g",
     });
     expect(ui.sessionModelSnapshot("hugo").catalog).toBeNull();
   });

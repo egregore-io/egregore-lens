@@ -572,6 +572,7 @@ class NexusObserveArgs(_Camel):
     name: str
     agent_id: str | None = Field(default=None, alias="agentId")
     session_id: str | None = Field(default=None, alias="sessionId")
+    gateway: str | None = None
 
 
 class NexusReadMessageArgs(_Camel):

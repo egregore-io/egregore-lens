@@ -63,6 +63,9 @@ export type NexusQueueCommand = {
 
 export type NexusSessionStreamMutation = {
   session: string;
+  laneKey?: string;
+  gateway?: string;
+  agentId?: string;
   runtimeSessionId?: string | null;
   op:
     | "upsert"
@@ -197,7 +200,8 @@ export class NexusSessionStreamStore {
 
   constructor(
     private readonly onCommandReceipt?: (
-      receipt: NexusTerminalCommandReceipt & Readonly<{ session: string }>,
+      receipt: NexusTerminalCommandReceipt &
+        Readonly<{ session: string; laneKey?: string }>,
     ) => void,
   ) {}
 
@@ -451,6 +455,10 @@ export class NexusSessionStreamStore {
 
   apply(mutation: NexusSessionStreamMutation): void {
     if (!mutation.session) return;
+    const laneKey = mutation.laneKey?.trim() || mutation.session;
+    if (laneKey !== mutation.session) {
+      mutation = { ...mutation, session: laneKey, laneKey };
+    }
     const current = this.getSnapshot(mutation.session);
     if (
       mutation.runtimeSessionId &&
@@ -478,7 +486,7 @@ export class NexusSessionStreamStore {
       const receipt = parseTerminalCommandReceipt(mutation);
       if (!receipt) return;
       const receiptKey = JSON.stringify([
-        current.runtimeSessionId,
+        mutation.laneKey ?? current.runtimeSessionId,
         receipt.clientId,
       ]);
       const previous = this.terminalReceipts.get(receiptKey);
@@ -502,7 +510,11 @@ export class NexusSessionStreamStore {
         seenSourceEvents,
         commandReceipts,
       });
-      this.onCommandReceipt?.({ session: mutation.session, ...receipt });
+      this.onCommandReceipt?.({
+        session: mutation.session,
+        ...(mutation.laneKey ? { laneKey: mutation.laneKey } : {}),
+        ...receipt,
+      });
       return;
     }
     if (mutation.op === "turn_active") {

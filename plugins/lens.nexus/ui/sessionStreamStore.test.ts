@@ -61,6 +61,63 @@ describe("NexusSessionStreamStore", () => {
     expect(store.getSnapshot("otto").commandReceipts.size).toBe(1);
   });
 
+  it("keeps same-label exact lanes distinct and settles each receipt once", () => {
+    const accepted = vi.fn();
+    const store = new NexusSessionStreamStore(accepted);
+    const oldLane = JSON.stringify(["http://gateway", "a_shared", "s_old"]);
+    const newLane = JSON.stringify(["http://gateway", "a_shared", "s_new"]);
+    store.bindRuntimeSession(oldLane, "s_old");
+    store.bindRuntimeSession(newLane, "s_new");
+    const receipt = (laneKey: string, sessionId: string, nativeAckId: string) =>
+      ({
+        laneKey,
+        session: "worker",
+        runtimeSessionId: sessionId,
+        agentId: "a_shared",
+        gateway: "http://gateway",
+        op: "command_receipt" as const,
+        commandKind: "harness.prompt",
+        commandId: `cmd:${sessionId}`,
+        clientId: "client-same",
+        sessionId,
+        state: "completed" as const,
+        revision: 2,
+        seq: 3,
+        callerId: "s_human",
+        callerKind: "local.human",
+        callerName: "Operator",
+        callerSessionId: "s_human",
+        result: {
+          delivered: true,
+          appliedModel: {
+            catalogRevision: `catalog:${sessionId}`,
+            modelId: `model:${sessionId}`,
+            runtimeId: `runtime:${sessionId}`,
+            adapterGeneration: `adapter:${sessionId}`,
+            nativeAckId,
+          },
+        },
+      }) as Parameters<NexusSessionStreamStore["apply"]>[0] & {
+        laneKey: string;
+        agentId: string;
+        gateway: string;
+      };
+
+    store.apply(receipt(newLane, "s_new", "native-new"));
+    store.apply(receipt(oldLane, "s_old", "native-old"));
+    store.apply(receipt(newLane, "s_new", "native-new"));
+
+    expect(store.getSnapshot(oldLane).commandReceipts.size).toBe(1);
+    expect(store.getSnapshot(newLane).commandReceipts.size).toBe(1);
+    expect(accepted).toHaveBeenCalledTimes(2);
+    expect(accepted).toHaveBeenCalledWith(
+      expect.objectContaining({ laneKey: oldLane, sessionId: "s_old" }),
+    );
+    expect(accepted).toHaveBeenCalledWith(
+      expect.objectContaining({ laneKey: newLane, sessionId: "s_new" }),
+    );
+  });
+
   it("stores a result-only PromptResponse without fabricating applied proof", () => {
     const accepted = vi.fn();
     const store = new NexusSessionStreamStore(accepted);

@@ -2111,7 +2111,11 @@ class NexusBackend:
         )
         result = NexusRenameAgentResult.model_validate(payload)
         if result.previous and result.previous != result.name:
-            self._observers.rename(result.previous, result.name)
+            self._observers.rename(
+                result.previous,
+                result.name,
+                expected_agent_id=result.agent_id,
+            )
         return result
 
     async def kill_agent(
@@ -2206,9 +2210,18 @@ class NexusBackend:
     ) -> NexusOkResult:
         """Stop observing a target.  wire: nexus.observe_stop"""
         if body.session_id:
-            self._observers.stop(body.name, body.session_id)
+            self._observers.stop(
+                body.name,
+                body.session_id,
+                expected_agent_id=body.agent_id,
+                base_url=body.gateway,
+            )
         else:
-            self._observers.stop(body.name)
+            self._observers.stop(
+                body.name,
+                expected_agent_id=body.agent_id,
+                base_url=body.gateway,
+            )
         return NexusOkResult()
 
 

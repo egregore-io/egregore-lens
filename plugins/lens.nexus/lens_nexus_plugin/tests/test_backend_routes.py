@@ -23,6 +23,7 @@ from lens_nexus_plugin.bridge_models import (
     NexusObserveArgs,
     NexusPromptArgs,
     NexusQueueMutationArgs,
+    NexusRenameAgentArgs,
     NexusSteerArgs,
     NexusSessionTranscriptArgs,
     NexusThreadMemberArgs,
@@ -1047,6 +1048,77 @@ def test_observe_tail_accepts_numeric_stream_event_ids(monkeypatch):
     assert result.events[0].stream_event_id == 191
     assert result.model_dump()["events"][0]["streamEventId"] == 191
     assert captured == {"sessionId": "s_otto", "agentId": "a_otto"}
+
+
+def test_observe_stop_propagates_exact_gateway_agent_and_session(monkeypatch):
+    backend = _backend(monkeypatch)
+    stopped = []
+    monkeypatch.setattr(
+        backend._observers,
+        "stop",
+        lambda name,
+        session_id=None,
+        expected_agent_id=None,
+        base_url=None: stopped.append(
+            (name, session_id, expected_agent_id, base_url)
+        ),
+    )
+
+    result = _run(
+        backend.observe_stop(
+            NexusObserveArgs(
+                name="worker",
+                agentId="a_shared",
+                sessionId="s_old",
+                gateway="http://gateway-old",
+            ),
+            object(),
+        )
+    )
+
+    assert result.ok is True
+    assert stopped == [
+        ("worker", "s_old", "a_shared", "http://gateway-old")
+    ]
+
+
+def test_rename_agent_retargets_only_the_stable_observer(monkeypatch):
+    backend = _backend(monkeypatch)
+    renamed = []
+
+    class _CommandClient:
+        async def command(self, kind, payload):
+            assert kind == "admin.rename"
+            assert payload == {"source": "a_left", "target": "renamed"}
+            return {
+                "agentId": "a_left",
+                "sessionId": "s_left",
+                "name": "renamed",
+                "previous": "worker",
+            }
+
+    monkeypatch.setattr(
+        backend,
+        "_command_intent_client",
+        lambda _project: _CommandClient(),
+    )
+    monkeypatch.setattr(
+        backend._observers,
+        "rename",
+        lambda previous, current, expected_agent_id=None: renamed.append(
+            (previous, current, expected_agent_id)
+        ),
+    )
+
+    result = _run(
+        backend.rename_agent(
+            NexusRenameAgentArgs(source="a_left", newName="renamed"),
+            object(),
+        )
+    )
+
+    assert result.agent_id == "a_left"
+    assert renamed == [("worker", "renamed", "a_left")]
 
 
 class _CookieStorage:

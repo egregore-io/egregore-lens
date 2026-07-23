@@ -254,9 +254,10 @@ def test_steer_timeout_waits_for_durable_receipt_without_false_error(
 
     assert "steer-timeout" not in reader._pending_inputs
     assert mutations == [
-        {
-            "session": "otto",
-            "op": "command_receipt",
+            {
+                "session": "otto",
+                "gateway": "http://localhost:19999",
+                "op": "command_receipt",
             "commandKind": "harness.steer",
             "commandId": "cmd:steer-timeout",
             "clientId": "steer-timeout",
@@ -270,9 +271,10 @@ def test_steer_timeout_waits_for_durable_receipt_without_false_error(
             "callerSessionId": "s_human",
             "result": {"accepted": True, "delivery": "steered"},
         },
-        {
-            "session": "otto",
-            "op": "input_ack",
+            {
+                "session": "otto",
+                "gateway": "http://localhost:19999",
+                "op": "input_ack",
             "clientMessageId": "steer-timeout",
         }
     ]
@@ -310,9 +312,10 @@ def test_invalid_steer_result_cannot_settle_a_pending_timeout(
 
     assert "steer-invalid" in reader._pending_inputs
     assert mutations == [
-        {
-            "session": "otto",
-            "op": "command_receipt",
+            {
+                "session": "otto",
+                "gateway": "http://localhost:19999",
+                "op": "command_receipt",
             **{key: value for key, value in receipt.items() if key != "t"},
         }
     ]
@@ -347,9 +350,10 @@ def test_completed_steer_receipt_before_timeout_suppresses_late_false_error(
     )
 
     assert mutations == [
-        {
-            "session": "otto",
-            "op": "command_receipt",
+            {
+                "session": "otto",
+                "gateway": "http://localhost:19999",
+                "op": "command_receipt",
             "commandKind": "harness.steer",
             "commandId": "cmd:steer-race",
             "clientId": "steer-race",
@@ -363,9 +367,10 @@ def test_completed_steer_receipt_before_timeout_suppresses_late_false_error(
             "callerSessionId": "s_human",
             "result": {"accepted": True, "delivery": "steered"},
         },
-        {
-            "session": "otto",
-            "op": "input_ack",
+            {
+                "session": "otto",
+                "gateway": "http://localhost:19999",
+                "op": "input_ack",
             "clientMessageId": "steer-race",
         }
     ]
@@ -393,9 +398,10 @@ def test_typed_steer_rejection_still_emits_error_and_clears_pending(
 
     assert "steer-rejected" not in reader._pending_inputs
     assert mutations == [
-        {
-            "session": "otto",
-            "op": "input_error",
+            {
+                "session": "otto",
+                "gateway": "http://localhost:19999",
+                "op": "input_error",
             "clientMessageId": "steer-rejected",
             "error": "no active turn",
         }
@@ -1035,6 +1041,9 @@ def test_registry_rekeys_existing_reader_after_identity_rename() -> None:
     registry = ObserveRegistry()
     reader = _reader([])
     reader.name = "dexter"
+    reader._base_url = "http://gateway"
+    reader._headers = {}
+    reader._protocols = ()
     reader._queue_snapshot["target"] = "dexter"
     reader._pending_inputs = {}
     reader._input_queue = observe._InputDeque()
@@ -1046,11 +1055,11 @@ def test_registry_rekeys_existing_reader_after_identity_rename() -> None:
     }
     reader._pending_inputs["client-1"] = pending
     reader._input_queue.put(pending)
-    registry._readers = {"dexter": reader}
+    registry._readers = {registry._key_for_reader(reader): reader}
 
     registry.rename("dexter", "apollo")
 
-    assert registry._readers == {"apollo": reader}
+    assert list(registry._readers.values()) == [reader]
     assert reader.name == "apollo"
     assert reader.queue_snapshot()["target"] == "apollo"
     assert reader._pending_inputs["client-1"]["target"] == {
@@ -1063,7 +1072,7 @@ def test_registry_rekeys_existing_reader_after_identity_rename() -> None:
     }
 
 
-def test_registry_replaces_reader_when_runtime_session_agent_or_gateway_changes(
+def test_registry_keeps_distinct_exact_lanes_and_replaces_changed_auth(
     monkeypatch,
 ) -> None:
     created = []
@@ -1119,9 +1128,8 @@ def test_registry_replaces_reader_when_runtime_session_agent_or_gateway_changes(
         "s_second",
         expected_agent_id="a_first",
     )
-    recorder_attach = registry.ensure(
-        "http://gateway-one", {"Cookie": "one"}, "otto"
-    )
+    with pytest.raises(RuntimeError, match="ambiguous"):
+        registry.ensure("http://gateway-one", {"Cookie": "one"}, "otto")
     third = registry.ensure(
         "http://gateway-two",
         {"Cookie": "two"},
@@ -1136,28 +1144,274 @@ def test_registry_replaces_reader_when_runtime_session_agent_or_gateway_changes(
         "s_second",
         expected_agent_id="a_second",
     )
+    replacement = registry.ensure(
+        "http://gateway-one",
+        {"Cookie": "renewed"},
+        "otto",
+        "s_first",
+        expected_agent_id="a_first",
+    )
 
     assert same is first
     assert second is not first
-    assert recorder_attach is second
     assert third is not second
+    assert fourth is not third
+    assert replacement is not first
     assert first.stopped is True
-    assert second.stopped is True
-    assert third.stopped is True
+    assert second.stopped is False
+    assert third.stopped is False
     assert fourth.stopped is False
-    assert len(created) == 4
+    assert replacement.stopped is False
+    assert len(created) == 5
+
+
+def test_registry_keeps_exact_same_name_lanes_and_stops_only_one(
+    monkeypatch,
+) -> None:
+    created = []
+
+    class FakeReader:
+        def __init__(
+            self,
+            base_url,
+            headers,
+            name,
+            recorder=None,
+            on_mutation=None,
+            expected_session_id=None,
+            expected_agent_id=None,
+            protocols=(),
+        ):
+            self._base_url = base_url
+            self._headers = headers
+            self.name = name
+            self.expected_session_id = expected_session_id
+            self.expected_agent_id = expected_agent_id
+            self._protocols = tuple(protocols)
+            self.stopped = False
+            created.append(self)
+
+        def stop(self):
+            self.stopped = True
+
+        def set_on_mutation(self, _callback):
+            return None
+
+    monkeypatch.setattr(observe, "ObserveReader", FakeReader)
+    registry = ObserveRegistry()
+
+    old = registry.ensure(
+        "http://gateway",
+        {"Cookie": "one"},
+        "worker",
+        "s_old",
+        expected_agent_id="a_shared",
+    )
+    new = registry.ensure(
+        "http://gateway",
+        {"Cookie": "one"},
+        "worker",
+        "s_new",
+        expected_agent_id="a_shared",
+    )
+
+    assert old is not new
+    assert old.stopped is False
+    assert new.stopped is False
+    assert (
+        registry.ensure(
+            "http://gateway",
+            {"Cookie": "one"},
+            "worker",
+            "s_old",
+            expected_agent_id="a_shared",
+        )
+        is old
+    )
+    with pytest.raises(RuntimeError, match="ambiguous"):
+        registry.ensure("http://gateway", {"Cookie": "one"}, "worker")
+
+    registry.stop("worker", "s_old", expected_agent_id="a_shared")
+
+    assert old.stopped is True
+    assert new.stopped is False
+    assert registry.ensure("http://gateway", {"Cookie": "one"}, "worker") is new
+    assert len(created) == 2
+
+
+def test_registry_old_gateway_cleanup_stops_only_its_exact_reader(
+    monkeypatch,
+) -> None:
+    created = []
+
+    class FakeReader:
+        def __init__(
+            self,
+            base_url,
+            headers,
+            name,
+            recorder=None,
+            on_mutation=None,
+            expected_session_id=None,
+            expected_agent_id=None,
+            protocols=(),
+        ):
+            self._base_url = base_url
+            self._headers = headers
+            self.name = name
+            self.expected_session_id = expected_session_id
+            self.expected_agent_id = expected_agent_id
+            self._protocols = tuple(protocols)
+            self.stopped = False
+            created.append(self)
+
+        def stop(self):
+            self.stopped = True
+
+        def set_on_mutation(self, _callback):
+            return None
+
+    monkeypatch.setattr(observe, "ObserveReader", FakeReader)
+    registry = ObserveRegistry()
+
+    old = registry.ensure(
+        "http://gateway-old",
+        {"Cookie": "old"},
+        "worker",
+        "s_shared",
+        expected_agent_id="a_shared",
+    )
+    new = registry.ensure(
+        "http://gateway-new",
+        {"Cookie": "new"},
+        "worker",
+        "s_shared",
+        expected_agent_id="a_shared",
+    )
+
+    registry.stop(
+        "worker",
+        "s_shared",
+        expected_agent_id="a_shared",
+        base_url="http://gateway-old",
+    )
+
+    assert old.stopped is True
+    assert new.stopped is False
+    assert list(registry._readers.values()) == [new]
+    assert len(created) == 2
+
+
+def test_registry_rename_retargets_only_the_stable_agent_reader(
+    monkeypatch,
+) -> None:
+    created = []
+
+    class FakeReader:
+        def __init__(
+            self,
+            base_url,
+            headers,
+            name,
+            recorder=None,
+            on_mutation=None,
+            expected_session_id=None,
+            expected_agent_id=None,
+            protocols=(),
+        ):
+            self._base_url = base_url
+            self._headers = headers
+            self.name = name
+            self.expected_session_id = expected_session_id
+            self.expected_agent_id = expected_agent_id
+            self._protocols = tuple(protocols)
+            self.stopped = False
+            created.append(self)
+
+        def stop(self):
+            self.stopped = True
+
+        def set_on_mutation(self, _callback):
+            return None
+
+        def retarget(self, previous, current):
+            assert self.name == previous
+            self.name = current
+
+    monkeypatch.setattr(observe, "ObserveReader", FakeReader)
+    registry = ObserveRegistry()
+    renamed = registry.ensure(
+        "http://gateway",
+        {},
+        "worker",
+        "s_left",
+        expected_agent_id="a_left",
+    )
+    untouched = registry.ensure(
+        "http://gateway",
+        {},
+        "worker",
+        "s_right",
+        expected_agent_id="a_right",
+    )
+
+    registry.rename("worker", "renamed", expected_agent_id="a_left")
+
+    assert renamed.name == "renamed"
+    assert untouched.name == "worker"
+    assert renamed.stopped is False
+    assert untouched.stopped is False
+    assert (
+        registry.ensure(
+            "http://gateway",
+            {},
+            "worker",
+            "s_left",
+            expected_agent_id="a_left",
+        )
+        is renamed
+    )
+    assert renamed.name == "renamed"
+    registry.stop("worker", "s_left", expected_agent_id="a_left")
+    assert renamed.stopped is True
+    assert untouched.stopped is False
+    assert len(created) == 2
+
+
+def test_mutation_envelope_carries_exact_gateway_agent_and_session() -> None:
+    mutations: list[dict] = []
+    reader = _reader(mutations)
+    reader._base_url = "http://gateway"
+    reader.expected_agent_id = "a_otto"
+    reader.expected_session_id = "s_otto"
+
+    reader._emit_mutation({"op": "turn_active", "turnActive": True})
+
+    assert mutations == [
+        {
+            "session": "otto",
+            "gateway": "http://gateway",
+            "agentId": "a_otto",
+            "runtimeSessionId": "s_otto",
+            "op": "turn_active",
+            "turnActive": True,
+        }
+    ]
 
 
 def test_registry_session_scoped_stop_cannot_kill_replacement_reader() -> None:
     registry = ObserveRegistry()
     current = _reader([])
+    current._base_url = "http://gateway"
+    current._headers = {}
+    current._protocols = ()
     current.expected_session_id = "s_current"
     stopped = []
     current.stop = lambda: stopped.append("current")
-    registry._readers = {"otto": current}
+    registry._readers = {registry._key_for_reader(current): current}
 
     registry.stop("otto", "s_previous")
-    assert registry._readers == {"otto": current}
+    assert list(registry._readers.values()) == [current]
     assert stopped == []
 
     registry.stop("otto", "s_current")

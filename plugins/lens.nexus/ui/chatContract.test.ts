@@ -9,6 +9,7 @@ import {
   buildNexusChatContract,
   createNexusSessionModelProfile,
 } from "./chatContract";
+import * as nexusChatContract from "./chatContract";
 import { NEXUS_CHANNEL_MESSAGE_KIND } from "./channelMessage";
 import { NEXUS_CHANNEL_INTRO_KIND } from "./channelIntro";
 
@@ -38,6 +39,89 @@ function baseOptions() {
 }
 
 describe("buildNexusChatContract", () => {
+  it("derives one collision-safe exact identity and carries it into the chat contract", () => {
+    type ExactIdentity = {
+      chatId: string;
+      sessionId: string;
+      agentId: string;
+      surfaceId: string;
+    };
+    const derive = (
+      nexusChatContract as typeof nexusChatContract & {
+        deriveNexusConversationIdentity?: (input: {
+          mode: "session";
+          target: string;
+          gateway?: string;
+          agentId?: string;
+          sessionId?: string;
+        }) => ExactIdentity | null;
+      }
+    ).deriveNexusConversationIdentity;
+    expect(derive).toBeTypeOf("function");
+    if (!derive) return;
+
+    const identity = derive({
+      mode: "session",
+      target: "duplicate",
+      gateway: "http://gateway.example:4551/a:b",
+      agentId: "a:two",
+      sessionId: "s/two",
+    });
+    const other = derive({
+      mode: "session",
+      target: "duplicate",
+      gateway: "http://gateway.example:4551/a",
+      agentId: "b:a:two",
+      sessionId: "s/two",
+    });
+    expect(identity).not.toBeNull();
+    expect(other?.chatId).not.toBe(identity?.chatId);
+    expect(identity).toMatchObject({
+      agentId: "a:two",
+      sessionId: "s/two",
+    });
+    const exactIdentity = identity as ExactIdentity;
+
+    const build = buildNexusChatContract as (
+      options: Parameters<typeof buildNexusChatContract>[0] & {
+        identity: ExactIdentity;
+      },
+    ) => ReturnType<typeof buildNexusChatContract>;
+    const contract = build({
+      chatPlane,
+      mode: "session",
+      target: "duplicate",
+      operatorName: "Earl Tan",
+      rows: [],
+      inFlight: false,
+      identity: exactIdentity,
+      onSubmit: async () => {},
+    });
+    expect(contract.core.identity).toMatchObject(exactIdentity);
+  });
+
+  it("keeps the legacy name-only identity shape when no exact authority exists", () => {
+    const derive = (
+      nexusChatContract as typeof nexusChatContract & {
+        deriveNexusConversationIdentity?: (input: {
+          mode: "session";
+          target: string;
+        }) => {
+          chatId: string;
+          sessionId: string;
+          surfaceId: string;
+        } | null;
+      }
+    ).deriveNexusConversationIdentity;
+    expect(derive).toBeTypeOf("function");
+    if (!derive) return;
+    expect(derive({ mode: "session", target: "hugo" })).toEqual({
+      chatId: "nexus:session:hugo",
+      sessionId: "nexus:hugo",
+      surfaceId: "nexus-conversation:hugo",
+    });
+  });
+
   it("forwards an exact-session profile seam only for session conversations", () => {
     const profile = {
       activeModel: null,

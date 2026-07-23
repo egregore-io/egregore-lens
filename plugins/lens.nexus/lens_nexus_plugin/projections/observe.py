@@ -379,11 +379,15 @@ class ObserveReader:
         callback = getattr(self, "_on_mutation", None)
         if callback is None:
             return
+        base_url = getattr(self, "_base_url", None)
+        expected_agent_id = getattr(self, "expected_agent_id", None)
         expected_session_id = getattr(self, "expected_session_id", None)
         observed_session_id = getattr(self, "observed_session_id", None)
         runtime_session_id = expected_session_id or observed_session_id
         payload = {
             "session": self.name,
+            **({"gateway": base_url} if base_url else {}),
+            **({"agentId": expected_agent_id} if expected_agent_id else {}),
             **(
                 {"runtimeSessionId": runtime_session_id}
                 if runtime_session_id
@@ -2139,13 +2143,69 @@ def _normalize(event: Any) -> dict[str, Any] | None:
 
 
 class ObserveRegistry:
-    """Readers keyed by target; one per observed session/thread."""
+    """Readers keyed by exact runtime lane; display names are mutable labels."""
 
     def __init__(self, recorder: Any | None = None) -> None:
-        self._readers: dict[str, ObserveReader] = {}
+        self._readers: dict[tuple[str, str, str, str], ObserveReader] = {}
         self._recorder = recorder
         self._on_mutation = None
         self._lock = threading.Lock()
+
+    @staticmethod
+    def _reader_key(
+        base_url: str,
+        name: str,
+        expected_session_id: str | None,
+        expected_agent_id: str | None,
+    ) -> tuple[str, str, str, str]:
+        if expected_agent_id and expected_session_id:
+            return ("exact", base_url, expected_agent_id, expected_session_id)
+        return (
+            "legacy",
+            base_url,
+            expected_agent_id or "",
+            f"{expected_session_id or ''}\x1f{name}",
+        )
+
+    @classmethod
+    def _key_for_reader(
+        cls, reader: ObserveReader
+    ) -> tuple[str, str, str, str]:
+        return cls._reader_key(
+            getattr(reader, "_base_url", ""),
+            reader.name,
+            getattr(reader, "expected_session_id", None),
+            getattr(reader, "expected_agent_id", None),
+        )
+
+    @staticmethod
+    def _matches_request(
+        reader: ObserveReader,
+        *,
+        base_url: str,
+        headers: dict[str, str],
+        name: str,
+        protocols: tuple[str, ...],
+        expected_session_id: str | None,
+        expected_agent_id: str | None,
+        match_name: bool = True,
+    ) -> bool:
+        return (
+            getattr(reader, "_base_url", None) == base_url
+            and getattr(reader, "_headers", None) == headers
+            and getattr(reader, "_protocols", ()) == tuple(protocols)
+            and (not match_name or reader.name == name)
+            and (
+                expected_session_id is None
+                or getattr(reader, "expected_session_id", None)
+                == expected_session_id
+            )
+            and (
+                expected_agent_id is None
+                or getattr(reader, "expected_agent_id", None)
+                == expected_agent_id
+            )
+        )
 
     def set_on_mutation(self, callback) -> None:
         with self._lock:
@@ -2164,27 +2224,46 @@ class ObserveRegistry:
         expected_agent_id: str | None = None,
     ) -> ObserveReader:
         with self._lock:
-            reader = self._readers.get(name)
-            matches_binding = (
-                reader is not None
-                and getattr(reader, "_base_url", None) == base_url
-                and getattr(reader, "_headers", None) == headers
-                and getattr(reader, "_protocols", ()) == tuple(protocols)
-                and (
-                    expected_session_id is None
-                    or getattr(reader, "expected_session_id", None)
-                    == expected_session_id
-                )
-                and (
-                    expected_agent_id is None
-                    or getattr(reader, "expected_agent_id", None)
-                    == expected_agent_id
-                )
+            exact = bool(expected_agent_id and expected_session_id)
+            key = self._reader_key(
+                base_url, name, expected_session_id, expected_agent_id
             )
-            if matches_binding:
-                return reader
+            reader = self._readers.get(key) if exact else None
             if reader is not None:
+                if self._matches_request(
+                    reader,
+                    base_url=base_url,
+                    headers=headers,
+                    name=name,
+                    protocols=protocols,
+                    expected_session_id=expected_session_id,
+                    expected_agent_id=expected_agent_id,
+                    match_name=False,
+                ):
+                    return reader
                 reader.stop()
+                self._readers.pop(key, None)
+            if not exact:
+                matches = [
+                    candidate
+                    for candidate in self._readers.values()
+                    if self._matches_request(
+                        candidate,
+                        base_url=base_url,
+                        headers=headers,
+                        name=name,
+                        protocols=protocols,
+                        expected_session_id=expected_session_id,
+                        expected_agent_id=expected_agent_id,
+                    )
+                ]
+                if len(matches) == 1:
+                    return matches[0]
+                if len(matches) > 1:
+                    raise RuntimeError(
+                        f"ambiguous observed session for {name}; "
+                        "stable agentId and sessionId are required"
+                    )
             reader = ObserveReader(
                 base_url,
                 headers,
@@ -2195,24 +2274,60 @@ class ObserveRegistry:
                 expected_agent_id=expected_agent_id,
                 protocols=tuple(protocols),
             )
-            self._readers[name] = reader
+            self._readers[key] = reader
             return reader
 
-    def stop(self, name: str, expected_session_id: str | None = None) -> None:
+    def stop(
+        self,
+        name: str,
+        expected_session_id: str | None = None,
+        expected_agent_id: str | None = None,
+        base_url: str | None = None,
+    ) -> None:
         with self._lock:
-            reader = self._readers.get(name)
-            if (
-                reader is not None
-                and expected_session_id is not None
-                and getattr(reader, "expected_session_id", None)
-                != expected_session_id
-            ):
+            matches = [
+                (key, reader)
+                for key, reader in self._readers.items()
+                if (
+                    (
+                        expected_agent_id is not None
+                        and expected_session_id is not None
+                    )
+                    or reader.name == name
+                )
+                and (
+                    expected_session_id is None
+                    or getattr(reader, "expected_session_id", None)
+                    == expected_session_id
+                )
+                and (
+                    expected_agent_id is None
+                    or getattr(reader, "expected_agent_id", None)
+                    == expected_agent_id
+                )
+                and (
+                    base_url is None
+                    or getattr(reader, "_base_url", None) == base_url
+                )
+            ]
+            if not matches:
                 return
-            reader = self._readers.pop(name, None)
+            if len(matches) > 1:
+                raise RuntimeError(
+                    f"ambiguous observed session for {name}; "
+                    "stable agentId and sessionId are required"
+                )
+            key, reader = matches[0]
+            self._readers.pop(key, None)
         if reader is not None:
             reader.stop()
 
-    def rename(self, previous: str, current: str) -> None:
+    def rename(
+        self,
+        previous: str,
+        current: str,
+        expected_agent_id: str | None = None,
+    ) -> None:
         """Re-key one live observer after daemon-owned identity rename.
 
         The connected socket remains the same runtime lane. Updating the
@@ -2222,16 +2337,34 @@ class ObserveRegistry:
         """
         if previous == current:
             return
-        displaced = None
         with self._lock:
-            reader = self._readers.pop(previous, None)
-            if reader is None:
+            matches = [
+                (key, reader)
+                for key, reader in self._readers.items()
+                if reader.name == previous
+                and (
+                    expected_agent_id is None
+                    or getattr(reader, "expected_agent_id", None)
+                    == expected_agent_id
+                )
+            ]
+            if not matches:
                 return
-            displaced = self._readers.pop(current, None)
-            reader.retarget(previous, current)
-            self._readers[current] = reader
-        if displaced is not None and displaced is not reader:
-            displaced.stop()
+            if expected_agent_id is None and len(matches) > 1:
+                raise RuntimeError(
+                    f"ambiguous observed session for {previous}; "
+                    "stable agentId is required for rename"
+                )
+            for key, reader in matches:
+                self._readers.pop(key, None)
+                reader.retarget(previous, current)
+                next_key = self._key_for_reader(reader)
+                displaced = self._readers.get(next_key)
+                if displaced is not None and displaced is not reader:
+                    raise RuntimeError(
+                        f"observer rename collision for {current}"
+                    )
+                self._readers[next_key] = reader
 
     def stop_all(self) -> None:
         with self._lock:

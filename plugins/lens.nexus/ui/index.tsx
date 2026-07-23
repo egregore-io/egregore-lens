@@ -95,22 +95,19 @@ const plugin: LensPlugin = {
                 sessionId: explicitSessionId,
               }
             : null;
-        const uniqueMember =
-          mode === "session" && !explicitAuthority
-            ? ui.memberForAgent(target)
-            : null;
-        const agentId =
-          explicitAuthority?.agentId ?? uniqueMember?.agentId ?? null;
-        const sessionId =
-          explicitAuthority?.sessionId ?? uniqueMember?.sessionId ?? null;
+        const identity = ui.resolveConversationIdentity(
+          mode,
+          target,
+          explicitAuthority ?? undefined,
+        );
+        if (!identity) return null;
         return {
           binding,
-          chatId:
-            mode === "session" && agentId && sessionId
-              ? `nexus:session:${agentId}:${sessionId}`
-              : `nexus:${mode}:${target}`,
-          sessionId: mode === "session" ? sessionId : null,
-          ...(mode === "session" && agentId ? { agentId } : {}),
+          chatId: identity.chatId,
+          sessionId: mode === "session" ? identity.sessionId : null,
+          ...(mode === "session" && identity.agentId
+            ? { agentId: identity.agentId }
+            : {}),
           title: conversationTitle(mode, target),
         };
       },

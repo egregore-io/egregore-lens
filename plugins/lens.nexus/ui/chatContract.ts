@@ -15,9 +15,12 @@ import type { ChatInput, ChatMediaAttachment } from "@/ports/chat/ChatPort";
 import type { ProviderGroup, ToolCallChip, ToolCallGroup } from "@/lib/types";
 import type {
   ConversationMode,
+  NexusConversationIdentity,
   NexusObserveToolCall,
   NexusResolvedMessage,
 } from "./runtime";
+import { deriveNexusConversationIdentity } from "./runtime";
+export { deriveNexusConversationIdentity };
 import type {
   DesiredSessionModelSelection,
   SessionModelCatalog,
@@ -255,6 +258,7 @@ export function buildNexusChatContract(options: {
   rows: readonly NexusConversationRow[];
   membersCount?: number;
   inFlight: boolean;
+  identity?: NexusConversationIdentity;
   replyTarget?: NexusReplyTarget | null;
   prepareSubmit?: (input: ChatInput) => ChatInput;
   onSubmit: (text: string, clientMessageId?: string) => Promise<void>;
@@ -335,13 +339,20 @@ export function buildNexusChatContract(options: {
       },
     });
   }
+  const identity =
+    options.identity ??
+    deriveNexusConversationIdentity({
+      mode: options.mode,
+      target: options.target,
+    });
+  if (!identity) {
+    throw new Error("Nexus conversation identity is unavailable");
+  }
   return options.chatPlane.buildConversation({
     identity: {
-      chatId: `nexus:${options.mode}:${options.target}`,
+      ...identity,
       scope: "primary",
       presentation: options.mode === "session" ? "conversation" : "thread",
-      sessionId: `nexus:${options.target}`,
-      surfaceId: `nexus-conversation:${options.target}`,
     },
     transcript: {
       messages,

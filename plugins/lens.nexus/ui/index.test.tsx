@@ -212,6 +212,37 @@ function boundConversationHeader(bound: {
   return HeaderRightControls!;
 }
 
+function expectedExactConversationIdentity(
+  gateway: string,
+  agentId: string,
+  sessionId: string,
+) {
+  const lane = JSON.stringify([gateway, agentId, sessionId]);
+  return {
+    chatId: `nexus:session:v1:${lane}`,
+    sessionId,
+    agentId,
+    surfaceId: `nexus-conversation:v1:${lane}`,
+  };
+}
+
+function exactHugoStreamMutation<T extends Record<string, unknown>>(
+  mutation: T,
+): T & {
+  session: "hugo";
+  gateway: "http://g";
+  agentId: "a1";
+  runtimeSessionId: "s_475";
+} {
+  return {
+    session: "hugo",
+    gateway: "http://g",
+    agentId: "a1",
+    runtimeSessionId: "s_475",
+    ...mutation,
+  };
+}
+
 describe("activate", () => {
   it("disposes fleet, session-stream, and PACT subscriptions on deactivate", () => {
     const { ctx, eventUnsubscribers } = fakeCtx();
@@ -260,9 +291,22 @@ describe("activate", () => {
     boundConversationHeader(bound);
   });
 
-  it("restores a session resolver binding from authoritative agent and session params", () => {
-    const { ctx } = fakeCtx();
+  it("restores one exact resolver identity from current Gateway, agent, and session params", async () => {
+    const member = {
+      agentId: "a_two",
+      name: "duplicate",
+      sessionId: "s_two",
+      agent: "codex",
+      presence: "online",
+      currentWork: null,
+    };
+    const { ctx, bound } = fakeCtx({
+      responses: { ...CONNECTED, members: { members: [member] } },
+    });
     plugin.activate(ctx);
+    const Dashboard = bound.surfaces.get("nexus")!;
+    render(<Dashboard params={{}} updateParams={() => {}} active={false} />);
+    await screen.findByText("Gateway: http://g");
 
     expect(
       resolveChatPaneBinding({
@@ -275,11 +319,78 @@ describe("activate", () => {
         },
       }),
     ).toMatchObject({
-      chatId: "nexus:session:a_two:s_two",
-      agentId: "a_two",
+      chatId: expectedExactConversationIdentity("http://g", "a_two", "s_two")
+        .chatId,
       sessionId: "s_two",
+      agentId: "a_two",
       title: "duplicate",
     });
+  });
+
+  it("fails closed for an ambiguous legacy name and keeps explicit duplicate-name lanes distinct", async () => {
+    const members = [
+      {
+        agentId: "a_one",
+        name: "duplicate",
+        sessionId: "s_one",
+        agent: "claude",
+        presence: "online",
+        currentWork: null,
+      },
+      {
+        agentId: "a_two",
+        name: "duplicate",
+        sessionId: "s_two",
+        agent: "codex",
+        presence: "online",
+        currentWork: null,
+      },
+    ];
+    const { ctx, bound } = fakeCtx({
+      responses: { ...CONNECTED, members: { members } },
+    });
+    plugin.activate(ctx);
+    const Dashboard = bound.surfaces.get("nexus")!;
+    render(<Dashboard params={{}} updateParams={() => {}} active={false} />);
+    await screen.findByText("Gateway: http://g");
+
+    const legacy = resolveChatPaneBinding({
+      resolverId: "lens.nexus.conversation",
+      target: { mode: "session", target: "duplicate" },
+    });
+    const first = resolveChatPaneBinding({
+      resolverId: "lens.nexus.conversation",
+      target: {
+        mode: "session",
+        target: "duplicate",
+        agentId: "a_one",
+        sessionId: "s_one",
+      },
+    });
+    const second = resolveChatPaneBinding({
+      resolverId: "lens.nexus.conversation",
+      target: {
+        mode: "session",
+        target: "duplicate",
+        agentId: "a_two",
+        sessionId: "s_two",
+      },
+    });
+
+    expect(legacy).toBeNull();
+    expect(first).toMatchObject({
+      chatId: expectedExactConversationIdentity("http://g", "a_one", "s_one")
+        .chatId,
+      sessionId: "s_one",
+      agentId: "a_one",
+    });
+    expect(second).toMatchObject({
+      chatId: expectedExactConversationIdentity("http://g", "a_two", "s_two")
+        .chatId,
+      sessionId: "s_two",
+      agentId: "a_two",
+    });
+    expect(first?.chatId).not.toBe(second?.chatId);
   });
 
   it("opens side chats with resolver-owned conversation bindings", () => {
@@ -984,7 +1095,13 @@ describe("conversation", () => {
     const Conversation = bound.surfaces.get("nexus-conversation")!;
     render(
       <Conversation
-        params={{ mode: "session", target: "hugo", view: "chat" }}
+        params={{
+          mode: "session",
+          target: "hugo",
+          agentId: "a1",
+          sessionId: "s_475",
+          view: "chat",
+        }}
         updateParams={() => {}}
         active
       />,
@@ -1052,7 +1169,7 @@ describe("conversation", () => {
     );
   });
 
-  it("unknown or disconnected status never sends and keeps the draft", async () => {
+  it("disconnected status never sends and keeps the draft", async () => {
     // A chat mutation must never race ahead of authoritative write
     // readiness (Paul, dm m_b8b8ecc5): with status unknown (read failed) or
     // disconnected, Send makes zero calls, keeps the draft, and does NOT
@@ -1060,7 +1177,13 @@ describe("conversation", () => {
     const { ctx, bound, invoke } = fakeCtx({
       responses: {
         ...CONNECTED,
-        status: new Error("gateway unreachable"),
+        status: {
+          configured: true,
+          connected: false,
+          gatewayUrl: "http://g",
+          writeAuthenticated: false,
+          error: "gateway unreachable",
+        },
         observe_tail: { events: [], live: true },
       },
       identity: { name: "Earl Tan" },
@@ -1069,7 +1192,13 @@ describe("conversation", () => {
     const Conversation = bound.surfaces.get("nexus-conversation")!;
     render(
       <Conversation
-        params={{ mode: "session", target: "hugo", view: "chat" }}
+        params={{
+          mode: "session",
+          target: "hugo",
+          agentId: "a1",
+          sessionId: "s_475",
+          view: "chat",
+        }}
         updateParams={() => {}}
         active
       />,
@@ -1116,7 +1245,13 @@ describe("conversation", () => {
     const Conversation = bound.surfaces.get("nexus-conversation")!;
     render(
       <Conversation
-        params={{ mode: "session", target: "hugo", view: "chat" }}
+        params={{
+          mode: "session",
+          target: "hugo",
+          agentId: "a1",
+          sessionId: "s_475",
+          view: "chat",
+        }}
         updateParams={() => {}}
         active
       />,
@@ -1162,7 +1297,7 @@ describe("conversation", () => {
           turnActive: false,
           queue: {
             target: "hugo",
-            sessionId: "s_hugo",
+            sessionId: "s_475",
             turnActive: false,
             steerCapability: "native_steer",
             seq: 3,
@@ -1185,12 +1320,14 @@ describe("conversation", () => {
     );
 
     const input = await screen.findByRole("textbox");
-    emitEvent("session-stream", {
-      session: "hugo",
-      op: "turn_active",
-      turnActive: true,
-      sourceEventId: "ws-tool-loop-active",
-    });
+    emitEvent(
+      "session-stream",
+      exactHugoStreamMutation({
+        op: "turn_active",
+        turnActive: true,
+        sourceEventId: "ws-tool-loop-active",
+      }),
+    );
     await screen.findByRole("button", { name: "Stop" });
     fireEvent.change(input, { target: { value: "steer while signed out" } });
     fireEvent.click(
@@ -1219,7 +1356,7 @@ describe("conversation", () => {
           turnActive: false,
           queue: {
             target: "hugo",
-            sessionId: "s_hugo",
+            sessionId: "s_475",
             turnActive: false,
             steerCapability: "interrupt_and_send",
             seq: 3,
@@ -1246,12 +1383,14 @@ describe("conversation", () => {
     );
 
     await screen.findByRole("textbox");
-    emitEvent("session-stream", {
-      session: "hugo",
-      op: "turn_active",
-      turnActive: true,
-      sourceEventId: "ws-turn-active",
-    });
+    emitEvent(
+      "session-stream",
+      exactHugoStreamMutation({
+        op: "turn_active",
+        turnActive: true,
+        sourceEventId: "ws-turn-active",
+      }),
+    );
     fireEvent.click(await screen.findByRole("button", { name: "Stop" }));
 
     await waitFor(() =>
@@ -1622,41 +1761,43 @@ describe("conversation", () => {
     ).toBeNull();
     expect(invoke.mock.calls.some(([verb]) => verb === "prompt")).toBe(false);
 
-    emitEvent("session-stream", {
-      session: "hugo",
-      runtimeSessionId: "s_475",
-      op: "queue_snapshot",
-      commands: [],
-      queueRevision: 1,
-      queueSequence: 1,
-      turnActive: true,
-    });
-    emitEvent("session-stream", {
-      session: "hugo",
-      runtimeSessionId: "s_475",
-      op: "command_receipt",
-      commandKind: "harness.prompt",
-      commandId: "cmd-model-1",
-      clientId: "client-model-1",
-      sessionId: "s_475",
-      state: "completed",
-      revision: 2,
-      seq: 2,
-      callerId: "s_operator",
-      callerKind: "human",
-      callerName: "Earl Tan",
-      callerSessionId: "s_operator",
-      result: {
-        delivered: true,
-        appliedModel: {
-          catalogRevision: "catalog-1",
-          modelId: "target-model",
-          runtimeId: "runtime-hugo",
-          adapterGeneration: "adapter-1",
-          nativeAckId: "native-ack-1",
+    emitEvent(
+      "session-stream",
+      exactHugoStreamMutation({
+        op: "queue_snapshot",
+        commands: [],
+        queueRevision: 1,
+        queueSequence: 1,
+        turnActive: true,
+      }),
+    );
+    emitEvent(
+      "session-stream",
+      exactHugoStreamMutation({
+        op: "command_receipt",
+        commandKind: "harness.prompt",
+        commandId: "cmd-model-1",
+        clientId: "client-model-1",
+        sessionId: "s_475",
+        state: "completed",
+        revision: 2,
+        seq: 2,
+        callerId: "s_operator",
+        callerKind: "human",
+        callerName: "Earl Tan",
+        callerSessionId: "s_operator",
+        result: {
+          delivered: true,
+          appliedModel: {
+            catalogRevision: "catalog-1",
+            modelId: "target-model",
+            runtimeId: "runtime-hugo",
+            adapterGeneration: "adapter-1",
+            nativeAckId: "native-ack-1",
+          },
         },
-      },
-    });
+      }),
+    );
     await screen.findByTitle("Running target-model. Click to switch model.");
   });
 
@@ -1751,23 +1892,24 @@ describe("conversation", () => {
     ).toBeNull();
 
     const firstClientId = first.clientMessageId as string;
-    emitEvent("session-stream", {
-      session: "hugo",
-      runtimeSessionId: "s_475",
-      op: "command_receipt",
-      commandKind: "harness.prompt",
-      commandId: "cmd-1",
-      clientId: firstClientId,
-      sessionId: "s_475",
-      state: "failed",
-      revision: 2,
-      seq: 2,
-      callerId: "s_operator",
-      callerKind: "human",
-      callerName: "Earl Tan",
-      callerSessionId: "s_operator",
-      error: { code: -32001, message: "model apply failed" },
-    });
+    emitEvent(
+      "session-stream",
+      exactHugoStreamMutation({
+        op: "command_receipt",
+        commandKind: "harness.prompt",
+        commandId: "cmd-1",
+        clientId: firstClientId,
+        sessionId: "s_475",
+        state: "failed",
+        revision: 2,
+        seq: 2,
+        callerId: "s_operator",
+        callerKind: "human",
+        callerName: "Earl Tan",
+        callerSessionId: "s_operator",
+        error: { code: -32001, message: "model apply failed" },
+      }),
+    );
     const retry = await screen.findByRole("button", {
       name: "Retry exact prompt",
     });
@@ -1802,32 +1944,33 @@ describe("conversation", () => {
       screen.queryByTitle("Running model-one. Click to switch model."),
     ).toBeNull();
 
-    emitEvent("session-stream", {
-      session: "hugo",
-      runtimeSessionId: "s_475",
-      op: "command_receipt",
-      commandKind: "harness.prompt",
-      commandId: "cmd-2",
-      clientId: second.clientMessageId,
-      sessionId: "s_475",
-      state: "completed",
-      revision: 3,
-      seq: 3,
-      callerId: "s_operator",
-      callerKind: "human",
-      callerName: "Earl Tan",
-      callerSessionId: "s_operator",
-      result: {
-        delivered: true,
-        appliedModel: {
-          catalogRevision: "catalog-1",
-          modelId: "model-one",
-          runtimeId: "runtime-hugo",
-          adapterGeneration: "adapter-1",
-          nativeAckId: "native-retry",
+    emitEvent(
+      "session-stream",
+      exactHugoStreamMutation({
+        op: "command_receipt",
+        commandKind: "harness.prompt",
+        commandId: "cmd-2",
+        clientId: second.clientMessageId,
+        sessionId: "s_475",
+        state: "completed",
+        revision: 3,
+        seq: 3,
+        callerId: "s_operator",
+        callerKind: "human",
+        callerName: "Earl Tan",
+        callerSessionId: "s_operator",
+        result: {
+          delivered: true,
+          appliedModel: {
+            catalogRevision: "catalog-1",
+            modelId: "model-one",
+            runtimeId: "runtime-hugo",
+            adapterGeneration: "adapter-1",
+            nativeAckId: "native-retry",
+          },
         },
-      },
-    });
+      }),
+    );
     await screen.findByTitle(
       "Selected model-two for the next turn. Running model-one. Click to switch model.",
     );
@@ -1898,6 +2041,271 @@ describe("conversation", () => {
     ).toHaveLength(1);
   });
 
+  it("keeps two mounted exact-session panes on independent live projections", async () => {
+    const members = [
+      {
+        agentId: "a_shared",
+        name: "worker",
+        sessionId: "s_old",
+        agent: "codex",
+        presence: "online",
+        currentWork: null,
+      },
+      {
+        agentId: "a_shared",
+        name: "worker",
+        sessionId: "s_new",
+        agent: "codex",
+        presence: "online",
+        currentWork: null,
+      },
+    ];
+    const { ctx, bound, invoke } = fakeCtx({
+      responses: {
+        ...CONNECTED,
+        members: { members },
+        queue_snapshot: (args: unknown) => ({
+          target: "worker",
+          sessionId: (args as { sessionId: string }).sessionId,
+          turnActive: false,
+          steerCapability: "native_steer",
+          seq: 0,
+          revision: 0,
+          commands: [],
+        }),
+        observe_tail: (args: unknown) => {
+          const sessionId = (args as { sessionId: string }).sessionId;
+          return {
+            events: [
+              {
+                id: `row:${sessionId}`,
+                messageId: `row:${sessionId}`,
+                role: "agent",
+                when: sessionId === "s_old" ? 1 : 2,
+                text: `live:${sessionId}`,
+              },
+            ],
+            live: true,
+            queue: {
+              target: "worker",
+              sessionId,
+              turnActive: false,
+              steerCapability: "native_steer",
+              seq: 0,
+              revision: 0,
+              commands: [],
+            },
+          };
+        },
+        session_transcript: {
+          events: [],
+          has_before: false,
+          has_after: false,
+          cursors: { before: null, after: null },
+          head: { root_id: "root-shared", revision: 1 },
+        },
+      },
+      identity: { name: "Earl Tan" },
+    });
+    plugin.activate(ctx);
+    const Conversation = bound.surfaces.get("nexus-conversation")!;
+
+    render(
+      <>
+        <Conversation
+          params={{
+            mode: "session",
+            target: "worker",
+            agentId: "a_shared",
+            sessionId: "s_old",
+          }}
+          updateParams={() => {}}
+          active={false}
+        />
+        <Conversation
+          params={{
+            mode: "session",
+            target: "worker",
+            agentId: "a_shared",
+            sessionId: "s_new",
+          }}
+          updateParams={() => {}}
+          active={false}
+        />
+      </>,
+    );
+
+    await screen.findByText("live:s_old");
+    await screen.findByText("live:s_new");
+    const chatIds = [
+      ...document.querySelectorAll<HTMLElement>("[data-chat-id]"),
+    ].map((node) => node.dataset.chatId);
+    expect(chatIds).toEqual(
+      expect.arrayContaining([
+        expectedExactConversationIdentity("http://g", "a_shared", "s_old")
+          .chatId,
+        expectedExactConversationIdentity("http://g", "a_shared", "s_new")
+          .chatId,
+      ]),
+    );
+    expect(new Set(chatIds)).toHaveLength(2);
+    const observeCalls = invoke.mock.calls.filter(
+      ([verb]) => verb === "observe_tail",
+    );
+    expect(observeCalls).toEqual(
+      expect.arrayContaining([
+        [
+          "observe_tail",
+          { name: "worker", agentId: "a_shared", sessionId: "s_old" },
+        ],
+        [
+          "observe_tail",
+          { name: "worker", agentId: "a_shared", sessionId: "s_new" },
+        ],
+      ]),
+    );
+  });
+
+  it("rebinds one mounted exact-session pane when the connected Gateway changes", async () => {
+    let gatewayUrl = "http://gateway-a";
+    const { ctx, bound, invoke } = fakeCtx({
+      responses: {
+        ...CONNECTED,
+        status: () => ({
+          ...CONNECTED.status,
+          gatewayUrl,
+        }),
+        set_gateway_url: (args: unknown) => {
+          gatewayUrl = (args as { url: string }).url;
+          return { ok: true };
+        },
+        queue_snapshot: {
+          target: "hugo",
+          sessionId: "s_475",
+          turnActive: false,
+          steerCapability: "native_steer",
+          seq: 0,
+          revision: 0,
+          commands: [],
+        },
+        observe_tail: () => ({
+          events: [
+            {
+              id: `live:${gatewayUrl}`,
+              messageId: `live:${gatewayUrl}`,
+              role: "agent",
+              when: gatewayUrl.endsWith("-a") ? 1 : 2,
+              text: `live:${gatewayUrl}`,
+            },
+          ],
+          live: true,
+          queue: {
+            target: "hugo",
+            sessionId: "s_475",
+            turnActive: false,
+            steerCapability: "native_steer",
+            seq: 0,
+            revision: 0,
+            commands: [],
+          },
+        }),
+        session_transcript: {
+          events: [],
+          has_before: false,
+          has_after: false,
+          cursors: { before: null, after: null },
+          head: { root_id: "root-hugo", revision: 1 },
+        },
+        observe_stop: { ok: true },
+      },
+      identity: { name: "Earl Tan" },
+    });
+    plugin.activate(ctx);
+    const Dashboard = bound.surfaces.get("nexus")!;
+    const Conversation = bound.surfaces.get("nexus-conversation")!;
+
+    render(<Dashboard params={{}} updateParams={() => {}} active={false} />);
+    await screen.findByText("Gateway: http://gateway-a");
+    render(
+      <Conversation
+        params={{
+          mode: "session",
+          target: "hugo",
+          agentId: "a1",
+          sessionId: "s_475",
+        }}
+        updateParams={() => {}}
+        active
+      />,
+    );
+
+    await waitFor(() =>
+      expect(
+        invoke.mock.calls.filter(([verb]) => verb === "observe_tail"),
+      ).toHaveLength(1),
+    );
+    const restored = resolveChatPaneBinding({
+      resolverId: "lens.nexus.conversation",
+      target: {
+        mode: "session",
+        target: "hugo",
+        agentId: "a1",
+        sessionId: "s_475",
+      },
+    });
+    const initialChatId = document
+      .querySelector<HTMLElement>("[data-chat-id]")
+      ?.getAttribute("data-chat-id");
+    expect(initialChatId).toBe(restored?.chatId);
+    fireEvent.change(
+      screen.getByPlaceholderText(
+        "Prompt session — injects a turn into hugo's session…",
+      ),
+      { target: { value: "gateway-a draft" } },
+    );
+    fireEvent.change(screen.getByLabelText("Gateway URL"), {
+      target: { value: "http://gateway-b" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+
+    await waitFor(() =>
+      expect(
+        invoke.mock.calls.filter(([verb]) => verb === "observe_tail"),
+      ).toHaveLength(2),
+    );
+    const rotatedIdentity = expectedExactConversationIdentity(
+      "http://gateway-b",
+      "a1",
+      "s_475",
+    );
+    await waitFor(() =>
+      expect(
+        document
+          .querySelector<HTMLElement>("[data-chat-id]")
+          ?.getAttribute("data-chat-id"),
+      ).toBe(rotatedIdentity.chatId),
+    );
+    expect(rotatedIdentity.chatId).not.toBe(initialChatId);
+    expect(
+      (
+        screen.getByPlaceholderText(
+          "Prompt session — injects a turn into hugo's session…",
+        ) as HTMLTextAreaElement
+      ).value,
+    ).toBe("");
+    expect(invoke).toHaveBeenCalledWith("observe_stop", {
+      name: "hugo",
+      agentId: "a1",
+      sessionId: "s_475",
+      gateway: "http://gateway-a",
+    });
+    expect(
+      invoke.mock.calls
+        .filter(([verb]) => verb === "observe_tail" || verb === "observe_stop")
+        .map(([verb]) => verb),
+    ).toEqual(["observe_tail", "observe_stop", "observe_tail"]);
+  });
+
   it("session mode: observe rows + the inject-a-turn composer", async () => {
     const { ctx, bound, invoke } = fakeCtx({
       responses: {
@@ -1937,6 +2345,8 @@ describe("conversation", () => {
     await waitFor(() =>
       expect(invoke).toHaveBeenCalledWith("prompt", {
         name: "hugo",
+        agentId: "a1",
+        sessionId: "s_475",
         message: "carry on",
         clientMessageId: expect.stringMatching(/^lens:nexus:hugo:/),
       }),
@@ -1994,41 +2404,45 @@ describe("conversation", () => {
 
     // The live gateway can echo the operator row as soon as it accepts the
     // durable command. Queue state still wins until execution actually starts.
-    emitEvent("session-stream", {
-      session: "hugo",
-      op: "upsert",
-      row: {
-        id: clientMessageId,
-        messageId: clientMessageId,
-        streamEventId: "cursor-accepted",
-        role: "operator",
-        from: null,
-        when: Date.now(),
-        text: "carry on",
-      },
-    });
+    emitEvent(
+      "session-stream",
+      exactHugoStreamMutation({
+        op: "upsert",
+        row: {
+          id: clientMessageId,
+          messageId: clientMessageId,
+          streamEventId: "cursor-accepted",
+          role: "operator",
+          from: null,
+          when: Date.now(),
+          text: "carry on",
+        },
+      }),
+    );
     expect(document.querySelectorAll(".lens-chat-user-text")).toHaveLength(0);
 
     const transition = (
       state: "queued" | "claimed" | "started",
       sequence: number,
     ) => {
-      emitEvent("session-stream", {
-        session: "hugo",
-        op: "queue_transition",
-        command: {
-          commandId: "cmd-1",
-          clientMessageId,
-          sessionId: "s_hugo",
-          text: "carry on",
-          state,
-          createdAt: Date.now(),
-          revision: sequence,
-          sequence,
-        },
-        queueRevision: sequence,
-        queueSequence: sequence,
-      });
+      emitEvent(
+        "session-stream",
+        exactHugoStreamMutation({
+          op: "queue_transition",
+          command: {
+            commandId: "cmd-1",
+            clientMessageId,
+            sessionId: "s_475",
+            text: "carry on",
+            state,
+            createdAt: Date.now(),
+            revision: sequence,
+            sequence,
+          },
+          queueRevision: sequence,
+          queueSequence: sequence,
+        }),
+      );
     };
 
     transition("queued", 1);
@@ -2048,23 +2462,25 @@ describe("conversation", () => {
       );
     });
 
-    emitEvent("session-stream", {
-      session: "hugo",
-      op: "upsert",
-      row: {
-        id: clientMessageId,
-        messageId: clientMessageId,
-        streamEventId: "cursor-pending",
-        role: "operator",
-        from: null,
-        when: Date.now(),
-        text: "carry on",
-      },
-    });
+    emitEvent(
+      "session-stream",
+      exactHugoStreamMutation({
+        op: "upsert",
+        row: {
+          id: clientMessageId,
+          messageId: clientMessageId,
+          streamEventId: "cursor-pending",
+          role: "operator",
+          from: null,
+          when: Date.now(),
+          text: "carry on",
+        },
+      }),
+    );
     acceptPrompt({
       commandId: "cmd-1",
       clientMessageId,
-      sessionId: "s_hugo",
+      sessionId: "s_475",
       state: "started",
       revision: 3,
       seq: 3,
@@ -2074,22 +2490,24 @@ describe("conversation", () => {
       expect(document.querySelectorAll(".lens-chat-user-text")).toHaveLength(1);
     });
 
-    emitEvent("session-stream", {
-      session: "hugo",
-      op: "queue_transition",
-      command: {
-        commandId: "cmd-1",
-        clientMessageId,
-        sessionId: "s_hugo",
-        text: "carry on",
-        state: "completed",
-        createdAt: Date.now(),
-        revision: 4,
-        sequence: 4,
-      },
-      queueRevision: 4,
-      queueSequence: 4,
-    });
+    emitEvent(
+      "session-stream",
+      exactHugoStreamMutation({
+        op: "queue_transition",
+        command: {
+          commandId: "cmd-1",
+          clientMessageId,
+          sessionId: "s_475",
+          text: "carry on",
+          state: "completed",
+          createdAt: Date.now(),
+          revision: 4,
+          sequence: 4,
+        },
+        queueRevision: 4,
+        queueSequence: 4,
+      }),
+    );
     await waitFor(() =>
       expect(screen.queryByTestId("durable-command-queue")).toBeNull(),
     );
@@ -2116,24 +2534,28 @@ describe("conversation", () => {
     await screen.findByTestId("nexus-conversation");
     expect(screen.queryByTestId("queue-authority-banner")).toBeNull();
 
-    emitEvent("session-stream", {
-      session: "hugo",
-      op: "queue_authority",
-      available: false,
-      error: "event page poll failed",
-      phase: "events",
-    });
+    emitEvent(
+      "session-stream",
+      exactHugoStreamMutation({
+        op: "queue_authority",
+        available: false,
+        error: "event page poll failed",
+        phase: "events",
+      }),
+    );
     const banner = await screen.findByTestId("queue-authority-banner");
     expect(banner.getAttribute("role")).toBe("alert");
     expect(banner.textContent).toContain("queue");
     expect(banner.textContent).toContain("event page poll failed");
 
-    emitEvent("session-stream", {
-      session: "hugo",
-      op: "queue_authority",
-      available: true,
-      seq: 7,
-    });
+    emitEvent(
+      "session-stream",
+      exactHugoStreamMutation({
+        op: "queue_authority",
+        available: true,
+        seq: 7,
+      }),
+    );
     await waitFor(() =>
       expect(screen.queryByTestId("queue-authority-banner")).toBeNull(),
     );
@@ -2148,7 +2570,7 @@ describe("conversation", () => {
           live: true,
           queue: {
             target: "hugo",
-            sessionId: "s_hugo",
+            sessionId: "s_475",
             turnActive: false,
             steerCapability: "native_steer",
             seq: 2,
@@ -2157,7 +2579,7 @@ describe("conversation", () => {
               {
                 commandId: "cmd-failed",
                 clientMessageId: "client-failed",
-                sessionId: "s_hugo",
+                sessionId: "s_475",
                 text: "failed draft",
                 state: "failed",
                 createdAt: 1,
@@ -2168,7 +2590,7 @@ describe("conversation", () => {
               {
                 commandId: "cmd-cancelled",
                 clientMessageId: "client-cancelled",
-                sessionId: "s_hugo",
+                sessionId: "s_475",
                 text: "cancelled draft",
                 state: "cancelled",
                 createdAt: 2,
@@ -2178,7 +2600,7 @@ describe("conversation", () => {
               {
                 commandId: "cmd-completed",
                 clientMessageId: "client-completed",
-                sessionId: "s_hugo",
+                sessionId: "s_475",
                 text: "historical completed command",
                 state: "completed",
                 createdAt: 3,
@@ -2218,7 +2640,7 @@ describe("conversation", () => {
           turnActive: false,
           queue: {
             target: "hugo",
-            sessionId: "s_hugo",
+            sessionId: "s_475",
             turnActive: false,
             steerCapability: "native_steer",
             seq: 3,
@@ -2248,12 +2670,14 @@ describe("conversation", () => {
     const observeCallsBefore = invoke.mock.calls.filter(
       ([verb]) => verb === "observe_tail",
     ).length;
-    emitEvent("session-stream", {
-      session: "hugo",
-      op: "turn_active",
-      turnActive: true,
-      sourceEventId: "ws-tool-loop-active",
-    });
+    emitEvent(
+      "session-stream",
+      exactHugoStreamMutation({
+        op: "turn_active",
+        turnActive: true,
+        sourceEventId: "ws-tool-loop-active",
+      }),
+    );
     await screen.findByRole("button", { name: "Stop" });
     fireEvent.change(input, { target: { value: "look here next" } });
     expect(
@@ -2269,6 +2693,8 @@ describe("conversation", () => {
         "steer",
         {
           name: "hugo",
+          agentId: "a1",
+          sessionId: "s_475",
           message: "look here next",
           clientMessageId: expect.stringMatching(/^lens:nexus:hugo:/),
         },
@@ -2283,19 +2709,21 @@ describe("conversation", () => {
     const steerCall = invoke.mock.calls.find(([verb]) => verb === "steer");
     const clientMessageId = (steerCall?.[1] as { clientMessageId: string })
       .clientMessageId;
-    emitEvent("session-stream", {
-      session: "hugo",
-      op: "upsert",
-      row: {
-        id: clientMessageId,
-        messageId: clientMessageId,
-        streamEventId: "cursor-steer",
-        role: "operator",
-        from: null,
-        when: Date.now(),
-        text: "look here next",
-      },
-    });
+    emitEvent(
+      "session-stream",
+      exactHugoStreamMutation({
+        op: "upsert",
+        row: {
+          id: clientMessageId,
+          messageId: clientMessageId,
+          streamEventId: "cursor-steer",
+          role: "operator",
+          from: null,
+          when: Date.now(),
+          text: "look here next",
+        },
+      }),
+    );
     await waitFor(() =>
       expect(document.querySelector(".lens-chat-user-text")?.textContent).toBe(
         "look here next",
@@ -2317,7 +2745,7 @@ describe("conversation", () => {
           turnActive: false,
           queue: {
             target: "hugo",
-            sessionId: "s_hugo",
+            sessionId: "s_475",
             turnActive: false,
             steerCapability: "native_steer",
             seq: 3,

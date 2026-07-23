@@ -1,14 +1,76 @@
 from __future__ import annotations
 
 import asyncio
+import json
+from collections import deque
+from types import SimpleNamespace
 from typing import Any, cast
 
+import aiohttp
 import pytest
 
 from lens_nexus.config import NexusAuth
 from lens_nexus.errors import NexusProtocolError
 from lens_nexus.models import FrozenSessionModelSelection
 from lens_nexus.transport.websocket import SessionStream, SessionTarget
+
+
+class _ScriptedSocket:
+    _END = object()
+
+    def __init__(self) -> None:
+        self.sent: list[dict[str, Any]] = []
+        self.connected = asyncio.Event()
+        self.sent_event = asyncio.Event()
+        self.incoming: asyncio.Queue[object] = asyncio.Queue()
+
+    async def send_json(self, frame: dict[str, Any]) -> None:
+        self.sent.append(frame)
+        self.sent_event.set()
+
+    def __aiter__(self) -> "_ScriptedSocket":
+        return self
+
+    async def __anext__(self):
+        frame = await self.incoming.get()
+        if frame is self._END:
+            raise StopAsyncIteration
+        return SimpleNamespace(
+            type=aiohttp.WSMsgType.TEXT,
+            data=json.dumps(frame),
+        )
+
+    def feed(self, frame: dict[str, Any]) -> None:
+        self.incoming.put_nowait(frame)
+
+    def end(self) -> None:
+        self.incoming.put_nowait(self._END)
+
+
+class _SocketContext:
+    def __init__(self, socket: _ScriptedSocket) -> None:
+        self.socket = socket
+
+    async def __aenter__(self) -> _ScriptedSocket:
+        self.socket.connected.set()
+        return self.socket
+
+    async def __aexit__(self, *_args: object) -> None:
+        return None
+
+
+class _FakeClientSession:
+    def __init__(self, socket: _ScriptedSocket) -> None:
+        self.socket = socket
+
+    async def __aenter__(self) -> "_FakeClientSession":
+        return self
+
+    async def __aexit__(self, *_args: object) -> None:
+        return None
+
+    def ws_connect(self, *_args: object, **_kwargs: object) -> _SocketContext:
+        return _SocketContext(self.socket)
 
 
 def _stream(agent_id: str, session_id: str) -> SessionStream:
@@ -109,6 +171,107 @@ async def test_configured_input_requeues_the_exact_frozen_gateway_envelope() -> 
 
 
 @pytest.mark.asyncio
+async def test_connected_sender_waits_for_fresh_exact_session_binding(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    stream = _stream("a_bob", "s_bob")
+    selection = FrozenSessionModelSelection(
+        catalogRevision="rev-1",
+        modelId="target-model",
+        expectedSessionId="s_bob",
+        expectedRuntimeId="rt-1",
+        expectedAdapterGeneration="gen-1",
+    )
+    envelope = stream.enqueue_input(
+        "configured",
+        client_message_id="input_binding",
+        model_selection=selection,
+    )
+    sockets = deque(
+        [_ScriptedSocket(), _ScriptedSocket(), _ScriptedSocket()]
+    )
+    monkeypatch.setattr(
+        "lens_nexus.transport.websocket.aiohttp.ClientSession",
+        lambda **_kwargs: _FakeClientSession(sockets.popleft()),
+    )
+    matching_snapshot = {
+        "t": "queue.snapshot",
+        "sessionId": "s_bob",
+        "target": "Bob",
+        "commands": [],
+    }
+
+    stream.feed_frame(matching_snapshot)
+    missing = sockets[0]
+    missing_run = asyncio.create_task(stream._run_once())
+    try:
+        await asyncio.wait_for(missing.connected.wait(), timeout=1)
+        await asyncio.sleep(0)
+        assert missing.sent == []
+        missing.end()
+        with pytest.raises(RuntimeError, match="session websocket ended"):
+            await asyncio.wait_for(missing_run, timeout=1)
+        assert missing.sent == []
+    finally:
+        missing_run.cancel()
+        await asyncio.gather(missing_run, return_exceptions=True)
+
+    stream.feed_frame(matching_snapshot)
+    mismatched = sockets[0]
+    mismatched_run = asyncio.create_task(stream._run_once())
+    try:
+        await asyncio.wait_for(mismatched.connected.wait(), timeout=1)
+        await asyncio.sleep(0)
+        assert mismatched.sent == []
+        mismatched.feed(
+            {
+                "t": "queue.snapshot",
+                "sessionId": "s_foreign",
+                "target": "Bob",
+                "commands": [],
+            }
+        )
+        with pytest.raises(NexusProtocolError, match="expected s_bob"):
+            await asyncio.wait_for(mismatched_run, timeout=1)
+        assert mismatched.sent == []
+    finally:
+        mismatched_run.cancel()
+        await asyncio.gather(mismatched_run, return_exceptions=True)
+
+    # Even a stale ready signal from an earlier socket is cleared when the
+    # next connection starts. Only its own matching snapshot releases work.
+    stream.feed_frame(matching_snapshot)
+    matched = sockets[0]
+    matched_run = asyncio.create_task(stream._run_once())
+    try:
+        await asyncio.wait_for(matched.connected.wait(), timeout=1)
+        await asyncio.sleep(0)
+        assert matched.sent == []
+        matched.feed(matching_snapshot)
+        await asyncio.wait_for(matched.sent_event.wait(), timeout=1)
+        assert len(matched.sent) == 1
+        assert matched.sent[0] is envelope
+        stream.feed_frame(
+            {
+                "t": "input.ack",
+                "clientMessageId": "input_binding",
+                "commandId": "cmd-binding",
+                "sessionId": "s_bob",
+                "state": "queued",
+                "revision": 1,
+                "seq": 1,
+            }
+        )
+        assert stream.pending_ids == ()
+        matched.end()
+        with pytest.raises(RuntimeError, match="session websocket ended"):
+            await asyncio.wait_for(matched_run, timeout=1)
+    finally:
+        matched_run.cancel()
+        await asyncio.gather(matched_run, return_exceptions=True)
+
+
+@pytest.mark.asyncio
 async def test_ordinary_input_frame_remains_byte_shape_compatible() -> None:
     stream = _stream("a_bob", "s_bob")
 
@@ -198,6 +361,97 @@ def test_two_bound_streams_cannot_consume_each_others_frames() -> None:
     assert bob.input_result("same")["commandId"] == "cmd_bob"
     assert paul.input_result("same") is None
     assert paul.pending_ids == ("same",)
+
+
+def test_input_ack_requires_the_exact_bound_runtime_session() -> None:
+    stream = _stream("a_bob", "s_bob")
+    stream.enqueue_input("one", client_message_id="same")
+
+    for observed in (None, "s_replacement"):
+        frame = {
+            "t": "input.ack",
+            "clientMessageId": "same",
+            "commandId": "cmd_bob",
+            "state": "queued",
+            "revision": 1,
+            "seq": 1,
+        }
+        if observed is not None:
+            frame["sessionId"] = observed
+        with pytest.raises(NexusProtocolError, match="expected s_bob"):
+            stream.feed_frame(frame)
+        assert stream.input_result("same") is None
+        assert stream.pending_ids == ("same",)
+
+    stream.feed_frame(
+        {
+            "t": "input.ack",
+            "clientMessageId": "same",
+            "commandId": "cmd_bob",
+            "sessionId": "s_bob",
+            "state": "queued",
+            "revision": 1,
+            "seq": 1,
+        }
+    )
+    assert stream.input_result("same")["commandId"] == "cmd_bob"
+    assert stream.pending_ids == ()
+
+
+def test_input_error_may_omit_but_must_not_contradict_the_bound_session() -> None:
+    missing = _stream("a_bob", "s_bob")
+    missing.enqueue_input("one", client_message_id="missing")
+    missing.feed_frame(
+        {
+            "t": "input.err",
+            "clientMessageId": "missing",
+            "error": "rejected before binding",
+        }
+    )
+    assert missing.input_result("missing")["error"] == "rejected before binding"
+    assert missing.pending_ids == ()
+
+    foreign = _stream("a_bob", "s_bob")
+    foreign.enqueue_input("one", client_message_id="foreign")
+    with pytest.raises(NexusProtocolError, match="expected s_bob"):
+        foreign.feed_frame(
+            {
+                "t": "input.err",
+                "clientMessageId": "foreign",
+                "sessionId": "s_replacement",
+                "error": "foreign failure",
+            }
+        )
+    assert foreign.input_result("foreign") is None
+    assert foreign.pending_ids == ("foreign",)
+
+
+def test_command_receipt_requires_the_exact_bound_runtime_session() -> None:
+    stream = _stream("a_bob", "s_bob")
+
+    for observed in (None, "s_replacement"):
+        frame = {
+            "t": "command.receipt",
+            "clientId": "same",
+            "commandId": "cmd_bob",
+            "state": "completed",
+        }
+        if observed is not None:
+            frame["sessionId"] = observed
+        with pytest.raises(NexusProtocolError, match="expected s_bob"):
+            stream.feed_frame(frame)
+        assert stream.command_receipt("same") is None
+
+    stream.feed_frame(
+        {
+            "t": "command.receipt",
+            "clientId": "same",
+            "commandId": "cmd_bob",
+            "sessionId": "s_bob",
+            "state": "completed",
+        }
+    )
+    assert stream.command_receipt("same")["commandId"] == "cmd_bob"
 
 
 def test_queue_snapshot_refuses_a_different_runtime_session() -> None:

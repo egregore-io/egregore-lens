@@ -56,6 +56,7 @@ class SessionStream:
         self._connect = connect
         self._outbound: deque[dict[str, Any]] = deque()
         self._outbound_event = asyncio.Event()
+        self._binding_ready = asyncio.Event()
         self._pending: dict[str, dict[str, Any]] = {}
         self._queued_ids: set[str] = set()
         self._input_results: dict[str, dict[str, Any]] = {}
@@ -274,8 +275,13 @@ class SessionStream:
                     f"{self.target.session_id}, received {observed or 'none'}"
                 )
             self._queue_snapshot = frame
+            self._binding_ready.set()
             return
         if frame_type in ("input.ack", "input.err"):
+            self._require_target_session(
+                frame,
+                required=frame_type == "input.ack",
+            )
             self._store_terminal(
                 self._input_results, frame, "clientMessageId"
             )
@@ -294,6 +300,7 @@ class SessionStream:
             )
             return
         if frame_type == "command.receipt":
+            self._require_target_session(frame, required=True)
             client_id = frame.get("clientId")
             if isinstance(client_id, str) and client_id:
                 self._command_receipts[client_id] = frame
@@ -315,6 +322,23 @@ class SessionStream:
             return
         if isinstance(frame, dict):
             self._events.append(frame)
+
+    def _require_target_session(
+        self,
+        frame: dict[str, Any],
+        *,
+        required: bool,
+    ) -> None:
+        observed = frame.get("sessionId")
+        if observed == self.target.session_id:
+            return
+        if observed is None and not required:
+            return
+        target = self.target.name or self.target.agent_id
+        raise NexusProtocolError(
+            f"runtime session changed for {target}: expected "
+            f"{self.target.session_id}, received {observed or 'none'}"
+        )
 
     def _store_terminal(
         self,
@@ -396,6 +420,7 @@ class SessionStream:
                 heartbeat=15,
                 protocols=self.protocols,
             ) as websocket:
+                self._binding_ready.clear()
                 sender = asyncio.create_task(self._send(websocket))
                 receiver = asyncio.create_task(self._receive(websocket))
                 try:
@@ -415,6 +440,7 @@ class SessionStream:
 
     async def _send(self, websocket: aiohttp.ClientWebSocketResponse) -> None:
         while not self._closed:
+            await self._binding_ready.wait()
             frame = await self.next_outbound()
             try:
                 await websocket.send_json(frame)

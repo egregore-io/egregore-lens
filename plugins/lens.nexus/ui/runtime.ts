@@ -573,6 +573,7 @@ export class NexusUi {
           pending.target,
           pending.sessionId,
           pending.authority,
+          pending.gateway,
         );
         void this.ctx.backend
           .invoke("observe_stop", {
@@ -2342,13 +2343,16 @@ export class NexusUi {
     target: string,
     sessionId: string | null,
     authority?: NexusSessionLaneAuthority,
+    gateway?: string,
   ): void {
     const exact = normalizeSessionLaneAuthority(authority);
+    const exactGateway = gateway?.trim() || null;
     const matches = exact
       ? [...this.sessionModelBindings.values()].filter(
           (binding) =>
             binding.agentId === exact.agentId &&
-            binding.sessionId === exact.sessionId,
+            binding.sessionId === exact.sessionId &&
+            (!exactGateway || binding.gateway === exactGateway),
         )
       : sessionId
         ? [...this.sessionModelBindings.values()].filter(

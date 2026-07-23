@@ -2007,6 +2007,86 @@ describe("NexusUi session runtime contract", () => {
     expect(invoke.mock.calls.filter(([verb]) => verb === "prompt")).toEqual([]);
   });
 
+  it("does not let delayed old-Gateway cleanup discard the new exact model binding", async () => {
+    let gatewayUrl = "http://gateway-a";
+    const lane = { agentId: "a_hugo", sessionId: "s_hugo" };
+    const { ctx, invoke } = fakeCtx({
+      ...CONNECTED,
+      status: () => ({
+        ...CONNECTED.status,
+        gatewayUrl,
+      }),
+      observe_stop: { ok: true },
+      models: () => ({
+        agentId: "a_hugo",
+        sessionId: "s_hugo",
+        runtimeId: gatewayUrl.endsWith("-a") ? "runtime-a" : "runtime-b",
+        adapterGeneration: gatewayUrl.endsWith("-a")
+          ? "adapter-a"
+          : "adapter-b",
+        catalogRevision: gatewayUrl.endsWith("-a") ? "catalog-a" : "catalog-b",
+        availability: "selectable",
+        models: [
+          {
+            id: gatewayUrl.endsWith("-a") ? "model-a" : "model-b",
+            displayName: gatewayUrl.endsWith("-a") ? "Model A" : "Model B",
+          },
+        ],
+      }),
+    });
+    const ui = new NexusUi(ctx);
+    await ui.store.refresh();
+    const releaseOld = ui.retainSessionObserver("hugo", "s_hugo", lane);
+    await ui.refreshSessionModelCatalog("hugo", lane);
+
+    gatewayUrl = "http://gateway-b";
+    await ui.store.refresh();
+    const releaseNew = ui.retainSessionObserver("hugo", "s_hugo", lane);
+    await ui.refreshSessionModelCatalog("hugo", lane);
+    ui.setDesiredSessionModel(
+      "hugo",
+      { catalogRevision: "catalog-b", modelId: "model-b" },
+      lane,
+    );
+    const frozen = ui.freezeSessionModelPrompt(
+      "hugo",
+      { clientMessageId: "client-b", text: "stay on gateway b" },
+      lane,
+    );
+    expect(frozen).not.toBeNull();
+
+    releaseOld();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(ui.sessionModelSnapshot("hugo", lane)).toMatchObject({
+      catalog: { catalogRevision: "catalog-b" },
+      desired: { catalogRevision: "catalog-b", modelId: "model-b" },
+    });
+    expect(
+      ui.sessionModels.isFrozenPromptPending(
+        {
+          gateway: "http://gateway-b",
+          agentId: "a_hugo",
+          sessionId: "s_hugo",
+        },
+        frozen!,
+      ),
+    ).toBe(true);
+    expect(invoke).toHaveBeenCalledWith("observe_stop", {
+      name: "hugo",
+      agentId: "a_hugo",
+      sessionId: "s_hugo",
+      gateway: "http://gateway-a",
+    });
+    expect(
+      invoke.mock.calls.filter(([verb]) => verb === "observe_stop"),
+    ).toHaveLength(1);
+
+    releaseNew();
+    await Promise.resolve();
+  });
+
   it("does not let an older catalog response overwrite a newer response", async () => {
     const resolvers: Array<(value: unknown) => void> = [];
     const { ctx } = fakeCtx({

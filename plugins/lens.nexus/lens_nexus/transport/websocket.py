@@ -11,17 +11,19 @@ from urllib.parse import urlencode
 
 import aiohttp
 import httpx
+from pydantic import ValidationError
 
 from ..config import NexusAuth, normalize_gateway_url
 from ..errors import NexusProtocolError
+from ..models.sessions import FrozenSessionModelSelection
 
 
 @dataclass(frozen=True, slots=True)
 class SessionTarget:
     gateway: str
-    name: str
     agent_id: str
     session_id: str
+    name: str | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "gateway", normalize_gateway_url(self.gateway))
@@ -29,6 +31,8 @@ class SessionTarget:
             raise ValueError("session binding requires a stable agent_id")
         if not self.session_id:
             raise ValueError("session binding requires an expected session_id")
+        if self.name is not None and not self.name:
+            raise ValueError("session name hint must not be empty")
 
 
 class SessionStream:
@@ -70,13 +74,12 @@ class SessionStream:
     def ws_url(self) -> str:
         base = httpx.URL(self.target.gateway)
         scheme = "wss" if base.scheme == "https" else "ws"
-        query = urlencode(
-            {
-                "session": self.target.name,
-                "agentId": self.target.agent_id,
-                "historyTurns": "0",
-            }
-        )
+        params: dict[str, str] = {}
+        if self.target.name is not None:
+            params["session"] = self.target.name
+        params["agentId"] = self.target.agent_id
+        params["historyTurns"] = "0"
+        query = urlencode(params)
         return str(
             base.copy_with(
                 scheme=scheme,
@@ -107,15 +110,38 @@ class SessionStream:
             await asyncio.gather(self._runner, return_exceptions=True)
 
     def enqueue_input(
-        self, text: str, *, client_message_id: str
+        self,
+        text: str,
+        *,
+        client_message_id: str,
+        model_selection: FrozenSessionModelSelection | None = None,
     ) -> dict[str, Any]:
+        frame: dict[str, Any] = {
+            "t": "input",
+            "text": text,
+            "clientMessageId": client_message_id,
+            "agentId": self.target.agent_id,
+        }
+        if model_selection is not None:
+            try:
+                selection = FrozenSessionModelSelection.model_validate(
+                    model_selection
+                )
+            except ValidationError as error:
+                raise NexusProtocolError(
+                    "configured prompt carries an invalid model selection"
+                ) from error
+            if selection.expected_session_id != self.target.session_id:
+                raise NexusProtocolError(
+                    "configured prompt selection belongs to a different "
+                    "runtime session"
+                )
+            frame["modelSelection"] = selection.model_dump(
+                by_alias=True,
+                exclude_defaults=True,
+            )
         return self._enqueue_pending(
-            {
-                "t": "input",
-                "text": text,
-                "clientMessageId": client_message_id,
-                "agentId": self.target.agent_id,
-            },
+            frame,
             client_message_id,
         )
 
@@ -125,10 +151,7 @@ class SessionStream:
         return self._enqueue_pending(
             {
                 "t": "steer",
-                "target": {
-                    "name": self.target.name,
-                    "agentId": self.target.agent_id,
-                },
+                "target": self._target_ref(),
                 "text": text,
                 "clientMessageId": client_message_id,
             },
@@ -139,10 +162,7 @@ class SessionStream:
         return self._enqueue_pending(
             {
                 "t": "interrupt",
-                "target": {
-                    "name": self.target.name,
-                    "agentId": self.target.agent_id,
-                },
+                "target": self._target_ref(),
                 "clientMessageId": client_message_id,
             },
             client_message_id,
@@ -166,7 +186,10 @@ class SessionStream:
         )
 
     def enqueue_commands_list(self) -> None:
-        self._enqueue({"t": "commands.list", "target": self.target.name})
+        frame: dict[str, Any] = {"t": "commands.list"}
+        if self.target.name is not None:
+            frame["target"] = self.target.name
+        self._enqueue(frame)
 
     def enqueue_command(
         self,
@@ -178,12 +201,19 @@ class SessionStream:
         frame: dict[str, Any] = {
             "t": "command",
             "name": command,
-            "target": self.target.name,
             "clientCommandId": client_command_id,
         }
+        if self.target.name is not None:
+            frame["target"] = self.target.name
         if args:
             frame["args"] = args
         self._enqueue(frame)
+
+    def _target_ref(self) -> dict[str, str]:
+        target = {"agentId": self.target.agent_id}
+        if self.target.name is not None:
+            target = {"name": self.target.name, **target}
+        return target
 
     def _enqueue_pending(
         self, frame: dict[str, Any], correlation_id: str
@@ -238,8 +268,9 @@ class SessionStream:
         if frame_type == "queue.snapshot":
             observed = frame.get("sessionId")
             if observed != self.target.session_id:
+                target = self.target.name or self.target.agent_id
                 raise NexusProtocolError(
-                    f"runtime session changed for {self.target.name}: expected "
+                    f"runtime session changed for {target}: expected "
                     f"{self.target.session_id}, received {observed or 'none'}"
                 )
             self._queue_snapshot = frame

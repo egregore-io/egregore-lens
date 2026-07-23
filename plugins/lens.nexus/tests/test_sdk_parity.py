@@ -8,9 +8,12 @@ before the plugin entrypoint moves.
 from __future__ import annotations
 
 import asyncio
+import ast
 import queue
+import re
 import threading
 from collections import deque
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -34,6 +37,51 @@ from lens_nexus_plugin.bridge_models import (
     NexusSearchArgs,
     NexusSteerArgs,
 )
+
+
+PORTABLE_MODEL_FILES = (
+    Path(__file__).parents[1] / "lens_nexus" / "models" / "sessions.py",
+    Path(__file__).parents[1] / "lens_nexus" / "resources" / "sessions.py",
+    Path(__file__).parents[1] / "lens_nexus" / "transport" / "websocket.py",
+)
+PROVIDER_MODEL_LITERAL = re.compile(
+    r"^(?:claude|gpt|gemini|o[1-9]|sonnet|opus|haiku)(?:[-:/]|$)",
+    re.IGNORECASE,
+)
+
+
+def test_portable_session_model_surface_has_no_harness_or_model_authority() -> None:
+    violations: list[str] = []
+    forbidden_functions = {"select_model", "apply_model"}
+    for path in PORTABLE_MODEL_FILES:
+        tree = ast.parse(path.read_text(), filename=str(path))
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.Import, ast.ImportFrom)):
+                modules = (
+                    [alias.name for alias in node.names]
+                    if isinstance(node, ast.Import)
+                    else [node.module or ""]
+                )
+                for module in modules:
+                    if "harness" in module or module.startswith(
+                        "lens_nexus_plugin"
+                    ):
+                        violations.append(
+                            f"{path}:{node.lineno}: import {module}"
+                        )
+            if isinstance(
+                node, (ast.FunctionDef, ast.AsyncFunctionDef)
+            ) and node.name in forbidden_functions:
+                violations.append(f"{path}:{node.lineno}: {node.name}")
+            if (
+                isinstance(node, ast.Constant)
+                and isinstance(node.value, str)
+                and PROVIDER_MODEL_LITERAL.search(node.value)
+            ):
+                violations.append(
+                    f"{path}:{node.lineno}: hardcoded model id"
+                )
+    assert violations == []
 
 
 class _Storage:

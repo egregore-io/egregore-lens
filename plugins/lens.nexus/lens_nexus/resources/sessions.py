@@ -3,15 +3,20 @@ from __future__ import annotations
 import asyncio
 import uuid
 from typing import Any
+from urllib.parse import quote
+
+from pydantic import ValidationError
 
 from ..errors import NexusProtocolError, NexusUpstreamError
 from ..models import (
     CommandCatalog,
+    FrozenSessionModelSelection,
     InterruptResult,
     Ok,
     QueueMutationResult,
     QueueReceipt,
     QueueSnapshot,
+    SessionModelCatalog,
     SteerResult,
 )
 from ..transport.websocket import SessionStream, SessionTarget
@@ -20,7 +25,11 @@ from .base import Resource
 
 class SessionsResource(Resource):
     def bind(
-        self, *, name: str, agent_id: str, session_id: str
+        self,
+        *,
+        agent_id: str,
+        session_id: str,
+        name: str | None = None,
     ) -> "BoundSession":
         gateway = self._client.configured_gateway
         if gateway is None:
@@ -67,15 +76,41 @@ class BoundSession:
         text: str,
         *,
         client_message_id: str | None = None,
+        model_selection: FrozenSessionModelSelection | None = None,
         timeout: float = 35.0,
     ) -> QueueReceipt:
         correlation = client_message_id or f"input_{uuid.uuid4().hex}"
-        self.stream.enqueue_input(text, client_message_id=correlation)
+        self.stream.enqueue_input(
+            text,
+            client_message_id=correlation,
+            model_selection=model_selection,
+        )
         self.stream.start()
         frame = await self._wait(self.stream.input_result, correlation, timeout)
         if frame.get("t") == "input.err":
             raise NexusProtocolError(str(frame.get("error") or "input rejected"))
         return QueueReceipt.model_validate(frame)
+
+    async def models(self) -> SessionModelCatalog:
+        transport = await self._client._transport()
+        payload = await transport.get(
+            f"/api/v1/sessions/{quote(self.target.session_id, safe='')}/models",
+            params={"agentId": self.target.agent_id},
+        )
+        try:
+            catalog = SessionModelCatalog.model_validate(payload)
+        except ValidationError as error:
+            raise NexusProtocolError(
+                "Nexus returned an invalid exact-session model catalog"
+            ) from error
+        if (
+            catalog.agent_id != self.target.agent_id
+            or catalog.session_id != self.target.session_id
+        ):
+            raise NexusProtocolError(
+                "Nexus returned a model catalog for a different exact session"
+            )
+        return catalog
 
     async def steer(
         self,

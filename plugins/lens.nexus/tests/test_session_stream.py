@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import asyncio
+from typing import Any, cast
 
 import pytest
 
 from lens_nexus.config import NexusAuth
 from lens_nexus.errors import NexusProtocolError
+from lens_nexus.models import FrozenSessionModelSelection
 from lens_nexus.transport.websocket import SessionStream, SessionTarget
 
 
@@ -65,6 +67,114 @@ async def test_sent_input_requeues_same_envelope_exactly_once_after_drop() -> No
     )
     assert stream.input_result("input_1")["commandId"] == "cmd_1"
     assert stream.pending_ids == ()
+
+
+@pytest.mark.asyncio
+async def test_configured_input_requeues_the_exact_frozen_gateway_envelope() -> None:
+    stream = _stream("a_bob", "s_bob")
+    selection = FrozenSessionModelSelection(
+        catalogRevision="rev-1",
+        modelId="target-model",
+        expectedSessionId="s_bob",
+        expectedRuntimeId="rt-1",
+        expectedAdapterGeneration="gen-1",
+    )
+    envelope = stream.enqueue_input(
+        "configured",
+        client_message_id="input_configured",
+        model_selection=selection,
+    )
+
+    assert envelope == {
+        "t": "input",
+        "text": "configured",
+        "clientMessageId": "input_configured",
+        "agentId": "a_bob",
+        "modelSelection": {
+            "catalogRevision": "rev-1",
+            "modelId": "target-model",
+            "expectedSessionId": "s_bob",
+            "expectedRuntimeId": "rt-1",
+            "expectedAdapterGeneration": "gen-1",
+        },
+    }
+
+    sent = await stream.next_outbound()
+    stream.mark_sent(sent)
+    stream.requeue_pending()
+    stream.requeue_pending()
+
+    assert await stream.next_outbound() is envelope
+    assert stream.outbound_size == 0
+
+
+@pytest.mark.asyncio
+async def test_ordinary_input_frame_remains_byte_shape_compatible() -> None:
+    stream = _stream("a_bob", "s_bob")
+
+    envelope = stream.enqueue_input(
+        "ordinary",
+        client_message_id="input_ordinary",
+    )
+
+    assert envelope == {
+        "t": "input",
+        "text": "ordinary",
+        "clientMessageId": "input_ordinary",
+        "agentId": "a_bob",
+    }
+    assert "modelSelection" not in envelope
+
+
+def test_configured_input_rejects_invalid_or_foreign_selection() -> None:
+    stream = _stream("a_bob", "s_bob")
+
+    with pytest.raises(NexusProtocolError, match="invalid model selection"):
+        stream.enqueue_input(
+            "malformed",
+            client_message_id="input_malformed",
+            model_selection=cast(Any, 0),
+        )
+    with pytest.raises(NexusProtocolError, match="different runtime session"):
+        stream.enqueue_input(
+            "foreign",
+            client_message_id="input_foreign",
+            model_selection=FrozenSessionModelSelection(
+                catalogRevision="rev-1",
+                modelId="target-model",
+                expectedSessionId="s_foreign",
+                expectedRuntimeId="rt-1",
+                expectedAdapterGeneration="gen-1",
+            ),
+        )
+
+    assert stream.outbound_size == 0
+    assert stream.pending_ids == ()
+
+
+@pytest.mark.asyncio
+async def test_agent_id_only_stream_omits_mutable_name_hints() -> None:
+    stream = SessionStream(
+        SessionTarget(
+            gateway="http://127.0.0.1:4551",
+            agent_id="a_bob",
+            session_id="s_bob",
+        ),
+        connect=False,
+    )
+
+    assert stream.ws_url == (
+        "ws://127.0.0.1:4551/api/agui/ws?agentId=a_bob&historyTurns=0"
+    )
+    stream.enqueue_steer("redirect", client_message_id="steer-id-only")
+    assert await stream.next_outbound() == {
+        "t": "steer",
+        "target": {"agentId": "a_bob"},
+        "text": "redirect",
+        "clientMessageId": "steer-id-only",
+    }
+    stream.enqueue_commands_list()
+    assert await stream.next_outbound() == {"t": "commands.list"}
 
 
 def test_two_bound_streams_cannot_consume_each_others_frames() -> None:

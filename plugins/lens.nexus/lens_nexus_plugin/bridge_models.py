@@ -265,31 +265,32 @@ class NexusSessionModelCatalogResult(SessionModelCatalog):
             "adapterGeneration": self.adapter_generation,
             "catalogRevision": self.catalog_revision,
             "availability": self.availability,
-            "models": [],
         }
-        for model in self.models:
-            item: dict[str, Any] = {
-                "id": model.id,
-                "displayName": model.display_name,
-            }
-            if "provider_id" in model.model_fields_set:
-                item["providerId"] = model.provider_id
-            if "description" in model.model_fields_set:
-                item["description"] = model.description
-            if "options" in model.model_fields_set:
-                item["options"] = [
-                    {
-                        "id": option.id,
-                        "displayName": option.display_name,
-                        **(
-                            {"values": option.values}
-                            if "values" in option.model_fields_set
-                            else {}
-                        ),
-                    }
-                    for option in model.options
-                ]
-            payload["models"].append(item)
+        if "models" in self.model_fields_set:
+            payload["models"] = []
+            for model in self.models:
+                item: dict[str, Any] = {
+                    "id": model.id,
+                    "displayName": model.display_name,
+                }
+                if "provider_id" in model.model_fields_set:
+                    item["providerId"] = model.provider_id
+                if "description" in model.model_fields_set:
+                    item["description"] = model.description
+                if "options" in model.model_fields_set:
+                    item["options"] = [
+                        {
+                            "id": option.id,
+                            "displayName": option.display_name,
+                            **(
+                                {"values": option.values}
+                                if "values" in option.model_fields_set
+                                else {}
+                            ),
+                        }
+                        for option in model.options
+                    ]
+                payload["models"].append(item)
         if "active" in self.model_fields_set:
             if self.active is None:
                 payload["active"] = None

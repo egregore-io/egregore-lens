@@ -404,6 +404,27 @@ def test_models_delegates_to_one_exact_portable_bound_session(monkeypatch):
     ]
 
 
+def test_catalog_bridge_preserves_omitted_and_explicit_empty_models():
+    base = {
+        "agentId": "a_otto",
+        "sessionId": "s_otto",
+        "runtimeId": "rt-otto",
+        "adapterGeneration": "gen-1",
+        "catalogRevision": "rev-1",
+        "availability": "unsupported",
+    }
+
+    omitted = bridge_models_module.NexusSessionModelCatalogResult.model_validate(
+        base
+    ).model_dump(by_alias=True)
+    explicit = bridge_models_module.NexusSessionModelCatalogResult.model_validate(
+        {**base, "models": []}
+    ).model_dump(by_alias=True)
+
+    assert omitted == base
+    assert explicit == {**base, "models": []}
+
+
 def test_configured_prompt_rejects_foreign_selection_before_portable_call(
     monkeypatch,
 ):

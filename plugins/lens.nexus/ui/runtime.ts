@@ -1603,11 +1603,41 @@ export class NexusUi {
     return binding ? this.sessionModels.freezePrompt(binding, input) : null;
   }
 
+  freezeSessionModelRetry(
+    target: string,
+    clientMessageId: string,
+  ): FrozenSessionModelPrompt | null {
+    const binding = this.reconcileSessionModelBinding(target);
+    return binding
+      ? this.sessionModels.freezeRetry(binding, clientMessageId)
+      : null;
+  }
+
+  rollbackSessionModelRetry(target: string, clientMessageId: string): boolean {
+    const binding = this.reconcileSessionModelBinding(target);
+    return binding
+      ? this.sessionModels.rollbackRetry(binding, clientMessageId)
+      : false;
+  }
+
+  markSessionModelRetryQueued(
+    target: string,
+    clientMessageId: string,
+  ): boolean {
+    const binding = this.reconcileSessionModelBinding(target);
+    return binding
+      ? this.sessionModels.markRetryQueued(binding, clientMessageId)
+      : false;
+  }
+
   async send(
     mode: ConversationMode,
     target: string,
     body: string,
-    options: { clientMessageId?: string } = {},
+    options: {
+      clientMessageId?: string;
+      modelPrompt?: FrozenSessionModelPrompt;
+    } = {},
   ): Promise<void> {
     if (mode === "thread") {
       await this.ctx.backend.invoke("post", { thread: target, message: body });
@@ -1617,6 +1647,11 @@ export class NexusUi {
       this.ensureCommandCatalog(target);
       const routed = routeComposerText(this.commandCatalogs.get(target), body);
       if (routed.kind === "command") {
+        if (options.modelPrompt) {
+          throw new Error(
+            "configured model selection cannot be applied to a harness command",
+          );
+        }
         await this.ctx.backend.invoke("command", {
           name: target,
           command: routed.name,
@@ -1627,14 +1662,61 @@ export class NexusUi {
       }
       const clientMessageId =
         options.clientMessageId ?? this.createSessionMessageId(target);
-      const receipt = await this.ctx.backend.invoke<NexusQueueReceipt>(
-        "prompt",
-        {
+      const modelPrompt = options.modelPrompt;
+      const modelBinding = modelPrompt
+        ? this.reconcileSessionModelBinding(target)
+        : null;
+      const catalog = modelBinding
+        ? this.sessionModels.getSnapshot(modelBinding).catalog
+        : null;
+      if (
+        modelPrompt &&
+        (!modelBinding ||
+          options.clientMessageId !== modelPrompt.clientMessageId ||
+          clientMessageId !== modelPrompt.clientMessageId ||
+          body !== modelPrompt.text ||
+          modelPrompt.selection.expectedSessionId !== modelBinding.sessionId ||
+          !catalog ||
+          modelPrompt.selection.catalogRevision !== catalog.catalogRevision ||
+          modelPrompt.selection.expectedRuntimeId !== catalog.runtimeId ||
+          modelPrompt.selection.expectedAdapterGeneration !==
+            catalog.adapterGeneration ||
+          !this.sessionModels.isFrozenPromptPending(modelBinding, modelPrompt))
+      ) {
+        if (modelBinding) {
+          this.sessionModels.cancelFrozenPrompt(modelBinding, modelPrompt);
+        }
+        throw new Error(
+          "configured prompt no longer matches the exact bound session catalog",
+        );
+      }
+      let receipt: NexusQueueReceipt;
+      try {
+        receipt = await this.ctx.backend.invoke<NexusQueueReceipt>("prompt", {
           ...this.sessionBackendArgs(target),
           message: body,
           clientMessageId,
-        },
-      );
+          ...(modelPrompt ? { modelSelection: modelPrompt.selection } : {}),
+        });
+      } catch (error) {
+        if (modelPrompt && modelBinding) {
+          this.sessionModels.cancelFrozenPrompt(modelBinding, modelPrompt);
+        }
+        throw error;
+      }
+      if (
+        modelPrompt &&
+        (!isQueueReceipt(receipt) ||
+          receipt.clientMessageId !== clientMessageId ||
+          receipt.sessionId !== modelBinding?.sessionId)
+      ) {
+        if (modelBinding) {
+          this.sessionModels.cancelFrozenPrompt(modelBinding, modelPrompt);
+        }
+        throw new Error(
+          "configured prompt was not durably accepted by the target queue",
+        );
+      }
       if (isQueueReceipt(receipt)) {
         const current = this.sessionStream
           .getSnapshot(target)

@@ -2,6 +2,32 @@ import { describe, expect, it, vi } from "vitest";
 import { createChatPlaneContract } from "./chat-plane";
 
 describe("plugin chat plane steering and durable queue doors", () => {
+  it("prepares one exact submit envelope before forwarding it", async () => {
+    const submit = vi.fn();
+    const prepareSubmit = vi.fn((input: { text: string }) => ({
+      ...input,
+      clientMessageId: "client-exact-1",
+    }));
+    const contract = createChatPlaneContract().buildConversation({
+      identity: { chatId: "plugin:configured", scope: "primary" },
+      transcript: { messages: [], rows: [] },
+      composer: {
+        prepareSubmit,
+        submit,
+      },
+    });
+
+    await contract.core.composer.submit({ text: "configured once" });
+
+    expect(prepareSubmit).toHaveBeenCalledOnce();
+    expect(prepareSubmit).toHaveBeenCalledWith({ text: "configured once" });
+    expect(submit).toHaveBeenCalledOnce();
+    expect(submit).toHaveBeenCalledWith({
+      text: "configured once",
+      clientMessageId: "client-exact-1",
+    });
+  });
+
   it("forwards plugin steer and queue capabilities into the chat contract", async () => {
     const submit = vi.fn();
     const steer = vi.fn();
@@ -15,9 +41,7 @@ describe("plugin chat plane steering and durable queue doors", () => {
       composer: { submit, steer, inFlight: true },
       addOns: {
         queue: {
-          pendingMessages: [
-            { id: "cmd_1", content: "later", timestamp: 1 },
-          ],
+          pendingMessages: [{ id: "cmd_1", content: "later", timestamp: 1 }],
           removeQueuedMessage,
           sendQueuedMessages,
         },

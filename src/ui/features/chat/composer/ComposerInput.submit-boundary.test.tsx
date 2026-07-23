@@ -170,4 +170,55 @@ describe("ComposerInput submit boundary", () => {
     expect(submit).not.toHaveBeenCalled();
     expect(queue).not.toHaveBeenCalled();
   });
+
+  it("restores the exact submitted draft after an immediate queue rejection", async () => {
+    const submit = vi.fn(async () => {
+      throw new Error("queue rejected");
+    });
+    const unavailable = createUnavailableChatAddOns("submit boundary test");
+    const contract = buildChatContract({
+      core: {
+        identity: { chatId: "rejected-submit", scope: "primary" },
+        transcript: {
+          hydrationStatus: "idle",
+          projectionMode: "activity_surface",
+          viewport: null,
+          messages: [],
+          rows: [],
+          toolCalls: [],
+          snapshot: null,
+        },
+        composer: {
+          mode: "stream",
+          readonly: false,
+          submit,
+        },
+        lifecycle: {
+          status: "ready",
+          ready: true,
+          inFlight: false,
+          bootError: null,
+          activeSessionMeta: null,
+        },
+      },
+      addOns: unavailable,
+    });
+
+    render(
+      <ChatContractProvider contract={contract}>
+        <ComposerInput />
+      </ChatContractProvider>,
+    );
+
+    const textbox = screen.getByRole("textbox") as HTMLTextAreaElement;
+    fireEvent.change(textbox, {
+      target: { value: "preserve this exact draft" },
+    });
+    fireEvent.keyDown(textbox, { key: "Enter", code: "Enter" });
+
+    await waitFor(() => expect(submit).toHaveBeenCalledOnce());
+    await waitFor(() =>
+      expect(textbox.value).toBe("preserve this exact draft"),
+    );
+  });
 });

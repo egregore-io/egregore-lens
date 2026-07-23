@@ -256,7 +256,8 @@ export function buildNexusChatContract(options: {
   membersCount?: number;
   inFlight: boolean;
   replyTarget?: NexusReplyTarget | null;
-  onSubmit: (text: string) => Promise<void>;
+  prepareSubmit?: (input: ChatInput) => ChatInput;
+  onSubmit: (text: string, clientMessageId?: string) => Promise<void>;
   /** Mid-turn injection (core Queue/Steer fork). Present only when the
    * target harness supports it — absence hides the Steer control. */
   onSteer?: (text: string) => Promise<void>;
@@ -354,10 +355,19 @@ export function buildNexusChatContract(options: {
         options.replyTarget,
       ),
       inFlight: options.inFlight,
+      ...(options.prepareSubmit
+        ? { prepareSubmit: options.prepareSubmit }
+        : {}),
       submit: async (input) => {
         const text = input.text.trim();
         const body = formatNexusAttachmentBody(text, input.attachments);
-        if (body) await options.onSubmit(body);
+        if (body) {
+          if (input.clientMessageId) {
+            await options.onSubmit(body, input.clientMessageId);
+          } else {
+            await options.onSubmit(body);
+          }
+        }
       },
       ...(options.onSteer
         ? {

@@ -14,6 +14,7 @@ import {
 } from "react";
 import { ChatPanel } from "@/ui/features/chat/ChatPanel";
 import { Composer } from "@/ui/features/chat/composer/Composer";
+import type { ChatInput } from "@/ports/chat/ChatPort";
 import type { SurfaceHeaderControls, SurfaceRenderProps } from "../plugin-api";
 import type { NexusUi } from "../runtime";
 import { useNexusSnapshot } from "../hooks";
@@ -142,6 +143,11 @@ export function makeConversation(
           : EMPTY_SESSION_MODEL_SNAPSHOT,
       () => EMPTY_SESSION_MODEL_SNAPSHOT,
     );
+    const [retryingModelPrompt, setRetryingModelPrompt] = useState(false);
+    const [retryModelError, setRetryModelError] = useState<string | null>(null);
+    useEffect(() => {
+      setRetryModelError(null);
+    }, [sessionModelSnapshot.retryDraft?.clientMessageId, target]);
     const sessionModelProfile = useMemo(
       () =>
         mode === "session" && target
@@ -167,6 +173,54 @@ export function makeConversation(
       () => (mode === "session" ? ui.queueProjection(target) : null),
       [mode, streamSnapshot, target, ui],
     );
+    const retryConfiguredPrompt = useCallback(async () => {
+      if (
+        mode !== "session" ||
+        !target ||
+        !sessionModelSnapshot.retryDraft ||
+        retryingModelPrompt
+      ) {
+        return;
+      }
+      try {
+        requireSendReady();
+      } catch (error) {
+        setRetryModelError(errorMessage(error));
+        return;
+      }
+      const clientMessageId = ui.createSessionMessageId(target);
+      const frozen = ui.freezeSessionModelRetry(target, clientMessageId);
+      if (!frozen) {
+        setRetryModelError(
+          "The failed prompt no longer matches this session's live model catalog.",
+        );
+        return;
+      }
+      setRetryingModelPrompt(true);
+      setRetryModelError(null);
+      ui.markQueueSaving(target, frozen.text, clientMessageId);
+      try {
+        await ui.send("session", target, frozen.text, {
+          clientMessageId,
+          modelPrompt: frozen,
+        });
+        ui.markSessionModelRetryQueued(target, clientMessageId);
+      } catch (error) {
+        ui.rollbackSessionModelRetry(target, clientMessageId);
+        ui.markQueueFailed(target, frozen.text, clientMessageId, error);
+        ui.ctx.fail(`nexus.retry(${target})`, error);
+        setRetryModelError(errorMessage(error));
+      } finally {
+        setRetryingModelPrompt(false);
+      }
+    }, [
+      mode,
+      requireSendReady,
+      retryingModelPrompt,
+      sessionModelSnapshot.retryDraft,
+      target,
+      ui,
+    ]);
 
     useEffect(() => {
       if (active && mode === "thread" && !snapshot.status) {
@@ -383,6 +437,15 @@ export function makeConversation(
               }
             : {}),
           ...(sessionModelProfile ? { profile: sessionModelProfile } : {}),
+          ...(mode === "session"
+            ? {
+                prepareSubmit: (input: ChatInput): ChatInput => ({
+                  ...input,
+                  clientMessageId:
+                    input.clientMessageId ?? ui.createSessionMessageId(target),
+                }),
+              }
+            : {}),
           ...(mode === "session" && queueProjection?.redirectMode !== "none"
             ? {
                 onSteer: async (text: string) => {
@@ -415,12 +478,25 @@ export function makeConversation(
                 },
               }
             : {}),
-          onSubmit: async (text) => {
+          onSubmit: async (text, preparedClientMessageId) => {
             requireSendReady();
-            const clientMessageId =
-              mode === "session" && ui.sessionTextUsesPrompt(target, text)
-                ? ui.createSessionMessageId(target)
+            const usesPrompt =
+              mode === "session" && ui.sessionTextUsesPrompt(target, text);
+            const clientMessageId = usesPrompt
+              ? (preparedClientMessageId ?? ui.createSessionMessageId(target))
+              : null;
+            const frozen =
+              clientMessageId && sessionModelSnapshot.desired
+                ? ui.freezeSessionModelPrompt(target, {
+                    clientMessageId,
+                    text,
+                  })
                 : null;
+            if (clientMessageId && sessionModelSnapshot.desired && !frozen) {
+              throw new Error(
+                "The selected model no longer matches this exact session catalog.",
+              );
+            }
             if (clientMessageId) {
               ui.markQueueSaving(target, text, clientMessageId);
             }
@@ -429,7 +505,12 @@ export function makeConversation(
                 mode,
                 target,
                 text,
-                clientMessageId ? { clientMessageId } : undefined,
+                clientMessageId
+                  ? {
+                      clientMessageId,
+                      ...(frozen ? { modelPrompt: frozen } : {}),
+                    }
+                  : undefined,
               );
               setReplyTarget(null);
             } catch (error) {
@@ -452,6 +533,7 @@ export function makeConversation(
         thread,
         queueProjection,
         sessionModelProfile,
+        sessionModelSnapshot,
         replyTarget,
         load,
         ui,
@@ -522,6 +604,25 @@ export function makeConversation(
                 : ""}
               {" — queued sends may be stale; reconnecting."}
             </span>
+          </div>
+        ) : null}
+        {mode === "session" && sessionModelSnapshot.retryDraft ? (
+          <div
+            className="nx-banner"
+            role="alert"
+            data-testid="session-model-retry"
+          >
+            <span>
+              {`Model application failed: ${sessionModelSnapshot.retryDraft.error.message}`}
+              {retryModelError ? ` — ${retryModelError}` : ""}
+            </span>
+            <button
+              type="button"
+              disabled={retryingModelPrompt}
+              onClick={() => void retryConfiguredPrompt()}
+            >
+              {retryingModelPrompt ? "Retrying…" : "Retry exact prompt"}
+            </button>
           </div>
         ) : null}
         <ChatPanel

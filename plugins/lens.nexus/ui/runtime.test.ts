@@ -1113,6 +1113,309 @@ describe("NexusUi session runtime contract", () => {
     ]);
   });
 
+  it("sends one configured prompt with the exact frozen selection and leaves active unproven", async () => {
+    const { ctx, invoke } = fakeCtx({
+      ...CONNECTED,
+      models: {
+        agentId: "a_hugo",
+        sessionId: "s_hugo",
+        runtimeId: "runtime-hugo",
+        adapterGeneration: "adapter-1",
+        catalogRevision: "catalog-1",
+        availability: "selectable",
+        models: [{ id: "model-1", displayName: "Model 1" }],
+      },
+      prompt: {
+        commandId: "cmd-configured-1",
+        clientMessageId: "client-configured-1",
+        sessionId: "s_hugo",
+        state: "queued",
+        revision: 1,
+        seq: 1,
+      },
+    });
+    const ui = new NexusUi(ctx);
+    await ui.store.refresh();
+    await ui.refreshSessionModelCatalog("hugo");
+    ui.setDesiredSessionModel("hugo", {
+      catalogRevision: "catalog-1",
+      modelId: "model-1",
+    });
+    const frozen = ui.freezeSessionModelPrompt("hugo", {
+      clientMessageId: "client-configured-1",
+      text: "configured once",
+    });
+    expect(frozen).not.toBeNull();
+
+    await ui.send("session", "hugo", "configured once", {
+      clientMessageId: "client-configured-1",
+      modelPrompt: frozen!,
+    });
+
+    expect(invoke).toHaveBeenCalledWith("prompt", {
+      name: "hugo",
+      agentId: "a_hugo",
+      sessionId: "s_hugo",
+      message: "configured once",
+      clientMessageId: "client-configured-1",
+      modelSelection: {
+        catalogRevision: "catalog-1",
+        modelId: "model-1",
+        expectedSessionId: "s_hugo",
+        expectedRuntimeId: "runtime-hugo",
+        expectedAdapterGeneration: "adapter-1",
+      },
+    });
+    expect(ui.sessionModelSnapshot("hugo").reportedActive).toBeNull();
+  });
+
+  it("correlates same-text configured prompts to the selection frozen for each client id", async () => {
+    const promptCalls: Array<Record<string, unknown>> = [];
+    const { ctx } = fakeCtx({
+      ...CONNECTED,
+      models: {
+        agentId: "a_hugo",
+        sessionId: "s_hugo",
+        runtimeId: "runtime-hugo",
+        adapterGeneration: "adapter-1",
+        catalogRevision: "catalog-1",
+        availability: "selectable",
+        models: [
+          { id: "model-one", displayName: "Model One" },
+          { id: "model-two", displayName: "Model Two" },
+        ],
+      },
+      prompt: (args: unknown) => {
+        const prompt = args as Record<string, unknown>;
+        promptCalls.push(prompt);
+        return {
+          commandId: `cmd-${promptCalls.length}`,
+          clientMessageId: prompt.clientMessageId,
+          sessionId: "s_hugo",
+          state: "queued",
+          revision: promptCalls.length,
+          seq: promptCalls.length,
+        };
+      },
+    });
+    const ui = new NexusUi(ctx);
+    await ui.store.refresh();
+    await ui.refreshSessionModelCatalog("hugo");
+
+    ui.setDesiredSessionModel("hugo", {
+      catalogRevision: "catalog-1",
+      modelId: "model-one",
+    });
+    const first = ui.freezeSessionModelPrompt("hugo", {
+      clientMessageId: "client-one",
+      text: "same text",
+    });
+    await ui.send("session", "hugo", "same text", {
+      clientMessageId: "client-one",
+      modelPrompt: first!,
+    });
+
+    ui.setDesiredSessionModel("hugo", {
+      catalogRevision: "catalog-1",
+      modelId: "model-two",
+    });
+    const second = ui.freezeSessionModelPrompt("hugo", {
+      clientMessageId: "client-two",
+      text: "same text",
+    });
+    await ui.send("session", "hugo", "same text", {
+      clientMessageId: "client-two",
+      modelPrompt: second!,
+    });
+
+    expect(
+      promptCalls.map((call) => ({
+        clientMessageId: call.clientMessageId,
+        modelSelection: call.modelSelection,
+      })),
+    ).toEqual([
+      {
+        clientMessageId: "client-one",
+        modelSelection: expect.objectContaining({ modelId: "model-one" }),
+      },
+      {
+        clientMessageId: "client-two",
+        modelSelection: expect.objectContaining({ modelId: "model-two" }),
+      },
+    ]);
+    expect(ui.sessionModelSnapshot("hugo").reportedActive).toBeNull();
+  });
+
+  it("rejects a configured prompt after catalog drift without invoking prompt", async () => {
+    const { ctx, invoke } = fakeCtx({
+      ...CONNECTED,
+      models: {
+        agentId: "a_hugo",
+        sessionId: "s_hugo",
+        runtimeId: "runtime-hugo",
+        adapterGeneration: "adapter-1",
+        catalogRevision: "catalog-1",
+        availability: "selectable",
+        models: [{ id: "model-1", displayName: "Model 1" }],
+      },
+    });
+    const ui = new NexusUi(ctx);
+    await ui.store.refresh();
+    await ui.refreshSessionModelCatalog("hugo");
+    ui.setDesiredSessionModel("hugo", {
+      catalogRevision: "catalog-1",
+      modelId: "model-1",
+    });
+    const frozen = ui.freezeSessionModelPrompt("hugo", {
+      clientMessageId: "client-stale",
+      text: "stale configured",
+    });
+    ui.sessionModels.replaceCatalog(
+      { gateway: "http://g", agentId: "a_hugo", sessionId: "s_hugo" },
+      {
+        agentId: "a_hugo",
+        sessionId: "s_hugo",
+        runtimeId: "runtime-hugo",
+        adapterGeneration: "adapter-2",
+        catalogRevision: "catalog-2",
+        availability: "selectable",
+        models: [{ id: "model-1", displayName: "Model 1" }],
+      },
+    );
+
+    await expect(
+      ui.send("session", "hugo", "stale configured", {
+        clientMessageId: "client-stale",
+        modelPrompt: frozen!,
+      }),
+    ).rejects.toThrow(/no longer matches the exact bound session catalog/);
+    expect(invoke.mock.calls.filter(([verb]) => verb === "prompt")).toEqual([]);
+  });
+
+  it("rolls back retry correlation after an immediate queue rejection", async () => {
+    const { ctx } = fakeCtx({
+      ...CONNECTED,
+      models: {
+        agentId: "a_hugo",
+        sessionId: "s_hugo",
+        runtimeId: "runtime-hugo",
+        adapterGeneration: "adapter-1",
+        catalogRevision: "catalog-1",
+        availability: "selectable",
+        models: [{ id: "model-1", displayName: "Model 1" }],
+      },
+      prompt: new Error("queue rejected"),
+    });
+    const ui = new NexusUi(ctx);
+    await ui.store.refresh();
+    await ui.refreshSessionModelCatalog("hugo");
+    ui.setDesiredSessionModel("hugo", {
+      catalogRevision: "catalog-1",
+      modelId: "model-1",
+    });
+    ui.freezeSessionModelPrompt("hugo", {
+      clientMessageId: "client-failed",
+      text: "retry exactly",
+    });
+    ui.sessionModels.acceptReceipt(
+      { gateway: "http://g", agentId: "a_hugo", sessionId: "s_hugo" },
+      {
+        commandKind: "harness.prompt",
+        commandId: "cmd-failed",
+        clientId: "client-failed",
+        sessionId: "s_hugo",
+        state: "failed",
+        revision: 2,
+        seq: 2,
+        callerId: "s_operator",
+        callerKind: "human",
+        callerName: "Operator",
+        callerSessionId: "s_operator",
+        error: { code: -32001, message: "apply failed" },
+      },
+    );
+    const retryDraft = ui.sessionModelSnapshot("hugo").retryDraft;
+    const frozen = ui.freezeSessionModelRetry("hugo", "client-rejected");
+
+    await expect(
+      ui.send("session", "hugo", "retry exactly", {
+        clientMessageId: "client-rejected",
+        modelPrompt: frozen!,
+      }),
+    ).rejects.toThrow("queue rejected");
+    expect(ui.sessionModelSnapshot("hugo").retryDraft).toBe(retryDraft);
+    expect(
+      ui.freezeSessionModelRetry("hugo", "client-rejected"),
+    ).not.toBeNull();
+  });
+
+  it.each([
+    {
+      label: "missing session and client ids",
+      receipt: {
+        commandId: "cmd-missing-binding",
+        state: "queued",
+        revision: 1,
+        seq: 1,
+      },
+    },
+    {
+      label: "foreign session id",
+      receipt: {
+        commandId: "cmd-foreign-session",
+        clientMessageId: "client-bound",
+        sessionId: "s_foreign",
+        state: "queued",
+        revision: 1,
+        seq: 1,
+      },
+    },
+    {
+      label: "foreign client id",
+      receipt: {
+        commandId: "cmd-foreign-client",
+        clientMessageId: "client-foreign",
+        sessionId: "s_hugo",
+        state: "queued",
+        revision: 1,
+        seq: 1,
+      },
+    },
+  ])("rejects a configured queue receipt with $label", async ({ receipt }) => {
+    const { ctx } = fakeCtx({
+      ...CONNECTED,
+      models: {
+        agentId: "a_hugo",
+        sessionId: "s_hugo",
+        runtimeId: "runtime-hugo",
+        adapterGeneration: "adapter-1",
+        catalogRevision: "catalog-1",
+        availability: "selectable",
+        models: [{ id: "model-1", displayName: "Model 1" }],
+      },
+      prompt: receipt,
+    });
+    const ui = new NexusUi(ctx);
+    await ui.store.refresh();
+    await ui.refreshSessionModelCatalog("hugo");
+    ui.setDesiredSessionModel("hugo", {
+      catalogRevision: "catalog-1",
+      modelId: "model-1",
+    });
+    const frozen = ui.freezeSessionModelPrompt("hugo", {
+      clientMessageId: "client-bound",
+      text: "bound configured",
+    });
+
+    await expect(
+      ui.send("session", "hugo", "bound configured", {
+        clientMessageId: "client-bound",
+        modelPrompt: frozen!,
+      }),
+    ).rejects.toThrow(/not durably accepted by the target queue/);
+    expect(ui.queueProjection("hugo").messages).toEqual([]);
+  });
+
   it("stores only an exact target-returned model catalog under the gateway binding", async () => {
     const { ctx, invoke } = fakeCtx({
       ...CONNECTED,

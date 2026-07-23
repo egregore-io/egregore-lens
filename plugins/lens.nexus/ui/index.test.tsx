@@ -67,6 +67,7 @@ function fakeCtx(
   const invoke = vi.fn(async (verb: string, _args?: unknown) => {
     const canned = overrides.responses?.[verb];
     if (canned instanceof Error) throw canned;
+    if (typeof canned === "function") return canned(_args);
     if (canned !== undefined) return canned;
     if (verb === "thread_metadata") return { metadata: {} };
     if (
@@ -1634,6 +1635,182 @@ describe("conversation", () => {
       },
     });
     await screen.findByTitle("Running target-model. Click to switch model.");
+  });
+
+  it("submits one frozen configured prompt and retries its exact failed selection under a fresh id", async () => {
+    const promptCalls: Array<Record<string, unknown>> = [];
+    const { ctx, bound, emitEvent, invoke } = fakeCtx({
+      responses: {
+        ...CONNECTED,
+        observe_tail: {
+          events: [],
+          live: true,
+          queue: {
+            target: "hugo",
+            sessionId: "s_475",
+            turnActive: false,
+            steerCapability: "native_steer",
+            seq: 1,
+            revision: 1,
+            commands: [],
+          },
+        },
+        models: {
+          agentId: "a1",
+          sessionId: "s_475",
+          runtimeId: "runtime-hugo",
+          adapterGeneration: "adapter-1",
+          catalogRevision: "catalog-1",
+          availability: "selectable",
+          models: [
+            { id: "model-one", displayName: "Model One" },
+            { id: "model-two", displayName: "Model Two" },
+          ],
+        },
+        prompt: (args: unknown) => {
+          const prompt = args as Record<string, unknown>;
+          promptCalls.push(prompt);
+          return {
+            commandId: `cmd-${promptCalls.length}`,
+            clientMessageId: prompt.clientMessageId,
+            sessionId: "s_475",
+            state: "queued",
+            revision: promptCalls.length,
+            seq: promptCalls.length,
+          };
+        },
+      },
+      identity: { name: "Earl Tan" },
+    });
+    plugin.activate(ctx);
+    const Conversation = bound.surfaces.get("nexus-conversation")!;
+    render(
+      <Conversation
+        params={{ mode: "session", target: "hugo", view: "chat" }}
+        updateParams={() => {}}
+        active
+      />,
+    );
+
+    const modelTrigger = await screen.findByTitle(
+      "No model selected. Click to pick one.",
+    );
+    fireEvent.pointerDown(modelTrigger, { button: 0, ctrlKey: false });
+    fireEvent.click(modelTrigger);
+    fireEvent.click(
+      await screen.findByRole("menuitemcheckbox", { name: /Model One/ }),
+    );
+
+    const input = screen.getByPlaceholderText(
+      "Prompt session — injects a turn into hugo's session…",
+    );
+    fireEvent.change(input, { target: { value: "same configured text" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+
+    await waitFor(() => expect(promptCalls).toHaveLength(1));
+    const first = promptCalls[0];
+    expect(first).toMatchObject({
+      name: "hugo",
+      agentId: "a1",
+      sessionId: "s_475",
+      message: "same configured text",
+      clientMessageId: expect.stringMatching(/^lens:nexus:hugo:/),
+      modelSelection: {
+        catalogRevision: "catalog-1",
+        modelId: "model-one",
+        expectedSessionId: "s_475",
+        expectedRuntimeId: "runtime-hugo",
+        expectedAdapterGeneration: "adapter-1",
+      },
+    });
+    expect(
+      screen.queryByTitle("Running model-one. Click to switch model."),
+    ).toBeNull();
+
+    const firstClientId = first.clientMessageId as string;
+    emitEvent("session-stream", {
+      session: "hugo",
+      runtimeSessionId: "s_475",
+      op: "command_receipt",
+      commandKind: "harness.prompt",
+      commandId: "cmd-1",
+      clientId: firstClientId,
+      sessionId: "s_475",
+      state: "failed",
+      revision: 2,
+      seq: 2,
+      callerId: "s_operator",
+      callerKind: "human",
+      callerName: "Earl Tan",
+      callerSessionId: "s_operator",
+      error: { code: -32001, message: "model apply failed" },
+    });
+    const retry = await screen.findByRole("button", {
+      name: "Retry exact prompt",
+    });
+
+    const selectedTrigger = screen.getByTitle(
+      "Selected model-one for the next turn. No model is reported as running. Click to switch model.",
+    );
+    fireEvent.pointerDown(selectedTrigger, { button: 0, ctrlKey: false });
+    fireEvent.click(selectedTrigger);
+    fireEvent.click(
+      await screen.findByRole("menuitemcheckbox", { name: /Model Two/ }),
+    );
+    fireEvent.click(retry);
+
+    await waitFor(() => expect(promptCalls).toHaveLength(2));
+    const second = promptCalls[1];
+    expect(second).toMatchObject({
+      message: "same configured text",
+      modelSelection: {
+        catalogRevision: "catalog-1",
+        modelId: "model-one",
+        expectedSessionId: "s_475",
+        expectedRuntimeId: "runtime-hugo",
+        expectedAdapterGeneration: "adapter-1",
+      },
+    });
+    expect(second.clientMessageId).not.toBe(firstClientId);
+    expect(
+      screen.queryByRole("button", { name: "Retry exact prompt" }),
+    ).toBeNull();
+    expect(
+      screen.queryByTitle("Running model-one. Click to switch model."),
+    ).toBeNull();
+
+    emitEvent("session-stream", {
+      session: "hugo",
+      runtimeSessionId: "s_475",
+      op: "command_receipt",
+      commandKind: "harness.prompt",
+      commandId: "cmd-2",
+      clientId: second.clientMessageId,
+      sessionId: "s_475",
+      state: "completed",
+      revision: 3,
+      seq: 3,
+      callerId: "s_operator",
+      callerKind: "human",
+      callerName: "Earl Tan",
+      callerSessionId: "s_operator",
+      result: {
+        delivered: true,
+        appliedModel: {
+          catalogRevision: "catalog-1",
+          modelId: "model-one",
+          runtimeId: "runtime-hugo",
+          adapterGeneration: "adapter-1",
+          nativeAckId: "native-retry",
+        },
+      },
+    });
+    await screen.findByTitle(
+      "Selected model-two for the next turn. Running model-one. Click to switch model.",
+    );
+    expect(
+      invoke.mock.calls.filter(([verb]) => verb === "prompt"),
+    ).toHaveLength(2);
   });
 
   it("hydrates a mounted session pane even while a side pane owns focus", async () => {

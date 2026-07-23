@@ -54,6 +54,7 @@ export type ChatSessionStatus = "booting" | "ready" | "running" | "error";
 
 export type ChatInput = {
   attachments?: ChatMediaAttachment[];
+  clientMessageId?: string;
   mode?: SendMode;
   text: string;
 };

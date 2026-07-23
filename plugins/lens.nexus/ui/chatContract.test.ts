@@ -299,6 +299,10 @@ describe("buildNexusChatContract", () => {
 
   it("converts image attachments into text references before sending", async () => {
     const onSubmit = vi.fn().mockResolvedValue(undefined);
+    const prepareSubmit = vi.fn((input) => ({
+      ...input,
+      clientMessageId: "client-attachment-1",
+    }));
     const contract = buildNexusChatContract({
       chatPlane,
       mode: "thread",
@@ -307,6 +311,7 @@ describe("buildNexusChatContract", () => {
       rows: [],
       inFlight: false,
       ...baseOptions(),
+      prepareSubmit,
       onSubmit,
     });
 
@@ -324,15 +329,17 @@ describe("buildNexusChatContract", () => {
       ],
     });
 
-    expect(onSubmit).toHaveBeenCalledWith(
-      [
-        "please inspect",
-        "",
-        "Attachments:",
-        "- wire.png: /home/user/Pictures/wire.png",
-        "  thumbnail: /tmp/lens-image-attachments/wire-thumb.jpg",
-      ].join("\n"),
+    const text = [
+      "please inspect",
+      "",
+      "Attachments:",
+      "- wire.png: /home/user/Pictures/wire.png",
+      "  thumbnail: /tmp/lens-image-attachments/wire-thumb.jpg",
+    ].join("\n");
+    expect(prepareSubmit).toHaveBeenCalledWith(
+      expect.objectContaining({ text: "please inspect" }),
     );
+    expect(onSubmit).toHaveBeenCalledWith(text, "client-attachment-1");
     const body = onSubmit.mock.calls[0]?.[0] as string;
     expect(parseNexusAttachmentRefs(body)).toEqual([
       {

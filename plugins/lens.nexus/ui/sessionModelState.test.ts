@@ -348,6 +348,270 @@ describe("NexusSessionModelState", () => {
     });
   });
 
+  it("freezes retry from the failed draft under a fresh id without reading current desired", () => {
+    const state = new NexusSessionModelState();
+    const target = binding("http://gateway-a", "a_one", "s_one");
+    state.replaceCatalog(target, catalog(target));
+    state.setDesired(target, desired());
+    state.freezePrompt(target, {
+      clientMessageId: "client-failed",
+      text: "retry the same text",
+    });
+    state.acceptReceipt(target, {
+      ...receiptAuthority,
+      commandKind: "harness.prompt",
+      commandId: "cmd-failed",
+      clientId: "client-failed",
+      sessionId: "s_one",
+      state: "failed",
+      revision: 2,
+      seq: 2,
+      error: { code: -32001, message: "apply failed" },
+    });
+    state.setDesired(target, {
+      ...desired(),
+      options: { effort: "low" },
+    });
+
+    const before = state.getSnapshot(target);
+    const frozen = state.freezeRetry(target, "client-retry");
+
+    expect(frozen).toEqual({
+      clientMessageId: "client-retry",
+      text: "retry the same text",
+      selection: selection(target),
+    });
+    expect(frozen?.selection).not.toBe(before.retryDraft?.selection);
+    expect(state.getSnapshot(target)).toBe(before);
+    expect(state.getSnapshot(target).desired?.options).toEqual({
+      effort: "low",
+    });
+  });
+
+  it("rejects invalid, duplicate, and stale retry correlation without state mutation", () => {
+    const state = new NexusSessionModelState();
+    const target = binding("http://gateway-a", "a_one", "s_one");
+    state.replaceCatalog(target, catalog(target));
+    state.setDesired(target, desired());
+    state.freezePrompt(target, {
+      clientMessageId: "client-failed",
+      text: "retry exactly",
+    });
+    state.acceptReceipt(target, {
+      ...receiptAuthority,
+      commandKind: "harness.prompt",
+      commandId: "cmd-failed",
+      clientId: "client-failed",
+      sessionId: "s_one",
+      state: "failed",
+      revision: 2,
+      seq: 2,
+      error: { code: -32001, message: "apply failed" },
+    });
+    const before = state.getSnapshot(target);
+
+    expect(state.freezeRetry(target, "")).toBeNull();
+    expect(state.freezeRetry(target, "client-failed")).toBeNull();
+    expect(state.getSnapshot(target)).toBe(before);
+
+    expect(state.freezeRetry(target, "client-pending")).not.toBeNull();
+    expect(state.freezeRetry(target, "client-pending")).toBeNull();
+    expect(state.freezeRetry(target, "client-second-claim")).toBeNull();
+    expect(state.getSnapshot(target)).toBe(before);
+    expect(state.rollbackRetry(target, "client-pending")).toBe(true);
+    expect(state.freezeRetry(target, "client-second-claim")).not.toBeNull();
+    expect(state.rollbackRetry(target, "client-second-claim")).toBe(true);
+
+    state.replaceCatalog(target, catalog(target, "catalog-2"));
+    const stale = state.getSnapshot(target);
+    expect(state.freezeRetry(target, "client-stale")).toBeNull();
+    expect(state.getSnapshot(target)).toBe(stale);
+    expect(state.getSnapshot(target).retryDraft).toEqual(before.retryDraft);
+  });
+
+  it("rolls back a pre-queue retry and settles queued retry only from its new terminal id", () => {
+    const state = new NexusSessionModelState();
+    const target = binding("http://gateway-a", "a_one", "s_one");
+    state.replaceCatalog(target, catalog(target));
+    state.setDesired(target, desired());
+    state.freezePrompt(target, {
+      clientMessageId: "client-failed",
+      text: "retry exactly",
+    });
+    state.acceptReceipt(target, {
+      ...receiptAuthority,
+      commandKind: "harness.prompt",
+      commandId: "cmd-failed",
+      clientId: "client-failed",
+      sessionId: "s_one",
+      state: "failed",
+      revision: 2,
+      seq: 2,
+      error: { code: -32001, message: "apply failed" },
+    });
+    const failedDraft = state.getSnapshot(target).retryDraft;
+
+    expect(state.freezeRetry(target, "client-rejected")).not.toBeNull();
+    expect(state.rollbackRetry(target, "client-rejected")).toBe(true);
+    expect(state.getSnapshot(target).retryDraft).toBe(failedDraft);
+
+    expect(state.freezeRetry(target, "client-retry")).not.toBeNull();
+    expect(state.markRetryQueued(target, "client-retry")).toBe(true);
+    expect(state.getSnapshot(target).retryDraft).toBeNull();
+    expect(
+      state.acceptReceipt(target, {
+        ...receiptAuthority,
+        commandKind: "harness.prompt",
+        commandId: "cmd-retry",
+        clientId: "client-retry",
+        sessionId: "s_one",
+        state: "failed",
+        revision: 3,
+        seq: 3,
+        error: { code: -32002, message: "retry failed" },
+      }),
+    ).toBe(true);
+    expect(state.getSnapshot(target).retryDraft).toEqual({
+      clientMessageId: "client-retry",
+      text: "retry exactly",
+      selection: selection(target),
+      error: { code: -32002, message: "retry failed" },
+    });
+
+    expect(state.freezeRetry(target, "client-complete")).not.toBeNull();
+    expect(state.markRetryQueued(target, "client-complete")).toBe(true);
+    expect(
+      state.acceptReceipt(target, {
+        ...receiptAuthority,
+        commandKind: "harness.prompt",
+        commandId: "cmd-complete",
+        clientId: "client-complete",
+        sessionId: "s_one",
+        state: "completed",
+        revision: 4,
+        seq: 4,
+        result: {
+          delivered: true,
+          appliedModel: {
+            catalogRevision: "catalog-1",
+            modelId: "target-model",
+            options: { effort: "high" },
+            runtimeId: "runtime:s_one",
+            adapterGeneration: "adapter-1",
+            nativeAckId: "native-complete",
+          },
+        },
+      }),
+    ).toBe(true);
+    expect(state.getSnapshot(target).retryDraft).toBeNull();
+    expect(state.getSnapshot(target).reportedActive?.nativeAckId).toBe(
+      "native-complete",
+    );
+  });
+
+  it("clears the old retry affordance when native completion races ahead of queue acceptance", () => {
+    const state = new NexusSessionModelState();
+    const target = binding("http://gateway-a", "a_one", "s_one");
+    state.replaceCatalog(target, catalog(target));
+    state.setDesired(target, desired());
+    state.freezePrompt(target, {
+      clientMessageId: "client-failed",
+      text: "retry exactly",
+    });
+    state.acceptReceipt(target, {
+      ...receiptAuthority,
+      commandKind: "harness.prompt",
+      commandId: "cmd-failed",
+      clientId: "client-failed",
+      sessionId: "s_one",
+      state: "failed",
+      revision: 2,
+      seq: 2,
+      error: { code: -32001, message: "apply failed" },
+    });
+    state.freezeRetry(target, "client-racing-complete");
+
+    expect(
+      state.acceptReceipt(target, {
+        ...receiptAuthority,
+        commandKind: "harness.prompt",
+        commandId: "cmd-racing-complete",
+        clientId: "client-racing-complete",
+        sessionId: "s_one",
+        state: "completed",
+        revision: 3,
+        seq: 3,
+        result: {
+          delivered: true,
+          appliedModel: {
+            catalogRevision: "catalog-1",
+            modelId: "target-model",
+            options: { effort: "high" },
+            runtimeId: "runtime:s_one",
+            adapterGeneration: "adapter-1",
+            nativeAckId: "native-racing-complete",
+          },
+        },
+      }),
+    ).toBe(true);
+    expect(state.getSnapshot(target).retryDraft).toBeNull();
+    expect(state.markRetryQueued(target, "client-racing-complete")).toBe(false);
+  });
+
+  it("never evicts an in-flight retry claim to admit a newer prompt freeze", () => {
+    const state = new NexusSessionModelState();
+    const target = binding("http://gateway-a", "a_one", "s_one");
+    state.replaceCatalog(target, catalog(target));
+    state.setDesired(target, desired());
+    state.freezePrompt(target, {
+      clientMessageId: "client-failed",
+      text: "retry exactly",
+    });
+    state.acceptReceipt(target, {
+      ...receiptAuthority,
+      commandKind: "harness.prompt",
+      commandId: "cmd-failed",
+      clientId: "client-failed",
+      sessionId: "s_one",
+      state: "failed",
+      revision: 2,
+      seq: 2,
+      error: { code: -32001, message: "apply failed" },
+    });
+    state.freezeRetry(target, "client-retry");
+    for (let index = 0; index < 128; index += 1) {
+      state.freezePrompt(target, {
+        clientMessageId: `client-new-${index}`,
+        text: `new prompt ${index}`,
+      });
+    }
+
+    expect(
+      state.acceptReceipt(target, {
+        ...receiptAuthority,
+        commandKind: "harness.prompt",
+        commandId: "cmd-retry",
+        clientId: "client-retry",
+        sessionId: "s_one",
+        state: "completed",
+        revision: 3,
+        seq: 3,
+        result: {
+          delivered: true,
+          appliedModel: {
+            catalogRevision: "catalog-1",
+            modelId: "target-model",
+            options: { effort: "high" },
+            runtimeId: "runtime:s_one",
+            adapterGeneration: "adapter-1",
+            nativeAckId: "native-retry",
+          },
+        },
+      }),
+    ).toBe(true);
+    expect(state.getSnapshot(target).retryDraft).toBeNull();
+  });
+
   it("makes malformed or stale catalog replacement nonselectable", () => {
     const state = new NexusSessionModelState();
     const target = binding("http://gateway-a", "a_one", "s_one");

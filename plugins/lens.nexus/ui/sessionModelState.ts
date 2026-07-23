@@ -124,6 +124,7 @@ const encoder = new TextEncoder();
 export class NexusSessionModelState {
   private records = new Map<string, SessionModelSnapshot>();
   private pending = new Map<string, FrozenSessionModelPrompt>();
+  private retryPending = new Set<string>();
   private rejectedCatalogGenerations = new Map<string, string>();
   private listeners = new Set<() => void>();
 
@@ -254,11 +255,108 @@ export class NexusSessionModelState {
     });
     const key = pendingKey(binding, input.clientMessageId);
     if (this.pending.size >= MAX_PENDING_PROMPTS && !this.pending.has(key)) {
-      const oldest = this.pending.keys().next().value;
-      if (typeof oldest === "string") this.pending.delete(oldest);
+      const oldest = [...this.pending.keys()].find(
+        (candidate) => !this.retryPending.has(candidate),
+      );
+      if (!oldest) return null;
+      this.pending.delete(oldest);
     }
     this.pending.set(key, frozen);
     return frozen;
+  }
+
+  freezeRetry(
+    binding: SessionModelBinding,
+    clientMessageId: string,
+  ): FrozenSessionModelPrompt | null {
+    const current = this.getSnapshot(binding);
+    const retryDraft = current.retryDraft;
+    const catalog = current.catalog;
+    const key = pendingKey(binding, clientMessageId);
+    if (
+      !retryDraft ||
+      !catalog ||
+      !validBinding(binding) ||
+      !validId(clientMessageId) ||
+      clientMessageId === retryDraft.clientMessageId ||
+      this.pending.has(key) ||
+      this.hasRetryClaim(binding) ||
+      this.pending.size >= MAX_PENDING_PROMPTS ||
+      !selectionMatchesCatalog(retryDraft.selection, binding, catalog)
+    ) {
+      return null;
+    }
+    const frozen = deepFreeze({
+      clientMessageId,
+      text: retryDraft.text,
+      selection: {
+        catalogRevision: retryDraft.selection.catalogRevision,
+        modelId: retryDraft.selection.modelId,
+        ...(retryDraft.selection.options
+          ? { options: { ...retryDraft.selection.options } }
+          : {}),
+        expectedSessionId: retryDraft.selection.expectedSessionId,
+        expectedRuntimeId: retryDraft.selection.expectedRuntimeId,
+        expectedAdapterGeneration:
+          retryDraft.selection.expectedAdapterGeneration,
+      },
+    });
+    this.pending.set(key, frozen);
+    this.retryPending.add(key);
+    return frozen;
+  }
+
+  isFrozenPromptPending(
+    binding: SessionModelBinding,
+    frozen: FrozenSessionModelPrompt,
+  ): boolean {
+    return (
+      this.pending.get(pendingKey(binding, frozen.clientMessageId)) === frozen
+    );
+  }
+
+  cancelFrozenPrompt(
+    binding: SessionModelBinding,
+    frozen: FrozenSessionModelPrompt,
+  ): boolean {
+    const key = pendingKey(binding, frozen.clientMessageId);
+    if (this.pending.get(key) !== frozen) return false;
+    this.pending.delete(key);
+    this.retryPending.delete(key);
+    return true;
+  }
+
+  rollbackRetry(
+    binding: SessionModelBinding,
+    clientMessageId: string,
+  ): boolean {
+    const key = pendingKey(binding, clientMessageId);
+    if (!this.retryPending.delete(key)) return false;
+    this.pending.delete(key);
+    return true;
+  }
+
+  markRetryQueued(
+    binding: SessionModelBinding,
+    clientMessageId: string,
+  ): boolean {
+    const key = pendingKey(binding, clientMessageId);
+    const retryDraft = this.getSnapshot(binding).retryDraft;
+    const frozen = this.pending.get(key);
+    if (
+      !this.retryPending.has(key) ||
+      !retryDraft ||
+      !frozen ||
+      frozen.text !== retryDraft.text ||
+      !selectionsEqual(frozen.selection, retryDraft.selection)
+    ) {
+      return false;
+    }
+    this.commit(binding, {
+      ...this.getSnapshot(binding),
+      retryDraft: null,
+    });
+    return true;
   }
 
   acceptReceipt(binding: SessionModelBinding, value: unknown): boolean {
@@ -274,9 +372,11 @@ export class NexusSessionModelState {
     const current = this.getSnapshot(binding);
     const pendingKeyValue = pendingKey(binding, receipt.clientId);
     const frozen = this.pending.get(pendingKeyValue) ?? null;
+    const wasRetry = this.retryPending.has(pendingKeyValue);
     if (receipt.state === "failed") {
       if (!frozen || !receipt.error) return false;
       this.pending.delete(pendingKeyValue);
+      this.retryPending.delete(pendingKeyValue);
       this.commit(binding, {
         ...current,
         retryDraft: deepFreeze({
@@ -308,11 +408,12 @@ export class NexusSessionModelState {
       }
     }
     this.pending.delete(pendingKeyValue);
+    this.retryPending.delete(pendingKeyValue);
     this.commit(binding, {
       ...current,
       reportedActive: applied,
       retryDraft:
-        current.retryDraft?.clientMessageId === receipt.clientId
+        wasRetry || current.retryDraft?.clientMessageId === receipt.clientId
           ? null
           : current.retryDraft,
     });
@@ -331,12 +432,14 @@ export class NexusSessionModelState {
     if (
       this.records.size === 0 &&
       this.pending.size === 0 &&
+      this.retryPending.size === 0 &&
       this.rejectedCatalogGenerations.size === 0
     ) {
       return;
     }
     this.records.clear();
     this.pending.clear();
+    this.retryPending.clear();
     this.rejectedCatalogGenerations.clear();
     this.notify();
   }
@@ -369,12 +472,26 @@ export class NexusSessionModelState {
     return this.clearPendingPrefix(bindingKey(binding));
   }
 
+  private hasRetryClaim(binding: SessionModelBinding): boolean {
+    const prefix = `${bindingKey(binding)}\u0000`;
+    for (const key of this.retryPending) {
+      if (key.startsWith(prefix)) return true;
+    }
+    return false;
+  }
+
   private clearPendingPrefix(bindingKeyValue: string): boolean {
     const prefix = `${bindingKeyValue}\u0000`;
     let removed = false;
     for (const key of this.pending.keys()) {
       if (!key.startsWith(prefix)) continue;
       this.pending.delete(key);
+      this.retryPending.delete(key);
+      removed = true;
+    }
+    for (const key of this.retryPending) {
+      if (!key.startsWith(prefix)) continue;
+      this.retryPending.delete(key);
       removed = true;
     }
     return removed;
@@ -810,6 +927,42 @@ function appliedMatchesSelection(
     applied.runtimeId === selection.expectedRuntimeId &&
     applied.adapterGeneration === selection.expectedAdapterGeneration &&
     optionsEqual(applied.options ?? {}, selection.options ?? {})
+  );
+}
+
+function selectionMatchesCatalog(
+  selection: FrozenSessionModelSelection,
+  binding: SessionModelBinding,
+  catalog: SessionModelCatalog,
+): boolean {
+  if (
+    catalog.availability !== "selectable" ||
+    selection.expectedSessionId !== binding.sessionId ||
+    selection.catalogRevision !== catalog.catalogRevision ||
+    selection.expectedRuntimeId !== catalog.runtimeId ||
+    selection.expectedAdapterGeneration !== catalog.adapterGeneration
+  ) {
+    return false;
+  }
+  const descriptor = catalog.models?.find(
+    (model) => model.id === selection.modelId,
+  );
+  return Boolean(
+    descriptor && optionsMatchDescriptor(selection.options ?? {}, descriptor),
+  );
+}
+
+function selectionsEqual(
+  left: FrozenSessionModelSelection,
+  right: FrozenSessionModelSelection,
+): boolean {
+  return (
+    left.catalogRevision === right.catalogRevision &&
+    left.modelId === right.modelId &&
+    left.expectedSessionId === right.expectedSessionId &&
+    left.expectedRuntimeId === right.expectedRuntimeId &&
+    left.expectedAdapterGeneration === right.expectedAdapterGeneration &&
+    optionsEqual(left.options ?? {}, right.options ?? {})
   );
 }
 

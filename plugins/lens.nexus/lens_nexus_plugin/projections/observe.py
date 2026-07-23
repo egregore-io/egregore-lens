@@ -43,6 +43,78 @@ _PENDING_INPUT_LIMIT = 128
 _PENDING_RECORD_TURN_LIMIT = 16
 _QUEUE_COMMAND_LIMIT = 128
 _QUEUE_RESULT_LIMIT = 128
+_RECEIPT_ID_BYTES = 256
+
+
+def _receipt_id(value: Any) -> str | None:
+    if not isinstance(value, str) or not value:
+        return None
+    if len(value.encode("utf-8")) > _RECEIPT_ID_BYTES:
+        return None
+    return value
+
+
+def canonical_command_receipt(event: Any) -> dict[str, Any] | None:
+    """Validate the common envelope before any behavioral receipt handling."""
+
+    if not isinstance(event, dict) or event.get("t") != "command.receipt":
+        return None
+    required_strings = (
+        "commandKind",
+        "commandId",
+        "clientId",
+        "sessionId",
+        "callerId",
+        "callerKind",
+        "callerName",
+        "callerSessionId",
+    )
+    parsed = {key: _receipt_id(event.get(key)) for key in required_strings}
+    if any(value is None for value in parsed.values()):
+        return None
+    state = event.get("state")
+    if state not in {"completed", "failed"}:
+        return None
+    revision = event.get("revision")
+    seq = event.get("seq")
+    if (
+        isinstance(revision, bool)
+        or not isinstance(revision, int)
+        or revision < 0
+        or isinstance(seq, bool)
+        or not isinstance(seq, int)
+        or seq < 0
+    ):
+        return None
+    receipt: dict[str, Any] = {
+        "t": "command.receipt",
+        **parsed,
+        "state": state,
+        "revision": revision,
+        "seq": seq,
+    }
+    for key in ("callerAgentId", "callerPrincipalId"):
+        if key not in event:
+            continue
+        value = _receipt_id(event[key])
+        if value is None:
+            return None
+        receipt[key] = value
+    expected_caller_id = receipt.get("callerAgentId", receipt["callerSessionId"])
+    if receipt["callerId"] != expected_caller_id:
+        return None
+    if state == "completed":
+        if "error" in event:
+            return None
+        if "result" in event:
+            receipt["result"] = event["result"]
+        return receipt
+    if "result" in event:
+        return None
+    if "error" not in event:
+        return None
+    receipt["error"] = event["error"]
+    return receipt
 
 
 def is_steer_acceptance_timeout(event: dict[str, Any] | None) -> bool:
@@ -63,12 +135,22 @@ def is_completed_steer_receipt(
     event: dict[str, Any] | None,
     client_message_id: str,
 ) -> bool:
+    result = event.get("result") if isinstance(event, dict) else None
     return bool(
         isinstance(event, dict)
         and event.get("t") == "command.receipt"
         and event.get("commandKind") == "harness.steer"
         and event.get("clientId") == client_message_id
         and event.get("state") == "completed"
+        and isinstance(result, dict)
+        and set(result).issubset({"accepted", "delivery", "turnId"})
+        and isinstance(result.get("accepted"), bool)
+        and result.get("delivery")
+        in {"steered", "fallback_started", "interrupted_and_started"}
+        and (
+            "turnId" not in result
+            or _receipt_id(result.get("turnId")) is not None
+        )
     )
 
 
@@ -297,11 +379,15 @@ class ObserveReader:
         callback = getattr(self, "_on_mutation", None)
         if callback is None:
             return
+        base_url = getattr(self, "_base_url", None)
+        expected_agent_id = getattr(self, "expected_agent_id", None)
         expected_session_id = getattr(self, "expected_session_id", None)
         observed_session_id = getattr(self, "observed_session_id", None)
         runtime_session_id = expected_session_id or observed_session_id
         payload = {
             "session": self.name,
+            **({"gateway": base_url} if base_url else {}),
+            **({"agentId": expected_agent_id} if expected_agent_id else {}),
             **(
                 {"runtimeSessionId": runtime_session_id}
                 if runtime_session_id
@@ -869,6 +955,19 @@ class ObserveReader:
             event = json.loads(payload)
         except json.JSONDecodeError:
             return
+        if (
+            isinstance(event, dict)
+            and event.get("t") == "command.receipt"
+        ):
+            receipt = canonical_command_receipt(event)
+            if receipt is None:
+                logger.warning(
+                    "nexus malformed command.receipt on %s: %s",
+                    self.name,
+                    event,
+                )
+                return
+            event = receipt
         if isinstance(event, dict):
             self._record_provenance(event)
         if isinstance(event, dict) and isinstance(event.get("t"), str):
@@ -1107,33 +1206,53 @@ class ObserveReader:
                 # Durable caller-bound completion for command intents (e.g.
                 # harness.interrupt). Correlates by clientId — the gateway's
                 # echo of the inbound clientMessageId (Bravo m_f4fe3621).
-                client_id = event.get("clientId")
+                receipt = event
+                client_id = receipt["clientId"]
                 settled_steer = False
-                if isinstance(client_id, str) and client_id:
-                    with self._lock:
-                        if len(self._command_receipts) >= 128:
-                            oldest = next(iter(self._command_receipts), None)
-                            if oldest is not None:
-                                self._command_receipts.pop(oldest, None)
-                        self._command_receipts[client_id] = event
-                        prior_steer_result = getattr(
-                            self, "_steer_results", {}
-                        ).get(client_id)
-                        settled_steer = is_completed_steer_receipt(
-                            event, client_id
-                        ) and is_steer_acceptance_timeout(prior_steer_result)
-                        if settled_steer:
-                            getattr(self, "_pending_inputs", {}).pop(
-                                client_id, None
-                            )
-                            getattr(self, "_queued_input_ids", set()).discard(
-                                client_id
-                            )
-                else:
-                    logger.warning(
-                        "nexus command.receipt without clientId on %s: %s",
-                        self.name, event,
-                    )
+                with self._lock:
+                    if len(self._command_receipts) >= 128:
+                        oldest = next(iter(self._command_receipts), None)
+                        if oldest is not None:
+                            self._command_receipts.pop(oldest, None)
+                    self._command_receipts[client_id] = receipt
+                    prior_steer_result = getattr(
+                        self, "_steer_results", {}
+                    ).get(client_id)
+                    settled_steer = is_completed_steer_receipt(
+                        receipt, client_id
+                    ) and is_steer_acceptance_timeout(prior_steer_result)
+                    if settled_steer:
+                        getattr(self, "_pending_inputs", {}).pop(
+                            client_id, None
+                        )
+                        getattr(self, "_queued_input_ids", set()).discard(
+                            client_id
+                        )
+                mutation = {
+                    "op": "command_receipt",
+                    **{
+                        key: receipt[key]
+                        for key in (
+                            "commandKind",
+                            "commandId",
+                            "clientId",
+                            "sessionId",
+                            "state",
+                            "revision",
+                            "seq",
+                            "callerId",
+                            "callerKind",
+                            "callerName",
+                            "callerSessionId",
+                            "callerAgentId",
+                            "callerPrincipalId",
+                            "result",
+                            "error",
+                        )
+                        if key in receipt
+                    },
+                }
+                self._emit_mutation(mutation)
                 if settled_steer:
                     input_queue = getattr(self, "_input_queue", None)
                     if input_queue is not None:
@@ -2024,13 +2143,69 @@ def _normalize(event: Any) -> dict[str, Any] | None:
 
 
 class ObserveRegistry:
-    """Readers keyed by target; one per observed session/thread."""
+    """Readers keyed by exact runtime lane; display names are mutable labels."""
 
     def __init__(self, recorder: Any | None = None) -> None:
-        self._readers: dict[str, ObserveReader] = {}
+        self._readers: dict[tuple[str, str, str, str], ObserveReader] = {}
         self._recorder = recorder
         self._on_mutation = None
         self._lock = threading.Lock()
+
+    @staticmethod
+    def _reader_key(
+        base_url: str,
+        name: str,
+        expected_session_id: str | None,
+        expected_agent_id: str | None,
+    ) -> tuple[str, str, str, str]:
+        if expected_agent_id and expected_session_id:
+            return ("exact", base_url, expected_agent_id, expected_session_id)
+        return (
+            "legacy",
+            base_url,
+            expected_agent_id or "",
+            f"{expected_session_id or ''}\x1f{name}",
+        )
+
+    @classmethod
+    def _key_for_reader(
+        cls, reader: ObserveReader
+    ) -> tuple[str, str, str, str]:
+        return cls._reader_key(
+            getattr(reader, "_base_url", ""),
+            reader.name,
+            getattr(reader, "expected_session_id", None),
+            getattr(reader, "expected_agent_id", None),
+        )
+
+    @staticmethod
+    def _matches_request(
+        reader: ObserveReader,
+        *,
+        base_url: str,
+        headers: dict[str, str],
+        name: str,
+        protocols: tuple[str, ...],
+        expected_session_id: str | None,
+        expected_agent_id: str | None,
+        match_name: bool = True,
+    ) -> bool:
+        return (
+            getattr(reader, "_base_url", None) == base_url
+            and getattr(reader, "_headers", None) == headers
+            and getattr(reader, "_protocols", ()) == tuple(protocols)
+            and (not match_name or reader.name == name)
+            and (
+                expected_session_id is None
+                or getattr(reader, "expected_session_id", None)
+                == expected_session_id
+            )
+            and (
+                expected_agent_id is None
+                or getattr(reader, "expected_agent_id", None)
+                == expected_agent_id
+            )
+        )
 
     def set_on_mutation(self, callback) -> None:
         with self._lock:
@@ -2049,27 +2224,46 @@ class ObserveRegistry:
         expected_agent_id: str | None = None,
     ) -> ObserveReader:
         with self._lock:
-            reader = self._readers.get(name)
-            matches_binding = (
-                reader is not None
-                and getattr(reader, "_base_url", None) == base_url
-                and getattr(reader, "_headers", None) == headers
-                and getattr(reader, "_protocols", ()) == tuple(protocols)
-                and (
-                    expected_session_id is None
-                    or getattr(reader, "expected_session_id", None)
-                    == expected_session_id
-                )
-                and (
-                    expected_agent_id is None
-                    or getattr(reader, "expected_agent_id", None)
-                    == expected_agent_id
-                )
+            exact = bool(expected_agent_id and expected_session_id)
+            key = self._reader_key(
+                base_url, name, expected_session_id, expected_agent_id
             )
-            if matches_binding:
-                return reader
+            reader = self._readers.get(key) if exact else None
             if reader is not None:
+                if self._matches_request(
+                    reader,
+                    base_url=base_url,
+                    headers=headers,
+                    name=name,
+                    protocols=protocols,
+                    expected_session_id=expected_session_id,
+                    expected_agent_id=expected_agent_id,
+                    match_name=False,
+                ):
+                    return reader
                 reader.stop()
+                self._readers.pop(key, None)
+            if not exact:
+                matches = [
+                    candidate
+                    for candidate in self._readers.values()
+                    if self._matches_request(
+                        candidate,
+                        base_url=base_url,
+                        headers=headers,
+                        name=name,
+                        protocols=protocols,
+                        expected_session_id=expected_session_id,
+                        expected_agent_id=expected_agent_id,
+                    )
+                ]
+                if len(matches) == 1:
+                    return matches[0]
+                if len(matches) > 1:
+                    raise RuntimeError(
+                        f"ambiguous observed session for {name}; "
+                        "stable agentId and sessionId are required"
+                    )
             reader = ObserveReader(
                 base_url,
                 headers,
@@ -2080,24 +2274,60 @@ class ObserveRegistry:
                 expected_agent_id=expected_agent_id,
                 protocols=tuple(protocols),
             )
-            self._readers[name] = reader
+            self._readers[key] = reader
             return reader
 
-    def stop(self, name: str, expected_session_id: str | None = None) -> None:
+    def stop(
+        self,
+        name: str,
+        expected_session_id: str | None = None,
+        expected_agent_id: str | None = None,
+        base_url: str | None = None,
+    ) -> None:
         with self._lock:
-            reader = self._readers.get(name)
-            if (
-                reader is not None
-                and expected_session_id is not None
-                and getattr(reader, "expected_session_id", None)
-                != expected_session_id
-            ):
+            matches = [
+                (key, reader)
+                for key, reader in self._readers.items()
+                if (
+                    (
+                        expected_agent_id is not None
+                        and expected_session_id is not None
+                    )
+                    or reader.name == name
+                )
+                and (
+                    expected_session_id is None
+                    or getattr(reader, "expected_session_id", None)
+                    == expected_session_id
+                )
+                and (
+                    expected_agent_id is None
+                    or getattr(reader, "expected_agent_id", None)
+                    == expected_agent_id
+                )
+                and (
+                    base_url is None
+                    or getattr(reader, "_base_url", None) == base_url
+                )
+            ]
+            if not matches:
                 return
-            reader = self._readers.pop(name, None)
+            if len(matches) > 1:
+                raise RuntimeError(
+                    f"ambiguous observed session for {name}; "
+                    "stable agentId and sessionId are required"
+                )
+            key, reader = matches[0]
+            self._readers.pop(key, None)
         if reader is not None:
             reader.stop()
 
-    def rename(self, previous: str, current: str) -> None:
+    def rename(
+        self,
+        previous: str,
+        current: str,
+        expected_agent_id: str | None = None,
+    ) -> None:
         """Re-key one live observer after daemon-owned identity rename.
 
         The connected socket remains the same runtime lane. Updating the
@@ -2107,16 +2337,34 @@ class ObserveRegistry:
         """
         if previous == current:
             return
-        displaced = None
         with self._lock:
-            reader = self._readers.pop(previous, None)
-            if reader is None:
+            matches = [
+                (key, reader)
+                for key, reader in self._readers.items()
+                if reader.name == previous
+                and (
+                    expected_agent_id is None
+                    or getattr(reader, "expected_agent_id", None)
+                    == expected_agent_id
+                )
+            ]
+            if not matches:
                 return
-            displaced = self._readers.pop(current, None)
-            reader.retarget(previous, current)
-            self._readers[current] = reader
-        if displaced is not None and displaced is not reader:
-            displaced.stop()
+            if expected_agent_id is None and len(matches) > 1:
+                raise RuntimeError(
+                    f"ambiguous observed session for {previous}; "
+                    "stable agentId is required for rename"
+                )
+            for key, reader in matches:
+                self._readers.pop(key, None)
+                reader.retarget(previous, current)
+                next_key = self._key_for_reader(reader)
+                displaced = self._readers.get(next_key)
+                if displaced is not None and displaced is not reader:
+                    raise RuntimeError(
+                        f"observer rename collision for {current}"
+                    )
+                self._readers[next_key] = reader
 
     def stop_all(self) -> None:
         with self._lock:

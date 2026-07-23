@@ -8,9 +8,12 @@ before the plugin entrypoint moves.
 from __future__ import annotations
 
 import asyncio
+import ast
 import queue
+import re
 import threading
 from collections import deque
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -34,6 +37,51 @@ from lens_nexus_plugin.bridge_models import (
     NexusSearchArgs,
     NexusSteerArgs,
 )
+
+
+PORTABLE_MODEL_FILES = (
+    Path(__file__).parents[1] / "lens_nexus" / "models" / "sessions.py",
+    Path(__file__).parents[1] / "lens_nexus" / "resources" / "sessions.py",
+    Path(__file__).parents[1] / "lens_nexus" / "transport" / "websocket.py",
+)
+PROVIDER_MODEL_LITERAL = re.compile(
+    r"^(?:claude|gpt|gemini|o[1-9]|sonnet|opus|haiku)(?:[-:/]|$)",
+    re.IGNORECASE,
+)
+
+
+def test_portable_session_model_surface_has_no_harness_or_model_authority() -> None:
+    violations: list[str] = []
+    forbidden_functions = {"select_model", "apply_model"}
+    for path in PORTABLE_MODEL_FILES:
+        tree = ast.parse(path.read_text(), filename=str(path))
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.Import, ast.ImportFrom)):
+                modules = (
+                    [alias.name for alias in node.names]
+                    if isinstance(node, ast.Import)
+                    else [node.module or ""]
+                )
+                for module in modules:
+                    if "harness" in module or module.startswith(
+                        "lens_nexus_plugin"
+                    ):
+                        violations.append(
+                            f"{path}:{node.lineno}: import {module}"
+                        )
+            if isinstance(
+                node, (ast.FunctionDef, ast.AsyncFunctionDef)
+            ) and node.name in forbidden_functions:
+                violations.append(f"{path}:{node.lineno}: {node.name}")
+            if (
+                isinstance(node, ast.Constant)
+                and isinstance(node.value, str)
+                and PROVIDER_MODEL_LITERAL.search(node.value)
+            ):
+                violations.append(
+                    f"{path}:{node.lineno}: hardcoded model id"
+                )
+    assert violations == []
 
 
 class _Storage:
@@ -405,6 +453,67 @@ class _FakeSessionReader:
         return {"t": "command.done", "clientCommandId": client_id, "ok": True}
 
 
+class _FakePortableBoundSession:
+    def __init__(self, calls: list[tuple[str, Any]]) -> None:
+        self._calls = calls
+
+    async def prompt(
+        self,
+        text: str,
+        *,
+        client_message_id: str | None = None,
+        model_selection: Any = None,
+    ) -> dict[str, Any]:
+        self._calls.append(
+            (
+                "prompt",
+                {
+                    "text": text,
+                    "clientMessageId": client_message_id,
+                    "modelSelection": model_selection,
+                },
+            )
+        )
+        return {
+            "commandId": "cmd_prompt",
+            "clientMessageId": client_message_id,
+            "sessionId": "s_bravo",
+            "state": "queued",
+            "revision": 1,
+            "seq": 1,
+        }
+
+
+class _FakePortableSessions:
+    def __init__(self, calls: list[tuple[str, Any]]) -> None:
+        self._calls = calls
+
+    def bind(
+        self,
+        *,
+        agent_id: str,
+        session_id: str,
+        name: str | None = None,
+    ) -> _FakePortableBoundSession:
+        self._calls.append(
+            (
+                "bind",
+                {
+                    "agentId": agent_id,
+                    "sessionId": session_id,
+                    "name": name,
+                },
+            )
+        )
+        return _FakePortableBoundSession(self._calls)
+
+
+class _FakePortable:
+    def __init__(self, calls: list[tuple[str, Any]]) -> None:
+        self.configured_gateway = "http://127.0.0.1:4551"
+        self.sessions = _FakePortableSessions(calls)
+
+
 @pytest.mark.asyncio
 async def test_session_command_matrix_preserves_exact_target_and_correlation(
     monkeypatch: pytest.MonkeyPatch,
@@ -413,6 +522,7 @@ async def test_session_command_matrix_preserves_exact_target_and_correlation(
     reader = _FakeSessionReader()
     app = _App()
     bindings: list[tuple[str, str | None, str | None]] = []
+    portable_calls: list[tuple[str, Any]] = []
 
     async def session_reader(
         name: str,
@@ -428,6 +538,11 @@ async def test_session_command_matrix_preserves_exact_target_and_correlation(
     monkeypatch.setattr(backend, "_session_reader", session_reader)
     monkeypatch.setattr(backend, "_member_for_agent", member)
     monkeypatch.setattr(backend, "_bind_session_stream_emitter", lambda *_args: None)
+
+    async def portable() -> _FakePortable:
+        return _FakePortable(portable_calls)
+
+    monkeypatch.setattr(backend, "_nexus", portable)
 
     receipt = await backend.prompt(
         NexusPromptArgs(
@@ -482,15 +597,27 @@ async def test_session_command_matrix_preserves_exact_target_and_correlation(
     assert mutation.client_mutation_id == "mutation_1"
     assert catalog.commands[0].name == "compact"
     assert command.ok and compact.ok
-    assert bindings[:5] == [
-        ("Bravo", "s_bravo", "a_bravo"),
+    assert portable_calls == [
+        (
+            "bind",
+            {"agentId": "a_bravo", "sessionId": "s_bravo", "name": "Bravo"},
+        ),
+        (
+            "prompt",
+            {
+                "text": "hello",
+                "clientMessageId": "input_1",
+                "modelSelection": None,
+            },
+        ),
+    ]
+    assert bindings[:4] == [
         ("Bravo", "s_bravo", "a_bravo"),
         ("Bravo", "s_bravo", "a_bravo"),
         ("Bravo", "s_bravo", "a_bravo"),
         ("Bravo", "s_bravo", "a_bravo"),
     ]
     assert {frame.get("clientMessageId") for frame in reader.frames} >= {
-        "input_1",
         "steer_1",
         "stop_1",
     }

@@ -4,15 +4,22 @@ from .events import Event, ToolCall
 from .identity import Identity, Member, MembersPage
 from .messages import Message, SearchPage
 from .sessions import (
+    AppliedSessionModel,
     CommandCatalog,
     CommandDescriptor,
     CommandParam,
     CommandResult,
+    FrozenSessionModelSelection,
     InterruptResult,
     QueueCommand,
     QueueMutationResult,
     QueueReceipt,
     QueueSnapshot,
+    SessionModelCatalog,
+    SessionModelCatalogAvailability,
+    SessionModelCatalogReason,
+    SessionModelDescriptor,
+    SessionModelOptionDescriptor,
     SteerResult,
 )
 from .threads import HistoryEntry, HistoryPage, Thread, ThreadsPage
@@ -20,11 +27,13 @@ from .threads import HistoryEntry, HistoryPage, Thread, ThreadsPage
 __all__ = [
     "Agent",
     "AgentEnvelope",
+    "AppliedSessionModel",
     "CommandCatalog",
     "CommandDescriptor",
     "CommandParam",
     "CommandResult",
     "Event",
+    "FrozenSessionModelSelection",
     "HistoryEntry",
     "HistoryPage",
     "Identity",
@@ -40,6 +49,11 @@ __all__ = [
     "Runtime",
     "RuntimesPage",
     "SearchPage",
+    "SessionModelCatalog",
+    "SessionModelCatalogAvailability",
+    "SessionModelCatalogReason",
+    "SessionModelDescriptor",
+    "SessionModelOptionDescriptor",
     "Status",
     "SteerResult",
     "Thread",

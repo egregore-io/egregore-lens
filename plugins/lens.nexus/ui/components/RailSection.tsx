@@ -376,10 +376,15 @@ export function makeRailSection(ui: NexusUi) {
           <div className="nx-rail-scroll">
             {filteredMembers.map((member) => (
               <AgentRow
-                key={member.agentId ?? member.sessionId}
+                key={`${member.agentId ?? "agent"}:${member.sessionId}`}
                 member={member}
                 renaming={agentRenaming}
-                onOpen={() => ui.openAgentSession(member.name)}
+                onOpen={() =>
+                  ui.openAgentSession(member.name, {
+                    agentId: member.agentId ?? "",
+                    sessionId: member.sessionId,
+                  })
+                }
                 onRename={() => {
                   agentRenameDone.current = false;
                   setAgentRenaming({

@@ -6,7 +6,9 @@ from collections import deque
 import httpx
 import pytest
 
+from lens_nexus.models import QueueReceipt, SessionModelCatalog
 from lens_nexus_plugin import backend as backend_module
+from lens_nexus_plugin import bridge_models as bridge_models_module
 from lens_nexus_plugin.projections import observe as observe_module
 from lens_nexus_plugin.backend import NexusBackend
 from lens_nexus_plugin.projections.observe import ObserveReader
@@ -21,6 +23,7 @@ from lens_nexus_plugin.bridge_models import (
     NexusObserveArgs,
     NexusPromptArgs,
     NexusQueueMutationArgs,
+    NexusRenameAgentArgs,
     NexusSteerArgs,
     NexusSessionTranscriptArgs,
     NexusThreadMemberArgs,
@@ -49,6 +52,31 @@ def _run(coro):
         return loop.run_until_complete(coro)
     finally:
         loop.close()
+
+
+def _terminal_receipt(
+    command_kind: str,
+    client_id: str,
+    *,
+    result: object | None = None,
+) -> dict:
+    receipt = {
+        "t": "command.receipt",
+        "commandKind": command_kind,
+        "commandId": f"cmd:{client_id}",
+        "clientId": client_id,
+        "sessionId": "s_osprey",
+        "state": "completed",
+        "revision": 1,
+        "seq": 1,
+        "callerId": "s_human",
+        "callerKind": "local.human",
+        "callerName": "Operator",
+        "callerSessionId": "s_human",
+    }
+    if result is not None:
+        receipt["result"] = result
+    return receipt
 
 
 def _backend(monkeypatch):
@@ -253,51 +281,52 @@ def test_prompt_sends_input_over_active_observe_ws(monkeypatch):
         return "http://localhost:19999", "test"
 
     monkeypatch.setattr(backend, "_resolve_gateway", resolve_gateway)
-    sent = {}
+    calls = []
 
-    class _Reader:
-        live = True
+    class _BoundSession:
+        async def prompt(
+            self,
+            text,
+            *,
+            client_message_id=None,
+            model_selection=None,
+        ):
+            calls.append(
+                (
+                    "prompt",
+                    text,
+                    client_message_id,
+                    model_selection.model_dump(
+                        by_alias=True,
+                        exclude_defaults=True,
+                    ),
+                )
+            )
+            return QueueReceipt(
+                commandId="cmd_1",
+                clientMessageId=client_message_id,
+                sessionId="s_osprey",
+                state="queued",
+                revision=1,
+                seq=7,
+            )
 
-        def tail(self):
-            return []
+    class _Sessions:
+        def bind(self, *, agent_id, session_id, name=None):
+            calls.append(("bind", agent_id, session_id, name))
+            return _BoundSession()
 
-        def send_input(self, text, client_message_id=None, agent_id=None):
-            sent["payload"] = {
-                "text": text,
-                "clientMessageId": client_message_id,
-                "agentId": agent_id,
-            }
+    class _Portable:
+        configured_gateway = "http://localhost:19999"
+        sessions = _Sessions()
 
-        def input_result(self, client_message_id):
-            return {
-                "t": "input.ack",
-                "commandId": "cmd_1",
-                "clientMessageId": client_message_id,
-                "sessionId": "s_osprey",
-                "state": "queued",
-                "revision": 1,
-                "seq": 7,
-            }
+    async def portable():
+        return _Portable()
 
-    def ensure(
-        base_url,
-        headers,
-        name,
-        expected_session_id=None,
-        protocols=(),
-        expected_agent_id=None,
-    ):
-        sent["ensure"] = {
-            "base_url": base_url,
-            "headers": headers,
-            "name": name,
-            "session_id": expected_session_id,
-            "agent_id": expected_agent_id,
-            "protocols": protocols,
-        }
-        return _Reader()
-
-    monkeypatch.setattr(backend._observers, "ensure", ensure)
+    monkeypatch.setattr(backend, "_nexus", portable)
+    monkeypatch.setattr(
+        backend, "_bind_session_stream_emitter", lambda *_args: None
+    )
 
     result = _run(
         backend.prompt(
@@ -307,12 +336,20 @@ def test_prompt_sends_input_over_active_observe_ws(monkeypatch):
                 sessionId="s_osprey",
                 message="status?",
                 clientMessageId="lens:osprey:m1",
+                modelSelection={
+                    "catalogRevision": "rev-1",
+                    "modelId": "target-model",
+                    "options": {"effort": "high"},
+                    "expectedSessionId": "s_osprey",
+                    "expectedRuntimeId": "rt-osprey",
+                    "expectedAdapterGeneration": "gen-1",
+                },
             ),
             object(),
         )
     )
 
-    assert result.model_dump() == {
+    assert result.model_dump(by_alias=True) == {
         "commandId": "cmd_1",
         "clientMessageId": "lens:osprey:m1",
         "sessionId": "s_osprey",
@@ -320,23 +357,213 @@ def test_prompt_sends_input_over_active_observe_ws(monkeypatch):
         "revision": 1,
         "seq": 7,
     }
-    assert sent == {
-        "ensure": {
-            "base_url": "http://localhost:19999",
-            "headers": {
-                "Cookie": "nexus_human=h_cookie; nexus_csrf=c_token",
+    assert "appliedModel" not in result.model_dump(by_alias=True)
+    assert calls == [
+        ("bind", "a_osprey", "s_osprey", "osprey"),
+        (
+            "prompt",
+            "status?",
+            "lens:osprey:m1",
+            {
+                "catalogRevision": "rev-1",
+                "modelId": "target-model",
+                "options": {"effort": "high"},
+                "expectedSessionId": "s_osprey",
+                "expectedRuntimeId": "rt-osprey",
+                "expectedAdapterGeneration": "gen-1",
             },
-            "name": "osprey",
-            "session_id": "s_osprey",
-            "agent_id": "a_osprey",
-            "protocols": ("nexus-csrf.c_token",),
-        },
-        "payload": {
-            "text": "status?",
-            "clientMessageId": "lens:osprey:m1",
-            "agentId": "a_osprey",
-        },
+        ),
+    ]
+
+
+def test_models_delegates_to_one_exact_portable_bound_session(monkeypatch):
+    backend = _backend(monkeypatch)
+    calls = []
+    catalog = {
+        "agentId": "a_osprey",
+        "sessionId": "s_osprey",
+        "runtimeId": "rt-osprey",
+        "adapterGeneration": "gen-1",
+        "catalogRevision": "rev-1",
+        "availability": "selectable",
+        "models": [
+            {
+                "id": "target-model",
+                "displayName": "Target Model",
+                "options": [],
+            }
+        ],
+        "active": None,
+        "reason": None,
     }
+
+    class _BoundSession:
+        async def models(self):
+            calls.append(("models",))
+            return SessionModelCatalog.model_validate(catalog)
+
+    class _Sessions:
+        def bind(self, *, agent_id, session_id, name=None):
+            calls.append(("bind", agent_id, session_id, name))
+            return _BoundSession()
+
+    class _Portable:
+        configured_gateway = "http://localhost:19999"
+        sessions = _Sessions()
+
+    async def portable():
+        return _Portable()
+
+    monkeypatch.setattr(backend, "_nexus", portable)
+    args = bridge_models_module.NexusSessionModelsArgs(
+        agentId="a_osprey",
+        sessionId="s_osprey",
+        name="stale display hint",
+    )
+
+    result = _run(backend.models(args, object()))
+
+    assert result.model_dump(by_alias=True) == catalog
+    assert calls == [
+        ("bind", "a_osprey", "s_osprey", "stale display hint"),
+        ("models",),
+    ]
+
+
+def test_catalog_bridge_preserves_omitted_and_explicit_empty_models():
+    base = {
+        "agentId": "a_osprey",
+        "sessionId": "s_osprey",
+        "runtimeId": "rt-osprey",
+        "adapterGeneration": "gen-1",
+        "catalogRevision": "rev-1",
+        "availability": "unsupported",
+    }
+
+    omitted = bridge_models_module.NexusSessionModelCatalogResult.model_validate(
+        base
+    ).model_dump(by_alias=True)
+    explicit = bridge_models_module.NexusSessionModelCatalogResult.model_validate(
+        {**base, "models": []}
+    ).model_dump(by_alias=True)
+
+    assert omitted == base
+    assert explicit == {**base, "models": []}
+
+
+def test_configured_prompt_rejects_foreign_selection_before_portable_call(
+    monkeypatch,
+):
+    backend = _backend(monkeypatch)
+    calls = []
+
+    class _BoundSession:
+        async def prompt(self, *_args, **_kwargs):
+            calls.append("prompt")
+            raise AssertionError("foreign selection reached portable prompt")
+
+    class _Sessions:
+        def bind(self, **_kwargs):
+            calls.append("bind")
+            return _BoundSession()
+
+    class _Portable:
+        configured_gateway = "http://localhost:19999"
+        sessions = _Sessions()
+
+    async def portable():
+        return _Portable()
+
+    monkeypatch.setattr(backend, "_nexus", portable)
+    monkeypatch.setattr(
+        backend, "_bind_session_stream_emitter", lambda *_args: None
+    )
+    with pytest.raises(Exception, match="different runtime session"):
+        _run(
+            backend.prompt(
+                NexusPromptArgs(
+                    name="osprey",
+                    agentId="a_osprey",
+                    sessionId="s_osprey",
+                    message="status?",
+                    clientMessageId="lens:osprey:m2",
+                    modelSelection={
+                        "catalogRevision": "rev-1",
+                        "modelId": "target-model",
+                        "expectedSessionId": "s_rebound",
+                        "expectedRuntimeId": "rt-old",
+                        "expectedAdapterGeneration": "gen-old",
+                    },
+                ),
+                object(),
+            )
+        )
+
+    assert calls == []
+
+
+def test_bridge_models_keep_queue_acceptance_separate_from_native_result():
+    applied = bridge_models_module.NexusAppliedSessionModel(
+        catalogRevision="rev-1",
+        modelId="target-model",
+        runtimeId="rt-osprey",
+        adapterGeneration="gen-1",
+        nativeAckId="ack-1",
+    )
+    completed = bridge_models_module.NexusConfiguredTurnResult(
+        delivered=True,
+        appliedModel=applied,
+    )
+    failed = bridge_models_module.NexusConfiguredTurnError(
+        code=-32001,
+        message="model application failed",
+    )
+    queued = bridge_models_module.NexusQueueReceipt(
+        commandId="cmd-1",
+        clientMessageId="cm-1",
+        sessionId="s_osprey",
+        state="queued",
+        revision=1,
+        seq=1,
+    )
+
+    assert completed.model_dump(by_alias=True)["appliedModel"]["nativeAckId"] == (
+        "ack-1"
+    )
+    assert failed.model_dump(by_alias=True) == {
+        "code": -32001,
+        "message": "model application failed",
+    }
+    assert "appliedModel" not in queued.model_dump(by_alias=True)
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"sessionId": "s_osprey", "message": "hello"},
+        {"agentId": "a_osprey", "message": "hello"},
+        {
+            "agentId": "a_osprey",
+            "sessionId": "s_osprey",
+            "message": "hello",
+            "modelSelection": None,
+        },
+    ],
+)
+def test_prompt_bridge_requires_exact_binding_and_non_null_selection(payload):
+    with pytest.raises(Exception):
+        NexusPromptArgs.model_validate(payload)
+
+
+def test_register_exposes_catalog_and_prompt_without_separate_apply():
+    import inspect
+
+    source = inspect.getsource(backend_module.register)
+
+    assert "host.command(backend.models)" in source
+    assert "host.command(backend.prompt)" in source
+    assert "select_model" not in source
+    assert "apply_model" not in source
 
 
 def test_steer_uses_daemon_adapter_with_stable_client_message_id(monkeypatch):
@@ -426,13 +653,13 @@ def test_steer_timeout_defers_to_exact_completed_durable_receipt(monkeypatch):
             }
 
         def command_receipt(self, client_id):
-            return {
-                "t": "command.receipt",
-                "commandKind": "harness.steer",
-                "commandId": "cmd_steer_1",
-                "clientId": client_id,
-                "state": "completed",
-            }
+            receipt = _terminal_receipt(
+                "harness.steer",
+                client_id,
+                result={"accepted": True, "delivery": "steered"},
+            )
+            receipt["commandId"] = "cmd_steer_1"
+            return receipt
 
     async def session_reader(
         _name, expected_session_id=None, expected_agent_id=None
@@ -533,13 +760,9 @@ def test_interrupt_requires_ack_and_completed_receipt_with_one_frame(monkeypatch
             }
 
         def command_receipt(self, client_id):
-            return {
-                "t": "command.receipt",
-                "clientId": client_id,
-                "commandId": "cmd_9",
-                "kind": "harness.interrupt",
-                "state": "completed",
-            }
+            receipt = _terminal_receipt("harness.interrupt", client_id)
+            receipt["commandId"] = "cmd_9"
+            return receipt
 
     async def session_reader(
         _name, expected_session_id=None, expected_agent_id=None
@@ -575,10 +798,9 @@ def test_interrupt_requires_ack_and_completed_receipt_with_one_frame(monkeypatch
     assert sent["sessionId"] == "s_osprey"
 
 
-def test_interrupt_noncompleted_receipt_is_not_terminal(monkeypatch):
-    # Success vocabulary is intentionally exactly state == "completed"
-    # (Bravo m_f4fe3621): a running receipt must NOT complete the command even
-    # with the ack already in hand.
+def test_interrupt_waits_until_completed_receipt_is_available(monkeypatch):
+    # ObserveReader exposes only canonical terminal receipts. The route must
+    # keep waiting while the durable receipt has not arrived.
     backend = NexusBackend(_CookieHost())
 
     class _Reader:
@@ -597,14 +819,11 @@ def test_interrupt_noncompleted_receipt_is_not_terminal(monkeypatch):
 
         def command_receipt(self, client_id):
             self.receipt_polls += 1
-            state = "completed" if self.receipt_polls >= 3 else "running"
-            return {
-                "t": "command.receipt",
-                "clientId": client_id,
-                "commandId": "cmd_9",
-                "kind": "harness.interrupt",
-                "state": state,
-            }
+            if self.receipt_polls < 3:
+                return None
+            receipt = _terminal_receipt("harness.interrupt", client_id)
+            receipt["commandId"] = "cmd_9"
+            return receipt
 
     holder = {}
 
@@ -829,6 +1048,77 @@ def test_observe_tail_accepts_numeric_stream_event_ids(monkeypatch):
     assert result.events[0].stream_event_id == 191
     assert result.model_dump()["events"][0]["streamEventId"] == 191
     assert captured == {"sessionId": "s_osprey", "agentId": "a_osprey"}
+
+
+def test_observe_stop_propagates_exact_gateway_agent_and_session(monkeypatch):
+    backend = _backend(monkeypatch)
+    stopped = []
+    monkeypatch.setattr(
+        backend._observers,
+        "stop",
+        lambda name,
+        session_id=None,
+        expected_agent_id=None,
+        base_url=None: stopped.append(
+            (name, session_id, expected_agent_id, base_url)
+        ),
+    )
+
+    result = _run(
+        backend.observe_stop(
+            NexusObserveArgs(
+                name="worker",
+                agentId="a_shared",
+                sessionId="s_old",
+                gateway="http://gateway-old",
+            ),
+            object(),
+        )
+    )
+
+    assert result.ok is True
+    assert stopped == [
+        ("worker", "s_old", "a_shared", "http://gateway-old")
+    ]
+
+
+def test_rename_agent_retargets_only_the_stable_observer(monkeypatch):
+    backend = _backend(monkeypatch)
+    renamed = []
+
+    class _CommandClient:
+        async def command(self, kind, payload):
+            assert kind == "admin.rename"
+            assert payload == {"source": "a_left", "target": "renamed"}
+            return {
+                "agentId": "a_left",
+                "sessionId": "s_left",
+                "name": "renamed",
+                "previous": "worker",
+            }
+
+    monkeypatch.setattr(
+        backend,
+        "_command_intent_client",
+        lambda _project: _CommandClient(),
+    )
+    monkeypatch.setattr(
+        backend._observers,
+        "rename",
+        lambda previous, current, expected_agent_id=None: renamed.append(
+            (previous, current, expected_agent_id)
+        ),
+    )
+
+    result = _run(
+        backend.rename_agent(
+            NexusRenameAgentArgs(source="a_left", newName="renamed"),
+            object(),
+        )
+    )
+
+    assert result.agent_id == "a_left"
+    assert renamed == [("worker", "renamed", "a_left")]
 
 
 class _CookieStorage:

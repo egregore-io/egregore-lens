@@ -1,3 +1,8 @@
+import {
+  parseTerminalCommandReceipt,
+  type NexusTerminalCommandReceipt,
+} from "./sessionModelState";
+
 export type NexusStreamTool = {
   id: string;
   name: string;
@@ -58,6 +63,9 @@ export type NexusQueueCommand = {
 
 export type NexusSessionStreamMutation = {
   session: string;
+  laneKey?: string;
+  gateway?: string;
+  agentId?: string;
   runtimeSessionId?: string | null;
   op:
     | "upsert"
@@ -71,7 +79,8 @@ export type NexusSessionStreamMutation = {
     | "queue_transition"
     | "queue_authority"
     | "input_ack"
-    | "input_error";
+    | "input_error"
+    | "command_receipt";
   row?: NexusStreamRow;
   rowId?: string;
   delta?: string;
@@ -82,23 +91,32 @@ export type NexusSessionStreamMutation = {
   queueRevision?: number;
   queueSequence?: number;
   clientMessageId?: string | null;
-  error?: string;
+  error?: string | Readonly<{ code: number; message: string }>;
   available?: boolean;
   phase?: NexusQueueErrPhase | string | null;
   seq?: number | null;
   sourceEventId?: string | null;
   sourceSeq?: string | number | null;
+  commandKind?: string;
+  commandId?: string;
+  clientId?: string;
+  sessionId?: string;
+  state?: string;
+  revision?: number;
+  result?: unknown;
+  callerId?: string | null;
+  callerKind?: string | null;
+  callerName?: string | null;
+  callerSessionId?: string | null;
+  callerAgentId?: string | null;
+  callerPrincipalId?: string | null;
 };
 
 /** Gateway queue wire contract phases (Prism,
  * m_01234567bd3ee040256dde799db925e2): subscribe/hydrate failures are
  * socket-fatal and never reach this store; refresh/events failures arrive
  * as recoverable queue_authority outages. */
-export type NexusQueueErrPhase =
-  | "subscribe"
-  | "hydrate"
-  | "refresh"
-  | "events";
+export type NexusQueueErrPhase = "subscribe" | "hydrate" | "refresh" | "events";
 
 export type NexusQueueAuthority = {
   available: boolean;
@@ -140,6 +158,7 @@ export type NexusSessionStreamState = {
   queueSequence: number;
   queueAuthority: NexusQueueAuthority;
   inputResults: ReadonlyMap<string, NexusInputResult>;
+  commandReceipts: ReadonlyMap<string, NexusTerminalCommandReceipt>;
   seenSourceEvents: ReadonlySet<string>;
   rowRevisions: ReadonlyMap<string, number>;
   openRowIds: ReadonlySet<string>;
@@ -163,6 +182,7 @@ const EMPTY: NexusSessionStreamState = {
   queueSequence: 0,
   queueAuthority: QUEUE_AUTHORITY_OK,
   inputResults: new Map(),
+  commandReceipts: new Map(),
   seenSourceEvents: new Set(),
   rowRevisions: new Map(),
   openRowIds: new Set(),
@@ -171,11 +191,19 @@ const EMPTY: NexusSessionStreamState = {
 
 export class NexusSessionStreamStore {
   private sessions = new Map<string, NexusSessionStreamState>();
+  private terminalReceipts = new Map<string, NexusTerminalCommandReceipt>();
   private dismissedQueueCommands = new Map<string, Set<string>>();
   private artifactRevisions = new Map<string, number>();
   private listeners = new Set<() => void>();
   private batchDepth = 0;
   private batchDirty = false;
+
+  constructor(
+    private readonly onCommandReceipt?: (
+      receipt: NexusTerminalCommandReceipt &
+        Readonly<{ session: string; laneKey?: string }>,
+    ) => void,
+  ) {}
 
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
@@ -218,6 +246,8 @@ export class NexusSessionStreamStore {
       queueRevision: 0,
       queueSequence: 0,
       queueAuthority: QUEUE_AUTHORITY_OK,
+      inputResults: new Map(),
+      commandReceipts: new Map(),
     });
   }
 
@@ -425,6 +455,10 @@ export class NexusSessionStreamStore {
 
   apply(mutation: NexusSessionStreamMutation): void {
     if (!mutation.session) return;
+    const laneKey = mutation.laneKey?.trim() || mutation.session;
+    if (laneKey !== mutation.session) {
+      mutation = { ...mutation, session: laneKey, laneKey };
+    }
     const current = this.getSnapshot(mutation.session);
     if (
       mutation.runtimeSessionId &&
@@ -440,6 +474,49 @@ export class NexusSessionStreamStore {
     const seenSourceEvents = sourceIdentity
       ? boundedSourceSet(current.seenSourceEvents, sourceIdentity)
       : current.seenSourceEvents;
+    if (mutation.op === "command_receipt") {
+      if (
+        !current.runtimeSessionId ||
+        !mutation.runtimeSessionId ||
+        mutation.runtimeSessionId !== current.runtimeSessionId ||
+        mutation.sessionId !== current.runtimeSessionId
+      ) {
+        return;
+      }
+      const receipt = parseTerminalCommandReceipt(mutation);
+      if (!receipt) return;
+      const receiptKey = JSON.stringify([
+        mutation.laneKey ?? current.runtimeSessionId,
+        receipt.clientId,
+      ]);
+      const previous = this.terminalReceipts.get(receiptKey);
+      if (previous) {
+        if (JSON.stringify(previous) !== JSON.stringify(receipt)) return;
+        return;
+      }
+      if (this.terminalReceipts.size >= 128) {
+        const oldest = this.terminalReceipts.keys().next().value;
+        if (typeof oldest === "string") this.terminalReceipts.delete(oldest);
+      }
+      this.terminalReceipts.set(receiptKey, receipt);
+      const commandReceipts = new Map(current.commandReceipts);
+      if (commandReceipts.size >= 128) {
+        const oldest = commandReceipts.keys().next().value;
+        if (typeof oldest === "string") commandReceipts.delete(oldest);
+      }
+      commandReceipts.set(receiptKey, receipt);
+      this.commit(mutation.session, {
+        ...current,
+        seenSourceEvents,
+        commandReceipts,
+      });
+      this.onCommandReceipt?.({
+        session: mutation.session,
+        ...(mutation.laneKey ? { laneKey: mutation.laneKey } : {}),
+        ...receipt,
+      });
+      return;
+    }
     if (mutation.op === "turn_active") {
       if (current.turnActive !== Boolean(mutation.turnActive)) {
         this.bumpArtifactRevision(mutation.session);
@@ -579,7 +656,10 @@ export class NexusSessionStreamStore {
           ...current,
           queueAuthority: {
             available: false,
-            error: mutation.error ?? "queue authority degraded",
+            error:
+              typeof mutation.error === "string"
+                ? mutation.error
+                : "queue authority degraded",
             phase,
             restoredSeq: current.queueAuthority.restoredSeq,
           },
@@ -616,7 +696,9 @@ export class NexusSessionStreamStore {
       }
       inputResults.set(mutation.clientMessageId, {
         ok: mutation.op === "input_ack",
-        ...(mutation.error ? { error: mutation.error } : {}),
+        ...(typeof mutation.error === "string"
+          ? { error: mutation.error }
+          : {}),
       });
       this.commit(mutation.session, {
         ...current,

@@ -16,6 +16,346 @@ const partialRow = {
 };
 
 describe("NexusSessionStreamStore", () => {
+  it("stores one exact-session terminal prompt receipt and dedupes replay", () => {
+    const accepted = vi.fn();
+    const store = new NexusSessionStreamStore(accepted);
+    store.bindRuntimeSession("osprey", "s_osprey");
+    const receipt = {
+      session: "osprey",
+      runtimeSessionId: "s_osprey",
+      op: "command_receipt" as const,
+      commandKind: "harness.prompt",
+      commandId: "cmd-1",
+      clientId: "client-1",
+      sessionId: "s_osprey",
+      state: "completed" as const,
+      revision: 2,
+      seq: 3,
+      callerId: "s_human",
+      callerKind: "local.human",
+      callerName: "Operator",
+      callerSessionId: "s_human",
+      result: {
+        delivered: true,
+        appliedModel: {
+          catalogRevision: "catalog-1",
+          modelId: "model-1",
+          runtimeId: "runtime-1",
+          adapterGeneration: "adapter-1",
+          nativeAckId: "native-1",
+        },
+      },
+    };
+
+    store.apply(receipt);
+    store.apply(receipt);
+
+    expect(accepted).toHaveBeenCalledOnce();
+    expect(accepted).toHaveBeenCalledWith(
+      expect.objectContaining({
+        clientId: "client-1",
+        sessionId: "s_osprey",
+        state: "completed",
+      }),
+    );
+    expect(store.getSnapshot("osprey").commandReceipts.size).toBe(1);
+  });
+
+  it("keeps same-label exact lanes distinct and settles each receipt once", () => {
+    const accepted = vi.fn();
+    const store = new NexusSessionStreamStore(accepted);
+    const oldLane = JSON.stringify(["http://gateway", "a_shared", "s_old"]);
+    const newLane = JSON.stringify(["http://gateway", "a_shared", "s_new"]);
+    store.bindRuntimeSession(oldLane, "s_old");
+    store.bindRuntimeSession(newLane, "s_new");
+    const receipt = (laneKey: string, sessionId: string, nativeAckId: string) =>
+      ({
+        laneKey,
+        session: "worker",
+        runtimeSessionId: sessionId,
+        agentId: "a_shared",
+        gateway: "http://gateway",
+        op: "command_receipt" as const,
+        commandKind: "harness.prompt",
+        commandId: `cmd:${sessionId}`,
+        clientId: "client-same",
+        sessionId,
+        state: "completed" as const,
+        revision: 2,
+        seq: 3,
+        callerId: "s_human",
+        callerKind: "local.human",
+        callerName: "Operator",
+        callerSessionId: "s_human",
+        result: {
+          delivered: true,
+          appliedModel: {
+            catalogRevision: `catalog:${sessionId}`,
+            modelId: `model:${sessionId}`,
+            runtimeId: `runtime:${sessionId}`,
+            adapterGeneration: `adapter:${sessionId}`,
+            nativeAckId,
+          },
+        },
+      }) as Parameters<NexusSessionStreamStore["apply"]>[0] & {
+        laneKey: string;
+        agentId: string;
+        gateway: string;
+      };
+
+    store.apply(receipt(newLane, "s_new", "native-new"));
+    store.apply(receipt(oldLane, "s_old", "native-old"));
+    store.apply(receipt(newLane, "s_new", "native-new"));
+
+    expect(store.getSnapshot(oldLane).commandReceipts.size).toBe(1);
+    expect(store.getSnapshot(newLane).commandReceipts.size).toBe(1);
+    expect(accepted).toHaveBeenCalledTimes(2);
+    expect(accepted).toHaveBeenCalledWith(
+      expect.objectContaining({ laneKey: oldLane, sessionId: "s_old" }),
+    );
+    expect(accepted).toHaveBeenCalledWith(
+      expect.objectContaining({ laneKey: newLane, sessionId: "s_new" }),
+    );
+  });
+
+  it("stores a result-only PromptResponse without fabricating applied proof", () => {
+    const accepted = vi.fn();
+    const store = new NexusSessionStreamStore(accepted);
+    store.bindRuntimeSession("osprey", "s_osprey");
+
+    store.apply({
+      session: "osprey",
+      runtimeSessionId: "s_osprey",
+      op: "command_receipt",
+      commandKind: "harness.prompt",
+      commandId: "cmd-ordinary",
+      clientId: "client-ordinary",
+      sessionId: "s_osprey",
+      state: "completed",
+      revision: 2,
+      seq: 3,
+      callerId: "s_human",
+      callerKind: "local.human",
+      callerName: "Operator",
+      callerSessionId: "s_human",
+      result: { delivered: false },
+    });
+
+    expect(accepted).toHaveBeenCalledWith(
+      expect.objectContaining({
+        result: { delivered: false },
+      }),
+    );
+  });
+
+  it("fails closed on foreign, missing, malformed-authority, and conflicting receipts", () => {
+    const accepted = vi.fn();
+    const store = new NexusSessionStreamStore(accepted);
+    store.bindRuntimeSession("osprey", "s_osprey");
+    const base = {
+      session: "osprey",
+      runtimeSessionId: "s_osprey",
+      op: "command_receipt" as const,
+      commandKind: "harness.prompt",
+      commandId: "cmd-1",
+      clientId: "client-1",
+      sessionId: "s_osprey",
+      state: "completed" as const,
+      revision: 2,
+      seq: 3,
+      callerId: "s_human",
+      callerKind: "local.human",
+      callerName: "Operator",
+      callerSessionId: "s_human",
+      result: {
+        delivered: true,
+        appliedModel: {
+          catalogRevision: "catalog-1",
+          modelId: "model-1",
+          runtimeId: "runtime-1",
+          adapterGeneration: "adapter-1",
+          nativeAckId: "native-1",
+        },
+      },
+    };
+
+    store.apply({ ...base, callerId: undefined });
+    expect(accepted).not.toHaveBeenCalled();
+    store.apply({
+      ...base,
+      callerAgentId: 42 as unknown as string,
+    });
+    expect(accepted).not.toHaveBeenCalled();
+    store.apply({ ...base, callerId: "s_foreign" });
+    expect(accepted).not.toHaveBeenCalled();
+    store.apply({
+      ...base,
+      callerId: "a_foreign",
+      callerAgentId: "a_operator",
+    });
+    expect(accepted).not.toHaveBeenCalled();
+    store.apply({ ...base, sessionId: "s_foreign" });
+    store.apply({ ...base, clientId: "" });
+    store.apply(base);
+    store.apply({
+      ...base,
+      result: {
+        ...base.result,
+        appliedModel: {
+          ...base.result.appliedModel,
+          modelId: "conflicting-model",
+        },
+      },
+    });
+
+    expect(accepted).toHaveBeenCalledOnce();
+    expect(store.getSnapshot("osprey").commandReceipts.size).toBe(1);
+  });
+
+  it("validates typed prompt and steer results while carrying result-less commands", () => {
+    const accepted = vi.fn();
+    const store = new NexusSessionStreamStore(accepted);
+    store.bindRuntimeSession("osprey", "s_osprey");
+    const base = {
+      session: "osprey",
+      runtimeSessionId: "s_osprey",
+      op: "command_receipt" as const,
+      sessionId: "s_osprey",
+      state: "completed" as const,
+      revision: 1,
+      seq: 1,
+      callerId: "s_human",
+      callerKind: "local.human",
+      callerName: "Operator",
+      callerSessionId: "s_human",
+    };
+
+    store.apply({
+      ...base,
+      commandKind: "harness.prompt",
+      commandId: "cmd-prompt-invalid",
+      clientId: "client-prompt-invalid",
+      result: {
+        delivered: true,
+        modelSelection: { modelId: "request-shaped-not-proof" },
+      },
+    });
+    store.apply({
+      ...base,
+      commandKind: "harness.steer",
+      commandId: "cmd-steer-invalid",
+      clientId: "client-steer-invalid",
+      result: { accepted: true, delivery: "invented" },
+    });
+    expect(accepted).not.toHaveBeenCalled();
+
+    store.apply({
+      ...base,
+      commandKind: "harness.prompt",
+      commandId: "cmd-prompt",
+      clientId: "client-prompt",
+      result: { delivered: true },
+    });
+    store.apply({
+      ...base,
+      commandKind: "harness.steer",
+      commandId: "cmd-steer",
+      clientId: "client-steer",
+      result: { accepted: true, delivery: "steered" },
+    });
+    store.apply({
+      ...base,
+      commandKind: "harness.interrupt",
+      commandId: "cmd-interrupt",
+      clientId: "client-interrupt",
+    });
+    store.apply({
+      ...base,
+      commandKind: "harness.compact",
+      commandId: "cmd-compact",
+      clientId: "client-compact",
+    });
+
+    expect(accepted.mock.calls.map(([receipt]) => receipt.commandKind)).toEqual(
+      [
+        "harness.prompt",
+        "harness.steer",
+        "harness.interrupt",
+        "harness.compact",
+      ],
+    );
+    expect(store.getSnapshot("osprey").commandReceipts.size).toBe(4);
+  });
+
+  it("isolates the same receipt client id across runtime-session rebinds", () => {
+    const accepted = vi.fn();
+    const store = new NexusSessionStreamStore(accepted);
+    const receipt = (sessionId: string, commandId: string) => ({
+      session: "osprey",
+      runtimeSessionId: sessionId,
+      op: "command_receipt" as const,
+      commandKind: "harness.prompt",
+      commandId,
+      clientId: "same-client",
+      sessionId,
+      state: "failed" as const,
+      revision: 1,
+      seq: 1,
+      callerId: "s_human",
+      callerKind: "local.human",
+      callerName: "Operator",
+      callerSessionId: "s_human",
+      error: { code: -32001, message: "apply failed" },
+    });
+
+    store.apply(receipt("s_unbound", "cmd-unbound"));
+    expect(accepted).not.toHaveBeenCalled();
+
+    store.bindRuntimeSession("osprey", "s_one");
+    store.apply(receipt("s_one", "cmd-one"));
+    store.bindRuntimeSession("osprey", "s_two");
+    store.apply(receipt("s_one", "cmd-stale"));
+    store.apply(receipt("s_two", "cmd-two"));
+
+    expect(accepted).toHaveBeenCalledTimes(2);
+    expect(
+      accepted.mock.calls.map(([value]) => [value.sessionId, value.commandId]),
+    ).toEqual([
+      ["s_one", "cmd-one"],
+      ["s_two", "cmd-two"],
+    ]);
+    expect(store.getSnapshot("osprey").commandReceipts.size).toBe(1);
+  });
+
+  it("dedupes the exact receipt across display-name aliases", () => {
+    const accepted = vi.fn();
+    const store = new NexusSessionStreamStore(accepted);
+    const receipt = (session: string) => ({
+      session,
+      runtimeSessionId: "s_same",
+      op: "command_receipt" as const,
+      commandKind: "harness.prompt",
+      commandId: "cmd-same",
+      clientId: "client-same",
+      sessionId: "s_same",
+      state: "failed" as const,
+      revision: 1,
+      seq: 1,
+      callerId: "s_human",
+      callerKind: "local.human",
+      callerName: "Operator",
+      callerSessionId: "s_human",
+      error: { code: -32001, message: "apply failed" },
+    });
+    store.bindRuntimeSession("osprey", "s_same");
+    store.bindRuntimeSession("apollo", "s_same");
+
+    store.apply(receipt("osprey"));
+    store.apply(receipt("apollo"));
+
+    expect(accepted).toHaveBeenCalledOnce();
+  });
+
   it("discards a deleted identity's rebuildable live projection", () => {
     const store = new NexusSessionStreamStore();
     store.seed(

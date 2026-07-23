@@ -40,6 +40,7 @@ export type ChatPlaneBuildConversationInput = {
     placeholder?: string;
     readonly?: boolean;
     inFlight?: boolean;
+    prepareSubmit?(input: ChatInput): ChatInput;
     submit(input: ChatInput): Promise<void> | void;
     steer?(input: ChatInput): Promise<void> | void;
     stop?(): Promise<void> | void;
@@ -74,12 +75,14 @@ export function createChatPlaneContract(): ChatPlaneContract {
       const attachmentCapability =
         input.addOns?.attachments ?? fallbackAddOns.attachments;
       const submit = async (chatInput: ChatInput) => {
+        const preparedInput =
+          input.composer.prepareSubmit?.(chatInput) ?? chatInput;
         const unsupportedAttachmentReason = attachmentCapability.available
           ? "This conversation cannot send image attachments."
           : (attachmentCapability.reason ??
             "This conversation cannot send image attachments.");
         const hasUnsupportedAttachment =
-          chatInput.attachments?.some(
+          preparedInput.attachments?.some(
             (attachment) =>
               attachment.media_kind === "image" &&
               (!attachmentCapability.available ||
@@ -88,7 +91,7 @@ export function createChatPlaneContract(): ChatPlaneContract {
         if (hasUnsupportedAttachment) {
           throw new Error(unsupportedAttachmentReason);
         }
-        return input.composer.submit(chatInput);
+        return input.composer.submit(preparedInput);
       };
       const steer = input.composer.steer
         ? async (chatInput: ChatInput) => {

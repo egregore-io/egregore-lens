@@ -11,16 +11,21 @@ import type {
   ChatQueueAddOnCapability,
   ChatPlaneStreamRow,
 } from "./plugin-api";
-import type {
-  ChatInput,
-  ChatMediaAttachment,
-} from "@/ports/chat/ChatPort";
-import type { ToolCallChip, ToolCallGroup } from "@/lib/types";
+import type { ChatInput, ChatMediaAttachment } from "@/ports/chat/ChatPort";
+import type { ProviderGroup, ToolCallChip, ToolCallGroup } from "@/lib/types";
 import type {
   ConversationMode,
+  NexusConversationIdentity,
   NexusObserveToolCall,
   NexusResolvedMessage,
 } from "./runtime";
+import { deriveNexusConversationIdentity } from "./runtime";
+export { deriveNexusConversationIdentity };
+import type {
+  DesiredSessionModelSelection,
+  SessionModelCatalog,
+  SessionModelSnapshot,
+} from "./sessionModelState";
 import { NEXUS_CHANNEL_MESSAGE_KIND } from "./channelMessage";
 import { NEXUS_CHANNEL_INTRO_KIND } from "./channelIntro";
 import { hasNexusTag, NEXUS_SIGNAL_KIND } from "./signalTile";
@@ -56,6 +61,12 @@ export type NexusReplyTarget = {
 };
 
 export type NexusSurfaceRole = "main" | "side";
+
+export type NexusSessionModelProfile = NonNullable<
+  NonNullable<
+    Parameters<ChatPlaneContract["buildConversation"]>[0]["addOns"]
+  >["profile"]
+>;
 
 const NEXUS_ATTACHMENT_HEADER = "Attachments:";
 
@@ -247,8 +258,10 @@ export function buildNexusChatContract(options: {
   rows: readonly NexusConversationRow[];
   membersCount?: number;
   inFlight: boolean;
+  identity?: NexusConversationIdentity;
   replyTarget?: NexusReplyTarget | null;
-  onSubmit: (text: string) => Promise<void>;
+  prepareSubmit?: (input: ChatInput) => ChatInput;
+  onSubmit: (text: string, clientMessageId?: string) => Promise<void>;
   /** Mid-turn injection (core Queue/Steer fork). Present only when the
    * target harness supports it — absence hides the Steer control. */
   onSteer?: (text: string) => Promise<void>;
@@ -257,6 +270,7 @@ export function buildNexusChatContract(options: {
   onStop?: () => Promise<void>;
   redirectMode?: "native_steer" | "interrupt_and_send" | "none";
   queue?: ChatQueueAddOnCapability;
+  profile?: NexusSessionModelProfile;
   pagination?: {
     hasBefore: boolean;
     loadingBefore: boolean;
@@ -325,13 +339,20 @@ export function buildNexusChatContract(options: {
       },
     });
   }
+  const identity =
+    options.identity ??
+    deriveNexusConversationIdentity({
+      mode: options.mode,
+      target: options.target,
+    });
+  if (!identity) {
+    throw new Error("Nexus conversation identity is unavailable");
+  }
   return options.chatPlane.buildConversation({
     identity: {
-      chatId: `nexus:${options.mode}:${options.target}`,
+      ...identity,
       scope: "primary",
       presentation: options.mode === "session" ? "conversation" : "thread",
-      sessionId: `nexus:${options.target}`,
-      surfaceId: `nexus-conversation:${options.target}`,
     },
     transcript: {
       messages,
@@ -345,10 +366,19 @@ export function buildNexusChatContract(options: {
         options.replyTarget,
       ),
       inFlight: options.inFlight,
+      ...(options.prepareSubmit
+        ? { prepareSubmit: options.prepareSubmit }
+        : {}),
       submit: async (input) => {
         const text = input.text.trim();
         const body = formatNexusAttachmentBody(text, input.attachments);
-        if (body) await options.onSubmit(body);
+        if (body) {
+          if (input.clientMessageId) {
+            await options.onSubmit(body, input.clientMessageId);
+          } else {
+            await options.onSubmit(body);
+          }
+        }
       },
       ...(options.onSteer
         ? {
@@ -369,10 +399,9 @@ export function buildNexusChatContract(options: {
         kinds: ["image"],
       },
       ...(options.queue ? { queue: options.queue } : {}),
-      // Thread mode only: the posting-identity chip + model add-on live in
-      // the composer, and only threads HAVE a composer. Synthetic DM threads
-      // are a READ view (no composer — Owner 2026-07-05); session lanes are
-      // regular chats (no nexus chrome — Owner's ruling).
+      // Thread mode only: the posting-identity chip is Nexus chrome.
+      // Exact-session model state uses the generic profile seat and cannot
+      // appear on thread/DM lanes.
       custom:
         options.mode === "thread"
           ? [
@@ -383,12 +412,85 @@ export function buildNexusChatContract(options: {
               },
             ]
           : [],
-      // Reported state only: there is no real model-switch command or
-      // per-conversation model telemetry, so no profile/model affordance is
-      // offered — a picker writing local storage would fabricate state.
-      profile: undefined,
+      profile: options.mode === "session" ? options.profile : undefined,
     },
   });
+}
+
+export function createNexusSessionModelProfile(options: {
+  snapshot: SessionModelSnapshot;
+  refreshCatalog(): Promise<SessionModelSnapshot>;
+  readSnapshot(): SessionModelSnapshot;
+  setDesired(selection: DesiredSessionModelSelection): boolean;
+}): NexusSessionModelProfile {
+  const reportedActive = options.snapshot.reportedActive;
+  const desired = options.snapshot.desired;
+  const refresh = async () => {
+    await options.refreshCatalog();
+  };
+  return {
+    activeModel: reportedActive
+      ? { provider: reportedActive.modelId, reasoningEffort: "auto" }
+      : null,
+    desiredModel: desired
+      ? { provider: desired.modelId, reasoningEffort: "auto" }
+      : null,
+    activeProfile: null,
+    apiMode: "stream",
+    listModelGroups: async () =>
+      sessionModelGroups((await options.refreshCatalog()).catalog),
+    refreshProfiles: refresh,
+    setApiMode() {
+      throw new Error("Nexus session model routing does not change API mode");
+    },
+    setModel(selection) {
+      const snapshot = options.readSnapshot();
+      const catalog = snapshot.catalog;
+      if (
+        catalog?.availability !== "selectable" ||
+        !catalog.models?.some((model) => model.id === selection.provider)
+      ) {
+        throw new Error(
+          "Nexus session model selection requires the current exact-session catalog",
+        );
+      }
+      if (
+        !options.setDesired({
+          catalogRevision: catalog.catalogRevision,
+          modelId: selection.provider,
+        })
+      ) {
+        throw new Error("Nexus session model selection became stale");
+      }
+    },
+    switchProfile() {
+      throw new Error("Nexus session model routing has no profile authority");
+    },
+  };
+}
+
+function sessionModelGroups(
+  catalog: SessionModelCatalog | null,
+): ProviderGroup[] {
+  if (catalog?.availability !== "selectable" || !catalog.models?.length) {
+    return [];
+  }
+  const groups = new Map<string, ProviderGroup>();
+  for (const descriptor of catalog.models) {
+    const provider = descriptor.providerId?.trim() || descriptor.id;
+    const group = groups.get(provider) ?? {
+      provider,
+      available: true,
+      models: [],
+    };
+    group.models.push({
+      id: descriptor.id,
+      label: descriptor.displayName,
+      model: descriptor.id,
+    });
+    groups.set(provider, group);
+  }
+  return [...groups.values()];
 }
 
 export function formatNexusAttachmentBody(

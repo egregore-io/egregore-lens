@@ -26,7 +26,7 @@ export function AgentsGrid({ ui }: { ui: NexusUi }) {
         return (
           <div
             className="nx-agent-card"
-            key={member.agentId ?? member.sessionId}
+            key={`${member.agentId ?? "agent"}:${member.sessionId}`}
           >
             <div className="nx-agent-head">
               <span className="nx-agent-av">
@@ -55,7 +55,12 @@ export function AgentsGrid({ ui }: { ui: NexusUi }) {
               <button
                 type="button"
                 className="nx-ghostbtn"
-                onClick={() => ui.openAgentSession(member.name)}
+                onClick={() =>
+                  ui.openAgentSession(member.name, {
+                    agentId: member.agentId ?? "",
+                    sessionId: member.sessionId,
+                  })
+                }
               >
                 Open session
               </button>

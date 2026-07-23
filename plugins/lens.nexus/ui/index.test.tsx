@@ -17,10 +17,15 @@ import type {
 } from "./plugin-api";
 import type { NexusRuntime } from "./model";
 import { createChatPlaneContract } from "@/plugin/chat-plane";
+import { resolveChatPaneBinding } from "@/ui/workbench/protocol";
+
+const { mockListProviders } = vi.hoisted(() => ({
+  mockListProviders: vi.fn(async () => ({ groups: [] })),
+}));
 
 vi.mock("@/stores/ai/providers", () => ({
   useProviderPort: () => ({
-    listProviders: vi.fn(async () => ({ groups: [] })),
+    listProviders: mockListProviders,
   }),
 }));
 
@@ -28,6 +33,7 @@ afterEach(() => {
   plugin.deactivate?.();
   cleanup();
   document.body.innerHTML = "";
+  mockListProviders.mockClear();
 });
 
 // jsdom lacks ResizeObserver; the REAL Lens chat view (which conversation now
@@ -62,6 +68,7 @@ function fakeCtx(
   const invoke = vi.fn(async (verb: string, _args?: unknown) => {
     const canned = overrides.responses?.[verb];
     if (canned instanceof Error) throw canned;
+    if (typeof canned === "function") return canned(_args);
     if (canned !== undefined) return canned;
     if (verb === "thread_metadata") return { metadata: {} };
     if (
@@ -205,6 +212,37 @@ function boundConversationHeader(bound: {
   return HeaderRightControls!;
 }
 
+function expectedExactConversationIdentity(
+  gateway: string,
+  agentId: string,
+  sessionId: string,
+) {
+  const lane = JSON.stringify([gateway, agentId, sessionId]);
+  return {
+    chatId: `nexus:session:v1:${lane}`,
+    sessionId,
+    agentId,
+    surfaceId: `nexus-conversation:v1:${lane}`,
+  };
+}
+
+function exactIntegratorStreamMutation<T extends Record<string, unknown>>(
+  mutation: T,
+): T & {
+  session: "harbor";
+  gateway: "http://g";
+  agentId: "a1";
+  runtimeSessionId: "s_475";
+} {
+  return {
+    session: "harbor",
+    gateway: "http://g",
+    agentId: "a1",
+    runtimeSessionId: "s_475",
+    ...mutation,
+  };
+}
+
 describe("activate", () => {
   it("disposes fleet, session-stream, and PACT subscriptions on deactivate", () => {
     const { ctx, eventUnsubscribers } = fakeCtx();
@@ -251,6 +289,108 @@ describe("activate", () => {
     plugin.activate(ctx);
 
     boundConversationHeader(bound);
+  });
+
+  it("restores one exact resolver identity from current Gateway, agent, and session params", async () => {
+    const member = {
+      agentId: "a_two",
+      name: "duplicate",
+      sessionId: "s_two",
+      agent: "codex",
+      presence: "online",
+      currentWork: null,
+    };
+    const { ctx, bound } = fakeCtx({
+      responses: { ...CONNECTED, members: { members: [member] } },
+    });
+    plugin.activate(ctx);
+    const Dashboard = bound.surfaces.get("nexus")!;
+    render(<Dashboard params={{}} updateParams={() => {}} active={false} />);
+    await screen.findByText("Gateway: http://g");
+
+    expect(
+      resolveChatPaneBinding({
+        resolverId: "lens.nexus.conversation",
+        target: {
+          mode: "session",
+          target: "duplicate",
+          agentId: "a_two",
+          sessionId: "s_two",
+        },
+      }),
+    ).toMatchObject({
+      chatId: expectedExactConversationIdentity("http://g", "a_two", "s_two")
+        .chatId,
+      sessionId: "s_two",
+      agentId: "a_two",
+      title: "duplicate",
+    });
+  });
+
+  it("fails closed for an ambiguous legacy name and keeps explicit duplicate-name lanes distinct", async () => {
+    const members = [
+      {
+        agentId: "a_one",
+        name: "duplicate",
+        sessionId: "s_one",
+        agent: "claude",
+        presence: "online",
+        currentWork: null,
+      },
+      {
+        agentId: "a_two",
+        name: "duplicate",
+        sessionId: "s_two",
+        agent: "codex",
+        presence: "online",
+        currentWork: null,
+      },
+    ];
+    const { ctx, bound } = fakeCtx({
+      responses: { ...CONNECTED, members: { members } },
+    });
+    plugin.activate(ctx);
+    const Dashboard = bound.surfaces.get("nexus")!;
+    render(<Dashboard params={{}} updateParams={() => {}} active={false} />);
+    await screen.findByText("Gateway: http://g");
+
+    const legacy = resolveChatPaneBinding({
+      resolverId: "lens.nexus.conversation",
+      target: { mode: "session", target: "duplicate" },
+    });
+    const first = resolveChatPaneBinding({
+      resolverId: "lens.nexus.conversation",
+      target: {
+        mode: "session",
+        target: "duplicate",
+        agentId: "a_one",
+        sessionId: "s_one",
+      },
+    });
+    const second = resolveChatPaneBinding({
+      resolverId: "lens.nexus.conversation",
+      target: {
+        mode: "session",
+        target: "duplicate",
+        agentId: "a_two",
+        sessionId: "s_two",
+      },
+    });
+
+    expect(legacy).toBeNull();
+    expect(first).toMatchObject({
+      chatId: expectedExactConversationIdentity("http://g", "a_one", "s_one")
+        .chatId,
+      sessionId: "s_one",
+      agentId: "a_one",
+    });
+    expect(second).toMatchObject({
+      chatId: expectedExactConversationIdentity("http://g", "a_two", "s_two")
+        .chatId,
+      sessionId: "s_two",
+      agentId: "a_two",
+    });
+    expect(first?.chatId).not.toBe(second?.chatId);
   });
 
   it("opens side chats with resolver-owned conversation bindings", () => {
@@ -955,7 +1095,13 @@ describe("conversation", () => {
     const Conversation = bound.surfaces.get("nexus-conversation")!;
     render(
       <Conversation
-        params={{ mode: "session", target: "harbor", view: "chat" }}
+        params={{
+          mode: "session",
+          target: "harbor",
+          agentId: "a1",
+          sessionId: "s_475",
+          view: "chat",
+        }}
         updateParams={() => {}}
         active
       />,
@@ -1023,7 +1169,7 @@ describe("conversation", () => {
     );
   });
 
-  it("unknown or disconnected status never sends and keeps the draft", async () => {
+  it("disconnected status never sends and keeps the draft", async () => {
     // A chat mutation must never race ahead of authoritative write
     // readiness (Prism, dm m_b8b8ecc5): with status unknown (read failed) or
     // disconnected, Send makes zero calls, keeps the draft, and does NOT
@@ -1031,7 +1177,13 @@ describe("conversation", () => {
     const { ctx, bound, invoke } = fakeCtx({
       responses: {
         ...CONNECTED,
-        status: new Error("gateway unreachable"),
+        status: {
+          configured: true,
+          connected: false,
+          gatewayUrl: "http://g",
+          writeAuthenticated: false,
+          error: "gateway unreachable",
+        },
         observe_tail: { events: [], live: true },
       },
       identity: { name: "Operator" },
@@ -1040,7 +1192,13 @@ describe("conversation", () => {
     const Conversation = bound.surfaces.get("nexus-conversation")!;
     render(
       <Conversation
-        params={{ mode: "session", target: "harbor", view: "chat" }}
+        params={{
+          mode: "session",
+          target: "harbor",
+          agentId: "a1",
+          sessionId: "s_475",
+          view: "chat",
+        }}
         updateParams={() => {}}
         active
       />,
@@ -1087,7 +1245,13 @@ describe("conversation", () => {
     const Conversation = bound.surfaces.get("nexus-conversation")!;
     render(
       <Conversation
-        params={{ mode: "session", target: "harbor", view: "chat" }}
+        params={{
+          mode: "session",
+          target: "harbor",
+          agentId: "a1",
+          sessionId: "s_475",
+          view: "chat",
+        }}
         updateParams={() => {}}
         active
       />,
@@ -1133,7 +1297,7 @@ describe("conversation", () => {
           turnActive: false,
           queue: {
             target: "harbor",
-            sessionId: "s_harbor",
+            sessionId: "s_475",
             turnActive: false,
             steerCapability: "native_steer",
             seq: 3,
@@ -1156,12 +1320,14 @@ describe("conversation", () => {
     );
 
     const input = await screen.findByRole("textbox");
-    emitEvent("session-stream", {
-      session: "harbor",
-      op: "turn_active",
-      turnActive: true,
-      sourceEventId: "ws-tool-loop-active",
-    });
+    emitEvent(
+      "session-stream",
+      exactIntegratorStreamMutation({
+        op: "turn_active",
+        turnActive: true,
+        sourceEventId: "ws-tool-loop-active",
+      }),
+    );
     await screen.findByRole("button", { name: "Stop" });
     fireEvent.change(input, { target: { value: "steer while signed out" } });
     fireEvent.click(
@@ -1190,7 +1356,7 @@ describe("conversation", () => {
           turnActive: false,
           queue: {
             target: "harbor",
-            sessionId: "s_harbor",
+            sessionId: "s_475",
             turnActive: false,
             steerCapability: "interrupt_and_send",
             seq: 3,
@@ -1198,7 +1364,11 @@ describe("conversation", () => {
             commands: [],
           },
         },
-        interrupt: { interrupted: true, commandId: "cmd_9", state: "completed" },
+        interrupt: {
+          interrupted: true,
+          commandId: "cmd_9",
+          state: "completed",
+        },
       },
       identity: { name: "Operator" },
     });
@@ -1213,12 +1383,14 @@ describe("conversation", () => {
     );
 
     await screen.findByRole("textbox");
-    emitEvent("session-stream", {
-      session: "harbor",
-      op: "turn_active",
-      turnActive: true,
-      sourceEventId: "ws-turn-active",
-    });
+    emitEvent(
+      "session-stream",
+      exactIntegratorStreamMutation({
+        op: "turn_active",
+        turnActive: true,
+        sourceEventId: "ws-turn-active",
+      }),
+    );
     fireEvent.click(await screen.findByRole("button", { name: "Stop" }));
 
     await waitFor(() =>
@@ -1518,6 +1690,295 @@ describe("conversation", () => {
     intervalSpy.mockRestore();
   });
 
+  it("supplies the exact-session catalog to the shared picker and changes only desired state in flight", async () => {
+    const { ctx, bound, emitEvent, invoke } = fakeCtx({
+      responses: {
+        ...CONNECTED,
+        observe_tail: {
+          events: [],
+          live: true,
+          queue: {
+            target: "harbor",
+            sessionId: "s_475",
+            turnActive: true,
+            steerCapability: "native_steer",
+            seq: 1,
+            revision: 1,
+            commands: [],
+          },
+        },
+        models: {
+          agentId: "a1",
+          sessionId: "s_475",
+          runtimeId: "runtime-harbor",
+          adapterGeneration: "adapter-1",
+          catalogRevision: "catalog-1",
+          availability: "selectable",
+          models: [
+            {
+              id: "target-model",
+              displayName: "Target Model",
+              providerId: "target-provider",
+            },
+          ],
+        },
+      },
+      identity: { name: "Operator" },
+    });
+    plugin.activate(ctx);
+    const Conversation = bound.surfaces.get("nexus-conversation")!;
+    render(
+      <Conversation
+        params={{ mode: "session", target: "harbor", view: "chat" }}
+        updateParams={() => {}}
+        active
+      />,
+    );
+
+    const trigger = await screen.findByTitle(
+      "No model selected. Click to pick one.",
+    );
+    fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false });
+    fireEvent.click(trigger);
+
+    const target = await screen.findByRole("menuitemcheckbox", {
+      name: /Target Model/,
+    });
+    expect(invoke).toHaveBeenCalledWith("models", {
+      name: "harbor",
+      agentId: "a1",
+      sessionId: "s_475",
+    });
+    expect(mockListProviders).not.toHaveBeenCalled();
+    expect(target.getAttribute("data-disabled")).toBeNull();
+
+    fireEvent.click(target);
+    await screen.findByTitle(
+      "Selected target-model for the next turn. No model is reported as running. Click to switch model.",
+    );
+    expect(
+      screen.queryByTitle("Running target-model. Click to switch model."),
+    ).toBeNull();
+    expect(invoke.mock.calls.some(([verb]) => verb === "prompt")).toBe(false);
+
+    emitEvent(
+      "session-stream",
+      exactIntegratorStreamMutation({
+        op: "queue_snapshot",
+        commands: [],
+        queueRevision: 1,
+        queueSequence: 1,
+        turnActive: true,
+      }),
+    );
+    emitEvent(
+      "session-stream",
+      exactIntegratorStreamMutation({
+        op: "command_receipt",
+        commandKind: "harness.prompt",
+        commandId: "cmd-model-1",
+        clientId: "client-model-1",
+        sessionId: "s_475",
+        state: "completed",
+        revision: 2,
+        seq: 2,
+        callerId: "s_operator",
+        callerKind: "human",
+        callerName: "Operator",
+        callerSessionId: "s_operator",
+        result: {
+          delivered: true,
+          appliedModel: {
+            catalogRevision: "catalog-1",
+            modelId: "target-model",
+            runtimeId: "runtime-harbor",
+            adapterGeneration: "adapter-1",
+            nativeAckId: "native-ack-1",
+          },
+        },
+      }),
+    );
+    await screen.findByTitle("Running target-model. Click to switch model.");
+  });
+
+  it("submits one frozen configured prompt and retries its exact failed selection under a fresh id", async () => {
+    const promptCalls: Array<Record<string, unknown>> = [];
+    const { ctx, bound, emitEvent, invoke } = fakeCtx({
+      responses: {
+        ...CONNECTED,
+        observe_tail: {
+          events: [],
+          live: true,
+          queue: {
+            target: "harbor",
+            sessionId: "s_475",
+            turnActive: false,
+            steerCapability: "native_steer",
+            seq: 1,
+            revision: 1,
+            commands: [],
+          },
+        },
+        models: {
+          agentId: "a1",
+          sessionId: "s_475",
+          runtimeId: "runtime-harbor",
+          adapterGeneration: "adapter-1",
+          catalogRevision: "catalog-1",
+          availability: "selectable",
+          models: [
+            { id: "model-one", displayName: "Model One" },
+            { id: "model-two", displayName: "Model Two" },
+          ],
+        },
+        prompt: (args: unknown) => {
+          const prompt = args as Record<string, unknown>;
+          promptCalls.push(prompt);
+          return {
+            commandId: `cmd-${promptCalls.length}`,
+            clientMessageId: prompt.clientMessageId,
+            sessionId: "s_475",
+            state: "queued",
+            revision: promptCalls.length,
+            seq: promptCalls.length,
+          };
+        },
+      },
+      identity: { name: "Operator" },
+    });
+    plugin.activate(ctx);
+    const Conversation = bound.surfaces.get("nexus-conversation")!;
+    render(
+      <Conversation
+        params={{ mode: "session", target: "harbor", view: "chat" }}
+        updateParams={() => {}}
+        active
+      />,
+    );
+
+    const modelTrigger = await screen.findByTitle(
+      "No model selected. Click to pick one.",
+    );
+    fireEvent.pointerDown(modelTrigger, { button: 0, ctrlKey: false });
+    fireEvent.click(modelTrigger);
+    fireEvent.click(
+      await screen.findByRole("menuitemcheckbox", { name: /Model One/ }),
+    );
+
+    const input = screen.getByPlaceholderText(
+      "Prompt session — injects a turn into harbor's session…",
+    );
+    fireEvent.change(input, { target: { value: "same configured text" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+
+    await waitFor(() => expect(promptCalls).toHaveLength(1));
+    const first = promptCalls[0];
+    expect(first).toMatchObject({
+      name: "harbor",
+      agentId: "a1",
+      sessionId: "s_475",
+      message: "same configured text",
+      clientMessageId: expect.stringMatching(/^lens:nexus:hugo:/),
+      modelSelection: {
+        catalogRevision: "catalog-1",
+        modelId: "model-one",
+        expectedSessionId: "s_475",
+        expectedRuntimeId: "runtime-harbor",
+        expectedAdapterGeneration: "adapter-1",
+      },
+    });
+    expect(
+      screen.queryByTitle("Running model-one. Click to switch model."),
+    ).toBeNull();
+
+    const firstClientId = first.clientMessageId as string;
+    emitEvent(
+      "session-stream",
+      exactIntegratorStreamMutation({
+        op: "command_receipt",
+        commandKind: "harness.prompt",
+        commandId: "cmd-1",
+        clientId: firstClientId,
+        sessionId: "s_475",
+        state: "failed",
+        revision: 2,
+        seq: 2,
+        callerId: "s_operator",
+        callerKind: "human",
+        callerName: "Operator",
+        callerSessionId: "s_operator",
+        error: { code: -32001, message: "model apply failed" },
+      }),
+    );
+    const retry = await screen.findByRole("button", {
+      name: "Retry exact prompt",
+    });
+
+    const selectedTrigger = screen.getByTitle(
+      "Selected model-one for the next turn. No model is reported as running. Click to switch model.",
+    );
+    fireEvent.pointerDown(selectedTrigger, { button: 0, ctrlKey: false });
+    fireEvent.click(selectedTrigger);
+    fireEvent.click(
+      await screen.findByRole("menuitemcheckbox", { name: /Model Two/ }),
+    );
+    fireEvent.click(retry);
+
+    await waitFor(() => expect(promptCalls).toHaveLength(2));
+    const second = promptCalls[1];
+    expect(second).toMatchObject({
+      message: "same configured text",
+      modelSelection: {
+        catalogRevision: "catalog-1",
+        modelId: "model-one",
+        expectedSessionId: "s_475",
+        expectedRuntimeId: "runtime-harbor",
+        expectedAdapterGeneration: "adapter-1",
+      },
+    });
+    expect(second.clientMessageId).not.toBe(firstClientId);
+    expect(
+      screen.queryByRole("button", { name: "Retry exact prompt" }),
+    ).toBeNull();
+    expect(
+      screen.queryByTitle("Running model-one. Click to switch model."),
+    ).toBeNull();
+
+    emitEvent(
+      "session-stream",
+      exactIntegratorStreamMutation({
+        op: "command_receipt",
+        commandKind: "harness.prompt",
+        commandId: "cmd-2",
+        clientId: second.clientMessageId,
+        sessionId: "s_475",
+        state: "completed",
+        revision: 3,
+        seq: 3,
+        callerId: "s_operator",
+        callerKind: "human",
+        callerName: "Operator",
+        callerSessionId: "s_operator",
+        result: {
+          delivered: true,
+          appliedModel: {
+            catalogRevision: "catalog-1",
+            modelId: "model-one",
+            runtimeId: "runtime-harbor",
+            adapterGeneration: "adapter-1",
+            nativeAckId: "native-retry",
+          },
+        },
+      }),
+    );
+    await screen.findByTitle(
+      "Selected model-two for the next turn. Running model-one. Click to switch model.",
+    );
+    expect(
+      invoke.mock.calls.filter(([verb]) => verb === "prompt"),
+    ).toHaveLength(2);
+  });
+
   it("hydrates a mounted session pane even while a side pane owns focus", async () => {
     const { ctx, bound, invoke } = fakeCtx({
       responses: {
@@ -1580,6 +2041,271 @@ describe("conversation", () => {
     ).toHaveLength(1);
   });
 
+  it("keeps two mounted exact-session panes on independent live projections", async () => {
+    const members = [
+      {
+        agentId: "a_shared",
+        name: "worker",
+        sessionId: "s_old",
+        agent: "codex",
+        presence: "online",
+        currentWork: null,
+      },
+      {
+        agentId: "a_shared",
+        name: "worker",
+        sessionId: "s_new",
+        agent: "codex",
+        presence: "online",
+        currentWork: null,
+      },
+    ];
+    const { ctx, bound, invoke } = fakeCtx({
+      responses: {
+        ...CONNECTED,
+        members: { members },
+        queue_snapshot: (args: unknown) => ({
+          target: "worker",
+          sessionId: (args as { sessionId: string }).sessionId,
+          turnActive: false,
+          steerCapability: "native_steer",
+          seq: 0,
+          revision: 0,
+          commands: [],
+        }),
+        observe_tail: (args: unknown) => {
+          const sessionId = (args as { sessionId: string }).sessionId;
+          return {
+            events: [
+              {
+                id: `row:${sessionId}`,
+                messageId: `row:${sessionId}`,
+                role: "agent",
+                when: sessionId === "s_old" ? 1 : 2,
+                text: `live:${sessionId}`,
+              },
+            ],
+            live: true,
+            queue: {
+              target: "worker",
+              sessionId,
+              turnActive: false,
+              steerCapability: "native_steer",
+              seq: 0,
+              revision: 0,
+              commands: [],
+            },
+          };
+        },
+        session_transcript: {
+          events: [],
+          has_before: false,
+          has_after: false,
+          cursors: { before: null, after: null },
+          head: { root_id: "root-shared", revision: 1 },
+        },
+      },
+      identity: { name: "Operator" },
+    });
+    plugin.activate(ctx);
+    const Conversation = bound.surfaces.get("nexus-conversation")!;
+
+    render(
+      <>
+        <Conversation
+          params={{
+            mode: "session",
+            target: "worker",
+            agentId: "a_shared",
+            sessionId: "s_old",
+          }}
+          updateParams={() => {}}
+          active={false}
+        />
+        <Conversation
+          params={{
+            mode: "session",
+            target: "worker",
+            agentId: "a_shared",
+            sessionId: "s_new",
+          }}
+          updateParams={() => {}}
+          active={false}
+        />
+      </>,
+    );
+
+    await screen.findByText("live:s_old");
+    await screen.findByText("live:s_new");
+    const chatIds = [
+      ...document.querySelectorAll<HTMLElement>("[data-chat-id]"),
+    ].map((node) => node.dataset.chatId);
+    expect(chatIds).toEqual(
+      expect.arrayContaining([
+        expectedExactConversationIdentity("http://g", "a_shared", "s_old")
+          .chatId,
+        expectedExactConversationIdentity("http://g", "a_shared", "s_new")
+          .chatId,
+      ]),
+    );
+    expect(new Set(chatIds)).toHaveLength(2);
+    const observeCalls = invoke.mock.calls.filter(
+      ([verb]) => verb === "observe_tail",
+    );
+    expect(observeCalls).toEqual(
+      expect.arrayContaining([
+        [
+          "observe_tail",
+          { name: "worker", agentId: "a_shared", sessionId: "s_old" },
+        ],
+        [
+          "observe_tail",
+          { name: "worker", agentId: "a_shared", sessionId: "s_new" },
+        ],
+      ]),
+    );
+  });
+
+  it("rebinds one mounted exact-session pane when the connected Gateway changes", async () => {
+    let gatewayUrl = "http://gateway-a";
+    const { ctx, bound, invoke } = fakeCtx({
+      responses: {
+        ...CONNECTED,
+        status: () => ({
+          ...CONNECTED.status,
+          gatewayUrl,
+        }),
+        set_gateway_url: (args: unknown) => {
+          gatewayUrl = (args as { url: string }).url;
+          return { ok: true };
+        },
+        queue_snapshot: {
+          target: "harbor",
+          sessionId: "s_475",
+          turnActive: false,
+          steerCapability: "native_steer",
+          seq: 0,
+          revision: 0,
+          commands: [],
+        },
+        observe_tail: () => ({
+          events: [
+            {
+              id: `live:${gatewayUrl}`,
+              messageId: `live:${gatewayUrl}`,
+              role: "agent",
+              when: gatewayUrl.endsWith("-a") ? 1 : 2,
+              text: `live:${gatewayUrl}`,
+            },
+          ],
+          live: true,
+          queue: {
+            target: "harbor",
+            sessionId: "s_475",
+            turnActive: false,
+            steerCapability: "native_steer",
+            seq: 0,
+            revision: 0,
+            commands: [],
+          },
+        }),
+        session_transcript: {
+          events: [],
+          has_before: false,
+          has_after: false,
+          cursors: { before: null, after: null },
+          head: { root_id: "root-harbor", revision: 1 },
+        },
+        observe_stop: { ok: true },
+      },
+      identity: { name: "Operator" },
+    });
+    plugin.activate(ctx);
+    const Dashboard = bound.surfaces.get("nexus")!;
+    const Conversation = bound.surfaces.get("nexus-conversation")!;
+
+    render(<Dashboard params={{}} updateParams={() => {}} active={false} />);
+    await screen.findByText("Gateway: http://gateway-a");
+    render(
+      <Conversation
+        params={{
+          mode: "session",
+          target: "harbor",
+          agentId: "a1",
+          sessionId: "s_475",
+        }}
+        updateParams={() => {}}
+        active
+      />,
+    );
+
+    await waitFor(() =>
+      expect(
+        invoke.mock.calls.filter(([verb]) => verb === "observe_tail"),
+      ).toHaveLength(1),
+    );
+    const restored = resolveChatPaneBinding({
+      resolverId: "lens.nexus.conversation",
+      target: {
+        mode: "session",
+        target: "harbor",
+        agentId: "a1",
+        sessionId: "s_475",
+      },
+    });
+    const initialChatId = document
+      .querySelector<HTMLElement>("[data-chat-id]")
+      ?.getAttribute("data-chat-id");
+    expect(initialChatId).toBe(restored?.chatId);
+    fireEvent.change(
+      screen.getByPlaceholderText(
+        "Prompt session — injects a turn into harbor's session…",
+      ),
+      { target: { value: "gateway-a draft" } },
+    );
+    fireEvent.change(screen.getByLabelText("Gateway URL"), {
+      target: { value: "http://gateway-b" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+
+    await waitFor(() =>
+      expect(
+        invoke.mock.calls.filter(([verb]) => verb === "observe_tail"),
+      ).toHaveLength(2),
+    );
+    const rotatedIdentity = expectedExactConversationIdentity(
+      "http://gateway-b",
+      "a1",
+      "s_475",
+    );
+    await waitFor(() =>
+      expect(
+        document
+          .querySelector<HTMLElement>("[data-chat-id]")
+          ?.getAttribute("data-chat-id"),
+      ).toBe(rotatedIdentity.chatId),
+    );
+    expect(rotatedIdentity.chatId).not.toBe(initialChatId);
+    expect(
+      (
+        screen.getByPlaceholderText(
+          "Prompt session — injects a turn into harbor's session…",
+        ) as HTMLTextAreaElement
+      ).value,
+    ).toBe("");
+    expect(invoke).toHaveBeenCalledWith("observe_stop", {
+      name: "harbor",
+      agentId: "a1",
+      sessionId: "s_475",
+      gateway: "http://gateway-a",
+    });
+    expect(
+      invoke.mock.calls
+        .filter(([verb]) => verb === "observe_tail" || verb === "observe_stop")
+        .map(([verb]) => verb),
+    ).toEqual(["observe_tail", "observe_stop", "observe_tail"]);
+  });
+
   it("session mode: observe rows + the inject-a-turn composer", async () => {
     const { ctx, bound, invoke } = fakeCtx({
       responses: {
@@ -1619,6 +2345,8 @@ describe("conversation", () => {
     await waitFor(() =>
       expect(invoke).toHaveBeenCalledWith("prompt", {
         name: "harbor",
+        agentId: "a1",
+        sessionId: "s_475",
         message: "carry on",
         clientMessageId: expect.stringMatching(/^lens:nexus:hugo:/),
       }),
@@ -1676,41 +2404,45 @@ describe("conversation", () => {
 
     // The live gateway can echo the operator row as soon as it accepts the
     // durable command. Queue state still wins until execution actually starts.
-    emitEvent("session-stream", {
-      session: "harbor",
-      op: "upsert",
-      row: {
-        id: clientMessageId,
-        messageId: clientMessageId,
-        streamEventId: "cursor-accepted",
-        role: "operator",
-        from: null,
-        when: Date.now(),
-        text: "carry on",
-      },
-    });
+    emitEvent(
+      "session-stream",
+      exactIntegratorStreamMutation({
+        op: "upsert",
+        row: {
+          id: clientMessageId,
+          messageId: clientMessageId,
+          streamEventId: "cursor-accepted",
+          role: "operator",
+          from: null,
+          when: Date.now(),
+          text: "carry on",
+        },
+      }),
+    );
     expect(document.querySelectorAll(".lens-chat-user-text")).toHaveLength(0);
 
     const transition = (
       state: "queued" | "claimed" | "started",
       sequence: number,
     ) => {
-      emitEvent("session-stream", {
-        session: "harbor",
-        op: "queue_transition",
-        command: {
-          commandId: "cmd-1",
-          clientMessageId,
-          sessionId: "s_harbor",
-          text: "carry on",
-          state,
-          createdAt: Date.now(),
-          revision: sequence,
-          sequence,
-        },
-        queueRevision: sequence,
-        queueSequence: sequence,
-      });
+      emitEvent(
+        "session-stream",
+        exactIntegratorStreamMutation({
+          op: "queue_transition",
+          command: {
+            commandId: "cmd-1",
+            clientMessageId,
+            sessionId: "s_475",
+            text: "carry on",
+            state,
+            createdAt: Date.now(),
+            revision: sequence,
+            sequence,
+          },
+          queueRevision: sequence,
+          queueSequence: sequence,
+        }),
+      );
     };
 
     transition("queued", 1);
@@ -1730,23 +2462,25 @@ describe("conversation", () => {
       );
     });
 
-    emitEvent("session-stream", {
-      session: "harbor",
-      op: "upsert",
-      row: {
-        id: clientMessageId,
-        messageId: clientMessageId,
-        streamEventId: "cursor-pending",
-        role: "operator",
-        from: null,
-        when: Date.now(),
-        text: "carry on",
-      },
-    });
+    emitEvent(
+      "session-stream",
+      exactIntegratorStreamMutation({
+        op: "upsert",
+        row: {
+          id: clientMessageId,
+          messageId: clientMessageId,
+          streamEventId: "cursor-pending",
+          role: "operator",
+          from: null,
+          when: Date.now(),
+          text: "carry on",
+        },
+      }),
+    );
     acceptPrompt({
       commandId: "cmd-1",
       clientMessageId,
-      sessionId: "s_harbor",
+      sessionId: "s_475",
       state: "started",
       revision: 3,
       seq: 3,
@@ -1756,22 +2490,24 @@ describe("conversation", () => {
       expect(document.querySelectorAll(".lens-chat-user-text")).toHaveLength(1);
     });
 
-    emitEvent("session-stream", {
-      session: "harbor",
-      op: "queue_transition",
-      command: {
-        commandId: "cmd-1",
-        clientMessageId,
-        sessionId: "s_harbor",
-        text: "carry on",
-        state: "completed",
-        createdAt: Date.now(),
-        revision: 4,
-        sequence: 4,
-      },
-      queueRevision: 4,
-      queueSequence: 4,
-    });
+    emitEvent(
+      "session-stream",
+      exactIntegratorStreamMutation({
+        op: "queue_transition",
+        command: {
+          commandId: "cmd-1",
+          clientMessageId,
+          sessionId: "s_475",
+          text: "carry on",
+          state: "completed",
+          createdAt: Date.now(),
+          revision: 4,
+          sequence: 4,
+        },
+        queueRevision: 4,
+        queueSequence: 4,
+      }),
+    );
     await waitFor(() =>
       expect(screen.queryByTestId("durable-command-queue")).toBeNull(),
     );
@@ -1798,24 +2534,28 @@ describe("conversation", () => {
     await screen.findByTestId("nexus-conversation");
     expect(screen.queryByTestId("queue-authority-banner")).toBeNull();
 
-    emitEvent("session-stream", {
-      session: "harbor",
-      op: "queue_authority",
-      available: false,
-      error: "event page poll failed",
-      phase: "events",
-    });
+    emitEvent(
+      "session-stream",
+      exactIntegratorStreamMutation({
+        op: "queue_authority",
+        available: false,
+        error: "event page poll failed",
+        phase: "events",
+      }),
+    );
     const banner = await screen.findByTestId("queue-authority-banner");
     expect(banner.getAttribute("role")).toBe("alert");
     expect(banner.textContent).toContain("queue");
     expect(banner.textContent).toContain("event page poll failed");
 
-    emitEvent("session-stream", {
-      session: "harbor",
-      op: "queue_authority",
-      available: true,
-      seq: 7,
-    });
+    emitEvent(
+      "session-stream",
+      exactIntegratorStreamMutation({
+        op: "queue_authority",
+        available: true,
+        seq: 7,
+      }),
+    );
     await waitFor(() =>
       expect(screen.queryByTestId("queue-authority-banner")).toBeNull(),
     );
@@ -1830,7 +2570,7 @@ describe("conversation", () => {
           live: true,
           queue: {
             target: "harbor",
-            sessionId: "s_harbor",
+            sessionId: "s_475",
             turnActive: false,
             steerCapability: "native_steer",
             seq: 2,
@@ -1839,7 +2579,7 @@ describe("conversation", () => {
               {
                 commandId: "cmd-failed",
                 clientMessageId: "client-failed",
-                sessionId: "s_harbor",
+                sessionId: "s_475",
                 text: "failed draft",
                 state: "failed",
                 createdAt: 1,
@@ -1850,7 +2590,7 @@ describe("conversation", () => {
               {
                 commandId: "cmd-cancelled",
                 clientMessageId: "client-cancelled",
-                sessionId: "s_harbor",
+                sessionId: "s_475",
                 text: "cancelled draft",
                 state: "cancelled",
                 createdAt: 2,
@@ -1860,7 +2600,7 @@ describe("conversation", () => {
               {
                 commandId: "cmd-completed",
                 clientMessageId: "client-completed",
-                sessionId: "s_harbor",
+                sessionId: "s_475",
                 text: "historical completed command",
                 state: "completed",
                 createdAt: 3,
@@ -1900,7 +2640,7 @@ describe("conversation", () => {
           turnActive: false,
           queue: {
             target: "harbor",
-            sessionId: "s_harbor",
+            sessionId: "s_475",
             turnActive: false,
             steerCapability: "native_steer",
             seq: 3,
@@ -1930,12 +2670,14 @@ describe("conversation", () => {
     const observeCallsBefore = invoke.mock.calls.filter(
       ([verb]) => verb === "observe_tail",
     ).length;
-    emitEvent("session-stream", {
-      session: "harbor",
-      op: "turn_active",
-      turnActive: true,
-      sourceEventId: "ws-tool-loop-active",
-    });
+    emitEvent(
+      "session-stream",
+      exactIntegratorStreamMutation({
+        op: "turn_active",
+        turnActive: true,
+        sourceEventId: "ws-tool-loop-active",
+      }),
+    );
     await screen.findByRole("button", { name: "Stop" });
     fireEvent.change(input, { target: { value: "look here next" } });
     expect(
@@ -1951,6 +2693,8 @@ describe("conversation", () => {
         "steer",
         {
           name: "harbor",
+          agentId: "a1",
+          sessionId: "s_475",
           message: "look here next",
           clientMessageId: expect.stringMatching(/^lens:nexus:hugo:/),
         },
@@ -1965,19 +2709,21 @@ describe("conversation", () => {
     const steerCall = invoke.mock.calls.find(([verb]) => verb === "steer");
     const clientMessageId = (steerCall?.[1] as { clientMessageId: string })
       .clientMessageId;
-    emitEvent("session-stream", {
-      session: "harbor",
-      op: "upsert",
-      row: {
-        id: clientMessageId,
-        messageId: clientMessageId,
-        streamEventId: "cursor-steer",
-        role: "operator",
-        from: null,
-        when: Date.now(),
-        text: "look here next",
-      },
-    });
+    emitEvent(
+      "session-stream",
+      exactIntegratorStreamMutation({
+        op: "upsert",
+        row: {
+          id: clientMessageId,
+          messageId: clientMessageId,
+          streamEventId: "cursor-steer",
+          role: "operator",
+          from: null,
+          when: Date.now(),
+          text: "look here next",
+        },
+      }),
+    );
     await waitFor(() =>
       expect(document.querySelector(".lens-chat-user-text")?.textContent).toBe(
         "look here next",
@@ -1999,7 +2745,7 @@ describe("conversation", () => {
           turnActive: false,
           queue: {
             target: "harbor",
-            sessionId: "s_harbor",
+            sessionId: "s_475",
             turnActive: false,
             steerCapability: "native_steer",
             seq: 3,
@@ -2025,9 +2771,9 @@ describe("conversation", () => {
     fireEvent.change(input, { target: { value: "first durable prompt" } });
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
     await waitFor(() =>
-      expect(invoke.mock.calls.filter(([verb]) => verb === "prompt")).toHaveLength(
-        1,
-      ),
+      expect(
+        invoke.mock.calls.filter(([verb]) => verb === "prompt"),
+      ).toHaveLength(1),
     );
 
     expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
@@ -2218,9 +2964,8 @@ describe("session inspect claims (thread lane)", () => {
   });
 });
 
-
 describe("agentModel (reported-state truth)", () => {
-  it("reports live runtime telemetry only — a locally stored pick is not \"the model\"", async () => {
+  it('reports live runtime telemetry only — a locally stored pick is not "the model"', async () => {
     const { agentModel } = await import("./agentBrief");
     // A stale local selection sits in storage; nothing real ever applied it.
     const ui = {

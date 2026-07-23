@@ -14,20 +14,19 @@ import {
 } from "react";
 import { ChatPanel } from "@/ui/features/chat/ChatPanel";
 import { Composer } from "@/ui/features/chat/composer/Composer";
+import type { ChatInput } from "@/ports/chat/ChatPort";
 import type { SurfaceHeaderControls, SurfaceRenderProps } from "../plugin-api";
-import type { NexusUi } from "../runtime";
+import type { NexusSessionLaneAuthority, NexusUi } from "../runtime";
 import { useNexusSnapshot } from "../hooks";
-import {
-  visibleMembers,
-  type NexusMember,
-  type NexusStatus,
-} from "../model";
+import { visibleMembers, type NexusMember, type NexusStatus } from "../model";
 import {
   buildNexusChatContract,
+  createNexusSessionModelProfile,
   type NexusConversationRow,
   type NexusReplyTarget,
   type NexusSurfaceRole,
 } from "../chatContract";
+import { EMPTY_SESSION_MODEL_SNAPSHOT } from "../sessionModelState";
 import { AgentBrief } from "../agentBrief";
 import { ThreadBrief } from "../threadBrief";
 import { NewChannelModal } from "./NewChannelModal";
@@ -89,11 +88,53 @@ export function makeConversation(
           ? "dm"
           : "thread";
     const target = typeof params.target === "string" ? params.target : "";
+    const explicitSessionAuthority = useMemo<
+      NexusSessionLaneAuthority | undefined
+    >(() => {
+      if (mode !== "session") return undefined;
+      const agentId =
+        typeof params.agentId === "string" ? params.agentId.trim() : "";
+      const sessionId =
+        typeof params.sessionId === "string" ? params.sessionId.trim() : "";
+      return agentId && sessionId ? { agentId, sessionId } : undefined;
+    }, [mode, params.agentId, params.sessionId]);
+    const sessionAuthority = useMemo<
+      NexusSessionLaneAuthority | undefined
+    >(() => {
+      if (mode !== "session") return undefined;
+      if (explicitSessionAuthority) return explicitSessionAuthority;
+      const member = ui.memberForAgent(target);
+      const agentId = member?.agentId?.trim() ?? "";
+      const sessionId = member?.sessionId?.trim() ?? "";
+      return agentId && sessionId ? { agentId, sessionId } : undefined;
+    }, [explicitSessionAuthority, mode, snapshot.members, target, ui]);
+    const conversationIdentity = useMemo(
+      () => ui.resolveConversationIdentity(mode, target, sessionAuthority),
+      [
+        mode,
+        sessionAuthority,
+        snapshot.members,
+        snapshot.status?.gatewayUrl,
+        target,
+        ui,
+      ],
+    );
+    useEffect(() => {
+      if (
+        mode === "session" &&
+        !explicitSessionAuthority &&
+        snapshot.status === null
+      ) {
+        void ui.store.refresh();
+      }
+    }, [explicitSessionAuthority, mode, snapshot.status, ui.store]);
+    const sessionLaneKey =
+      mode === "session" ? ui.sessionLaneKey(target, sessionAuthority) : target;
     const viewAs = typeof params.me === "string" ? params.me : undefined;
     const streamSnapshot = useSyncExternalStore(
       ui.sessionStream.subscribe,
-      () => ui.sessionStream.getSnapshot(target),
-      () => ui.sessionStream.getSnapshot(target),
+      () => ui.sessionStream.getSnapshot(sessionLaneKey),
+      () => ui.sessionStream.getSnapshot(sessionLaneKey),
     );
     const [rows, setRows] = useState<readonly NexusConversationRow[] | null>(
       null,
@@ -108,9 +149,9 @@ export function makeConversation(
     // and scoped the members pane to threads no longer on screen.
     useEffect(() => {
       if (!active || !target) return;
-      ui.claimLane(mode, target);
-      return () => ui.releaseLane(mode, target);
-    }, [active, mode, target, ui]);
+      ui.claimLane(mode, target, sessionAuthority);
+      return () => ui.releaseLane(mode, target, sessionAuthority);
+    }, [active, mode, sessionAuthority, target, ui]);
     // Sessions open ON THE TRANSCRIPT in the main lane — the brief rides
     // the right rail (i chip) via openAgentSession (Owner 2026-07-05:
     // clicking an agent must never hide messages/history). Brief-in-main
@@ -135,16 +176,120 @@ export function makeConversation(
           null)
         : null;
     const runtimeSessionId =
-      mode === "session" ? ui.sessionForAgent(target) : null;
+      mode === "session" ? ui.sessionForAgent(target, sessionAuthority) : null;
+    const sessionModelSnapshot = useSyncExternalStore(
+      ui.sessionModels.subscribe,
+      () =>
+        mode === "session" && target
+          ? ui.sessionModelSnapshot(target, sessionAuthority)
+          : EMPTY_SESSION_MODEL_SNAPSHOT,
+      () => EMPTY_SESSION_MODEL_SNAPSHOT,
+    );
+    const [retryingModelPrompt, setRetryingModelPrompt] = useState(false);
+    const [retryModelError, setRetryModelError] = useState<string | null>(null);
+    useEffect(() => {
+      setRetryModelError(null);
+    }, [sessionModelSnapshot.retryDraft?.clientMessageId, target]);
+    const sessionModelProfile = useMemo(
+      () =>
+        mode === "session" && target
+          ? createNexusSessionModelProfile({
+              snapshot: sessionModelSnapshot,
+              refreshCatalog: async () => {
+                if (!ui.sessionForAgent(target, sessionAuthority)) {
+                  await ui.store.refresh();
+                }
+                return ui.refreshSessionModelCatalog(target, sessionAuthority);
+              },
+              readSnapshot: () =>
+                ui.sessionModelSnapshot(target, sessionAuthority),
+              setDesired: (selection) =>
+                ui.setDesiredSessionModel(target, selection, sessionAuthority),
+            })
+          : undefined,
+      [mode, sessionAuthority, sessionModelSnapshot, target, ui],
+    );
     const conversationRevision =
       mode === "session"
         ? 0
         : (snapshot.conversationRevisions[`${mode}:${target}`] ?? 0);
     const seenConversationRevisions = useRef(new Map<string, number>());
     const queueProjection = useMemo(
-      () => (mode === "session" ? ui.queueProjection(target) : null),
-      [mode, streamSnapshot, target, ui],
+      () =>
+        mode === "session"
+          ? ui.queueProjection(target, sessionAuthority)
+          : null,
+      [mode, sessionAuthority, streamSnapshot, target, ui],
     );
+    const retryConfiguredPrompt = useCallback(async () => {
+      if (
+        mode !== "session" ||
+        !target ||
+        !sessionModelSnapshot.retryDraft ||
+        retryingModelPrompt
+      ) {
+        return;
+      }
+      try {
+        requireSendReady();
+      } catch (error) {
+        setRetryModelError(errorMessage(error));
+        return;
+      }
+      const clientMessageId = ui.createSessionMessageId(target);
+      const frozen = ui.freezeSessionModelRetry(
+        target,
+        clientMessageId,
+        sessionAuthority,
+      );
+      if (!frozen) {
+        setRetryModelError(
+          "The failed prompt no longer matches this session's live model catalog.",
+        );
+        return;
+      }
+      setRetryingModelPrompt(true);
+      setRetryModelError(null);
+      ui.markQueueSaving(
+        target,
+        frozen.text,
+        clientMessageId,
+        sessionAuthority,
+      );
+      try {
+        await ui.send("session", target, frozen.text, {
+          clientMessageId,
+          modelPrompt: frozen,
+          ...(sessionAuthority ? { sessionAuthority } : {}),
+        });
+        ui.markSessionModelRetryQueued(
+          target,
+          clientMessageId,
+          sessionAuthority,
+        );
+      } catch (error) {
+        ui.rollbackSessionModelRetry(target, clientMessageId, sessionAuthority);
+        ui.markQueueFailed(
+          target,
+          frozen.text,
+          clientMessageId,
+          error,
+          sessionAuthority,
+        );
+        ui.ctx.fail(`nexus.retry(${target})`, error);
+        setRetryModelError(errorMessage(error));
+      } finally {
+        setRetryingModelPrompt(false);
+      }
+    }, [
+      mode,
+      requireSendReady,
+      retryingModelPrompt,
+      sessionAuthority,
+      sessionModelSnapshot.retryDraft,
+      target,
+      ui,
+    ]);
 
     useEffect(() => {
       if (active && mode === "thread" && !snapshot.status) {
@@ -158,7 +303,13 @@ export function makeConversation(
       if (!target) return;
       try {
         if (mode === "session") {
-          await ui.bootstrapSession(target, runtimeSessionId);
+          if (!sessionAuthority) return;
+          await ui.bootstrapSession(
+            target,
+            runtimeSessionId,
+            true,
+            sessionAuthority,
+          );
           setLoadError(null);
           return;
         }
@@ -176,12 +327,24 @@ export function makeConversation(
         });
         setRows([]);
       }
-    }, [mode, runtimeSessionId, target, ui, viewAs]);
+    }, [
+      mode,
+      runtimeSessionId,
+      sessionAuthority,
+      sessionLaneKey,
+      target,
+      ui,
+      viewAs,
+    ]);
 
     useEffect(() => {
       if (mode !== "session" || !target || !runtimeSessionId) return;
-      return ui.retainSessionObserver(target, runtimeSessionId);
-    }, [mode, runtimeSessionId, target, ui]);
+      return ui.retainSessionObserver(
+        target,
+        runtimeSessionId,
+        sessionAuthority,
+      );
+    }, [mode, runtimeSessionId, sessionAuthority, sessionLaneKey, target, ui]);
 
     // Identity changes invalidate local history. A mere focus change does not:
     // opening a right-rail side chat makes the still-visible main thread
@@ -190,7 +353,7 @@ export function makeConversation(
       setRows(null);
       setLoadError(null);
       setReplyTarget(null);
-    }, [mode, target, ui]);
+    }, [mode, sessionLaneKey, target, ui]);
 
     // A mounted lane owns a live projection even when a right-rail surface has
     // focus. `active` controls execution/navigation authority only; using it as
@@ -265,7 +428,7 @@ export function makeConversation(
     const transcriptRows = useMemo(() => {
       const canonicalRows =
         mode === "session"
-          ? ui.sessionConversationRows(target, operator)
+          ? ui.sessionConversationRows(target, operator, sessionAuthority)
           : (rows ?? []);
       return canonicalRows.filter(
         (row) =>
@@ -277,6 +440,7 @@ export function makeConversation(
       mode,
       operator,
       rows,
+      sessionAuthority,
       streamSnapshot,
       target,
       ui,
@@ -289,6 +453,7 @@ export function makeConversation(
           chatPlane: ui.ctx.chatPlane!,
           mode,
           target,
+          ...(conversationIdentity ? { identity: conversationIdentity } : {}),
           operatorName: operator,
           rows: transcriptRows,
           membersCount: thread?.members.length,
@@ -305,7 +470,8 @@ export function makeConversation(
                 pagination: {
                   hasBefore: streamSnapshot.hasBefore,
                   loadingBefore: streamSnapshot.loadingBefore,
-                  loadBefore: () => ui.loadEarlierSessionPage(target),
+                  loadBefore: () =>
+                    ui.loadEarlierSessionPage(target, sessionAuthority),
                 },
               }
             : {}),
@@ -319,45 +485,75 @@ export function makeConversation(
                   sequence: queueProjection.sequence,
                   pendingMessages: queueProjection.messages,
                   removeQueuedMessage: (commandId: string) =>
-                    ui.dismissQueueMessage(target, commandId),
+                    ui.dismissQueueMessage(target, commandId, sessionAuthority),
                   cancelQueuedMessage: (
                     commandId: string,
                     expectedRevision?: number,
                   ) =>
-                    ui.mutateQueue(target, "cancel", {
-                      commandId,
-                      expectedRevision,
-                    }),
+                    ui.mutateQueue(
+                      target,
+                      "cancel",
+                      {
+                        commandId,
+                        expectedRevision,
+                      },
+                      sessionAuthority,
+                    ),
                   editQueuedMessage: (
                     commandId: string,
                     content: string,
                     expectedRevision?: number,
                   ) =>
-                    ui.mutateQueue(target, "edit", {
-                      commandId,
-                      text: content,
-                      expectedRevision,
-                    }),
-                  reorderQueuedMessages: (commandIds: string[]) =>
-                    ui.mutateQueue(target, "reorder", {
-                      commandIds,
-                      expectedRevisions: commandIds.map((commandId) => ({
+                    ui.mutateQueue(
+                      target,
+                      "edit",
+                      {
                         commandId,
-                        revision:
-                          queueProjection.messages.find(
-                            (message) => message.commandId === commandId,
-                          )?.revision ?? 0,
-                      })),
-                    }),
+                        text: content,
+                        expectedRevision,
+                      },
+                      sessionAuthority,
+                    ),
+                  reorderQueuedMessages: (commandIds: string[]) =>
+                    ui.mutateQueue(
+                      target,
+                      "reorder",
+                      {
+                        commandIds,
+                        expectedRevisions: commandIds.map((commandId) => ({
+                          commandId,
+                          revision:
+                            queueProjection.messages.find(
+                              (message) => message.commandId === commandId,
+                            )?.revision ?? 0,
+                        })),
+                      },
+                      sessionAuthority,
+                    ),
                   redirectQueuedMessage: (
                     commandId: string,
                     expectedRevision?: number,
                   ) =>
-                    ui.mutateQueue(target, "redirect_now", {
-                      commandId,
-                      expectedRevision,
-                    }),
+                    ui.mutateQueue(
+                      target,
+                      "redirect_now",
+                      {
+                        commandId,
+                        expectedRevision,
+                      },
+                      sessionAuthority,
+                    ),
                 },
+              }
+            : {}),
+          ...(sessionModelProfile ? { profile: sessionModelProfile } : {}),
+          ...(mode === "session"
+            ? {
+                prepareSubmit: (input: ChatInput): ChatInput => ({
+                  ...input,
+                  clientMessageId:
+                    input.clientMessageId ?? ui.createSessionMessageId(target),
+                }),
               }
             : {}),
           ...(mode === "session" && queueProjection?.redirectMode !== "none"
@@ -366,7 +562,12 @@ export function makeConversation(
                   requireSendReady();
                   const clientMessageId = ui.createSessionMessageId(target);
                   try {
-                    await ui.steerSession(target, text, clientMessageId);
+                    await ui.steerSession(
+                      target,
+                      text,
+                      clientMessageId,
+                      sessionAuthority,
+                    );
                   } catch (error) {
                     ui.ctx.fail(`nexus.steer(${target})`, error);
                     // Keep the draft and make a rejected redirect explicit.
@@ -384,7 +585,11 @@ export function makeConversation(
                   requireSendReady();
                   const clientMessageId = ui.createSessionMessageId(target);
                   try {
-                    await ui.interruptSession(target, clientMessageId);
+                    await ui.interruptSession(
+                      target,
+                      clientMessageId,
+                      sessionAuthority,
+                    );
                   } catch (error) {
                     ui.ctx.fail(`nexus.interrupt(${target})`, error);
                     throw error;
@@ -392,26 +597,60 @@ export function makeConversation(
                 },
               }
             : {}),
-          onSubmit: async (text) => {
+          onSubmit: async (text, preparedClientMessageId) => {
             requireSendReady();
-            const clientMessageId =
-              mode === "session" && ui.sessionTextUsesPrompt(target, text)
-                ? ui.createSessionMessageId(target)
+            const usesPrompt =
+              mode === "session" && ui.sessionTextUsesPrompt(target, text);
+            const clientMessageId = usesPrompt
+              ? (preparedClientMessageId ?? ui.createSessionMessageId(target))
+              : null;
+            const frozen =
+              clientMessageId && sessionModelSnapshot.desired
+                ? ui.freezeSessionModelPrompt(
+                    target,
+                    {
+                      clientMessageId,
+                      text,
+                    },
+                    sessionAuthority,
+                  )
                 : null;
+            if (clientMessageId && sessionModelSnapshot.desired && !frozen) {
+              throw new Error(
+                "The selected model no longer matches this exact session catalog.",
+              );
+            }
             if (clientMessageId) {
-              ui.markQueueSaving(target, text, clientMessageId);
+              ui.markQueueSaving(
+                target,
+                text,
+                clientMessageId,
+                sessionAuthority,
+              );
             }
             try {
               await ui.send(
                 mode,
                 target,
                 text,
-                clientMessageId ? { clientMessageId } : undefined,
+                clientMessageId
+                  ? {
+                      clientMessageId,
+                      ...(frozen ? { modelPrompt: frozen } : {}),
+                      ...(sessionAuthority ? { sessionAuthority } : {}),
+                    }
+                  : undefined,
               );
               setReplyTarget(null);
             } catch (error) {
               if (clientMessageId) {
-                ui.markQueueFailed(target, text, clientMessageId, error);
+                ui.markQueueFailed(
+                  target,
+                  text,
+                  clientMessageId,
+                  error,
+                  sessionAuthority,
+                );
               }
               ui.ctx.fail(`nexus.send(${target})`, error);
               // Rethrow so the composer surfaces the failure and KEEPS the
@@ -423,11 +662,15 @@ export function makeConversation(
         }),
       [
         mode,
+        conversationIdentity,
         target,
         operator,
         transcriptRows,
         thread,
         queueProjection,
+        sessionAuthority,
+        sessionModelProfile,
+        sessionModelSnapshot,
         replyTarget,
         load,
         ui,
@@ -445,6 +688,16 @@ export function makeConversation(
               ? { backLabel: "Chat", onBack: () => setBrief(null) }
               : {})}
           />
+        </div>
+      );
+    }
+
+    if (!contract || !conversationIdentity) {
+      return (
+        <div className="nx-main" data-testid="nexus-conversation">
+          <div className="nx-banner" role="status">
+            Resolving the exact Nexus session…
+          </div>
         </div>
       );
     }
@@ -500,9 +753,29 @@ export function makeConversation(
             </span>
           </div>
         ) : null}
+        {mode === "session" && sessionModelSnapshot.retryDraft ? (
+          <div
+            className="nx-banner"
+            role="alert"
+            data-testid="session-model-retry"
+          >
+            <span>
+              {`Model application failed: ${sessionModelSnapshot.retryDraft.error.message}`}
+              {retryModelError ? ` — ${retryModelError}` : ""}
+            </span>
+            <button
+              type="button"
+              disabled={retryingModelPrompt}
+              onClick={() => void retryConfiguredPrompt()}
+            >
+              {retryingModelPrompt ? "Retrying…" : "Retry exact prompt"}
+            </button>
+          </div>
+        ) : null}
         <ChatPanel
+          key={conversationIdentity.chatId}
           contract={contract}
-          surfaceId={`nexus-conversation:${target}`}
+          surfaceId={conversationIdentity.surfaceId}
           className="nx-chat-plane"
           // Only the SYNTHETIC agent-viewpoint DM lane (params.me) is a READ
           // view — a composer there would impersonate (Owner, 2026-07-05).

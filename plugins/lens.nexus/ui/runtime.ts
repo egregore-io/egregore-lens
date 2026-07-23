@@ -17,6 +17,15 @@ import {
   type NexusTranscriptPageMeta,
 } from "./sessionStreamStore";
 import { isLivePresence, type NexusMember } from "./model";
+import {
+  EMPTY_SESSION_MODEL_SNAPSHOT,
+  NexusSessionModelState,
+  type DesiredSessionModelSelection,
+  type FrozenSessionModelPrompt,
+  type NexusTerminalCommandReceipt,
+  type SessionModelBinding,
+  type SessionModelSnapshot,
+} from "./sessionModelState";
 
 const LIFECYCLE_REFRESH_ATTEMPTS = 5;
 const LIFECYCLE_REFRESH_DELAY_MS = 200;
@@ -24,6 +33,62 @@ const LIFECYCLE_REFRESH_DELAY_MS = 200;
 /** "dm" is the SYNTHETIC DM THREAD: the full two-way DM lane with one peer,
  * rendered like a channel (Owner, 2026-07-05). */
 export type ConversationMode = "thread" | "session" | "dm";
+
+export type NexusSessionLaneAuthority = Readonly<{
+  agentId: string;
+  sessionId: string;
+}>;
+
+export type NexusConversationIdentity = Readonly<{
+  chatId: string;
+  sessionId: string;
+  surfaceId: string;
+  agentId?: string;
+}>;
+
+export function deriveNexusConversationIdentity(input: {
+  mode: ConversationMode;
+  target: string;
+  gateway?: string;
+  agentId?: string;
+  sessionId?: string;
+}): NexusConversationIdentity | null {
+  const target = input.target.trim();
+  if (!target) return null;
+  if (input.mode !== "session") {
+    return {
+      chatId: `nexus:${input.mode}:${target}`,
+      sessionId: `nexus:${target}`,
+      surfaceId: `nexus-conversation:${target}`,
+    };
+  }
+  const gateway = input.gateway?.trim() ?? "";
+  const agentId = input.agentId?.trim() ?? "";
+  const sessionId = input.sessionId?.trim() ?? "";
+  const hasExactPart = Boolean(gateway || agentId || sessionId);
+  if (!hasExactPart) {
+    return {
+      chatId: `nexus:session:${target}`,
+      sessionId: `nexus:${target}`,
+      surfaceId: `nexus-conversation:${target}`,
+    };
+  }
+  if (!gateway || !agentId || !sessionId) return null;
+  const lane = sessionModelBindingKey({ gateway, agentId, sessionId });
+  return {
+    chatId: `nexus:session:v1:${lane}`,
+    sessionId,
+    agentId,
+    surfaceId: `nexus-conversation:v1:${lane}`,
+  };
+}
+
+type NexusActiveLane = Readonly<{
+  mode: ConversationMode;
+  target: string;
+  agentId?: string;
+  sessionId?: string;
+}>;
 
 /** One bus message resolved by id (read_message verb) — the data behind the
  * opened nexus tool chip's envelope. */
@@ -166,7 +231,8 @@ const ARCHIVED_THREADS_KEY = "archivedThreads";
 
 export class NexusUi {
   readonly store: NexusStore;
-  readonly sessionStream = new NexusSessionStreamStore();
+  readonly sessionStream: NexusSessionStreamStore;
+  readonly sessionModels = new NexusSessionModelState();
   private identityListeners = new Set<() => void>();
   private archiveListeners = new Set<() => void>();
   private messageCache = new Map<string, NexusResolvedMessage>();
@@ -179,9 +245,18 @@ export class NexusUi {
   >();
   private sessionPactGenerations = new Map<string, number>();
   private sessionBindings = new Map<string, string>();
+  private sessionModelBindings = new Map<string, SessionModelBinding>();
+  private sessionModelCatalogRequests = new Map<string, number>();
+  private sessionModelCatalogRequestCounter = 0;
   private sessionObserverRefs = new Map<
     string,
-    { target: string; sessionId: string | null; count: number }
+    {
+      target: string;
+      sessionId: string | null;
+      authority?: NexusSessionLaneAuthority;
+      gateway?: string;
+      count: number;
+    }
   >();
   private sessionPageLoads = new Map<
     string,
@@ -197,6 +272,15 @@ export class NexusUi {
 
   constructor(readonly ctx: PluginContext) {
     this.store = new NexusStore(ctx);
+    this.sessionStream = new NexusSessionStreamStore((receipt) =>
+      this.acceptSessionModelReceipt(receipt),
+    );
+    const unsubscribeStore = this.store.subscribe(() => {
+      this.pruneSessionModelBindings();
+      const targets = new Set(this.sessionBindings.keys());
+      for (const target of targets) this.reconcileSessionModelBinding(target);
+    });
+    this.eventUnsubscribers.push(unsubscribeStore);
     // The generic bus lane: the backend bridges every subscribed reserved
     // sys.* developer event onto the "fleet" stream once the first members
     // read runs; the store routes by kind (agent_lifecycle = rail presence).
@@ -233,17 +317,35 @@ export class NexusUi {
       (event) => {
         const session = event?.session;
         if (!session) return;
-        const shouldRefresh =
-          this.sessionBootstraps.has(session) ||
-          this.sessionStream.getSnapshot(session).rows.size > 0;
-        this.sessionPactGenerations.set(
-          session,
-          (this.sessionPactGenerations.get(session) ?? 0) + 1,
-        );
-        if (shouldRefresh) {
-          void this.refreshSessionDelta(session).catch((error) =>
-            this.ctx.fail(`nexus.session_transcript(${session})`, error),
+        const retained = [
+          ...new Map(
+            [...this.sessionObserverRefs.values()]
+              .filter((entry) => entry.target === session)
+              .map((entry) => [
+                this.sessionLaneKey(entry.target, entry.authority),
+                entry,
+              ]),
+          ).values(),
+        ];
+        const lanes =
+          retained.length > 0
+            ? retained
+            : [{ target: session, sessionId: null, count: 0 }];
+        for (const lane of lanes) {
+          const key = this.sessionLaneKey(lane.target, lane.authority);
+          const shouldRefresh =
+            this.sessionBootstraps.has(key) ||
+            this.sessionStream.getSnapshot(key).rows.size > 0;
+          this.sessionPactGenerations.set(
+            key,
+            (this.sessionPactGenerations.get(key) ?? 0) + 1,
           );
+          if (shouldRefresh) {
+            void this.refreshSessionDelta(lane.target, lane.authority).catch(
+              (error) =>
+                this.ctx.fail(`nexus.session_transcript(${session})`, error),
+            );
+          }
         }
       },
     );
@@ -262,6 +364,10 @@ export class NexusUi {
     this.sessionBootstraps.clear();
     this.sessionPactGenerations.clear();
     this.sessionBindings.clear();
+    this.sessionModelBindings.clear();
+    this.sessionModelCatalogRequests.clear();
+    this.sessionModelCatalogRequestCounter = 0;
+    this.sessionModels.clear();
     this.sessionObserverRefs.clear();
     this.sessionPageLoads.clear();
     this.sessionDeltaLoads.clear();
@@ -271,15 +377,82 @@ export class NexusUi {
   private flushSessionMutations(): void {
     this.sessionMutationFlush = null;
     const mutations = this.pendingSessionMutations.splice(0);
-    this.sessionStream.applyBatch(mutations);
-    for (const mutation of mutations) {
-      if (mutation.op === "input_error" && mutation.error) {
+    const routed = mutations
+      .map((mutation) => this.bindIncomingSessionMutation(mutation))
+      .filter(
+        (mutation): mutation is NexusSessionStreamMutation => mutation !== null,
+      );
+    this.sessionStream.applyBatch(routed);
+    for (const mutation of routed) {
+      if (mutation.op === "input_error" && typeof mutation.error === "string") {
         this.ctx.fail(
           `nexus.send(${mutation.session})`,
           new Error(mutation.error),
         );
       }
     }
+  }
+
+  sessionLaneKey(
+    target: string,
+    authority?: NexusSessionLaneAuthority,
+  ): string {
+    const exact = normalizeSessionLaneAuthority(authority);
+    if (!exact) return target;
+    const gateway = this.store.getSnapshot().status?.gatewayUrl?.trim() ?? "";
+    return sessionModelBindingKey({
+      gateway,
+      agentId: exact.agentId,
+      sessionId: exact.sessionId,
+    });
+  }
+
+  resolveConversationIdentity(
+    mode: ConversationMode,
+    target: string,
+    authority?: NexusSessionLaneAuthority,
+  ): NexusConversationIdentity | null {
+    if (mode !== "session") {
+      return deriveNexusConversationIdentity({ mode, target });
+    }
+    const exact =
+      authority === undefined ? null : normalizeSessionLaneAuthority(authority);
+    if (authority !== undefined && !exact) return null;
+    const gateway = this.store.getSnapshot().status?.gatewayUrl?.trim() ?? "";
+    if (!gateway) return null;
+    const member = exact ? null : this.memberForAgent(target);
+    const agentId = exact?.agentId ?? member?.agentId?.trim() ?? "";
+    const sessionId = exact?.sessionId ?? member?.sessionId?.trim() ?? "";
+    if (!agentId || !sessionId) return null;
+    return deriveNexusConversationIdentity({
+      mode,
+      target,
+      gateway,
+      agentId,
+      sessionId,
+    });
+  }
+
+  private bindIncomingSessionMutation(
+    mutation: NexusSessionStreamMutation,
+  ): NexusSessionStreamMutation | null {
+    const gateway = mutation.gateway?.trim() ?? "";
+    const agentId = mutation.agentId?.trim() ?? "";
+    const sessionId = mutation.runtimeSessionId?.trim() ?? "";
+    if (!gateway && !agentId) return mutation;
+    if (!gateway || !agentId || !sessionId) return null;
+    const currentGateway =
+      this.store.getSnapshot().status?.gatewayUrl?.trim() ?? "";
+    if (gateway !== currentGateway) return null;
+    const member = this.memberForAgent(mutation.session, {
+      agentId,
+      sessionId,
+    });
+    if (!member) return null;
+    return {
+      ...mutation,
+      laneKey: sessionModelBindingKey({ gateway, agentId, sessionId }),
+    };
   }
 
   /** React glue: surfaces re-render when the operator identity changes
@@ -305,10 +478,10 @@ export class NexusUi {
 
   // -- navigation (canonical only) ----------------------------------------
   // -- active lane (feeds the thread inspector's TI-2 thread scoping) -------
-  private lane: { mode: ConversationMode; target: string } | null = null;
+  private lane: NexusActiveLane | null = null;
   private laneListeners = new Set<() => void>();
 
-  activeLane(): { mode: ConversationMode; target: string } | null {
+  activeLane(): NexusActiveLane | null {
     return this.lane;
   }
 
@@ -317,8 +490,18 @@ export class NexusUi {
     return () => this.laneListeners.delete(listener);
   }
 
-  private setLane(mode: ConversationMode, target: string): void {
-    this.lane = { mode, target };
+  private setLane(
+    mode: ConversationMode,
+    target: string,
+    authority?: NexusSessionLaneAuthority,
+  ): void {
+    const exact =
+      mode === "session" ? normalizeSessionLaneAuthority(authority) : null;
+    this.lane = {
+      mode,
+      target,
+      ...(exact ? { agentId: exact.agentId, sessionId: exact.sessionId } : {}),
+    };
     for (const listener of this.laneListeners) listener();
   }
 
@@ -326,26 +509,55 @@ export class NexusUi {
    * while rendered and releases it on unmount. Without this, `lane` was
    * write-only-forever state — stale values hijacked the ⓘ gesture and
    * scoped the members pane to threads no longer on screen. */
-  claimLane(mode: ConversationMode, target: string): void {
+  claimLane(
+    mode: ConversationMode,
+    target: string,
+    authority?: NexusSessionLaneAuthority,
+  ): void {
     // Session bind is the catalog moment (spec §13.6): warm the command
     // catalog so slash routing is catalog-driven by the first send.
     if (mode === "session") this.ensureCommandCatalog(target);
-    if (this.lane?.mode === mode && this.lane.target === target) return;
-    this.setLane(mode, target);
+    const exact =
+      mode === "session" ? normalizeSessionLaneAuthority(authority) : null;
+    if (sameActiveLane(this.lane, mode, target, exact)) return;
+    this.setLane(mode, target, exact ?? undefined);
   }
 
-  releaseLane(mode: ConversationMode, target: string): void {
-    if (this.lane?.mode !== mode || this.lane.target !== target) return;
+  releaseLane(
+    mode: ConversationMode,
+    target: string,
+    authority?: NexusSessionLaneAuthority,
+  ): void {
+    const exact =
+      mode === "session" ? normalizeSessionLaneAuthority(authority) : null;
+    if (!sameActiveLane(this.lane, mode, target, exact)) return;
     this.lane = null;
     for (const listener of this.laneListeners) listener();
   }
 
   /** Keep one backend observer per mounted runtime lane, including side chat. */
-  retainSessionObserver(target: string, sessionId: string | null): () => void {
-    const key = sessionObserverKey(target, sessionId);
+  retainSessionObserver(
+    target: string,
+    sessionId: string | null,
+    authority?: NexusSessionLaneAuthority,
+  ): () => void {
+    const exact = normalizeSessionLaneAuthority(authority);
+    const gateway =
+      this.store.getSnapshot().status?.gatewayUrl?.trim() || undefined;
+    const key = exact
+      ? this.sessionLaneKey(target, exact)
+      : sessionObserverKey(target, sessionId);
     const current = this.sessionObserverRefs.get(key);
     if (current) current.count += 1;
-    else this.sessionObserverRefs.set(key, { target, sessionId, count: 1 });
+    else {
+      this.sessionObserverRefs.set(key, {
+        target,
+        sessionId,
+        ...(exact ? { authority: exact } : {}),
+        ...(gateway ? { gateway } : {}),
+        count: 1,
+      });
+    }
     let released = false;
     return () => {
       if (released) return;
@@ -357,10 +569,20 @@ export class NexusUi {
         const pending = this.sessionObserverRefs.get(key);
         if (!pending || pending.count > 0) return;
         this.sessionObserverRefs.delete(key);
+        this.discardSessionModelBinding(
+          pending.target,
+          pending.sessionId,
+          pending.authority,
+          pending.gateway,
+        );
         void this.ctx.backend
           .invoke("observe_stop", {
             name: pending.target,
+            ...(pending.authority
+              ? { agentId: pending.authority.agentId }
+              : {}),
             ...(pending.sessionId ? { sessionId: pending.sessionId } : {}),
+            ...(pending.gateway ? { gateway: pending.gateway } : {}),
           })
           .catch((error) =>
             this.ctx.fail(`nexus.observe_stop(${pending.target})`, error),
@@ -369,20 +591,36 @@ export class NexusUi {
     };
   }
 
-  openConversation(mode: ConversationMode, target: string | undefined): void {
+  openConversation(
+    mode: ConversationMode,
+    target: string | undefined,
+    authority?: NexusSessionLaneAuthority,
+  ): void {
     if (!target) return;
-    this.setLane(mode, target);
+    const sessionAuthority =
+      mode === "session" ? normalizeSessionLaneAuthority(authority) : null;
+    this.setLane(mode, target, sessionAuthority ?? undefined);
+    const params = {
+      mode,
+      target,
+      ...(sessionAuthority
+        ? {
+            agentId: sessionAuthority.agentId,
+            sessionId: sessionAuthority.sessionId,
+          }
+        : {}),
+    };
     // BOTH modes render bare (one header layer = the app-header). The title
     // shows in the app-header via placement.title — # for channels, plain for
     // agent lanes. No ownsHeader: the surface owns no header.
     this.ctx.nav.openSurface(
       "nexus-conversation",
-      { mode, target },
+      params,
       { title: conversationTitle(mode, target) },
       // C16 source context: derived from THIS call's own {mode,target} params.
       // Must NOT read this.lane/this.activeLane()/activeSession even though they
       // are in scope here (Bianca B4 rider) — params-only.
-      nexusPaneContextFromParams({ mode, target }),
+      nexusPaneContextFromParams(params),
     );
   }
 
@@ -557,57 +795,92 @@ export class NexusUi {
     target: string,
     runtimeSessionId: string | null = this.sessionForAgent(target),
     verifyRuntime = true,
+    authority?: NexusSessionLaneAuthority,
   ): Promise<void> {
-    if (runtimeSessionId) this.bindRuntimeSession(target, runtimeSessionId);
+    const exact = normalizeSessionLaneAuthority(authority);
+    if (authority !== undefined && !exact) {
+      return Promise.reject(new Error("session lane authority is incomplete"));
+    }
+    if (exact && !this.memberForAgent(target, exact)) {
+      return this.store.refresh().then(() => {
+        if (!this.memberForAgent(target, exact)) {
+          throw new Error(
+            "session projection no longer matches the exact selected agent and runtime session",
+          );
+        }
+        return this.bootstrapSession(
+          target,
+          exact.sessionId,
+          verifyRuntime,
+          exact,
+        );
+      });
+    }
+    runtimeSessionId ??= exact?.sessionId ?? null;
+    const key = this.sessionLaneKey(target, authority);
+    if (runtimeSessionId) {
+      this.bindRuntimeSession(target, runtimeSessionId, authority);
+    }
     if (verifyRuntime) {
       return this.ctx.backend
-        .invoke<unknown>("queue_snapshot", this.sessionBackendArgs(target))
+        .invoke<unknown>(
+          "queue_snapshot",
+          this.sessionBackendArgs(target, authority),
+        )
         .then(
           (snapshot) => {
             const authoritativeSessionId = queueSnapshotSessionId(snapshot);
             if (authoritativeSessionId) {
-              this.bindRuntimeSession(target, authoritativeSessionId);
+              this.bindRuntimeSession(
+                target,
+                authoritativeSessionId,
+                authority,
+              );
             }
             const queue = normalizeQueueSnapshot(target, snapshot, false);
-            if (queue) this.sessionStream.apply(queue);
+            if (queue) this.sessionStream.apply({ ...queue, laneKey: key });
             return this.bootstrapSession(
               target,
               authoritativeSessionId ?? runtimeSessionId,
               false,
+              authority,
             );
           },
-          () => this.bootstrapSession(target, runtimeSessionId, false),
+          () =>
+            this.bootstrapSession(target, runtimeSessionId, false, authority),
         );
     }
-    const state = this.sessionStream.getSnapshot(target);
+    const state = this.sessionStream.getSnapshot(key);
     if (state.pactRootId && state.afterCursor) {
-      return this.refreshSessionDelta(target);
+      return this.refreshSessionDelta(target, authority);
     }
-    return this.hydrateLatestSessionPage(target);
+    return this.hydrateLatestSessionPage(target, false, authority);
   }
 
   private hydrateLatestSessionPage(
     target: string,
     requirePact = false,
+    authority?: NexusSessionLaneAuthority,
   ): Promise<void> {
-    const generation = this.sessionPactGenerations.get(target) ?? 0;
-    const existing = this.sessionBootstraps.get(target);
+    const key = this.sessionLaneKey(target, authority);
+    const generation = this.sessionPactGenerations.get(key) ?? 0;
+    const existing = this.sessionBootstraps.get(key);
     if (existing?.generation === generation) return existing.promise;
-    const startRevision = this.sessionStream.getSnapshot(target).revision;
+    const startRevision = this.sessionStream.getSnapshot(key).revision;
     // Start observe first. Posting is never the operation that wakes this lane;
     // live mutations can arrive while the isolated PACT reader hydrates.
     const observe = this.ctx.backend.invoke<{
       events: NexusStreamRow[];
       turnActive?: boolean;
       queue?: unknown;
-    }>("observe_tail", this.sessionBackendArgs(target));
+    }>("observe_tail", this.sessionBackendArgs(target, authority));
     const pact = this.ctx.backend.invoke<NexusTranscriptPageWire>(
       "session_transcript",
       { name: target, direction: "before", limit: 80 },
     );
     const pending = Promise.allSettled([pact, observe])
       .then(([pactResult, observeResult]) => {
-        if ((this.sessionPactGenerations.get(target) ?? 0) !== generation) {
+        if ((this.sessionPactGenerations.get(key) ?? 0) !== generation) {
           return;
         }
         if (requirePact && pactResult.status === "rejected") {
@@ -627,7 +900,7 @@ export class NexusUi {
             : [];
         const rows = reconcilePactAndLiveRows(durableRows, tailRows);
         this.sessionStream.seed(
-          target,
+          key,
           rows,
           observeResult.status === "fulfilled"
             ? Boolean(observeResult.value.turnActive)
@@ -643,7 +916,7 @@ export class NexusUi {
           pactResult.status === "fulfilled",
         );
         if (pactResult.status === "fulfilled") {
-          this.blockedSessionBeforeCursors.delete(target);
+          this.blockedSessionBeforeCursors.delete(key);
         }
         const queue = normalizeQueueSnapshot(
           target,
@@ -654,29 +927,33 @@ export class NexusUi {
             ? Boolean(observeResult.value.turnActive)
             : false,
         );
-        if (queue) this.sessionStream.apply(queue);
+        if (queue) this.sessionStream.apply({ ...queue, laneKey: key });
       })
       .catch((error) => {
         throw error;
       })
       .finally(() => {
-        if (this.sessionBootstraps.get(target)?.promise === pending) {
-          this.sessionBootstraps.delete(target);
+        if (this.sessionBootstraps.get(key)?.promise === pending) {
+          this.sessionBootstraps.delete(key);
         }
       });
-    this.sessionBootstraps.set(target, { generation, promise: pending });
+    this.sessionBootstraps.set(key, { generation, promise: pending });
     return pending;
   }
 
-  refreshSessionDelta(target: string): Promise<void> {
-    const state = this.sessionStream.getSnapshot(target);
+  refreshSessionDelta(
+    target: string,
+    authority?: NexusSessionLaneAuthority,
+  ): Promise<void> {
+    const key = this.sessionLaneKey(target, authority);
+    const state = this.sessionStream.getSnapshot(key);
     const cursor = state.afterCursor;
     if (!state.pactRootId || !cursor) {
-      return this.hydrateLatestSessionPage(target);
+      return this.hydrateLatestSessionPage(target, false, authority);
     }
-    const generation = this.sessionPactGenerations.get(target) ?? 0;
+    const generation = this.sessionPactGenerations.get(key) ?? 0;
     const cursorKey = sessionCursorKey(cursor);
-    const existing = this.sessionDeltaLoads.get(target);
+    const existing = this.sessionDeltaLoads.get(key);
     if (existing?.generation === generation && existing.cursor === cursorKey) {
       return existing.promise;
     }
@@ -696,17 +973,17 @@ export class NexusUi {
       events: NexusStreamRow[];
       turnActive?: boolean;
       queue?: unknown;
-    }>("observe_tail", this.sessionBackendArgs(target));
+    }>("observe_tail", this.sessionBackendArgs(target, authority));
     const pending = Promise.allSettled([pact, observe])
       .then(async ([pactResult, observeResult]) => {
-        if ((this.sessionPactGenerations.get(target) ?? 0) !== generation) {
+        if ((this.sessionPactGenerations.get(key) ?? 0) !== generation) {
           return;
         }
         if (
           pactResult.status === "rejected" &&
           isMessageStreamAnchorInvalidation(pactResult.reason)
         ) {
-          await this.rebaseSessionPactCursors(target, generation);
+          await this.rebaseSessionPactCursors(target, generation, authority);
           return;
         }
         if (
@@ -723,18 +1000,19 @@ export class NexusUi {
           );
         }
         const applied = this.sessionStream.appendPage(
-          target,
+          key,
           pactResult.value.events ?? [],
           page,
         );
         if (!applied) {
-          await this.rebaseSessionPactCursors(target, generation);
+          await this.rebaseSessionPactCursors(target, generation, authority);
           return;
         }
         if (observeResult.status === "fulfilled") {
           this.sessionStream.applyBatch(
             (observeResult.value.events ?? []).map((row) => ({
               session: target,
+              laneKey: key,
               op: "upsert" as const,
               row,
               sourceEventId:
@@ -746,6 +1024,7 @@ export class NexusUi {
           );
           this.sessionStream.apply({
             session: target,
+            laneKey: key,
             op: "turn_active",
             turnActive: Boolean(observeResult.value.turnActive),
           });
@@ -754,18 +1033,18 @@ export class NexusUi {
             observeResult.value.queue,
             Boolean(observeResult.value.turnActive),
           );
-          if (queue) this.sessionStream.apply(queue);
+          if (queue) this.sessionStream.apply({ ...queue, laneKey: key });
         }
         if (page.hasAfter) {
-          await this.refreshSessionDelta(target);
+          await this.refreshSessionDelta(target, authority);
         }
       })
       .finally(() => {
-        if (this.sessionDeltaLoads.get(target)?.promise === pending) {
-          this.sessionDeltaLoads.delete(target);
+        if (this.sessionDeltaLoads.get(key)?.promise === pending) {
+          this.sessionDeltaLoads.delete(key);
         }
       });
-    this.sessionDeltaLoads.set(target, {
+    this.sessionDeltaLoads.set(key, {
       generation,
       cursor: cursorKey,
       promise: pending,
@@ -773,23 +1052,27 @@ export class NexusUi {
     return pending;
   }
 
-  loadEarlierSessionPage(target: string): Promise<void> {
-    const state = this.sessionStream.getSnapshot(target);
+  loadEarlierSessionPage(
+    target: string,
+    authority?: NexusSessionLaneAuthority,
+  ): Promise<void> {
+    const key = this.sessionLaneKey(target, authority);
+    const state = this.sessionStream.getSnapshot(key);
     const cursor = state.beforeCursor;
     if (!state.hasBefore || !cursor) {
       return Promise.resolve();
     }
-    const generation = this.sessionPactGenerations.get(target) ?? 0;
+    const generation = this.sessionPactGenerations.get(key) ?? 0;
     const cursorKey = sessionCursorKey(cursor);
-    if (this.blockedSessionBeforeCursors.get(target)?.has(cursorKey)) {
+    if (this.blockedSessionBeforeCursors.get(key)?.has(cursorKey)) {
       return Promise.resolve();
     }
-    const existing = this.sessionPageLoads.get(target);
+    const existing = this.sessionPageLoads.get(key);
     if (existing?.generation === generation && existing.cursor === cursorKey) {
       return existing.promise;
     }
     if (state.loadingBefore) return Promise.resolve();
-    this.sessionStream.setHistoryLoading(target, true);
+    this.sessionStream.setHistoryLoading(key, true);
     const pending = this.ctx.backend
       .invoke<NexusTranscriptPageWire>("session_transcript", {
         name: target,
@@ -801,47 +1084,47 @@ export class NexusUi {
         limit: 80,
       })
       .then(async (page) => {
-        if ((this.sessionPactGenerations.get(target) ?? 0) !== generation) {
-          this.sessionStream.setHistoryLoading(target, false);
+        if ((this.sessionPactGenerations.get(key) ?? 0) !== generation) {
+          this.sessionStream.setHistoryLoading(key, false);
           return;
         }
         const meta = transcriptPageMeta(page);
         if (!sessionPageMovesBefore(cursor, page.events ?? [], meta)) {
           const blocked =
-            this.blockedSessionBeforeCursors.get(target) ?? new Set();
+            this.blockedSessionBeforeCursors.get(key) ?? new Set();
           blocked.add(cursorKey);
-          this.blockedSessionBeforeCursors.set(target, blocked);
-          this.sessionStream.setHistoryLoading(target, false);
+          this.blockedSessionBeforeCursors.set(key, blocked);
+          this.sessionStream.setHistoryLoading(key, false);
           throw new Error(
             `Nexus PACT before cursor did not advance for ${target}`,
           );
         }
         const applied = this.sessionStream.prependPage(
-          target,
+          key,
           page.events ?? [],
           meta,
         );
         if (!applied) {
-          await this.rebaseSessionPactCursors(target, generation);
+          await this.rebaseSessionPactCursors(target, generation, authority);
         }
       })
       .catch(async (error) => {
-        this.sessionStream.setHistoryLoading(target, false);
+        this.sessionStream.setHistoryLoading(key, false);
         if (
-          (this.sessionPactGenerations.get(target) ?? 0) === generation &&
+          (this.sessionPactGenerations.get(key) ?? 0) === generation &&
           isMessageStreamAnchorInvalidation(error)
         ) {
-          await this.rebaseSessionPactCursors(target, generation);
+          await this.rebaseSessionPactCursors(target, generation, authority);
           return;
         }
         throw error;
       })
       .finally(() => {
-        if (this.sessionPageLoads.get(target)?.promise === pending) {
-          this.sessionPageLoads.delete(target);
+        if (this.sessionPageLoads.get(key)?.promise === pending) {
+          this.sessionPageLoads.delete(key);
         }
       });
-    this.sessionPageLoads.set(target, {
+    this.sessionPageLoads.set(key, {
       generation,
       cursor: cursorKey,
       promise: pending,
@@ -858,35 +1141,39 @@ export class NexusUi {
   private rebaseSessionPactCursors(
     target: string,
     failedGeneration: number,
+    authority?: NexusSessionLaneAuthority,
   ): Promise<void> {
-    const currentGeneration = this.sessionPactGenerations.get(target) ?? 0;
+    const key = this.sessionLaneKey(target, authority);
+    const currentGeneration = this.sessionPactGenerations.get(key) ?? 0;
     if (currentGeneration !== failedGeneration) {
-      const currentLoad = this.sessionBootstraps.get(target);
+      const currentLoad = this.sessionBootstraps.get(key);
       return currentLoad?.generation === currentGeneration
         ? currentLoad.promise
         : Promise.resolve();
     }
     const nextGeneration = failedGeneration + 1;
-    this.sessionPactGenerations.set(target, nextGeneration);
-    this.sessionPageLoads.delete(target);
-    this.sessionDeltaLoads.delete(target);
-    this.blockedSessionBeforeCursors.delete(target);
-    this.sessionStream.invalidatePactCursors(target);
-    return this.hydrateLatestSessionPage(target, true);
+    this.sessionPactGenerations.set(key, nextGeneration);
+    this.sessionPageLoads.delete(key);
+    this.sessionDeltaLoads.delete(key);
+    this.blockedSessionBeforeCursors.delete(key);
+    this.sessionStream.invalidatePactCursors(key);
+    return this.hydrateLatestSessionPage(target, true, authority);
   }
 
   sessionConversationRows(
     target: string,
     me = this.identityName(),
+    authority?: NexusSessionLaneAuthority,
   ): readonly HistoryRow[] {
-    const events = [...this.sessionStream.getSnapshot(target).rows.values()];
+    const key = this.sessionLaneKey(target, authority);
+    const events = [...this.sessionStream.getSnapshot(key).rows.values()];
     return events.map((event) => ({
       key: observeEventKey(event),
       messageId: event.messageId ?? event.id ?? null,
       author: event.role === "operator" ? me : target,
       authorKind:
         event.role === "operator" ? "human" : this.kindForAgent(target),
-      sessionId: this.sessionForAgent(target),
+      sessionId: this.sessionForAgent(target, authority),
       mine: event.role === "operator",
       when: event.when,
       summary: null,
@@ -894,11 +1181,11 @@ export class NexusUi {
       presence:
         event.role === "operator"
           ? null
-          : (this.memberForAgent(target)?.presence ?? null),
+          : (this.memberForAgent(target, authority)?.presence ?? null),
       currentWork:
         event.role === "operator"
           ? null
-          : (this.memberForAgent(target)?.currentWork ?? null),
+          : (this.memberForAgent(target, authority)?.currentWork ?? null),
       // Reported state only — no per-conversation model telemetry exists
       // yet, and locally stored picks must never masquerade as it.
       model: null,
@@ -908,17 +1195,24 @@ export class NexusUi {
 
   /** Agent mid-turn (RUN_STARTED..RUN_FINISHED) as of the last session
    * live stream — drives the composer's Queue/Steer fork. */
-  turnActive(target: string): boolean {
-    return this.sessionStream.getSnapshot(target).turnActive;
+  turnActive(target: string, authority?: NexusSessionLaneAuthority): boolean {
+    return this.sessionStream.getSnapshot(
+      this.sessionLaneKey(target, authority),
+    ).turnActive;
   }
 
-  queueProjection(target: string): {
+  queueProjection(
+    target: string,
+    authority?: NexusSessionLaneAuthority,
+  ): {
     messages: PendingMessage[];
     redirectMode: NexusRedirectMode;
     revision: number;
     sequence: number;
   } {
-    const state = this.sessionStream.getSnapshot(target);
+    const state = this.sessionStream.getSnapshot(
+      this.sessionLaneKey(target, authority),
+    );
     const commands = state.queueCommands ?? new Map();
     return {
       messages: [...commands.values()]
@@ -953,15 +1247,22 @@ export class NexusUi {
     };
   }
 
-  markQueueSaving(target: string, text: string, clientMessageId: string): void {
+  markQueueSaving(
+    target: string,
+    text: string,
+    clientMessageId: string,
+    authority?: NexusSessionLaneAuthority,
+  ): void {
+    const sessionId = this.sessionForAgent(target, authority);
     this.sessionStream.apply({
       session: target,
-      runtimeSessionId: this.sessionForAgent(target),
+      laneKey: this.sessionLaneKey(target, authority),
+      runtimeSessionId: sessionId,
       op: "queue_transition",
       command: {
         commandId: clientMessageId,
         clientMessageId,
-        sessionId: this.sessionForAgent(target),
+        sessionId,
         text,
         state: "saving",
         createdAt: Date.now(),
@@ -974,15 +1275,18 @@ export class NexusUi {
     text: string,
     clientMessageId: string,
     error: unknown,
+    authority?: NexusSessionLaneAuthority,
   ): void {
+    const sessionId = this.sessionForAgent(target, authority);
     this.sessionStream.apply({
       session: target,
-      runtimeSessionId: this.sessionForAgent(target),
+      laneKey: this.sessionLaneKey(target, authority),
+      runtimeSessionId: sessionId,
       op: "queue_transition",
       command: {
         commandId: clientMessageId,
         clientMessageId,
-        sessionId: this.sessionForAgent(target),
+        sessionId,
         text,
         state: "failed",
         createdAt: Date.now(),
@@ -1001,7 +1305,9 @@ export class NexusUi {
       expectedRevision?: number;
       expectedRevisions?: { commandId: string; revision: number }[];
     },
+    authority?: NexusSessionLaneAuthority,
   ): Promise<void> {
+    const key = this.sessionLaneKey(target, authority);
     type MutationReceipt = {
       commandId?: string | null;
       sessionId?: string | null;
@@ -1014,7 +1320,7 @@ export class NexusUi {
       mutationOptions: typeof options,
     ): Promise<MutationReceipt> =>
       this.ctx.backend.invoke<MutationReceipt>("queue_mutate", {
-        ...this.sessionBackendArgs(target),
+        ...this.sessionBackendArgs(target, authority),
         action,
         ...mutationOptions,
         clientMutationId: makeClientCommandId(target),
@@ -1027,10 +1333,10 @@ export class NexusUi {
         break;
       } catch (error) {
         if (!isSettledQueueMutationConflict(error)) throw error;
-        await this.refreshQueueProjection(target);
+        await this.refreshQueueProjection(target, authority);
         const current = options.commandId
           ? this.sessionStream
-              .getSnapshot(target)
+              .getSnapshot(key)
               .queueCommands.get(options.commandId)
           : null;
         // A stale Cancel is already satisfied when daemon truth no longer has
@@ -1056,12 +1362,14 @@ export class NexusUi {
     if (!receipt) return;
     const commandId = receipt.commandId ?? options.commandId;
     const current = commandId
-      ? this.sessionStream.getSnapshot(target).queueCommands.get(commandId)
+      ? this.sessionStream.getSnapshot(key).queueCommands.get(commandId)
       : null;
     if (current && commandId) {
       this.sessionStream.apply({
         session: target,
-        runtimeSessionId: receipt.sessionId ?? this.sessionForAgent(target),
+        laneKey: key,
+        runtimeSessionId:
+          receipt.sessionId ?? this.sessionForAgent(target, authority),
         op: "queue_transition",
         command: {
           ...current,
@@ -1081,26 +1389,46 @@ export class NexusUi {
     }
   }
 
-  async refreshQueueProjection(target: string): Promise<void> {
+  async refreshQueueProjection(
+    target: string,
+    authority?: NexusSessionLaneAuthority,
+  ): Promise<void> {
+    const key = this.sessionLaneKey(target, authority);
     const snapshot = await this.ctx.backend.invoke<unknown>(
       "queue_snapshot",
-      this.sessionBackendArgs(target),
+      this.sessionBackendArgs(target, authority),
     );
     const runtimeSessionId = queueSnapshotSessionId(snapshot);
     if (runtimeSessionId) {
-      const changed = this.bindRuntimeSession(target, runtimeSessionId);
+      const changed = this.bindRuntimeSession(
+        target,
+        runtimeSessionId,
+        authority,
+      );
       if (changed) {
-        void this.bootstrapSession(target, runtimeSessionId, false).catch(
-          (error) => this.ctx.fail(`nexus.observe_tail(${target})`, error),
+        void this.bootstrapSession(
+          target,
+          runtimeSessionId,
+          false,
+          authority,
+        ).catch((error) =>
+          this.ctx.fail(`nexus.observe_tail(${target})`, error),
         );
       }
     }
     const mutation = normalizeQueueSnapshot(target, snapshot, false);
-    if (mutation) this.sessionStream.apply(mutation);
+    if (mutation) this.sessionStream.apply({ ...mutation, laneKey: key });
   }
 
-  dismissQueueMessage(target: string, commandId: string): void {
-    this.sessionStream.dismissQueueCommand(target, commandId);
+  dismissQueueMessage(
+    target: string,
+    commandId: string,
+    authority?: NexusSessionLaneAuthority,
+  ): void {
+    this.sessionStream.dismissQueueCommand(
+      this.sessionLaneKey(target, authority),
+      commandId,
+    );
   }
 
   /** Immediate redirect through the daemon-advertised adapter. */
@@ -1108,10 +1436,11 @@ export class NexusUi {
     target: string,
     text: string,
     clientMessageId = this.createSessionMessageId(target),
+    authority?: NexusSessionLaneAuthority,
   ): Promise<void> {
     try {
       await this.ctx.backend.invoke("steer", {
-        ...this.sessionBackendArgs(target),
+        ...this.sessionBackendArgs(target, authority),
         message: text,
         clientMessageId,
       });
@@ -1125,12 +1454,13 @@ export class NexusUi {
       // steer into a prompt behind the user's back.
       this.sessionStream.apply({
         session: target,
-        runtimeSessionId: this.sessionForAgent(target),
+        laneKey: this.sessionLaneKey(target, authority),
+        runtimeSessionId: this.sessionForAgent(target, authority),
         op: "turn_active",
         turnActive: false,
       });
       try {
-        await this.refreshQueueProjection(target);
+        await this.refreshQueueProjection(target, authority);
       } catch (refreshError) {
         this.ctx.fail(`nexus.queue_snapshot(${target})`, refreshError);
       }
@@ -1144,9 +1474,10 @@ export class NexusUi {
   async interruptSession(
     target: string,
     clientMessageId = this.createSessionMessageId(target),
+    authority?: NexusSessionLaneAuthority,
   ): Promise<void> {
     await this.ctx.backend.invoke("interrupt", {
-      ...this.sessionBackendArgs(target),
+      ...this.sessionBackendArgs(target, authority),
       clientMessageId,
     });
   }
@@ -1200,9 +1531,12 @@ export class NexusUi {
   /** Open an agent SESSION: the transcript in the main lane AND the brief
    * in the right rail (the i chip). Clicking an agent must never hide the
    * messages/history — the brief rides alongside, not instead. */
-  openAgentSession(target: string | undefined): void {
+  openAgentSession(
+    target: string | undefined,
+    authority?: NexusSessionLaneAuthority,
+  ): void {
     if (!target) return;
-    this.openConversation("session", target);
+    this.openConversation("session", target, authority);
     this.openAgentBrief(target);
   }
 
@@ -1309,13 +1643,18 @@ export class NexusUi {
     if (!stableSource || !previous || !clean) return null;
     if (previous === clean) return clean;
     try {
-      const result = await this.ctx.backend.invoke<{ name: string }>(
-        "rename_agent",
-        { source: stableSource, newName: clean },
-      );
+      const result = await this.ctx.backend.invoke<{
+        name: string;
+        agentId?: string;
+        sessionId?: string;
+      }>("rename_agent", { source: stableSource, newName: clean });
       await this.store.refresh();
       if (this.lane?.mode === "session" && this.lane.target === previous) {
-        this.openAgentSession(result.name);
+        const authority = normalizeSessionLaneAuthority({
+          agentId: result.agentId ?? this.lane.agentId ?? stableSource,
+          sessionId: result.sessionId ?? this.lane.sessionId ?? "",
+        });
+        this.openAgentSession(result.name, authority ?? undefined);
       }
       return result.name;
     } catch (error) {
@@ -1361,6 +1700,7 @@ export class NexusUi {
       this.sessionDeltaLoads.delete(name);
       this.blockedSessionBeforeCursors.delete(name);
       this.sessionStream.discard(name);
+      this.discardSessionModelBinding(name, null);
       await this.refreshAgentUntil(stableSource, (member) => member == null);
       if (this.lane?.mode === "session" && this.lane.target === name) {
         this.lane = null;
@@ -1506,20 +1846,177 @@ export class NexusUi {
     return this.commandCatalogs.get(target) ?? null;
   }
 
+  sessionModelSnapshot(
+    target: string,
+    authority?: NexusSessionLaneAuthority,
+  ): SessionModelSnapshot {
+    const binding = this.reconcileSessionModelBinding(
+      target,
+      undefined,
+      authority,
+    );
+    return binding
+      ? this.sessionModels.getSnapshot(binding)
+      : EMPTY_SESSION_MODEL_SNAPSHOT;
+  }
+
+  async refreshSessionModelCatalog(
+    target: string,
+    authority?: NexusSessionLaneAuthority,
+  ): Promise<SessionModelSnapshot> {
+    const binding = this.reconcileSessionModelBinding(
+      target,
+      undefined,
+      authority,
+    );
+    if (!binding) {
+      throw new Error(
+        "session model catalog requires a connected gateway, stable agent id, and runtime session id",
+      );
+    }
+    const requestGeneration = this.beginSessionModelCatalogRequest(binding);
+    let catalog: unknown;
+    try {
+      catalog = await this.ctx.backend.invoke(
+        "models",
+        this.sessionBackendArgs(target, authority),
+      );
+    } catch (error) {
+      if (
+        this.isCurrentSessionModelCatalogRequest(
+          target,
+          binding,
+          requestGeneration,
+          authority,
+        )
+      ) {
+        this.sessionModels.replaceCatalog(binding, null);
+      }
+      throw error;
+    }
+    if (
+      !this.isCurrentSessionModelCatalogRequest(
+        target,
+        binding,
+        requestGeneration,
+        authority,
+      )
+    ) {
+      const current = this.reconcileSessionModelBinding(
+        target,
+        undefined,
+        authority,
+      );
+      return current
+        ? this.sessionModels.getSnapshot(current)
+        : EMPTY_SESSION_MODEL_SNAPSHOT;
+    }
+    this.sessionModels.replaceCatalog(binding, catalog);
+    return this.sessionModels.getSnapshot(binding);
+  }
+
+  setDesiredSessionModel(
+    target: string,
+    selection: DesiredSessionModelSelection | null,
+    authority?: NexusSessionLaneAuthority,
+  ): boolean {
+    const binding = this.reconcileSessionModelBinding(
+      target,
+      undefined,
+      authority,
+    );
+    return binding ? this.sessionModels.setDesired(binding, selection) : false;
+  }
+
+  freezeSessionModelPrompt(
+    target: string,
+    input: Readonly<{ clientMessageId: string; text: string }>,
+    authority?: NexusSessionLaneAuthority,
+  ): FrozenSessionModelPrompt | null {
+    const binding = this.reconcileSessionModelBinding(
+      target,
+      undefined,
+      authority,
+    );
+    return binding ? this.sessionModels.freezePrompt(binding, input) : null;
+  }
+
+  freezeSessionModelRetry(
+    target: string,
+    clientMessageId: string,
+    authority?: NexusSessionLaneAuthority,
+  ): FrozenSessionModelPrompt | null {
+    const binding = this.reconcileSessionModelBinding(
+      target,
+      undefined,
+      authority,
+    );
+    return binding
+      ? this.sessionModels.freezeRetry(binding, clientMessageId)
+      : null;
+  }
+
+  rollbackSessionModelRetry(
+    target: string,
+    clientMessageId: string,
+    authority?: NexusSessionLaneAuthority,
+  ): boolean {
+    const binding = this.reconcileSessionModelBinding(
+      target,
+      undefined,
+      authority,
+    );
+    return binding
+      ? this.sessionModels.rollbackRetry(binding, clientMessageId)
+      : false;
+  }
+
+  markSessionModelRetryQueued(
+    target: string,
+    clientMessageId: string,
+    authority?: NexusSessionLaneAuthority,
+  ): boolean {
+    const binding = this.reconcileSessionModelBinding(
+      target,
+      undefined,
+      authority,
+    );
+    return binding
+      ? this.sessionModels.markRetryQueued(binding, clientMessageId)
+      : false;
+  }
+
   async send(
     mode: ConversationMode,
     target: string,
     body: string,
-    options: { clientMessageId?: string } = {},
+    options: {
+      clientMessageId?: string;
+      modelPrompt?: FrozenSessionModelPrompt;
+      sessionAuthority?: NexusSessionLaneAuthority;
+    } = {},
   ): Promise<void> {
     if (mode === "thread") {
       await this.ctx.backend.invoke("post", { thread: target, message: body });
     } else if (mode === "dm") {
       await this.ctx.backend.invoke("dm", { name: target, message: body });
     } else {
+      if (
+        options.sessionAuthority !== undefined &&
+        !this.memberForAgent(target, options.sessionAuthority)
+      ) {
+        throw new Error(
+          "session prompt no longer matches the exact selected agent and runtime session",
+        );
+      }
       this.ensureCommandCatalog(target);
       const routed = routeComposerText(this.commandCatalogs.get(target), body);
       if (routed.kind === "command") {
+        if (options.modelPrompt) {
+          throw new Error(
+            "configured model selection cannot be applied to a harness command",
+          );
+        }
         await this.ctx.backend.invoke("command", {
           name: target,
           command: routed.name,
@@ -1530,26 +2027,83 @@ export class NexusUi {
       }
       const clientMessageId =
         options.clientMessageId ?? this.createSessionMessageId(target);
-      const receipt = await this.ctx.backend.invoke<NexusQueueReceipt>(
-        "prompt",
-        {
-          ...this.sessionBackendArgs(target),
+      const modelPrompt = options.modelPrompt;
+      const modelBinding = modelPrompt
+        ? this.reconcileSessionModelBinding(
+            target,
+            undefined,
+            options.sessionAuthority,
+          )
+        : null;
+      const catalog = modelBinding
+        ? this.sessionModels.getSnapshot(modelBinding).catalog
+        : null;
+      if (
+        modelPrompt &&
+        (!modelBinding ||
+          options.clientMessageId !== modelPrompt.clientMessageId ||
+          clientMessageId !== modelPrompt.clientMessageId ||
+          body !== modelPrompt.text ||
+          modelPrompt.selection.expectedSessionId !== modelBinding.sessionId ||
+          !catalog ||
+          modelPrompt.selection.catalogRevision !== catalog.catalogRevision ||
+          modelPrompt.selection.expectedRuntimeId !== catalog.runtimeId ||
+          modelPrompt.selection.expectedAdapterGeneration !==
+            catalog.adapterGeneration ||
+          !this.sessionModels.isFrozenPromptPending(modelBinding, modelPrompt))
+      ) {
+        if (modelBinding) {
+          this.sessionModels.cancelFrozenPrompt(modelBinding, modelPrompt);
+        }
+        throw new Error(
+          "configured prompt no longer matches the exact bound session catalog",
+        );
+      }
+      let receipt: NexusQueueReceipt;
+      try {
+        receipt = await this.ctx.backend.invoke<NexusQueueReceipt>("prompt", {
+          ...this.sessionBackendArgs(target, options.sessionAuthority),
           message: body,
           clientMessageId,
-        },
-      );
+          ...(modelPrompt ? { modelSelection: modelPrompt.selection } : {}),
+        });
+      } catch (error) {
+        if (modelPrompt && modelBinding) {
+          this.sessionModels.cancelFrozenPrompt(modelBinding, modelPrompt);
+        }
+        throw error;
+      }
+      if (
+        modelPrompt &&
+        (!isQueueReceipt(receipt) ||
+          receipt.clientMessageId !== clientMessageId ||
+          receipt.sessionId !== modelBinding?.sessionId)
+      ) {
+        if (modelBinding) {
+          this.sessionModels.cancelFrozenPrompt(modelBinding, modelPrompt);
+        }
+        throw new Error(
+          "configured prompt was not durably accepted by the target queue",
+        );
+      }
       if (isQueueReceipt(receipt)) {
+        const key = this.sessionLaneKey(target, options.sessionAuthority);
         const current = this.sessionStream
-          .getSnapshot(target)
+          .getSnapshot(key)
           .queueCommands.get(clientMessageId);
         this.sessionStream.apply({
           session: target,
-          runtimeSessionId: receipt.sessionId ?? this.sessionForAgent(target),
+          laneKey: key,
+          runtimeSessionId:
+            receipt.sessionId ??
+            this.sessionForAgent(target, options.sessionAuthority),
           op: "queue_transition",
           command: {
             commandId: receipt.commandId,
             clientMessageId: receipt.clientMessageId ?? clientMessageId,
-            sessionId: receipt.sessionId ?? this.sessionForAgent(target),
+            sessionId:
+              receipt.sessionId ??
+              this.sessionForAgent(target, options.sessionAuthority),
             text: body,
             state: receipt.state,
             createdAt: current?.createdAt ?? Date.now(),
@@ -1577,24 +2131,44 @@ export class NexusUi {
   }
 
   // -- lookups -------------------------------------------------------------------
-  memberForAgent(name: string) {
-    return (
-      this.store.getSnapshot().members.find((m) => m.name === name) ?? null
-    );
+  memberForAgent(
+    name: string,
+    authority?: NexusSessionLaneAuthority,
+  ): NexusMember | null {
+    const members = this.store.getSnapshot().members;
+    if (authority !== undefined) {
+      const exact = normalizeSessionLaneAuthority(authority);
+      if (!exact) return null;
+      const matches = members.filter(
+        (member) =>
+          member.agentId === exact.agentId &&
+          member.sessionId === exact.sessionId,
+      );
+      return matches.length === 1 ? matches[0] : null;
+    }
+    const matches = members.filter((member) => member.name === name);
+    return matches.length === 1 ? matches[0] : null;
   }
 
-  sessionForAgent(name: string): string | null {
-    return this.memberForAgent(name)?.sessionId ?? null;
+  sessionForAgent(
+    name: string,
+    authority?: NexusSessionLaneAuthority,
+  ): string | null {
+    return this.memberForAgent(name, authority)?.sessionId ?? null;
   }
 
-  private sessionBackendArgs(target: string): {
+  private sessionBackendArgs(
+    target: string,
+    authority?: NexusSessionLaneAuthority,
+  ): {
     name: string;
     agentId?: string;
     sessionId?: string;
   } {
-    const member = this.memberForAgent(target);
-    const sessionId =
-      this.sessionBindings.get(target) ?? member?.sessionId ?? null;
+    const member = this.memberForAgent(target, authority);
+    const sessionId = authority
+      ? member?.sessionId
+      : (this.sessionBindings.get(target) ?? member?.sessionId ?? null);
     return {
       name: target,
       ...(member?.agentId ? { agentId: member.agentId } : {}),
@@ -1605,10 +2179,46 @@ export class NexusUi {
   private bindRuntimeSession(
     target: string,
     runtimeSessionId: string,
+    authority?: NexusSessionLaneAuthority,
   ): boolean {
+    const exact = normalizeSessionLaneAuthority(authority);
+    if (authority !== undefined && !exact) {
+      throw new Error("session lane authority is incomplete");
+    }
+    if (exact) {
+      if (
+        runtimeSessionId !== exact.sessionId ||
+        !this.memberForAgent(target, exact)
+      ) {
+        throw new Error(
+          "session projection no longer matches the exact selected agent and runtime session",
+        );
+      }
+      const key = this.sessionLaneKey(target, exact);
+      const current = this.sessionStream.getSnapshot(key);
+      this.reconcileSessionModelBinding(target, runtimeSessionId, exact);
+      if (current.runtimeSessionId === runtimeSessionId) return false;
+      this.sessionPactGenerations.set(
+        key,
+        (this.sessionPactGenerations.get(key) ?? 0) + 1,
+      );
+      this.sessionBootstraps.delete(key);
+      this.sessionPageLoads.delete(key);
+      this.sessionDeltaLoads.delete(key);
+      this.blockedSessionBeforeCursors.delete(key);
+      this.sessionStream.bindRuntimeSession(key, runtimeSessionId);
+      return true;
+    }
     const previous = this.sessionBindings.get(target);
-    if (previous === runtimeSessionId) return false;
+    if (previous === runtimeSessionId) {
+      this.reconcileSessionModelBinding(target, runtimeSessionId);
+      return false;
+    }
+    if (previous) {
+      this.discardSessionModelBinding(target, previous);
+    }
     this.sessionBindings.set(target, runtimeSessionId);
+    this.reconcileSessionModelBinding(target, runtimeSessionId);
     this.sessionPactGenerations.set(
       target,
       (this.sessionPactGenerations.get(target) ?? 0) + 1,
@@ -1619,6 +2229,169 @@ export class NexusUi {
     this.blockedSessionBeforeCursors.delete(target);
     this.sessionStream.bindRuntimeSession(target, runtimeSessionId);
     return true;
+  }
+
+  private reconcileSessionModelBinding(
+    target: string,
+    runtimeSessionId?: string | null,
+    authority?: NexusSessionLaneAuthority,
+  ): SessionModelBinding | null {
+    const snapshot = this.store.getSnapshot();
+    const gateway = snapshot.status?.gatewayUrl?.trim() ?? "";
+    const connected = snapshot.status?.connected === true;
+    const exact =
+      authority === undefined ? null : normalizeSessionLaneAuthority(authority);
+    if (authority !== undefined && !exact) return null;
+    const member = exact
+      ? this.memberForAgent(target, exact)
+      : runtimeSessionId
+        ? uniqueMember(
+            snapshot.members.filter(
+              (candidate) =>
+                candidate.name === target &&
+                candidate.sessionId === runtimeSessionId,
+            ),
+          )
+        : this.memberForAgent(target);
+    const agentId = member?.agentId?.trim() ?? "";
+    const sessionId = (
+      exact?.sessionId ??
+      runtimeSessionId ??
+      (authority === undefined ? this.sessionBindings.get(target) : null) ??
+      member?.sessionId ??
+      ""
+    ).trim();
+    const next =
+      connected && gateway && agentId && sessionId
+        ? { gateway, agentId, sessionId }
+        : null;
+    if (!next) return null;
+    const key = sessionModelBindingKey(next);
+    const current = this.sessionModelBindings.get(key);
+    if (current) return current;
+    this.sessionModelBindings.set(key, next);
+    this.sessionModels.replaceBinding(null, next);
+    return next;
+  }
+
+  private pruneSessionModelBindings(): void {
+    const snapshot = this.store.getSnapshot();
+    const gateway = snapshot.status?.gatewayUrl?.trim() ?? "";
+    const connected = snapshot.status?.connected === true;
+    for (const [key, binding] of this.sessionModelBindings) {
+      const stillExact =
+        connected &&
+        binding.gateway === gateway &&
+        snapshot.members.some(
+          (member) =>
+            member.agentId === binding.agentId &&
+            member.sessionId === binding.sessionId,
+        );
+      if (stillExact) continue;
+      this.sessionModelBindings.delete(key);
+      this.sessionModelCatalogRequests.delete(sessionModelBindingKey(binding));
+      this.sessionModels.discard(binding);
+    }
+  }
+
+  private isCurrentSessionModelCatalogRequest(
+    target: string,
+    binding: SessionModelBinding,
+    requestGeneration: number,
+    authority?: NexusSessionLaneAuthority,
+  ): boolean {
+    const current = this.reconcileSessionModelBinding(
+      target,
+      undefined,
+      authority,
+    );
+    return (
+      this.sessionModelCatalogRequests.get(sessionModelBindingKey(binding)) ===
+        requestGeneration &&
+      current?.gateway === binding.gateway &&
+      current.agentId === binding.agentId &&
+      current.sessionId === binding.sessionId
+    );
+  }
+
+  private acceptSessionModelReceipt(
+    receipt: NexusTerminalCommandReceipt &
+      Readonly<{ session: string; laneKey?: string }>,
+  ): void {
+    const gateway = this.store.getSnapshot().status?.gatewayUrl?.trim() ?? "";
+    if (receipt.laneKey) {
+      const binding = this.sessionModelBindings.get(receipt.laneKey);
+      if (
+        !binding ||
+        binding.gateway !== gateway ||
+        binding.sessionId !== receipt.sessionId
+      ) {
+        return;
+      }
+      this.sessionModels.acceptReceipt(binding, receipt);
+      return;
+    }
+    const matches = [...this.sessionModelBindings.values()].filter(
+      (binding) =>
+        binding.gateway === gateway && binding.sessionId === receipt.sessionId,
+    );
+    if (matches.length !== 1) return;
+    this.sessionModels.acceptReceipt(matches[0], receipt);
+  }
+
+  private discardSessionModelBinding(
+    target: string,
+    sessionId: string | null,
+    authority?: NexusSessionLaneAuthority,
+    gateway?: string,
+  ): void {
+    const exact = normalizeSessionLaneAuthority(authority);
+    const exactGateway = gateway?.trim() || null;
+    const matches = exact
+      ? [...this.sessionModelBindings.values()].filter(
+          (binding) =>
+            binding.agentId === exact.agentId &&
+            binding.sessionId === exact.sessionId &&
+            (!exactGateway || binding.gateway === exactGateway),
+        )
+      : sessionId
+        ? [...this.sessionModelBindings.values()].filter(
+            (binding) => binding.sessionId === sessionId,
+          )
+        : (() => {
+            const member = this.memberForAgent(target);
+            if (!member?.agentId) return [];
+            return [...this.sessionModelBindings.values()].filter(
+              (binding) =>
+                binding.agentId === member.agentId &&
+                binding.sessionId === member.sessionId,
+            );
+          })();
+    if (matches.length !== 1) return;
+    this.removeSessionModelBindingReference(matches[0]);
+  }
+
+  private beginSessionModelCatalogRequest(
+    binding: SessionModelBinding,
+  ): number {
+    const key = sessionModelBindingKey(binding);
+    const generation = ++this.sessionModelCatalogRequestCounter;
+    this.sessionModelCatalogRequests.delete(key);
+    this.sessionModelCatalogRequests.set(key, generation);
+    while (this.sessionModelCatalogRequests.size > 128) {
+      const oldest = this.sessionModelCatalogRequests.keys().next().value;
+      if (typeof oldest !== "string") break;
+      this.sessionModelCatalogRequests.delete(oldest);
+    }
+    return generation;
+  }
+
+  private removeSessionModelBindingReference(
+    binding: SessionModelBinding,
+  ): void {
+    this.sessionModelBindings.delete(sessionModelBindingKey(binding));
+    this.sessionModelCatalogRequests.delete(sessionModelBindingKey(binding));
+    this.sessionModels.discard(binding);
   }
 
   kindForAgent(name: string): string {
@@ -1633,7 +2406,6 @@ export class NexusUi {
   projectForAgent(name: string): string | null {
     return this.memberForAgent(name)?.project ?? null;
   }
-
 }
 
 export function conversationTitle(
@@ -1649,6 +2421,36 @@ function nexusBindingKind(mode: ConversationMode): string {
   if (mode === "thread") return "lens.plugins.nexus.thread";
   if (mode === "dm") return "lens.plugins.nexus.dm";
   return "lens.plugins.nexus.agent";
+}
+
+function sessionModelBindingKey(binding: SessionModelBinding): string {
+  return JSON.stringify([binding.gateway, binding.agentId, binding.sessionId]);
+}
+
+function normalizeSessionLaneAuthority(
+  value: NexusSessionLaneAuthority | undefined,
+): NexusSessionLaneAuthority | null {
+  const agentId = value?.agentId?.trim() ?? "";
+  const sessionId = value?.sessionId?.trim() ?? "";
+  return agentId && sessionId ? { agentId, sessionId } : null;
+}
+
+function sameActiveLane(
+  current: NexusActiveLane | null,
+  mode: ConversationMode,
+  target: string,
+  authority: NexusSessionLaneAuthority | null,
+): boolean {
+  return (
+    current?.mode === mode &&
+    current.target === target &&
+    (current.agentId ?? null) === (authority?.agentId ?? null) &&
+    (current.sessionId ?? null) === (authority?.sessionId ?? null)
+  );
+}
+
+function uniqueMember(members: readonly NexusMember[]): NexusMember | null {
+  return members.length === 1 ? members[0] : null;
 }
 
 function nexusBindingLabel(mode: ConversationMode, target: string): string {
@@ -1698,7 +2500,6 @@ function hashString(value: string, seed: number): string {
   }
   return (hash >>> 0).toString(36);
 }
-
 
 function observeEventKey(event: NexusStreamRow): string {
   const streamEventId = event.streamEventId;

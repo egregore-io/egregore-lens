@@ -57,6 +57,19 @@ function makeUi(overrides: Partial<NexusUi> = {}) {
 }
 
 describe("NexusRailSection launch affordance", () => {
+  it("opens an existing agent through its exact stable-agent and session lane", () => {
+    const { ui, openAgentSession } = makeUi();
+    const Rail = makeRailSection(ui);
+    render(<Rail />);
+
+    fireEvent.click(screen.getByRole("button", { name: /dexter/i }));
+
+    expect(openAgentSession).toHaveBeenCalledWith("dexter", {
+      agentId: "agent-dexter",
+      sessionId: "s_dexter0001",
+    });
+  });
+
   it("groups threads truthfully as global without canonical project links", () => {
     const { ui } = makeUi();
     const Rail = makeRailSection(ui);

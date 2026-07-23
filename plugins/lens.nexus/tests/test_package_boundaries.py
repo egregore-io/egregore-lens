@@ -5,6 +5,8 @@ from pathlib import Path
 
 
 PACKAGE = Path(__file__).parents[1] / "lens_nexus"
+INTEGRATION_PACKAGE = Path(__file__).parents[1] / "lens_nexus_plugin"
+HARNESS_PACKAGE = INTEGRATION_PACKAGE / "harnesses"
 PORTABLE_PATHS = (
     PACKAGE / "__init__.py",
     PACKAGE / "client.py",
@@ -45,6 +47,18 @@ MOVED_INTEGRATION_PATHS = (
     PACKAGE / "session_projection.py",
     PACKAGE / "terminal.py",
 )
+FORBIDDEN_MODEL_AUTHORITY_IDENTIFIERS = {
+    "MODEL_ADAPTER",
+    "SessionModelAdapter",
+    "StructuredCommandModelAdapter",
+    "UnsupportedSessionModelAdapter",
+    "adapter_for_harness",
+}
+FORBIDDEN_NATIVE_MODEL_COMMANDS = {
+    "model/list",
+    "set_model",
+    "switch_model",
+}
 
 
 def _python_files(path: Path):
@@ -82,3 +96,41 @@ def test_integration_modules_live_outside_portable_package() -> None:
         if path.is_file()
         or (path.is_dir() and any(path.rglob("*.py")))
     ] == []
+
+
+def test_lens_production_defines_no_harness_model_authority() -> None:
+    assert not (HARNESS_PACKAGE / "base.py").exists()
+    assert not (HARNESS_PACKAGE / "registry.py").exists()
+    violations: list[str] = []
+    for path in _python_files(INTEGRATION_PACKAGE):
+        tree = ast.parse(path.read_text(), filename=str(path))
+        for node in ast.walk(tree):
+            identifier: str | None = None
+            if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+                identifier = node.name
+            elif isinstance(node, ast.Name):
+                identifier = node.id
+            elif isinstance(node, ast.Attribute):
+                identifier = node.attr
+            elif isinstance(node, ast.alias):
+                identifier = node.asname or node.name.rsplit(".", 1)[-1]
+            if identifier in FORBIDDEN_MODEL_AUTHORITY_IDENTIFIERS:
+                violations.append(f"{path}:{node.lineno}: {identifier}")
+            if (
+                isinstance(node, ast.Constant)
+                and isinstance(node.value, str)
+                and node.value in FORBIDDEN_NATIVE_MODEL_COMMANDS
+            ):
+                violations.append(f"{path}:{node.lineno}: {node.value}")
+            if isinstance(node, (ast.Assign, ast.AnnAssign)):
+                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                target_names = [
+                    target.id for target in targets if isinstance(target, ast.Name)
+                ]
+                if any("MODEL" in name.upper() for name in target_names) and isinstance(
+                    node.value, (ast.List, ast.Tuple, ast.Set, ast.Dict)
+                ):
+                    violations.append(
+                        f"{path}:{node.lineno}: static model collection"
+                    )
+    assert violations == []

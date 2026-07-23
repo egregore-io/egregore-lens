@@ -62,6 +62,44 @@ def _feed(reader: ObserveReader, event: dict) -> None:
     reader._consume_message(json.dumps(event))
 
 
+def _terminal_receipt(
+    command_kind: str,
+    client_id: str,
+    *,
+    state: str = "completed",
+    result: object | None = None,
+) -> dict:
+    receipt = {
+        "t": "command.receipt",
+        "commandKind": command_kind,
+        "commandId": f"cmd:{client_id}",
+        "clientId": client_id,
+        "sessionId": "s_osprey",
+        "state": state,
+        "revision": 1,
+        "seq": 1,
+        "callerId": "s_human",
+        "callerKind": "local.human",
+        "callerName": "Operator",
+        "callerSessionId": "s_human",
+    }
+    if state == "failed":
+        receipt["error"] = {"code": -32001, "message": "failed"}
+    elif command_kind == "harness.prompt":
+        receipt["result"] = (
+            {"delivered": True} if result is None else result
+        )
+    elif command_kind == "harness.steer":
+        receipt["result"] = (
+            {"accepted": True, "delivery": "steered"}
+            if result is None
+            else result
+        )
+    elif result is not None:
+        receipt["result"] = result
+    return receipt
+
+
 def test_emits_bounded_authoritative_redraw_after_text_deltas() -> None:
     mutations: list[dict] = []
     reader = _reader(mutations)
@@ -211,21 +249,74 @@ def test_steer_timeout_waits_for_durable_receipt_without_false_error(
 
     _feed(
         reader,
-        {
-            "t": "command.receipt",
-            "commandKind": "harness.steer",
-            "commandId": "cmd_steer_1",
-            "clientId": "steer-timeout",
-            "state": "completed",
-        },
+        _terminal_receipt("harness.steer", "steer-timeout"),
     )
 
     assert "steer-timeout" not in reader._pending_inputs
     assert mutations == [
-        {
-            "session": "osprey",
-            "op": "input_ack",
+            {
+                "session": "osprey",
+                "gateway": "http://localhost:19999",
+                "op": "command_receipt",
+            "commandKind": "harness.steer",
+            "commandId": "cmd:steer-timeout",
+            "clientId": "steer-timeout",
+            "sessionId": "s_osprey",
+            "state": "completed",
+            "revision": 1,
+            "seq": 1,
+            "callerId": "s_human",
+            "callerKind": "local.human",
+            "callerName": "Operator",
+            "callerSessionId": "s_human",
+            "result": {"accepted": True, "delivery": "steered"},
+        },
+            {
+                "session": "osprey",
+                "gateway": "http://localhost:19999",
+                "op": "input_ack",
             "clientMessageId": "steer-timeout",
+        }
+    ]
+
+
+def test_invalid_steer_result_cannot_settle_a_pending_timeout(
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
+    mutations: list[dict] = []
+    reader = ObserveReader(
+        "http://localhost:19999", {}, "osprey", on_mutation=mutations.append
+    )
+    reader.send_steer(
+        "redirect now",
+        client_message_id="steer-invalid",
+        agent_id="a_osprey",
+    )
+    _feed(
+        reader,
+        {
+            "t": "steer.err",
+            "clientMessageId": "steer-invalid",
+            "status": 503,
+            "error": "daemon IPC request timed out after 10000ms: rpc_bad",
+        },
+    )
+    receipt = _terminal_receipt(
+        "harness.steer",
+        "steer-invalid",
+        result={"accepted": True, "delivery": "invented"},
+    )
+
+    _feed(reader, receipt)
+
+    assert "steer-invalid" in reader._pending_inputs
+    assert mutations == [
+            {
+                "session": "osprey",
+                "gateway": "http://localhost:19999",
+                "op": "command_receipt",
+            **{key: value for key, value in receipt.items() if key != "t"},
         }
     ]
 
@@ -246,13 +337,7 @@ def test_completed_steer_receipt_before_timeout_suppresses_late_false_error(
 
     _feed(
         reader,
-        {
-            "t": "command.receipt",
-            "commandKind": "harness.steer",
-            "commandId": "cmd_steer_2",
-            "clientId": "steer-race",
-            "state": "completed",
-        },
+        _terminal_receipt("harness.steer", "steer-race"),
     )
     _feed(
         reader,
@@ -265,9 +350,27 @@ def test_completed_steer_receipt_before_timeout_suppresses_late_false_error(
     )
 
     assert mutations == [
-        {
-            "session": "osprey",
-            "op": "input_ack",
+            {
+                "session": "osprey",
+                "gateway": "http://localhost:19999",
+                "op": "command_receipt",
+            "commandKind": "harness.steer",
+            "commandId": "cmd:steer-race",
+            "clientId": "steer-race",
+            "sessionId": "s_osprey",
+            "state": "completed",
+            "revision": 1,
+            "seq": 1,
+            "callerId": "s_human",
+            "callerKind": "local.human",
+            "callerName": "Operator",
+            "callerSessionId": "s_human",
+            "result": {"accepted": True, "delivery": "steered"},
+        },
+            {
+                "session": "osprey",
+                "gateway": "http://localhost:19999",
+                "op": "input_ack",
             "clientMessageId": "steer-race",
         }
     ]
@@ -295,9 +398,10 @@ def test_typed_steer_rejection_still_emits_error_and_clears_pending(
 
     assert "steer-rejected" not in reader._pending_inputs
     assert mutations == [
-        {
-            "session": "osprey",
-            "op": "input_error",
+            {
+                "session": "osprey",
+                "gateway": "http://localhost:19999",
+                "op": "input_error",
             "clientMessageId": "steer-rejected",
             "error": "no active turn",
         }
@@ -937,6 +1041,9 @@ def test_registry_rekeys_existing_reader_after_identity_rename() -> None:
     registry = ObserveRegistry()
     reader = _reader([])
     reader.name = "dexter"
+    reader._base_url = "http://gateway"
+    reader._headers = {}
+    reader._protocols = ()
     reader._queue_snapshot["target"] = "dexter"
     reader._pending_inputs = {}
     reader._input_queue = observe._InputDeque()
@@ -948,11 +1055,11 @@ def test_registry_rekeys_existing_reader_after_identity_rename() -> None:
     }
     reader._pending_inputs["client-1"] = pending
     reader._input_queue.put(pending)
-    registry._readers = {"dexter": reader}
+    registry._readers = {registry._key_for_reader(reader): reader}
 
     registry.rename("dexter", "apollo")
 
-    assert registry._readers == {"apollo": reader}
+    assert list(registry._readers.values()) == [reader]
     assert reader.name == "apollo"
     assert reader.queue_snapshot()["target"] == "apollo"
     assert reader._pending_inputs["client-1"]["target"] == {
@@ -965,7 +1072,7 @@ def test_registry_rekeys_existing_reader_after_identity_rename() -> None:
     }
 
 
-def test_registry_replaces_reader_when_runtime_session_agent_or_gateway_changes(
+def test_registry_keeps_distinct_exact_lanes_and_replaces_changed_auth(
     monkeypatch,
 ) -> None:
     created = []
@@ -1021,9 +1128,8 @@ def test_registry_replaces_reader_when_runtime_session_agent_or_gateway_changes(
         "s_second",
         expected_agent_id="a_first",
     )
-    recorder_attach = registry.ensure(
-        "http://gateway-one", {"Cookie": "one"}, "osprey"
-    )
+    with pytest.raises(RuntimeError, match="ambiguous"):
+        registry.ensure("http://gateway-one", {"Cookie": "one"}, "osprey")
     third = registry.ensure(
         "http://gateway-two",
         {"Cookie": "two"},
@@ -1038,28 +1144,274 @@ def test_registry_replaces_reader_when_runtime_session_agent_or_gateway_changes(
         "s_second",
         expected_agent_id="a_second",
     )
+    replacement = registry.ensure(
+        "http://gateway-one",
+        {"Cookie": "renewed"},
+        "osprey",
+        "s_first",
+        expected_agent_id="a_first",
+    )
 
     assert same is first
     assert second is not first
-    assert recorder_attach is second
     assert third is not second
+    assert fourth is not third
+    assert replacement is not first
     assert first.stopped is True
-    assert second.stopped is True
-    assert third.stopped is True
+    assert second.stopped is False
+    assert third.stopped is False
     assert fourth.stopped is False
-    assert len(created) == 4
+    assert replacement.stopped is False
+    assert len(created) == 5
+
+
+def test_registry_keeps_exact_same_name_lanes_and_stops_only_one(
+    monkeypatch,
+) -> None:
+    created = []
+
+    class FakeReader:
+        def __init__(
+            self,
+            base_url,
+            headers,
+            name,
+            recorder=None,
+            on_mutation=None,
+            expected_session_id=None,
+            expected_agent_id=None,
+            protocols=(),
+        ):
+            self._base_url = base_url
+            self._headers = headers
+            self.name = name
+            self.expected_session_id = expected_session_id
+            self.expected_agent_id = expected_agent_id
+            self._protocols = tuple(protocols)
+            self.stopped = False
+            created.append(self)
+
+        def stop(self):
+            self.stopped = True
+
+        def set_on_mutation(self, _callback):
+            return None
+
+    monkeypatch.setattr(observe, "ObserveReader", FakeReader)
+    registry = ObserveRegistry()
+
+    old = registry.ensure(
+        "http://gateway",
+        {"Cookie": "one"},
+        "worker",
+        "s_old",
+        expected_agent_id="a_shared",
+    )
+    new = registry.ensure(
+        "http://gateway",
+        {"Cookie": "one"},
+        "worker",
+        "s_new",
+        expected_agent_id="a_shared",
+    )
+
+    assert old is not new
+    assert old.stopped is False
+    assert new.stopped is False
+    assert (
+        registry.ensure(
+            "http://gateway",
+            {"Cookie": "one"},
+            "worker",
+            "s_old",
+            expected_agent_id="a_shared",
+        )
+        is old
+    )
+    with pytest.raises(RuntimeError, match="ambiguous"):
+        registry.ensure("http://gateway", {"Cookie": "one"}, "worker")
+
+    registry.stop("worker", "s_old", expected_agent_id="a_shared")
+
+    assert old.stopped is True
+    assert new.stopped is False
+    assert registry.ensure("http://gateway", {"Cookie": "one"}, "worker") is new
+    assert len(created) == 2
+
+
+def test_registry_old_gateway_cleanup_stops_only_its_exact_reader(
+    monkeypatch,
+) -> None:
+    created = []
+
+    class FakeReader:
+        def __init__(
+            self,
+            base_url,
+            headers,
+            name,
+            recorder=None,
+            on_mutation=None,
+            expected_session_id=None,
+            expected_agent_id=None,
+            protocols=(),
+        ):
+            self._base_url = base_url
+            self._headers = headers
+            self.name = name
+            self.expected_session_id = expected_session_id
+            self.expected_agent_id = expected_agent_id
+            self._protocols = tuple(protocols)
+            self.stopped = False
+            created.append(self)
+
+        def stop(self):
+            self.stopped = True
+
+        def set_on_mutation(self, _callback):
+            return None
+
+    monkeypatch.setattr(observe, "ObserveReader", FakeReader)
+    registry = ObserveRegistry()
+
+    old = registry.ensure(
+        "http://gateway-old",
+        {"Cookie": "old"},
+        "worker",
+        "s_shared",
+        expected_agent_id="a_shared",
+    )
+    new = registry.ensure(
+        "http://gateway-new",
+        {"Cookie": "new"},
+        "worker",
+        "s_shared",
+        expected_agent_id="a_shared",
+    )
+
+    registry.stop(
+        "worker",
+        "s_shared",
+        expected_agent_id="a_shared",
+        base_url="http://gateway-old",
+    )
+
+    assert old.stopped is True
+    assert new.stopped is False
+    assert list(registry._readers.values()) == [new]
+    assert len(created) == 2
+
+
+def test_registry_rename_retargets_only_the_stable_agent_reader(
+    monkeypatch,
+) -> None:
+    created = []
+
+    class FakeReader:
+        def __init__(
+            self,
+            base_url,
+            headers,
+            name,
+            recorder=None,
+            on_mutation=None,
+            expected_session_id=None,
+            expected_agent_id=None,
+            protocols=(),
+        ):
+            self._base_url = base_url
+            self._headers = headers
+            self.name = name
+            self.expected_session_id = expected_session_id
+            self.expected_agent_id = expected_agent_id
+            self._protocols = tuple(protocols)
+            self.stopped = False
+            created.append(self)
+
+        def stop(self):
+            self.stopped = True
+
+        def set_on_mutation(self, _callback):
+            return None
+
+        def retarget(self, previous, current):
+            assert self.name == previous
+            self.name = current
+
+    monkeypatch.setattr(observe, "ObserveReader", FakeReader)
+    registry = ObserveRegistry()
+    renamed = registry.ensure(
+        "http://gateway",
+        {},
+        "worker",
+        "s_left",
+        expected_agent_id="a_left",
+    )
+    untouched = registry.ensure(
+        "http://gateway",
+        {},
+        "worker",
+        "s_right",
+        expected_agent_id="a_right",
+    )
+
+    registry.rename("worker", "renamed", expected_agent_id="a_left")
+
+    assert renamed.name == "renamed"
+    assert untouched.name == "worker"
+    assert renamed.stopped is False
+    assert untouched.stopped is False
+    assert (
+        registry.ensure(
+            "http://gateway",
+            {},
+            "worker",
+            "s_left",
+            expected_agent_id="a_left",
+        )
+        is renamed
+    )
+    assert renamed.name == "renamed"
+    registry.stop("worker", "s_left", expected_agent_id="a_left")
+    assert renamed.stopped is True
+    assert untouched.stopped is False
+    assert len(created) == 2
+
+
+def test_mutation_envelope_carries_exact_gateway_agent_and_session() -> None:
+    mutations: list[dict] = []
+    reader = _reader(mutations)
+    reader._base_url = "http://gateway"
+    reader.expected_agent_id = "a_osprey"
+    reader.expected_session_id = "s_osprey"
+
+    reader._emit_mutation({"op": "turn_active", "turnActive": True})
+
+    assert mutations == [
+        {
+            "session": "osprey",
+            "gateway": "http://gateway",
+            "agentId": "a_osprey",
+            "runtimeSessionId": "s_osprey",
+            "op": "turn_active",
+            "turnActive": True,
+        }
+    ]
 
 
 def test_registry_session_scoped_stop_cannot_kill_replacement_reader() -> None:
     registry = ObserveRegistry()
     current = _reader([])
+    current._base_url = "http://gateway"
+    current._headers = {}
+    current._protocols = ()
     current.expected_session_id = "s_current"
     stopped = []
     current.stop = lambda: stopped.append("current")
-    registry._readers = {"osprey": current}
+    registry._readers = {registry._key_for_reader(current): current}
 
     registry.stop("osprey", "s_previous")
-    assert registry._readers == {"osprey": current}
+    assert list(registry._readers.values()) == [current]
     assert stopped == []
 
     registry.stop("osprey", "s_current")
@@ -1520,13 +1872,7 @@ def test_interrupt_ack_and_completed_receipt_route_in_either_order(
 
     _feed(
         reader,
-        {
-            "t": "command.receipt",
-            "clientId": "int-3",
-            "commandId": "cmd_9",
-            "kind": "harness.interrupt",
-            "state": "completed",
-        },
+        _terminal_receipt("harness.interrupt", "int-3"),
     )
     _feed(
         reader,
@@ -1534,7 +1880,7 @@ def test_interrupt_ack_and_completed_receipt_route_in_either_order(
     )
 
     receipt = reader.command_receipt("int-3")
-    assert receipt["commandId"] == "cmd_9"
+    assert receipt["commandId"] == "cmd:int-3"
     assert receipt["state"] == "completed"
     ack = reader.interrupt_result("int-3")
     assert ack["t"] == "interrupt.ack"
@@ -1664,20 +2010,18 @@ def test_inbound_command_receipt_records_complete_caller_bound_fields(
     mutations: list[dict] = []
     reader = _reader(mutations)
     reader._command_receipts = {}
-    receipt = {
-        "t": "command.receipt",
-        "commandKind": "harness.interrupt",
-        "commandId": "cmd_9",
-        "clientId": "int-ev",
-        "sessionId": "s_osprey",
-        "state": "completed",
-        "callerId": "s_hum",
-        "callerKind": "human",
-        "callerName": "v015-human",
-        "callerSessionId": "s_hum",
-        "revision": 4,
-        "seq": 11,
-    }
+    receipt = _terminal_receipt("harness.interrupt", "int-ev")
+    receipt.update(
+        {
+            "commandId": "cmd_9",
+            "callerId": "s_hum",
+            "callerKind": "human",
+            "callerName": "v015-human",
+            "callerSessionId": "s_hum",
+            "revision": 4,
+            "seq": 11,
+        }
+    )
     _feed(reader, receipt)
 
     rows = _provenance_rows(tmp_path)
@@ -1690,6 +2034,205 @@ def test_inbound_command_receipt_records_complete_caller_bound_fields(
         assert row[key] == receipt[key], key
     assert row.get("callerAgentId") is None
     assert row["runId"] == "burn-ev"
+    assert mutations == [
+        {
+            "session": "osprey",
+            "op": "command_receipt",
+            "commandKind": "harness.interrupt",
+            "commandId": "cmd_9",
+            "clientId": "int-ev",
+            "sessionId": "s_osprey",
+            "state": "completed",
+            "callerId": "s_hum",
+            "callerKind": "human",
+            "callerName": "v015-human",
+            "callerSessionId": "s_hum",
+            "revision": 4,
+            "seq": 11,
+        }
+    ]
+
+
+def test_prompt_command_receipt_emits_exact_terminal_result_or_error() -> None:
+    mutations: list[dict] = []
+    reader = _reader(mutations)
+    reader.expected_session_id = "s_osprey"
+    reader._command_receipts = {}
+    completed = _terminal_receipt(
+        "harness.prompt",
+        "client-1",
+        result={
+            "delivered": True,
+            "appliedModel": {
+                "catalogRevision": "catalog-1",
+                "modelId": "model-1",
+                "runtimeId": "runtime-1",
+                "adapterGeneration": "adapter-1",
+                "nativeAckId": "native-1",
+            },
+        },
+    )
+    completed.update(
+        {
+            "commandId": "cmd_prompt_1",
+            "callerId": "h_owner",
+            "callerName": "owner",
+            "callerAgentId": "h_owner",
+            "revision": 4,
+            "seq": 11,
+        }
+    )
+    failed = _terminal_receipt(
+        "harness.prompt", "client-2", state="failed"
+    )
+    failed.update(
+        {
+            "commandId": "cmd_prompt_2",
+            "callerId": "h_owner",
+            "callerName": "owner",
+            "callerAgentId": "h_owner",
+            "revision": 5,
+            "seq": 12,
+            "error": {
+                "code": -32001,
+                "message": "model apply failed",
+            },
+        }
+    )
+
+    _feed(reader, completed)
+    _feed(reader, failed)
+
+    assert mutations == [
+        {
+            "session": "osprey",
+            "runtimeSessionId": "s_osprey",
+            "op": "command_receipt",
+            **{key: value for key, value in completed.items() if key != "t"},
+        },
+        {
+            "session": "osprey",
+            "runtimeSessionId": "s_osprey",
+            "op": "command_receipt",
+            **{key: value for key, value in failed.items() if key != "t"},
+        },
+    ]
+    assert reader.command_receipt("client-1") == completed
+    assert reader.command_receipt("client-2") == failed
+
+
+def test_command_receipt_without_client_id_does_not_emit_a_mutation() -> None:
+    mutations: list[dict] = []
+    reader = _reader(mutations)
+    reader._command_receipts = {}
+    receipt = _terminal_receipt(
+        "harness.prompt", "missing-client", state="failed"
+    )
+    receipt.pop("clientId")
+
+    _feed(reader, receipt)
+
+    assert mutations == []
+
+
+def test_observer_passes_state_appropriate_raw_terminal_payload() -> None:
+    mutations: list[dict] = []
+    reader = _reader(mutations)
+    reader._command_receipts = {}
+    receipt = _terminal_receipt(
+        "harness.prompt",
+        "raw-prompt",
+        result={"delivered": True, "producerExtension": {"opaque": 1}},
+    )
+
+    _feed(reader, receipt)
+
+    assert reader.command_receipt("raw-prompt") == receipt
+    assert mutations == [
+        {
+            "session": "osprey",
+            "op": "command_receipt",
+            **{key: value for key, value in receipt.items() if key != "t"},
+        }
+    ]
+
+
+def test_malformed_receipt_has_zero_storage_waiter_or_steer_settlement(
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
+    mutations: list[dict] = []
+    reader = ObserveReader(
+        "http://localhost:19999", {}, "osprey", on_mutation=mutations.append
+    )
+    reader.send_steer(
+        "redirect now",
+        client_message_id="steer-malformed",
+        agent_id="a_osprey",
+    )
+    _feed(
+        reader,
+        {
+            "t": "steer.err",
+            "clientMessageId": "steer-malformed",
+            "status": 503,
+            "error": "daemon IPC request timed out after 10000ms: rpc_bad",
+        },
+    )
+
+    missing_authority = _terminal_receipt(
+        "harness.steer", "steer-malformed"
+    )
+    missing_authority.pop("callerSessionId")
+    foreign_human = _terminal_receipt("harness.steer", "steer-malformed")
+    foreign_human["callerId"] = "s_foreign"
+    foreign_agent = _terminal_receipt("harness.steer", "steer-malformed")
+    foreign_agent["callerId"] = "a_foreign"
+    foreign_agent["callerAgentId"] = "a_operator"
+    kind_alias = _terminal_receipt("harness.steer", "steer-malformed")
+    kind_alias["kind"] = kind_alias.pop("commandKind")
+    for malformed in (
+        missing_authority,
+        foreign_human,
+        foreign_agent,
+        kind_alias,
+    ):
+        _feed(reader, malformed)
+
+    assert reader.command_receipt("steer-malformed") is None
+    assert "steer-malformed" in reader._pending_inputs
+    assert mutations == []
+
+
+def test_command_receipt_carrier_accepts_prompt_steer_interrupt_and_compact() -> None:
+    mutations: list[dict] = []
+    reader = _reader(mutations)
+    reader._command_receipts = {}
+
+    for command_kind, client_id in (
+        ("harness.prompt", "prompt-1"),
+        ("harness.steer", "steer-1"),
+        ("harness.interrupt", "interrupt-1"),
+        ("harness.compact", "compact-1"),
+    ):
+        _feed(reader, _terminal_receipt(command_kind, client_id))
+
+    assert [
+        mutation["commandKind"]
+        for mutation in mutations
+        if mutation["op"] == "command_receipt"
+    ] == [
+        "harness.prompt",
+        "harness.steer",
+        "harness.interrupt",
+        "harness.compact",
+    ]
+    assert set(reader._command_receipts) == {
+        "prompt-1",
+        "steer-1",
+        "interrupt-1",
+        "compact-1",
+    }
 
 
 def test_provenance_is_write_only_evidence_never_read_by_behavior() -> None:

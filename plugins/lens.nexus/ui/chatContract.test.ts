@@ -5,7 +5,11 @@ import {
   parseNexusAttachmentRefs,
   stripNexusAttachmentBlock,
 } from "@/ui/features/chat/attachments/NexusAttachmentBlock";
-import { buildNexusChatContract } from "./chatContract";
+import {
+  buildNexusChatContract,
+  createNexusSessionModelProfile,
+} from "./chatContract";
+import * as nexusChatContract from "./chatContract";
 import { NEXUS_CHANNEL_MESSAGE_KIND } from "./channelMessage";
 import { NEXUS_CHANNEL_INTRO_KIND } from "./channelIntro";
 
@@ -35,6 +39,182 @@ function baseOptions() {
 }
 
 describe("buildNexusChatContract", () => {
+  it("derives one collision-safe exact identity and carries it into the chat contract", () => {
+    type ExactIdentity = {
+      chatId: string;
+      sessionId: string;
+      agentId: string;
+      surfaceId: string;
+    };
+    const derive = (
+      nexusChatContract as typeof nexusChatContract & {
+        deriveNexusConversationIdentity?: (input: {
+          mode: "session";
+          target: string;
+          gateway?: string;
+          agentId?: string;
+          sessionId?: string;
+        }) => ExactIdentity | null;
+      }
+    ).deriveNexusConversationIdentity;
+    expect(derive).toBeTypeOf("function");
+    if (!derive) return;
+
+    const identity = derive({
+      mode: "session",
+      target: "duplicate",
+      gateway: "http://gateway.example:4551/a:b",
+      agentId: "a:two",
+      sessionId: "s/two",
+    });
+    const other = derive({
+      mode: "session",
+      target: "duplicate",
+      gateway: "http://gateway.example:4551/a",
+      agentId: "b:a:two",
+      sessionId: "s/two",
+    });
+    expect(identity).not.toBeNull();
+    expect(other?.chatId).not.toBe(identity?.chatId);
+    expect(identity).toMatchObject({
+      agentId: "a:two",
+      sessionId: "s/two",
+    });
+    const exactIdentity = identity as ExactIdentity;
+
+    const build = buildNexusChatContract as (
+      options: Parameters<typeof buildNexusChatContract>[0] & {
+        identity: ExactIdentity;
+      },
+    ) => ReturnType<typeof buildNexusChatContract>;
+    const contract = build({
+      chatPlane,
+      mode: "session",
+      target: "duplicate",
+      operatorName: "Operator",
+      rows: [],
+      inFlight: false,
+      identity: exactIdentity,
+      onSubmit: async () => {},
+    });
+    expect(contract.core.identity).toMatchObject(exactIdentity);
+  });
+
+  it("keeps the legacy name-only identity shape when no exact authority exists", () => {
+    const derive = (
+      nexusChatContract as typeof nexusChatContract & {
+        deriveNexusConversationIdentity?: (input: {
+          mode: "session";
+          target: string;
+        }) => {
+          chatId: string;
+          sessionId: string;
+          surfaceId: string;
+        } | null;
+      }
+    ).deriveNexusConversationIdentity;
+    expect(derive).toBeTypeOf("function");
+    if (!derive) return;
+    expect(derive({ mode: "session", target: "harbor" })).toEqual({
+      chatId: "nexus:session:harbor",
+      sessionId: "nexus:harbor",
+      surfaceId: "nexus-conversation:harbor",
+    });
+  });
+
+  it("forwards an exact-session profile seam only for session conversations", () => {
+    const profile = {
+      activeModel: null,
+      activeProfile: null,
+      apiMode: "stream" as const,
+      listModelGroups: async () => [],
+      refreshProfiles: () => {},
+      setApiMode: () => {},
+      setModel: () => {},
+      switchProfile: () => {},
+    };
+    const build = (mode: "session" | "thread" | "dm") =>
+      buildNexusChatContract({
+        chatPlane: createChatPlaneContract(),
+        mode,
+        target: "harbor",
+        operatorName: "owner",
+        rows: [],
+        inFlight: true,
+        profile,
+        onSubmit: async () => {},
+      });
+
+    expect(build("session").addOns.profile).toEqual({
+      available: true,
+      ...profile,
+    });
+    expect(build("thread").addOns.profile.available).toBe(false);
+    expect(build("dm").addOns.profile.available).toBe(false);
+  });
+
+  it("normalizes only target-returned model ids and updates desired state without provider authority", async () => {
+    const snapshot = {
+      catalog: {
+        agentId: "a_harbor",
+        sessionId: "s_harbor",
+        runtimeId: "runtime-harbor",
+        adapterGeneration: "adapter-1",
+        catalogRevision: "catalog-1",
+        availability: "selectable" as const,
+        models: [
+          {
+            id: "target-model",
+            displayName: "Target Model",
+            providerId: "target-provider",
+          },
+        ],
+      },
+      desired: {
+        catalogRevision: "catalog-1",
+        modelId: "target-model",
+      },
+      reportedActive: null,
+      retryDraft: null,
+    };
+    const refreshCatalog = vi.fn(async () => snapshot);
+    const readSnapshot = vi.fn(() => snapshot);
+    const setDesired = vi.fn(() => true);
+    const profile = createNexusSessionModelProfile({
+      snapshot,
+      refreshCatalog,
+      readSnapshot,
+      setDesired,
+    });
+
+    expect(profile.activeModel).toBeNull();
+    expect(profile.desiredModel).toEqual({
+      provider: "target-model",
+      reasoningEffort: "auto",
+    });
+    await expect(profile.listModelGroups?.()).resolves.toEqual([
+      {
+        provider: "target-provider",
+        available: true,
+        models: [
+          {
+            id: "target-model",
+            label: "Target Model",
+            model: "target-model",
+          },
+        ],
+      },
+    ]);
+    await profile.setModel({
+      provider: "target-model",
+      reasoningEffort: "auto",
+    });
+    expect(setDesired).toHaveBeenCalledWith({
+      catalogRevision: "catalog-1",
+      modelId: "target-model",
+    });
+  });
+
   it("builds through ctx.chatPlane instead of importing the core contract builder", () => {
     const source = fs.readFileSync(
       new URL("./chatContract.ts", import.meta.url),
@@ -203,6 +383,10 @@ describe("buildNexusChatContract", () => {
 
   it("converts image attachments into text references before sending", async () => {
     const onSubmit = vi.fn().mockResolvedValue(undefined);
+    const prepareSubmit = vi.fn((input) => ({
+      ...input,
+      clientMessageId: "client-attachment-1",
+    }));
     const contract = buildNexusChatContract({
       chatPlane,
       mode: "thread",
@@ -211,6 +395,7 @@ describe("buildNexusChatContract", () => {
       rows: [],
       inFlight: false,
       ...baseOptions(),
+      prepareSubmit,
       onSubmit,
     });
 
@@ -228,15 +413,17 @@ describe("buildNexusChatContract", () => {
       ],
     });
 
-    expect(onSubmit).toHaveBeenCalledWith(
-      [
-        "please inspect",
-        "",
-        "Attachments:",
-        "- wire.png: /home/developer/Pictures/wire.png",
-        "  thumbnail: /tmp/lens-image-attachments/wire-thumb.jpg",
-      ].join("\n"),
+    const text = [
+      "please inspect",
+      "",
+      "Attachments:",
+      "- wire.png: /home/developer/Pictures/wire.png",
+      "  thumbnail: /tmp/lens-image-attachments/wire-thumb.jpg",
+    ].join("\n");
+    expect(prepareSubmit).toHaveBeenCalledWith(
+      expect.objectContaining({ text: "please inspect" }),
     );
+    expect(onSubmit).toHaveBeenCalledWith(text, "client-attachment-1");
     const body = onSubmit.mock.calls[0]?.[0] as string;
     expect(parseNexusAttachmentRefs(body)).toEqual([
       {
@@ -371,12 +558,8 @@ describe("buildNexusChatContract (session-lane suite)", () => {
     }
   });
 
-  it("never offers a model picker — reported state only, no fabricated selection", () => {
-    // There is no real model-switch command or per-conversation model
-    // telemetry: a picker that writes local storage would fabricate state
-    // the runtime never acknowledged, so the profile add-on must be absent
-    // in EVERY lane, thread mode included.
-    for (const mode of ["thread", "session"] as const) {
+  it("keeps the model profile absent outside the exact session lane", () => {
+    for (const mode of ["thread", "dm"] as const) {
       const contract = buildNexusChatContract({
         chatPlane: chatPlane2,
         mode,

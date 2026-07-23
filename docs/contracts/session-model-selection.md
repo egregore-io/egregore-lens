@@ -137,3 +137,9 @@ Promotion to ENFORCED requires:
 10. portable client contains no hardcoded model ids or harness imports;
 11. visible acceptance passes for every headed built-in Nexus reports
     selectable.
+
+Automated gates 1–10 are exercised by the exact-lane runtime/resolver tests,
+the shared composer and configured-submit suites, the portable Python boundary
+tests, and `plugins/lens.nexus/ui/sessionModelAcceptance.test.ts`. The contract
+remains **DEFINED** until gate 11 passes against the frozen headed Nexus
+candidate; automated evidence alone must not promote it to ENFORCED.

@@ -17,6 +17,7 @@ import type {
 } from "./plugin-api";
 import type { NexusRuntime } from "./model";
 import { createChatPlaneContract } from "@/plugin/chat-plane";
+import { resolveChatPaneBinding } from "@/ui/workbench/protocol";
 
 const { mockListProviders } = vi.hoisted(() => ({
   mockListProviders: vi.fn(async () => ({ groups: [] })),
@@ -257,6 +258,28 @@ describe("activate", () => {
     plugin.activate(ctx);
 
     boundConversationHeader(bound);
+  });
+
+  it("restores a session resolver binding from authoritative agent and session params", () => {
+    const { ctx } = fakeCtx();
+    plugin.activate(ctx);
+
+    expect(
+      resolveChatPaneBinding({
+        resolverId: "lens.nexus.conversation",
+        target: {
+          mode: "session",
+          target: "duplicate",
+          agentId: "a_two",
+          sessionId: "s_two",
+        },
+      }),
+    ).toMatchObject({
+      chatId: "nexus:session:a_two:s_two",
+      agentId: "a_two",
+      sessionId: "s_two",
+      title: "duplicate",
+    });
   });
 
   it("opens side chats with resolver-owned conversation bindings", () => {

@@ -116,7 +116,10 @@ export function makeDashboard(ui: NexusUi) {
           // Gateway stays reachable while CONNECTED too (operator request):
           // pointing Lens at another machine's gateway — e.g. an isolated
           // candidate container — must not require breaking the current one.
-          <details className="nx-gateway-settings" data-testid="gateway-settings">
+          <details
+            className="nx-gateway-settings"
+            data-testid="gateway-settings"
+          >
             <summary>
               Gateway: {snapshot.status.gatewayUrl ?? "auto-detect"}
             </summary>
@@ -312,8 +315,13 @@ function HarnessStatusView({
             <button
               type="button"
               className="nx-admin-row nx-admin-agent"
-              key={member.agentId ?? member.sessionId}
-              onClick={() => ui.openAgentSession(member.name)}
+              key={`${member.agentId ?? "agent"}:${member.sessionId}`}
+              onClick={() =>
+                ui.openAgentSession(member.name, {
+                  agentId: member.agentId ?? "",
+                  sessionId: member.sessionId,
+                })
+              }
             >
               <span className="nx-agent-av">
                 <Identicon name={member.name} />

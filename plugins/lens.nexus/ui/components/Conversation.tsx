@@ -16,7 +16,7 @@ import { ChatPanel } from "@/ui/features/chat/ChatPanel";
 import { Composer } from "@/ui/features/chat/composer/Composer";
 import type { ChatInput } from "@/ports/chat/ChatPort";
 import type { SurfaceHeaderControls, SurfaceRenderProps } from "../plugin-api";
-import type { NexusUi } from "../runtime";
+import type { NexusSessionLaneAuthority, NexusUi } from "../runtime";
 import { useNexusSnapshot } from "../hooks";
 import { visibleMembers, type NexusMember, type NexusStatus } from "../model";
 import {
@@ -88,6 +88,16 @@ export function makeConversation(
           ? "dm"
           : "thread";
     const target = typeof params.target === "string" ? params.target : "";
+    const sessionAuthority = useMemo<
+      NexusSessionLaneAuthority | undefined
+    >(() => {
+      if (mode !== "session") return undefined;
+      const agentId =
+        typeof params.agentId === "string" ? params.agentId.trim() : "";
+      const sessionId =
+        typeof params.sessionId === "string" ? params.sessionId.trim() : "";
+      return agentId && sessionId ? { agentId, sessionId } : undefined;
+    }, [mode, params.agentId, params.sessionId]);
     const viewAs = typeof params.me === "string" ? params.me : undefined;
     const streamSnapshot = useSyncExternalStore(
       ui.sessionStream.subscribe,
@@ -107,9 +117,9 @@ export function makeConversation(
     // and scoped the members pane to threads no longer on screen.
     useEffect(() => {
       if (!active || !target) return;
-      ui.claimLane(mode, target);
-      return () => ui.releaseLane(mode, target);
-    }, [active, mode, target, ui]);
+      ui.claimLane(mode, target, sessionAuthority);
+      return () => ui.releaseLane(mode, target, sessionAuthority);
+    }, [active, mode, sessionAuthority, target, ui]);
     // Sessions open ON THE TRANSCRIPT in the main lane — the brief rides
     // the right rail (i chip) via openAgentSession (Earl 2026-07-05:
     // clicking an agent must never hide messages/history). Brief-in-main
@@ -134,12 +144,12 @@ export function makeConversation(
           null)
         : null;
     const runtimeSessionId =
-      mode === "session" ? ui.sessionForAgent(target) : null;
+      mode === "session" ? ui.sessionForAgent(target, sessionAuthority) : null;
     const sessionModelSnapshot = useSyncExternalStore(
       ui.sessionModels.subscribe,
       () =>
         mode === "session" && target
-          ? ui.sessionModelSnapshot(target)
+          ? ui.sessionModelSnapshot(target, sessionAuthority)
           : EMPTY_SESSION_MODEL_SNAPSHOT,
       () => EMPTY_SESSION_MODEL_SNAPSHOT,
     );
@@ -154,15 +164,18 @@ export function makeConversation(
           ? createNexusSessionModelProfile({
               snapshot: sessionModelSnapshot,
               refreshCatalog: async () => {
-                if (!ui.sessionForAgent(target)) await ui.store.refresh();
-                return ui.refreshSessionModelCatalog(target);
+                if (!ui.sessionForAgent(target, sessionAuthority)) {
+                  await ui.store.refresh();
+                }
+                return ui.refreshSessionModelCatalog(target, sessionAuthority);
               },
-              readSnapshot: () => ui.sessionModelSnapshot(target),
+              readSnapshot: () =>
+                ui.sessionModelSnapshot(target, sessionAuthority),
               setDesired: (selection) =>
-                ui.setDesiredSessionModel(target, selection),
+                ui.setDesiredSessionModel(target, selection, sessionAuthority),
             })
           : undefined,
-      [mode, sessionModelSnapshot, target, ui],
+      [mode, sessionAuthority, sessionModelSnapshot, target, ui],
     );
     const conversationRevision =
       mode === "session"
@@ -189,7 +202,11 @@ export function makeConversation(
         return;
       }
       const clientMessageId = ui.createSessionMessageId(target);
-      const frozen = ui.freezeSessionModelRetry(target, clientMessageId);
+      const frozen = ui.freezeSessionModelRetry(
+        target,
+        clientMessageId,
+        sessionAuthority,
+      );
       if (!frozen) {
         setRetryModelError(
           "The failed prompt no longer matches this session's live model catalog.",
@@ -203,10 +220,15 @@ export function makeConversation(
         await ui.send("session", target, frozen.text, {
           clientMessageId,
           modelPrompt: frozen,
+          ...(sessionAuthority ? { sessionAuthority } : {}),
         });
-        ui.markSessionModelRetryQueued(target, clientMessageId);
+        ui.markSessionModelRetryQueued(
+          target,
+          clientMessageId,
+          sessionAuthority,
+        );
       } catch (error) {
-        ui.rollbackSessionModelRetry(target, clientMessageId);
+        ui.rollbackSessionModelRetry(target, clientMessageId, sessionAuthority);
         ui.markQueueFailed(target, frozen.text, clientMessageId, error);
         ui.ctx.fail(`nexus.retry(${target})`, error);
         setRetryModelError(errorMessage(error));
@@ -217,6 +239,7 @@ export function makeConversation(
       mode,
       requireSendReady,
       retryingModelPrompt,
+      sessionAuthority,
       sessionModelSnapshot.retryDraft,
       target,
       ui,
@@ -487,10 +510,14 @@ export function makeConversation(
               : null;
             const frozen =
               clientMessageId && sessionModelSnapshot.desired
-                ? ui.freezeSessionModelPrompt(target, {
-                    clientMessageId,
-                    text,
-                  })
+                ? ui.freezeSessionModelPrompt(
+                    target,
+                    {
+                      clientMessageId,
+                      text,
+                    },
+                    sessionAuthority,
+                  )
                 : null;
             if (clientMessageId && sessionModelSnapshot.desired && !frozen) {
               throw new Error(
@@ -509,6 +536,7 @@ export function makeConversation(
                   ? {
                       clientMessageId,
                       ...(frozen ? { modelPrompt: frozen } : {}),
+                      ...(sessionAuthority ? { sessionAuthority } : {}),
                     }
                   : undefined,
               );
@@ -532,6 +560,7 @@ export function makeConversation(
         transcriptRows,
         thread,
         queueProjection,
+        sessionAuthority,
         sessionModelProfile,
         sessionModelSnapshot,
         replyTarget,

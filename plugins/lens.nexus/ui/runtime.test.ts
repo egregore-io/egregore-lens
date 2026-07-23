@@ -109,7 +109,10 @@ describe("NexusUi session runtime contract", () => {
     await ui.renameAgent("a_hugo", "hugo", "apollo");
 
     expect(openRenamed).toHaveBeenCalledOnce();
-    expect(openRenamed).toHaveBeenCalledWith("apollo");
+    expect(openRenamed).toHaveBeenCalledWith("apollo", {
+      agentId: "a_hugo",
+      sessionId: "s_hugo",
+    });
   });
 
   it("kills a runtime through the stable-id backend boundary", async () => {
@@ -1448,6 +1451,302 @@ describe("NexusUi session runtime contract", () => {
     );
   });
 
+  it("fails closed on duplicate display names and binds only an explicitly selected member row", async () => {
+    const lanes = [
+      {
+        agentId: "a_one",
+        name: "duplicate",
+        sessionId: "s_one",
+        agent: "codex",
+        presence: "online",
+      },
+      {
+        agentId: "a_two",
+        name: "duplicate",
+        sessionId: "s_two",
+        agent: "claude",
+        presence: "online",
+      },
+    ];
+    const { ctx, invoke } = fakeCtx({
+      ...CONNECTED,
+      members: { members: lanes },
+      models: (args: unknown) => {
+        const request = args as { agentId: string; sessionId: string };
+        return {
+          agentId: request.agentId,
+          sessionId: request.sessionId,
+          runtimeId: `runtime:${request.sessionId}`,
+          adapterGeneration: `adapter:${request.sessionId}`,
+          catalogRevision: `catalog:${request.sessionId}`,
+          availability: "selectable",
+          models: [{ id: `model:${request.sessionId}`, displayName: "Model" }],
+        };
+      },
+    });
+    const ui = new NexusUi(ctx);
+    await ui.store.refresh();
+
+    await expect(ui.refreshSessionModelCatalog("duplicate")).rejects.toThrow(
+      /stable agent id.*runtime session id/i,
+    );
+    expect(invoke.mock.calls.filter(([verb]) => verb === "models")).toEqual([]);
+
+    const selected = { agentId: "a_two", sessionId: "s_two" };
+    await ui.refreshSessionModelCatalog("duplicate", selected);
+    expect(
+      ui.sessionModelSnapshot("duplicate", selected).catalog,
+    ).toMatchObject({
+      agentId: "a_two",
+      sessionId: "s_two",
+      catalogRevision: "catalog:s_two",
+    });
+    expect(invoke).toHaveBeenCalledWith("models", {
+      name: "duplicate",
+      agentId: "a_two",
+      sessionId: "s_two",
+    });
+  });
+
+  it("keeps one stable agent's two runtime-session model lanes distinct", async () => {
+    const lanes = [
+      {
+        agentId: "a_shared",
+        name: "worker",
+        sessionId: "s_old",
+        agent: "codex",
+        presence: "online",
+      },
+      {
+        agentId: "a_shared",
+        name: "worker",
+        sessionId: "s_new",
+        agent: "codex",
+        presence: "online",
+      },
+    ];
+    const { ctx } = fakeCtx({
+      ...CONNECTED,
+      members: { members: lanes },
+      models: (args: unknown) => {
+        const request = args as { agentId: string; sessionId: string };
+        return {
+          agentId: request.agentId,
+          sessionId: request.sessionId,
+          runtimeId: `runtime:${request.sessionId}`,
+          adapterGeneration: `adapter:${request.sessionId}`,
+          catalogRevision: `catalog:${request.sessionId}`,
+          availability: "selectable",
+          models: [
+            {
+              id: `model:${request.sessionId}`,
+              displayName: `Model ${request.sessionId}`,
+            },
+          ],
+        };
+      },
+    });
+    const ui = new NexusUi(ctx);
+    await ui.store.refresh();
+    const oldLane = { agentId: "a_shared", sessionId: "s_old" };
+    const newLane = { agentId: "a_shared", sessionId: "s_new" };
+
+    await ui.refreshSessionModelCatalog("worker", oldLane);
+    await ui.refreshSessionModelCatalog("worker", newLane);
+
+    expect(
+      ui.sessionModelSnapshot("worker", oldLane).catalog?.catalogRevision,
+    ).toBe("catalog:s_old");
+    expect(
+      ui.sessionModelSnapshot("worker", newLane).catalog?.catalogRevision,
+    ).toBe("catalog:s_new");
+    expect(
+      ui.setDesiredSessionModel(
+        "worker",
+        {
+          catalogRevision: "catalog:s_old",
+          modelId: "model:s_old",
+        },
+        oldLane,
+      ),
+    ).toBe(true);
+    expect(
+      ui.setDesiredSessionModel(
+        "worker",
+        {
+          catalogRevision: "catalog:s_new",
+          modelId: "model:s_new",
+        },
+        newLane,
+      ),
+    ).toBe(true);
+    expect(ui.sessionModelSnapshot("worker", oldLane).desired?.modelId).toBe(
+      "model:s_old",
+    );
+    expect(ui.sessionModelSnapshot("worker", newLane).desired?.modelId).toBe(
+      "model:s_new",
+    );
+  });
+
+  it("settles a terminal receipt only into its exact runtime-session lane", async () => {
+    const lanes = [
+      {
+        agentId: "a_shared",
+        name: "worker",
+        sessionId: "s_old",
+        agent: "codex",
+        presence: "online",
+      },
+      {
+        agentId: "a_shared",
+        name: "worker",
+        sessionId: "s_new",
+        agent: "codex",
+        presence: "online",
+      },
+    ];
+    const { ctx } = fakeCtx({
+      ...CONNECTED,
+      members: { members: lanes },
+      models: (args: unknown) => {
+        const request = args as { agentId: string; sessionId: string };
+        return {
+          agentId: request.agentId,
+          sessionId: request.sessionId,
+          runtimeId: `runtime:${request.sessionId}`,
+          adapterGeneration: `adapter:${request.sessionId}`,
+          catalogRevision: `catalog:${request.sessionId}`,
+          availability: "selectable",
+          models: [
+            {
+              id: `model:${request.sessionId}`,
+              displayName: `Model ${request.sessionId}`,
+            },
+          ],
+        };
+      },
+    });
+    const ui = new NexusUi(ctx);
+    await ui.store.refresh();
+    const oldLane = { agentId: "a_shared", sessionId: "s_old" };
+    const newLane = { agentId: "a_shared", sessionId: "s_new" };
+    await ui.refreshSessionModelCatalog("worker", oldLane);
+    await ui.refreshSessionModelCatalog("worker", newLane);
+    ui.setDesiredSessionModel(
+      "worker",
+      {
+        catalogRevision: "catalog:s_old",
+        modelId: "model:s_old",
+      },
+      oldLane,
+    );
+    ui.setDesiredSessionModel(
+      "worker",
+      {
+        catalogRevision: "catalog:s_new",
+        modelId: "model:s_new",
+      },
+      newLane,
+    );
+    ui.freezeSessionModelPrompt(
+      "worker",
+      { clientMessageId: "client-old", text: "same text" },
+      oldLane,
+    );
+    ui.freezeSessionModelPrompt(
+      "worker",
+      { clientMessageId: "client-new", text: "same text" },
+      newLane,
+    );
+    ui.sessionStream.bindRuntimeSession("worker", "s_old");
+
+    ui.sessionStream.apply({
+      session: "worker",
+      runtimeSessionId: "s_old",
+      op: "command_receipt",
+      commandKind: "harness.prompt",
+      commandId: "cmd-old",
+      clientId: "client-old",
+      sessionId: "s_old",
+      state: "completed",
+      revision: 2,
+      seq: 2,
+      callerId: "s_operator",
+      callerKind: "local.human",
+      callerName: "Operator",
+      callerSessionId: "s_operator",
+      result: {
+        delivered: true,
+        appliedModel: {
+          catalogRevision: "catalog:s_old",
+          modelId: "model:s_old",
+          runtimeId: "runtime:s_old",
+          adapterGeneration: "adapter:s_old",
+          nativeAckId: "native-old",
+        },
+      },
+    });
+
+    expect(
+      ui.sessionModelSnapshot("worker", oldLane).reportedActive?.nativeAckId,
+    ).toBe("native-old");
+    expect(
+      ui.sessionModelSnapshot("worker", newLane).reportedActive,
+    ).toBeNull();
+  });
+
+  it("invalidates exact-lane model authority across a connected Gateway switch", async () => {
+    let gatewayUrl = "http://gateway-a";
+    const lane = { agentId: "a_hugo", sessionId: "s_hugo" };
+    const { ctx, invoke } = fakeCtx({
+      ...CONNECTED,
+      status: () => ({
+        ...CONNECTED.status,
+        gatewayUrl,
+      }),
+      models: {
+        agentId: "a_hugo",
+        sessionId: "s_hugo",
+        runtimeId: "runtime-hugo",
+        adapterGeneration: "adapter-1",
+        catalogRevision: "catalog-1",
+        availability: "selectable",
+        models: [{ id: "model-1", displayName: "Model 1" }],
+      },
+    });
+    const ui = new NexusUi(ctx);
+    await ui.store.refresh();
+    await ui.refreshSessionModelCatalog("hugo", lane);
+    ui.setDesiredSessionModel(
+      "hugo",
+      { catalogRevision: "catalog-1", modelId: "model-1" },
+      lane,
+    );
+    const frozen = ui.freezeSessionModelPrompt(
+      "hugo",
+      { clientMessageId: "client-old-gateway", text: "must not cross" },
+      lane,
+    );
+
+    gatewayUrl = "http://gateway-b";
+    await ui.store.refresh();
+
+    expect(ui.sessionModelSnapshot("hugo", lane)).toMatchObject({
+      catalog: null,
+      desired: null,
+      reportedActive: null,
+      retryDraft: null,
+    });
+    await expect(
+      ui.send("session", "hugo", "must not cross", {
+        clientMessageId: "client-old-gateway",
+        modelPrompt: frozen!,
+        sessionAuthority: lane,
+      }),
+    ).rejects.toThrow(/exact bound session catalog/);
+    expect(invoke.mock.calls.filter(([verb]) => verb === "prompt")).toEqual([]);
+  });
+
   it("does not let an older catalog response overwrite a newer response", async () => {
     const resolvers: Array<(value: unknown) => void> = [];
     const { ctx } = fakeCtx({
@@ -2182,6 +2481,30 @@ describe("NexusUi session runtime contract", () => {
       expect.anything(),
       nexusPaneContextFromParams({ mode: "thread", target: "t1" }),
     );
+  });
+
+  it("opens an exact session surface with stable lane identity in its durable params", () => {
+    const { ctx } = fakeCtx({});
+    const ui = new NexusUi(ctx);
+
+    ui.openConversation("session", "duplicate", {
+      agentId: "a_two",
+      sessionId: "s_two",
+    });
+
+    const params = {
+      mode: "session" as const,
+      target: "duplicate",
+      agentId: "a_two",
+      sessionId: "s_two",
+    };
+    expect(ctx.nav.openSurface).toHaveBeenCalledWith(
+      "nexus-conversation",
+      params,
+      { title: "duplicate" },
+      nexusPaneContextFromParams(params),
+    );
+    expect(ui.activeLane()).toEqual(params);
   });
 });
 

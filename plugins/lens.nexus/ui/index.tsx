@@ -80,10 +80,37 @@ const plugin: LensPlugin = {
         ) {
           return null;
         }
+        const explicitAgentId =
+          typeof binding.target.agentId === "string"
+            ? binding.target.agentId.trim()
+            : "";
+        const explicitSessionId =
+          typeof binding.target.sessionId === "string"
+            ? binding.target.sessionId.trim()
+            : "";
+        const explicitAuthority =
+          mode === "session" && explicitAgentId && explicitSessionId
+            ? {
+                agentId: explicitAgentId,
+                sessionId: explicitSessionId,
+              }
+            : null;
+        const uniqueMember =
+          mode === "session" && !explicitAuthority
+            ? ui.memberForAgent(target)
+            : null;
+        const agentId =
+          explicitAuthority?.agentId ?? uniqueMember?.agentId ?? null;
+        const sessionId =
+          explicitAuthority?.sessionId ?? uniqueMember?.sessionId ?? null;
         return {
           binding,
-          chatId: `nexus:${mode}:${target}`,
-          sessionId: mode === "session" ? ui.sessionForAgent(target) : null,
+          chatId:
+            mode === "session" && agentId && sessionId
+              ? `nexus:session:${agentId}:${sessionId}`
+              : `nexus:${mode}:${target}`,
+          sessionId: mode === "session" ? sessionId : null,
+          ...(mode === "session" && agentId ? { agentId } : {}),
           title: conversationTitle(mode, target),
         };
       },
@@ -96,7 +123,9 @@ const plugin: LensPlugin = {
     unregisterSignalTile?.();
     unregisterSignalTile = registerChatRowRenderer(
       NEXUS_SIGNAL_KIND,
-      makeNexusSignalTurn((mode, target, me) => ui.openSideChat(mode, target, me)),
+      makeNexusSignalTurn((mode, target, me) =>
+        ui.openSideChat(mode, target, me),
+      ),
     );
     // The core tool-chip envelope (send side) has no plugin access — it
     // dispatches this event when its lane chip is clicked.
@@ -106,7 +135,8 @@ const plugin: LensPlugin = {
       const raw = event.detail?.mode;
       const mode = raw === "session" || raw === "dm" ? raw : "thread";
       const target = event.detail?.target;
-      const me = typeof event.detail?.me === "string" ? event.detail.me : undefined;
+      const me =
+        typeof event.detail?.me === "string" ? event.detail.me : undefined;
       const placement =
         event.detail?.placement === "split" ? "split" : undefined;
       if (typeof target === "string" && target) {
@@ -163,7 +193,10 @@ const plugin: LensPlugin = {
     if (ctx.terminal && ctx.events) {
       unregisterTerminalProvider = ctx.terminal.registerProvider(
         "lens.plugins.nexus.terminal",
-        createNexusTerminalProvider({ backend: ctx.backend, events: ctx.events }),
+        createNexusTerminalProvider({
+          backend: ctx.backend,
+          events: ctx.events,
+        }),
       );
     }
 

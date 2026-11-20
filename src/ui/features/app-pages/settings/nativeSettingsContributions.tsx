@@ -1,5 +1,6 @@
 import { AppearancePage } from "./AppearancePage";
 import { ArchivedChatsPage } from "./ArchivedChatsPage";
+import { PluginsSettings } from "./PluginsSettings";
 import {
   ContextExplorerSettingsPage,
   ExperimentalPage,
@@ -15,9 +16,22 @@ export const nativeSettingsRenderers = {
   archived: ArchivedChatsPage,
   context: ContextExplorerSettingsPage,
   experimental: ExperimentalPage,
+  plugins: PluginsSettings,
 } as const;
 
 const nativeSettingsContributions: readonly SettingsContribution[] = [
+  {
+    id: "core.plugins",
+    owner: "core",
+    title: "Plugins",
+    description: "Installed plugins, their interfaces, and access decisions.",
+    category: "core",
+    keywords: ["plugins", "extensions", "permissions", "interfaces"],
+    route: { pageId: "plugins" },
+    rail: { label: "Plugins", icon: "Puzzle", order: 35 },
+    dataBoundary: { kind: "plugin" },
+    render: { componentId: "plugins" },
+  },
   {
     id: "core.appearance",
     owner: "core",

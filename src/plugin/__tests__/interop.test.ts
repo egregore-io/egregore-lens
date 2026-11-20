@@ -1,0 +1,196 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { createPluginInteropRuntime } from "../interop";
+import type { PluginManifest } from "../manifest";
+
+const operation = { id: "read", title: "Read", description: "Read a document", effect: "read", permission: { title: "Read", description: "Read documents" }, inputSchema: { type: "object" }, outputSchema: { type: "object" }, handler: "frontend" } as const;
+const manifest = (id: string, provider = false) => ({ id, name: id, version: "1", contributes: {}, capabilities: ["plugins:invoke", "plugins:discover"], interop: provider ? { exports: [{ contractId: "docs", majorVersion: 1, title: "Documents", operations: [operation] }] } : { dependencies: [{ pluginId: "test.provider", contractId: "docs", majorVersion: 1, feature: "Read", reason: "Show documents", required: false, operations: ["read"] }] } }) as PluginManifest;
+const request = { pluginId: "test.provider", contract: "docs", version: 1, operation: "read", args: {} };
+function fixture() {
+  let completed: unknown;
+  const transport = vi.fn(async (command: string, args: Record<string, any>): Promise<any> => {
+    const verb = command.replace("plugins.interop_", "");
+    const values: Record<string, unknown> = {
+      bootstrap: { managementLease: "management", plugins: { "test.caller": { callerLease: "caller", ownerLease: "caller-owner" }, "test.provider": { callerLease: "provider-caller", ownerLease: "owner" } } },
+      begin: { invocationId: "invocation", handler: "frontend" },
+      dispatch: { ...request, callerPluginId: "test.caller", deadlineMs: 15000 },
+      status: { cancelled: false }, list: { items: [], nextCursor: null },
+    };
+    if (verb === "complete") completed = args.value;
+    if (verb === "result") return { ok: true, value: completed === undefined ? { state: "pending", retryAfterMs: 50 } : { state: "completed", value: completed } };
+    return { ok: true, value: values[verb] ?? null };
+  });
+  const runtime = createPluginInteropRuntime(transport);
+  return { runtime, transport, caller: runtime.create(manifest("test.caller")), provider: runtime.create(manifest("test.provider", true)) };
+}
+afterEach(() => vi.useRealTimers());
+describe("plugin interop kernel adapter", () => {
+  it("routes only admitted calls through captured caller/owner leases and settles once", async () => {
+    const { caller, provider, transport } = fixture();
+    const handler = vi.fn((_args, context) => ({ caller: context.callerPluginId }));
+    await provider.api.bind("docs", 1, "read", handler);
+    await Promise.all([caller.activate(), provider.activate()]);
+    expect(Object.keys(caller.api).sort()).toEqual(["bind", "invoke", "list"]);
+    await expect(caller.api.invoke(request)).resolves.toEqual({ caller: "test.caller" });
+    expect(transport.mock.calls.filter(([wire]) => wire.endsWith("bootstrap"))).toHaveLength(1);
+    expect(transport).toHaveBeenCalledWith("plugins.interop_begin", { callerLease: "caller", request });
+    expect(transport).toHaveBeenCalledWith("plugins.interop_dispatch", { ownerLease: "owner", invocationId: "invocation" });
+    expect(handler).toHaveBeenCalledTimes(1);
+    expect(transport.mock.calls.filter(([wire]) => wire.endsWith("complete"))).toHaveLength(1);
+  });
+  it("never dispatches a denied call", async () => {
+    const { caller, provider, transport } = fixture();
+    const handler = vi.fn();
+    await provider.api.bind("docs", 1, "read", handler);
+    await provider.activate();
+    const original = transport.getMockImplementation()!;
+    transport.mockImplementation((wire, args) => wire.endsWith("begin") ? Promise.resolve({ ok: false, error: { code: "denied", outcomeUnknown: false } }) : original(wire, args));
+    await expect(caller.api.invoke(request)).rejects.toMatchObject({ code: "denied", outcomeUnknown: false });
+    expect(handler).not.toHaveBeenCalled();
+  });
+  it("requires the exact frontend binding set", async () => {
+    const { provider, transport } = fixture();
+    await expect(provider.activate()).rejects.toThrow(/binding/i);
+    expect(transport.mock.calls.some(([wire]) => wire.endsWith("activate"))).toBe(false);
+  });
+  it("rejects undeclared and duplicate bindings", async () => {
+    const { provider } = fixture();
+    await expect(provider.api.bind("docs", 1, "write", () => null)).rejects.toThrow(/binding/i);
+    await provider.api.bind("docs", 1, "read", () => null);
+    await expect(provider.api.bind("docs", 1, "read", () => null)).rejects.toThrow(/binding/i);
+  });
+  it.each([NaN, Infinity, -0, Number.MAX_SAFE_INTEGER + 1, { constructor: "bad" }, new Date(), { x: "x".repeat(65536) }].map(args => ({ args })))("rejects nonportable input before sending: $args", async ({ args }) => {
+    const { caller, transport } = fixture();
+    await expect(caller.api.invoke({ ...request, args: args as any })).rejects.toMatchObject({ code: "invalid_input" });
+    expect(transport).not.toHaveBeenCalled();
+  });
+  it("does not send an already-aborted call", async () => {
+    const { caller, transport } = fixture();
+    await expect(caller.api.invoke(request, { signal: AbortSignal.abort() })).rejects.toMatchObject({ code: "cancelled", outcomeUnknown: false });
+    expect(transport).not.toHaveBeenCalled();
+  });
+  it("retired contexts cannot call or reactivate", async () => {
+    const { caller, transport } = fixture();
+    await caller.activate();
+    await caller.retire();
+    transport.mockClear();
+    await expect(caller.api.invoke(request)).rejects.toMatchObject({ code: "retired" });
+    await expect(caller.activate()).rejects.toMatchObject({ code: "retired" });
+    expect(transport).not.toHaveBeenCalled();
+  });
+  it("cancels the owned invocation if abort arrives while begin is pending", async () => {
+    const { caller, transport } = fixture();
+    let resolveBegin!: (value: unknown) => void;
+    const original = transport.getMockImplementation()!;
+    transport.mockImplementation((wire, args) => wire.endsWith("begin") ? new Promise(resolve => { resolveBegin = resolve; }) : original(wire, args));
+    const controller = new AbortController();
+    const invocation = caller.api.invoke(request, { signal: controller.signal });
+    const rejected = expect(invocation).rejects.toMatchObject({ code: "cancelled", outcomeUnknown: true });
+    await vi.waitFor(() => expect(resolveBegin).toBeDefined());
+    controller.abort();
+    resolveBegin({ ok: true, value: { invocationId: "late", handler: "backend" } });
+    await rejected;
+    expect(transport).toHaveBeenCalledWith("plugins.interop_cancel", { callerLease: "caller", invocationId: "late" });
+    expect(transport.mock.calls.at(-1)).toEqual(["plugins.interop_result", { callerLease: "caller", invocationId: "late" }]);
+    expect(transport.mock.calls.some(([wire]) => wire.endsWith("dispatch"))).toBe(false);
+  });
+  it("signals revocation without reporting completion until the handler actually settles", async () => {
+    vi.useFakeTimers();
+    const { caller, provider, transport } = fixture();
+    let settle!: (value: any) => void;
+    let signal!: AbortSignal;
+    await provider.api.bind("docs", 1, "read", (_args, context) => { signal = context.signal; return new Promise(resolve => { settle = resolve; }); });
+    await provider.activate();
+    let revoked = false;
+    const original = transport.getMockImplementation()!;
+    transport.mockImplementation((wire, args) => revoked && wire.endsWith("status") ? Promise.resolve({ ok: true, value: { cancelled: true } }) : revoked && wire.endsWith("result") ? Promise.resolve({ ok: false, error: { code: "revoked", outcomeUnknown: true } }) : original(wire, args));
+    const invocation = caller.api.invoke(request);
+    const rejected = expect(invocation).rejects.toMatchObject({ code: "revoked", outcomeUnknown: true });
+    await vi.advanceTimersByTimeAsync(1);
+    revoked = true;
+    await vi.advanceTimersByTimeAsync(60);
+    await rejected;
+    expect(signal.aborted).toBe(true);
+    expect(transport.mock.calls.some(([wire]) => wire.endsWith("complete"))).toBe(false);
+    settle({ done: true });
+    await vi.advanceTimersByTimeAsync(1);
+    expect(transport).toHaveBeenCalledWith("plugins.interop_complete", { ownerLease: "owner", invocationId: "invocation", value: { done: true } });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+  it("reports actual handler rejection as failed completion and stops owner timers", async () => {
+    vi.useFakeTimers();
+    const { caller, provider, transport } = fixture();
+    await provider.api.bind("docs", 1, "read", async () => { throw new Error("private failure"); });
+    await provider.activate();
+    const original = transport.getMockImplementation()!;
+    transport.mockImplementation((wire, args) => wire.endsWith("result") ? Promise.resolve({ ok: false, error: { code: "handler_failed", outcomeUnknown: true } }) : original(wire, args));
+    await expect(caller.api.invoke(request)).rejects.toMatchObject({ code: "handler_failed" });
+    await vi.advanceTimersByTimeAsync(1);
+    expect(transport).toHaveBeenCalledWith("plugins.interop_complete", { ownerLease: "owner", invocationId: "invocation", failed: true });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+  it("an in-flight host activation cannot revive a retired owner", async () => {
+    const { provider, transport } = fixture();
+    await provider.api.bind("docs", 1, "read", () => ({}));
+    let finish!: () => void;
+    let hostActive = false;
+    const original = transport.getMockImplementation()!;
+    transport.mockImplementation((wire, args) => {
+      if (wire === "plugins.interop_deactivate") hostActive = false;
+      return wire === "plugins.interop_activate" ? new Promise(resolve => { finish = () => { hostActive = true; resolve({ ok: true, value: null }); }; }) : original(wire, args);
+    });
+    const activation = provider.activate();
+    const rejected = expect(activation).rejects.toMatchObject({ code: "retired" });
+    await vi.waitFor(() => expect(finish).toBeDefined());
+    const retirement = provider.retire();
+    await Promise.resolve();
+    await Promise.resolve();
+    finish();
+    await Promise.all([rejected, retirement]);
+    expect(transport.mock.calls.at(-1)?.[0]).toBe("plugins.interop_deactivate");
+    expect(hostActive).toBe(false);
+  });
+  it("retains binding errors even when plugin code catches the rejected bind", async () => {
+    const { provider } = fixture();
+    await provider.api.bind("docs", 1, "read", () => ({}));
+    await provider.api.bind("docs", 1, "read", () => ({})).catch(() => undefined);
+    await expect(provider.activate()).rejects.toThrow(/binding/i);
+  });
+  it("refreshes bootstrap for replacement handles without changing old captured leases", async () => {
+    const { caller, runtime, transport } = fixture();
+    await caller.activate();
+    await caller.retire();
+    const original = transport.getMockImplementation()!;
+    transport.mockImplementation((wire, args) => wire.endsWith("bootstrap") ? Promise.resolve({ ok: true, value: { managementLease: "management-new", plugins: { "test.caller": { callerLease: "caller-new", ownerLease: "owner-new" } } } }) : original(wire, args));
+    const replacement = runtime.create(manifest("test.caller"));
+    await replacement.activate();
+    await replacement.api.list();
+    expect(transport).toHaveBeenCalledWith("plugins.interop_list", { callerLease: "caller-new" });
+    await expect(caller.api.list()).rejects.toMatchObject({ code: "retired" });
+  });
+  it("rejects sparse arrays disguised with custom keys before serialization", async () => {
+    const { caller, transport } = fixture();
+    const args = new Array(1);
+    Object.defineProperty(args, "extra", { value: "lost", enumerable: true });
+    await expect(caller.api.invoke({ ...request, args })).rejects.toMatchObject({ code: "invalid_input" });
+    expect(transport).not.toHaveBeenCalled();
+  });
+  it("keeps outcome unknown when abort races an already-consumed result", async () => {
+    const { caller, transport } = fixture();
+    const controller = new AbortController();
+    const original = transport.getMockImplementation()!;
+    transport.mockImplementation((wire, args) => {
+      if (wire.endsWith("begin")) return Promise.resolve({ ok: true, value: { invocationId: "invocation", handler: "backend" } });
+      if (wire.endsWith("result")) { controller.abort(); return Promise.resolve({ ok: true, value: { state: "completed", value: {} } }); }
+      if (wire.endsWith("cancel")) return Promise.resolve({ ok: false, error: { code: "unknown_invocation", outcomeUnknown: false } });
+      return original(wire, args);
+    });
+    await expect(caller.api.invoke(request, { signal: controller.signal })).rejects.toMatchObject({ code: "cancelled", outcomeUnknown: true });
+    expect(transport.mock.calls.filter(([wire]) => wire.endsWith("cancel"))).toHaveLength(1);
+  });
+  it("rejects array subclasses with inherited lossy serializers", async () => {
+    class LossyArray extends Array<string> { constructor() { super(); this.push("original"); } toJSON() { return ["changed"]; } }
+    const { caller, transport } = fixture();
+    await expect(caller.api.invoke({ ...request, args: new LossyArray() })).rejects.toMatchObject({ code: "invalid_input" });
+    expect(transport).not.toHaveBeenCalled();
+  });
+});

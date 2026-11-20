@@ -69,6 +69,7 @@ import type {
 } from "./context";
 import type { LensPlugin } from "./plugin";
 import type { PluginManifest } from "./manifest";
+import { createPluginInteropHandle, type PluginInteropHandle } from "./interop";
 import { pluginNamespace } from "./manifest";
 import { bundledPluginLogoAssets, resolvePluginLogo, type PluginLogoAssets } from "./pluginLogo";
 import { pluginStorageLocalStorageKey } from "./storageKeys";
@@ -164,6 +165,8 @@ type Activation =
   | { status: "error"; error: string };
 
 const activations = new Map<string, Activation>();
+const interopHandles = new Map<string, PluginInteropHandle>();
+const activationGenerations = new Map<string, object>();
 const listeners = new Set<() => void>();
 
 // Stable reference: useSyncExternalStore requires getSnapshot to return the
@@ -444,7 +447,7 @@ function wrapInvokeForDevProof(
 // activate plugins. oscar's P1-8 replaces the internals (capability-gated
 // events, chatPlane, sessions) behind the SAME PluginContext type — plugins
 // don't change.
-function buildCtx(manifest: PluginManifest, binds: Binds): PluginContext {
+function buildCtx(manifest: PluginManifest, binds: Binds, interop: PluginInteropHandle): PluginContext {
   const namespace = pluginNamespace(manifest.id);
   const reportBackendFailure: PluginFailureReporter = (action, error) =>
     surfaceUserActionError(error, {
@@ -484,6 +487,7 @@ function buildCtx(manifest: PluginManifest, binds: Binds): PluginContext {
   };
   const ctx: PluginContext & { __bindErrors: string[] } = {
     manifest,
+    plugins: interop.api,
     surfaces: {
       bind: (id, render, options = {}) => {
         assertDeclared("surfaces", declaredSurfaces, id);
@@ -613,6 +617,11 @@ async function ensureActivated(
 ): Promise<void> {
   const current = getActivation(manifest.id);
   if (current.status === "ready" || current.status === "loading") return;
+  const generation = {};
+  activationGenerations.set(manifest.id, generation);
+  const isCurrent = () => activationGenerations.get(manifest.id) === generation;
+  const interop = createPluginInteropHandle(manifest);
+  interopHandles.set(manifest.id, interop);
   setActivation(manifest.id, { status: "loading" });
   const binds: Binds = {
     surfaces: new Map(),
@@ -629,8 +638,10 @@ async function ensureActivated(
       );
     }
     const module = await loader();
-    const ctx = buildCtx(manifest, binds);
+    if (!isCurrent()) return;
+    const ctx = buildCtx(manifest, binds, interop);
     await module.default.activate(ctx);
+    if (!isCurrent()) return;
     const errors = (ctx as PluginContext & { __bindErrors: string[] })
       .__bindErrors;
     // Cross-check the other direction: declared surfaces/rail must be bound.
@@ -671,8 +682,15 @@ async function ensureActivated(
       }
     }
     if (errors.length > 0) throw new Error(errors.join("\n"));
+    // Ordinary plugins do not require an interop host merely to render.
+    if (manifest.interop || manifest.capabilities.some(capability => capability === "plugins:invoke" || capability === "plugins:discover")) {
+      await interop.activate();
+    }
+    if (!isCurrent()) return;
     setActivation(manifest.id, { status: "ready", binds, plugin: module.default });
   } catch (error) {
+    await interop.retire().catch(() => undefined);
+    if (!isCurrent()) return;
     const message = error instanceof Error ? error.message : String(error);
     console.error(`[plugin-gate] ${manifest.id}: activation failed`, error);
     setActivation(manifest.id, { status: "error", error: message });
@@ -681,7 +699,15 @@ async function ensureActivated(
 
 async function deactivateManifestPlugin(pluginId: string): Promise<void> {
   const activation = getActivation(pluginId);
+  activationGenerations.delete(pluginId);
+  const interop = interopHandles.get(pluginId);
+  interopHandles.delete(pluginId);
   try {
+    await interop?.retire().catch(error => {
+      // The scoped handle is already retired locally. A lost/replaced host lease
+      // must not prevent plugin resources and contribution seats from unloading.
+      surfaceUserActionError(error, { area: "plugins", action: `${pluginId}:interop-retire`, message: "Plugin interface retirement could not be confirmed", toast: false });
+    });
     if (activation.status === "ready") {
       await activation.plugin.deactivate?.();
     }
@@ -705,6 +731,9 @@ const registeredManifests = new Map<
   string,
   { manifest: PluginManifest; entries: PluginEntries }
 >();
+export function getRegisteredPluginManifest(pluginId: string): PluginManifest | undefined {
+  return registeredManifests.get(pluginId)?.manifest;
+}
 let lastRegistrationResult: RegisterManifestPluginsResult | null = null;
 
 function installDevProofSeam(): void {
@@ -1189,6 +1218,9 @@ export function registerManifestPlugins(options?: {
 
 /** Test-only: reset activation state between cases. */
 export function __resetPluginActivations(): void {
+  for (const interop of interopHandles.values()) void interop.retire().catch(() => undefined);
+  interopHandles.clear();
+  activationGenerations.clear();
   activations.clear();
   resetPluginActivationSnapshots();
 }

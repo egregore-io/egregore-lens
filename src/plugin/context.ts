@@ -28,6 +28,7 @@ import type { PaneContextBinding } from "@/ui/workbench/protocol/paneContextBind
 import type { SurfaceUpdateOptions } from "@/ui/workbench/protocol";
 import type { TerminalPlaneContract } from "./terminal-plane";
 import type { ProjectIntegrationBinding } from "@/ports";
+import type { PluginInteropAPI } from "./interopTypes";
 
 /** Surface params — the restorable identity keys declared in the manifest. */
 export type Params = Readonly<Record<string, unknown>>;
@@ -121,6 +122,9 @@ export interface PluginContext {
 
   /** Backend invoke; namespace is implicit + unforgeable (auto-prefixed). */
   backend: PluginBackendInvoke;
+
+  /** Host-authorized discovery/invocation and manifest-declared frontend bindings. */
+  plugins: PluginInteropAPI;
 
   /** Scoped persistent KV (present iff capability `"storage"` declared). */
   storage?: PluginStorage;

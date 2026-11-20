@@ -6,6 +6,7 @@ import {
   FileSearch,
   FlaskConical,
   Palette,
+  Puzzle,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/ui/design/primitives";
@@ -26,6 +27,7 @@ import {
 import { nativeSettingsRenderers } from "./settings/nativeSettingsContributions";
 
 const SETTINGS_ICONS = {
+  Puzzle,
   Archive,
   FileSearch,
   FlaskConical,
